@@ -299,6 +299,7 @@ def build():
         assert s.count(a) == 1, f"{a!r} is there {s.count(a)} times"
         return s.replace(a, b)
 
+    text["save.js"] = swap(text["save.js"], "const BUILD = null;", f"const BUILD = '{fnv(text['synth.js'].encode() + files['noise.js']):08x}';")
     text["load.js"] = swap(text["load.js"], "const SIZE = 1,", f"const SIZE = {size},")
     html = read(f"{HERE}/page/explore.html").decode()
     html = swap(html, '<html lang="en">', '<html lang="en" class="waiting">')

@@ -814,6 +814,11 @@ fn build_export_guano(
 
     g.add("Original Filename", source_filename);
 
+    // `Oversample|Synth|*` is copied below, but other programs know only the standard fields.
+    if source_guano.is_some_and(crate::synth_file::is_synth) {
+        g.add("Note", crate::synth_file::EXPORT_NOTE);
+    }
+
     // The position from any of the file's own metadata, then the source's
     // elevation and accuracy.
     if let Some(position) = loc_position {

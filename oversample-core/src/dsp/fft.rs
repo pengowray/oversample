@@ -429,6 +429,8 @@ impl<F: FnMut(usize, &mut [f32])> Iterator for FrameColumns<F> {
     }
 }
 
+impl<F: FnMut(usize, &mut [f32])> ExactSizeIterator for FrameColumns<F> {}
+
 /// Samples `start .. start + len` of `samples` delayed by `lead` and cut to
 /// `end` samples: sample `j` of the result is `samples[start + j - lead]`, or
 /// 0 where that is outside `samples`. The result stops at `end - start`.

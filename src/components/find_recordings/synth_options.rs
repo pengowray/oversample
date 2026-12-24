@@ -47,12 +47,12 @@ fn page_url(line: &SynthLine) -> String {
         DefaultSound::Batsune(s) => ("batsune", encode_component(&s.id)),
         DefaultSound::Dream(row) => (
             "dream",
-            // The page names the unchanged sound after `name`, so its file has the name
-            // that the line's own Load gives it, and the sound opens once.
+            // The page writes these names in the unchanged sound's file, so that it is the
+            // file that the line's own Load makes, and the sound opens once.
             format!(
                 "{}&row={row}&name={}",
                 encode_component(&line.item.scientific()),
-                encode_component(&super::synth::species_name(&line.item)),
+                encode_component(&line.item.en),
             ),
         ),
     };
@@ -96,22 +96,19 @@ pub(super) fn synth_options(f: Find, line: SynthLine) -> impl IntoView {
     });
 
     let load = {
-        let line = line.clone();
+        let site = line.sound.site();
         move |name: String, wav: Vec<u8>| {
             if opening.with_untracked(Option::is_some) {
                 return;
             }
             error.set(None);
             opening.set(Some(name.clone()));
-            let line = line.clone();
+            let site = site.clone();
             spawn_local(async move {
                 // Long enough for the browser to draw the message before the file is
                 // decoded, which holds the page.
                 sleep_ms(50).await;
-                let species = line.species_of(&name, &wav);
-                let species = species.as_ref().map(|(en, sci)| (*en, sci.as_str()));
-                let result =
-                    open_sound(f.state, line.sound.site(), name.clone(), &wav, species).await;
+                let result = open_sound(f.state, site, name.clone(), &wav).await;
                 match result {
                     Ok(()) => f.close(),
                     Err(reason) => {

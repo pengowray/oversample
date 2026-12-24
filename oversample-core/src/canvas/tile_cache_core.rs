@@ -18,8 +18,7 @@ use std::hash::Hash;
 /// Multi-LOD tile key: identifies a tile by file, level-of-detail, and tile index.
 ///
 /// A distinct struct (rather than a bare `(usize, u8, usize)` tuple) so the
-/// compiler prevents transposing `file_idx`/`tile_idx` (both `usize`) and
-/// prevents mixing it with the structurally-similar [`ChromaKey`]. Shared by the
+/// compiler prevents transposing `file_idx`/`tile_idx` (both `usize`). Shared by the
 /// magnitude / flow / reassign / resonator caches, their in-flight maps, and the
 /// renderer's tile-canvas LRU.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -39,21 +38,6 @@ impl TileKey {
     }
 }
 
-/// Baseline-LOD chroma tile key: identifies a chroma tile by file and tile index.
-/// Chroma is computed at the baseline LOD only, so it carries no `lod` — a
-/// distinct type from [`TileKey`] so the two can never be confused.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub struct ChromaKey {
-    pub file_idx: usize,
-    pub tile_idx: usize,
-}
-
-impl ChromaKey {
-    pub fn new(file_idx: usize, tile_idx: usize) -> Self {
-        Self { file_idx, tile_idx }
-    }
-}
-
 /// A rendered spectrogram tile plus its cache bookkeeping.
 pub struct Tile {
     pub tile_idx: usize,
@@ -69,10 +53,8 @@ pub struct Tile {
 
 /// LRU + byte-capped tile container, generic over key shape.
 ///
-/// Magnitude / flow / reassign / resonator tiles key by [`TileKey`]; chroma
-/// tiles key by [`ChromaKey`]. They share the same stamp-based lazy LRU and
-/// byte budget — only the key arity and the LRU-compaction floor differ.
-/// Key-shaped `insert`/`get` helpers live in the per-key `impl` blocks.
+/// Magnitude / flow / reassign / resonator tiles key by [`TileKey`].
+/// Key-shaped `insert`/`get` helpers live in the per-key `impl` block.
 pub struct TileCache<K: Eq + Hash + Copy = TileKey> {
     tiles: HashMap<K, Tile>,
     /// LRU order with lazy stale-entry skipping.
@@ -292,28 +274,6 @@ impl TileCache<TileKey> {
     }
 }
 
-// Convenience wrappers for the (file_idx, tile_idx) chroma cache.
-impl TileCache<ChromaKey> {
-    pub fn insert(&mut self, file_idx: usize, tile_idx: usize, rendered: PreRendered) {
-        let key = ChromaKey { file_idx, tile_idx };
-        self.insert_keyed(
-            key,
-            Tile {
-                tile_idx,
-                file_idx,
-                lod: 1,
-                rendered,
-                quick: false,
-                lru_stamp: 0,
-            },
-        );
-    }
-
-    pub fn get(&self, file_idx: usize, tile_idx: usize) -> Option<&Tile> {
-        self.get_keyed(&ChromaKey { file_idx, tile_idx })
-    }
-}
-
 // ── In-flight request bookkeeping ────────────────────────────────────────────
 //
 // In-flight maps record `key -> spawn_timestamp_ms`. An entry older than the
@@ -468,17 +428,6 @@ mod tests {
         assert_eq!(c.len(), 0);
         assert_eq!(c.total_bytes(), 0);
         assert!(c.is_empty());
-    }
-
-    #[test]
-    fn chroma_cache_uses_two_field_key() {
-        let mut c: TileCache<ChromaKey> = TileCache::with_floor(10_000, 512);
-        c.insert(0, 7, tile_of(100));
-        let t = c.get(0, 7).unwrap();
-        assert_eq!(t.lod, 1, "chroma tiles are baseline LOD");
-        assert_eq!(t.tile_idx, 7);
-        c.clear_keys(|k| k.file_idx == 0);
-        assert!(c.get(0, 7).is_none());
     }
 
     #[test]

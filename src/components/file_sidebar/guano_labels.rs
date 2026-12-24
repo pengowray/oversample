@@ -18,6 +18,11 @@ pub(super) const OVERSAMPLE_FIELDS: &[(&str, &str)] = &[
     ("Oversample|App|Version", "App version"),
     // "Desktop", "Android" or "Web".
     ("Oversample|App|Platform", "Platform"),
+    // A synthetic sound's (`crate::synth_file`).
+    ("Oversample|Synth|Name", "Synth"),
+    ("Oversample|Synth|Imitates", "Imitates"),
+    // JSON, some KB long.
+    ("Oversample|Synth|Settings", "Synth settings"),
     // Android only, when "Include phone model" is on in the privacy settings.
     ("Oversample|Device|Make", "Phone make"),
     ("Oversample|Device|Model", "Phone model"),

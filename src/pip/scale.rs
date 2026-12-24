@@ -19,13 +19,17 @@ pub struct Scale {
     /// Length of the FFT's window, seconds: the same for all pulses, or a
     /// short pulse would be drawn with other lines than a long one.
     pub window_s: f64,
+    /// The user has chosen the span.
+    pub by_user: bool,
 }
 
 /// Spans a picture can have, ms.
-const SPANS_MS: [f64; 15] = [
-    10.0, 15.0, 20.0, 30.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 500.0, 750.0, 1000.0, 1500.0,
-    2500.0,
+const SPANS_MS: [f64; 19] = [
+    2.0, 3.0, 5.0, 7.5, 10.0, 15.0, 20.0, 30.0, 50.0, 75.0, 100.0, 150.0, 200.0, 300.0, 500.0,
+    750.0, 1000.0, 1500.0, 2500.0,
 ];
+/// The shortest span that is chosen without the user.
+const LEAST_MS: f64 = 10.0;
 /// Each pulse starts this share of the picture from its left edge...
 const BEFORE: f64 = 0.2;
 /// ...or further left, so that this share is free after its end.
@@ -54,7 +58,7 @@ impl Scale {
         let need_ms = length_s * 1000.0 / (1.0 - BEFORE - AFTER);
         let span_s = SPANS_MS
             .into_iter()
-            .find(|&s| need_ms <= s)
+            .find(|&s| s >= LEAST_MS && need_ms <= s)
             .unwrap_or(SPANS_MS[SPANS_MS.len() - 1])
             / 1000.0;
         let width_hz = of(|p| f64::from(p.hi_hz - p.lo_hz), 0.5);
@@ -69,6 +73,7 @@ impl Scale {
                 hi_hz: hi.max(lo),
                 // Shorter than 2 px of a picture 300 px wide has no use.
                 window_s: matched_window_s(length_s, width_hz).clamp(span_s / 150.0, span_s / 12.0),
+                by_user: false,
             }
             .with_room(top_hz),
         )
@@ -101,6 +106,28 @@ impl Scale {
         }
     }
 
+    /// The scale with the span `span_s`, which the user chose.
+    pub fn at_span(self, span_s: f64) -> Self {
+        Self {
+            span_s,
+            window_s: self.window_s.clamp(span_s / 150.0, span_s / 8.0),
+            by_user: true,
+            ..self
+        }
+    }
+
+    /// The span one step closer in, or one step further out. The same span at
+    /// the end of the steps.
+    pub fn next_span_s(&self, closer: bool) -> f64 {
+        let ms = self.span_s * 1000.0;
+        let next = if closer {
+            SPANS_MS.into_iter().rev().find(|&s| s < ms - 1e-6)
+        } else {
+            SPANS_MS.into_iter().find(|&s| s > ms + 1e-6)
+        };
+        next.unwrap_or(ms) / 1000.0
+    }
+
     /// The scale with room also for the frequencies `lo` to `hi`, those of a
     /// drawn call.
     pub fn and_hz(self, (lo, hi): (f64, f64), top_hz: f64) -> Self {
@@ -122,9 +149,14 @@ impl Scale {
 
     /// The time at the picture's left edge. All pulses start at the same place
     /// in it. One that is too long for that starts further left, and of one
-    /// longer than the picture only the end is in it.
+    /// longer than the picture only the end is in it. When the user has chosen
+    /// the span, the start stays where it is.
     pub fn left_s(&self, start_s: f64, end_s: f64) -> f64 {
-        (start_s - BEFORE * self.span_s).max(end_s - (1.0 - AFTER) * self.span_s)
+        let left = start_s - BEFORE * self.span_s;
+        if self.by_user {
+            return left;
+        }
+        left.max(end_s - (1.0 - AFTER) * self.span_s)
     }
 
     /// The pulse is whole in the picture, and not a speck in it.
@@ -288,6 +320,21 @@ mod tests {
         }
         // Longer than the picture: its end, with a little after it.
         assert!((s.left_s(2.0, 2.05) - 2.0405).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_wheel_goes_through_the_spans_and_stops_at_the_ends() {
+        let s = Scale::of(&[pulse(5.0, 40.0, 80.0)], TOP).expect("a scale");
+        assert_eq!((s.next_span_s(true), s.next_span_s(false)), (0.0075, 0.015));
+        for (closer, end) in [(true, 0.002), (false, 2.5)] {
+            let mut at = s;
+            for _ in 0..30 {
+                at = s.at_span(at.next_span_s(closer));
+                assert!(at.window_s <= at.span_s / 8.0 && at.by_user);
+            }
+            assert_eq!(at.span_s, end);
+            assert_eq!((at.lo_hz, at.hi_hz), (s.lo_hz, s.hi_hz));
+        }
     }
 
     #[test]

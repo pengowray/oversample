@@ -1,7 +1,7 @@
 // Draws the Line drawing box (js/line-*.js) from what the app gave it for a
 // recording (record.cjs keeps every call), without the app:
 //   node render.cjs still OUT.png JOB.json    |   node render.cjs video OUT.mp4 JOB.json
-// JOB: { cells: [{ clip, style, w, h, name, t }], cols, names, scale, t, t0, t1, gain }.
+// JOB: { cells: [{ clip, style, w, h, name, t, off }], cols, names, scale, t, t0, t1, gain }.
 // JS is another folder of scripts, such as an older version's, and DATA has rec/ and wav/.
 const { chromium } = require('playwright');
 const fs = require('fs'), os = require('os'), { spawnSync } = require('child_process');
@@ -21,7 +21,7 @@ async function open(b, cells) {
 }
 const shot = (p, cells, t, scale) => p.evaluate(([cells, t, scale]) => cells.map((c, i) => {
   const L = window.oversampleLineDrawing, el = document.getElementById('c' + i);
-  const s = performance.now(), cv = L.picture(el, c.t ?? t, c.style, scale), o = document.createElement('canvas'); o.width = cv.width; o.height = cv.height; const g = o.getContext('2d'); g.fillStyle = '#101010'; g.fillRect(0, 0, o.width, o.height); g.drawImage(cv, 0, 0); g.getImageData(0, 0, 1, 1);
+  const s = performance.now(), cv = L.picture(el, c.t ?? t, c.style, scale, c.off), o = document.createElement('canvas'); o.width = cv.width; o.height = cv.height; const g = o.getContext('2d'); g.fillStyle = '#101010'; g.fillRect(0, 0, o.width, o.height); g.drawImage(cv, 0, 0); g.getImageData(0, 0, 1, 1);
   return [o.toDataURL('image/png'), performance.now() - s];
 }), [cells, t, scale]);
 (async () => {

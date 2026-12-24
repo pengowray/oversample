@@ -334,7 +334,7 @@ test.describe("a save that takes minutes, in the apps", () => {
   async function stops(page: Page) {
     await page.evaluate(() => {
       const w = window as any;
-      w.__saveEnds = new Promise((r) => { w.__endSave = r; });
+      w.__saveEnds = new Promise((r, fail) => { w.__endSave = r; w.__failSave = fail; });
     });
     await page.keyboard.press("r");
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
@@ -557,13 +557,13 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
   });
 
-  test("Analyse is off while a recording runs and until it is saved", async ({ page }) => {
+  for (const to of ["To memory", "To file"] as const) test(`Analyse is off while a recording runs and until it is saved (${to})`, async ({ page }) => {
     await opensApp(page);
     await page.locator(".toolbar-sidebar-tab-right").click();
     const tabs = page.locator(".sidebar-tab-dropdown").last();
     await tabs.click();
     await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
-    await records(page, "To file");
+    await records(page, to);
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText("Birds and bats", { exact: true }).click();
     const run = page.locator(".detection-primary-btn");
@@ -576,8 +576,8 @@ test.describe("a save that takes minutes, in the apps", () => {
     await stops(page);
     await isOff("This recording is still being saved.");
     await saveEnds(page);
-    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
-    await expect(run).not.toHaveAttribute("aria-disabled", "true");
+    await expect(run).not.toHaveAttribute("aria-disabled", "true", { timeout: 10_000 });
+    expect((await snap(page)).duration).toBeCloseTo(1, 2);
   });
 
   test("a classifier that runs by itself waits until the recording is saved", async ({ page }) => {
@@ -655,7 +655,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect(tab).not.toContainText("Emerald-chinned");
   });
 
-  test("a \"To memory\" recording is analysed again when the app has all of its sound", async ({ page }) => {
+  test("a \"To memory\" recording is analysed once, when the app has all of its sound", async ({ page }) => {
     const asked = await storeModels(page, { analyse: true, waitMs: 0, tones: [4000, 9000], classes: V3_CLASSES }, []);
     await page.addInitScript((models) => { (window as any).__models = models; }, { [V3_FILE]: V3_BYTES });
     await opensApp(page);
@@ -665,35 +665,37 @@ test.describe("a save that takes minutes, in the apps", () => {
     await records(page, "To memory");
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
-    // Over 3 s, so that the part has a window with results.
+    // Over 3 s, so that the part would have a window with results.
     await page.waitForTimeout(6000);
     await stops(page);
-    // Until the app has fetched the samples, the entry has those of the live view,
-    // and the classifier does not run by itself.
+    // Until the app has fetched the samples, the entry has those that reached the
+    // page during the recording. The classifier does not run on them, by itself
+    // or with a click.
+    const run = page.locator(".detection-primary-btn");
+    await expect(run).toHaveAttribute("title", "This recording is still being saved.");
+    await run.click({ force: true });
     await page.waitForTimeout(1000);
     expect(starts(asked)).toBe(0);
-    const run = page.locator(".detection-primary-btn");
-    await run.click();
-    await expect(page.locator(".cd-again-btn")).toBeVisible();
-    const ofPart = starts(asked);
     await saveEnds(page);
-    await expect(run).toBeVisible();
-    await expect.poll(() => starts(asked), { timeout: 15_000 }).toBeGreaterThan(ofPart);
+    await expect.poll(() => starts(asked), { timeout: 15_000 }).toBe(1);
+    await page.waitForTimeout(1000);
+    expect(starts(asked)).toBe(1);
+    expect(asked).not.toContain("cancel");
   });
 
-  test("Export is off until the recording is saved", async ({ page }) => {
+  for (const to of ["To memory", "To file"] as const) test(`Export is off until the recording is saved (${to})`, async ({ page }) => {
     await opensApp(page);
     await page.locator(".toolbar-sidebar-tab-right").click();
     await page.locator(".sidebar-tab-dropdown").last().click();
     await page.locator(".sidebar-tab-option", { hasText: /^Export$/ }).dispatchEvent("mousedown");
-    await records(page, "To file");
+    await records(page, to);
     const run = page.locator(".export-panel button", { hasText: /^Export .*\(\./ }).first();
     await expect(run).toHaveAttribute("title", "Stop recording first.");
     await stops(page);
     await expect(run).toHaveAttribute("title", "This recording is still being saved.");
     await saveEnds(page);
-    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
-    await expect(run).not.toHaveAttribute("aria-disabled", "true");
+    await expect(run).not.toHaveAttribute("aria-disabled", "true", { timeout: 10_000 });
+    expect((await snap(page)).duration).toBeCloseTo(1, 2);
   });
 
   test("a new live recording says that nothing is recorded yet", async ({ page }) => {
@@ -742,6 +744,125 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect(page.locator(".off-bubble.shown")).toHaveCount(0);
     await saveEnds(page);
     await expect(unsaved(page)).toHaveCount(1);
+  });
+
+  type Played = { playing: boolean; buffering: boolean; head: number; file: string | null; end: number | null };
+
+  /** Notes on every animation frame what playback does, until `playbackNoted`. */
+  const notesPlayback = (page: Page) =>
+    page.evaluate(() => {
+      const w = window as any;
+      w.__played = [] as Played[];
+      w.__noting = true;
+      const tick = () => {
+        if (!w.__noting) return;
+        const s = w.__oversample_test();
+        w.__played.push({
+          playing: s.isPlaying,
+          buffering: s.isBuffering,
+          head: s.playheadTime,
+          file: s.streamFile,
+          end: s.lastStream?.endSecs ?? null,
+        });
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  const playbackNoted = (page: Page): Promise<Played[]> =>
+    page.evaluate(() => {
+      const w = window as any;
+      w.__noting = false;
+      return w.__played;
+    });
+  const buffering = async (page: Page) => ((await snap(page)) as Snap & { isBuffering: boolean }).isBuffering;
+  /** The recorded length, by the native side's count, in seconds. */
+  const recordedLength = (page: Page) => page.evaluate((rate) => (window as any).__wavFrames / rate, RATE);
+
+  /** Records "To memory" for `ms`, stops, and waits until the app asks for the
+   * samples, which it gets when `saveEnds`. */
+  async function stopsUnfetched(page: Page, ms: number) {
+    await page.evaluate(() => { (window as any).__exactWav = true; });
+    await records(page, "To memory");
+    await page.waitForTimeout(ms);
+    await stops(page);
+    await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
+  }
+
+  for (const [when, late] of [["while it plays", false], ["after it has played what the app had", true]] as const) {
+    test(`a "To memory" recording plays to its end when the app fetches it ${when}`, async ({ page }) => {
+      await opensApp(page);
+      await stopsUnfetched(page, 5000);
+      const length = await recordedLength(page);
+      expect(length).toBeGreaterThan(4);
+      await notesPlayback(page);
+      await page.keyboard.press("Space");
+      await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+      if (late) {
+        // It waits at the end of the sound that the app has.
+        await expect.poll(() => buffering(page), { timeout: 15_000 }).toBe(true);
+        await page.waitForTimeout(1000);
+        expect(await buffering(page)).toBe(true);
+      } else {
+        await page.waitForTimeout(1500);
+      }
+      expect((await snap(page)).isPlaying).toBe(true);
+      await saveEnds(page);
+      await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 20_000 }).toBe(false);
+      const played = (await playbackNoted(page)).filter((p) => p.playing);
+      const heads = played.map((p) => p.head);
+      expect(Math.max(...heads)).toBeGreaterThan(length - 0.3);
+      expect(played.at(-1)!.end).toBeCloseTo(length, 3);
+      // It played once, from the start: the position never moved back.
+      expect(heads[0]).toBeLessThan(0.5);
+      heads.forEach((h, i) => expect(h).toBeGreaterThanOrEqual(heads[Math.max(i - 1, 0)]));
+      expect((await snap(page)).duration).toBeCloseTo(length, 3);
+      expect(await buffering(page)).toBe(false);
+      await expect(unsaved(page)).toHaveCount(1);
+    });
+  }
+
+  test("playback that waits for the rest of a recording ends when the app can't fetch it", async ({ page }) => {
+    await opensApp(page);
+    await stopsUnfetched(page, 1000);
+    await page.keyboard.press("Space");
+    await expect.poll(() => buffering(page), { timeout: 15_000 }).toBe(true);
+    // HFR on or off starts the sound again, and there is none left to play.
+    await page.keyboard.press("h");
+    await page.waitForTimeout(500);
+    expect((await snap(page)).isPlaying).toBe(true);
+    await page.evaluate(() => { (window as any).__failSave("No answer"); });
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
+    expect(await buffering(page)).toBe(false);
+  });
+
+  test("a recording made after long listening plays from its own start before the app has fetched it", async ({ page }) => {
+    test.setTimeout(90_000);
+    await opensApp(page);
+    await recordsFromListening(page, 14, "To memory");
+    // The live buffer has dropped its oldest sound. On a busy computer that
+    // takes longer than the 14 s.
+    await expect.poll(async () => (await liveSnap(page)).liveRingBase, { timeout: 30_000 }).toBeGreaterThan(0);
+    await recordsNow(page);
+    await page.waitForTimeout(3000);
+    await stops(page);
+    await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
+    const { origin, length } = await savedPlace(page);
+    expect(origin).toBeGreaterThan(1);
+    await page.getByTitle("Play start position").first().click();
+    await page.getByRole("button", { name: /^All . Play from start$/ }).click();
+    await notesPlayback(page);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+    await page.waitForTimeout(1000);
+    const before = await page.evaluate(() => (window as any).__played.filter((p: Played) => p.playing));
+    await saveEnds(page);
+    await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 20_000 }).toBe(false);
+    // Until the save ends, times are those of the live view.
+    expect(before[0].head).toBeGreaterThanOrEqual(origin - 0.01);
+    expect(before[0].head).toBeLessThan(origin + 0.5);
+    const after = (await playbackNoted(page)).filter((p) => p.playing).slice(before.length);
+    const inRecording = after.filter((p) => p.head <= length).map((p) => p.head);
+    expect(Math.max(...inRecording)).toBeGreaterThan(length - 0.3);
   });
 
   test("a recording that can't be saved says why, and the next one records", async ({ page }) => {
@@ -1070,7 +1191,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     sameTimes(await regionsOf(page), [[earlier.timeStart, earlier.timeEnd]]);
   });
 
-  test("a recording played while it is saved stops when the save ends, and the view is fitted to it", async ({ page }) => {
+  test("a recording played while it is saved goes on when the save ends, and the view is fitted to it", async ({ page }) => {
     await opensApp(page);
     await page.evaluate(() => { (window as any).__exactWav = true; });
     await page.getByTitle("Record settings").first().click();
@@ -1092,18 +1213,25 @@ test.describe("a save that takes minutes, in the apps", () => {
     expect(kept.liveViewShown).toBe(true);
     const origin = await page.evaluate((rate) => (window as any).__firstFrame / rate, RATE);
     expect(kept.scrollOffset).toBeGreaterThan(origin + 0.5);
+    await notesPlayback(page);
     await page.keyboard.press("Space");
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
     await saveEnds(page);
     await expect(unsaved(page)).toHaveCount(1, { timeout: 10_000 });
-    await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
-    const fitted = await liveSnap(page);
-    expect(fitted.liveViewShown).toBe(false);
-    expect(fitted.scrollOffset).toBe(0);
-    // Longer than what was left to play.
-    await page.waitForTimeout(4000);
+    const { length } = await savedPlace(page);
+    await expect.poll(async () => (await liveSnap(page)).visibleTime).toBeCloseTo(length, 1);
+    expect((await liveSnap(page)).liveViewShown).toBe(false);
+    // The same sound plays on, to the end of the recording. The view follows it,
+    // and shows the whole recording again at the end.
+    expect((await snap(page)).isPlaying).toBe(true);
+    await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 20_000 }).toBe(false);
+    const heads = (await playbackNoted(page)).filter((p) => p.playing).map((p) => p.head);
+    expect(heads.at(-1)!).toBeGreaterThan(length - 0.3);
+    expect(heads.at(-1)!).toBeLessThanOrEqual(length);
+    const moved = heads.findIndex((h, i) => i > 0 && h < heads[i - 1]);
+    expect(heads[moved - 1] - heads[moved]).toBeGreaterThan(origin - 0.5);
+    expect(heads[moved - 1] - heads[moved]).toBeLessThan(origin + 0.1);
     expect((await liveSnap(page)).scrollOffset).toBe(0);
-    expect((await snap(page)).isPlaying).toBe(false);
   });
 });
 

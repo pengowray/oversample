@@ -15,7 +15,7 @@ use crate::dsp::filters::BandMode;
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::dsp::resonators::{ResonatorAlphaMode, ResonatorHybridMode, ResonatorLayout};
 use crate::focus_stack::FocusRange;
-use crate::pip::LineStyle;
+use crate::pip::{LinePartsOff, LineStyle};
 use crate::setting_table::{SettingValue, Snapshot, Value};
 use crate::state::*;
 use crate::types::FlowColorScheme;
@@ -53,6 +53,7 @@ pub fn format_defaults() -> Snapshot {
     d.is("view.pip.formants", false);
     d.is("view.pip.drawing", false);
     d.is("view.pip.drawing_style", LineStyle::Rings);
+    d.is("view.pip.drawing_off", LinePartsOff::default());
     d.is("view.pip.call_on_pulse", false);
     d.is("view.wave.gain_db", 0.0_f64);
     d.is("view.wave.gain_auto", false);
@@ -62,12 +63,14 @@ pub fn format_defaults() -> Snapshot {
     d.is("view.flow.color_gain", 3.0_f32);
     d.is("view.flow.contrast", 1.0_f32);
     d.is("view.flow.colors", FlowColorScheme::RedBlue);
-    d.is("view.chroma.colors", ChromaColormap::PitchClass);
+    d.is("view.chroma.colors", ChromaColormap::Name);
+    // Scenes from before this key had the notes of one name together.
+    d.is("view.chroma.layout", ChromaLayout::TwelveNotes);
     d.is("view.chroma.range", ChromaRange::Full);
-    d.is("view.chroma.source", ChromaSource::Resonators);
     d.is("view.chroma.gain_db", 0.0_f32);
     d.is("view.chroma.contrast", 1.0_f32);
     d.is("view.chroma.adapt", 0.0_f32);
+    d.is("view.chroma.overtones_db", 0.0_f32);
     d.is("view.chroma.floor_db", -80.0_f32);
     d.is("view.resonators.bandwidth_hz", 20.0_f32);
     d.is("view.resonators.bandwidth_auto", true);

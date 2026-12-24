@@ -103,6 +103,8 @@ pub enum Icon {
     Headphones,
     /// Three sliders side by side (a synthesizer's sound).
     Sliders,
+    /// Three keys of a piano: a synthesizer's sound.
+    Piano,
 }
 
 const STAR: &str =
@@ -213,6 +215,9 @@ impl Icon {
             Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>"#,
             Icon::Sliders => {
                 r#"<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>"#
+            }
+            Icon::Piano => {
+                r#"<rect x="2.5" y="5" width="19" height="14" rx="1.5"/><path d="M8.8 13v6M15.2 13v6"/><path d="M7 5h3.6v8H7zM13.4 5H17v8h-3.6z" fill="currentColor" stroke="none"/>"#
             }
             Icon::Headphones => {
                 r#"<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="5" height="7" rx="1.5"/><rect x="16" y="14" width="5" height="7" rx="1.5"/>"#
