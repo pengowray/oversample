@@ -44,7 +44,7 @@
   // How much of the 32 ms of sound around the time `mid` repeats, 0 to 1: the highest
   // peak of its autocorrelation after the first dip, for pitches of 95 Hz to 4 kHz
   // (a higher tone repeats at one of those, too). 1 for a clean tone or voice, 0.9
-  // with noise 10 dB under it, 0.5 with as much noise as tone, 0 for noise. What is
+  // with noise 10 dB under it, 0.5 with as much noise as tone, 0 for wide noise. What is
   // under 250 Hz counts for little: a rumble looks like a tone in so short a time,
   // and a voice repeats in its harmonics too.
   const LONG = 2048, REPEAT_S = 0.032, there = transform(LONG), back = transform(LONG), P2 = new Float32Array(LONG);
@@ -148,20 +148,23 @@
         this.wide[j] = near / BINS; this.peak[j] = pos((ti * this.rate) / FFT);
         this.done[j] = k;
       }
-      // Each of these takes as long as 4 frames.
-      for (let k = last - (last % 2); k >= Math.max(first, (t - DRAWN_S) / STEP) && left > 0; k -= 2) {
+      // And at most 40 of these a call, each as long as 4 frames. They don't wait for
+      // the frames: until a tone has its value its line is wrong.
+      let more = 40;
+      for (let k = last + (last % 2); k >= Math.max(first, (t - DRAWN_S) / STEP) && more; k -= 2) {
         const j = (k % FRAMES) / 2, mid = (k + 0.5) * STEP; if (this.cleanOf[j] === k || !this.has(mid - REPEAT_S / 2, mid + REPEAT_S / 2)) continue;
-        left -= 4; this.clean[j] = repeats(this, mid); this.cleanOf[j] = k;
+        more--; this.clean[j] = repeats(this, mid); this.cleanOf[j] = k;
       }
-      return left > 0;
+      return left > 0 && more > 0;
     }
     // All that pictures at t0 to t1 use is there and measured.
     whole(t0, t1 = t0) {
       const [first, last] = this.span(t0, t1);
       if (!this.has(first * STEP, last * STEP + 0.07)) return false;
       for (let k = first; k <= last; k++) if (this.done[k % FRAMES] !== k) return false;
-      // One picture goes back 1/3 s or less from its moment.
-      for (let k = 2 * Math.ceil(Math.max(first, (t0 - 1 / 3) / STEP) / 2); k <= last; k += 2) if (this.cleanOf[(k % FRAMES) / 2] !== k) return false;
+      // One picture goes back 1/3 s or less from its moment, and `cleanAt` to the
+      // frame before that.
+      for (let k = Math.max(2 * Math.ceil(first / 2), 2 * Math.floor(((t0 - 1 / 3) / STEP - 1) / 2)); k <= last + (last % 2); k += 2) if (this.cleanOf[(k % FRAMES) / 2] !== k) return false;
       return true;
     }
     // The levels at q * GRID_S. The first second has those at its end.
@@ -199,6 +202,10 @@
     loud(j) { const c = this.scale; return clamp((this.db[j] - c.low) / (c.top - c.low)); }
     fineAt(i) { const p = Math.floor(i / FINE_IN_PIECE); return i >= 0 && this.have[p % PIECES] === p ? this.fine[i % FINES] : -120; }
     fineLoud(i) { const c = this.scale; return clamp((this.fineAt(i) - c.el) / (c.et - c.el)); }
+    // The sample at time t against the loudness of its 2 ms, about -2 to 2 in noise.
+    // Like `fine`, it is of the change from sample to sample. The small numbers keep
+    // a time between two samples, or two pieces of 2 ms, on the same side.
+    grainAt(t) { const i = Math.floor(t * this.rate + 0.501), db = this.fineAt(Math.floor(t / FINE + 1e-6)); return db > -115 ? (this.at(i) - 0.95 * this.at(i - 1)) / 10 ** (db / 20) : 0; }
     level(k, b) { const c = this.scale; return clamp((this.spec[(k % FRAMES) * BINS + b] - c.sl) / (c.st - c.sl)); }
     // Pitch at frame k: it follows the loud parts and holds still in the quiet
     // ones after them.
@@ -213,7 +220,7 @@
       const x = Math.max(0, t / STEP - 0.5) / 2, i = Math.floor(x), half = FRAMES / 2, has = (i) => i >= 0 && this.cleanOf[i % half] === 2 * i;
       if (has(i) && has(i + 1)) return lerp(this.clean[i % half], this.clean[(i + 1) % half], x - i);
       for (let k = i + 1; k > i - 3; k--) if (has(k)) return this.clean[k % half];
-      return 0;
+      return null;
     }
     measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return this.done[k % FRAMES] === k; }
   }
@@ -265,6 +272,9 @@
   //   lows        share of each of the 4 octaves from 100 Hz
   //   throb       { depth, humps } of the regular beat in the loudness, 9 to 100 Hz
   //   teeth       12 to 60, by pitch
+  //   tidy(u), rough(u)  how clearly the sound there is a clean tone, and how
+  //               clearly noise, each 0 to 1. Both are 0 where it is quiet.
+  //               Along "frequency" each is one value for the whole line
   //   drops()     { at, pitch, size } of each sudden sound in one frequency
   //               band: many at once, where `clicks` has one
   const SLOTS = 160, BANDS = 12;
@@ -338,6 +348,22 @@
         for (let i = 0; i < SLOTS; i++) v[i] = Math.max(v[i], h * Math.exp(-(((i / SLOTS - S.peak[j]) / 0.04) ** 2)));
       }
       D.tone = look(v);
+    }
+
+    // How much of the sound at s repeats, and how loud it is.
+    const hear = (s) => {
+      const x = Math.max(0, s / STEP - 0.5), k = Math.floor(x), h = ok(k) ? S.loud(k % FRAMES) : 0, l = ok(k + 1) ? lerp(h, S.loud((k + 1) % FRAMES), x - k) : h;
+      const c = S.cleanAt(s);
+      return c === null ? [0, 0] : [c, smooth(clamp((l - 0.12) / 0.3))];
+    };
+    // As much tone as noise (0.5) is a little rough.
+    const tidy = ([c, l]) => l * smooth(clamp((c - 0.45) / 0.45)), rough = ([c, l]) => l * smooth(clamp((0.7 - c) / 0.55));
+    if (time) [D.tidy, D.rough] = [tidy, rough].map((f) => look(around((s) => f(hear(s)), 60)));
+    else {
+      // The mean over the span, of its loud parts most.
+      let c = 0, l = 0, w = 1e-6;
+      for (let i = 0; i < 12; i++) { const [x, h] = hear(t - (span * (i + 0.5)) / 12); c += h * x; l += h * h; w += h; }
+      [D.tidy, D.rough] = [tidy, rough].map((f) => { const x = f([c / w, l / w]); return () => x; });
     }
 
     // Clicks: 8 dB or more over the 16 ms before, and the highest for 8 ms on

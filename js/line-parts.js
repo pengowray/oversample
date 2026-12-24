@@ -62,7 +62,7 @@
       const fine = Math.round((k * STEP) / FINE) - PARTICLE.BEAT + 1;
       let partials = 0; for (let b = 2; b < BINS - 2; b++) if (S.level(k, b) > 0.4 && db(k, b) >= db(k, b - 1) && db(k, b) > db(k, b + 1) && S.level(k, b) > Math.min(S.level(k, b - 2), S.level(k, b + 2)) + 0.04) partials++;
       const beat = PARTICLE.beat((i) => S.fineLoud(fine + i));
-      f = { T: texturesAt(v, k * STEP), round: S.cleanAt((k + 0.5) * STEP), beat, loud: S.loud(k % FRAMES), wide: S.wide[k % FRAMES],
+      f = { T: texturesAt(v, k * STEP), round: S.cleanAt((k + 0.5) * STEP) || 0, beat, loud: S.loud(k % FRAMES), wide: S.wide[k % FRAMES],
         partials: clamp(Math.round(partials / 3), 2, 3), bars: beat.depth > 0.1 ? clamp(Math.round(beat.hz / 12), 2, 5) : 3 };
       at.set(k, f); return f;
     };
@@ -195,6 +195,39 @@
 
   // How high 1 of a mark's height is against the radius.
   const TALL = 0.62;
+
+  // ---- tone and noise ---------------------------------------------------
+  // A clean tone is one smooth line. In noise the line is faint and has dust
+  // around it. Both are drawn in LEVELS strengths, the faintest first: a list with
+  // a path for each strength that is used, and gaps for the others.
+  const LEVELS = 6, pathOf = (list, k) => (list[k] ||= new Path2D());
+  // A line through points [x, y, how strong]. It is broken where there is `null`.
+  function faded(points) {
+    const out = []; let was = -1;
+    points.forEach((q, i) => {
+      if (!q) { was = -1; return; }
+      const [x, y, much] = q, k = Math.min(LEVELS - 1, Math.floor(clamp(much) * LEVELS));
+      const p = pathOf(out, k);
+      if (k !== was) { const o = points[i - 1]; if (was >= 0 && o) p.moveTo(o[0], o[1]); else p.moveTo(x, y); }
+      p.lineTo(x, y); was = k;
+    });
+    return out;
+  }
+  const strokeFaded = (g, paths, rgb, alpha, path = (p) => p) => paths.forEach((p, k) => { g.strokeStyle = css(rgb, (alpha * (k + 1)) / LEVELS); g.stroke(path(p)); });
+  // A grain of dust: a dot at x, y, `long` along x. Below half a level there is none.
+  const grain = (paths, much, [x, y], [x1, y1]) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k >= 0) { const p = pathOf(paths, k); p.moveTo(x, y); p.lineTo(x1, y1); } };
+  const drawDust = (g, paths, rgb, alpha, width, path) => { g.setLineDash([]); g.lineWidth = width; strokeFaded(g, paths, rgb, alpha, path); };
+  // The values around a circle without their changes that are shorter than `wide` values.
+  function softened(v, wide) {
+    const n = v.length, h = wide >> 1; let a = v;
+    for (let pass = 0; pass < 2; pass++) {
+      const b = new Float32Array(n); let sum = 0; for (let k = -h; k <= h; k++) sum += a[(k + n) % n];
+      for (let i = 0; i < n; i++) { b[i] = sum / (2 * h + 1); sum += a[(i + h + 1) % n] - a[(i - h + n) % n]; }
+      a = b;
+    }
+    return a;
+  }
+
   // The textures around the ring, in SLOT_T places: each at its own time, over
   // the frequencies by how loud they are then.
   const SLOT_T = 48;
@@ -216,5 +249,5 @@
 
   window.oversampleLineParts = { css, dash, twice, GROUND, onGround, STROKES, strokeKind, drawStrokes, particlesAt,
     gone, drawParticles, ofATime, dropPaths, drawDrops, markPaths, drawMarks, aroundRing,
-    dropsAround, TALL, SLOT_T, texturesAround, overtones };
+    dropsAround, faded, strokeFaded, grain, drawDust, softened, TALL, SLOT_T, texturesAround, overtones };
 })();

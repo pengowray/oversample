@@ -7,8 +7,8 @@
   const { NOISE, PULSES, STACK, START, TEX_BANDS, details, halfOf, keep, moved, past, shows,
     strokesIn, styleAt, texturesDrawn } = window.oversampleLineMoment;
   const { GROUND, SLOT_T, STROKES, TALL, aroundRing, css, dash, drawDrops, drawMarks,
-    drawParticles, drawStrokes, dropPaths, dropsAround, gone, markPaths, ofATime, onGround,
-    overtones, particlesAt, strokeKind, texturesAround, twice } = window.oversampleLineParts;
+    drawParticles, drawStrokes, drawDust, dropPaths, dropsAround, faded, gone, grain, markPaths, ofATime, onGround,
+    overtones, particlesAt, softened, strokeFaded, strokeKind, texturesAround, twice } = window.oversampleLineParts;
 
   // The lines of one ring, as paths of radius about 1, its dots and its marks.
   // The textures change the line where they are heard: noise makes it follow the
@@ -18,21 +18,75 @@
   function ringPaths(v, st, t, points) {
     const D = details(v, t, "time"), w = wave(v.sound, t), T = texturesAround(v, t), out = [];
     const over = overtones(D), starts = new Path2D(), xy = (u, r) => { const q = TAU * u + Math.PI / 2; return [Math.cos(q) * r, Math.sin(q) * r]; };
+    // Tone or noise: a smooth line, or a faint one in dust.
+    const lines = shows(v, 'tone') ? [] : null;
     for (let s = 0; s < st.strands; s++) {
-      const p = new Path2D(); let on = false;
+      const p = new Path2D(), line = lines && smoothed(st, s, D, T, w, points), list = []; let on = false;
       for (let i = 0; i <= points; i++) {
-        const u = i / points, r = 1 + 0.42 * st.f(u, s, D) + 0.22 * (st.wave + 1.2 * smooth(T(NOISE, u))) * D.loud * w(u);
+        const u = i / points, r = line ? line[i % points] : 1 + 0.42 * st.f(u, s, D) + 0.22 * (st.wave + 1.2 * smooth(T(NOISE, u))) * D.loud * w(u);
         const pause = T(PULSES, u) > 0.45 && D.grain(u) < -0.05;
-        if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](...xy(u, r)); on = true; }
+        if (line) list.push(pause ? null : [...xy(u, r), 1 - 0.7 * D.rough(u)]);
+        else if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](...xy(u, r)); on = true; }
         if (s) continue;
         if (T(STACK, u) > 0.35) for (const o of over) { o.path.moveTo(...xy((i - 0.6) / points, r + 0.5 * o.up)); o.path.lineTo(...xy((i + 0.6) / points, r + 0.5 * o.up)); }
       }
-      out.push(p);
+      out.push(line ? faded(list) : p);
+      if (line) lines.push(line);
     }
+    if (lines) out.dust = dustAround(v, D, lines, t, xy);
     for (let i = 0; i < SLOT_T; i++) { const x = T(START, i / SLOT_T); if (x > 0.5 && x >= T(START, (i - 1) / SLOT_T) && x > T(START, (i + 1) / SLOT_T)) { starts.moveTo(...xy(i / SLOT_T, 1 - 0.16 * x)); starts.lineTo(...xy(i / SLOT_T, 1 + 0.3 * x)); out.starts = starts; } }
     out.overtones = over;
     out.drops = dropPaths(st, D, dropsAround(st));
     out.marks = markPaths(st, D, aroundRing(TALL), TALL / TAU);
+    return out;
+  }
+
+  // The radius of a ring's line at each of its points. Where the sound is a clean
+  // tone, the bends shorter than SOFT_U of the way around are small.
+  const SOFT_U = 0.09;
+  function smoothed(st, s, D, T, w, points) {
+    const r = Float32Array.from({ length: points }, (_, i) => { const u = i / points; return 1 + 0.42 * st.f(u, s, D) + 0.22 * (st.wave + 1.2 * smooth(T(NOISE, u))) * D.loud * (1 - 0.85 * D.tidy(u)) * w(u); });
+    const soft = softened(r, Math.round(SOFT_U * points));
+    return r.map((x, i) => lerp(x, soft[i], 0.8 * D.tidy(i / points)));
+  }
+  // The dust of a ring where the sound is noise: GRAINS samples of the sound (half
+  // of them in the older rings), each at its own time and as far from the line as
+  // `grainAt` says. A ring of several strands has each grain once.
+  const GRAINS = 1440, SPREAD = 0.14;
+  function dustAround(v, D, lines, t, xy) {
+    const out = [], points = lines[0].length;
+    for (let i = 0; i < GRAINS; i += points < 600 ? 2 : 1) {
+      const u = i / GRAINS, much = D.rough(u), back = frac(3 * t - u); if (much < 0.05) continue;
+      const far = v.sound.grainAt(t - back / 3), r = lines[(i >> 1) % lines.length][Math.floor(u * points)] + (SPREAD * lerp(0.5, 1, much) * far) / (1 + 0.25 * Math.abs(far));
+      grain(out, much * clamp((1 - back) / 0.1), xy(u, r), xy(u + 0.0034, r));
+    }
+    return out;
+  }
+  // The dust of a line of Traces: a grain for each frequency of each spectrum in
+  // the 1/9 s before it, over the line where the sound was louder than its mean in
+  // that time, and under it where it was quieter. What the frequencies around it do
+  // too is left out: a voice that gets louder is not noise.
+  function dustAlong(S, D, line, t) {
+    const out = [], much = D.rough(0), rows = [], mean = new Float32Array(BINS); let sum = 1e-6;
+    if (much < 0.05) return out;
+    for (let k = Math.floor(t / STEP); k > 0 && t - k * STEP < 1 / 9; k--) {
+      const age = t - k * STEP, w = smooth(clamp(age / 0.03)) * smooth(clamp((1 / 9 - age) / 0.04));
+      if (w > 0 && S.done[k % FRAMES] === k) { rows.push([k, w]); sum += w; for (let b = 0; b < BINS; b++) mean[b] += w * S.level(k, b); }
+    }
+    for (let b = 0; b < BINS; b++) mean[b] /= sum;
+    for (const [k, w] of rows) {
+      const d = mean.map((m, b) => S.level(k, b) - m);
+      // Low frequencies have the same value at several places: one grain for all.
+      for (let b = 6, to; b < BINS - 6; b = to) {
+        for (to = b + 1; to < BINS - 6 && d[to] === d[b]; to++);
+        const loud = much * w * smooth(clamp((mean[b] - 0.12) / 0.35)); if (loud < 0.05) continue;
+        // Within its places it is nearer the side that is louder.
+        const u = ((b + to - 1) / 2 + (to - b) * clamp(2 * (d[to] - d[b - 1]), -0.5, 0.5)) / (BINS - 1), at = line[Math.round(u * (line.length - 1))]; if (!at) continue;
+        let around = 0; for (let i = -6; i <= 6; i++) around += d[b + i] / 13;
+        const y = at[1] - 1.2 * (d[b] - around);
+        grain(out, loud, [u, y], [u + 0.0026, y]);
+      }
+    }
     return out;
   }
 
@@ -51,7 +105,8 @@
     const R = least * part * (1 + SWELL * swell), m0 = Math.floor(t * 3), KEEP = shows(v, 'older') ? 9 : 0;
     const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => twice(st.split, (sx, sy, faint) => {
       g.save(); g.translate(X + (dx * 0.9 + sx) * R, Y - (dy * 0.9 + sy) * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
-      paths.forEach((p, s) => { g.strokeStyle = css(st.rgb, faint * alpha * (s ? 0.75 : 1)); g.stroke(p); });
+      paths.forEach((p, s) => { const a = faint * alpha * (s ? 0.75 : 1); if (Array.isArray(p)) strokeFaded(g, p, st.rgb, a); else { g.strokeStyle = css(st.rgb, a); g.stroke(p); } });
+      if (dots && paths.dust) drawDust(g, paths.dust, st.rgb, faint * alpha, (0.6 + 0.5 * z) / r);
       if (dots) for (const o of paths.overtones) { g.lineWidth = z / r; g.strokeStyle = css(st.rgb, (0.25 + 0.6 * o.much) * faint * alpha); g.stroke(o.path); }
       if (dots && paths.starts) { g.lineWidth = (1.6 * z) / r; g.strokeStyle = css(st.light, faint * alpha); g.stroke(paths.starts); }
       if (dots) drawDrops(g, st, paths.drops, faint * alpha, z / r);
@@ -107,18 +162,23 @@
         const st = live ? styleAt(v, t) || PLAIN : past(v, tk);
         if (!st || !S.measured(tk)) continue;
         const D = details(v, tk, "frequency"), w = wave(S, tk), T = texturesDrawn(v, tk), row = Math.floor(tk / STEP), points = live ? 360 : 220, lines = [];
+        // In `both` the rings show tone or noise.
+        const clean = !plain && shows(v, 'tone'), calm = clean ? 1 - 0.85 * D.tidy(0) : 1;
         // Pulses break the line, into shorter pieces the faster they are.
         const cuts = clamp(3 * D.throb.humps, 24, 90), over = [];
         for (let s = 0; s < (plain ? 1 : Math.min(st.strands, 4)); s++) {
-          const p = new Path2D(), fill = s ? null : new Path2D(); let on = false;
+          const p = new Path2D(), fill = s ? null : new Path2D(), list = []; let on = false;
           for (let i = 0; i <= points; i++) {
             const u = i / points, b = u * (BINS - 1), bi = Math.floor(b), sp = lerp(S.level(row, bi), S.level(row, Math.min(BINS - 1, bi + 1)), b - bi), fade = smooth(clamp(Math.min(u, 1 - u) / 0.06));
-            const y = -fade * (sp ** 1.6 * lerp(0.35, 1, D.loud) + (plain ? 0 : 0.34 * st.f(u, s, D) * lerp(0.35, 1, sp)) + (0.1 * st.wave + 0.22 * T(NOISE, u) * sp) * D.loud * w(u));
-            if (sp > 0.25 && T(PULSES, u) > 0.45 && frac(u * cuts) < 0.4) on = false; else { p[on ? "lineTo" : "moveTo"](u, y); on = true; }
+            const y = -fade * (sp ** 1.6 * lerp(0.35, 1, D.loud) + (plain ? 0 : 0.34 * st.f(u, s, D) * lerp(0.35, 1, sp) * calm) + (0.1 * st.wave + 0.22 * T(NOISE, u) * sp) * D.loud * calm * w(u));
+            const pause = sp > 0.25 && T(PULSES, u) > 0.45 && frac(u * cuts) < 0.4;
+            if (clean) list.push(pause ? null : [u, y, 1 - 0.7 * D.rough(0) * smooth(clamp((sp - 0.15) / 0.3))]);
+            if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](u, y); on = true; }
             if (!s) { fill.lineTo(u, y); if (sp > 0.25 && T(STACK, u) > 0.4) over.push([u, y]); }
           }
           if (fill) { fill.lineTo(1, 1); fill.lineTo(0, 1); }
-          lines.push({ p, fill });
+          lines.push({ p: clean ? faded(list) : p, fill });
+          if (clean && !s) lines.dust = dustAlong(S, D, list, tk);
         }
         // A stack of harmonics: more lines over this one.
         lines.overtones = overtones(D);
@@ -141,8 +201,10 @@
         if (s > (back < 6 ? 3 : back < 14 ? 2 : 1)) return;
         // The fill hides the older lines behind this one.
         if (line.fill) { g.save(); g.beginPath(); g.rect(x0, 0, wide, y0 + step * 1.2); g.clip(); g.fillStyle = GROUND; g.fill(place(line.fill)); g.restore(); }
-        g.strokeStyle = css(c.st.rgb, (1 - depth) ** 0.9 * (s ? 0.6 : 1)); g.stroke(place(line.p));
+        const a = (1 - depth) ** 0.9 * (s ? 0.6 : 1);
+        if (Array.isArray(line.p)) strokeFaded(g, line.p, c.st.rgb, a, place); else { g.strokeStyle = css(c.st.rgb, a); g.stroke(place(line.p)); }
       });
+      if (c.lines.dust && back < 14) drawDust(g, c.lines.dust, c.st.rgb, clamp((14 - back) / 5) * (1 - depth) ** 1.2, 0.6 + 0.5 * z, place);
       if (back < 10) {
         g.setLineDash([]);
         g.lineWidth = 0.9 * z;

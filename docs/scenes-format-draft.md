@@ -414,8 +414,12 @@ Example: the spectrogram with the waveform below it and two boxes over it.
   box draws.
 - `line_drawing_hidden` is a list of the parts that the box's Show menu has
   turned off, in all styles: `rising`, `falling`, `level`, `clicks`,
-  `older_lines`, `shapes`, `textures`, `note_lines`, `particles`,
-  `rain_dots`, `split_rings`, `slow_beats`. The default is an empty list.
+  `older_lines`, `shapes`, `textures`, `tone_or_noise`, `note_lines`,
+  `particles`, `rain_dots`, `split_rings`, `slow_beats`. The default is
+  `[tone_or_noise]`: the key is in scenes since v0.5.603, and this part is newer,
+  so a scene without the key looks as it did when it was saved. A scene with every
+  part has an empty list. `double_image` is the word of v0.5.603 for
+  `split_rings`.
 - The Latent space box needs BirdNET, and the Line drawing box needs BirdNET+
   V3.0 (section 7).
 

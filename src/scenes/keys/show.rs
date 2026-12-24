@@ -240,6 +240,7 @@ fn line_drawing_hidden() -> Field {
         (LinePart::Older, "older_lines"),
         (LinePart::Shapes, "shapes"),
         (LinePart::Textures, "textures"),
+        (LinePart::ToneOrNoise, "tone_or_noise"),
         (LinePart::NoteLines, "note_lines"),
         (LinePart::Particles, "particles"),
         (LinePart::RainDots, "rain_dots"),

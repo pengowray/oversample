@@ -410,6 +410,33 @@ the particles. In the 9 s recordings used for the particles, the canary has a
 beat over 0.3 in 15% of the time, music 6%, speech 5%, nightjar and bullfrog
 4%; rain, the typewriter and the otter have none.
 
+### Tone or noise
+
+A clear tone has a smooth line. Noise has a faint line with fine dots around it.
+`repeats` in `js/line-sound.js` measures how much of 32 ms of sound repeats: the
+highest peak of its autocorrelation, for pitches of 95 Hz to 4 kHz, with little
+weight under 250 Hz. A tone or a voice of 110 Hz has 0.98 to 1, noise 10 dB under
+a tone 0.92, as much noise as tone 0.54, and white noise and rain 0. Noise in a
+band about 1 kHz wide has 0.7 to 0.8, so it is drawn as a tone, and a tone that
+slides faster than about 100 kHz a second (8 to 3 kHz in 30 ms) has 0.2, so it is
+drawn as noise. The medians of the loud parts of the recordings used for the particles are: canary and otter
+0.87, bullfrog and music 0.57, speech 0.40, nightjar 0.39, typewriter 0.15.
+
+The dots come from the sound. Around a ring each is one sample, at its own time.
+How far it is from the line is its change from the sample before, against the
+loudness of its 2 ms, so loud and quiet noise have dots equally far out. In Traces each is one
+frequency of one spectrum in the 1/9 s before the line, as far over or under it
+as that frequency was louder or quieter than its mean, without what the
+frequencies around it do too. Where the sound is quiet the line is as it was.
+In Rings + Traces only the rings have this: a place on a ring is a time, and tone
+or noise is one value for each time. Strokes and Scope are without it: noise is
+dots in Strokes, and in Scope a tone is a circle and noise a knot.
+
+Three ways to draw it were tested blind, with pictures of a clean and a noisy
+moment of 7 recordings: one line that comes apart into strands (6 of 7 told
+apart), hairs on the line (6 of 7), and this one (7 of 7; 6 of 7 in Traces). A
+picture takes up to 3 ms longer to draw, on top of 4 to 12 ms.
+
 ### The Show menu
 
 Each part of a drawing can be turned off (`LinePart` in `src/pip/mod.rs`,
