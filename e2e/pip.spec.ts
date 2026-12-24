@@ -590,7 +590,7 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
   const at = await inside();
   await page.mouse.move(at.x + at.width - 3, at.y + 3);
   await page.mouse.down();
-  await page.mouse.move(at.x + at.width + 157, at.y - 20, { steps: 5 });
+  await page.mouse.move(at.x + at.width + 237, at.y - 20, { steps: 5 });
   await page.mouse.up();
   await expect(drawing.getByRole("button", { name: "Traces", exact: true })).toBeVisible();
   await expect(list).toBeHidden();
@@ -599,19 +599,79 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
   expect(wide.width).toBeGreaterThan(at.width + 100);
   await page.screenshot({ path: "test-results/pip-drawing-wide.png" });
 
-  // In a phone's strip it is 160 px wide or so: a list, and a shorter name.
+  // In a phone's strip it is 160 px wide or so: a list, and no name.
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(page.locator(".pip-layer")).toHaveClass(/strip/);
   await expect(list).toBeVisible();
   await expect(list).toHaveValue("traces");
-  await expect(drawing.locator(".pip-name-short")).toBeVisible();
-  await expect(drawing.locator(".pip-name-more")).toBeHidden();
+  await expect(drawing.locator(".pip-name")).toBeHidden();
+  expect((await list.boundingBox())!.width).toBeGreaterThan(80);
   await inside();
   await pickStyle(page, "Scope");
   await drawing.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/pip-drawing-strip.png" });
   await drawing.getByRole("button", { name: "Close Line drawing" }).click();
   await expect(drawing).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("the Show menu turns parts of the line drawing on and off", async ({ page }) => {
+  const errors = await open(page);
+  const drawing = box(page, "drawing");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await toggle(page, "drawing");
+  const show = drawing.locator(".line-parts-button"), menu = page.locator(".line-parts-menu");
+  const parts = () => menu.getByRole("menuitemcheckbox");
+  const part = (key: string) => menu.locator(`[data-part=${key}] button`);
+  await expect(show).toHaveText("Show");
+  await show.click();
+  await expect(parts()).toHaveCount(8);
+  await expect(part("particles")).toContainText(/rising\s*falling\s*level\s*click/);
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: "test-results/pip-drawing-parts.png" });
+  // It stays open and in its place, says how many are on, and has a button for all.
+  const place = await menu.boundingBox();
+  await expect(menu.getByRole("menuitem", { name: "Show all" })).toBeDisabled();
+  await part("particles").click();
+  await part("beats").click();
+  await expect(part("particles")).toHaveAttribute("aria-checked", "false");
+  await expect(part("older")).toHaveAttribute("aria-checked", "true");
+  await expect(show).toHaveText("Show6/8");
+  expect(await menu.boundingBox()).toEqual(place);
+
+  // Kept, for all styles. Strokes has its own parts: 6, one of them off.
+  await open(page);
+  await expect(show).toHaveText("Show6/8");
+  await pickStyle(page, "Strokes");
+  await expect(show).toHaveText("Show5/6");
+  await show.click();
+  await expect(parts()).toHaveCount(6);
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: "test-results/pip-drawing-parts-strokes.png" });
+  await menu.getByRole("menuitem", { name: "Show all" }).click();
+  await expect(show).toHaveText("Show");
+  await expect(part("particles")).toHaveAttribute("aria-checked", "true");
+
+  // A press on the box's title bar closes it, and so does Escape.
+  await drawing.locator(".pip-name").click();
+  await expect(menu).toHaveCount(0);
+  await show.click();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+
+  // On a phone the strip has the button too, and the menu fits the screen.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(page.locator(".pip-layer")).toHaveClass(/strip/);
+  await drawing.scrollIntoViewIfNeeded();
+  await show.click();
+  await expect(menu).toBeVisible();
+  await page.waitForTimeout(150);
+  const at = (await menu.boundingBox())!;
+  expect(at.x).toBeGreaterThanOrEqual(0);
+  expect(at.x + at.width).toBeLessThanOrEqual(375);
+  expect(at.y + at.height).toBeLessThanOrEqual(812);
+  await page.screenshot({ path: "test-results/pip-drawing-parts-phone.png" });
   expect(errors).toEqual([]);
 });
 

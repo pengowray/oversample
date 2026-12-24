@@ -578,7 +578,16 @@ test("the line drawing box is in the video when BirdNET+ V3.0 is on the device",
   await load(page, "tones.wav", tones);
   await openMp4Options(page);
   const r = await boxInVideo(page, "drawing");
+  // Without the parts that the box's Show menu has turned off.
+  await page.locator(".line-parts-button").click();
+  await page.locator(".line-parts-menu [data-part=particles] button").click();
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => {
+    const L = (window as any).oversampleLineDrawing, picture = L.picture;
+    L.picture = (...a: unknown[]) => { (window as any).partsOff = a[4]; return picture(...a); };
+  });
   const mp4 = await exportMp4(page);
+  expect(await page.evaluate(() => (window as any).partsOff)).toBe("particles");
   await expect(page.locator(".export-panel")).not.toContainText("Line drawing");
   const [first, still, second] = [2, 2.4, 6].map((t) => new Picture(mp4, t));
   first.save("video-drawing-0");

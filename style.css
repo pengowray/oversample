@@ -15470,7 +15470,7 @@ body.hfr-nudge-on .hfr-switch {
     display: flex;
     gap: 6px;
 }
-@container (max-width: 445px) {
+@container (max-width: 525px) {
     .pip-styles {
         display: none;
     }
@@ -15486,6 +15486,83 @@ body.hfr-nudge-on .hfr-switch {
         padding: 0 18px 0 5px;
         text-overflow: ellipsis;
     }
+}
+/* The Show menu of Line drawing: a switch for each part of the drawing. */
+.line-parts {
+    flex: none;
+}
+.line-parts-button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-variant-numeric: tabular-nums;
+}
+.line-parts-count {
+    color: #6da;
+}
+.line-parts-icon {
+    display: none;
+}
+.line-parts-icon svg {
+    display: block;
+    width: 14px;
+    height: 14px;
+}
+@container (max-width: 235px) {
+    .line-parts-word,
+    .line-parts .menu-button-caret {
+        display: none;
+    }
+    .line-parts-icon {
+        display: block;
+    }
+    .line-parts-button {
+        gap: 3px;
+        padding: 0 4px;
+    }
+}
+/* One of several boxes in a phone's strip: the space of the box's name is for
+   the style's. */
+@container (max-width: 180px) {
+    .pip-name:has(.pip-name-short) {
+        display: none;
+    }
+}
+.line-parts-menu {
+    width: min(300px, calc(100vw - 16px));
+}
+.line-part .overlay-row-switch {
+    justify-content: flex-start;
+}
+.line-part .overlay-row-text {
+    flex: 1;
+}
+.line-part-mark {
+    flex: none;
+    width: 26px;
+    height: 16px;
+}
+.line-part:not(.on) .line-part-mark {
+    opacity: 0.4;
+}
+.line-parts-all {
+    color: #ccc;
+}
+.line-parts-all:disabled {
+    background: none;
+    color: #666;
+    cursor: default;
+}
+.line-part-colour {
+    margin-right: 8px;
+    white-space: nowrap;
+}
+.line-part-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: 50%;
 }
 /* Clear of the corner's grip. */
 .pip-box.grip-top.grip-left .pip-head {

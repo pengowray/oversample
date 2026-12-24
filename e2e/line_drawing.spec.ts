@@ -278,28 +278,61 @@ test("the earlier layers add strokes and textures to every style but Scope", asy
   expect(out).toEqual(STYLES.map((style) => ({ style, strokes: style !== "scope", textures: style !== "scope" })));
 });
 
-test("Strokes has a key of its colours under the drawing where there is room", async ({ page }) => {
+test("each part of a drawing can be turned off", async ({ page }) => {
+  await open(page);
+  // As `LinePart::is_in` in src/pip/mod.rs.
+  const parts = {
+    "rings-traces": ["older", "uncommon", "textures", "strokes", "particles", "drops", "separate"],
+    rings: ["older", "uncommon", "textures", "particles", "drops", "separate"],
+    traces: ["older", "uncommon", "textures", "strokes", "particles", "drops"],
+    strokes: ["up", "down", "level", "click", "textures", "particles"],
+    scope: ["older", "uncommon", "drops", "separate"],
+  };
+  const out = await page.evaluate((parts) => {
+    const { Box, lit, unlike } = window as any;
+    const L = (window as any).oversampleLineDrawing;
+    return Object.entries(parts).map(([style, names]) => {
+      // In the first moment there is rain, in the second separate calls.
+      const moments = [4.3, 14.3].map((t) => {
+        const box = new Box(style), all = box.video(t);
+        return { all, without: (off: string) => { L.picture(box.el, t, style, 1, off); return box.pixels(); } };
+      });
+      return {
+        style,
+        // Those that change nothing.
+        same: names.filter((part) => moments.every(({ all, without }) => unlike(all, without(part)) < 40)),
+        // The line itself stays, in all but Strokes.
+        empty: moments.map(({ without }) => lit(without(names.join(" "))) < 50),
+        back: moments.map(({ all, without }) => unlike(all, without(""))),
+      };
+    });
+  }, parts);
+  expect(out).toEqual(Object.keys(parts).map((style) => ({ style, same: [], empty: [style === "strokes", style === "strokes"], back: [0, 0] })));
+});
+
+test("the rings swell with 2 to 8 sounds a second", async ({ page }) => {
   await open(page);
   const out = await page.evaluate(() => {
-    const { Box } = window as any;
-    // Rising, falling, level and click, as in STROKES of the script.
-    const colours = [[255, 179, 71], [92, 200, 255], [236, 236, 240], [255, 107, 139]];
-    return ["240px", "160px"].map((width) => {
-      const box = new Box("strokes", 0, undefined, undefined, () => [[], new Array(96).fill(0)]);
-      box.el.style.width = width;
-      box.video(7.42);
-      const c = box.el.querySelector("canvas") as HTMLCanvasElement;
-      const row = c.getContext("2d")!.getImageData(0, c.height - 16, c.width, 16).data;
-      const has = ([r, g, b]: number[]) => {
-        for (let i = 0; i < row.length; i += 4) {
-          if (row[i + 3] > 250 && Math.abs(row[i] - r) + Math.abs(row[i + 1] - g) + Math.abs(row[i + 2] - b) < 6) return true;
-        }
-        return false;
-      };
-      return colours.map(has);
-    });
+    const { Box, unlike } = window as any, L = (window as any).oversampleLineDrawing;
+    const calm = () => [1, ...new Array(57).fill(0)];
+    const none = () => [[], new Array(96).fill(0)];
+    // `hz` tones a second of 3 kHz, each half as long as the time to the next.
+    const beats = (hz: number) => (i: number) => {
+      const t = i / 32_000, u = (t * hz) % 1;
+      return (u < 0.5 ? Math.sin(Math.PI * 2 * u) : 0) * 0.3 * Math.sin(2 * Math.PI * 3000 * t) + 0.002 * Math.sin(i * i);
+    };
+    // How many of the moments of 1 s are drawn otherwise without the swelling.
+    const swells = (sound: (i: number) => number) => {
+      const box = new Box("rings", 0, calm, sound, none); let n = 0;
+      for (let i = 0; i < 20; i++) {
+        const t = 7 + i / 20, on = box.video(t); L.picture(box.el, t, "rings", 1, "beats");
+        if (unlike(on, box.pixels()) > 100) n++;
+      }
+      return n;
+    };
+    return { slow: [2, 4, 7].map((hz) => swells(beats(hz)) > 12), others: [swells(beats(0.7)), swells(beats(30)), swells((i) => 0.3 * Math.sin((2 * Math.PI * 3000 * i) / 32_000))] };
   });
-  expect(out).toEqual([[true, true, true, true], [false, false, false, false]]);
+  expect(out).toEqual({ slow: [true, true, true], others: [0, 0, 0] });
 });
 
 test("a particle's shape follows the sound", async ({ page }) => {

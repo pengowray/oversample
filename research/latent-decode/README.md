@@ -395,6 +395,25 @@ click, `water` and `squeaks` for each sudden sound in a frequency band,
 `low-whistle` and `rising` for each syllable; `night-insects` has a ring for
 each band that goes on.
 
+### Slow beats
+
+The rings swell and shrink together with 2 to 8 sounds a second, such as
+syllables or one call after another (`slowBeat`). It is measured in the
+loudness of the 2 s before the moment, over 120 ms at a time: how far its
+autocorrelation comes up again at 120 to 500 ms. An even beat gives 2 and
+sounds at uneven distances 0.8; under 0.7 the rings stay still. The size
+changes by 10% at most. Faster beats are the teeth of the cog and the shiver of
+the particles. In the 9 s recordings used for the particles, the canary has a
+beat over 0.3 in 15% of the time, music 6%, speech 5%, nightjar and bullfrog
+4%; rain, the typewriter and the otter have none.
+
+### The Show menu
+
+Each part of a drawing can be turned off (`LinePart` in `src/pip/mod.rs`,
+`shows` in the script). The menu has the mark and the colours of each part, so
+the drawings have no key of their own. What is off is off in all styles and in
+an MP4 export. The line of the moment itself has no switch.
+
 ### Particles
 
 Small shapes that come off the 2nd stage's strokes (`born` in
