@@ -374,8 +374,18 @@ test("voice: the pitch strip has the pitch of what comes next, on a scale that s
   expect((await snap()).visibleTime).toBeLessThan(5);
   const full = box.width * 0.9;
   await expect.poll(async () => (await lineColumns(page)).length, { timeout: 60_000 }).toBeGreaterThan(full);
-  // Time to measure what comes after the view.
-  await page.waitForTimeout(3000);
+  // What comes after the view is measured too.
+  let bytes = 0;
+  await expect
+    .poll(
+      async () => {
+        const last = bytes;
+        bytes = (await snap()).measureBytes;
+        return bytes === last;
+      },
+      { timeout: 60_000, intervals: [2500] },
+    )
+    .toBe(true);
   await page.keyboard.press("Space");
   await expect.poll(async () => (await snap()).scrollOffset, { timeout: 20_000 }).toBeGreaterThan(1);
   for (let i = 0; i < 10; i++) {

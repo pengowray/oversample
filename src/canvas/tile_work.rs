@@ -430,10 +430,13 @@ fn moving_slice_end(now: f64, frame_start: f64, picture_behind: bool) -> f64 {
 /// Milliseconds of work that is not for tiles, such as a measurement for the
 /// sidebar, between two yields while the view is still.
 const OTHER_IDLE_MS: f64 = 8.0;
-/// The same after each drawn frame while the view moves or audio plays.
-const OTHER_MOVING_MS: f64 = 3.0;
-/// The same while tiles are being computed too.
-const OTHER_BESIDE_TILES_MS: f64 = 1.5;
+/// The most after each drawn frame while the view moves or audio plays. The
+/// pitch of a second of voiced sound takes about 100 ms, so this keeps the
+/// pitch strip ahead of playback.
+const OTHER_MOVING_MS: f64 = 5.0;
+/// The same while tiles are being computed too, or when drawing the frame
+/// has taken most of its time.
+const OTHER_LEAST_MS: f64 = 1.5;
 /// While the view lacks even baseline tiles, other work gets one slice in
 /// this many frames.
 const OTHER_BEHIND_FRAMES: u32 = 10;
@@ -451,11 +454,17 @@ pub(crate) async fn next_other_slice() -> f64 {
             break;
         }
     }
-    if BUSY.with(|b| b.get()) {
-        OTHER_BESIDE_TILES_MS
-    } else {
-        OTHER_MOVING_MS
+    let since_frame = now_ms() - FRAME_START_MS.with(|f| f.get());
+    other_slice_ms(since_frame, BUSY.with(|b| b.get()))
+}
+
+/// How long a slice of other work may last that begins `since_frame` ms after
+/// the frame began, while the view moves.
+fn other_slice_ms(since_frame: f64, beside_tiles: bool) -> f64 {
+    if beside_tiles {
+        return OTHER_LEAST_MS;
     }
+    (FRAME_WORK_END_MS - since_frame).clamp(OTHER_LEAST_MS, OTHER_MOVING_MS)
 }
 
 /// Resolves after the browser has drawn its next frame, or after
@@ -629,6 +638,14 @@ mod tests {
         assert!(late(next_baseline_tile.own, 5100.0));
         assert!(!late(next_baseline_tile.picture, 5100.0));
         assert!(late(next_baseline_tile.picture, 5500.0));
+    }
+
+    #[test]
+    fn other_work_leaves_time_for_the_frame() {
+        assert_eq!(other_slice_ms(3.0, false), OTHER_MOVING_MS);
+        assert_eq!(other_slice_ms(10.0, false), FRAME_WORK_END_MS - 10.0);
+        assert_eq!(other_slice_ms(30.0, false), OTHER_LEAST_MS);
+        assert_eq!(other_slice_ms(3.0, true), OTHER_LEAST_MS);
     }
 
     #[test]
