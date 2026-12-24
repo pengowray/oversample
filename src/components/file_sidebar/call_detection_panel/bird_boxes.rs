@@ -6,6 +6,7 @@
 
 use super::event_target_checked;
 use super::event_target_value;
+use super::listed::{listed, Listed};
 use crate::classifier::{self, boxes, catalog, DownloadStatus};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
@@ -110,8 +111,8 @@ pub(super) fn facts(state: AppState) -> Vec<String> {
     ]
 }
 
-/// How many boxes there are with the settings now, the best confidence and
-/// the box that has it (start, end, lowest frequency).
+/// How many boxes there are with the settings now in the part listed, the
+/// best confidence and the box that has it (start, end, lowest frequency).
 #[derive(Clone, Copy, PartialEq)]
 struct Found {
     count: usize,
@@ -119,7 +120,7 @@ struct Found {
     best_box: Option<(f64, f64, f64)>,
 }
 
-fn found(state: AppState, file: Option<u64>) -> Option<Found> {
+fn found(state: AppState, file: Option<u64>, listed: Listed) -> Option<Found> {
     let cd = state.call_detection;
     if !cd.bird_boxes().get() {
         return None;
@@ -131,20 +132,20 @@ fn found(state: AppState, file: Option<u64>) -> Option<Found> {
             .filter(|f| boxes::applies_to(f))
             .map(|f| f.audio.sample_rate)
     })?;
-    let min = cd.box_min_confidence().get();
-    let gap = boxes::phrase_gap(cd.box_calls().get());
     let channels = crate::channel_choice::measured(state, file);
-    state.classifier.boxes().with(|m| {
-        let run = m.get(&channels).filter(|b| b.source_rate == rate)?;
-        let merged = run.merged(min, gap);
-        let best = merged
-            .iter()
-            .max_by(|a, b| a.max_conf.total_cmp(&b.max_conf));
-        Some(Found {
-            count: merged.len(),
-            best: best.map_or(0.0, |b| b.max_conf as f32),
-            best_box: best.map(|b| (b.t0, b.t1, b.f0)),
-        })
+    let has = (state.classifier.boxes())
+        .with(|m| m.get(&channels).is_some_and(|b| b.source_rate == rate));
+    if !has {
+        return None;
+    }
+    // Those on the spectrogram: a box on another animal's sound is left out.
+    let all = boxes::drawn(state);
+    let drawn = || all.iter().filter(|b| listed.takes(b.t0, b.t1));
+    let best = drawn().max_by(|a, b| a.confidence.total_cmp(&b.confidence));
+    Some(Found {
+        count: drawn().count(),
+        best: best.map_or(0.0, |b| b.confidence),
+        best_box: best.map(|b| (b.t0, b.t1, b.f0)),
     })
 }
 
@@ -156,7 +157,8 @@ pub(super) fn list_row(
     current_file: Memo<Option<u64>>,
     cols: usize,
 ) -> impl IntoView {
-    let found = Memo::new(move |_| found(state, current_file.get()));
+    let part = listed();
+    let found = Memo::new(move |_| found(state, current_file.get(), part.get()));
     move || {
         let f = found.get()?;
         let text = format!("Bird sounds: {}", super::count(f.count, "box", "boxes"));

@@ -351,7 +351,7 @@ pub fn build(input: &ReportInput) -> DataReport {
     }
     let mut tests = Vec::new();
     if let Some(p) = input.pip {
-        tests.push(pipistrelle_row(p, device, input));
+        tests.push(pipistrelle_row(p, input));
     }
     if let Some(a) = input.am {
         tests.push(audiomoth_row(a, device, input));
@@ -535,7 +535,8 @@ fn recorders_like(kind: BitDepthKind) -> Option<(String, Vec<&'static str>)> {
 
 // ── Firmware signature ──────────────────────────────────────────────────
 
-/// What the two firmware tests need, for the reason a test can't apply.
+/// What AudioMoth's test needs besides 16-bit samples, for the reason it can't
+/// apply.
 struct FirmwareTest {
     /// "a sample rate from 8 to 384 kHz"
     rate: String,
@@ -544,7 +545,12 @@ struct FirmwareTest {
 }
 
 /// Why a firmware test does not apply to this file, in a sentence or two.
-fn unfit_text(why: Unfit, test: &FirmwareTest, skipped: usize, input: &ReportInput) -> String {
+fn unfit_text(
+    why: Unfit,
+    test: Option<&FirmwareTest>,
+    skipped: usize,
+    input: &ReportInput,
+) -> String {
     match why {
         Unfit::Format => {
             let has = match (input.is_float, input.bits_per_sample) {
@@ -555,7 +561,7 @@ fn unfit_text(why: Unfit, test: &FirmwareTest, skipped: usize, input: &ReportInp
         }
         Unfit::SampleRate => format!(
             "The test needs {}. This file's sample rate is {}.",
-            test.rate,
+            test.map_or("", |t| &t.rate),
             rate_text(input.sample_rate)
         ),
         Unfit::TooShort => format!(
@@ -581,7 +587,11 @@ fn unfit_text(why: Unfit, test: &FirmwareTest, skipped: usize, input: &ReportInp
             "The sound is too quiet. The test tried {} spread over the analysed audio, and the \
              level (RMS) of each was under {}.",
             pieces_text(skipped),
-            dbfs_text(db(test.quietest_steps / 32_768.0)),
+            dbfs_text(db(test.map_or(0.0, |t| t.quietest_steps) / 32_768.0)),
+        ),
+        Unfit::Silent => format!(
+            "The analysed audio is silence. The test tried {} spread over it.",
+            pieces_text(skipped)
         ),
     }
 }
@@ -615,12 +625,12 @@ fn lossy_reason(input: &ReportInput) -> Option<String> {
     })
 }
 
-/// The number that says that recorders without the firmware match its test
-/// too, with examples.
+/// The number that says that recorders without AudioMoth's firmware match its
+/// test too, with examples.
 const OTHER_MATCHES: &str = "Other recorders";
 
 /// A tick only when the file names a device with this firmware: files from
-/// other recorders match these tests too.
+/// other recorders match AudioMoth's test too.
 fn match_tone(device: Option<&KnownDevice>, with_firmware: &[&str]) -> Tone {
     if device.is_some_and(|d| with_firmware.contains(&d.id)) {
         Tone::Confirmed
@@ -629,28 +639,13 @@ fn match_tone(device: Option<&KnownDevice>, with_firmware: &[&str]) -> Tone {
     }
 }
 
-fn pipistrelle_row(
-    p: &PipistrelleResult,
-    device: Option<&KnownDevice>,
-    input: &ReportInput,
-) -> Row {
-    let test = FirmwareTest {
-        rate: format!(
-            "a sample rate within {:.0}% of {}",
-            pipistrelle::SAMPLE_RATE_HARD_GATE * 100.0,
-            rate_text(pipistrelle::NATIVE_SAMPLE_RATE)
-        ),
-        quietest_steps: pipistrelle::SIGNAL_STDEV_GATE,
-    };
-    let answer = match (&p.verdict, lossy_reason(input)) {
+fn pipistrelle_row(p: &PipistrelleResult, input: &ReportInput) -> Row {
+    let answer = match (p.verdict, lossy_reason(input)) {
         (_, Some(lossy)) => Err(lossy),
-        (PipistrelleVerdict::Match, _) => {
-            Ok(("Match", match_tone(device, &["pippyg", "pipistrelle"])))
-        }
-        (PipistrelleVerdict::Possible, _) => Ok(("Partial match", Tone::Plain)),
+        (PipistrelleVerdict::Match(_), _) => Ok(("Match", Tone::Confirmed)),
         (PipistrelleVerdict::NoMatch, _) => Ok(("No match", Tone::Muted)),
         (PipistrelleVerdict::NotApplicable(why), _) => {
-            Err(unfit_text(*why, &test, p.windows_skipped_silent, input))
+            Err(unfit_text(why, None, p.silent_pieces, input))
         }
     };
     let tested = answer.is_ok();
@@ -659,59 +654,31 @@ fn pipistrelle_row(
         device_hint::PIPISTRELLE_FAMILY.join(", ")
     ));
     if tested {
-        let pct = |share: f64| format!("{:.0}%", share * 100.0);
         row = row
             .data(bit_depth_certainty::firmware_data(
-                p.windows_used,
-                p.windows_skipped_silent,
+                p.pieces,
+                p.silent_pieces,
             ))
             .number(
-                "Difference after filtering again",
+                "Most samples in a row that fit exactly",
                 format!(
-                    "{:.2}% of the signal's level (a match is under {}, a partial match under {})",
-                    p.best_normalized_residual * 100.0,
-                    pct(pipistrelle::RESIDUAL_MATCH_THRESHOLD),
-                    pct(pipistrelle::RESIDUAL_POSSIBLE_THRESHOLD),
-                ),
-            )
-            .number(
-                "Results inside 0 to 4095",
-                format!(
-                    "{} (a match needs 100%, a partial match over {})",
-                    ratio_text(p.best_in_range_frac),
-                    pct(pipistrelle::IN_RANGE_POSSIBLE_THRESHOLD),
+                    "{} (a match needs {})",
+                    count(p.longest_run as u64),
+                    count(pipistrelle::EXACT_RUN as u64)
                 ),
             );
-        if p.verdict != PipistrelleVerdict::NoMatch {
-            row = row.number(
-                OTHER_MATCHES,
-                format!(
-                    "Many 16-bit files at {} match too, for example from AudioMoth and \
-                     Pettersson D1000X.",
-                    rate_text(pipistrelle::NATIVE_SAMPLE_RATE)
-                ),
-            );
-        }
-        if let Some(cut) = p.best_db_cut {
-            row = row.number(
-                "Best-fitting filter setting",
-                format!(
-                    "dBcut {cut} (a match needs dBcut {}, the firmware's default)",
-                    pipistrelle::DEFAULT_DB_CUT
-                ),
-            );
-        }
-        // The firmware has one filter setting per dBcut value.
-        for score in &p.per_preset {
-            row = row.number(
-                format!("Setting dBcut {}", score.db_cut),
-                format!(
-                    "difference {:.2}%, inside 0 to 4095 {}",
-                    score.normalized_residual * 100.0,
-                    ratio_text(score.in_range_frac)
-                ),
-            );
-        }
+        row = match p.verdict {
+            PipistrelleVerdict::Match(release) => row
+                .number(
+                    "Pieces that match",
+                    format!("{} of {}", p.matching_pieces, p.pieces),
+                )
+                .number("Firmware version", release.name()),
+            _ => row.number(
+                "Firmware versions tested",
+                pipistrelle::Release::ALL.map(|r| r.name()).join(", "),
+            ),
+        };
     }
     row
 }
@@ -730,9 +697,12 @@ fn audiomoth_row(a: &AudioMothResult, device: Option<&KnownDevice>, input: &Repo
         (AudioMothVerdict::Match, _) => Ok(("Match", match_tone(device, &["audiomoth"]))),
         (AudioMothVerdict::Possible, _) => Ok(("Partial match", Tone::Plain)),
         (AudioMothVerdict::NoMatch, _) => Ok(("No match", Tone::Muted)),
-        (AudioMothVerdict::NotApplicable(why), _) => {
-            Err(unfit_text(*why, &test, a.windows_skipped_silent, input))
-        }
+        (AudioMothVerdict::NotApplicable(why), _) => Err(unfit_text(
+            *why,
+            Some(&test),
+            a.windows_skipped_silent,
+            input,
+        )),
     };
     let tested = answer.is_ok();
     let mut row = firmware_row("AudioMoth", answer).how(AUDIOMOTH_HOW);
@@ -1638,17 +1608,6 @@ fn of_full_scale(value: f64, decimals: usize) -> String {
     format!("{} of full scale", signed(value, decimals))
 }
 
-/// A share from 0 to 1, with one decimal. "100%" means all.
-fn ratio_text(share: f64) -> String {
-    if share >= 1.0 {
-        "100%".to_string()
-    } else if share > 0.999 {
-        "over 99.9%".to_string()
-    } else {
-        format!("{:.1}%", share * 100.0)
-    }
-}
-
 fn khz_text(hz: f64) -> String {
     let khz = hz / 1000.0;
     if (khz - khz.round()).abs() < 0.05 {
@@ -2295,7 +2254,7 @@ mod tests {
         let bit = bit_analysis::analyze_bits(samples, file.bits, file.is_float, secs);
         let lsb = lsb_autocorr::analyze_lsb_autocorr(samples, file.bits, file.is_float);
         let padded = matches!(lsb.verdict, lsb_autocorr::LsbVerdict::ZeroPaddedNBit { .. });
-        let pip = pipistrelle::detect(samples, file.rate, file.bits, file.is_float);
+        let pip = pipistrelle::detect(samples, file.bits, file.is_float);
         let am = audiomoth::detect(samples, file.rate, file.bits, file.is_float, padded);
         build(&ReportInput {
             sample_rate: file.rate,
@@ -2401,21 +2360,6 @@ mod tests {
             ),
             vec![format!("{needs} This file is 32-bit float."); 2]
         );
-        // 2.3% from 384 kHz: AudioMoth's test applies, the Pipistrelle one not.
-        assert_eq!(
-            reasons(
-                &File {
-                    rate: 375_000,
-                    ..WAV_384
-                },
-                &loud
-            ),
-            [
-                "The test needs a sample rate within 1% of 384\u{a0}kHz. This file's sample rate \
-                 is 375\u{a0}kHz.",
-                ""
-            ]
-        );
         assert_eq!(
             reasons(
                 &File {
@@ -2423,21 +2367,23 @@ mod tests {
                     ..WAV_384
                 },
                 &loud
-            )[1],
-            "The test needs a sample rate from 8\u{a0}kHz to 384\u{a0}kHz, the range AudioMoth \
-             records at. This file's sample rate is 500\u{a0}kHz."
+            ),
+            // The Pipistrelle test works at any sample rate.
+            ["", "The test needs a sample rate from 8\u{a0}kHz to 384\u{a0}kHz, the range AudioMoth \
+             records at. This file's sample rate is 500\u{a0}kHz."]
         );
         assert_eq!(
             reasons(&WAV_384, &loud[..9_000]),
             ["The test needs at least 17,408 samples. Only 9,000 were analysed."; 2]
         );
-        let quiet = reasons(&WAV_384, &noise(80_000, 0.000_3));
         assert_eq!(
-            quiet[0],
-            "The sound is too quiet. The test tried 6 pieces spread over the analysed audio, and \
-             the level (RMS) of each was under \u{2212}64.3 dBFS."
+            reasons(&WAV_384, &noise(80_000, 0.000_3)),
+            [
+                "",
+                "The sound is too quiet. The test tried 6 pieces spread over the analysed audio, \
+                 and the level (RMS) of each was under \u{2212}60.8 dBFS."
+            ]
         );
-        assert!(quiet[1].contains("under \u{2212}60.8 dBFS"), "{}", quiet[1]);
         for (steps, empty) in [
             (2_048.0, "The lowest 4 bits of every analysed sample are 0"),
             (16_384.0, "The lowest bit of every analysed sample is 0"),
@@ -2468,34 +2414,23 @@ mod tests {
     }
 
     #[test]
-    fn a_firmware_match_gets_a_tick_only_for_a_device_with_it() {
-        let coeffs = pipistrelle::PRESETS
-            .iter()
-            .find(|c| c.db_cut == pipistrelle::DEFAULT_DB_CUT)
-            .unwrap();
+    fn a_pipistrelle_match_names_the_firmware_and_sets_the_bit_depth() {
         let readings: Vec<i32> = noise(60_000, 0.03)
             .iter()
             .map(|s| 2_048 + (s * 32_768.0) as i32)
             .collect();
-        let samples: Vec<f32> = pipistrelle::forward_filter_chain(&readings, coeffs)
-            .iter()
-            .map(|y| (y.round() / 32_768.0) as f32)
-            .collect();
-        for (recorder, tone) in [
-            (Some("PippyG"), Tone::Confirmed),
-            (Some("Pettersson D1000X"), Tone::Plain),
-            (None, Tone::Plain),
-        ] {
-            let report = report(
-                &File {
-                    recorder,
-                    ..WAV_384
-                },
-                &samples,
-            );
+        for release in pipistrelle::Release::ALL {
+            let samples: Vec<f32> = pipistrelle::firmware_samples(release, &readings)
+                .iter()
+                .map(|&y| y as f32 / 32_768.0)
+                .collect();
+            let report = report(&WAV_384, &samples);
             let row = &group(&report, GroupKey::RecorderTests).rows[0];
-            assert_eq!((row.value.as_str(), row.tone), ("Match", tone));
-            assert!(row.numbers.iter().any(|(k, _)| k == OTHER_MATCHES));
+            assert_eq!((row.value.as_str(), row.tone), ("Match", Tone::Confirmed));
+            let version = ("Firmware version".to_string(), release.name().to_string());
+            assert!(row.numbers.contains(&version), "{:?}", row.numbers);
+            let bits = &group(&report, GroupKey::Bits).rows[0];
+            assert_eq!(bits.value, "16-bit file from a 12-bit converter");
         }
     }
 

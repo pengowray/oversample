@@ -90,6 +90,19 @@ pub fn follow_scroll(
     (rel < 0.0 || rel > visible_time * fraction).then(|| playhead - visible_time * fraction)
 }
 
+/// How far the picture has scrolled, moved to a whole pixel. A spectrogram is
+/// drawn at such a scroll. At a part of a pixel, each pixel would show slightly
+/// different columns in every frame, and short calls would flicker while the
+/// picture scrolls. In 3D the heights of the surface would change too (see
+/// `level` in the vertex shader).
+pub fn whole_px_scroll(scroll: f64, px_per_sec: f64) -> f64 {
+    if px_per_sec > 0.0 {
+        (scroll * px_per_sec).round() / px_per_sec
+    } else {
+        scroll
+    }
+}
+
 pub fn data_window(scroll_offset: f64, visible_time: f64, duration: f64) -> Option<(f64, f64)> {
     if visible_time <= 0.0 || duration <= 0.0 {
         return None;

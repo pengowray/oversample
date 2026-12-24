@@ -5,7 +5,10 @@
 //! with the same top class and gives its times and frequency range. The
 //! model's steps of 1/3 s say when in the windows it heard the class
 //! (`Score::heard`): the box is of a sound there, not of a louder one of
-//! something else, and calls more than a second apart have a box each.
+//! something else, and calls more than a second apart have a box each. Its 7
+//! frequency bands say about where it heard the class (`Score::bands`): of the
+//! sounds at those times, the box is of one there, not of a louder one of
+//! something else in another band.
 //!
 //! Stretches are measured one at a time, with the page drawing in between, and
 //! kept per file and channels read for this session. A stretch longer than
@@ -22,6 +25,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields, DetectionMethod};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
+use oversample_ipc::classifier::V3_BANDS_HZ;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
@@ -52,6 +56,8 @@ struct Part {
     to_s: f64,
     /// When the class is heard in it. Empty: not known.
     heard: Vec<(f64, f64)>,
+    /// The model's frequency bands it is heard in (`Score::bands`).
+    bands: u8,
 }
 
 /// One box of a stretch: start and end in seconds, lowest and highest
@@ -147,6 +153,7 @@ fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels
                     from_s,
                     to_s,
                     heard,
+                    bands: bands_heard(run, s.class, from_s, to_s),
                 },
                 name: name.clone(),
                 best: s.best,
@@ -156,6 +163,19 @@ fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels
         }
     }
     out
+}
+
+/// The frequency bands (`Score::bands`) in which the windows of `run` that
+/// reach into `from_s` to `to_s`, and have `class` as their best match, heard
+/// it. 0 when that is not known for all of them.
+fn bands_heard(run: &super::ClassifierRun, class: u16, from_s: f64, to_s: f64) -> u8 {
+    let first = run.windows.partition_point(|w| w.end_s <= from_s);
+    (run.windows[first..].iter())
+        .take_while(|w| w.start_s < to_s)
+        .filter_map(|w| w.top.first().filter(|t| t.class == class))
+        .map(|t| t.bands)
+        .reduce(|a, b| if a == 0 || b == 0 { 0 } else { a | b })
+        .unwrap_or(0)
 }
 
 /// The sound boxes of BirdNET+ V3.0's finished run `run` of `channels` of
@@ -229,7 +249,7 @@ fn join_same(mut found: Vec<(&Stretch, Found)>) -> Vec<LabelledBox> {
 }
 
 /// The boxes in `part` of `channels`: of the most prominent sound, or of the
-/// sounds at the times the class is heard.
+/// sounds at the times and frequencies the class is heard.
 async fn measure_one(
     source: &dyn oversample_core::audio::source::AudioSource,
     channels: MeasuredChannels,
@@ -249,7 +269,11 @@ async fn measure_one(
         let heard: Vec<_> = (s.heard.iter())
             .map(|(a, b)| (a - s.from_s, b - s.from_s))
             .collect();
-        estimate_heard(&samples, rate, band, &heard)
+        let at_hz: Vec<_> = (V3_BANDS_HZ.iter().enumerate())
+            .filter(|(k, _)| s.bands >> k & 1 == 1)
+            .map(|(_, &hz)| hz)
+            .collect();
+        estimate_heard(&samples, rate, band, &heard, &at_hz)
     };
     (boxes.into_iter())
         .map(|b| {
@@ -354,10 +378,10 @@ mod tests {
     use std::sync::Arc;
 
     /// `n` windows of 3 s every 1.5 s that name a cricket, heard in `steps`.
-    fn stretches(n: usize, steps: u16) -> Vec<Stretch> {
+    fn cricket_run(n: usize, steps: u16) -> ClassifierRun {
         let labels = Arc::new(parse_labels("Gryllus campestris_Field Cricket\n"));
         boxes::set_v3_birds(labels.clone(), vec![false]);
-        let run = ClassifierRun {
+        ClassifierRun {
             method: Method::BirdNetV3,
             region: None,
             backbone: &catalog::BACKBONE,
@@ -376,18 +400,23 @@ mod tests {
                     live: false,
                     top: vec![Score {
                         heard: steps,
+                        bands: 0b110_0000,
                         ..Score::new(0, 0.9)
                     }],
                 })
                 .collect(),
             whole_file: true,
             complete: true,
-        };
+        }
+    }
+
+    /// The stretches of [`cricket_run`].
+    fn stretches(n: usize, steps: u16) -> Vec<Stretch> {
         let channels = MeasuredChannels {
             file: 1,
             view: oversample_core::audio::source::ChannelView::MonoMix,
         };
-        stretches_of(&run, 0.25, channels)
+        stretches_of(&cricket_run(n, steps), 0.25, channels)
     }
 
     #[test]
@@ -399,6 +428,21 @@ mod tests {
             panic!("{:?}", s[0].part.heard);
         };
         assert!(from == 1.0 && (to - 5.0 / 3.0).abs() < 1e-9);
+        assert_eq!(s[0].part.bands, 0b110_0000);
+    }
+
+    #[test]
+    fn the_bands_are_those_of_the_windows_that_reach_into_a_piece() {
+        let mut run = cricket_run(4, 0b0_0001_0000);
+        for (w, bands) in run.windows.iter_mut().zip([0b1, 0b10, 0b100, 0]) {
+            w.top[0].bands = bands;
+        }
+        // The windows start at 0, 1.5, 3 and 4.5 s.
+        assert_eq!(bands_heard(&run, 0, 0.0, 1.5), 0b1);
+        assert_eq!(bands_heard(&run, 0, 1.0, 4.0), 0b111);
+        // Not known for the last one.
+        assert_eq!(bands_heard(&run, 0, 3.0, 6.0), 0);
+        assert_eq!(bands_heard(&run, 1, 0.0, 1.5), 0);
     }
 
     #[test]

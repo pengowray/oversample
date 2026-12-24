@@ -60,6 +60,9 @@ pub struct Tile {
     pub file_idx: usize,
     pub lod: u8,
     pub rendered: PreRendered,
+    /// True for a quick picture of the tile, drawn until the full one is
+    /// made ([`TileCache::insert_quick`]).
+    pub quick: bool,
     /// LRU recency stamp; managed by [`TileCache`].
     lru_stamp: u64,
 }
@@ -222,21 +225,34 @@ impl<K: Eq + Hash + Copy> TileCache<K> {
 // Convenience wrappers for the (file_idx, lod, tile_idx) multi-LOD caches.
 impl TileCache<TileKey> {
     pub fn insert(&mut self, file_idx: usize, lod: u8, tile_idx: usize, rendered: PreRendered) {
-        let key = TileKey {
-            file_idx,
-            lod,
-            tile_idx,
-        };
+        self.insert_multi_lod(TileKey::new(file_idx, lod, tile_idx), rendered, false);
+    }
+
+    /// Adds a quick picture of a tile, which a later [`TileCache::insert`] of
+    /// the full tile replaces. Does nothing when the tile has a picture.
+    pub fn insert_quick(&mut self, key: TileKey, rendered: PreRendered) {
+        if !self.contains_key(&key) {
+            self.insert_multi_lod(key, rendered, true);
+        }
+    }
+
+    fn insert_multi_lod(&mut self, key: TileKey, rendered: PreRendered, quick: bool) {
         self.insert_keyed(
             key,
             Tile {
-                tile_idx,
-                file_idx,
-                lod,
+                tile_idx: key.tile_idx,
+                file_idx: key.file_idx,
+                lod: key.lod,
                 rendered,
+                quick,
                 lru_stamp: 0,
             },
         );
+    }
+
+    /// True when the cache has the full tile, not only a quick picture.
+    pub fn has_full(&self, key: &TileKey) -> bool {
+        self.get_keyed(key).is_some_and(|t| !t.quick)
     }
 
     pub fn get(&self, file_idx: usize, lod: u8, tile_idx: usize) -> Option<&Tile> {
@@ -287,6 +303,7 @@ impl TileCache<ChromaKey> {
                 file_idx,
                 lod: 1,
                 rendered,
+                quick: false,
                 lru_stamp: 0,
             },
         );
@@ -362,6 +379,22 @@ mod tests {
         c.insert(0, 0, 0, tile_of(100));
         c.insert(0, 0, 0, tile_of(250));
         assert_eq!(c.len(), 1);
+        assert_eq!(c.total_bytes(), 250);
+    }
+
+    #[test]
+    fn a_full_tile_replaces_the_quick_one_and_not_the_other_way() {
+        let mut c: TileCache<TileKey> = TileCache::new(1_000);
+        let key = TileKey::new(0, 1, 0);
+        c.insert_quick(key, tile_of(100));
+        assert!(c.get(0, 1, 0).is_some_and(|t| t.quick));
+        assert!(!c.has_full(&key));
+        c.insert(0, 1, 0, tile_of(250));
+        assert!(c.has_full(&key));
+        assert_eq!((c.len(), c.total_bytes()), (1, 250));
+        // A quick picture that is done late changes nothing.
+        c.insert_quick(key, tile_of(100));
+        assert!(c.has_full(&key));
         assert_eq!(c.total_bytes(), 250);
     }
 

@@ -848,10 +848,13 @@ fn install_stream_gain(window: &web_sys::Window) {
 /// - `__oversample_tile_peak_hz(secs)`: the frequency (Hz) of the loudest bin
 ///   of the main view's computed spectrogram column at `secs`, or null when
 ///   that tile is not computed.
+/// - `__oversample_preload_off()`: no background preload of tiles starts after
+///   this call, so only the views ask for tiles.
 /// - `__oversample_view_tiles(n)`: the zoom level of the main view's tiles as
 ///   `lod`, and `points`: for `n` places across the view, the level of the
 ///   tile that is drawn there (`lod`, or a coarser one while that is not
-///   computed), or null when no tile is.
+///   computed), or null when no tile is. `full` counts the places that have
+///   the full tile of `lod`, not a quick picture of it.
 /// - `__oversample_overview_image()`: the current file's whole-file
 ///   Spectrogram overview image as `{ width, height, pixels }` (RGBA rows,
 ///   top row the highest frequency), or null while it is not built.
@@ -965,8 +968,16 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
     put("__oversample_tile_peak_hz", cb.as_ref());
     cb.forget();
 
+    let cb = Closure::wrap(
+        Box::new(crate::canvas::tile_cache::turn_preload_off) as Box<dyn Fn()>
+    );
+    put("__oversample_preload_off", cb.as_ref());
+    cb.forget();
+
     let cb = Closure::wrap(Box::new(move |n: f64| -> JsValue {
-        use crate::canvas::tile_cache::{get_tile, lod_ratio, select_lod, TILE_COLS};
+        use crate::canvas::tile_cache::{
+            get_tile, has_full_tile, lod_ratio, select_lod, TILE_COLS,
+        };
         let Some(idx) = state.library.current_index().get_untracked() else {
             return JsValue::NULL;
         };
@@ -983,15 +994,19 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
         let cols = state.viewmode.spectrogram_canvas_width().get_untracked() / zoom;
         let points = js_sys::Array::new();
         let n = n.max(1.0) as usize;
+        let mut full = 0;
         for i in 0..n {
             let col = (first + cols * (i as f64 + 0.5) / n as f64).max(0.0);
-            let has = |l: u8| get_tile(idx, l, (col * lod_ratio(l)) as usize / TILE_COLS).is_some();
+            let tile = |l: u8| (col * lod_ratio(l)) as usize / TILE_COLS;
+            let has = |l: u8| get_tile(idx, l, tile(l)).is_some();
             let level = std::iter::once(lod).chain((0..lod).rev()).find(|&l| has(l));
             points.push(&level.map_or(JsValue::NULL, |l| JsValue::from_f64(f64::from(l))));
+            full += usize::from(has_full_tile(idx, lod, tile(lod)));
         }
         let out = js_sys::Object::new();
         set(&out, "lod", JsValue::from_f64(f64::from(lod)));
         set(&out, "points", points.into());
+        set(&out, "full", JsValue::from_f64(full as f64));
         out.into()
     }) as Box<dyn Fn(f64) -> JsValue>);
     put("__oversample_view_tiles", cb.as_ref());

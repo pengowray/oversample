@@ -19,6 +19,11 @@
 //! from a score of [`NAME_FROM`]; the list shows up to [`LIST_MAX`] birds from
 //! [`LIST_FROM`] ([`box_species`]). The run makes sure the 1.5 s grid is
 //! scored (`super::run_task`).
+//!
+//! Just-Bird also boxes insects, frogs and mammals. A box without a bird's
+//! name is left out where BirdNET+ V3.0 names such an animal
+//! ([`is_other_animal`]), so everything that shows, lists or keeps the boxes
+//! leaves out the same ones.
 
 use super::{ClassifierRun, Score, SpeciesLabel};
 use crate::channel_choice::{measured, MeasuredChannels};
@@ -33,6 +38,10 @@ use std::sync::Arc;
 /// A box is named after its highest-scoring bird from this score on;
 /// below it the box is drawn as "Bird", as the BirdNET demo does.
 pub const NAME_FROM: f32 = 0.35;
+/// The least confidence of an insect, a frog or another animal that takes a box
+/// without a bird's name away ([`is_other_animal`]): BirdNET+ V3.0's minimum
+/// confidence at the start.
+const NAMES_ANIMAL_FROM: f32 = 0.25;
 /// The birds listed for a box score at least this.
 pub const LIST_FROM: f32 = 0.05;
 /// At most this many birds are listed for a box.
@@ -203,7 +212,16 @@ pub fn grid_scores<'a>(
     t1: f64,
     samples: u64,
 ) -> impl Iterator<Item = &'a [Score]> + 'a {
-    grid_windows(t0, t1, samples).filter_map(move |k| {
+    grid_tops(run, grid_windows(t0, t1, samples))
+}
+
+/// The scores of these windows of the 1.5 s grid, without those that the run
+/// does not have.
+fn grid_tops<'a>(
+    run: &'a ClassifierRun,
+    windows: impl Iterator<Item = usize> + 'a,
+) -> impl Iterator<Item = &'a [Score]> + 'a {
+    windows.filter_map(move |k| {
         run.window_at_start(k as f64 * CLIP_HOP_S)
             .map(|i| run.windows[i].top.as_slice())
     })
@@ -287,13 +305,67 @@ impl DrawnBox {
     }
 }
 
-/// Name each merged box from `run`'s windows (none without a run). `run`
-/// is BirdNET+ V3.0's at the recording's present sample rate.
+/// True when a box without a bird's name is taken for the sound of an
+/// insect, a frog, a mammal or another animal, so it is left out:
+/// - a window that overlaps the box has such an animal as its best match,
+///   from a confidence of `min` (from there the list and the strip name it),
+///   and
+/// - each of the box's own windows ([`grid_scores`]) has such an animal as
+///   its best match, at any confidence. So no bird scores higher there.
+///
+/// A `min` under [`NAMES_ANIMAL_FROM`] counts as that, so that a lower minimum
+/// confidence, set to see more, never takes a box away.
+///
+/// A named sound such as wind or an engine ([`SpeciesLabel::is_sound`]) is
+/// not an animal. The rule also leaves out some birds that call at the same
+/// time as another animal: `research/latent-decode/bird_boxes.txt` has the
+/// counts for this rule and for others.
+fn is_other_animal(
+    run: &ClassifierRun,
+    is_bird: impl Fn(u16) -> bool,
+    b: &MergedBox,
+    samples: u64,
+    min: f32,
+) -> bool {
+    let animal_from = |top: &[Score], min: f32| {
+        top.first().is_some_and(|best| {
+            best.confidence >= min
+                && !is_bird(best.class)
+                && run.label(best).is_some_and(|l| !l.is_sound)
+        })
+    };
+    let min = min.max(NAMES_ANIMAL_FROM);
+    // The windows of the 1.5 s grid that overlap the box.
+    let first = ((b.t0 - CLIP_S) / CLIP_HOP_S + 1.0).floor().max(0.0) as usize;
+    let end = (b.t1 / CLIP_HOP_S).ceil() as usize;
+    // A window of digital silence has no scores.
+    let mut own = grid_scores(run, b.t0, b.t1, samples)
+        .filter(|top| !top.is_empty())
+        .peekable();
+    own.peek().is_some()
+        && own.all(|top| animal_from(top, 0.0))
+        && grid_tops(run, first..end).any(|top| animal_from(top, min))
+}
+
+/// The boxes of a file, named.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NamedBoxes {
+    pub drawn: Vec<DrawnBox>,
+    /// Those that are another animal's sound ([`is_other_animal`]). Their best
+    /// birds are still listed, as low matches.
+    pub left_out: Vec<DrawnBox>,
+}
+
+/// Name each merged box from a run's windows, and leave out those that are
+/// another animal's sound. `run` is BirdNET+ V3.0's at the recording's present
+/// sample rate, with its minimum confidence; without a run, no box has a name
+/// or is left out.
 pub fn name_boxes(
     merged: &[MergedBox],
-    run: Option<&ClassifierRun>,
+    run: Option<(&ClassifierRun, f32)>,
     samples: u64,
-) -> Vec<DrawnBox> {
+) -> NamedBoxes {
+    let (run, min) = run.unzip();
     let is_bird = run.map(|r| bird_test(&r.labels));
     // An Analyse scores the windows round the boxes first, in no order of
     // time (`super::run_task`), so how far it has got says nothing about
@@ -301,8 +373,7 @@ pub fn name_boxes(
     // of its own then (BirdNET+ V3.0 drops a last window that holds less
     // than a second) has no name to wait for.
     let finished = run.is_some_and(|r| scores_boxes(Some(r)) && r.complete);
-    merged
-        .iter()
+    let (left_out, drawn) = (merged.iter())
         .map(|b| {
             // Scored once one of the box's own windows is there, or the
             // Analyse has finished. Until then a box added by a lower
@@ -315,22 +386,35 @@ pub fn name_boxes(
                 (Some(r), Some(test)) => box_species(grid_scores(r, b.t0, b.t1, samples), test),
                 _ => Vec::new(),
             };
+            let name = named(&species);
+            let other_animal = match (name, scored, run, &is_bird, min) {
+                (None, true, Some(r), Some(test), Some(min)) => {
+                    is_other_animal(r, test, b, samples, min)
+                }
+                _ => false,
+            };
             let name_of = |s: &Score| {
                 run.and_then(|r| r.label(s))
                     .map_or_else(|| "Unknown".to_string(), |l| l.common.clone())
             };
-            DrawnBox {
+            let named = DrawnBox {
                 t0: b.t0,
                 t1: b.t1,
                 f0: b.f0,
                 f1: b.f1,
                 confidence: b.max_conf as f32,
-                name: named(&species).map(|s| name_of(&s)),
+                name: name.map(|s| name_of(&s)),
                 species: species.iter().map(|s| (name_of(s), s.confidence)).collect(),
                 scored,
-            }
+            };
+            (other_animal, named)
         })
-        .collect()
+        .partition::<Vec<_>, _>(|(other_animal, _)| *other_animal);
+    let boxes = |v: Vec<(bool, DrawnBox)>| v.into_iter().map(|(_, b)| b).collect();
+    NamedBoxes {
+        drawn: boxes(drawn),
+        left_out: boxes(left_out),
+    }
 }
 
 /// The phrase gap for the box size picked: 0 for single calls, BirdBox's
@@ -352,17 +436,20 @@ pub fn applies_to(file: &crate::state::LoadedFile) -> bool {
         .is_some_and(crate::heterodyne::shows_badge)
 }
 
-/// The boxes to draw on the current file, named: when BirdNET+ V3.0 is the
+/// The boxes to draw on the current file, named and without those of other
+/// animals ([`name_boxes`]): in the combined scan, and when BirdNET+ V3.0 is the
 /// method picked, "Find bird boxes" is on and the file has boxes found in the
 /// channels now chosen at its present sample rate. Reactive. Also kept for
 /// [`box_at`].
 pub fn drawn(state: crate::state::AppState) -> Arc<Vec<DrawnBox>> {
-    let out = Arc::new(drawn_now(state));
+    let out = Arc::new(named_boxes(state).drawn);
     DRAWN.with(|d| *d.borrow_mut() = out.clone());
     out
 }
 
-fn drawn_now(state: crate::state::AppState) -> Vec<DrawnBox> {
+/// The boxes of [`drawn`], and those left out for being another animal's
+/// sound. Reactive.
+pub fn named_boxes(state: crate::state::AppState) -> NamedBoxes {
     use crate::state::store_fields::*;
     use crate::state::ClassifierStateStoreFields;
     use leptos::prelude::*;
@@ -375,10 +462,10 @@ fn drawn_now(state: crate::state::AppState) -> Vec<DrawnBox> {
         _ => false,
     };
     if !shown {
-        return Vec::new();
+        return NamedBoxes::default();
     }
     let Some(file) = state.current_file_id_tracked() else {
-        return Vec::new();
+        return NamedBoxes::default();
     };
     let info = state.library.files().with(|files| {
         files
@@ -387,7 +474,7 @@ fn drawn_now(state: crate::state::AppState) -> Vec<DrawnBox> {
             .map(|f| (f.audio.sample_rate, f.audio.duration_secs, applies_to(f)))
     });
     let Some((rate, duration, true)) = info else {
-        return Vec::new();
+        return NamedBoxes::default();
     };
     let min = cd.box_min_confidence().get();
     let gap = phrase_gap(cd.box_calls().get());
@@ -398,13 +485,15 @@ fn drawn_now(state: crate::state::AppState) -> Vec<DrawnBox> {
             .map(|b| (b.merged(min, gap), b.samples))
     });
     let Some((merged, samples)) = merged else {
-        return Vec::new();
+        return NamedBoxes::default();
     };
     let samples = samples.unwrap_or((duration * RATE).round() as u64);
+    let named_from = super::min_confidence(state, super::Method::BirdNetV3);
     state.classifier.results().with(|m| {
         let run = m
             .get(&(channels, super::Method::BirdNetV3))
-            .filter(|r| r.source_rate == rate);
+            .filter(|r| r.source_rate == rate)
+            .map(|r| (r, named_from));
         name_boxes(&merged, run, samples)
     })
 }
@@ -607,9 +696,10 @@ mod tests {
         let n = 9 * 32_000;
         let d = name_boxes(
             &[mb(2.4, 2.8), mb(0.2, 0.6), mb(3.9, 4.2), mb(6.5, 6.9)],
-            Some(&run),
+            Some((&run, 0.25)),
             n,
-        );
+        )
+        .drawn;
         assert_eq!(d[0].name.as_deref(), Some("European Robin"));
         assert_eq!(
             d[0].species,
@@ -630,7 +720,7 @@ mod tests {
         assert_eq!(d[3].card_none(), CARD_NONE);
         assert_eq!(d[0].label(), "European Robin");
         // Without a run, boxes have no names, and are not called birds.
-        let alone = &name_boxes(&[mb(2.4, 2.8)], None, n)[0];
+        let alone = &name_boxes(&[mb(2.4, 2.8)], None, n).drawn[0];
         assert!(alone.name.is_none());
         assert_eq!(alone.label(), NOT_NAMED);
         assert_eq!(alone.card_none(), CARD_NOT_NAMED);
@@ -652,15 +742,120 @@ mod tests {
         }
         let long = 30 * 32_000;
         let boxes = [mb(0.2, 0.6), mb(20.0, 20.4), mb(25.0, 25.4)];
-        let d = name_boxes(&boxes, Some(&part), long);
+        let d = name_boxes(&boxes, Some((&part, 0.25)), long).drawn;
         assert_eq!(d[0].label(), UNNAMED);
         assert_eq!(d[1].label(), NOT_NAMED);
         assert_eq!(d[1].card_none(), CARD_NOT_NAMED);
         assert_eq!(d[2].label(), UNNAMED);
         // Once the Analyse has finished, every box has been tried.
         part.complete = true;
-        let d = name_boxes(&boxes, Some(&part), long);
+        let d = name_boxes(&boxes, Some((&part, 0.25)), long).drawn;
         assert_eq!(d[1].label(), UNNAMED);
+    }
+
+    /// What is left of two boxes in a run with these windows: one at 2.0 to
+    /// 2.4 s (named from window 0, and window 1 overlaps it too) and one at
+    /// 2.0 to 5.4 s (named from windows 1 and 2; window 0 overlaps it too).
+    fn left(windows: &[&[(u16, f32)]], min: f32) -> Vec<String> {
+        use oversample_ipc::classifier::Method;
+        let mut labels: Vec<_> = [
+            "Turdus merula_Blackbird",
+            "Gryllus campestris_Field Cricket",
+            "Wind_Wind",
+        ]
+        .map(SpeciesLabel::parse)
+        .into();
+        labels[2].is_sound = true;
+        let labels = Arc::new(labels);
+        set_v3_birds(labels.clone(), vec![true, false, false]);
+        let mut run = ClassifierRun::empty(
+            Method::BirdNetV3,
+            None,
+            &super::super::catalog::BIRDNET_V3,
+            None,
+            32_000,
+            labels,
+            3.0,
+        );
+        let mut e = Vec::new();
+        for (k, w) in windows.iter().enumerate() {
+            let start = k as f64 * CLIP_HOP_S;
+            let top = w.iter().map(|&(c, p)| sc(c, p)).collect();
+            run.insert_reading(&mut e, start, start + CLIP_S, top, &[]);
+        }
+        let mb = |t1: f64| MergedBox {
+            t0: 2.0,
+            t1,
+            f0: 2000.0,
+            f1: 4000.0,
+            avg_conf: 0.6,
+            max_conf: 0.7,
+            merged: 1.0,
+        };
+        let d = name_boxes(&[mb(2.4), mb(5.4)], Some((&run, min)), 9 * 32_000);
+        assert_eq!(d.drawn.len() + d.left_out.len(), 2);
+        d.drawn
+            .iter()
+            .map(|b| format!("{} to {}", b.label(), b.t1))
+            .collect()
+    }
+
+    const BIRD: u16 = 0;
+    const CRICKET: u16 = 1;
+    const WIND: u16 = 2;
+
+    #[test]
+    fn a_box_without_a_name_is_left_out_where_another_animal_is_named() {
+        let both = ["Bird sp. to 2.4", "Bird sp. to 5.4"];
+        let cricket: &[(u16, f32)] = &[(CRICKET, 0.6), (BIRD, 0.1)];
+        assert!(left(&[cricket; 3], 0.25).is_empty());
+        // The minimum confidence at the cricket's score, then above it.
+        assert!(left(&[cricket; 3], 0.6).is_empty());
+        assert_eq!(left(&[cricket; 3], 0.65), both);
+        // Named only in a window beside the boxes' own.
+        let low: &[(u16, f32)] = &[(CRICKET, 0.2), (BIRD, 0.1)];
+        assert_eq!(left(&[low, cricket, low], 0.25), [""; 0]);
+        assert_eq!(left(&[low; 3], 0.25), both);
+        // A minimum under the usual one takes no more boxes away.
+        assert_eq!(left(&[low; 3], 0.05), both);
+    }
+
+    #[test]
+    fn a_bird_with_a_name_or_the_best_match_keeps_its_box() {
+        // Named, although the cricket scores higher.
+        let named: &[(u16, f32)] = &[(CRICKET, 0.9), (BIRD, 0.35)];
+        let both = ["Blackbird to 2.4", "Blackbird to 5.4"];
+        assert_eq!(left(&[named; 3], 0.25), both);
+        // Not named, but the best match of one of the long box's own windows.
+        let cricket: &[(u16, f32)] = &[(CRICKET, 0.9), (BIRD, 0.02)];
+        let bird: &[(u16, f32)] = &[(BIRD, 0.1)];
+        assert_eq!(left(&[cricket, cricket, bird], 0.25), ["Bird sp. to 5.4"]);
+    }
+
+    #[test]
+    fn a_named_sound_hides_no_box() {
+        let both = ["Bird sp. to 2.4", "Bird sp. to 5.4"];
+        let wind: &[(u16, f32)] = &[(WIND, 0.9), (CRICKET, 0.3)];
+        assert_eq!(left(&[wind; 3], 0.25), both);
+        let silence: &[(u16, f32)] = &[];
+        assert_eq!(left(&[silence; 3], 0.25), both);
+    }
+
+    #[test]
+    fn a_box_not_scored_yet_stays() {
+        // Neither without results of BirdNET+ V3.0 nor before its first window.
+        let mb = MergedBox {
+            t0: 0.2,
+            t1: 0.6,
+            f0: 2000.0,
+            f1: 4000.0,
+            avg_conf: 0.6,
+            max_conf: 0.7,
+            merged: 1.0,
+        };
+        let d = name_boxes(&[mb], None, 9 * 32_000).drawn;
+        assert_eq!(d[0].label(), NOT_NAMED);
+        assert_eq!(left(&[], 0.25), ["Sound to 2.4", "Sound to 5.4"]);
     }
 
     #[test]

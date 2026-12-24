@@ -1019,11 +1019,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 let t = frame_idx as f64 / fps;
                 let spect_t = t * playback_speed; // position in original timeline
                 let scroll = scroll_at(render.start_time + spect_t, visible_time, render.duration);
-                let scroll = if three.is_some() {
-                    crate::view_3d::whole_px_scroll(scroll, zoom / render.time_res)
-                } else {
-                    scroll
-                };
+                let scroll = crate::viewport::whole_px_scroll(scroll, zoom / render.time_res);
                 let scroll_col = scroll / render.time_res;
                 let playhead_x =
                     ((render.start_time + spect_t - scroll) / visible_time) * vid_w as f64;
@@ -1454,9 +1450,8 @@ fn encode_queue_size(encoder: &JsValue) -> u32 {
 /// passes over parts of the file that were never on screen. Gives up after
 /// 20 s and lets the frame be drawn with what there is.
 async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom: f64) {
-    use crate::canvas::tile_cache::{self, TILE_COLS};
+    use crate::canvas::tile_cache;
     let lod = tile_cache::select_lod(zoom);
-    let ratio = tile_cache::lod_ratio(lod);
     let Some((vis_start, vis_end)) = crate::canvas::tile_scheduler::visible_columns(
         scroll_col,
         r.canvas_w as f64,
@@ -1465,8 +1460,7 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
     ) else {
         return;
     };
-    let first = (vis_start * ratio / TILE_COLS as f64).floor() as usize;
-    let last = ((vis_end * ratio - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
+    let (first, last) = tile_cache::tiles_over(lod, vis_start, vis_end);
     let beside = r
         .layers
         .as_ref()
@@ -1475,7 +1469,7 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
     let tile_count = tile_cache::tile_count_for_samples(total_samples, lod);
     let first = first.saturating_sub(beside);
     let last = (last + beside).min(tile_count.saturating_sub(1));
-    let ready = || (first..=last).all(|t| tile_cache::get_tile(r.file_idx, lod, t).is_some());
+    let ready = || (first..=last).all(|t| tile_cache::has_full_tile(r.file_idx, lod, t));
     let never_disposed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let started = js_sys::Date::now();
     while !ready() && js_sys::Date::now() - started < 20_000.0 {
@@ -1489,12 +1483,12 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
             r.time_res,
             false,
             false,
-            false,
+            crate::canvas::tile_scheduler::TilesFor::Export,
             &never_disposed,
         );
         if beside > 0 {
             for t in first..=last {
-                if tile_cache::get_tile(r.file_idx, lod, t).is_none() {
+                if !tile_cache::has_full_tile(r.file_idx, lod, t) {
                     tile_cache::schedule_tile_lod(*state, r.file_idx, lod, t);
                 }
             }
