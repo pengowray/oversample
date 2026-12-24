@@ -246,11 +246,16 @@ pub fn BottomToolbar() -> impl IntoView {
         RecordMode::ToMemory => "Mem".to_string(),
         RecordMode::ListenOnly => "Listen".to_string(),
     });
-    // Recordings go to Google Drive too.
+    // Recordings go to Google Drive too, or should but can't now. The menu says why.
     let rec_right_icon = Signal::derive(move || {
-        (state.drive.save_recordings().get()
-            && state.playback.record_mode().get() != RecordMode::ListenOnly)
-            .then_some(Icon::Cloud)
+        let to_drive = state.drive.save_recordings().get()
+            && state.playback.record_mode().get() != RecordMode::ListenOnly;
+        to_drive.then(
+            || match crate::components::recording_uploads::blocked_by(state) {
+                None => Icon::Cloud,
+                Some(_) => Icon::CloudOff,
+            },
+        )
     });
 
     let rec_left_click = Callback::new(move |_: web_sys::MouseEvent| {
@@ -1052,10 +1057,10 @@ pub fn BottomToolbar() -> impl IntoView {
                     toggle_menu=rec_toggle_menu
                     left_title="Record"
                     left_off=Signal::derive(move || off::record(state))
-                    right_title=Signal::derive(move || if rec_right_icon.get().is_some() {
-                        "Record settings. New recordings are saved to Google Drive."
-                    } else {
-                        "Record settings"
+                    right_title=Signal::derive(move || match rec_right_icon.get() {
+                        None => "Record settings",
+                        Some(Icon::CloudOff) => "Record settings. New recordings are not saved to Google Drive now.",
+                        Some(_) => "Record settings. New recordings are saved to Google Drive.",
                     })
                     menu_direction="above"
                     panel_style="min-width: 280px;"

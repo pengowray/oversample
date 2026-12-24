@@ -13,7 +13,7 @@ use leptos::prelude::*;
 
 const SETTING_LABEL: &str = "Save new recordings";
 const MOBILE_DATA_LABEL: &str = "Upload recordings on mobile data";
-const MENU_LABEL: &str = "Save to Google Drive";
+const MENU_LABEL: &str = "Save new recordings to Google Drive";
 const MENU_SIGN_IN: &str = "Sign in to save to Google Drive";
 const MENU_CANCEL_SIGN_IN: &str = "Cancel sign-in";
 const POPUP_BLOCKED_SHORT: &str =
@@ -22,33 +22,36 @@ const POPUP_BLOCKED_SHORT: &str =
 /// How many recordings Settings lists.
 const LISTED: usize = 5;
 
-/// Shown beside "Google Drive".
 fn state_text(s: &CopyState) -> String {
     match s {
         CopyState::Waiting => "Waiting to upload".into(),
         CopyState::WaitingForWifi => "Waiting for Wi-Fi".into(),
-        CopyState::WaitingForSignIn => "Waiting for sign-in".into(),
-        CopyState::OtherAccount => "For another account".into(),
         CopyState::Uploading(percent) => format!("Uploading {percent}%"),
-        CopyState::FolderMissing => "Can't find the Oversample folder".into(),
-        CopyState::Unreachable => "Can't reach Drive".into(),
-        CopyState::Stopped(Stopped::Full) => "Drive is full".into(),
-        CopyState::Stopped(Stopped::Refused) => "Drive refused the file".into(),
-        CopyState::Stopped(Stopped::Unreadable) => "Can't read the file".into(),
         CopyState::Saved(_) => "Saved".into(),
+        _ => problem_text(s).unwrap_or_default().into(),
     }
 }
 
-/// The user has to do something, or the upload is late.
+/// Why the recording is not uploaded, when the user has to do something or the
+/// upload is late.
+fn problem_text(s: &CopyState) -> Option<&'static str> {
+    Some(match s {
+        CopyState::WaitingForSignIn => "Not signed in",
+        CopyState::OtherAccount => "For another account",
+        CopyState::FolderMissing => "Can't find the Oversample folder",
+        CopyState::Unreachable => "Can't reach Drive",
+        CopyState::Stopped(Stopped::Full) => "Drive is full",
+        CopyState::Stopped(Stopped::Refused) => "Drive refused the file",
+        CopyState::Stopped(Stopped::Unreadable) => "Can't read the file",
+        CopyState::Waiting
+        | CopyState::WaitingForWifi
+        | CopyState::Uploading(_)
+        | CopyState::Saved(_) => return None,
+    })
+}
+
 fn is_problem(s: &CopyState) -> bool {
-    matches!(
-        s,
-        CopyState::WaitingForSignIn
-            | CopyState::OtherAccount
-            | CopyState::FolderMissing
-            | CopyState::Unreachable
-            | CopyState::Stopped(_)
-    )
+    problem_text(s).is_some()
 }
 
 /// Whether every other recording in the queue waits for the same thing.
@@ -63,22 +66,46 @@ fn is_for_all(s: &CopyState) -> bool {
     )
 }
 
+/// Why new recordings do not get to Drive now, although the user wants them
+/// there. Reactive.
+pub(crate) fn blocked_by(state: AppState) -> Option<&'static str> {
+    if !state.drive.save_recordings().get() {
+        return None;
+    }
+    if state.drive.available().get() && !state.drive.signed_in().get() {
+        return problem_text(&CopyState::WaitingForSignIn);
+    }
+    state.drive.recording_uploads().with(|l| {
+        l.iter()
+            .filter(|u| is_for_all(&u.state))
+            .find_map(|u| problem_text(&u.state))
+    })
+}
+
 fn can_retry(s: &CopyState) -> bool {
     matches!(s, CopyState::Unreachable | CopyState::Stopped(_))
 }
 
-fn cancel_button(id: String, name: String, class: &'static str) -> impl IntoView {
+/// Takes the recording out of the queue. `problem`: nothing is uploaded now, so
+/// "Cancel" could be read as something else.
+fn cancel_button(id: String, name: String, problem: bool, class: &'static str) -> impl IntoView {
+    let (text, label) = if problem {
+        ("Don't upload", format!("Don't upload {name}"))
+    } else {
+        ("Cancel", format!("Cancel the upload of {name}"))
+    };
     view! {
         <button
             class=class
             title="Don't upload this recording"
-            aria-label=format!("Cancel the upload of {name}")
+            aria-label=label
             on:click=move |_| recordings::cancel(&id)
-        >"Cancel"</button>
+        >{text}</button>
     }
 }
 
-/// Retry or Sign in, where that helps, and Cancel, for a queued upload.
+/// Retry or Sign in, where that helps, and Cancel or Don't upload, for a queued
+/// upload.
 fn upload_buttons(
     state: AppState,
     id: String,
@@ -103,7 +130,7 @@ fn upload_buttons(
     view! {
         {retry}
         {sign_in}
-        {cancel_button(id, name, class)}
+        {cancel_button(id, name, is_problem(copy), class)}
     }
 }
 
@@ -159,13 +186,20 @@ pub fn RecordingUploadList() -> impl IntoView {
     let state = expect_context::<AppState>();
     let uploads = state.drive.recording_uploads();
     let count = Memo::new(move |_| uploads.with(|l| l.len()));
-    // Written over this list already: the sign-in, or a problem of all Drive copies.
+    let all = RwSignal::new(false);
+    // Written over this list already: the sign-in, or a problem of all Drive
+    // copies. The desktop app has no others.
     let noted = move || {
         !state.drive.signed_in().get()
-            || matches!(
-                state.drive.problem().get(),
-                Some(DriveProblem::Unreachable | DriveProblem::Full | DriveProblem::FolderMissing)
-            )
+            || (!state.drive.check_only().get()
+                && matches!(
+                    state.drive.problem().get(),
+                    Some(
+                        DriveProblem::Unreachable
+                            | DriveProblem::Full
+                            | DriveProblem::FolderMissing
+                    )
+                ))
     };
     let held_up_by = Memo::new(move |_| {
         let reason = uploads.with(|l| l.iter().map(|u| &u.state).find(|s| is_for_all(s)).cloned());
@@ -175,7 +209,7 @@ pub fn RecordingUploadList() -> impl IntoView {
     let retry = Memo::new(move |_| {
         uploads.with(|l| l.iter().any(|u| can_retry(&u.state)))
             && state.drive.signed_in().get()
-            && state.drive.problem().get().is_none()
+            && (state.drive.check_only().get() || state.drive.problem().get().is_none())
     });
     view! {
         <Show when=move || { count.get() > 0 }>
@@ -200,18 +234,21 @@ pub fn RecordingUploadList() -> impl IntoView {
                     })}
                 </div>
                 <For
-                    each=move || uploads.get().into_iter().take(LISTED)
+                    each=move || {
+                        let listed = if all.get() { usize::MAX } else { LISTED };
+                        uploads.get().into_iter().take(listed)
+                    }
                     key=|u: &Upload| u.id.clone()
                     let:upload
                 >
                     {upload_row(state, upload)}
                 </For>
-                {move || {
-                    let more = count.get().saturating_sub(LISTED);
-                    (more > 0).then(|| view! {
-                        <div class="drive-note">{format!("and {more} more")}</div>
-                    })
-                }}
+                {move || (count.get() > LISTED && !all.get()).then(|| view! {
+                    <button
+                        class="setting-button drive-button recording-uploads-all"
+                        on:click=move |_| all.set(true)
+                    >{move || format!("Show all ({})", count.get())}</button>
+                })}
             </div>
         </Show>
     }
@@ -221,21 +258,30 @@ fn upload_row(state: AppState, upload: Upload) -> impl IntoView {
     let Upload { id, name, .. } = upload;
     let for_state = id.clone();
     // The row is kept while its recording's progress changes.
-    let own_state = Memo::new(move |_| {
+    let copy = Memo::new(move |_| {
         state.drive.recording_uploads().with(|list| {
             list.iter()
                 .find(|u| u.id == for_state)
                 .map(|u| u.state.clone())
-                .filter(|s| !is_for_all(s) && *s != CopyState::Waiting)
         })
     });
+    let own_state = move || {
+        copy.get()
+            .filter(|s| !is_for_all(s) && *s != CopyState::Waiting)
+    };
+    let problem = Memo::new(move |_| copy.with(|s| s.as_ref().is_some_and(is_problem)));
     view! {
         <div class="recording-upload">
             <span class="recording-upload-name" title=name.clone()>{name.clone()}</span>
-            {move || own_state.get().map(|s| view! {
+            {move || own_state().map(|s| view! {
                 <span class="drive-status" class:upload-problem=is_problem(&s)>{state_text(&s)}</span>
             })}
-            {cancel_button(id, name, "setting-button drive-button")}
+            {move || cancel_button(
+                id.clone(),
+                name.clone(),
+                problem.get(),
+                "setting-button drive-button",
+            )}
         </div>
     }
 }
@@ -260,21 +306,26 @@ pub fn RecordMenuDrive() -> impl IntoView {
                     <span>{MENU_LABEL}</span>
                 </label>
             })}
+            {signed_in.then(|| move || blocked_by(state).map(|why| view! {
+                <div class="drive-note drive-warning">{why}</div>
+            }))}
             {(!signed_in).then(|| view! {
-                <button
-                    class="layer-panel-opt"
-                    class:disabled=signing_in
-                    disabled=signing_in
-                    on:click=sign_in
-                >
-                    {if signing_in { "Signing in\u{2026}" } else { MENU_SIGN_IN }}
-                </button>
-            })}
-            // The apps wait up to 5 minutes for Google's page.
-            {(signing_in && crate::cloud::google_auth::provider().is_native()).then(|| view! {
-                <button class="layer-panel-opt" on:click=move |_| sync::cancel_sign_in()>
-                    {MENU_CANCEL_SIGN_IN}
-                </button>
+                <div class="rec-drive-buttons">
+                    <button
+                        class="setting-button drive-button"
+                        disabled=signing_in
+                        on:click=sign_in
+                    >
+                        {if signing_in { "Signing in\u{2026}" } else { MENU_SIGN_IN }}
+                    </button>
+                    // The apps wait up to 5 minutes for Google's page.
+                    {(signing_in && crate::cloud::google_auth::provider().is_native()).then(|| view! {
+                        <button
+                            class="setting-button drive-button"
+                            on:click=move |_| sync::cancel_sign_in()
+                        >{MENU_CANCEL_SIGN_IN}</button>
+                    })}
+                </div>
             })}
             {(!signed_in).then(|| sign_in_note(state, POPUP_BLOCKED_SHORT))}
         }
@@ -301,8 +352,11 @@ pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> Opti
         if copy.is_none() && !(can_save && signed_in) {
             return None;
         }
-        let text = copy.as_ref().map_or("Not saved".to_string(), state_text);
-        let problem = copy.as_ref().is_some_and(is_problem);
+        let why = copy.as_ref().and_then(problem_text);
+        let text = match &copy {
+            Some(copy) if why.is_none() => state_text(copy),
+            _ => "Not saved".to_string(),
+        };
         let buttons = match &copy {
             None => view! {
                 <button
@@ -329,7 +383,8 @@ pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> Opti
         Some(view! {
             <div class="metadata-row drive-copy-row" data-testid="info-drive-row">
                 <span class="setting-label">"Google Drive"</span>
-                <span class="setting-value drive-copy-state" class:upload-problem=problem>{text}</span>
+                <span class="setting-value drive-copy-state" class:upload-problem=why.is_some()>{text}</span>
+                {why.map(|why| view! { <span class="drive-copy-why">{why}</span> })}
                 <span class="drive-copy-buttons">{buttons}</span>
             </div>
             {waits_for_sign_in.then(|| sign_in_note(state, POPUP_BLOCKED_SHORT))}
@@ -345,6 +400,8 @@ pub(crate) enum HeadingUpload {
     /// It starts by itself.
     Waiting,
     WaitingForWifi,
+    /// Why it is not uploaded.
+    Problem(&'static str),
 }
 
 impl HeadingUpload {
@@ -354,6 +411,14 @@ impl HeadingUpload {
             HeadingUpload::Uploading(percent) => ("Uploading", Some(percent)),
             HeadingUpload::Waiting => ("Waiting to upload", None),
             HeadingUpload::WaitingForWifi => ("Waiting for Wi-Fi to upload", None),
+            HeadingUpload::Problem(why) => {
+                return view! {
+                    <span class="badge-fact unsaved" title=why>
+                        "Not in "<span class="badge-upload-where">"Google "</span>"Drive"
+                    </span>
+                }
+                .into_any()
+            }
         };
         view! {
             <span class="badge-fact badge-upload">
@@ -364,12 +429,13 @@ impl HeadingUpload {
                 })}
             </span>
         }
+        .into_any()
     }
 }
 
-/// The upload of the current file, for the heading: while it goes on, and for a
-/// recording that is not saved otherwise also while it waits. `None` when the
-/// upload has a problem, so that the recording is shown as unsaved again.
+/// The upload of the current file, for the heading: while it goes on, and when it
+/// has a problem. For a recording that is not saved otherwise, also while it
+/// waits, and `None` with a problem, so that the heading says "File unsaved".
 pub(crate) fn heading_upload(state: AppState) -> Option<HeadingUpload> {
     let idx = state.library.current_index().get()?;
     let (file_id, status) = state
@@ -381,6 +447,7 @@ pub(crate) fn heading_upload(state: AppState) -> Option<HeadingUpload> {
         CopyState::Uploading(percent) => Some(HeadingUpload::Uploading(percent)),
         CopyState::Waiting if unsaved => Some(HeadingUpload::Waiting),
         CopyState::WaitingForWifi if unsaved => Some(HeadingUpload::WaitingForWifi),
+        copy if !unsaved => problem_text(&copy).map(HeadingUpload::Problem),
         _ => None,
     }
 }

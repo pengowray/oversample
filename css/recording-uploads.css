@@ -15,8 +15,8 @@
     gap: 8px;
     padding: 2px 16px 2px 28px;
 }
-.recording-uploads > .drive-note {
-    padding-left: 28px;
+.recording-uploads-all {
+    margin: 4px 16px 4px 28px;
 }
 .recording-upload-name {
     flex: 1;
@@ -31,7 +31,8 @@
 /* The upload waits for the user or for a connection: the warning amber of
    .drive-warning. */
 .drive-status.upload-problem,
-.drive-copy-state.upload-problem {
+.drive-copy-state.upload-problem,
+.icon-warning {
     color: #fc8;
 }
 
@@ -45,17 +46,35 @@
     padding: 2px 10px 4px;
     contain: inline-size;
 }
+.rec-drive-buttons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px 10px;
+}
+.rec-drive-buttons .drive-button {
+    font-size: 12px;
+}
 
-/* Info panel. The buttons go to a second line when the state is long. */
+/* Info panel. "Not saved" [Save] fits beside the label at 220 px. A problem is
+   on a line of its own, before the buttons. */
 .drive-copy-row {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 4px 8px;
+    gap: 4px 6px;
     padding: 4px 16px;
 }
 .drive-copy-state {
     flex: 1 0 auto;
+}
+.drive-copy-why {
+    flex: 1 1 auto;
+    font-size: 11px;
+    color: #bbb;
+}
+.drive-copy-state.upload-problem {
+    flex-basis: calc(100% - 100px);
 }
 .drive-copy-buttons {
     display: flex;
@@ -64,6 +83,9 @@
 }
 .drive-copy-buttons .hash-calc-btn {
     min-height: 24px;
+    padding: 0 7px;
+    display: inline-flex;
+    align-items: center;
     box-sizing: border-box;
     text-decoration: none;
 }
@@ -84,10 +106,10 @@
     .rec-drive-check {
         min-height: 40px;
     }
+    .drive-settings .drive-button,
+    .rec-drive-buttons .drive-button,
     .drive-copy-buttons .hash-calc-btn {
         min-height: 36px;
         padding: 0 12px;
-        display: inline-flex;
-        align-items: center;
     }
 }

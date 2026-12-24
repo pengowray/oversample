@@ -39,6 +39,8 @@ pub enum Icon {
     Download,
     /// Cloud (Google Drive).
     Cloud,
+    /// Cloud with a line through it: Google Drive gets nothing now.
+    CloudOff,
     /// Three horizontal lines.
     Menu,
     /// Grid (spectrogram overview).
@@ -175,6 +177,9 @@ impl Icon {
             }
             Icon::Cloud => {
                 r#"<path d="M7 19a5 5 0 0 1-.6-9.96A6.5 6.5 0 0 1 19 10.7 4.2 4.2 0 0 1 17.8 19z"/>"#
+            }
+            Icon::CloudOff => {
+                r#"<path d="M7 19a5 5 0 0 1-.6-9.96A6.5 6.5 0 0 1 19 10.7 4.2 4.2 0 0 1 17.8 19z"/><path d="M3 3l18 18"/>"#
             }
             Icon::Menu => r#"<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>"#,
             Icon::Grid => {

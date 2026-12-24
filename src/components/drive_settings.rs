@@ -4,7 +4,7 @@
 //! the phone has Google Play services.
 
 use crate::cloud::google_auth::{self, Provider};
-use crate::cloud::recordings;
+use crate::cloud::recordings::{self, CopyState};
 use crate::cloud::store;
 use crate::cloud::sync;
 use crate::components::recording_uploads::{RecordingUploadList, RecordingUploadSettings};
@@ -12,9 +12,8 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, DeviceOnly, DriveCheck, DriveProblem, DriveSignInProblem};
 use leptos::prelude::*;
 
-const SIGNED_OUT_NOTE: &str = "Sign in to keep copies of your annotations, projects and recordings in an \"Oversample\" folder in your Google Drive.";
-const SIGNED_OUT_NOTE_DESKTOP: &str =
-    "Sign in to save your recordings in an \"Oversample\" folder in your Google Drive.";
+const SIGNED_OUT_NOTE: &str = "Sign in to keep copies of your annotations and projects in an \"Oversample\" folder in your Google Drive. You can save new recordings there too.";
+const SIGNED_OUT_NOTE_DESKTOP: &str = "Sign in, then turn on \"Save new recordings\" to keep copies of them in an \"Oversample\" folder in your Google Drive.";
 const SIGNING_IN_NOTE: &str = "Use the Google window to finish signing in.";
 /// Desktop: sign-in happens in the system's web browser.
 const SIGNING_IN_NOTE_DESKTOP: &str = "Google's sign-in page is open in your web browser. Sign in there and allow access to Google Drive.";
@@ -28,7 +27,7 @@ const CHECK_FAILED: &str = "Couldn't check Google Drive.";
 
 /// Desktop, while it copies recordings only (see `cloud::sync`).
 const NOT_ON_DESKTOP: &str = "Not available on desktop yet";
-const CHECK_NOT_FOUND: &str = "No Oversample folder is visible to the desktop app.";
+const CHECK_NOT_FOUND: &str = "No annotations or projects found in Google Drive.";
 
 fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
@@ -232,11 +231,21 @@ pub(crate) fn DriveSettings() -> impl IntoView {
         }
     };
 
+    // Desktop: the list of recordings says so, and has a Retry.
+    let listed_unreachable = Memo::new(move |_| {
+        state.drive.check_only().get()
+            && state
+                .drive
+                .recording_uploads()
+                .with(|l| l.iter().any(|u| u.state == CopyState::Unreachable))
+    });
+
     // Drive could not be reached, or refused something.
     let can_retry = move || {
-        state.drive.problem().get().is_some()
-            || (state.drive.check_only().get()
-                && state.drive.read_only_check().get() == Some(DriveCheck::Failed))
+        !listed_unreachable.get()
+            && (state.drive.problem().get().is_some()
+                || (state.drive.check_only().get()
+                    && state.drive.read_only_check().get() == Some(DriveCheck::Failed)))
     };
 
     // The account gets a line of its own so a full address fits the narrow
@@ -264,7 +273,7 @@ pub(crate) fn DriveSettings() -> impl IntoView {
                         <span class="setting-label">{COPIES_LABEL}</span>
                         <span class="drive-status">{NOT_ON_DESKTOP}</span>
                     </div>
-                    {unreachable.then(|| view! {
+                    {(unreachable && !listed_unreachable.get()).then(|| view! {
                         <div class="drive-note drive-warning">{UNREACHABLE_DESKTOP}</div>
                     })}
                     {check.filter(|_| !unreachable).map(|c| {

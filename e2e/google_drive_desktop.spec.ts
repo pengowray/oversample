@@ -140,7 +140,7 @@ test.describe("Google Drive copies (desktop app)", () => {
     await mockServer(page, drive);
     await page.goto("/");
     await openSettings(page);
-    await expect(page.locator(".drive-settings")).toContainText("No Oversample folder is visible to the desktop app.");
+    await expect(page.locator(".drive-settings")).toContainText("No annotations or projects found in Google Drive.");
     await page.waitForTimeout(1_000);
     expect(drive.files.size).toBe(0);
     expect(drive.uploads).toEqual([]);

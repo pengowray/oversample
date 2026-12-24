@@ -235,6 +235,11 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(page.getByText(`Google Drive is full. ${name} is not uploaded.`)).toBeVisible();
     await expect(unsaved(page)).toHaveText("* File unsaved");
     await expect(page.getByRole("button", { name: "Download", exact: true })).toBeVisible();
+    // The Record button and its menu say that new recordings don't go up either.
+    await expect(recordSettings(page)).toHaveAttribute("title", /New recordings are not saved to Google Drive now/);
+    await recordSettings(page).click();
+    await expect(driveMenu(page)).toContainText("Drive is full");
+    await page.keyboard.press("Escape");
     await openSettings(page);
     await expect(uploadList(page)).toHaveCount(1);
     await expect(uploads(page)).toContainText("1 recording to upload");
@@ -247,6 +252,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await uploaded(drive).toBe(1);
     hasRecording(drive, name);
     await expect(unsaved(page)).toHaveCount(0);
+    await expect(recordSettings(page)).toHaveAttribute("title", /New recordings are saved to Google Drive/);
   });
 
   test("closing the recording, or Cancel, ends its upload", async ({ page }) => {
@@ -259,8 +265,8 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await openInfo(page);
     await expect(infoRow(page)).toContainText("Can't reach Drive", { timeout: 15_000 });
     await expect(unsaved(page)).toBeVisible();
-    await infoRow(page).getByRole("button", { name: /Cancel/ }).click();
-    await expect(infoRow(page)).toContainText("Not saved");
+    await infoRow(page).getByRole("button", { name: /Don't upload/ }).click();
+    await expect(infoRow(page).getByRole("button", { name: "Save to Google Drive" })).toBeVisible();
     await records(page);
     await openSettings(page);
     await expect(uploadList(page)).toHaveCount(1);
@@ -414,7 +420,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     drive.token = "token-of-the-other-account";
     await records(page);
     await openInfo(page);
-    await expect(infoRow(page)).toContainText("Waiting for sign-in", { timeout: 15_000 });
+    await expect(infoRow(page)).toContainText("Not signed in", { timeout: 15_000 });
     await expect(unsaved(page)).toBeVisible();
     await page.waitForTimeout(2_000);
     expect(drive.recordings().length).toBe(1);
@@ -542,6 +548,33 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     await expect(uploadList(page)).toHaveCount(0);
   });
 
+  test("Settings lists 5 of the waiting recordings, and all of them with Show all", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.offline = true;
+    await chosenBefore(page);
+    await page.addInitScript(
+      ({ key, account }) => {
+        const entries = Array.from({ length: 7 }, (_, i) => ({
+          id: `id${i}`, account, name: `night-${i}.wav`, size: 96044,
+          source: { kind: "path", path: `/rec/night-${i}.wav` }, queued_ms: Date.now() + i,
+        }));
+        localStorage.setItem(key, JSON.stringify(entries));
+      },
+      { key: QUEUE, account: ACCOUNT_ID },
+    );
+    await app(page, drive);
+    await openSettings(page);
+    await expect(uploads(page)).toContainText("7 recordings to upload");
+    await expect(uploadList(page)).toHaveCount(5);
+    // The reason and its Retry are in one place, with the recordings.
+    await expect(uploads(page)).toContainText("Can't reach Drive");
+    await expect(page.locator(".drive-settings").getByRole("button", { name: "Retry" })).toHaveCount(1);
+    await page.getByRole("button", { name: "Show all (7)" }).click();
+    await expect(uploadList(page)).toHaveCount(7);
+    await uploadList(page).last().getByRole("button", { name: "Don't upload night-6.wav" }).click();
+    await expect(uploads(page)).toContainText("6 recordings to upload");
+  });
+
   test("a sign-in that fails says so in the Record menu", async ({ page }) => {
     const drive = new MockDrive();
     await app(page, drive, false);
@@ -562,9 +595,12 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     expect(await queue(page)).toHaveLength(1);
     await openInfo(page);
     await expect(infoRow(page)).toContainText("Can't read the file");
+    // The file is saved on the computer, so the heading says what is missing.
+    await expect(heading(page)).toContainText("Not in Google Drive");
     await page.evaluate(() => { (window as any).__fileGone = false; });
     await infoRow(page).getByRole("button", { name: "Retry" }).click();
     await uploaded(drive).toBe(1);
+    await expect(heading(page)).not.toContainText("Google Drive");
     expect(await queue(page)).toEqual([]);
   });
 });
