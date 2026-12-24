@@ -1,7 +1,6 @@
 //! Recognises recordings made by the firmware of the Pipistrelle family of
 //! bat detectors (Phil Atkin, Omenie): **Pipistrelle**, **Pipmini**,
-//! **Pipnano**, **Pippyg**, the **Pipistrelle USB Microphone** and
-//! **Batsynth**.
+//! **Pipnano**, **Pippyg** and the **Pipistrelle USB Microphone**.
 //!
 //! The firmware reads the RP2040's 12-bit converter at 384 kHz and filters
 //! the readings with whole-number arithmetic: a low cut, then a filter that

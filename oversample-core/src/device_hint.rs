@@ -15,7 +15,6 @@ pub const PIPISTRELLE_FAMILY: &[&str] = &[
     "Pipmini",
     "Pipnano",
     "Pipistrelle USB Microphone",
-    "Batsynth",
 ];
 
 /// A fine step within 0.01% of 2^-21, but not exactly 2^-21. An exact value is
