@@ -1,6 +1,6 @@
 use crate::audio::live_recompute::{ColumnKind, Recompute};
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
-use crate::audio::source::InMemorySource;
+use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
 use crate::dsp::fft::{
     compute_centred_stft_columns, compute_preview, compute_spectrogram_partial,
     compute_stft_columns,
@@ -10,7 +10,7 @@ use crate::dsp::resonators::{
     ResonatorAlphaMode, ResonatorHybridMode, StreamingResonators,
 };
 use crate::file_status::FileStatus;
-use crate::live_state::{BeingSavedMark, LiveViewMark};
+use crate::live_state::{BeingSavedMark, EntryPart, LiveViewMark};
 use crate::state::store_fields::*;
 use crate::state::MainView;
 use crate::state::{AppState, LoadedFile};
@@ -132,14 +132,17 @@ impl StoppedRecording {
 
     /// The entry has just been given the saved sound, `duration` seconds long:
     /// the times stored on it in its live view's seconds are moved to the
-    /// file's ([`crate::live_times`]), and its live picture is cleared. Run in
-    /// the same task step as the entry's update. Returns whether it has
-    /// annotations, to be saved again.
+    /// file's ([`crate::live_times`]), its live picture is cleared, and playback
+    /// of it goes on in the saved sound. Run in the same task step as the
+    /// entry's update. Returns whether it has annotations, to be saved again.
     fn entry_has_sound(&self, state: &AppState, duration: f64) -> bool {
         if let Some(times) = &self.times {
             times.entry_has_sound(*state, duration);
         }
         clear_live_picture(state, self.live_gen);
+        if let Some(id) = self.entry {
+            crate::audio::playback::go_on_in_saved_sound(state, id);
+        }
         self.entry.is_some_and(|id| {
             state.file_idx_for_id(id).is_some()
                 && state
@@ -234,9 +237,71 @@ pub(crate) fn cleanup_failed_recording(state: &AppState, stopped: StoppedRecordi
         state.library.files().update(|files| {
             if let Some(f) = files.get_mut(idx) {
                 f.status = status;
+                // Without the silence before the received sound
+                // (`live_view_source`): the entry is a file of its own now.
+                let samples = f.audio.samples.clone();
+                if f.audio.source.total_samples() != samples.len() as u64 {
+                    f.audio.duration_secs = samples.len() as f64 / f.audio.sample_rate as f64;
+                    f.audio.source = live_view_source(samples, f.audio.sample_rate, 0);
+                }
             }
         });
     }
+}
+
+/// Gives the entry of the recording that has just stopped all of the sound that
+/// has reached the page, for playback until it gets the saved sound. Until now it
+/// had the last copy that the live loop made, which can be some seconds old and
+/// more than that in a long recording. Does nothing for a "To file" recording
+/// ([`EntryPart::LastSeconds`]).
+pub(crate) fn give_received_sound(state: &AppState) {
+    let Some(id) = state.live_entry_untracked() else {
+        return;
+    };
+    let received = with_live_samples(state.is_tauri, |s| s.len());
+    if state.saved_part_untracked(id) != Some(EntryPart::Received) || received == 0 {
+        return;
+    }
+    let starts_at = crate::audio::mic_backend::live_ring_base();
+    state.library.files().update(|files| {
+        let Some(f) = files.iter_mut().find(|f| f.id == id) else {
+            return;
+        };
+        let rate = f.audio.sample_rate;
+        // The old copy goes first, so that a long recording is not in memory
+        // once more than before.
+        f.audio.samples = Arc::new(Vec::new());
+        f.audio.source = live_view_source(f.audio.samples.clone(), rate, 0);
+        let samples = Arc::new(with_live_samples(state.is_tauri, <[f32]>::to_vec));
+        f.audio.samples = samples.clone();
+        f.audio.source = live_view_source(samples, rate, starts_at);
+        f.audio.duration_secs = (starts_at + received as u64) as f64 / rate as f64;
+    });
+}
+
+/// A copy of the live buffer as a source with the times of the live view:
+/// `starts_at` is the place of the first sample there. The sound before it is no
+/// longer in the buffer, and reads as silence.
+fn live_view_source(
+    samples: Arc<Vec<f32>>,
+    sample_rate: u32,
+    starts_at: u64,
+) -> Arc<dyn AudioSource> {
+    let rate = f64::from(sample_rate);
+    let secs = samples.len() as f64 / rate;
+    let received = Arc::new(InMemorySource {
+        samples,
+        raw_samples: None,
+        sample_rate,
+        channels: 1,
+    });
+    if starts_at == 0 {
+        return received;
+    }
+    Arc::new(TimelineAudioSource::new(
+        vec![(received, starts_at as f64 / rate, secs)],
+        sample_rate,
+    ))
 }
 
 /// Audio with no sound in it yet, at the mic's sample format.
@@ -1030,12 +1095,19 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
 
                     // Update file metadata (recording OR listening with a live file)
                     let has_live_file = state.live_entry_untracked() == live_id;
+                    // A stopped recording keeps the sound it was given at the
+                    // stop (`give_received_sound`), also when listening goes on.
+                    let takes_sound = has_live_file
+                        && live_id.and_then(|id| state.saved_part_untracked(id))
+                            != Some(EntryPart::Received);
                     if has_live_file {
                         let duration = samples.len() as f64 / sample_rate as f64;
                         state.library.files().update(|files| {
                             if let Some(f) = files.get_mut(file_index) {
                                 f.spectrogram.total_columns = total_possible_cols;
-                                f.audio.duration_secs = duration;
+                                if takes_sound {
+                                    f.audio.duration_secs = duration;
+                                }
                             }
                         });
                     }
@@ -1047,7 +1119,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                     // scale the interval with the current buffer length so each
                     // snapshot does at most ~25% new work — amortized O(N) total,
                     // while still giving frequent updates at the start.
-                    if has_live_file {
+                    if takes_sound {
                         let base = (sample_rate as usize).max(44100);
                         let adaptive = (samples.len() / 4).max(base);
                         let do_snapshot = last_snapshot_len == 0
@@ -1482,9 +1554,9 @@ fn update_or_create_file(
 
         if let Some(id) = state.file_id_at(idx) {
             // Until now the entry had only the last seconds of a recording made to
-            // a file, and they can be playing.
-            let had_only_the_end = state.being_saved_untracked(id);
-            if had_only_the_end
+            // a file, and they can be playing. Playback of any other recording goes
+            // on (`StoppedRecording::entry_has_sound`).
+            if state.saved_part_untracked(id) == Some(EntryPart::LastSeconds)
                 && state.library.current_index().get_untracked() == Some(idx)
                 && state.playback.is_playing().get_untracked()
             {
@@ -1810,6 +1882,10 @@ fn fit_view_to_recording(
     state.view.zoom_level().set(zoom);
     if crate::components::app::view_file_id() == Some(file_id) {
         state.view.scroll_offset().set(0.0);
+        // The end of playback leaves the view fitted.
+        if state.playback.is_playing().get_untracked() {
+            state.view.pre_play_scroll().set(0.0);
+        }
     } else {
         state.library.per_file_view().update(|m| {
             m.entry(file_id).or_default().view = Some(crate::state::ViewPos {
@@ -2473,4 +2549,28 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
 
         state.viewmode.tile_ready_signal().update(|n| *n += 1);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::live_view_source;
+    use crate::audio::source::ChannelView;
+    use std::sync::Arc;
+
+    #[test]
+    fn received_sound_has_the_live_views_times() {
+        let samples = Arc::new(vec![0.1, 0.2, 0.3]);
+        let from_the_start = live_view_source(samples.clone(), 1000, 0);
+        assert_eq!(
+            from_the_start.read_region(ChannelView::MonoMix, 0, 9),
+            *samples
+        );
+        // The live buffer has dropped its first 4 samples.
+        let later = live_view_source(samples, 1000, 4);
+        assert_eq!(later.total_samples(), 7);
+        assert_eq!(
+            later.read_region(ChannelView::MonoMix, 3, 9),
+            [0.0, 0.1, 0.2, 0.3]
+        );
+    }
 }

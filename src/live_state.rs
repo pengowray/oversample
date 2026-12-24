@@ -216,9 +216,23 @@ impl Live {
     }
 }
 
+/// The part of its sound that a stopped recording's entry has until it gets the
+/// saved sound.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryPart {
+    /// "To file" in the apps: the last seconds, the only sound that the page
+    /// keeps. It can't be played.
+    LastSeconds,
+    /// "To memory", and any recording in the browser: the sound that had reached
+    /// the page at the stop ([`crate::audio::live_recording::give_received_sound`]).
+    /// It can be played. The end of the recording can be missing, and playback
+    /// waits there for the saved sound.
+    Received,
+}
+
 /// A recording that has stopped, until its native stop has ended and its entry
-/// has all of its sound. The record is removed when both `stopping` and
-/// `to_file` are false.
+/// has all of its sound. The record is removed when it is not `stopping` and has
+/// neither a `part` nor a `live_view`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Save {
     /// Unique per save (a counter), so a save can remove its own record.
@@ -227,9 +241,9 @@ pub struct Save {
     pub entry: Option<u64>,
     /// The recording's length in seconds at the stop, shown while it is saved.
     pub length: Option<f64>,
-    /// "To file" in the apps: the entry has only the last seconds of the sound
-    /// until it gets the saved sound. Only with an entry.
-    pub to_file: bool,
+    /// The part of the sound that the entry has. None: it has the saved sound,
+    /// the save has failed, or there is no entry.
+    pub part: Option<EntryPart>,
     /// The recording is being stopped and saved ([`AppState::saves_running`]).
     pub stopping: bool,
     /// The entry shows the live view of the session with this
@@ -248,8 +262,8 @@ pub struct LiveMemos {
     entry: Memo<Option<u64>>,
     index: Memo<Option<usize>>,
     saves_running: Memo<bool>,
-    /// Entry and length of each save with `to_file`.
-    being_saved: Memo<Vec<(u64, Option<f64>)>>,
+    /// Entry, part and length of each save whose entry has only a part.
+    being_saved: Memo<Vec<(u64, EntryPart, Option<f64>)>>,
 }
 
 impl LiveMemos {
@@ -276,8 +290,7 @@ impl LiveMemos {
                 mic.saves().with(|saves| {
                     saves
                         .iter()
-                        .filter(|s| s.to_file)
-                        .filter_map(|s| Some((s.entry?, s.length)))
+                        .filter_map(|s| Some((s.entry?, s.part?, s.length)))
                         .collect()
                 })
             }),
@@ -430,12 +443,21 @@ impl AppState {
             .with_untracked(|saves| saves.iter().any(|s| s.stopping))
     }
 
-    /// The entry `file_id` is of a "To file" recording that has stopped, and
-    /// has only the last seconds of its sound until the save ends. Tracked.
+    /// The entry `file_id` is of a recording that has stopped, and has only a
+    /// part of its sound until the save ends. Tracked.
     pub fn being_saved(&self, file_id: u64) -> bool {
-        self.live_memos
-            .being_saved
-            .with(|saves| saves.iter().any(|&(entry, _)| entry == file_id))
+        self.saved_part(file_id).is_some()
+    }
+
+    /// The part that the entry `file_id` has while [`Self::being_saved`].
+    /// Tracked.
+    pub fn saved_part(&self, file_id: u64) -> Option<EntryPart> {
+        self.live_memos.being_saved.with(|saves| {
+            saves
+                .iter()
+                .find(|&&(entry, ..)| entry == file_id)
+                .map(|&(_, part, _)| part)
+        })
     }
 
     /// The length at the stop of the recording that [`Self::being_saved`]
@@ -444,22 +466,29 @@ impl AppState {
         self.live_memos.being_saved.with(|saves| {
             saves
                 .iter()
-                .find(|&&(entry, _)| entry == file_id)
-                .and_then(|&(_, length)| length)
+                .find(|&&(entry, ..)| entry == file_id)
+                .and_then(|&(.., length)| length)
         })
     }
 
-    /// Some "To file" recording's entry has only the last seconds of its
-    /// sound. Tracked.
+    /// Some stopped recording's entry has only a part of its sound. Tracked.
     pub fn any_being_saved(&self) -> bool {
         self.live_memos.being_saved.with(|saves| !saves.is_empty())
     }
 
     /// [`Self::being_saved`] without tracking.
     pub fn being_saved_untracked(&self, file_id: u64) -> bool {
-        self.mic
-            .saves()
-            .with_untracked(|saves| saves.iter().any(|s| s.to_file && s.entry == Some(file_id)))
+        self.saved_part_untracked(file_id).is_some()
+    }
+
+    /// [`Self::saved_part`] without tracking.
+    pub fn saved_part_untracked(&self, file_id: u64) -> Option<EntryPart> {
+        self.mic.saves().with_untracked(|saves| {
+            saves
+                .iter()
+                .filter(|s| s.entry == Some(file_id))
+                .find_map(|s| s.part)
+        })
     }
 }
 
@@ -478,7 +507,7 @@ fn saving(state: &AppState) -> impl Fn(u64) -> bool {
         state.mic.saves().with_untracked(|saves| {
             saves
                 .iter()
-                .any(|s| s.entry == Some(entry) && (s.stopping || s.to_file))
+                .any(|s| s.entry == Some(entry) && (s.stopping || s.part.is_some()))
         })
     }
 }
@@ -555,7 +584,7 @@ fn update_save(state: &AppState, id: u32, change: impl Fn(&mut Save)) {
             if let Some(s) = saves.iter_mut().find(|s| s.id == id) {
                 change(s);
             }
-            saves.retain(|s| s.stopping || s.to_file || s.live_view.is_some());
+            saves.retain(|s| s.stopping || s.part.is_some() || s.live_view.is_some());
         });
     }
 }
@@ -573,8 +602,8 @@ impl Drop for StopMark {
     }
 }
 
-/// Keeps the entry of a "To file" recording in [`AppState::being_saved`], from the
-/// stop until its entry has the saved sound or the save has failed.
+/// Keeps a stopped recording's entry in [`AppState::being_saved`], from the stop
+/// until it has the saved sound or the save has failed.
 pub(crate) struct BeingSavedMark {
     state: AppState,
     id: u32,
@@ -582,7 +611,7 @@ pub(crate) struct BeingSavedMark {
 
 impl Drop for BeingSavedMark {
     fn drop(&mut self) {
-        update_save(&self.state, self.id, |s| s.to_file = false);
+        update_save(&self.state, self.id, |s| s.part = None);
     }
 }
 
@@ -620,9 +649,10 @@ pub(crate) struct SaveMarks {
 }
 
 /// Records the save of the recording that stops now, in the live entry.
-/// `length`: of the recording, in seconds. A "To file" recording in the apps
-/// gets a [`BeingSavedMark`] when it has an entry. The entry of a "To memory"
-/// recording, or of one in the browser, has all its sound already. An entry
+/// `length`: of the recording, in seconds. Its entry has only a part of the sound
+/// ([`EntryPart`]) until it gets the saved sound: a "To memory" recording's
+/// samples are still to be fetched from the native side, and a browser
+/// recording's last samples are still on their way to the page. An entry
 /// keeps the live view until it has the saved sound ([`LiveViewMark`]), or
 /// until a new live session takes the live view.
 pub(crate) fn start_save(state: &AppState, length: Option<f64>) -> SaveMarks {
@@ -640,7 +670,13 @@ pub(crate) fn start_save(state: &AppState, length: Option<f64>) -> SaveMarks {
         }
     );
     let entry = live.entry();
-    let to_file = state.is_tauri && !to_memory && entry.is_some();
+    let part = entry.map(|_| {
+        if state.is_tauri && !to_memory {
+            EntryPart::LastSeconds
+        } else {
+            EntryPart::Received
+        }
+    });
     let gen = state.mic.processing_gen().get_untracked();
     // A recording heard while it was made goes on as listening, in a new
     // session with its own entry: the gen then moves on, and the recording's
@@ -651,7 +687,7 @@ pub(crate) fn start_save(state: &AppState, length: Option<f64>) -> SaveMarks {
             id,
             entry,
             length,
-            to_file,
+            part,
             stopping: true,
             live_view,
         })
@@ -659,7 +695,7 @@ pub(crate) fn start_save(state: &AppState, length: Option<f64>) -> SaveMarks {
     let state = *state;
     SaveMarks {
         stop: StopMark { state, id },
-        being_saved: to_file.then_some(BeingSavedMark { state, id }),
+        being_saved: part.map(|_| BeingSavedMark { state, id }),
         live_view: live_view.map(|gen| LiveViewMark { state, id, gen }),
     }
 }
@@ -670,13 +706,13 @@ pub(crate) fn entry_has_sound(state: &AppState, file_id: u64) {
     let ids: Vec<u32> = state.mic.saves().with_untracked(|saves| {
         saves
             .iter()
-            .filter(|s| (s.to_file || s.live_view.is_some()) && s.entry == Some(file_id))
+            .filter(|s| (s.part.is_some() || s.live_view.is_some()) && s.entry == Some(file_id))
             .map(|s| s.id)
             .collect()
     });
     for id in ids {
         update_save(state, id, |s| {
-            s.to_file = false;
+            s.part = None;
             s.live_view = None;
         });
     }
@@ -851,7 +887,7 @@ mod tests {
             id: 0,
             entry: Some(entry),
             length: None,
-            to_file: false,
+            part: None,
             stopping: false,
             live_view,
         };
