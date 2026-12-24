@@ -355,6 +355,8 @@ mod tests {
 
     /// `n` windows of 3 s every 1.5 s that name a cricket, heard in `steps`.
     fn stretches(n: usize, steps: u16) -> Vec<Stretch> {
+        let labels = Arc::new(parse_labels("Gryllus campestris_Field Cricket\n"));
+        boxes::set_v3_birds(labels.clone(), vec![false]);
         let run = ClassifierRun {
             method: Method::BirdNetV3,
             region: None,
@@ -365,7 +367,7 @@ mod tests {
             window_secs: 3.0,
             step_secs: 1.5,
             spacing_secs: 1.5,
-            labels: Arc::new(parse_labels("Gryllus campestris_Field Cricket\n")),
+            labels,
             windows: (0..n)
                 .map(|i| WindowScores {
                     start_s: 1.5 * i as f64,
@@ -393,7 +395,10 @@ mod tests {
         let s = stretches(1, 0b0_0001_1000);
         assert_eq!(s.len(), 1);
         assert_eq!((s[0].part.from_s, s[0].part.to_s), (0.0, 3.0));
-        assert_eq!(s[0].part.heard, [(1.0, 5.0 / 3.0)]);
+        let [(from, to)] = s[0].part.heard[..] else {
+            panic!("{:?}", s[0].part.heard);
+        };
+        assert!(from == 1.0 && (to - 5.0 / 3.0).abs() < 1e-9);
     }
 
     #[test]
