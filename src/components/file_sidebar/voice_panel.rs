@@ -10,7 +10,7 @@ use crate::measure::{follow, work_in_bar, Wanted};
 use crate::region::{self, tabs, Work};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
-use crate::voice::{fit, SpeechFile, VoiceResult, VoiceSettings};
+use crate::voice::{fit, SpeechFile, VoicePreset, VoiceResult, VoiceSettings};
 use leptos::prelude::*;
 use std::sync::Arc;
 
@@ -690,10 +690,18 @@ pub(crate) fn VoicePanel() -> impl IntoView {
     });
 
     // The part with each preset of the group, for the one to suggest. After
-    // the tab's own numbers, and only until there is enough to choose from.
+    // the tab's own numbers, and only until there is enough to choose from. Not
+    // for each step of a view that follows playback.
+    let follows_playback = Memo::new(move |_| {
+        let in_view = part.with(|p| p.as_ref().is_some_and(|p| p.kind == region::Kind::InView));
+        in_view && state.playback.is_playing().get()
+    });
     let tried = RwSignal::new(None::<region::Part>);
     let trials = follow::<VoiceTrials>(state, move || {
         let group = state.voice.settings().get().preset()?.group();
+        if follows_playback.get() {
+            return None;
+        }
         let part = part.get().filter(|p| !p.kind.is_moment())?;
         let has_voice = voice.shown.with(|v| {
             v.as_ref()
@@ -713,8 +721,11 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             }
         });
     });
-    let suggested = Memo::new(move |_| {
+    let suggested = Memo::new(move |before: Option<&Option<VoicePreset>>| {
         let now = state.voice.settings().get().preset()?;
+        if follows_playback.get() {
+            return before.copied().flatten().filter(|p| *p != now);
+        }
         let part = part.get()?;
         trials.shown.with(|t| {
             let t = t.as_ref().filter(|t| t.part == part)?;

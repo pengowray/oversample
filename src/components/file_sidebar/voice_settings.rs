@@ -64,7 +64,7 @@ fn suggestion_title(preset: VoicePreset) -> String {
         .map(|f| format!(", formants up to {}\u{a0}kHz", khz_text(f)))
         .unwrap_or_default();
     format!(
-        "These settings suit the pitch and formants in this part better: pitch {}{formants}.",
+        "Suits this part's pitch and formants better. Pitch {}{formants}.",
         pitch_text(s)
     )
 }
