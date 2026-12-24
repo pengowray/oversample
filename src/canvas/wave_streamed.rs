@@ -26,11 +26,12 @@ use leptos::prelude::*;
 use web_sys::CanvasRenderingContext2d;
 
 use crate::audio::source::{AudioSource, ChannelView};
-use crate::canvas::wave_cells::{self, CellKey, CellKind, WaveView};
+use crate::canvas::wave_cells::{self, viewport, CellKey, CellKind, WaveView};
+use crate::canvas::wave_trace::Lane;
 use crate::canvas::wave_xform::WaveXform;
 use crate::canvas::waveform_renderer::{
-    band_label, compute_viewport, draw_center_line, draw_not_read, draw_selection,
-    draw_triple_dividers, draw_triple_labels, TripleLane, TRIPLE_COLORS,
+    band_label, draw_center_line, draw_not_read, draw_selection, draw_triple_dividers,
+    draw_triple_labels, triple_lane, TripleLane, TRIPLE_COLORS,
 };
 use crate::state::AppState;
 use oversample_core::dsp::wave_envelope::OVERVIEW_BUCKETS;
@@ -112,49 +113,10 @@ fn envelope_columns(s: &Streamed, v: &WaveView, cv: ChannelView) -> Option<wave_
     };
     Some(wave_cells::Columns {
         spans,
-        line_mode: false,
+        samples: None,
         values: vec![values],
         stand_in: false,
     })
-}
-
-/// One wave as min/max bars per pixel (a line through single samples in
-/// `line_mode`), centred on `mid` with `half` pixels for full scale. The
-/// same strokes as `waveform_renderer` draws for a file in memory.
-#[allow(clippy::too_many_arguments)]
-fn paint_layer(
-    ctx: &CanvasRenderingContext2d,
-    spans: &[(f64, u64, u64)],
-    values: &[Option<(f32, f32)>],
-    line_mode: bool,
-    mid: f64,
-    half: f64,
-    gain: f64,
-    color: &str,
-) {
-    ctx.set_stroke_style_str(color);
-    ctx.set_line_width(1.0);
-    ctx.begin_path();
-    let y = |v: f32| mid - v as f64 * gain * half * 0.9;
-    let mut pen_down = false;
-    for (&(x, _, _), value) in spans.iter().zip(values) {
-        let Some((lo, hi)) = *value else {
-            pen_down = false;
-            continue;
-        };
-        if line_mode {
-            if pen_down {
-                ctx.line_to(x, y(lo));
-            } else {
-                ctx.move_to(x, y(lo));
-                pen_down = true;
-            }
-        } else {
-            ctx.move_to(x, y(hi));
-            ctx.line_to(x, y(lo));
-        }
-    }
-    ctx.stroke();
 }
 
 /// Hatch the runs of pixels where `missing` is true, from `top` for
@@ -206,19 +168,6 @@ fn background(ctx: &CanvasRenderingContext2d, v: &WaveView) {
     draw_selection(ctx, v.selection, &vp, v.width, v.height);
 }
 
-fn viewport(v: &WaveView) -> crate::canvas::waveform_renderer::WaveViewport {
-    compute_viewport(
-        v.total_duration,
-        v.sample_rate,
-        v.scroll,
-        v.zoom,
-        v.time_resolution,
-        v.width,
-        v.height,
-        0,
-    )
-}
-
 /// The whole view as not read: the left/right overlay before any of its
 /// cells are ready.
 pub fn draw_nothing_read(
@@ -232,7 +181,7 @@ pub fn draw_nothing_read(
     let cols = wave_cells::Columns {
         values: vec![vec![None; spans.len()]],
         spans,
-        line_mode: false,
+        samples: None,
         stand_in: false,
     };
     hatch_columns(ctx, &cols, &[0], v);
@@ -268,16 +217,7 @@ pub fn draw_wave(
     let mid = v.height / 2.0;
     draw_center_line(ctx, mid, v.width);
     let gain = 10f64.powf(v.gain_db / 20.0);
-    paint_layer(
-        ctx,
-        &cols.spans,
-        &cols.values[0],
-        cols.line_mode,
-        mid,
-        mid,
-        gain,
-        color,
-    );
+    cols.draw(ctx, 0, Lane::open(mid, gain * mid * 0.9), color);
     hatch_columns(ctx, &cols, &[0], v);
     record(s.file_id, "wave", v, &cols);
     true
@@ -301,22 +241,16 @@ pub fn draw_split(
     let cols = wave_cells::columns(&key, v, 4);
     background(ctx, v);
     let gain = 10f64.powf(v.gain_db / 20.0);
-    let (spans, line) = (&cols.spans, cols.line_mode);
     ctx.set_font("10px sans-serif");
     if let Some(lanes) = lanes {
         // The lanes and colours of `waveform_renderer::draw_waveform_triple`.
         let lane = v.height / lanes.len().max(1) as f64;
         draw_triple_dividers(ctx, lanes.len(), v.width, v.height);
         for (row, l) in lanes.iter().enumerate() {
-            let mid = row as f64 * lane + lane / 2.0;
-            paint_layer(
+            cols.draw(
                 ctx,
-                spans,
-                &cols.values[l.band],
-                line,
-                mid,
-                lane / 2.0,
-                gain,
+                l.band,
+                triple_lane(row, lane, gain),
                 TRIPLE_COLORS[l.band],
             );
         }
@@ -326,26 +260,9 @@ pub fn draw_split(
     } else {
         let mid = v.height / 2.0;
         draw_center_line(ctx, mid, v.width);
-        paint_layer(
-            ctx,
-            spans,
-            &cols.values[3],
-            line,
-            mid,
-            mid,
-            gain,
-            "rgba(100, 170, 100, 0.35)",
-        );
-        paint_layer(
-            ctx,
-            spans,
-            &cols.values[1],
-            line,
-            mid,
-            mid,
-            gain,
-            "rgba(80, 140, 255, 0.7)",
-        );
+        let lane = Lane::open(mid, gain * mid * 0.9);
+        cols.draw(ctx, 3, lane, "rgba(100, 170, 100, 0.35)");
+        cols.draw(ctx, 1, lane, "rgba(80, 140, 255, 0.7)");
         hatch_columns(ctx, &cols, &[1, 3], v);
         ctx.set_fill_style_str("rgba(255, 255, 255, 0.35)");
         ctx.set_font("10px sans-serif");
@@ -418,7 +335,7 @@ pub fn draw_zc(
         .collect();
     let cols = wave_cells::Columns {
         spans,
-        line_mode: false,
+        samples: None,
         values: vec![rates],
         stand_in: false,
     };
