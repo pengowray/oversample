@@ -648,7 +648,7 @@ pub fn all_rows(record: &KeptRecord) -> Option<Vec<RowGroup>> {
 }
 
 /// The part of the recording a set is of, and the two or three settings that
-/// matter most, on one line: "1.250–2.900s · Minimum confidence 0.25 · Step
+/// matter most, on one line: "1.250s–2.900s · Minimum confidence 0.25 · Step
 /// 3 s". `None` for a maker without settings, and when this version cannot
 /// read them.
 pub fn summary(record: &KeptRecord) -> Option<String> {
