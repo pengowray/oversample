@@ -7,7 +7,7 @@
 
 use super::drawing::ForVideo;
 use super::formants::{self, Vowel};
-use super::pulse::{self, Found, Look, Scales, Search, Shot};
+use super::pulse::{self, Found, Look, Search, Shot};
 use super::spectrum;
 use super::{name, COMPACT_UNDER};
 use crate::classifier::moments::InUse;
@@ -288,9 +288,7 @@ struct PulseBody {
     look: Look,
     search: Search,
     shot: Option<Arc<Shot>>,
-    scales: Option<Scales>,
     marked: Option<Marked>,
-    facts: Option<String>,
 }
 
 struct SpectrumBody {
@@ -393,9 +391,7 @@ impl VideoBox {
                 look: untrack(|| Look::now(state)),
                 search: Search::default(),
                 shot: None,
-                scales: None,
                 marked: None,
-                facts: None,
             })),
             PipBox::Spectrum => Body::Spectrum(Box::new(SpectrumBody {
                 shown: Default::default(),
@@ -437,7 +433,7 @@ impl VideoBox {
 
     fn layout(&self) -> Layout {
         let typical = match &self.body {
-            Body::Pulse(p) => p.marked.and(p.look.typical_text()),
+            Body::Pulse(p) => p.look.typical_text(),
             _ => None,
         };
         Layout::new(self.kind, self.size(), self.lines, typical)
@@ -506,8 +502,7 @@ impl VideoBox {
 
     /// Draws the box. `new` is what the chart or the map shows from now on.
     async fn redraw(&mut self, state: AppState, new: Option<String>) {
-        // Again when the text under the picture takes more room than before:
-        // the pulse's text is of what was measured in its picture.
+        // Again when the text under the picture takes more room than before.
         for last in [false, false, true] {
             let made_for = self.layout();
             let picture = self.picture(state, &made_for, new.as_deref()).await;
@@ -555,9 +550,8 @@ impl VideoBox {
                 let ctx: CanvasRenderingContext2d =
                     canvas.get_context("2d").ok()??.dyn_into().ok()?;
                 let _ = ctx.scale(scale, scale);
-                let made = pulse::draw_shot(&ctx, (w, h), scale, shot, &p.look, &mut p.scales);
-                p.marked = made.as_ref().map(|(m, _)| shot.marked(m));
-                p.facts = made.map(|(m, _)| pulse::facts_text(&m));
+                let made = pulse::draw_shot(&ctx, (w, h), scale, shot, &p.look);
+                p.marked = made.map(|(m, _)| m);
                 Some(canvas)
             }
             Body::Spectrum(s) => s.chart.picture(new?, (w, h), scale).await,
@@ -586,7 +580,7 @@ impl VideoBox {
     /// The text under the picture.
     fn text(&self) -> Vec<Item> {
         match &self.body {
-            Body::Pulse(p) => words(p.facts.as_deref()),
+            Body::Pulse(_) => Vec::new(),
             Body::Spectrum(s) => words(s.facts.as_deref()),
             Body::Map(m) => {
                 let mut items = words(Some(&m.facts.text));
@@ -772,9 +766,13 @@ impl Layout {
         };
         let (pad_x, pad_bottom) = if compact { (5.0, 3.0) } else { (6.0, 5.0) };
         let line = if compact { 13.0 } else { FONT_PX * 1.35 };
-        let fixed = compact && kind != PipBox::Spectrum;
+        // The pulse box has only the typical call's line.
+        let lines = if kind == PipBox::Pulse { 0 } else { lines };
+        let fixed = compact && !matches!(kind, PipBox::Spectrum | PipBox::Pulse);
         let (text_h, above) = if fixed {
             (26.0, 1.0)
+        } else if lines == 0 && typical.is_none() {
+            (0.0, 0.0)
         } else {
             let rows = lines as f64 * line + typical.as_ref().map_or(0.0, |_| line + 1.0);
             let above = if compact { 1.0 } else { 2.0 };
