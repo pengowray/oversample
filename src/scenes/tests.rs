@@ -97,7 +97,20 @@ fn a_scene_with_nothing_in_it_is_the_defaults() {
     let (s, problems) = decode(&Mapping::new(), &Mapping::new(), REC);
     assert_eq!(problems, Vec::<String>::new());
     let (show, hear) = written(&s);
-    assert_eq!((text(&show), text(&hear)), ("{}\n".into(), "{}\n".into()));
+    assert_eq!(show, yaml("overlays: {voice: true}"));
+    assert_eq!(text(&hear), "{}\n");
+}
+
+/// A scene without it is from before v0.5.596, and opens with the user's own.
+#[test]
+fn a_scene_always_says_whether_pitch_and_formants_show() {
+    for on in [true, false] {
+        let mut s = super::defaults::format_defaults();
+        s.insert("overlays.voice", Setting::new(on));
+        let (show, hear) = written(&s);
+        let said = lookup(&show, &hear, codec::VOICE_OVERLAY);
+        assert_eq!(said, Some(&Value::from(on)));
+    }
 }
 
 /// Settings where `key` can be read: the mode that uses it, and its Auto off.

@@ -33,6 +33,17 @@ pub struct Stored {
 /// [`Quality`] need four more buffers of this size.
 pub const MOST_SAMPLES_AT_ONCE: u64 = 15_000_000;
 
+/// The samples [`FileTests`] are run on, from a file's start: 30 s, or less for
+/// a 32-bit float file with many channels, as there is a buffer for each.
+pub fn file_test_samples(stored: Stored, rate: u32, channels: u32) -> u64 {
+    /// In all buffers, 256 MB.
+    const MOST_IN_ALL: u64 = 64 << 20;
+    let buffers = FileTests::views(&stored, ChannelView::Channel(0), channels).len() as u64;
+    (30 * u64::from(rate))
+        .min(MOST_SAMPLES_AT_ONCE)
+        .min(MOST_IN_ALL / buffers.max(1))
+}
+
 // ── Counts and levels ───────────────────────────────────────────────────
 
 /// Bits, levels and highest sound of a part.
@@ -227,16 +238,16 @@ impl Measure for FileTests {
             tally.push(run);
             pace.rest().await?;
         }
-        let low_bits = lsb_autocorr::analyze_lsb_autocorr(samples, bits, is_float);
-        pace.rest().await?;
+        let low_bits =
+            lsb_autocorr::analyze_lsb_autocorr_with(samples, bits, is_float, pace).await?;
         let pipistrelle = pipistrelle::detect(samples, sound.rate, bits, is_float);
         pace.rest().await?;
         let zero_padded = matches!(low_bits.verdict, LsbVerdict::ZeroPaddedNBit { .. });
         let audiomoth = audiomoth::detect(samples, sound.rate, bits, is_float, zero_padded);
         let mut float_steps = Vec::new();
         for channel in 1..sound.views.len() {
-            pace.rest().await?;
-            float_steps.push(float_grid::detect(sound.own(channel), bits, is_float));
+            let own = sound.own(channel);
+            float_steps.push(float_grid::detect_with(own, bits, is_float, pace).await?);
         }
         Some(FileTestResults {
             samples: samples.len() as u64,
@@ -315,6 +326,18 @@ mod tests {
         assert_eq!(t.levels, LevelStats::measure(part));
         let highest = effective_nyquist::detect(part, 384_000, 16, false);
         assert_eq!(t.highest.effective_hz, highest.effective_hz);
+    }
+
+    #[test]
+    fn the_file_tests_fit_in_memory() {
+        let float = Stored {
+            bits: 32,
+            is_float: true,
+        };
+        assert_eq!(file_test_samples(STORED, 384_000, 64), 11_520_000);
+        assert_eq!(file_test_samples(float, 48_000, 2), 1_440_000);
+        let many = file_test_samples(float, 192_000, 64);
+        assert!(many * 65 * 4 <= 256 << 20 && many > 500_000);
     }
 
     #[test]

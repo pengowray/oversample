@@ -88,6 +88,16 @@ impl Cut {
             Edges::Exact => (start, end),
             Edges::Whole => (0, total),
         };
+        // A part too short for even one full window of sound (`trail`): one
+        // piece, also when the end of a piece is inside it.
+        if self.edges == Edges::Exact && end - start < self.trail {
+            return vec![Span {
+                start,
+                end,
+                from: start.saturating_sub(self.lead),
+                to: end,
+            }];
+        }
         (start / len..end.div_ceil(len))
             .map(|i| {
                 let start = (i * len).max(lowest);
@@ -121,8 +131,9 @@ pub struct PieceSound<'a> {
     /// Samples in the whole sound.
     pub total: u64,
     pub span: Span,
-    /// The piece is all of the part that is measured. A measure that needs
-    /// more samples than the part has can then make do with what there is.
+    /// With [`Edges::Exact`]: the piece is all of the part that is measured.
+    /// A measure that needs more samples than the part has can then make do
+    /// with what there is.
     pub alone: bool,
     /// One buffer for each of [`Measure::views`], with samples
     /// `span.from..span.to`.
@@ -376,6 +387,12 @@ mod tests {
         for s in &part[1..part.len() - 2] {
             assert!(whole.contains(s), "{s:?}");
         }
+    }
+
+    #[test]
+    fn a_part_shorter_than_the_trail_is_one_piece() {
+        assert_eq!(spans(CUT, 95, 105, 1000), [[85, 95, 105, 105]]);
+        assert_eq!(CUT.plan(95, 115, 1000).len(), 2);
     }
 
     #[test]

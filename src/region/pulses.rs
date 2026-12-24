@@ -9,7 +9,9 @@
 //! A long recording is never searched as a whole.
 
 use super::step::{at_moment, stepped_to, Dir};
-use super::{open_tab, play_moment, Item, Kind, Part, Pick, PulseAt, PulseSearch, Sound};
+use super::{
+    locked_here, open_tab, play_moment, Item, Kind, NoMore, Part, Pick, PulseAt, PulseSearch, Sound,
+};
 use crate::dsp::pulse_find::{Pulse, PulseBand, Pulses};
 use crate::measure;
 use crate::pip::focus::Bands;
@@ -19,8 +21,6 @@ use leptos::prelude::*;
 
 /// Searched on each side of the moment, seconds.
 const AROUND_S: f64 = 1.0;
-/// The next or previous pulse is looked for this far, seconds.
-const STEP_FAR_S: f64 = 120.0;
 
 /// The band searched: the HFR band while HFR is on, else what the frequency
 /// axis shows, and a tenth more at each end, so that a call just past the end
@@ -79,29 +79,34 @@ fn set_search(state: AppState, to: PulseSearch) {
 /// The pulse is what the open tab shows, and it is not locked. Tracked.
 fn is_shown(state: AppState) -> bool {
     state.region.pick().get() == Pick::Pulse
-        && state.region.locked().with(Option::is_none)
+        && locked_here(state).is_none()
         && open_tab(state).is_some_and(|n| n.takes(Kind::Pulse))
 }
 
-/// The open recording, with the channels the sidebar measures. Not tracked.
+/// The open recording, with the channels the sidebar measures. Tracked.
 fn sound(state: AppState) -> Option<Sound> {
-    untrack(|| Sound::open(state, open_tab(state)?.view(state)))
+    if state.timeline.active().with(Option::is_some) || crate::off::sound_is_partial(state) {
+        return None;
+    }
+    Sound::open(state, open_tab(state)?.view(state))
+}
+
+/// `of` is still the open recording. Not tracked.
+fn is_open_now(state: AppState, of: &Sound) -> bool {
+    untrack(|| sound(state)).is_some_and(|s| s.id().same_recording(&of.id()))
 }
 
 pub(super) fn install(state: AppState) {
-    let run = StoredValue::new(0u32);
+    // Another one when a recording's saved sound takes the place of the live
+    // one, and when the file's rate is corrected.
+    let open = Memo::new(move |_| sound(state));
     Effect::new(move |_| {
-        let this = run.with_value(|r| r.wrapping_add(1));
-        run.set_value(this);
-        if !is_shown(state) || state.timeline.active().with(Option::is_some) {
+        if !is_shown(state) {
             return;
         }
-        state.library.current_index().track();
-        state.region.channels().track();
-        state.viewmode.channel_view().track();
         // Tracked: about ten times a second while playing.
         let playing = state.region.moment_s().get().is_some();
-        let Some(sound) = sound(state) else { return };
+        let Some(sound) = open.get() else { return };
         let have = state.region.pulse().with_untracked(|p| {
             p.as_ref()
                 .is_some_and(|p| p.sound.same_recording(&sound.id()))
@@ -139,12 +144,17 @@ async fn look(state: AppState, sound: Sound, t: f64, playing: bool, wanted: &dyn
     } else {
         (t - AROUND_S, t + AROUND_S)
     };
-    let Some(found) = between(state, &sound, range, wanted).await else {
-        return;
-    };
-    if !sound.is_open(state) || state.region.locked().with_untracked(Option::is_some) {
+    let found = between(state, &sound, range, wanted).await;
+    // The search for another recording has its own end.
+    if !is_open_now(state, &sound) || untrack(|| locked_here(state)).is_some() {
         return;
     }
+    let Some(found) = found else {
+        if !have {
+            set_search(state, PulseSearch::NoneFound);
+        }
+        return;
+    };
     let index = at_moment(found.iter().map(|p| (p.start_s, p.end_s)), t, playing);
     match index {
         Some(i) => set(state, &sound, &found[i]),
@@ -163,7 +173,9 @@ pub fn clicked(state: AppState, t: f64) {
     if !untrack(|| is_shown(state)) || state.playback.is_playing().get_untracked() {
         return;
     }
-    let Some(sound) = sound(state) else { return };
+    let Some(sound) = untrack(|| sound(state)) else {
+        return;
+    };
     leptos::task::spawn_local(async move {
         look(state, sound, t, false, &|| true).await;
     });
@@ -178,45 +190,76 @@ pub fn lock(state: AppState, pulse: &Pulse) {
     }
 }
 
-/// Show the pulse `dir` of `part`.
+/// Show the pulse `dir` of `part`, up to the end of the recording. A press
+/// while one is looked for ends the search.
 pub(super) fn step(state: AppState, part: Part, dir: Dir) {
+    if state.region.stepping().get_untracked().is_some() {
+        state.region.stepping().set(None);
+        return;
+    }
+    state.region.stepping().set(Some(dir));
     leptos::task::spawn_local(async move {
         let sound = part.sound.clone();
-        let (start, end) = part.secs();
-        // Past the pulse shown, so it is not found again.
-        const GAP_S: f64 = 5e-4;
-        let mut near = match dir {
-            Dir::Next => end.max(start + GAP_S),
-            Dir::Previous => start,
+        let still = || {
+            state.region.stepping().try_get_untracked().flatten() == Some(dir)
+                && is_open_now(state, &sound)
         };
-        let limit = sound.total as f64 / sound.rate();
-        let mut gone = 0.0;
-        while gone < STEP_FAR_S && (0.0..=limit).contains(&near) {
-            let range = match dir {
-                Dir::Next => (near, near + AROUND_S),
-                Dir::Previous => (near - AROUND_S, near),
-            };
-            let still = || sound.is_open(state);
-            let Some(found) = between(state, &sound, range, &still).await else {
-                return;
-            };
-            let next = match dir {
-                Dir::Next => found.iter().find(|p| p.start_s > start + GAP_S),
-                Dir::Previous => found.iter().rev().find(|p| p.start_s < start - GAP_S),
-            };
-            if let Some(p) = next {
-                set(state, &sound, p);
-                stepped_to(state, &part, item(p));
-                return;
+        let found = find_beside(state, &part, dir, &still).await;
+        let is_open = still();
+        if state.region.stepping().try_get_untracked().flatten() == Some(dir) {
+            state.region.stepping().set(None);
+        }
+        if !is_open {
+            return;
+        }
+        match found {
+            Some(Some(p)) => {
+                set(state, &sound, &p);
+                stepped_to(state, &part, item(&p));
             }
-            gone += AROUND_S;
-            near = match dir {
-                Dir::Next => near + AROUND_S,
-                Dir::Previous => near - AROUND_S,
-            };
-            if dir == Dir::Previous && near <= 0.0 {
-                return;
-            }
+            Some(None) => state.region.no_more().set(Some(NoMore {
+                sound: sound.id(),
+                start: part.start,
+                dir,
+            })),
+            None => {}
         }
     });
+}
+
+/// `Some(None)`: there is none on that side. `None`: the search ended early.
+async fn find_beside(
+    state: AppState,
+    part: &Part,
+    dir: Dir,
+    wanted: &dyn Fn() -> bool,
+) -> Option<Option<Pulse>> {
+    let sound = &part.sound;
+    let (start, end) = part.secs();
+    // Past the pulse shown, so it is not found again.
+    const GAP_S: f64 = 5e-4;
+    let limit = sound.total as f64 / sound.rate();
+    let mut near = match dir {
+        Dir::Next => end.max(start + GAP_S),
+        Dir::Previous => start,
+    };
+    while near > 0.0 && near < limit {
+        let range = match dir {
+            Dir::Next => (near, near + AROUND_S),
+            Dir::Previous => (near - AROUND_S, near),
+        };
+        let found = between(state, sound, range, wanted).await?;
+        let next = match dir {
+            Dir::Next => found.iter().find(|p| p.start_s > start + GAP_S),
+            Dir::Previous => found.iter().rev().find(|p| p.start_s < start - GAP_S),
+        };
+        if let Some(p) = next {
+            return Some(Some(p.clone()));
+        }
+        near = match dir {
+            Dir::Next => near + AROUND_S,
+            Dir::Previous => near - AROUND_S,
+        };
+    }
+    Some(None)
 }

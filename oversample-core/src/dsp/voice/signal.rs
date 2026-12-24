@@ -107,7 +107,8 @@ impl<'a> Sound<'a> {
             let dec = decimate(self.slice(in_lo, in_hi), self.rate, target);
             let first = in_lo / m;
             for j in b_lo.max(d0)..b_hi.min(d1) {
-                out.push(dec[j - first]);
+                // Shorter only when the sound has fewer samples than it says.
+                out.push(dec.get(j - first).copied().unwrap_or(0.0));
             }
             k += 1;
             pace.rest().await?;

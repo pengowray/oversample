@@ -190,7 +190,11 @@ impl Psd {
             })
             .collect();
         let freq_resolution = f64::from(rate) / nfft as f64;
-        let peaks = find_peaks(&power_db, freq_resolution, peak_freq_range);
+        let peaks = if weight > 0.0 {
+            find_peaks(&power_db, freq_resolution, peak_freq_range)
+        } else {
+            Vec::new()
+        };
         PsdResult {
             power_db,
             freq_resolution,
@@ -445,6 +449,7 @@ fn find_bandwidth(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::measure::testing::run;
 
     fn sine_wave(freq_hz: f64, sample_rate: u32, n: usize) -> Vec<f32> {
         (0..n)
@@ -453,6 +458,23 @@ mod tests {
                     as f32
             })
             .collect()
+    }
+
+    /// A pulse shorter than the FFT, with the end of a piece inside it.
+    #[test]
+    fn a_short_part_is_measured_wherever_it_is() {
+        let samples = sine_wave(40_000.0, 384_000, PIECE_LEN as usize + 2_000);
+        let views = [samples];
+        let span = (PIECE_LEN - 900, PIECE_LEN + 1_000);
+        let r = run::<Psd>(&4096, &None, &views, 384_000, span);
+        assert_eq!(r.frame_count, 1);
+        assert!(
+            (r.peaks[0].freq_hz - 40_000.0).abs() < 400.0,
+            "{:?}",
+            r.peaks[0]
+        );
+        let nothing = Psd::join_sums(4096, None, 384_000, std::iter::empty());
+        assert!(nothing.peaks.is_empty());
     }
 
     #[test]

@@ -131,12 +131,23 @@ impl Sound {
     ) -> Option<Vec<Vec<f32>>> {
         let len = to.saturating_sub(from) as usize;
         if let Some(source) = &self.source {
-            if len <= PIECE_FRAMES {
-                return read_views_ready(&**source, views, from, len).await.views;
+            let mut read = if len <= PIECE_FRAMES {
+                read_views_ready(&**source, views, from, len).await.views?
+            } else {
+                let live = || self.is_open(state);
+                read_views_in_pieces(&**source, views, from, len, live).await?
+            };
+            // Shorter when a part of the file cannot be read. The end of a
+            // file can also have a few samples less than its header says.
+            let got = read.iter().map(Vec::len).min()?;
+            let missing = len.saturating_sub(got);
+            if missing > 0 && (to < self.total || got == 0 || missing > self.key.rate as usize) {
+                return None;
             }
-            let live = || self.is_open(state);
-            let read = read_views_in_pieces(&**source, views, from, len, live).await?;
-            return (!read[0].is_empty()).then_some(read);
+            for view in &mut read {
+                view.resize(len, 0.0);
+            }
+            return Some(read);
         }
         let start = from.checked_sub(live_ring_base())? as usize;
         if views.len() == 2 {

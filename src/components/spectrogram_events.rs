@@ -1246,6 +1246,8 @@ pub fn on_pointerup(
             follow_selection_with_band(state);
         } else {
             state.interaction.selection().set(None);
+            // A press without a drag. The sidebar shows the pulse there.
+            crate::region::pulses::clicked(state, t);
         }
     }
 }

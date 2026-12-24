@@ -92,7 +92,7 @@ test("options that use the selection stay on when it loses the focus, and give i
   await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
   await page.locator(".sidebar-tab-option", { hasText: /^Power spectrum$/ }).first().click();
   const eq = page.locator(".psd-btn", { hasText: /^EQ$/ });
-  const sel = page.locator(".psd-btn", { hasText: /^Sel$/ }).first();
+  const part = page.locator(".psd-btn", { hasText: /^Part$/ }).first();
   await expect(eq).toHaveAttribute("title", new RegExp(`${NO_RECORDING.replace(/[.]/g, "\\.")}$`));
 
   await page
@@ -138,11 +138,16 @@ test("options that use the selection stay on when it loses the focus, and give i
 
   await page.mouse.click(box.x + box.width * 0.35, box.y + box.height * 0.8);
   await expect(startPos).toContainText("All");
-  await expect(sel).toHaveAttribute("title", "Use selection or selected annotation frequency range");
-  await sel.click();
-  await expect(startPos).toContainText("Sel");
-  await expect(sel).toHaveClass(/\bpsd-btn-active\b/);
-  await expect(sel).not.toHaveClass(/\bpsd-btn-dimmed\b/);
+  // This one uses the frequencies of the part in the bar above it, and leaves
+  // the focus where it is.
+  await expect(part).toHaveAttribute(
+    "title",
+    "Look for peaks in the frequency range of the selection, annotation, pulse or call",
+  );
+  await part.click();
+  await expect(startPos).toContainText("All");
+  await expect(part).toHaveClass(/\bpsd-btn-active\b/);
+  await expect(part).not.toHaveClass(/\bpsd-btn-dimmed\b/);
 });
 
 test("the R and L keys do nothing while Record and Listen are off, and say why", async ({ page }) => {

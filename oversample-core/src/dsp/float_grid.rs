@@ -28,6 +28,8 @@
 //! `detect` says whether a channel has two steps. [`find_low_gain`] then finds
 //! where in time the coarse step was used.
 
+use crate::measure::{finish, NoPause, Pace};
+
 mod low_gain;
 pub use low_gain::{find_low_gain, LowGainChannel, LowGainScanner, StepSampler};
 
@@ -119,6 +121,8 @@ const SAME_STEP_RATIO: f64 = 1.2;
 /// Most samples sorted for the step search. 12M is about 30 s at 384 kHz.
 const MAX_SEARCH_SAMPLES: usize = 12_000_000;
 const SEARCH_BLOCK: usize = 1 << 16;
+/// Samples gone through, or sorted, between two pauses.
+const RUN: usize = 1 << 14;
 /// Most samples each fit evaluation reads.
 const MAX_FIT_SAMPLES: usize = 4_000;
 /// Candidate steps tried on each side of the current estimate.
@@ -140,32 +144,56 @@ const MAX_EXACT_INTEGER_BITS: i32 = 24;
 
 /// Analyze one channel.
 pub fn detect(samples: &[f32], bits_per_sample: u16, is_float: bool) -> FloatGridResult {
+    finish(detect_with(samples, bits_per_sample, is_float, &NoPause)).expect("NoPause never stops")
+}
+
+/// [`detect`] with pauses. `None` when `pace` ends it.
+pub async fn detect_with(
+    samples: &[f32],
+    bits_per_sample: u16,
+    is_float: bool,
+    pace: &impl Pace,
+) -> Option<FloatGridResult> {
     if !is_float || bits_per_sample != 32 {
-        return FloatGridResult::with_verdict(FloatGridVerdict::NotApplicable);
+        return Some(FloatGridResult::with_verdict(
+            FloatGridVerdict::NotApplicable,
+        ));
     }
 
-    let scan = scan_samples(samples);
+    let mut scan = SampleScan::new();
+    for run in samples.chunks(RUN) {
+        scan.add(run);
+        pace.rest().await?;
+    }
     if scan.nonzero < MIN_BAND_SAMPLES {
-        return FloatGridResult {
+        return Some(FloatGridResult {
             negative_zeros: scan.negative_zeros,
             ..FloatGridResult::with_verdict(FloatGridVerdict::TooFewSamples)
-        };
+        });
     }
 
-    let flat_ceiling = find_flat_ceiling(samples, scan.peak);
+    let mut at_peak = 0;
+    for run in samples.chunks(RUN) {
+        at_peak += count_at_peak(run, scan.peak);
+        pace.rest().await?;
+    }
+    let flat_ceiling = (at_peak >= MIN_CEILING_SAMPLES).then_some(FlatCeiling {
+        value: scan.peak,
+        samples: at_peak,
+    });
     let integer_bits = 1 - scan.min_quantum_exp;
     if (2..=MAX_EXACT_INTEGER_BITS).contains(&integer_bits) && scan.peak <= 1.0 {
-        return FloatGridResult {
+        return Some(FloatGridResult {
             flat_ceiling,
             negative_zeros: scan.negative_zeros,
             samples_checked: scan.nonzero,
             ..FloatGridResult::with_verdict(FloatGridVerdict::IntegerSource {
                 bits: integer_bits as u16,
             })
-        };
+        });
     }
 
-    let mags = sorted_magnitudes(samples);
+    let mags = sorted_magnitudes(samples, pace).await?;
     let (fine, coarse) = find_steps(&mags, scan.peak);
     let verdict = match (fine, coarse) {
         (Some(_), Some(_)) => FloatGridVerdict::TwoSteps,
@@ -176,7 +204,7 @@ pub fn detect(samples: &[f32], bits_per_sample: u16, is_float: bool) -> FloatGri
         path_bits_from_ceiling(c.value, coarse.map(|s| s.step).or(fine.map(|s| s.step))?)
     });
 
-    FloatGridResult {
+    Some(FloatGridResult {
         verdict,
         fine,
         coarse,
@@ -184,7 +212,7 @@ pub fn detect(samples: &[f32], bits_per_sample: u16, is_float: bool) -> FloatGri
         path_bits,
         negative_zeros: scan.negative_zeros,
         samples_checked: mags.len(),
-    }
+    })
 }
 
 struct SampleScan {
@@ -195,31 +223,35 @@ struct SampleScan {
     min_quantum_exp: i32,
 }
 
-fn scan_samples(samples: &[f32]) -> SampleScan {
-    let mut scan = SampleScan {
-        nonzero: 0,
-        negative_zeros: 0,
-        peak: 0.0,
-        min_quantum_exp: i32::MAX,
-    };
-    for &s in samples {
-        if s == 0.0 {
-            if s.is_sign_negative() {
-                scan.negative_zeros += 1;
-            }
-            continue;
+impl SampleScan {
+    fn new() -> Self {
+        Self {
+            nonzero: 0,
+            negative_zeros: 0,
+            peak: 0.0,
+            min_quantum_exp: i32::MAX,
         }
-        if !s.is_finite() {
-            continue;
-        }
-        scan.nonzero += 1;
-        let m = s.abs() as f64;
-        if m > scan.peak {
-            scan.peak = m;
-        }
-        scan.min_quantum_exp = scan.min_quantum_exp.min(quantum_exp(s));
     }
-    scan
+
+    fn add(&mut self, samples: &[f32]) {
+        for &s in samples {
+            if s == 0.0 {
+                if s.is_sign_negative() {
+                    self.negative_zeros += 1;
+                }
+                continue;
+            }
+            if !s.is_finite() {
+                continue;
+            }
+            self.nonzero += 1;
+            let m = s.abs() as f64;
+            if m > self.peak {
+                self.peak = m;
+            }
+            self.min_quantum_exp = self.min_quantum_exp.min(quantum_exp(s));
+        }
+    }
 }
 
 /// Exponent of the largest power of 2 that divides `s` exactly.
@@ -235,16 +267,12 @@ fn quantum_exp(s: f32) -> i32 {
     base + significand.trailing_zeros() as i32
 }
 
-fn find_flat_ceiling(samples: &[f32], peak: f64) -> Option<FlatCeiling> {
+fn count_at_peak(samples: &[f32], peak: f64) -> usize {
     let floor = peak * (1.0 - CEILING_TOLERANCE);
-    let count = samples
+    samples
         .iter()
         .filter(|s| s.is_finite() && s.abs() as f64 >= floor)
-        .count();
-    (count >= MIN_CEILING_SAMPLES).then_some(FlatCeiling {
-        value: peak,
-        samples: count,
-    })
+        .count()
 }
 
 fn path_bits_from_ceiling(ceiling: f64, step: f64) -> Option<u16> {
@@ -258,17 +286,51 @@ fn path_bits_from_ceiling(ceiling: f64, step: f64) -> Option<u16> {
 /// sorts the values, and this needs less memory than f64. Long inputs are
 /// sampled in evenly spaced blocks so that loud passages late in the file are
 /// still included.
-fn sorted_magnitudes(samples: &[f32]) -> Vec<u32> {
+async fn sorted_magnitudes(samples: &[f32], pace: &impl Pace) -> Option<Vec<u32>> {
     let keep_every = samples.len() / MAX_SEARCH_SAMPLES + 1;
-    let mut mags: Vec<u32> = samples
-        .chunks(SEARCH_BLOCK)
-        .step_by(keep_every)
-        .flatten()
-        .filter(|s| **s != 0.0 && s.is_finite())
-        .map(|s| s.abs().to_bits())
-        .collect();
-    mags.sort_unstable();
-    mags
+    let mut mags: Vec<u32> = Vec::new();
+    for block in samples.chunks(SEARCH_BLOCK).step_by(keep_every) {
+        let kept = block.iter().filter(|s| **s != 0.0 && s.is_finite());
+        mags.extend(kept.map(|s| s.abs().to_bits()));
+        pace.rest().await?;
+    }
+    sort_with(mags, pace).await
+}
+
+/// Merge sort with pauses: millions of values take a second or more.
+async fn sort_with(mut values: Vec<u32>, pace: &impl Pace) -> Option<Vec<u32>> {
+    for run in values.chunks_mut(RUN) {
+        run.sort_unstable();
+        pace.rest().await?;
+    }
+    let mut merged: Vec<u32> = Vec::with_capacity(values.len());
+    let mut len = RUN;
+    while len < values.len() {
+        merged.clear();
+        for pair in values.chunks(2 * len) {
+            let (mut a, mut b) = pair.split_at(len.min(pair.len()));
+            while !a.is_empty() && !b.is_empty() {
+                for _ in 0..RUN {
+                    let (Some(&x), Some(&y)) = (a.first(), b.first()) else {
+                        break;
+                    };
+                    if x <= y {
+                        merged.push(x);
+                        a = &a[1..];
+                    } else {
+                        merged.push(y);
+                        b = &b[1..];
+                    }
+                }
+                pace.rest().await?;
+            }
+            merged.extend_from_slice(a);
+            merged.extend_from_slice(b);
+        }
+        std::mem::swap(&mut values, &mut merged);
+        len *= 2;
+    }
+    Some(values)
 }
 
 fn magnitude(bits: u32) -> f64 {
@@ -569,6 +631,23 @@ fn lock_within_octave(part: &[u32], lo: f64, hi: f64, seed: f64) -> Option<GridS
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_sort_with_pauses_sorts() {
+        for n in [0, 1, RUN, 5 * RUN + 17] {
+            let mut x = 7u32;
+            let values: Vec<u32> = (0..n)
+                .map(|_| {
+                    x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    x >> 8
+                })
+                .collect();
+            let sorted = finish(sort_with(values.clone(), &NoPause)).unwrap();
+            let mut expected = values;
+            expected.sort_unstable();
+            assert_eq!(sorted, expected);
+        }
+    }
 
     /// Deterministic noise with a Gaussian-like shape: xorshift, sum of 4 uniforms.
     fn noise(n: usize, rms: f64) -> Vec<f64> {

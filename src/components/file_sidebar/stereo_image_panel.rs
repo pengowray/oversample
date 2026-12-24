@@ -307,7 +307,13 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
         let Some(m) = measured.shown.get() else {
             return;
         };
-        if m.part.kind.is_moment() {
+        // Smooth from one moment to the next only while there is a next one.
+        let moves = match m.part.kind {
+            Kind::Microphone => true,
+            Kind::PlayPosition => state.playback.is_playing().get() && region::is_unlocked(state),
+            _ => false,
+        };
+        if moves {
             let now = crate::canvas::tile_work::now_ms();
             plot.update(|p| *p = p.next(&m.out, now));
         } else {

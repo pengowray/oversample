@@ -5090,10 +5090,10 @@ impl AppState {
             self.interaction.selection().get(),
             self.interaction.active_focus().get(),
             self.annotations.selected_ids().get(),
+            self.filter.band_ff_mark().get(),
         );
         let view = self.viewmode.channel_view().get_untracked();
-        // The same selection playback would use: its time range and band.
-        let selection = crate::audio::playback::effective_selection(self);
+        let selection = crate::audio::playback::selection_to_play(self);
         let range_secs = match selection {
             Some(sel) => (sel.time_start, sel.time_end),
             None => (0.0, crate::audio::peak::PROCESSED_PEAK_SECS),

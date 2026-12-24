@@ -339,9 +339,7 @@ pub fn play_start(state: &AppState) -> (PlayStart, Option<Selection>) {
     let mode = state.playback.start_mode().get_untracked();
     let window = ViewWindow::now(state);
     let selection = match mode {
-        PlayStartMode::Selected | PlayStartMode::Auto => {
-            effective_selection(state).or_else(|| selection_beside_peak(state))
-        }
+        PlayStartMode::Selected | PlayStartMode::Auto => selection_to_play(state),
         _ => None,
     };
     let in_view = selection
@@ -349,6 +347,12 @@ pub fn play_start(state: &AppState) -> (PlayStart, Option<Selection>) {
         .map(|s| window.shows(s.time_start, s.time_end));
     let start = start_rule(mode, in_view, window.scroll);
     (start, selection.filter(|_| start == PlayStart::Selection))
+}
+
+/// What Play plays when a selection is played: the one in focus, or the one
+/// beside a peak that was chosen in the Power spectrum tab.
+pub fn selection_to_play(state: &AppState) -> Option<Selection> {
+    effective_selection(state).or_else(|| selection_beside_peak(state))
 }
 
 /// The time span of the selection that had the focus before the HFR band was

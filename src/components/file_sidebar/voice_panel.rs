@@ -6,8 +6,8 @@ use crate::dsp::voice::{
     PausesBy, SpeechOfPart, VoiceCycles, VoiceOfPart, VoiceSummary, MIN_CYCLES,
     MIN_SYLLABLES_FOR_RATE,
 };
-use crate::measure::{follow, Wanted};
-use crate::region::{self, tabs};
+use crate::measure::{follow, work_in_bar, Wanted};
+use crate::region::{self, tabs, Work};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
 use crate::voice::{SpeechFile, VoiceResult, VoiceSettings};
@@ -636,8 +636,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             settings: settings.of_pieces(),
             join: settings.min_pause_s,
         })
-    })
-    .in_part_bar(state);
+    });
     let speech = follow::<SpeechOfPart>(state, move || {
         let SpeechFile::Loaded(net) = state.voice.speech_file().get() else {
             return None;
@@ -647,6 +646,16 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             settings: net,
             join: (),
         })
+    });
+    // The table needs both, so the bar shows as much as both have.
+    work_in_bar(state, move || {
+        let work = voice.work.get();
+        match state.voice.speech_file().get() {
+            SpeechFile::Loaded(_) => work.and(speech.work.get()),
+            SpeechFile::Missing => work,
+            _ if part.with(Option::is_none) => work,
+            _ => work.and(Work::Measuring(0)),
+        }
     });
     // The file with the speech network is asked for again after a failure.
     Effect::new(move |_| {
@@ -934,7 +943,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                     <VoiceSettingRows />
                     {move || rate_note().map(|note| view! { <div class="voice-hint">{note}</div> })}
                 </div>
-                <div class="part-result" class:old=move || voice.is_old()>
+                <div class="part-result" class:old=move || voice.is_old() || speech.is_old()>
                     <div class="voice-message">{message}</div>
                     {table}
                 </div>

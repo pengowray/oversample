@@ -3,7 +3,7 @@
 //! the boxes on the spectrogram and Keep are for the whole recording.
 
 use crate::canvas::tile_work::now_ms;
-use crate::region::{self, tabs};
+use crate::region::{self, tabs, Kind};
 use crate::state::{AppState, RightSidebarTab};
 use crate::web_util::sleep_ms;
 use leptos::prelude::*;
@@ -58,6 +58,13 @@ fn now(state: AppState) -> Listed {
         Err(why) if why.is_no_item() => Listed::Nothing,
         Err(_) => Listed::WholeRecording,
     }
+}
+
+/// The list is of what is in the selection now. Not tracked.
+pub(super) fn is_of_selection(state: AppState) -> bool {
+    let needs = tabs::needs(RightSidebarTab::CallDetection);
+    untrack(|| needs.and_then(|n| region::find(state, n).ok()))
+        .is_some_and(|f| f.part.kind == Kind::Selection && !f.locked)
 }
 
 /// What is listed, for the tab's sections ([`listed`]).

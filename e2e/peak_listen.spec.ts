@@ -210,7 +210,7 @@ test("with a selection, Play still plays that selection after a peak is chosen",
   const { timeStart, timeEnd } = (await snap(page)).selection!;
   expect(timeStart).toBeGreaterThan(0);
 
-  await expect(page.locator(".analysis-scope-badge", { hasText: "Selection" })).toBeVisible();
+  await expect(page.locator(".part-name")).toHaveText(/^Selection\s*auto$/);
   await expect(row(page, "45.0")).toBeVisible();
   await button(row(page, "45.0")).click();
   await expectBandAround(page, HIGH, "PitchShift");

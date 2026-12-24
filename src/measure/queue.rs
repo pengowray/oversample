@@ -105,6 +105,21 @@ impl<'a> Slices<'a> {
     pub fn worked_ms(&self) -> f64 {
         self.worked_ms.get()
     }
+
+    /// A piece is done. The wait for the next turn, and reading the file, are
+    /// not work.
+    pub fn end(&self) {
+        self.count(now_ms());
+        self.end_ms.set(f64::NEG_INFINITY);
+    }
+
+    fn count(&self, now: f64) {
+        if self.end_ms.get() > 0.0 {
+            // A slice can go far past its end when the page was suspended.
+            let worked = (now - self.began_ms.get()).clamp(0.0, 1000.0);
+            self.worked_ms.set(self.worked_ms.get() + worked);
+        }
+    }
 }
 
 impl Pace for Slices<'_> {
@@ -113,11 +128,7 @@ impl Pace for Slices<'_> {
         if now < self.end_ms.get() {
             return Some(());
         }
-        if self.end_ms.get() > 0.0 {
-            // A slice can go far past its end when the page was suspended.
-            let worked = (now - self.began_ms.get()).clamp(0.0, 1000.0);
-            self.worked_ms.set(self.worked_ms.get() + worked);
-        }
+        self.count(now);
         let ms = next_other_slice().await;
         let now = now_ms();
         self.began_ms.set(now);

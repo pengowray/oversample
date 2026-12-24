@@ -59,6 +59,9 @@ pub struct Needs {
     /// It has something to show without a part too: with the microphone on,
     /// in a timeline, or with nothing open. The bar is left out then.
     pub works_without: bool,
+    /// It has something to show of a zero-crossing file, about all of it. The
+    /// bar is left out then.
+    pub zero_crossing: bool,
 }
 
 const SPANS: &[Kind] = &[
@@ -91,6 +94,7 @@ static POWER_SPECTRUM: Needs = Needs {
     moment_every_ms: 100,
     uses_band: true,
     works_without: false,
+    zero_crossing: false,
 };
 
 static STEREO_IMAGE: Needs = Needs {
@@ -104,6 +108,7 @@ static STEREO_IMAGE: Needs = Needs {
     moment_every_ms: 33,
     uses_band: true,
     works_without: false,
+    zero_crossing: false,
 };
 
 static VOICE: Needs = Needs {
@@ -123,6 +128,7 @@ static VOICE: Needs = Needs {
     moment_every_ms: 100,
     uses_band: false,
     works_without: false,
+    zero_crossing: false,
 };
 
 static DATA_ANALYSIS: Needs = Needs {
@@ -135,6 +141,7 @@ static DATA_ANALYSIS: Needs = Needs {
     moment_every_ms: 100,
     uses_band: false,
     works_without: false,
+    zero_crossing: true,
 };
 
 static CALL_DETECTION: Needs = Needs {
@@ -153,6 +160,7 @@ static CALL_DETECTION: Needs = Needs {
     moment_every_ms: 100,
     uses_band: false,
     works_without: true,
+    zero_crossing: true,
 };
 
 /// What `tab` needs, or `None` for a tab that is not about a part of the
@@ -204,7 +212,15 @@ impl Needs {
                 .filter(is_one)
                 .or_else(|| Some(same()).filter(is_one))
                 .unwrap_or(ChannelView::Channel(0)),
-            Channels::Detectors => same(),
+            Channels::Detectors => {
+                let index = state.library.current_index().get();
+                state.library.files().with(|files| {
+                    let file = index.and_then(|i| files.get(i));
+                    file.map_or(ChannelView::MonoMix, |f| {
+                        f.audio.source.measured_view(same())
+                    })
+                })
+            }
             Channels::LeftAndRight => own()
                 .filter(in_stereo)
                 .or_else(|| Some(same()).filter(in_stereo))

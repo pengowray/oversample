@@ -380,6 +380,34 @@ test.describe("scenes", () => {
     await other.context().close();
   });
 
+  // Up to v0.5.595 "Pitch and formants" was on for everybody and showed nothing
+  // before the Voice tab was opened, and a scene did not say it.
+  test("a scene that says nothing of the pitch strip does not turn it on", async ({ page }) => {
+    test.setTimeout(120_000);
+    await open(page);
+    await gainSwitch(page).click();
+    await save(page, "Louder");
+    const { file } = await hook(page);
+    expect(file).toMatch(/voice: false/);
+    const old = file!
+      .replace(/\n +voice: false/, "")
+      .replace("Louder", "Old")
+      .replace(/(- id: )\S+/, "$1" + "feed5ce9");
+    await close(page);
+    await page.locator(".toolbar-sidebar-tab-right").click();
+    await page.locator(".sidebar-tab-dropdown").last().click();
+    await page.locator(".sidebar-tab-option", { hasText: "Annotations" }).dispatchEvent("mousedown");
+    await page.locator(".export-section-header", { hasText: "Annotation files" }).click();
+    const [chooser] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      page.locator("button", { hasText: "Import .batm/.json" }).click(),
+    ]);
+    await chooser.setFiles({ name: "old.batm", mimeType: "text/yaml", buffer: Buffer.from(old) });
+    await openScene(page, "Old");
+    expect((await settings(page))["overlays.voice"]).toBe("false");
+    await expect(page.locator(".pitch-strip-row")).toHaveCount(0);
+  });
+
   test("another file: the scene closes, and both files keep their own settings", async ({ page }) => {
     test.setTimeout(120_000);
     await open(page, bursts("first.wav"), bursts("second.wav", 30_000));

@@ -175,3 +175,94 @@ test("parts: the results do not move when another part is chosen", async ({ page
     expect(await top()).toBe(before);
   }
 });
+
+test("parts: at the first pulse, the button for the one before it turns off and says why", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  await picks(page, "Pulse");
+  await expect.poll(async () => (await snap(page)).partKind, { timeout: 30_000 }).toBe("Pulse");
+  const previous = page.locator(".part-step").first();
+  for (let i = 0; i < 50; i++) {
+    const { partStart } = await snap(page);
+    await previous.click();
+    await expect
+      .poll(async () => (await previous.getAttribute("aria-disabled")) === "true" || (await snap(page)).partStart !== partStart)
+      .toBe(true);
+    if ((await previous.getAttribute("aria-disabled")) === "true") break;
+  }
+  await expect(previous).toHaveAttribute("title", /There are no more in this direction\.$/);
+  expect((await snap(page)).partStart!).toBeLessThan(0.15);
+  // The next one is still there, and from it the way back is open again.
+  await page.locator('.part-step[title="Next pulse"]').click();
+  await expect(previous).not.toHaveAttribute("aria-disabled", "true");
+});
+
+test("parts: a pulse locked in one recording leaves other recordings free", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  await picks(page, "Pulse");
+  await expect.poll(async () => (await snap(page)).partKind, { timeout: 30_000 }).toBe("Pulse");
+  const locked = await snap(page);
+  await page.locator(".part-lock").click();
+  await expect(page.locator(".part-lock")).toHaveText("Unlock");
+
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "other.wav", mimeType: "audio/wav", buffer: CALLS });
+  await page.locator(".file-item", { hasText: "other.wav" }).click();
+  await expect(page.locator(".part-lock")).toHaveText("Lock");
+  await expect(page.locator(".psd-peak-table tbody tr").first()).toBeVisible({ timeout: 15_000 });
+  await page.locator('.part-step[title="Next pulse"]').click();
+  await expect(page.locator(".part-lock")).toHaveText("Lock");
+
+  await page.locator(".file-item", { hasText: "calls.wav" }).click();
+  await expect(page.locator(".part-lock")).toHaveText("Unlock");
+  expect((await snap(page)).partStart).toBe(locked.partStart);
+});
+
+test("parts: a click in the calls list keeps the list of a selection", async ({ page }) => {
+  await opens(page, "Call detection");
+  await page.locator(".cd-method-btn").click();
+  await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
+  const rows = page.locator(".detection-list tbody tr");
+  await expect.poll(() => rows.count(), { timeout: 30_000 }).toBeGreaterThan(25);
+  await selects(page, 0.5, 0.9, 20, 60);
+  await picks(page, "Selection");
+  await expect.poll(() => rows.count()).toBeLessThan(8);
+  const before = await rows.count();
+  const { partStart } = await snap(page);
+  await rows.nth(1).click();
+  await page.waitForTimeout(400);
+  await expect(rows).toHaveCount(before);
+  expect((await snap(page)).partStart).toBe(partStart);
+});
+
+test("parts: results keep coming while the view follows playback", async ({ page }) => {
+  await opens(page, "Voice (beta)");
+  await picks(page, "In view");
+  const result = page.locator(".voice-panel .part-result");
+  await expect(result).not.toHaveClass(/\bold\b/, { timeout: 30_000 });
+  // Close in, so that the view moves on with the play position.
+  await page.locator(".main-view .zoom-half-time button").first().hover();
+  for (let i = 0; i < 12; i++) await page.mouse.wheel(0, -100);
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await snap(page)).scrollOffset, { timeout: 15_000 }).toBeGreaterThan(0.5);
+  const old = await page.evaluate(async () => {
+    const panel = document.querySelector(".voice-panel .part-result")!;
+    let n = 0;
+    for (let i = 0; i < 40; i++) {
+      if (panel.classList.contains("old")) n++;
+      await new Promise((done) => setTimeout(done, 50));
+    }
+    return n / 40;
+  });
+  expect(old).toBeLessThan(0.5);
+});
+
+test("parts: the keyboard reaches every line of the menu", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  await page.locator(".part-button").focus();
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(150);
+  for (let i = 0; i < 15; i++) await page.keyboard.press("ArrowDown");
+  await expect(page.locator(".part-menu .part-opt", { hasText: "Zoom to this part" })).toBeFocused();
+});

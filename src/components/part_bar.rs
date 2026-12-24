@@ -185,9 +185,17 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
         }
     };
     let shown = move || {
-        found
-            .with(|f| f.as_ref().ok().map(|f| f.part.sound.key.view))
-            .map_or(String::new(), name_of)
+        let of_part = found.with(|f| f.as_ref().ok().map(|f| f.part.sound.key.view));
+        // Without a part, the channels that the next one will have.
+        let next = || {
+            let view = needs.view(state);
+            let index = state.library.current_index().get()?;
+            state
+                .library
+                .files()
+                .with(|files| Some(files.get(index)?.audio.source.shown_view(view)))
+        };
+        of_part.or_else(next).map_or(String::new(), name_of)
     };
     let live = move || found.with(|f| f.as_ref().is_ok_and(|f| f.part.kind == Kind::Microphone));
     let options = Memo::new(move |_| {
@@ -279,13 +287,23 @@ fn PartSteps(found: Memo<Result<Found, Why>>) -> impl IntoView {
             let p = part()?;
             (step::has(state, &p, dir) == Some(false)).then_some(Off::NoMoreItems)
         });
+        let busy = Memo::new(move |_| state.region.stepping().get() == Some(dir));
         let title = Signal::derive(move || {
-            let kind = part().map_or("", |p| p.kind.label());
-            format!("{word} {}", kind.to_lowercase())
+            let kind = part().map_or("", |p| p.kind.label()).to_lowercase();
+            if busy.get() {
+                format!(
+                    "Looking for the {} {kind}. Press to stop.",
+                    word.to_lowercase()
+                )
+            } else {
+                format!("{word} {kind}")
+            }
         });
         view! {
             <OffButton
-                class="part-step"
+                class=Signal::derive(move || {
+                    if busy.get() { "part-step busy" } else { "part-step" }.to_string()
+                })
                 title=title
                 off=off
                 on_press=Callback::new(move |_| {
@@ -344,9 +362,13 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
             _ => None,
         }
     };
-    let paused = move || matches!(work(), Work::Paused(_));
+    let paused = Memo::new(move |_| matches!(work(), Work::Paused(_)));
     let left_out = move || {
-        needs.works_without && found.with(|f| f.as_ref().is_err_and(|why| !why.is_no_item()))
+        found.with(|f| match f {
+            Ok(_) => false,
+            Err(Why::ZeroCrossing) => needs.zero_crossing,
+            Err(why) => needs.works_without && !why.is_no_item(),
+        })
     };
 
     view! {
@@ -395,20 +417,13 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
             </div>
             <div class="part-line">
                 <span class="part-facts" title=line>{line}</span>
-                {move || {
-                    if kind.get().is_some_and(Kind::is_item) {
-                        view! { <PartSteps found/> }.into_any()
-                    } else if paused() {
-                        view! {
-                            <button
-                                class="part-go-on"
-                                on:click=move |_| state.region.go_on().update(|n| *n = n.wrapping_add(1))
-                            >"Measure the rest"</button>
-                        }.into_any()
-                    } else {
-                        ().into_any()
-                    }
-                }}
+                {move || paused.get().then(|| view! {
+                    <button
+                        class="part-go-on"
+                        on:click=move |_| state.region.go_on().update(|n| *n = n.wrapping_add(1))
+                    >"Measure the rest"</button>
+                })}
+                {move || kind.get().is_some_and(Kind::is_item).then(|| view! { <PartSteps found/> })}
             </div>
             <PartChannels needs found/>
             <div class="part-progress" class:on=move || share().is_some()>

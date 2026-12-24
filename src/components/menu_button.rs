@@ -38,7 +38,8 @@ fn focused() -> Option<Element> {
 
 /// Move the focus `by` options.
 fn step_focus(menu: &Element, by: i32) {
-    let Ok(options) = menu.query_selector_all("[role=option]") else {
+    // The choices, and any other button under them.
+    let Ok(options) = menu.query_selector_all("button") else {
         return;
     };
     let now = focused();
@@ -136,7 +137,7 @@ pub fn MenuButton(
                 m.query_selector("[aria-selected=true]")
                     .ok()
                     .flatten()
-                    .or_else(|| m.query_selector("[role=option]").ok().flatten())
+                    .or_else(|| m.query_selector("button").ok().flatten())
             });
             if let Some(option) = option.and_then(|o| o.dyn_into::<HtmlElement>().ok()) {
                 let _ = option.focus();

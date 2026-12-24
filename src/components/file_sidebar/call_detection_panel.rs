@@ -33,15 +33,13 @@ use crate::call_annotations::{
 };
 use crate::channel_choice::{measured, measured_untracked, MeasuredChannels};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
-use crate::dsp::call_detect::{
-    group_trains, CallKind, CallScanParams, DetectedCall, TrainParams,
-};
+use crate::dsp::call_detect::{group_trains, CallKind, CallScanParams, DetectedCall, TrainParams};
 use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, MethodKind, RightSidebarTab};
 use classifier_section::ClassifierSection;
 use leptos::prelude::*;
-use listed::Listed;
 use leptos::task::spawn_local;
+use listed::Listed;
 use parts::{in_force_line, section_head, settings_button, Fold};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,8 +84,11 @@ fn found_counts(state: AppState, listed: Listed) -> Option<(usize, usize, usize)
             found().filter(|c| c.kind == CallKind::Bat).count(),
         )
     });
-    let trains = (state.call_detection.trains())
-        .with(|t| t.iter().filter(|t| listed.takes(t.start_s, t.end_s)).count());
+    let trains = (state.call_detection.trains()).with(|t| {
+        t.iter()
+            .filter(|t| listed.takes(t.start_s, t.end_s))
+            .count()
+    });
     Some((total, bats, trains))
 }
 
@@ -120,7 +121,6 @@ fn others_of((total, bats, _): (usize, usize, usize)) -> Option<String> {
     let others = total - bats;
     (others > 0).then(|| count(others, "other detection", "other detections"))
 }
-
 
 fn kind_tooltip(kind: CallKind, params: &CallScanParams) -> String {
     match kind {
@@ -463,11 +463,15 @@ fn InbuiltDetection() -> impl IntoView {
         });
         let Some(sel) = found else { return };
         let mid = 0.5 * (sel.time_start + sel.time_end);
-        state.interaction.selection().set(Some(sel));
-        state
-            .interaction
-            .active_focus()
-            .set(Some(crate::state::ActiveFocus::TransientSelection));
+        // While the list is of the calls in the selection, another selection
+        // would take the other rows away.
+        if !listed::is_of_selection(state) {
+            state.interaction.selection().set(Some(sel));
+            state
+                .interaction
+                .active_focus()
+                .set(Some(crate::state::ActiveFocus::TransientSelection));
+        }
         let files = state.library.files().get_untracked();
         let idx = state.library.current_index().get_untracked();
         if let Some(file) = idx.and_then(|i| files.get(i)) {
@@ -616,14 +620,16 @@ fn InbuiltDetection() -> impl IntoView {
                 .into_any(),
             );
         }
-        found_counts(state, part.get()).and_then(others_of).map(|others| {
-            view! {
-                <div class="cd-notes">
-                    <div class="detection-status-note">{others}</div>
-                </div>
-            }
-            .into_any()
-        })
+        found_counts(state, part.get())
+            .and_then(others_of)
+            .map(|others| {
+                view! {
+                    <div class="cd-notes">
+                        <div class="detection-status-note">{others}</div>
+                    </div>
+                }
+                .into_any()
+            })
     };
 
     // Outline on the spectrogram the regions a choice would add, while the

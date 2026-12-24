@@ -20,14 +20,14 @@ mod queue;
 mod store;
 mod strip;
 
-pub use follow::{follow, Following, Shown, Wanted};
+pub use follow::{follow, work_in_bar, Following, Shown, Wanted};
 pub use queue::Priority;
 pub use store::{forget_file, size};
 pub use strip::{ahead, Strip, StripWanted};
 
 use crate::region::Sound;
 use crate::state::AppState;
-use oversample_core::measure::{Measure, PieceSound, Pieces, Span};
+use oversample_core::measure::{Edges, Measure, PieceSound, Pieces, Span};
 use queue::Slices;
 use std::sync::Arc;
 
@@ -85,9 +85,9 @@ async fn unkept<M: Measure>(
         alone,
         views: &read,
     };
-    M::piece(settings, &input, slices)
-        .await
-        .ok_or(Ended::NotWanted)
+    let made = M::piece(settings, &input, slices).await;
+    slices.end();
+    made.ok_or(Ended::NotWanted)
 }
 
 /// The pieces of `sound` for samples `start..end`.
@@ -96,8 +96,10 @@ fn plan<M: Measure>(
     settings: &M::Settings,
     (start, end): (u64, u64),
 ) -> Vec<(Span, bool)> {
-    let spans = M::cut(settings, sound.key.rate, sound.total).plan(start, end, sound.total);
-    let alone = spans.len() == 1;
+    let cut = M::cut(settings, sound.key.rate, sound.total);
+    let spans = cut.plan(start, end, sound.total);
+    // A whole piece is the same one in every part.
+    let alone = spans.len() == 1 && cut.edges == Edges::Exact;
     spans.into_iter().map(|s| (s, alone)).collect()
 }
 

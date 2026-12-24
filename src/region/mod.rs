@@ -22,6 +22,7 @@ use crate::state::{ActiveFocus, AppState, Selection};
 use leptos::prelude::*;
 use reactive_stores::Store;
 pub use sound::Sound;
+pub use step::Dir;
 pub use tabs::{Auto, Channels, Needs};
 
 /// What the user can choose in the bar's menu.
@@ -206,6 +207,14 @@ pub struct PulseAt {
     pub item: Item,
 }
 
+/// The recording has no pulse `dir` of the one that starts at sample `start`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoMore {
+    sound: SoundId,
+    start: u64,
+    dir: Dir,
+}
+
 /// Why there is no part to show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
@@ -218,6 +227,8 @@ pub enum Why {
     NoPulse,
     /// Call detection has not run, or found nothing.
     NoCall,
+    /// A zero-crossing file, which has the times of dots and no waveform.
+    ZeroCrossing,
 }
 
 impl Why {
@@ -251,6 +262,25 @@ pub enum Work {
     Failed,
 }
 
+impl Work {
+    /// For a tab with two measurements of the same part: as much as both have
+    /// done.
+    pub fn and(self, other: Self) -> Self {
+        let samples = |w| match w {
+            Self::Measuring(n) | Self::Paused(n) => n,
+            _ => u64::MAX,
+        };
+        let both = samples(self).min(samples(other));
+        match (self, other) {
+            (Self::Failed, _) | (_, Self::Failed) => Self::Failed,
+            (Self::Paused(_), _) | (_, Self::Paused(_)) => Self::Paused(both),
+            (Self::Measuring(_), _) | (_, Self::Measuring(_)) => Self::Measuring(both),
+            (Self::None, w) | (w, Self::None) => w,
+            (Self::Done, Self::Done) => Self::Done,
+        }
+    }
+}
+
 /// The part all tabs are about, and what the bar shows of the open tab's
 /// measurement. Not kept between sessions.
 #[derive(Clone, Debug, Default, Store)]
@@ -262,6 +292,10 @@ pub struct RegionState {
     /// The pulse shown last, or stepped to.
     pub pulse: Option<PulseAt>,
     pub pulse_search: PulseSearch,
+    /// The next or previous pulse is being looked for.
+    pub stepping: Option<Dir>,
+    /// There is no pulse on this side of this one.
+    pub no_more: Option<NoMore>,
     /// The play position while a recording plays, seconds. It changes as often
     /// as the open tab needs ([`Needs::moment_every_ms`]); `playhead_time`
     /// changes with each frame.
@@ -310,6 +344,9 @@ pub fn find(state: AppState, needs: &Needs) -> Result<Found, Why> {
         return Err(Why::BeingSaved);
     }
     let sound = Sound::open(state, needs.view(state)).ok_or(Why::NoRecording)?;
+    if is_zero_crossing(state) {
+        return Err(Why::ZeroCrossing);
+    }
 
     let locked = state.region.locked().get();
     if let Some(l) = locked.filter(|l| needs.takes(l.kind) && l.sound.same_recording(&sound.id())) {
@@ -345,6 +382,17 @@ pub fn find(state: AppState, needs: &Needs) -> Result<Found, Why> {
         part,
         auto: true,
         locked: false,
+    })
+}
+
+/// The open file holds the times of zero crossings. Its waveform is silent.
+/// Tracked.
+fn is_zero_crossing(state: AppState) -> bool {
+    let index = state.library.current_index().get();
+    state.library.files().with(|files| {
+        index
+            .and_then(|i| files.get(i))
+            .is_some_and(|f| f.audio.metadata.zc_data.is_some())
     })
 }
 
@@ -516,20 +564,31 @@ pub fn lock(state: AppState, part: &Part) {
     }));
 }
 
-/// The pulse that is locked, of the open recording. Tracked.
-pub fn locked_pulse(state: AppState) -> Option<Part> {
-    if state.timeline.active().with(Option::is_some) || state.sound_in() {
-        return None;
-    }
+/// The locked part, when it is one of the open recording. A lock stays with
+/// its own recording while another one is open. Tracked.
+fn locked_here(state: AppState) -> Option<Part> {
     let l = state.region.locked().get()?;
     let sound = Sound::open(state, state.viewmode.channel_view().get())?;
-    (l.kind == Kind::Pulse && l.sound.same_recording(&sound.id())).then_some(Part {
+    l.sound.same_recording(&sound.id()).then_some(Part {
         kind: l.kind,
         sound,
         start: l.start,
         end: l.end,
         band: l.band,
     })
+}
+
+/// No part of the open recording is locked. Tracked.
+pub fn is_unlocked(state: AppState) -> bool {
+    locked_here(state).is_none()
+}
+
+/// The pulse that is locked, of the open recording. Tracked.
+pub fn locked_pulse(state: AppState) -> Option<Part> {
+    if state.timeline.active().with(Option::is_some) || state.sound_in() {
+        return None;
+    }
+    locked_here(state).filter(|p| p.kind == Kind::Pulse)
 }
 
 pub fn unlock(state: AppState) {
@@ -578,6 +637,19 @@ mod tests {
         assert_eq!(in_steps(1.03, 3.03), (1.0, 3.0625));
         let (a, b) = in_steps(0.0, 0.01);
         assert!(a == 0.0 && b >= 0.01 && b < 0.0107);
+    }
+
+    #[test]
+    fn two_measurements_in_one_bar() {
+        use Work::*;
+        assert_eq!(Done.and(Measuring(5)), Measuring(5));
+        assert_eq!(Measuring(9).and(Measuring(5)), Measuring(5));
+        assert_eq!(Measuring(3).and(Paused(5)), Paused(3));
+        assert_eq!(Done.and(Paused(5)), Paused(5));
+        assert_eq!(None.and(Done), Done);
+        assert_eq!(Measuring(3).and(None), Measuring(3));
+        assert_eq!(Paused(3).and(Failed), Failed);
+        assert_eq!(Done.and(Done), Done);
     }
 
     #[test]

@@ -214,9 +214,11 @@ pub fn install(state: AppState) {
 }
 
 /// The Voice tab was opened. The first time in a session, this turns on
-/// "Pitch and formants".
+/// "Pitch and formants". Not while a scene is open: the switch is one of the
+/// scene's settings.
 pub fn tab_opened(state: AppState) {
-    if !state.voice.used().get_untracked() {
+    let in_scene = state.scenes.open().with_untracked(Option::is_some);
+    if !in_scene && !state.voice.used().get_untracked() {
         state.voice.used().set(true);
         state.voice.show_on_spectrogram().set(true);
     }

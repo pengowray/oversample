@@ -3,7 +3,7 @@
 use super::queue::{Priority, Slices};
 use super::{join, piece, plan, store, unkept, Ended};
 use crate::canvas::tile_work::now_ms;
-use crate::region::{Part, Work};
+use crate::region::{Kind, Part, Work};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::web_util::sleep_ms;
@@ -18,6 +18,12 @@ use std::sync::Arc;
 const SETTLE_MS: f64 = 120.0;
 /// While it keeps changing, measure at least this often.
 const LONGEST_WAIT_MS: f64 = 300.0;
+/// While the view follows playback, the result shown is of a view a moment
+/// ago. It counts as old only after this long.
+const STILL_NEW_MS: f64 = 1000.0;
+/// Least time between two results. A view that follows playback changes with
+/// each frame.
+const LEAST_SHOWN_MS: f64 = 100.0;
 /// A result that is not complete is shown this often.
 const SHOW_EVERY_MS: f64 = 500.0;
 /// Work on one part before it stops and the user is asked, ms. A power
@@ -89,10 +95,16 @@ impl<M: Measure> Following<M> {
 
     /// Show this measurement's progress in the bar at the top of the sidebar.
     pub fn in_part_bar(self, state: AppState) -> Self {
-        Effect::new(move |_| state.region.work().set(self.work.get()));
-        on_cleanup(move || state.region.work().set(Work::None));
+        work_in_bar(state, move || self.work.get());
         self
     }
+}
+
+/// Show `work` in the bar at the top of the sidebar, until the component that
+/// called this is gone.
+pub fn work_in_bar(state: AppState, work: impl Fn() -> Work + 'static) {
+    Effect::new(move |_| state.region.work().set(work()));
+    on_cleanup(move || state.region.work().set(Work::None));
 }
 
 /// The task's side of a [`Following`].
@@ -108,6 +120,10 @@ struct Runner<M: Measure> {
     /// When `newest` began to change after the last measurement started.
     changing_since: Cell<Option<f64>>,
     changed_ms: Cell<f64>,
+    /// When `shown` was set.
+    shown_ms: Cell<f64>,
+    /// `RegionState::go_on` when this part was first wanted.
+    go_on_before: Cell<u32>,
     running: Cell<bool>,
     /// The panel is closed.
     gone: Cell<bool>,
@@ -115,7 +131,8 @@ struct Runner<M: Measure> {
 
 /// Measures the part and settings that `wanted` gives, again whenever they
 /// change, until the component that called this is gone. `wanted` is reactive.
-/// With `None` nothing is measured, and the last result stays.
+/// With `None` nothing is measured. The last result stays until there is a new
+/// one, unless it is of another recording.
 pub fn follow<M: Measure>(
     state: AppState,
     wanted: impl Fn() -> Option<Wanted<M>> + 'static,
@@ -130,6 +147,8 @@ pub fn follow<M: Measure>(
         version: Cell::new(0),
         changing_since: Cell::new(None),
         changed_ms: Cell::new(0.0),
+        shown_ms: Cell::new(0.0),
+        go_on_before: Cell::new(state.region.go_on().get_untracked()),
         running: Cell::new(false),
         gone: Cell::new(false),
     });
@@ -159,7 +178,15 @@ pub fn follow<M: Measure>(
 
 impl<M: Measure> Runner<M> {
     fn change(&self, want: Option<Wanted<M>>) {
-        *self.newest.borrow_mut() = want;
+        let part = |w: &Option<Wanted<M>>| w.as_ref().map(|w| w.part.clone());
+        let before = self.newest.replace(want);
+        if part(&before) != part(&self.newest.borrow()) {
+            let go_on = self.state.region.go_on().get_untracked();
+            self.go_on_before.set(go_on);
+        }
+        if self.shows_another_sound() {
+            let _ = self.shown.try_set(None);
+        }
         self.version.set(self.version.get().wrapping_add(1));
         let now = now_ms();
         self.changed_ms.set(now);
@@ -168,16 +195,72 @@ impl<M: Measure> Runner<M> {
         }
     }
 
+    /// The result is of a recording that was left, or of the microphone. It is
+    /// taken away: its buttons would act on the one that is open now.
+    fn shows_another_sound(&self) -> bool {
+        self.shown.with_untracked(|s| {
+            let Some(shown) = s.as_ref().map(|s| &s.part.sound) else {
+                return false;
+            };
+            match self.newest.borrow().as_ref() {
+                Some(w) => !shown.id().same_recording(&w.part.sound.id()),
+                None => shown.key.file != self.state.current_file_id(),
+            }
+        })
+    }
+
     fn set_work(&self, to: Work) {
         if self.work.try_get_untracked().is_some_and(|w| w != to) {
             self.work.set(to);
         }
     }
 
-    fn set_old(&self, to: bool) {
-        if self.old.try_get_untracked().is_some_and(|o| o != to) {
-            self.old.set(to);
+    /// Sets `old` for the result shown now, and returns it.
+    fn check_old(&self) -> bool {
+        let newest = self.newest.borrow();
+        let old = self.shown.try_with_untracked(|shown| {
+            let Some(s) = shown else { return false };
+            let Some(w) = newest.as_ref() else {
+                return true;
+            };
+            if s.settings != w.settings || s.join != w.join || s.part.kind != w.part.kind {
+                return true;
+            }
+            let moves = s.part.kind == Kind::InView || s.part.kind.is_moment();
+            let new = now_ms() - self.shown_ms.get() < STILL_NEW_MS;
+            s.part != w.part && !(moves && new && s.part.sound == w.part.sound)
+        });
+        let old = old.unwrap_or(false);
+        if self.old.try_get_untracked().is_some_and(|o| o != old) {
+            self.old.set(old);
         }
+        old
+    }
+
+    /// The bar shows progress when there is nothing to show yet, or it is
+    /// old. Not for each step of a view that follows playback.
+    fn tell(&self, measured: u64) {
+        let old = self.check_old();
+        if old || self.shown.try_with_untracked(Option::is_none) == Some(true) {
+            self.set_work(Work::Measuring(measured));
+        }
+    }
+
+    /// The user asked for the rest of this part.
+    fn asked_for_all(&self) -> bool {
+        self.state.region.go_on().get_untracked() != self.go_on_before.get()
+    }
+
+    /// `w` is wanted no more, but only because its part still moves, as a view
+    /// that follows playback or a selection that is dragged does. Its result
+    /// is needed: with a newer one each time, there would never be any.
+    fn still_moves(&self, w: &Wanted<M>) -> bool {
+        now_ms() - self.changed_ms.get() < SETTLE_MS
+            && self.newest.borrow().as_ref().is_some_and(|n| {
+                n.part.kind == w.part.kind
+                    && n.part.sound == w.part.sound
+                    && n.settings == w.settings
+            })
     }
 
     fn show(&self, want: &Wanted<M>, pieces: &[(Span, Arc<M::Piece>)], complete: bool) {
@@ -203,7 +286,22 @@ impl<M: Measure> Runner<M> {
             out,
             complete,
         })));
-        self.set_old(false);
+        self.shown_ms.set(now_ms());
+        self.check_old();
+    }
+
+    /// Wait until the last result has been there for [`LEAST_SHOWN_MS`].
+    /// Moments have a pace of their own.
+    async fn not_too_often(&self) {
+        let is_moment = self
+            .newest
+            .borrow()
+            .as_ref()
+            .is_some_and(|w| w.part.kind.is_moment());
+        let wait = self.shown_ms.get() + LEAST_SHOWN_MS - now_ms();
+        if wait > 0.0 && !is_moment {
+            sleep_ms(wait.ceil() as i32).await;
+        }
     }
 
     /// Wait until the part has stopped changing, but not for long.
@@ -221,9 +319,8 @@ impl<M: Measure> Runner<M> {
 
     /// Wait until the user asks to go on, or something else is wanted.
     async fn paused(&self, version: u32) -> bool {
-        let asked = self.state.region.go_on().get_untracked();
         while !self.gone.get() && self.version.get() == version {
-            if self.state.region.go_on().get_untracked() != asked {
+            if self.asked_for_all() {
                 return true;
             }
             sleep_ms(100).await;
@@ -239,70 +336,73 @@ async fn run<M: Measure>(r: Rc<Runner<M>>) {
     // it again.
     crate::web_util::yield_now().await;
     while !r.gone.get() && done != Some(r.version.get()) {
+        r.not_too_often().await;
         done = Some(once(&r).await);
     }
     r.running.set(false);
 }
 
-/// Measures what is wanted now. Returns the version it ended with: a change
+/// Measures what is wanted now. Returns the version it was for: a change
 /// after it needs another run.
 async fn once<M: Measure>(r: &Runner<M>) -> u32 {
-    let version = r.version.get();
-    let Some(want) = r.newest.borrow().clone() else {
-        r.changing_since.set(None);
-        r.set_work(Work::None);
-        r.set_old(r.shown.with_untracked(Option::is_some));
-        return version;
+    let mut settled = false;
+    let (version, want, plan, mut pieces) = loop {
+        let version = r.version.get();
+        let Some(want) = r.newest.borrow().clone() else {
+            r.changing_since.set(None);
+            r.set_work(Work::None);
+            r.check_old();
+            return version;
+        };
+        let part = &want.part;
+        if part.kind.is_moment() {
+            r.changing_since.set(None);
+            moment(r, &want).await;
+            return version;
+        }
+        let id = part.sound.id();
+        let plan = plan::<M>(&part.sound, &want.settings, (part.start, part.end));
+        let pieces: Vec<_> = plan
+            .iter()
+            .map_while(|&(s, alone)| Some((s, store::get::<M>(&id, &want.settings, s, alone)?)))
+            .collect();
+        if pieces.len() == plan.len() {
+            r.changing_since.set(None);
+            r.show(&want, &pieces, true);
+            r.set_work(Work::Done);
+            return version;
+        }
+        if settled {
+            r.changing_since.set(None);
+            break (version, want, plan, pieces);
+        }
+        r.tell(measured::<M>(part, &pieces));
+        r.settle().await;
+        if r.gone.get() {
+            return version;
+        }
+        settled = true;
     };
     let part = &want.part;
-    if part.kind.is_moment() {
-        r.changing_since.set(None);
-        moment(r, &want).await;
-        return version;
-    }
-    let id = part.sound.id();
-    let plan = plan::<M>(&part.sound, &want.settings, (part.start, part.end));
-    let mut pieces: Vec<_> = plan
-        .iter()
-        .map_while(|&(s, alone)| Some((s, store::get::<M>(&id, &want.settings, s, alone)?)))
-        .collect();
-    if pieces.len() == plan.len() {
-        r.changing_since.set(None);
-        r.show(&want, &pieces, true);
-        r.set_work(Work::Done);
-        return version;
-    }
-    r.set_old(r.shown.with_untracked(Option::is_some));
-    let measured = |pieces: &[(Span, Arc<M::Piece>)]| {
-        pieces
-            .last()
-            .map_or(0, |(s, _)| s.end.min(part.end).saturating_sub(part.start))
-    };
-    r.set_work(Work::Measuring(measured(&pieces)));
-    r.settle().await;
-    r.changing_since.set(None);
-    if r.version.get() != version || r.gone.get() {
-        return version;
-    }
 
-    // A piece that the next part needs too is finished.
     let current = Cell::new(plan[pieces.len()]);
+    let so_far = Cell::new(measured::<M>(part, &pieces));
     let wanted = || {
         if r.gone.get() {
             return false;
         }
-        if r.version.get() == version {
-            return true;
-        }
-        r.newest.borrow().as_ref().is_some_and(|w| {
-            w.part.sound == part.sound
-                && w.settings == want.settings
-                && self::plan::<M>(&w.part.sound, &w.settings, (w.part.start, w.part.end))
-                    .contains(&current.get())
-        })
+        r.tell(so_far.get());
+        // A piece that the next part needs too is finished.
+        r.version.get() == version
+            || r.still_moves(&want)
+            || r.newest.borrow().as_ref().is_some_and(|w| {
+                w.part.sound == part.sound
+                    && w.settings == want.settings
+                    && self::plan::<M>(&w.part.sound, &w.settings, (w.part.start, w.part.end))
+                        .contains(&current.get())
+            })
     };
     let slices = Slices::new(&wanted);
-    let mut allowed = MOST_WORK_MS;
     let mut shown_ms = now_ms();
     for &(span, alone) in &plan[pieces.len()..] {
         current.set((span, alone));
@@ -323,30 +423,37 @@ async fn once<M: Measure>(r: &Runner<M>) -> u32 {
                 return version;
             }
         }
-        if r.version.get() != version || r.gone.get() {
+        if r.gone.get() || (r.version.get() != version && !r.still_moves(&want)) {
             return version;
         }
+        so_far.set(measured::<M>(part, &pieces));
         let complete = pieces.len() == plan.len();
         if complete || now_ms() - shown_ms >= SHOW_EVERY_MS {
             r.show(&want, &pieces, complete);
             r.set_work(if complete {
                 Work::Done
             } else {
-                Work::Measuring(measured(&pieces))
+                Work::Measuring(so_far.get())
             });
             shown_ms = now_ms();
         }
-        if !complete && slices.worked_ms() >= allowed {
+        if !complete && slices.worked_ms() >= MOST_WORK_MS && !r.asked_for_all() {
             r.show(&want, &pieces, false);
-            r.set_work(Work::Paused(measured(&pieces)));
+            r.set_work(Work::Paused(so_far.get()));
             if !r.paused(version).await {
                 return version;
             }
-            allowed = f64::INFINITY;
-            r.set_work(Work::Measuring(measured(&pieces)));
+            r.set_work(Work::Measuring(so_far.get()));
         }
     }
     version
+}
+
+/// Samples of `part` that `pieces` have, from its start.
+fn measured<M: Measure>(part: &Part, pieces: &[(Span, Arc<M::Piece>)]) -> u64 {
+    pieces
+        .last()
+        .map_or(0, |(s, _)| s.end.min(part.end).saturating_sub(part.start))
 }
 
 /// Measure the sound at the play position or the microphone's newest: as one

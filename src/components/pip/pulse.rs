@@ -23,6 +23,7 @@ use crate::dsp::pulse_find::{
 };
 use crate::format_time::format_time_display;
 use crate::format_units::{khz, khz_range};
+use crate::off::{self, Off};
 use crate::pip::focus::{view_scales, visible_range, Bands, Focus, SoundKey, Why};
 use crate::pip::Marked;
 use crate::region::Part;
@@ -664,24 +665,32 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             >"Overlay"</button>
         }
     };
+    let lock_off = Memo::new(move |_| {
+        (shot.with(Option::is_none) && !is_locked.get()).then_some(Off::NoPulseShown)
+    });
     // In a low box Overlay is here too: there is no line for it below.
     let head_buttons = view! {
         {move || (compact.get() && typical_line().is_some()).then(overlay_button)}
         <button
-            class="pip-toggle"
+            class=move || format!("pip-toggle{}", off::class(lock_off.get()))
             class:on=move || is_locked.get()
             aria-pressed=move || is_locked.get().to_string()
+            aria-disabled=move || off::aria(lock_off.get())
             title=move || {
-                if is_locked.get() {
+                let title = if is_locked.get() {
                     "Show new pulses again"
                 } else if for_all_tabs() {
                     "Keep this pulse here and in the sidebar"
                 } else {
                     "Keep this pulse here"
-                }
+                };
+                off::title(state, title, lock_off.get())
             }
             on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
-            on:click=move |_| {
+            on:click=move |ev| {
+                if off::refused(state, &ev, || lock_off.get()) {
+                    return;
+                }
                 if is_locked.get_untracked() {
                     kept_here.set(false);
                     if locked.with_untracked(Option::is_some) {

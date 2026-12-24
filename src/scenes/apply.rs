@@ -13,7 +13,7 @@ use super::codec::{self, decode, encode, Encoded, Recording};
 use super::keys::{Control, POSITION};
 use super::{stored, Scene};
 use crate::annotations::AnnotationId;
-use crate::focus_stack::{FocusLayer, FocusRange};
+use crate::focus_stack::{BeforePeak, FocusLayer, FocusRange};
 use crate::setting_table::{self as settings_table, entry, snapshot, table, Role, Snapshot, Value};
 use crate::state::store_fields::*;
 use crate::state::{AppState, Selection};
@@ -85,6 +85,8 @@ pub(super) struct Session {
     own: Snapshot,
     own_layers: Vec<FocusLayer>,
     own_selected: Vec<AnnotationId>,
+    /// The HFR band from before one was set around a peak.
+    own_before_peak: Option<BeforePeak>,
     /// The scene's settings as the app shows them. `None` until the Effects
     /// have run.
     pub baseline: Option<Encoded>,
@@ -201,6 +203,13 @@ fn settings_of(
         if !own && !boxes_on.contains(&key) {
             snap.insert(key, Value::new(false));
         }
+    }
+    if codec::lookup(&scene.show, &scene.hear, codec::VOICE_OVERLAY).is_none() {
+        let own = SESSION.with_borrow(|s| {
+            s.as_ref()
+                .is_some_and(|s| codec::read::<bool>(&s.own, "overlays.voice"))
+        });
+        snap.insert("overlays.voice", Value::new(own));
     }
     (snap, problems)
 }
@@ -364,6 +373,10 @@ fn hold_own(state: AppState, file_id: u64, scene: &Scene) {
                     .focus_stack()
                     .with_untracked(|f| f.focus_selections().1),
                 own_selected: state.annotations.selected_ids().get_untracked(),
+                own_before_peak: state
+                    .viewmode
+                    .focus_stack()
+                    .with_untracked(|f| f.before_peak().cloned()),
                 baseline: None,
                 closing: false,
             });
@@ -512,9 +525,15 @@ pub(super) fn end(state: AppState) {
 /// Writes the user's settings, also the values whose Auto is on, so that
 /// turning an Auto off later shows the number it had.
 fn put_own_back(state: AppState, own: &Snapshot) {
-    let (layers, selected) = SESSION.with_borrow(|s| {
+    let (layers, selected, before_peak) = SESSION.with_borrow(|s| {
         s.as_ref()
-            .map(|s| (s.own_layers.clone(), s.own_selected.clone()))
+            .map(|s| {
+                (
+                    s.own_layers.clone(),
+                    s.own_selected.clone(),
+                    s.own_before_peak.clone(),
+                )
+            })
             .unwrap_or_default()
     });
     for e in settings_table::apply(state, own).errors {
@@ -534,6 +553,13 @@ fn put_own_back(state: AppState, own: &Snapshot) {
         state.annotations.selected_ids().set(selected);
     }
     set_layers(state, layers);
+    // Writing the band takes it away.
+    if before_peak.is_some() {
+        state
+            .viewmode
+            .focus_stack()
+            .update(|f| f.set_before_peak(before_peak));
+    }
 }
 
 /// "Close scene and keep these settings": the settings on screen become the

@@ -293,10 +293,10 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         let takes = part.get();
         let key = classifier::run_key(state, current_file.get()?, method);
         let min = min_conf();
-        state
-            .classifier
-            .results()
-            .with(|m| m.get(&key).map(|r| summary::summarise_where(r, min, |a, b| takes.takes(a, b))))
+        state.classifier.results().with(|m| {
+            m.get(&key)
+                .map(|r| summary::summarise_where(r, min, |a, b| takes.takes(a, b)))
+        })
     });
     let run_status = move || state.classifier.run().get();
     let busy_here = move || {
@@ -693,7 +693,23 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     };
 
     // ── 4. Folds ─────────────────────────────────────────────────────────
+    // The folds are there for what is in the whole recording: with a part
+    // listed that moves, they would come and go.
+    //
     // "Every window", when any window has a match, a low one included.
+    let any_match = Memo::new(move |_| {
+        let Some(file_id) = current_file.get() else {
+            return false;
+        };
+        let min = min_conf();
+        state.classifier.results().with(|r| {
+            r.get(&classifier::run_key(state, file_id, method))
+                .is_some_and(|run| {
+                    let s = summary::summarise(run, min);
+                    s.species_windows + s.not_species_windows + s.low_windows > 0
+                })
+        })
+    });
     let any_listed = Memo::new(move |_| {
         summary.with(|s| {
             s.as_ref()
@@ -701,10 +717,16 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         })
     });
     let every_window = move || {
-        any_listed.get().then(|| {
+        any_match.get().then(|| {
             view! {
                 <Fold name="windows" title="Every window".to_string()>
-                    {window_table(state, method, current_file, part)}
+                    {move || if any_listed.get() {
+                        window_table(state, method, current_file, part).into_any()
+                    } else {
+                        view! {
+                            <div class="detection-status-note">"No matches in this part."</div>
+                        }.into_any()
+                    }}
                 </Fold>
             }
         })
@@ -727,10 +749,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 .unwrap_or_default()
         })
     });
-    let can_annotate = Memo::new(move |_| {
-        let any_species = summary.with(|s| s.as_ref().is_some_and(|s| s.species_windows > 0));
-        has_results.get() && any_species
-    });
+    let can_annotate = Memo::new(move |_| has_results.get() && to_add.with(|a| a.0 > 0));
     let annotate = move || {
         if !can_annotate.get() || busy_here() {
             return None;

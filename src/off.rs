@@ -123,6 +123,8 @@ pub enum Off {
     NoAnnotationSelected,
     NoCalls,
     NoPart,
+    /// The pulse box has not found a pulse yet.
+    NoPulseShown,
     /// The buttons for the previous and next annotation, pulse or call.
     NoMoreItems,
     /// A project with no unsaved changes.
@@ -235,6 +237,7 @@ impl Off {
             Off::NoAnnotationSelected => "Select an annotation first.".into(),
             Off::NoCalls => "No detected calls. Find them in the Call detection tab.".into(),
             Off::NoPart => "No part of a recording is shown now.".into(),
+            Off::NoPulseShown => "No pulse is shown now.".into(),
             Off::NoMoreItems => "There are no more in this direction.".into(),
             Off::NoAnnotationPicked => {
                 "First select one or more annotations in the list above.".into()
@@ -797,6 +800,7 @@ mod tests {
             | Off::NoAnnotationSelected
             | Off::NoCalls
             | Off::NoPart
+            | Off::NoPulseShown
             | Off::NoMoreItems
             | Off::NoGroupPicked
             | Off::ProjectSaved
@@ -856,6 +860,7 @@ mod tests {
             Off::NoAnnotationSelected,
             Off::NoCalls,
             Off::NoPart,
+            Off::NoPulseShown,
             Off::NoMoreItems,
             Off::NoGroupPicked,
             Off::ProjectSaved,

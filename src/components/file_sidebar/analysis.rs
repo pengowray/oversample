@@ -6,7 +6,9 @@
 //! `data_report::build` turns their results into rows: each answer first, and
 //! under it how the test works, which samples it used and its numbers.
 
-use crate::dsp::data_tests::{FileTests, Quality, Stored, Tally, MOST_SAMPLES_AT_ONCE};
+use crate::dsp::data_tests::{
+    file_test_samples, FileTests, Quality, Stored, Tally, MOST_SAMPLES_AT_ONCE,
+};
 use crate::measure::{follow, Shown, Wanted};
 use crate::off::{self, Off};
 use crate::region::{self, tabs, Part};
@@ -75,9 +77,11 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
 
     let file_tests = follow::<FileTests>(state, move || {
         let sound = part.get()?.sound;
+        let stored = stored.get()?;
+        let samples = file_test_samples(stored, sound.key.rate, sound.channels);
         Some(Wanted {
-            part: Part::whole(sound).first(MOST_SAMPLES_AT_ONCE),
-            settings: stored.get()?,
+            part: Part::whole(sound).first(samples),
+            settings: stored,
             join: (),
         })
     });

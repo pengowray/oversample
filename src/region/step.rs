@@ -1,7 +1,7 @@
 //! The next and the previous annotation, pulse or call, and which call is
 //! shown.
 
-use super::{find, lock, play_moment, pulses, Item, Kind, Part};
+use super::{find, lock, locked_here, play_moment, pulses, Item, Kind, Part};
 use crate::annotations::{AnnotationId, AnnotationKind};
 use crate::pip::focus::visible_range;
 use crate::state::store_fields::*;
@@ -68,10 +68,12 @@ pub(super) fn call_now(state: AppState) -> Option<Item> {
         Some(i) => i,
         None => {
             let t = play_moment(state);
+            // Before the first call has begun it is the first one.
             state
                 .call_detection
                 .detected()
-                .with(|calls| at_moment(calls.iter().map(|c| (c.start_s, c.end_s)), t, playing))?
+                .with(|calls| at_moment(calls.iter().map(|c| (c.start_s, c.end_s)), t, playing))
+                .unwrap_or(0)
         }
     };
     state
@@ -155,9 +157,7 @@ pub fn step(state: AppState, part: &Part, dir: Dir) {
 /// `item` is the one shown now, in place of `part`.
 pub(super) fn stepped_to(state: AppState, part: &Part, item: Item) {
     show(state, &item);
-    if state.region.locked().with_untracked(Option::is_some)
-        || state.playback.is_playing().get_untracked()
-    {
+    if untrack(|| locked_here(state)).is_some() || state.playback.is_playing().get_untracked() {
         lock(state, &Part::of_item(part.kind, part.sound.clone(), &item));
     }
 }
@@ -194,6 +194,12 @@ pub fn has(state: AppState, part: &Part, dir: Dir) -> Option<bool> {
                 .detected()
                 .with(|calls| beside(calls.iter().map(|c| c.start_s), from, dir).is_some()),
         ),
+        Kind::Pulse => state.region.no_more().with(|n| {
+            let n = n.as_ref()?;
+            let here =
+                n.dir == dir && n.start == part.start && n.sound.same_recording(&part.sound.id());
+            here.then_some(false)
+        }),
         _ => None,
     }
 }

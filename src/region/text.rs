@@ -67,6 +67,7 @@ impl Why {
             Self::NoPulse if touch => "No pulse found here. Tap a pulse in the spectrogram.",
             Self::NoPulse => "No pulse found here. Click a pulse in the spectrogram.",
             Self::NoCall => "No detected calls. Find them in the Call detection tab.",
+            Self::ZeroCrossing => "Not available for a zero-crossing file: it has no waveform.",
         }
     }
 }
