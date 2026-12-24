@@ -29,6 +29,7 @@ pub fn start(state: AppState) {
         }
         drop(turn);
         bring_back(state).await;
+        crate::cloud::recordings::after_recovery();
         // It ran for what the last page was doing.
         crate::audio::microphone::stop_foreground_service(&state).await;
     });
@@ -134,7 +135,10 @@ impl Report {
                 Ok(entry) => {
                     let folder = entry.folder.clone();
                     match move_to(entry, name).await {
-                        Ok(uri) => return Some((uri, folder)),
+                        Ok(uri) => {
+                            crate::cloud::recordings::moved(name, &uri);
+                            return Some((uri, folder));
+                        }
                         Err(e) => Some(e),
                     }
                 }

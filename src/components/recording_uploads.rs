@@ -1,0 +1,386 @@
+//! Recordings and Google Drive in the UI (`crate::cloud::recordings`): the
+//! rows in Settings, the switch in the Record menu, the row in the Info panel
+//! and the state in the heading.
+
+use crate::cloud::recordings::{self, CopyState, Upload};
+use crate::cloud::rules::upload::Stopped;
+use crate::cloud::sync;
+use crate::components::drive_settings::sign_in_note;
+use crate::file_status::FileStatus;
+use crate::state::store_fields::*;
+use crate::state::{AppState, DriveProblem};
+use leptos::prelude::*;
+
+const SETTING_LABEL: &str = "Save new recordings";
+const MOBILE_DATA_LABEL: &str = "Upload recordings on mobile data";
+const MENU_LABEL: &str = "Save to Google Drive";
+const MENU_SIGN_IN: &str = "Sign in to save to Google Drive";
+const MENU_CANCEL_SIGN_IN: &str = "Cancel sign-in";
+const POPUP_BLOCKED_SHORT: &str =
+    "Google sign-in pop-up blocked. Allow pop-ups for this site, then try again.";
+
+/// How many recordings Settings lists.
+const LISTED: usize = 5;
+
+/// Shown beside "Google Drive".
+fn state_text(s: &CopyState) -> String {
+    match s {
+        CopyState::Waiting => "Waiting to upload".into(),
+        CopyState::WaitingForWifi => "Waiting for Wi-Fi".into(),
+        CopyState::WaitingForSignIn => "Waiting for sign-in".into(),
+        CopyState::OtherAccount => "For another account".into(),
+        CopyState::Uploading(percent) => format!("Uploading {percent}%"),
+        CopyState::FolderMissing => "Can't find the Oversample folder".into(),
+        CopyState::Unreachable => "Can't reach Drive".into(),
+        CopyState::Stopped(Stopped::Full) => "Drive is full".into(),
+        CopyState::Stopped(Stopped::Refused) => "Drive refused the file".into(),
+        CopyState::Stopped(Stopped::Unreadable) => "Can't read the file".into(),
+        CopyState::Saved(_) => "Saved".into(),
+    }
+}
+
+/// The user has to do something, or the upload is late.
+fn is_problem(s: &CopyState) -> bool {
+    matches!(
+        s,
+        CopyState::WaitingForSignIn
+            | CopyState::OtherAccount
+            | CopyState::FolderMissing
+            | CopyState::Unreachable
+            | CopyState::Stopped(_)
+    )
+}
+
+/// Whether every other recording in the queue waits for the same thing.
+fn is_for_all(s: &CopyState) -> bool {
+    matches!(
+        s,
+        CopyState::WaitingForWifi
+            | CopyState::WaitingForSignIn
+            | CopyState::FolderMissing
+            | CopyState::Unreachable
+            | CopyState::Stopped(Stopped::Full)
+    )
+}
+
+fn can_retry(s: &CopyState) -> bool {
+    matches!(s, CopyState::Unreachable | CopyState::Stopped(_))
+}
+
+fn cancel_button(id: String, name: String, class: &'static str) -> impl IntoView {
+    view! {
+        <button
+            class=class
+            title="Don't upload this recording"
+            aria-label=format!("Cancel the upload of {name}")
+            on:click=move |_| recordings::cancel(&id)
+        >"Cancel"</button>
+    }
+}
+
+/// Retry or Sign in, where that helps, and Cancel, for a queued upload.
+fn upload_buttons(
+    state: AppState,
+    id: String,
+    name: String,
+    copy: &CopyState,
+    class: &'static str,
+) -> impl IntoView {
+    let retry = can_retry(copy).then(|| {
+        view! { <button class=class on:click=move |_| recordings::retry()>"Retry"</button> }
+    });
+    let sign_in = (*copy == CopyState::WaitingForSignIn).then(|| {
+        view! {
+            <button
+                class=class
+                disabled=move || state.drive.signing_in().get()
+                on:click=move |_| sync::sign_in(state)
+            >
+                {move || if state.drive.signing_in().get() { "Signing in\u{2026}" } else { "Sign in" }}
+            </button>
+        }
+    });
+    view! {
+        {retry}
+        {sign_in}
+        {cancel_button(id, name, class)}
+    }
+}
+
+/// A checkbox for "recordings go to Google Drive". It shows the stored choice,
+/// also when a press could not change it.
+fn choice_checkbox(state: AppState, class: &'static str) -> impl IntoView {
+    view! {
+        <input
+            type="checkbox"
+            class=class
+            prop:checked=move || state.drive.save_recordings().get()
+            on:change=move |ev| {
+                if event_target_checked(&ev) {
+                    recordings::turn_on(state);
+                } else {
+                    recordings::turn_off();
+                }
+                event_target::<web_sys::HtmlInputElement>(&ev)
+                    .set_checked(state.drive.save_recordings().get_untracked());
+            }
+        />
+    }
+}
+
+/// Settings > Google Drive, signed in: the choice, and mobile data where the
+/// connection is known.
+#[component]
+pub fn RecordingUploadSettings() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    view! {
+        <label class="setting-row">
+            <span class="setting-label">{SETTING_LABEL}</span>
+            {choice_checkbox(state, "setting-checkbox")}
+        </label>
+        {move || state.drive.network_known().get().then(|| view! {
+            <label class="setting-row">
+                <span class="setting-label">{MOBILE_DATA_LABEL}</span>
+                <input
+                    type="checkbox"
+                    class="setting-checkbox"
+                    prop:checked=recordings::mobile_data_allowed()
+                    on:change=move |ev| recordings::allow_mobile_data(event_target_checked(&ev))
+                />
+            </label>
+        })}
+    }
+}
+
+/// Settings > Google Drive: the recordings that are not uploaded yet. What
+/// holds them all up is written once, over the list.
+#[component]
+pub fn RecordingUploadList() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let uploads = state.drive.recording_uploads();
+    let count = Memo::new(move |_| uploads.with(|l| l.len()));
+    // Written over this list already: the sign-in, or a problem of all Drive copies.
+    let noted = move || {
+        !state.drive.signed_in().get()
+            || matches!(
+                state.drive.problem().get(),
+                Some(DriveProblem::Unreachable | DriveProblem::Full | DriveProblem::FolderMissing)
+            )
+    };
+    let held_up_by = Memo::new(move |_| {
+        let reason = uploads.with(|l| l.iter().map(|u| &u.state).find(|s| is_for_all(s)).cloned());
+        reason.filter(|_| !noted())
+    });
+    // With a problem there is a Retry for everything at the end of the group.
+    let retry = Memo::new(move |_| {
+        uploads.with(|l| l.iter().any(|u| can_retry(&u.state)))
+            && state.drive.signed_in().get()
+            && state.drive.problem().get().is_none()
+    });
+    view! {
+        <Show when=move || { count.get() > 0 }>
+            <div class="recording-uploads" data-testid="recording-uploads">
+                <div class="setting-row">
+                    <span class="setting-label">
+                        {move || match count.get() {
+                            1 => "1 recording to upload".to_string(),
+                            n => format!("{n} recordings to upload"),
+                        }}
+                    </span>
+                    {move || held_up_by.get().map(|s| view! {
+                        <span class="drive-status" class:upload-problem=is_problem(&s)>
+                            {state_text(&s)}
+                        </span>
+                    })}
+                    {move || retry.get().then(|| view! {
+                        <button
+                            class="setting-button drive-button"
+                            on:click=move |_| recordings::retry()
+                        >"Retry"</button>
+                    })}
+                </div>
+                <For
+                    each=move || uploads.get().into_iter().take(LISTED)
+                    key=|u: &Upload| u.id.clone()
+                    let:upload
+                >
+                    {upload_row(state, upload)}
+                </For>
+                {move || {
+                    let more = count.get().saturating_sub(LISTED);
+                    (more > 0).then(|| view! {
+                        <div class="drive-note">{format!("and {more} more")}</div>
+                    })
+                }}
+            </div>
+        </Show>
+    }
+}
+
+fn upload_row(state: AppState, upload: Upload) -> impl IntoView {
+    let Upload { id, name, .. } = upload;
+    let for_state = id.clone();
+    // The row is kept while its recording's progress changes.
+    let own_state = Memo::new(move |_| {
+        state.drive.recording_uploads().with(|list| {
+            list.iter()
+                .find(|u| u.id == for_state)
+                .map(|u| u.state.clone())
+                .filter(|s| !is_for_all(s) && *s != CopyState::Waiting)
+        })
+    });
+    view! {
+        <div class="recording-upload">
+            <span class="recording-upload-name" title=name.clone()>{name.clone()}</span>
+            {move || own_state.get().map(|s| view! {
+                <span class="drive-status" class:upload-problem=is_problem(&s)>{state_text(&s)}</span>
+            })}
+            {cancel_button(id, name, "setting-button drive-button")}
+        </div>
+    }
+}
+
+/// The Record menu's switch. Signed out, it opens Google's sign-in, and
+/// recordings go to Drive once that has succeeded.
+#[component]
+pub fn RecordMenuDrive() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let offered =
+        Memo::new(move |_| state.drive.available().get() || state.drive.save_recordings().get());
+    // Signed out by Google, not by the user: recordings wait for the sign-in.
+    let row = move || {
+        let signed_in = state.drive.signed_in().get();
+        let on = state.drive.save_recordings().get();
+        let signing_in = state.drive.signing_in().get();
+        let sign_in = move |_| recordings::turn_on(state);
+        view! {
+            {(signed_in || on).then(|| view! {
+                <label class="overlay-check rec-drive-check">
+                    {choice_checkbox(state, "")}
+                    <span>{MENU_LABEL}</span>
+                </label>
+            })}
+            {(!signed_in).then(|| view! {
+                <button
+                    class="layer-panel-opt"
+                    class:disabled=signing_in
+                    disabled=signing_in
+                    on:click=sign_in
+                >
+                    {if signing_in { "Signing in\u{2026}" } else { MENU_SIGN_IN }}
+                </button>
+            })}
+            // The apps wait up to 5 minutes for Google's page.
+            {(signing_in && crate::cloud::google_auth::provider().is_native()).then(|| view! {
+                <button class="layer-panel-opt" on:click=move |_| sync::cancel_sign_in()>
+                    {MENU_CANCEL_SIGN_IN}
+                </button>
+            })}
+            {(!signed_in).then(|| sign_in_note(state, POPUP_BLOCKED_SHORT))}
+        }
+    };
+    view! {
+        <Show when=move || offered.get()>
+            <hr />
+            <div class="rec-drive" data-testid="rec-drive">{row}</div>
+        </Show>
+    }
+}
+
+/// The Info panel's "Google Drive" row for a recording made in the app.
+pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> Option<AnyView> {
+    let can_save = recordings::can_save(file);
+    let (file_id, name) = (file.id, file.name.clone());
+    if !can_save && file.audio.metadata.format != crate::types::AudioFormat::Rec {
+        return None;
+    }
+    let copy = Memo::new(move |_| recordings::copy_of(state, file_id));
+    let row = move || {
+        let copy = copy.get();
+        let signed_in = state.drive.signed_in().get();
+        if copy.is_none() && !(can_save && signed_in) {
+            return None;
+        }
+        let text = copy.as_ref().map_or("Not saved".to_string(), state_text);
+        let problem = copy.as_ref().is_some_and(is_problem);
+        let buttons = match &copy {
+            None => view! {
+                <button
+                    class="hash-calc-btn"
+                    aria-label="Save to Google Drive"
+                    on:click=move |_| recordings::save_file(state, file_id)
+                >"Save"</button>
+            }
+            .into_any(),
+            Some(CopyState::Saved(link)) => link
+                .clone()
+                .map(|link| {
+                    view! {
+                        <a class="hash-calc-btn" href=link target="_blank" rel="noopener"
+                            aria-label="Open in Google Drive">"Open"</a>
+                    }
+                })
+                .into_any(),
+            Some(queued) => recordings::upload_of(state, file_id)
+                .map(|id| upload_buttons(state, id, name.clone(), queued, "hash-calc-btn"))
+                .into_any(),
+        };
+        let waits_for_sign_in = copy == Some(CopyState::WaitingForSignIn);
+        Some(view! {
+            <div class="metadata-row drive-copy-row" data-testid="info-drive-row">
+                <span class="setting-label">"Google Drive"</span>
+                <span class="setting-value drive-copy-state" class:upload-problem=problem>{text}</span>
+                <span class="drive-copy-buttons">{buttons}</span>
+            </div>
+            {waits_for_sign_in.then(|| sign_in_note(state, POPUP_BLOCKED_SHORT))}
+        })
+    };
+    Some(view! { {row} }.into_any())
+}
+
+/// What the heading says about the current file's upload.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum HeadingUpload {
+    Uploading(u8),
+    /// It starts by itself.
+    Waiting,
+    WaitingForWifi,
+}
+
+impl HeadingUpload {
+    /// The badge in the heading. On phones it leaves out "to Google Drive".
+    pub(crate) fn badge(self) -> impl IntoView {
+        let (what, percent) = match self {
+            HeadingUpload::Uploading(percent) => ("Uploading", Some(percent)),
+            HeadingUpload::Waiting => ("Waiting to upload", None),
+            HeadingUpload::WaitingForWifi => ("Waiting for Wi-Fi to upload", None),
+        };
+        view! {
+            <span class="badge-fact badge-upload">
+                {what}
+                <span class="badge-upload-where">" to Google Drive"</span>
+                {percent.map(|p| view! {
+                    " "<span class="badge-upload-percent">{format!("{p}%")}</span>
+                })}
+            </span>
+        }
+    }
+}
+
+/// The upload of the current file, for the heading: while it goes on, and for a
+/// recording that is not saved otherwise also while it waits. `None` when the
+/// upload has a problem, so that the recording is shown as unsaved again.
+pub(crate) fn heading_upload(state: AppState) -> Option<HeadingUpload> {
+    let idx = state.library.current_index().get()?;
+    let (file_id, status) = state
+        .library
+        .files()
+        .with(|files| files.get(idx).map(|f| (f.id, f.status)))?;
+    let unsaved = status == FileStatus::Unsaved;
+    match recordings::copy_of(state, file_id)? {
+        CopyState::Uploading(percent) => Some(HeadingUpload::Uploading(percent)),
+        CopyState::Waiting if unsaved => Some(HeadingUpload::Waiting),
+        CopyState::WaitingForWifi if unsaved => Some(HeadingUpload::WaitingForWifi),
+        _ => None,
+    }
+}

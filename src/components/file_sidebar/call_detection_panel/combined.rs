@@ -793,7 +793,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     off=Signal::derive(move || off::analyse(state))
                     on_press=Callback::new(move |_| combined::run(state, file))
                 >{format!("Download models ({})", mb(missing))}</OffButton>
-                <div class="detection-status-note">"Runs on this device. Recordings are not uploaded."</div>
+                <div class="detection-status-note">"Runs on this device, not on a server."</div>
             }
             .into_any(),
             _ => {

@@ -16,6 +16,14 @@ pub mod keys {
     /// Google Drive, export, or write into recordings. The Play Console
     /// location declaration promises this.
     pub const HOME_WIFI: &str = "oversample_home_wifi";
+    /// "Save recordings to Google Drive" and the account it is for
+    /// (`cloud::recordings`).
+    pub const DRIVE_RECORDINGS: &str = "oversample_drive_recordings";
+    /// The apps: saved recordings that are not uploaded yet, as JSON. Has the
+    /// addresses of started uploads, which let anyone write to them: don't log it.
+    pub const DRIVE_RECORDING_QUEUE: &str = "oversample_drive_recording_queue";
+    /// "true": upload recordings on mobile data too. Default: Wi-Fi only.
+    pub const DRIVE_MOBILE_DATA: &str = "oversample_drive_mobile_data";
     pub const DEVICE_MODEL: &str = "oversample_device_model";
     pub const BG_AUDIO_HINT_DISMISSED: &str = "oversample_bg_audio_hint_dismissed";
     pub const NOTIF_PERM_ASKED: &str = "oversample_notif_perm_asked";

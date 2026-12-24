@@ -115,7 +115,7 @@ test.describe("Google Drive copies (desktop app)", () => {
     const group = page.locator(".drive-settings");
     await expect(page.locator(".drive-account")).toHaveText(EMAIL);
     await expect(group).toContainText("Oversample folder found in Google Drive: 2 annotation files, 1 project.");
-    await expect(group).toContainText("The desktop app does not save to Google Drive yet.");
+    await expect(group).toContainText("Not available on desktop yet");
     await expect(group).toContainText("Signed in until Oversample closes, because no keyring is available.");
 
     // An edit is saved on this device only.
