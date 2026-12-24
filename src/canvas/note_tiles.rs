@@ -165,7 +165,8 @@ impl Tiles {
 
     fn insert(&mut self, key: Key, tile: NoteTile) {
         let octaves = tile.loudest.len() / tile.cols;
-        self.loudest.resize(octaves.max(self.loudest.len()), SILENT_DB);
+        self.loudest
+            .resize(octaves.max(self.loudest.len()), SILENT_DB);
         for (most, levels) in self.loudest.iter_mut().zip(tile.loudest.chunks(tile.cols)) {
             *most = levels.iter().copied().fold(*most, f32::max);
         }
@@ -242,7 +243,8 @@ impl Tiles {
             self.loudest_around(from, first, cols, &look.notes)
         } else {
             let finer = lod_ratio(key.0) as usize;
-            let some = self.loudest_around(from, first / finer, cols.div_ceil(finer) + 1, &look.notes);
+            let some =
+                self.loudest_around(from, first / finer, cols.div_ceil(finer) + 1, &look.notes);
             (0..cols)
                 .map(|c| {
                     let part = (c % finer) as f32 / finer as f32;
@@ -314,8 +316,7 @@ impl Tiles {
         }
         let rgba = note_picture(levels, cols, &full, notes);
         let (canvas, ctx) = new_canvas(cols as u32, notes.rows() as u32)?;
-        let image =
-            ImageData::new_with_u8_clamped_array(Clamped(&rgba), cols as u32).ok()?;
+        let image = ImageData::new_with_u8_clamped_array(Clamped(&rgba), cols as u32).ok()?;
         ctx.put_image_data(&image, 0.0, 0.0).ok()?;
         let picture = if of.width == 0 || of.width == cols as u32 {
             canvas

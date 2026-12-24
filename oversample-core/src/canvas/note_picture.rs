@@ -157,12 +157,20 @@ fn ramp(colours: NoteColours, hue: usize, gamma: f32) -> [[u8; 4]; 256] {
         let [r, g, b] = match colours {
             NoteColours::Warm => {
                 // Dark red through orange to pale yellow.
-                oklch_rgb(0.95 * part, 0.17 * (part * (1.25 - part) * 2.4).min(1.0), 0.06 + 0.22 * part)
+                oklch_rgb(
+                    0.95 * part,
+                    0.17 * (part * (1.25 - part) * 2.4).min(1.0),
+                    0.06 + 0.22 * part,
+                )
             }
             _ => {
                 // The loudest quarter gets paler, so that it stands out.
                 let pale = ((part - 0.75) * 4.0).max(0.0);
-                oklch_rgb(0.86 * part, 0.16 * part.sqrt() * (1.0 - 0.35 * pale), hue_turns(hue))
+                oklch_rgb(
+                    0.86 * part,
+                    0.16 * part.sqrt() * (1.0 - 0.35 * pale),
+                    hue_turns(hue),
+                )
             }
         };
         [r, g, b, 255]
@@ -206,7 +214,10 @@ mod tests {
         // The lowest note in view (C1), and one below the view.
         let picture = note_picture(&one_note(12, -10.0), 1, &[-10.0], &look);
         assert_eq!(lit(&picture), [look.rows() - 2]);
-        assert_eq!(lit(&note_picture(&one_note(11, -10.0), 1, &[-10.0], &look)), []);
+        assert_eq!(
+            lit(&note_picture(&one_note(11, -10.0), 1, &[-10.0], &look)),
+            []
+        );
     }
 
     #[test]
@@ -216,13 +227,17 @@ mod tests {
             let picture = note_picture(&one_note(note, -10.0), 1, &[-10.0], &look);
             assert_eq!(lit(&picture), [NOTES - 1 - 9]);
         }
-        assert_eq!(lit(&note_picture(&one_note(36 + 9, -10.0), 1, &[-10.0], &look)), []);
+        assert_eq!(
+            lit(&note_picture(&one_note(36 + 9, -10.0), 1, &[-10.0], &look)),
+            []
+        );
     }
 
     #[test]
     fn the_floor_is_black() {
         let look = look(NoteLayout::PianoRoll);
-        let shown = |level| !lit(&note_picture(&one_note(20, level), 1, &[-10.0], &look)).is_empty();
+        let shown =
+            |level| !lit(&note_picture(&one_note(20, level), 1, &[-10.0], &look)).is_empty();
         assert!(shown(-45.0) && !shown(-50.0));
     }
 }

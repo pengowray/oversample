@@ -28,7 +28,17 @@ pub const ROWS_PER_OCTAVE: usize = NOTES * ROWS_PER_NOTE;
 pub const MAX_OCTAVES: usize = 16;
 
 pub const NOTE_NAMES: [&str; NOTES] = [
-    "C", "C\u{266F}", "D", "D\u{266F}", "E", "F", "F\u{266F}", "G", "G\u{266F}", "A", "A\u{266F}",
+    "C",
+    "C\u{266F}",
+    "D",
+    "D\u{266F}",
+    "E",
+    "F",
+    "F\u{266F}",
+    "G",
+    "G\u{266F}",
+    "A",
+    "A\u{266F}",
     "B",
 ];
 
@@ -237,7 +247,9 @@ impl NoteRun<'_> {
             let to = (self.sharpened + STEP_COLUMNS).min(self.cols);
             let rows = self.plan.rows();
             for column in self.levels[self.sharpened * rows..to * rows].chunks_exact_mut(rows) {
-                sharpen(column, |row| self.plan.octaves[row / ROWS_PER_OCTAVE].narrow);
+                sharpen(column, |row| {
+                    self.plan.octaves[row / ROWS_PER_OCTAVE].narrow
+                });
             }
             self.sharpened = to;
             return to < self.cols;
@@ -549,13 +561,14 @@ mod tests {
             let sound = tones(RATE, 1.0, &[&[note, note + 1.0]]);
             let got = levels(&sound, RATE, HOP);
             // They beat, so look at the mean of a while.
-            let mean = |row: usize| {
-                got[30..60].iter().map(|c| c[row]).sum::<f32>() / 30.0
-            };
+            let mean = |row: usize| got[30..60].iter().map(|c| c[row]).sum::<f32>() / 30.0;
             let row = note as usize * ROWS_PER_NOTE + 1;
             let between = mean(row + 1).max(mean(row + 2));
             let (a, b) = (mean(row), mean(row + 3));
-            assert!(a.min(b) > between + 3.0, "{note}: {a} {b}, {between} between");
+            assert!(
+                a.min(b) > between + 3.0,
+                "{note}: {a} {b}, {between} between"
+            );
         }
     }
 
@@ -588,7 +601,10 @@ mod tests {
             let mut one = sound.clone();
             one[start..start + tone.len()].copy_from_slice(&tone);
             let got = levels(&one, RATE, 8192);
-            let most = got.iter().map(|c| c[84 * ROWS_PER_NOTE + 1]).fold(SILENT_DB, f32::max);
+            let most = got
+                .iter()
+                .map(|c| c[84 * ROWS_PER_NOTE + 1])
+                .fold(SILENT_DB, f32::max);
             assert!(most > -50.0, "at {start}: {most} dB");
         }
     }
@@ -602,7 +618,11 @@ mod tests {
         let first = 128;
         let read = plan.samples_for(first, cols - first, sound.len());
         let part = plan
-            .run(sound[read.clone()].to_vec(), first * HOP - read.start, cols - first)
+            .run(
+                sound[read.clone()].to_vec(),
+                first * HOP - read.start,
+                cols - first,
+            )
             .into_picture();
         for (a, b) in whole.chunks(cols).zip(part.chunks(cols - first)) {
             for (a, b) in a[first..].iter().zip(b) {

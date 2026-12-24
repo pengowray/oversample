@@ -1050,6 +1050,7 @@ fn schedule_next_picture(state: AppState, key: TileKey) {
 fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
     use crate::dsp::two_size::short_size_for_hop;
     use oversample_core::dsp::column_pool::PoolAcc;
+    use oversample_core::dsp::quick_columns::{margin_cols, QuickColumns};
 
     let TileKey {
         file_idx,
@@ -1166,7 +1167,8 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
 
         // "Dual FFT" averages each cell over the columns around it, so it
         // also reads columns before and after the tile (see
-        // `two_size_margin_cols`). `two_pre_cols` is where the tile's own
+        // `two_size_margin_cols`), and so does its quick picture
+        // (`quick_columns`). `two_pre_cols` is where the tile's own
         // columns start. The short size follows the level's hop before
         // resampling, so the picture keeps its character; the margin follows
         // the hop the columns are computed at, which is what the column span
@@ -1189,6 +1191,9 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
             };
             let margin =
                 two_size_margin_cols(two_short, two_hop, step, needs_padding, blur_cols);
+            (margin.min(col_start * config_hop / step), margin)
+        } else if quick {
+            let margin = margin_cols(two_hop);
             (margin.min(col_start * config_hop / step), margin)
         } else {
             (0, 0)
@@ -1313,7 +1318,19 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
         // a column's frames in one group (`fft::ColumnFrames`); "Dual FFT"
         // joins each group of `oversample` columns as they are made, by the
         // rule of `column_pool::pool_columns`.
-        let rendered = if !two_size {
+        let rendered = if quick {
+            // Quick pictures are only of levels coarser than the baseline.
+            let dense = ColumnFrames::new(actual_fft, baseline_dec_hop);
+            let cols = QuickColumns::new(
+                dense.columns_iter(&samples, effective_rate, 0, usize::MAX),
+                baseline_dec_hop,
+                two_pre_cols,
+                config_hop / BASELINE_HOP,
+                TILE_COLS,
+            );
+            let width = cols.remaining();
+            build_tile_sliced(&mut turn, &key, gen, width, column_steps(cols), None).await
+        } else if !two_size {
             let cols = frames.columns_iter(&samples, effective_rate, 0, TILE_COLS);
             let width = cols.remaining();
             build_tile_sliced(&mut turn, &key, gen, width, column_steps(cols), None).await
