@@ -1,11 +1,11 @@
 //! The power spectrum box: level against frequency for 50 ms of sound at the
 //! moment shown (`pip::focus`), and the highest level at each frequency over
-//! the last 2 s. Drawn by `js/pip-charts.js`.
+//! the last 2 s. Drawn by `js/pip-charts.js`. No values are written under it:
+//! they changed ten times a second. The pointer shows them on the chart.
 
 use super::{every, Frame, PipFrame};
 use crate::dsp::moment_spectrum::{self, MomentSpectrum};
 use crate::format_time::format_time_display;
-use crate::format_units::khz;
 use crate::pip::focus::{visible_range, Bands, Focus, SoundKey, Why};
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -36,9 +36,6 @@ pub(super) struct Shown {
     at_s: f64,
     view_at_s: f64,
     khz: (f64, f64),
-    /// Where the loudest frequency is looked for, Hz, and whether that is
-    /// the HFR band.
-    band: ((f32, f32), bool),
     /// The sound goes on: the picture has 2 s of highest levels.
     going: bool,
     db: Option<(f64, f64)>,
@@ -50,7 +47,6 @@ pub(super) struct Shown {
 pub(super) fn SpectrumBox(frame: Frame) -> impl IntoView {
     let state = expect_context::<AppState>();
     let chart_ref = NodeRef::<leptos::html::Div>::new();
-    let facts = RwSignal::new(None::<String>);
     let when = RwSignal::new(String::new());
     let shown = Rc::new(RefCell::new(Shown::default()));
     every(TICK_MS, move || {
@@ -68,7 +64,6 @@ pub(super) fn SpectrumBox(frame: Frame) -> impl IntoView {
                     "spectrum",
                     &[&JsValue::from(el), &JsValue::from_str(&json)],
                 );
-                let _ = facts.try_set(s.facts_text(&new));
                 let _ = when.try_set(s.when());
             }
             shown.replace(s);
@@ -82,26 +77,8 @@ pub(super) fn SpectrumBox(frame: Frame) -> impl IntoView {
     view! {
         <PipFrame frame=frame detail=when>
             <div class="pip-chart" node_ref=chart_ref></div>
-            <div class="pip-text">
-                <div class="pip-facts">{move || facts.get()}</div>
-            </div>
         </PipFrame>
     }
-}
-
-/// A level without decimals, with a minus sign.
-fn minus(db: f32) -> String {
-    format!("{db:.0}").replace('-', "\u{2212}")
-}
-
-/// The loudest frequency from `lo` to `hi` Hz.
-fn loudest(s: &MomentSpectrum, (lo, hi): (f32, f32)) -> Option<(f64, f32)> {
-    s.mean_db
-        .iter()
-        .enumerate()
-        .map(|(i, &db)| (i as f64 * s.step_hz, db))
-        .filter(|(hz, _)| (f64::from(lo)..=f64::from(hi)).contains(hz))
-        .max_by(|a, b| a.1.total_cmp(&b.1))
 }
 
 /// The dB range for levels from `low` to `high`, in tens: `before` while the
@@ -118,34 +95,10 @@ fn db_range(before: Option<(f64, f64)>, low: f64, high: f64) -> (f64, f64) {
 }
 
 impl Shown {
-    /// The time of the last picture.
+    /// The time of the last picture, or nothing before the first.
     pub(super) fn when(&self) -> String {
-        format_time_display(self.view_at_s, 2)
-    }
-
-    /// The loudest frequency of `new`, the spectrum last given.
-    pub(super) fn facts_text(&self, new: &MomentSpectrum) -> Option<String> {
-        let (band, hfr) = self.band;
-        let (hz, db) = loudest(new, band)?;
-        // Every sample 0: no frequency is the loudest.
-        if db <= moment_spectrum::SILENT_DB {
-            let text = if hfr {
-                "No sound in the HFR band"
-            } else {
-                "No sound"
-            };
-            return Some(text.to_string());
-        }
-        let what = if hfr {
-            "Loudest in the HFR band:"
-        } else {
-            "Loudest at"
-        };
-        Some(format!(
-            "{what} {}, {}\u{a0}dB",
-            khz(hz as i64, 1),
-            minus(db)
-        ))
+        self.key
+            .map_or(String::new(), |_| format_time_display(self.view_at_s, 2))
     }
 
     /// The spectrum at the focus, or `None` when the picture stays.
@@ -159,13 +112,12 @@ impl Shown {
         let rate = focus.key.rate;
         let same_sound = self.key == Some(focus.key);
         let khz = bands.axis_khz(rate);
-        let band = (bands.sought(rate), bands.hfr.is_some());
         // With no pointer the moment last shown stays while it is in view.
         let kept = same_sound
             && focus.why == Why::Rest
             && visible_range(state).is_some_and(|(a, b)| (a..=b).contains(&self.view_at_s));
         let at_s = if kept { self.at_s } else { focus.at_s };
-        if same_sound && !going && khz == self.khz && band == self.band && at_s == self.at_s {
+        if same_sound && !going && khz == self.khz && at_s == self.at_s {
             return None;
         }
         let on = at_s - self.at_s;
@@ -191,7 +143,6 @@ impl Shown {
         self.at_s = at_s;
         self.view_at_s = at_s + focus.view_offset_s;
         self.khz = khz;
-        self.band = band;
         self.going = going;
         self.recent.push_back((at_s, new.max_db.clone()));
         while self

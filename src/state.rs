@@ -3299,8 +3299,11 @@ pub struct ViewModeState {
     pub pip_call_on_pulse: bool,
     /// Where each picture-in-picture box is and how large.
     pub pip_places: crate::pip::place::PipPlaces,
-    /// Where the pulse shown in the pulse box is on the spectrogram.
+    /// The part of the spectrogram that the pulse box shows enlarged.
     pub pip_pulse_mark: Option<crate::pip::Marked>,
+    /// The seconds across the pulse box's picture that the user has chosen,
+    /// and what was open then.
+    pub pip_pulse_zoom: Option<(crate::pip::focus::Opened, f64)>,
     pub overview_view: OverviewView,
     pub nav_history: VecDeque<NavEntry>,
     pub nav_index: usize,
@@ -4150,6 +4153,7 @@ impl AppState {
                 pip_call_on_pulse: crate::settings::get_bool(crate::settings::keys::PIP_CALL_ON_PULSE, false),
                 pip_places: crate::pip::place::PipPlaces::load(),
                 pip_pulse_mark: None,
+                pip_pulse_zoom: None,
                 overview_view: OverviewView::Waveform,
                 nav_history: VecDeque::new(),
                 nav_index: 0,
