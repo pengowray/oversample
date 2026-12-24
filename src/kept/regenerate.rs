@@ -354,8 +354,22 @@ pub fn regenerate(state: AppState, id: String, using: Using) {
             generation,
         }))
     });
-    let alive =
-        move || GENERATION.with(|g| g.get()) == generation && state.current_file_id() == Some(file);
+    // The file at this sample rate: a time expansion correction moves every
+    // time in it.
+    let rate_now = move || {
+        state.library.files().with_untracked(|files| {
+            files
+                .iter()
+                .find(|f| f.id == file)
+                .map(|f| f.audio.sample_rate)
+        })
+    };
+    let rate = rate_now();
+    let alive = move || {
+        GENERATION.with(|g| g.get()) == generation
+            && state.current_file_id() == Some(file)
+            && rate_now() == rate
+    };
     match maker_of(&id) {
         Maker::Calls => spawn_local(async move {
             let kept = regenerate_calls(state, file, &record, using, generation, alive).await;

@@ -603,28 +603,12 @@ pub fn set_time_expansion(
         crate::components::file_sidebar::streaming_load::build_streaming_overview(state, idx, name),
     );
 
-    // The detector searched the file at the old rate. A search still running
-    // stops when the generation changes.
-    let detection_is_for_file = state
-        .call_detection
-        .scanned()
-        .with_untracked(|s| s.as_ref().is_some_and(|(c, _)| c.file == file_id))
-        || state
-            .call_detection
-            .scanning()
-            .with_untracked(|s| s.as_ref().is_some_and(|(c, _)| c.file == file_id));
-    if detection_is_for_file {
-        state
-            .call_detection
-            .scan_generation()
-            .update(|g| *g = g.wrapping_add(1));
-        state.call_detection.scanning().set(None);
-        state.call_detection.scanned().set(None);
-        state.call_detection.detected().set(Vec::new());
-        state.call_detection.trains().set(Vec::new());
-        state.call_detection.selected_index().set(None);
-        state.call_detection.hovered_index().set(None);
-        state.call_detection.progress().set(0.0);
+    // The call detector and the classifiers read the file at the old rate, so
+    // their results have the old times. What still runs on it stops.
+    crate::components::file_sidebar::call_detection_panel::sound_changed(state, file_id);
+    if is_current {
+        state.call_detection.selected_window().set(None);
+        state.call_detection.picked_box().set(None);
     }
 
     // Timeline segments hold each file's duration.
