@@ -581,6 +581,19 @@ pub(super) struct Find {
     /// when the menu takes the countries from `facets`.
     pub where_countries: RwSignal<Option<Vec<CountryCount>>>,
 
+    /// The server chooses random species and recordings (`random.rs`). Until the facets
+    /// arrive there are no random buttons.
+    pub supports_random: Memo<bool>,
+    /// The random button whose request is running.
+    pub random_busy: RwSignal<Option<super::random::Random>>,
+    /// Number of the last press on a random button: an answer to an earlier one is
+    /// dropped.
+    pub random_gen: StoredValue<u64>,
+    /// The random recording, listed as the first row of the selected list.
+    pub random_rec: RwSignal<Option<RecordingItem>>,
+    /// The random species, listed as the first row of the species list.
+    pub random_sp: RwSignal<Option<super::random::SpeciesPick>>,
+
     /// Id of the recording being loaded ("link" for the link row). While it is set,
     /// the other Load buttons are disabled.
     pub loading: RwSignal<Option<String>>,
@@ -594,6 +607,14 @@ pub(super) struct Find {
     pub preview_stage: RwSignal<Option<super::preview_download::PreviewStage>>,
     /// A downloaded preview's strip: a small spectrogram of the whole recording.
     pub preview_image: RwSignal<Option<crate::types::PreviewImage>>,
+    /// Synths is ticked in the Source filter: a species' synthesizers are listed
+    /// (`synth.rs`). Kept in localStorage, and not part of [`Filter`]: the server does
+    /// not know the synthesizers.
+    pub synths_on: RwSignal<bool>,
+    /// The species that have a BirdNET dream, once their list has arrived.
+    pub dream_names: RwSignal<Option<std::sync::Arc<crate::birdnet_dream::Names>>>,
+    /// The synthesizer whose Options dialog is open over the library.
+    pub synth_options: RwSignal<Option<super::synth::SynthLine>>,
     /// Favourite species and countries and saved searches, as in localStorage.
     pub saved: RwSignal<super::favourites::Saved>,
     /// Recordings of each favourite species under the filters, for the Favourite
@@ -625,6 +646,8 @@ pub(super) struct Find {
     /// Admins only: bumped when measured quality tags arrive for some rows
     /// (`admin.rs`, `watch_quality`).
     pub quality_rev: RwSignal<u32>,
+    /// Admins only: bumped when a vote changes or the votes arrive (`votes.rs`).
+    pub votes_rev: RwSignal<u32>,
 
     /// The two scrolling panes, watched for their end.
     pub species_el: NodeRef<html::Div>,
@@ -675,6 +698,15 @@ impl Find {
     pub fn clear_point(self) {
         self.near_point.set(None);
         self.point_cc.set(None);
+    }
+
+    /// The group of the listed recordings, when they are of one species or the Group
+    /// filter is set.
+    pub fn listed_group(self) -> Option<String> {
+        match self.selected.get_untracked() {
+            Selected::Species(hit) => Some(hit.grp),
+            _ => self.filter.with_untracked(|f| f.group.clone()),
+        }
     }
 
     pub fn close(self) {

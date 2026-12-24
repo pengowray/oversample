@@ -54,7 +54,12 @@ impl Engine {
 /// time-expanded files: it streams. At [`ULTRASONIC_SMP`] or more it is downloaded.
 /// With no rate, bats are downloaded unless the file is time expanded, and other
 /// groups stream; `grp` is the group of the listed species, or of the Group filter.
+/// A synthesizer's sound has no address to stream from: it is made whole and then
+/// played as a downloaded file is.
 pub(super) fn preview_engine(item: &RecordingItem, grp: Option<&str>) -> Engine {
+    if item.is_synth() {
+        return Engine::Download;
+    }
     let ultrasonic = match item.preview_smp() {
         Some(r) => r >= ULTRASONIC_SMP,
         None => grp == Some("bats") && !item.time_expansion.is_some_and(|te| te > 1.0),
@@ -146,7 +151,7 @@ impl PreviewMode {
 }
 
 /// `encodeURIComponent`, so the URL can be built and tested outside a browser.
-fn encode_component(s: &str) -> String {
+pub(super) fn encode_component(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {
         if b.is_ascii_alphanumeric() || b"-_.!~*'()".contains(&b) {
@@ -175,6 +180,13 @@ pub(super) fn preview_url(item: &RecordingItem, proxy_base: &str) -> Option<Stri
         "proxy" => Some(relay_url(proxy_base, &item.id)),
         _ => Some(item.audio_url.clone()).filter(|u| !u.is_empty()),
     }
+}
+
+/// Whether a preview has somewhere to get the audio from.
+fn has_source(item: &RecordingItem) -> bool {
+    item.audio_via == "xc" && item.xc_number().is_some()
+        || item.is_synth()
+        || preview_url(item, "").is_some()
 }
 
 /// Why a preview failed, from the audio element's `MediaError` code. `None` for an
@@ -293,8 +305,10 @@ fn own_stream() -> Option<WebStream> {
         .filter(|w| w.generation == crate::audio::streaming_playback::stream_generation())
 }
 
-/// Stops the preview, ends its download and forgets the downloaded file.
+/// Stops the preview, ends its download or its synthesizer, and forgets the downloaded
+/// file.
 pub(super) fn silence_preview() {
+    super::synth::stop_preview_render();
     if let Some(el) = audio_el() {
         let _ = el.pause();
         if el.has_attribute("src") {
@@ -397,6 +411,13 @@ pub(super) fn stop_icon() -> impl IntoView {
 }
 
 impl Find {
+    /// Stops the main player: a preview and a synthesizer's page share its speakers.
+    pub fn stop_main_player(self) {
+        if self.state.playback.is_playing().get_untracked() {
+            crate::audio::playback::stop(&self.state);
+        }
+    }
+
     /// Stops the preview and takes the recording out of the player bar.
     pub fn close_preview(self) {
         silence_preview();
@@ -474,6 +495,10 @@ impl Find {
                 PREVIEW_DOWNLOAD_LIMIT,
                 &[("source", &source), ("retry", &retry_text(retry_after))],
             ),
+            Failure::Synth(reason) => fill(SYNTH_FAILED, &[("name", &name), ("reason", &reason)]),
+            Failure::SynthOpen(reason) => {
+                fill(SYNTH_OPEN_FAILED, &[("name", &name), ("reason", &reason)])
+            }
             Failure::Other(reason) => fill(PREVIEW_FAILED, &[("name", &name), ("reason", &reason)]),
         }));
     }
@@ -649,9 +674,7 @@ impl Find {
             return;
         };
         // From a click or a key, so the browser lets the audio start.
-        if self.state.playback.is_playing().get_untracked() {
-            crate::audio::playback::stop(&self.state);
-        }
+        self.stop_main_player();
         match preview_download::play(mode, secs) {
             Ok(()) => self.set_preview_state(PreviewState::Playing),
             Err(reason) => self.fail_preview(&reason),
@@ -682,10 +705,7 @@ impl Find {
         {
             self.error.set(None);
         }
-        // The main player and the preview share the speakers.
-        if self.state.playback.is_playing().get_untracked() {
-            crate::audio::playback::stop(&self.state);
-        }
+        self.stop_main_player();
         silence_preview();
         self.preview_stage.set(None);
         self.preview_image.set(None);
@@ -711,7 +731,9 @@ impl Find {
                 item.preview_smp()
                     .unwrap_or(preview_download::ASSUMED_BAT_SMP),
             ),
-            modes: engine == Engine::Download,
+            // A synthesizer's sound can be below the ultrasonic rates.
+            modes: engine == Engine::Download
+                && item.preview_smp().is_none_or(|r| r >= ULTRASONIC_SMP),
             bats,
         }));
         match engine {
@@ -723,6 +745,38 @@ impl Find {
             }
             Engine::Download => self.download_preview(item.clone(), mode, gen),
         }
+    }
+
+    /// For a press that starts a preview once the server has said of which recording
+    /// (Random recording): stops the present one and the main player, and readies both ways of playing in the
+    /// press, so that the browser lets the audio start later. Returns what
+    /// [`Self::start_prepared`] takes.
+    pub fn prepare_preview(self, grp: Option<&str>) -> u64 {
+        // Before `prepare_audio`, which can close the audio context that it plays through.
+        self.stop_main_player();
+        // Stopped, it stays in the player bar until the new one takes its place.
+        self.stop_preview();
+        // Safari lets an element play later when it was loaded in a press.
+        if let Some(el) = audio_el().filter(|el| !el.has_attribute("src")) {
+            el.load();
+        }
+        let mode = PreviewMode::starting(grp == Some("bats"), PreviewMode::remembered());
+        preview_download::prepare_audio(mode, None);
+        SESSION.with(|s| s.borrow().gen)
+    }
+
+    /// Starts the preview of `item`, unless another one was started or stopped since
+    /// [`Self::prepare_preview`], or a synthesizer's Options are open: they cover the
+    /// player bar, so the preview could not be stopped.
+    pub fn start_prepared(self, prepared: u64, item: &RecordingItem, grp: Option<&str>) {
+        if SESSION.with(|s| s.borrow().gen) != prepared
+            || !has_source(item)
+            || self.synth_options.with_untracked(Option::is_some)
+        {
+            return;
+        }
+        let url = preview_url(item, &crate::xc_client::proxy_base()).unwrap_or_default();
+        self.start_preview(item, url, preview_engine(item, grp), is_bat_row(item, grp));
     }
 
     fn play_element(self, el: web_sys::HtmlAudioElement) {
@@ -774,9 +828,7 @@ impl Find {
         let preview = self.preview;
         let engine = preview_engine(item, grp);
         let bats = is_bat_row(item, grp);
-        let has_source =
-            item.audio_via == "xc" && item.xc_number().is_some() || preview_url(item, "").is_some();
-        has_source.then(|| {
+        has_source(item).then(|| {
             let url = preview_url(item, &crate::xc_client::proxy_base()).unwrap_or_default();
             let row_id = item.id.clone();
             let state = Memo::new(move |_| {
@@ -839,6 +891,10 @@ mod tests {
         assert_eq!(preview_engine(&unknown, Some("bats")), Engine::Download);
         let te = rec(serde_json::json!({ "time_expansion": 10.0 }));
         assert_eq!(preview_engine(&te, Some("bats")), Engine::Stream);
+        // A synthesizer's sound has nothing to stream, at any rate.
+        let synth = rec(serde_json::json!({ "smp": 32_000, "audio_via": "synth" }));
+        assert_eq!(preview_engine(&synth, None), Engine::Download);
+        assert!(!is_bat_row(&synth, None));
     }
 
     #[test]

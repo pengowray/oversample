@@ -727,12 +727,7 @@ pub fn Spectrogram() -> impl IntoView {
                     .unwrap_or(96_000.0);
                 (tr, mf)
             };
-            // A 3D picture scrolls by whole pixels: `view_3d::whole_px_scroll`.
-            let scroll = if in_3d {
-                crate::view_3d::whole_px_scroll(scroll, zoom / time_res)
-            } else {
-                scroll
-            };
+            let scroll = crate::viewport::whole_px_scroll(scroll, zoom / time_res);
             let scroll_col = scroll / time_res;
             let decim_effective = state.display.decimate_effective().get_untracked();
             let original_sample_rate = primary_file_idx

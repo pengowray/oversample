@@ -9,14 +9,15 @@
 
 pub mod focus;
 pub mod place;
+pub mod scale;
 
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
 
-/// Where the pulse in the pulse box is in the main view: its seconds there,
-/// and Hz.
+/// The part of the main view that the pulse box shows enlarged: its seconds
+/// there, and Hz.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marked {
     pub from_s: f64,
@@ -92,6 +93,124 @@ impl LineStyle {
             .into_iter()
             .find(|l| l.key() == s)
             .unwrap_or_default()
+    }
+}
+
+/// A part of the line drawings that the box's Show menu turns on and off. The
+/// line of the moment itself is always there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinePart {
+    /// In Strokes: the strokes of each kind, with their particles.
+    Rising,
+    Falling,
+    Level,
+    Click,
+    /// The lines of the moments before.
+    Older,
+    /// The shapes of the uncommon sounds.
+    Shapes,
+    /// Harmonics, pulses, noise and starts, from the model's 4th stage.
+    Textures,
+    /// The strokes over the traces, from its 2nd stage.
+    NoteLines,
+    Particles,
+    /// A dot for each sudden sound, in the region of rain.
+    RainDots,
+    /// The second figure, further from the first the larger the share of the
+    /// region of calls.
+    SplitRings,
+    /// The rings swell with an even beat of 2 to 8 sounds a second.
+    Beats,
+}
+
+impl LinePart {
+    pub const ALL: [LinePart; 12] = [
+        Self::Rising,
+        Self::Falling,
+        Self::Level,
+        Self::Click,
+        Self::Older,
+        Self::Shapes,
+        Self::Textures,
+        Self::NoteLines,
+        Self::Particles,
+        Self::RainDots,
+        Self::SplitRings,
+        Self::Beats,
+    ];
+
+    /// The part's name in js/line-drawing.js, in the stored setting and in
+    /// scenes.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Rising => "up",
+            Self::Falling => "down",
+            Self::Level => "level",
+            Self::Click => "click",
+            Self::Older => "older",
+            Self::Shapes => "shapes",
+            Self::Textures => "textures",
+            Self::NoteLines => "notes",
+            Self::Particles => "particles",
+            Self::RainDots => "rain",
+            Self::SplitRings => "split",
+            Self::Beats => "beats",
+        }
+    }
+
+    /// Whether drawings of this style have the part.
+    pub fn is_in(self, style: LineStyle) -> bool {
+        use LineStyle::*;
+        match self {
+            Self::Rising | Self::Falling | Self::Level | Self::Click => style == Strokes,
+            Self::Older | Self::Shapes | Self::RainDots => style != Strokes,
+            Self::Textures | Self::Particles => style != Scope,
+            Self::NoteLines => matches!(style, RingsTraces | Traces),
+            Self::SplitRings => matches!(style, RingsTraces | Rings | Scope),
+            Self::Beats => matches!(style, RingsTraces | Rings),
+        }
+    }
+
+    pub fn of(style: LineStyle) -> impl Iterator<Item = LinePart> {
+        Self::ALL.into_iter().filter(move |p| p.is_in(style))
+    }
+}
+
+/// The parts that are turned off, in all styles.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LinePartsOff(u16);
+
+impl LinePartsOff {
+    pub fn has(self, part: LinePart) -> bool {
+        self.0 & (1 << part as u16) != 0
+    }
+
+    pub fn with(self, part: LinePart, off: bool) -> Self {
+        let bit = 1 << part as u16;
+        Self(if off { self.0 | bit } else { self.0 & !bit })
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = LinePart> {
+        LinePart::ALL.into_iter().filter(move |p| self.has(*p))
+    }
+
+    /// The parts' keys with spaces between them, for the script and the stored
+    /// setting.
+    pub fn text(self) -> String {
+        self.iter().map(LinePart::key).collect::<Vec<_>>().join(" ")
+    }
+
+    pub fn from_text(s: &str) -> Self {
+        LinePart::ALL
+            .into_iter()
+            .filter(|p| s.split(' ').any(|k| k == p.key()))
+            .collect()
+    }
+}
+
+impl FromIterator<LinePart> for LinePartsOff {
+    fn from_iter<I: IntoIterator<Item = LinePart>>(parts: I) -> Self {
+        parts.into_iter().fold(Self::default(), |off, p| off.with(p, true))
     }
 }
 

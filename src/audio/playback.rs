@@ -6,7 +6,7 @@ use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, GainMode, PlaybackMode, PlayingItem, Selection};
 use crate::viewport;
 use leptos::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 thread_local! {
@@ -20,6 +20,8 @@ thread_local! {
     static STREAM_TIMELINE_FILE_IDS: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// What the newest audio stream plays, for the e2e hook.
     static STREAM_INFO: RefCell<Option<StreamInfo>> = const { RefCell::new(None) };
+    /// What [`playhead_began`] returns.
+    static PLAYHEAD_BEGAN: Cell<(f64, f64)> = const { Cell::new((0.0, 1.0)) };
 }
 
 /// What the newest audio stream was started with (it may have finished
@@ -1004,8 +1006,15 @@ pub(crate) fn apply_gain(samples: &mut [f32], gain_db: f64) {
     }
 }
 
+/// Where the playhead last started or went on with other settings (s), and
+/// how fast it has moved since, as a multiple of normal speed.
+pub fn playhead_began() -> (f64, f64) {
+    PLAYHEAD_BEGAN.with(Cell::get)
+}
+
 /// Animate the playhead using requestAnimationFrame
 fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64, play_to_eof: bool) {
+    PLAYHEAD_BEGAN.with(|b| b.set((start_time, speed)));
     let window = web_sys::window().unwrap();
     let perf = window.performance().unwrap();
     let anim_start = perf.now();

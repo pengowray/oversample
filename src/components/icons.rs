@@ -60,6 +60,10 @@ pub enum Icon {
     ChevronRight,
     /// Small down-pointing chevron (a button that opens a menu).
     ChevronDown,
+    /// Small up-pointing chevron (one step up).
+    ChevronUp,
+    /// Two crossing arrows (a random choice).
+    Shuffle,
     /// Tick (the option in use in a menu).
     Check,
     /// Diagonal cross (close).
@@ -95,6 +99,8 @@ pub enum Icon {
     Search,
     /// Headphones (hear one part of the sound).
     Headphones,
+    /// Three sliders side by side (a synthesizer's sound).
+    Sliders,
 }
 
 const STAR: &str =
@@ -190,12 +196,19 @@ impl Icon {
             }
             Icon::ChevronRight => r#"<path d="M9 6l6 6-6 6"/>"#,
             Icon::ChevronDown => r#"<path d="M6 9l6 6 6-6"/>"#,
+            Icon::ChevronUp => r#"<path d="M6 15l6-6 6 6"/>"#,
+            Icon::Shuffle => {
+                r#"<path d="M16 3h5v5"/><path d="M4 20L21 3"/><path d="M21 16v5h-5"/><path d="M15 15l6 6"/><path d="M4 4l5 5"/>"#
+            }
             Icon::Check => r#"<path d="M4.5 12.8l4.8 4.7L19.5 7"/>"#,
             Icon::Close => r#"<path d="M6 6l12 12"/><path d="M18 6L6 18"/>"#,
             Icon::FolderOpen => {
                 r#"<path d="M3 19V6a2 2 0 0 1 2-2h4l2 3h7a2 2 0 0 1 2 2v1"/><path d="M3 19l2.6-7.3A2 2 0 0 1 7.5 10H20a1.5 1.5 0 0 1 1.4 2l-2 5.7A2 2 0 0 1 17.5 19z"/>"#
             }
             Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>"#,
+            Icon::Sliders => {
+                r#"<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>"#
+            }
             Icon::Headphones => {
                 r#"<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="5" height="7" rx="1.5"/><rect x="16" y="14" width="5" height="7" rx="1.5"/>"#
             }

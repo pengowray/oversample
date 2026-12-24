@@ -524,7 +524,7 @@ pub fn found_boxes_in(state: AppState, file: u64, set: PartOf) -> Vec<FoundBox> 
     });
     let min = super::min_confidence(state, Method::Bats);
     let found = found_boxes_of(FoundInputs {
-        bird_boxes: &super::boxes::drawn_in(state, Some(part)),
+        bird_boxes: &super::boxes::drawn_in(state, Some(part)).drawn,
         detector: detector
             .as_ref()
             .map(|(calls, trains)| (calls.as_slice(), trains.as_slice())),

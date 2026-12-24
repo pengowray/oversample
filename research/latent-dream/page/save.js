@@ -1,5 +1,5 @@
 // Files to save: a WAV of samples, and a zip around it for websites that do not
-// save WAV files.
+// save WAV files. The app's worker (app/worker.js) uses this file too.
 (function (root) {
   const text = s => new TextEncoder().encode(s);
   // 16-bit WAV with the loudest sample at -1 dB, and a comment that a player or an
@@ -32,5 +32,24 @@
     d.setUint32(end, 0x06054b50, true); d.setUint16(end + 8, 1, true); d.setUint16(end + 10, 1, true); d.setUint32(end + 12, 46 + f.length, true); d.setUint32(end + 16, start, true);
     return b;
   }
-  root.Save = { wav, zip };
+  // The 3 s and the echo after them, up to where it stays under 1/1000 of the peak.
+  function whole(wave, tail) {
+    const loud = wave.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    let n = tail.length;
+    while (n > 0 && Math.abs(tail[n - 1]) < loud / 1000) n--;
+    const x = new Float32Array(wave.length + n);
+    x.set(wave);
+    x.set(tail.subarray(0, n), wave.length);
+    return x;
+  }
+  // The comments in the app's files. about: the unchanged song of a species; `latin` is the
+  // scientific name and `sure` the score of BirdNET+ V3.0 in percent, both left out if there
+  // is none. other: a song made for no species. changed: a changed or blended song.
+  const START = 'Synthetic sound from Oversample, not a recording. ';
+  const about = (name, latin, sure) => START + 'Made by a computer search to be recognised by BirdNET as ' + name + (latin && latin !== name ? ` (${latin})` : '') + '.' + (sure === undefined ? '' : ` BirdNET+ V3.0 is ${sure ? sure + '%' : 'less than 1%'} sure that it hears this species.`);
+  const other = name => `${START}Made by a computer, for no species: ${name}.`;
+  const changed = from => `${START}Made by changing or mixing songs that a computer made: ${from}.`;
+  // FNV-1a, 32 bit, of bytes.
+  const hash = b => { let h = 0x811c9dc5; for (const v of b) h = Math.imul(h ^ v, 0x01000193); return h >>> 0; };
+  root.Save = { wav, zip, whole, about, other, changed, hash };
 })(typeof module === 'object' ? module.exports : globalThis);

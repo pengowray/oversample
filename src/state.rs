@@ -222,8 +222,9 @@ pub struct LoadedFile {
     /// Whether `site_metadata` says the audio is a heterodyne bat detector's
     /// output (`crate::heterodyne::file_hint`). Computed when the file is
     /// built, since the file list rebuilds every row on any file change.
-    /// `site_metadata` does not change after that; the time expansion changes
-    /// when the user corrects it, and `crate::te_correction` recomputes this.
+    /// `site_metadata` does not change after that, except that a synthetic sound can
+    /// get its species' names. The time expansion changes when the user corrects it,
+    /// and `crate::te_correction` recomputes this.
     pub heterodyne_hint: Option<crate::heterodyne::HeterodyneHint>,
     /// Whether the file's sample rate is too low for the echolocation calls
     /// of the species it is labelled with (`crate::species_check::file_finding`).
@@ -3145,8 +3146,6 @@ pub struct DialogsState {
     pub wiki_browser_open: bool,
     /// The "Find recordings" dialog (combined species search).
     pub find_recordings_open: bool,
-    /// "New synthetic recording" (`components/bat_voice_dialog.rs`) is open.
-    pub bat_voice_open: bool,
     /// Region shown in the 3D spectrogram dialog; `None` when it is closed.
     pub surface_3d: Option<Selection>,
     /// The HFR tutorial step on screen; `None` when the tutorial is closed.
@@ -3289,13 +3288,18 @@ pub struct ViewModeState {
     pub pip_drawing: bool,
     /// Which of the drawings the Line drawing box has.
     pub pip_drawing_style: crate::pip::LineStyle,
+    /// The parts of the drawings that are turned off.
+    pub pip_drawing_off: crate::pip::LinePartsOff,
     /// The pulse box draws the Bat book's typical call on top of the pulse,
     /// not beside it.
     pub pip_call_on_pulse: bool,
     /// Where each picture-in-picture box is and how large.
     pub pip_places: crate::pip::place::PipPlaces,
-    /// Where the pulse shown in the pulse box is on the spectrogram.
+    /// The part of the spectrogram that the pulse box shows enlarged.
     pub pip_pulse_mark: Option<crate::pip::Marked>,
+    /// The seconds across the pulse box's picture that the user has chosen,
+    /// and what was open then.
+    pub pip_pulse_zoom: Option<(crate::pip::focus::Opened, f64)>,
     pub overview_view: OverviewView,
     pub nav_history: VecDeque<NavEntry>,
     pub nav_index: usize,
@@ -3854,7 +3858,6 @@ impl AppState {
                 xc_browser_open: false,
                 wiki_browser_open: false,
                 find_recordings_open: false,
-                bat_voice_open: false,
                 surface_3d: None,
                 hfr_tour_step: None,
                 hfr_nudge: false,
@@ -4143,9 +4146,13 @@ impl AppState {
                 )
                 .map(|v| crate::pip::LineStyle::from_key(&v))
                 .unwrap_or_default(),
+                pip_drawing_off: crate::settings::get_raw(crate::settings::keys::PIP_DRAWING_OFF)
+                    .map(|v| crate::pip::LinePartsOff::from_text(&v))
+                    .unwrap_or_default(),
                 pip_call_on_pulse: crate::settings::get_bool(crate::settings::keys::PIP_CALL_ON_PULSE, false),
                 pip_places: crate::pip::place::PipPlaces::load(),
                 pip_pulse_mark: None,
+                pip_pulse_zoom: None,
                 overview_view: OverviewView::Waveform,
                 nav_history: VecDeque::new(),
                 nav_index: 0,

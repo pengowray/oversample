@@ -7,7 +7,7 @@
 
 use super::drawing::ForVideo;
 use super::formants::{self, Vowel};
-use super::pulse::{self, Found, Look, Scales, Search, Shot};
+use super::pulse::{self, Found, Look, Search, Shot};
 use super::spectrum;
 use super::{name, COMPACT_UNDER};
 use crate::classifier::moments::InUse;
@@ -141,14 +141,16 @@ pub(crate) struct VideoBoxes {
 impl VideoBoxes {
     /// The boxes that are on now, for a video of `size` px whose picture has
     /// the frequencies `axis`, Hz, and which plays the times `range` (s) of the
-    /// recording. Gives also a note when a box is left out. Waits for BirdNET
-    /// when a box needs it; `None` when the export was cancelled meanwhile.
+    /// recording at `speed` times normal speed. Gives also a note when a box is
+    /// left out. Waits for BirdNET when a box needs it; `None` when the export
+    /// was cancelled meanwhile.
     pub(crate) async fn new(
         state: AppState,
         file: LoadedFile,
         size: (f64, f64),
         axis: (f64, f64),
         range: (f64, f64),
+        speed: f64,
     ) -> Option<(Self, Option<String>)> {
         let mut kinds: Vec<PipBox> =
             untrack(|| PipBox::ALL.into_iter().filter(|b| b.shown(state)).collect());
@@ -159,7 +161,7 @@ impl VideoBoxes {
         let mut _model = None;
         for kind in kinds.clone() {
             let ready = match kind {
-                PipBox::Map => live_embedding::ready_for_video(state, &file, range)
+                PipBox::Map => live_embedding::ready_for_video(state, &file, range, speed)
                     .await
                     .map(|keep| _model = Some(keep)),
                 PipBox::Drawing => ForVideo::ready(state).await,
@@ -184,7 +186,7 @@ impl VideoBoxes {
         let boxes = kinds
             .into_iter()
             .zip(rects)
-            .filter_map(|(kind, rect)| VideoBox::new(state, &file, kind, rect, scale))
+            .filter_map(|(kind, rect)| VideoBox::new(state, &file, kind, rect, scale, speed))
             .collect();
         let bands = Bands {
             axis: (Some(axis.0), Some(axis.1)),
@@ -288,14 +290,11 @@ struct PulseBody {
     look: Look,
     search: Search,
     shot: Option<Arc<Shot>>,
-    scales: Option<Scales>,
     marked: Option<Marked>,
-    facts: Option<String>,
 }
 
 struct SpectrumBody {
     shown: spectrum::Shown,
-    facts: Option<String>,
     chart: ChartHost,
     next_ms: f64,
 }
@@ -384,6 +383,7 @@ impl VideoBox {
         kind: PipBox,
         rect: Rect,
         scale: f64,
+        speed: f64,
     ) -> Option<Self> {
         let (back, back_ctx) = box_canvas(rect, scale)?;
         draw_back(&back_ctx, (rect.w / scale, rect.h / scale), scale);
@@ -391,15 +391,12 @@ impl VideoBox {
         let body = match kind {
             PipBox::Pulse => Body::Pulse(Box::new(PulseBody {
                 look: untrack(|| Look::now(state)),
-                search: Search::default(),
+                search: Search::on(state),
                 shot: None,
-                scales: None,
                 marked: None,
-                facts: None,
             })),
             PipBox::Spectrum => Body::Spectrum(Box::new(SpectrumBody {
                 shown: Default::default(),
-                facts: None,
                 chart: ChartHost::new("spectrum")?,
                 next_ms: 0.0,
             })),
@@ -411,7 +408,7 @@ impl VideoBox {
                 next_ms: 0.0,
             })),
             PipBox::Map => Body::Map(Box::new(MapBody {
-                readings: VideoReadings::new(state, file),
+                readings: VideoReadings::new(state, file, speed),
                 facts: Default::default(),
                 host: MapHost::new()?,
             })),
@@ -437,7 +434,7 @@ impl VideoBox {
 
     fn layout(&self) -> Layout {
         let typical = match &self.body {
-            Body::Pulse(p) => p.marked.and(p.look.typical_text()),
+            Body::Pulse(p) => p.look.typical_text(),
             _ => None,
         };
         Layout::new(self.kind, self.size(), self.lines, typical)
@@ -468,10 +465,7 @@ impl VideoBox {
                     true => s.shown.step(state, focus, bands).await,
                     false => None,
                 };
-                made.map(|m| {
-                    s.facts = s.shown.facts_text(&m);
-                    s.shown.chart(&m)
-                })
+                made.map(|m| s.shown.chart(&m))
             }
             Body::Formants(f) => {
                 let made = match due(&mut f.next_ms) {
@@ -506,8 +500,7 @@ impl VideoBox {
 
     /// Draws the box. `new` is what the chart or the map shows from now on.
     async fn redraw(&mut self, state: AppState, new: Option<String>) {
-        // Again when the text under the picture takes more room than before:
-        // the pulse's text is of what was measured in its picture.
+        // Again when the text under the picture takes more room than before.
         for last in [false, false, true] {
             let made_for = self.layout();
             let picture = self.picture(state, &made_for, new.as_deref()).await;
@@ -555,9 +548,8 @@ impl VideoBox {
                 let ctx: CanvasRenderingContext2d =
                     canvas.get_context("2d").ok()??.dyn_into().ok()?;
                 let _ = ctx.scale(scale, scale);
-                let made = pulse::draw_shot(&ctx, (w, h), scale, shot, &p.look, &mut p.scales);
-                p.marked = made.as_ref().map(|(m, _)| shot.marked(m));
-                p.facts = made.map(|(m, _)| pulse::facts_text(&m));
+                let made = pulse::draw_shot(&ctx, (w, h), scale, shot, &p.look);
+                p.marked = made.map(|(m, _)| m);
                 Some(canvas)
             }
             Body::Spectrum(s) => s.chart.picture(new?, (w, h), scale).await,
@@ -574,20 +566,19 @@ impl VideoBox {
     fn detail(&self) -> String {
         match &self.body {
             Body::Pulse(p) => p.shot.as_ref().map_or(String::new(), |s| s.when()),
-            Body::Spectrum(s) if s.facts.is_some() => s.shown.when(),
+            Body::Spectrum(s) => s.shown.when(),
             Body::Formants(f) => f
                 .vowel
                 .as_ref()
                 .map_or(String::new(), |(_, at)| format_time_display(*at, 2)),
-            Body::Spectrum(_) | Body::Map(_) | Body::Drawing(_) => String::new(),
+            Body::Map(_) | Body::Drawing(_) => String::new(),
         }
     }
 
     /// The text under the picture.
     fn text(&self) -> Vec<Item> {
         match &self.body {
-            Body::Pulse(p) => words(p.facts.as_deref()),
-            Body::Spectrum(s) => words(s.facts.as_deref()),
+            Body::Pulse(_) | Body::Spectrum(_) => Vec::new(),
             Body::Map(m) => {
                 let mut items = words(Some(&m.facts.text));
                 if m.facts.grade == Grade::Low {
@@ -772,9 +763,14 @@ impl Layout {
         };
         let (pad_x, pad_bottom) = if compact { (5.0, 3.0) } else { (6.0, 5.0) };
         let line = if compact { 13.0 } else { FONT_PX * 1.35 };
-        let fixed = compact && kind != PipBox::Spectrum;
+        // The pulse box has only the typical call's line.
+        let no_text = matches!(kind, PipBox::Pulse | PipBox::Spectrum);
+        let lines = if no_text { 0 } else { lines };
+        let fixed = compact && !no_text;
         let (text_h, above) = if fixed {
             (26.0, 1.0)
+        } else if lines == 0 && typical.is_none() {
+            (0.0, 0.0)
         } else {
             let rows = lines as f64 * line + typical.as_ref().map_or(0.0, |_| line + 1.0);
             let above = if compact { 1.0 } else { 2.0 };

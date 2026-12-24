@@ -25,13 +25,23 @@ pub enum SourceSite {
     /// A clip of an Australian Acoustic Observatory recording, opened from
     /// an A2O link (`crate::a2o`).
     AcousticObservatory,
+    /// Not a site: the file is a synthetic sound from Batsune, the bat voice
+    /// synthesizer (`crate::bat_voice`).
+    Batsune,
+    /// Not a site: the file is a synthetic sound from BirdNET dream
+    /// (`crate::birdnet_dream`).
+    BirdnetDream,
     /// A search source this build doesn't know, by its search key.
     Other(String),
 }
 
+/// What a synthesizer's sound is, in the Info panel and in the tooltip of "Synth" in the
+/// Files list.
+pub const SYNTHETIC: &str = "Synthetic sound, not a recording";
+
 /// Each known site with its search key (as the search server sends it) and
 /// display name.
-static KNOWN: [(SourceSite, &str, &str); 10] = [
+static KNOWN: [(SourceSite, &str, &str); 12] = [
     (SourceSite::XenoCanto, "xc", "Xeno-canto"),
     (SourceSite::INaturalist, "inat", "iNaturalist"),
     (SourceSite::ObservationOrg, "obsorg", "Observation.org"),
@@ -49,6 +59,14 @@ static KNOWN: [(SourceSite, &str, &str); 10] = [
         SourceSite::AcousticObservatory,
         "a2o",
         "Australian Acoustic Observatory",
+    ),
+    // The keys say "synth", so that other programs reading a .batm file can
+    // tell that the sound is not a recording.
+    (SourceSite::Batsune, "synth-batsune", "Batsune"),
+    (
+        SourceSite::BirdnetDream,
+        "synth-birdnet-dream",
+        "BirdNET dream",
     ),
 ];
 
@@ -97,6 +115,11 @@ impl SourceSite {
             .find(|(_, k, _)| *k == key)
             .map(|(_, _, name)| *name)
             .unwrap_or(key)
+    }
+
+    /// Whether the file is a synthetic sound, not a recording.
+    pub fn is_synth(&self) -> bool {
+        matches!(self, SourceSite::Batsune | SourceSite::BirdnetDream)
     }
 
     /// The label to show for a metadata key from this site. iNaturalist
@@ -308,6 +331,24 @@ mod tests {
         }
         for (site, key, _) in KNOWN.iter() {
             assert_eq!(&SourceSite::from_search_key(key), site);
+        }
+    }
+
+    #[test]
+    fn synths_are_named_as_synths_in_saved_files() {
+        for (site, key, _) in KNOWN.iter() {
+            assert_eq!(site.is_synth(), key.starts_with("synth-"), "{key}");
+        }
+        for (key, name) in [
+            ("synth-batsune", "Batsune"),
+            ("synth-birdnet-dream", "BirdNET dream"),
+        ] {
+            let saved = RecordingSource::from_site(
+                &SiteMetadata::new(SourceSite::from_search_key(key), vec![]),
+                String::new(),
+            );
+            assert_eq!(saved.site, key);
+            assert_eq!(saved.to_site_metadata().site.name(), name);
         }
     }
 

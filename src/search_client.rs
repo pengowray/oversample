@@ -304,7 +304,7 @@ pub struct SpeciesPage {
     pub approx: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct RecordingItem {
     /// Origin-prefixed id: "xc:928094", "inat:123/0".
     pub id: String,
@@ -375,7 +375,7 @@ pub struct RecordingItem {
     #[serde(default)]
     pub audio_url: String,
     /// "xc": load by XC number; "direct": fetch `audio_url`; "proxy": fetch through
-    /// the server.
+    /// the server; [`AUDIO_VIA_SYNTH`]: made in the app.
     #[serde(default)]
     pub audio_via: String,
     /// What the species is in everyday words, as [`SpeciesHit::kind`].
@@ -383,7 +383,16 @@ pub struct RecordingItem {
     pub kind: Option<String>,
 }
 
+/// `audio_via` of an entry that a synthesizer makes in the app
+/// (`components/find_recordings/synth.rs`). Never sent by the server.
+pub const AUDIO_VIA_SYNTH: &str = "synth";
+
 impl RecordingItem {
+    /// Whether the entry is a synthesizer's sound, not a recording.
+    pub fn is_synth(&self) -> bool {
+        self.audio_via == AUDIO_VIA_SYNTH
+    }
+
     /// "Myotis daubentonii", or the genus alone.
     pub fn scientific(&self) -> String {
         format!("{} {}", self.gen, self.sp).trim().to_string()
@@ -534,6 +543,9 @@ pub struct Facets {
     /// source-grade order and the `sources` filter.
     #[serde(default)]
     pub sorts: Option<Vec<String>>,
+    /// The server has `/search/random/species` and `/search/random/recording`.
+    #[serde(default)]
+    pub supports_random: bool,
     #[serde(default)]
     pub status: BTreeMap<String, String>,
 }
@@ -602,6 +614,14 @@ fn base(path: &str) -> String {
     format!("{}/search/{path}", xc_client::proxy_base())
 }
 
+/// The languages for the species' names.
+fn push_languages(url: &mut String) {
+    let langs = xc_client::names_language().codes();
+    if !langs.is_empty() {
+        push(url, "lang", &langs.join(","));
+    }
+}
+
 /// Species matching `q` (any name, any language), or with no `q` the species with
 /// recordings under `filter`; most recordings first, or by name.
 pub async fn species(
@@ -618,10 +638,7 @@ pub async fn species(
     if sort == SpeciesSort::Name {
         push(&mut url, "sort", "name");
     }
-    let langs = xc_client::names_language().codes();
-    if !langs.is_empty() {
-        push(&mut url, "lang", &langs.join(","));
-    }
+    push_languages(&mut url);
     if let Some(c) = cursor {
         push(&mut url, "cursor", c);
     }
@@ -629,8 +646,8 @@ pub async fn species(
 }
 
 /// Recordings under `filter`, of one species when `species` is a key from
-/// [`species`]. `fresh`: skip the browser's HTTP cache, after a change on the server
-/// (a recording put back in search).
+/// [`species`]. `fresh`: skip the browser's HTTP cache, for an answer that must show a
+/// change on the server (a recording put back in search, or an admin's vote).
 pub async fn recordings(
     species: Option<&str>,
     filter: &Filter,
@@ -650,6 +667,39 @@ pub async fn recordings(
         push(&mut url, "cursor", c);
     }
     get_with(&url, fresh).await
+}
+
+/// The server's random choice among `total` species or recordings; no item when there
+/// are none.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct RandomPick<T> {
+    #[serde(alias = "species")]
+    pub item: Option<T>,
+    #[serde(default)]
+    pub total: u64,
+}
+
+/// A random species of those with recordings under `filter`, each with the same chance.
+/// Never a genus alone. Only for a server with [`Facets::supports_random`].
+pub async fn random_species(filter: &Filter) -> Result<RandomPick<SpeciesHit>, SearchError> {
+    let mut url = base("random/species");
+    filter.push_params(&mut url);
+    push_languages(&mut url);
+    get(&url).await
+}
+
+/// A random recording of those that [`recordings`] lists for `species` and `filter`,
+/// each with the same chance. Only for a server with [`Facets::supports_random`].
+pub async fn random_recording(
+    species: Option<&str>,
+    filter: &Filter,
+) -> Result<RandomPick<RecordingItem>, SearchError> {
+    let mut url = base("random/recording");
+    if let Some(s) = species {
+        push(&mut url, "species", s);
+    }
+    filter.push_params(&mut url);
+    get(&url).await
 }
 
 #[derive(Deserialize)]
@@ -813,11 +863,11 @@ fn parse_admin_list(status: u16, body: &str) -> Result<Option<Vec<AdminItem>>, A
 async fn admin_send(
     method: &str,
     path: &str,
-    id: Option<&str>,
+    body: Option<serde_json::Value>,
 ) -> Result<(u16, String), AdminError> {
     use crate::cloud::{google_auth, http};
     let url = base(path);
-    let body = id.map(|id| serde_json::json!({ "id": id }).to_string());
+    let body = body.map(|b| b.to_string());
     for attempt in 0..2 {
         let token = google_auth::access_token().await.map_err(|e| match e {
             google_auth::TokenError::SignedOut => AdminError::SignedOut,
@@ -849,7 +899,8 @@ pub async fn admin_me() -> bool {
 }
 
 async fn admin_post(path: &str, id: &str) -> Result<(), AdminError> {
-    let (status, body) = admin_send("POST", path, Some(id)).await?;
+    let body = serde_json::json!({ "id": id });
+    let (status, body) = admin_send("POST", path, Some(body)).await?;
     if (200..300).contains(&status) {
         Ok(())
     } else {
@@ -877,6 +928,55 @@ pub async fn dismiss(id: &str) -> Result<(), AdminError> {
 /// Puts a recording taken off the Likely talking and Silent lists back on them.
 pub async fn restore(id: &str) -> Result<(), AdminError> {
     admin_post("admin/review/restore", id).await
+}
+
+/// The highest vote on a recording; the lowest is this one negative.
+pub const MAX_VOTE: i8 = 6;
+
+/// An admins' vote on a recording: points added to its score in the server's `best`
+/// order. A recording that is not in the list of votes has 0.
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct AdminVote {
+    pub id: String,
+    pub vote: i8,
+}
+
+/// `/search/admin/votes`'s reply: None when the server does not have the route (a 404
+/// from a server older than it).
+fn parse_admin_votes(status: u16, body: &str) -> Result<Option<Vec<AdminVote>>, AdminError> {
+    #[derive(Deserialize)]
+    struct Reply {
+        items: Vec<AdminVote>,
+    }
+    match status {
+        404 => Ok(None),
+        200..=299 => serde_json::from_str::<Reply>(body)
+            .map(|r| Some(r.items))
+            .map_err(|e| AdminError::Other(format!("unexpected reply: {e}"))),
+        _ => Err(admin_error(status, body)),
+    }
+}
+
+/// Every vote. None when the server has no votes.
+pub async fn admin_votes() -> Result<Option<Vec<AdminVote>>, AdminError> {
+    let (status, body) = admin_send("GET", "admin/votes", None).await?;
+    parse_admin_votes(status, &body)
+}
+
+/// Sets a recording's vote (0 removes it); returns the vote as the server saved it.
+pub async fn admin_vote(id: &str, vote: i8) -> Result<i8, AdminError> {
+    #[derive(Deserialize)]
+    struct Reply {
+        vote: i8,
+    }
+    let body = serde_json::json!({ "id": id, "vote": vote });
+    let (status, body) = admin_send("POST", "admin/vote", Some(body)).await?;
+    if !(200..300).contains(&status) {
+        return Err(admin_error(status, &body));
+    }
+    serde_json::from_str::<Reply>(&body)
+        .map(|r| r.vote)
+        .map_err(|e| AdminError::Other(format!("unexpected reply: {e}")))
 }
 
 /// Most recordings the server sends in an admin list.
@@ -1034,6 +1134,9 @@ mod tests {
         )
         .unwrap();
         assert!(new.supports_sources());
+        assert!(!new.supports_random);
+        let random: Facets = serde_json::from_str(r#"{"supports_random":true}"#).unwrap();
+        assert!(random.supports_random);
 
         let recs: RecordingsPage = serde_json::from_str(
             r#"{"total":1,"total_exact":true,"by_source":{"xc":1},"cursor":null,"truncated":false,"items":[{"id":"xc:928094","source":"xc","gen":"Pipistrellus","sp":"pipistrellus","en":"Common Pipistrelle","cc":"GB","country":"United Kingdom","place":"Kew","lat":51.48,"lon":-0.29,"km":12.3,"smp":384000,"len_s":9.6,"date":"2024-06-01","recordist":"A","licence":"x","attribution":null,"quality":"A","demo":false,"time_expansion":null,"page_url":"p","audio_url":"a","audio_via":"xc"}],"status":{"xc":"ready"}}"#,
@@ -1125,6 +1228,35 @@ mod tests {
         // A server older than the route.
         assert_eq!(parse_admin_quality(404, "Not Found"), Ok(None));
         assert_eq!(parse_admin_quality(403, ""), Err(AdminError::NotAdmin));
+    }
+
+    #[test]
+    fn parses_random_picks() {
+        let species: RandomPick<SpeciesHit> = serde_json::from_str(
+            r#"{"species":{"key":"t:3905","gen":"Carollia","sp":"perspicillata","grp":"bats","n":81},"total":237}"#,
+        )
+        .unwrap();
+        assert_eq!(species.item.unwrap().key, "t:3905");
+        assert_eq!(species.total, 237);
+        let none: RandomPick<SpeciesHit> =
+            serde_json::from_str(r#"{"species":null,"total":0}"#).unwrap();
+        assert_eq!(none.item, None);
+        let recording: RandomPick<RecordingItem> = serde_json::from_str(
+            r#"{"item":{"id":"xc:1","source":"xc","gen":"Homo","sp":"sapiens"},"total":1}"#,
+        )
+        .unwrap();
+        assert_eq!(recording.item.unwrap().id, "xc:1");
+    }
+
+    #[test]
+    fn parses_votes() {
+        let votes = parse_admin_votes(200, r#"{"items":[{"id":"inat:1/0","vote":-2}]}"#)
+            .unwrap()
+            .unwrap();
+        assert_eq!((votes[0].id.as_str(), votes[0].vote), ("inat:1/0", -2));
+        assert_eq!(parse_admin_votes(404, "Not Found"), Ok(None));
+        assert_eq!(parse_admin_votes(403, ""), Err(AdminError::NotAdmin));
+        assert!(parse_admin_votes(200, "[]").is_err());
     }
 
     #[test]

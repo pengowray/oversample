@@ -38,6 +38,6 @@ pub fn new_rate(state: AppState, file: u64) {
 fn detections(state: AppState, file: u64) {
     call_detection_panel::forget_file(state, file);
     crate::classifier::forget_file(state, file);
-    crate::live_embedding::forget_file(file);
+    crate::live_embedding::forget_file(state, file);
     crate::components::sound_groups::forget_file(file);
 }

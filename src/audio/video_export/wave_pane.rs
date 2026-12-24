@@ -46,6 +46,7 @@ const MOST_WAIT_MS: f64 = 20_000.0;
 struct Look {
     view: WaveformView,
     overlay_lr: bool,
+    lr_difference: Option<f32>,
     hfr_on: bool,
     cv: ChannelView,
     gain_db: f64,
@@ -67,6 +68,10 @@ impl Look {
         Self {
             view,
             overlay_lr,
+            lr_difference: untrack(|| {
+                let audio = &file.audio;
+                crate::level_pass::left_right_difference(file.id, audio.sample_rate, &audio.source)
+            }),
             xform: untrack(|| {
                 let selection = wave_xform::selection_band_now(state);
                 wave_xform::current(state, file.audio.sample_rate, selection, left_right)
@@ -276,6 +281,7 @@ impl WavePane {
                         zc: None,
                         view: look.view,
                         overlay_lr: look.overlay_lr,
+                        lr_difference: look.lr_difference,
                         hfr_on: look.hfr_on,
                         cv: look.cv,
                         gain_db: look.gain_db,

@@ -20,6 +20,7 @@ use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::web_util::sleep_ms;
 use leptos::prelude::*;
+use oversample_core::measure::Measure;
 
 /// Searched on each side of the moment, seconds. The bar's text for
 /// `Why::NoPulse` has this number.
@@ -27,16 +28,48 @@ const AROUND_S: f64 = 1.0;
 /// While there is no pulse and the view scrolls, wait until it stops, ms.
 const SCROLL_SETTLE_MS: i32 = 200;
 
-/// The band searched ([`Bands::for_pulses`]): the HFR band while HFR is on,
-/// else what the frequency axis shows, and a tenth more at each end, so that a
-/// call just past the end is found whole. In steps of 100 Hz. Tracked.
+/// The band searched, as the main view's bands are now. Tracked.
 pub(super) fn band(state: AppState, rate: u32) -> PulseBand {
-    let (lo, hi) = Bands::tracked(state).for_pulses(state).sought(rate);
+    band_of(state, Bands::tracked(state), rate)
+}
+
+/// The band searched for pulses ([`Bands::for_pulses`]): the HFR band while
+/// HFR is on, else what the frequency axis shows, and a tenth more at each
+/// end. The Bat book can set a band of a few kHz for a horseshoe bat, and of a
+/// call just outside it only the loudest part would be found. In steps of
+/// 100 Hz. Tracked.
+pub fn band_of(state: AppState, bands: Bands, rate: u32) -> PulseBand {
+    with_margin(bands.for_pulses(state).sought(rate), rate)
+}
+
+fn with_margin((lo, hi): (f32, f32), rate: u32) -> PulseBand {
     let round = |hz: f32| (hz / 100.0).round() * 100.0;
     PulseBand {
         lo_hz: round((lo * 0.9).max(300.0)),
         hi_hz: round((hi * 1.1).min(rate as f32 / 2.0)),
     }
+}
+
+/// Pieces of a long recording that [`sample`] looks at.
+const SAMPLED: u64 = 8;
+
+/// Pulses from the whole length of `sound`: all of them in a recording of a
+/// few seconds, else those of [`SAMPLED`] pieces spread over it.
+pub async fn sample(state: AppState, sound: &Sound, band: &PulseBand) -> Vec<Pulse> {
+    let piece = Pulses::cut(band, sound.key.rate, sound.total).len;
+    let pieces = sound.total.div_ceil(piece);
+    let looked_at = pieces.min(SAMPLED);
+    let mut found = Vec::new();
+    for i in 0..looked_at {
+        let start = (2 * i + 1) * pieces / (2 * looked_at) * piece;
+        let span = (start, (start + piece).min(sound.total));
+        let wanted = || sound.is_open(state);
+        match measure::get::<Pulses>(state, sound, band, &(), span, &wanted).await {
+            Some(more) => found.extend(more),
+            None => break,
+        }
+    }
+    found
 }
 
 fn item(p: &Pulse) -> Item {
@@ -304,4 +337,17 @@ async fn find_beside(
         };
     }
     Some(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_search_goes_a_tenth_past_the_band() {
+        let band = with_margin((78_000.0, 84_000.0), 384_000);
+        assert_eq!((band.lo_hz, band.hi_hz), (70_200.0, 92_400.0));
+        let band = with_margin((300.0, 96_000.0), 192_000);
+        assert_eq!((band.lo_hz, band.hi_hz), (300.0, 96_000.0));
+    }
 }

@@ -43,7 +43,13 @@ pub struct SpeciesRangeFinding {
 /// The metadata does not change after a file is built. The time expansion
 /// changes when the user corrects it ([`crate::te_correction`]), which
 /// recomputes this.
+///
+/// `None` for a synthetic sound: BirdNET dream's 32 kHz songs for bats are not
+/// recordings of echolocation calls.
 pub fn file_finding(file: &LoadedFile) -> Option<SpeciesRangeFinding> {
+    if file.site().is_some_and(|s| s.is_synth()) {
+        return None;
+    }
     let name = get_scientific_name(file)?;
     let species = find_species(&name, country_region(file))?;
     let sound_type = file.site_metadata.as_ref().and_then(|m| {

@@ -227,11 +227,14 @@ fn draw_clips(
         ctx.clip();
 
         // Translate to the visible start of this segment so the helper
-        // can render against a segment-local viewport.
-        let translate_x = clip_left;
-        ctx.translate(translate_x, row_top + seg_top).unwrap_or(());
+        // can render against a segment-local viewport. The picture starts at a
+        // whole pixel: at a part of one, WebKit and Firefox draw a dark line
+        // between two tiles.
+        let picture_x = clip_left.floor();
+        let picture_w = clip_right - picture_x;
+        let picture_scroll = file_scroll - (clip_left - picture_x) / px_per_sec;
+        ctx.translate(picture_x, row_top + seg_top).unwrap_or(());
 
-        let seg_visible_time = (clip_right - clip_left) / px_per_sec;
         let seg_px_per_sec = px_per_sec;
         let seg_zoom = seg_px_per_sec * seg_time_res;
 
@@ -250,11 +253,11 @@ fn draw_clips(
 
         let drawn = spectrogram_renderer::blit_tiles_viewport(
             ctx,
-            clip_right - clip_left,
+            picture_w,
             seg_h,
             seg.file_index,
             seg_total_cols,
-            file_scroll_col,
+            picture_scroll / seg_time_res,
             seg_zoom,
             freq_crop_lo,
             freq_crop_hi,
@@ -262,8 +265,8 @@ fn draw_clips(
             display_settings,
             freq_adjustments,
             preview_ref,
-            file_scroll,
-            seg_visible_time,
+            picture_scroll,
+            picture_w / px_per_sec,
             // A streamed file's preview covers only its first 30 s or so.
             seg_file.preview_secs().unwrap_or(seg.duration_secs),
             tile_source,
@@ -287,7 +290,7 @@ fn draw_clips(
                 // `marks` may be the same canvas as `ctx`, which is already
                 // moved to the clip, so the position is set, not added.
                 marks.save();
-                let _ = marks.set_transform(1.0, 0.0, 0.0, 1.0, translate_x, row_top + seg_top);
+                let _ = marks.set_transform(1.0, 0.0, 0.0, 1.0, clip_left, row_top + seg_top);
                 marks.begin_path();
                 marks.rect(0.0, 0.0, clip_right - clip_left, seg_h);
                 marks.clip();

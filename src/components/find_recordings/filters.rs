@@ -189,13 +189,33 @@ pub(super) fn toggle_source(chosen: &[String], listed: &[String], key: &str) -> 
     }
 }
 
+/// The Source filter's button text. `chosen` is the ticked sources (empty for every one),
+/// `listed` how many sources the list has, and `synths` whether Synths, which counts as
+/// one more source, is ticked too.
+pub(super) fn source_text(chosen: &[String], listed: usize, synths: bool) -> String {
+    let ticked = if chosen.is_empty() {
+        listed
+    } else {
+        chosen.len()
+    };
+    match (chosen, synths) {
+        ([], _) if synths || listed == 0 => ALL_SOURCES.to_string(),
+        ([one], false) => search::source_label(one).to_string(),
+        _ => sources_chosen(ticked + usize::from(synths), listed + 1),
+    }
+}
+
 /// The Source filter: a button like the other menus that opens a list of the sources,
 /// each with a tick box and its count, after an "All sources" entry. More than one
-/// source can be ticked, so it is not a native menu. Shown only by servers that take
-/// `sources` (`supports_sources`).
+/// source can be ticked, so it is not a native menu. Its last entry is Synths, the
+/// species' synthesizers (`synth.rs`), which the server is not told about. Shown only by
+/// servers that take `sources` (`supports_sources`).
 fn source_filter(f: Find) -> impl IntoView {
     let Find {
-        sources, facets, ..
+        sources,
+        facets,
+        synths_on,
+        ..
     } = f;
     let open = RwSignal::new(false);
     let anchor = NodeRef::<leptos::html::Div>::new();
@@ -204,13 +224,8 @@ fn source_filter(f: Find) -> impl IntoView {
         sources.with(|chosen| source_entries(&counts, chosen))
     });
     let listed = move || entries.with(|e| e.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>());
-    let button_text = move || {
-        sources.with(|chosen| match chosen.as_slice() {
-            [] => ALL_SOURCES.to_string(),
-            [one] => search::source_label(one).to_string(),
-            many => sources_chosen(many.len(), entries.with(Vec::len)),
-        })
-    };
+    let button_text =
+        move || sources.with(|chosen| source_text(chosen, entries.with(Vec::len), synths_on.get()));
     // A press outside the list and its button closes the list. The list is drawn
     // under <body>, outside the dialog. `try_` reads: the listener can run while the
     // filter row is being removed.
@@ -270,8 +285,11 @@ fn source_filter(f: Find) -> impl IntoView {
                 <label class="layer-panel-opt find-source-opt">
                     <input
                         type="checkbox"
-                        prop:checked=move || sources.with(Vec::is_empty)
-                        on:change=move |_| sources.set(Vec::new())
+                        prop:checked=move || sources.with(Vec::is_empty) && synths_on.get()
+                        on:change=move |_| {
+                            sources.set(Vec::new());
+                            f.set_synths_on(true);
+                        }
                     />
                     <span class="find-source-name">{ALL_SOURCES}</span>
                     <span class="find-source-n">{move || with_commas(total())}</span>
@@ -295,6 +313,15 @@ fn source_filter(f: Find) -> impl IntoView {
                         </label>
                     }
                 }).collect::<Vec<_>>()}
+                // No count: the counts are of recordings.
+                <label class="layer-panel-opt find-source-opt">
+                    <input
+                        type="checkbox"
+                        prop:checked=move || synths_on.get()
+                        on:change=move |ev| f.set_synths_on(event_target_checked(&ev))
+                    />
+                    <span class="find-source-name">{SYNTHS}</span>
+                </label>
             </div>
         </PopupPanel>
     }
@@ -641,6 +668,20 @@ mod tests {
         // A listed group with no recordings keeps its place in the menu.
         let keys = group_menu_keys(&counts, Some("birds"));
         assert_eq!(keys, ["bats", "birds"]);
+    }
+
+    #[test]
+    fn synths_count_as_a_source() {
+        let xc = ["xc".to_string()];
+        let two = ["xc".to_string(), "inat".to_string()];
+        assert_eq!(source_text(&[], 5, true), "All sources");
+        assert_eq!(source_text(&[], 5, false), "5 of 6 sources");
+        // No recording matches the other filters, so Synths is the only entry.
+        assert_eq!(source_text(&[], 0, false), "All sources");
+        assert_eq!(source_text(&two, 5, true), "3 of 6 sources");
+        assert_eq!(source_text(&two, 5, false), "2 of 6 sources");
+        assert_eq!(source_text(&xc, 5, true), "2 of 6 sources");
+        assert_eq!(source_text(&xc, 5, false), "Xeno-canto");
     }
 
     #[test]

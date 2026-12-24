@@ -55,7 +55,7 @@
     <link data-trunk rel="copy-file" href="android-chrome-512x512.png"/>
     <link data-trunk rel="copy-file" href="about-icon.png"/>
     <link data-trunk rel="css" href="style.css"/>
-    <link data-trunk rel="css" href="css/bat-voice.css"/>
+    <link data-trunk rel="css" href="css/synths.css"/>
     <link data-trunk rel="css" href="css/part-bar.css"/>
     <!-- Species map (src/components/file_sidebar/species_map.rs): BirdNET's
          class positions (research/species-map, 26 KB), the glue, and Apache
@@ -92,6 +92,7 @@
     <script data-trunk defer src="live-explorer.js"></script>
     <script data-trunk defer src="js/pip-charts.js"></script>
     <script data-trunk defer src="js/line-marks.js"></script>
+    <script data-trunk defer src="js/line-particles.js"></script>
     <script data-trunk defer src="js/line-drawing.js"></script>
     <script data-trunk defer src="mp4-muxer.js"></script>
     <link data-trunk rel="copy-file" href="js/plotly-gl3d-4.1.2.min.js"/>
@@ -133,8 +134,13 @@
          runtime from jsDelivr and reads the downloaded model from OPFS (or
          the dev-models/ file on localhost). -->
     <link data-trunk rel="copy-file" href="js/source-layers-worker.js"/>
-    <!-- Made in the bat-voice-synth repository by tools/bundle_oversample.mjs; src/bat_voice.rs -->
+    <!-- The synthesizers in the Recordings library. Batsune's worker is made in the
+         bat-voice-synth repository by tools/bundle_oversample.mjs; src/bat_voice.rs.
+         synths/batsune/ and synths/dream/ are the synthesizers' own pages, which
+         the library shows in its Options dialog (find_recordings/synth_options.rs),
+         and BirdNET dream's worker and data (src/birdnet_dream.rs). -->
     <link data-trunk rel="copy-file" href="js/bat-voice-worker.js"/>
+    <link data-trunk rel="copy-dir" href="synths"/>
     <!-- The scripts above have `defer`, so the page does not wait for them
          before it shows the start-up screen. The app's own script comes after
          them here because deferred and module scripts run in page order, and

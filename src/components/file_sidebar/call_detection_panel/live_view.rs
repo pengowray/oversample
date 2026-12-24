@@ -171,26 +171,32 @@ pub(super) fn LiveView(
     // The heading's right side: the part of the file a paused reading is of,
     // or where the playhead is.
     // While the next paused reading is on its way there is no range: the
-    // last one stays, so the heading does not lose a line and get it back.
-    let last_range = StoredValue::new(String::new());
+    // file's last one stays, so the heading does not lose a line and get it
+    // back.
+    let last_range = StoredValue::new((None, String::new()));
+    let range = move || {
+        readout
+            .with(|r| r.as_ref().and_then(|r| r.range))
+            .filter(|_| !state.sound_in())
+    };
     let where_ = move || {
-        if let Some((a, b)) = readout.with(|r| r.as_ref().and_then(|r| r.range)) {
+        let file = current_file.get().filter(|_| !state.sound_in());
+        if let Some((a, b)) = range() {
             let text = format!(
                 "{} to {}",
                 format_time_display(a, 1),
                 format_time_display(b, 1)
             );
-            last_range.set_value(text.clone());
+            last_range.set_value((file, text.clone()));
             return text;
         }
-        if current_file.get().is_none() {
-            last_range.set_value(String::new());
-            return String::new();
+        if file.is_none() || last_range.with_value(|(of, _)| *of != file) {
+            last_range.set_value((file, String::new()));
         }
-        if state.playback.is_playing().get() {
+        if file.is_some() && state.playback.is_playing().get() {
             return format_time_display(state.playback.playhead_time().get(), 1);
         }
-        last_range.get_value()
+        last_range.with_value(|(_, text)| text.clone())
     };
     let picked = move || readout.with(|r| r.as_ref().is_some_and(|r| r.picked));
     let head = move || {
@@ -202,7 +208,7 @@ pub(super) fn LiveView(
     };
     let where_title = move || match state.classifier.live().get() {
         // While a file plays only a stored window has times.
-        _ if sound_on() && readout.with(|r| r.as_ref().is_some_and(|r| r.range.is_some())) => {
+        _ if sound_on() && range().is_some() => {
             format!(
                 "The analysed window nearest to the last {} s of audio",
                 model.window_s
@@ -220,6 +226,10 @@ pub(super) fn LiveView(
                 )
         }
         _ if picked() => "The window you clicked (yellow ring on the map)".to_string(),
+        _ if readout.with(|r| r.as_ref().is_some_and(|r| r.nearest)) => {
+            "The analysed window nearest to where Play starts (blue triangle on the map)"
+                .to_string()
+        }
         _ => format!(
             "The {} s from where Play starts (blue triangle on the map)",
             model.window_s

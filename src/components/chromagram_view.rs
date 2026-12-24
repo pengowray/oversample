@@ -95,7 +95,7 @@ pub fn ChromagramView() -> impl IntoView {
             file.spectrogram.columns.len()
         };
         let file_idx = idx.unwrap_or(0);
-        let scroll_col = scroll / time_res;
+        let scroll_col = crate::viewport::whole_px_scroll(scroll, zoom / time_res) / time_res;
 
         // Blit chromagram tiles
         spectrogram_renderer::blit_chromagram_tiles_viewport(

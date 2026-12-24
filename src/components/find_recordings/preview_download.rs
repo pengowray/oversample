@@ -1,6 +1,7 @@
 //! Previews of ultrasonic recordings: the file is downloaded whole (with the same
 //! progress display as Load), decoded with the app's decoder and played through the
-//! main player's Web Audio engine (`streaming_playback`) in a [`PreviewMode`].
+//! main player's Web Audio engine (`streaming_playback`) in a [`PreviewMode`]. A
+//! synthesizer's sound is made in place of the download (`synth.rs`).
 //!
 //! Only one downloaded preview is kept, in [`DOWNLOADED`]: its bytes, its decoded
 //! audio and what Load needs to open it without downloading it again. Starting another
@@ -26,6 +27,7 @@ use crate::fetch_progress::{self, Progress};
 use crate::search_client::RecordingItem;
 use crate::state::store_fields::*;
 use crate::state::AppState;
+use crate::synth_render::Sound;
 use crate::types::PreviewImage;
 use crate::xc_client::{self, XcSource};
 
@@ -108,6 +110,8 @@ pub(super) enum Fetched {
     Url {
         bytes: Vec<u8>,
     },
+    /// Made by a synthesizer (`synth.rs`).
+    Synth(Sound),
 }
 
 impl Fetched {
@@ -115,6 +119,7 @@ impl Fetched {
         match self {
             Fetched::Xc { dl, .. } => &dl.bytes,
             Fetched::Url { bytes } => bytes,
+            Fetched::Synth(sound) => &sound.wav,
         }
     }
 }
@@ -174,6 +179,8 @@ pub(crate) fn last_played() -> Option<PlayedInfo> {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum PreviewStage {
     Downloading(Progress),
+    /// A synthesizer is making the sound.
+    Making,
     Decoding,
 }
 
@@ -240,12 +247,16 @@ pub(super) fn play(mode: PreviewMode, secs: f64) -> Result<(), String> {
 
 /// Downloads the row's file. Xeno-canto rows go through Load's own path (the
 /// recording's details, then its file), so in the desktop app the file lands in the
-/// app's Xeno-canto folder, where Load finds it.
+/// app's Xeno-canto folder, where Load finds it. A synthesizer's sound is made.
 async fn fetch(
     state: AppState,
     item: &RecordingItem,
     on_progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<Fetched, Failure> {
+    if item.is_synth() {
+        let sound = super::synth::render_for_preview(&item.id).await?;
+        return Ok(Fetched::Synth(sound));
+    }
     if item.audio_via == "xc" {
         let id = item
             .xc_number()
@@ -343,9 +354,16 @@ async fn peaks(
     Some((db(full), db(in_band)))
 }
 
-/// The gain that brings `peak_db` to -1 dBFS, at most +30 dB.
-fn gain_for(peak_db: Option<f64>) -> f64 {
-    peak_db.map_or(0.0, |p| (-1.0 - p).clamp(-6.0, 30.0))
+/// The most gain a recording's preview gets, dB: more would make the noise of a quiet
+/// recording loud.
+const MAX_GAIN_DB: f64 = 30.0;
+/// A synthesizer's sound has no noise, and Batsune's are as quiet as a bat is at the
+/// microphone: down to about -50 dBFS.
+const MAX_SYNTH_GAIN_DB: f64 = 60.0;
+
+/// The gain that brings `peak_db` to -1 dBFS, at most `max_db`.
+fn gain_for(peak_db: Option<f64>, max_db: f64) -> f64 {
+    peak_db.map_or(0.0, |p| (-1.0 - p).clamp(-6.0, max_db))
 }
 
 impl Find {
@@ -360,7 +378,11 @@ impl Find {
         // In the click, so the browser lets the audio start after the download.
         prepare_audio(mode, item.preview_smp());
         let stage = self.preview_stage;
-        stage.set(Some(PreviewStage::Downloading(Progress::new(0, None))));
+        stage.set(Some(if item.is_synth() {
+            PreviewStage::Making
+        } else {
+            PreviewStage::Downloading(Progress::new(0, None))
+        }));
         let state = self.state;
         spawn_local(async move {
             let current = move || SESSION.with(|s| s.borrow().gen) == gen;
@@ -465,6 +487,11 @@ impl Find {
             let colormap = state.spect.hfr_colormap_preference().get_untracked();
             self.preview_image.try_set(Some(coloured(&image, colormap)));
             let ps_factor = ps_factor_for(rate);
+            let max_gain_db = if item.is_synth() {
+                MAX_SYNTH_GAIN_DB
+            } else {
+                MAX_GAIN_DB
+            };
             DOWNLOADED.with(|d| {
                 *d.borrow_mut() = Some(Downloaded {
                     id: item.id.clone(),
@@ -473,8 +500,8 @@ impl Find {
                     rate,
                     band,
                     ps_factor,
-                    gain_full_db: gain_for(peak_full),
-                    gain_band_db: gain_for(peak_band),
+                    gain_full_db: gain_for(peak_full, max_gain_db),
+                    gain_band_db: gain_for(peak_band, max_gain_db),
                 })
             });
             SESSION.with(|s| s.borrow_mut().len_s = audio.duration_secs);
@@ -522,9 +549,10 @@ mod tests {
 
     #[test]
     fn gain_brings_the_peak_to_minus_1_db() {
-        assert_eq!(gain_for(Some(-21.0)), 20.0);
-        assert_eq!(gain_for(Some(-80.0)), 30.0);
-        assert_eq!(gain_for(Some(0.0)), -1.0);
-        assert_eq!(gain_for(None), 0.0);
+        assert_eq!(gain_for(Some(-21.0), MAX_GAIN_DB), 20.0);
+        assert_eq!(gain_for(Some(-80.0), MAX_GAIN_DB), 30.0);
+        assert_eq!(gain_for(Some(0.0), MAX_GAIN_DB), -1.0);
+        assert_eq!(gain_for(None, MAX_GAIN_DB), 0.0);
+        assert_eq!(gain_for(Some(-48.0), MAX_SYNTH_GAIN_DB), 47.0);
     }
 }

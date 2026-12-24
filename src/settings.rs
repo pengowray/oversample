@@ -58,6 +58,9 @@ pub mod keys {
     /// Which line drawing (`crate::pip::LineStyle::key`). Unset means
     /// Rings + Traces.
     pub const PIP_DRAWING_STYLE: &str = "oversample_pip_drawing_style";
+    /// The parts of the line drawings that are turned off
+    /// (`crate::pip::LinePartsOff::text`).
+    pub const PIP_DRAWING_OFF: &str = "oversample_pip_drawing_off";
     /// "true" to draw the typical call on top of the pulse in the pulse box.
     pub const PIP_CALL_ON_PULSE: &str = "oversample_pip_call_on_pulse";
     /// JSON map of a box's name to its place and size (`crate::pip::place`).
@@ -152,6 +155,9 @@ pub mod keys {
     pub const FIND_PREVIEW_MODE: &str = "oversample_find_preview_mode";
     /// Find recordings' Favourite species section is folded ("true"), or open.
     pub const FIND_FAV_FOLDED: &str = "oversample_find_fav_folded";
+    /// Find recordings lists the synthesizers under a species ("true", the default, or
+    /// "false"): Synths in its Source filter.
+    pub const FIND_SYNTHS: &str = "oversample_find_synths";
     /// Site admins: show Find recordings' admin rows, buttons and quality tags
     /// ("true", the default, or "false").
     pub const FIND_ADMIN_TOOLS: &str = "oversample_find_admin_tools";

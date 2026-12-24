@@ -348,17 +348,6 @@ pub struct Frame {
     pub mobile: bool,
 }
 
-/// How far the picture has scrolled, moved to a whole pixel. A 3D picture is
-/// drawn at such a scroll, so that each point of the surface keeps its
-/// height while the picture scrolls (see `level` in the vertex shader).
-pub fn whole_px_scroll(scroll: f64, px_per_sec: f64) -> f64 {
-    if px_per_sec > 0.0 {
-        (scroll * px_per_sec).round() / px_per_sec
-    } else {
-        scroll
-    }
-}
-
 /// Draws the surface from [`level_context`]'s canvas, with `marks` (the
 /// source layers and the overlays, on a clear background) laid over it.
 pub fn draw(marks: &HtmlCanvasElement, frame: &Frame) {
@@ -380,7 +369,8 @@ fn draw_on(view: &View, level: &HtmlCanvasElement, marks: &HtmlCanvasElement, fr
     } else {
         MAX_POINTS
     };
-    // Whole pixels, as are the start and the phase: see `whole_px_scroll`.
+    // Whole pixels, as are the start and the phase: see
+    // `viewport::whole_px_scroll`.
     let cell = (floor.width * floor.height / max_points)
         .sqrt()
         .round()

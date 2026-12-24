@@ -10,6 +10,7 @@ use crate::search_client::{self as search, RecordingItem};
 use crate::source_site::{SiteMetadata, SourceSite};
 use crate::state::store_fields::*;
 use crate::state::AppState;
+use crate::synth_render::{Render, RenderError};
 use crate::xc_client::{self, XcSource};
 
 use super::model::{Find, Link};
@@ -23,16 +24,19 @@ pub(super) enum LoadStage {
     /// Downloading. No bytes yet while a Xeno-canto recording's details are fetched,
     /// and none at all in the native app, whose download reports no progress.
     Downloading(Progress),
+    /// A synthesizer is making the sound.
+    Making,
     /// Downloaded; the file is being decoded.
     Opening,
-    /// A pasted Wikimedia Commons or A2O link, which reports no stages.
+    /// A pasted Wikimedia Commons or A2O link, which reports no stages, or a
+    /// synthesizer's sound that the preview has made already.
     Link,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct LoadStatus {
-    /// The row's name ("XC928094, Common Pipistrelle"), or for [`LoadStage::Link`]
-    /// the kind of link ("Wikimedia Commons file").
+    /// The row's name ("XC928094, Common Pipistrelle"), or for a pasted link its kind
+    /// ("Wikimedia Commons file").
     pub name: String,
     pub stage: LoadStage,
 }
@@ -49,6 +53,10 @@ pub(super) enum Failure {
         source: String,
         retry_after: Option<u64>,
     },
+    /// A synthesizer could not make the sound, and why.
+    Synth(String),
+    /// A synthesizer's sound was made but does not open, and why.
+    SynthOpen(String),
     /// Anything else, as a reason for the error bar's message.
     Other(String),
 }
@@ -56,6 +64,15 @@ pub(super) enum Failure {
 impl From<String> for Failure {
     fn from(m: String) -> Self {
         Failure::Other(m)
+    }
+}
+
+impl From<RenderError> for Failure {
+    fn from(e: RenderError) -> Self {
+        Failure::Synth(match e {
+            RenderError::Stopped => "stopped".to_string(),
+            RenderError::Failed(reason) => reason,
+        })
     }
 }
 
@@ -112,6 +129,10 @@ impl Failure {
                 LOAD_DOWNLOAD_LIMIT,
                 &[("source", source), ("retry", &retry_text(*retry_after))],
             ),
+            Failure::Synth(reason) => fill(SYNTH_FAILED, &[("name", name), ("reason", reason)]),
+            Failure::SynthOpen(reason) => {
+                fill(SYNTH_OPEN_FAILED, &[("name", name), ("reason", reason)])
+            }
             Failure::Other(reason) => fill(LOAD_FAILED, &[("name", name), ("reason", reason)]),
         }
     }
@@ -160,6 +181,35 @@ impl Reporter {
         self.set(LoadStage::Opening);
         crate::web_util::sleep_ms(50).await;
     }
+}
+
+/// Opens the default sound of a synthesizer's line. `fetched` is the sound the preview
+/// made, if it is done, and `running` the preview's render, if it is not.
+async fn load_synth(
+    state: AppState,
+    item: RecordingItem,
+    rep: Reporter,
+    fetched: Option<Fetched>,
+    running: Option<Render>,
+) -> Result<(), Failure> {
+    let sound = match fetched {
+        Some(Fetched::Synth(sound)) => {
+            rep.set(LoadStage::Link);
+            // As in `Reporter::opening`: time to draw the status before the decode.
+            crate::web_util::sleep_ms(50).await;
+            sound
+        }
+        _ => super::synth::render_for_load(&item.id, running).await?,
+    };
+    let name = sound
+        .file_name
+        .unwrap_or_else(|| super::synth::file_name(&item));
+    let site = SourceSite::from_search_key(&item.source);
+    let species = Some((item.en.as_str(), item.scientific()));
+    let species = species.as_ref().map(|(en, sci)| (*en, sci.as_str()));
+    super::synth::open_sound(state, site, name, &sound.wav, species)
+        .await
+        .map_err(Failure::SynthOpen)
 }
 
 /// Downloads `item` and adds it to the library as the current file. `fetched` is the
@@ -407,6 +457,44 @@ fn select_last_file(state: AppState) -> usize {
     count
 }
 
+/// A row's Load button. While its recording loads it shows how far the load is. On a
+/// synthesizer's line it is a secondary button, as Options beside it.
+pub(super) fn load_button(f: Find, item: RecordingItem) -> impl IntoView {
+    let Find {
+        loading,
+        load_status,
+        ..
+    } = f;
+    let id = item.id.clone();
+    let busy = {
+        let id = id.clone();
+        Memo::new(move |_| loading.with(|l| l.as_deref() == Some(id.as_str())))
+    };
+    view! {
+        <button
+            class="xc-btn xc-btn-small find-rec-load"
+            class:secondary=item.is_synth()
+            class:busy=move || busy.get()
+            disabled=move || loading.get().is_some()
+            aria-busy=move || busy.get().then_some("true")
+            title=move || busy.get().then(|| load_status.with(|s| s.as_ref().map(status_head))).flatten()
+            on:click=move |_| f.start_load(id.clone(), item.clone())
+        >
+            // Only the loading row reads the status, so a download's progress
+            // redraws one button.
+            {move || {
+                if !busy.get() {
+                    return LOAD.into_any();
+                }
+                match load_status.with(|s| s.as_ref().and_then(load_button_text)) {
+                    Some(text) => text.into_any(),
+                    None => view! { <span class="find-spinner" aria-hidden="true"></span> }.into_any(),
+                }
+            }}
+        </button>
+    }
+}
+
 impl Find {
     fn start_status(self, name: String, stage: LoadStage) -> Reporter {
         self.load_status.set(Some(LoadStatus { name, stage }));
@@ -423,12 +511,22 @@ impl Find {
         }
         // The preview's download, taken before the preview is closed (which drops it).
         let fetched = super::preview_download::take_for(&id);
+        let running = super::synth::take_preview_render(&id);
         self.close_preview();
         loading.set(Some(id));
         let name = row_name(&item);
-        let rep = self.start_status(name.clone(), LoadStage::Downloading(Progress::new(0, None)));
+        let stage = if item.is_synth() {
+            LoadStage::Making
+        } else {
+            LoadStage::Downloading(Progress::new(0, None))
+        };
+        let rep = self.start_status(name.clone(), stage);
         spawn_local(async move {
-            let result = load_item(state, item, rep, fetched).await;
+            let result = if item.is_synth() {
+                load_synth(state, item, rep, fetched, running).await
+            } else {
+                load_item(state, item, rep, fetched).await
+            };
             loading.try_set(None);
             rep.status.try_set(None);
             match result {

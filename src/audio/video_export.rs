@@ -556,6 +556,13 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     let n_channels = views.len().max(1) as u32;
     // Every mode gives one output sample for each source sample.
     let audio_duration = new_region().frames() as f64 / output_rate.max(1) as f64;
+    // In time expansion mode, the audio is longer than the original time range.
+    // Maps video (wall-clock) time back to spectrogram (original) time.
+    let playback_speed = if audio_duration > 0.0 {
+        export_duration / audio_duration
+    } else {
+        1.0
+    };
 
     // ── Create offscreen canvas ──────────────────────────────────────────────
     let document = web_sys::window().unwrap().document().unwrap();
@@ -696,6 +703,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             size,
             (min_freq, max_freq),
             (start_time, end_time),
+            playback_speed,
         )
         .await;
         let Some((boxes, left_out)) = made else {
@@ -909,14 +917,6 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         .status()
         .set(Some("Encoding video...".to_string()));
 
-    // In time expansion mode, the audio is longer than the original time range.
-    // Map video (wall-clock) time back to spectrogram (original) time.
-    let playback_speed = if audio_duration > 0.0 {
-        export_duration / audio_duration
-    } else {
-        1.0
-    };
-
     match view_mode {
         VideoViewMode::StaticPlayhead => {
             let scroll = render.start_time;
@@ -1019,11 +1019,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 let t = frame_idx as f64 / fps;
                 let spect_t = t * playback_speed; // position in original timeline
                 let scroll = scroll_at(render.start_time + spect_t, visible_time, render.duration);
-                let scroll = if three.is_some() {
-                    crate::view_3d::whole_px_scroll(scroll, zoom / render.time_res)
-                } else {
-                    scroll
-                };
+                let scroll = crate::viewport::whole_px_scroll(scroll, zoom / render.time_res);
                 let scroll_col = scroll / render.time_res;
                 let playhead_x =
                     ((render.start_time + spect_t - scroll) / visible_time) * vid_w as f64;

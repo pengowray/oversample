@@ -178,6 +178,7 @@ test("parts: the results do not move when another part is chosen", async ({ page
   await opens(page, "Power spectrum");
   const group = page.locator(".right-sidebar .setting-group-title").first();
   const top = async () => (await group.boundingBox())!.y;
+  await expect(group).toBeVisible();
   const before = await top();
   for (const kind of ["In view", "Pulse", "Play position", "Whole file"]) {
     await picks(page, kind);

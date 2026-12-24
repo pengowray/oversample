@@ -1092,7 +1092,7 @@ fn WaveformSettings() -> impl IntoView {
                     });
                     (stereo && state.viewmode.waveform_view().get() == WaveformView::Simple).then(|| view! {
                         <label style="display:flex;align-items:center;gap:4px;cursor:pointer;min-height:24px;padding:2px 8px 4px 22px;font-size:12px;"
-                            title="Draws left in blue (filled) and right in orange (outline) on one waveform. Playback is unchanged.">
+                            title="Left is blue, right is orange, and grey is where both are. Playback is unchanged.">
                             <input
                                 type="checkbox"
                                 prop:checked=move || state.viewmode.wave_overlay_lr().get()

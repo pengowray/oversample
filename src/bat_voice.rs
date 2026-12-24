@@ -1,281 +1,182 @@
-//! Synthetic recordings from the bat voice synthesizer: a physical model of a
-//! bat's larynx, vocal tract and mouth. The model is JavaScript and runs in
-//! its own worker, `js/bat-voice-worker.js`, which is made in the
-//! bat-voice-synth repository (`tools/bundle_oversample.mjs`) and not edited
-//! here. The worker gives a WAV file, which opens like any other recording
-//! (`components/bat_voice_dialog.rs`).
-//!
-//! One job at a time. A new job, or [`stop`], ends the job before it: the
-//! model's render cannot be interrupted, so its worker is terminated.
+//! Batsune, the bat voice synthesizer: a physical model of a bat's larynx,
+//! vocal tract and mouth, for [`species`]. The model is JavaScript, made in the
+//! bat-voice-synth repository and not edited here. Two parts of it are in the
+//! app:
+//! - `js/bat-voice-worker.js` (`tools/bundle_oversample.mjs` there) makes the
+//!   default sound of a species, for the Recordings library's preview and Load
+//!   (`components/find_recordings/synth.rs`);
+//! - `synths/batsune/` is the synthesizer's own page, with every setting,
+//!   shown in the library's Options dialog (`find_recordings/synth_options.rs`).
 
-use futures_channel::oneshot;
-use js_sys::{Array, Object, Reflect, Uint8Array};
-use std::cell::RefCell;
-use std::rc::Rc;
+use crate::synth_render::{Render, Sound};
+use js_sys::{Object, Reflect, Uint8Array};
+use serde::Deserialize;
+use std::sync::LazyLock;
 use wasm_bindgen::prelude::*;
-use wasm_bindgen::JsCast;
-use web_sys::{MessageEvent, Worker};
 
 /// The worker script, copied to the root of the build by index.html. The
 /// version makes a new release load the new script instead of a cached one.
 const WORKER_URL: &str = concat!("bat-voice-worker.js?v=", env!("OVERSAMPLE_VERSION"));
 
-/// Sample rate of the recordings, Hz. The model's calls reach about 150 kHz.
+/// Sample rate of the sounds, Hz. The model's calls reach about 150 kHz.
 pub const SAMPLE_RATE: u32 = 500_000;
-/// A species of the model, with the names of its call sequences ("phrases"
-/// in the model's code).
-#[derive(Clone, Debug, PartialEq)]
+
+// The worker's messages. `js/bat-voice-jobs.json`, written with the worker, lists the fields of
+// each, and the test at the end of this file compares these names with that list. The code reads
+// and sends fields only through these names.
+
+/// The job that makes a WAV file, and the kind of its answer.
+const MAKE_JOB: (&str, &str) = ("make", "made");
+const MAKE_FIELDS: [&str; 6] = ["speciesId", "phrase", "flight", "distanceM", "echo", "fs"];
+/// The fields read from the answer, which has more.
+const MADE_READ: [&str; 2] = ["wav", "fileName"];
+const ERROR_FIELDS: [&str; 1] = ["message"];
+
+/// The distance from the bat to the microphone in the default sound, m.
+const DEFAULT_DISTANCE_M: f64 = 1.0;
+
+/// A species of the model.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Species {
     pub id: String,
-    pub name: String,
     pub latin: String,
-    pub phrases: Vec<String>,
-    /// What a phrase is based on, where it is not recordings of the species: (phrase, note).
-    pub notes: Vec<(String, String)>,
-}
-
-/// One of the model's flights or places for echoes: the id the worker takes
-/// and the name shown.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Choice {
-    pub id: String,
-    pub name: String,
-}
-
-/// What the model offers: its species, flights ("none" first: the bat stays
-/// in one place) and places for echoes ("none" first), and the range of
-/// distances, m.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Catalog {
-    pub species: Vec<Species>,
-    pub flights: Vec<Choice>,
-    pub echoes: Vec<Choice>,
-    pub near_m: f64,
-    pub far_m: f64,
-}
-
-/// What to make. `distance_m` is the closest distance of a flight; a chase
-/// has its own distances.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Recipe {
-    pub species: String,
+    /// The call sequence of the default sound ("Search flight").
     pub phrase: String,
-    pub flight: String,
-    pub distance_m: f64,
-    pub echo: String,
 }
 
-impl Recipe {
-    fn fields(&self) -> [(&'static str, JsValue); 5] {
-        [
-            ("speciesId", self.species.as_str().into()),
-            ("phrase", self.phrase.as_str().into()),
-            ("flight", self.flight.as_str().into()),
-            ("distanceM", self.distance_m.into()),
-            ("echo", self.echo.as_str().into()),
-        ]
-    }
+/// The model's species, from the list written with the synthesizer's page.
+pub fn species() -> &'static [Species] {
+    static LIST: LazyLock<Vec<Species>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!("../synths/batsune/species.json"))
+            .expect("synths/batsune/species.json lists the species")
+    });
+    &LIST
 }
 
-/// What a recipe gives, worked out without the sound.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Plan {
-    pub seconds: f64,
-    pub calls: u32,
-    /// Nearest and farthest distance of a call from the microphone, m.
-    pub near_m: f64,
-    pub far_m: f64,
+/// Names the search server uses for a species of the model that has another
+/// name there: (server's name, model's name). Checked for every species on
+/// 2026-12-25.
+const OTHER_NAMES: [(&str, &str); 1] = [("Cnephaeus serotinus", "Eptesicus serotinus")];
+
+/// The model's species with this scientific name ("Myotis daubentonii").
+pub fn species_named(scientific: &str) -> Option<&'static Species> {
+    let latin = OTHER_NAMES
+        .iter()
+        .find(|(other, _)| other.eq_ignore_ascii_case(scientific))
+        .map_or(scientific, |(_, latin)| latin);
+    species()
+        .iter()
+        .find(|s| s.latin.eq_ignore_ascii_case(latin))
 }
-
-/// A finished recording.
-pub struct Made {
-    pub wav: Vec<u8>,
-    pub file_name: String,
-}
-
-type Answer = Rc<RefCell<Option<oneshot::Sender<Result<JsValue, String>>>>>;
-
-/// The job that is running: its worker, the handlers it needs while it runs,
-/// and where its answer goes.
-struct Running {
-    worker: Worker,
-    answer: Answer,
-    _on_message: Closure<dyn FnMut(MessageEvent)>,
-    _on_error: Closure<dyn FnMut(web_sys::Event)>,
-}
-
-thread_local! {
-    static RUNNING: RefCell<Option<Running>> = const { RefCell::new(None) };
-    /// The catalog, kept after the first time it is read.
-    static CATALOG: RefCell<Option<Catalog>> = const { RefCell::new(None) };
-}
-
-/// Ends the running job. Its caller gets `Err(STOPPED)`.
-pub fn stop() {
-    if let Some(running) = RUNNING.with(|r| r.borrow_mut().take()) {
-        running.worker.terminate();
-        // dropping the sender ends the wait in `run`
-        running.answer.borrow_mut().take();
-    }
-}
-
-/// The error of a job that [`stop`] or a newer job ended.
-pub const STOPPED: &str = "stopped";
 
 fn get(obj: &JsValue, name: &str) -> JsValue {
     Reflect::get(obj, &JsValue::from_str(name)).unwrap_or(JsValue::UNDEFINED)
 }
 
-fn get_str(obj: &JsValue, name: &str) -> String {
-    get(obj, name).as_string().unwrap_or_default()
-}
-
-/// Sends `job` to a new worker and waits for its last message. `on_progress`
-/// gets (calls done, calls in all) while the worker renders.
-async fn run(job: Object, on_progress: impl Fn(u32, u32) + 'static) -> Result<JsValue, String> {
-    stop();
-    let worker = Worker::new(WORKER_URL).map_err(|e| format!("{e:?}"))?;
-    let (tx, rx) = oneshot::channel();
-    let answer: Answer = Rc::new(RefCell::new(Some(tx)));
-    let send = |answer: &Answer, value: Result<JsValue, String>| {
-        if let Some(tx) = answer.borrow_mut().take() {
-            let _ = tx.send(value);
-        }
-    };
-    let to = answer.clone();
-    let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
-        let data = ev.data();
-        match get_str(&data, "kind").as_str() {
-            "progress" => {
-                let n = |k| get(&data, k).as_f64().unwrap_or(0.0) as u32;
-                on_progress(n("done"), n("total"));
-            }
-            "error" => send(&to, Err(get_str(&data, "message"))),
-            _ => send(&to, Ok(data)),
-        }
-    });
-    let to = answer.clone();
-    let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(move |ev: web_sys::Event| {
-        let message = ev
-            .dyn_ref::<web_sys::ErrorEvent>()
-            .map(|e| e.message())
-            .filter(|m| !m.is_empty())
-            .unwrap_or_else(|| "bat-voice-worker.js did not load".to_string());
-        send(&to, Err(message));
-    });
-    worker.set_onmessage(Some(on_message.as_ref().unchecked_ref()));
-    worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
-    worker.post_message(&job).map_err(|e| format!("{e:?}"))?;
-    RUNNING.with(|r| {
-        *r.borrow_mut() = Some(Running {
-            worker,
-            answer,
-            _on_message: on_message,
-            _on_error: on_error,
-        })
-    });
-    let result = rx.await.unwrap_or_else(|_| Err(STOPPED.to_string()));
-    // this job's worker, unless a newer job has replaced it
-    RUNNING.with(|r| {
-        let mut r = r.borrow_mut();
-        if r.as_ref()
-            .is_some_and(|running| running.answer.borrow().is_none())
-        {
-            if let Some(running) = r.take() {
-                running.worker.terminate();
-            }
-        }
-    });
-    result
-}
-
-fn job(kind: &str, fields: &[(&str, JsValue)]) -> Object {
-    let job = Object::new();
-    let _ = Reflect::set(&job, &"kind".into(), &kind.into());
-    let _ = Reflect::set(&job, &"id".into(), &1.into());
-    for (k, v) in fields {
-        let _ = Reflect::set(&job, &(*k).into(), v);
-    }
-    job
-}
-
-fn choices(data: &JsValue, name: &str) -> Vec<Choice> {
-    Array::from(&get(data, name))
-        .iter()
-        .map(|c| Choice {
-            id: get_str(&c, "id"),
-            name: get_str(&c, "name"),
-        })
-        .collect()
-}
-
-fn number(data: &JsValue, name: &str) -> f64 {
-    get(data, name).as_f64().unwrap_or(0.0)
-}
-
-/// The model's species (in the model's order), flights and places for echoes.
-pub async fn catalog() -> Result<Catalog, String> {
-    if let Some(catalog) = CATALOG.with(|c| c.borrow().clone()) {
-        return Ok(catalog);
-    }
-    let data = run(job("species", &[]), |_, _| {}).await?;
-    let species: Vec<Species> = Array::from(&get(&data, "list"))
-        .iter()
-        .map(|s| Species {
-            id: get_str(&s, "id"),
-            name: get_str(&s, "name"),
-            latin: get_str(&s, "latin"),
-            phrases: Array::from(&get(&s, "phrases"))
-                .iter()
-                .filter_map(|p| p.as_string())
-                .collect(),
-            notes: Object::entries(&get(&s, "notes").unchecked_into())
-                .iter()
-                .filter_map(|pair| {
-                    let pair = Array::from(&pair);
-                    Some((pair.get(0).as_string()?, pair.get(1).as_string()?))
+fn read(data: &JsValue) -> Option<Result<Sound, String>> {
+    match get(data, "kind").as_string().unwrap_or_default().as_str() {
+        "progress" => None,
+        "error" => Some(Err(get(data, ERROR_FIELDS[0])
+            .as_string()
+            .unwrap_or_default())),
+        kind if kind == MAKE_JOB.1 => {
+            let [wav, file_name] = MADE_READ.map(|k| get(data, k));
+            let wav = Uint8Array::new(&wav).to_vec();
+            Some(if wav.is_empty() {
+                Err("the synthesizer gave an empty file".to_string())
+            } else {
+                Ok(Sound {
+                    wav,
+                    file_name: file_name.as_string(),
                 })
-                .collect(),
-        })
-        .collect();
-    let catalog = Catalog {
-        species,
-        flights: choices(&data, "flights"),
-        echoes: choices(&data, "echoes"),
-        near_m: number(&data, "nearM"),
-        far_m: number(&data, "farM"),
-    };
-    CATALOG.with(|c| *c.borrow_mut() = Some(catalog.clone()));
-    Ok(catalog)
-}
-
-/// The length, calls and distances that `make` would give, in a few
-/// milliseconds (a chase: a few hundred).
-pub async fn plan(recipe: &Recipe) -> Result<Plan, String> {
-    let data = run(job("plan", &recipe.fields()), |_, _| {}).await?;
-    Ok(Plan {
-        seconds: number(&data, "seconds"),
-        calls: number(&data, "calls") as u32,
-        near_m: number(&data, "nearM"),
-        far_m: number(&data, "farM"),
-    })
-}
-
-/// Renders a recipe as a WAV file.
-pub async fn make(
-    recipe: &Recipe,
-    on_progress: impl Fn(u32, u32) + 'static,
-) -> Result<Made, String> {
-    let mut fields = recipe.fields().to_vec();
-    fields.push(("fs", SAMPLE_RATE.into()));
-    let data = run(job("make", &fields), on_progress).await?;
-    let wav = get(&data, "wav");
-    let wav = Uint8Array::new(&wav).to_vec();
-    if wav.is_empty() {
-        return Err("the synthesizer gave an empty file".to_string());
+            })
+        }
+        kind => Some(Err(format!("the synthesizer answered with \"{kind}\""))),
     }
-    Ok(Made {
-        wav,
-        file_name: get_str(&data, "fileName"),
-    })
+}
+
+/// Starts making a species' default sound: its default call sequence, from a bat
+/// that stays 1 m from the microphone, with no echoes.
+pub fn make_default(species: &Species) -> Result<Render, String> {
+    let values: [JsValue; 6] = [
+        species.id.as_str().into(),
+        species.phrase.as_str().into(),
+        "none".into(),
+        DEFAULT_DISTANCE_M.into(),
+        "none".into(),
+        SAMPLE_RATE.into(),
+    ];
+    let job = Object::new();
+    let _ = Reflect::set(&job, &"kind".into(), &MAKE_JOB.0.into());
+    let _ = Reflect::set(&job, &"id".into(), &1.into());
+    for (name, value) in MAKE_FIELDS.into_iter().zip(values) {
+        let _ = Reflect::set(&job, &name.into(), &value);
+    }
+    Render::start(WORKER_URL, &job, read)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::Value;
+
+    /// The worker's own list of its jobs and their fields (bat-voice-synth's embed/jobs.js),
+    /// written with the worker by `tools/bundle_oversample.mjs`.
+    const LIST: &str = include_str!("../js/bat-voice-jobs.json");
+
+    fn sorted(names: &[&str]) -> Vec<String> {
+        let mut v: Vec<String> = names.iter().map(|s| s.to_string()).collect();
+        v.sort();
+        v
+    }
+
+    fn listed(v: &Value) -> Vec<String> {
+        let mut v: Vec<String> = v
+            .as_array()
+            .expect("a list of field names")
+            .iter()
+            .map(|s| s.as_str().expect("a field name").to_string())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn fields_are_the_ones_the_worker_lists() {
+        let list: Value = serde_json::from_str(LIST).expect("js/bat-voice-jobs.json is JSON");
+        let job = &list["jobs"][MAKE_JOB.0];
+        assert_eq!(sorted(&MAKE_FIELDS), listed(&job["send"]));
+        assert_eq!(job["answerKind"], MAKE_JOB.1);
+        let answer = listed(&job["answer"]);
+        for field in MADE_READ {
+            assert!(
+                answer.contains(&field.to_string()),
+                "the answer has no {field}"
+            );
+        }
+        assert_eq!(sorted(&ERROR_FIELDS), listed(&list["errorFields"]));
+    }
+
+    #[test]
+    fn every_species_has_an_id_a_name_and_a_sequence() {
+        assert_eq!(species().len(), 39);
+        for s in species() {
+            assert!(!s.id.is_empty() && !s.phrase.is_empty(), "{s:?}");
+            assert_eq!(s.latin.split(' ').count(), 2, "{s:?}");
+            assert_eq!(species_named(&s.latin), Some(s));
+        }
+    }
+
+    #[test]
+    fn species_are_found_by_the_search_server_s_name() {
+        let id = |name: &str| species_named(name).map(|s| s.id.as_str());
+        assert_eq!(id("myotis Daubentonii"), Some("myotis-daubentonii"));
+        assert_eq!(id("Cnephaeus serotinus"), Some("eptesicus-serotinus"));
+        assert_eq!(id("Eptesicus serotinus"), Some("eptesicus-serotinus"));
+        assert_eq!(id("Myotis"), None);
+        assert_eq!(id("Myotis bechsteinii"), None);
+        for (_, latin) in OTHER_NAMES {
+            assert!(species().iter().any(|s| s.latin == latin), "{latin}");
+        }
+    }
 }

@@ -1,0 +1,50 @@
+clips: 179 animals, 10 birdset, 900 mixed
+  1: animal alone: 197 boxes, 0 with a bird's name, 197 "Bird sp."
+  2: animal alone, a bird scores 0.1: 331 boxes, 124 with a bird's name, 207 "Bird sp."
+  3: birdset, marked bird: 44 boxes, 42 with a bird's name, 2 "Bird sp."
+  4: birdset, not marked: 35 boxes, 21 with a bird's name, 14 "Bird sp."
+  5: mixed, animal: 593 boxes, 163 with a bird's name, 430 "Bird sp."
+  6: mixed, bird: 980 boxes, 790 with a bird's name, 190 "Bird sp."
+  7: mixed, neither: 418 boxes, 207 with a bird's name, 211 "Bird sp."
+
+"Bird sp." boxes hidden, by rule
+                                                      1      2      3      4      5      6      7
+  there are                                         197    207      2     14    430    190    211
+  any window over the box names an animal           140    116      0      6    324    110     98
+    and scores above its best bird                  140    115      0      6    324    109     98
+    and above every bird over the box               140    110      0      6    309    105     95
+    and every own window has one on top (THE APP)    138    103      0      6    316    102     96
+      and by 1.5 times each                         137     99      0      5    303     98     90
+      and by 3 times each                           137     89      0      3    274     89     76
+      and heard in part of the box                  105     76      0      5    235     75     53
+      and in 25% of it                               79     62      0      5    150     36     43
+      and in the animal's band                      111     80      0      5    248     72     70
+      and with 25% of its frequencies                94     74      0      3    222     59     63
+      and with 50% of its frequencies                67     55      0      1    167     37     53
+  one of its own windows does                       132    100      0      6    297    101     91
+  one does, and scores above its best bird          132    100      0      6    297    100     91
+    by 2 times                                      132     94      0      6    285     94     81
+    by 4 times                                      132     84      0      4    245     80     68
+  one does, and no bird from 0.05                   115     60      0      1    163     54     47
+  all its own windows do                            124     96      0      6    275     91     91
+    and score above its best bird                   124     96      0      6    275     91     91
+  heard in part of the box                          100     75      0      5    235     77     51
+    in 25% of it                                     63     57      0      4    124     32     26
+    in 50% of it                                     21     12      0      1     46      3      8
+    in 50%, and above its best bird                  21     12      0      1     46      3      8
+  above its best bird, and in the animal's band     106     81      0      5    237     72     67
+    with 25% of its frequencies                      91     74      0      3    213     59     62
+    with 50% of its frequencies                      65     55      0      1    165     37     52
+  above its best bird, and not in another band      108     83      0      5    245     74     72
+  one does, from a score of 0.5                      97     71      0      5    199     64     43
+
+The app's rule (is_other_animal) in the mixtures, by the animal's level, its
+group and the bird: boxes, "Bird sp.", hidden
+  -10 dB                            animal   96   68   48  bird  399   68   22
+  frogs                             animal  243  166  145  bird  275   53   31
+  a bird it is sure of              animal  198   85   63  bird  773   51   28
+  +0 dB                             animal  206  150  104  bird  326   59   33
+  a bird the model is unsure of     animal  395  345  253  bird  207  139   74
+  +10 dB                            animal  291  212  164  bird  255   63   47
+  insects                           animal  205  155   86  bird  596  104   60
+  mammals                           animal  145  109   85  bird  109   33   11

@@ -290,6 +290,42 @@ test.describe("timeline arrangement", () => {
     expect(errors).toEqual([]);
   });
 
+  test("the tiles of a file that starts inside the view are drawn on whole pixels", async ({ page }) => {
+    // At a part of a pixel, WebKit and Firefox draw a dark line between two
+    // tiles. Chrome does not, so the test looks at the places of the tiles.
+    await page.addInitScript(() => {
+      const places = new Set<number>();
+      (window as unknown as { __places: Set<number> }).__places = places;
+      const proto = CanvasRenderingContext2D.prototype as unknown as { drawImage: (...a: unknown[]) => void };
+      const draw = proto.drawImage;
+      proto.drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
+        // Until its tiles are ready, a file has one small picture in their
+        // place, 128 rows high. It starts where the file does, also at a part
+        // of a pixel.
+        const isTile = a[4] !== 128;
+        if (a.length === 9 && isTile && this.canvas.matches(".main-view .chart-stage canvas")) {
+          places.add(this.getTransform().e + (a[5] as number));
+        }
+        draw.apply(this, a);
+      };
+    });
+    await openTimeline(page, SAME_DATE);
+    await expectTones(page, 6.5, 96_000, [{ at: 3.5, hz: 40_000 }]);
+    const canvas = page.locator(".spectrogram-container .chart-stage canvas").first();
+    const box = (await canvas.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.evaluate(() => (window as unknown as { __places: Set<number> }).__places.clear());
+    await page.keyboard.down("Control");
+    for (let i = 0; i < 5; i++) {
+      await page.mouse.wheel(0, -20);
+      await page.waitForTimeout(100);
+    }
+    await page.keyboard.up("Control");
+    const places = await page.evaluate(() => [...(window as unknown as { __places: Set<number> }).__places]);
+    expect(places.length).toBeGreaterThan(5);
+    expect(places.filter((x) => !Number.isInteger(x))).toEqual([]);
+  });
+
   test("a saved project opens its timeline with the same arrangement after a reload", async ({
     page,
   }) => {

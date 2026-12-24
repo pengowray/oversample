@@ -201,6 +201,7 @@ pub fn Toolbar() -> impl IntoView {
             cc_tooltip: None, // toolbar renders CC separately
             heterodyne_tooltip: file_badges::heterodyne_tooltip(f),
             corrected_rate: file_badges::corrected_rate_badge(f),
+            is_synth: f.site().is_some_and(|s| s.is_synth()),
             file_index: idx,
         })
     });

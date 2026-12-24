@@ -49,7 +49,7 @@ use leptos::task::spawn_local;
 const MB: f64 = 1_000_000.0;
 
 /// `67 MB`, or `0.1 MB` for a small file.
-pub(super) fn mb(bytes: u64) -> String {
+pub(crate) fn mb(bytes: u64) -> String {
     let m = bytes as f64 / MB;
     if m >= 10.0 {
         format!("{m:.0}\u{a0}MB")

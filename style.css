@@ -913,8 +913,7 @@ details.da-row > summary:focus-visible {
     color: #999;
 }
 
-.stereo-corr-head,
-.stereo-corr-scale {
+.stereo-corr-head {
     display: flex;
     justify-content: space-between;
 }
@@ -929,31 +928,45 @@ details.da-row > summary:focus-visible {
     font-style: italic;
 }
 
+/* An upright line with +1 at the top. The labels are 16px high, so the line
+   ends 8px inside the box, at the middle of the first and the last label. */
+.stereo-corr-scale {
+    display: flex;
+    gap: 10px;
+    height: 60px;
+    margin-top: 6px;
+}
+
 .stereo-corr-track {
     position: relative;
-    height: 6px;
-    margin: 5px 0 3px;
+    flex: none;
+    width: 6px;
+    margin: 8px 0 8px 4px;
     background: #2a2a2a;
     border-radius: 3px;
 }
 
-.stereo-corr-zero {
-    position: absolute;
-    left: 50%;
-    top: -2px;
-    bottom: -2px;
-    width: 1px;
-    background: #555;
-}
-
 .stereo-corr-marker {
     position: absolute;
-    top: -3px;
-    width: 4px;
-    height: 12px;
-    margin-left: -2px;
+    left: -4px;
+    width: 14px;
+    height: 4px;
+    margin-top: -2px;
     border-radius: 2px;
     background: #2fb4e9;
+}
+
+.stereo-corr-labels {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    line-height: 16px;
+}
+
+.stereo-corr-labels span {
+    display: inline-block;
+    width: 22px;
+    font-variant-numeric: tabular-nums;
 }
 
 /* Voice tab. */
@@ -7182,20 +7195,22 @@ a.open-link-btn {
    ("192kHz · 24 bit · 0.9s"). The dot ends the fact before it, so when a row
    wraps between two facts, the dot stays at the end of the upper line and no
    line starts with one. Every sample rate and bit depth has a fact after it,
-   since the duration is always shown. There is no dot before the sequence
+   since the duration is always shown. The duration has one only before "Synth"
+   (a file row of a synthesizer's sound). There is no dot before the sequence
    and track labels ("#59 [3]"), which have their own marks: a dot there made
    a 192 kHz row wrap at the default sidebar width. The second content line
    gives the dot empty alternative text, so screen readers skip it; a browser
    without that syntax uses the first line. 6px matches the heading's gap
    between badges, so the dot is centred; file rows use less (.file-item-info). */
 .badge-sample-rate::after,
-.badge-bit-depth::after {
+.badge-bit-depth::after,
+.badge-duration.dot-after::after {
     content: "\00B7";
     content: "\00B7" / "";
     margin-left: 6px;
     opacity: 0.6;
 }
-.file-item-info :is(.badge-sample-rate, .badge-bit-depth)::after {
+.file-item-info :is(.badge-sample-rate, .badge-bit-depth, .badge-duration)::after {
     margin-left: 3px;
 }
 
@@ -9731,10 +9746,37 @@ button.toolbar-settings-btn {
     gap: 8px;
 }
 
+.find-search-row {
+    display: flex;
+    gap: 8px;
+}
+
 .find-search {
-    width: 100%;
+    flex: 1 1 0;
+    min-width: 0;
     font-size: 14px;
     padding: 7px 10px;
+}
+
+/* Random species (beside the search box) and Random recording (in a list's heading).
+   The spinner has the icon's size, so a busy button keeps its width. */
+.find-random {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-shrink: 0;
+    min-height: 24px;
+}
+
+.find-random .icon {
+    width: 14px;
+    height: 14px;
+}
+
+.find-random .find-spinner {
+    width: 14px;
+    height: 14px;
 }
 
 /* Save search sits beside the menus, which wrap among themselves, so at desktop
@@ -10270,8 +10312,56 @@ button.find-fav-toggle:hover {
 }
 
 .find-detail-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
     padding: 10px 16px 8px;
     border-bottom: 1px solid #333;
+}
+
+.find-detail-head > * {
+    grid-column: 1 / -1;
+}
+
+/* Random recording is at the right of the name, which wraps beside it. The margin keeps
+   the heading's line as high as it is without the button. */
+.find-detail-head > h3 {
+    grid-column: 1;
+}
+
+.find-detail-head > .find-random-rec {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
+    margin: -2px 0;
+}
+
+/* What the random buttons chose, with "Random pick" over it: the first row of the
+   recordings table (.find-random-pick) and of the species list (.find-random-species),
+   a row like the others. The tint is a blue-green, because the purple greys mark the
+   row under the pointer and the selected one. */
+.find-random-pick, .find-random-species {
+    border-bottom: 1px solid #333;
+    background: #1a2e3a;
+}
+
+.find-random-head {
+    padding: 6px 16px 0;
+    color: #a0a0a0;
+    font-size: 11px;
+}
+
+.find-random-pick .find-rec-row, .find-random-species .find-species-row {
+    border-bottom: none;
+}
+
+/* The row under it is selected, in its own colour from edge to edge. */
+.find-random-species .find-random-head {
+    padding-bottom: 5px;
+}
+
+.find-random-pick .find-rec-row:hover {
+    background: #1e3442;
 }
 
 .find-detail-head h3 {
@@ -10645,14 +10735,73 @@ button.find-fav-toggle:hover {
     color: #f0a0a0;
 }
 
-/* "Hide from search" shows on the row under the pointer or holding keyboard focus,
-   and on every row where there is no pointer to hover with (touch screens). */
+/* "Hide from search" and the vote are together at the right end of the line. */
+.find-row-admin {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.find-row-admin .find-admin-btn {
+    margin-left: 0;
+}
+
+/* An admin's vote: up, the number, down. The number's width fits "+6" and "−6", so the
+   buttons keep their place when it changes. */
+.find-votes {
+    display: inline-flex;
+    align-items: center;
+}
+
+.find-vote {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: #a0a0a0;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.find-vote:hover:not(.disabled) {
+    color: #e8e8e8;
+    background: #3a3a5a;
+}
+
+.find-vote.disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.find-vote-n {
+    min-width: 20px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.find-votes.voted .find-vote-n {
+    color: #e8e8e8;
+    font-weight: 600;
+}
+
+/* "Hide from search" and a vote of 0 show on the row under the pointer or holding
+   keyboard focus, and on every row where there is no pointer to hover with (touch
+   screens). A vote other than 0 always shows. */
 @media (hover: hover) {
-    .find-rec-row .find-admin-hide {
+    .find-rec-row .find-admin-hide,
+    .find-rec-row .find-votes:not(.voted) {
         opacity: 0;
     }
     .find-rec-row:hover .find-admin-hide,
+    .find-rec-row:hover .find-votes,
     .find-rec-row:focus-within .find-admin-hide,
+    .find-rec-row:focus-within .find-votes,
     .find-rec-row .find-admin-hide[aria-busy="true"] {
         opacity: 1;
     }
@@ -10722,6 +10871,7 @@ button.find-fav-toggle:hover {
 /* Admins only: "Show hidden recordings (2)" under a species' heading. */
 .find-show-hidden {
     display: inline-flex;
+    justify-self: start;
     align-items: center;
     gap: 6px;
     min-height: 24px;
@@ -10754,17 +10904,17 @@ button.find-fav-toggle:hover {
     font-variant-numeric: tabular-nums;
 }
 
-/* Load is the row's main action: the app's primary button colours
+/* Load is a recording's main action: the app's primary button colours
    (.add-files-btn.primary-btn, also the map's "Use this location"). The fill is
    dark enough that a column of them does not crowd the table; preview, sort
-   headings and stars stay grey. */
-.find-rec-load {
+   headings, stars and Load on a synthesizer's line (.secondary) stay grey. */
+.find-rec-load:not(.secondary) {
     background: #2b3a6a;
     border-color: #3d4f8a;
     color: #e6ecff;
 }
 
-.find-rec-load:hover:not(:disabled) {
+.find-rec-load:not(.secondary):hover:not(:disabled) {
     background: #354a85;
     border-color: #4a5fa0;
     color: #fff;
@@ -14352,21 +14502,21 @@ body.hfr-nudge-on .hfr-switch {
 .map-key.cd-swatch-pc {
     border: 1px solid #888;
 }
-/* Rows of animal calls: an outline in the animal boxes' lime
-   (ANIMAL_STROKE in canvas/box_class.rs), as each box is drawn. */
-.map-key.cd-swatch-box {
-    background: transparent;
-    border: 1.5px solid rgb(180, 240, 60);
-}
-/* Matches below the minimum confidence: a grey outline. */
-.map-key.cd-swatch-low {
-    background: transparent;
-    border: 1.5px solid #888;
-}
-/* Rows of noise: dashed grey, as noise boxes are drawn (NOISE_STROKE). */
+/* A box as the spectrogram draws it, wider than high: a square looks like a
+   checkbox. Animals' boxes are lime (ANIMAL_STROKE in canvas/box_class.rs). */
+.map-key.cd-swatch-box,
 .map-key.cd-swatch-noise {
-    background: transparent;
+    width: 16px;
+    border: 1.5px solid rgb(180, 240, 60);
+    border-radius: 0;
+}
+/* Noise boxes are dashed grey (NOISE_STROKE). */
+.map-key.cd-swatch-noise {
     border: 1.5px dashed rgb(190, 190, 190);
+}
+.cd-group-row .cd-swatch {
+    display: inline-block;
+    margin-left: 6px;
 }
 /* The combined scan's group headings in its list (Birds, Bats, Noise):
    the section heading's small capitals, inside the table so the columns
@@ -15300,7 +15450,7 @@ body.hfr-nudge-on .hfr-switch {
     white-space: nowrap;
     color: #999;
 }
-/* So the time fits beside Freeze. */
+/* So the time fits beside Lock. */
 .pip-name-short,
 .pip-style-list {
     display: none;
@@ -15320,7 +15470,7 @@ body.hfr-nudge-on .hfr-switch {
     display: flex;
     gap: 6px;
 }
-@container (max-width: 445px) {
+@container (max-width: 525px) {
     .pip-styles {
         display: none;
     }
@@ -15337,6 +15487,62 @@ body.hfr-nudge-on .hfr-switch {
         text-overflow: ellipsis;
     }
 }
+/* The Show menu of Line drawing: a switch for each part of the drawing. */
+.line-parts {
+    flex: none;
+}
+.line-parts-button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-variant-numeric: tabular-nums;
+}
+.line-parts-count {
+    color: #6da;
+}
+/* The styles are in the menu here (`NARROW` in drawing_parts.rs). */
+@container (max-width: 235px) {
+    .pip-toggle.pip-style-list {
+        display: none;
+    }
+}
+@container (max-width: 180px) {
+    .line-parts-count {
+        display: none;
+    }
+}
+.line-parts-menu {
+    width: min(300px, calc(100vw - 16px));
+}
+.line-part .overlay-row-switch {
+    justify-content: flex-start;
+}
+.line-part .overlay-row-text {
+    flex: 1;
+}
+.line-part-mark {
+    flex: none;
+    width: 26px;
+    height: 16px;
+}
+.line-part:not(.on) .line-part-mark {
+    opacity: 0.4;
+}
+.line-parts-all,
+.line-parts-styles .layer-panel-opt:not(.sel) {
+    color: #ccc;
+}
+.line-part-colour {
+    margin-right: 8px;
+    white-space: nowrap;
+}
+.line-part-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: 50%;
+}
 /* Clear of the corner's grip. */
 .pip-box.grip-top.grip-left .pip-head {
     padding-left: 15px;
@@ -15347,7 +15553,7 @@ body.hfr-nudge-on .hfr-switch {
 .pip-box.grip-left:not(.grip-top) .pip-text {
     padding-left: 9px;
 }
-/* Freeze and Overlay. The app's grey box button; green while on, like a
+/* Lock and Overlay. The app's grey box button; green while on, like a
    switch. */
 .pip-toggle {
     flex: none;
@@ -15409,6 +15615,22 @@ body.hfr-nudge-on .hfr-switch {
     width: 100%;
     height: 100%;
     cursor: crosshair;
+}
+/* On the line of the pulse box's ms bar: 16 px high, or in a low picture
+   inside it. */
+.pip-toggle.pip-auto-scale,
+.pip-box.compact .pip-toggle.pip-auto-scale {
+    position: absolute;
+    left: 28px;
+    bottom: -3px;
+    height: 18px;
+    padding: 0 6px;
+    line-height: 16px;
+}
+.pip-box .pip-toggle.pip-auto-scale.right {
+    left: auto;
+    right: 2px;
+    bottom: 1px;
 }
 .pip-empty {
     position: absolute;
@@ -15587,10 +15809,15 @@ body.hfr-nudge-on .hfr-switch {
     line-height: 13px;
 }
 /* Two lines always, so the picture's height does not change with the text.
-   The power spectrum's text stays the same length. */
-.pip-box.compact:not([data-pip="spectrum"]) .pip-text {
+   The pulse box has only the typical call's name, on one line. */
+.pip-box.compact:not([data-pip="pulse"]) .pip-text {
     height: 26px;
     overflow: hidden;
+}
+.pip-box.compact .pip-typical-name {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 /* The map's own text (its download, for one) takes the whole box. */
 .pip-box.compact .pip-body:has(.pip-map > .pip-empty, .pip-drawing > .pip-empty) .pip-text {
@@ -15621,10 +15848,10 @@ body.hfr-nudge-on .hfr-switch {
 }
 @container (max-width: 235px) {
     /* The Bat book's button has the species. */
-    .pip-box.compact .pip-typical {
+    .pip-box.compact .pip-text:has(> .pip-typical) {
         display: none;
     }
-    /* No room for the time beside Overlay and Freeze. The outline on the
+    /* No room for the time beside Overlay and Lock. The outline on the
        spectrogram shows where the pulse is. */
     .pip-box.compact .pip-head:has(.pip-toggle + .pip-toggle) .pip-detail {
         visibility: hidden;
@@ -15677,6 +15904,10 @@ svg.pip-pulse-mark-3d {
 .pip-drawing-host {
     position: absolute;
     inset: 0;
+}
+/* The text is in place of the map. */
+.pip-map:has(> .pip-empty) .pip-map-host {
+    visibility: hidden;
 }
 /* The text is in place of the drawing. */
 .pip-drawing:has(> .pip-empty) .pip-drawing-host {

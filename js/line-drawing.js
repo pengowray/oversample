@@ -17,8 +17,9 @@
 //                                                   what the model's earlier layers have of
 //                                                   the 1/3 s number m: STROKE numbers for each
 //                                                   stroke, and TEX for each half
-//   oversampleLineDrawing.frame(el, t, style)       draw the moment t, in seconds
-//   oversampleLineDrawing.picture(el, t, style, scale)
+//   oversampleLineDrawing.frame(el, t, style, off)  draw the moment t, in seconds, without
+//                                                   the parts named in `off` (`shows`)
+//   oversampleLineDrawing.picture(el, t, style, scale, off)
 //                                                   the canvas with the moment t, for a video
 //   oversampleLineDrawing.dispose(el)
 // Every drawing is a function of t, so a moment looks the same however the
@@ -51,7 +52,7 @@
   // wave: how much of the sound's own waveform shows; copies: copies around the middle in Scope.
   // f: the height at u along strand s. D is `detail`, and z the region's two traits, -1 to 1.
   // After them: how far out the moment is towards each of the marks' kinds of sound.
-  const { MARKS, SHAPES } = window.oversampleLineMarks;
+  const { MARKS, SHAPES } = window.oversampleLineMarks, PARTICLE = window.oversampleLineParticles;
   const N = 10, MOVES = N + 2 * N, FAR = MOVES + 2, VALUES = FAR + MARKS.length;
   const REGIONS = [
     { id: "insects", colour: "#b4e33d", width: 1.3, strands: 2, dots: 0, wave: 0.35, copies: 5,
@@ -227,6 +228,7 @@
       this.P = new Float32Array(FFT / 2);
       this.kept = new Map(); // levels, by GRID_S
       this.part = new Map(); // the same with sound missing, until more comes
+      this.rounds = new Map(); // `roundAt`, by frame
       this.to = Infinity; // `at` gives no sound from here on
       this.scale = null; // the levels in use: see `use`
     }
@@ -330,6 +332,15 @@
       let v = 0, w = 0;
       for (let a = 0; a < 25 && this.done[(k - a) % FRAMES] === k - a; a++) { const j = (k - a) % FRAMES, q = (this.loud(j) ** 2 + 0.003) * 0.78 ** a; v += q * this.peak[j]; w += q; }
       return w ? v / w : 0.5;
+    }
+    // How well the sound of frame k repeats (js/line-particles.js), kept once all of
+    // that sound is there.
+    roundAt(k) {
+      const old = this.rounds.get(k); if (old !== undefined) return old;
+      const mid = (k + 0.5) * STEP, from = Math.round(mid * this.rate) - PARTICLE.WINDOW / 2, half = PARTICLE.WINDOW / 2 / this.rate;
+      const x = PARTICLE.roundness((i) => this.at(from + i), this.rate);
+      if (this.has(mid - half, mid + half)) { this.rounds.set(k, x); if (this.rounds.size > 300) this.rounds.delete(this.rounds.keys().next().value); }
+      return x;
     }
     measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return this.done[k % FRAMES] === k; }
   }
@@ -540,6 +551,34 @@
     return D;
   }
 
+  // The slow beat in the loudness of the last 2 s, 2 to 8 a second: one call or
+  // syllable after another. -1 to 1 is where in the beat t is, against how
+  // regular and how deep it is: 0 without a beat.
+  const BEAT_N = 200, SOFT = 12;
+  function slowBeat(S, t) {
+    S.use(t);
+    // Every 10 ms, over the 120 ms around it: a trill is one sound, not many beats.
+    const x = t / STEP + SOFT / 2, last = Math.floor(x), f = x - last;
+    const at = (k) => { let v = 0; for (let i = 0; i < 5; i++) v += S.fineLoud(5 * k + i) / 5; return v; };
+    const raw = Float32Array.from({ length: BEAT_N + SOFT + 1 }, (_, i) => at(last - BEAT_N - SOFT + i)), e = new Float32Array(BEAT_N);
+    for (let i = 0; i < BEAT_N; i++) for (let j = 0; j < SOFT; j++) e[i] += (lerp(raw[i + j], raw[i + j + 1], f) * (1 - Math.cos((TAU * (j + 0.5)) / SOFT))) / SOFT;
+    let mean = 0, near = 0; for (let i = 0; i < BEAT_N; i++) { mean += e[i] / BEAT_N; if (i >= BEAT_N - 50) near += e[i] / 50; }
+    const here = e[BEAT_N - 1] - near; let own = 1e-6;
+    for (let i = 0; i < BEAT_N; i++) { e[i] -= mean; own += e[i] * e[i]; }
+    // How far the autocorrelation comes up again after its lowest place, 120 to
+    // 500 ms on: 2 for an even beat, 0.8 for sounds at uneven distances.
+    let least = 1, again = 0;
+    for (let l = 1; l <= 50; l++) {
+      let c = 0; for (let i = l; i < BEAT_N; i++) c += e[i] * e[i - l];
+      c /= own * (1 - l / BEAT_N); least = Math.min(least, c); if (l >= 12) again = Math.max(again, c - least);
+    }
+    // Beats faster than 9 a second: how fast the loudness turns. The autocorrelation
+    // comes up again at two of them, too.
+    let turn = 0; for (let i = 1; i < BEAT_N; i++) turn += (e[i] - e[i - 1]) ** 2;
+    const size = Math.sqrt(own / BEAT_N), hz = Math.sqrt(turn / own) / (TAU * STEP);
+    return smooth(clamp((again - 0.7) / 0.5)) * smooth(clamp((9.5 - hz) / 1.2)) * clamp((size - 0.03) / 0.09) * clamp(here / (1.5 * size), -1, 1);
+  }
+
   // ---- the model's earlier layers -----------------------------------------
   // For each moment: its strokes, 5 numbers each (time from its start and place on the
   // frequency axis of both ends, how sure), a click being one that takes no time;
@@ -548,6 +587,8 @@
   const TEX_BANDS = 12, TEX = TEX_BANDS * 4, [STACK, PULSES, NOISE, START] = [0, 1, 2, 3], STROKE = 5;
   const halfOf = (v, i) => { const l = v.layers.get(i >> 1); return l && l.tex.subarray((i & 1) * TEX, ((i & 1) + 1) * TEX); };
   // The textures at t, as a function of the kind and the place on the axis, 0 to 1.
+  // `texturesDrawn` is what the drawings have of them.
+  const texturesDrawn = (v, t) => (shows(v, 'textures') ? texturesAt(v, t) : () => 0);
   function texturesAt(v, t) {
     const k = t * 6 - 0.5, i = Math.floor(k), a = halfOf(v, i), b = halfOf(v, i + 1), one = a && b ? null : a || b;
     if (!a && !b) return () => 0;
@@ -604,18 +645,27 @@
   }
   // By direction. Under an octave in a second is level.
   const STROKES = { up: [255, 179, 71], down: [92, 200, 255], level: [236, 236, 240], click: [255, 107, 139] };
-  const strokeColour = (s) => STROKES[s.click ? 'click' : s.rise > 0.14 ? 'up' : s.rise < -0.14 ? 'down' : 'level'];
+  const strokeKind = (s) => (s.click ? 'click' : s.rise > 0.14 ? 'up' : s.rise < -0.14 ? 'down' : 'level');
   // Mixed with the ground, not see-through: joined strokes lie over each other.
   const onGround = (rgb, a) => css(rgb.map((c) => lerp(16, c, clamp(a))), 1);
+
+  // The parts of the drawings that the box's Show menu turns off (`LinePart` in
+  // src/pip/mod.rs), by its names for them.
+  const shows = (v, part) => !v.off.has(part);
 
   // ---- the readings -----------------------------------------------------
   // Not read yet, or no sound: a plain grey line.
   const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, split: [0, 0], rain: { much: 0 }, marks: [], light: [139, 144, 158], f: () => 0 };
 
-  // The style at t, between the readings at the middles of the two nearest
+  // The style at t, without the parts that are off.
+  function styleAt(v, t) {
+    const st = readingAt(v, t); if (!st || !v.off.size) return st;
+    return { ...st, marks: shows(v, 'shapes') ? st.marks : [], split: shows(v, 'split') ? st.split : [0, 0], rain: shows(v, 'rain') ? st.rain : PLAIN.rain };
+  }
+  // Between the readings at the middles of the two nearest
   // moments. `null` when neither is there, nor one of the `late` moments
   // before them.
-  function styleAt(v, t) {
+  function readingAt(v, t) {
     const k = t * 3 - 0.5, i = Math.floor(k), a = v.shares.get(i), b = v.shares.get(i + 1);
     if (a && b) {
       const f = smooth(k - i), p = heard(a), q = heard(b);
@@ -679,6 +729,108 @@
   // middle, or twice and fainter, `x`, `y` to either side of it.
   const twice = ([x, y], one) => { if (Math.hypot(x, y) < 0.01) one(0, 0, 1); else for (const k of [-1, 1]) one(k * x, k * y, lerp(1, 0.75, clamp(8 * Math.hypot(x, y)))); };
 
+  // ---- particles --------------------------------------------------------
+  // Small shapes that come off the strokes, each from a peak of the spectrum in
+  // one frame of a stroke. js/line-particles.js has the shapes. They go with the
+  // line that they came from and fade LASTS after their frequency stops sounding:
+  // they support the drawing's own movement.
+  //   kind, way     the stroke: rising, falling, level or click
+  //   speed         how suddenly the sound comes up at that frequency
+  //   aside         how far the peak is from the stroke: a clean note has a thin
+  //                 trail, a noisy one a wide cloud
+  const LASTS = 0.5, OLDEST = 1.4, GROUP_S = 0.1;
+  // The particles that start in the 0.1 s number c, up to t. Everything about them
+  // is measured against the levels of their own time, so it does not depend on t.
+  function born(v, c, t) {
+    const S = v.sound, end = (c + 1) * GROUP_S - 0.001, old = v.kept.get(`p${c}`); if (old) return old.list;
+    const list = [], first = Math.round((c * GROUP_S) / STEP), last = Math.min(first + GROUP_S / STEP - 1, Math.floor(t / STEP)), at = new Map();
+    const ok = (k) => k >= 0 && S.done[k % FRAMES] === k, db = (k, b) => S.spec[(k % FRAMES) * BINS + b];
+    // In digital silence the drawing is a plain line.
+    const silent = (k) => { const r = v.shares.get(Math.floor(3 * k * STEP)); return r && !heard(r); };
+    // What all particles of frame k have.
+    const frameAt = (k) => {
+      let f = at.get(k); if (f) return f;
+      const fine = Math.round((k * STEP) / FINE) - PARTICLE.BEAT + 1;
+      let partials = 0; for (let b = 2; b < BINS - 2; b++) if (S.level(k, b) > 0.4 && db(k, b) >= db(k, b - 1) && db(k, b) > db(k, b + 1) && S.level(k, b) > Math.min(S.level(k, b - 2), S.level(k, b + 2)) + 0.04) partials++;
+      const beat = PARTICLE.beat((i) => S.fineLoud(fine + i));
+      f = { T: texturesAt(v, k * STEP), round: S.roundAt(k), beat, loud: S.loud(k % FRAMES), wide: S.wide[k % FRAMES],
+        partials: clamp(Math.round(partials / 3), 2, 3), bars: beat.depth > 0.1 ? clamp(Math.round(beat.hz / 12), 2, 5) : 3 };
+      at.set(k, f); return f;
+    };
+    for (const s of strokesIn(v, c * GROUP_S - 0.4, (c + 1) * GROUP_S + 0.05)) {
+      const k0 = Math.ceil(s.a / STEP), k1 = Math.max(k0, Math.floor(s.b / STEP));
+      for (let k = k0; k <= Math.min(k1, last); k += s.click ? 1 : 3) {
+        if (k < first || !ok(k) || silent(k)) continue;
+        S.use(k * STEP);
+        const on = s.click ? s.at : lerp(s.p, s.q, clamp((k * STEP - s.a) / (s.b - s.a))), mid = Math.round(on * BINS), reach = s.click ? Math.abs(s.q - s.p) / 2 * BINS : 20, tops = [];
+        for (let b = Math.max(1, Math.ceil(mid - reach)); b <= Math.min(BINS - 2, mid + reach); b++) if (S.level(k, b) > (s.click ? 0.2 : 0.33) && db(k, b) >= db(k, b - 1) && db(k, b) > db(k, b + 1)) tops.push(b);
+        // The 3 loudest, so that a dense sound has no more than a clear one. A click has all.
+        tops.sort((a, b) => db(k, b) - db(k, a) || a - b); if (!s.click) tops.length = Math.min(3, tops.length);
+        for (const [rank, b] of tops.entries()) {
+          const q = b / BINS, { T, ...f } = frameAt(k), level = S.level(k, b);
+          list.push({ ...f, k, b, rank, born: k * STEP, at: q, off: q - on, level, click: s.click, kind: strokeKind(s), way: s.click ? 0 : Math.sign(s.rise) * Math.sqrt(clamp(Math.abs(s.rise) / 1.5)),
+            sudden: ok(k - 3) ? clamp(2.5 * (level - S.level(k - 3, b))) : 0, shape: PARTICLE.shapeOf({ stack: T(STACK, q), pulses: T(PULSES, q), noise: T(NOISE, q), start: T(START, q) }, f.round, s.click) });
+        }
+      }
+    }
+    S.use(t);
+    if (t >= end) keep(v, `p${c}`, end, { list });
+    return list;
+  }
+  // Those there are at t, with their `age` and how much of each is left (`fade`).
+  function particlesAt(v, t, lasts = LASTS) {
+    // `both` asks twice for one picture.
+    const same = v.there; if (same && same.t === t && same.lasts === lasts && same.picture === v.picture) return same.out;
+    const S = v.sound, now = Math.floor(t / STEP), out = [];
+    for (let c = Math.max(0, Math.floor((t - OLDEST) / GROUP_S)); c * GROUP_S <= t; c++) for (const m of born(v, c, t)) {
+      const age = t - m.born; if (age < 0) continue;
+      // How long its frequency goes on sounding, no more than 12 dB weaker.
+      const db = (k) => { const j = (k % FRAMES) * BINS + m.b; return S.done[k % FRAMES] === k ? Math.max(S.spec[j - 1], S.spec[j], S.spec[j + 1]) : -Infinity; };
+      let held = 0; for (let k = m.k + 2, least = db(m.k) - 12; k <= now && k < m.k + 60 && db(k) > least; k += 2) held += 2 * STEP;
+      const fade = clamp(1 - (age - held) / lasts) ** 0.8 * clamp((OLDEST - age) * 5);
+      if (fade > 0) out.push({ ...m, age, fade });
+    }
+    v.there = { t, lasts, picture: v.picture, out };
+    return out;
+  }
+  // How far one has gone: fast at first, then slowly on.
+  const gone = (age, tau) => 1 - Math.exp(-age / tau) + 0.3 * age;
+  // `place` gives the x and y of one at an age. The tail goes back to where it was
+  // TAIL_S before, so that a still picture shows which way it goes.
+  const TAIL_S = 0.09, CROWD = 80;
+  function drawParticles(g, v, list, place, z, big, strong) {
+    if (!shows(v, 'particles')) return;
+    const sets = new Map();
+    // A small box has only the loudest of each 10 ms, large enough for their shapes
+    // to be seen.
+    if (z < 0.7) list = list.filter((m) => m.rank < (m.click ? 3 : 1));
+    z = Math.max(z, 0.8);
+    for (const m of list) {
+      const a = Math.ceil(5 * clamp(m.fade * (0.35 + 0.65 * m.level))) / 5, fill = PARTICLE.FILLED.has(m.shape), key = `${m.kind}|${a}|${fill}`;
+      if (!sets.has(key)) sets.set(key, { colour: STROKES[m.kind], a, fill, shapes: new Path2D(), tails: new Path2D() });
+      const set = sets.get(key), r = z * big * (1.3 + 3.2 * m.level * m.level) * lerp(1.45, 0.8, m.at);
+      const [x, y] = place(m, m.age), [x0, y0] = place(m, Math.max(0, m.age - TAIL_S)), dx = x - x0, dy = y - y0, d = Math.hypot(dx, dy) || 1;
+      // The shiver is across the way it goes.
+      const shake = (1.6 * r * m.beat.depth * Math.sin((TAU * m.beat.hz * m.age) / 6)) / d, sx = -dy * shake, sy = dx * shake;
+      PARTICLE.SHAPES[m.shape](set.shapes, x + sx, y + sy, r, m);
+      if (d > 1.6 * r) { const f = 1 - (1.5 * r) / d; set.tails.moveTo(x0 + sx, y0 + sy); set.tails.lineTo(x0 + sx + dx * f, y0 + sy + dy * f); }
+    }
+    // Many at a time are each fainter.
+    strong *= clamp(Math.sqrt(CROWD / Math.max(1, list.length)), 0.5, 1);
+    g.save(); g.setLineDash([]); g.lineCap = 'round';
+    for (const { colour, a, fill, shapes, tails } of sets.values()) {
+      g.strokeStyle = css(colour, 0.4 * a * strong); g.lineWidth = 0.9 * z * big; g.stroke(tails);
+      g.fillStyle = g.strokeStyle = css(colour, a * strong); g.lineWidth = 1.15 * z * Math.min(1, big);
+      if (fill) g.fill(shapes); else g.stroke(shapes);
+    }
+    g.restore();
+  }
+  // Where Rings and Traces are both drawn, each has its own particles: the ring,
+  // whose angle is the time, those of a time (clicks, starts, pulses), and the
+  // traces, along the frequencies, those of a pitch or a width (tones, harmonics,
+  // noise and the rest).
+  const ofATime = (m) => m.click || m.shape === 'start' || m.shape === 'pulses';
+
   // The dots of the drops, in three sizes. `place` gives a drop's x and y. A
   // dot is a line of no length with round ends, so it has its size in px.
   function dropPaths(st, D, place) {
@@ -740,7 +892,7 @@
   function texturesAround(v, t) {
     const S = v.sound, out = [0, 1, 2, 3].map(() => new Float32Array(SLOT_T));
     for (let i = 0; i < SLOT_T; i++) {
-      const at = t - frac(3 * t - i / SLOT_T) / 3, k = Math.max(0, Math.floor(at / STEP)), get = texturesAt(v, at); let sum = 1e-3;
+      const at = t - frac(3 * t - i / SLOT_T) / 3, k = Math.max(0, Math.floor(at / STEP)), get = texturesDrawn(v, at); let sum = 1e-3;
       for (let b = 0; b < TEX_BANDS; b++) {
         const q = (b + 0.5) / TEX_BANDS, w = S.done[k % FRAMES] === k ? S.level(k, Math.floor(q * BINS)) ** 2 : 0; sum += w;
         for (const o of [0, 1, 2, 3]) out[o][i] += w * get(o, q);
@@ -778,14 +930,19 @@
     return out;
   }
 
+  const SWELL = 0.1;
   // Rings: the newest third of a second in the middle, the 3 s before it
   // around it. A ring lies to the side by how far the reading has moved since.
-  // `at` is the middle and the size of the square it is in.
-  function rings(g, W, H, v, t, z, at = [W / 2, H / 2, Math.min(W, H)]) {
+  // `at` is the middle and the size of the square it is in, `shared` whether
+  // Traces are drawn too.
+  function rings(g, W, H, v, t, z, at = [W / 2, H / 2, Math.min(W, H)], shared = false) {
     // In a small box the newest ring is larger, and the older ones grow less, so
     // that the outermost has the same size.
     const [X, Y, least] = at, part = lerp(0.25, 0.165, clamp((least - 60) / 140)), grown = 0.404 / part - 1;
-    const R = least * part, m0 = Math.floor(t * 3), KEEP = 9, S = v.sound;
+    // A slow beat makes the whole figure larger and smaller: all rings at once,
+    // and what lies on them.
+    const S = v.sound, swell = shows(v, 'beats') ? slowBeat(S, t) : 0; S.use(t);
+    const R = least * part * (1 + SWELL * swell), m0 = Math.floor(t * 3), KEEP = shows(v, 'older') ? 9 : 0;
     const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => twice(st.split, (sx, sy, faint) => {
       g.save(); g.translate(X + (dx * 0.9 + sx) * R, Y - (dy * 0.9 + sy) * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
       paths.forEach((p, s) => { g.strokeStyle = css(st.rgb, faint * alpha * (s ? 0.75 : 1)); g.stroke(p); });
@@ -806,6 +963,19 @@
       ring(c.paths, c.st, R * (1 + grown * k ** 0.8), 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), moved(v, end, t), true, 0.45 * (1 - k) ** 3);
     }
     const a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
+    // The particles go out with their ring: rising ones ahead of it, falling ones
+    // behind it, level ones along it, clicks straight out. Where separate calls
+    // have two rings, those of the left half go with the left one.
+    const ringOf = new Map(), withRing = (m) => {
+      const i = Math.floor(3 * m.born), end = (i + 1) / 3 - 0.001; let o = ringOf.get(i); if (o) return o;
+      o = { shift: end < t ? moved(v, end, t) : [0, 0], split: ((end < t && styleAt(v, end)) || st).split }; ringOf.set(i, o); return o;
+    };
+    drawParticles(g, v, particlesAt(v, t).filter((m) => !shared || ofATime(m)), (m, age) => {
+      const { shift, split } = withRing(m), e = gone(age, 0.45), far = 0.5 + 0.5 * m.sudden, along = m.click ? 0 : 1 - Math.abs(m.way);
+      const q0 = TAU * frac(3 * m.born) + Math.PI / 2, q = q0 + TAU * 0.1 * e * along * far, side = Math.cos(q0) * split[0] - Math.sin(q0) * split[1] < 0 ? -1 : 1;
+      const out = R * (1 + grown * (age / 3) ** 0.8 + e * ((m.click ? 0.45 : 0.42 * m.way) * far + 0.8 * m.off));
+      return [X + (0.9 * shift[0] + side * split[0]) * R + Math.cos(q) * out, Y - (0.9 * shift[1] + side * split[1]) * R + Math.sin(q) * out];
+    }, z, 1.1, 0.75);
     g.globalCompositeOperation = 'lighter'; ring(paths, st, r, 0.1 + 0.14 * a.loud, st.width * 4 + 3, [0, 0], false); g.globalCompositeOperation = 'source-over';
     ring(paths, st, r, 1, st.width + 0.4, [0, 0], true, 1);
   }
@@ -823,14 +993,14 @@
   function traces(g, W, H, v, t, z, plain = false, at = [0, W, H * 0.92, H * 0.66, H * 0.22]) {
     const [left, across, front, far, tall] = at;
     const RATE = 9, S = v.sound, KEEP = Math.round(clamp(far / 6, 9, 27)), k0 = Math.floor(t * RATE), pad = Math.max(8, across * 0.05), step = far / KEEP;
-    for (let j = KEEP; j >= 0; j--) {
+    for (let j = shows(v, 'older') ? KEEP : 0; j >= 0; j--) {
       const k = k0 - j, live = j === 0, tk = live ? t : (k + 1) / RATE - 0.001, back = live ? 0 : (t - tk) * RATE;
       if (k < 0 || back > KEEP) continue;
       let c = live ? null : v.kept.get(`t${k}`);
       if (!c) {
         const st = live ? styleAt(v, t) || PLAIN : past(v, tk);
         if (!st || !S.measured(tk)) continue;
-        const D = details(v, tk, "frequency"), w = wave(S, tk), T = texturesAt(v, tk), row = Math.floor(tk / STEP), points = live ? 360 : 220, lines = [];
+        const D = details(v, tk, "frequency"), w = wave(S, tk), T = texturesDrawn(v, tk), row = Math.floor(tk / STEP), points = live ? 360 : 220, lines = [];
         // Pulses break the line, into shorter pieces the faster they are.
         const cuts = clamp(3 * D.throb.humps, 24, 90), over = [];
         for (let s = 0; s < (plain ? 1 : Math.min(st.strands, 4)); s++) {
@@ -880,13 +1050,19 @@
     // Over them the strokes, on the tops of the lines: each at its time and
     // frequency, as high as the lines are there and as far to the side.
     S.use(t);
-    const light = (styleAt(v, t) || PLAIN).light, list = strokesIn(v, t - KEEP / RATE, t).filter((s) => !s.click);
+    const light = (styleAt(v, t) || PLAIN).light, list = shows(v, 'notes') ? strokesIn(v, t - KEEP / RATE, t).filter((s) => !s.click) : [];
     for (const s of list) { s.high = 0.9 * lerp(0.35, 1, now(S, s.mid).loud) * s.level ** 1.6; s.aside = plain ? 0 : moved(v, s.mid, t)[0] * across * 0.07 * smooth(clamp((t - s.mid) * RATE)); }
     S.use(t);
     drawStrokes(g, list, (at, p, s) => {
       const back = clamp((t - at) * RATE, 0, KEEP), depth = back / KEEP;
       return [left + across / 2 + (across - 2 * pad) * (clamp(p) - 0.5) * (1 - 0.3 * depth) + s.aside, front - back * step - tall * (1 - 0.35 * depth) * s.high];
     }, (s) => { const age = clamp((t - s.mid) * RATE / KEEP); return { colour: css(light, (0.35 + 0.65 * s.sure) * (0.35 + 0.65 * s.level) * (1 - age) ** 1.1), width: 2.4 * (1 - 0.6 * age) * z }; });
+    // The particles go back with their line and up off it, at their own frequency:
+    // rising ones to the right, where the higher frequencies are, falling ones to the left.
+    drawParticles(g, v, particlesAt(v, t).filter((m) => !plain || !ofATime(m)), (m, age) => {
+      const back = clamp(age * RATE, 0, KEEP), depth = back / KEEP, e = gone(age, 0.6), u = m.at + e * (0.05 * m.way + 0.5 * m.off) - 0.5, aside = plain ? 0 : moved(v, m.born, t)[0] * across * 0.07 * smooth(clamp(back));
+      return [left + across / 2 + (across - 2 * pad) * u * (1 - 0.3 * depth) + aside, front - back * step - tall * (1 - 0.35 * depth) * (0.9 * lerp(0.35, 1, m.loud) * m.level ** 1.6 + e * (0.25 + 0.5 * m.sudden))];
+    }, z, 0.95, 0.75);
   }
 
   // Rings over Traces. The traces show the sound itself, as the model's first
@@ -897,11 +1073,11 @@
     if (W > 1.7 * H) {
       const side = Math.min(H, W * 0.42);
       traces(g, W, H, v, t, z, true, [side, W - side, H * 0.92, H * 0.66, H * 0.22]);
-      rings(g, W, H, v, t, z, [side / 2, H / 2, side]);
+      rings(g, W, H, v, t, z, [side / 2, H / 2, side], true);
       return;
     }
     const size = Math.min(W, H * 0.72);
-    rings(g, W, H, v, t, z, [W / 2, size * 0.47, size]);
+    rings(g, W, H, v, t, z, [W / 2, size * 0.47, size], true);
     traces(g, W, H, v, t, z, true, [0, W, H * 0.955, H * 0.36, H * 0.15]);
   }
 
@@ -913,7 +1089,7 @@
     const S = v.sound, SPAN = 3, pad = 8 * z, X = (at) => W - pad - ((t - at) / SPAN) * (W - 2 * pad), Y = (p) => H - pad - clamp(p) * (H - 2 * pad);
     const frame = (k) => S.done[((k % FRAMES) + FRAMES) % FRAMES] === k, seen = (at) => at > t - SPAN && at <= t, dot = 1.1 * z;
     for (let i = Math.floor((t - SPAN) * 6); i <= t * 6; i++) {
-      const h = halfOf(v, i), a = i / 6; if (!h || a < 0) continue;
+      const h = shows(v, 'textures') && halfOf(v, i), a = i / 6; if (!h || a < 0) continue;
       const st = past(v, Math.min(t, a + 1 / 12)) || PLAIN, age = clamp((t - a) / SPAN); S.use(t);
       const first = Math.ceil(a / STEP), last = Math.ceil((a + 1 / 6) / STEP), ticks = [];
       // A pulse: louder than the 10 ms on both sides.
@@ -936,10 +1112,15 @@
       }
     }
     S.use(t);
+    // A faint puff of particles close to the newest strokes.
+    drawParticles(g, v, particlesAt(v, t, 0.35).filter((m) => shows(v, m.kind) && (m.click || Math.abs(m.off) < 0.05)), (m, age) => {
+      const e = gone(age, 0.35), far = 0.45 + 0.55 * m.sudden;
+      return [X(m.born) + 0.02 * (1 - Math.abs(m.way)) * (W - 2 * pad) * e * far, Y(m.at) - (H - 2 * pad) * e * (0.1 * m.way * far + 0.6 * m.off)];
+    }, z, 0.6, 0.5);
     // The newest are the thickest, and louder ones thicker.
-    drawStrokes(g, strokesIn(v, t - SPAN, t), (at, p) => [clamp(X(at), pad, W - pad), Y(p)], (s) => {
+    drawStrokes(g, strokesIn(v, t - SPAN, t).filter((s) => shows(v, strokeKind(s))), (at, p) => [clamp(X(at), pad, W - pad), Y(p)], (s) => {
       const age = clamp((t - s.mid) / SPAN);
-      return { colour: onGround(strokeColour(s), (0.55 + 0.45 * s.sure) * (1 - 0.45 * age)), width: (s.click ? 1.4 : lerp(5.5, 3, age) * (0.55 + 0.45 * s.level)) * z };
+      return { colour: onGround(STROKES[strokeKind(s)], (0.55 + 0.45 * s.sure) * (1 - 0.45 * age)), width: (s.click ? 1.4 : lerp(5.5, 3, age) * (0.55 + 0.45 * s.level)) * z };
     });
   }
 
@@ -950,7 +1131,7 @@
   function scope(g, W, H, v, t, z) {
     const R = Math.min(W, H) * 0.33, KEEP = 9, GAP = 0.05, S = v.sound, k0 = Math.floor(t / GAP), points = 360;
     g.save(); g.translate(W / 2, H / 2); g.lineJoin = 'round';
-    for (let j = KEEP; j >= 0; j--) {
+    for (let j = shows(v, 'older') ? KEEP : 0; j >= 0; j--) {
       const k = k0 - j + 1, tk = j ? k * GAP : t; if (tk < 0) continue;
       let c = j ? v.kept.get(`s${k}`) : null;
       if (!c) {
@@ -985,6 +1166,14 @@
   // Drawn at most this often, so the spectrogram's own work keeps its share.
   const GAP_MS = 30;
 
+  const NONE = new Set();
+  // The drawing of `style` without the parts named in `off`.
+  function choose(v, style, off) {
+    if (style === v.style && off === v.offText) return;
+    Object.assign(v, { style, offText: off, off: new Set(off.split(' ').filter(Boolean)), there: null, dirty: true });
+    v.kept.clear();
+  }
+
   function start(el, key, rate, first = 0, late = 6) {
     let v = views.get(el);
     if (v && v.key === key) return;
@@ -996,7 +1185,7 @@
       views.set(el, v);
     }
     v.canvas.width = 0;
-    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), layers: new Map(), kept: new Map(), late, t: -1, style: '', drawnAt: 0, dirty: true });
+    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), layers: new Map(), kept: new Map(), late, t: -1, style: '', off: NONE, offText: '', drawnAt: 0, dirty: true });
   }
 
   function sound(el, piece, samples) {
@@ -1030,10 +1219,10 @@
     v.dirty = true;
   }
 
-  function frame(el, t, style) {
+  function frame(el, t, style, off = '') {
     const v = views.get(el);
     if (!v) return;
-    if (style !== v.style) { v.style = style; v.kept.clear(); v.dirty = true; }
+    choose(v, style, off);
     const dpr = Math.min(2, devicePixelRatio || 1), clock = performance.now();
     if (dpr !== v.dpr) { v.dpr = dpr; v.dirty = true; }
     if ((t === v.t && !v.dirty) || clock - v.drawnAt < GAP_MS) return;
@@ -1047,10 +1236,10 @@
 
   // The canvas with the picture at t, whatever is measured already and however
   // long it takes, with `scale` px for each px of the element. For a video.
-  function picture(el, t, style, scale) {
+  function picture(el, t, style, scale, off = '') {
     const v = views.get(el);
     if (!v || !el.clientWidth || !el.clientHeight) return null;
-    if (style !== v.style) { v.style = style; v.kept.clear(); }
+    choose(v, style, off);
     for (let i = 0; i < 20 && !v.sound.measure(t); i++);
     // Drawn by the CPU: every picture is read back for the video, and a browser
     // with software graphics needs a second for these lines.
@@ -1068,6 +1257,7 @@
     const g = c.getContext('2d', context);
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
+    v.picture = (v.picture || 0) + 1;
     DRAW[style](g, W, H, v, t, clamp(Math.min(W, H) / 420, 0.45, 1.2));
     for (const k of v.kept.keys()) { if (v.kept.size <= 100) break; v.kept.delete(k); }
   }

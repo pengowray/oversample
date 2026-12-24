@@ -60,6 +60,18 @@ pub const V3_WINDOW_SAMPLES: usize = 96_000;
 pub const V3_EMBEDDING_LEN: usize = 1280;
 /// Time steps in BirdNET+ V3.0's window: a reading every 1/3 s.
 pub const V3_STEPS: usize = 9;
+/// Which frequencies each of the model's 7 bands hears, in Hz, highest band
+/// first. The bands overlap, and the second one hardly answers to anything
+/// (`research/latent-decode/bands.txt`).
+pub const V3_BANDS_HZ: [(f32, f32); 7] = [
+    (5_000.0, 15_000.0),
+    (5_000.0, 10_000.0),
+    (3_000.0, 6_800.0),
+    (1_900.0, 4_200.0),
+    (1_300.0, 2_700.0),
+    (500.0, 2_000.0),
+    (0.0, 900.0),
+];
 /// Classes BirdNET+ V3.0 (the pruned file) scores.
 pub const V3_CLASSES: usize = 11_725;
 /// Classes kept per window, highest confidence first.
@@ -586,6 +598,11 @@ pub struct Score {
     /// class is heard, a bit for each, the first step lowest. 0: not known.
     #[serde(default)]
     pub heard: u16,
+    /// BirdNET+ V3.0's best class: in which of the model's frequency bands
+    /// ([`V3_BANDS_HZ`]) it is heard, a bit for each, the first band lowest.
+    /// 0: not known.
+    #[serde(default)]
+    pub bands: u8,
 }
 
 impl Score {
@@ -594,6 +611,7 @@ impl Score {
             class,
             confidence,
             heard: 0,
+            bands: 0,
         }
     }
 }

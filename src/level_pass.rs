@@ -61,6 +61,8 @@ pub struct FileLevels {
     /// For a file with more than 2 channels, the highest sample value of each
     /// choice that is heard in stereo: the larger of its two sides.
     pub stereo_peaks: Vec<(ChannelView, f32)>,
+    /// For a file with 2 channels, the highest `|left - right|` of any frame.
+    pub left_right_difference: Option<f32>,
     /// Frames read so far, from the start of the file, counting any that
     /// could not be read.
     pub frames_read: u64,
@@ -270,6 +272,8 @@ struct Levels {
     /// The choices heard in stereo of a file with more than 2 channels, and
     /// the highest sample value of each so far.
     stereo: Vec<(StereoChannels, f32)>,
+    /// See [`FileLevels::left_right_difference`].
+    left_right_difference: f32,
     /// When the first block was read (ms).
     started: Option<f64>,
     /// Filled for streamed files only.
@@ -330,6 +334,7 @@ impl Levels {
             at: 0,
             per_channel: (0..accumulators).map(|_| LevelAccumulator::new()).collect(),
             mono: LevelAccumulator::new(),
+            left_right_difference: 0.0,
             started: None,
             waves: streamed.then(|| FileWaves::new(total, channels, &stereo)),
             stereo: stereo.into_iter().map(|s| (s, 0.0)).collect(),
@@ -341,6 +346,7 @@ impl Levels {
 
     fn out(&self, done: bool) -> LevelsOut {
         let mono = self.mono.stats();
+        let channel_count = self.per_channel.len();
         let channels = if self.per_channel.is_empty() {
             mono.iter().cloned().collect()
         } else {
@@ -353,6 +359,7 @@ impl Levels {
                 stereo_peaks: (self.stereo.iter())
                     .map(|(s, peak)| (s.view, *peak))
                     .collect(),
+                left_right_difference: (channel_count == 2).then_some(self.left_right_difference),
                 frames_read: self.at,
                 total: self.total,
                 missing: self.mono.missing(),
@@ -411,6 +418,13 @@ impl Scan for Levels {
             let (samples, missing) = block.view(c);
             acc.push(samples);
             acc.gap(missing);
+        }
+        if channels == 2 {
+            let (left, right) = (block.view(0).0, block.view(1).0);
+            self.left_right_difference = (left.iter().zip(right))
+                .fold(self.left_right_difference, |most, (l, r)| {
+                    most.max((l - r).abs())
+                });
         }
         // Frames that could not be read stay empty in the envelopes.
         if let Some(waves) = self.waves.as_mut() {
@@ -520,6 +534,31 @@ fn out(file: u64, rate: u32, source: &Arc<dyn AudioSource>) -> Option<Rc<LevelsO
 /// the part read so far, or the whole file once `done`. Reactive.
 pub fn levels(file: u64, rate: u32, source: &Arc<dyn AudioSource>) -> Option<Rc<FileLevels>> {
     out(file, rate, source).map(|out| out.levels.clone())
+}
+
+/// The highest `|left - right|` of any frame of file `file`, which has 2
+/// channels: 0 when they are identical. `None` until the whole file has been
+/// read. Reactive.
+pub fn left_right_difference(file: u64, rate: u32, source: &Arc<dyn AudioSource>) -> Option<f32> {
+    levels(file, rate, source)
+        .filter(|l| l.whole_file())?
+        .left_right_difference
+}
+
+/// [`left_right_difference`] of the current file. Reactive.
+pub fn current_left_right_difference(state: AppState) -> Option<f32> {
+    let id = state.current_file_id_tracked()?;
+    let (rate, source) = state.library.files().with(|files| {
+        let audio = &files.iter().find(|f| f.id == id)?.audio;
+        Some((audio.sample_rate, audio.source.clone()))
+    })?;
+    left_right_difference(id, rate, &source)
+}
+
+/// The current file has 2 channels that are the same in every frame. False
+/// until the whole file has been read. Reactive.
+pub fn current_channels_identical(state: AppState) -> bool {
+    current_left_right_difference(state) == Some(0.0)
 }
 
 /// The waveform envelopes of a streamed file, as far as it has been read.

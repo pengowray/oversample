@@ -189,12 +189,13 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         }))
     });
 
+    let identical = Memo::new(move |_| crate::level_pass::current_channels_identical(state));
     let copy_report = move |_: web_sys::MouseEvent| {
         let Some(file) = current_file() else { return };
         let text = match zc_report_text(&file) {
             Some(zc) => zc,
             None => {
-                let mut text = file_text(&file);
+                let mut text = file_text(&file, identical.get_untracked());
                 if let Some(r) = report.get_untracked() {
                     text.push('\n');
                     text.push_str(&data_report::to_text(&r));
@@ -222,7 +223,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                         {render_zc_file_info(&f)}
                     }.into_any();
                 }
-                let sum = FileSummary::of(&f);
+                let sum = FileSummary::of(&f, identical.get());
                 let structure_notes: Vec<_> = f.audio.metadata.wav.as_ref()
                     .map(|w| w.notes.iter().map(super::metadata_panel::wav_note_view).collect())
                     .unwrap_or_default();
@@ -564,8 +565,8 @@ fn bit_charts_view(
 
 // ── Copy report ─────────────────────────────────────────────────────────
 
-fn file_text(f: &LoadedFile) -> String {
-    let sum = FileSummary::of(f);
+fn file_text(f: &LoadedFile, identical: bool) -> String {
+    let sum = FileSummary::of(f, identical);
     let mut text = format!(
         "File\n  Name: {}\n  Sample rate: {}\n  Channels: {}\n  Bit depth: {}\n  Duration: {}\n  Samples: {}\n",
         f.name, sum.sample_rate, sum.channels, sum.bit_depth, sum.duration, sum.samples
@@ -694,7 +695,8 @@ struct FileSummary {
 }
 
 impl FileSummary {
-    fn of(f: &crate::state::LoadedFile) -> Self {
+    /// `identical`: the file has 2 channels that are the same.
+    fn of(f: &crate::state::LoadedFile, identical: bool) -> Self {
         let sr = f.audio.sample_rate;
         Self {
             sample_rate: if sr % 1000 == 0 {
@@ -704,6 +706,7 @@ impl FileSummary {
             },
             channels: match f.audio.channels {
                 1 => "Mono".to_string(),
+                2 if identical => "2 (identical)".to_string(),
                 2 => "Stereo".to_string(),
                 n => format!("{} ch", n),
             },

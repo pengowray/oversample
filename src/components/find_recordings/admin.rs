@@ -51,7 +51,7 @@ pub(super) fn hidden_now(id: &str) -> bool {
 }
 
 /// Why an admin request failed, after "Could not hide: " and the like.
-fn reason(e: AdminError) -> String {
+pub(super) fn reason(e: AdminError) -> String {
     match e {
         AdminError::SignedOut => ADMIN_SIGNED_OUT.into(),
         AdminError::NotAdmin => ADMIN_NOT_ADMIN.into(),
@@ -138,6 +138,7 @@ impl Find {
             recs,
             lists,
             quality_rev,
+            random_rec,
             ..
         } = self;
         Effect::new(move |_| {
@@ -147,6 +148,7 @@ impl Find {
             let mut ids: Vec<String> = recs
                 .items
                 .with(|items| items.iter().map(|i| i.id.clone()).collect());
+            random_rec.with(|r| ids.extend(r.iter().map(|r| r.id.clone())));
             for list in AdminList::ALL {
                 lists.get(list).with(|l| {
                     if let ListState::Loaded { items, .. } = l {
@@ -298,11 +300,21 @@ impl Find {
     /// a species' "Show hidden recordings" count goes up at once; the server's counts
     /// follow later.
     fn hidden_here(self, id: &str) {
-        let Find { recs, lists, .. } = self;
+        let Find {
+            recs,
+            lists,
+            random_rec,
+            ..
+        } = self;
         HIDDEN_NOW.with(|h| h.borrow_mut().insert(id.to_string()));
         let item: Option<RecordingItem> = recs
             .items
             .with_untracked(|items| items.iter().find(|i| i.id == id).cloned())
+            .or_else(|| {
+                random_rec
+                    .with_untracked(|r| r.clone())
+                    .filter(|r| r.id == id)
+            })
             .or_else(|| {
                 REVIEW_LISTS.iter().find_map(|l| {
                     lists.get(*l).with_untracked(|s| match s {
@@ -342,6 +354,11 @@ impl Find {
             items.retain(|i| i.id != id);
             removed = items.len() < before;
         });
+        // A random pick can be from a page that is not loaded: it counts too.
+        if random_rec.with_untracked(|r| r.as_ref().is_some_and(|r| r.id == id)) {
+            random_rec.set(None);
+            removed = true;
+        }
         if removed {
             recs.total.try_update(|t| *t = t.saturating_sub(1));
         }
@@ -459,14 +476,17 @@ fn act_button(f: Find, id: String, act: AdminAct, class: &'static str) -> impl I
     }
 }
 
-/// "Hide from search", for admins, on a result row: a text button that shows when the
-/// row is hovered (style.css).
-pub(super) fn hide_action(f: Find, id: String) -> impl IntoView {
+/// The end of a result row, for admins: "Hide from search", a text button that shows when
+/// the row is hovered (style.css), and the vote.
+pub(super) fn row_actions(f: Find, id: String) -> impl IntoView {
     move || {
         f.admin_tools.get().then(|| {
             view! {
                 {error_line(f, id.clone())}
-                {act_button(f, id.clone(), AdminAct::Hide, "find-admin-btn find-admin-hide")}
+                <span class="find-row-admin">
+                    {act_button(f, id.clone(), AdminAct::Hide, "find-admin-btn find-admin-hide")}
+                    {super::votes::vote_buttons(f, id.clone())}
+                </span>
             }
         })
     }

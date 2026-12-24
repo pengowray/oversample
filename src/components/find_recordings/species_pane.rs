@@ -1,4 +1,4 @@
-//! The left pane: the link row, the fixed rows, and the species list.
+//! The left pane: Random species' pick, the link row, the fixed rows, and the species list.
 
 use leptos::prelude::*;
 
@@ -89,6 +89,20 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
                 <span class="find-sp-sci">{second}</span>
             </button>
         }
+    };
+
+    // Random species' pick, over everything else in the list. It is drawn again when the
+    // order changes, since that decides which name leads.
+    let random_pick = move || {
+        species_sort_sent.track();
+        f.random_sp.get().map(|pick| {
+            view! {
+                <div class="find-random-species" role="group" aria-label=RANDOM_PICK>
+                    <p class="find-random-head">{RANDOM_PICK}</p>
+                    {species_row(pick.hit)}
+                </div>
+            }
+        })
     };
 
     // A column heading that sorts the species list.
@@ -231,6 +245,7 @@ pub(super) fn species_pane(f: Find) -> impl IntoView {
     };
 
     view! {
+        {random_pick}
         {move || sources_in(&status.get(), &["indexing"]).map(|names| view! {
             <p class="find-notice find-notice-small">{fill(INDEXING, &[("sources", &join_list(&names, "and"))])}</p>
         })}

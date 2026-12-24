@@ -34,6 +34,27 @@ pub struct SoundKey {
     pub view: ChannelView,
 }
 
+/// The files open in the main view, with their sample rates: one, or those of
+/// the timeline. A live session has a file too.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Opened(Vec<(u64, u32)>);
+
+impl Opened {
+    /// Tracked.
+    pub fn now(state: AppState) -> Self {
+        let clips = state.timeline.active().with(|tl| {
+            let tl = tl.as_ref()?;
+            Some(tl.segments.iter().map(|s| s.file_index).collect())
+        });
+        let shown: Vec<usize> =
+            clips.unwrap_or_else(|| state.library.current_index().get().into_iter().collect());
+        Self(state.library.files().with(|files| {
+            let of = |&i: &usize| files.get(i).map(|f| (f.id, f.audio.sample_rate));
+            shown.iter().filter_map(of).collect()
+        }))
+    }
+}
+
 /// A moment in a recording or in the live buffer.
 #[derive(Clone)]
 pub struct Focus {
@@ -209,6 +230,17 @@ impl Focus {
             view_offset_s: 0.0,
             end,
             source: None,
+        })
+    }
+
+    /// The recording, for a measure of more of it. `None` for live sound.
+    pub fn recording(&self) -> Option<crate::region::Sound> {
+        let source = self.source.clone()?;
+        Some(crate::region::Sound {
+            key: self.key,
+            total: self.end,
+            channels: source.channel_count(),
+            source: Some(source),
         })
     }
 
