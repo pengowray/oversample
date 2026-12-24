@@ -47,9 +47,10 @@ use web_sys::CanvasRenderingContext2d;
 
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::canvas::tile_work::{next_other_slice, now_ms};
+use crate::canvas::wave_trace::{self, Extent, Lane, LINE_BELOW};
 use crate::canvas::wave_xform::WaveXform;
 use crate::canvas::waveform_renderer::{
-    compute_viewport, draw_center_line, draw_selection, WAVEFORM_GREEN,
+    compute_viewport, draw_center_line, draw_selection, WaveViewport, WAVEFORM_GREEN,
 };
 use crate::dsp::band_lanes::{band_peak_frames, peak_frame_len};
 use crate::dsp::filters::{split_bands_fft, split_three_bands_fft};
@@ -1306,8 +1307,8 @@ fn px_value(sets: &[&CellSet], band: usize, a0: u64, a1: u64) -> Option<(f32, f3
 pub struct Columns {
     /// Each pixel's x and the samples `[a0, a1)` under it.
     pub spans: Vec<(f64, u64, u64)>,
-    /// Zoomed in to single samples, so a band is drawn as a line.
-    pub line_mode: bool,
+    /// Zoomed in to single samples, which each band's line goes through.
+    pub samples: Option<Samples>,
     /// `[band][pixel]`, `None` where no cells are filled.
     pub values: Vec<Vec<Option<(f32, f32)>>>,
     /// The values are of the settings before, while the wave of the present
@@ -1315,26 +1316,82 @@ pub struct Columns {
     pub stand_in: bool,
 }
 
+/// The samples in view and one more on each side, so that a line through them
+/// reaches the edges.
+pub struct Samples {
+    /// Each sample's x.
+    xs: Vec<f64>,
+    /// `[band][sample]`, `None` where no cells are filled.
+    values: Vec<Vec<Option<f32>>>,
+}
+
+impl Columns {
+    /// Draw the wave of `band`.
+    pub(crate) fn draw(
+        &self,
+        ctx: &CanvasRenderingContext2d,
+        band: usize,
+        lane: Lane,
+        colour: &str,
+    ) {
+        if let Some(samples) = &self.samples {
+            let points = samples.xs.iter().zip(&samples.values[band]);
+            let points = points.map(|(x, value)| (*x, value.map(|v| lane.y(v))));
+            wave_trace::line(ctx, points, lane.line, colour);
+        } else {
+            let xs = self.spans.iter().map(|s| s.0);
+            let columns = xs.zip(self.values[band].iter().copied());
+            wave_trace::columns(ctx, columns, lane, colour);
+        }
+    }
+}
+
 /// The first `bands` bands or channels of `key`'s cells per pixel of `v`.
 pub fn columns(key: &CellKey, v: &WaveView, bands: usize) -> Columns {
-    let (spans, spp) = pixel_spans(v);
-    with_sets(key, under(&spans), |sets| {
-        let line_mode = spp <= 2.0 && sets.first().is_some_and(|s| s.plan.cell == 1);
-        let values = (0..bands)
-            .map(|b| {
-                spans
-                    .iter()
-                    .map(|&(_, a0, a1)| px_value(sets, b, a0, a1))
-                    .collect()
-            })
-            .collect();
-        Columns {
-            spans,
-            line_mode,
-            values,
-            stand_in: sets.first().is_some_and(|s| s.plan.key != *key),
-        }
+    let spans = pixel_spans(v);
+    with_sets(key, under(&spans.0), |sets| {
+        columns_of(sets, key, v, spans, bands)
     })
+}
+
+/// [`columns`] from `sets`, for the `spans` of [`pixel_spans`].
+fn columns_of(
+    sets: &[&CellSet],
+    key: &CellKey,
+    v: &WaveView,
+    (spans, spp): (Vec<(f64, u64, u64)>, f64),
+    bands: usize,
+) -> Columns {
+    let single = spp < LINE_BELOW && sets.first().is_some_and(|s| s.plan.cell == 1);
+    let samples = single.then(|| {
+        let vp = viewport(v);
+        let (start, end) = under(&spans);
+        let samples = start.saturating_sub(1)..(end + 1).min(key.total);
+        let value = |band, i| px_value(sets, band, i, i + 1).map(|(lo, _)| lo);
+        Samples {
+            xs: samples
+                .clone()
+                .map(|i| vp.sample_x(i, v.sample_rate))
+                .collect(),
+            values: (0..bands)
+                .map(|b| samples.clone().map(|i| value(b, i)).collect())
+                .collect(),
+        }
+    });
+    let values = (0..bands)
+        .map(|b| {
+            spans
+                .iter()
+                .map(|&(_, a0, a1)| px_value(sets, b, a0, a1))
+                .collect()
+        })
+        .collect();
+    Columns {
+        spans,
+        samples,
+        values,
+        stand_in: sets.first().is_some_and(|s| s.plan.key != *key),
+    }
 }
 
 /// Zero-crossing bins `first..last` of `key` (a [`CellKind::Zc`]): `(rate,
@@ -1352,33 +1409,11 @@ pub fn zc_bins(key: &CellKey, first: usize, last: usize) -> Vec<Option<(f64, boo
 
 /// Hatch the pixels with no value as not read, and keep what was drawn for
 /// the test hook, when `v` has a `streamed_file`.
-fn mark_streamed(
-    ctx: &CanvasRenderingContext2d,
-    key: &CellKey,
-    v: &WaveView,
-    sets: &[&CellSet],
-    spans: &[(f64, u64, u64)],
-    bands: usize,
-    mode: &'static str,
-) {
-    let Some(file_id) = v.streamed_file else {
-        return;
-    };
-    let cols = Columns {
-        spans: spans.to_vec(),
-        line_mode: false,
-        values: (0..bands)
-            .map(|b| {
-                spans
-                    .iter()
-                    .map(|&(_, a0, a1)| px_value(sets, b, a0, a1))
-                    .collect()
-            })
-            .collect(),
-        stand_in: sets.first().is_some_and(|s| s.plan.key != *key),
-    };
-    crate::canvas::wave_streamed::hatch_columns(ctx, &cols, &[0], v);
-    crate::canvas::wave_streamed::record(file_id, mode, v, &cols);
+fn mark_streamed(ctx: &CanvasRenderingContext2d, v: &WaveView, cols: &Columns, mode: &'static str) {
+    if let Some(file_id) = v.streamed_file {
+        crate::canvas::wave_streamed::hatch_columns(ctx, cols, &[0], v);
+        crate::canvas::wave_streamed::record(file_id, mode, v, cols);
+    }
 }
 
 /// Share of the visible samples the newest set has not filled yet, as a
@@ -1406,10 +1441,8 @@ pub struct WaveView {
     pub streamed_file: Option<u64>,
 }
 
-/// Visible pixels and the sample range `[a0, a1)` under each, and the
-/// samples per pixel.
-pub fn pixel_spans(v: &WaveView) -> (Vec<(f64, u64, u64)>, f64) {
-    let vp = compute_viewport(
+pub(crate) fn viewport(v: &WaveView) -> WaveViewport {
+    compute_viewport(
         v.total_duration,
         v.sample_rate,
         v.scroll,
@@ -1418,7 +1451,13 @@ pub fn pixel_spans(v: &WaveView) -> (Vec<(f64, u64, u64)>, f64) {
         v.width,
         v.height,
         0,
-    );
+    )
+}
+
+/// Visible pixels and the sample range `[a0, a1)` under each, and the
+/// samples per pixel.
+pub fn pixel_spans(v: &WaveView) -> (Vec<(f64, u64, u64)>, f64) {
+    let vp = viewport(v);
     if vp.data_width <= 0.0 || vp.px_per_sec <= 0.0 {
         return (Vec::new(), 0.0);
     }
@@ -1445,63 +1484,8 @@ pub fn pixel_spans(v: &WaveView) -> (Vec<(f64, u64, u64)>, f64) {
 fn begin(ctx: &CanvasRenderingContext2d, v: &WaveView) -> (Vec<(f64, u64, u64)>, f64) {
     ctx.set_fill_style_str("#0a0a0a");
     ctx.fill_rect(0.0, 0.0, v.width, v.height);
-    let vp = compute_viewport(
-        v.total_duration,
-        v.sample_rate,
-        v.scroll,
-        v.zoom,
-        v.time_resolution,
-        v.width,
-        v.height,
-        0,
-    );
-    draw_selection(ctx, v.selection, &vp, v.width, v.height);
+    draw_selection(ctx, v.selection, &viewport(v), v.width, v.height);
     pixel_spans(v)
-}
-
-/// Draw one band or channel as min/max bars (or a line when zoomed in to
-/// single samples) centred on `mid`, `scale` pixels per unit, clipped to
-/// `half` pixels above and below `mid` so a loud band stays in its lane.
-#[allow(clippy::too_many_arguments)]
-fn trace(
-    ctx: &CanvasRenderingContext2d,
-    sets: &[&CellSet],
-    band: usize,
-    spans: &[(f64, u64, u64)],
-    line_mode: bool,
-    mid: f64,
-    half: f64,
-    scale: f64,
-    color: &str,
-    width: f64,
-) {
-    ctx.set_stroke_style_str(color);
-    ctx.set_line_width(width);
-    ctx.begin_path();
-    let y_at = |v: f32| (mid - v as f64 * scale).clamp(mid - half, mid + half);
-    let mut pen_down = false;
-    for &(x, a0, a1) in spans {
-        let Some((lo, hi)) = px_value(sets, band, a0, a1) else {
-            pen_down = false;
-            continue;
-        };
-        if line_mode {
-            let y = y_at(lo);
-            if pen_down {
-                ctx.line_to(x, y);
-            } else {
-                ctx.move_to(x, y);
-                pen_down = true;
-            }
-        } else {
-            let y_top = y_at(hi);
-            // At least 1 px tall, so silence still shows as a flat line.
-            let y_bot = y_at(lo).max(y_top + 1.0);
-            ctx.move_to(x + 0.5, y_top);
-            ctx.line_to(x + 0.5, y_bot);
-        }
-    }
-    ctx.stroke();
 }
 
 /// Small text in a dark box, so it stays readable over a trace.
@@ -1620,10 +1604,11 @@ pub fn draw_lanes(
         return Vec::new();
     };
     let per_lane = per_lane.clamp(0.0, 1.0);
-    let (spans, spp) = begin(ctx, v);
+    let spans = begin(ctx, v);
     let n = edges.len().saturating_sub(1).max(1);
     let lane_h = v.height / n as f64;
-    with_sets(key, under(&spans), |sets| {
+    with_sets(key, under(&spans.0), |sets| {
+        let cols = columns_of(sets, key, v, spans, n);
         let around = sets.for_scale();
         let loudest = around.iter().map(|s| s.peak).fold(0.0f32, f32::max) as f64;
         let gain = 10f64.powf(v.gain_db / 20.0);
@@ -1640,7 +1625,6 @@ pub fn draw_lanes(
             .collect();
         let shared = gain * full / loudest.max(1e-9);
         let scale_of = |band: usize| shared * 10f64.powf(per_lane * boost[band] / 20.0);
-        let line_mode = spp <= 2.0 && sets.first().is_some_and(|s| s.plan.cell == 1);
         // Dividers between lanes, so full lanes stay apart.
         ctx.set_stroke_style_str("#2a2a2a");
         ctx.set_line_width(1.0);
@@ -1653,21 +1637,16 @@ pub fn draw_lanes(
         ctx.stroke();
         for band in 0..n {
             let top = (n - 1 - band) as f64 * lane_h;
-            trace(
-                ctx,
-                sets,
-                band,
-                &spans,
-                line_mode,
-                top + lane_h / 2.0,
+            let lane = Lane {
+                mid: top + lane_h / 2.0,
+                scale: scale_of(band),
                 // 1 px short of the lane edge, so the divider stays visible.
-                (lane_h / 2.0 - 1.0).max(1.0),
-                scale_of(band),
-                LANE_TRACE,
-                1.0,
-            );
+                half: (lane_h / 2.0 - 1.0).max(1.0),
+                line: 1.0,
+            };
+            cols.draw(ctx, band, lane, LANE_TRACE);
         }
-        mark_streamed(ctx, key, v, sets, &spans, n, "lanes");
+        mark_streamed(ctx, v, &cols, "lanes");
         // Labels: every lane when there is room, else every 2nd or 3rd
         // lane counting from the bottom, so labels never overlap.
         let every = (15.0 / lane_h).ceil().max(1.0) as usize;
@@ -1702,7 +1681,7 @@ pub fn draw_lanes(
         }
         boost_texts.reverse();
         if let Some(pct) = pending_percent(sets) {
-            if spans.iter().any(|&(_, a0, a1)| {
+            if cols.spans.iter().any(|&(_, a0, a1)| {
                 !matches!(sets[0].fold(0, a0, a1), Fold::Full(_))
                     && !sets
                         .get(1)
@@ -1721,9 +1700,6 @@ pub fn draw_lanes(
 const LEFT_COLOUR: &str = "#3f8fe8";
 const RIGHT_COLOUR: &str = "#f08a2c";
 const BOTH_COLOUR: &str = "#9aa0a6";
-
-/// Line width of the overlay, and the least height of a channel in a column.
-const LR_LINE: f64 = 1.5;
 
 /// Pixels that left and right can be apart and still be drawn as one wave.
 const SAME_PX: f64 = 0.5;
@@ -1748,35 +1724,6 @@ fn one_wave_legend(
         .then_some("Left and right are nearly identical")
 }
 
-/// Top and bottom of a channel in one pixel column, in pixels.
-type Extent = (f64, f64);
-
-/// The extent of a channel in each pixel column, from its min and max there.
-/// Each is made to touch the column before it, so that a steep wave is one
-/// line and not separate dashes, and is at least [`LR_LINE`] tall.
-fn extents(
-    values: impl Iterator<Item = Option<(f32, f32)>>,
-    mid: f64,
-    scale: f64,
-) -> Vec<Option<Extent>> {
-    let mut before: Option<(f32, f32)> = None;
-    values
-        .map(|value| {
-            let Some((mut lo, mut hi)) = value else {
-                before = None;
-                return None;
-            };
-            if let Some((lo_before, hi_before)) = before.replace((lo, hi)) {
-                lo = lo.min(hi_before);
-                hi = hi.max(lo_before);
-            }
-            let (top, bottom) = (mid - f64::from(hi) * scale, mid - f64::from(lo) * scale);
-            let more = (LR_LINE - (bottom - top)).max(0.0) / 2.0;
-            Some((top - more, bottom + more))
-        })
-        .collect()
-}
-
 /// What only `a` covers, above and below `b`, and what both cover. A part
 /// that is not there has no height.
 fn compare(a: Extent, b: Extent) -> ([Extent; 2], Extent) {
@@ -1789,42 +1736,15 @@ fn compare(a: Extent, b: Extent) -> ([Extent; 2], Extent) {
 
 /// Draw left and right by pixel column: grey where both are, and the colour of
 /// a channel where only that one is. Neither is drawn over the other, so the
-/// louder one is the one that is seen at every zoom. `one_wave`: only the left
-/// channel, in green.
-fn draw_lr_columns(
-    ctx: &CanvasRenderingContext2d,
-    sets: &[&CellSet],
-    spans: &[(f64, u64, u64)],
-    mid: f64,
-    scale: f64,
-    one_wave: bool,
-) {
-    let channel = |band: usize| {
-        let values = spans
-            .iter()
-            .map(|&(_, a0, a1)| px_value(sets, band, a0, a1));
-        extents(values, mid, scale)
+/// louder one is the one that is seen at every zoom.
+fn draw_lr_columns(ctx: &CanvasRenderingContext2d, cols: &Columns, lane: Lane) {
+    let channel = |band: usize| -> Vec<Option<Extent>> {
+        wave_trace::extents(cols.values[band].iter().copied(), lane).collect()
     };
-    let fill = |colour: &str, parts: &mut dyn Iterator<Item = (f64, Extent)>| {
-        ctx.set_fill_style_str(colour);
-        ctx.begin_path();
-        for (x, (top, bottom)) in parts {
-            if bottom > top {
-                ctx.rect(x, top, 1.0, bottom - top);
-            }
-        }
-        ctx.fill();
-    };
-    let xs = || spans.iter().map(|s| s.0);
-    let left = channel(0);
-    if one_wave {
-        let mut parts = xs().zip(&left).filter_map(|(x, e)| Some((x, (*e)?)));
-        fill(WAVEFORM_GREEN, &mut parts);
-        return;
-    }
-    let right = channel(1);
+    let (left, right) = (channel(0), channel(1));
+    let xs = || cols.spans.iter().map(|s| s.0);
     for (colour, one, other) in [(LEFT_COLOUR, &left, &right), (RIGHT_COLOUR, &right, &left)] {
-        let mut own = xs().zip(one.iter().zip(other)).flat_map(|(x, (a, b))| {
+        let own = xs().zip(one.iter().zip(other)).flat_map(|(x, (a, b))| {
             match (*a, *b) {
                 (Some(a), Some(b)) => compare(a, b).0,
                 (Some(a), None) => [a, (0.0, 0.0)],
@@ -1832,77 +1752,28 @@ fn draw_lr_columns(
             }
             .map(|part| (x, part))
         });
-        fill(colour, &mut own);
+        wave_trace::fill(ctx, own, colour);
     }
-    let mut both = xs()
+    let both = xs()
         .zip(left.iter().zip(&right))
         .filter_map(|(x, (l, r))| Some((x, compare((*l)?, (*r)?).1)));
-    fill(BOTH_COLOUR, &mut both);
+    wave_trace::fill(ctx, both, BOTH_COLOUR);
 }
 
 /// Draw left and right as lines through their samples, in grey where they are
-/// less than a pixel apart. For cells of one sample. `one_wave`: only the left
-/// channel, in green.
-fn draw_lr_lines(
-    ctx: &CanvasRenderingContext2d,
-    sets: &[&CellSet],
-    spans: &[(f64, u64, u64)],
-    v: &WaveView,
-    mid: f64,
-    scale: f64,
-    one_wave: bool,
-) {
-    let vp = compute_viewport(
-        v.total_duration,
-        v.sample_rate,
-        v.scroll,
-        v.zoom,
-        v.time_resolution,
-        v.width,
-        v.height,
-        0,
-    );
-    // One more sample on each side, so the lines reach the edges.
-    let (start, end) = under(spans);
-    let samples = start.saturating_sub(1)..end + 1;
-    let points: Vec<(f64, [Option<f64>; 2])> = samples
-        .map(|i| {
-            let t = i as f64 / f64::from(v.sample_rate);
-            let y =
-                |band| px_value(sets, band, i, i + 1).map(|(lo, _)| mid - f64::from(lo) * scale);
-            (
-                vp.data_x + (t - vp.start_time) * vp.px_per_sec,
-                [y(0), y(1)],
-            )
-        })
-        .collect();
-    ctx.set_line_width(LR_LINE);
-    ctx.set_line_join("round");
-    let line = |colour: &str, y_of: &dyn Fn(&[Option<f64>; 2]) -> Option<f64>| {
-        ctx.set_stroke_style_str(colour);
-        ctx.begin_path();
-        let mut pen_down = false;
-        for (x, ys) in &points {
-            match y_of(ys) {
-                Some(y) if pen_down => ctx.line_to(*x, y),
-                Some(y) => ctx.move_to(*x, y),
-                None => {}
-            }
-            pen_down = y_of(ys).is_some();
-        }
-        ctx.stroke();
+/// less than a pixel apart.
+fn draw_lr_lines(ctx: &CanvasRenderingContext2d, samples: &Samples, lane: Lane) {
+    let y = |band: usize, i: usize| samples.values[band][i].map(|v| lane.y(v));
+    let line = |colour: &str, y_of: &dyn Fn(usize) -> Option<f64>| {
+        let points = samples.xs.iter().enumerate().map(|(i, x)| (*x, y_of(i)));
+        wave_trace::line(ctx, points, lane.line, colour);
     };
-    if one_wave {
-        line(WAVEFORM_GREEN, &|ys| ys[0]);
-    } else {
-        line(LEFT_COLOUR, &|ys| ys[0]);
-        line(RIGHT_COLOUR, &|ys| ys[1]);
-        line(BOTH_COLOUR, &|ys| {
-            let (l, r) = (ys[0]?, ys[1]?);
-            ((l - r).abs() < 1.0).then_some((l + r) / 2.0)
-        });
-    }
-    ctx.set_line_join("miter");
+    line(LEFT_COLOUR, &|i| y(0, i));
+    line(RIGHT_COLOUR, &|i| y(1, i));
+    line(BOTH_COLOUR, &|i| {
+        let (l, r) = (y(0, i)?, y(1, i)?);
+        ((l - r).abs() < 1.0).then_some((l + r) / 2.0)
+    });
 }
 
 /// Draw the left and right channels in one lane, with a legend: overlaid, or
@@ -1921,23 +1792,22 @@ pub fn draw_left_right(
     if !ready {
         return None;
     }
-    let (spans, spp) = begin(ctx, v);
+    let spans = begin(ctx, v);
     let mid = v.height / 2.0;
     draw_center_line(ctx, mid, v.width);
     let scale = 10f64.powf(v.gain_db / 20.0) * mid * 0.9;
     let one_wave = one_wave_legend(key.xform.as_deref(), key.sample_rate, difference, scale);
-    with_sets(key, under(&spans), |sets| {
-        if spp < 4.0 && sets.first().is_some_and(|s| s.plan.cell == 1) {
-            draw_lr_lines(ctx, sets, &spans, v, mid, scale, one_wave.is_some());
-        } else {
-            draw_lr_columns(ctx, sets, &spans, mid, scale, one_wave.is_some());
+    let lane = Lane::open(mid, scale);
+    with_sets(key, under(&spans.0), |sets| {
+        let cols = columns_of(sets, key, v, spans, 2);
+        match &cols.samples {
+            _ if one_wave.is_some() => cols.draw(ctx, 0, lane, WAVEFORM_GREEN),
+            Some(samples) => draw_lr_lines(ctx, samples, lane),
+            None => draw_lr_columns(ctx, &cols, lane),
         }
-        mark_streamed(ctx, key, v, sets, &spans, 2, "left-right");
+        mark_streamed(ctx, v, &cols, "left-right");
         if let Some(pct) = pending_percent(sets) {
-            if spans
-                .iter()
-                .any(|&(_, a0, a1)| px_value(sets, 0, a0, a1).is_none())
-            {
+            if cols.values[0].iter().any(|value| value.is_none()) {
                 progress_note(ctx, v, &format!("Loading both channels: {pct}%"));
             }
         }
@@ -2029,24 +1899,6 @@ mod tests {
         // Apart: nothing is shared, and all of each is its own.
         assert_eq!(compare((10.0, 20.0), (40.0, 50.0)).0[0], (10.0, 20.0));
         assert_eq!(compare((40.0, 50.0), (10.0, 20.0)).0[0], (40.0, 50.0));
-    }
-
-    #[test]
-    fn a_steep_wave_has_no_gaps_between_columns() {
-        let values = [(0.0, 0.1), (0.5, 0.6), (-0.9, -0.8), (-0.8, -0.8)];
-        let all = extents(values.into_iter().map(Some), 100.0, 100.0);
-        for pair in all.windows(2) {
-            let (a, b) = (pair[0].unwrap(), pair[1].unwrap());
-            assert!(a.0 <= b.1 + 1e-4 && b.0 <= a.1 + 1e-4, "{a:?} and {b:?}");
-        }
-        // A flat wave has the width of a line.
-        let (top, bottom) = all[3].unwrap();
-        assert!((bottom - top - LR_LINE).abs() < 1e-4);
-        // A column with nothing read is not bridged.
-        let gap = [Some((0.0, 0.1)), None, Some((0.5, 0.6))];
-        let gap = extents(gap.into_iter(), 100.0, 100.0);
-        assert_eq!(gap[1], None);
-        assert!((gap[2].unwrap().1 - 50.0).abs() < 1e-4);
     }
 
     #[test]
