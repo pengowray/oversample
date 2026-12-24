@@ -1,13 +1,13 @@
 840 songs; median distance on the six axes between the guessed and the measured place, in standard deviations of real sounds
                                    songs           the page      network alone  place not changed        mean of all
-bank song, 1 slider moved             60               0.34               0.87               0.40               1.28
-bank song, 2 sliders moved            60               0.54               0.78               0.62               1.23
-bank song, 4 sliders moved            60               0.75               0.81               0.86               1.21
-blend                                120               0.70               0.75               1.07               0.98
-start song, 1 slider moved            60               0.38               0.72               0.39               1.28
-start song, 2 sliders moved           60               0.53               0.77               0.47               1.24
-start song, 4 sliders moved           60               0.76               0.83               0.75               1.20
-variation, large changes             120               0.93               0.98               1.02               1.13
-variation, medium changes            120               0.64               0.77               0.72               1.00
-variation, small changes             120               0.51               0.79               0.49               1.06
-all                                  840               0.63               0.82               0.73               1.13
+bank song, 1 slider moved             60               0.47               0.83               0.43               1.22
+bank song, 2 sliders moved            60               0.62               0.80               0.62               1.22
+bank song, 4 sliders moved            60               0.75               0.86               0.89               1.21
+blend                                120               0.68               0.77               1.18               1.04
+start song, 1 slider moved            60               0.50               0.80               0.42               1.10
+start song, 2 sliders moved           60               0.66               0.92               0.65               1.04
+start song, 4 sliders moved           60               0.77               0.92               0.84               1.10
+variation, large changes             120               0.92               0.99               1.23               1.11
+variation, medium changes            120               0.66               0.84               0.79               1.08
+variation, small changes             120               0.48               0.84               0.47               1.05
+all                                  840               0.66               0.86               0.79               1.11

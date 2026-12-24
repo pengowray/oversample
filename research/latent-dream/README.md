@@ -123,38 +123,46 @@ once: each song that is played is scored for every species, and each species kee
 the best song it has had (MAP-Elites). A new song is a changed copy of a species'
 best, or a mix of two, and may turn out to be the best for a third.
 
-It played 2.37 million songs in a little under six hours, and 297,000 more in 2.8 hours for
-the 3,612 labels that only Perch has. `finish` then hears each species' song again over six
-windows with faint noise that the search has not used, with the settings rounded as the page
-stores them. Perch hears each song once. These are the songs that the page has (the second
-kind below, `apart` in `every.txt`):
+It played 5.17 million songs in about eleven hours, the last five of them only for species
+whose songs were still weak, and 297,000 more in 2.8 hours for the 3,612 labels that only
+Perch has. `finish` then hears each species' song again over six windows with faint noise
+that the search has not used, with the settings rounded as the page stores them. Perch hears
+each song once. These are the songs that the page has (the first kind below, `price` in
+`every.txt`):
 
 | Share of the species | V3.0 more than 50% sure | V3.0 puts it 1st | V2.4 more than 50% sure | Perch puts it 1st | Perch: top 5 |
 |---|---|---|---|---|---|
-| All 11,725 | 23% | 60% | 35% | 18% | 33% |
-| The 6,475 that V2.4 has too | 33% | 69% | 35% | 28% | 50% |
-| The 5,250 that it lacks | 10% | 48% | | 5% | 11% |
-| Both BirdNETs more than 50% sure (1,385) | 100% | 100% | 100% | 66% | 88% |
-| Only V3.0 more than 50% sure (764 that V2.4 has) | 100% | 99% | 0% | 36% | 67% |
+| All 11,725 | 34% | 70% | 45% | 21% | 38% |
+| The 6,475 that V2.4 has too | 46% | 78% | 45% | 32% | 56% |
+| The 5,250 that it lacks | 19% | 59% | | 5% | 12% |
+| Both BirdNETs more than 50% sure (1,997) | 100% | 100% | 100% | 62% | 88% |
+| Only V3.0 more than 50% sure (999 that V2.4 has) | 100% | 98% | 0% | 32% | 63% |
 
 - V2.4's and Perch's shares count only the species that they know (6,475 and 11,191).
 - Perch had no part in this search. It chooses among 14,795 labels, and the right one is
-  in 26th place in the median.
-- **Three of four songs are weak**: V3.0 is not sure of them. The page shows those
+  in 18th place in the median.
+- **Two of three songs are weak**: V3.0 is not sure of them. The page shows those
   species in grey and does not leave them out.
 - **Heard again, the songs score lower than during the search**: V3.0 is more than 50%
-  sure for 23% of the species, not 36%. The search keeps the highest score a song has
+  sure for 34% of the species, not 46%. The search keeps the highest score a song has
   had, and part of a high score is luck with the noise.
-- More time helps less and less: after 362,000 songs it was 10%, after 1.67 million 20%,
-  after 2.37 million 23%. Perch's 1st places went from 17% to 18% in the last hour.
+- After 362,000 songs it was 10%, after 1.67 million 20%, after 2.37 million 23%. The next
+  2.8 million, five hours of `search weak`, were for the 9,030 species below 50%, and hear a
+  song that may be better in six windows instead of three. After them it is 34%, and Perch's
+  1st places went from 18% to 21%.
+- Those five hours made 1,534 weak songs of the page strong and 223 strong ones weak. No
+  songs were made for the strong species, but a song made for another species can still
+  replace theirs. As a group they are as good as before: V3.0's mean score is 0.74 both
+  times, and Perch puts 50% of the group first (49% before).
 - Perch puts 27 of the 28 species of `sing.py` first, with the songs of this search and
   with their own. This does not show what a longer search for one species gains: they are
   mostly well-known species, and this search started from the songs of `sing.py` and still
-  has 11 of them unchanged.
+  has 2 of them unchanged.
 - Each species keeps two songs: one that both BirdNETs are sure of, and one that is also
-  ahead of all other species. They do equally well (Perch puts 18.0% of both first, on
-  the species with an odd number). The page has the second kind, chosen on the
-  species with an even number. Taking the better one for each species, by the BirdNETs'
+  ahead of all other species. They do equally well (Perch puts 20% of both first, on
+  the species with an odd number). The page has the kind that Perch
+  puts first more often on the species with an even number: the second kind until the last
+  five hours, the first kind since then. Taking the better one for each species, by the BirdNETs'
   scores, changes the shares by less than 1 point.
 - **Labels that only Perch has** did badly: heard again, Perch is more than 50% sure of 0.2%
   and puts 3.3% first. V2.4 has 17 of these labels and is not more than 50% sure of any.
@@ -238,10 +246,10 @@ page. Instead:
   its place changes with each setting, and takes the six directions that change
   it most (singular vectors). These sliders change the settings a little at a time,
   so the sound changes gradually. In `check_local.txt` the first one, moved to
-  its end, takes a song a little further (1.57 standard deviations on the 12 axes)
-  than a change of random settings that is nearly twice as large (1.45). The later ones need
-  larger changes for the same distance. 80 to 90% of the moves go in the direction that the
-  network says, but only roughly (cosine 0.37 to 0.44), so the sliders have no
+  its end, takes a song a little further (1.58 standard deviations on the 12 axes)
+  than a change of random settings that is twice as large (1.41). The later ones need
+  larger changes for the same distance. 79 to 89% of the moves go in the direction that the
+  network says, but only roughly (cosine 0.36 to 0.47), so the sliders have no
   names.
 - While a song plays, each new version of it starts at the same point of the 3 s
   and the two overlap for 0.15 s. `synth.js` works out pitch, loudness and overtones
@@ -254,19 +262,20 @@ page. Instead:
   not the most extreme sounds.
 - For songs changed by hand, a small network guesses the place from the settings
   (`learn`), and the page calls it an estimate. On 1,500 songs of the bank that were
-  kept out of the training it explains 54 to 71% of the variation on the six axes,
+  kept out of the training it explains 56 to 70% of the variation on the six axes,
   but 74% of them share half or more of their settings with a song in the training.
   Trained without any song that shares 8 or more settings with one of the 1,500, it
-  explains 16 to 49% (`bank.py apart`). So the guess is only of use near songs that were
+  explains 15 to 44% (`bank.py apart`). So the guess is only of use near songs that were
   measured.
 - That is how the page uses it: the network's error for the measured song that a
   sound was made from is taken off, less the more the settings have changed. In
-  `check_moves.txt` the median error on the six axes together is 0.34 and 0.38
-  standard deviations of real sounds after one slider was moved, 0.51 to 0.93 for
-  variations and 0.70 for blends. Always guessing the mean gives 1.0 to 1.3. The estimate
-  is clearly better than keeping the old place for blends and medium variations (0.70 against
-  1.07, 0.64 against 0.72). For a species' song with two or four sliders moved, and for small
-  variations, it is no better (0.53 against 0.47, 0.76 against 0.75, 0.51 against 0.49).
+  `check_moves.txt` the median error on the six axes together is 0.47 and 0.50
+  standard deviations of real sounds after one slider was moved, 0.48 to 0.92 for
+  variations and 0.68 for blends. Always guessing the mean gives 1.0 to 1.2. The estimate
+  is clearly better than keeping the old place for blends and for large and medium
+  variations (0.68 against 1.18, 0.92 against 1.23, 0.66 against 0.79). After one or two
+  sliders, and for small variations, it is no better (0.47 against 0.43, 0.50 against 0.42,
+  0.62 against 0.62, 0.66 against 0.65, 0.48 against 0.47).
 
 ## Piano keys, MIDI and WAV files
 

@@ -1,9 +1,9 @@
-60 songs, 30 ms each in node
+60 songs, 66 ms each in node
 spectrograms, correlation: median 0.9999, lowest 0.9877
 V3.0: median change of the 20 highest scores (logits): 0.01 from Python to JS, 0.22 from other noise alone
 V2.4: median change of the 20 highest scores (logits): 0.02 from Python to JS, 0.27 from other noise alone
 
 600 songs of the slider page that V3.0 gives more than 50%
-spectrograms, correlation: median 0.9998, lowest 0.9287
-V3.0's score from Python to JS: median change 0.2 points; 0.2% lose more than 10 and 0.0% more than 20, at most 16
-V3.0's score from other noise alone: median change 1.8 points; 1.2% lose more than 10 and 0.0% more than 20, at most 15
+spectrograms, correlation: median 0.9999, lowest 0.9591
+V3.0's score from Python to JS: median change 0.2 points; 0.2% lose more than 10 and 0.0% more than 20, at most 14
+V3.0's score from other noise alone: median change 2.0 points; 1.2% lose more than 10 and 0.2% more than 20, at most 26
