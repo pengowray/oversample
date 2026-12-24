@@ -132,6 +132,8 @@ pub enum Off {
     NoiseLeftOut,
     /// Saving a new scene: the recording has as many as it can.
     ScenesFull,
+    /// The bit charts' "Flipped", for a 32-bit float recording.
+    FloatFlip,
 }
 
 pub const BEING_SAVED: &str = "This recording is still being saved.";
@@ -245,6 +247,9 @@ impl Off {
                 "This recording has {} scenes, the most it can have.",
                 crate::scenes::MAX_SCENES
             ),
+            Off::FloatFlip => {
+                "Not needed for 32-bit float, which stores the sign separately.".into()
+            }
         }
     }
 }
@@ -805,7 +810,8 @@ mod tests {
             | Off::AtBand(..)
             | Off::FullRange
             | Off::NoiseLeftOut
-            | Off::ScenesFull => {}
+            | Off::ScenesFull
+            | Off::FloatFlip => {}
         }
         vec![
             Off::NoRecording,
@@ -861,6 +867,7 @@ mod tests {
             Off::FullRange,
             Off::NoiseLeftOut,
             Off::ScenesFull,
+            Off::FloatFlip,
         ]
     }
 

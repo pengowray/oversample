@@ -95,7 +95,7 @@ fn main() {
             pipistrelle::PipistrelleVerdict::Match => "match",
             pipistrelle::PipistrelleVerdict::Possible => "possible",
             pipistrelle::PipistrelleVerdict::NoMatch => "no-match",
-            pipistrelle::PipistrelleVerdict::NotApplicable => "n/a",
+            pipistrelle::PipistrelleVerdict::NotApplicable(_) => "n/a",
         };
 
         let period_str = lsb
@@ -107,7 +107,7 @@ fn main() {
             audiomoth::AudioMothVerdict::Match => "match",
             audiomoth::AudioMothVerdict::Possible => "possible",
             audiomoth::AudioMothVerdict::NoMatch => "no-match",
-            audiomoth::AudioMothVerdict::NotApplicable => "n/a",
+            audiomoth::AudioMothVerdict::NotApplicable(_) => "n/a",
         };
         let (am_cutoff, am_osdiv, am_gain, am_mf, am_nip) = match am.best.as_ref() {
             Some(b) => (
@@ -149,6 +149,7 @@ fn main() {
             whole_levels: oversample_core::data_report::WholeLevels::None,
             wsnr: None,
             xc_rating: None,
+            bit_view: Default::default(),
         });
         let head = report
             .groups

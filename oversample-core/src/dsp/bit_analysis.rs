@@ -46,13 +46,15 @@ pub struct BitAnalysis {
     pub effective_bits_f64: f64,
     pub summary: String,
     pub warnings: Vec<String>,
-    /// Per-bit counts for positive samples only (sign bit = 0)
+    /// Per-bit counts for samples above zero only. Samples at exactly zero
+    /// are in neither count, also a float -0.0, whose sign bit is 1.
     pub positive_counts: Vec<usize>,
-    /// Per-bit counts for negative samples only (sign bit = 1)
+    /// Per-bit counts for samples below zero only.
     pub negative_counts: Vec<usize>,
     pub positive_total: usize,
     pub negative_total: usize,
-    /// Samples that are exactly zero (silence)
+    /// Samples that are exactly zero. For a lossy file this and the two
+    /// totals above count the decoded samples.
     pub zero_total: usize,
     /// Adjacent non-overlapping bit pair analysis: pair_counts[p] = [count_00, count_01, count_10, count_11]
     pub pair_counts: Vec<[usize; 4]>,
@@ -124,7 +126,14 @@ pub fn analyze_bits(
     }
     // A lossy file (FileMetadata::LOSSY_BITS) has no stored bits to count.
     if bits_per_sample == 0 {
-        return empty(total, "No PCM bit depth (lossy codec)", Vec::new());
+        let above = samples.iter().filter(|s| **s > 0.0).count();
+        let below = samples.iter().filter(|s| **s < 0.0).count();
+        return BitAnalysis {
+            positive_total: above,
+            negative_total: below,
+            zero_total: samples.iter().filter(|s| **s == 0.0).count(),
+            ..empty(total, "No PCM bit depth (lossy codec)", Vec::new())
+        };
     }
     let n_pairs = n_bits / 2;
 
@@ -201,11 +210,12 @@ pub fn analyze_bits(
         duration_secs,
         pos_total,
         neg_total,
+        headroom_bits,
     );
 
     let mut warnings = Vec::new();
     if total < 1000 {
-        warnings.push("Very low sample count — analysis may be unreliable".into());
+        warnings.push("Fewer than 1,000 samples, so these results may be unreliable.".into());
     }
 
     let summary = make_summary(bits_per_sample, is_float, effective_bits, total);
@@ -372,7 +382,9 @@ fn analyze_float_bits(
             let bit_pos = 31 - b;
             if bits & (1 << bit_pos) != 0 {
                 counts[b] += 1;
-                if is_negative {
+                if is_zero {
+                    // -0.0: only its sign bit is 1.
+                } else if is_negative {
                     neg_counts[b] += 1;
                 } else {
                     pos_counts[b] += 1;
@@ -502,6 +514,7 @@ fn compute_cautions(
     duration_secs: f64,
     pos_total: usize,
     neg_total: usize,
+    headroom_bits: u16,
 ) -> Vec<Vec<BitCaution>> {
     let n = bits_per_sample as usize;
     let sample_rate_approx = if duration_secs > 0.0 {
@@ -525,6 +538,12 @@ fn compute_cautions(
             let mut cautions = Vec::new();
 
             if stat.count == 0 {
+                return cautions;
+            }
+            // Some of a float's exponent bits are the same in every sample of
+            // an ordinary recording, and unused top bits only repeat the sign.
+            let follows_level = is_float && (1..=8).contains(&b);
+            if follows_level || (1..=headroom_bits as usize).contains(&b) {
                 return cautions;
             }
 

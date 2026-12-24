@@ -15,6 +15,7 @@ pub mod effective_nyquist;
 pub mod fd_square;
 pub mod fft;
 pub mod filters;
+pub mod firmware_test;
 pub mod float_grid;
 pub mod heterodyne;
 pub mod level_stats;

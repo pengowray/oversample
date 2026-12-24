@@ -1,5 +1,6 @@
 pub mod annotation_tags;
 pub mod audio;
+pub mod bit_charts;
 pub mod bit_depth_certainty;
 pub mod canvas;
 pub mod data_report;
