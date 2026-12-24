@@ -109,7 +109,9 @@ pub fn facts(part: &Part, uses_band: bool) -> String {
         all.push(length(part.len_secs()));
     }
     if let Some((lo, hi)) = part.band.filter(|_| uses_band) {
-        all.push(khz_range(lo as i64, hi as i64, 1));
+        // Narrower than this, both ends can be the same with 1 decimal.
+        let decimals = if hi - lo < 1000.0 { 2 } else { 1 };
+        all.push(khz_range(lo as i64, hi as i64, decimals));
     }
     // A line may end with the dot, not begin with it.
     all.join("\u{a0}\u{b7} ")
