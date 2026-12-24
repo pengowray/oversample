@@ -241,9 +241,10 @@ impl KeptRecord {
         }
     }
 
-    /// The part the set is of, in seconds. `None` for the whole recording.
-    pub fn part_secs(&self) -> Option<(f64, f64)> {
-        Some(part_of::secs(self.samples?, self.sample_rate_hz?))
+    /// The part the set is of, in seconds of a recording that is read at
+    /// `rate`. `None` for the whole recording.
+    pub fn part_secs(&self, rate: u32) -> Option<(f64, f64)> {
+        self.samples.map(|part| part_of::secs(part, rate))
     }
 
     /// The channels, when this version can read their form.

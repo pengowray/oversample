@@ -110,11 +110,7 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
                 format!("Keep the {n} low-gain ADC stretches as annotations.")
             };
             return Ok(
-                match crate::kept::replaces_note(
-                    state,
-                    &existing,
-                    &format!("#auto={}", crate::kept::makers::LOW_GAIN_ID),
-                ) {
+                match crate::kept::replaces_note(state, &existing) {
                     Some(note) => format!("{what} {note}"),
                     None => what,
                 },

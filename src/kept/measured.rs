@@ -184,7 +184,7 @@ pub fn replaces_note<M: KeptMeasure>(state: AppState, shown: &Shown<M>) -> Optio
     let samples = part_of::part_of((part.start, part.end), part.sound.total);
     let id = part_of::set_id(M::ID, samples);
     let existing = super::existing(state, current::tagged(&id));
-    super::replaces_note(state, &existing, &format!("#{AUTO}={id}"))
+    super::replaces_note(state, &existing)
 }
 
 /// What a Regenerate gives a program.
@@ -258,14 +258,14 @@ impl Program {
     /// The program that made the set with the `auto` value `id`.
     pub fn of_set(id: &str) -> Option<&'static Self> {
         let (program, _) = part_of::split_id(id);
-        PROGRAMS.iter().find(|p| p.id == program)
+        PROGRAMS.iter().find(|p| *p.id == *program)
     }
 
-    /// The part measured and the settings, on one line: "1.250–2.900s · NFFT
-    /// 2048".
-    pub fn summary(&self, record: &KeptRecord) -> Option<String> {
+    /// The part measured, in times at `rate`, and the settings, on one line:
+    /// "1.250–2.900s · NFFT 2048".
+    pub fn summary(&self, record: &KeptRecord, rate: u32) -> Option<String> {
         let part = record
-            .part_secs()
+            .part_secs(rate)
             .map(|(from, to)| format_time_range(from, to, 3));
         let settings = (self.rows)(record)?
             .into_iter()

@@ -29,16 +29,16 @@ struct SetFacts {
     count: usize,
     entry: Option<GeneratedEntry>,
     channels: u32,
+    /// The recording's sample rate now.
+    rate: u32,
 }
 
 fn facts(state: AppState, id: &str) -> Option<SetFacts> {
     let file = state.current_file_id_tracked()?;
-    let channels = state.library.files().with(|files| {
-        files
-            .iter()
-            .find(|f| f.id == file)
-            .map_or(1, |f| f.audio.channels)
-    });
+    let (channels, rate) = state.library.files().with(|files| {
+        let file = files.iter().find(|f| f.id == file)?;
+        Some((file.audio.channels, file.audio.sample_rate))
+    })?;
     state.annotations.store().with(|s| {
         let set = s.get(file)?;
         let count = set
@@ -51,6 +51,7 @@ fn facts(state: AppState, id: &str) -> Option<SetFacts> {
             count,
             entry: set.generated.record_for(id, &set.annotations).cloned(),
             channels,
+            rate,
         })
     })
 }
@@ -210,8 +211,8 @@ pub fn KeptSet(id: String) -> impl IntoView {
         }
     };
     let summary = {
-        let record = record.clone();
-        move || record().and_then(|r| makers::summary(&r))
+        let (facts, record) = (facts.clone(), record.clone());
+        move || makers::summary(&record()?, facts()?.rate)
     };
     let differs = {
         let differences = differences.clone();

@@ -5,6 +5,8 @@
 //! that decides that, so the parts 0 to 100 s and 100 to 200 s of a recording
 //! of 200 s are the whole recording for everything that asks.
 
+use std::borrow::Cow;
+
 /// The first sample, and the one after the last.
 pub type Span = (u64, u64);
 
@@ -31,26 +33,47 @@ pub fn secs((start, end): Span, rate: u32) -> (f64, f64) {
     (start as f64 / rate, end as f64 / rate)
 }
 
+/// How the programs of BattyBirdNET start (`battybirdnet-uk`), and how they
+/// do in the id of a part (`battybirdnet_uk@480000-1113600`). The versions
+/// before sets of parts take every id that starts with the first for a set of
+/// the whole recording, and their Regenerate would make it one.
+const BATS: &str = "battybirdnet-";
+const BATS_OF_PART: &str = "battybirdnet_";
+
 /// The `auto` value of `program`'s set for `part`: `birdnet@480000-1113600`,
 /// or the program alone for the whole recording.
 pub fn set_id(program: &str, part: PartOf) -> String {
-    match part {
-        Some((start, end)) => format!("{program}@{start}-{end}"),
-        None => program.to_string(),
+    let Some((start, end)) = part else {
+        return program.to_string();
+    };
+    match program.strip_prefix(BATS) {
+        Some(region) => format!("{BATS_OF_PART}{region}@{start}-{end}"),
+        None => format!("{program}@{start}-{end}"),
     }
 }
 
 /// The program and the part in an `auto` value ([`set_id`]). A text after
 /// `@` that is not a part belongs to the program's name.
-pub fn split_id(id: &str) -> (&str, PartOf) {
+pub fn split_id(id: &str) -> (Cow<'_, str>, PartOf) {
     let parsed = id.rsplit_once('@').and_then(|(program, part)| {
         let (start, end) = part.split_once('-')?;
         Some((program, (start.parse().ok()?, end.parse().ok()?)))
     });
-    match parsed {
-        Some((program, part)) => (program, Some(part)),
-        None => (id, None),
-    }
+    let Some((program, part)) = parsed else {
+        return (id.into(), None);
+    };
+    let program = match program.strip_prefix(BATS_OF_PART) {
+        Some(region) => format!("{BATS}{region}").into(),
+        None => program.into(),
+    };
+    (program, Some(part))
+}
+
+/// The order of two sets by their `auto` values: by program, then the whole
+/// recording, then its parts from the first one. As text,
+/// `birdnet@1056000-1536000` would come before `birdnet@96000-576000`.
+pub fn id_order(a: &str, b: &str) -> std::cmp::Ordering {
+    split_id(a).cmp(&split_id(b))
 }
 
 /// The parts of a recording that something was asked for, in time order. None
@@ -160,13 +183,30 @@ mod tests {
         for (id, program, part) in [
             ("birdnet", "birdnet", None),
             ("birdnet@5-80", "birdnet", Some((5, 80))),
-            ("battybirdnet-uk@0-9", "battybirdnet-uk", Some((0, 9))),
+            ("battybirdnet_uk@0-9", "battybirdnet-uk", Some((0, 9))),
             ("birdnet@home", "birdnet@home", None),
             ("birdnet@5-", "birdnet@5-", None),
         ] {
-            assert_eq!(split_id(id), (program, part));
+            assert_eq!(split_id(id), (program.into(), part));
             assert_eq!(set_id(program, part), id);
         }
+    }
+
+    #[test]
+    fn sets_are_in_the_order_of_their_parts() {
+        let in_order = [
+            "battybirdnet-uk",
+            "battybirdnet_uk@0-9",
+            "birdnet",
+            "birdnet@96000-576000",
+            "birdnet@1056000-1536000",
+            "birdnet-v3@0-9",
+        ];
+        let mut ids = in_order;
+        ids.sort_unstable();
+        assert_ne!(ids, in_order);
+        ids.sort_unstable_by(|a, b| id_order(a, b));
+        assert_eq!(ids, in_order);
     }
 
     #[test]

@@ -46,7 +46,7 @@ pub fn maker_of(id: &str) -> Maker {
         return Maker::Calls;
     }
     let (program, part) = split_id(id);
-    match program {
+    match &*program {
         "birdnet" => Maker::Classifier(Method::BirdNet),
         "perch2" => Maker::Classifier(Method::Perch),
         "birdnet-v3" => Maker::Classifier(Method::BirdNetV3),
@@ -649,11 +649,12 @@ pub fn all_rows(record: &KeptRecord) -> Option<Vec<RowGroup>> {
 
 /// The part of the recording a set is of, and the two or three settings that
 /// matter most, on one line: "1.250s–2.900s · Minimum confidence 0.25 · Step
-/// 3 s". `None` for a maker without settings, and when this version cannot
-/// read them.
-pub fn summary(record: &KeptRecord) -> Option<String> {
+/// 3 s". The times are at `rate`, the recording's sample rate now, as those of
+/// the annotations are (a time expansion correction changes it). `None` for a
+/// maker without settings, and when this version cannot read them.
+pub fn summary(record: &KeptRecord, rate: u32) -> Option<String> {
     let part = record
-        .part_secs()
+        .part_secs(rate)
         .map(|(from, to)| crate::format_time::format_time_range(from, to, 3));
     let settings: Vec<String> = match maker_of(&record.id) {
         Maker::Calls => {
@@ -689,7 +690,7 @@ pub fn summary(record: &KeptRecord) -> Option<String> {
             ));
             v
         }
-        Maker::Measured(p) => return p.summary(record),
+        Maker::Measured(p) => return p.summary(record, rate),
         Maker::LowGain | Maker::Other => return None,
     };
     let line: Vec<String> = part.into_iter().chain(settings).collect();

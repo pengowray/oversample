@@ -2,6 +2,7 @@
 //! the annotations it would make, how many, and the record that goes with
 //! them.
 
+use super::beside::Beside;
 use super::makers::{
     BoxPer, BoxSettings, CallKeep, ClassifierKeep, ClassifierSettings, CombinedKeep,
     CombinedSettings, NoiseScanKept, BIRDS_AND_BATS_ID, LOW_GAIN_ID,
@@ -187,12 +188,7 @@ impl ToKeep {
         if self.count == 0 {
             return None;
         }
-        let tags: Vec<String> = self.ids.iter().map(|id| format!("#auto={id}")).collect();
-        super::replaces_note(
-            state,
-            &super::existing_sets(state, &self.ids),
-            &tags.join(" or "),
-        )
+        super::replaces_note(state, &super::existing_sets(state, &self.ids))
     }
 }
 
@@ -212,13 +208,24 @@ pub(super) fn classifier_settings(run: &ClassifierRun) -> ClassifierSettings {
     }
 }
 
+/// What Keep has of a classifier's results.
+struct ToSet<'r> {
+    run: &'r ClassifierRun,
+    /// The sets it makes.
+    sets: Vec<SetOf<'r>>,
+    /// The kept sets that stay beside them.
+    beside: Beside,
+    length: Length,
+    keep: ClassifierKeep,
+}
+
 /// `method`'s results on file `file`, as the sets Keep makes of them, with
 /// its options. Reactive.
 fn with_classifier_sets<T>(
     state: AppState,
     file: u64,
     method: Method,
-    f: impl FnOnce(&ClassifierRun, Vec<SetOf>, Length, &ClassifierKeep) -> T,
+    f: impl FnOnce(ToSet) -> T,
 ) -> Option<T> {
     let keep = ClassifierKeep {
         min_confidence: classifier::min_confidence(state, method),
@@ -229,21 +236,45 @@ fn with_classifier_sets<T>(
     let length = Length::of(state, file)?;
     state.classifier.results().with(|m| {
         let run = m.get(&classifier::run_key(state, file, method))?;
-        Some(f(run, sets_of(run, length), length, &keep))
+        let sets = sets_of(run, length);
+        let ids: Vec<String> = sets.iter().map(SetOf::id).collect();
+        Some(f(ToSet {
+            run,
+            beside: Beside::sets(state, file, &ids),
+            sets,
+            length,
+            keep,
+        }))
     })
 }
 
+/// The stretches that Keep makes annotations of from `run`, the results that
+/// one set is of, without those that `beside` has.
+fn classifier_spans(
+    run: &ClassifierRun,
+    beside: &Beside,
+    keep: &ClassifierKeep,
+) -> Vec<summary::Span> {
+    summary::spans_where(
+        run,
+        keep.min_confidence,
+        keep.merge_neighbours,
+        |from, to| !beside.has_time((from + to) / 2.0),
+    )
+}
+
 /// The annotations Keep makes from `run`, the results on file `file` that
-/// its set `id` is of, with Keep options `keep`. Reactive.
+/// its set `id` is of, next to the sets `beside`, with Keep options `keep`.
+/// Reactive.
 pub(super) fn classifier_annotations(
     state: AppState,
     file: u64,
-    (id, run): (&str, &ClassifierRun),
+    (id, run, beside): (&str, &ClassifierRun, &Beside),
     keep: &ClassifierKeep,
     now: &str,
     new_id: impl FnMut() -> AnnotationId,
 ) -> Vec<Annotation> {
-    let spans = summary::spans(run, keep.min_confidence, keep.merge_neighbours);
+    let spans = classifier_spans(run, beside, keep);
     summary::build_annotations(run, id, &spans, now, new_id, |l| {
         keep.mark_unlikely_here && location::unlikely_at(state, file, run.method, l)
     })
@@ -254,14 +285,13 @@ pub fn classifier_to_keep(state: AppState, method: Method) -> ToKeep {
     let Some(file) = state.current_file_id_tracked() else {
         return ToKeep::default();
     };
-    with_classifier_sets(state, file, method, |run, sets, length, keep| {
-        let spans: Vec<summary::Span> = sets
-            .iter()
-            .flat_map(|s| summary::spans(&s.run, keep.min_confidence, keep.merge_neighbours))
+    with_classifier_sets(state, file, method, |to| {
+        let spans: Vec<summary::Span> = (to.sets.iter())
+            .flat_map(|s| classifier_spans(&s.run, &to.beside, &to.keep))
             .collect();
         ToKeep::new(
-            sets.iter().map(SetOf::id).collect(),
-            leaves_out(run, &sets, length, keep.min_confidence),
+            to.sets.iter().map(SetOf::id).collect(),
+            leaves_out(to.run, &to.sets, to.length, to.keep.min_confidence),
             spans.iter().map(|s| (s.start_s, s.end_s)),
         )
     })
@@ -275,8 +305,8 @@ pub fn keep_classifier(state: AppState, method: Method) -> Option<Kept> {
     let (channels, _) = untrack(|| classifier::run_key(state, file, method));
     let (rate, read) = channels_of(state, channels)?;
     let made = untrack(|| {
-        with_classifier_sets(state, file, method, |_, sets, _, keep| {
-            sets.iter()
+        with_classifier_sets(state, file, method, |to| {
+            (to.sets.iter())
                 .map(|set| {
                     let id = set.id();
                     let settings = ClassifierSettings {
@@ -289,14 +319,14 @@ pub fn keep_classifier(state: AppState, method: Method) -> Option<Kept> {
                         &now,
                         rate,
                         &read,
-                        to_file_value(keep),
+                        to_file_value(&to.keep),
                         to_file_value(&settings),
                     );
                     let annotations = classifier_annotations(
                         state,
                         file,
-                        (&id, &set.run),
-                        keep,
+                        (&id, &set.run, &to.beside),
+                        &to.keep,
                         &now,
                         AnnotationId::new,
                     );
@@ -338,6 +368,15 @@ fn keeps_box(b: &FoundBox) -> bool {
     options::combined_noise().get() || b.class == BoxClass::Animal
 }
 
+/// The kept sets that stay beside those that Keep makes of `sets` on file
+/// `file`, and the `auto` values of these. Reactive.
+fn beside_combined(state: AppState, file: u64, sets: &[PartOf]) -> (Beside, Vec<String>) {
+    let ids: Vec<String> = (sets.iter())
+        .map(|s| part_of::set_id(BIRDS_AND_BATS_ID, *s))
+        .collect();
+    (Beside::sets(state, file, &ids), ids)
+}
+
 /// What Keep makes from Birds and bats' results on the current file.
 /// Reactive.
 pub fn combined_to_keep(state: AppState) -> ToKeep {
@@ -360,10 +399,10 @@ pub fn combined_to_keep(state: AppState) -> ToKeep {
         && found_boxes(state, file)
             .iter()
             .any(|b| keeps_box(b) && !in_sets(b));
-    let kept = found.iter().filter(|b| keeps_box(b));
-    let ids = sets.iter().map(|s| part_of::set_id(BIRDS_AND_BATS_ID, *s));
-    let mut out = ToKeep::new(ids.collect(), leaves_out, kept.map(|b| (b.t0, b.t1)));
-    out.only_noise = out.count == 0 && !found.is_empty();
+    let (beside, ids) = beside_combined(state, file, &sets);
+    let kept = found.iter().filter(|b| keeps_box(b) && !beside.has_box(b));
+    let mut out = ToKeep::new(ids, leaves_out, kept.map(|b| (b.t0, b.t1)));
+    out.only_noise = !found.is_empty() && !found.iter().any(keeps_box);
     out
 }
 
@@ -496,11 +535,12 @@ pub fn keep_combined(state: AppState) -> Option<Kept> {
         include_noise: options::combined_noise().get_untracked(),
     };
     let made = untrack(|| {
-        combined_sets(state, file)
-            .into_iter()
+        let sets = combined_sets(state, file);
+        let (beside, _) = beside_combined(state, file, &sets);
+        sets.into_iter()
             .map(|set| {
                 let mut boxes = found_boxes_in(state, file, set);
-                boxes.retain(keeps_box);
+                boxes.retain(|b| keeps_box(b) && !beside.has_box(b));
                 let record = KeptRecord::new(
                     (BIRDS_AND_BATS_ID, set),
                     &now,
@@ -618,10 +658,7 @@ pub fn count_and_note(state: AppState, maker: DetectionsMaker) -> (usize, Option
     let to_keep = match maker {
         DetectionsMaker::Calls => {
             let existing = super::existing(state, is_from_detector);
-            return (
-                calls_count(state),
-                super::replaces_note(state, &existing, &format!("#auto={DETECTOR_ID}")),
-            );
+            return (calls_count(state), super::replaces_note(state, &existing));
         }
         DetectionsMaker::Classifier(m) => classifier_to_keep(state, m),
         DetectionsMaker::Combined => combined_to_keep(state),

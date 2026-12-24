@@ -15,6 +15,7 @@
 //! The low-gain ADC scan's results are the app's shared ones: they cover
 //! every channel and have no settings.
 
+use super::beside::Beside;
 use super::current::keep_low_gain_of;
 use super::current::{classifier_annotations, classifier_settings, tagged};
 use super::makers::{self, call_parts, classifier_parts, maker_of, CombinedProblem, Maker};
@@ -522,17 +523,18 @@ async fn regenerate_classifier(
 ) -> Option<Option<Kept>> {
     let (choice, saved, kept) = classifier_parts(record)?;
     let read = record.channels_read()?;
-    let view = state.library.files().with_untracked(|files| {
+    let (rate, view) = state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file).and_then(|f| {
             let layout = f.audio.source.channel_layout();
-            read.view(f.audio.channels, layout.as_ref())
+            let view = read.view(f.audio.channels, layout.as_ref())?;
+            Some((f.audio.sample_rate, view))
         })
     })?;
     let what = apart::What {
         channels: MeasuredChannels { file, view },
         choice,
         step_secs: saved.step_s,
-        part: record.part_secs(),
+        part: record.part_secs(rate),
     };
     let run = match apart::run(state, what, |done| set_done(generation, done), alive).await {
         Ok(run) => run,
@@ -553,8 +555,11 @@ async fn regenerate_classifier(
     let now = now_iso8601();
     let program = classifier::summary::auto_tag_value(&run);
     let id = part_of::set_id(&program, record.samples);
-    let annotations =
-        classifier_annotations(state, file, (&id, &run), &kept, &now, AnnotationId::new);
+    let annotations = untrack(|| {
+        let beside = Beside::sets(state, file, std::slice::from_ref(&id));
+        let set = (&*id, &run, &beside);
+        classifier_annotations(state, file, set, &kept, &now, AnnotationId::new)
+    });
     let new_record = KeptRecord::new(
         (&program, record.samples),
         &now,
@@ -628,7 +633,7 @@ async fn regenerate_combined(
         })
     })?;
     let channels = MeasuredChannels { file, view };
-    let (part, part_secs) = (record.samples, record.part_secs());
+    let (part, part_secs) = (record.samples, record.part_secs(rate));
 
     const DETECTOR: &str = "bat call detector";
     const NOISE: &str = "noise scan";
@@ -809,11 +814,14 @@ async fn regenerate_combined(
         noise: &noise_boxes,
         sounds: &sounds,
     });
+    let id = part_of::set_id(makers::BIRDS_AND_BATS_ID, part);
+    let beside = untrack(|| Beside::sets(state, file, std::slice::from_ref(&id)));
     let boxes: Vec<_> = classifier::combined::cut_to(found, part_secs)
         .into_iter()
         .filter(|b| {
             plan.keep.include_noise || b.class == crate::canvas::box_class::BoxClass::Animal
         })
+        .filter(|b| !beside.has_box(b))
         .collect();
     let now = now_iso8601();
     let new_record = KeptRecord::new(
@@ -824,7 +832,6 @@ async fn regenerate_combined(
         to_file_value(&plan.keep),
         to_file_value(&settings),
     );
-    let id = new_record.id.clone();
     let annotations = super::current::combined_annotations(&id, &boxes, &now);
     Some(keep(
         state,

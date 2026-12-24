@@ -175,7 +175,7 @@ fn records_this_version_cannot_read_still_load_and_are_kept() {
     assert_eq!(entry.made_at(), Some(T1));
     if let GeneratedEntry::Record(r) = entry {
         assert!(call_parts(r).is_none());
-        assert!(makers::summary(r).is_none());
+        assert!(makers::summary(r, 48_000).is_none());
     }
     // A `generated` that is not a list is kept as it was.
     let set = set_yaml("generated:\n  calls-4: {made_at: x}\n", &annotations);
@@ -213,8 +213,9 @@ fn a_classifier_is_written_with_the_name_of_its_tag() {
 }
 
 fn classifier_record(id: &str, settings: &str, kept: &str) -> KeptRecord {
+    let (program, part) = crate::part_of::split_id(id);
     let mut r = KeptRecord::new(
-        crate::part_of::split_id(id),
+        (&program, part),
         T1,
         48_000,
         &ChannelsRead {
@@ -282,7 +283,7 @@ fn battybirdnet_rows_name_each_model_file_and_the_region_once() {
     assert!(rows.contains(&("BirdNET V2.4 model", catalog::BACKBONE.id.to_string())));
     assert!(rows.contains(&("Bat classifier", head.id.to_string())));
     assert!(rows.contains(&("Region", "UK".to_string())), "{rows:?}");
-    assert!(makers::summary(&r).unwrap().ends_with("Region UK"));
+    assert!(makers::summary(&r, 48_000).unwrap().ends_with("Region UK"));
 
     let all = classifier_record(
         "battybirdnet-all",
@@ -297,7 +298,7 @@ fn battybirdnet_rows_name_each_model_file_and_the_region_once() {
     // One file: the row is just "Model".
     assert!(flat.contains(&("Model", catalog::BACKBONE.id.to_string())));
     assert!(flat.contains(&("Region", "All".to_string())));
-    assert!(makers::summary(&all).unwrap().ends_with(" \u{00B7} All regions"));
+    assert!(makers::summary(&all, 48_000).unwrap().ends_with(" \u{00B7} All regions"));
 }
 
 #[test]
@@ -447,9 +448,14 @@ fn a_set_of_a_part_has_its_samples_in_the_record_and_in_the_tag() {
     assert_eq!((r.id.as_str(), r.samples), (id, Some((480_000, 1_113_600))));
     assert!(makers::classifier_parts(&r).unwrap().1.unfinished);
     assert_eq!(
-        makers::summary(&r).unwrap(),
+        makers::summary(&r, 48_000).unwrap(),
         "10.000s\u{2013}23.200s \u{b7} Minimum confidence 0.25 \u{b7} Step 3\u{a0}s"
     );
+    // After a correction for time expansion: the same samples, and the times
+    // that the annotations then have.
+    assert!(makers::summary(&r, 480_000)
+        .unwrap()
+        .starts_with("1.000s\u{2013}2.320s \u{b7} "));
     // With the model file that this version uses.
     let url = crate::classifier::catalog::BACKBONE.url;
     let mut stopped = r.clone();
@@ -484,10 +490,11 @@ fn every_program_is_found_by_the_id_of_a_part() {
         maker_of("birdnet-v3@0-9"),
         Maker::Classifier(Method::BirdNetV3)
     );
-    assert_eq!(
-        maker_of("battybirdnet-uk@0-9"),
-        Maker::Classifier(Method::Bats)
-    );
+    let bats = crate::part_of::set_id("battybirdnet-uk", Some((0, 9)));
+    assert_eq!(maker_of(&bats), Maker::Classifier(Method::Bats));
+    // The versions before sets of parts, which take an id that starts like
+    // this for a set of the whole recording.
+    assert!(!bats.starts_with("battybirdnet-"));
     assert_eq!(maker_of("birds-and-bats@0-9"), Maker::BirdsAndBats);
     // These are always of the whole recording.
     assert_eq!(maker_of("calls-4@0-9"), Maker::Other);
@@ -518,31 +525,43 @@ fn the_note_before_keep_says_what_goes() {
     use super::{replaces_text, Existing};
     let mut old = Existing {
         count: 8,
+        ids: vec!["birdnet".into()],
         made_at: vec![T1.into()],
-        wider_than: 0,
+        ..Default::default()
     };
+    let text = |old: &Existing| replaces_text(old).unwrap();
     assert_eq!(
-        replaces_text(&old, "#auto=birdnet").unwrap(),
+        text(&old),
         "Replaces the 8 annotations kept on 9 Dec 2026 at 08:10, including any you edited."
     );
     old.wider_than = 1;
     assert_eq!(
-        replaces_text(&old, "#auto=birdnet").unwrap(),
+        text(&old),
         "Replaces the 8 annotations kept on 9 Dec 2026 at 08:10, including those outside the analysed part and any you edited."
     );
+    let earlier = "Replaces the 8 annotations kept earlier, including";
+    // Some of them have no record, so the time is not of all of them.
+    old.no_record = true;
+    assert!(text(&old).starts_with(earlier));
+    old.no_record = false;
     old.made_at.push(T2.into());
-    assert!(replaces_text(&old, "#auto=birdnet")
-        .unwrap()
-        .starts_with("Replaces the 8 annotations kept before, including"));
+    assert!(text(&old).starts_with(earlier));
+    // None has one: the tags are those of the annotations, not of the new
+    // set.
+    old.made_at.clear();
+    old.ids.push("birdnet@0-900".into());
+    assert!(text(&old).starts_with(
+        "Replaces the 8 annotations tagged #auto=birdnet or #auto=birdnet@0-900, including"
+    ));
     old.count = 0;
-    assert_eq!(replaces_text(&old, "#auto=birdnet"), None);
+    assert_eq!(replaces_text(&old), None);
 }
 
 #[test]
 fn the_summary_and_differences_use_units() {
     let r = call_record(T1);
     assert_eq!(
-        makers::summary(&r).unwrap(),
+        makers::summary(&r, 384_000).unwrap(),
         "Lowest bat frequency 16\u{a0}kHz \u{b7} Threshold 12.5\u{a0}dB"
     );
     let (recorded, _) = call_parts(&r).unwrap();

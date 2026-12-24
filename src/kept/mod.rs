@@ -4,6 +4,7 @@
 //! - [`record`]: the record saved in the `.batm` file (`generated`).
 //! - [`makers`]: what each program records, and its text.
 //! - [`current`]: Keep for each program, from the results it has now.
+//! - [`beside`]: what the sets next to a new one already have.
 //! - [`regenerate`]: the program run again with a record's settings.
 //! - [`measured`]: all of this for the results of a `Measure`. A new kind of
 //!   result starts there.
@@ -13,6 +14,7 @@
 //! record in. The record is part of the annotation set, so undo and redo
 //! take it back and forth with the annotations.
 
+pub mod beside;
 pub mod current;
 pub mod makers;
 pub mod measured;
@@ -30,6 +32,7 @@ use crate::part_of::{self, PartOf};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
+use oversample_core::annotation_tags::AUTO;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -247,8 +250,12 @@ pub fn remove_set(state: AppState, id: &str) {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Existing {
     pub count: usize,
+    /// The `auto` values of their sets.
+    pub ids: Vec<String>,
     /// When they were kept, for those with a record: each time once.
     pub made_at: Vec<String>,
+    /// Some have no record.
+    pub no_record: bool,
     /// How many new sets there are, when some of these are of sound that no
     /// new set is of. Otherwise 0.
     pub wider_than: usize,
@@ -264,21 +271,22 @@ pub fn existing(state: AppState, picks: impl Fn(&Annotation) -> bool) -> Existin
         let Some(set) = s.get(file) else {
             return;
         };
-        let mut ids: Vec<String> = Vec::new();
         for a in set.annotations.iter().filter(|a| picks(a)) {
             out.count += 1;
             match record::auto_value(a) {
-                Some(id) if !ids.contains(&id) => ids.push(id),
+                Some(id) if !out.ids.contains(&id) => out.ids.push(id),
                 _ => {}
             }
         }
-        for id in ids {
+        for id in &out.ids {
             let made = set
                 .generated
-                .record_for(&id, &set.annotations)
+                .record_for(id, &set.annotations)
                 .and_then(|e| e.made_at());
-            if let Some(t) = made.filter(|t| !out.made_at.iter().any(|m| m == t)) {
-                out.made_at.push(t.to_string());
+            match made {
+                Some(t) if !out.made_at.iter().any(|m| m == t) => out.made_at.push(t.to_string()),
+                Some(_) => {}
+                None => out.no_record = true,
             }
         }
     });
@@ -307,22 +315,29 @@ pub fn existing_sets(state: AppState, ids: &[String]) -> Existing {
 
 /// The note before a Keep that replaces annotations: "Replaces the 8
 /// annotations kept on 9 Dec 2026 at 14:32, including any you edited. Undo
-/// with Ctrl+Z." ([`undo_hint`]). `tag` names them when they have no record.
-/// `None` when there are none.
-pub fn replaces_note(state: AppState, existing: &Existing, tag: &str) -> Option<String> {
-    replaces_text(existing, tag).map(|text| format!("{text} {}", undo_hint(state)))
+/// with Ctrl+Z." ([`undo_hint`]). Those without a record are named by their
+/// tags. `None` when there are none.
+pub fn replaces_note(state: AppState, existing: &Existing) -> Option<String> {
+    replaces_text(existing).map(|text| format!("{text} {}", undo_hint(state)))
 }
 
-fn replaces_text(existing: &Existing, tag: &str) -> Option<String> {
+fn replaces_text(existing: &Existing) -> Option<String> {
     let what = match existing.count {
         0 => return None,
         1 => "the annotation".to_string(),
         n => format!("the {n} annotations"),
     };
     let which = match existing.made_at.as_slice() {
-        [] => format!("tagged {tag}"),
-        [t] => format!("kept on {}", local_date_time(t, " at ")),
-        _ => "kept before".to_string(),
+        [] => {
+            let tags: Vec<String> = existing
+                .ids
+                .iter()
+                .map(|id| format!("#{AUTO}={id}"))
+                .collect();
+            format!("tagged {}", tags.join(" or "))
+        }
+        [t] if !existing.no_record => format!("kept on {}", local_date_time(t, " at ")),
+        _ => "kept earlier".to_string(),
     };
     let including = match existing.wider_than {
         0 => "any you edited",

@@ -82,7 +82,7 @@ fn auto_name(v: &str) -> String {
         return "Call detection".to_string();
     }
     let (program, _) = crate::part_of::split_id(v);
-    let method = match program {
+    let method = match &*program {
         "birdnet" => Some(Method::BirdNet),
         "perch2" => Some(Method::Perch),
         "birdnet-v3" => Some(Method::BirdNetV3),

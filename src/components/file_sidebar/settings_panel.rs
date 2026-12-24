@@ -8,6 +8,7 @@ use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::state::DropPosition;
 use leptos::prelude::*;
+use oversample_core::erased_sort::SortErased;
 use wasm_bindgen::JsCast;
 
 /// Time the resonator hot loop over a range of bank sizes and log the
@@ -165,7 +166,8 @@ fn node_origin(node: &AnnotationNode) -> Origin {
 }
 
 /// The current file's annotation tree split by origin: yours, imported, and
-/// one list per program in the order their tags sort.
+/// one list per set, by program and then in the order of their parts of the
+/// recording.
 fn split_by_origin(
     tree: Vec<AnnotationNode>,
 ) -> (
@@ -183,7 +185,9 @@ fn split_by_origin(
             Origin::Generated(v) => generated.entry(v).or_default().push(node),
         }
     }
-    (yours, imported, generated.into_iter().collect())
+    let mut generated: Vec<_> = generated.into_iter().collect();
+    generated.sort_erased_by(|(a, _), (b, _)| crate::part_of::id_order(a, b));
+    (yours, imported, generated)
 }
 
 /// Read-only list of file-embedded time markers — WAV cue points or

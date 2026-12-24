@@ -27,9 +27,7 @@ mod settings;
 mod species_map;
 mod species_search;
 
-use crate::call_annotations::{
-    count_call_annotations, count_detector_annotations, detector_tags_in, kind_label, AnnotateWhat,
-};
+use crate::call_annotations::{count_call_annotations, kind_label, AnnotateWhat};
 use crate::call_scan::{without_trains, Found, Search};
 use crate::channel_choice::{measured, measured_untracked};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
@@ -461,24 +459,6 @@ fn InbuiltDetection() -> impl IntoView {
             .with(|d| d.iter().filter(|c| c.kind == CallKind::Bat).count())
     });
     let total_count = Memo::new(move |_| state.call_detection.detected().with(|d| d.len()));
-    // Annotations in this file made by the detector earlier, and their tags
-    // (an earlier version of the detector has its own tag).
-    let existing_auto = Memo::new(move |_| {
-        let Some(file_id) = current_file.get() else {
-            return (0, Vec::new());
-        };
-        state.annotations.store().with(|store| {
-            store
-                .get(file_id)
-                .map(|set| {
-                    (
-                        count_detector_annotations(&set.annotations),
-                        detector_tags_in(&set.annotations),
-                    )
-                })
-                .unwrap_or_default()
-        })
-    });
     let to_add = Memo::new(move |_| {
         let (what, bat_only) = (annotate_what.get(), bat_calls_only.get());
         state.call_detection.detected().with(|calls| {
@@ -725,12 +705,11 @@ fn InbuiltDetection() -> impl IntoView {
             })
         };
         let note = move || {
-            let (_, existing_tags) = existing_auto.get();
             let existing = crate::kept::existing(state, crate::call_annotations::is_from_detector);
             if n_to_add() == 0 {
                 return None;
             }
-            crate::kept::replaces_note(state, &existing, &existing_tags.join(" or "))
+            crate::kept::replaces_note(state, &existing)
                 .map(|text| view! {
                     <div
                         class="detection-status-note detection-annotate-row"
