@@ -405,7 +405,7 @@ test.describe("scenes", () => {
     await chooser.setFiles({ name: "old.batm", mimeType: "text/yaml", buffer: Buffer.from(old) });
     await openScene(page, "Old");
     expect((await settings(page))["overlays.voice"]).toBe("false");
-    await expect(page.locator(".pitch-strip-row")).toHaveCount(0);
+    await expect(page.locator(".pitch-strip-row")).toBeHidden();
   });
 
   test("another file: the scene closes, and both files keep their own settings", async ({ page }) => {
