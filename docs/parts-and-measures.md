@@ -88,8 +88,15 @@ on which part was asked for, except through `PieceSound::alone`.
 ### Running
 
 One piece is measured at a time, in slices after the tiles of the main view:
-8 ms while the view is still, 3 ms after each frame while it moves or sound
-plays, less when tiles are missing. `Priority` says which piece goes first.
+8 ms while the view is still, up to 5 ms after each frame while it moves or
+sound plays, less when tiles are missing. Between two slices a piece lets one
+with a higher `Priority` go first:
+
+1. `Asked`: the user pressed something and waits for the answer
+2. `TabLast`: the only piece still missing in the part the open tab shows
+3. `InView`: the pitch strip, in view or about to be played
+4. `Tab`: other pieces of the part the open tab shows
+5. `Ahead`: the pitch strip, later than the view
 
 `follow` shows a part whose pieces are all there at once. Otherwise it waits
 until the part has not changed for 120 ms (300 ms at most), measures from the
@@ -98,6 +105,9 @@ during a measurement, as "In view" does while the recording plays, that
 measurement is finished and shown first. After a minute of work on
 one part it pauses, and the bar offers "Measure the rest". The play position
 and the microphone's sound are measured as one piece, at once, and not kept.
+Between two blocks of the microphone the part stays the same but the browser
+has newer left and right channels. A panel that reads those tracks
+`region.live_tick` (`stereo_image_panel.rs`).
 
 `ahead` measures the pieces in view and then the ones after it.
 
