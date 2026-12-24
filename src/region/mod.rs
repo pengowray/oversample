@@ -14,6 +14,7 @@ pub mod tabs;
 pub mod text;
 
 use crate::audio::source::ChannelView;
+use crate::dsp::pulse_find::PulseBand;
 use crate::off;
 use crate::pip::focus::{view_scales, SoundId};
 
@@ -207,12 +208,14 @@ pub struct PulseAt {
     pub item: Item,
 }
 
-/// The recording has no pulse `dir` of the one that starts at sample `start`.
+/// The recording has no pulse `dir` of the one that starts at sample `start`,
+/// in these channels and this band.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoMore {
     sound: SoundId,
     start: u64,
     dir: Dir,
+    band: PulseBand,
 }
 
 /// Why there is no part to show.
@@ -223,6 +226,8 @@ pub enum Why {
     /// The microphone is on, and the tab works with recordings only.
     MicOn,
     BeingSaved,
+    /// The live entry is open, and nothing has been recorded into it.
+    NothingRecorded,
     LookingForPulse,
     NoPulse,
     /// The in-built call detection has not run on this recording.
@@ -345,6 +350,9 @@ pub fn find(state: AppState, needs: &Needs) -> Result<Found, Why> {
             locked: false,
         });
     }
+    if off::nothing_recorded(state) {
+        return Err(Why::NothingRecorded);
+    }
     if off::sound_is_partial(state) {
         return Err(Why::BeingSaved);
     }
@@ -442,6 +450,14 @@ fn of_selection(kind: Kind, sound: &Sound, sel: &Selection) -> Option<Part> {
     (!part.is_empty()).then_some(part)
 }
 
+/// From the start to the end of the annotations selected. `None` also when
+/// they are only groups, markers or measurements. Tracked.
+pub fn annotated_selection(state: AppState) -> Option<Selection> {
+    state.annotations.selected_ids().track();
+    state.annotations.store().track();
+    crate::audio::playback::selection_with_focus(&state, ActiveFocus::Annotations)
+}
+
 /// The part of this kind, or `None` when nothing is selected.
 fn of_kind(state: AppState, needs: &Needs, sound: &Sound, kind: Kind) -> Result<Option<Part>, Why> {
     Ok(match kind {
@@ -453,10 +469,7 @@ fn of_kind(state: AppState, needs: &Needs, sound: &Sound, kind: Kind) -> Result<
             .get()
             .and_then(|sel| of_selection(kind, sound, &sel)),
         Kind::Annotation => {
-            state.annotations.selected_ids().track();
-            state.annotations.store().track();
-            crate::audio::playback::selection_with_focus(&state, ActiveFocus::Annotations)
-                .and_then(|sel| of_selection(kind, sound, &sel))
+            annotated_selection(state).and_then(|sel| of_selection(kind, sound, &sel))
         }
         Kind::Pulse => {
             let shown = state.region.pulse().get();
@@ -615,6 +628,25 @@ pub fn locked_pulse(state: AppState) -> Option<Part> {
 
 pub fn unlock(state: AppState) {
     state.region.locked().set(None);
+}
+
+/// `file` is read at another rate now. A part of it that is locked stays: it
+/// has the same samples, and `freq` converts its frequencies.
+pub fn rate_changed(state: AppState, file: u64, freq: impl Fn(f64) -> f64) {
+    let Some(old) = state.region.locked().get_untracked() else {
+        return;
+    };
+    if old.sound.file() != Some(file) {
+        return;
+    }
+    let new = Sound::of_file(state, file, |s| {
+        Some(s.shown_view(state.viewmode.channel_view().get_untracked()))
+    });
+    state.region.locked().set(new.map(|sound| Locked {
+        sound: sound.id(),
+        band: old.band.map(|(lo, hi)| (freq(lo), freq(hi))),
+        ..old
+    }));
 }
 
 /// Keeps `moment_s` and `live_tick` up to date while a tab is open that

@@ -4,6 +4,7 @@
 //! the top of the sidebar then has the right menu for it.
 
 use super::Kind;
+use crate::audio::channel_layout::resolve;
 use crate::audio::source::ChannelView;
 use crate::power_spectrum::PeakRange;
 use crate::state::store_fields::*;
@@ -204,6 +205,28 @@ pub fn in_stereo(view: &ChannelView) -> bool {
     matches!(view, Stereo | StereoMix | Pair(..))
 }
 
+impl Channels {
+    /// From the bar's own choice and that of the Ch menu. `has`: the file has
+    /// these channels.
+    fn choose(
+        self,
+        own: Option<ChannelView>,
+        same: ChannelView,
+        has: impl Fn(ChannelView) -> bool,
+    ) -> ChannelView {
+        let own = own.filter(|&v| has(v));
+        let either = |fits: fn(&ChannelView) -> bool| {
+            own.filter(fits)
+                .or(Some(same).filter(|v| has(*v) && fits(v)))
+        };
+        match self {
+            Self::Any | Self::Detectors => own.unwrap_or(same),
+            Self::One => either(is_one).unwrap_or(ChannelView::Channel(0)),
+            Self::LeftAndRight => either(in_stereo).unwrap_or(ChannelView::StereoMix),
+        }
+    }
+}
+
 impl Needs {
     pub fn takes(&self, kind: Kind) -> bool {
         self.kinds.contains(&kind)
@@ -219,30 +242,24 @@ impl Needs {
         self.view_with(state, state.region.channels().get())
     }
 
-    /// The one to read when the bar's choice is `own`. Tracked.
+    /// The one to read when the bar's choice is `own`. A choice that the open
+    /// file doesn't have was made for another file, and counts as none.
+    /// Tracked.
     pub fn view_with(&self, state: AppState, own: Option<ChannelView>) -> ChannelView {
-        let own = || own;
-        let same = || state.viewmode.channel_view().get();
-        match self.channels {
-            Channels::Any => own().unwrap_or_else(same),
-            Channels::One => own()
-                .filter(is_one)
-                .or_else(|| Some(same()).filter(is_one))
-                .unwrap_or(ChannelView::Channel(0)),
-            Channels::Detectors => {
-                let index = state.library.current_index().get();
-                state.library.files().with(|files| {
-                    let file = index.and_then(|i| files.get(i));
-                    file.map_or(ChannelView::MonoMix, |f| {
-                        f.audio.source.measured_view(same())
-                    })
-                })
+        let same = state.viewmode.channel_view().get();
+        let index = state.library.current_index().get();
+        state.library.files().with(|files| {
+            let Some(file) = index.and_then(|i| files.get(i)) else {
+                return own.unwrap_or(same);
+            };
+            let source = &file.audio.source;
+            if self.channels == Channels::Detectors {
+                return source.measured_view(same);
             }
-            Channels::LeftAndRight => own()
-                .filter(in_stereo)
-                .or_else(|| Some(same()).filter(in_stereo))
-                .unwrap_or(ChannelView::StereoMix),
-        }
+            let (count, layout) = (source.channel_count(), source.channel_layout());
+            self.channels
+                .choose(own, same, |v| resolve(v, count, layout.as_ref()) == v)
+        })
     }
 }
 
@@ -267,5 +284,35 @@ mod tests {
             }
             assert_eq!(n.takes(Kind::PlayPosition), n.moment_s > 0.0, "{tab:?}");
         }
+    }
+
+    #[test]
+    fn channels_that_the_file_does_not_have_are_not_measured() {
+        use ChannelView::{Channel, Difference, MonoMix, Stereo, StereoMix};
+        let in_two = |v| resolve(v, 2, None) == v;
+        // "Channel 4", chosen for a file with 4 channels.
+        let four = Some(Channel(3));
+        assert_eq!(Channels::One.choose(four, Stereo, in_two), Channel(0));
+        assert_eq!(Channels::One.choose(four, Channel(1), in_two), Channel(1));
+        assert_eq!(Channels::One.choose(None, Channel(3), in_two), Channel(0));
+        assert_eq!(Channels::Any.choose(four, Channel(0), in_two), Channel(0));
+        assert_eq!(
+            Channels::LeftAndRight.choose(four, MonoMix, in_two),
+            StereoMix
+        );
+        // Those it has are.
+        assert_eq!(
+            Channels::One.choose(Some(Channel(1)), Stereo, in_two),
+            Channel(1)
+        );
+        assert_eq!(
+            Channels::Any.choose(Some(Difference), Stereo, in_two),
+            Difference
+        );
+        // A mix is not one channel.
+        assert_eq!(
+            Channels::One.choose(Some(MonoMix), Difference, in_two),
+            Channel(0)
+        );
     }
 }

@@ -24,6 +24,7 @@
 
 use super::annotate::annotate_body;
 use super::bird_boxes;
+use super::event_target_value;
 use super::every_window::window_table;
 use super::in_recording::in_recording_section;
 use super::listed::{keep_note, listed, Listed};
@@ -32,7 +33,6 @@ use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, settings_button, Fold};
 use super::settings::{place_fact, place_rows, step_row};
 use super::species_map::SpeciesMapDialog;
-use super::event_target_value;
 use crate::channel_choice::measured_untracked;
 use crate::classifier::summary;
 use crate::classifier::{
@@ -40,7 +40,7 @@ use crate::classifier::{
     RunStatus,
 };
 use crate::components::off_button::OffButton;
-use crate::off;
+use crate::off::{self, Off};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
@@ -350,6 +350,15 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     });
     // Not for each step of a part that moves: the buttons are made again.
     let part_chosen = Memo::new(move |_| matches!(part.get(), Listed::Part(..)));
+    // "Analyse this part" has nothing left to score.
+    let part_scored = Memo::new(move |_| {
+        let (Listed::Part(from, to), Some(file)) = (part.get(), current_file.get()) else {
+            return false;
+        };
+        let (channels, _) = classifier::run_key(state, file, method);
+        let step = step_pick.get().secs(method);
+        classifier::range_is_scored(state, channels, method, (from, to), step)
+    });
     let run_status = move || state.classifier.run().get();
     let busy_here = move || {
         let file = current_file.get();
@@ -617,7 +626,10 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 {part_left.then(|| view! {
                     <OffButton
                         class="psd-btn cd-again-btn"
-                        off=Signal::derive(move || off::analyse(state))
+                        off=Signal::derive(move || {
+                            off::analyse(state)
+                                .or_else(|| part_scored.get().then_some(Off::PartAnalysed))
+                        })
                         on_press=Callback::new(move |_| {
                             if let Listed::Part(from, to) = part.get_untracked() {
                                 press(Some((from, to)));
@@ -648,12 +660,9 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             if r.complete || r.windows == 0 {
                 None
             } else if r.whole_file {
-                // Stopped in a later pass of a run with a shorter step.
-                let asked = summary::step_text(r.step_secs);
-                Some(format!(
-                    "Stopped with a {} step, not {asked}. Analyse again for the {asked} step.",
-                    summary::step_text(r.spacing_secs)
-                ))
+                // Only some of the recording has windows with a shorter step.
+                (r.step_secs < r.spacing_secs)
+                    .then(|| summary::step_note(r.spacing_secs, r.step_secs))
             } else if r.analysed == 0 {
                 // Only readings at the play position (`classifier::played`):
                 // no Analyse has run on this file.
@@ -702,6 +711,22 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // Some(Some(msg)) failed.
     let locating: RwSignal<Option<Option<String>>> = RwSignal::new(None);
     let has_results = Memo::new(move |_| results_info.get().is_some_and(|r| r.windows > 0));
+    // There are results, and none is of the part listed.
+    let part_unread = Memo::new(move |_| {
+        let (Listed::Part(..), Some(file), true) =
+            (part.get(), current_file.get(), has_results.get())
+        else {
+            return false;
+        };
+        let key = classifier::run_key(state, file, method);
+        !state.classifier.results().with(|m| {
+            m.get(&key).is_some_and(|r| {
+                r.windows
+                    .iter()
+                    .any(|w| part.get().takes(w.start_s, w.end_s))
+            })
+        })
+    });
     let settings = move || {
         settings_open.get().then(|| {
             view! {
@@ -767,6 +792,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             summary,
             results_info,
             has_results,
+            part_unread,
             bat_scope,
             step_pick,
             part,
@@ -804,9 +830,11 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                     {move || if any_listed.get() {
                         window_table(state, method, current_file, part).into_any()
                     } else {
-                        view! {
-                            <div class="detection-status-note">"No matches in this part."</div>
-                        }.into_any()
+                        let text = match part_unread.get() {
+                            true => "This part is not analysed.",
+                            false => "No matches in this part.",
+                        };
+                        view! { <div class="detection-status-note">{text}</div> }.into_any()
                     }}
                 </Fold>
             }

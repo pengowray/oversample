@@ -362,6 +362,15 @@ pub fn step_text(secs: f64) -> String {
     format!("{t} s")
 }
 
+/// The whole recording has windows every `has` seconds, not every `asked`.
+pub fn step_note(has: f64, asked: f64) -> String {
+    format!(
+        "Results use a {} step. Analyse again for a {} step.",
+        step_text(has),
+        step_text(asked)
+    )
+}
+
 /// The Step picked above the Analyse button, as saved
 /// (`settings::keys::CLASSIFIER_STEP`): the model's whole window, or a step
 /// in seconds.
@@ -583,7 +592,9 @@ mod tests {
         // The last steps of a window and the first of the next one touch.
         assert_eq!(thirds(&s[0].heard), [(7, 10), (13, 14)]);
         // Not known for one of them: not known for the stretch.
-        assert!(spans(&heard_in(&[0b11, 0, 0b11]), 0.5, true)[0].heard.is_empty());
+        assert!(spans(&heard_in(&[0b11, 0, 0b11]), 0.5, true)[0]
+            .heard
+            .is_empty());
     }
 
     #[test]

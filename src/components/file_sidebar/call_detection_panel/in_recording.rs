@@ -90,14 +90,16 @@ pub(super) fn in_recording_section(
     summary: Memo<Option<summary::Summary>>,
     results_info: Memo<Option<RunInfo>>,
     has_results: Memo<bool>,
+    part_unread: Memo<bool>,
     bat_scope: Memo<classifier::BatScope>,
     step_pick: RwSignal<summary::StepPick>,
     listed: ReadSignal<Listed>,
 ) -> impl IntoView {
     let min_conf = move || classifier::min_confidence(state, method);
+    let to_analyse = move || !has_results.get() || part_unread.get();
     // "2 species, 1 sound, 16 windows", or "No species".
     let head_fact = move || {
-        let s = summary.get()?;
+        let s = summary.get().filter(|_| !part_unread.get())?;
         if s.species.is_empty() {
             return Some(if s.low.is_empty() {
                 "No species".to_string()
@@ -151,13 +153,7 @@ pub(super) fn in_recording_section(
         let differs = !summary::step_choices(method).is_empty()
             && (r.spacing_secs - picked).abs() > 1e-6
             && r.complete;
-        differs.then(|| {
-            format!(
-                "Results use a {} step. Analyse again for a {} step.",
-                summary::step_text(r.spacing_secs),
-                summary::step_text(picked)
-            )
-        })
+        differs.then(|| summary::step_note(r.spacing_secs, picked))
     };
 
     let flag_col = location::applies_to(method);
@@ -413,12 +409,12 @@ pub(super) fn in_recording_section(
         <div class="cd-section cd-recording">
             {move || section_head(listed.get().heading(), move || head_fact(), head_title)}
             {move || results_notes().map(|t| view! { <div class="cd-notes"><div class="detection-status-note">{t}</div></div> })}
-            {move || (!has_results.get()).then(|| view! {
+            {move || to_analyse().then(|| view! {
                 <div class="cd-notes"><div class="detection-status-note">{move || listed.get().analyse_text()}</div></div>
             })}
             // Hidden, not removed, before there are results: a row above the
             // spectrogram needs a run, so there is nothing to pin yet.
-            <table class="detection-table cd-list" style:display=move || if has_results.get() { "" } else { "none" }>
+            <table class="detection-table cd-list" style:display=move || if to_analyse() { "none" } else { "" }>
                 <thead>
                     <tr>
                         <th></th>

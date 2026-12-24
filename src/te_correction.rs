@@ -585,6 +585,8 @@ pub fn set_time_expansion(
         .undo_stack()
         .update(|stack| rc.undo_stack(stack, file_id));
 
+    crate::region::rate_changed(state, file_id, |hz| rc.freq(hz));
+
     if is_current {
         convert_current_file_signals(state, rc);
         if by == RateChangeBy::User && !state.transform.het_freq_auto().get_untracked() {

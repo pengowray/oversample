@@ -10,7 +10,7 @@ use crate::measure::{follow, work_in_bar, Wanted};
 use crate::region::{self, tabs, Work};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
-use crate::voice::{fit, SpeechFile, VoicePreset, VoiceResult, VoiceSettings};
+use crate::voice::{fit, SpeechFile, VoiceResult, VoiceSettings};
 use leptos::prelude::*;
 use std::sync::Arc;
 
@@ -690,45 +690,60 @@ pub(crate) fn VoicePanel() -> impl IntoView {
     });
 
     // The part with each preset of the group, for the one to suggest. After
-    // the tab's own numbers, and only until there is enough to choose from. Not
-    // for each step of a view that follows playback.
+    // the tab's own numbers, and only until there is enough to choose from. A
+    // view that follows playback keeps the trial from before.
     let follows_playback = Memo::new(move |_| {
         let in_view = part.with(|p| p.as_ref().is_some_and(|p| p.kind == region::Kind::InView));
         in_view && state.playback.is_playing().get()
     });
     let tried = RwSignal::new(None::<region::Part>);
     let trials = follow::<VoiceTrials>(state, move || {
-        let group = state.voice.settings().get().preset()?.group();
+        let settings = state.voice.settings().get();
+        let group = settings.preset()?.group();
         if follows_playback.get() {
             return None;
         }
         let part = part.get().filter(|p| !p.kind.is_moment())?;
         let has_voice = voice.shown.with(|v| {
-            v.as_ref()
-                .is_some_and(|v| v.complete && v.part == part && fit::has_voice(&v.out.track))
+            v.as_ref().is_some_and(|v| {
+                v.complete
+                    && v.part == part
+                    && v.settings == settings.of_pieces()
+                    && fit::has_voice(&v.out.track)
+            })
         });
+        let speech_done = match state.voice.speech_file().get() {
+            SpeechFile::Loaded(_) => speech
+                .shown
+                .with(|s| s.as_ref().is_some_and(|s| s.complete && s.part == part)),
+            SpeechFile::Missing => true,
+            _ => false,
+        };
         let again = tried.with(|t| t.as_ref() == Some(&part));
         Some(Wanted {
             part,
-            settings: fit::trials(group).filter(|_| has_voice && !again)?,
+            settings: fit::trials(group).filter(|_| has_voice && speech_done && !again)?,
             join: (),
         })
     });
     Effect::new(move |_| {
-        trials.shown.with(|t| {
-            if let Some(t) = t.as_ref().filter(|t| t.complete || fit::enough(&t.out)) {
-                tried.set(Some(t.part.clone()));
-            }
+        let done = trials.shown.with(|t| {
+            let t = t.as_ref().filter(|t| t.complete || fit::enough(&t.out))?;
+            Some(t.part.clone())
         });
-    });
-    let suggested = Memo::new(move |before: Option<&Option<VoicePreset>>| {
-        let now = state.voice.settings().get().preset()?;
-        if follows_playback.get() {
-            return before.copied().flatten().filter(|p| *p != now);
+        if tried.with_untracked(|t| *t != done) {
+            tried.set(done);
         }
+    });
+    let suggested = Memo::new(move |_| {
+        let now = state.voice.settings().get().preset()?;
         let part = part.get()?;
+        let follows = follows_playback.get();
         trials.shown.with(|t| {
-            let t = t.as_ref().filter(|t| t.part == part)?;
+            let t = t.as_ref().filter(|t| {
+                let same_view = t.part.kind == part.kind && t.part.sound == part.sound;
+                t.part == part || (follows && same_view)
+            })?;
             let known = t.complete || fit::enough(&t.out);
             known.then(|| fit::better(now.group(), now, &t.out))?
         })

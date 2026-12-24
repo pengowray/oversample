@@ -64,6 +64,7 @@ impl Why {
             Self::Timeline => "Not available for a timeline. Open one of its recordings.",
             Self::MicOn => "Not available while the mic is on.",
             Self::BeingSaved => crate::off::BEING_SAVED,
+            Self::NothingRecorded => "Nothing is recorded yet.",
             Self::LookingForPulse => "Looking for a pulse\u{2026}",
             Self::NoPulse => "No pulse within 1\u{a0}s of the play position.",
             Self::NotSearched => crate::off::CALLS_NOT_SEARCHED,
@@ -134,8 +135,8 @@ pub fn so_far(part: &Part, work: Work) -> Option<String> {
 /// `takes`: the tab can show that kind.
 pub fn why_auto(kind: Kind, takes: bool) -> String {
     match kind {
-        _ if !takes => format!("No {} in this tab", kind.label().to_lowercase()),
+        _ if !takes => format!("\"{}\" is not available in this tab", kind.label()),
         Kind::Annotation => "No annotation selected".to_string(),
-        _ => "Nothing selected".to_string(),
+        _ => "No area selected".to_string(),
     }
 }

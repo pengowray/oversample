@@ -471,9 +471,9 @@ fn InbuiltDetection() -> impl IntoView {
         });
         let Some(sel) = found else { return };
         let mid = 0.5 * (sel.time_start + sel.time_end);
-        // While the list is of the calls in the selection, another selection
-        // would take the other rows away.
-        if !listed::is_of_selection(state) {
+        // While the list follows the selection, another selection would take
+        // the other rows away.
+        if !listed::follows_selection(state) {
             state.interaction.selection().set(Some(sel));
             state
                 .interaction

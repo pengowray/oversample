@@ -3,7 +3,8 @@
 //! the boxes on the spectrogram and Keep are for the whole recording.
 
 use crate::canvas::tile_work::now_ms;
-use crate::region::{self, tabs, Kind};
+use crate::region::{self, tabs, Pick};
+use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
 use crate::web_util::sleep_ms;
 use leptos::prelude::*;
@@ -69,11 +70,10 @@ fn now(state: AppState) -> Listed {
     }
 }
 
-/// The list is of what is in the selection now. Not tracked.
-pub(super) fn is_of_selection(state: AppState) -> bool {
-    let needs = tabs::needs(RightSidebarTab::CallDetection);
-    untrack(|| needs.and_then(|n| region::find(state, n).ok()))
-        .is_some_and(|f| f.part.kind == Kind::Selection && !f.locked)
+/// The list follows the selection, also while nothing is selected and it is of
+/// the whole recording. Not tracked.
+pub(super) fn follows_selection(state: AppState) -> bool {
+    untrack(|| state.region.pick().get() == Pick::Selection && region::is_unlocked(state))
 }
 
 /// What is listed, for the tab's sections ([`listed`]).

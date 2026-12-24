@@ -279,6 +279,30 @@ test("voice: a preset that suits the part better is suggested, within people onl
   await expect(line).toHaveCount(0);
 });
 
+test("voice: the suggestion stays while the view follows playback, and never for an animal", async ({ page }) => {
+  await openVoice(page, vowelWav(12, undefined, 0, 110));
+  const preset = page.locator("#voice-of");
+  const line = page.locator(".voice-suggested");
+  const choose = async (name: string) => {
+    await preset.click();
+    await page.locator(".voice-of-menu [role=option]", { hasText: name }).click();
+    await expect(preset).toHaveText(name.replace(/ \(.*/, ""));
+  };
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "In view" }).last().click();
+  await expect(line).toHaveText("Try Deep adult voice", { timeout: 60_000 });
+  const playing = () => page.evaluate(() => (window as any).__oversample_test().isPlaying);
+  await page.keyboard.press("Space");
+  await expect.poll(playing).toBe(true);
+  await page.waitForTimeout(500);
+  await expect(line).toHaveText("Try Deep adult voice");
+  await choose("Large mammal");
+  await expect(line).toHaveCount(0);
+  await choose("Bird");
+  await expect(line).toHaveCount(0);
+  expect(await playing()).toBe(true);
+});
+
 test("voice: the settings are remembered", async ({ page }) => {
   await openVoice(page, vowelWav(2));
   await page.locator("#voice-of").click();

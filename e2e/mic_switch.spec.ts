@@ -925,6 +925,15 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect(run).not.toHaveAttribute("aria-disabled", "true");
   });
 
+  test("a new live recording says that nothing is recorded yet", async ({ page }) => {
+    await opensApp(page);
+    await page.locator(".toolbar-sidebar-tab-right").click();
+    await page.locator(".sidebar-tab-dropdown").last().click();
+    await page.locator(".sidebar-tab-option", { hasText: "Data analysis" }).dispatchEvent("mousedown");
+    await page.getByRole("button", { name: "New live recording" }).click();
+    await expect(page.locator(".part-bar")).toContainText("Nothing is recorded yet.");
+  });
+
   test("Data analysis runs its tests again when the recording is saved", async ({ page }) => {
     await opensApp(page);
     await page.locator(".toolbar-sidebar-tab-right").click();
@@ -933,6 +942,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await records(page, "To file");
     await stops(page);
     await expect(page.locator(".part-bar")).toContainText("This recording is still being saved.");
+    await expect(page.locator(".part-bar")).not.toContainText("Nothing is recorded yet.");
     const results = page.locator(".data-analysis .da-row");
     await expect(results).toHaveCount(0);
     await saveEnds(page);

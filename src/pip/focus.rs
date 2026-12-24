@@ -281,28 +281,29 @@ pub struct Bands {
 impl Bands {
     /// The main view's. Reads no signals reactively.
     pub fn now(state: AppState) -> Self {
+        untrack(|| Self::tracked(state))
+    }
+
+    /// The main view's. Tracked.
+    pub fn tracked(state: AppState) -> Self {
+        let hfr = state.viewmode.hfr_enabled().get();
         Self {
             axis: (
-                state.view.min_display_freq().get_untracked(),
-                state.view.max_display_freq().get_untracked(),
+                state.view.min_display_freq().get(),
+                state.view.max_display_freq().get(),
             ),
-            hfr: state
-                .viewmode
-                .hfr_enabled()
-                .get_untracked()
-                .then(|| state.band_ff_range_untracked())
-                .flatten(),
+            hfr: hfr.then(|| state.band_ff_range()).flatten(),
         }
     }
 
     /// The same for finding pulses. A pulse is cut to the band searched, so an
     /// HFR band set around one peak of the power spectrum would cut every
-    /// pulse to that peak. The band from before it is used instead.
+    /// pulse to that peak. The band from before it is used instead. Tracked.
     pub fn for_pulses(self, state: AppState) -> Self {
-        if state.filter.band_ff_mark().get_untracked().is_none() {
+        if state.filter.band_ff_mark().get().is_none() {
             return self;
         }
-        let before = untrack(|| crate::listen::band_before(state));
+        let before = crate::listen::band_before(state);
         Self {
             hfr: before.map(|r| (r.lo, r.hi)),
             ..self

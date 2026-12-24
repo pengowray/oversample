@@ -18,6 +18,7 @@
 //! it. Its press handlers start with [`refused`].
 
 use crate::audio::playback;
+use crate::live_state::Live;
 use crate::state::store_fields::*;
 use crate::state::{
     ActiveFocus, AppState, BandpassMode, LeftSidebarTab, MainView, MicStrategy, PlaybackMode,
@@ -127,9 +128,13 @@ pub enum Off {
     /// call detection has not run or has found nothing, or the tab has no
     /// part now.
     NoAnnotationSelected,
+    /// The annotations selected are groups, markers or measurements.
+    NoAnnotationTimes,
     CallsNotSearched,
     NoCalls,
     NoPart,
+    /// "Analyse this part": there are results for all of it.
+    PartAnalysed,
     /// The pulse box has not found a pulse yet.
     NoPulseShown,
     /// The buttons for the previous and next annotation, pulse or call.
@@ -254,6 +259,8 @@ impl Off {
                 "Oversample doesn't know the recording's folder. {press} \"Save as\u{2026}\"."
             ),
             Off::NoAnnotationSelected => "Select an annotation first.".into(),
+            Off::NoAnnotationTimes => "Select an annotation that has a start and an end.".into(),
+            Off::PartAnalysed => "This part is already analysed.".into(),
             Off::CallsNotSearched => CALLS_NOT_SEARCHED.into(),
             Off::NoCalls => NO_CALLS.into(),
             Off::NoPart => "No part of a recording is shown now.".into(),
@@ -460,6 +467,12 @@ fn being_saved(state: AppState) -> bool {
 pub fn sound_is_partial(state: AppState) -> bool {
     let open = state.library.current_index().get();
     (open.is_some() && state.live_index() == open) || being_saved(state)
+}
+
+/// The open recording's entry is empty: it waits for Listen or Record. Tracked.
+pub fn nothing_recorded(state: AppState) -> bool {
+    matches!(state.mic.live().get(), Live::Armed { entry }
+        if state.current_file_id_tracked() == Some(entry) && !state.being_saved(entry))
 }
 
 /// The open recording is being made or saved, and the app has only a part of its
@@ -831,6 +844,8 @@ mod tests {
             | Off::NoFolder
             | Off::NoAnnotationPicked
             | Off::NoAnnotationSelected
+            | Off::NoAnnotationTimes
+            | Off::PartAnalysed
             | Off::CallsNotSearched
             | Off::NoCalls
             | Off::NoPart
@@ -894,6 +909,8 @@ mod tests {
             Off::NoFolder,
             Off::NoAnnotationPicked,
             Off::NoAnnotationSelected,
+            Off::NoAnnotationTimes,
+            Off::PartAnalysed,
             Off::CallsNotSearched,
             Off::NoCalls,
             Off::NoPart,

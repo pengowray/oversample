@@ -246,6 +246,65 @@ test("parts: a click in the calls list keeps the list of a selection", async ({ 
   expect((await snap(page)).partStart).toBe(partStart);
 });
 
+test("parts: a click in the calls list keeps the list, with Selection chosen and nothing selected", async ({ page }) => {
+  await opens(page, "Call detection");
+  await page.locator(".cd-method-btn").click();
+  await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
+  const rows = page.locator(".detection-list tbody tr");
+  await expect.poll(() => rows.count(), { timeout: 30_000 }).toBeGreaterThan(25);
+  await selects(page, 0.5, 0.9, 20, 60);
+  await picks(page, "Selection");
+  const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.8, box.y + box.height * 0.5);
+  await expect(name(page)).toHaveText("Whole file");
+  await expect.poll(() => rows.count()).toBeGreaterThan(25);
+  const all = await rows.count();
+  await rows.nth(1).click();
+  await page.waitForTimeout(400);
+  await expect(rows).toHaveCount(all);
+});
+
+test("parts: a locked part stays when the time expansion is corrected", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  await selects(page, 0.5, 0.9, 20, 60);
+  await expect(name(page)).toHaveText("Selection");
+  await page.locator(".part-lock").click();
+  const before = await snap(page);
+  const band = async () => (await facts(page).textContent())!.match(/([\d.]+)\u2013([\d.]+)\skHz/)!.slice(1).map(Number);
+  const [lo, hi] = await band();
+  await opensTab(page, "Info");
+  await page.locator(".te-factor-input").fill("10");
+  await page.locator(".te-factor-input").press("Enter");
+  await expect.poll(async () => (await snap(page)).sampleRate).toBe(10 * RATE);
+  await opensTab(page, "Power spectrum");
+  await expect(page.locator(".part-lock")).toHaveText("Unlock");
+  await expect(name(page)).toHaveText("Selection");
+  const after = await snap(page);
+  expect(after.partStart).toBeCloseTo(before.partStart! / 10, 4);
+  expect(after.partEnd).toBeCloseTo(before.partEnd! / 10, 4);
+  const [lo10, hi10] = await band();
+  expect(Math.abs(lo10 - 10 * lo)).toBeLessThan(1);
+  expect(Math.abs(hi10 - 10 * hi)).toBeLessThan(1);
+});
+
+test("parts: pulses are looked for again when the HFR band changes", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  // An HFR band from 80 to 92 kHz, where no call is.
+  const strip = (await page.locator(".band-gutter canvas").first().boundingBox())!;
+  const y = (khz: number) => strip.y + strip.height * (1 - khz / (RATE / 2000));
+  await page.mouse.move(strip.x + strip.width * 0.6, y(80));
+  await page.mouse.down();
+  await page.mouse.move(strip.x + strip.width * 0.6, y(92), { steps: 5 });
+  await page.mouse.up();
+  const band = async () => (await snap(page)) as Snap & { hfrOn: boolean; hfrBandLo: number };
+  expect((await band()).hfrBandLo).toBeGreaterThan(75_000);
+  await picks(page, "Pulse");
+  await expect(facts(page)).toHaveText(/^No pulse within 1\ss of the play position\.$/, { timeout: 30_000 });
+  await page.locator(".hfr-switch .switch-btn-top").click();
+  await expect.poll(async () => (await band()).hfrOn).toBe(false);
+  await expect.poll(async () => (await snap(page)).partKind, { timeout: 15_000 }).toBe("Pulse");
+});
+
 test("parts: results keep coming while the view follows playback", async ({ page }) => {
   await opens(page, "Voice (beta)");
   await picks(page, "In view");
@@ -294,7 +353,7 @@ test("parts: the bar says why it shows another part than the one chosen", async 
   const chosen = page.locator('.part-menu .part-opt[aria-selected="true"]');
   await selects(page, 0.5, 0.9, 20, 60);
   await picks(page, "Selection");
-  await expect(facts(page)).not.toContainText("Nothing selected");
+  await expect(facts(page)).not.toContainText("No area selected");
   await page.locator(".part-button").click();
   await expect(chosen).toContainText("Selection");
   await page.keyboard.press("Escape");
@@ -303,7 +362,7 @@ test("parts: the bar says why it shows another part than the one chosen", async 
   const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
   await page.mouse.click(box.x + box.width * 0.8, box.y + box.height * 0.5);
   await expect(name(page)).toHaveText("Whole file");
-  await expect(page.locator(".part-note")).toHaveText("Nothing selected");
+  await expect(page.locator(".part-note")).toHaveText("No area selected");
   await page.locator(".part-button").click();
   await expect(chosen).toContainText("Auto");
   await page.keyboard.press("Escape");
@@ -311,7 +370,7 @@ test("parts: the bar says why it shows another part than the one chosen", async 
   await picks(page, "Play position");
   await opensTab(page, "Voice (beta)");
   await expect(name(page)).toHaveText("In view");
-  await expect(page.locator(".part-note")).toHaveText("No play position in this tab");
+  await expect(page.locator(".part-note")).toHaveText('"Play position" is not available in this tab');
 });
 
 test("parts: Unlock says what comes back", async ({ page }) => {

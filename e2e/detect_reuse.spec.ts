@@ -332,12 +332,39 @@ test("Analyse this part scores the part chosen in the bar", async ({ page }) => 
   await expectRead(2 + inPart);
   await runDone(page);
   expect(await run(page)).toMatchObject({ windows: 2 + inPart, wholeFile: false });
+  await expect(part).toHaveAttribute("title", "This part is already analysed.");
+  // A finer step has windows left to score in the part.
+  const step = (name: string) => page.getByRole("button", { name: `Step ${name}`, exact: true });
+  await page.locator(".cd-gear").first().click();
+  await step("0.5 s").click();
+  await expect(part).not.toHaveAttribute("aria-disabled", "true");
+  await step("1 s").click();
+  await expect(part).toHaveAttribute("aria-disabled", "true");
 
   await whole.click();
   await expectRead(12);
   await expect.poll(async () => (await run(page))!.wholeFile).toBe(true);
   await expect(part).toHaveCount(0);
   await expect(whole).toHaveText("Analyse again");
+});
+
+test("a part without results says so, and parts can make up the whole recording", async ({ page }) => {
+  test.setTimeout(90_000);
+  await open(page, V3);
+  await analyseRange(page, "birdnet-v3", 9.5, 13);
+  await openTab(page, "Call detection");
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "In view" }).last().click();
+  const { partEnd } = (await snap(page)) as Snap & { partEnd: number };
+  expect(partEnd).toBeLessThan(9);
+  const sidebar = page.locator(".right-sidebar");
+  await expect(sidebar).toContainText("Analyse to list the species found in this part.");
+  await expect(sidebar).not.toContainText("No species");
+  await analyseRange(page, "birdnet-v3", 1, 10);
+  // All windows of 3 s are done, so there is nothing left to say about the step.
+  expect(await run(page)).toMatchObject({ windows: 5, wholeFile: true, complete: true });
+  await expect(sidebar).not.toContainText("step. Analyse again");
+  await expect(sidebar).not.toContainText("Analyse to list");
 });
 
 test("results from before a time expansion correction are dropped", async ({ page }) => {

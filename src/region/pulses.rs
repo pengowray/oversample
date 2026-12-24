@@ -29,9 +29,9 @@ const SCROLL_SETTLE_MS: i32 = 200;
 
 /// The band searched ([`Bands::for_pulses`]): the HFR band while HFR is on,
 /// else what the frequency axis shows, and a tenth more at each end, so that a
-/// call just past the end is found whole. In steps of 100 Hz.
-fn band(state: AppState, rate: u32) -> PulseBand {
-    let (lo, hi) = Bands::now(state).for_pulses(state).sought(rate);
+/// call just past the end is found whole. In steps of 100 Hz. Tracked.
+pub(super) fn band(state: AppState, rate: u32) -> PulseBand {
+    let (lo, hi) = Bands::tracked(state).for_pulses(state).sought(rate);
     let round = |hz: f32| (hz / 100.0).round() * 100.0;
     PulseBand {
         lo_hz: round((lo * 0.9).max(300.0)),
@@ -47,17 +47,17 @@ fn item(p: &Pulse) -> Item {
     }
 }
 
-/// The pulses of `sound` that overlap `from..to` seconds, in time order.
-/// `None`: not needed any more, or the sound could not be read.
+/// The pulses of `sound` in `settings` that overlap `from..to` seconds, in
+/// time order. `None`: not needed any more, or the sound could not be read.
 async fn between(
     state: AppState,
     sound: &Sound,
+    settings: &PulseBand,
     (from, to): (f64, f64),
     wanted: &dyn Fn() -> bool,
 ) -> Option<Vec<Pulse>> {
-    let settings = band(state, sound.key.rate);
     let span = (sound.sample(from), sound.sample(to));
-    measure::get::<Pulses>(state, sound, &settings, &(), span, wanted).await
+    measure::get::<Pulses>(state, sound, settings, &(), span, wanted).await
 }
 
 fn set(state: AppState, sound: &Sound, pulse: &Pulse) {
@@ -117,6 +117,7 @@ pub(super) fn install(state: AppState) {
         open.track();
         set_search(state, PulseSearch::Idle);
     });
+    let searched = Memo::new(move |_| open.get().map(|s| band(state, s.key.rate)));
     let run = StoredValue::new(0u32);
     Effect::new(move |_| {
         run.update_value(|r| *r = r.wrapping_add(1));
@@ -134,7 +135,11 @@ pub(super) fn install(state: AppState) {
         if have && !playing {
             return;
         }
-        // Without a pulse, look again where the view scrolls to.
+        // Without a pulse, look again where the view scrolls to, and when the
+        // band searched changes.
+        if !have {
+            searched.track();
+        }
         let t = match playing {
             true => untrack(|| play_moment(state)),
             false => play_moment(state),
@@ -176,7 +181,8 @@ async fn look(state: AppState, sound: Sound, t: f64, playing: bool, wanted: &dyn
     } else {
         (t - AROUND_S, t + AROUND_S)
     };
-    let found = between(state, &sound, range, wanted).await;
+    let band = untrack(|| band(state, sound.key.rate));
+    let found = between(state, &sound, &band, range, wanted).await;
     // The search for another recording has its own end.
     if !is_open_now(state, &sound) || untrack(|| locked_here(state)).is_some() {
         return;
@@ -195,7 +201,7 @@ async fn look(state: AppState, sound: Sound, t: f64, playing: bool, wanted: &dyn
     }
     if playing {
         // The next piece, so the pulse is there when the play position is.
-        let _ = between(state, &sound, (t + 0.5, t + 1.5), wanted).await;
+        let _ = between(state, &sound, &band, (t + 0.5, t + 1.5), wanted).await;
     }
 }
 
@@ -237,7 +243,8 @@ pub(super) fn step(state: AppState, part: Part, dir: Dir) {
                 && is_open_now(state, &sound)
                 && untrack(|| open_tab(state)).is_some()
         };
-        let found = find_beside(state, &part, dir, &still).await;
+        let band = untrack(|| band(state, sound.key.rate));
+        let found = find_beside(state, &part, &band, dir, &still).await;
         let is_open = still();
         if state.region.stepping().try_get_untracked().flatten() == Some(dir) {
             state.region.stepping().set(None);
@@ -254,6 +261,7 @@ pub(super) fn step(state: AppState, part: Part, dir: Dir) {
                 sound: sound.id(),
                 start: part.start,
                 dir,
+                band,
             })),
             None => {}
         }
@@ -264,6 +272,7 @@ pub(super) fn step(state: AppState, part: Part, dir: Dir) {
 async fn find_beside(
     state: AppState,
     part: &Part,
+    band: &PulseBand,
     dir: Dir,
     wanted: &dyn Fn() -> bool,
 ) -> Option<Option<Pulse>> {
@@ -281,7 +290,7 @@ async fn find_beside(
             Dir::Next => (near, near + AROUND_S),
             Dir::Previous => (near - AROUND_S, near),
         };
-        let found = between(state, sound, range, wanted).await?;
+        let found = between(state, sound, band, range, wanted).await?;
         let next = match dir {
             Dir::Next => found.iter().find(|p| p.start_s > start + GAP_S),
             Dir::Previous => found.iter().rev().find(|p| p.start_s < start - GAP_S),

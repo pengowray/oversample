@@ -796,14 +796,14 @@ fn start_run<F>(
 }
 
 /// Score the part of `channels` from `start_s` to `end_s` (seconds) with
-/// `choice`: the windows that overlap it, of those a whole Analyse with the
-/// same step has. They go into the results `channels` has for the method, with
-/// their step, or into new ones with `step_secs` between window starts;
-/// windows that have results are not scored again. `channels` must be of the
-/// current file, as for [`run`]. Finds no bird boxes. Cancels any other run.
+/// `choice`: the windows that overlap it, of those a whole Analyse with
+/// `step_secs` between window starts has. They are added to the results
+/// `channels` has for the method; windows that have results are not scored
+/// again. `channels` must be of the current file, as for [`run`]. Finds no
+/// bird boxes. Cancels any other run.
 ///
-/// The results cover the whole recording ([`ClassifierRun::whole_file`]) only
-/// once every part of it has been scored.
+/// The results cover the whole recording ([`ClassifierRun::whole_file`]), and
+/// are complete, only once every part of it has been scored.
 pub fn analyse_range(
     state: AppState,
     channels: MeasuredChannels,
@@ -837,16 +837,15 @@ async fn range_task(
     let (source, rate, region) = (ready.source.clone(), ready.rate, ready.region);
     let key = (channels, method);
     played::flush(state, worker::now_ms());
-    let step = state.classifier.results().with_untracked(|m| {
+    let step_secs = step_for(method, step_secs);
+    let goes_on = state.classifier.results().with_untracked(|m| {
         m.get(&key)
-            .filter(|r| r.source_rate == rate && r.region == region && r.analysed_windows() > 0)
-            .map(|r| r.step_secs)
+            .is_some_and(|r| r.source_rate == rate && r.region == region && r.analysed_windows() > 0)
     });
-    if step.is_none() {
-        let step_secs = step_for(method, step_secs);
+    if !goes_on {
         begin_run(state, key, choice, ready, step_secs, |w| w.live);
     }
-    let (passes, _) = passes_for(method, step.unwrap_or(step_for(method, step_secs)), false);
+    let (passes, _) = passes_for(method, step_secs, false);
     let filter = WindowFilter {
         spans: vec![span],
         inside: true,
@@ -869,20 +868,85 @@ async fn range_task(
             progress(0.0);
             score_part(state, generation, key, &*source, rate, part, progress).await?;
         }
-        let end_to_end = i == 0;
-        let whole =
-            end_to_end && missing_part(state, key, &*source, rate, &pass.offsets, None).is_none();
         state.classifier.results().update(|m| {
             if let Some(r) = m.get_mut(&key) {
                 r.pass_done(|start| {
                     on_pass(method, &pass.offsets, start)
                         && filter.keeps(start, start + method.window_secs())
                 });
-                r.whole_file |= whole;
             }
         });
     }
+    state.classifier.results().update(|m| {
+        if let Some(r) = m.get_mut(&key).filter(|r| step_secs < r.step_secs) {
+            r.step_secs = step_secs;
+            r.complete = false;
+        }
+    });
+    note_whole_passes(state, key, &*source, rate);
     Ok(())
+}
+
+/// After parts of the recording were scored: the results cover the whole
+/// recording with each pass of their step that has no window left to score.
+fn note_whole_passes(
+    state: AppState,
+    key: RunKey,
+    source: &dyn oversample_core::audio::source::AudioSource,
+    rate: u32,
+) {
+    let method = key.1;
+    let Some(step_secs) = state
+        .classifier
+        .results()
+        .with_untracked(|m| m.get(&key).map(|r| r.step_secs))
+    else {
+        return;
+    };
+    let (passes, _) = passes_for(method, step_secs, false);
+    let whole = passes
+        .iter()
+        .take_while(|p| missing_part(state, key, source, rate, &p.offsets, None).is_none())
+        .count();
+    let Some(last) = whole.checked_sub(1).map(|i| &passes[i]) else {
+        return;
+    };
+    state.classifier.results().update(|m| {
+        if let Some(r) = m.get_mut(&key) {
+            r.whole_file = true;
+            r.spacing_secs = last.spacing as f64 / method.model_rate() as f64;
+            r.complete |= whole == passes.len();
+        }
+    });
+}
+
+/// `channels` has results of `method` for every window that overlaps `span`
+/// (seconds) with `step_secs` between window starts, so [`analyse_range`]
+/// would score nothing. Tracked.
+pub fn range_is_scored(
+    state: AppState,
+    channels: MeasuredChannels,
+    method: Method,
+    span: (f64, f64),
+    step_secs: f64,
+) -> bool {
+    state.classifier.results().track();
+    let sound = state.library.files().with(|files| {
+        let file = files.iter().find(|f| f.id == channels.file)?;
+        Some((file.audio.source.clone(), file.audio.sample_rate))
+    });
+    let Some((source, rate)) = sound else {
+        return false;
+    };
+    let filter = WindowFilter {
+        spans: vec![span],
+        inside: true,
+    };
+    let (passes, _) = passes_for(method, step_for(method, step_secs), false);
+    let key = (channels, method);
+    passes
+        .iter()
+        .all(|p| missing_part(state, key, &*source, rate, &p.offsets, Some(&filter)).is_none())
 }
 
 /// One Analyse of `channels` with `choice`. With `boxes` (BirdNET+ V3.0

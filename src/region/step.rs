@@ -201,8 +201,10 @@ pub fn has(state: AppState, part: &Part, dir: Dir) -> Option<bool> {
         ),
         Kind::Pulse => state.region.no_more().with(|n| {
             let n = n.as_ref()?;
-            let here =
-                n.dir == dir && n.start == part.start && n.sound.same_recording(&part.sound.id());
+            let here = n.dir == dir
+                && n.start == part.start
+                && n.sound == part.sound.id()
+                && n.band == pulses::band(state, part.sound.key.rate);
             here.then_some(false)
         }),
         _ => None,

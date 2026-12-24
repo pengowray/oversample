@@ -9,9 +9,9 @@
 use crate::dsp::data_tests::{
     file_test_samples, FileTests, Quality, Stored, Tally, MOST_SAMPLES_AT_ONCE,
 };
-use crate::measure::{follow, Shown, Wanted};
+use crate::measure::{follow, work_in_bar, Shown, Wanted};
 use crate::off::{self, Off};
-use crate::region::{self, tabs, Part};
+use crate::region::{self, tabs, Part, Work};
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile, RightSidebarTab};
@@ -91,14 +91,22 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             settings: stored.get()?,
             join: (),
         })
-    })
-    .in_part_bar(state);
+    });
     let quality = follow::<Quality>(state, move || {
         Some(Wanted {
             part: part.get()?.first(MOST_SAMPLES_AT_ONCE),
             settings: (),
             join: (),
         })
+    });
+    let failed = Memo::new(move |_| {
+        [file_tests.work, tally.work, quality.work]
+            .iter()
+            .any(|w| w.get() == Work::Failed)
+    });
+    work_in_bar(state, move || match failed.get() {
+        true => Work::Failed,
+        false => tally.work.get(),
     });
     let is_old = move || file_tests.is_old() || tally.is_old() || quality.is_old();
 
@@ -246,8 +254,9 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                         .collect_view()
                 })}
             </div>
-            // Where the results will appear.
-            {move || (tally.has_part() && report.with(Option::is_none)).then(|| view! {
+            // Where the results will appear. The bar says it when the audio
+            // couldn't be read.
+            {move || (tally.has_part() && !failed.get() && report.with(Option::is_none)).then(|| view! {
                 <div class="da-status">"Running the tests\u{2026}"</div>
             })}
         </div>

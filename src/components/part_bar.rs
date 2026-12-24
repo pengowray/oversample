@@ -27,6 +27,9 @@ fn kind_off(state: AppState, kind: Kind) -> Option<Off> {
         Kind::Annotation if state.annotations.selected_ids().with(Vec::is_empty) => {
             Some(Off::NoAnnotationSelected)
         }
+        Kind::Annotation if region::annotated_selection(state).is_none() => {
+            Some(Off::NoAnnotationTimes)
+        }
         Kind::Call if !step::searched(state) => Some(Off::CallsNotSearched),
         Kind::Call if state.call_detection.detected().with(Vec::is_empty) => Some(Off::NoCalls),
         _ => None,
@@ -268,7 +271,8 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
     });
     let option = move |view: Option<ChannelView>| {
         let menu = expect_context::<MenuOpen>();
-        // A choice that this tab doesn't have is one of another tab's.
+        // A choice that this tab doesn't have is one of another tab's, or of
+        // another file's.
         let sel = move || {
             let chosen = state.region.channels().get();
             chosen.filter(|v| options.with(|o| o.contains(v))) == view
