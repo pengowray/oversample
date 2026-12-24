@@ -113,22 +113,24 @@ function sameTimes(got: number[][], want: number[][]) {
   });
 }
 
-/** Notes on every animation frame whether the live view is shown, and the
- * open file, until `stopsSampling`. */
+type Sample = { shown: boolean; file: string | null; playing: boolean };
+
+/** Notes on every animation frame whether the live view is shown, the open
+ * file and whether it plays, until `stopsSampling`. */
 const startsSampling = (page: Page) =>
   page.evaluate(() => {
     const w = window as any;
-    w.__samples = [] as { shown: boolean; file: string | null }[];
+    w.__samples = [] as Sample[];
     w.__sampling = true;
     const tick = () => {
       if (!w.__sampling) return;
       const s = w.__oversample_test();
-      w.__samples.push({ shown: s.liveViewShown, file: s.currentFile });
+      w.__samples.push({ shown: s.liveViewShown, file: s.currentFile, playing: s.isPlaying });
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
-const stopsSampling = (page: Page): Promise<{ shown: boolean; file: string | null }[]> =>
+const stopsSampling = (page: Page): Promise<Sample[]> =>
   page.evaluate(() => {
     const w = window as any;
     w.__sampling = false;
@@ -955,10 +957,19 @@ test.describe("a save that takes minutes, in the apps", () => {
   test("a \"To memory\" recording can be played before the app has fetched it", async ({ page }) => {
     await opensApp(page);
     await records(page, "To memory");
+    // The live view has sound, and so has the entry.
+    await expect.poll(async () => (await snap(page)).liveTotalTime).toBeGreaterThan(0);
     await stops(page);
     await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
+    // The entry can have as little as 0.1 s of sound, and playing that can end
+    // before the test reads `isPlaying`. So the page notes `isPlaying` on every
+    // frame.
+    await startsSampling(page);
     await page.keyboard.press("Space");
-    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__samples.some((s: { playing: boolean }) => s.playing)))
+      .toBe(true);
+    await stopsSampling(page);
     await expect(page.locator(".off-bubble.shown")).toHaveCount(0);
     await saveEnds(page);
     await expect(unsaved(page)).toHaveCount(1);

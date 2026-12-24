@@ -219,7 +219,15 @@ test("Source layers lie on the 3D surface at their times and frequencies", async
 });
 
 test("in 3D, ticking a layer and turning Source layers off take effect at once", async ({ page }) => {
+  // Without a GPU, drawing the 3D surface once takes about 0.6 s, and longer on
+  // a busy computer. Every tick below draws it again, and the next step waits
+  // for that.
+  test.setTimeout(120_000);
   const { errors, colours } = await open(page);
+  // Wait in the flat view until the layers have been read. In 3D the surface is
+  // drawn again for each tile that arrives, and until the last tile the page
+  // can take several seconds to answer each call from the test.
+  await expect.poll(() => linesOff(page, colours, null), { timeout: 20_000 }).toBeLessThan(2);
   await page.locator(".view-3d-switch .switch-btn-top").click();
   await expect(surface(page)).toBeVisible();
   const { lines, transients } = colours;
