@@ -6,7 +6,9 @@ import { test, expect, type Page } from "@playwright/test";
  * picture however the play position came to it, on screen and in a video.
  */
 
-const STYLES = ["rings", "traces", "scope"] as const;
+const STYLES = ["rings-traces", "rings", "traces", "strokes", "scope"] as const;
+/** Those that draw the regions' shapes and the marks. */
+const SHAPED = STYLES.filter((s) => s !== "strokes");
 /** `DETAILS` of oversample-ipc/src/moments.rs: 10 regions, 2 traits for each, 2
  * for movement, then the marks. */
 const FIRST_MARK = 32, MARKS = 26, VALUES = FIRST_MARK + MARKS;
@@ -37,12 +39,25 @@ async function open(page: Page) {
       for (let i = FIRST_MARK; i < VALUES; i++) v[i] = Math.max(0, 1.3 * Math.sin(m * 0.4 + i));
       return v;
     };
+    // Strokes and textures of a moment, as oversample-ipc/src/layers.rs has them:
+    // a slide that goes on in the next moment, a level line, a click, and every
+    // texture somewhere.
+    const earlier = (m: number) => {
+      const strokes: number[] = [], up = m % 2 ? -0.02 : 0.02;
+      for (let i = 0; i < 8; i++) {
+        const from = i / 24, mid = 0.4 + (m % 2 ? 0.16 : 0) + up * i;
+        strokes.push(from - 0.024, mid - up / 2, from + 0.024, mid + up / 2, 0.5 + 0.06 * i);
+        strokes.push(from - 0.024, 0.2, from + 0.024, 0.2, 0.9);
+      }
+      strokes.push(0.1 + (m % 5) / 25, 0.1, 0.1 + (m % 5) / 25, 0.9, 0.8);
+      return [strokes, Array.from({ length: 96 }, (_, i) => 0.5 + 0.5 * Math.sin(m * 1.3 + i * 0.9))];
+    };
     const app = (window as any).oversampleLineDrawing;
     class Box {
       el = document.createElement("div");
       pieces: number[] = new Array(160).fill(-1);
       sent = new Set<number>();
-      constructor(public style: string, public first = 0, public reads = reading, public sound = at) {
+      constructor(public style: string, public first = 0, public reads = reading, public sound = at, public layers = earlier) {
         document.body.append(this.el);
         app.start(this.el, 1, RATE, first);
       }
@@ -61,7 +76,10 @@ async function open(page: Page) {
         let fresh = false;
         for (let k = a; k <= m + 2; k++) {
           all.push(...this.reads(k));
-          if (!this.sent.has(k)) { this.sent.add(k); fresh = true; }
+          if (!this.sent.has(k)) {
+            this.sent.add(k); fresh = true;
+            app.layers(this.el, k, ...this.layers(k).map((v) => Float32Array.from(v)));
+          }
         }
         if (fresh) app.readings(this.el, a, Float32Array.from(all));
         return from !== undefined;
@@ -74,7 +92,7 @@ async function open(page: Page) {
       video(t: number) { while (this.send(t)); app.picture(this.el, t, this.style, 1); return this.pixels(); }
     }
     (window as any).Box = Box;
-    (window as any).reading = reading;
+    Object.assign(window as any, { reading, layers: earlier });
     (window as any).lit = (a: Uint8ClampedArray) => a.filter((v, i) => i % 4 === 3 && v > 30).length;
     (window as any).coloured = (a: Uint8ClampedArray) => {
       let n = 0;
@@ -116,10 +134,10 @@ for (const style of STYLES) {
   test(`${style}: a reading that changes redraws the lines that use it`, async ({ page }) => {
     await open(page);
     const differ = await page.evaluate((style) => {
-      const { Box, reading, unlike } = window as any;
-      const box = new Box(style, 0, (m: number) => reading(m + 7));
+      const { Box, reading, layers, unlike } = window as any;
+      const box = new Box(style, 0, (m: number) => reading(m + 7), undefined, (m: number) => layers(m + 3));
       box.rest(11.4);
-      box.reads = reading;
+      Object.assign(box, { reads: reading, layers });
       box.sent.clear();
       return unlike(new Box(style).rest(11.4), box.rest(11.4));
     }, style);
@@ -192,9 +210,11 @@ test("rain has a dot around the ring for each drop, at the drop's time", async (
   const out = await page.evaluate((VALUES) => {
     // One drop, 0.2 s after the start.
     const drop = (i: number) => 0.0005 * Math.sin(i * i) + (i >= 6_400 && i < 6_440 ? 0.5 * Math.sin(i * i * 0.7) : 0);
+    // Without textures, which roughen the ring.
+    const plain = () => [[], new Array(96).fill(0)];
     const only = (r: number) => { const v = new Array(VALUES).fill(0); v[r] = 1; return () => v; };
     return [2, 9].map((region) => {
-      const a: Uint8ClampedArray = new (window as any).Box("rings", 0, only(region), drop).rest(0.3);
+      const a: Uint8ClampedArray = new (window as any).Box("rings", 0, only(region), drop, plain).rest(0.3);
       let [dots, astray] = [0, 0];
       for (let i = 3; i < a.length; i += 4) {
         // The ring's radius is 28 px at most.
@@ -213,11 +233,11 @@ test("rain has a dot around the ring for each drop, at the drop's time", async (
 
 test("each uncommon kind of sound adds a shape of its own, and the two highest are drawn", async ({ page }) => {
   await open(page);
-  const out = await page.evaluate(({ VALUES, FIRST_MARK, MARKS, STYLES }) => {
+  const out = await page.evaluate(({ VALUES, FIRST_MARK, MARKS, SHAPED }) => {
     const { Box, unlike } = window as any;
     const ids: string[] = (window as any).oversampleLineMarks.MARKS.map((m: { id: string }) => m.id);
     const wrong: string[] = [];
-    for (const style of STYLES) {
+    for (const style of SHAPED) {
       const box = new Box(style);
       const picture = (marks: Record<number, number>) => {
         const v = new Array(VALUES).fill(0);
@@ -236,8 +256,22 @@ test("each uncommon kind of sound adds a shape of its own, and the two highest a
       if (unlike(two, picture({ 3: 1, 16: 0.9, 20: 0.7 })) > 0) wrong.push(`${style}: a third shape`);
     }
     return { marks: ids.length === MARKS, wrong };
-  }, { VALUES, FIRST_MARK, MARKS, STYLES });
+  }, { VALUES, FIRST_MARK, MARKS, SHAPED });
   expect(out).toEqual({ marks: true, wrong: [] });
+});
+
+test("the earlier layers add strokes and textures to every style but Scope", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate((STYLES) => {
+    const { Box, layers, unlike } = window as any;
+    return STYLES.map((style) => {
+      const picture = (of: (m: number) => number[][]) => new Box(style, 0, undefined, undefined, of).video(7.42);
+      const none = picture(() => [[], new Array(96).fill(0)]);
+      const [strokes, textures] = [picture((m) => [layers(m)[0], new Array(96).fill(0)]), picture((m) => [[], layers(m)[1]])];
+      return { style, strokes: unlike(none, strokes) > 100, textures: unlike(none, textures) > 100 };
+    });
+  }, STYLES);
+  expect(out).toEqual(STYLES.map((style) => ({ style, strokes: !["rings", "scope"].includes(style), textures: style !== "scope" })));
 });
 
 test("no shape flickers during a long steady note", async ({ page }) => {

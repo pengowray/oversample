@@ -460,7 +460,7 @@ const drawn = (page: Page) =>
       return { share: on / (px.length / 4), sum };
     });
 
-/** Picks a style of the Line drawing box, which has a list where three buttons
+/** Picks a style of the Line drawing box, which has a list where five buttons
  * don't fit. */
 async function pickStyle(page: Page, style: string) {
   const drawing = box(page, "drawing");
@@ -471,7 +471,7 @@ async function pickStyle(page: Page, style: string) {
     await drawing.getByRole("button", { name: style, exact: true }).click();
   }
   await expect(drawing.locator(".pip-styles .on")).toHaveText(style);
-  await expect(list).toHaveValue(style.toLowerCase());
+  await expect(list).toHaveValue(style.toLowerCase().replace(" + ", "-"));
 }
 
 test("the line drawing box's title bar fits its width", async ({ page }) => {

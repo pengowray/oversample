@@ -15060,13 +15060,14 @@ body.hfr-nudge-on .hfr-switch {
         display: inline;
     }
 }
-/* Line drawing: three buttons, or a list where they don't fit beside Close. */
+/* Line drawing: five buttons, or a list where they don't fit beside Close, as
+   in the box's first size. */
 .pip-styles {
     flex: none;
     display: flex;
     gap: 6px;
 }
-@container (max-width: 320px) {
+@container (max-width: 430px) {
     .pip-styles {
         display: none;
     }

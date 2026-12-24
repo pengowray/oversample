@@ -4,6 +4,7 @@ readings against these scripts.
   python bundle.py               write v3-moments.bin (read by oversample-ipc/src/moments.rs)
   python bundle.py regions       print which regions each uncommon sound is heard in:
       the names in src/components/pip/drawing.rs use it
+  python bundle.py layers        write v3-layers.bin (read by oversample-ipc/src/layers.rs)
   python bundle.py check DIR     compare with the readings that the worker's test wrote to DIR:
       V3_MOMENTS_DIR=DIR cargo test -p birdnet-worker --release --test real_models moments
 """
@@ -199,6 +200,20 @@ def check(folder):
         got = np.fromfile(f"{folder}/{name}.f32", "<f4").reshape(want.shape)
         spread = want.reshape(-1, want.shape[2]).std(0).mean()
         print(f"{name}: {want.shape}, largest difference {np.abs(got - want).max():.5f}, mean spread {spread:.4f}")
+    import layers as earlier
+
+    s, got, at = earlier.session(gpu=False), np.fromfile(f"{folder}/layers.f32", "<f4"), 0
+    for w in x:
+        s2, s4 = s.run(["s2", "s4"], {"input": w[None]})
+        lines, tex = read_layers(s2[0], s4[0], layers())
+        n = int(got[at])
+        t = got[at + 1 :][: tex.size].reshape(tex.shape)
+        at += 1 + tex.size
+        own = got[at : at + 5 * n].reshape(-1, 5)
+        at += 5 * n
+        order = lambda a: a[np.lexsort(np.round(a[:, [1, 0]], 3).T)]
+        far = np.abs(order(own) - order(lines)).max() if n == len(lines) else np.nan
+        print(f"textures: largest difference {np.abs(t - tex).max():.5f}; strokes: {n} and {len(lines)}, largest difference {far:.5f}")
 
 
 if __name__ == "__main__":

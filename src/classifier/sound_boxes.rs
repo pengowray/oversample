@@ -2,7 +2,10 @@
 //! finds, for Birds and bats (`super::combined`). BirdNET+ V3.0 names a 3 s
 //! window but gives no frequencies; `oversample_core::dsp::sound_box`
 //! finds the most prominent sound in each stretch of neighbouring windows
-//! with the same top class and gives its times and frequency range.
+//! with the same top class and gives its times and frequency range. The
+//! model's steps of 1/3 s say when in the windows it heard the class
+//! (`Score::heard`): the box is of a sound there, not of a louder one of
+//! something else, and calls more than a second apart have a box each.
 //!
 //! Stretches are measured one at a time, with the page drawing in between, and
 //! kept per file and channels read for this session. A stretch longer than
@@ -31,15 +34,18 @@ type Key = (MeasuredChannels, u16, u64, u64);
 #[derive(Clone, Debug, PartialEq)]
 struct Stretch {
     key: Key,
-    start_s: f64,
-    end_s: f64,
+    /// The sound to measure, in seconds: the stretch, and the times heard.
+    from_s: f64,
+    to_s: f64,
+    /// When the class is heard in it. Empty: not known.
+    heard: Vec<(f64, f64)>,
     label: String,
     class: BoxClass,
 }
 
 thread_local! {
-    /// Per stretch, its box (`None`: nothing stood out).
-    static FOUND: RefCell<HashMap<Key, Option<LabelledBox>>> = RefCell::new(HashMap::new());
+    /// Per stretch, its boxes (none: nothing stood out).
+    static FOUND: RefCell<HashMap<Key, Vec<LabelledBox>>> = RefCell::new(HashMap::new());
     /// A measuring task is running.
     static BUSY: Cell<bool> = const { Cell::new(false) };
     /// Bumped as boxes are found, so readers draw again.
@@ -94,10 +100,28 @@ fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels
         let mut t = s.start_s;
         while t < s.end_s - 1e-6 {
             let end = (t + PIECE_S).min(s.end_s);
+            // Times before the first piece's start or after the last one's
+            // end are in windows that reach over them.
+            let (first, last) = (t == s.start_s, end >= s.end_s);
+            let heard: Vec<(f64, f64)> = (s.heard.iter())
+                .map(|&(a, b)| {
+                    let a = if first { a } else { a.max(t) };
+                    (a, if last { b } else { b.min(end) })
+                })
+                .filter(|(a, b)| a < b)
+                .collect();
+            // A piece in the middle in which it is not heard has no sound.
+            if heard.is_empty() && !s.heard.is_empty() {
+                t = end;
+                continue;
+            }
+            let from_s = heard.iter().fold(t, |x, h| x.min(h.0));
+            let to_s = heard.iter().fold(end, |x, h| x.max(h.1));
             out.push(Stretch {
                 key: (channels, s.class, t.to_bits(), end.to_bits()),
-                start_s: t,
-                end_s: end,
+                from_s,
+                to_s,
+                heard,
                 label: label.clone(),
                 class,
             });
@@ -129,35 +153,45 @@ pub async fn boxes_of_run(
         if !alive() {
             return None;
         }
-        if let Some(b) = measure_one(source, channels, rate, s).await {
-            out.push(b);
-        }
+        out.extend(measure_one(source, channels, rate, s).await);
         progress((i + 1) as f64 / n);
     }
     alive().then_some(out)
 }
 
-/// The box of stretch `s` of `channels`: the most prominent sound in it.
+/// The boxes of stretch `s` of `channels`: the most prominent sound in it, or
+/// at the times its class is heard.
 async fn measure_one(
     source: &dyn oversample_core::audio::source::AudioSource,
     channels: MeasuredChannels,
     rate: u32,
     s: &Stretch,
-) -> Option<LabelledBox> {
+) -> Vec<LabelledBox> {
+    use oversample_core::dsp::sound_box::{estimate, estimate_heard};
     let band = super::quiet::model_band(Method::BirdNetV3);
-    let at = (s.start_s * rate as f64).round() as u64;
-    let len = ((s.end_s - s.start_s) * rate as f64).round() as usize;
+    let at = (s.from_s * rate as f64).round() as u64;
+    let len = ((s.to_s - s.from_s) * rate as f64).round() as usize;
     let read =
         crate::audio::streaming_source::read_region_ready(source, channels.view, at, len).await;
-    let b = read.and_then(|samples| oversample_core::dsp::sound_box::estimate(&samples, rate, band))?;
-    Some(LabelledBox {
-        t0: s.start_s + b.start_s,
-        t1: s.start_s + b.end_s,
-        f0: b.lo_hz as f64,
-        f1: b.hi_hz as f64,
-        label: s.label.clone(),
-        class: s.class,
-    })
+    let samples = read.unwrap_or_default();
+    let boxes = if s.heard.is_empty() {
+        estimate(&samples, rate, band).into_iter().collect()
+    } else {
+        let heard: Vec<_> = (s.heard.iter())
+            .map(|(a, b)| (a - s.from_s, b - s.from_s))
+            .collect();
+        estimate_heard(&samples, rate, band, &heard)
+    };
+    (boxes.into_iter())
+        .map(|b| LabelledBox {
+            t0: s.from_s + b.start_s,
+            t1: s.from_s + b.end_s,
+            f0: b.lo_hz as f64,
+            f1: b.hi_hz as f64,
+            label: s.label.clone(),
+            class: s.class,
+        })
+        .collect()
 }
 
 /// The boxes found so far on the current file. Reactive.
@@ -170,12 +204,14 @@ pub fn boxes(state: AppState) -> Vec<LabelledBox> {
     FOUND.with(|f| {
         let f = f.borrow();
         want.iter()
-            .filter_map(|s| f.get(&s.key).cloned().flatten())
+            .filter_map(|s| f.get(&s.key))
+            .flatten()
+            .cloned()
             .collect()
     })
 }
 
-/// True when every stretch of file `file` has been measured (with a box or
+/// True when every stretch of file `file` has been measured (with boxes or
 /// none). Reactive.
 pub fn all_measured(state: AppState, file: u64) -> bool {
     version().track();
@@ -183,21 +219,6 @@ pub fn all_measured(state: AppState, file: u64) -> bool {
     FOUND.with(|f| {
         let f = f.borrow();
         want.iter().all(|s| f.contains_key(&s.key))
-    })
-}
-
-/// The stretches of file `file` that have a box, as top class, start and
-/// end in seconds: the label strip leaves their windows out, as the box
-/// names them. Reactive.
-pub fn boxed(state: AppState, file: u64) -> Vec<(u16, f64, f64)> {
-    version().track();
-    let want = stretches(state, file);
-    FOUND.with(|f| {
-        let f = f.borrow();
-        want.iter()
-            .filter(|s| f.get(&s.key).is_some_and(|b| b.is_some()))
-            .map(|s| (s.key.1, s.start_s, s.end_s))
-            .collect()
     })
 }
 

@@ -3,7 +3,8 @@
 //! annotations made from them.
 
 use oversample_core::erased_sort::SortErased;
-use super::{ClassifierRun, Method, MethodFacts, Score, SpeciesLabel};
+use super::{ClassifierRun, Method, MethodFacts, Score, SpeciesLabel, WindowScores};
+use oversample_ipc::classifier::V3_STEPS;
 use crate::annotations::{Annotation, AnnotationId, AnnotationKind, Region};
 use oversample_core::annotation_tags::{self, Tag, AUTO, UNLIKELY_HERE};
 
@@ -83,6 +84,9 @@ pub struct SpeciesRow {
     pub class: u16,
     /// Windows whose top class is this species, at or above the minimum.
     pub windows: usize,
+    /// Windows where it is a [`low_match`], of a species in
+    /// [`Summary::species`].
+    pub low: usize,
     /// The length of those windows' cells (`ClassifierRun::cells`), in
     /// seconds: the time to show when windows overlap.
     pub secs: f64,
@@ -158,7 +162,15 @@ pub fn summarise(run: &ClassifierRun, min_confidence: f32) -> Summary {
             }
         }
     }
-    low.retain(|l| !out.species.iter().any(|s| s.class == l.class));
+    low.retain(
+        |l| match out.species.iter_mut().find(|s| s.class == l.class) {
+            Some(s) => {
+                s.low = l.windows;
+                false
+            }
+            None => true,
+        },
+    );
     out.low = low;
     // Most windows first, or with overlapping windows most time first.
     let by_time = out.overlapping;
@@ -190,11 +202,39 @@ fn add_window(rows: &mut Vec<SpeciesRow>, top: Score, i: usize, secs: f64) {
         None => rows.push(SpeciesRow {
             class: top.class,
             windows: 1,
+            low: 0,
             secs,
             best: top.confidence,
             best_window: i,
         }),
     }
+}
+
+/// When window `w` heard the class of `score`, in seconds, to 1/3 s
+/// (`Score::heard`). Empty when that is not known.
+pub fn heard_times(w: &WindowScores, score: &Score) -> Vec<(f64, f64)> {
+    let step = f64::from(oversample_ipc::moments::PER_SECOND).recip();
+    let steps = (0..V3_STEPS).filter(|k| score.heard >> k & 1 == 1);
+    merge_times(
+        steps
+            .map(|k| w.start_s + k as f64 * step)
+            .map(|t| (t, (t + step).min(w.end_s)))
+            .filter(|(a, b)| a < b)
+            .collect(),
+    )
+}
+
+/// `times` (starts and ends) in order, those that touch as one.
+pub fn merge_times(mut times: Vec<(f64, f64)>) -> Vec<(f64, f64)> {
+    times.sort_erased_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in times {
+        match out.last_mut() {
+            Some(last) if a <= last.1 + 1e-6 => last.1 = last.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out
 }
 
 /// A stretch of windows with the same top species, over their cells
@@ -206,6 +246,10 @@ pub struct Span {
     pub end_s: f64,
     pub best: f32,
     pub windows: usize,
+    /// When the windows heard it ([`heard_times`]): this can be outside their
+    /// cells, where another window's top match is a different one. Empty when
+    /// it is not known for all of them.
+    pub heard: Vec<(f64, f64)>,
 }
 
 /// One span per species window at or above the minimum, or, with `merge`, one
@@ -223,6 +267,7 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
         }
         let top = w.top[0];
         let (start_s, end_s) = cells[i];
+        let heard = heard_times(w, &top);
         // Neighbours only: windows next to each other in the list whose cells
         // touch. Readings made while parts of a file played can have long
         // stretches with none between them.
@@ -236,6 +281,12 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
             s.end_s = end_s;
             s.best = s.best.max(top.confidence);
             s.windows += 1;
+            if !s.heard.is_empty() && !heard.is_empty() {
+                s.heard.extend(heard);
+                s.heard = merge_times(std::mem::take(&mut s.heard));
+            } else {
+                s.heard.clear();
+            }
         } else {
             out.push(Span {
                 class: top.class,
@@ -243,6 +294,7 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
                 end_s,
                 best: top.confidence,
                 windows: 1,
+                heard,
             });
         }
         last = Some(i);
@@ -459,8 +511,54 @@ mod tests {
         assert_eq!(s.species[0].class, 0);
         assert_eq!(s.species[0].windows, 2);
         assert_eq!(s.species[0].best_window, 0);
-        // Species 1 has a window at 0.7, so its window at 0.4 gives no row.
+        // Species 1 has a window at 0.7, so its window at 0.4 gives no row of
+        // its own.
         assert!(s.low.is_empty());
+        let one = &s.species[1];
+        assert_eq!((one.class, one.windows, one.low), (1, 1, 1));
+        assert_eq!(s.species[0].low, 0);
+    }
+
+    /// 3 s windows every 3 s whose top class is 0, with the steps that heard it.
+    fn heard_in(steps: &[u16]) -> ClassifierRun {
+        let mut r = run(&vec![(0, 0.9); steps.len()]);
+        (r.window_secs, r.step_secs, r.spacing_secs) = (3.0, 3.0, 3.0);
+        for (i, (w, &heard)) in r.windows.iter_mut().zip(steps).enumerate() {
+            (w.start_s, w.end_s) = (3.0 * i as f64, 3.0 * i as f64 + 3.0);
+            w.top[0].heard = heard;
+        }
+        r
+    }
+
+    /// `times` in thirds of a second.
+    fn thirds(times: &[(f64, f64)]) -> Vec<(i32, i32)> {
+        let t = |s: f64| (3.0 * s).round() as i32;
+        times.iter().map(|&(a, b)| (t(a), t(b))).collect()
+    }
+
+    #[test]
+    fn the_steps_that_heard_a_class_are_times() {
+        let mut r = heard_in(&[0b1_0000_0110]);
+        let w = &r.windows[0];
+        assert_eq!(thirds(&heard_times(w, &w.top[0])), [(1, 3), (8, 9)]);
+        assert!(heard_times(w, &Score::new(0, 0.9)).is_empty());
+        // The end of the recording is in the window: the rest is padding.
+        r.windows[0].end_s = 0.8;
+        let w = &r.windows[0];
+        let cut = heard_times(w, &w.top[0]);
+        assert_eq!(cut.len(), 1);
+        assert_eq!(cut[0].1, 0.8);
+    }
+
+    #[test]
+    fn a_stretch_has_the_times_of_all_its_windows() {
+        let r = heard_in(&[0b1_1000_0000, 0b0_0001_0001]);
+        let s = spans(&r, 0.5, true);
+        assert_eq!(s.len(), 1);
+        // The last steps of a window and the first of the next one touch.
+        assert_eq!(thirds(&s[0].heard), [(7, 10), (13, 14)]);
+        // Not known for one of them: not known for the stretch.
+        assert!(spans(&heard_in(&[0b11, 0, 0b11]), 0.5, true)[0].heard.is_empty());
     }
 
     #[test]

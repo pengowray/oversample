@@ -1885,7 +1885,7 @@ pub struct StripSpan {
     pub start_s: f64,
     pub end_s: f64,
     pub name: String,
-    /// The first window's confidence: "0.91"
+    /// The highest confidence of the windows: "0.91"
     pub confidence: String,
     /// Below the minimum confidence: drawn in grey and marked "low".
     pub low: bool,
@@ -1898,6 +1898,9 @@ pub struct StripSpan {
     pub noise: bool,
     /// Window boundaries inside the span, in seconds, drawn as ticks.
     pub inner_bounds: Vec<f64>,
+    /// When in the span the class is heard, in seconds, drawn filled. Empty
+    /// when it is not known.
+    pub heard: Vec<(f64, f64)>,
     /// A bird the location list says is unlikely at the recording's place
     /// and month: a small flag is drawn before the label.
     pub unlikely: bool,
@@ -2226,12 +2229,22 @@ pub fn draw_species_strip(
             "rgba(25, 25, 35, 0.88)"
         });
         ctx.fill_rect(x0, top, w, SPECIES_STRIP_H);
-        ctx.set_stroke_style_str(match (span.colour, class) {
+        let colour = match (span.colour, class) {
             _ if span.low => "rgba(140, 140, 146, 0.55)",
             (Some(slot), _) => species_colour(slot).0,
             (None, BoxClass::Animal) => bc::ANIMAL_STROKE,
             (None, BoxClass::Noise) => NOT_SPECIES_COLOUR,
-        });
+        };
+        ctx.set_fill_style_str(colour);
+        ctx.set_global_alpha(0.4);
+        for &(from, to) in &span.heard {
+            let (a, b) = (x_of(from).max(x0), x_of(to).min(x1));
+            if b > a {
+                ctx.fill_rect(a, top, (b - a).max(1.0), SPECIES_STRIP_H);
+            }
+        }
+        ctx.set_global_alpha(1.0);
+        ctx.set_stroke_style_str(colour);
         ctx.set_line_width(1.0);
         bc::set_dash(ctx, class);
         ctx.stroke_rect(x0 + 0.5, top + 0.5, w - 1.0, SPECIES_STRIP_H - 1.0);

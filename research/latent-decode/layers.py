@@ -49,9 +49,9 @@ def expose():
     onnx.save(m, PATH)
 
 
-def session():
+def session(gpu=True):
     lib.MODEL = PATH
-    return lib.session()
+    return lib.session(gpu)
 
 
 def run(s, x):

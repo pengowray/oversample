@@ -334,9 +334,20 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 } else {
                     (Group::OtherAnimals, Swatch::Animal)
                 };
-                let found = count(sp.windows, "window", "windows");
+                let mut found = count(sp.windows, "window", "windows");
+                if sp.low > 0 {
+                    found = format!("{found}, {} low", sp.low);
+                }
                 let name = classifier::strips::display_name(label);
                 let w = &run.windows[sp.best_window];
+                // Where it is heard in the window, if that is known.
+                let heard = (w.top.iter().find(|t| t.class == sp.class))
+                    .map(|t| summary::heard_times(w, t))
+                    .unwrap_or_default();
+                let (from, to) = match (heard.first(), heard.last()) {
+                    (Some(a), Some(b)) => (a.0, b.1),
+                    _ => (w.start_s, w.end_s),
+                };
                 let at = if low {
                     format!("below confidence {min:.2}")
                 } else {
@@ -354,7 +365,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     best: Some(sp.best),
                     below: low.then_some(min),
                     swatch: if low { Swatch::Low } else { swatch },
-                    show: Some(Show::Time(w.start_s, w.end_s)),
+                    show: Some(Show::Time(from, to)),
                 });
             }
             if s.not_species_windows > 0 {
@@ -613,6 +624,18 @@ pub(super) fn other_run_progress(state: AppState) -> (String, Option<f64>) {
     (format!("{name}, {rest}"), pct)
 }
 
+/// The minimum confidence in force, below which a match is low: BirdNET+
+/// V3.0's, and BattyBirdNET's where it runs.
+fn min_confidences(state: AppState, file: u64) -> String {
+    let min = |m| classifier::min_confidence(state, m);
+    let v3 = min(Method::BirdNetV3);
+    if combined::methods(state, file).contains(&Method::Bats) {
+        format!("Min confidence {v3:.2}, bats {:.2}", min(Method::Bats))
+    } else {
+        format!("Min confidence {v3:.2}")
+    }
+}
+
 fn swatch_view(s: Swatch) -> impl IntoView {
     use crate::canvas::spectrogram_renderer::species_colour;
     match s {
@@ -787,6 +810,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     name.to_string()
                 });
             }
+            f.push(min_confidences(state, file));
         }
         f
     };
