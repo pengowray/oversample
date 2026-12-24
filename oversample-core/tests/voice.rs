@@ -1237,7 +1237,7 @@ fn voice_variation_of_a_steady_vowel_is_small() {
 }
 
 /// The app keeps the windows of adult speech for higher voices
-/// (`VoiceSettings::params`). Formants are then as right as with windows
+/// (`VoicePieceSettings::params`). Formants are then as right as with windows
 /// scaled as the frequencies are.
 #[test]
 fn voice_formants_of_higher_voices_with_speech_windows() {
@@ -1284,5 +1284,86 @@ fn voice_shortest_pause_decides_what_a_pause_is() {
         };
         let s = summarize(&analyze_voice(&x, sr, &p));
         assert_eq!((s.syllables, s.pauses), (8, pauses), "{min_pause_s}");
+    }
+}
+
+/// Any part of a recording gives the frames, cycles and speech that the same
+/// moments have in every other part, and pieces give what one piece gives.
+#[test]
+fn voice_of_a_part_is_that_of_the_whole() {
+    use oversample_core::dsp::voice::{SpeechNet, SpeechOfPart, VoiceOfPart, VoicePieceSettings};
+    use oversample_core::measure::testing::{run, run_in_one};
+    let settings = VoicePieceSettings {
+        params: VoiceParams::default(),
+        cycles: true,
+    };
+    // 22,051 Hz: a piece is no whole number of samples.
+    for sr in [16_000u32, 22_051, 192_000] {
+        let one = babble(sr);
+        let mut x = one.clone();
+        x.extend(one.iter().map(|v| v * 0.5));
+        x.extend(&one);
+        let len = x.len() as u64;
+        let views = [x];
+        let at = |s: f64| (s * f64::from(sr)).round() as u64;
+        let whole = run::<VoiceOfPart>(&settings, &0.3, &views, sr, (0, len));
+        let once = run_in_one::<VoiceOfPart>(&settings, &0.3, &views, sr, (0, len));
+        assert_eq!(whole.track.frames.len(), once.track.frames.len(), "{sr}");
+        for (a, b) in whole.track.frames.iter().zip(&once.track.frames) {
+            assert_eq!(a, b, "{sr}");
+        }
+        // Each piece cuts one voiced sound at most, which leaves out 2 cycles.
+        let (a, b) = (whole.cycles, once.cycles);
+        assert!(
+            a.followed > 500 && a.followed.abs_diff(b.followed) <= 12,
+            "{a:?} {b:?}"
+        );
+        assert!(
+            (a.jitter.unwrap() - b.jitter.unwrap()).abs() < 2e-4,
+            "{a:?} {b:?}"
+        );
+
+        let net = SpeechNet(std::sync::Arc::new(speech_model()));
+        let speech = run::<SpeechOfPart>(&net, &(), &views, sr, (0, len));
+        let speech_once = run_in_one::<SpeechOfPart>(&net, &(), &views, sr, (0, len));
+        assert_eq!(speech.results.len(), speech_once.results.len(), "{sr}");
+        // The network remembers a little of all that came before, so a few
+        // steps at the ends of the speech come out the other way.
+        let changed = (speech.results.iter())
+            .zip(&speech_once.results)
+            .filter(|(a, b)| (**a > 0.5) != (**b > 0.5))
+            .count();
+        assert!(changed <= speech.results.len() / 50, "{sr}: {changed}");
+        let rhythm = voice_rhythm(&whole.track, Some(&speech));
+        assert_eq!(rhythm.pauses_by, PausesBy::Speech, "{sr}");
+        assert_eq!(rhythm.pauses_s.len(), 8, "{sr}: {:?}", rhythm.pauses_s);
+
+        for (from, to) in [(0.7, 3.0), (5.0, 9.33), (6.39, 6.43)] {
+            let part = run::<VoiceOfPart>(&settings, &0.3, &views, sr, (at(from), at(to)));
+            let from = at(from) as f64 / f64::from(sr);
+            let same: Vec<_> = whole
+                .track
+                .frames
+                .iter()
+                .filter(|f| (from..at(to) as f64 / f64::from(sr)).contains(&f.time_s))
+                .collect();
+            assert_eq!(part.track.frames.len(), same.len(), "{sr} {from}");
+            assert!(!same.is_empty());
+            for (a, b) in part.track.frames.iter().zip(same) {
+                assert!((a.time_s + from - b.time_s).abs() < 1e-9);
+                assert_eq!((a.f0_hz, &a.formants), (b.f0_hz, &b.formants));
+            }
+        }
+        let part = run::<SpeechOfPart>(&net, &(), &views, sr, (at(5.75), at(12.0)));
+        let track = run::<VoiceOfPart>(&settings, &0.3, &views, sr, (at(5.75), at(12.0))).track;
+        let rhythm = voice_rhythm(&track, Some(&part));
+        // The second babble begins at 5.62 s: its first pause is at 7.24 s,
+        // and the pause before the third one is in the part too.
+        assert_eq!(rhythm.pauses_s.len(), 3, "{sr}: {:?}", rhythm.pauses_s);
+        assert!(
+            (rhythm.pauses_s[0].0 - (7.24 - 5.75)).abs() < 0.15,
+            "{sr}: {:?}",
+            rhythm.pauses_s
+        );
     }
 }

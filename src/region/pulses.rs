@@ -169,6 +169,15 @@ pub fn clicked(state: AppState, t: f64) {
     });
 }
 
+/// Keep `pulse` of the open recording as the part of all tabs, as the bar's
+/// Lock does. For the Pulse close-up box.
+pub fn lock(state: AppState, pulse: &Pulse) {
+    if let Some(sound) = untrack(|| Sound::open(state, state.viewmode.channel_view().get())) {
+        set(state, &sound, pulse);
+        super::lock(state, &Part::of_item(Kind::Pulse, sound, &item(pulse)));
+    }
+}
+
 /// Show the pulse `dir` of `part`.
 pub(super) fn step(state: AppState, part: Part, dir: Dir) {
     leptos::task::spawn_local(async move {

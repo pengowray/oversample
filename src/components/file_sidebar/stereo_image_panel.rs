@@ -1,67 +1,38 @@
-//! "Stereo image" sidebar tab: a polar level plot of the current file's first
-//! two channels, and the correlation of those channels.
+//! "Stereo image" sidebar tab: a polar level plot of the left and the right
+//! channel of the part chosen in the bar above it (`crate::region`), and the
+//! correlation of the two.
 //!
-//! While the file plays, the plot shows the audio just before the playhead and
-//! is redrawn from a `requestAnimationFrame` loop that reads the playhead
-//! untracked. An Effect on `playhead_time` would re-run every frame. While
-//! paused, the plot shows the selection, or the part of the file in view when
-//! there is no selection.
-//!
-//! While listening or recording, the plot shows the mic's most recent audio,
-//! when the mic is open in stereo.
-//!
-//! A selection with a frequency range limits the plot to that range, paused or
-//! playing, so that a call is not hidden by louder sound at other frequencies.
+//! While the recording plays, or the microphone is on in stereo, the part is
+//! the sound just heard, and the plot follows it with some smoothing.
 //!
 //! It reads the file's own samples, so playback modes, filters and gain do not
-//! change it.
+//! change it. A part with a frequency range limits the plot to that range, so
+//! that a call is not hidden by louder sound at other frequencies.
 
-use crate::audio::channel_layout::choice_name;
-use crate::audio::mic_backend::{live_input_is_stereo, live_stereo_tail};
-use crate::audio::source::{AudioSource, ChannelView};
-use crate::audio::streaming_source::{read_views_ready, region_ready};
-use crate::dsp::filters::butterworth_bandpass;
-use crate::dsp::stereo_image::{polar_levels, PolarLevels};
-use crate::state::store_fields::*;
-use crate::state::{AppState, Selection};
+use crate::audio::mic_backend::live_input_is_stereo;
+use crate::components::track_size::track_size;
+use crate::dsp::stereo_image::{PolarLevels, StereoImage, StereoSettings};
+use crate::measure::{follow, Wanted};
+use crate::region::{self, tabs, Kind};
+use crate::state::{AppState, RightSidebarTab};
 use leptos::prelude::*;
-use std::cell::RefCell;
 use std::f64::consts::PI;
-use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 /// Angle bins across the half circle (about 2 degrees each). Odd, so equal
 /// channels fall in the middle of a bin.
 const BINS: usize = 91;
 
-/// Length of audio before the playhead that the plot shows during playback.
-const PLAYING_WINDOW_SECS: f64 = 0.05;
-/// The playback window is at least this many frames, for low sample rates.
-const PLAYING_MIN_FRAMES: usize = 2048;
-
-/// The most frames read for the paused plot (two channels of f32 is 16 MB).
-/// A longer selection or view is measured from its start up to this length,
-/// and the caption says so.
-const MAX_STATIC_FRAMES: usize = 2_000_000;
-
-/// Wait this long after the selection or view last changed before measuring,
-/// so a drag or scroll does not measure at every step.
-const STATIC_DEBOUNCE_MS: i32 = 120;
-
-/// Frames read before the measured audio when the plot is limited to a
-/// frequency range, so the filter has settled by the first measured frame.
-const FILTER_WARMUP_FRAMES: usize = 4096;
-
-/// Each animation frame, the outline of recent peaks shrinks by this factor.
+/// While the sound moves, each 1/60 s the outline of recent peaks shrinks by
+/// this factor.
 const HOLD_DECAY: f32 = 0.985;
-/// Each animation frame, the level that fills the plot's radius falls by this
-/// factor, so a loud moment does not leave quieter audio as a dot for long.
+/// Each 1/60 s, the level that fills the plot's radius falls by this factor,
+/// so a loud moment does not leave quieter audio as a dot for long.
 const NORM_DECAY: f32 = 0.998;
+/// Each 1/60 s, this share of the old shape and correlation stays.
+const SHAPE_KEPT: f32 = 0.5;
+const CORRELATION_KEPT: f32 = 0.85;
 /// Amplitudes below this (-100 dBFS) draw nothing.
 const SILENCE: f32 = 1e-5;
 
@@ -71,51 +42,73 @@ const GUIDE_COLOR: &str = "rgba(255,255,255,0.14)";
 const GUIDE_FAINT: &str = "rgba(255,255,255,0.07)";
 const LABEL_COLOR: &str = "#9a9a9a";
 
-/// Whether the current file can be plotted.
-#[derive(Clone, Copy, PartialEq)]
-enum FileKind {
-    NoFile,
-    /// The file being listened to or recorded now. The plot shows the mic.
-    Live,
-    Timeline,
-    OneChannel,
-    /// A file with more than 2 channels, and a choice heard in mono.
-    MonoChosen,
-    /// Two channels, or more with two of them or the stereo mix chosen.
-    Stereo {
-        /// For a file with more than 2 channels, the choice plotted.
-        chosen: Option<ChannelView>,
-    },
-}
-
-/// The views plotted as left and right: the two channels of a stereo file, or
-/// what plays left and right for a file with more channels.
-fn sides(source: &dyn AudioSource, view: ChannelView) -> Option<[ChannelView; 2]> {
-    if source.channel_count() == 2 {
-        return Some([ChannelView::Channel(0), ChannelView::Channel(1)]);
-    }
-    source.played_views(view).try_into().ok()
-}
-
-/// What the rAF loop draws. Shared with the Effect that measures the paused
-/// plot.
-#[derive(Default)]
+/// What is drawn.
+#[derive(Clone, Default)]
 struct Plot {
     /// Smoothed amplitude per angle bin.
     shape: Vec<f32>,
-    /// Slowly shrinking outline of recent peaks. Empty while paused.
+    /// Slowly shrinking outline of recent peaks. Empty unless the sound moves.
     hold: Vec<f32>,
     /// Unsmoothed mean square per bin, for the hover readout.
     mean_square: Vec<f32>,
     /// The amplitude drawn at the full radius.
     norm: f32,
-    /// Set when the plot must be redrawn.
-    dirty: bool,
-    /// Canvas backing size at the last draw.
-    drawn_size: (u32, u32),
-    /// Hover position at the last draw.
-    drawn_hover: Option<(f64, f64)>,
     correlation: Option<f32>,
+    /// When it was measured, ms.
+    at_ms: f64,
+}
+
+impl Plot {
+    fn of(levels: &PolarLevels) -> Self {
+        let shape = smoothed_amplitudes(levels);
+        Self {
+            norm: max_of(&shape),
+            shape,
+            hold: Vec::new(),
+            mean_square: levels.mean_square.clone(),
+            correlation: levels.correlation,
+            at_ms: 0.0,
+        }
+    }
+
+    /// The plot after this one, `now_ms`, for sound that moves.
+    fn next(&self, levels: &PolarLevels, now_ms: f64) -> Self {
+        let new = Self::of(levels);
+        // In sixtieths of a second. After a stop it starts again.
+        let steps = ((now_ms - self.at_ms) * 0.06) as f32;
+        if self.shape.len() != new.shape.len() || steps > 30.0 {
+            return Self {
+                hold: new.shape.clone(),
+                at_ms: now_ms,
+                ..new
+            };
+        }
+        let mix = |old: f32, new: f32, kept: f32| {
+            let kept = kept.powf(steps);
+            kept * old + (1.0 - kept) * new
+        };
+        let shape: Vec<f32> = (self.shape.iter().zip(&new.shape))
+            .map(|(a, b)| mix(*a, *b, SHAPE_KEPT))
+            .collect();
+        let hold = if self.hold.len() == shape.len() {
+            &self.hold
+        } else {
+            &shape
+        };
+        Self {
+            hold: (hold.iter().zip(&shape))
+                .map(|(h, s)| (h * HOLD_DECAY.powf(steps)).max(*s))
+                .collect(),
+            norm: (self.norm * NORM_DECAY.powf(steps)).max(max_of(&shape)),
+            correlation: match (self.correlation, new.correlation) {
+                (Some(a), Some(b)) => Some(mix(a, b, CORRELATION_KEPT)),
+                (_, b) => b,
+            },
+            shape,
+            mean_square: new.mean_square,
+            at_ms: now_ms,
+        }
+    }
 }
 
 /// Amplitude per bin, smoothed over neighbouring bins. The first and last bins
@@ -130,47 +123,6 @@ fn smoothed_amplitudes(levels: &PolarLevels) -> Vec<f32> {
 
 fn max_of(values: &[f32]) -> f32 {
     values.iter().copied().fold(0.0, f32::max)
-}
-
-/// Seconds with enough decimals for the length.
-fn secs_text(secs: f64) -> String {
-    if secs < 0.1 {
-        format!("{:.0}\u{00A0}ms", secs * 1000.0)
-    } else if secs < 10.0 {
-        format!("{secs:.2}\u{00A0}s")
-    } else {
-        format!("{secs:.1}\u{00A0}s")
-    }
-}
-
-/// The frequency range of a selection that has one, in Hz.
-fn band_of(selection: Option<Selection>) -> Option<(f64, f64)> {
-    selection.and_then(|sel| sel.freq_low.zip(sel.freq_high))
-}
-
-/// Keeps `band` of one channel, then drops the first `warmup` frames.
-fn band_limited(
-    mut samples: Vec<f32>,
-    rate: f64,
-    band: Option<(f64, f64)>,
-    warmup: usize,
-) -> Vec<f32> {
-    if let Some((low, high)) = band {
-        samples = butterworth_bandpass(&samples, rate.round() as u32, low, high);
-    }
-    samples.drain(..warmup.min(samples.len()));
-    samples
-}
-
-/// The caption's ending for a plot limited to `band`: ", 20–40 kHz".
-fn band_text(band: Option<(f64, f64)>) -> String {
-    band.map(|(low, high)| {
-        format!(
-            ", {}",
-            crate::format_units::khz_range(low.round() as i64, high.round() as i64, 1)
-        )
-    })
-    .unwrap_or_default()
 }
 
 /// Plot geometry in CSS pixels: centre x, centre y, radius.
@@ -305,8 +257,8 @@ fn draw(canvas: &HtmlCanvasElement, plot: &Plot, hover: Option<(f64, f64)>) {
     }
 }
 
-/// Matches the canvas backing store to its CSS size. Returns the backing size.
-fn fit_canvas(canvas: &HtmlCanvasElement) -> (u32, u32) {
+/// Matches the canvas backing store to its CSS size.
+fn fit_canvas(canvas: &HtmlCanvasElement) {
     let dpr = web_sys::window()
         .map(|w| w.device_pixel_ratio())
         .unwrap_or(1.0);
@@ -316,380 +268,99 @@ fn fit_canvas(canvas: &HtmlCanvasElement) -> (u32, u32) {
         canvas.set_width(w);
         canvas.set_height(h);
     }
-    (w, h)
 }
 
 #[component]
 pub(crate) fn StereoImagePanel() -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
-
-    let caption = RwSignal::new(String::new());
-    let correlation: RwSignal<Option<f32>> = RwSignal::new(None);
     let hover: RwSignal<Option<(f64, f64)>> = RwSignal::new(None);
-    let hover_text = RwSignal::new(String::new());
-    let generation = RwSignal::new(0u32);
+    let plot = RwSignal::new(Plot::default());
 
-    let file_kind = Memo::new(move |_| {
-        if state.timeline.active().get().is_some() {
-            return FileKind::Timeline;
-        }
-        let index = state.library.current_index().get();
-        let mic_live = state.sound_in();
-        let view = state.viewmode.channel_view().get();
-        state.library.files().with(|files| {
-            let Some(file) = index.and_then(|i| files.get(i)) else {
-                return FileKind::NoFile;
-            };
-            let source = file.audio.source.as_ref();
-            if mic_live && (file.is_recording || file.is_live_listen) {
-                return FileKind::Live;
-            }
-            match file.audio.channels {
-                0 | 1 => FileKind::OneChannel,
-                2 => FileKind::Stereo { chosen: None },
-                _ if sides(source, view).is_none() => FileKind::MonoChosen,
-                _ => FileKind::Stereo {
-                    chosen: Some(source.shown_view(view)),
-                },
+    let part =
+        Memo::new(move |_| region::shown_part(state, tabs::needs(RightSidebarTab::StereoImage)?));
+    // Why there is no plot. Without a recording, the bar above says it.
+    let message = Memo::new(move |_| {
+        part.with(|p| {
+            let p = p.as_ref()?;
+            match p.kind {
+                Kind::Microphone => (!live_input_is_stereo(state.is_tauri)).then_some(
+                    "Live input is mono. To plot it, set Channels to Stereo in Microphone options.",
+                ),
+                _ => (p.sound.channels < 2).then_some("This recording has one channel."),
             }
         })
     });
-
-    // The current file's source, the rate its times are read at, and its
-    // length in seconds.
-    let current_source = move || -> Option<(Arc<dyn AudioSource>, f64, f64)> {
-        let index = state.library.current_index().get_untracked()?;
-        state.library.files().with_untracked(|files| {
-            let file = files.get(index)?;
-            (file.audio.channels >= 2).then(|| {
-                (
-                    file.audio.source.clone(),
-                    file.audio.sample_rate as f64,
-                    file.audio.duration_secs,
-                )
-            })
+    let measured = follow::<StereoImage>(state, move || {
+        let part = part.get().filter(|_| message.get().is_none())?;
+        Some(Wanted {
+            settings: StereoSettings {
+                bins: BINS,
+                band: part.band,
+            },
+            join: (),
+            part,
         })
-    };
-
-    // The rate the current file's times are read at.
-    let current_rate = move || -> Option<f64> {
-        let index = state.library.current_index().get_untracked()?;
-        state
-            .library
-            .files()
-            .with_untracked(|files| files.get(index).map(|f| f.audio.sample_rate as f64))
-    };
-    // True while the live mic's audio has one channel.
-    let live_mono = RwSignal::new(false);
-
-    let plot: Rc<RefCell<Plot>> = Rc::new(RefCell::new(Plot::default()));
-
-    // Paused: measure the selection, or the part of the file in view.
-    let plot_for_static = Rc::clone(&plot);
-    Effect::new(move || {
-        let kind = file_kind.get();
-        // A different file, or a change to the file (its read rate, say),
-        // measures again.
-        state.library.current_index().track();
-        state.library.files().track();
-        if state.playback.is_playing().get() {
+    })
+    .in_part_bar(state);
+    Effect::new(move |_| {
+        let Some(m) = measured.shown.get() else {
             return;
-        }
-        let this_run = generation.get_untracked().wrapping_add(1);
-        generation.set(this_run);
-        let plot = Rc::clone(&plot_for_static);
-        // The animation loop plots the live mic. The live file changes about
-        // once a second, and clearing here would blank the plot each time.
-        if kind == FileKind::Live {
-            return;
-        }
-        if !matches!(kind, FileKind::Stereo { .. }) {
-            *plot.borrow_mut() = Plot {
-                dirty: true,
-                ..Plot::default()
-            };
-            correlation.set(None);
-            caption.set(String::new());
-            return;
-        }
-        let selection = state.interaction.selection().get();
-        let band = band_of(selection);
-        let (time_start, time_end, what) = match selection {
-            Some(sel) => (sel.time_start, sel.time_end, "Selection"),
-            None => {
-                let scroll = state.view.scroll_offset().get();
-                let zoom = state.view.zoom_level().get();
-                let width = state.viewmode.spectrogram_canvas_width().get();
-                let index = state.library.current_index().get_untracked();
-                let time_res = state.library.files().with_untracked(|files| {
-                    index
-                        .and_then(|i| files.get(i))
-                        .map(|f| f.spectrogram.time_resolution)
-                        .unwrap_or(1.0)
-                });
-                let visible = if zoom > 0.0 {
-                    width / zoom * time_res
-                } else {
-                    0.0
-                };
-                (scroll, scroll + visible, "In view")
-            }
         };
-
-        spawn_local(async move {
-            crate::web_util::sleep_ms(STATIC_DEBOUNCE_MS).await;
-            // The tab can close while this runs, which disposes these signals.
-            let is_latest = move || generation.try_get_untracked() == Some(this_run);
-            if !is_latest() {
-                return;
-            }
-            let Some((source, rate, duration)) = current_source() else {
-                return;
-            };
-            let time_start = time_start.clamp(0.0, duration);
-            let time_end = time_end.clamp(time_start, duration);
-            let wanted = ((time_end - time_start) * rate) as usize;
-            let len = wanted.min(MAX_STATIC_FRAMES);
-            let start = (time_start * rate) as u64;
-            let warmup = if band.is_some() {
-                FILTER_WARMUP_FRAMES.min(start as usize)
-            } else {
-                0
-            };
-            let view = state.viewmode.channel_view().get_untracked();
-            let Some(views) = sides(&*source, view) else {
-                return;
-            };
-            let read =
-                read_views_ready(&*source, &views, start - warmup as u64, len + warmup).await;
-            if !is_latest() {
-                return;
-            }
-            let Some([left, right]) = read.views.and_then(|v| <[Vec<f32>; 2]>::try_from(v).ok())
-            else {
-                *plot.borrow_mut() = Plot {
-                    dirty: true,
-                    ..Plot::default()
-                };
-                let _ = correlation.try_set(None);
-                let _ = caption.try_set("Couldn't read the audio".to_string());
-                return;
-            };
-            let left = band_limited(left, rate, band, warmup);
-            let right = band_limited(right, rate, band, warmup);
-            let levels = polar_levels(&left, &right, BINS);
-            let shape = smoothed_amplitudes(&levels);
-            {
-                let mut p = plot.borrow_mut();
-                p.norm = max_of(&shape);
-                p.shape = shape;
-                p.hold = Vec::new();
-                p.mean_square = levels.mean_square;
-                p.correlation = levels.correlation;
-                p.dirty = true;
-            }
-            let _ = correlation.try_set(levels.correlation);
-            let measured = len as f64 / rate;
-            let text = if len < wanted {
-                format!(
-                    "{what}: first {} of {}{}",
-                    secs_text(measured),
-                    secs_text(time_end - time_start),
-                    band_text(band)
-                )
-            } else {
-                format!("{what}: {}{}", secs_text(measured), band_text(band))
-            };
-            let _ = caption.try_set(text);
-        });
+        if m.part.kind.is_moment() {
+            let now = crate::canvas::tile_work::now_ms();
+            plot.update(|p| *p = p.next(&m.out, now));
+        } else {
+            plot.set(Plot::of(&m.out));
+        }
     });
 
-    // Animation loop: measures the audio before the playhead while playing,
-    // and redraws when the plot, the canvas size or the hover position changed.
-    let alive = Arc::new(AtomicBool::new(true));
-    {
-        let alive = Arc::clone(&alive);
-        on_cleanup(move || alive.store(false, Ordering::Relaxed));
-    }
-    let frame: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
-    let frame_for_start = Rc::clone(&frame);
-    let request = |f: &Closure<dyn FnMut()>| {
-        if let Some(window) = web_sys::window() {
-            let _ = window.request_animation_frame(f.as_ref().unchecked_ref());
+    let size = RwSignal::new((0.0, 0.0));
+    track_size(
+        move || {
+            canvas_ref
+                .get()
+                .map(|c| c.unchecked_ref::<web_sys::HtmlElement>().clone())
+        },
+        size,
+    );
+    Effect::new(move |_| {
+        size.track();
+        if let Some(canvas) = canvas_ref.get() {
+            fit_canvas(&canvas);
+            plot.with(|p| draw(&canvas, p, hover.get()));
         }
-    };
-    *frame_for_start.borrow_mut() = Some(Closure::new(move || {
-        if !alive.load(Ordering::Relaxed) {
-            let _ = frame.borrow_mut().take();
-            return;
-        }
-        // Blends a new measurement into the plot of moving audio (a file
-        // playing, or the live mic) and sets the caption.
-        let show_moving = |levels: PolarLevels, text: String| {
-            let new_shape = smoothed_amplitudes(&levels);
-            let mut p = plot.borrow_mut();
-            if p.shape.len() != BINS {
-                p.shape = vec![0.0; BINS];
-            }
-            if p.hold.len() != BINS {
-                p.hold = vec![0.0; BINS];
-            }
-            for i in 0..BINS {
-                p.shape[i] = 0.5 * p.shape[i] + 0.5 * new_shape[i];
-                p.hold[i] = (p.hold[i] * HOLD_DECAY).max(p.shape[i]);
-            }
-            p.norm = (p.norm * NORM_DECAY).max(max_of(&p.shape));
-            p.mean_square = levels.mean_square;
-            p.correlation = match (p.correlation, levels.correlation) {
-                (Some(old), Some(new)) => Some(0.85 * old + 0.15 * new),
-                (_, new) => new,
-            };
-            p.dirty = true;
-            let shown = p.correlation;
-            drop(p);
-            let changed = match (correlation.try_get_untracked().flatten(), shown) {
-                (Some(a), Some(b)) => (a - b).abs() >= 0.005,
-                (a, b) => a.is_some() != b.is_some(),
-            };
-            if changed {
-                let _ = correlation.try_set(shown);
-            }
-            if caption.try_get_untracked().as_deref() != Some(text.as_str()) {
-                let _ = caption.try_set(text);
-            }
-        };
-        // A collapsed sidebar leaves the canvas with no width.
-        let shown = canvas_ref
-            .get_untracked()
-            .is_some_and(|c| c.client_width() > 0);
-        let playing = shown
-            && state.playback.is_playing().get_untracked()
-            && matches!(file_kind.try_get_untracked(), Some(FileKind::Stereo { .. }));
-        if matches!(file_kind.try_get_untracked(), Some(FileKind::Live)) {
-            // The live file holds only the mono mix, so the plot reads the
-            // mic's most recent L/R from the mic backend.
-            let is_tauri = state.is_tauri;
-            let stereo = live_input_is_stereo(is_tauri);
-            if live_mono.try_get_untracked() != Some(!stereo) {
-                let _ = live_mono.try_set(!stereo);
-            }
-            let rate = current_rate().filter(|_| shown && stereo);
-            if let Some(rate) = rate {
-                let frames = ((PLAYING_WINDOW_SECS * rate) as usize).max(PLAYING_MIN_FRAMES);
-                let (left, right) = live_stereo_tail(is_tauri, frames);
-                if !left.is_empty() {
-                    let text = format!("Live: last {}", secs_text(left.len() as f64 / rate));
-                    show_moving(polar_levels(&left, &right, BINS), text);
-                }
-            }
-        } else if playing {
-            if let Some((source, rate, _)) = current_source() {
-                let end = (state.playback.playhead_time().get_untracked().max(0.0) * rate) as u64;
-                let len = ((PLAYING_WINDOW_SECS * rate) as usize).max(PLAYING_MIN_FRAMES);
-                let start = end.saturating_sub(len as u64);
-                let len = (end - start) as usize;
-                // Audio that is not loaded keeps the last plot on screen.
-                let band = band_of(state.interaction.selection().get_untracked());
-                let warmup = if band.is_some() {
-                    FILTER_WARMUP_FRAMES.min(start as usize)
-                } else {
-                    0
-                };
-                let (read_start, read_len) = (start - warmup as u64, len + warmup);
-                let view = state.viewmode.channel_view().get_untracked();
-                let sides = sides(&*source, view)
-                    .filter(|_| len > 0 && region_ready(&*source, read_start, read_len));
-                if let Some([left, right]) = sides {
-                    let read = |view| source.read_region(view, read_start, read_len);
-                    let left = band_limited(read(left), rate, band, warmup);
-                    let right = band_limited(read(right), rate, band, warmup);
-                    let levels = polar_levels(&left, &right, BINS);
-                    show_moving(
-                        levels,
-                        format!(
-                            "Playing: last {}{}",
-                            secs_text(len as f64 / rate),
-                            band_text(band)
-                        ),
-                    );
-                }
-            }
-        }
-
-        if let Some(canvas) = canvas_ref.get_untracked() {
-            let size = fit_canvas(&canvas);
-            let pointer = hover.try_get_untracked().flatten();
-            let mut p = plot.borrow_mut();
-            if p.dirty || p.drawn_size != size || p.drawn_hover != pointer {
-                p.dirty = false;
-                p.drawn_size = size;
-                p.drawn_hover = pointer;
-                draw(&canvas, &p, pointer);
-                let readout = pointer
-                    .and_then(|h| {
-                        hover_readout(
-                            &p,
-                            h,
-                            canvas.client_width() as f64,
-                            canvas.client_height() as f64,
-                        )
-                    })
-                    .unwrap_or_default();
-                drop(p);
-                if hover_text.try_get_untracked().as_deref() != Some(readout.as_str()) {
-                    let _ = hover_text.try_set(readout);
-                }
-            }
-        }
-
-        if let Some(f) = frame.borrow().as_ref() {
-            request(f);
-        }
-    }));
-    if let Some(f) = frame_for_start.borrow().as_ref() {
-        request(f);
-    }
-
-    // The choice plotted of a file with more than 2 channels, as the channel
-    // menu names it.
-    let channel_note = move || match file_kind.get() {
-        FileKind::Stereo { chosen: Some(view) } => {
-            let (source, ..) = current_source()?;
-            let layout = source.channel_layout();
-            Some(choice_name(view, source.channel_count(), layout.as_ref()))
-        }
-        _ => None,
+    });
+    let hover_text = move || {
+        let (w, h) = size.get();
+        hover
+            .get()
+            .and_then(|at| plot.with(|p| hover_readout(p, at, w, h)))
+            .unwrap_or_default()
     };
 
+    // To the two decimals shown: the plot changes 30 times a second.
+    let correlation = Memo::new(move |_| {
+        plot.with(|p| p.correlation)
+            .map(|c| (c * 100.0).round() / 100.0)
+    });
     let correlation_text = move || match correlation.get() {
         Some(c) => format!("{c:+.2}"),
+        None if measured.shown.with(Option::is_none) => String::new(),
         None => "a channel is silent".to_string(),
     };
 
-    move || {
-        let message = match file_kind.get() {
-            FileKind::NoFile => Some("No file selected"),
-            FileKind::Timeline => Some("Stereo image shows one recording, not a timeline"),
-            FileKind::OneChannel => Some("This recording has one channel"),
-            FileKind::MonoChosen => Some(
-                "A mono option is chosen in the Ch menu. To plot left and right, choose one of its stereo options.",
-            ),
-            FileKind::Live => live_mono.get().then_some(
-                "Live input is mono. To plot it, set Channels to Stereo in Microphone options.",
-            ),
-            FileKind::Stereo { .. } => None,
-        };
-        if let Some(message) = message {
-            return view! {
-                <div class="sidebar-panel">
-                    <div class="sidebar-panel-empty">{message}</div>
-                </div>
-            }
-            .into_any();
-        }
-        view! {
-            <div class="sidebar-panel stereo-image-panel">
+    view! {
+        <Show when=move || message.get().is_some()>
+            <div class="sidebar-panel">
+                <div class="sidebar-panel-empty">{move || message.get()}</div>
+            </div>
+        </Show>
+        <Show when=move || message.get().is_none() && measured.has_part()>
+            <div
+                class="sidebar-panel stereo-image-panel part-result"
+                class:old=move || measured.is_old()
+            >
                 <canvas
                     class="stereo-image-canvas"
                     node_ref=canvas_ref
@@ -698,11 +369,7 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                     }
                     on:mouseleave=move |_| hover.set(None)
                 ></canvas>
-                <div class="stereo-image-caption">{move || caption.get()}</div>
-                <div class="stereo-image-caption stereo-image-hover">{move || hover_text.get()}</div>
-                {move || channel_note().map(|note| view! {
-                    <div class="stereo-image-caption">{note}</div>
-                })}
+                <div class="stereo-image-hover">{hover_text}</div>
                 <div
                     class="stereo-corr"
                     title="+1: L and R are the same. 0: L and R are unrelated. -1: L and R are the same with opposite polarity."
@@ -730,7 +397,33 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
                     </div>
                 </div>
             </div>
+        </Show>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dsp::stereo_image::polar_levels;
+
+    #[test]
+    fn a_moving_plot_ends_at_the_sound_it_stays_on() {
+        let tone: Vec<f32> = (0..4800).map(|i| (i as f32 * 0.3).sin()).collect();
+        let quiet: Vec<f32> = tone.iter().map(|x| 0.01 * x).collect();
+        let left = polar_levels(&tone, &quiet, BINS);
+        let right = polar_levels(&quiet, &tone, BINS);
+        let loudest = |p: &Plot| (0..BINS).max_by(|&a, &b| p.shape[a].total_cmp(&p.shape[b]));
+        let mut p = Plot::default().next(&left, 1000.0);
+        assert_eq!(loudest(&p), loudest(&Plot::of(&left)));
+        for i in 1..=30 {
+            p = p.next(&right, 1000.0 + 33.0 * f64::from(i));
         }
-        .into_any()
+        let still = Plot::of(&right);
+        for (a, b) in p.shape.iter().zip(&still.shape) {
+            assert!((a - b).abs() < 1e-3);
+        }
+        // The outline still shows where the sound was.
+        let was = loudest(&Plot::of(&left)).unwrap();
+        assert!(p.hold[was] > 0.2 * still.norm && p.shape[was] < 0.1 * still.norm);
     }
 }

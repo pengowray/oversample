@@ -896,18 +896,14 @@ details.da-row > summary:focus-visible {
     cursor: crosshair;
 }
 
-/* The hover readout has its own row of the same fixed height, so the rows
-   below stay still when it appears. */
-.stereo-image-caption {
+/* The hover readout has its own row of fixed height, so the rows below stay
+   still when it appears. */
+.stereo-image-hover {
     padding: 2px 12px;
     min-height: 18px;
     font-size: 11px;
-    color: #999;
-    font-variant-numeric: tabular-nums;
-}
-
-.stereo-image-hover {
     color: #ccc;
+    font-variant-numeric: tabular-nums;
 }
 
 .stereo-corr {
@@ -960,33 +956,6 @@ details.da-row > summary:focus-visible {
 }
 
 /* Voice tab. */
-.voice-caption {
-    padding: 2px 12px 0;
-    min-height: 16px;
-    font-size: 11px;
-    color: #999;
-    text-align: right;
-    font-variant-numeric: tabular-nums;
-}
-
-/* Always takes its 2px, so nothing moves when a measurement starts. */
-.voice-progress {
-    height: 2px;
-    margin: 2px 12px 4px;
-    background: transparent;
-    overflow: hidden;
-}
-.voice-progress.active {
-    background: #2a2a2a;
-}
-.voice-progress-fill {
-    height: 100%;
-    background: #2fb4e9;
-}
-.voice-progress:not(.active) .voice-progress-fill {
-    display: none;
-}
-
 /* "Formants up to" sits above its select: the option labels are long. */
 .voice-setting {
     padding: 4px 16px 2px;
@@ -4110,7 +4079,7 @@ a.open-link-btn {
    on the same time scale. Its height comes out of the chart row above, so
    the time axis does not move when it appears. */
 .pitch-strip-row {
-    flex: 0 0 60px;
+    flex: 0 0 76px;
     min-height: 0;
     overflow: hidden;
     flex-direction: row;
@@ -4118,7 +4087,7 @@ a.open-link-btn {
     border-top: 1px solid #333;
 }
 .app.mobile .pitch-strip-row {
-    flex-basis: 44px;
+    flex-basis: 56px;
 }
 /* The scale sits in the column of the spectrogram's frequency numbers. */
 .pitch-strip-scale {
@@ -4154,6 +4123,19 @@ a.open-link-btn {
     left: 4px;
     font-size: 10px;
     line-height: 12px;
+    color: #999;
+    pointer-events: none;
+}
+/* Why there is no line. */
+.pitch-strip-text {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 8px;
+    font-size: 12px;
+    text-align: center;
     color: #999;
     pointer-events: none;
 }

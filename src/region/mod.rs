@@ -247,8 +247,9 @@ pub struct RegionState {
     /// The pulse shown last, or stepped to.
     pub pulse: Option<PulseAt>,
     pub pulse_search: PulseSearch,
-    /// The play position while a recording plays, seconds, about ten times a
-    /// second. `playhead_time` changes with each frame.
+    /// The play position while a recording plays, seconds. It changes as often
+    /// as the open tab needs ([`Needs::moment_every_ms`]); `playhead_time`
+    /// changes with each frame.
     pub moment_s: Option<f64>,
     /// Counts the microphone's moments, in the same way.
     pub live_tick: u32,
@@ -414,7 +415,8 @@ fn of_kind(state: AppState, needs: &Needs, sound: &Sound, kind: Kind) -> Result<
                 kind,
                 start: end.saturating_sub(len),
                 end,
-                band: None,
+                // Of the call that is selected, say, while it plays.
+                band: selected(state, sound).and_then(|p| p.band),
                 sound: sound.clone(),
             })
         }
@@ -423,7 +425,7 @@ fn of_kind(state: AppState, needs: &Needs, sound: &Sound, kind: Kind) -> Result<
 }
 
 /// The play position in seconds: where the sound is while playing, else the
-/// "play here" mark. Tracked, about ten times a second while playing.
+/// "play here" mark. Tracked: see [`RegionState::moment_s`].
 pub(crate) fn play_moment(state: AppState) -> f64 {
     if let Some(t) = state.region.moment_s().get() {
         return t;
@@ -499,6 +501,22 @@ pub fn lock(state: AppState, part: &Part) {
     }));
 }
 
+/// The pulse that is locked, of the open recording. Tracked.
+pub fn locked_pulse(state: AppState) -> Option<Part> {
+    if state.timeline.active().with(Option::is_some) || state.sound_in() {
+        return None;
+    }
+    let l = state.region.locked().get()?;
+    let sound = Sound::open(state, state.viewmode.channel_view().get())?;
+    (l.kind == Kind::Pulse && l.sound.same_recording(&sound.id())).then_some(Part {
+        kind: l.kind,
+        sound,
+        start: l.start,
+        end: l.end,
+        band: l.band,
+    })
+}
+
 pub fn unlock(state: AppState) {
     state.region.locked().set(None);
 }
@@ -506,7 +524,6 @@ pub fn unlock(state: AppState) {
 /// Keeps `moment_s` and `live_tick` up to date while a tab is open that
 /// shows a part, and looks for the pulse when that is the part shown.
 pub fn install(state: AppState) {
-    const TICK_MS: i32 = 100;
     let running = StoredValue::new(0u32);
     Effect::new(move |_| {
         let run = running.with_value(|r| r.wrapping_add(1));
@@ -516,9 +533,9 @@ pub fn install(state: AppState) {
         if !playing {
             state.region.moment_s().set(None);
         }
-        if open_tab(state).is_none() || !(playing || live) {
+        let Some(needs) = open_tab(state).filter(|_| playing || live) else {
             return;
-        }
+        };
         leptos::task::spawn_local(async move {
             while running.with_value(|r| *r == run) {
                 if playing {
@@ -528,7 +545,7 @@ pub fn install(state: AppState) {
                 if live {
                     state.region.live_tick().update(|n| *n = n.wrapping_add(1));
                 }
-                crate::web_util::sleep_ms(TICK_MS).await;
+                crate::web_util::sleep_ms(needs.moment_every_ms).await;
             }
         });
     });

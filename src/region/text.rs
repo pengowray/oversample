@@ -123,9 +123,10 @@ pub fn facts(part: &Part, uses_band: bool) -> String {
 }
 
 /// What is measured so far of a part that is not done: "First 42.0s of
-/// 2m10s".
+/// 2m10s". Or that it can't be measured.
 pub fn so_far(part: &Part, work: Work) -> Option<String> {
     let samples = match work {
+        Work::Failed => return Some("Couldn't read the audio".to_string()),
         Work::Measuring(n) | Work::Paused(n) if n > 0 => n,
         _ => return None,
     };

@@ -325,9 +325,7 @@ pub fn listings() -> Vec<Listing> {
             ]),
             used => NotSetting("set when the Voice tab is first shown"),
             result => RESULT,
-            progress => RESULT,
-            not_measured => RESULT,
-            speech_ready => RESULT,
+            speech_file => CACHE,
         }),
         listing!(BatBookState {
             open => In(&["overlays.bat_book"]),

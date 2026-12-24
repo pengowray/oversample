@@ -25,6 +25,7 @@ use crate::format_time::format_time_display;
 use crate::format_units::{khz, khz_range};
 use crate::pip::focus::{view_scales, visible_range, Bands, Focus, SoundKey, Why};
 use crate::pip::Marked;
+use crate::region::Part;
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -69,6 +70,12 @@ fn stretch_s(rate: u32) -> f64 {
 /// just outside it only the loudest part would be found and measured.
 fn with_margin((lo, hi): (f32, f32), rate: u32) -> (f32, f32) {
     ((lo * 0.9).max(300.0), (hi * 1.1).min(rate as f32 / 2.0))
+}
+
+/// Seconds of sound kept each side of a pulse: enough to fill the picture at
+/// any scale it can get.
+fn room_s(p: &Pulse) -> f64 {
+    ((p.end_s - p.start_s) * 2.0).clamp(0.06, 1.0)
 }
 
 /// The pulse shown, with the samples round it.
@@ -274,6 +281,42 @@ pub(super) fn facts_text(m: &Measured) -> String {
 pub(super) const NONE_YET: &str = "No pulse found yet";
 
 impl Shot {
+    /// The pulse that is `part`.
+    async fn of(state: AppState, part: &Part) -> Option<Self> {
+        let (start_s, end_s) = part.secs();
+        let top = part.sound.rate() / 2.0;
+        let (lo, hi) = part.band.unwrap_or((0.0, top));
+        let pulse = Pulse {
+            start_s,
+            end_s,
+            lo_hz: lo as f32,
+            hi_hz: hi as f32,
+            // The picture is measured again: these are not used.
+            peak_hz: 0.0,
+            peak_db: 0.0,
+            unfinished: false,
+        };
+        let room = room_s(&pulse);
+        let from = part.sound.sample(start_s - room);
+        let to = part.sound.sample(end_s + room);
+        let views = [part.sound.key.view];
+        let read = part.sound.read(state, &views, from, to).await?;
+        Some(Self {
+            key: part.sound.key,
+            pulse,
+            view_offset_s: 0.0,
+            from_s: from as f64 / part.sound.rate(),
+            samples: read.into_iter().next()?,
+        })
+    }
+
+    fn shows(&self, part: &Part) -> bool {
+        let (start, end) = part.secs();
+        self.key == part.sound.key
+            && (self.pulse.start_s - start).abs() < SAME_S
+            && (self.pulse.end_s - end).abs() < SAME_S
+    }
+
     /// When the pulse starts, in the main view's time.
     pub(super) fn when(&self) -> String {
         format_time_display(self.pulse.start_s + self.view_offset_s, 2)
@@ -448,10 +491,15 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let body_ref = NodeRef::<leptos::html::Div>::new();
     let size = RwSignal::new((0.0, 0.0));
-    super::track_size(move || body_ref.get().map(Into::into), size);
+    crate::components::track_size::track_size(move || body_ref.get().map(Into::into), size);
     let compact = frame.compact;
     let shot = RwSignal::new_local(None::<Arc<Shot>>);
-    let frozen = RwSignal::new(false);
+    // Kept with Lock: a pulse of a recording is locked for the sidebar's tabs
+    // too. One of live sound or of a timeline is kept in this box only.
+    let locked = Memo::new(move |_| crate::region::locked_pulse(state));
+    let kept_here = RwSignal::new(false);
+    let is_locked = Memo::new(move |_| kept_here.get() || locked.with(Option::is_some));
+    let for_all_tabs = move || !state.sound_in() && state.timeline.active().with(Option::is_none);
     // Whether the search has looked at the present sound at least once.
     let searched = RwSignal::new(false);
     let on_top = state.viewmode.pip_call_on_pulse();
@@ -464,7 +512,17 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     every(TICK_MS, move || {
         let search = search.clone();
         async move {
-            if frozen.try_get_untracked() != Some(false) {
+            if kept_here.try_get_untracked() != Some(false) {
+                return;
+            }
+            if let Some(part) = locked.try_get_untracked().flatten() {
+                let there = shot.with_untracked(|s| s.as_ref().is_some_and(|s| s.shows(&part)));
+                if !there {
+                    if let Some(new) = Shot::of(state, &part).await {
+                        let _ = shot.try_set(Some(Arc::new(new)));
+                        let _ = searched.try_set(true);
+                    }
+                }
                 return;
             }
             let Some(focus) = Focus::now(state) else {
@@ -611,18 +669,33 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         {move || (compact.get() && typical_line().is_some()).then(overlay_button)}
         <button
             class="pip-toggle"
-            class:on=move || frozen.get()
-            aria-pressed=move || frozen.get().to_string()
+            class:on=move || is_locked.get()
+            aria-pressed=move || is_locked.get().to_string()
             title=move || {
-                if frozen.get() {
+                if is_locked.get() {
                     "Show new pulses again"
+                } else if for_all_tabs() {
+                    "Keep this pulse here and in the sidebar"
                 } else {
-                    "Keep showing this pulse while the sound continues"
+                    "Keep this pulse here"
                 }
             }
             on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
-            on:click=move |_| frozen.update(|h| *h = !*h)
-        >"Freeze"</button>
+            on:click=move |_| {
+                if is_locked.get_untracked() {
+                    kept_here.set(false);
+                    if locked.with_untracked(Option::is_some) {
+                        crate::region::unlock(state);
+                    }
+                } else if let Some(s) = shot.get_untracked() {
+                    if untrack(for_all_tabs) {
+                        crate::region::pulses::lock(state, &s.pulse);
+                    } else {
+                        kept_here.set(true);
+                    }
+                }
+            }
+        >"Lock"</button>
     }
     .into_any();
 
@@ -758,8 +831,7 @@ impl Search {
         if same {
             return Found::Nothing;
         }
-        // Enough either side to fill the picture at any scale it can get.
-        let room = ((pulse.end_s - pulse.start_s) * 2.0).clamp(0.06, 1.0);
+        let room = room_s(&pulse);
         let start = focus.sample(pulse.start_s - room);
         let end = focus.sample(pulse.end_s + room);
         let start = match focus.why {

@@ -278,13 +278,18 @@ test("the Stereo image tab plots the chosen channels", async ({ page }) => {
   await page.locator(".sidebar-tab-option", { hasText: /^Stereo image$/ }).click();
   const panel = page.locator(".right-sidebar");
   await expect(page.locator(".stereo-image-canvas")).toBeVisible();
-  await expect(panel.getByText("Stereo mix", { exact: true })).toBeVisible();
+  const channels = panel.locator(".part-channels-name");
+  await expect(channels).toHaveText("Stereo mix");
   await choose(page, "L: Centre, R: LFE (bass)");
-  await expect(panel.getByText("L: Centre, R: LFE (bass)", { exact: true })).toBeVisible();
+  await expect(channels).toHaveText("L: Centre, R: LFE (bass)");
+  // A mono choice has no left and right: the tab uses the stereo mix, and its
+  // own channel menu can choose another pair.
   await choose(page, "Centre");
-  await expect(panel.locator(".sidebar-panel-empty")).toHaveText(
-    "A mono option is chosen in the Ch menu. To plot left and right, choose one of its stereo options.",
-  );
+  await expect(channels).toHaveText("Stereo mix");
+  await panel.locator(".part-channels").click();
+  await page.locator(".part-channel-menu [role=option]", { hasText: "Surround left and right" }).click();
+  await expect(channels).toHaveText("Surround left and right");
+  await expect(page.locator(".stereo-image-canvas")).toBeVisible();
 });
 
 test("the menu of a 5.1 file", async ({ page }) => {

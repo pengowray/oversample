@@ -240,6 +240,7 @@ fn debug_tile_kind(
 #[component]
 pub fn Spectrogram() -> impl IntoView {
     let state = expect_context::<AppState>();
+    let voice_strip = expect_context::<crate::voice::VoiceStrip>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
 
     // Bumped by a ResizeObserver whenever the canvas' CSS box changes size.
@@ -527,13 +528,10 @@ pub fn Spectrogram() -> impl IntoView {
             calls_as_noise.track();
             let detection_file = state.detected_on();
             let annotate_preview = state.call_detection.preview().get();
-            // The Voice tab's marks: changes only when a measurement finishes.
-            let voice_marks = state
-                .voice
-                .show_on_spectrogram()
-                .get()
-                .then(|| state.voice.result().get())
-                .flatten();
+            // The formant dots, and the Voice tab's result for their labels.
+            let voice_marks = (voice_strip.shows.get() == crate::voice::StripShows::Pitch)
+                .then(|| (voice_strip.measured.pieces.get(), state.voice.result().get()));
+            let voice_hop_s = f64::from(state.voice.settings().get().params().hop_s);
             let main_view = state.viewmode.main_view().get();
             // Intensity is always a spectrogram setting (shared by the XForm view) —
             // the XForm toggle reuses the Spectrogram menu's intensity sliders.
@@ -1520,21 +1518,16 @@ pub fn Spectrogram() -> impl IntoView {
                     });
                 }
 
-                // Voice tab: pitch line and formant dots. Measured on the
-                // original audio, so left off when XForm or decimation
-                // changes the picture, as the Reassignment line is.
-                if let Some(result) = voice_marks.as_ref().filter(|r| {
-                    timeline.is_none()
-                        && !waterfall_active
-                        && !xform_on
-                        && decim_effective == 0
-                        && Some(r.request.file_id) == state.current_file_id()
-                        && idx.and_then(|i| files.get(i)).map(|f| f.audio.sample_rate)
-                            == Some(r.request.rate)
-                }) {
+                // The formant dots. They are off for XForm and decimated
+                // sound (`voice::StripShows`).
+                if let Some((pieces, counted)) =
+                    voice_marks.as_ref().filter(|_| !waterfall_active)
+                {
                     crate::canvas::voice_marks::draw_voice_marks(
                         &ctx,
-                        result,
+                        pieces,
+                        voice_hop_s,
+                        counted.as_deref(),
                         &crate::canvas::voice_marks::MarksView {
                             scroll_s: scroll,
                             px_per_sec: zoom / time_res,

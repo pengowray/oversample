@@ -48,6 +48,9 @@ pub struct Needs {
     pub moment_s: f64,
     /// The least samples of a moment.
     pub moment_samples: u64,
+    /// The play position, and the microphone's newest sound, are measured
+    /// this often.
+    pub moment_every_ms: i32,
     /// It measures the frequencies of a selection only, when it has some.
     pub uses_band: bool,
 }
@@ -79,6 +82,7 @@ static POWER_SPECTRUM: Needs = Needs {
     microphone: true,
     moment_s: 0.1,
     moment_samples: 16_384,
+    moment_every_ms: 100,
     uses_band: true,
 };
 
@@ -89,6 +93,8 @@ static STEREO_IMAGE: Needs = Needs {
     microphone: true,
     moment_s: 0.05,
     moment_samples: 2_048,
+    // The plot moves with the sound.
+    moment_every_ms: 33,
     uses_band: true,
 };
 
@@ -106,6 +112,7 @@ static VOICE: Needs = Needs {
     microphone: false,
     moment_s: 0.0,
     moment_samples: 0,
+    moment_every_ms: 100,
     uses_band: false,
 };
 
@@ -116,6 +123,7 @@ static DATA_ANALYSIS: Needs = Needs {
     microphone: false,
     moment_s: 0.0,
     moment_samples: 0,
+    moment_every_ms: 100,
     uses_band: false,
 };
 
@@ -132,6 +140,7 @@ static CALL_DETECTION: Needs = Needs {
     microphone: false,
     moment_s: 0.0,
     moment_samples: 0,
+    moment_every_ms: 100,
     uses_band: true,
 };
 

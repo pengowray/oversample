@@ -1,27 +1,18 @@
-//! "Voice" sidebar tab: pitch, formants and other voice measures of the
-//! selection, or of the part of the file in view when there is no selection.
-//!
-//! The measurement runs in `crate::voice` (an app-level Effect), so the marks
-//! over the spectrogram stay up to date while another tab is shown. This
-//! panel shows the result and the two settings.
+//! "Voice" sidebar tab: pitch, formants and other voice measures of the part
+//! chosen in the bar above it (`crate::region`), and their settings.
 
 use super::voice_settings::{khz_text, pitch_text, secs_text, VoiceSettingRows};
 use crate::dsp::voice::{
-    voice_frame_count, PausesBy, VoiceCycles, VoiceSummary, MIN_CYCLES, MIN_SYLLABLES_FOR_RATE,
+    PausesBy, SpeechOfPart, VoiceCycles, VoiceOfPart, VoiceSummary, MIN_CYCLES,
+    MIN_SYLLABLES_FOR_RATE,
 };
+use crate::measure::{follow, Wanted};
+use crate::region::{self, tabs};
 use crate::state::store_fields::*;
-use crate::state::AppState;
-use crate::voice::{NotMeasuredReason, VoiceResult, VoiceSettings};
+use crate::state::{AppState, RightSidebarTab};
+use crate::voice::{SpeechFile, VoiceResult, VoiceSettings};
 use leptos::prelude::*;
-
-/// Whether the current file can be measured.
-#[derive(Clone, Copy, PartialEq)]
-enum FileKind {
-    NoFile,
-    Timeline,
-    Live,
-    File,
-}
+use std::sync::Arc;
 
 /// "1,234": a whole number with thousands separated by commas.
 fn grouped(n: i64) -> String {
@@ -150,7 +141,7 @@ impl Row {
 #[derive(Clone, Copy, PartialEq)]
 enum Blank {
     None,
-    /// "No voiced sound in this stretch."
+    /// "No voiced sound in this part."
     NoVoice,
     /// Voiced, but every voiced frame's pitch is above the limit at which
     /// formants are measured. Holds the limit in Hz.
@@ -164,8 +155,8 @@ impl Blank {
             return Self::NoVoice;
         }
         let limit = r.track.params.formant_f0_limit_hz;
-        let no_formants = r.request.settings.formants_up_to_hz.is_some()
-            && s.formant_medians.iter().all(Option::is_none);
+        let no_formants =
+            r.settings.formants_up_to_hz.is_some() && s.formant_medians.iter().all(Option::is_none);
         let all_above = r
             .track
             .frames
@@ -377,7 +368,7 @@ fn rows(r: Option<&VoiceResult>) -> Rows {
         ),
     ];
     // Without formants their rows are left out, not empty.
-    let formants_on = r.is_none_or(|r| r.request.settings.formants_up_to_hz.is_some());
+    let formants_on = r.is_none_or(|r| r.settings.formants_up_to_hz.is_some());
     let shown = |mut rows: Vec<Row>| {
         rows.retain(|r| formants_on || !matches!(r.needs, Needs::Formants | Needs::Cycles));
         rows
@@ -515,7 +506,7 @@ fn syllable_rows(r: Option<&VoiceResult>) -> Vec<Row> {
     let s = r.map(|r| &r.summary);
     // `None` when no voiced sound is long enough to be a syllable.
     let share = s.and_then(|s| s.paused_share);
-    let settings = r.map_or_else(VoiceSettings::default, |r| r.request.settings);
+    let settings = r.map_or_else(VoiceSettings::default, |r| r.settings);
     let min_pause = secs_text(settings.min_pause_s);
     // The rate includes the pauses and the time per syllable does not. Said
     // beside the values, only when there are pauses.
@@ -631,49 +622,54 @@ fn noise_title(db: f64, by: PausesBy) -> String {
     )
 }
 
-/// The shortest stretch with one frame at `rate`, in seconds.
-fn shortest_secs(rate: u32, settings: VoiceSettings) -> f64 {
-    let params = settings.params();
-    let (mut lo, mut hi) = (1usize, rate as usize * 2);
-    if voice_frame_count(hi, rate, &params) == 0 {
-        return hi as f64 / f64::from(rate.max(1));
-    }
-    while lo < hi {
-        let mid = (lo + hi) / 2;
-        if voice_frame_count(mid, rate, &params) > 0 {
-            hi = mid;
-        } else {
-            lo = mid + 1;
-        }
-    }
-    lo as f64 / f64::from(rate.max(1))
-}
-
 #[component]
 pub(crate) fn VoicePanel() -> impl IntoView {
     let state = expect_context::<AppState>();
-    // From now on the marks over the spectrogram are measured while another
-    // tab is shown too.
-    state.voice.used().set(true);
+    crate::voice::tab_opened(state);
+    let is_open = Memo::new(move |_| crate::voice::open_sound(state).is_some());
 
-    let file_kind = Memo::new(move |_| {
-        if state.timeline.active().get().is_some() {
-            return FileKind::Timeline;
-        }
-        let index = state.library.current_index().get();
-        // A recording that has stopped is a file, saved or not.
-        let partial = crate::off::sound_is_partial(state);
-        state.library.files().with(|files| {
-            match index
-                .and_then(|i| files.get(i))
-                .map(|f| partial || f.is_live_listen)
-            {
-                None => FileKind::NoFile,
-                Some(true) => FileKind::Live,
-                Some(false) => FileKind::File,
-            }
+    let part = Memo::new(move |_| region::shown_part(state, tabs::needs(RightSidebarTab::Voice)?));
+    let voice = follow::<VoiceOfPart>(state, move || {
+        let settings = state.voice.settings().get();
+        Some(Wanted {
+            part: part.get()?,
+            settings: settings.of_pieces(),
+            join: settings.min_pause_s,
+        })
+    })
+    .in_part_bar(state);
+    let speech = follow::<SpeechOfPart>(state, move || {
+        let SpeechFile::Loaded(net) = state.voice.speech_file().get() else {
+            return None;
+        };
+        Some(Wanted {
+            part: part.get()?,
+            settings: net,
+            join: (),
         })
     });
+    // The file with the speech network is asked for again after a failure.
+    Effect::new(move |_| {
+        part.track();
+        crate::voice::load_speech_file(state);
+    });
+    Effect::new(move |_| {
+        let Some(v) = voice.shown.get() else { return };
+        let settings = state.voice.settings().get();
+        if v.settings != settings.of_pieces() || v.join != settings.min_pause_s {
+            return;
+        }
+        let speech = speech.shown.get();
+        let speech = match (state.voice.speech_file().get(), speech.as_deref()) {
+            (SpeechFile::Missing, _) => None,
+            (SpeechFile::Loaded(_), Some(s)) => Some(s),
+            _ => return,
+        };
+        if let Some(r) = VoiceResult::of(&v, settings, speech) {
+            state.voice.result().set(Some(Arc::new(r)));
+        }
+    });
+
     let file_rate = Memo::new(move |_| {
         let index = state.library.current_index().get()?;
         state
@@ -682,36 +678,15 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             .with(|files| files.get(index).map(|f| f.audio.sample_rate))
     });
 
-    let caption = move || {
-        if let Some(r) = state.voice.result().get() {
-            return r.stretch.caption();
-        }
-        if let Some(n) = state.voice.not_measured().get() {
-            return n.stretch.caption();
-        }
-        if state.voice.progress().get().is_some() {
-            return "Measuring\u{2026}".to_string();
-        }
-        String::new()
-    };
-
     // One line above the table when the numbers need it.
     let message = move || -> Option<String> {
-        if let Some(n) = state.voice.not_measured().get() {
-            return Some(match n.reason {
-                NotMeasuredReason::ReadFailed => "Couldn't read the audio".to_string(),
-                // One line in the default sidebar width, so the table
-                // below does not move.
-                NotMeasuredReason::TooShort => format!(
-                    "Too short to measure (under {})",
-                    crate::voice::secs_text(shortest_secs(n.request.rate, n.request.settings))
-                ),
-            });
-        }
         let r = state.voice.result().get()?;
+        if r.track.frames.is_empty() {
+            return Some("Too short to measure.".to_string());
+        }
         match Blank::of(&r) {
             Blank::None => None,
-            Blank::NoVoice => Some("No voiced sound in this stretch.".to_string()),
+            Blank::NoVoice => Some("No voiced sound in this part.".to_string()),
             Blank::PitchAboveFormantLimit(limit) => Some(format!(
                 "Formants are measured only where the pitch is {}\u{a0}Hz or lower.",
                 hz_value(limit)
@@ -733,25 +708,20 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         })
     };
 
-    let progress_width = move || {
-        state
-            .voice
-            .progress()
-            .get()
-            .map_or("0%".to_string(), |p| format!("{:.0}%", p * 100.0))
-    };
-
     let copy = move |_| {
         let result = state.voice.result().get_untracked();
         // The setting that the values are from: a measurement with a new one
         // may still be running.
         let settings = result
             .as_deref()
-            .map(|r| r.request.settings)
+            .map(|r| r.settings)
             .unwrap_or_else(|| state.voice.settings().get_untracked());
         let mut text = String::from("Voice\n");
-        text.push_str(&caption());
-        text.push('\n');
+        if let Some(r) = &result {
+            let of = region::text::so_far(&r.part, state.region.work().get_untracked());
+            let of = of.unwrap_or_else(|| region::text::facts(&r.part, false));
+            text.push_str(&format!("{}: {of}\n", r.part.kind.label()));
+        }
         text.push_str(&format!(
             "Voice of: {}\nPitch looked for: {}\n",
             settings.name(),
@@ -952,30 +922,10 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         }
     };
 
-    move || {
-        let empty = match file_kind.get() {
-            FileKind::NoFile => Some("No file selected"),
-            FileKind::Timeline => Some("Voice measures one recording, not a timeline"),
-            FileKind::Live => Some("Voice measures recordings, not live input"),
-            FileKind::File => None,
-        };
-        if let Some(message) = empty {
-            return view! {
-                <div class="sidebar-panel">
-                    <div class="sidebar-panel-empty">{message}</div>
-                </div>
-            }
-            .into_any();
-        }
-        view! {
+    // Without a recording, the bar above says why there is nothing here.
+    view! {
+        <Show when=move || is_open.get()>
             <div class="sidebar-panel voice-panel">
-                <div class="voice-caption">{caption}</div>
-                <div
-                    class="voice-progress"
-                    class:active=move || state.voice.progress().get().is_some()
-                >
-                    <div class="voice-progress-fill" style:width=progress_width></div>
-                </div>
                 <crate::components::overlay_row::OverlayRow
                     overlay=crate::overlays::Overlay::Voice
                     no_settings=true
@@ -984,8 +934,10 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                     <VoiceSettingRows />
                     {move || rate_note().map(|note| view! { <div class="voice-hint">{note}</div> })}
                 </div>
-                <div class="voice-message">{message}</div>
-                {table}
+                <div class="part-result" class:old=move || voice.is_old()>
+                    <div class="voice-message">{message}</div>
+                    {table}
+                </div>
                 <div class="voice-actions">
                     <button
                         class="copy-report-btn"
@@ -996,7 +948,6 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                     </button>
                 </div>
             </div>
-        }
-        .into_any()
+        </Show>
     }
 }

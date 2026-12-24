@@ -2348,43 +2348,21 @@ pub struct PsdState {
     pub hover_freqs: Vec<(f64, String, String)>,
 }
 
-/// The Voice tab and its marks over the spectrogram (`crate::voice`). The
-/// measurement runs from an Effect in `crate::voice::install`, so the marks
-/// stay up to date while another tab is shown.
-#[derive(Clone, Debug, Store)]
+/// The Voice tab, the pitch strip and the formant dots (`crate::voice`).
+#[derive(Clone, Debug, Default, Store)]
 pub struct VoiceState {
-    /// "Show on spectrogram". Lasts for the session.
+    /// The switch "Pitch and formants". Off at the start, and turned on when
+    /// the Voice tab is first opened. Lasts for the session.
     pub show_on_spectrogram: bool,
     /// "Voice of" and the fields under it. Change it with
     /// `crate::voice::choose_settings`, which also stores it.
     pub settings: crate::voice::VoiceSettings,
-    /// Set when the Voice tab is first shown. Until then nothing is
-    /// measured, even with "Show on spectrogram" on.
+    /// The Voice tab has been opened.
     pub used: bool,
-    /// The latest finished measurement. Cleared when the current file
-    /// changes.
+    /// The Voice tab's latest measurement. Cleared when another sound is
+    /// opened.
     pub result: Option<std::sync::Arc<crate::voice::VoiceResult>>,
-    /// Share of the measurement done, 0 to 1, while one runs.
-    pub progress: Option<f32>,
-    /// Why the current stretch was not measured, when it was not.
-    pub not_measured: Option<crate::voice::NotMeasured>,
-    /// The speech network's weights are loaded. A result made without them is
-    /// then measured again.
-    pub speech_ready: bool,
-}
-
-impl Default for VoiceState {
-    fn default() -> Self {
-        Self {
-            show_on_spectrogram: true,
-            settings: crate::voice::VoiceSettings::default(),
-            used: false,
-            result: None,
-            progress: None,
-            not_measured: None,
-            speech_ready: false,
-        }
-    }
+    pub speech_file: crate::voice::SpeechFile,
 }
 
 /// Project (.batproj) state.

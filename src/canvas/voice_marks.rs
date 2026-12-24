@@ -1,12 +1,15 @@
-//! The Voice tab's marks over the spectrogram: each frame's formants as
-//! dots, inside the measured stretch only. The pitch has its own strip below
+//! The voice's marks over the spectrogram: each frame's formants as dots, from
+//! the pieces in view that are measured (`voice::VoiceStrip`). The pitch has its own strip below
 //! the spectrogram (`components::pitch_strip`).
 //!
 //! Formants are dots with nothing joining them, and a frame without
 //! formants draws nothing: the marks show only what was measured.
 
 use crate::canvas::spectrogram_renderer::freq_to_y;
+use crate::dsp::voice::VoicePiece;
 use crate::voice::VoiceResult;
+use oversample_core::measure::Span;
+use std::sync::Arc;
 use web_sys::CanvasRenderingContext2d;
 
 /// The pitch line's colour, in the pitch strip: light blue, apart from the
@@ -81,30 +84,31 @@ pub struct MarksView {
     pub axis_width: f64,
 }
 
-/// Draws the formant dots and, where they fit, their labels.
-pub fn draw_voice_marks(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &MarksView) {
-    let track = &result.track;
-    let frames = &track.frames;
-    if frames.is_empty() || view.px_per_sec <= 0.0 || view.max_freq <= view.min_freq {
+/// Draws the formant dots of `pieces`, whose frames are `hop_s` apart, and
+/// at the end of the Voice tab's part (`counted`) their labels, where they
+/// fit.
+pub fn draw_voice_marks(
+    ctx: &CanvasRenderingContext2d,
+    pieces: &[(Span, Arc<VoicePiece>)],
+    hop_s: f64,
+    counted: Option<&VoiceResult>,
+    view: &MarksView,
+) {
+    if view.px_per_sec <= 0.0 || view.max_freq <= view.min_freq || hop_s <= 0.0 {
         return;
     }
-    let start = result.stretch.start_s;
-    let x_of = |t: f64| (start + t - view.scroll_s) * view.px_per_sec;
+    let x_of = |t: f64| (t - view.scroll_s) * view.px_per_sec;
     let y_of = |f: f64| freq_to_y(f, view.min_freq, view.max_freq, view.height);
     let in_band = |f: f64| f >= view.min_freq && f <= view.max_freq;
-
-    // Only the frames on screen, plus one either side so a line runs to the
-    // edge. Frames are in time order.
-    let t_left = view.scroll_s - start;
-    let t_right = t_left + view.width / view.px_per_sec;
-    let first = frames
-        .partition_point(|f| f.time_s < t_left)
-        .saturating_sub(1);
-    let last = frames
-        .partition_point(|f| f.time_s <= t_right)
-        .min(frames.len() - 1)
-        .max(first);
-    let shown = &frames[first..=last];
+    // Frames are in time order.
+    let (from, to) = (view.scroll_s, view.scroll_s + view.width / view.px_per_sec);
+    let frames = || {
+        pieces.iter().flat_map(|(_, p)| {
+            let f = p.frames();
+            let first = f.partition_point(|f| f.time_s < from);
+            f[first..].iter().take_while(|f| f.time_s <= to)
+        })
+    };
 
     ctx.save();
     ctx.begin_path();
@@ -112,18 +116,15 @@ pub fn draw_voice_marks(ctx: &CanvasRenderingContext2d, result: &VoiceResult, vi
     ctx.clip();
 
     // Formants F1 to F4, as the table lists them. Every n-th frame, counted
-    // from the start of the stretch, so the same dots stay while scrolling.
-    let hop_px = f64::from(track.hop_s) * view.px_per_sec;
-    let step = if hop_px > 0.0 {
-        (MIN_DOT_SPACING / hop_px).ceil().max(1.0) as usize
-    } else {
-        1
-    };
+    // from the recording's start, so the same dots stay while scrolling.
+    let step = (MIN_DOT_SPACING / (hop_s * view.px_per_sec))
+        .ceil()
+        .max(1.0) as u64;
     let colors = formant_colors();
     for (k, color) in colors.iter().enumerate() {
         ctx.begin_path();
-        for (i, frame) in shown.iter().enumerate() {
-            if (first + i) % step != 0 {
+        for frame in frames() {
+            if !((frame.time_s / hop_s).round() as u64).is_multiple_of(step) {
                 continue;
             }
             let Some(formant) = frame.formants.get(k) else {
@@ -144,17 +145,20 @@ pub fn draw_voice_marks(ctx: &CanvasRenderingContext2d, result: &VoiceResult, vi
         ctx.fill();
     }
 
-    // Labels only while some of the stretch is on screen: with the whole
-    // stretch scrolled out of view they would name marks that are not there.
-    let (x_start, x_end) = (x_of(0.0), x_of(track.duration_s));
-    if x_end > 0.0 && x_start < view.width {
-        draw_labels(ctx, result, view, x_end);
+    // Labels only while some of the part is on screen: with all of it
+    // scrolled out of view they would name marks that are not there.
+    if let Some(result) = counted {
+        let (start, end) = result.part.secs();
+        let (x_start, x_end) = (x_of(start), x_of(end));
+        if x_end > 0.0 && x_start < view.width {
+            draw_labels(ctx, result, view, x_end);
+        }
     }
     ctx.restore();
 }
 
-/// "F1" to "F4" at the right end of the measured stretch, at the
-/// median values. A label that would overlap another or the edge of the view
+/// "F1" to "F4" at the right end of the Voice tab's part, at the median
+/// values. A label that would overlap another or the edge of the view
 /// is left out; all are left out when they would cover the frequency axis.
 fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &MarksView, x_end: f64) {
     let s = &result.summary;
@@ -166,7 +170,7 @@ fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &Mark
             wanted.push((["F1", "F2", "F3", "F4"][i], f.freq_hz, colors[i]));
         }
     }
-    // The labels go just after the stretch when the view has room there
+    // The labels go just after the part when the view has room there
     // (a selection), otherwise just inside its end (the part in view).
     ctx.set_font(LABEL_FONT);
     ctx.set_text_align("left");

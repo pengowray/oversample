@@ -134,11 +134,11 @@ test("the Info tab finds a chime in a recording that has just stopped", async ({
 test("the Voice tab measures a recording that has just stopped", async ({ page }) => {
   await startsRecording(page);
   await showTab(page, "Voice (beta)");
-  const live = page.getByText("Voice measures recordings, not live input");
+  const live = page.getByText("Not available while the mic is on.");
   await expect(live).toBeVisible();
   await stopsRecording(page);
   await expect(live).toHaveCount(0);
-  await expect(page.locator(".voice-panel .voice-caption")).not.toBeEmpty();
+  await expect(page.locator(".voice-panel .voice-table td").first()).not.toBeEmpty({ timeout: 30_000 });
 });
 
 // The tab analyses the first 30 s, and reads the levels of the whole file.

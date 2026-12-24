@@ -35,6 +35,7 @@ pub(crate) use analysis::AnalysisPanel as SidebarAnalysisPanel;
 pub(crate) use call_detection_panel::{low_tag, CallDetectionPanel};
 pub(crate) use export_section::ExportPanel;
 use files_panel::FilesPanel;
+pub(crate) use voice_settings::pitch_text;
 pub(crate) use loading::{
     fetch_bytes, fetch_demo_index, fetch_text, load_named_bytes, load_named_bytes_id,
     load_native_file, load_native_wav, load_single_demo, read_and_load_file, read_file_bytes,

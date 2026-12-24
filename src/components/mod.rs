@@ -78,6 +78,7 @@ pub mod switch_button;
 pub mod tool_button;
 pub mod timeline_rows;
 pub mod toolbar;
+pub mod track_size;
 mod typed_number;
 pub mod view_3d_button;
 pub mod view_bar;

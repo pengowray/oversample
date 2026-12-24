@@ -16,7 +16,7 @@
 //!
 //! [`VoiceRhythm::pauses_by`]: super::VoiceRhythm::pauses_by
 
-use super::signal::{decimated_span, DECIM_BLOCK};
+use super::signal::{Sound, DECIM_BLOCK};
 use super::VoiceTrack;
 use std::f64::consts::{PI, TAU};
 
@@ -256,29 +256,52 @@ fn half_to_f32(h: u16) -> f32 {
     }
 }
 
+/// Seconds of a step.
+pub(super) const STEP_S: f64 = STEP as f64 / RATE as f64;
+/// The network is run over this much sound before the first result that is
+/// kept of a piece, in seconds. In a test of 17 s, 5 of 522 steps then come
+/// out the other way (speech or not) than in one run from the start; with
+/// 0.5 s 3 did, and with 1 s 5.
+pub(super) const WARM_UP_S: f64 = 2.0;
+
+/// Every how many samples one is kept before the resampling to 16 kHz.
+pub(super) fn kept_every(sample_rate: u32) -> usize {
+    (sample_rate / RATE).max(1) as usize
+}
+
+/// Seconds round a step that the resampling reads.
+pub(super) fn reach_s(sample_rate: u32) -> f64 {
+    let kept_rate = f64::from(sample_rate) / kept_every(sample_rate) as f64;
+    let ratio = kept_rate / f64::from(RATE);
+    (SINC_HALF * ratio.max(1.0) / SINC_CUT + 2.0) / kept_rate
+}
+
 /// Runs the network over a recording, a step at a time.
-pub struct SpeechMeter {
-    sample_rate: u32,
-    n_samples: usize,
+pub(super) struct SpeechMeter {
+    /// The step it starts with. Step 0 starts with the recording.
+    first: usize,
     /// Every `factor`-th sample is kept, after a low-pass.
     factor: usize,
     /// Kept samples per 16 kHz sample. Under 1 when the rate is under 16 kHz.
     ratio: f64,
+    /// Kept samples of the recording from `kept_from`.
     kept: Vec<f32>,
+    kept_from: usize,
     memory: Memory,
     results: Vec<f32>,
 }
 
 impl SpeechMeter {
-    /// For `n_samples` samples at `sample_rate`.
-    pub fn new(n_samples: usize, sample_rate: u32) -> Self {
-        let factor = (sample_rate / RATE).max(1) as usize;
+    pub(super) fn new(sample_rate: u32, first: usize) -> Self {
+        let factor = kept_every(sample_rate);
+        let ratio = sample_rate as f64 / factor as f64 / RATE as f64;
+        let reach = SINC_HALF * ratio.max(1.0) / SINC_CUT;
         Self {
-            sample_rate,
-            n_samples,
+            first,
             factor,
-            ratio: sample_rate as f64 / factor as f64 / RATE as f64,
+            ratio,
             kept: Vec::new(),
+            kept_from: ((first * STEP) as f64 * ratio - reach).max(0.0) as usize,
             memory: Memory {
                 context: [0.0; CONTEXT],
                 last: [0.0; CELLS],
@@ -288,27 +311,30 @@ impl SpeechMeter {
         }
     }
 
-    /// Does a small part of the work on `samples`, the whole recording.
-    /// `false` when there is no more.
-    pub fn step(&mut self, model: &SpeechModel, samples: &[f32]) -> bool {
-        let n_kept = self.n_samples.div_ceil(self.factor);
+    /// Does a small part of the work on `sound`, up to step `end`. `false`
+    /// when there is no more.
+    pub(super) fn step(&mut self, model: &SpeechModel, sound: &Sound, end: usize) -> bool {
+        let n_kept = sound.total.div_ceil(self.factor);
         let n_out = (n_kept as f64 / self.ratio) as usize;
-        let from = self.results.len() * STEP;
+        let n_out = n_out.min(end.saturating_mul(STEP));
+        let from = (self.first + self.results.len()) * STEP;
         if from >= n_out {
             return false;
         }
         let to = (from + STEP).min(n_out);
         let reach = SINC_HALF * self.ratio.max(1.0) / SINC_CUT;
         let needed = ((to as f64 * self.ratio + reach) as usize + 2).min(n_kept);
-        if self.kept.len() < needed {
-            let start = self.kept.len();
-            let end = (start + DECIM_BLOCK).min(n_kept);
-            let more = decimated_span(samples, self.sample_rate, self.factor, start, end);
+        let have = self.kept_from + self.kept.len();
+        if have < needed {
+            // Not past the end of the steps asked for: it is not read.
+            let last = ((n_out as f64 * self.ratio + reach) as usize + 2).min(n_kept);
+            let more = sound.decimated(self.factor, have, (have + DECIM_BLOCK).min(last));
             self.kept.extend(more);
             return true;
         }
         let result = if self.ratio == 1.0 {
-            model.next(&mut self.memory, &self.kept[from..to])
+            let part = from - self.kept_from..to - self.kept_from;
+            model.next(&mut self.memory, &self.kept[part])
         } else {
             let part: Vec<f32> = (from..to).map(|i| self.resampled(i, reach)).collect();
             model.next(&mut self.memory, &part)
@@ -321,66 +347,79 @@ impl SpeechMeter {
     fn resampled(&self, i: usize, reach: f64) -> f32 {
         let cut = SINC_CUT / self.ratio.max(1.0);
         let centre = i as f64 * self.ratio;
-        let lo = (centre - reach).ceil().max(0.0) as usize;
-        let hi = ((centre + reach) as usize + 1).min(self.kept.len());
+        let lo = ((centre - reach).ceil().max(0.0) as usize).max(self.kept_from);
+        let hi = ((centre + reach) as usize + 1).min(self.kept_from + self.kept.len());
         let sum: f64 = (lo..hi)
             .map(|j| {
                 let d = j as f64 - centre;
                 let x = PI * d * cut;
                 let sinc = if x.abs() < 1e-9 { 1.0 } else { x.sin() / x };
-                self.kept[j] as f64 * cut * sinc * (0.5 + 0.5 * (PI * d / reach).cos())
+                self.kept[j - self.kept_from] as f64
+                    * cut
+                    * sinc
+                    * (0.5 + 0.5 * (PI * d / reach).cos())
             })
             .sum();
         sum as f32
     }
 
-    /// The results so far.
-    pub fn result(self) -> Speech {
-        Speech {
-            results: self.results,
-            duration_s: self.n_samples as f64 / self.sample_rate.max(1) as f64,
-        }
+    /// The results so far, from step `first` on.
+    pub(super) fn results(self) -> Vec<f32> {
+        self.results
     }
 }
 
-/// How likely each 32 ms of a recording is speech.
+/// How likely each 32 ms of a stretch is speech.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Speech {
-    /// 0 to 1, from the start of the recording.
+    /// 0 to 1.
     pub results: Vec<f32>,
+    /// Where the first result starts, in seconds from the stretch's start: 0,
+    /// or a little before it.
+    pub offset_s: f64,
     pub duration_s: f64,
 }
 
 impl Speech {
     /// Runs `model` over the whole of `samples`.
     pub fn measure(model: &SpeechModel, samples: &[f32], sample_rate: u32) -> Self {
-        let mut meter = SpeechMeter::new(samples.len(), sample_rate);
-        while meter.step(model, samples) {}
-        meter.result()
+        let sound = Sound::whole(samples, sample_rate);
+        let mut meter = SpeechMeter::new(sample_rate, 0);
+        while meter.step(model, &sound, usize::MAX) {}
+        Self {
+            results: meter.results(),
+            offset_s: 0.0,
+            duration_s: samples.len() as f64 / sample_rate.max(1) as f64,
+        }
+    }
+
+    /// Seconds from the stretch's start that there are results for.
+    pub fn measured_s(&self) -> f64 {
+        (self.results.len() as f64 * STEP_S + self.offset_s).clamp(0.0, self.duration_s)
     }
 
     /// Start and end of each stretch of speech, in seconds.
     pub(super) fn stretches(&self) -> Vec<(f64, f64)> {
-        let step = STEP as f64 / RATE as f64;
         super::rhythm::runs_of(self.results.iter().map(|r| *r > SPEECH))
             .into_iter()
             .map(|(a, b)| {
                 (
-                    a as f64 * step,
-                    ((b + 1) as f64 * step).min(self.duration_s),
+                    (a as f64 * STEP_S + self.offset_s).max(0.0),
+                    ((b + 1) as f64 * STEP_S + self.offset_s).min(self.duration_s),
                 )
             })
+            .filter(|(a, b)| b > a)
             .collect()
     }
 
     /// Whether the voice in `track` is a person speaking: the network was
     /// trained on speech and hears nothing in most animal voices.
     pub(super) fn covers(&self, track: &VoiceTrack) -> bool {
-        let step = STEP as f64 / RATE as f64;
         let (mut voiced, mut speech) = (0usize, 0usize);
         for frame in track.frames.iter().filter(|f| f.f0_hz.is_some()) {
             voiced += 1;
-            let result = self.results.get((frame.time_s / step) as usize);
+            let step = (frame.time_s - self.offset_s) / STEP_S;
+            let result = self.results.get(step as usize);
             speech += usize::from(result.is_some_and(|r| *r > SPEECH));
         }
         voiced > 0 && speech as f64 >= MIN_SPEECH_SHARE * voiced as f64

@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(
             spans(CUT, 50, 310, 1000),
             [
-                [50, 50, 100, 120],
+                [40, 50, 100, 120],
                 [90, 100, 200, 220],
                 [190, 200, 300, 310],
                 [290, 300, 310, 310],
@@ -380,7 +380,7 @@ mod tests {
     fn nothing_to_measure() {
         assert!(CUT.plan(10, 10, 100).is_empty());
         assert!(CUT.plan(100, 200, 100).is_empty());
-        assert_eq!(spans(CUT, 40, 500, 60), [[40, 40, 60, 60]]);
+        assert_eq!(spans(CUT, 40, 500, 60), [[30, 40, 60, 60]]);
     }
 
     #[test]

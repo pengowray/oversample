@@ -2,7 +2,7 @@
 //! to look for formants, and how long a gap is a pause. "Voice of" sets all of
 //! them at once ([`VoicePreset`]); the fields under it change one.
 
-use crate::dsp::voice::VoiceParams;
+use crate::dsp::voice::{VoiceParams, VoicePieceSettings};
 
 /// Limits of the typed fields, and of a scene's values.
 pub const PITCH_HZ: (f32, f32) = (10.0, 20_000.0);
@@ -119,6 +119,17 @@ fn within(x: f32, lo: f32, hi: f32) -> f32 {
 }
 
 impl VoiceSettings {
+    /// What the kept pieces depend on: all but the shortest pause.
+    pub fn of_pieces(self) -> VoicePieceSettings {
+        VoicePieceSettings {
+            params: VoiceParams {
+                min_pause_s: VoiceParams::default().min_pause_s,
+                ..self.params()
+            },
+            cycles: self.formants_up_to_hz.is_some(),
+        }
+    }
+
     /// The preset with these values, or `None` for "Custom".
     pub fn preset(self) -> Option<VoicePreset> {
         VoicePreset::PEOPLE

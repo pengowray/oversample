@@ -83,9 +83,9 @@ function value(page: Page, name: string) {
 
 test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await openVoice(page);
-  await expect(page.locator(".voice-caption")).toHaveText(/^In view, [1-9]/, { timeout: 30_000 });
+  await expect(page.locator(".part-name")).toHaveText("In view (auto)", { timeout: 30_000 });
   const pitch = value(page, "Pitch");
-  await expect(pitch).toHaveText(/^\d+ Hz$/);
+  await expect(pitch).toHaveText(/^\d+ Hz$/, { timeout: 30_000 });
   const hz = Number((await pitch.textContent())!.replace(/\D/g, ""));
   expect(hz).toBeGreaterThanOrEqual(117);
   expect(hz).toBeLessThanOrEqual(123);
@@ -121,8 +121,8 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   // A held vowel is not speech to the speech network.
   await expect(row(page, "Pauses")).toHaveAttribute("title", /because less than half of the voiced sound was detected as speech\.$/);
 
-  // The pitch strip under the spectrogram, with its own Hz scale round the
-  // 120 Hz pitch, shown only while "Pitch and formants" is on.
+  // The pitch strip under the spectrogram, with the pitch range of the
+  // settings as its scale, shown only while "Pitch and formants" is on.
   const strip = page.locator(".pitch-strip-row");
   await expect(strip).toBeVisible();
   const ticks = (await strip.locator(".pitch-strip-tick").allTextContents()).map(Number);
@@ -136,14 +136,16 @@ test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await expect(strip).toBeHidden();
   // The spectrogram takes the strip's height back.
   await expect.poll(spectrogramHeight).toBeGreaterThan(withStrip + 40);
-  // Under XForm the picture is the transformed audio, and the strip (measured
-  // on the recording) is hidden even with "Pitch and formants" on.
+  // Under XForm the picture is the transformed audio, and pitch is measured
+  // on the recording: the strip stays where it is and says so.
   await page.getByRole("switch", { name: /^Pitch and formants/ }).check();
   await expect(strip).toBeVisible();
+  const says = strip.locator(".pitch-strip-text");
+  await expect(says).toHaveCount(0);
   await xformSwitch(page).click();
-  await expect(strip).toBeHidden();
+  await expect(says).toHaveText("Pitch is not shown while XForm is on");
   await xformSwitch(page).click();
-  await expect(strip).toBeVisible();
+  await expect(says).toHaveCount(0);
 });
 
 /** Two groups of three 0.1 s syllables 0.1 s apart, with 0.5 s between the
@@ -331,4 +333,67 @@ test("voice: the pauses are found again when the speech network's file arrives l
   await expect(pauses).toHaveAttribute("title", /because the speech detector couldn't be loaded\.$/, { timeout: 40_000 });
   arrive();
   await expect(pauses).toHaveAttribute("title", /Found with the Silero speech detector\.$/, { timeout: 30_000 });
+});
+
+/** The columns of the pitch strip's canvas that have the pitch line. */
+function lineColumns(page: Page): Promise<number[]> {
+  return page.locator(".pitch-strip-stage canvas").evaluate((c: HTMLCanvasElement) => {
+    const { data, width, height } = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+    const has: number[] = [];
+    for (let x = 0; x < width; x++) {
+      for (let y = 0; y < height; y++) {
+        const [r, g, b] = [0, 1, 2].map((i) => data[4 * (y * width + x) + i]);
+        // #8fd8ff on dark.
+        if (r > 120 && r < 170 && g > 190 && b > 230) {
+          has.push(x);
+          break;
+        }
+      }
+    }
+    return has;
+  });
+}
+
+test("voice: the pitch strip has the pitch of what comes next, on a scale that stays", async ({ page }) => {
+  // 40 s at 120 Hz: more than one screen at the zoom used here.
+  await openVoice(page, vowelWav(40));
+  const strip = page.locator(".pitch-strip-row");
+  await expect(strip).toBeVisible();
+  const scale = () => strip.locator(".pitch-strip-tick").allTextContents();
+  const before = await scale();
+  const canvas = page.locator(".main-view .chart-stage > canvas");
+  const box = (await canvas.boundingBox())!;
+  const snap = () => page.evaluate(() => (window as any).__oversample_test());
+  await page.mouse.move(box.x + 5, box.y + box.height / 2);
+  for (let i = 0; i < 60 && (await snap()).visibleTime > 4; i++) {
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -200);
+    await page.keyboard.up("Control");
+    await page.waitForTimeout(30);
+  }
+  expect((await snap()).visibleTime).toBeLessThan(5);
+  const full = box.width * 0.9;
+  await expect.poll(async () => (await lineColumns(page)).length, { timeout: 60_000 }).toBeGreaterThan(full);
+  // Time to measure what comes after the view.
+  await page.waitForTimeout(3000);
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await snap()).scrollOffset, { timeout: 20_000 }).toBeGreaterThan(1);
+  for (let i = 0; i < 10; i++) {
+    expect((await lineColumns(page)).length).toBeGreaterThan(full);
+    expect(await scale()).toEqual(before);
+    await page.waitForTimeout(250);
+  }
+});
+
+test("voice: the part can be the whole file, and the strip stays with another tab open", async ({ page }) => {
+  await openVoice(page, vowelWav(4, (t) => (t < 2 ? 1 : 0)));
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "Whole file" }).last().click();
+  await expect(page.locator(".part-name")).toHaveText("Whole file");
+  // Pitch is found up to half a window past the vowel's end.
+  await expect(value(page, "Voiced")).toHaveText(/^(49|5[0-2])%$/, { timeout: 30_000 });
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Info$/ }).click();
+  await expect(page.locator(".pitch-strip-row")).toBeVisible();
+  await expect.poll(async () => (await lineColumns(page)).length).toBeGreaterThan(100);
 });

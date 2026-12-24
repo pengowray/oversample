@@ -16,7 +16,6 @@ use crate::pip::PipBox;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 
 /// The name in the menu and in the box's title bar.
@@ -68,10 +67,10 @@ pub fn PipLayer() -> impl IntoView {
     let area_ref = NodeRef::<leptos::html::Div>::new();
     let area = RwSignal::new((0.0, 0.0));
     let front = RwSignal::new(None::<PipBox>);
-    track_size(move || area_ref.get().map(Into::into), area);
+    crate::components::track_size::track_size(move || area_ref.get().map(Into::into), area);
     let view = RwSignal::new((0.0, 0.0));
     let main_view = move || area_ref.get()?.parent_element()?.dyn_into().ok();
-    track_size(main_view, view);
+    crate::components::track_size::track_size(main_view, view);
     let strip = Memo::new(move |_| {
         // On a phone held sideways the view is wide and low, so the boxes lie
         // over the spectrogram.
@@ -138,36 +137,6 @@ pub fn PipLayer() -> impl IntoView {
             </Show>
         </div>
     }
-}
-
-/// Keep `size` at the element's size in CSS px. `el` is reactive.
-fn track_size(el: impl Fn() -> Option<web_sys::HtmlElement> + 'static, size: RwSignal<(f64, f64)>) {
-    let observer = StoredValue::new_local(None::<(web_sys::ResizeObserver, Closure<dyn FnMut()>)>);
-    Effect::new(move |_| {
-        let Some(el) = el() else { return };
-        let read = {
-            let el = el.clone();
-            move || {
-                let now = (f64::from(el.client_width()), f64::from(el.client_height()));
-                if size.try_get_untracked().is_some_and(|s| s != now) {
-                    size.set(now);
-                }
-            }
-        };
-        read();
-        let cb = Closure::wrap(Box::new(read) as Box<dyn FnMut()>);
-        if let Ok(ro) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
-            ro.observe(&el);
-            observer.set_value(Some((ro, cb)));
-        }
-    });
-    on_cleanup(move || {
-        observer.try_update_value(|o| {
-            if let Some((ro, _)) = o.take() {
-                ro.disconnect();
-            }
-        });
-    });
 }
 
 /// A drag in progress: the pointer and the box at its start, and the corner

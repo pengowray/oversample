@@ -176,6 +176,13 @@
     display: none;
 }
 
+/* A tab's numbers. They are dimmed when they are still those of the part or
+   settings chosen before, but not when the new ones are there at once. */
+.part-result.old {
+    opacity: 0.45;
+    transition: opacity 0.1s 0.3s;
+}
+
 .part-menu {
     min-width: 220px;
 }
