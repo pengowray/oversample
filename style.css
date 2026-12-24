@@ -13652,11 +13652,17 @@ body.hfr-nudge-on .hfr-switch {
     gap: 6px;
     flex-wrap: wrap;
 }
-.live-exp-download {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
+/* Two lines of text, or one line and the download button. */
+.live-exp-status {
+    flex: none;
+    height: 40px;
+    overflow: hidden;
+}
+.live-exp-status-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
 }
 .live-exp-panel {
     margin-top: 8px;
@@ -13674,15 +13680,37 @@ body.hfr-nudge-on .hfr-switch {
 .live-exp-empty:empty {
     display: none;
 }
+/* Each chart's box keeps its size with a chart or a text in it: nothing
+   below moves while audio plays. */
+.live-exp-box {
+    position: relative;
+}
+.live-exp-chart-area {
+    position: absolute;
+    inset: 0;
+}
 .live-exp-empty {
-    padding: 12px 0;
+    position: absolute;
+    top: 12px;
+    left: 0;
+    right: 0;
     font-style: italic;
 }
-.live-exp-chart-spectrum { height: 150px; }
-.live-exp-chart-top { height: 60px; }
-.live-exp-chart-map { width: 100%; aspect-ratio: 1; max-height: 360px; }
-.live-exp-chart-sim { width: 100%; height: 200px; }
-.live-exp-chart-emb { height: 200px; }
+.live-exp-box-spectrum { height: 150px; }
+/* 10 rows of 17px and the axis: TOP_ROWS in live-explorer.js. */
+.live-exp-box-top { height: 196px; }
+.live-exp-box-map { aspect-ratio: 1; max-height: 360px; }
+.live-exp-box-sim { aspect-ratio: 1; min-height: 120px; max-height: 220px; }
+.live-exp-box-emb { height: 200px; }
+/* On its own line under the buttons, which has its height without a text. */
+.live-exp-mapinfo {
+    flex: 0 0 100%;
+    height: 15px;
+    line-height: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 .live-exp-mapbar {
     display: flex;
     align-items: center;

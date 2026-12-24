@@ -5,7 +5,7 @@
 //!
 //! - the power spectrum of the last 3 s with its strongest peaks (works
 //!   without BirdNET, and for bat recordings);
-//! - the 15 highest class scores of the newest reading;
+//! - the highest class scores of the newest reading, up to [`MAX_TOP_CLASSES`];
 //! - every reading of the session as a dot, placed by PCA fitted on the
 //!   session's own embeddings (UMAP is computed in the page on request);
 //! - the cosine similarity between the readings of the last 15 s;
@@ -28,6 +28,11 @@ const RECENT: usize = 60;
 const DIMS: usize = 48;
 /// Most dots drawn in the session map (the newest).
 const MAP_POINTS: usize = 600;
+/// Most classes listed under "Top classes now", which keeps room for all of
+/// them. In 1,004 BirdNET V2.4 readings of 70 demo recordings, 99.5% had 10 or
+/// fewer classes with a score of 0.02 or more, and the most was 12. TOP_ROWS in
+/// live-explorer.js.
+const MAX_TOP_CLASSES: usize = 10;
 /// Points in the spectrum line.
 const SPECTRUM_POINTS: usize = 400;
 
@@ -130,7 +135,7 @@ fn json(state: AppState) -> serde_json::Value {
             .back()
             .and_then(|p| p.scores.as_ref())
             .map(|s| {
-                live_embedding::top_classes(s, 15)
+                live_embedding::top_classes(s, MAX_TOP_CLASSES)
                     .into_iter()
                     .enumerate()
                     // Scores under 0.02 add rows and say nothing.
