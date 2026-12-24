@@ -344,7 +344,7 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
         })
     };
     let line = move || match found.get() {
-        Ok(f) => so_far(&f.part, work()).unwrap_or_else(|| facts(&f.part, needs.uses_band)),
+        Ok(f) => so_far(&f.part, work()).unwrap_or_else(|| facts(&f.part, (needs.uses_band)(state))),
         Err(why) => why.text(state.status.is_mobile().get()).to_string(),
     };
     let lock_off = Signal::derive(move || {

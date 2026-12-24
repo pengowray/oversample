@@ -5,7 +5,7 @@ use crate::kept::measured;
 use crate::listen;
 use crate::measure::{follow, Shown, Wanted};
 use crate::off;
-use crate::power_spectrum::{PowerSpectrum, Settings};
+use crate::power_spectrum::{PeakRange, PowerSpectrum, Settings};
 use crate::region::{self, tabs, Part};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
@@ -19,15 +19,6 @@ mod peak_table;
 use crate::power_spectrum::peak_colour;
 use chart::PsdChart;
 use peak_table::PeakTable;
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum PsdFreqRangeMode {
-    Auto,
-    All,
-    /// The part's own: of a selection, an annotation, a pulse or a call.
-    Part,
-    BandFF,
-}
 
 /// The spectrum the tab shows, with the part it is of.
 type Spectrum = RwSignal<Option<Arc<Shown<PowerSpectrum>>>, LocalStorage>;
@@ -99,7 +90,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
 
     let log_scale = RwSignal::new(false);
-    let freq_range_mode = RwSignal::new(PsdFreqRangeMode::Auto);
+    let peak_range = state.psd.peak_range();
 
     let part = Memo::new(move |_| region::shown_part(state, tabs::needs(RightSidebarTab::Psd)?));
     let part_band = Memo::new(move |_| part.with(|p| p.as_ref()?.band));
@@ -107,7 +98,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
         let part = part.get()?;
         Some(Wanted {
             settings: Settings::now(state),
-            join: searched_freqs(state, &part, freq_range_mode.get()),
+            join: searched_freqs(state, &part, peak_range.get()),
             part,
         })
     })
@@ -119,12 +110,11 @@ pub(crate) fn PsdPanel() -> impl IntoView {
     let eq_off = move || off::psd_eq(state);
     let notch_off = move || off::psd_notch(state);
     let nr_off = move || off::psd_noise_reduction(state);
-    let unless_chosen = move |mode: PsdFreqRangeMode, off: Option<off::Off>| {
-        off.filter(|_| freq_range_mode.get() != mode)
-    };
+    let unless_chosen =
+        move |mode: PeakRange, off: Option<off::Off>| off.filter(|_| peak_range.get() != mode);
     let no_part_band = move || part_band.get().is_none().then_some(off::Off::NoPartBand);
-    let part_off = move || unless_chosen(PsdFreqRangeMode::Part, no_part_band());
-    let band_off = move || unless_chosen(PsdFreqRangeMode::BandFF, off::psd_band(state));
+    let part_off = move || unless_chosen(PeakRange::Part, no_part_band());
+    let band_off = move || unless_chosen(PeakRange::Band, off::psd_band(state));
 
     let keep_off = Signal::derive(move || {
         spectrum.with(|m| match m {
@@ -183,21 +173,21 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                     </div>
                 </div>
                 <div class="psd-control">
-                    <span>"Peaks in"</span>
-                    <div class="psd-btn-group" role="group" aria-label="Peaks in">
+                    <span>"Peak kHz"</span>
+                    <div class="psd-btn-group" role="group" aria-label="Peak kHz">
                         <button
-                            class=move || if freq_range_mode.get() == PsdFreqRangeMode::Auto { "psd-btn psd-btn-active" } else { "psd-btn" }
-                            on:click=move |_| freq_range_mode.set(PsdFreqRangeMode::Auto)
+                            class=move || if peak_range.get() == PeakRange::Auto { "psd-btn psd-btn-active" } else { "psd-btn" }
+                            on:click=move |_| peak_range.set(PeakRange::Auto)
                             title="Look for peaks in the part's frequency range if it has one, else in the HFR band"
                         >"Auto"</button>
                         <button
-                            class=move || if freq_range_mode.get() == PsdFreqRangeMode::All { "psd-btn psd-btn-active" } else { "psd-btn" }
-                            on:click=move |_| freq_range_mode.set(PsdFreqRangeMode::All)
+                            class=move || if peak_range.get() == PeakRange::All { "psd-btn psd-btn-active" } else { "psd-btn" }
+                            on:click=move |_| peak_range.set(PeakRange::All)
                             title="Look for peaks at all frequencies"
                         >"All"</button>
                         <button
                             class=move || {
-                                let chosen = freq_range_mode.get() == PsdFreqRangeMode::Part;
+                                let chosen = peak_range.get() == PeakRange::Part;
                                 match (chosen, no_part_band().is_some()) {
                                     (true, false) => "psd-btn psd-btn-active",
                                     (true, true) => "psd-btn psd-btn-active psd-btn-dimmed",
@@ -208,7 +198,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                             aria-disabled=move || off::aria(part_off())
                             on:click=move |ev| {
                                 if !off::refused(state, &ev, part_off) {
-                                    freq_range_mode.set(PsdFreqRangeMode::Part);
+                                    peak_range.set(PeakRange::Part);
                                 }
                             }
                             title=move || off::title(
@@ -219,17 +209,17 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                         >"Part"</button>
                         <button
                             class=move || {
-                                let mode = freq_range_mode.get();
+                                let mode = peak_range.get();
                                 let has_ff = off::psd_band(state).is_none();
-                                if mode == PsdFreqRangeMode::BandFF && has_ff { "psd-btn psd-btn-active" }
-                                else if mode == PsdFreqRangeMode::BandFF { "psd-btn psd-btn-active psd-btn-dimmed" }
+                                if mode == PeakRange::Band && has_ff { "psd-btn psd-btn-active" }
+                                else if mode == PeakRange::Band { "psd-btn psd-btn-active psd-btn-dimmed" }
                                 else if !has_ff { "psd-btn psd-btn-disabled" }
                                 else { "psd-btn" }
                             }
                             aria-disabled=move || off::aria(band_off())
                             on:click=move |ev| {
                                 if !off::refused(state, &ev, band_off) {
-                                    freq_range_mode.set(PsdFreqRangeMode::BandFF);
+                                    peak_range.set(PeakRange::Band);
                                 }
                             }
                             title=move || off::title(state, "Look for peaks in the HFR band", off::psd_band(state))
@@ -320,20 +310,14 @@ pub(crate) fn PsdPanel() -> impl IntoView {
 
 /// The frequencies of `part` that peaks are looked for in, or None for all.
 /// Setting the HFR band around a peak does not change them. Tracked.
-fn searched_freqs(state: AppState, part: &Part, mode: PsdFreqRangeMode) -> Option<(f64, f64)> {
+fn searched_freqs(state: AppState, part: &Part, mode: PeakRange) -> Option<(f64, f64)> {
     let of_part = part.band.filter(|(lo, hi)| lo < hi);
-    let band = || {
-        let (lo, hi) = (
-            state.filter.freq_low().get(),
-            state.filter.freq_high().get(),
-        );
-        (state.viewmode.hfr_enabled().get() && lo < hi).then_some((lo, hi))
-    };
+    let band = || state.band_ff_range();
     match mode {
-        PsdFreqRangeMode::All => None,
-        PsdFreqRangeMode::Part => of_part,
-        PsdFreqRangeMode::BandFF => band(),
-        PsdFreqRangeMode::Auto => of_part.or_else(|| {
+        PeakRange::All => None,
+        PeakRange::Part => of_part,
+        PeakRange::Band => band(),
+        PeakRange::Auto => of_part.or_else(|| {
             // A band set around one peak would leave out all the others.
             if state.filter.band_ff_mark().get().is_some() {
                 listen::band_before(state).map(|r| (r.lo, r.hi))

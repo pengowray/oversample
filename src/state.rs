@@ -2387,6 +2387,8 @@ pub struct PsdState {
     pub apply_eq: bool,
     pub apply_notch: bool,
     pub apply_nr: bool,
+    /// "Peak kHz".
+    pub peak_range: crate::power_spectrum::PeakRange,
     /// Temporary frequency overlays from PSD hover: (freq_hz, label, color_css).
     pub hover_freqs: Vec<(f64, String, String)>,
 }
@@ -4039,6 +4041,7 @@ impl AppState {
                 apply_eq: false,
                 apply_notch: false,
                 apply_nr: false,
+                peak_range: crate::power_spectrum::PeakRange::Auto,
                 hover_freqs: Vec::new(),
             }),
 
