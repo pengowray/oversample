@@ -63,6 +63,7 @@
 //! We search over `G ∈ {2, 4, 8, 16}` and over `fc ∈ {48, 8}` Hz, picking
 //! the candidate with the lowest mean fractional part.
 
+use super::firmware_test::{Unfit, MAX_WINDOWS, MIN_SAMPLES, WARMUP, WINDOW};
 use std::f64::consts::PI;
 
 /// AudioMoth's two firmware cutoff options (Hz).
@@ -75,18 +76,18 @@ const OS_DIV_CANDIDATES: &[u32] = &[1, 2, 4, 8];
 
 /// Lower bound on sample rate (Hz). AudioMoth has firmware modes from
 /// 8 kHz upward; below this the recording isn't an AudioMoth.
-const MIN_SAMPLE_RATE: u32 = 8_000;
+pub const MIN_SAMPLE_RATE: u32 = 8_000;
 /// Upper bound on sample rate (Hz). 384 kHz is the highest firmware mode.
-const MAX_SAMPLE_RATE: u32 = 384_000;
+pub const MAX_SAMPLE_RATE: u32 = 384_000;
 
-const WARMUP: usize = 1024;
-const WINDOW: usize = 8192;
-const MAX_WINDOWS: usize = 6;
 /// Minimum window stdev on the int16 scale to count as having signal.
-const SIGNAL_STDEV_GATE: f64 = 30.0;
+pub const SIGNAL_STDEV_GATE: f64 = 30.0;
 /// A recovered `D/G` value within this many ULP of an integer counts as
 /// "near integer" for display purposes.
 const NEAR_INTEGER_THRESHOLD: f64 = 0.1;
+/// Largest `mean_abs_frac` that counts as a match, and as a possible one.
+pub const MATCH_THRESHOLD: f64 = 0.04;
+pub const POSSIBLE_THRESHOLD: f64 = 0.10;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum AudioMothVerdict {
@@ -97,8 +98,8 @@ pub enum AudioMothVerdict {
     Possible,
     /// No (fc, G) preset clusters on integers.
     NoMatch,
-    /// File format / sample rate outside the firmware's envelope.
-    NotApplicable,
+    /// Skipped, and why.
+    NotApplicable(Unfit),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,7 +243,7 @@ pub fn detect(
     lsb_is_zero_padded: bool,
 ) -> AudioMothResult {
     let default = AudioMothResult {
-        verdict: AudioMothVerdict::NotApplicable,
+        verdict: AudioMothVerdict::NotApplicable(Unfit::Format),
         explanation: String::new(),
         best: None,
         per_candidate: Vec::new(),
@@ -258,6 +259,7 @@ pub fn detect(
     }
     if lsb_is_zero_padded {
         return AudioMothResult {
+            verdict: AudioMothVerdict::NotApplicable(Unfit::EmptyLowBits),
             explanation: "File is zero-padded (low bits literally zero) \u{2014} the \
                           AudioMoth integer-multiple test cannot discriminate from \
                           generic zero-padded recorders in this case"
@@ -267,6 +269,7 @@ pub fn detect(
     }
     if !(MIN_SAMPLE_RATE..=MAX_SAMPLE_RATE).contains(&sample_rate) {
         return AudioMothResult {
+            verdict: AudioMothVerdict::NotApplicable(Unfit::SampleRate),
             explanation: format!(
                 "Sample rate {} Hz is outside AudioMoth's firmware envelope \
                  ({}\u{2013}{} Hz)",
@@ -275,8 +278,9 @@ pub fn detect(
             ..default
         };
     }
-    if samples.len() < WARMUP + WINDOW * 2 {
+    if samples.len() < MIN_SAMPLES {
         return AudioMothResult {
+            verdict: AudioMothVerdict::NotApplicable(Unfit::TooShort),
             explanation: "Recording too short for AudioMoth-signature analysis".into(),
             ..default
         };
@@ -313,7 +317,7 @@ pub fn detect(
 
     if usable_starts.is_empty() {
         return AudioMothResult {
-            verdict: AudioMothVerdict::NotApplicable,
+            verdict: AudioMothVerdict::NotApplicable(Unfit::TooQuiet),
             explanation: format!(
                 "Every analysis window was below the silence gate (stdev < {:.0})",
                 SIGNAL_STDEV_GATE,
@@ -363,7 +367,7 @@ pub fn detect(
         .cloned();
 
     let (verdict, explanation) = match best.as_ref() {
-        Some(s) if s.mean_abs_frac < 0.04 => (
+        Some(s) if s.mean_abs_frac < MATCH_THRESHOLD => (
             AudioMothVerdict::Match,
             format!(
                 "Sample differences cluster on integer multiples of G = {:.3} \
@@ -382,7 +386,7 @@ pub fn detect(
                 s.os_times_div,
             ),
         ),
-        Some(s) if s.mean_abs_frac < 0.10 => (
+        Some(s) if s.mean_abs_frac < POSSIBLE_THRESHOLD => (
             AudioMothVerdict::Possible,
             format!(
                 "Some integer-clustering at G = {:.3} with fitted HPF cutoff \
@@ -564,7 +568,38 @@ mod tests {
             })
             .collect();
         let r = detect(&samples, fs, 16, false, true /* zero-padded */);
-        assert!(matches!(r.verdict, AudioMothVerdict::NotApplicable));
+        assert!(matches!(
+            r.verdict,
+            AudioMothVerdict::NotApplicable(Unfit::EmptyLowBits)
+        ));
+    }
+
+    #[test]
+    fn a_file_the_test_cannot_apply_to_gets_the_true_reason() {
+        let tone = |n: usize, size: f32| -> Vec<f32> {
+            (0..n).map(|i| (i as f32 * 0.3).sin() * size).collect()
+        };
+        let loud = tone(40_000, 0.5);
+        let why = |samples: &[f32], rate, bits, is_float| match detect(
+            samples, rate, bits, is_float, false,
+        )
+        .verdict
+        {
+            AudioMothVerdict::NotApplicable(why) => Some(why),
+            _ => None,
+        };
+        assert_eq!(why(&loud, 192_000, 24, false), Some(Unfit::Format));
+        assert_eq!(why(&loud, 192_000, 32, true), Some(Unfit::Format));
+        assert_eq!(why(&loud, 500_000, 16, false), Some(Unfit::SampleRate));
+        assert_eq!(why(&loud, 192_000, 16, false), None);
+        assert_eq!(
+            why(&loud[..MIN_SAMPLES - 1], 192_000, 16, false),
+            Some(Unfit::TooShort)
+        );
+        assert_eq!(
+            why(&tone(40_000, 0.0005), 192_000, 16, false),
+            Some(Unfit::TooQuiet)
+        );
     }
 
     #[test]

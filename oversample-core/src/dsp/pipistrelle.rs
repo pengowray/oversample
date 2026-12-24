@@ -33,6 +33,8 @@
 //! Direct Form II). Five coefficient presets exist, indexed by `dBcut` of
 //! 3, 6, 9, 12, 32 dB.
 
+use super::firmware_test::{Unfit, MAX_WINDOWS, MIN_SAMPLES, WARMUP, WINDOW};
+
 /// Biquad coefficient preset matching the firmware's `filterInit(dBcut)`.
 /// `a1 = b1` by construction (see `kib1*(ix1-iy1)` in the firmware source).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -95,8 +97,8 @@ pub enum PipistrelleVerdict {
     /// did not come from this firmware family (or the coefficient set we
     /// know about).
     NoMatch,
-    /// Skipped (wrong format, too short, etc.).
-    NotApplicable,
+    /// Skipped, and why.
+    NotApplicable(Unfit),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,10 +158,6 @@ pub struct PipistrelleScore {
     pub in_range_frac: f64,
 }
 
-const WINDOW: usize = 8192;
-const WARMUP: usize = 1024;
-/// Number of evenly-spaced windows to analyze across the file.
-const MAX_WINDOWS: usize = 6;
 /// Native ADC sample rate that the firmware's filter coefficients were
 /// designed for. Detection on files at other rates (e.g. resampled offline)
 /// produces unreliable verdicts.
@@ -180,13 +178,13 @@ const NEAR_INTEGER_THRESHOLD: f64 = 0.1;
 /// frequently have many quiet 8192-sample windows between calls; we
 /// keep this gate fairly loose so we don't end up with zero usable
 /// windows per file.
-const SIGNAL_STDEV_GATE: f64 = 20.0;
+pub const SIGNAL_STDEV_GATE: f64 = 20.0;
 /// Hard gate on sample rate. The firmware's biquad coefficients are
 /// designed for the RP2040 12-bit ADC running at exactly 384 kHz, so we
 /// want a tight gate. ±1 % covers normal clock drift and accidental
 /// resampling tolerances without admitting the common Avisoft rates
 /// (333/375/400 kHz) or other near-384k variants.
-const SAMPLE_RATE_HARD_GATE: f64 = 0.01;
+pub const SAMPLE_RATE_HARD_GATE: f64 = 0.01;
 /// Forward-roundtrip normalised-residual thresholds for the verdict bands.
 /// **Empirically calibrated against 45 known-pipistrelle-family recordings
 /// (pippyg.com demos + direct-from-device files)**:
@@ -206,8 +204,13 @@ const SAMPLE_RATE_HARD_GATE: f64 = 0.01;
 /// We therefore aim for high recall at the detector level (catch as many
 /// genuine pipistrelle files as we can) and rely on `device_hint` to
 /// suppress when conflicting detectors fire.
-const RESIDUAL_MATCH_THRESHOLD: f64 = 0.02;
-const RESIDUAL_POSSIBLE_THRESHOLD: f64 = 0.06;
+pub const RESIDUAL_MATCH_THRESHOLD: f64 = 0.02;
+pub const RESIDUAL_POSSIBLE_THRESHOLD: f64 = 0.06;
+/// Share of the recovered values that must be inside 0 to 4095 for a possible
+/// match. A match needs all of them.
+pub const IN_RANGE_POSSIBLE_THRESHOLD: f64 = 0.99;
+/// The firmware's default filter setting, the only one that counts as a match.
+pub const DEFAULT_DB_CUT: u8 = 12;
 
 /// Run all five coefficient presets on the recording and report the best fit.
 /// `samples` are normalized f32 in [-1, 1]; `bits_per_sample` must be 16.
@@ -220,7 +223,7 @@ pub fn detect(
     is_float: bool,
 ) -> PipistrelleResult {
     let default = PipistrelleResult {
-        verdict: PipistrelleVerdict::NotApplicable,
+        verdict: PipistrelleVerdict::NotApplicable(Unfit::Format),
         explanation: String::new(),
         best_db_cut: None,
         best_near_integer_frac: 0.0,
@@ -241,16 +244,11 @@ pub fn detect(
             ..default
         };
     }
-    if samples.len() < WARMUP + WINDOW * 2 {
-        return PipistrelleResult {
-            explanation: "Recording too short for inverse-filter analysis".into(),
-            ..default
-        };
-    }
 
     let rate_ratio = sample_rate as f64 / NATIVE_SAMPLE_RATE as f64;
     if (rate_ratio - 1.0).abs() > SAMPLE_RATE_HARD_GATE {
         return PipistrelleResult {
+            verdict: PipistrelleVerdict::NotApplicable(Unfit::SampleRate),
             explanation: format!(
                 "Sample rate {} Hz is not within \u{00B1}{:.0}% of the firmware's \
                  native {} Hz \u{2014} cannot meaningfully test for this signature",
@@ -258,6 +256,13 @@ pub fn detect(
                 SAMPLE_RATE_HARD_GATE * 100.0,
                 NATIVE_SAMPLE_RATE,
             ),
+            ..default
+        };
+    }
+    if samples.len() < MIN_SAMPLES {
+        return PipistrelleResult {
+            verdict: PipistrelleVerdict::NotApplicable(Unfit::TooShort),
+            explanation: "Recording too short for inverse-filter analysis".into(),
             ..default
         };
     }
@@ -307,7 +312,7 @@ pub fn detect(
 
     if usable_window_starts.is_empty() {
         return PipistrelleResult {
-            verdict: PipistrelleVerdict::NotApplicable,
+            verdict: PipistrelleVerdict::NotApplicable(Unfit::TooQuiet),
             explanation: format!(
                 "Every analysis window was below the silence gate \
                  (stdev < {:.0} on the int16 scale){}",
@@ -444,7 +449,7 @@ pub fn detect(
         Some(s)
             if s.normalized_residual < RESIDUAL_MATCH_THRESHOLD
                 && (in_range_pct - 1.0).abs() < 1e-9
-                && s.db_cut == 12 =>
+                && s.db_cut == DEFAULT_DB_CUT =>
         {
             (
                 PipistrelleVerdict::Match,
@@ -466,8 +471,8 @@ pub fn detect(
         }
         Some(s)
             if s.normalized_residual < RESIDUAL_POSSIBLE_THRESHOLD
-                && s.in_range_frac > 0.99
-                && s.db_cut == 12 =>
+                && s.in_range_frac > IN_RANGE_POSSIBLE_THRESHOLD
+                && s.db_cut == DEFAULT_DB_CUT =>
         {
             (
                 PipistrelleVerdict::Possible,
@@ -683,6 +688,36 @@ mod tests {
             !matches!(r.verdict, PipistrelleVerdict::Match),
             "false-positive pipistrelle match on white noise: {:?}",
             r
+        );
+    }
+
+    #[test]
+    fn a_file_the_test_cannot_apply_to_gets_the_true_reason() {
+        let tone = |n: usize, size: f32| -> Vec<f32> {
+            (0..n).map(|i| (i as f32 * 0.3).sin() * size).collect()
+        };
+        let loud = tone(40_000, 0.5);
+        let why =
+            |samples: &[f32], rate, bits, is_float| match detect(samples, rate, bits, is_float)
+                .verdict
+            {
+                PipistrelleVerdict::NotApplicable(why) => Some(why),
+                _ => None,
+            };
+        assert_eq!(why(&loud, 384_000, 32, true), Some(Unfit::Format));
+        assert_eq!(why(&loud, 384_000, 24, false), Some(Unfit::Format));
+        assert_eq!(why(&loud, 384_000, 0, false), Some(Unfit::Format));
+        // 2.3% off: outside the 1% the test allows.
+        assert_eq!(why(&loud, 375_000, 16, false), Some(Unfit::SampleRate));
+        assert_eq!(why(&loud, 385_000, 16, false), None);
+        assert_eq!(
+            why(&loud[..MIN_SAMPLES - 1], 384_000, 16, false),
+            Some(Unfit::TooShort)
+        );
+        assert_eq!(why(&loud[..MIN_SAMPLES], 384_000, 16, false), None);
+        assert_eq!(
+            why(&tone(40_000, 0.0005), 384_000, 16, false),
+            Some(Unfit::TooQuiet)
         );
     }
 

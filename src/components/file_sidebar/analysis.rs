@@ -1,11 +1,14 @@
 use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
-use crate::dsp::bit_analysis::{self, BitAnalysis, BitCaution};
+use crate::dsp::bit_analysis::{self, BitAnalysis};
 use crate::dsp::lsb_autocorr::{self, LsbAutocorrResult, LsbVerdict};
 use crate::dsp::pipistrelle::{self, PipistrelleResult};
 use crate::dsp::wsnr;
+use crate::off::{self, Off};
+use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile, RightSidebarTab};
 use leptos::prelude::*;
+use oversample_core::bit_charts::{BitCharts, BitUse, BitView};
 use oversample_core::data_report::{
     self, DataReport, DeviceClaim, Group, GroupKey, LevelStats, LowGainInput, ReportInput, Row,
     Scope, Tone, WholeLevels,
@@ -54,6 +57,12 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
     let levels: RwSignal<Option<LevelStats>> = RwSignal::new(None);
     // Which samples the results above were computed from.
     let scope: RwSignal<Option<Scope>> = RwSignal::new(None);
+    // How the bit charts show samples below zero.
+    let bit_view: RwSignal<BitView> = RwSignal::new(
+        settings::get_raw(keys::BIT_CHARTS)
+            .and_then(|key| BitView::from_key(&key))
+            .unwrap_or_default(),
+    );
     let is_computing = RwSignal::new(false);
     // The run that is going is "Analyse whole file".
     let full_running = RwSignal::new(false);
@@ -374,6 +383,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             // Other sites' "Quality" (iNaturalist's "Research grade") rates
             // the identification, not the sound, so only Xeno-canto's is used.
             xc_rating: file.site_metadata.as_ref().and_then(|m| m.xc_rating()),
+            bit_view: bit_view.get(),
         }))
     });
 
@@ -464,7 +474,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                             {stat_tile(sum.channels, "Channels")}
                             {stat_tile(sum.bit_depth, "Bit depth")}
                             {stat_tile(sum.duration, "Duration")}
-                            {stat_tile(format!("{}", sum.samples), "Samples")}
+                            {stat_tile(sum.samples, "Samples")}
                         </div>
                     </div>
                     {structure_group}
@@ -472,8 +482,11 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             }}
             {move || {
                 let Some(r) = report.get() else { return ().into_any() };
-                let bit = analysis.get();
-                r.groups.iter().map(|g| group_view(g, bit.as_ref())).collect_view().into_any()
+                r.groups
+                    .iter()
+                    .map(|g| group_view(state, g, r.bit_charts.as_ref(), bit_view))
+                    .collect_view()
+                    .into_any()
             }}
             // Under the last group, where the results will appear. The
             // "Analyse whole file" button says when that run is going.
@@ -556,16 +569,21 @@ pub(super) fn device_claim(f: &LoadedFile) -> Option<DeviceClaim> {
 
 // ── Report rows ─────────────────────────────────────────────────────────
 
-fn group_view(group: &Group, bit: Option<&BitAnalysis>) -> impl IntoView {
+fn group_view(
+    state: AppState,
+    group: &Group,
+    charts: Option<&BitCharts>,
+    bit_view: RwSignal<BitView>,
+) -> impl IntoView {
     let rows: Vec<_> = group
         .rows
         .iter()
         .enumerate()
         .map(|(i, row)| row_view(row, i == 0 && group.key == GroupKey::Bits))
         .collect();
-    let grid = (group.key == GroupKey::SampleValues)
-        .then(|| bit.map(bit_grid_view))
-        .flatten();
+    let charts = charts
+        .filter(|_| group.key == GroupKey::SampleValues)
+        .map(|c| bit_charts_view(state, c, bit_view));
     let note = group
         .note
         .clone()
@@ -575,7 +593,7 @@ fn group_view(group: &Group, bit: Option<&BitAnalysis>) -> impl IntoView {
             <div class="setting-group-title">{group.title}</div>
             {note}
             {rows}
-            {grid}
+            {charts}
         </div>
     }
 }
@@ -616,6 +634,7 @@ fn row_view(row: &Row, headline: bool) -> AnyView {
     let link = row.link.clone().map(|(text, url)| {
         view! {
             <div class="da-part">
+                <div class="da-part-title">"Source"</div>
                 <a href=url target="_blank" rel="noopener noreferrer">{text}</a>
             </div>
         }
@@ -623,6 +642,14 @@ fn row_view(row: &Row, headline: bool) -> AnyView {
     if !row.has_detail() {
         return view! { <div class=class>{answer}{link}</div> }.into_any();
     }
+    let reason = (!row.reason.is_empty()).then(|| {
+        view! {
+            <div class="da-part">
+                <div class="da-part-title">"Reason"</div>
+                {row.reason.clone()}
+            </div>
+        }
+    });
     let how = (!row.how.is_empty()).then(|| {
         view! {
             <div class="da-part">
@@ -650,104 +677,104 @@ fn row_view(row: &Row, headline: bool) -> AnyView {
     view! {
         <details class=class>
             <summary>{answer}</summary>
-            <div class="da-detail">{how}{data}{numbers}{link}</div>
+            <div class="da-detail">{reason}{how}{data}{numbers}{link}</div>
         </details>
     }
     .into_any()
 }
 
-// ── Bit grid ────────────────────────────────────────────────────────────
+// ── Bit charts ──────────────────────────────────────────────────────────
 
-/// How often each bit of a sample is 1, for samples above zero and below
-/// zero separately. Empty for a lossy file, which has no stored bits.
-fn bit_grid_view(a: &BitAnalysis) -> AnyView {
-    if a.bits_per_sample == crate::types::FileMetadata::LOSSY_BITS || a.positive_counts.is_empty() {
-        return ().into_any();
-    }
-    let bits = a.bits_per_sample as usize;
-    let grid = |counts: &[usize], total: usize, polarity: &'static str| -> Vec<_> {
-        (0..bits)
-            .map(|idx| {
-                let count = counts[idx];
-                let label = bit_analysis::bit_label(idx, a.bits_per_sample, a.is_float);
-                let pct = if total > 0 {
-                    count as f64 / total as f64 * 100.0
-                } else {
-                    0.0
-                };
-                let value = if total == 0 || count == 0 {
-                    "\u{2013}".to_string()
-                } else if count == total {
-                    "100%".to_string()
-                } else if pct >= 99.9 {
-                    "~100%".to_string()
-                } else if pct >= 1.0 {
-                    format!("{pct:.0}%")
-                } else {
-                    "<1%".to_string()
-                };
-                let cautions = a.bit_cautions.get(idx).map(|c| c.as_slice()).unwrap_or(&[]);
-                let odd = cautions
-                    .iter()
-                    .any(|c| matches!(c, BitCaution::OnlyInFade | BitCaution::VeryLowUsage));
-                // The sign bit only says which half the sample is in.
-                let class = if idx == 0 {
-                    "bit-cell unused"
-                } else if odd && count > 0 {
-                    "bit-cell used caution"
-                } else if count == 0 {
-                    "bit-cell zero-padded"
-                } else if count == total {
-                    "bit-cell used full"
-                } else {
-                    "bit-cell used"
-                };
-                let tooltip = if total == 0 {
-                    format!("Bit {label}: no samples {polarity} zero")
-                } else {
-                    format!(
-                        "Bit {label} is 1 in {count} of {total} samples {polarity} zero ({pct:.1}%)"
-                    )
-                };
-                view! {
-                    <div class=class title=tooltip>
-                        <span class="bit-label">{label}</span>
-                        <span class="bit-value">{value}</span>
-                    </div>
-                }
-            })
-            .collect()
-    };
-    let style = "grid-template-columns: repeat(4, 1fr);";
-    let layout = if a.is_float {
-        "Each box is one bit of a 32-bit float sample: the sign (S), the 8 exponent bits \
-         (E7 to E0), then the 23 fraction bits (M22 to M0)."
-    } else {
-        "Each box is one bit of a sample: the sign (S), then the highest bit down to bit 0, \
-         the lowest."
-    };
+/// How often each bit of a sample is 1, and the choice of how samples below
+/// zero are shown.
+fn bit_charts_view(
+    state: AppState,
+    charts: &BitCharts,
+    chosen: RwSignal<BitView>,
+) -> impl IntoView {
+    let shown = charts.view;
+    let is_float = charts.is_float;
+    let choices: Vec<_> = BitView::ALL
+        .into_iter()
+        .map(|view| {
+            let off = (view.for_file(is_float) != view).then_some(Off::FloatFlip);
+            let class = if off.is_some() {
+                "psd-btn disabled"
+            } else if view == shown {
+                "psd-btn psd-btn-active"
+            } else {
+                "psd-btn"
+            };
+            view! {
+                <button
+                    class=class
+                    aria-pressed=(view == shown).to_string()
+                    aria-disabled=off::aria(off)
+                    title=move || off::title(state, view.title(), off)
+                    on:click=move |ev: web_sys::MouseEvent| {
+                        if !off::refused(state, &ev, || off) {
+                            settings::set_raw(keys::BIT_CHARTS, view.key());
+                            chosen.set(view);
+                        }
+                    }
+                >{view.label()}</button>
+            }
+        })
+        .collect();
+    let grids: Vec<_> = charts
+        .charts
+        .iter()
+        .map(|chart| {
+            let cells: Vec<_> = chart
+                .cells
+                .iter()
+                .map(|cell| {
+                    let class = match cell.bit_use {
+                        BitUse::NoSound | BitUse::Sign | BitUse::UnusedTop | BitUse::Exponent => {
+                            "bit-cell unused"
+                        }
+                        BitUse::InUse => "bit-cell used",
+                        BitUse::Odd => "bit-cell used caution",
+                        BitUse::AlwaysZero => "bit-cell zero-padded",
+                        BitUse::AlwaysOne => "bit-cell used full",
+                    };
+                    let detail = cell.detail.clone();
+                    // Touch screens show no tooltip: a tap shows the text.
+                    view! {
+                        <div class=class title=cell.detail.clone()
+                            on:click=move |ev: web_sys::MouseEvent| {
+                                off::explain(state, &ev, detail.clone())
+                            }>
+                            <span class="bit-label">{cell.label.clone()}</span>
+                            <span class="bit-value">{cell.percent.clone()}</span>
+                        </div>
+                    }
+                })
+                .collect();
+            view! {
+                <div class="bit-sign-header">{chart.title.clone()}</div>
+                <div class="bit-grid">{cells}</div>
+            }
+        })
+        .collect();
     view! {
         <details class="da-row">
             <summary><div class="da-label">"How often each bit is 1"</div></summary>
             <div class="da-detail">
-                <div class="da-part">
-                    {layout}
-                    " The figure is the share of samples in which that bit is 1. A bit that \
-                     carries sound is 1 in about half the samples. A dash marks a bit that \
-                     is never 1. Low bits with a dash in both grids are empty. Top bits \
-                     that go unused show a dash above zero and 100% below zero, because \
-                     of how negative numbers are stored."
-                </div>
+                <div class="da-part">{charts.help.clone()}</div>
             </div>
         </details>
-        <div class="da-row">
-            <div class="bit-sign-header">"Samples above zero"</div>
-            <div class="bit-grid" style=style>{grid(&a.positive_counts, a.positive_total, "above")}</div>
-            <div class="bit-sign-header">"Samples below zero"</div>
-            <div class="bit-grid" style=style>{grid(&a.negative_counts, a.negative_total, "below")}</div>
+        <div class="da-row bit-charts">
+            <div class="bit-view-choice">
+                <span class="da-label">"Below zero"</span>
+                <div class="psd-btn-group" role="group" aria-label="Samples below zero">
+                    {choices}
+                </div>
+            </div>
+            {grids}
+            <div class="bit-sign-header">{charts.zero.clone()}</div>
         </div>
     }
-    .into_any()
 }
 
 // ── Copy report ─────────────────────────────────────────────────────────
@@ -802,15 +829,12 @@ fn zc_report_text(f: &LoadedFile) -> Option<String> {
                 let dur_text = crate::format_time::format_duration(zc.duration_secs(), 3);
                 report.push_str("=== Anabat ZC Recording ===\n");
                 report.push_str(&format!("  File type: {}\n", md.file_type));
-                report.push_str(&format!(
-                    "  Dots: {} total ({} ON, {} OFF — {:.1}%)\n",
-                    total, on, off, off_pct
-                ));
+                report.push_str(&format!("  {}\n", zc_dots_text(total, on, off, off_pct)));
                 if let (Some(&min), Some(&max)) = (freqs.first(), freqs.last()) {
                     let mean = freqs.iter().sum::<f64>() / freqs.len() as f64;
                     let median = freqs[freqs.len() / 2];
                     report.push_str(&format!(
-                        "  Frequency: {:.1}\u{2013}{:.1} kHz, mean {:.1} kHz, median {:.1} kHz ({} ON dots with valid freq)\n",
+                        "  Frequency range: {:.1} to {:.1} kHz, mean {:.1} kHz, median {:.1} kHz, from {} on dots with a frequency\n",
                         min / 1000.0, max / 1000.0, mean / 1000.0, median / 1000.0, freqs.len(),
                     ));
                 }
@@ -881,7 +905,7 @@ struct FileSummary {
     channels: String,
     bit_depth: String,
     duration: String,
-    samples: usize,
+    samples: String,
 }
 
 impl FileSummary {
@@ -900,9 +924,20 @@ impl FileSummary {
             },
             bit_depth: f.audio.metadata.bit_depth_label(),
             duration: crate::format_time::format_duration(f.audio.duration_secs, 3),
-            samples: f.audio.source.total_samples() as usize,
+            samples: data_report::count(f.audio.source.total_samples()),
         }
     }
+}
+
+/// "412 dots: 300 on, 112 off (27.2%)".
+fn zc_dots_text(total: usize, on: usize, off: usize, off_pct: f64) -> String {
+    let n = |v: usize| data_report::count(v as u64);
+    format!(
+        "{} dots: {} on, {} off ({off_pct:.1}%)",
+        n(total),
+        n(on),
+        n(off)
+    )
 }
 
 /// Render the analysis panel's File-info area for an Anabat .zc file.
@@ -963,47 +998,46 @@ fn render_zc_file_info(f: &crate::state::LoadedFile) -> impl IntoView {
     } else {
         0.0
     };
-    let dot_summary = format!("{} dots ({} ON, {} OFF — {:.1}%)", total, on, off, off_pct,);
+    let dot_summary = zc_dots_text(total, on, off, off_pct);
     let freq_lines: Vec<_> = freq_range
         .map(|(min, max, mean, median)| {
             vec![
-            view! {
-                <div class="bit-depth-stat bit-depth-primary">
-                    {format!("Frequency range: {:.1} – {:.1} kHz (mean {:.1} kHz)",
-                        min / 1000.0, max / 1000.0, mean / 1000.0)}
-                </div>
-            }.into_any(),
-            view! {
-                <div class="bit-depth-stat">
-                    {format!("Median {:.1} kHz \u{2014} sorted across {} valid-frequency ON dots",
-                        median / 1000.0, freqs.len())}
-                </div>
-            }.into_any(),
-        ]
+                view! {
+                    <div class="bit-depth-stat bit-depth-primary">
+                        {format!("Frequency range: {:.1} to {:.1} kHz, mean {:.1} kHz",
+                            min / 1000.0, max / 1000.0, mean / 1000.0)}
+                    </div>
+                }
+                .into_any(),
+                view! {
+                    <div class="bit-depth-stat">
+                        {format!("Median {:.1} kHz, from {} on dots with a frequency",
+                            median / 1000.0, freqs.len())}
+                    </div>
+                }
+                .into_any(),
+            ]
         })
         .unwrap_or_default();
 
-    let divratio = md.divratio;
-    let divratio_explanation = format!(
-        "divratio = {} \u{2014} the recorder's frequency-divider ratio. \
-         Dot frequency is computed as divratio × 10\u{2076} / (\u{0394}t in \u{00B5}s).",
-        divratio,
-    );
+    let divratio_explanation = "divratio is the recorder's frequency division ratio. The \
+         frequency of a dot is divratio \u{d7} 1,000,000 / (time from the dot before it to the \
+         dot after it, in \u{b5}s).";
     let file_type_text = format!(
-        "ZC file type {} \u{2014} {}",
+        "ZC file type {}, {}",
         md.file_type,
         if md.file_type >= 132 {
-            "modern (v132+) with embedded timestamp and GUANO"
+            "with a time stamp and GUANO metadata"
         } else {
-            "legacy (pre-v132) without embedded timestamp"
+            "with no time stamp"
         },
     );
 
     view! {
         <div>
             <div class="setting-group">
-                <div class="setting-group-title" title="Anabat zero-crossing recording — no continuous waveform, just dot timing.">
-                    "ZC Recording"
+                <div class="setting-group-title" title="The file holds the time of each dot, not a waveform.">
+                    "Zero-crossing recording"
                 </div>
                 <div class="bit-depth-stat bit-depth-primary">{dot_summary}</div>
                 {freq_lines}
@@ -1020,7 +1054,7 @@ fn render_zc_file_info(f: &crate::state::LoadedFile) -> impl IntoView {
             {if has_guano {
                 view! {
                     <div class="setting-group">
-                        <div class="setting-group-title" title="GUANO key/value metadata embedded in the .zc file (Anabat Insight, Roostlogger, etc. all write this).">
+                        <div class="setting-group-title">
                             "GUANO metadata"
                         </div>
                         {guano_views}
