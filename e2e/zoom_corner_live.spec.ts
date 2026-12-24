@@ -42,6 +42,8 @@ test("while listening, the corner zooms kHz and time, and Full range shows", asy
   await khz.click();
   const popup = page.locator(".zoom-popup");
   await expect(popup).toContainText("Showing");
+  // The slider takes the focus 50 ms after the popup opens.
+  await expect(popup.locator('input[type="range"]')).toBeFocused();
   for (let i = 0; i < 10; i++) await page.keyboard.press("ArrowUp");
   await expect.poll(async () => (await snap(page)).maxFreq).not.toBeNull();
   const s = await snap(page);
