@@ -236,8 +236,10 @@ impl WavePane {
         let mut read = 0;
         let mut since = js_sys::Date::now();
         while !self.cancelled() {
-            let levels =
-                untrack(|| crate::level_pass::levels(self.file.id, self.file.audio.sample_rate));
+            let audio = &self.file.audio;
+            let levels = untrack(|| {
+                crate::level_pass::levels(self.file.id, audio.sample_rate, &audio.source)
+            });
             if let Some(l) = levels {
                 if l.done {
                     return;

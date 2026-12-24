@@ -53,8 +53,10 @@ fn hash_floats<'a>(rows: impl Iterator<Item = &'a [f32]>) -> String {
     format!("{:016x}", h.0)
 }
 
-fn levels(file: u64, rate: u32) -> Value {
-    let Some(l) = crate::level_pass::levels(file, rate) else {
+type Source = std::sync::Arc<dyn oversample_core::audio::source::AudioSource>;
+
+fn levels(file: u64, rate: u32, source: &Source) -> Value {
+    let Some(l) = crate::level_pass::levels(file, rate, source) else {
         return Value::Null;
     };
     json!({
@@ -69,8 +71,8 @@ fn levels(file: u64, rate: u32) -> Value {
     })
 }
 
-fn waves(file: u64, rate: u32) -> Value {
-    let Some(w) = crate::level_pass::waves(file, rate) else {
+fn waves(file: u64, rate: u32, source: &Source) -> Value {
+    let Some(w) = crate::level_pass::waves(file, rate, source) else {
         return Value::Null;
     };
     json!({
@@ -81,8 +83,8 @@ fn waves(file: u64, rate: u32) -> Value {
     })
 }
 
-fn columns(file: u64, rate: u32) -> Value {
-    crate::level_pass::with_overview_columns(file, rate, |view, c| {
+fn columns(file: u64, rate: u32, source: &Source) -> Value {
+    crate::level_pass::with_overview_columns(file, rate, source, |view, c| {
         json!({
             "view": format!("{view:?}"),
             "columns": c.cols(),
@@ -95,7 +97,7 @@ fn columns(file: u64, rate: u32) -> Value {
 
 fn results(state: AppState) -> Option<Value> {
     let index = state.library.current_index().get()?;
-    let (file, rate, image, peak, float_file) = state.library.files().with(|files| {
+    let (file, rate, source, image, peak, float_file) = state.library.files().with(|files| {
         let f = files.get(index)?;
         let image = f.overview_image.as_ref().map(|i| {
             let mut h = Hash::new();
@@ -105,6 +107,7 @@ fn results(state: AppState) -> Option<Value> {
         Some((
             f.id,
             f.audio.sample_rate,
+            f.audio.source.clone(),
             image,
             f.cached_full_peak_db,
             crate::low_gain_scan::applies(f),
@@ -128,9 +131,9 @@ fn results(state: AppState) -> Option<Value> {
         "rate": rate,
         "fullPeakDb": peak,
         "floatFile": float_file,
-        "levels": levels(file, rate),
-        "waves": waves(file, rate),
-        "columns": columns(file, rate),
+        "levels": levels(file, rate, &source),
+        "waves": waves(file, rate, &source),
+        "columns": columns(file, rate, &source),
         "overviewImage": image,
         "lowGain": low_gain.map(|each| {
             json!({

@@ -174,7 +174,7 @@ pub fn install(state: AppState) {
                     m.remove(&id);
                 });
             }
-            crate::level_pass::show_view(state, id, rate, view);
+            crate::level_pass::show_view(state, id, view);
             spawn_local(make_pictures(state, id, rate, view));
         }
     });
@@ -283,7 +283,7 @@ pub fn whole_file_peak_db(state: &AppState, file: &LoadedFile) -> Option<f64> {
         .audio
         .source
         .shown_view(state.viewmode.channel_view().get());
-    crate::level_pass::levels(file.id, file.audio.sample_rate)
+    crate::level_pass::levels(file.id, file.audio.sample_rate, &file.audio.source)
         .filter(|l| l.whole_file())
         .and_then(|l| l.played_peak(view))
         .and_then(peak_db)

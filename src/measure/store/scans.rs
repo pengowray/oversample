@@ -35,7 +35,7 @@ impl<S: Scan> Looked<S> {
 }
 
 /// Called with the share of the work that is done, 0 to 1.
-pub type Progress = Rc<dyn Fn(f64)>;
+pub(in crate::measure) type Progress = Rc<dyn Fn(f64)>;
 
 /// One scan of one sound.
 struct Kept<S: Scan> {
@@ -187,6 +187,11 @@ pub(in crate::measure) fn look_untracked<S: Scan>(
         };
         (looked, shelf.changed.clone())
     })
+}
+
+/// A result has changed without a scan: readers look again.
+pub fn result_changed<S: Scan>() {
+    change::<S, _>(|store, shelf| ((), Some(shelf(store).changed.clone())));
 }
 
 /// How far the scan is. Tracked.

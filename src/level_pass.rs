@@ -1,12 +1,15 @@
 //! The levels of each open file, measured over the whole file: every channel
-//! and the mono mix. The app reads each file once, a piece at a time, from
-//! when it is opened, and keeps the figures for this session.
+//! and the mono mix. The app reads each file once, from when it is opened, and
+//! keeps the figures until it is closed.
 //!
-//! - One file is read at a time; the current file goes first.
-//! - The reading goes on while audio plays. A streamed file's reading and its
-//!   playback share the file's chunk cache; playback holds the chunks it is
-//!   reading, so the reading can only make it read a chunk again.
-//! - Figures for the part read so far are published while the reading runs
+//! The reading is a scan ([`Levels`], `measure::Ask::scan_opened`):
+//! one file is read at a time, the current file first, and while audio plays
+//! too.
+//!
+//! - A streamed file's reading and its playback share the file's chunk cache;
+//!   playback holds the chunks it is reading, so the reading can only make it
+//!   read a chunk again.
+//! - Figures for the part read so far are there while the reading runs
 //!   ([`levels`]). Only the display uses them.
 //! - When the whole file has been read, the mono mix's peak becomes the
 //!   file's `cached_full_peak_db`: the peak that Full-wave auto gain uses and
@@ -25,12 +28,11 @@
 //!   of the channel menu, so another choice needs no new reading: its peak
 //!   ([`FileLevels::played_peak`]), its envelope and its Spectrogram overview
 //!   ([`show_view`] changes which one is drawn).
-//!
-//! Replaces a peak scan that used `read_region`, which reads silence for the
-//! chunks of a streamed file that are not loaded, so long streamed files got
-//! the peak of their first 30 s or so.
 
 use crate::canvas::display_dc::DcTarget;
+use crate::measure::{self, Ask, Going};
+use crate::pip::focus::{SoundId, SoundKey};
+use crate::region::Sound;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::types::PreviewImage;
@@ -40,18 +42,14 @@ use oversample_core::audio::channel_layout::choices;
 use oversample_core::audio::source::{view_read, AudioSource, ChannelView, ViewRead};
 use oversample_core::dsp::level_stats::{LevelAccumulator, LevelStats};
 use oversample_core::dsp::overview_spectrogram::{
-    image_columns_done, overview_image, overview_image_or_black, OverviewColumns,
+    image_columns_done, overview_column_count, overview_image, overview_image_or_black,
+    OverviewColumns,
 };
 use oversample_core::dsp::wave_envelope::{WaveEnvelope, OVERVIEW_BUCKETS};
-use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use oversample_core::measure::{Block, Next, Pace, Reading, Scan};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-
-/// Frames read per piece.
-const PIECE: u64 = 1 << 19;
-/// Shortest time between published figures, in ms.
-const PUBLISH_MS: f64 = 500.0;
 
 /// The figures for one file at one sample rate.
 #[derive(Clone, Debug)]
@@ -72,9 +70,6 @@ pub struct FileLevels {
     pub missing: u64,
     /// The reading has reached the end of the file.
     pub done: bool,
-    /// The file's length was estimated (some compressed files), so "the end"
-    /// may not be the end.
-    pub length_estimated: bool,
     /// Milliseconds from the start of the reading to these figures.
     pub elapsed_ms: f64,
 }
@@ -82,7 +77,7 @@ pub struct FileLevels {
 impl FileLevels {
     /// Every frame of the file was read.
     pub fn whole_file(&self) -> bool {
-        self.done && self.missing == 0 && !self.length_estimated
+        self.done && self.missing == 0
     }
 
     /// The highest sample value that playing `view` of a file with more than
@@ -206,13 +201,11 @@ struct SpectOverview {
     /// The file's bit depth, which sets the image's darkest level.
     bits_per_sample: u16,
     is_float: bool,
-    /// The display DC offset has been looked up and given to `columns`.
-    dc_known: bool,
     /// The image of the columns computed when the figures were last
     /// published, and how many of its pixel columns show them. `None` while
     /// those columns are all silent.
     image: Option<(PreviewImage, u32)>,
-    /// Every column has been computed and the image given to the file.
+    /// Every column has been computed, and `image` shows them.
     finished: bool,
 }
 
@@ -265,118 +258,288 @@ fn overview_views(source: &dyn AudioSource) -> Vec<ChannelView> {
     views
 }
 
-type Key = (u64, u32);
-
-struct Job {
-    key: Key,
+/// Reads a file for its levels, and a streamed one for its overviews.
+struct Levels {
     source: Arc<dyn AudioSource>,
-    channels: u32,
     total: u64,
+    /// Frames read, or found to be unreadable.
     at: u64,
+    /// Empty for a mono file.
     per_channel: Vec<LevelAccumulator>,
     mono: LevelAccumulator,
     /// The choices heard in stereo of a file with more than 2 channels, and
     /// the highest sample value of each so far.
     stereo: Vec<(StereoChannels, f32)>,
-    last_publish: f64,
-    /// When the first piece was read (`Date.now()` ms).
+    /// When the first block was read (ms).
     started: Option<f64>,
-    /// Longest time, in ms, spent measuring one piece after reading it and
-    /// publishing the figures, without giving the browser a turn.
-    longest_block_ms: f64,
-    /// Pieces read while audio was playing.
-    pieces_while_playing: u32,
     /// Filled for streamed files only.
     waves: Option<FileWaves>,
-    /// For streamed files only; shared with [`SPECTS`].
+    /// For streamed files only; shared with what the readers get.
     spect: Option<Rc<RefCell<SpectOverview>>>,
     /// The file whose display DC offset is subtracted from the samples of
     /// its Spectrogram overview.
     dc_target: DcTarget,
 }
 
-impl Job {
-    fn views(&self) -> Vec<ChannelView> {
-        if self.channels <= 1 {
-            vec![ChannelView::MonoMix]
-        } else {
-            (0..self.channels)
-                .map(ChannelView::Channel)
-                .chain([ChannelView::MonoMix])
-                .collect()
+/// What the reading of a file gives.
+struct LevelsOut {
+    levels: Rc<FileLevels>,
+    waves: Option<Rc<FileWaves>>,
+    /// Stays after the reading, so that another view can be shown
+    /// ([`show_view`]) and the finished image given to the file again
+    /// ([`takes_overview`]).
+    spect: Option<Rc<RefCell<SpectOverview>>>,
+}
+
+/// How a streamed file's samples are drawn in its Spectrogram overview.
+struct Drawn {
+    /// The view the display shows, as `shown_view` gives it.
+    shown: ChannelView,
+    bits_per_sample: u16,
+    is_float: bool,
+}
+
+impl Levels {
+    fn new(source: Arc<dyn AudioSource>, rate: u32, dc_target: DcTarget, drawn: Drawn) -> Self {
+        let total = source.total_samples();
+        let channels = source.channel_count();
+        let streamed = !source.is_fully_loaded();
+        // The DC offset is looked up before the first block.
+        let spect = streamed
+            .then(|| OverviewColumns::new(total, rate, 0.0))
+            .flatten()
+            .map(|columns| {
+                let views: Vec<_> = overview_views(source.as_ref())
+                    .into_iter()
+                    .map(|view| (view, columns.clone()))
+                    .collect();
+                Rc::new(RefCell::new(SpectOverview {
+                    // Files with 1 or 2 channels always show the mono mix.
+                    shown: (views.iter().position(|(v, _)| *v == drawn.shown)).unwrap_or(0),
+                    views,
+                    bits_per_sample: drawn.bits_per_sample,
+                    is_float: drawn.is_float,
+                    image: None,
+                    finished: false,
+                }))
+            });
+        let stereo = StereoChannels::all(source.as_ref());
+        let accumulators = if channels > 1 { channels } else { 0 };
+        Self {
+            total,
+            at: 0,
+            per_channel: (0..accumulators).map(|_| LevelAccumulator::new()).collect(),
+            mono: LevelAccumulator::new(),
+            started: None,
+            waves: streamed.then(|| FileWaves::new(total, channels, &stereo)),
+            stereo: stereo.into_iter().map(|s| (s, 0.0)).collect(),
+            spect,
+            dc_target,
+            source,
         }
     }
 
-    fn snapshot(&self, done: bool) -> FileLevels {
+    fn out(&self, done: bool) -> LevelsOut {
         let mono = self.mono.stats();
-        let channels = if self.channels <= 1 {
+        let channels = if self.per_channel.is_empty() {
             mono.iter().cloned().collect()
         } else {
             self.per_channel.iter().filter_map(|a| a.stats()).collect()
         };
-        FileLevels {
-            channels,
-            mono,
-            stereo_peaks: self
-                .stereo
-                .iter()
-                .map(|(s, peak)| (s.view, *peak))
-                .collect(),
-            frames_read: self.at,
-            total: self.total,
-            missing: self.mono.missing(),
-            done,
-            length_estimated: self.source.length_is_estimated(),
-            elapsed_ms: self
-                .started
-                .map_or(0.0, |started| js_sys::Date::now() - started),
+        LevelsOut {
+            levels: Rc::new(FileLevels {
+                channels,
+                mono,
+                stereo_peaks: (self.stereo.iter())
+                    .map(|(s, peak)| (s.view, *peak))
+                    .collect(),
+                frames_read: self.at,
+                total: self.total,
+                missing: self.mono.missing(),
+                done,
+                elapsed_ms: self.started.map_or(0.0, |at| measure::now_ms() - at),
+            }),
+            waves: self.waves.clone().map(Rc::new),
+            spect: self.spect.clone(),
         }
     }
 }
 
-thread_local! {
-    static RESULTS: RefCell<HashMap<Key, Rc<FileLevels>>> = RefCell::new(HashMap::new());
-    static WAVES: RefCell<HashMap<Key, Rc<FileWaves>>> = RefCell::new(HashMap::new());
-    /// Kept after the reading ends, so the finished image can be given to
-    /// the file again ([`takes_overview`]). Dropped when the file closes, or
-    /// when its rate changes before the image is finished.
-    static SPECTS: RefCell<HashMap<Key, Rc<RefCell<SpectOverview>>>> =
-        RefCell::new(HashMap::new());
-    /// Files waiting to be read, or part-read.
-    static JOBS: RefCell<Vec<Job>> = const { RefCell::new(Vec::new()) };
-    static WORKER: Cell<bool> = const { Cell::new(false) };
-    /// The job taken out of `JOBS` while its piece is read.
-    static READING: Cell<Option<Key>> = const { Cell::new(None) };
-    /// Bumped when figures are published.
-    static VERSION: ArcRwSignal<u32> = ArcRwSignal::new(0);
+impl Scan for Levels {
+    const NAME: &'static str = "levels";
+    /// Other results can't push it out: the whole file would be read again
+    /// for its peak.
+    const STAYS: bool = true;
+    type Settings = ();
+    type Out = LevelsOut;
+
+    /// Each channel, then the mono mix.
+    async fn next(&mut self, _: &impl Pace) -> Option<Next> {
+        if self.started.is_some() {
+            return Some(Next::Done);
+        }
+        self.started = Some(measure::now_ms());
+        if let Some(spect) = &self.spect {
+            // The same offsets the main view removes. Loaders record the mono
+            // mix's offset with the file, so this reads nothing for them. The
+            // other views' offsets are measured from the part of the file held
+            // in memory.
+            let views: Vec<ChannelView> = spect.borrow().views.iter().map(|(v, _)| *v).collect();
+            for view in views {
+                let dc =
+                    crate::canvas::display_dc::offset(self.dc_target, self.source.as_ref(), view)
+                        .await
+                        .unwrap_or(0.0);
+                if let Some(columns) = spect.borrow_mut().of_view(view) {
+                    columns.set_dc(dc);
+                }
+            }
+        }
+        let views = (0..self.per_channel.len() as u32)
+            .map(ChannelView::Channel)
+            .chain([ChannelView::MonoMix])
+            .collect();
+        Some(Next::Read(Reading::whole(views, self.total)))
+    }
+
+    async fn block(&mut self, block: &Block<'_>, pace: &impl Pace) -> Option<()> {
+        let channels = self.per_channel.len();
+        let (mono, missing) = block.view(channels);
+        self.mono.push(mono);
+        self.mono.gap(missing);
+        for (c, acc) in self.per_channel.iter_mut().enumerate() {
+            let (samples, missing) = block.view(c);
+            acc.push(samples);
+            acc.gap(missing);
+        }
+        // Frames that could not be read stay empty in the envelopes.
+        if let Some(waves) = self.waves.as_mut() {
+            waves.mono.push(block.at, mono);
+            for (c, env) in waves.channels.iter_mut().enumerate() {
+                env.push(block.at, block.view(c).0);
+            }
+            if let Some(env) = waves.difference.as_mut() {
+                let (left, right) = (block.view(0).0, block.view(1).0);
+                let n = left.len().min(right.len());
+                env.push_with(block.at, n, |i| left[i] - right[i]);
+            }
+        }
+        if let Some(spect) = self.spect.as_ref() {
+            for (view, columns) in spect.borrow_mut().views.iter_mut() {
+                let (samples, missing) = match view {
+                    ChannelView::MonoMix => (mono, missing),
+                    ChannelView::Channel(c) => block.view(*c as usize),
+                    // Heard in stereo: below.
+                    _ => continue,
+                };
+                columns.push(block.at, samples);
+                columns.gap(block.at + samples.len() as u64, missing);
+            }
+        }
+        let read = block.views.map_or(&[][..], |v| &v[..channels]);
+        let have = (0..channels).map(|c| block.view(c).0.len()).min();
+        let have = have.unwrap_or(0);
+        for (i, (stereo, peak)) in self.stereo.iter_mut().enumerate() {
+            // Adding up the channels takes a few ms for each choice.
+            pace.rest().await?;
+            let [mut left, right] = match read {
+                [] => [Vec::new(), Vec::new()],
+                read => stereo.mix(read, have),
+            };
+            *peak = left.iter().chain(&right).fold(*peak, |p, s| p.max(s.abs()));
+            for (l, r) in left.iter_mut().zip(&right) {
+                *l = (*l + r) / 2.0;
+            }
+            if let Some(waves) = self.waves.as_mut() {
+                waves.stereo[i].1.push(block.at, &left);
+            }
+            if let Some(spect) = self.spect.as_ref() {
+                if let Some(columns) = spect.borrow_mut().of_view(stereo.view) {
+                    columns.push(block.at, &left);
+                    columns.gap(block.at + have as u64, (block.len - have) as u64);
+                }
+            }
+        }
+        self.at = block.at + block.len as u64;
+        Some(())
+    }
+
+    fn so_far(&mut self) -> Option<LevelsOut> {
+        if let Some(spect) = &self.spect {
+            spect.borrow_mut().publish();
+        }
+        Some(self.out(false))
+    }
+
+    fn finish(self) -> LevelsOut {
+        if let Some(spect) = &self.spect {
+            let mut spect = spect.borrow_mut();
+            for (_, columns) in spect.views.iter_mut() {
+                columns.finish();
+            }
+            spect.finished = true;
+            spect.publish();
+        }
+        self.out(true)
+    }
+
+    fn bytes(out: &LevelsOut) -> usize {
+        let of_wave = |w: &WaveEnvelope| w.bytes();
+        let waves = out.waves.as_ref().map_or(0, |w| {
+            let channels = w.channels.iter().chain(&w.difference);
+            let all = channels.chain(w.stereo.iter().map(|(_, e)| e));
+            of_wave(&w.mono) + all.map(of_wave).sum::<usize>()
+        });
+        let spect = out.spect.as_ref().map_or(0, |s| {
+            let s = s.borrow();
+            let image = s.image.as_ref().map_or(0, |(i, _)| i.pixels.len());
+            image + s.views.iter().map(|(_, c)| c.bytes()).sum::<usize>()
+        });
+        std::mem::size_of::<FileLevels>() + waves + spect
+    }
 }
 
-fn bump() {
-    VERSION.with(|v| v.update(|n| *n = n.wrapping_add(1)));
+/// Which sound is read. Every channel is, whichever the user has chosen.
+fn sound_id(file: u64, rate: u32, source: &Arc<dyn AudioSource>) -> SoundId {
+    let key = SoundKey {
+        file: Some(file),
+        session: 0,
+        rate,
+        view: ChannelView::MonoMix,
+    };
+    SoundId::new(key, Some(source))
 }
 
-/// The figures for file `file` at sample rate `rate`: the part read so far,
-/// or the whole file once `done`. Reactive.
-pub fn levels(file: u64, rate: u32) -> Option<Rc<FileLevels>> {
-    VERSION.with(|v| v.track());
-    RESULTS.with(|r| r.borrow().get(&(file, rate)).cloned())
+/// What there is now, `None` before anything has been read. Reactive.
+fn out(file: u64, rate: u32, source: &Arc<dyn AudioSource>) -> Option<Rc<LevelsOut>> {
+    let looked = measure::look::<Levels>(&sound_id(file, rate, source), &());
+    looked.out.filter(|out| out.levels.frames_read > 0)
 }
 
-/// The waveform envelopes of streamed file `file` at sample rate `rate`, as
-/// far as it has been read. Updated with [`levels`]. Reactive.
-pub fn waves(file: u64, rate: u32) -> Option<Rc<FileWaves>> {
-    VERSION.with(|v| v.track());
-    WAVES.with(|w| w.borrow().get(&(file, rate)).cloned())
+/// The figures for file `file`, whose sound is `source` at sample rate `rate`:
+/// the part read so far, or the whole file once `done`. Reactive.
+pub fn levels(file: u64, rate: u32, source: &Arc<dyn AudioSource>) -> Option<Rc<FileLevels>> {
+    out(file, rate, source).map(|out| out.levels.clone())
 }
 
-/// The Spectrogram overview of streamed file `file` at sample rate `rate` as
-/// far as it has been read: the image, and how many of its pixel columns,
-/// from the left, show the part read. The other pixel columns are empty.
-/// `None` before anything above silence has been read. Updated with
-/// [`levels`]. Reactive.
-pub fn spectrogram(file: u64, rate: u32) -> Option<(PreviewImage, u32)> {
-    VERSION.with(|v| v.track());
-    SPECTS.with(|s| s.borrow().get(&(file, rate))?.borrow().image.clone())
+/// The waveform envelopes of a streamed file, as far as it has been read.
+/// Updated with [`levels`]. Reactive.
+pub fn waves(file: u64, rate: u32, source: &Arc<dyn AudioSource>) -> Option<Rc<FileWaves>> {
+    out(file, rate, source)?.waves.clone()
+}
+
+/// The Spectrogram overview of a streamed file as far as it has been read: the
+/// image, and how many of its pixel columns, from the left, show the part
+/// read. The other pixel columns are empty. `None` before anything above
+/// silence has been read. Updated with [`levels`]. Reactive.
+pub fn spectrogram(
+    file: u64,
+    rate: u32,
+    source: &Arc<dyn AudioSource>,
+) -> Option<(PreviewImage, u32)> {
+    let out = out(file, rate, source)?;
+    let image = out.spect.as_ref()?.borrow().image.clone();
+    image
 }
 
 /// `f` of the columns of each view of [`spectrogram`]. For the end-to-end
@@ -384,13 +547,17 @@ pub fn spectrogram(file: u64, rate: u32) -> Option<(PreviewImage, u32)> {
 pub fn with_overview_columns<T>(
     file: u64,
     rate: u32,
+    source: &Arc<dyn AudioSource>,
     f: impl Fn(ChannelView, &OverviewColumns) -> T,
 ) -> Option<Vec<T>> {
-    SPECTS.with(|s| {
-        let spects = s.borrow();
-        let spect = spects.get(&(file, rate))?.borrow();
-        Some(spect.views.iter().map(|(v, c)| f(*v, c)).collect())
-    })
+    let out = out(file, rate, source)?;
+    let spect = out.spect.as_ref()?.borrow();
+    Some(spect.views.iter().map(|(v, c)| f(*v, c)).collect())
+}
+
+/// The sound of file `file` at its present rate.
+fn sound(state: AppState, file: u64) -> Option<Sound> {
+    Sound::of_file(state, file, |_| Some(ChannelView::MonoMix))
 }
 
 /// True when the reading computes the Spectrogram overview of streamed file
@@ -399,47 +566,36 @@ pub fn with_overview_columns<T>(
 /// has none. False when the reading does not cover the file, so the caller
 /// builds the overview itself.
 pub fn takes_overview(state: AppState, file: u64) -> bool {
-    let Some(idx) = state.file_idx_for_id(file) else {
+    let Some(sound) = sound(state, file).filter(|s| overview_column_count(s.total) > 0) else {
         return false;
     };
-    let Some(rate) = state
-        .library
-        .files()
-        .with_untracked(|files| files.get(idx).map(|f| f.audio.sample_rate))
-    else {
-        return false;
-    };
-    let Some(spect) = SPECTS.with(|s| s.borrow().get(&(file, rate)).cloned()) else {
-        return false;
-    };
-    if spect.borrow().finished {
-        give_overview(state, (file, rate), &spect);
+    let id = sound.id();
+    match untrack(|| measure::look::<Levels>(&id, &()).finished()) {
+        Some(out) => {
+            give_overview(state, &sound, &out);
+            out.spect.is_some()
+        }
+        None => untrack(|| measure::going::<Levels>(&id, &())) != Going::No,
     }
-    true
 }
 
-/// Makes the finished Spectrogram overview, once every column has been
-/// computed, and gives it to the file if it is still open at the same sample
-/// rate.
-fn give_overview(state: AppState, (id, rate): Key, spect: &RefCell<SpectOverview>) {
-    if !spect.borrow().finished {
-        let mut spect = spect.borrow_mut();
-        spect.finished = true;
-        spect.publish();
-    }
+/// Gives the finished Spectrogram overview to the file, if it is still open at
+/// the same sample rate.
+fn give_overview(state: AppState, sound: &Sound, out: &LevelsOut) {
+    let (Some(spect), Some(id)) = (&out.spect, sound.key.file) else {
+        return;
+    };
     let Some(idx) = state.file_idx_for_id(id) else {
         return;
     };
-    let image = spect.borrow().image.clone();
-    let Some((image, _)) = image else {
+    let Some((image, _)) = spect.borrow().image.clone() else {
         log::info!("level pass: file {id} is silent, no Spectrogram overview");
         return;
     };
-    let cols = spect.borrow().columns().cols();
     let mut given = false;
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
-            if f.audio.sample_rate == rate {
+            if f.audio.sample_rate == sound.key.rate {
                 f.overview_image = Some(image);
                 given = true;
             }
@@ -450,19 +606,25 @@ fn give_overview(state: AppState, (id, rate): Key, spect: &RefCell<SpectOverview
             .viewmode
             .tile_ready_signal()
             .update(|n| *n = n.wrapping_add(1));
-        log::info!("level pass: file {id} Spectrogram overview complete ({cols} columns)");
     }
 }
 
 /// Show `view` in the Spectrogram overview of streamed file `file`, a file
 /// with more than 2 channels. `view` is as `shown_view` gives it. The columns
-/// computed so far are drawn at once.
-pub fn show_view(state: AppState, file: u64, rate: u32, view: ChannelView) {
-    let Some(spect) = SPECTS.with(|s| s.borrow().get(&(file, rate)).cloned()) else {
+/// computed so far are drawn at once. Before the reading begins there is
+/// nothing to do: it takes the view shown then.
+pub fn show_view(state: AppState, file: u64, view: ChannelView) {
+    let Some(sound) = sound(state, file) else {
         return;
     };
-    let finished = {
-        let mut spect = spect.borrow_mut();
+    let looked = untrack(|| measure::look::<Levels>(&sound.id(), &()));
+    let Some(out) = looked.out else {
+        return;
+    };
+    {
+        let Some(mut spect) = out.spect.as_ref().map(|s| s.borrow_mut()) else {
+            return;
+        };
         let Some(shown) = spect.views.iter().position(|(v, _)| *v == view) else {
             return;
         };
@@ -471,12 +633,11 @@ pub fn show_view(state: AppState, file: u64, rate: u32, view: ChannelView) {
         }
         spect.shown = shown;
         spect.publish();
-        spect.finished
-    };
-    if finished {
-        give_overview(state, (file, rate), &spect);
     }
-    bump();
+    if looked.finished {
+        give_overview(state, &sound, &out);
+    }
+    measure::result_changed::<Levels>();
 }
 
 /// Queue the file with id `file` to be read, unless it has been read or is
@@ -487,84 +648,46 @@ pub fn ensure(state: AppState, file: u64) {
     let found = state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file).map(|f| {
             (
-                f.audio.source.clone(),
-                f.audio.sample_rate,
-                f.audio.channels,
                 f.audio.metadata.zc_data.is_some() || being_made || f.status.is_mic_only(),
                 DcTarget::of(f),
                 (f.audio.metadata.bits_per_sample, f.audio.metadata.is_float),
             )
         })
     });
-    let Some((source, rate, channels, skip, dc_target, (bits_per_sample, is_float))) = found else {
+    let Some((skip, dc_target, (bits_per_sample, is_float))) = found else {
         return;
     };
-    let total = source.total_samples();
     // Zero-crossing files have no waveform to measure, and a recording still
     // being made has no end yet.
-    if skip || total == 0 {
+    let Some(sound) = sound(state, file).filter(|s| !skip && s.total > 0) else {
+        return;
+    };
+    let id = sound.id();
+    let there = untrack(|| {
+        measure::look::<Levels>(&id, &()).finished
+            || measure::going::<Levels>(&id, &()) != Going::No
+    });
+    if there {
         return;
     }
-    let key = (file, rate);
-    if RESULTS.with(|r| {
-        r.borrow()
-            .get(&key)
-            .is_some_and(|l| l.done && l.total == total)
-    }) || READING.with(|r| r.get()) == Some(key)
-        || JOBS.with(|j| j.borrow().iter().any(|job| job.key == key))
-    {
-        return;
-    }
-    let streamed = !source.is_fully_loaded();
-    // The DC offset is looked up before the first piece is measured.
-    let spect = streamed
-        .then(|| OverviewColumns::new(total, rate, 0.0))
-        .flatten()
-        .map(|columns| {
-            let views: Vec<_> = overview_views(source.as_ref())
-                .into_iter()
-                .map(|view| (view, columns.clone()))
-                .collect();
+    let ask = Ask::new(sound.clone(), (), |_| ());
+    spawn_local(async move {
+        let new = || {
+            let source = sound.source.clone().expect("a file has a source");
             let shown = source.shown_view(state.viewmode.channel_view().get_untracked());
-            Rc::new(RefCell::new(SpectOverview {
-                // Files with 1 or 2 channels always show the mono mix.
-                shown: views.iter().position(|(v, _)| *v == shown).unwrap_or(0),
-                views,
+            let drawn = Drawn {
+                shown,
                 bits_per_sample,
                 is_float,
-                dc_known: false,
-                image: None,
-                finished: false,
-            }))
-        });
-    if let Some(spect) = spect.as_ref() {
-        SPECTS.with(|s| s.borrow_mut().insert(key, spect.clone()));
-    }
-    let stereo = StereoChannels::all(source.as_ref());
-    JOBS.with(|j| {
-        j.borrow_mut().push(Job {
-            key,
-            channels,
-            total,
-            at: 0,
-            per_channel: (0..channels.max(1))
-                .map(|_| LevelAccumulator::new())
-                .collect(),
-            mono: LevelAccumulator::new(),
-            last_publish: 0.0,
-            started: None,
-            longest_block_ms: 0.0,
-            pieces_while_playing: 0,
-            waves: streamed.then(|| FileWaves::new(total, channels, &stereo)),
-            stereo: stereo.into_iter().map(|s| (s, 0.0)).collect(),
-            spect,
-            dc_target,
-            source,
-        })
+            };
+            Levels::new(source, sound.key.rate, dc_target, drawn)
+        };
+        // In the store before `finish`, which can make the gain be read again.
+        if let Some(out) = ask.scan_opened(state, new).await {
+            finish(state, (file, sound.key.rate), &out.levels);
+            give_overview(state, &sound, &out);
+        }
     });
-    if !WORKER.with(|w| w.replace(true)) {
-        spawn_local(work(state));
-    }
 }
 
 /// Start reading the file at list position `file_index` when it is opened.
@@ -588,233 +711,16 @@ pub fn start(state: AppState, file_index: usize) {
     ensure(state, id);
 }
 
-/// The key of the file the worker should read next: the current file if it
-/// is waiting, otherwise the one queued first. Drops jobs for files that were
-/// closed or whose sample rate changed.
-fn next_job(state: AppState) -> Option<Key> {
-    let open: HashMap<u64, u32> = state
-        .library
-        .files()
-        .with_untracked(|files| files.iter().map(|f| (f.id, f.audio.sample_rate)).collect());
-    let current = state.current_file_id();
-    // A finished overview at another rate is kept, for when the file's rate
-    // is changed back.
-    SPECTS.with(|s| {
-        s.borrow_mut().retain(|key, spect| {
-            open.get(&key.0)
-                .is_some_and(|rate| *rate == key.1 || spect.borrow().finished)
-        })
-    });
-    JOBS.with(|j| {
-        let mut jobs = j.borrow_mut();
-        jobs.retain(|job| open.get(&job.key.0) == Some(&job.key.1));
-        jobs.iter()
-            .find(|job| Some(job.key.0) == current)
-            .or_else(|| jobs.first())
-            .map(|job| job.key)
-    })
-}
-
-async fn work(state: AppState) {
-    loop {
-        crate::web_util::yield_now().await;
-        let Some(key) = next_job(state) else {
-            WORKER.with(|w| w.set(false));
-            return;
-        };
-        // Take the job out while its piece is read, so `ensure` and
-        // `next_job` can run meanwhile.
-        let Some(mut job) = JOBS.with(|j| {
-            let mut jobs = j.borrow_mut();
-            let at = jobs.iter().position(|job| job.key == key)?;
-            Some(jobs.remove(at))
-        }) else {
-            continue;
-        };
-        READING.with(|r| r.set(Some(key)));
-        job.started.get_or_insert_with(js_sys::Date::now);
-        if let Some(spect) = job.spect.clone() {
-            if !spect.borrow().dc_known {
-                // The same offsets the main view removes. Loaders record the
-                // mono mix's offset with the file, so this reads nothing for
-                // them. The other views' offsets are measured from the part
-                // of the file held in memory.
-                let views: Vec<ChannelView> =
-                    spect.borrow().views.iter().map(|(v, _)| *v).collect();
-                for view in views {
-                    let dc =
-                        crate::canvas::display_dc::offset(job.dc_target, job.source.as_ref(), view)
-                            .await
-                            .unwrap_or(0.0);
-                    if let Some(columns) = spect.borrow_mut().of_view(view) {
-                        columns.set_dc(dc);
-                    }
-                }
-                spect.borrow_mut().dc_known = true;
-            }
-        }
-        if state.playback.is_playing().get_untracked() {
-            job.pieces_while_playing += 1;
-        }
-        // An MP3 or Ogg file's length is an estimate until its end has been
-        // decoded, and is corrected then.
-        job.total = job.source.total_samples().max(1);
-        let len = PIECE.min(job.total.saturating_sub(job.at)) as usize;
-        let views = job.views();
-        let read = crate::audio::streaming_source::read_views_ready(
-            job.source.as_ref(),
-            &views,
-            job.at,
-            len,
-        )
-        .await
-        .views;
-        let mut block_start = js_sys::Date::now();
-        // Decoding the last piece of an MP3 or Ogg file can find its end
-        // before the estimated length: the frames after the end do not count
-        // as missing.
-        job.total = job.source.total_samples().max(1);
-        let len = len.min(job.total.saturating_sub(job.at) as usize);
-        match read {
-            Some(read) => {
-                let (mono, channels) = read.split_last().expect("at least one view");
-                let mono = &mono[..mono.len().min(len)];
-                job.mono.push(mono);
-                job.mono.gap((len - mono.len()) as u64);
-                if job.channels > 1 {
-                    for (acc, samples) in job.per_channel.iter_mut().zip(channels) {
-                        let samples = &samples[..samples.len().min(len)];
-                        acc.push(samples);
-                        acc.gap((len - samples.len()) as u64);
-                    }
-                }
-                if let Some(waves) = job.waves.as_mut() {
-                    waves.mono.push(job.at, mono);
-                    for (env, samples) in waves.channels.iter_mut().zip(channels) {
-                        env.push(job.at, &samples[..samples.len().min(len)]);
-                    }
-                    if let (Some(env), [left, right, ..]) = (waves.difference.as_mut(), channels) {
-                        let n = left.len().min(right.len()).min(len);
-                        env.push_with(job.at, n, |i| left[i] - right[i]);
-                    }
-                }
-                if let Some(spect) = job.spect.as_ref() {
-                    let mut spect = spect.borrow_mut();
-                    for (view, columns) in spect.views.iter_mut() {
-                        let samples = match view {
-                            ChannelView::MonoMix => mono,
-                            ChannelView::Channel(c) => {
-                                let samples = &channels[*c as usize];
-                                &samples[..samples.len().min(len)]
-                            }
-                            // Heard in stereo: below.
-                            _ => continue,
-                        };
-                        columns.push(job.at, samples);
-                        let end = job.at + samples.len() as u64;
-                        columns.gap(end, (len - samples.len()) as u64);
-                    }
-                }
-                let have = channels.iter().map(Vec::len).min().unwrap_or(0).min(len);
-                for (i, (stereo, peak)) in job.stereo.iter_mut().enumerate() {
-                    // Adding up the channels takes a few ms for each choice.
-                    let now = js_sys::Date::now();
-                    job.longest_block_ms = job.longest_block_ms.max(now - block_start);
-                    crate::web_util::yield_now().await;
-                    block_start = js_sys::Date::now();
-                    let [mut left, right] = stereo.mix(channels, have);
-                    *peak = left.iter().chain(&right).fold(*peak, |p, s| p.max(s.abs()));
-                    for (l, r) in left.iter_mut().zip(&right) {
-                        *l = (*l + r) / 2.0;
-                    }
-                    if let Some(waves) = job.waves.as_mut() {
-                        waves.stereo[i].1.push(job.at, &left);
-                    }
-                    if let Some(spect) = job.spect.as_ref() {
-                        if let Some(columns) = spect.borrow_mut().of_view(stereo.view) {
-                            columns.push(job.at, &left);
-                            columns.gap(job.at + have as u64, (len - have) as u64);
-                        }
-                    }
-                }
-            }
-            None => {
-                job.mono.gap(len as u64);
-                for acc in &mut job.per_channel {
-                    acc.gap(len as u64);
-                }
-                if let Some(spect) = job.spect.as_ref() {
-                    for (_, columns) in spect.borrow_mut().views.iter_mut() {
-                        columns.gap(job.at, len as u64);
-                    }
-                }
-            }
-        }
-        job.at += len as u64;
-
-        let done = job.at >= job.total;
-        if let Some(spect) = job.spect.as_ref() {
-            if done {
-                // If the file turned out shorter than when its columns were
-                // planned, the columns past its end are drawn as silence.
-                for (_, columns) in spect.borrow_mut().views.iter_mut() {
-                    columns.finish();
-                }
-            }
-            let complete = {
-                let s = spect.borrow();
-                s.views.iter().all(|(_, c)| c.is_complete()) && !s.finished
-            };
-            if complete {
-                give_overview(state, job.key, spect);
-            }
-        }
-        let now = js_sys::Date::now();
-        if done || now - job.last_publish >= PUBLISH_MS {
-            job.last_publish = now;
-            let levels = Rc::new(job.snapshot(done));
-            // Stored before `finish`, which can make the gain be read again.
-            RESULTS.with(|r| r.borrow_mut().insert(job.key, levels.clone()));
-            if done {
-                log::info!(
-                    "level pass: file {} read in {:.0} ms, {} of its pieces while playing, longest piece {:.1} ms",
-                    job.key.0,
-                    levels.elapsed_ms,
-                    job.pieces_while_playing,
-                    job.longest_block_ms,
-                );
-                finish(state, job.key, &levels);
-            }
-            if let Some(waves) = job.waves.as_ref() {
-                WAVES.with(|w| w.borrow_mut().insert(job.key, Rc::new(waves.clone())));
-            }
-            if let Some(spect) = job.spect.as_ref() {
-                let mut spect = spect.borrow_mut();
-                if !spect.finished {
-                    spect.publish();
-                }
-            }
-            bump();
-        }
-        job.longest_block_ms = job.longest_block_ms.max(js_sys::Date::now() - block_start);
-        if !done {
-            JOBS.with(|j| j.borrow_mut().insert(0, job));
-        }
-        READING.with(|r| r.set(None));
-    }
-}
-
 /// Sets the file's whole-file peak from the mono mix once every frame has
 /// been read, replacing any earlier value (including one restored from a
 /// saved annotation file), and saves it with the file's annotations when it
 /// changed.
-fn finish(state: AppState, (id, rate): Key, levels: &FileLevels) {
+fn finish(state: AppState, (id, rate): (u64, u32), levels: &FileLevels) {
     if !levels.whole_file() {
         log::info!(
-            "level pass: file {id} not read in full ({} of {} frames missing{}), whole-file peak not set",
+            "level pass: file {id} not read in full ({} of {} frames missing), whole-file peak not set",
             levels.missing,
             levels.total,
-            if levels.length_estimated { ", length estimated" } else { "" },
         );
         return;
     }
@@ -850,5 +756,132 @@ fn finish(state: AppState, (id, rate): Key, levels: &FileLevels) {
     }
     if crate::opfs::saved_full_peak_differs(state, idx, peak_db) {
         crate::opfs::save_annotations(state, idx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oversample_core::audio::channel_layout::ChannelLayout;
+    use oversample_core::audio::source::MultichannelSource;
+    use oversample_core::measure::testing::scan_in_blocks;
+
+    /// As long as three windows of the Spectrogram overview and a bit.
+    const FRAMES: usize = 9_001;
+
+    /// A file that is not held in memory.
+    struct Streamed(MultichannelSource);
+
+    impl AudioSource for Streamed {
+        fn total_samples(&self) -> u64 {
+            self.0.total_samples()
+        }
+        fn sample_rate(&self) -> u32 {
+            self.0.sample_rate()
+        }
+        fn channel_count(&self) -> u32 {
+            self.0.channel_count()
+        }
+        fn channel_layout(&self) -> Option<ChannelLayout> {
+            self.0.channel_layout()
+        }
+        fn read_samples(&self, view: ChannelView, start: u64, buf: &mut [f32]) -> usize {
+            self.0.read_samples(view, start, buf)
+        }
+        fn is_fully_loaded(&self) -> bool {
+            false
+        }
+        fn as_contiguous(&self) -> Option<&[f32]> {
+            None
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+    }
+
+    fn file(channels: u32) -> Arc<dyn AudioSource> {
+        let mut x = 0x2545_f491_u32;
+        let raw: Vec<f32> = (0..FRAMES * channels as usize)
+            .map(|i| {
+                x ^= x << 13;
+                x ^= x >> 17;
+                x ^= x << 5;
+                (x as f32 / u32::MAX as f32 - 0.5) * (i % 977) as f32 / 977.0 + 0.01
+            })
+            .collect();
+        let mono = raw
+            .chunks(channels as usize)
+            .map(|f| f.iter().sum::<f32>() / channels as f32)
+            .collect();
+        let (mono, raw) = (Arc::new(mono), Arc::new(raw));
+        Arc::new(Streamed(MultichannelSource::new(
+            mono, raw, 48_000, channels, None,
+        )))
+    }
+
+    /// All that a reading in blocks of `len` frames gives, with every digit.
+    fn read(source: &Arc<dyn AudioSource>, len: usize, missing: &[(u64, u64)]) -> String {
+        let target = DcTarget::as_it_is();
+        let drawn = Drawn {
+            shown: ChannelView::MonoMix,
+            bits_per_sample: 16,
+            is_float: false,
+        };
+        let scan = Levels::new(source.clone(), 48_000, target, drawn);
+        let view = |view| source.read_region(view, 0, FRAMES);
+        let out = scan_in_blocks(scan, view, len, missing);
+        assert!(out.levels.done && Levels::bytes(&out) > 1000);
+        let levels = FileLevels {
+            elapsed_ms: 0.0,
+            ..(*out.levels).clone()
+        };
+        let spect = out.spect.as_ref().unwrap().borrow();
+        let columns: Vec<_> = spect.views.iter().map(|(v, c)| (v, c.mags())).collect();
+        assert!(spect.finished && spect.views.iter().all(|(_, c)| c.is_complete()));
+        format!("{levels:?} {:?} {columns:?}", out.waves)
+    }
+
+    #[test]
+    fn the_figures_do_not_depend_on_the_blocks_to_the_last_bit() {
+        for channels in [1, 2, 5] {
+            let source = file(channels);
+            let whole = read(&source, 1 << 19, &[]);
+            for len in [1, 777, 4096] {
+                let same = read(&source, len, &[]) == whole;
+                assert!(same, "{channels} channels, blocks of {len}");
+            }
+            // With frames that could not be read.
+            let lost = [(4096, 5120)];
+            let gap = read(&source, 1024, &lost);
+            assert!(gap.contains("missing: 1024") && gap != whole);
+            for len in [1, 512] {
+                let same = read(&source, len, &lost) == gap;
+                assert!(same, "{channels} channels, blocks of {len}, some lost");
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_in_memory_gets_its_levels_only() {
+        let samples = Arc::new(vec![0.5, -0.25, 0.125, 0.0]);
+        let source: Arc<dyn AudioSource> =
+            Arc::new(oversample_core::audio::source::InMemorySource {
+                samples,
+                raw_samples: None,
+                sample_rate: 48_000,
+                channels: 1,
+            });
+        let target = DcTarget::as_it_is();
+        let drawn = Drawn {
+            shown: ChannelView::MonoMix,
+            bits_per_sample: 16,
+            is_float: false,
+        };
+        let scan = Levels::new(source.clone(), 48_000, target, drawn);
+        let out = scan_in_blocks(scan, |v| source.read_region(v, 0, 4), 3, &[]);
+        assert!(out.waves.is_none() && out.spect.is_none());
+        assert!(out.levels.whole_file());
+        assert_eq!(out.levels.channels.len(), 1);
+        assert_eq!(out.levels.played_peak(ChannelView::MonoMix), Some(0.5));
     }
 }

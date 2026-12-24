@@ -1,9 +1,13 @@
 //! The time, and the waits between two slices of work.
 
 #[cfg(not(test))]
-pub(super) use crate::canvas::tile_work::{next_other_slice, next_scan_slice, now_ms};
+pub(crate) use crate::canvas::tile_work::now_ms;
+#[cfg(not(test))]
+pub(super) use crate::canvas::tile_work::{next_other_slice, next_scan_slice};
 #[cfg(test)]
-pub(super) use without_browser::{next_other_slice, next_scan_slice, now_ms};
+pub(crate) use without_browser::now_ms;
+#[cfg(test)]
+pub(super) use without_browser::{next_other_slice, next_scan_slice};
 
 /// The unit tests run without a browser. Each look at the clock is a
 /// millisecond later, and each slice ends at the next [`Pace::rest`].

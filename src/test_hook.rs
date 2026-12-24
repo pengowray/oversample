@@ -532,16 +532,20 @@ pub fn install(state: AppState) {
         );
         // The current file's whole-file reading (`level_pass`): null before it
         // starts.
-        let current_key = state.library.current_index().get_untracked().and_then(|i| {
-            state
-                .library
-                .files()
-                .with_untracked(|files| files.get(i).map(|f| (i, f.id, f.audio.sample_rate)))
+        let current = state.library.current_index().get_untracked().and_then(|i| {
+            state.library.files().with_untracked(|files| {
+                let audio = |f: &crate::state::LoadedFile| (f.audio.sample_rate, f.audio.source.clone());
+                files.get(i).map(|f| (i, f.id, audio(f)))
+            })
+        });
+        let current_key = current.as_ref().map(|(i, id, (rate, _))| (*i, *id, *rate));
+        let levels = current.and_then(|(_, id, (rate, source))| {
+            crate::level_pass::levels(id, rate, &source)
         });
         set(
             &o,
             "levelPass",
-            match current_key.and_then(|(_, id, rate)| crate::level_pass::levels(id, rate)) {
+            match levels {
                 Some(l) => {
                     let lo = js_sys::Object::new();
                     set(&lo, "framesRead", JsValue::from_f64(l.frames_read as f64));

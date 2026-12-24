@@ -2,7 +2,7 @@
 
 use super::clock::now_ms;
 use super::queue::{self, Line, PieceKey, Priority, Slices, Urgency, ASKED, OPENED};
-use super::store::{self, Asked, Progress};
+use super::store::{self, Asked};
 use crate::audio::streaming_source::read_views_ready;
 use crate::pip::focus::SoundId;
 use crate::region::Sound;
@@ -10,8 +10,6 @@ use crate::state::AppState;
 use oversample_core::measure::{Block, Next, Scan};
 use std::rc::Rc;
 use std::thread::LocalKey;
-
-pub use store::{going, look, Going, Looked};
 
 /// Frames read at a time.
 const BLOCK: u64 = 1 << 19;
@@ -30,63 +28,82 @@ impl<S: Scan> PartialEq for Which<S> {
     }
 }
 
-/// What to scan, and for whom.
-pub struct Ask<'a, S: Scan> {
-    pub sound: &'a Sound,
-    pub settings: &'a S::Settings,
-    /// Somebody still needs the result.
-    pub wanted: &'a dyn Fn() -> bool,
-    /// Also called while another caller's task does the reading. A new one
-    /// for each ask.
-    pub progress: Progress,
+/// A wish for a scan's result. [`store::going`] tells of it from when it is made, so
+/// make it before the task that waits for it. Several wishes share one reading
+/// of the sound, which goes on while one of them is wanted.
+pub struct Ask<S: Scan> {
+    sound: Sound,
+    settings: S::Settings,
+    asked: Asked<S>,
 }
 
-/// The result of a scan that a tab or a button asks for: the one that is
-/// there, or a new one. Several callers share one reading of the sound, which
-/// goes on while one of them wants it. `None`: it is not wanted any more, or
-/// the sound was closed. `make` gives the scan, when its turn has come.
-pub async fn scan<S: Scan>(
-    state: AppState,
-    ask: Ask<'_, S>,
-    priority: Priority,
-    make: impl FnOnce() -> S,
-) -> Option<Rc<S::Out>> {
-    let open = || ask.sound.is_open(state);
-    run(&ask, &ASKED, Urgency::new(priority), &open, make).await
+impl<S: Scan> Ask<S> {
+    /// `progress` is called with the share of the work that is done, 0 to 1,
+    /// also while another task does the reading.
+    pub fn new(sound: Sound, settings: S::Settings, progress: impl Fn(f64) + 'static) -> Self {
+        let asked = Asked::new(sound.id(), settings.clone(), Rc::new(progress));
+        Self {
+            sound,
+            settings,
+            asked,
+        }
+    }
+
+    /// The result, for a tab or a button: the one that is there, or a new
+    /// one. `None`: it is not `wanted` any more, or the sound was closed.
+    /// `make` gives the scan, when its turn has come.
+    pub async fn scan(
+        self,
+        state: AppState,
+        priority: Priority,
+        wanted: &dyn Fn() -> bool,
+        make: impl FnOnce() -> S,
+    ) -> Option<Rc<S::Out>> {
+        let open = || self.sound.is_open(state);
+        let wanted = || wanted() && open();
+        run(
+            &self,
+            &ASKED,
+            Urgency::new(priority),
+            (&wanted, &open),
+            make,
+        )
+        .await
+    }
+
+    /// The same for a scan that every recording gets when it is opened. The
+    /// one on screen goes first.
+    pub async fn scan_opened(
+        self,
+        state: AppState,
+        make: impl FnOnce() -> S,
+    ) -> Option<Rc<S::Out>> {
+        let file = self.sound.key.file;
+        let urgency = Urgency::worked_out(move || match state.current_file_id() == file {
+            true => Priority::Tab,
+            false => Priority::Ahead,
+        });
+        let open = || self.sound.is_open(state);
+        run(&self, &OPENED, urgency, (&open, &open), make).await
+    }
 }
 
-/// The same for a scan that every recording gets when it is opened. The one
-/// on screen goes first.
-pub async fn scan_opened<S: Scan>(
-    state: AppState,
-    ask: Ask<'_, S>,
-    make: impl FnOnce() -> S,
-) -> Option<Rc<S::Out>> {
-    let file = ask.sound.key.file;
-    let urgency = Urgency::worked_out(move || match state.current_file_id() == file {
-        true => Priority::Tab,
-        false => Priority::Ahead,
-    });
-    let open = || ask.sound.is_open(state);
-    run(&ask, &OPENED, urgency, &open, make).await
-}
-
+/// `open`: the sound is still there. `wanted`: that, and somebody needs the
+/// result.
 async fn run<S: Scan>(
-    ask: &Ask<'_, S>,
+    ask: &Ask<S>,
     line: &'static LocalKey<Line>,
     urgency: Urgency,
-    open: &dyn Fn() -> bool,
+    (wanted, open): (&dyn Fn() -> bool, &dyn Fn() -> bool),
     make: impl FnOnce() -> S,
 ) -> Option<Rc<S::Out>> {
     let source = ask.sound.source.as_deref()?;
-    let (id, settings) = (ask.sound.id(), ask.settings);
+    let (id, settings, asked) = (ask.sound.id(), &ask.settings, &ask.asked);
     let there = || store::look_untracked::<S>(&id, settings).0.finished();
     if let Some(out) = there() {
         return Some(out);
     }
-    let asked = Asked::<S>::new(id.clone(), settings.clone(), ask.progress.clone());
-    let wanted = || (ask.wanted)() && open();
-    let slices = Slices::in_line(line, urgency, &wanted);
+    let slices = Slices::in_line(line, urgency, wanted);
     let which = Which::<S> {
         sound: id.clone(),
         settings: settings.clone(),
@@ -99,8 +116,11 @@ async fn run<S: Scan>(
     let began = now_ms();
     asked.progress(0.0);
     let mut scan = make();
+    // Readers find at once what the scan will fill.
+    if let Some(out) = scan.so_far() {
+        asked.put(Rc::new(out), false);
+    }
     let mut shown = f64::NEG_INFINITY;
-    let mut longest: f64 = 0.0;
     loop {
         slices.pause().await?;
         let next = scan.next(&slices).await?;
@@ -110,12 +130,6 @@ async fn run<S: Scan>(
         let Next::Read(reading) = next else {
             break;
         };
-        // Before the first block too, so readers find what the scan fills.
-        if shown == f64::NEG_INFINITY {
-            if let Some(out) = scan.so_far() {
-                asked.put(Rc::new(out), false);
-            }
-        }
         let samples: u64 = reading.spans.iter().map(|(from, to)| to - from).sum();
         let mut done = 0;
         for (mut at, end) in reading.spans {
@@ -136,7 +150,6 @@ async fn run<S: Scan>(
                     len,
                     views: read.views.as_deref(),
                 };
-                let block_began = now_ms();
                 scan.block(&block, &slices).await?;
                 at += len as u64;
                 done += len as u64;
@@ -149,23 +162,24 @@ async fn run<S: Scan>(
                     }
                     shown = now;
                 }
-                longest = longest.max(now_ms() - block_began);
             }
         }
     }
     let out = Rc::new(scan.finish());
     asked.put(out.clone(), true);
     log::info!(
-        "{} of file {:?} read in {:.0} ms, longest block {longest:.1} ms",
+        "{} of file {}: read in {:.0} ms, {:.0} ms of it work",
         S::NAME,
-        id.file(),
+        id.file().unwrap_or(0),
         now_ms() - began,
+        slices.worked_ms(),
     );
     Some(out)
 }
 
 #[cfg(test)]
 mod tests {
+    use super::store::{going, look, Going};
     use super::*;
     use crate::audio::source::{AudioSource, ChannelView, InMemorySource};
     use crate::pip::focus::SoundKey;
@@ -276,27 +290,24 @@ mod tests {
         (wanted, open): (&Rc<Cell<bool>>, &Rc<Cell<bool>>),
         log: &Log,
     ) -> Running {
-        let (sound, wanted, open, log) = (sound.clone(), wanted.clone(), open.clone(), log.clone());
+        let (wanted, open, log) = (wanted.clone(), open.clone(), log.clone());
         let last = Rc::new(Cell::new(0.0));
         let done = last.clone();
+        let ask = Ask::<Sum<TEST>>::new(sound.clone(), 0, move |share| last.set(share));
         Box::pin(async move {
-            let ask = Ask::<Sum<TEST>> {
-                sound: &sound,
-                settings: &0,
-                wanted: &|| wanted.get(),
-                progress: Rc::new(move |share| last.set(share)),
-            };
             let make = || {
                 log.borrow_mut().push(format!("{name} reads"));
                 Sum {
-                    total: sound.total,
+                    total: BLOCKS * BLOCK,
                     readings: 0,
                     sum: 0.0,
                     lost: 0,
                 }
             };
             let urgency = Urgency::new(priority);
-            let out = run(&ask, &ASKED, urgency, &|| open.get(), make).await;
+            let wanted: &dyn Fn() -> bool = &|| wanted.get() && open.get();
+            let out = run(&ask, &ASKED, urgency, (wanted, &|| open.get()), make).await;
+            drop(ask);
             let got = out.map_or("nothing".into(), |out| format!("{}", out.0));
             // Progress reaches those who wait for another's reading too.
             assert!(got == "nothing" || name == "c" || done.get() == 1.0);

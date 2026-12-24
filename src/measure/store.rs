@@ -3,7 +3,7 @@
 
 mod scans;
 
-pub use scans::{going, look, Going, Looked, Progress};
+pub use scans::{going, look, result_changed, Going, Looked};
 pub(super) use scans::{look_untracked, Asked};
 
 use crate::pip::focus::SoundId;

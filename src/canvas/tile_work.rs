@@ -572,11 +572,13 @@ pub(crate) async fn next_other_slice() -> f64 {
 }
 
 /// Milliseconds of work on a whole recording between two yields.
+#[cfg_attr(test, allow(dead_code))]
 const SCAN_MS: f64 = 12.0;
 
 /// Waits until a scan of a whole recording can go on, and returns how long
 /// its next slice may last (ms). It takes all the time that is left: slices
 /// of a few ms in each frame would make minutes of what takes seconds.
+#[cfg_attr(test, allow(dead_code))]
 pub(crate) async fn next_scan_slice() -> f64 {
     if moving() {
         crate::web_util::yield_now().await;

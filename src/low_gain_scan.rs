@@ -109,12 +109,8 @@ pub async fn read(
     let applies = (state.library.files())
         .with_untracked(|files| files.iter().find(|f| f.id == file).is_some_and(applies));
     let sound = sound(state, file).filter(|_| applies)?;
-    let ask = Ask {
-        sound: &sound,
-        settings: &(),
-        wanted,
-        progress: Rc::new(progress),
-    };
-    let new = || LowGainScan::new(sound.key.rate, sound.channels, sound.total);
-    measure::scan(state, ask, priority, new).await
+    let (rate, channels, total) = (sound.key.rate, sound.channels, sound.total);
+    let new = || LowGainScan::new(rate, channels, total);
+    let ask = Ask::new(sound, (), progress);
+    ask.scan(state, priority, wanted, new).await
 }
