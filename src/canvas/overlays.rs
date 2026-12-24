@@ -2788,12 +2788,7 @@ pub fn draw_tile_debug_overlay(
         return;
     };
 
-    let vis_start_lod = vis_start * ratio;
-    let vis_end_lod = vis_end * ratio;
-
-    let first_tile = (vis_start_lod / tile_cache::TILE_COLS as f64).floor() as usize;
-    let last_tile =
-        ((vis_end_lod - 0.001).max(0.0) / tile_cache::TILE_COLS as f64).floor() as usize;
+    let (first_tile, last_tile) = tile_cache::tiles_over(ideal_lod, vis_start, vis_end);
     let stats = match kind {
         DebugTileKind::Flow { .. } => {
             tile_cache::flow_debug_stats(file_idx, ideal_lod, first_tile, last_tile)

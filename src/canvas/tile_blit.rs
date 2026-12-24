@@ -45,11 +45,7 @@ impl ViewportGeometry {
             return None;
         }
 
-        let vis_start_lod = data_start * ratio;
-        let vis_end_lod = data_end * ratio;
-
-        let first_tile = (vis_start_lod / TILE_COLS as f64).floor() as usize;
-        let last_tile = ((vis_end_lod - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
+        let (first_tile, last_tile) = tile_cache::tiles_over(ideal_lod, data_start, data_end);
 
         // Keep raw values — downstream (compute_tile_blit_coords) handles
         // fc_lo < 0 or fc_hi > 1, which can happen in viewport-zoom resonator

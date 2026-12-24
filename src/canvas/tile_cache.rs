@@ -292,6 +292,17 @@ pub fn lod_ratio(lod: u8) -> f64 {
     BASELINE_HOP as f64 / LOD_CONFIGS[lod as usize].hop_size as f64
 }
 
+/// The first and the last tile of level `lod` over the baseline columns
+/// `start` to `end`, also where the file has no such tiles.
+pub fn tiles_over(lod: u8, start: f64, end: f64) -> (usize, usize) {
+    let ratio = lod_ratio(lod);
+    let cols = TILE_COLS as f64;
+    (
+        (start * ratio / cols).floor() as usize,
+        ((end * ratio - 0.001).max(0.0) / cols).floor() as usize,
+    )
+}
+
 /// Tile count at a given LOD for a file with `total_samples` audio samples:
 /// enough for every display column, one per hop up to the last sample
 /// (`fft::display_column_count`), whatever the FFT size.

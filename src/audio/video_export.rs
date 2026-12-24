@@ -1454,9 +1454,8 @@ fn encode_queue_size(encoder: &JsValue) -> u32 {
 /// passes over parts of the file that were never on screen. Gives up after
 /// 20 s and lets the frame be drawn with what there is.
 async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom: f64) {
-    use crate::canvas::tile_cache::{self, TILE_COLS};
+    use crate::canvas::tile_cache;
     let lod = tile_cache::select_lod(zoom);
-    let ratio = tile_cache::lod_ratio(lod);
     let Some((vis_start, vis_end)) = crate::canvas::tile_scheduler::visible_columns(
         scroll_col,
         r.canvas_w as f64,
@@ -1465,8 +1464,7 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
     ) else {
         return;
     };
-    let first = (vis_start * ratio / TILE_COLS as f64).floor() as usize;
-    let last = ((vis_end * ratio - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
+    let (first, last) = tile_cache::tiles_over(lod, vis_start, vis_end);
     let beside = r
         .layers
         .as_ref()
