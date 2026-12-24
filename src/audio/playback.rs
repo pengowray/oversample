@@ -2,6 +2,7 @@ use crate::after_mode::AfterMode;
 use crate::annotations::{AnnotationId, AnnotationKind, AnnotationSet, PlaySetting};
 use crate::audio::source::{AudioSource, TimelineAudioSource, TimelineClip};
 use crate::audio::streaming_playback::{self, PlaybackParams};
+use crate::live_state::EntryPart;
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, GainMode, PlaybackMode, PlayingItem, Selection};
 use crate::viewport;
@@ -293,7 +294,7 @@ impl ViewWindow {
 /// Where Play starts by its start setting (Auto, All, Here, Sel).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PlayStart {
-    /// The start of the file or timeline.
+    /// The start of the file ([`file_start`]) or timeline.
     FileStart,
     /// The "here" line.
     Here,
@@ -394,11 +395,79 @@ pub fn play_start_time(state: &AppState) -> Option<f64> {
     state.library.current_index().get_untracked()?;
     let window = ViewWindow::now(state);
     let t = match play_start(state) {
-        (PlayStart::FileStart, _) => 0.0,
+        (PlayStart::FileStart, _) => file_start(state),
         (PlayStart::Here, _) => window.here(state),
         (PlayStart::Selection, selection) => selection.map_or(0.0, |s| s.time_start),
     };
     Some(t.clamp(0.0, window.duration.max(0.0)))
+}
+
+/// Where the open file starts, in the main view's seconds: 0, but later for a
+/// recording that was started while listening and does not have its saved sound
+/// yet. The live view that it still shows begins with the sound before it.
+fn file_start(state: &AppState) -> f64 {
+    if state.timeline.active().with_untracked(Option::is_some) {
+        return 0.0;
+    }
+    state
+        .current_file_id()
+        .and_then(crate::live_times::recording_start)
+        .map_or(0.0, |start| start.max(0.0))
+}
+
+/// Where a range that is played ends.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RangeEnd {
+    /// Before the end of the sound.
+    Inside,
+    /// At the end of the sound. Playback of a stopped recording waits there
+    /// while [`awaits_saved_sound`].
+    SoundEnd,
+    /// At the end of a sound whose length is still an estimate (streaming
+    /// MP3/OGG mid-decode), where the decoder says it is.
+    Estimated,
+}
+
+impl RangeEnd {
+    /// The end of a range up to the sample `end` of `source`.
+    fn of(source: &dyn AudioSource, end: usize, has_selection: bool) -> Self {
+        if !has_selection && source.length_is_estimated() {
+            Self::Estimated
+        } else if end as u64 >= source.total_samples() {
+            Self::SoundEnd
+        } else {
+            Self::Inside
+        }
+    }
+}
+
+/// The file that plays is a stopped recording that has only the sound received
+/// by the page ([`EntryPart::Received`]), and is still to get the saved sound.
+fn awaits_saved_sound(state: &AppState) -> bool {
+    stream_file_id().is_some_and(|id| state.saved_part_untracked(id) == Some(EntryPart::Received))
+}
+
+/// Whether the file `file_id` plays, by itself and not in a timeline.
+fn plays_file(state: &AppState, file_id: u64) -> bool {
+    state.playback.is_playing().get_untracked() && stream_file_id() == Some(file_id)
+}
+
+/// Stops playback when the file `file_id` plays.
+pub(crate) fn stop_file(state: &AppState, file_id: u64) {
+    if plays_file(state, file_id) {
+        stop(state);
+    }
+}
+
+/// The recording in the entry `file_id` has just got its saved sound, and the
+/// play position has been moved to its place there. Playback that began in the
+/// received sound goes on in the saved one.
+pub(crate) fn go_on_in_saved_sound(state: &AppState, file_id: u64) {
+    if plays_file(state, file_id) {
+        // Before the new stream: the gain is not raised while a file plays.
+        whole_file_peak_changed(state, file_id);
+        replay_live(state);
+    }
 }
 
 #[cfg(test)]
@@ -522,8 +591,15 @@ pub fn replay_live(state: &AppState) {
     let start_sample = ((current_time * sr as f64) as usize).min(total);
     let end_sample = ((sel_end * sr as f64) as usize).min(total);
 
+    let range_end = RangeEnd::of(target.source.as_ref(), end_sample, selection.is_some());
     if end_sample <= start_sample {
+        if range_end == RangeEnd::SoundEnd && awaits_saved_sound(state) {
+            // Playback goes on waiting at the end of the received sound.
+            start_playhead(*state, current_time, 0.0, 1.0, range_end);
+            return;
+        }
         release_held_auto_gain(state);
+        state.playback.is_buffering().set(false);
         state.playback.is_playing().set(false);
         return;
     }
@@ -539,9 +615,6 @@ pub fn replay_live(state: &AppState) {
     let playback_speed = playback_speed(&params, sr);
     let channel_view = state.viewmode.channel_view().get_untracked();
 
-    // Play to real EOF when there's no bounded selection and the length is still
-    // an estimate (streaming MP3/OGG mid-decode) — see lows #8/#12.
-    let play_to_eof = selection.is_none() && target.source.length_is_estimated();
     note_stream_source(&target);
     note_stream_info(&params, sr, start_sample, end_sample);
     let Some(_) = streaming_playback::start_stream(
@@ -551,7 +624,7 @@ pub fn replay_live(state: &AppState) {
         start_sample,
         end_sample,
         params,
-        play_to_eof,
+        range_end == RangeEnd::Estimated,
     ) else {
         release_held_auto_gain(state);
         state.playback.is_playing().set(false);
@@ -563,7 +636,7 @@ pub fn replay_live(state: &AppState) {
         current_time,
         remaining_duration,
         playback_speed,
-        play_to_eof,
+        range_end,
     );
 }
 
@@ -631,14 +704,14 @@ pub fn schedule_replay_live(state: &AppState) {
     });
 }
 
-/// Play from the very start of the current file (ignores selection).
+/// Play from the start of the current file ([`file_start`]), whatever is selected.
 pub fn play_from_start(state: &AppState) {
     let pre = state.view.scroll_offset().get_untracked();
     stop(state);
     state.view.pre_play_scroll().set(pre);
     // Use play_from_time_inner directly to avoid double-stop (play() calls stop() again,
     // which would restore scroll_offset to pre_play_scroll, undoing our scroll_offset=0).
-    play_from_time_inner(state, 0.0, None);
+    play_from_time_inner(state, file_start(state), None);
 }
 
 /// Play from the current "here" time (play_from_here_time signal).
@@ -696,9 +769,7 @@ fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Sel
     let playback_speed = playback_speed(&params, sr);
     let channel_view = state.viewmode.channel_view().get_untracked();
 
-    // Play to real EOF when there's no bounded selection and the length is still
-    // an estimate (streaming MP3/OGG mid-decode) — see lows #8/#12.
-    let play_to_eof = selection.is_none() && target.source.length_is_estimated();
+    let range_end = RangeEnd::of(target.source.as_ref(), end_sample, selection.is_some());
     note_stream_source(&target);
     note_stream_info(&params, sr, start_sample, end_sample);
     let Some(_) = streaming_playback::start_stream(
@@ -708,7 +779,7 @@ fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Sel
         start_sample,
         end_sample,
         params,
-        play_to_eof,
+        range_end == RangeEnd::Estimated,
     ) else {
         web_sys::console::warn_1(&"Playback failed: could not start audio stream".into());
         return;
@@ -719,13 +790,7 @@ fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Sel
     state.playback.active_selection().set(selection);
     state.playback.is_playing().set(true);
     state.playback.playhead_time().set(start_secs);
-    start_playhead(
-        *state,
-        start_secs,
-        play_duration,
-        playback_speed,
-        play_to_eof,
-    );
+    start_playhead(*state, start_secs, play_duration, playback_speed, range_end);
 }
 
 /// Play `selection` (the timeline's own selection while a timeline is open),
@@ -783,9 +848,7 @@ fn start_range(
     let play_duration = (end_sample - start_sample) as f64 / sr as f64;
     let channel_view = state.viewmode.channel_view().get_untracked();
 
-    // Play to real EOF when there's no bounded selection and the length is still
-    // an estimate (streaming MP3/OGG mid-decode) — see lows #8/#12.
-    let play_to_eof = selection.is_none() && target.source.length_is_estimated();
+    let range_end = RangeEnd::of(target.source.as_ref(), end_sample, selection.is_some());
     note_stream_source(&target);
     note_stream_info(&params, sr, start_sample, end_sample);
     let Some(_) = streaming_playback::start_stream(
@@ -795,7 +858,7 @@ fn start_range(
         start_sample,
         end_sample,
         params,
-        play_to_eof,
+        range_end == RangeEnd::Estimated,
     ) else {
         return false;
     };
@@ -814,7 +877,7 @@ fn start_range(
         play_start_time,
         play_duration,
         playback_speed,
-        play_to_eof,
+        range_end,
     );
     true
 }
@@ -1013,7 +1076,13 @@ pub fn playhead_began() -> (f64, f64) {
 }
 
 /// Animate the playhead using requestAnimationFrame
-fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64, play_to_eof: bool) {
+fn start_playhead(
+    state: AppState,
+    start_time: f64,
+    duration: f64,
+    speed: f64,
+    range_end: RangeEnd,
+) {
     PLAYHEAD_BEGAN.with(|b| b.set((start_time, speed)));
     let window = web_sys::window().unwrap();
     let perf = window.performance().unwrap();
@@ -1033,6 +1102,8 @@ fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64, p
     // playhead tracks actual audio position, not wall-clock time.
     let buffering_total = Rc::new(RefCell::new(0.0_f64));
     let buffering_started_at: Rc<RefCell<Option<f64>>> = Rc::new(RefCell::new(None));
+    // The playhead is at the end of the sound that a stopped recording has so far.
+    let waits_at_end = Cell::new(false);
 
     // Underrun hysteresis: enter buffering when the scheduled-ahead budget
     // drops near empty, exit once it's comfortably refilled. Tuned against
@@ -1043,6 +1114,23 @@ fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64, p
     *cb.borrow_mut() = Some(wasm_bindgen::closure::Closure::new(move || {
         if !state.playback.is_playing().get_untracked() {
             state.playback.is_buffering().set(false);
+            return;
+        }
+        let next_frame = || {
+            let handle = web_sys::window()
+                .unwrap()
+                .request_animation_frame(
+                    cb_clone.borrow().as_ref().unwrap().as_ref().unchecked_ref(),
+                )
+                .unwrap();
+            PLAYHEAD_HANDLE.with(|h| {
+                *h.borrow_mut() = Some(handle);
+            });
+        };
+        // `go_on_in_saved_sound` starts a new playhead. When the save fails,
+        // playback ends below.
+        if waits_at_end.get() && awaits_saved_sound(&state) {
+            next_frame();
             return;
         }
         let window = web_sys::window().unwrap();
@@ -1086,7 +1174,8 @@ fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64, p
         let elapsed_real = elapsed_ms.max(0.0) / 1000.0;
         let current = start_time + elapsed_real * speed;
 
-        let reached_end = if play_to_eof {
+        let to_estimated_end = range_end == RangeEnd::Estimated;
+        let reached_end = if to_estimated_end {
             // Estimated-length stream: the true duration isn't known up front, so
             // stop when the scheduler has reached EOF and the audio has drained
             // (lows #8/#12), not at the estimate-based end_time.
@@ -1094,11 +1183,18 @@ fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64, p
         } else {
             current >= end_time
         };
+        if reached_end && range_end == RangeEnd::SoundEnd && awaits_saved_sound(&state) {
+            waits_at_end.set(true);
+            state.playback.playhead_time().set(end_time);
+            state.playback.is_buffering().set(true);
+            next_frame();
+            return;
+        }
         if reached_end {
             state
                 .playback
                 .playhead_time()
-                .set(if play_to_eof { current } else { end_time });
+                .set(if to_estimated_end { current } else { end_time });
             state.playback.is_buffering().set(false);
             if !(state.view.user_panned_during_playback().get_untracked()
                 && !is_playhead_visible(&state))
@@ -1129,13 +1225,7 @@ fn start_playhead(state: AppState, start_time: f64, duration: f64, speed: f64, p
         }
 
         state.playback.playhead_time().set(current);
-
-        let handle = window
-            .request_animation_frame(cb_clone.borrow().as_ref().unwrap().as_ref().unchecked_ref())
-            .unwrap();
-        PLAYHEAD_HANDLE.with(|h| {
-            *h.borrow_mut() = Some(handle);
-        });
+        next_frame();
     }));
 
     let handle = window
