@@ -1,0 +1,375 @@
+import { test, expect, type Page } from "@playwright/test";
+import { LEFT, RIGHT, V3_BYTES, V3_CLASSES, V3_FILE, status, storeModels, type Hook, type StoredFile } from "./fake_classifier";
+
+/**
+ * No part of a recording is read by a model twice (src/classifier/played.rs):
+ * the views of the play position show the windows of an Analyse, or the
+ * readings of an earlier play, and the results of an Analyse do not change
+ * while the recording plays. A stand-in for the worker counts what it is
+ * asked: "live" for a reading at the play position, "window" for a window of
+ * an Analyse.
+ */
+
+test.use({ viewport: { width: 1280, height: 800 } });
+
+let pageErrors: string[] = [];
+test.beforeEach(({ page }) => {
+  pageErrors = [];
+  page.on("pageerror", (e) => pageErrors.push(e.message));
+});
+test.afterEach(() => {
+  expect(pageErrors).toEqual([]);
+});
+
+const RATE = 48_000;
+/** Long enough for a padded last window at 12 s. */
+const SECS = 13.4;
+
+/** 16-bit mono: the left tone, from 4.5 s the right tone, and digital silence
+ * from 7.5 to 11 s. Both have a little noise. */
+function recording(secs = SECS): Buffer {
+  const n = Math.round(RATE * secs);
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(RATE, 24);
+  b.writeUInt32LE(RATE * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  let seed = 7;
+  for (let i = 0; i < n; i++) {
+    const t = i / RATE;
+    if (t >= 7.5 && t < 11) continue;
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const hz = t < 4.5 ? LEFT.tone : RIGHT.tone;
+    const v = 0.1 * Math.sin(2 * Math.PI * hz * t) + (seed / 0xffffffff - 0.5) * 0.002;
+    b.writeInt16LE(Math.round(v * 32767), 44 + i * 2);
+  }
+  return b;
+}
+
+const V3: StoredFile[] = [{ name: V3_FILE, bytes: V3_BYTES }];
+const V2: StoredFile[] = [
+  { name: "birdnet-v2.4-embeddings-fp32.onnx", bytes: 66_932_350 },
+  {
+    name: "birdnet-v2.4-labels.txt",
+    bytes: 259_894,
+    text: Array.from({ length: 6522 }, (_, i) => `Genus species${i}_Species ${i}`).join("\n"),
+  },
+];
+
+type Snap = { currentFile: string | null; isPlaying: boolean; playheadTime: number };
+const snap = (page: Page): Promise<Snap> =>
+  page.evaluate(() => (window as unknown as { __oversample_test: () => Snap }).__oversample_test());
+
+type RunHook = Hook & {
+  run: (choice: string) => boolean;
+  analyseRange: (choice: string, start: number, end: number) => boolean;
+};
+type Run = {
+  method: string;
+  windows: number;
+  liveWindows: number;
+  wholeFile: boolean;
+  complete: boolean;
+  sourceRate: number;
+  stepSecs: number;
+};
+
+/** The current file's results with `method`. */
+const run = async (page: Page, method = "BirdNetV3") =>
+  ((await status(page)).results as unknown as Run[]).find((r) => r.method === method);
+const runDone = (page: Page) => expect.poll(async () => (await status(page)).run, { timeout: 60_000 }).toMatch(/^Done /);
+const analyse = async (page: Page, choice: string) => {
+  await page.evaluate((c) => (window as unknown as { __oversample_classifier: RunHook }).__oversample_classifier.run(c), choice);
+  await runDone(page);
+};
+const analyseRange = async (page: Page, choice: string, start: number, end: number) => {
+  await page.evaluate(
+    ([c, a, b]) =>
+      (window as unknown as { __oversample_classifier: RunHook }).__oversample_classifier.analyseRange(
+        c as string,
+        a as number,
+        b as number,
+      ),
+    [choice, start, end],
+  );
+  await runDone(page);
+};
+
+/** Opens the recording with the stand-in worker, and gives what the worker is
+ * asked. With `analyse` false an Analyse gets no answers. */
+async function open(page: Page, files: StoredFile[], options: { analyse?: boolean; step?: string; secs?: number } = {}) {
+  const asked = await storeModels(
+    page,
+    { analyse: options.analyse ?? true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, passes: true },
+    files,
+  );
+  await page.evaluate((step) => localStorage.setItem("oversample_classifier_step", step), options.step ?? "window");
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "tones.wav", mimeType: "audio/wav", buffer: recording(options.secs) });
+  await expect.poll(async () => (await snap(page)).currentFile).toBe("tones.wav");
+  await expect(page.locator(".main-view .chart-stage > canvas").first()).toBeVisible({ timeout: 30_000 });
+  // At 1:1: a file at 48 kHz can open in another mode.
+  await page.locator('button[title^="1:1"]').first().click();
+  return asked;
+}
+
+async function openTab(page: Page, name: string) {
+  const tabs = page.locator(".sidebar-tab-dropdown").last();
+  if (!(await tabs.isVisible())) await page.locator(".toolbar-sidebar-tab-right").click();
+  if (!((await tabs.textContent()) ?? "").includes(name)) {
+    await tabs.click();
+    await page.locator(".sidebar-tab-option", { hasText: name }).dispatchEvent("mousedown");
+  }
+  await expect(tabs).toContainText(name);
+}
+
+const count = (asked: string[], what: string) => asked.filter((a) => a === what).length;
+/** The windows scored so far are `n`. The log of the last ones takes a moment. */
+const expectScored = async (page: Page, asked: string[], n: number) => {
+  await expect.poll(() => count(asked, "window")).toBeGreaterThanOrEqual(n);
+  await page.waitForTimeout(300);
+  expect(count(asked, "window")).toBe(n);
+};
+
+/** Waits until nothing more is asked of the worker for `ms`. */
+async function settled(page: Page, asked: string[], ms = 1500) {
+  for (let last = -1; last !== asked.length; ) {
+    last = asked.length;
+    await page.waitForTimeout(ms);
+  }
+}
+
+async function playToEnd(page: Page) {
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 10_000 }).toBe(true);
+  await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 40_000 }).toBe(false);
+}
+
+/** From now on, every state the page has of the element's text at `selector`
+ * ("" when it is not there): `seen` gives those since the last call. */
+async function watch(page: Page, name: string, selector: string) {
+  await page.evaluate(
+    ({ name, selector }) => {
+      const w = window as unknown as { __seen: Record<string, Set<string>> };
+      w.__seen ??= {};
+      w.__seen[name] = new Set();
+      const look = () => {
+        w.__seen[name].add((document.querySelector(selector) as HTMLElement | null)?.innerText ?? "");
+        requestAnimationFrame(look);
+      };
+      look();
+    },
+    { name, selector },
+  );
+}
+const seen = (page: Page, name: string): Promise<string[]> =>
+  page.evaluate((name) => {
+    const w = window as unknown as { __seen: Record<string, Set<string>> };
+    const out = [...w.__seen[name]];
+    w.__seen[name].clear();
+    return out;
+  }, name);
+
+const LIST = ".cd-list:not(.cd-live-rows)";
+const box = (page: Page) => page.locator('.pip-box[data-pip="map"]');
+const boxFacts = (page: Page) => box(page).locator(".pip-facts");
+async function toggleBox(page: Page) {
+  await page.locator(".overlays-btn").click();
+  await page.locator('[data-pip-row="map"] [role="switch"]').click();
+  await page.keyboard.press("Escape");
+}
+/** Clicks the overview at `t` seconds, which moves the view and the play start. */
+async function scrubTo(page: Page, t: number) {
+  const strip = page.locator(".overview-strip").first();
+  const r = (await strip.boundingBox())!;
+  await page.mouse.click(r.x + (r.width * t) / SECS, r.y + r.height / 2);
+}
+
+for (const [step, windows] of [
+  ["window", 5],
+  ["1", 12],
+  ["0.5", 22],
+] as const) {
+  test(`nothing is read again after an Analyse with step ${step}`, async ({ page }) => {
+    test.setTimeout(150_000);
+    const asked = await open(page, V3, { step });
+    await openTab(page, "Call detection");
+    await runDone(page);
+    expect(await run(page)).toMatchObject({ windows, liveWindows: 0, wholeFile: true, complete: true });
+    await expectScored(page, asked, windows);
+    await expect(page.locator(".cd-live-readout")).toContainText("Emerald-chinned Hummingbird");
+
+    await watch(page, "list", LIST);
+    await watch(page, "times", ".live-emb");
+    await playToEnd(page);
+    await page.waitForTimeout(500);
+    // The list and its "Windows" or "Time" heading stay as they were.
+    expect(await seen(page, "list")).toHaveLength(1);
+    // The readout went from window to window, with their times.
+    const times = new Set((await seen(page, "times")).flatMap((t) => t.match(/[\d.:]+ ?s to [\d.:]+ ?s/g) ?? []));
+    expect(times.size).toBeGreaterThanOrEqual(step === "window" ? 4 : 9);
+
+    for (const t of [6, 2, 9.5, 12.8, 0.4]) {
+      await scrubTo(page, t);
+      await page.waitForTimeout(700);
+    }
+    await page.keyboard.press("Space");
+    await page.waitForTimeout(1500);
+    await page.keyboard.press("Space");
+    await page.waitForTimeout(700);
+    await playToEnd(page);
+    await page.waitForTimeout(700);
+    expect(await seen(page, "list")).toHaveLength(1);
+    expect(count(asked, "live")).toBe(0);
+    await expectScored(page, asked, windows);
+    // The live readings' worker was never started: this is Analyse's.
+    expect(page.workers().filter((w) => w.url().includes("birdnet-worker"))).toHaveLength(1);
+    expect(await run(page)).toMatchObject({ windows, liveWindows: 0, complete: true });
+  });
+}
+
+test("without an Analyse, playing twice reads each part once", async ({ page }) => {
+  test.setTimeout(150_000);
+  const asked = await open(page, V3, { analyse: false });
+  await openTab(page, "Call detection");
+  await expect.poll(() => count(asked, "start")).toBe(1);
+  await page.evaluate(() => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.cancel());
+  // The paused reading.
+  await expect(page.locator(".cd-live-readout")).toContainText("Emerald-chinned Hummingbird", { timeout: 20_000 });
+  await playToEnd(page);
+  await settled(page, asked);
+  const first = count(asked, "live");
+  expect(first).toBeGreaterThan(8);
+  const kept = await run(page);
+  expect(kept!.liveWindows).toBeGreaterThan(8);
+  // The part with digital silence and the reading after the last play too.
+  await playToEnd(page);
+  await settled(page, asked);
+  expect(count(asked, "live")).toBe(first);
+  expect(await run(page)).toEqual(kept);
+});
+
+test("Analyse again with a finer step scores only the windows it does not have", async ({ page }) => {
+  test.setTimeout(90_000);
+  const asked = await open(page, V3);
+  await analyse(page, "birdnet-v3");
+  await expectScored(page, asked, 5);
+  await analyse(page, "birdnet-v3@1");
+  expect(await run(page)).toMatchObject({ windows: 12, stepSecs: 1, complete: true });
+  await expectScored(page, asked, 12);
+  await analyse(page, "birdnet-v3@0.5");
+  expect(await run(page)).toMatchObject({ windows: 22, stepSecs: 0.5, complete: true });
+  await expectScored(page, asked, 22);
+  // The same step again: nothing to score. A longer one drops windows only.
+  await analyse(page, "birdnet-v3@0.5");
+  await analyse(page, "birdnet-v3");
+  expect(await run(page)).toMatchObject({ windows: 5, stepSecs: 3, complete: true });
+  await expectScored(page, asked, 22);
+});
+
+test("a part of the recording is analysed on the whole one's grid", async ({ page }) => {
+  test.setTimeout(90_000);
+  const asked = await open(page, V3);
+  // Windows with a part of 4 to 5 s: from 2, 3 and 4 s.
+  await analyseRange(page, "birdnet-v3@1", 4, 5);
+  expect(await run(page)).toMatchObject({ windows: 3, liveWindows: 0, wholeFile: false, complete: false });
+  await expectScored(page, asked, 3);
+  await analyseRange(page, "birdnet-v3@1", 4, 5);
+  await expectScored(page, asked, 3);
+  // From 4 (stored), 5, 6 and 7 s.
+  await analyseRange(page, "birdnet-v3@1", 6.5, 7.5);
+  await expectScored(page, asked, 6);
+  await analyseRange(page, "birdnet-v3@1", 0, SECS);
+  expect(await run(page)).toMatchObject({ windows: 12, wholeFile: true });
+  await analyse(page, "birdnet-v3@1");
+  expect(await run(page)).toMatchObject({ windows: 12, wholeFile: true, complete: true });
+  await expectScored(page, asked, 12);
+});
+
+test("results from before a time expansion correction are dropped", async ({ page }) => {
+  test.setTimeout(90_000);
+  const asked = await open(page, V3);
+  await analyse(page, "birdnet-v3");
+  expect(await run(page)).toMatchObject({ windows: 5, sourceRate: RATE });
+  const showInfo = page.locator('button[title="Show info panel"]').first();
+  if (await showInfo.count()) await showInfo.click();
+  const factor = async (x: string) => {
+    await page.locator(".te-factor-input").fill(x);
+    await page.locator(".te-factor-input").press("Enter");
+  };
+  await factor("2");
+  await expect.poll(async () => (await status(page)).results).toEqual([]);
+  await analyse(page, "birdnet-v3");
+  // 6.7 s at twice the rate.
+  expect(await run(page)).toMatchObject({ windows: 2, sourceRate: 2 * RATE });
+  await expectScored(page, asked, 7);
+  await factor("1");
+  await expect.poll(async () => (await status(page)).results).toEqual([]);
+});
+
+test("the latent space box alone shows the model that has results", async ({ page }) => {
+  test.setTimeout(120_000);
+  const asked = await open(page, [...V3, ...V2]);
+  await analyse(page, "birdnet-v3");
+  await toggleBox(page);
+  await watch(page, "facts", '.pip-box[data-pip="map"] .pip-facts');
+  await playToEnd(page);
+  const facts = await seen(page, "facts");
+  expect(facts).toContain("Best match: Emerald-chinned Hummingbird, 0.90");
+  expect(facts).toContain("Best match: Rufous-faced Warbler, 0.90");
+  expect(count(asked, "live")).toBe(0);
+  expect(page.workers().filter((w) => w.url().includes("birdnet-worker"))).toHaveLength(1);
+});
+
+test("the latent space box changes to another model's map without going empty", async ({ page }) => {
+  test.setTimeout(150_000);
+  // Long enough to still play when the Analyse ends.
+  const asked = await open(page, [...V3, ...V2], { secs: 90 });
+  await toggleBox(page);
+  // No results: BirdNET V2.4 reads.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Space");
+  await expect(boxFacts(page)).toHaveText(/^Best match: Species 0, 0\.90$/, { timeout: 20_000 });
+  expect(count(asked, "live")).toBeGreaterThan(0);
+  await watch(page, "empty", '.pip-box[data-pip="map"] .pip-empty');
+  await watch(page, "facts", '.pip-box[data-pip="map"] .pip-facts');
+  // The chart's own number, which a new chart would not have.
+  const chart = box(page).locator("[_echarts_instance_]").first();
+  const number = await chart.getAttribute("_echarts_instance_");
+  await analyse(page, "birdnet-v3");
+  await expect(boxFacts(page)).toHaveText(/Hummingbird|Warbler/, { timeout: 10_000 });
+  expect((await snap(page)).isPlaying).toBe(true);
+  expect(await seen(page, "empty")).toEqual([""]);
+  expect(await seen(page, "facts")).not.toContain("");
+  // The same chart, with the other model's species.
+  expect(await chart.getAttribute("_echarts_instance_")).toBe(number);
+  await page.screenshot({ path: "test-results/pip-map-changed.png" });
+});
+
+test("the live explorer shows BirdNET's stored results", async ({ page }) => {
+  test.setTimeout(120_000);
+  const asked = await open(page, V2);
+  await analyse(page, "birdnet@1");
+  await openTab(page, "Live explorer");
+  await playToEnd(page);
+  // The charts are drawn on canvases: the data they were given last.
+  const shown = await page.evaluate(() =>
+    JSON.stringify((document.querySelector(".live-exp-chart") as unknown as { __last: unknown }).__last),
+  );
+  expect(shown).toContain("Species 1");
+  expect(count(asked, "live")).toBe(0);
+  await expectScored(page, asked, 12);
+});
