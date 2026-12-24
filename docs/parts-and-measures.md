@@ -128,6 +128,34 @@ the id (`auto=power-peaks-1@480000-1113600`), and the id alone for the whole
 file. The record's `samples` has them too. The record is in section 2.1 of
 `scenes-format-draft.md`. `src/power_spectrum.rs` has an example.
 
+## The tabs
+
+| Tab | With "Auto" | Notes |
+|---|---|---|
+| Power spectrum | Selection, else whole file | Looks for peaks in the part's frequency range when it has one |
+| Voice | Selection, else in view | The strip under the spectrogram uses the same pieces (`ahead`) |
+| Stereo image | Play position while playing, else selection, else in view | |
+| Data analysis | Whole file | See below |
+| Call detection | Whole file | See below |
+
+Data analysis has three measures (`oversample-core/src/dsp/data_tests.rs`):
+
+- `Tally`: bit counts, levels and the highest sound. They add up over pieces,
+  so a part of any length can have them.
+- `Quality`: wSNR, which needs its samples in one buffer, so it is of the
+  part's first 15 million samples at most. Its group says so.
+- `FileTests`: firmware, low bits, float steps. They are about the file, not
+  about a part, and always read the file's first 15 million samples. While
+  another part is chosen, their groups say what they were measured on.
+
+It reads one channel, never a mix: a mean of two channels has sample values
+that are in neither.
+
+Call detection's results are of the whole recording. The part only filters
+the lists (`call_detection_panel/listed.rs`), and Keep says that it includes
+results outside the part. The bar is left out where the tab works without a
+part: with the mic on, and in a timeline (`Needs::works_without`).
+
 ## Not part of this
 
 - `level_pass` and `low_gain_scan` read a file once from start to end for

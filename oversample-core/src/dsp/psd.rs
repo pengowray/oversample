@@ -37,7 +37,7 @@ pub struct PsdResult {
 }
 
 /// Peak frequency and bandwidth analysis from a PSD.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PsdPeak {
     /// Peak frequency in Hz.
     pub freq_hz: f64,
@@ -242,95 +242,6 @@ pub fn compute_psd(
         pieces: &pieces,
     };
     Psd::join(&nfft, &peak_freq_range, &pieces)
-}
-
-/// Async version that yields periodically via a caller-supplied future.
-///
-/// `yield_now` is called every 64 frames to let the caller yield to the browser
-/// (or do nothing in non-wasm contexts). `is_cancelled` is checked after each
-/// yield; return `true` to abort early.
-pub async fn compute_psd_async<F, Fut>(
-    samples: &[f32],
-    sample_rate: u32,
-    nfft: usize,
-    peak_freq_range: Option<(f64, f64)>,
-    yield_now: F,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Option<PsdResult>
-where
-    F: Fn() -> Fut,
-    Fut: std::future::Future<Output = ()>,
-{
-    let n_bins = nfft / 2 + 1;
-    let hop = nfft / 2;
-    let window = hann_window(nfft);
-    let power_norm = hann_power_sum(nfft) * sample_rate as f64;
-
-    let fft = plan_fft_forward(nfft);
-    let mut input = fft.make_input_vec();
-    let mut spectrum = fft.make_output_vec();
-
-    let mut accum = vec![0.0f64; n_bins];
-    let mut frame_count = 0usize;
-
-    let yield_interval = 64;
-    let mut pos = 0usize;
-    while pos + nfft <= samples.len() {
-        let frame = &samples[pos..pos + nfft];
-
-        for (inp, (&s, &w)) in input.iter_mut().zip(frame.iter().zip(window.iter())) {
-            *inp = s * w;
-        }
-        fft.process(&mut input, &mut spectrum).expect("FFT failed");
-
-        for (acc, c) in accum.iter_mut().zip(spectrum.iter()) {
-            *acc += (c.re as f64) * (c.re as f64) + (c.im as f64) * (c.im as f64);
-        }
-
-        frame_count += 1;
-        pos += hop;
-
-        if frame_count.is_multiple_of(yield_interval) {
-            yield_now().await;
-
-            if is_cancelled() {
-                return None;
-            }
-        }
-    }
-
-    let power_db: Vec<f64> = if frame_count > 0 {
-        accum
-            .iter()
-            .enumerate()
-            .map(|(i, &sum)| {
-                let mut psd = sum / (frame_count as f64 * power_norm);
-                if i > 0 && i < n_bins - 1 {
-                    psd *= 2.0;
-                }
-                if psd > 0.0 {
-                    10.0 * psd.log10()
-                } else {
-                    -200.0
-                }
-            })
-            .collect()
-    } else {
-        vec![-200.0; n_bins]
-    };
-
-    let freq_resolution = sample_rate as f64 / nfft as f64;
-    let peaks = find_peaks(&power_db, freq_resolution, peak_freq_range);
-
-    Some(PsdResult {
-        power_db,
-        freq_resolution,
-        sample_rate,
-        nfft,
-        frame_count,
-        peaks,
-        peak_freq_range,
-    })
 }
 
 // ── Peak detection ──────────────────────────────────────────────────────────

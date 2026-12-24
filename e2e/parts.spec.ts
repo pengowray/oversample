@@ -1,0 +1,177 @@
+import { test, expect, type Page } from "@playwright/test";
+import { wav, callTimes, LEFT, RATE } from "./fake_classifier";
+
+/**
+ * The bar at the top of the sidebar tabs that says which part of the
+ * recording they are about (src/region, src/components/part_bar.rs): one
+ * choice for all tabs, Lock, pulses, and what the tabs make of it.
+ */
+
+const SECS = 4;
+/** One channel of bat calls from 50 to 34 kHz, about 10 a second. */
+const CALLS = wav([LEFT], 4, SECS);
+
+type Snap = {
+  partKind: string | null;
+  partStart: number | null;
+  partEnd: number | null;
+  zoom: number;
+  sampleRate: number;
+  scrollOffset: number;
+};
+const snap = (page: Page): Promise<Snap> => page.evaluate(() => (window as any).__oversample_test());
+
+async function opens(page: Page, tab: string, buffer = CALLS) {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "calls.wav", mimeType: "audio/wav", buffer });
+  await expect(page.locator(".file-item", { hasText: "calls.wav" })).toBeVisible({ timeout: 30_000 });
+  await page.locator('button[title="Show info panel"]').first().click({ timeout: 30_000 });
+  await opensTab(page, tab);
+}
+
+async function opensTab(page: Page, name: string) {
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option").getByText(name, { exact: true }).click();
+}
+
+async function picks(page: Page, kind: string) {
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: kind }).last().click();
+}
+
+/** Draws a selection from `t0` to `t1` seconds and `f0` to `f1` kHz. */
+async function selects(page: Page, t0: number, t1: number, f0: number, f1: number) {
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
+  const s = await snap(page);
+  const pxPerSec = s.zoom / (512 / s.sampleRate);
+  const x = (secs: number) => box.x + (secs - s.scrollOffset) * pxPerSec;
+  const y = (khz: number) => box.y + box.height * (1 - khz / (RATE / 2000));
+  await page.mouse.move(x(t0), y(f1));
+  await page.mouse.down();
+  await page.mouse.move(x(t1), y(f0), { steps: 5 });
+  await page.mouse.up();
+}
+
+const name = (page: Page) => page.locator(".part-name");
+
+test("parts: one choice for all tabs, and the whole file without losing the selection", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  await expect(name(page)).toHaveText(/^Whole file\s*auto$/);
+  await selects(page, 0.5, 0.9, 20, 60);
+  await expect(name(page)).toHaveText(/^Selection\s*auto$/);
+  await expect(page.locator(".part-facts")).toHaveText(/kHz$/);
+
+  await picks(page, "Whole file");
+  await expect(name(page)).toHaveText("Whole file");
+  await expect.poll(async () => (await snap(page)).partEnd).toBeCloseTo(SECS, 3);
+  await opensTab(page, "Data analysis");
+  await expect(name(page)).toHaveText("Whole file");
+
+  await picks(page, "Selection");
+  await expect(name(page)).toHaveText("Selection");
+  const part = await snap(page);
+  expect(part.partStart).toBeCloseTo(0.5, 1);
+  expect(part.partEnd).toBeCloseTo(0.9, 1);
+  await opensTab(page, "Voice (beta)");
+  await expect(name(page)).toHaveText("Selection");
+});
+
+test("parts: a locked part stays when another area is selected", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  await selects(page, 0.5, 0.9, 20, 60);
+  await expect(name(page)).toHaveText(/^Selection\s*auto$/);
+  const before = await snap(page);
+  await page.locator(".part-lock").click();
+  await expect(page.locator(".part-lock")).toHaveText("Unlock");
+  await selects(page, 0.1, 0.3, 20, 60);
+  await page.waitForTimeout(300);
+  expect((await snap(page)).partStart).toBe(before.partStart);
+  await page.locator(".part-lock").click();
+  await expect.poll(async () => (await snap(page)).partStart).toBeCloseTo(0.1, 1);
+});
+
+test("parts: a pulse is the part in every tab, and the arrows go to the next one", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  await picks(page, "Pulse");
+  const kind = async () => (await snap(page)).partKind;
+  await expect.poll(kind, { timeout: 30_000 }).toBe("Pulse");
+  const first = await snap(page);
+  const starts = callTimes(LEFT, SECS);
+  const nearest = (t: number) => starts.reduce((a, b) => (Math.abs(b - t) < Math.abs(a - t) ? b : a));
+  expect(Math.abs(nearest(first.partStart!) - first.partStart!)).toBeLessThan(0.005);
+  expect(first.partEnd! - first.partStart!).toBeLessThan(0.015);
+  await expect(page.locator(".psd-peak-table tbody tr").first()).toBeVisible({ timeout: 10_000 });
+
+  await page.locator('.part-step[title="Next pulse"]').click();
+  await expect.poll(async () => (await snap(page)).partStart).toBeGreaterThan(first.partEnd!);
+  const second = await snap(page);
+  expect(nearest(second.partStart!)).toBe(starts[starts.indexOf(nearest(first.partStart!)) + 1]);
+  for (const tab of ["Voice (beta)", "Data analysis", "Call detection", "Stereo image"]) {
+    await opensTab(page, tab);
+    await expect(name(page)).toHaveText("Pulse");
+    expect((await snap(page)).partStart).toBe(second.partStart);
+  }
+});
+
+test("parts: Data analysis measures the part, and an open row stays open", async ({ page }) => {
+  // The second half is at 1/8 of the level: 18 dB lower.
+  const quiet = Buffer.from(CALLS);
+  for (let at = 68 + (RATE * SECS * 2) / 2; at < quiet.length; at += 2) {
+    quiet.writeInt16LE(Math.round(quiet.readInt16LE(at) / 8), at);
+  }
+  await opens(page, "Data analysis", quiet);
+  const peak = page.locator(".data-analysis details.da-row", { hasText: /^Peak/ }).first();
+  const level = async () => Number((await peak.innerText()).match(/[-\u2212](\d+(\.\d+)?)/)![1]);
+  await expect(peak).toBeVisible({ timeout: 30_000 });
+  const whole = await level();
+  await peak.locator("summary").click();
+  await expect(peak).toHaveAttribute("open", "");
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "In view" }).click();
+  // Go to the end of the recording.
+  await page.keyboard.press("Control+End");
+  await expect.poll(async () => (await snap(page)).partStart, { timeout: 10_000 }).toBeGreaterThan(SECS / 2);
+  await expect.poll(level, { timeout: 15_000 }).toBeGreaterThan(whole + 15);
+  await expect(peak).toHaveAttribute("open", "");
+  await expect(page.getByText("Analyse whole file")).toHaveCount(0);
+});
+
+test("parts: Call detection lists the calls of the part", async ({ page }) => {
+  await opens(page, "Call detection");
+  await page.locator(".cd-method-btn").click();
+  await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
+  const heading = page.locator(".cd-head-title", { hasText: /^In this (recording|part)$/ });
+  const rows = page.locator(".detection-list tbody tr");
+  await expect(heading).toHaveText("In this recording", { timeout: 30_000 });
+  const all = await rows.count();
+  expect(all).toBeGreaterThan(25);
+  await selects(page, 0.5, 0.9, 20, 60);
+  // A selection does not change the list until it is chosen as the part.
+  await expect(rows).toHaveCount(all);
+  await picks(page, "Selection");
+  await expect(heading).toHaveText("In this part");
+  const { partStart, partEnd } = await snap(page);
+  const within = callTimes(LEFT, SECS).filter((t) => t + 0.005 > partStart! && t < partEnd!);
+  await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(within.length - 1);
+  expect(await rows.count()).toBeLessThanOrEqual(within.length + 1);
+  await picks(page, "Whole file");
+  await expect(rows).toHaveCount(all);
+});
+
+test("parts: the results do not move when another part is chosen", async ({ page }) => {
+  await opens(page, "Power spectrum");
+  const group = page.locator(".right-sidebar .setting-group-title").first();
+  const top = async () => (await group.boundingBox())!.y;
+  const before = await top();
+  for (const kind of ["In view", "Pulse", "Play position", "Whole file"]) {
+    await picks(page, kind);
+    await expect(name(page)).toHaveText(kind);
+    expect(await top()).toBe(before);
+  }
+});

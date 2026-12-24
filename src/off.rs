@@ -63,6 +63,13 @@ pub enum Off {
     NoSelection,
     /// Nothing with a frequency range is selected.
     NoBandSelection,
+    /// Power spectrum, "Peaks in: Part": the part has no frequency range of
+    /// its own.
+    NoPartBand,
+    /// Its "Keep peaks as annotations": there are none.
+    NoPeaks,
+    /// Keep, while the part is still being measured.
+    NotAllMeasured,
     /// Mic menu, "Selected": no mic picked in the Choose Microphone window is
     /// in use.
     NoMicPicked,
@@ -183,6 +190,9 @@ impl Off {
             Off::NoBandSelection => {
                 "First select an area or annotation that has a frequency range.".into()
             }
+            Off::NoPartBand => "This part has no frequency range. Select an area of the spectrogram, or choose a pulse or a call in the bar above.".into(),
+            Off::NoPeaks => "No peaks were found in this part.".into(),
+            Off::NotAllMeasured => "Wait until the whole part is measured.".into(),
             Off::NoMicPicked => format!("{press} the mic button to choose a mic."),
             Off::BrowserMic => "\"Browser\" works only on the Oversample website.".into(),
             Off::ToFile => "\"To file\" works only in the desktop and Android apps.".into(),
@@ -560,27 +570,9 @@ pub fn selected(state: AppState) -> Option<(ActiveFocus, Selection)> {
     on_screen(state, |kind| playback::selection_with_focus(&state, kind))
 }
 
-/// The same for the options that use its frequency range. Tracked.
-pub fn selected_band(state: AppState) -> Option<(ActiveFocus, (f64, f64))> {
-    on_screen(state, |kind| {
-        playback::selection_with_focus(&state, kind)
-            .and_then(|s| s.freq_low.zip(s.freq_high))
-            .filter(|(lo, hi)| lo < hi)
-    })
-}
-
 /// Play menu, "Selected".
 pub fn play_selected(state: AppState) -> Option<Off> {
     selected(state).is_none().then_some(Off::NothingSelected)
-}
-
-/// Power spectrum, "Sel": the selection's frequency range.
-pub fn psd_selection(state: AppState) -> Option<Off> {
-    if selected_band(state).is_some() {
-        None
-    } else {
-        no_recording(state).or(Some(Off::NoBandSelection))
-    }
 }
 
 /// A power spectrum button for a setting: `off`, unless the setting is on. The
@@ -774,6 +766,9 @@ mod tests {
             | Off::NothingSelected
             | Off::NoSelection
             | Off::NoBandSelection
+            | Off::NoPartBand
+            | Off::NoPeaks
+            | Off::NotAllMeasured
             | Off::NoMicPicked
             | Off::BrowserMic
             | Off::ToFile
@@ -830,6 +825,9 @@ mod tests {
             Off::NothingSelected,
             Off::NoSelection,
             Off::NoBandSelection,
+            Off::NoPartBand,
+            Off::NoPeaks,
+            Off::NotAllMeasured,
             Off::NoMicPicked,
             Off::BrowserMic,
             Off::ToFile,

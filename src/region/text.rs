@@ -1,6 +1,6 @@
 //! The names and texts for parts of a sound, the same wherever they are shown.
 
-use super::{Found, Kind, Part, Why, Work};
+use super::{Kind, Part, Why, Work};
 use crate::components::icons::Icon;
 use crate::format_time::{format_duration_compact, format_time_display, format_time_range};
 use crate::format_units::khz_range;
@@ -68,16 +68,6 @@ impl Why {
             Self::NoPulse => "No pulse found here. Click a pulse in the spectrogram.",
             Self::NoCall => "No detected calls. Find them in the Call detection tab.",
         }
-    }
-}
-
-/// "Selection (auto)", "Whole file"
-pub fn name(found: &Found) -> String {
-    let label = found.part.kind.label();
-    if found.auto && found.part.kind != Kind::Microphone {
-        format!("{label} (auto)")
-    } else {
-        label.to_string()
     }
 }
 

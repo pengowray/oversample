@@ -2,16 +2,15 @@
 //! marked peak, the readout under the pointer, and the double-click that sets
 //! the HFR band around a peak.
 
-use super::{hex_to_rgba, peak_color};
+use super::{hex_to_rgba, peak_colour, Spectrum};
 use crate::canvas::overlays::BAND_RGB;
+use crate::components::track_size::track_size;
 use crate::dsp::psd::{self, PsdPeak, PsdResult};
 use crate::format_units::khz;
 use crate::listen;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
-use std::sync::Arc;
-use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
@@ -136,42 +135,35 @@ fn readout(psd: &PsdResult, axes: &Axes, x: f64) -> String {
 }
 
 #[component]
-pub(super) fn PsdChart(psd: PsdResult, log_scale: bool) -> impl IntoView {
+pub(super) fn PsdChart(spectrum: Spectrum, log_scale: RwSignal<bool>) -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
-    let psd = Arc::new(psd);
-    // Bumped when the chart's box changes size.
-    let size_tick = RwSignal::new(0u32);
+    let size = RwSignal::new((0.0, 0.0));
     // Where the pointer is, in CSS px from the chart's left edge.
     let hover: RwSignal<Option<f64>> = RwSignal::new(None);
     let double = super::DoublePress::new();
 
-    let draw_psd = psd.clone();
+    track_size(
+        move || {
+            Some(
+                canvas_ref
+                    .get()?
+                    .unchecked_ref::<web_sys::HtmlElement>()
+                    .clone(),
+            )
+        },
+        size,
+    );
     Effect::new(move |_| {
-        size_tick.track();
+        size.track();
         let band = state.band_ff_range();
         let mark = state.filter.band_ff_mark().get();
         let Some(el) = canvas_ref.get() else { return };
-        draw(&el, &draw_psd, log_scale, band, mark);
-    });
-
-    Effect::new(move |_| {
-        let Some(el) = canvas_ref.get() else { return };
-        let canvas: &HtmlCanvasElement = el.as_ref();
-        let Some(stage) = canvas.parent_element() else {
-            return;
-        };
-        let cb = Closure::<dyn Fn(js_sys::Array)>::new(move |_| {
-            if let Some(v) = size_tick.try_get_untracked() {
-                size_tick.set(v.wrapping_add(1));
+        spectrum.with(|m| {
+            if let Some(m) = m {
+                draw(&el, &m.out, log_scale.get(), band, mark);
             }
         });
-        if let Ok(observer) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
-            observer.observe(&stage);
-            // Kept on the element, so it lives as long as the element does.
-            let _ = js_sys::Reflect::set(&stage, &JsValue::from_str("__psd_resize_obs"), &observer);
-        }
-        cb.forget();
     });
 
     // The pointer's x and the width of the chart, in CSS px.
@@ -191,25 +183,28 @@ pub(super) fn PsdChart(psd: PsdResult, log_scale: bool) -> impl IntoView {
         }
     };
 
-    let click_psd = psd.clone();
     let on_click = move |ev: web_sys::MouseEvent| {
         if !double.is_second(&ev) {
             return;
         }
         let Some((x, width)) = place(&ev) else { return };
-        let peak = Axes::new(&click_psd, width, log_scale)
-            .and_then(|axes| peak_near(&click_psd, &axes, x));
+        let Some(m) = spectrum.get_untracked() else {
+            return;
+        };
+        let peak = Axes::new(&m.out, width, log_scale.get_untracked())
+            .and_then(|axes| peak_near(&m.out, &axes, x));
         if let Some(peak) = peak {
-            listen::around_peak(state, super::band_of(&click_psd, &peak));
+            listen::around_peak(state, super::band_of(&m.out, &peak));
         }
     };
 
     let tip = move || {
         let x = hover.get()?;
-        let el = canvas_ref.get_untracked()?;
-        let canvas: &HtmlCanvasElement = el.as_ref();
-        let width = canvas.get_bounding_client_rect().width();
-        let axes = Axes::new(&psd, width, log_scale)?;
+        let width = size.get().0;
+        let text = spectrum.with(|m| {
+            let psd = &m.as_ref()?.out;
+            Some(readout(psd, &Axes::new(psd, width, log_scale.get())?, x))
+        })?;
         let side = if x > width / 2.0 {
             format!("right:{:.0}px", width - x + 8.0)
         } else {
@@ -218,7 +213,7 @@ pub(super) fn PsdChart(psd: PsdResult, log_scale: bool) -> impl IntoView {
         Some(view! {
             <div class="psd-chart-line" style=format!("left:{x:.1}px")></div>
             <span class="score-strips-tip psd-chart-tip" style=side>
-                {readout(&psd, &axes, x)}
+                {text}
             </span>
         })
     };
@@ -353,7 +348,7 @@ fn draw(
     for (i, peak) in psd.peaks.iter().enumerate().take(3) {
         let text = format!("{:.1}k", peak.freq_hz / 1000.0);
         let (x, y) = (axes.x(peak.freq_hz) + 5.0, axes.y(peak.power_db) - 4.0);
-        ctx.set_fill_style_str(peak_color(i));
+        ctx.set_fill_style_str(peak_colour(i));
         labels.draw(&ctx, &text, x, y);
     }
 
@@ -432,7 +427,7 @@ fn draw_grid(ctx: &CanvasRenderingContext2d, axes: &Axes) {
 }
 
 fn draw_peak(ctx: &CanvasRenderingContext2d, axes: &Axes, i: usize, peak: &PsdPeak) {
-    let color = peak_color(i);
+    let color = peak_colour(i);
     let (x, y) = (axes.x(peak.freq_hz), axes.y(peak.power_db));
 
     let alpha = if i == 0 { 0.6 } else { 0.35 };

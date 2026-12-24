@@ -1,8 +1,9 @@
 /* The bar at the top of a sidebar tab that says which part of the sound the
    tab is about (components/part_bar.rs), and the part's mark in the main view.
 
-   Three rows of fixed height and a line for progress: the numbers under it
-   must not move when the part, the progress or the lock changes. */
+   Rows of fixed height and a line for progress: the numbers under it must not
+   move when the part, the progress or the lock changes. The row for the
+   channels is only there for a recording with 2 channels or more. */
 
 .part-bar {
     --part: #999;
@@ -35,6 +36,15 @@
     justify-content: space-between;
     gap: 4px;
     height: 24px;
+}
+
+/* The part's times, or why there is none: room for two lines of text. */
+.part-line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    height: 30px;
 }
 
 .part-row > .menu-button {
@@ -101,6 +111,13 @@
     text-align: left;
 }
 
+.part-auto {
+    margin-left: 6px;
+    color: #999;
+    font-size: 11px;
+    font-weight: 400;
+}
+
 /* "Lock" and "Unlock" take the same width. */
 .part-lock {
     flex: none;
@@ -147,14 +164,17 @@
 }
 
 .part-facts {
-    height: 18px;
+    flex: 1;
+    min-width: 0;
+    max-height: 30px;
     padding: 0 8px;
-    line-height: 18px;
+    line-height: 15px;
     color: #bbb;
     font-variant-numeric: tabular-nums;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
     overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 .part-progress {
@@ -213,6 +233,7 @@
 /* A finger needs more room than a pointer. */
 @media (pointer: coarse) {
     .part-row,
+    .part-line,
     :is(.part-button, .part-channels, .part-lock, .part-step, .part-go-on) {
         height: 34px;
     }

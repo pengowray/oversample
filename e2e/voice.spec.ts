@@ -83,7 +83,7 @@ function value(page: Page, name: string) {
 
 test("voice: pitch and F1 of a steady vowel", async ({ page }) => {
   await openVoice(page);
-  await expect(page.locator(".part-name")).toHaveText("In view (auto)", { timeout: 30_000 });
+  await expect(page.locator(".part-name")).toHaveText(/^In view\s*auto$/, { timeout: 30_000 });
   const pitch = value(page, "Pitch");
   await expect(pitch).toHaveText(/^\d+ Hz$/, { timeout: 30_000 });
   const hz = Number((await pitch.textContent())!.replace(/\D/g, ""));

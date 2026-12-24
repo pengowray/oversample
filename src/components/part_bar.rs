@@ -11,7 +11,7 @@ use crate::components::menu_button::{MenuButton, MenuOpen};
 use crate::components::off_button::OffButton;
 use crate::off::{self, Off};
 use crate::region::step::{self, Dir};
-use crate::region::text::{facts, name, so_far};
+use crate::region::text::{facts, so_far};
 use crate::region::{self, Auto, Channels, Found, Kind, Needs, Pick, Why, Work};
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState};
@@ -178,7 +178,6 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
     let name_of = move |view: ChannelView| {
         let (count, layout) = layout.get().unwrap_or((1, None));
         match (view, count) {
-            (_, 1) => "1 channel".to_string(),
             (ChannelView::Channel(0), 2) => "Left".to_string(),
             (ChannelView::Channel(1), 2) => "Right".to_string(),
             (ChannelView::Difference, _) => "Left minus right".to_string(),
@@ -247,9 +246,14 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
     };
     move || {
         if options.with(Vec::is_empty) {
-            return view! { <span class="part-channels-text">{name}</span> }.into_any();
+            // Nothing to say of a recording with one channel.
+            let one = layout.get().is_none_or(|(n, _)| n < 2) || live();
+            return (!one)
+                .then(|| view! { <div class="part-row"><span class="part-channels-text">{name}</span></div> })
+                .into_any();
         }
         view! {
+            <div class="part-row">
             <MenuButton
                 class="part-channels"
                 menu_class="part-channel-menu"
@@ -259,6 +263,7 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
                 {option(None)}
                 {move || options.get().into_iter().map(|v| option(Some(v))).collect_view()}
             </MenuButton>
+            </div>
         }
         .into_any()
     }
@@ -309,13 +314,16 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
     let locked = Memo::new(move |_| found.with(|f| f.as_ref().is_ok_and(|f| f.locked)));
     let work = move || state.region.work().get();
 
-    let title = move || match found.get() {
-        Ok(f) => name(&f),
-        // The choice, so that it can be seen and changed.
-        Err(_) => match state.region.pick().get().kind().filter(|k| needs.takes(*k)) {
-            Some(kind) => kind.label().to_string(),
-            None => "Auto".to_string(),
-        },
+    let title = move || {
+        // The choice, when there is no part, so that it can be seen and changed.
+        let chosen = || state.region.pick().get().kind().filter(|k| needs.takes(*k));
+        kind.get().or_else(chosen).map_or("Auto", Kind::label)
+    };
+    let is_auto = move || {
+        found.with(|f| {
+            f.as_ref()
+                .is_ok_and(|f| f.auto && f.part.kind != Kind::Microphone)
+        })
     };
     let line = move || match found.get() {
         Ok(f) => so_far(&f.part, work()).unwrap_or_else(|| facts(&f.part, needs.uses_band)),
@@ -356,7 +364,10 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
                         <span class="part-icon">
                             {move || view! { <Icon kind=kind.get().map_or(Icon::Wave, Kind::icon)/> }}
                         </span>
-                        <span class="part-name">{title}</span>
+                        <span class="part-name">
+                            {title}
+                            <Show when=is_auto><span class="part-auto">"auto"</span></Show>
+                        </span>
                     })
                 >
                     <PartMenu needs/>
@@ -382,8 +393,8 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
                     {move || if locked.get() { "Unlock" } else { "Lock" }}
                 </OffButton>
             </div>
-            <div class="part-row">
-                <PartChannels needs found/>
+            <div class="part-line">
+                <span class="part-facts" title=line>{line}</span>
                 {move || {
                     if kind.get().is_some_and(Kind::is_item) {
                         view! { <PartSteps found/> }.into_any()
@@ -399,7 +410,7 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
                     }
                 }}
             </div>
-            <div class="part-facts" title=line>{line}</div>
+            <PartChannels needs found/>
             <div class="part-progress" class:on=move || share().is_some()>
                 <div style:width=move || format!("{:.1}%", share().unwrap_or(0.0) * 100.0)></div>
             </div>
