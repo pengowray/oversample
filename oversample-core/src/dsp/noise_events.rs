@@ -452,7 +452,20 @@ impl NoiseScanner {
 
     /// End the scan: the events found, in time order.
     pub fn finish(self) -> Vec<NoiseEvent> {
-        Analysis::new(&self).events()
+        Analysis::new(&self, None).events()
+    }
+
+    /// End the scan of a part of a recording, whose floors and typical levels
+    /// are `usual` ([`usual_levels`](Self::usual_levels) of a scan of pieces
+    /// from all over it). Wind that lasts longer than the part would else be
+    /// the part's own floor.
+    pub fn finish_on(self, usual: &UsualLevels) -> Vec<NoiseEvent> {
+        Analysis::new(&self, Some(usual)).events()
+    }
+
+    /// The floors and typical levels of what was read.
+    pub fn usual_levels(&self) -> UsualLevels {
+        Analysis::new(self, None).usual
     }
 
     fn frame(&mut self) {
@@ -584,28 +597,36 @@ fn reference_db(values: impl Iterator<Item = f32>, p: f64) -> Option<f32> {
     percentile_db(values, p).map(|v| v.max(MIN_FLOOR_DB))
 }
 
+/// What a recording's levels are compared with.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UsualLevels {
+    /// Each band's floor and typical (median) level.
+    floors: [Option<f32>; BANDS],
+    medians: [Option<f32>; BANDS],
+    /// The low part's typical level, per frame.
+    low_median: Option<f32>,
+    /// The floor of the low part over 50 ms.
+    low_s_floor: Option<f32>,
+}
+
 /// The stored levels turned into floors and per-frame measures.
 struct Analysis<'a> {
     s: &'a NoiseScanner,
     frames: usize,
     /// Band bandwidths, 0 for unavailable bands.
     widths: [f32; BANDS],
-    /// Each band's floor and typical (median) level.
-    floors: [Option<f32>; BANDS],
-    medians: [Option<f32>; BANDS],
+    usual: UsualLevels,
     /// Per frame: the low part's level (power per Hz, dB); NaN when silent.
     low: Vec<f32>,
     high: Vec<f32>,
-    /// The low part's typical level, per frame.
-    low_median: Option<f32>,
-    /// The low part over 50 ms, and its floor.
+    /// The low part over 50 ms.
     low_s: Vec<f32>,
-    low_s_floor: Option<f32>,
     high_s: Vec<f32>,
 }
 
 impl<'a> Analysis<'a> {
-    fn new(s: &'a NoiseScanner) -> Self {
+    /// With the levels of `usual`, or else of `s` itself.
+    fn new(s: &'a NoiseScanner, usual: Option<&UsualLevels>) -> Self {
         let frames = s.levels.len() / BANDS;
         let mut widths = [0.0f32; BANDS];
         for b in 0..BANDS {
@@ -614,38 +635,38 @@ impl<'a> Analysis<'a> {
                 widths[b] = BAND_EDGES_HZ[b + 1] - BAND_EDGES_HZ[b];
             }
         }
-        let mut floors = [None; BANDS];
-        let mut medians = [None; BANDS];
-        for b in 0..BANDS {
-            if widths[b] > 0.0 {
-                let band = || (0..frames).filter_map(move |t| decode_db(s.levels[t * BANDS + b]));
-                floors[b] = reference_db(band(), FLOOR_PERCENTILE);
-                medians[b] = reference_db(band(), 50.0);
-            }
-        }
         let mut a = Self {
             s,
             frames,
             widths,
-            floors,
-            medians,
+            usual: UsualLevels::default(),
             low: Vec::new(),
             high: Vec::new(),
-            low_median: None,
             low_s: Vec::new(),
-            low_s_floor: None,
             high_s: Vec::new(),
         };
         a.low = (0..frames).map(|t| a.part_db(t, LOW)).collect();
         a.high = (0..frames).map(|t| a.part_db(t, HIGH)).collect();
-        a.low_median = reference_db(a.low.iter().copied().filter(|v| v.is_finite()), 50.0);
         a.low_s = a.smooth(&a.low);
         a.high_s = a.smooth(&a.high);
-        a.low_s_floor = reference_db(
-            a.low_s.iter().copied().filter(|v| v.is_finite()),
-            FLOOR_PERCENTILE,
-        );
+        a.usual = usual.cloned().unwrap_or_else(|| a.own_levels());
         a
+    }
+
+    fn own_levels(&self) -> UsualLevels {
+        let mut out = UsualLevels::default();
+        for b in 0..BANDS {
+            if self.widths[b] > 0.0 {
+                let band = || (0..self.frames).filter_map(|t| self.level(t, b));
+                out.floors[b] = reference_db(band(), FLOOR_PERCENTILE);
+                out.medians[b] = reference_db(band(), 50.0);
+            }
+        }
+        let finite =
+            |v: &'_ [f32]| -> Vec<f32> { v.iter().copied().filter(|v| v.is_finite()).collect() };
+        out.low_median = reference_db(finite(&self.low).into_iter(), 50.0);
+        out.low_s_floor = reference_db(finite(&self.low_s).into_iter(), FLOOR_PERCENTILE);
+        out
     }
 
     fn level(&self, t: usize, b: usize) -> Option<f32> {
@@ -669,7 +690,7 @@ impl<'a> Analysis<'a> {
         if l < self.frame_max(t)? - LEAK_DB {
             return None;
         }
-        Some(l - self.medians[b]?)
+        Some(l - self.usual.medians[b]?)
     }
 
     /// A part's power per Hz in dB; NaN when silent or unavailable.
@@ -731,7 +752,7 @@ impl<'a> Analysis<'a> {
         if l < max - LEAK_DB {
             return None;
         }
-        Some(l - self.floors[b]?)
+        Some(l - self.usual.floors[b]?)
     }
 
     /// Start of frame `t` in input samples.
@@ -773,7 +794,7 @@ impl<'a> Analysis<'a> {
     }
 
     fn is_wind_frame(&self, t: usize) -> bool {
-        let (Some(floor), l, h) = (self.low_s_floor, self.low_s[t], self.high_s[t]) else {
+        let (Some(floor), l, h) = (self.usual.low_s_floor, self.low_s[t], self.high_s[t]) else {
             return false;
         };
         if !l.is_finite() || l - floor < WIND_DB || self.tonal_around(t) > WIND_MAX_TONAL {
@@ -853,11 +874,17 @@ impl<'a> Analysis<'a> {
                 .map(|u| self.low[u])
                 .filter(|v| v.is_finite())
                 .collect();
-            let floor = self.low_s_floor.unwrap_or(f32::INFINITY);
+            let floor = self.usual.low_s_floor.unwrap_or(f32::INFINITY);
             if percentile_db(lows.drain(..), 50.0).is_none_or(|m| m - floor < WIND_SUSTAIN_DB) {
                 continue;
             }
-            events.push(self.event(NoiseKind::Wind, start, last, &self.low_s, self.low_s_floor));
+            events.push(self.event(
+                NoiseKind::Wind,
+                start,
+                last,
+                &self.low_s,
+                self.usual.low_s_floor,
+            ));
         }
         events
     }
@@ -877,7 +904,7 @@ impl<'a> Analysis<'a> {
                 // Wind: each band's power mean over the event.
                 NoiseKind::Wind => {
                     power_db((a..=b).filter_map(|t| self.level(t, band).map(|l| (l, 1.0))))
-                        .and_then(|l| Some(l - self.floors[band]?))
+                        .and_then(|l| Some(l - self.usual.floors[band]?))
                 }
                 // Handling: each band at its loudest.
                 NoiseKind::Handling => (a..=b)
@@ -904,7 +931,7 @@ impl<'a> Analysis<'a> {
     /// The low part over its typical level at frame `t`.
     fn low_over_median(&self, t: usize) -> Option<f32> {
         let l = self.low[t];
-        let typical = self.low_median?;
+        let typical = self.usual.low_median?;
         l.is_finite().then_some(l - typical)
     }
 
@@ -1010,7 +1037,13 @@ impl<'a> Analysis<'a> {
             if self.tonal(peak) > HANDLING_MAX_TONAL {
                 continue;
             }
-            let ev = self.event(NoiseKind::Handling, start, end, &self.low, self.low_median);
+            let ev = self.event(
+                NoiseKind::Handling,
+                start,
+                end,
+                &self.low,
+                self.usual.low_median,
+            );
             if ev.lo_hz <= BAND_EDGES_HZ[1] && ev.hi_hz >= BAND_EDGES_HZ[5] {
                 events.push(ev);
             }
@@ -1131,6 +1164,38 @@ mod tests {
         s.gap(missing);
         s.push(&x[cut + missing as usize..]);
         check_scene(rate, &s.finish());
+    }
+
+    /// Wind from 20 to 50 s in a recording of a minute, and a scan of 20 to
+    /// 50 s only.
+    #[test]
+    fn wind_that_lasts_longer_than_the_part_is_found() {
+        use crate::dsp::call_detect::content_top::sample_plan;
+        let rate = 48_000;
+        let mut x = hiss(rate, 60.0);
+        add(&mut x, secs(rate, 20.0), &wind(rate, 30.0, 11));
+        let (from, to) = (secs(rate, 21.0), secs(rate, 49.0));
+        let part = || {
+            let mut s = NoiseScanner::new(rate);
+            s.gap(from as u64);
+            s.push(&x[from..to]);
+            s
+        };
+        let mut all_over = NoiseScanner::new(rate);
+        for (at, len) in sample_plan(x.len() as u64, rate) {
+            all_over.push(&x[at as usize..at as usize + len]);
+            all_over.gap(1);
+        }
+        let covered =
+            |events: Vec<NoiseEvent>| -> f64 { events.iter().map(|e| e.end_s - e.start_s).sum() };
+        let on_its_own = covered(part().finish());
+        let on_the_whole = covered(part().finish_on(&all_over.usual_levels()));
+        assert!(on_the_whole > 27.0, "{on_the_whole} s of 28");
+        assert!(on_its_own < on_the_whole, "{on_its_own} s");
+        // With its own levels, a scan is as before.
+        let s = part();
+        let own = s.usual_levels();
+        assert_eq!(s.finish_on(&own), part().finish());
     }
 
     #[test]

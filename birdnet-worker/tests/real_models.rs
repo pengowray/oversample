@@ -1437,3 +1437,94 @@ fn birdbox_runs_alone_without_birdnet_v3() {
     // the run beside V3.0 keeps after it.
     assert!(raw >= 76, "{raw} window boxes");
 }
+
+/// Just-Bird over a part of a recording gives each window in it the boxes that
+/// a run over all of it gives, when the 60 s before the first of them are sent
+/// too: a window is compared with that much sound before its end. The windows
+/// it is told to leave out send nothing.
+#[test]
+fn birdbox_on_a_part_finds_what_the_whole_run_finds_there() {
+    use oversample_ipc::classifier::boxes::{RawBox, CLIP_HOP_S};
+    use std::collections::BTreeMap;
+    let (Some(model), Some(audio)) = (
+        std::env::var_os("BIRDBOX_MODEL").map(PathBuf::from),
+        std::env::var_os("BIRDBOX_AUDIO").map(PathBuf::from),
+    ) else {
+        eprintln!("BIRDBOX_MODEL or BIRDBOX_AUDIO not set; skipped");
+        return;
+    };
+    let mut s = Session::new();
+    load_part(&mut s, ModelPart::JustBird, &model);
+    let (once, rate) = load(&audio, 1e9);
+    // Quiet, loud, quiet: the level before a window matters.
+    let mut samples = Vec::new();
+    for gain in [0.2, 1.0, 0.1] {
+        samples.extend(once.iter().map(|x| x * gain));
+    }
+    let mut run = |samples: &[f32], skip: Vec<f64>| {
+        let mut found: BTreeMap<u32, Vec<RawBox>> = BTreeMap::new();
+        let mut errors = Vec::new();
+        let mut sink = |m: FromWorker, _: Option<&[f32]>| match m {
+            FromWorker::Boxes { index, boxes, .. } => {
+                found.insert(index, boxes);
+            }
+            FromWorker::Error { error, .. } => errors.push(error.to_string()),
+            _ => {}
+        };
+        let start = ToWorker::Start {
+            run: 1,
+            method: Method::BirdNetV3,
+            source_rate: rate,
+            offsets: Vec::new(),
+            boxes: true,
+            boxes_only: true,
+            filter: None,
+            skip,
+        };
+        s.handle(start, Attached::default(), &mut sink, &|| 0.0);
+        for (seq, piece) in samples.chunks(rate as usize).enumerate() {
+            let chunk = ToWorker::Chunk {
+                run: 1,
+                seq: seq as u32,
+            };
+            let samples = Attached {
+                samples: Some(piece.to_vec()),
+                ..Default::default()
+            };
+            s.handle(chunk, samples, &mut sink, &|| 0.0);
+        }
+        s.handle(
+            ToWorker::Finish { run: 1 },
+            Attached::default(),
+            &mut sink,
+            &|| 0.0,
+        );
+        assert!(errors.is_empty(), "{errors:?}");
+        found
+    };
+    let whole = run(&samples, Vec::new());
+    // Windows 60 to 65 start at 90 to 97.5 s; the audio from 30 s on.
+    let (first, last, origin) = (60u32, 65u32, 20u32);
+    let at = |k: u32| (f64::from(k) * CLIP_HOP_S * f64::from(rate)) as usize;
+    let to = at(last) + 3 * rate as usize;
+    let skip: Vec<f64> = (0..first - origin)
+        .chain([last + 1 - origin, last + 2 - origin])
+        .map(|k| f64::from(k) * CLIP_HOP_S)
+        .collect();
+    let part = run(&samples[at(origin)..to], skip);
+    let done: Vec<u32> = part.keys().map(|k| k + origin).collect();
+    assert_eq!(done, (first..=last).collect::<Vec<_>>());
+    let shift = f64::from(origin) * CLIP_HOP_S;
+    let mut boxes = 0;
+    for (k, got) in &part {
+        let want = &whole[&(k + origin)];
+        assert_eq!(got.len(), want.len(), "window {k}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g.t0 + shift - w.t0).abs() < 0.02, "{g:?} vs {w:?}");
+            assert!((g.f1 - w.f1).abs() < 60.0, "{g:?} vs {w:?}");
+            assert!((g.conf - w.conf).abs() < 0.02, "{g:?} vs {w:?}");
+        }
+        boxes += got.len();
+    }
+    assert!(boxes > 5, "{boxes} boxes");
+}
