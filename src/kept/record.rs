@@ -63,6 +63,10 @@ pub struct KeptRecord {
     /// one channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_mix: Option<String>,
+    /// The part that was measured: its first sample, and the one after its
+    /// last. Absent for the whole recording.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub samples: Option<(u64, u64)>,
     /// The options of Keep itself (which detections, minimum confidence).
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub kept: Value,
@@ -85,6 +89,8 @@ pub enum ChannelMix {
     StereoMix,
     /// Each channel read on its own (the low-gain scan).
     Separate,
+    /// The second subtracted from the first.
+    Difference,
 }
 
 impl ChannelMix {
@@ -93,6 +99,7 @@ impl ChannelMix {
             ChannelMix::Average => "average",
             ChannelMix::StereoMix => "stereo_mix",
             ChannelMix::Separate => "separate",
+            ChannelMix::Difference => "difference",
         }
     }
 
@@ -101,6 +108,7 @@ impl ChannelMix {
             "average" => ChannelMix::Average,
             "stereo_mix" => ChannelMix::StereoMix,
             "separate" => ChannelMix::Separate,
+            "difference" => ChannelMix::Difference,
             _ => return None,
         })
     }
@@ -151,6 +159,23 @@ impl ChannelsRead {
         }
     }
 
+    /// The channels a sidebar tab reads for `view`
+    /// (`AudioSource::shown_view`): of a file with 2 channels it can also be
+    /// one of them, or their difference.
+    pub fn of_shown(view: ChannelView, count: u32, layout: Option<&ChannelLayout>) -> Self {
+        match (view, count) {
+            (ChannelView::Channel(c), 2) => ChannelsRead {
+                channels: vec![c + 1],
+                mix: None,
+            },
+            (ChannelView::Difference, 2) => ChannelsRead {
+                channels: vec![1, 2],
+                mix: Some(ChannelMix::Difference),
+            },
+            _ => Self::of_view(view, count, layout),
+        }
+    }
+
     /// Every channel, each on its own.
     pub fn each(count: u32) -> Self {
         let count = count.max(1);
@@ -176,6 +201,7 @@ impl ChannelsRead {
             ([a, b], Some(ChannelMix::Average)) if count > 2 && a != b => {
                 ChannelView::Pair(a - 1, b - 1)
             }
+            ([1, 2], Some(ChannelMix::Difference)) if count == 2 => ChannelView::Difference,
             (cs, Some(ChannelMix::StereoMix)) if cs == all.as_slice() && count > 2 => {
                 ChannelView::StereoMix
             }
@@ -204,6 +230,7 @@ impl KeptRecord {
             sample_rate_hz: Some(sample_rate_hz),
             channels: channels.channels.clone(),
             channel_mix: channels.mix.map(|m| m.as_str().to_string()),
+            samples: None,
             kept,
             settings,
             unknown: UnknownFields::default(),

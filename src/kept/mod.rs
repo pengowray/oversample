@@ -5,6 +5,8 @@
 //! - [`makers`]: what each program records, and its text.
 //! - [`current`]: Keep for each program, from the results it has now.
 //! - [`regenerate`]: the program run again with a record's settings.
+//! - [`measured`]: all of this for the results of a `Measure`. A new kind of
+//!   result starts there.
 //!
 //! Every Keep goes through [`keep`]: it snapshots the set for undo, takes out
 //! the annotations the program kept before, adds the new ones and puts the
@@ -13,6 +15,7 @@
 
 pub mod current;
 pub mod makers;
+pub mod measured;
 pub mod record;
 pub mod regenerate;
 #[cfg(test)]

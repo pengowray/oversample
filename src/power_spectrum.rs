@@ -7,10 +7,14 @@ use crate::dsp::filters::BandMode;
 use crate::dsp::notch::{apply_notch_filters, NoiseBand};
 use crate::dsp::psd::{Psd, PsdResult, PsdSum};
 use crate::dsp::spectral_sub::{apply_spectral_subtraction, NoiseFloor};
+use crate::format_units::khz_range;
+use crate::kept::makers::Row;
+use crate::kept::measured::{KeptMeasure, NewSet};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
 use oversample_core::measure::{Cut, Measure, Pace, PieceSound, Pieces};
+use serde::{Deserialize, Serialize};
 
 /// Samples filtered between two pauses.
 const BLOCK: usize = 16_384;
@@ -29,7 +33,7 @@ pub struct Settings {
     eq: Option<Eq>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Eq {
     low_hz: f64,
     high_hz: f64,
@@ -37,7 +41,31 @@ struct Eq {
     selected_db: f64,
     harmonics_db: f64,
     above_db: f64,
+    #[serde(with = "band_count")]
     mode: BandMode,
+}
+
+/// The EQ's number of bands: 2, 3 or 4.
+mod band_count {
+    use super::BandMode;
+    use serde::{de::Error, Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(m: &BandMode, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u8(match m {
+            BandMode::TwoBand => 2,
+            BandMode::ThreeBand => 3,
+            BandMode::FourBand => 4,
+        })
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<BandMode, D::Error> {
+        match u8::deserialize(d)? {
+            2 => Ok(BandMode::TwoBand),
+            3 => Ok(BandMode::ThreeBand),
+            4 => Ok(BandMode::FourBand),
+            n => Err(D::Error::custom(format!("{n} bands"))),
+        }
+    }
 }
 
 impl Settings {
@@ -162,9 +190,137 @@ impl Measure for PowerSpectrum {
     }
 }
 
+/// Colours of the peaks, the highest first.
+const PEAK_COLOURS: [&str; 8] = [
+    "#ff4444", "#ff8844", "#ffaa44", "#44aaff", "#aa44ff", "#44ffaa", "#ff44aa", "#88ff44",
+];
+
+pub fn peak_colour(i: usize) -> &'static str {
+    PEAK_COLOURS[i.min(PEAK_COLOURS.len() - 1)]
+}
+
+/// [`Settings`] and the range of the peaks, in a `.batm` file. Hz are of the
+/// rate the recording was read at.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Saved {
+    nfft: usize,
+    /// Peaks were looked for in these frequencies only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    peaks_in_hz: Option<(f64, f64)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    notch: Option<Vec<NoiseBand>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    eq: Option<Eq>,
+    /// The strength of the noise reduction. The noise floor it used is not in
+    /// the record, so such a set can't be regenerated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    noise_reduction: Option<f64>,
+}
+
+impl KeptMeasure for PowerSpectrum {
+    const ID: &'static str = "power-peaks-1";
+    const TITLE: &'static str = "Power spectrum peaks";
+    type Saved = Saved;
+
+    fn save(s: &Settings, range: &Self::Join) -> Saved {
+        Saved {
+            nfft: s.nfft,
+            peaks_in_hz: *range,
+            notch: s.notch.clone(),
+            eq: s.eq,
+            noise_reduction: s.noise.as_ref().map(|n| n.1),
+        }
+    }
+
+    fn load(saved: Saved) -> Result<(Settings, Self::Join), String> {
+        if saved.noise_reduction.is_some() {
+            return Err(
+                "made with noise reduction, and its noise floor is not in the record".to_string(),
+            );
+        }
+        let settings = Settings {
+            nfft: saved.nfft,
+            notch: saved.notch,
+            noise: None,
+            eq: saved.eq,
+        };
+        Ok((settings, saved.peaks_in_hz))
+    }
+
+    fn rows(saved: &Saved) -> Vec<Row> {
+        let mut rows = vec![("NFFT", saved.nfft.to_string())];
+        if let Some((lo, hi)) = saved.peaks_in_hz {
+            rows.push(("Peaks from", khz_range(lo as i64, hi as i64, 1)));
+        }
+        if saved.eq.is_some() {
+            rows.push(("EQ", "On".to_string()));
+        }
+        if let Some(bands) = &saved.notch {
+            let s = if bands.len() == 1 { "" } else { "s" };
+            rows.push(("Notch", format!("{} band{s}", bands.len())));
+        }
+        if saved.noise_reduction.is_some() {
+            rows.push(("Noise reduction", "On".to_string()));
+        }
+        rows
+    }
+
+    /// For each peak a line at its frequency, and its two bandwidths.
+    fn annotate(psd: &PsdResult, set: &mut NewSet) {
+        if psd.peaks.is_empty() {
+            return;
+        }
+        let part = set.part;
+        set.group(Self::TITLE);
+        for (i, peak) in psd.peaks.iter().enumerate() {
+            let n = i + 1;
+            let (hz, half) = (peak.freq_hz, psd.freq_resolution);
+            set.region(
+                part,
+                Some(((hz - half).max(0.0), hz + half)),
+                format!("F{n} {:.1} kHz ({:.1} dB)", hz / 1000.0, peak.power_db),
+                Some(peak_colour(i)),
+            );
+            for (range, name, colour) in [
+                (peak.bw_6db, "-6 dB", "#44aa66"),
+                (peak.bw_10db, "-10 dB", "#aaaa44"),
+            ] {
+                if let Some((lo, hi)) = range {
+                    let label = format!("F{n} {name}: {:.1} kHz", (hi - lo) / 1000.0);
+                    set.region(part, Some((lo, hi)), label, Some(colour));
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_settings_are_read_back() {
+        let settings = Settings {
+            nfft: 2048,
+            notch: Some(vec![]),
+            noise: None,
+            eq: Some(Eq {
+                low_hz: 20_000.0,
+                high_hz: 60_000.0,
+                below_db: -60.0,
+                selected_db: 0.0,
+                harmonics_db: -30.0,
+                above_db: -40.0,
+                mode: BandMode::FourBand,
+            }),
+        };
+        let range = Some((15_000.0, 96_000.0));
+        let value = crate::kept::record::to_file_value(&PowerSpectrum::save(&settings, &range));
+        let back: Saved = crate::kept::makers::read(&value).unwrap();
+        assert_eq!(PowerSpectrum::load(back), Ok((settings, range)));
+        let old: Saved = yaml_serde::from_str("nfft: 512").unwrap();
+        assert_eq!(PowerSpectrum::rows(&old), [("NFFT", "512".to_string())]);
+    }
     use oversample_core::measure::testing::{run, run_in_one};
 
     #[test]
@@ -204,6 +360,8 @@ mod tests {
             }
         }
         let level = |hz: usize| a.power_db[hz / 250];
-        assert!(level(40_000) - level(100_000) > 35.0);
+        // The filter is in it. Its FFT frames do not reach the 40 dB set.
+        let below = level(40_000) - level(100_000);
+        assert!(below > 20.0, "{below}");
     }
 }

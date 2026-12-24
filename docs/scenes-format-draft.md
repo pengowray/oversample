@@ -60,7 +60,8 @@ generated:
     app_version: 0.5.509
     sample_rate_hz: 48000      # the rate the file was read at
     channels: [1, 2]           # 1-based
-    channel_mix: average       # average, stereo_mix or separate; left out for 1 channel
+    channel_mix: average       # average, stereo_mix, separate or difference; left out for 1 channel
+    samples: [480000, 1113600] # the part measured, end not included; left out for the whole recording
     kept: {what: calls, bat_calls_only: true}    # the options of Keep
     settings:                  # the program's own settings
       lowest_bat_hz: 16000.0
@@ -70,7 +71,14 @@ generated:
 
 - `id` values in use: `calls-<n>` (the in-built detector, `n` is its
   version), `low-gain-1`, `birdnet`, `perch2`, `birdnet-v3`,
-  `battybirdnet-<region>`, `birds-and-bats`.
+  `battybirdnet-<region>`, `birds-and-bats`, `power-peaks-1`.
+- `power-peaks-1` (peaks of the power spectrum) can be kept for several parts
+  of one recording. Each part is a set of its own, with the part's samples in
+  the id: `power-peaks-1@480000-1113600`. Its `settings` are `nfft`,
+  `peaks_in_hz` (the range the peaks were looked for in), and `eq`, `notch` or
+  `noise_reduction` when the spectrum was measured after those filters. A set
+  with `noise_reduction` can't be regenerated: the noise floor is not in the
+  record.
 - A classifier's `settings` are `method` (the same name as its tag),
   `model_urls` (each holds a pinned revision), `step_s` and, for
   BattyBirdNET, `region`. Its `kept` are `min_confidence`,

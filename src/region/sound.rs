@@ -57,6 +57,30 @@ impl Sound {
         })
     }
 
+    /// The recording `file`, open or not, with the channels that `view` gives
+    /// for its source. Not tracked.
+    pub fn of_file(
+        state: AppState,
+        file: u64,
+        view: impl Fn(&dyn AudioSource) -> Option<ChannelView>,
+    ) -> Option<Self> {
+        state.library.files().with_untracked(|files| {
+            let f = files.iter().find(|f| f.id == file)?;
+            let source = f.audio.source.clone();
+            Some(Self {
+                key: SoundKey {
+                    file: Some(file),
+                    session: 0,
+                    rate: f.audio.sample_rate,
+                    view: source.shown_view(view(&*source)?),
+                },
+                total: source.total_samples(),
+                channels: source.channel_count(),
+                source: Some(source),
+            })
+        })
+    }
+
     /// What the microphone has given so far. Reads no signals reactively.
     pub fn live(state: AppState) -> Option<Self> {
         let rate = state.mic.sample_rate().get_untracked();

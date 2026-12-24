@@ -8,7 +8,8 @@ show it, and how results worked out from the sound are kept.
 | `src/region/` | Which part of the sound: one choice for all tabs |
 | `src/components/part_bar.rs` | The bar that shows and changes it, and its mark on the spectrogram |
 | `oversample-core/src/measure.rs` | `Measure`: the form of a calculation on a part, in pieces |
-| `src/measure/` | Runs measures and keeps their pieces |
+| `src/measure/` | Runs measures and caches their pieces |
+| `src/kept/measured.rs` | Keep and Regenerate for the results of measures |
 
 ## Adding a kind of result
 
@@ -19,7 +20,8 @@ show it, and how results worked out from the sound are kept.
    strip that calls `measure::ahead`.
 3. For a new sidebar tab: its `Needs` in `region/tabs.rs`. The compiler asks
    for it. The tab then has the bar.
-4. To keep results as annotations that can be made again: see "Kept results".
+4. To keep results as annotations that can be made again: a `KeptMeasure`
+   and a line in `PROGRAMS`. See "Kept results".
 
 The part, its bar, progress, pausing, streamed files, the play position and
 the microphone as the part, the cache, and dropping results when the sound
@@ -99,6 +101,32 @@ One store for all measures, 96 MB, which drops the pieces used longest ago.
 The key is the sound (file, rate, channels, and the `AudioSource` itself), the
 settings, and the samples. `measure::forget_file` drops a file's pieces when it
 is closed or gets another sound.
+
+## Kept results
+
+The cache is for the session. Keep writes a result into the recording's
+`.batm` file as annotations, with a record of what made them, so that they can
+be made again after a reload or on another computer.
+
+`KeptMeasure` (`src/kept/measured.rs`) is what a measure needs for this:
+
+| Item | What it is |
+|---|---|
+| `ID` | The start of the annotations' `auto` tag, with a version number: `power-peaks-1` |
+| `TITLE` | The name in the Annotations tab |
+| `Saved`, `save`, `load` | The settings as they are in the file. `load` can refuse, with the reason |
+| `rows` | The settings with names and units |
+| `annotate` | The result as annotations |
+
+With a line in `PROGRAMS` it then has the record, undo, replacing an earlier
+set, the settings list, Regenerate with progress and Cancel, Remove, and the
+merge of two copies of the file. The tab's button calls
+`kept::measured::keep_shown` with the result it shows.
+
+A recording has one set for each part. The tag has the part's samples after
+the id (`auto=power-peaks-1@480000-1113600`), and the id alone for the whole
+file. The record's `samples` has them too. The record is in section 2.1 of
+`scenes-format-draft.md`. `src/power_spectrum.rs` has an example.
 
 ## Not part of this
 

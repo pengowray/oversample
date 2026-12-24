@@ -131,13 +131,29 @@ pub async fn get<M: Measure>(
     span: (u64, u64),
     wanted: &dyn Fn() -> bool,
 ) -> Option<M::Out> {
+    get_with_progress::<M>(state, sound, settings, how, span, wanted, &|_| ()).await
+}
+
+/// [`get`], with `done` called with the share measured, 0 to 1.
+pub async fn get_with_progress<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    span: (u64, u64),
+    wanted: &dyn Fn() -> bool,
+    done: &dyn Fn(f64),
+) -> Option<M::Out> {
     let slices = Slices::new(wanted);
     let mut pieces = Vec::new();
-    for (s, alone) in plan::<M>(sound, settings, span) {
+    let plan = plan::<M>(sound, settings, span);
+    let count = plan.len() as f64;
+    for (s, alone) in plan {
         let made = piece::<M>(state, sound, settings, (s, alone), Priority::Asked, &slices)
             .await
             .ok()?;
         pieces.push((s, made));
+        done(pieces.len() as f64 / count);
     }
     Some(join::<M>(sound, settings, how, span, &pieces))
 }
