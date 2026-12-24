@@ -25,8 +25,9 @@
       d.in((m) => m.at(0, 0, 4.7), () => d.add(mound(o, (x, y) => front(x, y) - 4.7, 1.1, 0.3), "#c9332c", { crease: 60 }));
       onTop(d, 38.56, () => d.ink(sheet(circle(1, 0, 0, 32).map(([x, y]) => [x * 5.2, y * 2.4 - 9.6])), "#8a211c"));
       const on = (mesh, colour, up = 0.3) => d.ink(drape(mesh, (x, y) => front(x, y) + up), colour);
-      // The horn's slots, wider towards the top.
-      [[36.3, 6.7], [33.7, 5.4], [31.1, 4.6], [28.5, 3.8], [25.9, 3.2], [23.4, 2.4]].forEach(([y, w]) => on(sheet(rect(w * 2, 1.35, 0.3, 0, y)), "#3d0d0c"));
+      // The horn's slots, wider towards the top. Rounded corners would leave thin
+      // triangles, which show as marks once laid over the curve.
+      [[36.3, 6.7], [33.7, 5.4], [31.1, 4.6], [28.5, 3.8], [25.9, 3.2], [23.4, 2.4]].forEach(([y, w]) => on(sheet(rect(w * 2, 1.35, 0, 0, y)), "#3d0d0c"));
       if (pro) { on(bat(9.5, 0, 11.5), WHITE); on(text("PRO", 2.4).at(17, 7.5), WHITE); }
       else { on(sheet(circle(4.6, 0, 16, 32), [circle(2.4, 0, 16, 32)]), WHITE); on(text("ECHO METER TOUCH 2", 2.2).at(0, 8), WHITE); }
     });
@@ -292,11 +293,18 @@
     d.add(tube([[-8, 2, -12], [-14, -12, -8, 10], [-52, -18, 4, 10], [-60, -26, 10, 8], [-30, -32, 14, 14], [6, -20, 4, 14], [2, 2, -12]], 1.5), "#c8322b");
   } };
 
-  D["anabat-walkabout"] = { size: [100, 180, 28], view: { yaw: 24, pitch: 13 }, build(d) {
+  D["anabat-walkabout"] = { size: [100, 180, 28], view: { yaw: 24, pitch: 13 }, mic: [0, 179, 0, 14], build(d) {
     backOf(d, 13, 70, 0, 0, 90);
     const YELLOW = "#f0b92e";
-    d.add(slab(mirrored([[49, 160, 4], [50, 140, 8], [46.5, 126, 14], [47.5, 60, 60], [50, 30, 30], [48, 0, 16]]), 26, { f: [5, 4], b: [5, 5] }), YELLOW);
-    d.add(slab(mirrored([[0, 180, 90], [34, 176, 60], [49.5, 167, 5], [49, 158, 1]]), 27, 3), "#50565e");
+    // Straight sides, but for a shallow hollow at the buttons on the left.
+    d.add(slab(poly([[0, 167], [19, 166.3], [38, 163.4], [49.8, 160.8, 1], [49.8, 0, 17], [-49.8, 0, 17], [-49.8, 112, 8], [-47.7, 119, 8], [-47.7, 130, 8], [-49.8, 137, 8], [-49.8, 160.8, 1], [-38, 163.4], [-19, 166.3]]), 26, { f: [5, 4], b: [5, 5] }), YELLOW);
+    onLeft(d, -48.4, () => { d.add(slab(rect(6, 7, 1.2, 0, 124.5), 1.6, 0.5), "#33363b"); for (const k of [-1, 1]) d.add(slab(poly([[-3.2, 124.5 + k * 5, 0.8], [3.2, 124.5 + k * 5, 0.8], [0, 124.5 + k * 12, 1.5]]), 1.8, 0.4), "#33363b"); });
+    // The grey end cap, measured in the manual's photo: a cone with the microphone
+    // at its bottom, and slots beside it.
+    const cap = [[11.6, 179.4], [12.8, 180, 1], [19, 179.3, 8], [25.5, 177.9, 8], [31.7, 175.9, 8], [38, 173.4, 8], [44.2, 170.5, 8], [49.6, 167.4, 1], [49.6, 161, 0.5], [38, 163.6], [19, 166.5], [0, 167.2]];
+    d.add(slab(mirrored(cap), 27, { f: [1.5, 1], b: [1.5, 1] }), "#50565e");
+    onTop(d, 179.45, () => { d.ink(sheet(circle(11.6, 0, 0, 40)), "#2b2e34"); d.ink(sheet(circle(7.5, 0, 0, 32)).at(0, 0, 0.05), "#191b1f"); d.ink(sheet(circle(2.4)).at(0, 0, 0.1), GOLD); });
+    d.in((m) => m.rx(-90).rz(-21.6).at(35.5, 174.4, 0), () => { for (let i = -2; i <= 2; i++) d.ink(sheet(rect(12, 1.5, 0.7, 0, i * 3.4)).at(0, 0, 0.35), "#0d0e10"); });
     const z = 13.06;
     d.ink(sheet([[-42, 151], [-39, 149.5], [-36, 151], [-39, 145]]).at(0, 0, z), "#50565e");
     d.label("ANABAT", 3.6, -31, 149.6, z, "#50565e", { align: -1 }); d.label("WALKABOUT", 2, -31, 145.6, z, "#50565e", { align: -1 });

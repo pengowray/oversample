@@ -136,10 +136,12 @@
     d.add(slab(o, 34, { f: 6, b: 1 }).at(0, 0, 21), GREEN);
     wildlifeLabel(d, 58, 23, -26, 38, 38.06, animal);
     // Mounting flanges with their slots, at both ends of the back half.
-    const flange = (y, s) => d.add(slab(poly([[-52, 0], [44, 0], [44, s * 12, 3], [34, s * 20, 6], [-42, s * 20, 6], [-52, s * 12, 3]]), 6, 1, { holes: [circle(3.2, -37, s * 10), rect(5, 11, 2.4, -23, s * 10), circle(2.6, -4, s * 14), circle(2.6, -4, s * 6), rect(5, 11, 2.4, 15, s * 10), circle(3.2, 29, s * 10)] }).at(0, y, -26), GREEN);
+    const flange = (y, s) => d.add(slab(poly([[-52, 0], [49, 0], [49, s * 19, 11], [-52, s * 19, 11]]), 6, 1, { holes: [
+      ...[-37, 34].map((x) => rect(15.5, 11.5, 4.5, x, s * 6.9)), ...[-20, 17].map((x) => circle(2.9, x, s * 7)),
+      ...[-10.7, 7.7].map((x) => rect(5, 12.5, 2.4, x, s * 7.8)), ...[12.2, 3.4].map((y) => circle(2.7, -1.5, s * y))] }).at(0, y, -26), GREEN);
     flange(199, 1); flange(19, -1);
     // Hinges on the left, the wide latch on the right, and the lock tab.
-    for (const y of [160, 58]) for (let i = 0; i < 5; i++) d.add(box(8, 6.4, 14, 1.5, 1).at(-70, y + (i - 2) * 9, 4), SHADE);
+    for (const y of [160, 59]) { d.add(box(8, 55, 14, 1.5, 1).at(-70, y, 4), SHADE); for (const k of [-15, 14]) d.add(box(5, 3.4, 14.6, 0.6, 0.3).at(-72, y + k, 4), DEEP); }
     d.add(slab(rect(21, 66, [2, 9, 9, 2], 69, 124), 26, 4).at(0, 0, 12), GREEN);
     d.add(box(7, 60, 34, 2, 1.2).at(60, 124, 9), SHADE);
     d.add(knob(7, 6, 1).ry(90).at(60, 47, -14), DEEP);

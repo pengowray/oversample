@@ -386,7 +386,7 @@ mod tests {
                 dialog: RwSignal::new(None),
             };
             p.next(device);
-            p.add_own_mic(mic, |id| id != "anabat-walkabout")?;
+            p.add_own_mic(mic, |id| id != "sm4bat-fs")?;
             let shown = p.shown.lock().unwrap();
             let ids: Vec<_> = shown.list.iter().map(|d| d.drawing.id).collect();
             Some((shown.marked, ids.join(" ")))
@@ -402,10 +402,10 @@ mod tests {
         );
         // Drawings that don't say where the microphone is.
         assert_eq!(
-            formatted("Titley Walkabout", "Knowles FG"),
-            Some((None, "anabat-walkabout electret-capsule".into()))
+            formatted("SM4BAT FS", "integrated electret"),
+            Some((None, "sm4bat-fs electret-capsule".into()))
         );
-        assert_eq!(formatted("Titley Walkabout", "built-in"), None);
+        assert_eq!(formatted("SM4BAT FS", "integrated"), None);
         assert_eq!(read(MetadataView::Original, "AudioMoth", "MEMS"), None);
     }
 }

@@ -10,6 +10,7 @@
   const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
   const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
   const len = (a) => Math.hypot(a[0], a[1], a[2]);
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const unit = (a) => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
 
   // ---- Outlines: closed lists of [x, y], anticlockwise ----
@@ -333,12 +334,33 @@
     ink(mesh, colour, mat = "ink") { return this.add(mesh, colour, { mat, same: true, ink: true }); }
     label(str, size, x, y, z, colour, opts) { return this.ink(text(str, size, opts).at(x, y, z), colour); }
 
+    // How far to lift each flat print off the face below it, and off the prints it
+    // overlaps in the same plane, where the later one goes on top. Without this they
+    // show through each other in patches. 0.02 mm is enough when seen at 80 degrees.
+    lifts() {
+      const LIFT = 0.02, prints = [], lifts = [];
+      this.parts.forEach(({ mesh, ink }, part) => {
+        if (!ink) return;
+        const faces = mesh.t.map(([a, b, c]) => cross(sub(mesh.p[b], mesh.p[a]), sub(mesh.p[c], mesh.p[a]))).filter((f) => len(f) > 1e-9).map(unit), n = faces[0];
+        if (!n || faces.some((f) => dot(f, n) < 0.9999)) return;
+        const ends = (pick) => [0, 1, 2].map((k) => pick(...mesh.p.map((q) => q[k])));
+        prints.push({ part, n, at: Math.round(dot(n, mesh.p[0]) * 100) / 100, lo: ends(Math.min), hi: ends(Math.max) });
+      });
+      prints.sort((a, b) => a.at - b.at || a.part - b.part);
+      prints.forEach((p, i) => {
+        const under = prints.slice(0, i).filter((q) => dot(q.n, p.n) > 0.9999 && p.lo.every((v, k) => v < q.hi[k] + 0.05 && p.hi[k] > q.lo[k] - 0.05));
+        p.top = LIFT + Math.max(p.at, ...under.map((q) => q.top));
+        lifts[p.part] = p.n.map((v) => v * (p.top - p.at));
+      });
+      return lifts;
+    }
     // Triangles with normals: a corner is smooth where its faces meet at less
     // than `crease` degrees. Faces count by area, so a flat face stays flat
     // beside its rounded edge.
     bake() {
-      const out = [];
-      for (const part of this.parts) {
+      const out = [], lifts = this.lifts();
+      this.parts.forEach((part, k) => {
+        const lift = lifts[k] ?? [0, 0, 0];
         const { mesh, colour, mat, crease } = part, id = part.ink ? -part.id : part.id, key = new Map();
         const faces = mesh.t.map(([a, b, c]) => cross(sub(mesh.p[b], mesh.p[a]), sub(mesh.p[c], mesh.p[a])));
         const at = mesh.p.map((q) => { const k = q.map((v) => Math.round(v * 200)).join(); if (!key.has(k)) key.set(k, []); return key.get(k); });
@@ -353,10 +375,10 @@
               const n = faces[g], l = len(n);
               if (l > 1e-9 && (n[0] * own[0] + n[1] * own[1] + n[2] * own[2]) / l > cosine) { s[0] += n[0]; s[1] += n[1]; s[2] += n[2]; }
             }
-            out.push(...mesh.p[v], ...unit(s), ...colour, id, mat, ...mesh.uv[v]);
+            out.push(...mesh.p[v].map((q, i) => q + lift[i]), ...unit(s), ...colour, id, mat, ...mesh.uv[v]);
           }
         });
-      }
+      });
       return new Float32Array(out);
     }
     // [least, greatest] x, y and z.
