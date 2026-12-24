@@ -373,6 +373,21 @@ test("clicks have particles at the ring and notes on the traces, gone after 1.4 
   expect(out).toEqual({ clicks: [true, false], notes: [false, true], alone: [true, true, false] });
 });
 
+test("the ring is above the middle of the traces, also in a wide box", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => [240, 330, 480].map((width) => {
+    const { Box } = window as any, box = new Box("rings-traces");
+    box.el.style.width = `${width}px`;
+    box.video(7.2);
+    const cv = box.el.querySelector("canvas")!, a = cv.getContext("2d")!.getImageData(0, 0, cv.width, cv.height).data;
+    // The middle of what is drawn in the upper half, where 0 is the left edge.
+    let [n, x] = [0, 0];
+    for (let i = 0; i < a.length / 8; i += 1) if (a[4 * i + 3] > 60) { n++; x += (i % cv.width) / cv.width; }
+    return { width: cv.width, middle: Math.abs(x / n - 0.5) < 0.05 };
+  }));
+  expect(out).toEqual([240, 330, 480].map((width) => ({ width, middle: true })));
+});
+
 test("no shape flickers during a long steady note", async ({ page }) => {
   await open(page);
   const flickers = await page.evaluate(({ VALUES, FIRST_MARK }) => {

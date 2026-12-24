@@ -236,17 +236,13 @@
   // Rings over Traces. The traces show the sound itself, as the model's first
   // layers have it: frequencies, strokes and textures. The rings show what its
   // last layer takes it for: the kind of sound, the uncommon sounds, separate
-  // calls, and how far that has moved.
+  // calls, and how far that has moved. The rings are above the traces in a box of
+  // any shape (the user's choice), and drawn last: the ground under a trace would
+  // cut a piece out of them.
   function both(g, W, H, v, t, z) {
-    if (W > 1.7 * H) {
-      const side = Math.min(H, W * 0.42);
-      traces(g, W, H, v, t, z, true, [side, W - side, H * 0.92, H * 0.66, H * 0.22]);
-      rings(g, W, H, v, t, z, [side / 2, H / 2, side], true);
-      return;
-    }
     const size = Math.min(W, H * 0.72);
-    rings(g, W, H, v, t, z, [W / 2, size * 0.47, size], true);
     traces(g, W, H, v, t, z, true, [0, W, H * 0.955, H * 0.36, H * 0.15]);
+    rings(g, W, H, v, t, z, [W / 2, size * 0.47, size], true);
   }
 
   // Strokes: the last 3 s from left to right, frequency upwards, with only what

@@ -341,7 +341,7 @@ while a file plays or is paused, or the microphone is on:
 
 | Style | What it draws |
 |---|---|
-| Rings + Traces (first) | Rings with the shape of the region and the uncommon sounds, and Traces with the frequencies over time. Rings are above Traces, or to the left in a wide box |
+| Rings + Traces (first) | Rings with the shape of the region and the uncommon sounds, and Traces with the frequencies over time. Rings are above Traces |
 | Rings | One closed line for each moment, the newest inside |
 | Traces | A line across the frequencies for each moment, the newest in front |
 | Strokes | The last 3 s with time across and frequency up: the 2nd stage's lines (rising orange, falling blue, level white) and clicks (pink). Textures of the 4th stage are drawn at the sound's own partials, pulses and noise |
