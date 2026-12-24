@@ -1,5 +1,9 @@
 use crate::dsp::level_stats::{CLIPPED_PEAK, CLIPPED_SAMPLES, FULL_SCALE_SAMPLE};
+use crate::measure::{finish, NoPause, Pace};
 use realfft::RealFftPlanner;
+
+/// Filter frames between two pauses. A frame takes about 0.1 ms in the browser.
+const FRAMES_PER_REST: usize = 8;
 
 /// wSNR grade thresholds (from xeno-canto wSNR v38J).
 /// Note: the plugin uses 49.5/34.5/19.5 but the article says 50/35/20/5.
@@ -93,12 +97,21 @@ impl WsnrResult {
 
 /// Main wSNR analysis entry point.
 pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
+    finish(analyze_wsnr_with(samples, sample_rate, &NoPause)).expect("NoPause never stops")
+}
+
+/// [`analyze_wsnr`] with pauses. `None` when `pace` ends it.
+pub async fn analyze_wsnr_with(
+    samples: &[f32],
+    sample_rate: u32,
+    pace: &impl Pace,
+) -> Option<WsnrResult> {
     let duration = samples.len() as f64 / sample_rate as f64;
     let mut warnings = Vec::new();
 
     // Guard: too short
     if duration < 0.6 {
-        return WsnrResult::not_measured(
+        return Some(WsnrResult::not_measured(
             "Recording too short (under 0.6 s)".to_string(),
             FadeInfo {
                 fade_in_secs: 0.0,
@@ -107,12 +120,12 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
             (false, 0),
             false,
             warnings,
-        );
+        ));
     }
 
     // Guard: too low sample rate
     if sample_rate < 30000 {
-        return WsnrResult::not_measured(
+        return Some(WsnrResult::not_measured(
             format!(
                 "Sample rate too low: {} kHz (needs 30 kHz)",
                 sample_rate as f64 / 1000.0
@@ -124,18 +137,19 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
             (false, 0),
             false,
             warnings,
-        );
+        ));
     }
 
     // Step 1: Clipping detection. `is_clipped` and `clipping_samples` are
     // shown in the Data analysis Level group, so no warning line repeats them.
     let (is_clipped, clipping_samples, _peak) = detect_clipping(samples);
 
+    pace.rest().await?;
     // Step 2: Ultrasonic content detection. wSNR weights by human hearing, so
     // a mostly ultrasonic recording (a bat recording) gets no grade.
     match detect_ultrasonic(samples, sample_rate) {
         Ultrasonic::Mostly { pct } => {
-            return WsnrResult::not_measured(
+            return Some(WsnrResult::not_measured(
                 format!(
                     "Mostly ultrasonic ({pct:.0}% of energy above 20 kHz). \
                      wSNR covers audible sound only."
@@ -147,7 +161,7 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
                 (is_clipped, clipping_samples),
                 true,
                 warnings,
-            );
+            ));
         }
         Ultrasonic::Some { pct } => warnings.push(format!(
             "{pct:.0}% of energy is above 20 kHz. wSNR covers audible sound only."
@@ -158,7 +172,7 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
     // Step 3: Guard silent files
     let peak = samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
     if peak < 1e-10 {
-        return WsnrResult::not_measured(
+        return Some(WsnrResult::not_measured(
             "The analysed part is silent".to_string(),
             FadeInfo {
                 fade_in_secs: 0.0,
@@ -167,16 +181,18 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
             (is_clipped, clipping_samples),
             false,
             warnings,
-        );
+        ));
     }
 
     // Step 4: HP filter at 100Hz for fade/transient detection (matches plugin)
     let hp_samples = highpass_simple(samples, 100.0, sample_rate);
 
+    pace.rest().await?;
     // Step 5: Transient detection
     let start_transient = detect_start_transient(&hp_samples, sample_rate);
     let end_transient = detect_end_transient(&hp_samples, sample_rate);
 
+    pace.rest().await?;
     // Step 6: Fade detection
     let (fade_in_secs, fade_out_secs) = detect_fades(&hp_samples, sample_rate);
 
@@ -218,7 +234,7 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
         .saturating_sub((end_exclude * sample_rate as f64) as usize);
 
     if end_sample <= start_sample + (sample_rate as usize / 10) {
-        return WsnrResult::not_measured(
+        return Some(WsnrResult::not_measured(
             "Too little sound is left without the fades and loud noises at the ends".to_string(),
             FadeInfo {
                 fade_in_secs,
@@ -227,13 +243,20 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
             (is_clipped, clipping_samples),
             false,
             warnings,
-        );
+        ));
     }
 
     let analysis_region = &samples[start_sample..end_sample];
 
     // Step 8: ITU-R 468 noise measurement
-    let itu_filtered = apply_weighting(analysis_region, sample_rate, itu_r_468_gain, sample_rate);
+    let itu_filtered = apply_weighting(
+        analysis_region,
+        sample_rate,
+        itu_r_468_gain,
+        sample_rate,
+        pace,
+    )
+    .await?;
     // Use ~5ms windows (matching the plugin's 240 samples @ 48kHz) and exclude silent gaps
     let noise_window = ((sample_rate / 200) as usize).clamp(40, 2400);
     let (noise_db, has_silent_gaps) = noise_floor_db(&itu_filtered, noise_window);
@@ -244,9 +267,12 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
         sample_rate,
         iso_226_80phon_gain,
         sample_rate,
-    );
+        pace,
+    )
+    .await?;
     let signal_db = peak_amplitude_db(&iso_filtered);
 
+    pace.rest().await?;
     // Step 10: Dense soundscape detection
     let (dense_soundscape, dense_pct) = detect_dense_soundscape(&itu_filtered, noise_db);
     if dense_soundscape {
@@ -270,7 +296,7 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
                 .into(),
         );
     }
-    WsnrResult {
+    Some(WsnrResult {
         measurement: Ok(WsnrMeasurement {
             snr_db,
             grade,
@@ -288,7 +314,7 @@ pub fn analyze_wsnr(samples: &[f32], sample_rate: u32) -> WsnrResult {
         dense_pct,
         has_silent_gaps,
         warnings,
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -626,14 +652,15 @@ fn highpass_simple(samples: &[f32], cutoff_hz: f64, sample_rate: u32) -> Vec<f32
 // Adapted from filters.rs apply_eq_filter pattern
 // ---------------------------------------------------------------------------
 
-fn apply_weighting(
+async fn apply_weighting(
     samples: &[f32],
     sample_rate: u32,
     gain_fn: fn(f64, u32) -> f32,
     sr: u32,
-) -> Vec<f32> {
+    pace: &impl Pace,
+) -> Option<Vec<f32>> {
     if samples.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
 
     let fft_size = 4096;
@@ -698,6 +725,9 @@ fn apply_weighting(
         }
 
         pos += hop_size;
+        if pos % (FRAMES_PER_REST * hop_size) == 0 {
+            pace.rest().await?;
+        }
     }
 
     for i in 0..len {
@@ -706,7 +736,7 @@ fn apply_weighting(
         }
     }
 
-    output
+    Some(output)
 }
 
 // ---------------------------------------------------------------------------

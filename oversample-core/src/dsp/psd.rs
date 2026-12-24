@@ -150,18 +150,31 @@ impl Measure for Psd {
         &peak_freq_range: &Option<(f64, f64)>,
         pieces: &Pieces<'_, PsdSum>,
     ) -> PsdResult {
+        let sums = pieces.pieces.iter().map(|(_, p)| &**p);
+        Psd::join_sums(nfft, peak_freq_range, pieces.rate, sums)
+    }
+}
+
+impl Psd {
+    /// The spectrum of the parts of a sound that `sums` are for.
+    pub fn join_sums<'a>(
+        nfft: usize,
+        peak_freq_range: Option<(f64, f64)>,
+        rate: u32,
+        sums: impl Iterator<Item = &'a PsdSum>,
+    ) -> PsdResult {
         let n_bins = nfft / 2 + 1;
         let mut accum = vec![0.0f64; n_bins];
         let mut weight = 0.0;
         let mut frame_count = 0;
-        for (_, p) in pieces.pieces {
+        for p in sums {
             for (a, &v) in accum.iter_mut().zip(&p.power) {
                 *a += f64::from(v);
             }
             weight += p.weight;
             frame_count += p.frames;
         }
-        let norm = weight * hann_power_sum(nfft) * f64::from(pieces.rate);
+        let norm = weight * hann_power_sum(nfft) * f64::from(rate);
         let power_db: Vec<f64> = accum
             .iter()
             .enumerate()
@@ -176,12 +189,12 @@ impl Measure for Psd {
                 }
             })
             .collect();
-        let freq_resolution = f64::from(pieces.rate) / nfft as f64;
+        let freq_resolution = f64::from(rate) / nfft as f64;
         let peaks = find_peaks(&power_db, freq_resolution, peak_freq_range);
         PsdResult {
             power_db,
             freq_resolution,
-            sample_rate: pieces.rate,
+            sample_rate: rate,
             nfft,
             frame_count,
             peaks,

@@ -14,7 +14,9 @@
 
 use crate::audio::source::ChannelView;
 use std::future::Future;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::{Context, Poll, Waker};
 
 /// Whether a part that ends inside a piece needs a piece of its own there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,22 +224,22 @@ pub trait Measure: 'static {
     ) -> Self::Out;
 }
 
-/// For tests, and for programs without the app's queue.
-pub mod testing {
-    use super::*;
-    use std::pin::pin;
-    use std::task::{Context, Poll, Waker};
-
-    /// Run `f` to its end. For calculations that never have to wait.
-    pub fn finish<T>(f: impl Future<Output = T>) -> T {
-        let mut f = pin!(f);
-        let mut cx = Context::from_waker(Waker::noop());
-        loop {
-            if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
-                return v;
-            }
+/// Run `f` to its end now. For calculations that never have to wait, such as
+/// those with [`NoPause`].
+pub fn finish<T>(f: impl Future<Output = T>) -> T {
+    let mut f = pin!(f);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(v) = f.as_mut().poll(&mut cx) {
+            return v;
         }
     }
+}
+
+/// For tests, and for programs without the app's queue.
+pub mod testing {
+    pub use super::finish;
+    use super::*;
 
     /// Samples `start..end` of `views`, measured in the pieces the app uses.
     pub fn run<M: Measure>(

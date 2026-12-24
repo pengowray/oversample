@@ -8,6 +8,7 @@ pub mod channel_delay;
 pub mod chime_scan;
 pub mod chromagram;
 pub mod column_pool;
+pub mod data_tests;
 pub mod digital_signals;
 pub mod dc_offset;
 pub mod depth_range;

@@ -159,6 +159,44 @@ impl LevelAccumulator {
         }
     }
 
+    /// Adds the figures of `other`, measured on other samples. A 512-sample
+    /// piece that neither has all of is left out.
+    pub fn add(&mut self, other: &Self) {
+        let take = |mine: &mut f32, at: &mut usize, theirs: f32, n: usize, better: bool| {
+            if better {
+                (*mine, *at) = (theirs, n);
+            } else if theirs == *mine {
+                *at += n;
+            }
+        };
+        let lower = other.min < self.min;
+        take(
+            &mut self.min,
+            &mut self.at_min,
+            other.min,
+            other.at_min,
+            lower,
+        );
+        let higher = other.max > self.max;
+        take(
+            &mut self.max,
+            &mut self.at_max,
+            other.max,
+            other.at_max,
+            higher,
+        );
+        self.at_full_scale += other.at_full_scale;
+        self.sum += other.sum;
+        self.sum_sq += other.sum_sq;
+        self.samples += other.samples;
+        self.missing += other.missing;
+        self.partial.clear();
+        self.floor_var = match (self.floor_var, other.floor_var) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
+    }
+
     /// Samples measured so far.
     pub fn samples(&self) -> usize {
         self.samples
