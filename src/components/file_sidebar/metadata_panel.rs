@@ -91,6 +91,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
     let chime_generation = RwSignal::new(0u32);
     let device_dialog = RwSignal::new(None);
     Effect::new(move || start_chime_search(state, chime_search, chime_generation));
+    let identical = Memo::new(move |_| crate::level_pass::current_channels_identical(state));
 
     view! {
         <div class="sidebar-panel">
@@ -196,7 +197,14 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                     action=guano_action(state, f).filter(|a| !a.is_undo())
                                     loading=f.loading_id.is_some()
                                 />
-                                {inline_row("Channels".into(), f.audio.channels.to_string(), None)}
+                                // Known once the whole file has been read.
+                                {
+                                    let channels = f.audio.channels;
+                                    move || {
+                                        let same = if identical.get() { " (identical)" } else { "" };
+                                        inline_row("Channels".into(), format!("{channels}{same}"), None)
+                                    }
+                                }
                                 {inline_row("Bit depth".into(), bit_depth_text(meta), None)}
                                 {inline_row(size_label, size_str, None)}
                                 {structure_warnings}
