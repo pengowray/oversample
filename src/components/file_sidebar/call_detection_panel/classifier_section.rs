@@ -663,20 +663,19 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 // Only some of the recording has windows with a shorter step.
                 (r.step_secs < r.spacing_secs)
                     .then(|| summary::step_note(r.spacing_secs, r.step_secs))
-            } else if r.analysed == 0 {
-                // Only readings at the play position (`classifier::played`):
-                // no Analyse has run on this file.
-                Some(format!(
-                    "Results for {} of the {} recording, from the play position. Analyse for the whole recording.",
-                    summary::time_amount(r.covered_secs),
-                    summary::time_amount(length)
-                ))
             } else {
-                Some(format!(
-                    "Results for {} of the {} recording.",
-                    summary::time_amount(r.covered_secs),
-                    summary::time_amount(length)
-                ))
+                let some = summary::time_amount(r.covered_secs);
+                let all = summary::time_amount(length);
+                match r.analysed {
+                    // Windows overlap, so a few of them can cover it all.
+                    _ if some == all => None,
+                    // Only readings at the play position
+                    // (`classifier::played`): no Analyse has run on this file.
+                    0 => Some(format!(
+                        "Results for {some} of the {all} recording, from the play position. Analyse for the whole recording."
+                    )),
+                    _ => Some(format!("Results for {some} of the {all} recording.")),
+                }
             }
         });
         (error.is_some() || partial.is_some()).then(|| {

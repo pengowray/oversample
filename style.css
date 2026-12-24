@@ -14172,11 +14172,13 @@ body.hfr-nudge-on .hfr-switch {
 /* "Analyse whole file" and "Analyse this part" side by side. */
 .cd-analyse {
     display: flex;
+    flex-wrap: wrap;
     gap: 6px;
 }
+/* One under the other where the sidebar is too narrow for both labels. */
 .cd-analyse > * {
-    flex: 1 1 0;
-    min-width: 0;
+    flex: 1 1 max-content;
+    white-space: nowrap;
 }
 /* After a run, Analyse is no longer the main action: the outlined style. */
 .psd-btn.cd-again-btn {
