@@ -67,6 +67,7 @@ pub mod test_hook;
 pub mod timeline;
 pub mod types;
 pub mod unknown_fields;
+pub mod version;
 pub mod view_3d;
 pub mod view_zoom;
 pub mod viewport;

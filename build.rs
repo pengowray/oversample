@@ -8,6 +8,29 @@ fn git(args: &[&str]) -> Option<String> {
     (out.status.success() && !text.is_empty()).then_some(text)
 }
 
+/// Passes the app's version to `src/version.rs` as `OVERSAMPLE_VERSION`.
+/// `src-tauri/build.rs` does the same for the desktop app.
+fn app_version() {
+    assert_eq!(
+        env!("CARGO_PKG_VERSION"),
+        "0.0.0",
+        "leave the version in Cargo.toml at 0.0.0 and run scripts/bump-version.sh instead"
+    );
+    const CONF: &str = "src-tauri/tauri.conf.json";
+    println!("cargo:rerun-if-changed={CONF}");
+    let conf = std::fs::read_to_string(CONF).expect("read src-tauri/tauri.conf.json");
+    let version = conf
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("\"version\": \"")?
+                .split('"')
+                .next()
+        })
+        .expect("a line with \"version\" in src-tauri/tauri.conf.json");
+    println!("cargo:rustc-env=OVERSAMPLE_VERSION={version}");
+}
+
 /// Passes the commit hash to the About dialog as `GIT_HASH`.
 ///
 /// Cargo compiles the whole app again each time this script runs, and it runs
@@ -16,6 +39,7 @@ fn git(args: &[&str]) -> Option<String> {
 /// git for the path, and print only paths that exist.
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    app_version();
 
     // Tests and `cargo check` have no use for the hash. Without it, a commit
     // does not make them compile the app again.

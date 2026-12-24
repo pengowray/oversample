@@ -56,7 +56,31 @@ fn google_client_from_dot_env() {
     }
 }
 
+/// Pass the app's version to the compiler as `OVERSAMPLE_VERSION`. The
+/// package's own version stays 0.0.0 (see `Cargo.toml`).
+fn app_version() {
+    assert_eq!(
+        env!("CARGO_PKG_VERSION"),
+        "0.0.0",
+        "leave the version in Cargo.toml at 0.0.0 and run scripts/bump-version.sh instead"
+    );
+    const CONF: &str = "tauri.conf.json";
+    println!("cargo:rerun-if-changed={CONF}");
+    let conf = std::fs::read_to_string(CONF).expect("read tauri.conf.json");
+    let version = conf
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("\"version\": \"")?
+                .split('"')
+                .next()
+        })
+        .expect("a line with \"version\" in tauri.conf.json");
+    println!("cargo:rustc-env=OVERSAMPLE_VERSION={version}");
+}
+
 fn main() {
+    app_version();
     google_client_from_dot_env();
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
         println!("cargo:rustc-link-lib=c++_shared");

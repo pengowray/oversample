@@ -291,7 +291,7 @@ impl BatProject {
         Self {
             version: PROJECT_FORMAT_VERSION,
             id: generate_uuid(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            app_version: crate::version::APP_VERSION.to_string(),
             created_at: Some(now_iso8601()),
             modified_at: Some(now_iso8601()),
             name: None,
@@ -314,7 +314,7 @@ impl BatProject {
     /// [`BatProject::touch`] with the time given (ISO 8601).
     fn touch_at(&mut self, now: String) {
         self.modified_at = Some(now);
-        self.app_version = env!("CARGO_PKG_VERSION").to_string();
+        self.app_version = crate::version::APP_VERSION.to_string();
     }
 
     /// Find the project file entry matching a FileIdentity, returning its index.

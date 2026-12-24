@@ -104,7 +104,7 @@ fn build_start_recording_args(
         mic_make: state.mic.manufacturer().get_untracked(),
         device_make,
         device_model,
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_version: crate::version::APP_VERSION.to_string(),
         loc_latitude,
         loc_longitude,
         loc_elevation,
@@ -150,7 +150,7 @@ fn build_stop_recording_args(
         loc_accuracy,
         device_make,
         device_model,
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        app_version: crate::version::APP_VERSION.to_string(),
     }
 }
 

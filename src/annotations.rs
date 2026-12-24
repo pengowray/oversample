@@ -835,7 +835,7 @@ impl AnnotationSet {
         Self {
             version: VERSION_WITHOUT_SCENES,
             id: generate_uuid(),
-            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            app_version: crate::version::APP_VERSION.to_string(),
             created_at: Some(now_iso8601()),
             modified_at: Some(now_iso8601()),
             file_identity,
@@ -872,7 +872,7 @@ impl AnnotationSet {
     /// Touch the modified_at timestamp and app_version.
     pub fn touch(&mut self) {
         self.modified_at = Some(now_iso8601());
-        self.app_version = env!("CARGO_PKG_VERSION").to_string();
+        self.app_version = crate::version::APP_VERSION.to_string();
     }
 }
 
