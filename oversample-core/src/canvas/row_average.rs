@@ -32,7 +32,7 @@ pub fn rows_to_average(rows_per_px: f64) -> usize {
 /// 10^(db / 10), within 0.01 dB. Every value of every tile on screen goes
 /// through this and [`power_to_db`] again when the view's height changes, and
 /// the exact functions take several times as long.
-fn db_to_power(db: f32) -> f32 {
+pub(crate) fn db_to_power(db: f32) -> f32 {
     let x = db * (std::f32::consts::LOG2_10 / 10.0);
     // Also false for NaN and for minus infinity, which is digital silence.
     if !(x > -126.0 && x < 127.0) {
@@ -45,7 +45,7 @@ fn db_to_power(db: f32) -> f32 {
 }
 
 /// 10 log10(power), within 0.01 dB.
-fn power_to_db(power: f32) -> f32 {
+pub(crate) fn power_to_db(power: f32) -> f32 {
     if power < f32::MIN_POSITIVE {
         return f32::NEG_INFINITY;
     }
