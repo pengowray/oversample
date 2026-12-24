@@ -13,8 +13,10 @@ pub enum BitView {
     Separate,
     /// All samples in one chart.
     Merged,
-    /// All samples in one chart, with 0 and 1 swapped in samples below zero,
-    /// so that an unused top bit is 0 in every sample.
+    /// All samples in one chart, with samples below zero flipped to above
+    /// zero: -5 is counted as 5, so an unused top bit is 0 in every sample.
+    /// Swapping 0 and 1 in the stored bits instead would also swap the empty
+    /// low bits, which would then show as in use.
     Flipped,
 }
 
@@ -34,7 +36,8 @@ impl BitView {
             BitView::Separate => "Samples above zero and samples below zero in two charts",
             BitView::Merged => "All samples in one chart",
             BitView::Flipped => {
-                "All samples in one chart, with 0 and 1 swapped in samples below zero"
+                "All samples in one chart, with samples below zero flipped to above zero \
+                 (\u{2212}5 is counted as 5)"
             }
         }
     }
@@ -68,7 +71,7 @@ enum Samples {
     Above,
     Below,
     All,
-    /// All, with the bits of samples below zero flipped.
+    /// All, with samples below zero counted without their minus sign.
     AllFlipped,
 }
 
@@ -82,10 +85,13 @@ struct Ones {
     unused_top: usize,
 }
 
-/// A low bit that is 0 in every sample, or in nearly every one. Flipping it
-/// would show about half of the samples having a bit that is empty.
-fn stays_unflipped(a: &BitAnalysis, bit: usize) -> bool {
-    a.bit_stats[bit].count == 0 || a.bit_cautions[bit].contains(&BitCaution::VeryLowUsage)
+/// The samples whose size does not fit in the bits in use, and that size:
+/// 16 bits can store -32,768 but not 32,768. The flipped chart counts these
+/// samples as 0 in every bit but the sign.
+fn lowest_value(a: &BitAnalysis) -> (usize, u64) {
+    let bit = a.headroom_bits as usize;
+    let n = a.negative_size_counts.get(bit).copied().unwrap_or(0);
+    (n, 1 << (a.bits_per_sample as usize - 1 - bit))
 }
 
 fn ones(a: &BitAnalysis, samples: Samples) -> Ones {
@@ -109,12 +115,12 @@ fn ones(a: &BitAnalysis, samples: Samples) -> Ones {
         Samples::All | Samples::AllFlipped => Ones {
             total: a.total_samples,
             ones: (0..bits)
-                .map(|b| match b {
+                .map(|b| match (samples, b) {
                     // Not its count, which includes a float's -0.0.
-                    0 => a.negative_total,
-                    _ if samples == Samples::AllFlipped && !stays_unflipped(a, b) => {
-                        a.positive_counts[b] + a.negative_total - a.negative_counts[b]
-                    }
+                    (_, 0) => a.negative_total,
+                    // Only a sample of `lowest_value` has a 1 here.
+                    (Samples::AllFlipped, b) if b <= a.headroom_bits as usize => 0,
+                    (Samples::AllFlipped, b) => a.positive_counts[b] + a.negative_size_counts[b],
                     _ => a.bit_stats[b].count,
                 })
                 .collect(),
@@ -170,8 +176,9 @@ pub struct BitCharts {
     pub zero: String,
 }
 
-/// The charts of `a` in `view`. `None` for a lossy file, which has no stored
-/// bits, and for a file with no samples.
+/// The charts of `a` in `view`. `None` when its samples have no bits to count
+/// ([`FileMetadata::LOSSY_BITS`](crate::types::FileMetadata::LOSSY_BITS)) or
+/// there are no samples.
 pub fn bit_charts(a: &BitAnalysis, view: BitView) -> Option<BitCharts> {
     if a.bit_stats.is_empty() {
         return None;
@@ -205,7 +212,7 @@ fn chart(a: &BitAnalysis, samples: Samples) -> BitChart {
             Samples::Above => format!("Above zero: {n}"),
             Samples::Below => format!("Below zero: {n}"),
             Samples::All => format!("All {n}"),
-            Samples::AllFlipped => format!("All {n}, flipped below zero"),
+            Samples::AllFlipped => format!("All {n}, below zero flipped"),
         },
         cells: (0..counted.ones.len())
             .map(|b| cell(a, samples, &counted, b))
@@ -261,8 +268,8 @@ fn cell(a: &BitAnalysis, samples: Samples, counted: &Ones, b: usize) -> BitCell 
         },
         BitUse::UnusedTop => {
             let sizes = if flipped {
-                "It is 1 in samples below zero, by definition (two's complement), and flipped \
-                 to 0 here."
+                "The file has a 1 there in samples below zero, by definition (two's \
+                 complement). Flipped to above zero, those samples have a 0."
             } else {
                 "An unused top bit is 0 in samples above zero and 1 in samples below zero, by \
                  definition (two's complement)."
@@ -270,7 +277,7 @@ fn cell(a: &BitAnalysis, samples: Samples, counted: &Ones, b: usize) -> BitCell 
             format!("Bit {label} is unused: no {one} is loud enough to need it. {sizes}")
         }
         _ => {
-            let (start, bit) = if flipped && !stays_unflipped(a, b) {
+            let (start, bit) = if flipped {
                 ("With samples below zero flipped, ", "bit")
             } else {
                 ("", "Bit")
@@ -291,9 +298,6 @@ fn cell(a: &BitAnalysis, samples: Samples, counted: &Ones, b: usize) -> BitCell 
                 ),
             };
             text = format!("{start}{bit} {label}{part} is {text}.");
-            if flipped && stays_unflipped(a, b) {
-                text.push_str(" It is not flipped.");
-            }
             if let Some(odd) = odd {
                 text.push(' ');
                 text.push_str(odd);
@@ -318,14 +322,26 @@ fn help(a: &BitAnalysis, view: BitView) -> String {
                 1 in about half of the samples, and one at 0% is empty."
             .to_string();
     }
-    let top = match view {
-        BitView::Separate | BitView::Merged => {
+    let top = match (view, lowest_value(a)) {
+        (BitView::Separate | BitView::Merged, _) => {
             "Unused top bits are 0 in samples above zero and 1 in samples below zero, by \
              definition (two's complement)."
+                .to_string()
         }
-        BitView::Flipped => {
-            "In samples below zero, every 1 is counted as 0 and every 0 as 1, so an unused top \
-             bit is at 0%. The sign bit and empty low bits are not flipped."
+        (BitView::Flipped, (n, size)) => {
+            let mut text = "Samples below zero are flipped to above zero: \u{2212}5 is counted \
+                            as 5. An unused top bit is then at 0%. The sign bit is not flipped."
+                .to_string();
+            if n > 0 {
+                let size = count(size);
+                let are = if n == 1 { "is" } else { "are" };
+                text.push_str(&format!(
+                    " The {} at \u{2212}{size} {are} counted as 0 in every bit but the sign, \
+                     because {size} needs one more bit than \u{2212}{size}.",
+                    samples_text(n)
+                ));
+            }
+            text
         }
     };
     format!(
@@ -415,11 +431,11 @@ mod tests {
         let brute = |keep: &dyn Fn(i32) -> bool, flip: bool| -> Vec<usize> {
             (0..16)
                 .map(|b| {
-                    let of = |v: i32| (v >> (15 - b)) & 1 == 1;
                     values
                         .iter()
                         .filter(|v| keep(**v))
-                        .filter(|v| of(**v) != (flip && b > 0 && **v < 0))
+                        .map(|v| if flip && b > 0 { v.abs() } else { *v })
+                        .filter(|v| (v >> (15 - b)) & 1 == 1)
                         .count()
                 })
                 .collect()
@@ -496,6 +512,59 @@ mod tests {
             assert_eq!(cell.bit_use, BitUse::AlwaysZero);
         }
         assert_eq!(cell_at(&c.charts[0], "4").bit_use, BitUse::InUse);
+    }
+
+    #[test]
+    fn nearly_empty_low_bits_keep_their_share_when_flipped() {
+        // As in XC805944, from an AudioMoth: the lowest 3 bits are 1 in very
+        // few samples.
+        let values: Vec<i32> = spread(20_000, 2_000)
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| if i % 250 == 0 { v * 8 + 5 } else { v * 8 })
+            .collect();
+        let a = int16(&values);
+        for view in [BitView::Merged, BitView::Flipped] {
+            let c = bit_charts(&a, view).unwrap();
+            for label in ["2", "1", "0"] {
+                assert!(
+                    matches!(cell_at(&c.charts[0], label).percent.as_str(), "0%" | "<1%"),
+                    "{view:?} {label}"
+                );
+            }
+        }
+        // The lowest bit is the same in a number and its negative.
+        assert_eq!(ones(&a, Samples::AllFlipped).ones[15], 80);
+        assert_eq!(ones(&a, Samples::All).ones[15], 80);
+    }
+
+    #[test]
+    fn the_lowest_value_is_zeros_when_flipped() {
+        // 16 bits can store -32,768 but not 32,768.
+        let a = int16(&[-32_768, -32_768, 32_767, 3]);
+        let flipped = ones(&a, Samples::AllFlipped);
+        assert_eq!(flipped.ones[0], 2);
+        assert_eq!(flipped.ones[1..14], [1; 13]);
+        assert_eq!(flipped.ones[14..], [2, 2]);
+        let help = |a: &BitAnalysis, view| bit_charts(a, view).unwrap().help;
+        assert!(help(&a, BitView::Flipped).ends_with(
+            " The 2 samples at \u{2212}32,768 are counted as 0 in every bit but the sign, \
+             because 32,768 needs one more bit than \u{2212}32,768."
+        ));
+        assert!(!help(&a, BitView::Merged).contains("32,768"));
+
+        // The same for the lowest value of the bits in use: 9 bits and the
+        // sign store -512 but not 512. The other views call bit 9 unused too.
+        let a = int16(&[-512, 511, -511, 1, -1, 0]);
+        for view in BitView::ALL {
+            for chart in bit_charts(&a, view).unwrap().charts {
+                assert_eq!(cell_at(&chart, "9").bit_use, BitUse::UnusedTop);
+                assert_eq!(cell_at(&chart, "8").bit_use, BitUse::InUse);
+            }
+        }
+        assert_eq!(ones(&a, Samples::AllFlipped).ones[6], 0);
+        assert!(help(&a, BitView::Flipped).contains(" The 1 sample at \u{2212}512 is counted "));
+        assert!(!help(&int16(&[-511, 511]), BitView::Flipped).contains(" is counted as 0"));
     }
 
     #[test]
@@ -594,11 +663,15 @@ mod tests {
             ]
         );
         let c = bit_charts(&a, BitView::Flipped).unwrap();
-        assert_eq!(c.charts[0].title, "All 4 samples, flipped below zero");
-        // -2 is all ones but bit 0; flipped, only bit 0 is 1.
+        assert_eq!(c.charts[0].title, "All 4 samples, below zero flipped");
+        // 3 and 1 have a 1 in bit 0, and 3 and 2 in bit 1.
         assert_eq!(
             cell_at(&c.charts[0], "0").detail,
-            "With samples below zero flipped, bit 0 is 1 in 3 of 4 samples (75.0%)."
+            "With samples below zero flipped, bit 0 is 1 in 2 of 4 samples (50.0%)."
+        );
+        assert_eq!(
+            cell_at(&c.charts[0], "1").detail,
+            "With samples below zero flipped, bit 1 is 1 in 2 of 4 samples (50.0%)."
         );
         assert_eq!(
             cell_at(&c.charts[0], "S").detail,

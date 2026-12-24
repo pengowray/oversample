@@ -560,6 +560,11 @@ details.da-row > summary:focus-visible {
     padding-right: 0;
 }
 
+/* Under the charts, not the heading of one. */
+.data-analysis .bit-zero {
+    font-weight: normal;
+}
+
 .analysis-full-btn {
     display: inline-grid;
     font-family: inherit;

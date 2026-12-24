@@ -51,6 +51,11 @@ pub struct BitAnalysis {
     pub positive_counts: Vec<usize>,
     /// Per-bit counts for samples below zero only.
     pub negative_counts: Vec<usize>,
+    /// Per-bit counts of the same samples without their minus sign: -5 is
+    /// counted as 5. The size of the lowest value a sample can have needs one
+    /// more bit than the others, which is counted at the sign bit's index.
+    /// Only for integer files: a float already stores its sign separately.
+    pub negative_size_counts: Vec<usize>,
     pub positive_total: usize,
     pub negative_total: usize,
     /// Samples that are exactly zero. For a lossy file this and the two
@@ -157,6 +162,8 @@ pub struct BitTally {
     last: Vec<Option<usize>>,
     pos_counts: Vec<usize>,
     neg_counts: Vec<usize>,
+    /// See [`BitAnalysis::negative_size_counts`].
+    neg_size_counts: Vec<usize>,
     pos_total: usize,
     neg_total: usize,
     zero_total: usize,
@@ -182,6 +189,7 @@ impl BitTally {
             last: vec![None; n_bits],
             pos_counts: vec![0; n_bits],
             neg_counts: vec![0; n_bits],
+            neg_size_counts: vec![0; if is_float { 0 } else { n_bits }],
             pos_total: 0,
             neg_total: 0,
             zero_total: 0,
@@ -220,6 +228,7 @@ impl BitTally {
         sum(&mut self.counts, &next.counts);
         sum(&mut self.pos_counts, &next.pos_counts);
         sum(&mut self.neg_counts, &next.neg_counts);
+        sum(&mut self.neg_size_counts, &next.neg_size_counts);
         for (a, b) in self.pair_counts.iter_mut().zip(&next.pair_counts) {
             sum(a, b);
         }
@@ -248,7 +257,7 @@ impl BitTally {
 
     /// Memory it takes, in bytes.
     pub fn bytes(&self) -> usize {
-        let lists = self.counts.len() * 88 + 256;
+        let lists = self.counts.len() * 96 + 256;
         lists + self.seen.as_ref().map_or(0, ValuesSeen::bytes)
     }
 
@@ -296,6 +305,7 @@ impl BitTally {
             warnings,
             positive_counts: Vec::new(),
             negative_counts: Vec::new(),
+            negative_size_counts: Vec::new(),
             positive_total: pos_total,
             negative_total: neg_total,
             zero_total,
@@ -375,6 +385,7 @@ impl BitTally {
             warnings,
             positive_counts: self.pos_counts.clone(),
             negative_counts: self.neg_counts.clone(),
+            negative_size_counts: self.neg_size_counts.clone(),
             positive_total: pos_total,
             negative_total: neg_total,
             zero_total,
@@ -403,6 +414,12 @@ impl BitTally {
                 self.neg_total += 1;
             } else {
                 self.pos_total += 1;
+            }
+            if is_negative {
+                let size = int_val.unsigned_abs();
+                for (b, count) in self.neg_size_counts.iter_mut().enumerate() {
+                    *count += (size >> (n_bits - 1 - b)) as usize & 1;
+                }
             }
             self.count_bits(idx, bits, n_bits, (!is_negative, is_negative));
         }
