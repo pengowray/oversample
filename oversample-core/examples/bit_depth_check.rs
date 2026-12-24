@@ -19,7 +19,7 @@ fn main() {
 
     let bit = bit_analysis::analyze_bits(&audio.samples, bits, is_float, dur);
     let lsb = lsb_autocorr::analyze_lsb_autocorr(&audio.samples, bits, is_float);
-    let pip = pipistrelle::detect(&audio.samples, audio.sample_rate, bits, is_float);
+    let pip = pipistrelle::detect(&audio.samples, bits, is_float);
     let lsb_zero_padded = matches!(lsb.verdict, lsb_autocorr::LsbVerdict::ZeroPaddedNBit { .. });
     let am = audiomoth::detect(
         &audio.samples,

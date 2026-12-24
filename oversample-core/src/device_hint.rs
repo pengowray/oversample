@@ -13,6 +13,7 @@ pub const PIPISTRELLE_FAMILY: &[&str] = &[
     "Pipistrelle (Omenie)",
     "Pippyg",
     "Pipmini",
+    "Pipnano",
     "Pipistrelle USB Microphone",
     "Batsynth",
 ];

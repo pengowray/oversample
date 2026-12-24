@@ -24,6 +24,9 @@ pub enum Unfit {
     /// whichever recorder made the file: every setting whose gain is no more
     /// than the samples' common factor fits.
     EmptyLowBits,
-    /// Every piece is quieter than the test needs.
+    /// Every piece is quieter than AudioMoth's test needs.
     TooQuiet,
+    /// The samples of every piece hardly change, so Pipistrelle's test would
+    /// match whichever recorder made the file.
+    Silent,
 }
