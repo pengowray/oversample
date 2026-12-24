@@ -178,6 +178,17 @@ impl Focus {
         })
     }
 
+    /// The recording, for a measure of more of it. `None` for live sound.
+    pub fn recording(&self) -> Option<crate::region::Sound> {
+        let source = self.source.clone()?;
+        Some(crate::region::Sound {
+            key: self.key,
+            total: self.end,
+            channels: source.channel_count(),
+            source: Some(source),
+        })
+    }
+
     pub fn sound(&self) -> SoundId {
         SoundId {
             key: self.key,

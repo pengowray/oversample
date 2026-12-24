@@ -15313,7 +15313,7 @@ body.hfr-nudge-on .hfr-switch {
     white-space: nowrap;
     color: #999;
 }
-/* So the time fits beside Freeze. */
+/* So the time fits beside Lock. */
 .pip-name-short,
 .pip-style-list {
     display: none;
@@ -15360,7 +15360,7 @@ body.hfr-nudge-on .hfr-switch {
 .pip-box.grip-left:not(.grip-top) .pip-text {
     padding-left: 9px;
 }
-/* Freeze and Overlay. The app's grey box button; green while on, like a
+/* Lock and Overlay. The app's grey box button; green while on, like a
    switch. */
 .pip-toggle {
     flex: none;
@@ -15600,10 +15600,16 @@ body.hfr-nudge-on .hfr-switch {
     line-height: 13px;
 }
 /* Two lines always, so the picture's height does not change with the text.
-   The power spectrum's text stays the same length. */
-.pip-box.compact:not([data-pip="spectrum"]) .pip-text {
+   The power spectrum's text stays the same length, and the pulse box has only
+   the typical call's name, on one line. */
+.pip-box.compact:not([data-pip="spectrum"], [data-pip="pulse"]) .pip-text {
     height: 26px;
     overflow: hidden;
+}
+.pip-box.compact .pip-typical-name {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 /* The map's own text (its download, for one) takes the whole box. */
 .pip-box.compact .pip-body:has(.pip-map > .pip-empty, .pip-drawing > .pip-empty) .pip-text {
@@ -15634,10 +15640,10 @@ body.hfr-nudge-on .hfr-switch {
 }
 @container (max-width: 235px) {
     /* The Bat book's button has the species. */
-    .pip-box.compact .pip-typical {
+    .pip-box.compact .pip-text:has(> .pip-typical) {
         display: none;
     }
-    /* No room for the time beside Overlay and Freeze. The outline on the
+    /* No room for the time beside Overlay and Lock. The outline on the
        spectrogram shows where the pulse is. */
     .pip-box.compact .pip-head:has(.pip-toggle + .pip-toggle) .pip-detail {
         visibility: hidden;

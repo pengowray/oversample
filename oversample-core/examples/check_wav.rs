@@ -31,11 +31,9 @@ fn main() {
     );
 
     struct Spec {
-        sample_rate: u32,
         bits_per_sample: u16,
     }
     let spec = Spec {
-        sample_rate: audio.sample_rate,
         bits_per_sample: meta.bits_per_sample,
     };
     let is_float = meta.is_float;
@@ -55,25 +53,6 @@ fn main() {
     println!("  {}\n", lsb.explanation);
 
     println!("=== Pipistrelle firmware signature ===");
-    let pip = pipistrelle::detect(&mono, spec.sample_rate, spec.bits_per_sample, is_float);
-    println!("  Verdict: {:?}", pip.verdict);
-    println!("  Best dBcut: {:?}", pip.best_db_cut);
-    println!(
-        "  Best normalized residual: {:.4} ({:.2}%)",
-        pip.best_normalized_residual,
-        pip.best_normalized_residual * 100.0
-    );
-    println!("  Best in-range fraction: {:.3}", pip.best_in_range_frac);
-    println!(
-        "  Windows used: {}  samples analyzed: {}",
-        pip.windows_used, pip.samples_analyzed
-    );
-    println!("  Per preset:");
-    for s in &pip.per_preset {
-        println!(
-            "    dBcut={:>2}  residual={:.4}  in_range={:.3}",
-            s.db_cut, s.normalized_residual, s.in_range_frac
-        );
-    }
-    println!("  {}", pip.explanation);
+    let pip = pipistrelle::detect(&mono, spec.bits_per_sample, is_float);
+    println!("  {pip:?}");
 }

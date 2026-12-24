@@ -9,14 +9,15 @@
 
 pub mod focus;
 pub mod place;
+pub mod scale;
 
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
 
-/// Where the pulse in the pulse box is in the main view: its seconds there,
-/// and Hz.
+/// The part of the main view that the pulse box shows enlarged: its seconds
+/// there, and Hz.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Marked {
     pub from_s: f64,
