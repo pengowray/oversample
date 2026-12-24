@@ -364,3 +364,36 @@ test("a selection's peak in a part of a streamed file that is not loaded", async
   // 20 log10(0.4) = -8.0 dBFS. Reading silence would give null.
   expect((await snap(page)).selectionPeak!.db).toBeCloseTo(20 * Math.log10(0.4), 1);
 });
+
+test("a recording that takes the place of a closed one in the list gets its own selection peak", async ({ page }) => {
+  const loud = path.join(dir, "loud.wav");
+  const quiet = path.join(dir, "quiet.wav");
+  for (const [file, amp] of [[loud, 0.8], [quiet, 0.05]] as const) {
+    fs.writeFileSync(file, Buffer.concat([wavHeader(48_000, 48_000 * 5), ...Array.from({ length: 5 }, () => toneSecond(48_000, amp))]));
+  }
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, loud);
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  // The same samples in both.
+  const select = async () => {
+    const canvas = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
+    await page.mouse.move(canvas.x + canvas.width * 0.2, canvas.y + canvas.height * 0.1);
+    await page.mouse.down();
+    await page.mouse.move(canvas.x + canvas.width * 0.6, canvas.y + canvas.height * 0.9, { steps: 5 });
+    await page.mouse.up();
+    await expect.poll(async () => (await snap(page)).selection).not.toBeNull();
+    return (await snap(page)).selection;
+  };
+  const first = await select();
+  await peakGainFrom(page, "Sel");
+  const peak = async () => (await snap(page)).selectionPeak?.db ?? 0;
+  await expect.poll(peak).toBeCloseTo(20 * Math.log10(0.8), 1);
+
+  await open(page, quiet);
+  await page.locator(".file-item", { hasText: "loud" }).locator(".file-item-close").click();
+  await expect(page.locator(".file-item")).toHaveCount(1);
+  expect(await select()).toEqual(first);
+  await expect.poll(peak).toBeCloseTo(20 * Math.log10(0.05), 1);
+});

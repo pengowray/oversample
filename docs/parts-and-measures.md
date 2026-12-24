@@ -144,8 +144,8 @@ gets fewer samples than its piece has.
 
 ## Scans
 
-A `Scan` reads the sound from start to end, in blocks of 524,288 frames, and
-can read it more than once. A test must show that the result does not depend on
+A `Scan` reads the sound from start to end, in blocks of 262,144 frames (one
+chunk of a streamed file), and can read it more than once. A test must show that the result does not depend on
 the blocks (`measure::testing::scan_in_blocks`).
 
 | Scan | Where | Settings | When |
@@ -154,6 +154,7 @@ the blocks (`measure::testing::scan_in_blocks`).
 | Low-gain ADC | `dsp/float_grid/low_gain.rs`, `src/low_gain_scan.rs` | None | Data analysis, Birds and bats, Regenerate |
 | Noise and digital signals | `src/classifier/noise_scan.rs` | The part | Birds and bats, Regenerate |
 | Bat calls (in-built detector) | `src/call_scan.rs` | The detector's settings and the part | Call detection, Regenerate |
+| Levels for quiet windows | `LevelScan` in `src/classifier/quiet.rs` | The classifier's method | Sound clusters, after a classifier's run |
 
 - `next` says what to read next: which channels, which samples, and how much of
   the progress that reading is. Several results that need the same samples
@@ -167,7 +168,8 @@ the blocks (`measure::testing::scan_in_blocks`).
   overview fills while the file is read.
 - `STAYS` is for small results that need the whole file read again. They are
   in the store until the recording is closed. The bat calls of a long recording
-  take megabytes, so they count for the 96 MB like the pieces.
+  and the levels for quiet windows take megabytes, so they count for the 96 MB
+  like the pieces.
 
 `Ask::new(sound, settings, progress)` asks for a result, and `Ask::scan` or
 `Ask::scan_opened` waits for it. When there is a result, it comes at once. When
@@ -183,8 +185,20 @@ Scans have two queues of their own beside the one for pieces
 for the scans that a tab or a button asks for. In each, one scan is read at a
 time, the most urgent first, and between two slices it lets a more urgent one
 go first. They do not wait for pieces: a piece works 5 ms after a frame at most
-while the view moves, and a scan can use the rest of the time. A slice of a
-scan is 12 ms, also while sound plays.
+while the view moves, and a scan can use the rest of the time.
+
+The priority of a scan is worked out again at each slice (`Urgency::worked_out`).
+It is `Ahead` while another recording is on screen, whatever the caller gave,
+and `measure::of_tab` gives `Ahead` while another tab is open. So a search of a
+long recording does not hold up the recording or the tab that the user went to.
+
+A slice of a scan (`tile_work::next_scan_slice`) is 12 ms while the view is
+still. While the view moves or sound plays it is the time that the frame leaves,
+at least 4 ms, and 4 ms while tiles are being computed. Reading a block counts
+as part of the slice. Decoding a chunk can take longer than a frame leaves, so
+when frames have begun 20 ms too late in all, a scan leaves the next one free.
+A tab's scan with the priority `Ahead` works 4 ms between two timers while the
+view is still, and 4 ms in 100 while pieces are being measured.
 
 Regenerate can scan any part, so the store can have scans of parts that the tab
 did not ask for. Birds and bats shows those of `combined::parts_asked` only.
@@ -203,7 +217,8 @@ removed.
 `src/forget.rs` is the only code that drops what was found in a recording:
 `closed`, `new_sound` and `new_rate`. It calls `measure::forget_file`, and the
 stores that are not part of this. A new store of results for a file needs a
-line there.
+line there, and the file's id in its key, not its place in the list. Pictures
+are dropped in `canvas/tile_cache.rs` and `canvas/spectral_store.rs`.
 
 ## Kept results
 
@@ -239,13 +254,27 @@ the first to the last sample has the id of the whole file.
 
 They are not measures, and keep their results in `classifier.results`, but
 Keep writes the same `samples` and tag for them. Regenerate then reads only
-the set's part.
+the set's part. The tag of a part of BattyBirdNET begins with
+`battybirdnet_<region>`, with an underscore (`part_of::set_id`): the versions
+before classifiers had sets of parts read everything after `battybirdnet-` as
+the region, and would take the part for a set of the whole recording.
+
+- A run and Birds and bats each have a list of what Analyse was pressed for
+  (`Asked`), from the start of the run. A part that was stopped is in it, so it
+  is kept as a part, and never as the whole recording. The whole recording
+  counts as analysed only when every step has done all of it
+  (`combined::analysed`).
 
 - Parts that touch, or that are so near that a window reaches from one into
   the other, make one set (`parts::sets_of`). So each window is in one set
   only. The set's step is the finest one used in it. When some of its windows
   have not been scored at that step, its record has `unfinished`, and the
   Annotations tab says that Regenerate may find more.
+- A part that is kept later can touch the part of a set that is there already.
+  A window or a box over the edge is then left out when the other set has it, in
+  Keep and in Regenerate (`kept/beside.rs`). A merge of two copies of a file
+  does not look for this: two parts that touch, kept on two computers, both have
+  the window over the edge.
 - Keep replaces every set of the same program that has some of the new set's
   sound (`kept::replaced_by`). The panel says so before Keep. A set without
   `samples` counts as the whole file, also one that an earlier version made
@@ -307,20 +336,33 @@ part: with the mic on, and in a timeline (`Needs::works_without`).
 - A whole Analyse with a longer step than a part had removes the part's
   windows between those of the longer step, so that the whole recording has
   one step.
+- When "Analyse this part" was stopped, the panel says so, and the button is
+  there again.
 - What the detector found in a part stays in the store while another recording
   is open, or other settings are used, as long as there is room for it.
 
 ## Not part of this
 
 - The classifiers' results (`classifier.results`, `embeddings`, `boxes`) and
-  what is made from them (`sound_boxes`, `percentiles`). A worker scores the
-  windows, not the main thread in slices. Analyse and playing the recording
+  the percentiles made from them. A worker scores the windows, not the main
+  thread in slices. Analyse and playing the recording
   both add windows to one run, while a scan has one producer. Choosing another
   region changes the scores of all windows from the stored embeddings, without
   the model (`classifier::rescore`), while the result of a scan never changes.
   The windows must not be dropped to make room, because scoring them again
   takes seconds to minutes. Their key is `run_key`, and `src/forget.rs` drops
   them with everything else.
+- The frequencies and times of the sounds that BirdNET+ V3.0 names
+  (`classifier/sound_boxes.rs`). They are measured on the main thread, from up to
+  30 s of samples for each stretch of windows with the same class. Which
+  stretches there are changes with each window that is scored, and a stretch is
+  measured again only when its windows or the times heard in it have changed. It
+  could become a `Measure` with the stretch as its part.
+- The clusters of windows (`components/sound_groups.rs`). They are made from the
+  embeddings, not from the sound, and belong to a run. The levels that say which
+  windows are quiet are a scan.
+- The peaks for the gain (`audio/peak.rs`). They are measured only while nothing
+  plays, so that the gain does not change during playback.
 - The classifiers' runs and their progress. A model runs in a worker of its
   own and takes seconds or minutes, so it does not need the turns that `queue`
   gives to work on the main thread, and it has Stop where a measure pauses.

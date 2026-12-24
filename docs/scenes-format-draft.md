@@ -77,13 +77,17 @@ generated:
   `birdnet@480000-1113600`. Both are left out for the whole recording, also
   when several parts make up the whole of it. Three kinds of set can be of a
   part: measured sets (`power-peaks-1`), a classifier's, and those of Birds
-  and bats.
+  and bats. The id of a part of BattyBirdNET has an underscore after the name,
+  `battybirdnet_uk@480000-1113600`: the versions of the app from before such
+  parts take every id that begins with `battybirdnet-` for a set of the whole
+  recording.
 - Two measured sets can be of parts that overlap: each is a result of its own
   part. Of a classifier (with BattyBirdNET's region) and of Birds and bats, no
   two sets share any sound. Keep replaces every set of the same program that
   has some of the new set's sound, and a set without `samples` counts as the
   whole recording. A merge of two copies of a file keeps the later one of two
-  such sets.
+  such sets. The parts of two sets can touch. A window or box over the edge is
+  in the set that was kept first. After a merge it can be in both.
 - `power-peaks-1` is of the peaks of the power spectrum. Its `settings` are `nfft`,
   `peaks_in_hz` (the range the peaks were looked for in), and `eq`, `notch` or
   `noise_reduction` when the spectrum was measured after those filters. A set
