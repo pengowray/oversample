@@ -827,7 +827,7 @@ fn zc_report_text(f: &LoadedFile) -> Option<String> {
                     .collect();
                 freqs.sort_erased_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
                 let dur_text = crate::format_time::format_duration(zc.duration_secs(), 3);
-                report.push_str("=== Anabat ZC Recording ===\n");
+                report.push_str("=== Zero-crossing recording ===\n");
                 report.push_str(&format!("  File type: {}\n", md.file_type));
                 report.push_str(&format!("  {}\n", zc_dots_text(total, on, off, off_pct)));
                 if let (Some(&min), Some(&max)) = (freqs.first(), freqs.last()) {
@@ -835,7 +835,7 @@ fn zc_report_text(f: &LoadedFile) -> Option<String> {
                     let median = freqs[freqs.len() / 2];
                     report.push_str(&format!(
                         "  Frequency range: {:.1} to {:.1} kHz, mean {:.1} kHz, median {:.1} kHz, from {} on dots with a frequency\n",
-                        min / 1000.0, max / 1000.0, mean / 1000.0, median / 1000.0, freqs.len(),
+                        min / 1000.0, max / 1000.0, mean / 1000.0, median / 1000.0, data_report::count(freqs.len() as u64),
                     ));
                 }
                 report.push_str(&format!("  Duration: {}\n", dur_text));
@@ -1012,7 +1012,7 @@ fn render_zc_file_info(f: &crate::state::LoadedFile) -> impl IntoView {
                 view! {
                     <div class="bit-depth-stat">
                         {format!("Median {:.1} kHz, from {} on dots with a frequency",
-                            median / 1000.0, freqs.len())}
+                            median / 1000.0, data_report::count(freqs.len() as u64))}
                     </div>
                 }
                 .into_any(),
