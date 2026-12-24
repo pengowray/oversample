@@ -41,7 +41,7 @@ pub enum PipBox {
     Drawing,
 }
 
-/// The drawings of the Line drawing box (`js/line-drawing.js`).
+/// The drawings of the Line drawing box (`js/line-styles.js`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineStyle {
     /// Rings for what the model takes the sound for, and Traces for the sound
@@ -139,7 +139,7 @@ impl LinePart {
         Self::Beats,
     ];
 
-    /// The part's name in js/line-drawing.js, in the stored setting and in
+    /// The part's name in js/line-*.js, in the stored setting and in
     /// scenes.
     pub const fn key(self) -> &'static str {
         match self {

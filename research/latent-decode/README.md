@@ -9,7 +9,7 @@ The prototype is in `prototype/` (`.claude/launch.json` has a `latent-drawings`
 server for it). Its 25 recordings are not in git, because most are CC BY-NC-SA:
 `tracks.py build prototype` makes them, and `tracks.js` lists their sources and
 licences. "10 regions" and the uncommon sounds are drawn by the app's
-scripts (`js/line-drawing.js` and `js/line-marks.js`, linked into the folder),
+scripts (`js/line-*.js`, linked into the folder),
 "6 axes" by the prototype's own `shapes.js` and `draw.js`.
 
 ## A reading every 0.33 s, from the runs the app already makes
@@ -317,8 +317,9 @@ while a file plays or is paused, or the microphone is on:
   two directions of movement, and the 26 uncommon sounds.
 - `src/classifier/moments.rs` chooses which windows to read, ahead of the play
   position, and averages the readings of a moment.
-- `js/line-drawing.js` draws, and measures the details below in the sound
-  itself. `js/line-marks.js` has a shape for each uncommon sound. Its list,
+- `js/line-*.js` draw, and measure the details below in the sound itself. The
+  top of `js/line-drawing.js` says what is in each file. `js/line-marks.js` has
+  a shape for each uncommon sound. Its list,
   `MARKS` in `moments.rs` and `MARKS` in `bundle.py` have the same ids in the
   same order; a unit test compares them.
 - `ForVideo` in `src/components/pip/drawing.rs` draws the box in an MP4 export.
@@ -420,7 +421,7 @@ an MP4 export. The line of the moment itself has no switch.
 ### Particles
 
 Small shapes that come off the 2nd stage's strokes (`born` in
-`js/line-drawing.js`; the shapes are in `js/line-particles.js`). A particle
+`js/line-parts.js`; the shapes are in `js/line-particles.js`). A particle
 starts at a peak of the spectrum on a stroke, at most 3 for each 10 ms, moves
 with the line it came from, and fades half a second after its frequency stops
 sounding. In Rings + Traces a particle is in one of the two: clicks, sudden

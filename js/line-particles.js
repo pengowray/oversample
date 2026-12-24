@@ -1,5 +1,5 @@
 // The particles of the Line drawing box: small shapes that come off the strokes
-// (`strokesIn` in js/line-drawing.js), which also says where each starts and
+// (`born` in js/line-parts.js), which also says where each starts and
 // where it goes. This file says what the sound is like where one starts, and
 // the shape for it.
 //

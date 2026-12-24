@@ -1,7 +1,8 @@
 import { test, expect, type Page } from "@playwright/test";
+import * as fs from "node:fs";
 
 /**
- * js/line-drawing.js on its own, sent sound and readings the way
+ * The scripts of the Line drawing box (js/line-*.js) on their own, sent sound and readings the way
  * src/components/pip/drawing.rs sends them. A moment must have the same
  * picture however the play position came to it, on screen and in a video.
  */
@@ -16,9 +17,7 @@ const FIRST_MARK = 32, MARKS = 26, VALUES = FIRST_MARK + MARKS;
 /** Puts a class `Box` in the page: one drawing, with the app's sending order. */
 async function open(page: Page) {
   await page.setContent("<style>div{width:240px;height:160px}canvas{display:block;width:100%;height:100%}</style>");
-  await page.addScriptTag({ path: "js/line-marks.js" });
-  await page.addScriptTag({ path: "js/line-particles.js" });
-  await page.addScriptTag({ path: "js/line-drawing.js" });
+  for (const [, path] of fs.readFileSync("index.html", "utf8").matchAll(/src="(js\/line-[a-z]+\.js)"/g)) await page.addScriptTag({ path });
   await page.evaluate(({ VALUES, FIRST_MARK }) => {
     // The script draws at most every 30 ms: each `frame` here is 33 ms after
     // the last one.

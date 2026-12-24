@@ -16,7 +16,7 @@ use wasm_bindgen::JsCast;
 /// same as in style.css (`.pip-style-list`).
 const NARROW: f64 = 235.0;
 
-// As STROKES in js/line-drawing.js.
+// As STROKES in js/line-parts.js.
 const RISING: &str = "#ffb347";
 const FALLING: &str = "#5cc8ff";
 const LEVEL: &str = "#ececf0";
