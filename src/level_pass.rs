@@ -476,7 +476,7 @@ pub fn ensure(state: AppState, file: u64) {
                 f.audio.source.clone(),
                 f.audio.sample_rate,
                 f.audio.channels,
-                f.audio.metadata.zc_data.is_some() || being_made || f.is_live_listen,
+                f.audio.metadata.zc_data.is_some() || being_made || f.status.is_mic_only(),
                 DcTarget::of(f),
                 (f.audio.metadata.bits_per_sample, f.audio.metadata.is_float),
             )

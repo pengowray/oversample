@@ -6,6 +6,7 @@ use crate::canvas::spectrogram_renderer::Colormap;
 use crate::classifier::{Method, MethodFacts};
 use crate::dsp::filters::BandMode;
 use crate::dsp::pitch_shift::PitchFactor;
+use crate::file_status::FileStatus;
 use crate::types::{AudioData, PreviewImage, SpectrogramData};
 use leptos::prelude::*;
 use reactive_stores::Store;
@@ -232,14 +233,8 @@ pub struct LoadedFile {
     pub xc_hashes: Option<SidecarHashes>,
     /// Loaded from the bat-demo-sounds archive (not directly from XC or user's disk).
     pub is_demo: bool,
-    /// A recording that is not saved: one still being made, or a finished one ("To
-    /// memory", or a browser recording not yet downloaded). A finished one has all
-    /// its sound: [`crate::off::sound_is_partial`] finds one that does not. False
-    /// while listening, which is never saved.
-    pub unsaved: bool,
-    /// Transient listening file — auto-removed when listening stops, converted to
-    /// a recording file when the user hits record.
-    pub is_live_listen: bool,
+    /// A saved file, a recording that is not saved, or the mic.
+    pub status: FileStatus,
     /// Per-file gain and noise filter settings.
     pub settings: FileSettings,
     /// Insertion order (index at time of push).
@@ -313,6 +308,51 @@ pub struct LoadedFile {
 }
 
 impl LoadedFile {
+    /// A file with a new id, before anything else is known about it. The caller
+    /// sets `add_order` when it adds the file to the list.
+    pub fn new(
+        name: String,
+        audio: AudioData,
+        spectrogram: SpectrogramData,
+        status: FileStatus,
+    ) -> Self {
+        Self {
+            id: next_file_id(),
+            name,
+            audio,
+            spectrogram,
+            preview: None,
+            overview_image: None,
+            site_metadata: None,
+            heterodyne_hint: None,
+            species_range: None,
+            xc_hashes: None,
+            is_demo: false,
+            status,
+            settings: FileSettings::default(),
+            add_order: 0,
+            last_modified_ms: None,
+            origin_clip: None,
+            identity: None,
+            file_handle: None,
+            cached_peak_db: None,
+            cached_full_peak_db: None,
+            read_only: false,
+            had_sidecar: false,
+            beside_only: false,
+            saved_hashes: None,
+            hash_source: None,
+            wav_markers: Vec::new(),
+            loading_id: None,
+            min_display_freq: None,
+            max_display_freq: None,
+            opened_time_expansion: None,
+            hfr_on_at_correction: None,
+            suggested_time_expansion: None,
+            x8_project: None,
+        }
+    }
+
     /// Seconds from the start of the recording that `preview` shows, when
     /// that is not the whole file: a streamed file's preview is made from
     /// the part held in memory, its first 30 s or so. `None` for a file

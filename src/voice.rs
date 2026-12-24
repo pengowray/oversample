@@ -180,7 +180,8 @@ fn current_file(state: AppState) -> Option<(u64, u32, ChannelView)> {
     let view = state.viewmode.channel_view().get();
     state.library.files().with(|files| {
         let f = files.get(index)?;
-        (!f.is_live_listen).then(|| (f.id, f.audio.sample_rate, f.audio.source.shown_view(view)))
+        (!f.status.is_mic_only())
+            .then(|| (f.id, f.audio.sample_rate, f.audio.source.shown_view(view)))
     })
 }
 

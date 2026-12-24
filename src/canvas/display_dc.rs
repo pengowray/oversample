@@ -14,6 +14,7 @@
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source;
 use crate::canvas::tile_cache::yield_to_browser;
+use crate::file_status::FileStatus;
 use crate::state::LoadedFile;
 use crate::types::{AudioData, AudioFormat};
 use oversample_core::dsp::dc_offset::{offset_window_len, recording_offset};
@@ -41,7 +42,7 @@ impl DcTarget {
         );
         Self {
             file_id: file.id,
-            removes_offset: !(in_app || file.unsaved || file.is_live_listen),
+            removes_offset: !in_app && file.status == FileStatus::Saved,
         }
     }
 }

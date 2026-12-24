@@ -1,9 +1,10 @@
 use crate::audio::loader::load_audio;
 use crate::canvas::spectral_store;
 use crate::dsp::fft::compute_preview;
+use crate::file_status::FileStatus;
 use crate::source_site::{SiteMetadata, SourceSite};
 use crate::state::store_fields::*;
-use crate::state::{AppState, FileSettings, LoadedFile};
+use crate::state::{AppState, LoadedFile};
 use crate::types::{AudioFormat, SpectrogramData};
 use js_sys;
 use leptos::prelude::*;
@@ -450,43 +451,19 @@ pub(crate) async fn load_named_bytes_id(
     });
 
     let opened_time_expansion = audio.metadata.time_expansion;
-    let new_id = crate::state::next_file_id();
     let mut file = LoadedFile {
-        id: new_id,
-        name,
-        audio,
-        spectrogram: placeholder_spec,
         preview: Some(preview),
-        overview_image: None,
         site_metadata,
         heterodyne_hint,
-        species_range: None,
         xc_hashes,
         is_demo,
-        unsaved: false,
-        is_live_listen: false,
-        settings: FileSettings::default(),
-        add_order: 0,
-        last_modified_ms: None,
-        origin_clip: None,
-        identity: None,
-        file_handle: None,
         cached_peak_db,
-        cached_full_peak_db: None,
-        read_only: false,
-        had_sidecar: false,
-        beside_only: false,
-        saved_hashes: None,
-        hash_source: None,
         wav_markers,
         loading_id: Some(load_id),
-        min_display_freq: None,
-        max_display_freq: None,
         opened_time_expansion,
-        hfr_on_at_correction: None,
-        suggested_time_expansion: None,
-        x8_project: None,
+        ..LoadedFile::new(name, audio, placeholder_spec, FileStatus::Saved)
     };
+    let new_id = file.id;
     // Needs the built file: the species is looked up as the typical-calls
     // strip does, by the recording's country as well as its name.
     file.species_range = crate::species_check::file_finding(&file);

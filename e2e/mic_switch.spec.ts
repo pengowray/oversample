@@ -1367,6 +1367,39 @@ test.describe("in the Android app", () => {
     expect(after).not.toContain("plugin:media-store|cancelRecordingEntry");
   });
 
+  test("a recording started while listening is a recording before Android's notification has changed", async ({ page }) => {
+    await appWithMics(page);
+    await page.evaluate(() => { (window as any).__toFile = true; (window as any).__savedPath = "shared://recording"; });
+    await page.keyboard.press("l");
+    await page.getByText("System default", { exact: true }).click();
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(500);
+    // Android is slow to change the notification from listening to recording.
+    await page.evaluate(() => {
+      const w = window as any;
+      const app = w.__TAURI_INTERNALS__;
+      const invoke = app.invoke;
+      w.__held = new Promise((r) => { w.__letGo = r; });
+      app.invoke = async (cmd: string, ...rest: any[]) => {
+        if (/audio-service\|(start|update)/.test(cmd)) await w.__held;
+        return invoke(cmd, ...rest);
+      };
+    });
+    await page.keyboard.press("r");
+    const confirm = page.locator('button:text-is("Record")');
+    await expect
+      .poll(async () => {
+        if (await confirm.isVisible()) await confirm.click().catch(() => {});
+        return (await snap(page)).recording;
+      }, { timeout: 15_000 })
+      .toBe(true);
+    await expect(page.locator(".toolbar-title-filename .file-unsaved-asterisk")).toHaveCount(1);
+    await page.evaluate(() => (window as any).__letGo());
+    await page.keyboard.press("r");
+    await expect.poll(() => calls(page)).toContain(FINISHES);
+    await expect(page.locator(".file-unsaved-asterisk")).toHaveCount(0);
+  });
+
   test("a recording that Android does not make visible keeps its own copy", async ({ page }) => {
     await recordsToFile(page);
     await page.evaluate(() => { (window as any).__entryFinished = false; });
@@ -1831,15 +1864,16 @@ test.describe("in the browser", () => {
     await expect.poll(async () => (await liveSnap(page)).liveTotalTime).toBeGreaterThan(1);
   });
 
-  test("a recording downloaded while it runs is unsaved when it stops", async ({ page }) => {
+  test("a recording downloaded while it runs stays unsaved, also when it stops", async ({ page }) => {
     await recordsInBrowser(page);
     await page.waitForTimeout(1500);
     const save = page.locator(".toolbar .badge-btn.unsaved");
     const download = page.waitForEvent("download");
     await save.click();
     await download;
-    await expect(save).toHaveCount(0);
+    // The download has only the sound so far.
     await page.waitForTimeout(1000);
+    await expect(save).toBeEnabled();
     await page.keyboard.press("r");
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
     await expect(save).toBeEnabled();
