@@ -48,7 +48,9 @@ use web_sys::CanvasRenderingContext2d;
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::canvas::tile_work::{next_other_slice, now_ms};
 use crate::canvas::wave_xform::WaveXform;
-use crate::canvas::waveform_renderer::{compute_viewport, draw_center_line, draw_selection};
+use crate::canvas::waveform_renderer::{
+    compute_viewport, draw_center_line, draw_selection, WAVEFORM_GREEN,
+};
 use crate::dsp::band_lanes::{band_peak_frames, peak_frame_len};
 use crate::dsp::filters::{split_bands_fft, split_three_bands_fft};
 use crate::dsp::zc_divide::THRESHOLD_BLOCK_SAMPLES;
@@ -1752,23 +1754,67 @@ const RIGHT_LINE: &str = "rgba(255, 150, 50, 0.95)";
 /// Left channel when zoomed in to single samples, where it is a line, not a fill.
 const LEFT_LINE: &str = "rgba(70, 160, 255, 0.95)";
 
-/// Draw the left and right channels overlaid in one lane, with a legend.
-/// Returns false when no cells are ready yet, so the caller can draw the
-/// mono wave instead.
-pub fn draw_left_right(ctx: &CanvasRenderingContext2d, key: &CellKey, v: &WaveView) -> bool {
+/// Pixels that left and right can be apart and still be drawn as one wave.
+const SAME_PX: f64 = 0.5;
+
+/// The legend of a wave that is drawn once for left and right, or `None` when
+/// both are drawn. `difference` is the highest `|left - right|` in the file
+/// (`level_pass::left_right_difference`) and `scale` the pixels per unit.
+fn one_wave_legend(
+    xform: Option<&WaveXform>,
+    sample_rate: u32,
+    difference: Option<f32>,
+    scale: f64,
+) -> Option<&'static str> {
+    let difference = difference?;
+    if difference == 0.0 {
+        // HET's comb can put its bands on different sides.
+        let split = xform.is_some_and(|x| x.makes_stereo(sample_rate));
+        return (!split).then_some("Left and right are identical");
+    }
+    // XForm can make a small difference larger.
+    (xform.is_none() && f64::from(difference) * scale < SAME_PX)
+        .then_some("Left and right are nearly identical")
+}
+
+/// Draw the left and right channels in one lane, with a legend: overlaid, or
+/// as one wave when no difference between them would be visible
+/// ([`one_wave_legend`]). Gives the legend's text, or `None` when no cells are
+/// ready yet, so the caller can draw the mono wave instead.
+pub fn draw_left_right(
+    ctx: &CanvasRenderingContext2d,
+    key: &CellKey,
+    v: &WaveView,
+    difference: Option<f32>,
+) -> Option<&'static str> {
     let ready = with_sets(key, under(&pixel_spans(v).0), |sets| {
         !sets.is_empty() && sets.iter().any(|s| s.peak > 0.0 || s.is_complete())
     });
     if !ready {
-        return false;
+        return None;
     }
     let (spans, spp) = begin(ctx, v);
     let mid = v.height / 2.0;
     draw_center_line(ctx, mid, v.width);
     let scale = 10f64.powf(v.gain_db / 20.0) * mid * 0.9;
+    let one_wave = one_wave_legend(key.xform.as_deref(), key.sample_rate, difference, scale);
     with_sets(key, under(&spans), |sets| {
         let line_mode = spp <= 2.0 && sets.first().is_some_and(|s| s.plan.cell == 1);
-        if line_mode {
+        if one_wave.is_some() {
+            let width = if line_mode { 1.5 } else { 1.0 };
+            trace(
+                ctx,
+                sets,
+                0,
+                &spans,
+                line_mode,
+                mid,
+                mid,
+                scale,
+                WAVEFORM_GREEN,
+                width,
+            );
+        } else if line_mode {
             trace(ctx, sets, 0, &spans, true, mid, mid, scale, LEFT_LINE, 1.5);
             trace(ctx, sets, 1, &spans, true, mid, mid, scale, RIGHT_LINE, 1.0);
         } else {
@@ -1785,11 +1831,20 @@ pub fn draw_left_right(ctx: &CanvasRenderingContext2d, key: &CellKey, v: &WaveVi
             }
         }
     });
-    // Legend: a filled swatch for Left, an outlined one for Right.
     ctx.set_font("10px sans-serif");
-    let lw = ctx.measure_text("Left").map(|m| m.width()).unwrap_or(20.0);
-    let rw = ctx.measure_text("Right").map(|m| m.width()).unwrap_or(24.0);
+    let text_width = |text: &str| ctx.measure_text(text).map_or(0.0, |m| m.width());
     let (x, top, h) = (4.0, 2.0, 15.0);
+    if let Some(text) = one_wave {
+        ctx.set_fill_style_str("rgba(10, 10, 10, 0.85)");
+        ctx.fill_rect(x, top, 6.0 + 14.0 + text_width(text) + 6.0, h);
+        ctx.set_fill_style_str(WAVEFORM_GREEN);
+        ctx.fill_rect(x + 6.0, top + 3.0, 10.0, 9.0);
+        ctx.set_fill_style_str("rgba(255, 255, 255, 0.75)");
+        let _ = ctx.fill_text(text, x + 20.0, top + 11.0);
+        return one_wave;
+    }
+    // A filled swatch for Left, an outlined one for Right.
+    let (lw, rw) = (text_width("Left"), text_width("Right"));
     let box_w = 6.0 + 10.0 + 4.0 + lw + 10.0 + 10.0 + 4.0 + rw + 6.0;
     ctx.set_fill_style_str("rgba(10, 10, 10, 0.85)");
     ctx.fill_rect(x, top, box_w, h);
@@ -1805,7 +1860,7 @@ pub fn draw_left_right(ctx: &CanvasRenderingContext2d, key: &CellKey, v: &WaveVi
     ctx.stroke_rect(cx + 0.5, top + 3.5, 9.0, 8.0);
     cx += 14.0;
     let _ = ctx.fill_text("Right", cx, top + 11.0);
-    true
+    Some("Left, Right")
 }
 
 #[cfg(test)]
@@ -1833,6 +1888,21 @@ mod tests {
             set.fill(&read, Some(data));
         }
         set
+    }
+
+    #[test]
+    fn left_and_right_are_one_wave_only_when_no_difference_would_show() {
+        let legend = |difference, scale| one_wave_legend(None, 48_000, difference, scale);
+        let identical = Some("Left and right are identical");
+        let nearly = Some("Left and right are nearly identical");
+        // Not read to the end yet.
+        assert_eq!(legend(None, 300.0), None);
+        assert_eq!(legend(Some(0.0), 300.0), identical);
+        assert_eq!(legend(Some(0.0), 1e9), identical);
+        // One 16-bit step, then the same with 40 dB of gain.
+        assert_eq!(legend(Some(1.0 / 32_768.0), 300.0), nearly);
+        assert_eq!(legend(Some(1.0 / 32_768.0), 30_000.0), None);
+        assert_eq!(legend(Some(0.5), 300.0), None);
     }
 
     #[test]
