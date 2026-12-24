@@ -435,7 +435,8 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // Download, Analyse, or progress; the settings button stays beside it.
     let primary = move || {
         let Some(file_id) = current_file.get() else {
-            return view! { <div class="cd-no-file">"No file selected"</div> }.into_any();
+            // The bar above says that no recording is open.
+            return ().into_any();
         };
         // A run another method started on this file (Birds and bats finds
         // sounds when the tab opens): its progress and Stop, in place of

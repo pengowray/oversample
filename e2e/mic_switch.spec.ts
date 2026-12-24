@@ -931,6 +931,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.locator(".sidebar-tab-dropdown").last().click();
     await page.locator(".sidebar-tab-option", { hasText: "Data analysis" }).dispatchEvent("mousedown");
     await page.getByRole("button", { name: "New live recording" }).click();
+    await page.getByText("System default", { exact: true }).click();
     await expect(page.locator(".part-bar")).toContainText("Nothing is recorded yet.");
   });
 

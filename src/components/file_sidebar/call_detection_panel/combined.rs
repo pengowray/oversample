@@ -752,7 +752,8 @@ pub(super) fn CombinedSection() -> impl IntoView {
     let part_chosen = Memo::new(move |_| !in_bar.get().is_whole());
     let primary = move || {
         let Some(file) = current_file.get() else {
-            return view! { <div class="cd-no-file">"No file selected"</div> }.into_any();
+            // The bar above says that no recording is open.
+            return ().into_any();
         };
         if busy() {
             let downloading = match status.get() {

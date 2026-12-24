@@ -270,7 +270,7 @@ test("parts: a locked part stays when the time expansion is corrected", async ({
   await expect(name(page)).toHaveText("Selection");
   await page.locator(".part-lock").click();
   const before = await snap(page);
-  const band = async () => (await facts(page).textContent())!.match(/([\d.]+)\u2013([\d.]+)\skHz/)!.slice(1).map(Number);
+  const band = async () => (await facts(page).textContent())!.replace(/\u2060/g, "").match(/([\d.]+)\u2013([\d.]+)\skHz/)!.slice(1).map(Number);
   const [lo, hi] = await band();
   await opensTab(page, "Info");
   await page.locator(".te-factor-input").fill("10");

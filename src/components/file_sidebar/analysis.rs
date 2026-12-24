@@ -209,7 +209,8 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         <div class="sidebar-panel data-analysis">
             {move || {
                 let Some(f) = current_file() else {
-                    return view! { <div class="sidebar-panel-empty">"No file selected"</div> }.into_any();
+                    // The bar above says that no recording is open.
+                    return ().into_any();
                 };
                 let copy = view! {
                     <button class="copy-report-btn" on:click=copy_report

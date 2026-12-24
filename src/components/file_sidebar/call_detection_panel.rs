@@ -986,7 +986,7 @@ fn InbuiltDetection() -> impl IntoView {
     view! {
         <div class="cd-inbuilt">
             {move || match current_file.get() {
-                None => view! { <div class="cd-no-file">"No file selected"</div> }.into_any(),
+                None => ().into_any(),
                 Some(_) => view! {
                     <div class="cd-action-row">
                         <div class="cd-action">{in_force_line(state, settings_open, facts)}</div>

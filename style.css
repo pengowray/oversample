@@ -14190,11 +14190,6 @@ body.hfr-nudge-on .hfr-switch {
     padding: 4px 10px;
     font-size: 12px;
 }
-.cd-no-file {
-    padding: 4px 0;
-    color: #888;
-    font-size: 13px;
-}
 .cd-progress-text {
     font-size: 12px;
     color: #ccc;
@@ -14539,9 +14534,6 @@ body.hfr-nudge-on .hfr-switch {
 /* No fold applies yet (no results): no divider either. */
 .cd-folds:empty {
     display: none;
-}
-.cd-inbuilt > .cd-no-file {
-    padding: 8px 16px 4px;
 }
 /* The reading at the play position keeps one height: room for the note and
    three rows, the most it shows. Otherwise the map under it moves up and
