@@ -488,12 +488,12 @@ pub struct ZeroCrossingResult {
 /// Normal spectrogram tiles store `db_data` (f32 dB values per pixel) so that
 /// gain, contrast, and dynamic range can be adjusted at render time without
 /// regenerating tiles.  Flow tiles store `db_data` + `flow_shifts` for deferred
-/// compositing.  Coherence and chromagram tiles store pre-colored `pixels`
+/// compositing.  Coherence tiles store pre-colored `pixels`
 /// (RGBA u8) because their color encoding is coupled to the data.
 pub struct PreRendered {
     pub width: u32,
     pub height: u32,
-    /// RGBA pixel data (4 bytes/pixel).  Used by coherence, chromagram
+    /// RGBA pixel data (4 bytes/pixel).  Used by coherence
     /// tiles and legacy non-tiled rendering.  Empty for dB tiles.
     pub pixels: Vec<u8>,
     /// dB values per pixel (one f32 per pixel, row-major, row 0 = highest freq).

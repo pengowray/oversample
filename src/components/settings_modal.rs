@@ -176,19 +176,15 @@ pub fn SettingsModal() -> impl IntoView {
                             let select: web_sys::HtmlSelectElement = target.unchecked_into();
                             let mode = match select.value().as_str() {
                                 "warm" => ChromaColormap::Warm,
-                                "solid" => ChromaColormap::Solid,
                                 "octave" => ChromaColormap::Octave,
-                                "flow" => ChromaColormap::Flow,
-                                _ => ChromaColormap::PitchClass,
+                                _ => ChromaColormap::Name,
                             };
                             state.chroma.colormap().set(mode);
                         }
                     >
-                        <option value="pitch_class" selected=move || state.chroma.colormap().get() == ChromaColormap::PitchClass>"Pitch Class"</option>
-                        <option value="solid" selected=move || state.chroma.colormap().get() == ChromaColormap::Solid>"Solid"</option>
+                        <option value="pitch_class" selected=move || state.chroma.colormap().get() == ChromaColormap::Name>"Pitch Class"</option>
                         <option value="warm" selected=move || state.chroma.colormap().get() == ChromaColormap::Warm>"Warm"</option>
                         <option value="octave" selected=move || state.chroma.colormap().get() == ChromaColormap::Octave>"Octave"</option>
-                        <option value="flow" selected=move || state.chroma.colormap().get() == ChromaColormap::Flow>"Flow"</option>
                     </select>
                 </div>
                 <label class="setting-row">
