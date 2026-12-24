@@ -23,6 +23,7 @@ mod live_view;
 mod model_line;
 mod parts;
 mod rows;
+pub(crate) use classifier_section::mb;
 pub(crate) use rows::{low_tag, save_strips};
 mod settings;
 mod species_map;
@@ -218,7 +219,7 @@ pub(crate) fn drop_search(state: AppState, file_id: u64) {
 pub(crate) fn sound_changed(state: AppState, file_id: u64) {
     drop_search(state, file_id);
     crate::classifier::forget_file(state, file_id);
-    crate::live_embedding::forget_file(file_id);
+    crate::live_embedding::forget_file(state, file_id);
     crate::components::sound_groups::forget_file(file_id);
     crate::low_gain_scan::forget_file(file_id);
     crate::measure::forget_file(file_id);

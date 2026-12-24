@@ -10,8 +10,8 @@
 //!   always answers, and nothing is added to its results;
 //! - where Analyse stopped part way, one of its windows at most half the step
 //!   between them away;
-//! - elsewhere, a reading made while the file played, for the whole part it
-//!   played through then ([`Heard`]), or at most [`LIVE_REACH_S`] away.
+//! - elsewhere, a reading made while the file played, for the part it played
+//!   through then ([`Heard`]), or at most [`LIVE_REACH_S`] away.
 //!
 //! Which readings are made. The current file's own samples (the mono mix, or
 //! the chosen channels of a file with more than 2, at the file's sample rate,
@@ -116,56 +116,96 @@ pub fn fill_scores(top: &[Score], classes: usize) -> Option<Vec<f32>> {
 /// so the readings of a part have gaps between them that depend on how fast
 /// the device was and where Play started. A part played through once is done:
 /// the nearest of its readings answers for every window in it.
+///
+/// In fast playback, two readings can start more than a window apart, with
+/// sound between them that the model did not get. That part is done for
+/// playback that is as fast or faster, and slower playback reads it.
 #[derive(Debug, Default)]
 pub struct Heard {
-    /// Per run, stretches of window starts, in order and apart.
-    spans: HashMap<RunKey, Vec<(f64, f64)>>,
+    /// Per run, in the order of their starts. Parts with the same
+    /// `speed` are apart from each other.
+    parts: HashMap<RunKey, Vec<Part>>,
     /// The present play, and the one before it, whose last reading may
     /// still be on its way.
     plays: Vec<Play>,
+}
+
+/// A part that was played through, as the window starts in it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Part {
+    from: f64,
+    to: f64,
+    /// It is done for playback at this speed or faster, as a multiple of
+    /// normal speed. 0: at every speed.
+    speed: f64,
 }
 
 /// One go of playing, without a jump.
 #[derive(Clone, Debug)]
 struct Play {
     key: RunKey,
-    /// The window starts it asked for, first and last.
+    /// The window starts it asked for, from the place where Play started, to
+    /// the last.
     from: f64,
     to: f64,
-    /// When it asked last (ms).
+    /// When it asked for `to` first (ms).
     at: f64,
-    /// The start of the last window it has a reading for.
+    /// Its speed, as a multiple of normal speed.
+    speed: f64,
+    /// The start of the last window it showed a reading of.
     read: Option<f64>,
     ended: bool,
 }
 
 const SAME_S: f64 = 1e-6;
 
-/// True when playing takes the window's start from `from` to `to` (seconds)
-/// in `ms`, at up to 4 times normal speed and with a grid step to spare. More
-/// than that, or back, is a jump: a click elsewhere in the recording.
-pub fn plays_on(from: f64, to: f64, ms: f64) -> bool {
+/// How long after Play its first reading is asked for, at most, in seconds: it
+/// stands for what was played before it too. Later than that, the model was
+/// loading and the start has no reading.
+const FIRST_S: f64 = 2.0;
+
+/// True when playing at `speed` times normal speed takes the window's start
+/// from `from` to `to` (seconds) in `ms`. A grid step and some time are to
+/// spare, because the playhead moves once a frame. More than that, or back, is
+/// a jump: a click elsewhere in the recording.
+fn plays_on(from: f64, to: f64, ms: f64, speed: f64) -> bool {
     let step = to - from;
-    step > -SAME_S && step <= GRID_S + 0.05 + ms.max(0.0) / 1000.0 * 4.0
+    let most = GRID_S + 0.05 + speed * (ms.max(0.0) * 1.5 + 100.0) / 1000.0;
+    step > -SAME_S && step <= most
+}
+
+/// True when playing at `speed` times normal speed goes from `from` to `to`
+/// (seconds) in [`FIRST_S`] or less.
+fn soon(from: f64, to: f64, speed: f64) -> bool {
+    from <= to && to - from <= GRID_S + speed * FIRST_S
 }
 
 impl Heard {
-    /// The file of `key` plays and asks for the window starting at `start_s`;
-    /// `now` in ms.
-    pub fn playing(&mut self, key: RunKey, start_s: f64, now: f64) {
+    /// The file of `key` plays at `speed` times normal speed and asks for the
+    /// window starting at `start_s`; `now` in ms. The window at the place where
+    /// Play started has its start at `began_s`.
+    pub fn playing(&mut self, key: RunKey, start_s: f64, began_s: f64, speed: f64, now: f64) {
         if let Some(p) = self.plays.last_mut().filter(|p| !p.ended && p.key == key) {
-            if plays_on(p.to, start_s, now - p.at) {
-                p.to = p.to.max(start_s);
-                p.at = now;
+            if plays_on(p.to, start_s, now - p.at, speed.max(p.speed)) {
+                if start_s > p.to + SAME_S {
+                    p.to = start_s;
+                    p.at = now;
+                }
+                p.speed = speed;
                 return;
             }
         }
         self.stopped();
         self.plays.push(Play {
             key,
-            from: start_s,
+            from: if soon(began_s, start_s, speed) {
+                began_s
+            } else {
+                start_s
+            },
             to: start_s,
             at: now,
+            speed,
             read: None,
             ended: false,
         });
@@ -181,14 +221,14 @@ impl Heard {
         };
         p.ended = true;
         if let Some(read) = p.read {
-            let (key, to) = (p.key, p.to);
-            self.add(key, read, to);
+            let (key, to, speed) = (p.key, p.to, p.speed);
+            self.add(key, read, to, speed);
         }
     }
 
     /// The window starting at `start_s`, which playing the file of `key` asked
-    /// for, has a reading.
-    pub fn read(&mut self, key: RunKey, start_s: f64) {
+    /// for, has a reading: that of the window starting at `of_s`.
+    pub fn read(&mut self, key: RunKey, start_s: f64, of_s: f64) {
         let Some(p) = self
             .plays
             .iter_mut()
@@ -197,10 +237,18 @@ impl Heard {
         else {
             return;
         };
-        let since = p.read.unwrap_or(start_s);
-        p.read = Some(since.max(start_s));
-        let to = if p.ended { p.to } else { start_s };
-        self.add(key, since.min(start_s), to);
+        let since = match p.read {
+            Some(read) => read,
+            None if soon(p.from, start_s, p.speed) => p.from,
+            None => of_s,
+        };
+        let read = p.read.map_or(of_s, |read| read.max(of_s));
+        p.read = Some(read);
+        let (speed, rest) = (p.speed, p.ended.then_some(p.to));
+        self.add(key, since, of_s, speed);
+        if let Some(to) = rest {
+            self.add(key, read, to, speed);
+        }
     }
 
     /// A window of Analyse's answered what the present play asked for, so the
@@ -211,40 +259,52 @@ impl Heard {
         }
     }
 
-    /// The windows starting from `from` to `to` need no more readings.
-    pub fn add(&mut self, key: RunKey, from: f64, to: f64) {
-        let spans = self.spans.entry(key).or_default();
+    /// The windows starting between `from` and `to`, played at `speed` with a
+    /// reading at one of the two or both, need no more readings.
+    pub fn add(&mut self, key: RunKey, from: f64, to: f64, speed: f64) {
         let (mut from, mut to) = (from.min(to), from.max(to));
-        spans.retain(|&(a, b)| {
-            let apart = b < from - SAME_S || a > to + SAME_S;
+        // Up to a window apart, the two readings have all the sound between
+        // them.
+        let speed = if to - from <= key.1.window_secs() + SAME_S {
+            0.0
+        } else {
+            speed
+        };
+        let parts = self.parts.entry(key).or_default();
+        parts.retain(|p| {
+            let apart = p.speed != speed || p.to < from - SAME_S || p.from > to + SAME_S;
             if !apart {
-                from = from.min(a);
-                to = to.max(b);
+                from = from.min(p.from);
+                to = to.max(p.to);
             }
             apart
         });
-        let at = spans.partition_point(|s| s.0 < from);
-        spans.insert(at, (from, to));
+        let at = parts.partition_point(|p| p.from < from);
+        parts.insert(at, Part { from, to, speed });
     }
 
-    /// The part played through that a window starting at `start_s` is in.
-    pub fn span(&self, key: RunKey, start_s: f64) -> Option<(f64, f64)> {
-        let spans = self.spans.get(&key)?;
-        spans
+    /// The part played through that a window starting at `start_s` is in, when
+    /// it is done for playback at `speed` (0 for a paused reading).
+    pub fn span(&self, key: RunKey, start_s: f64, speed: f64) -> Option<(f64, f64)> {
+        self.parts
+            .get(&key)?
             .iter()
-            .copied()
-            .find(|&(a, b)| start_s >= a - SAME_S && start_s <= b + SAME_S)
+            .filter(|p| start_s >= p.from - SAME_S && start_s <= p.to + SAME_S)
+            // The same setting gives the same speed, a video's to a rounding.
+            .filter(|p| p.speed <= speed * 1.01)
+            .min_by(|a, b| a.speed.total_cmp(&b.speed))
+            .map(|p| (p.from, p.to))
     }
 
     fn forget_file(&mut self, file: u64) {
-        self.spans.retain(|key, _| key.0.file != file);
+        self.parts.retain(|key, _| key.0.file != file);
         self.plays.retain(|p| p.key.0.file != file);
     }
 }
 
 /// [`Heard::playing`] for this session's parts.
-pub fn playing(key: RunKey, start_s: f64, now: f64) {
-    HEARD.with(|h| h.borrow_mut().playing(key, start_s, now));
+pub fn playing(key: RunKey, start_s: f64, began_s: f64, speed: f64, now: f64) {
+    HEARD.with(|h| h.borrow_mut().playing(key, start_s, began_s, speed, now));
 }
 
 /// [`Heard::stopped`] for this session's parts.
@@ -253,8 +313,8 @@ pub fn stopped() {
 }
 
 /// [`Heard::read`] for this session's parts.
-pub fn read(key: RunKey, start_s: f64) {
-    HEARD.with(|h| h.borrow_mut().read(key, start_s));
+pub fn read(key: RunKey, start_s: f64, of_s: f64) {
+    HEARD.with(|h| h.borrow_mut().read(key, start_s, of_s));
 }
 
 /// [`Heard::analysed`] for this session's parts.
@@ -263,8 +323,8 @@ pub fn analysed() {
 }
 
 /// [`Heard::add`] for this session's parts.
-pub fn read_through(key: RunKey, from: f64, to: f64) {
-    HEARD.with(|h| h.borrow_mut().add(key, from, to));
+pub fn read_through(key: RunKey, from: f64, to: f64, speed: f64) {
+    HEARD.with(|h| h.borrow_mut().add(key, from, to, speed));
 }
 
 /// A stored reading that answers for a window.
@@ -325,16 +385,17 @@ pub fn find<'a>(
 
 /// Give `use_it` the stored reading that answers for the window starting at
 /// `start_s` of the file, channels and method in `key`, at `source_rate`
-/// ([`find`]), and the embeddings of the run it may be in. `None` when none
-/// answers: the model has to run.
+/// ([`find`]), and the embeddings of the run it may be in. `speed` is that of
+/// playback ([`Heard::span`]). `None` when none answers: the model has to run.
 fn with_found<R>(
     state: AppState,
     key: RunKey,
     source_rate: u32,
     start_s: f64,
+    speed: f64,
     use_it: impl FnOnce(Found, &[f32]) -> Option<R>,
 ) -> Option<R> {
-    let heard = HEARD.with(|h| h.borrow().span(key, start_s));
+    let heard = HEARD.with(|h| h.borrow().span(key, start_s, speed));
     WAITING.with(|w| {
         APART.with(|a| {
             state.classifier.results().with_untracked(|results| {
@@ -355,14 +416,18 @@ fn with_found<R>(
 }
 
 /// The window (start and end in seconds) of the stored reading that answers
-/// for the one starting at `start_s`; `None` when the model has to run.
+/// for the one starting at `start_s`, at the playback speed `speed`
+/// ([`Heard::span`]); `None` when the model has to run.
 pub fn stored_times(
     state: AppState,
     key: RunKey,
     source_rate: u32,
     start_s: f64,
+    speed: f64,
 ) -> Option<(f64, f64)> {
-    with_found(state, key, source_rate, start_s, |f, _| Some(f.times()))
+    with_found(state, key, source_rate, start_s, speed, |f, _| {
+        Some(f.times())
+    })
 }
 
 /// A copy of a stored reading.
@@ -380,10 +445,16 @@ pub struct Stored {
 
 /// The stored reading that answers for the window starting at `start_s`; see
 /// [`stored_times`].
-pub fn stored(state: AppState, key: RunKey, source_rate: u32, start_s: f64) -> Option<Stored> {
-    with_found(state, key, source_rate, start_s, |found, embeddings| {
-        let (start_s, end_s) = found.times();
-        let (top, embedding) = match found {
+pub fn stored(
+    state: AppState,
+    key: RunKey,
+    source_rate: u32,
+    start_s: f64,
+    speed: f64,
+) -> Option<Stored> {
+    with_found(state, key, source_rate, start_s, speed, |f, embeddings| {
+        let (start_s, end_s) = f.times();
+        let (top, embedding) = match f {
             Found::Window(w) => {
                 let e = super::types::embedding(embeddings, key.1, w.slot as usize)?;
                 (&w.top, e)
@@ -395,8 +466,8 @@ pub fn stored(state: AppState, key: RunKey, source_rate: u32, start_s: f64) -> O
             embedding: embedding.to_vec(),
             start_s,
             end_s,
-            analysed: matches!(found, Found::Window(w) if !w.live),
-            apart: matches!(found, Found::Apart(_)),
+            analysed: matches!(f, Found::Window(w) if !w.live),
+            apart: matches!(f, Found::Apart(_)),
         })
     })
 }
@@ -819,94 +890,166 @@ mod tests {
         assert_eq!(results, before);
     }
 
+    /// A recording of 200 s that plays, and the model reading it.
+    #[derive(Default)]
+    struct Listener {
+        heard: Heard,
+        stored: Vec<Reading>,
+        /// Milliseconds since the first play began.
+        now: f64,
+    }
+
+    impl Listener {
+        /// Plays from `from` to `to` seconds at `speed`, with the model taking
+        /// `model_s` for a reading. Gives how many readings it made and how
+        /// far a window shown was from the one asked for, at most.
+        fn play(&mut self, (from, to): (f64, f64), speed: f64, model_s: f64) -> (usize, f64) {
+            let (mut runs, mut furthest) = (0, 0.0f64);
+            let mut under_way: Option<(f64, f64)> = None;
+            let mut shown_at = f64::NEG_INFINITY;
+            let start = self.now;
+            let began = snap_start(from, 3.0, 200.0).unwrap_or(-3.0);
+            // The first look at the playhead comes at any moment of a tick.
+            self.now += 20.0 + (start * 7.0) % 30.0;
+            loop {
+                let t = (from + (self.now - start) / 1000.0 * speed).min(to);
+                if let Some((s, _)) = under_way.take_if(|(_, at)| self.now >= *at) {
+                    self.stored.push(reading(1, s, 0));
+                    self.heard.read(KEY, s, s);
+                }
+                let Some(s) = snap_start(t, 3.0, 200.0) else {
+                    self.now += 50.0;
+                    continue;
+                };
+                self.heard.playing(KEY, s, began, speed, self.now);
+                // Playback has stopped: nothing more is asked for.
+                if t >= to {
+                    break;
+                }
+                // At most two readings a second, stored ones too.
+                if under_way.is_none() && self.now - shown_at >= 500.0 {
+                    shown_at = self.now;
+                    let part = self.heard.span(KEY, s, speed);
+                    if let Some(f) = find(&self.stored, &[], None, part, (KEY, 44_100, s)) {
+                        let of = f.times().0;
+                        furthest = furthest.max((of - s).abs());
+                        self.heard.read(KEY, s, of);
+                    } else {
+                        under_way = Some((s, self.now + model_s * 1000.0));
+                        runs += 1;
+                    }
+                }
+                self.now += 50.0;
+            }
+            self.heard.stopped();
+            // The answer to the last request comes after the stop.
+            if let Some((s, _)) = under_way {
+                self.stored.push(reading(1, s, 0));
+                self.heard.read(KEY, s, s);
+            }
+            self.now += 3000.0;
+            (runs, furthest)
+        }
+    }
+
     /// Playing a part twice: the readings of the first time answer for the
     /// whole part, at whatever times the second asks for them.
     #[test]
     fn a_part_played_through_is_read_once() {
-        let mut heard = Heard::default();
-        let mut stored: Vec<Reading> = Vec::new();
-        // Plays from `from` to `to` seconds, with the model taking `model_s`
-        // for a reading and `phase` between the playhead and the ticks.
-        let mut play = |from: f64, to: f64, model_s: f64| -> usize {
-            let mut runs = 0;
-            let mut busy_until = f64::NEG_INFINITY;
-            let mut under_way: Option<f64> = None;
-            let mut t = from;
-            while t < to {
-                let now = t * 1000.0;
-                if t >= busy_until {
-                    if let Some(s) = under_way.take() {
-                        stored.push(reading(1, s, 0));
-                        heard.read(KEY, s);
-                    }
-                }
-                if let Some(s) = snap_start(t, 3.0, 60.0) {
-                    heard.playing(KEY, s, now);
-                    let have = find(&stored, &[], None, heard.span(KEY, s), (KEY, 44_100, s));
-                    if let Some(f) = have {
-                        assert!((f.times().0 - s).abs() <= model_s + GRID_S, "{s}");
-                        heard.read(KEY, s);
-                    } else if under_way.is_none() {
-                        under_way = Some(s);
-                        busy_until = t + model_s;
-                        runs += 1;
-                    }
-                }
-                t += 0.05;
-            }
-            heard.stopped();
-            // The answer to the last request comes after the stop.
-            if let Some(s) = under_way.take() {
-                stored.push(reading(1, s, 0));
-                heard.read(KEY, s);
-            }
-            runs
-        };
+        let mut l = Listener::default();
         // A slow device: a reading every 0.8 s.
-        let first = play(0.0, 20.0, 0.8);
+        let (first, _) = l.play((0.0, 20.0), 1.0, 0.8);
         assert!((20..=28).contains(&first), "{first}");
-        assert_eq!(play(0.1, 20.0, 0.8), 0);
-        assert_eq!(play(7.33, 19.0, 0.8), 0);
+        assert_eq!(l.play((0.1, 20.0), 1.0, 0.8).0, 0);
+        let (again, furthest) = l.play((7.33, 19.0), 1.0, 0.8);
+        assert_eq!(again, 0);
+        assert!(furthest <= 0.8 + GRID_S, "{furthest}");
         // On past the end of the part: only the new seconds.
-        let more = play(15.0, 25.0, 0.8);
+        let (more, _) = l.play((15.0, 25.0), 1.0, 0.8);
         assert!((5..=8).contains(&more), "{more}");
-        assert_eq!(play(0.0, 25.0, 0.8), 0);
+        assert_eq!(l.play((0.0, 25.0), 1.0, 0.8).0, 0);
         // A part never played.
-        assert!(play(40.0, 42.0, 0.8) >= 2);
-        assert_eq!(play(40.0, 42.0, 0.8), 0);
+        assert!(l.play((40.0, 42.0), 1.0, 0.8).0 >= 2);
+        assert_eq!(l.play((40.0, 42.0), 1.0, 0.8).0, 0);
+    }
+
+    /// Time expansion the other way round: up to 256 times faster than the
+    /// recording, and the model gets only a part of the sound.
+    #[test]
+    fn a_part_played_fast_is_read_once_at_that_speed() {
+        for speed in [2.0, 4.0, 5.0, 10.0, 16.0, 64.0, 256.0] {
+            for model_s in [0.1, 0.4, 0.9, 2.5] {
+                let mut l = Listener::default();
+                let (first, _) = l.play((0.0, 200.0), speed, model_s);
+                assert!(first >= 1, "{speed} {model_s}");
+                for _ in 0..3 {
+                    let again = l.play((0.0, 200.0), speed, model_s).0;
+                    assert_eq!(again, 0, "{speed} {model_s} {first}");
+                }
+                // Faster playback skips more: nothing new to read.
+                assert_eq!(l.play((0.0, 200.0), speed * 1.5, model_s).0, 0);
+                // At normal speed a window shown has sound of the 3 s asked
+                // for: the model reads what was skipped, once.
+                let (_, furthest) = l.play((0.0, 200.0), 1.0, model_s);
+                assert!(furthest <= 3.0, "{speed} {model_s} {furthest}");
+                assert_eq!(l.play((0.0, 200.0), 1.0, model_s).0, 0);
+                assert_eq!(l.play((0.0, 200.0), speed, model_s).0, 0);
+            }
+        }
+    }
+
+    /// The model still loads when Play is pressed: the seconds before its first
+    /// reading are read the next time.
+    #[test]
+    fn a_start_without_a_reading_is_not_done() {
+        let mut h = Heard::default();
+        for k in 0..60 {
+            h.playing(KEY, 10.0 + k as f64 * 0.25, 10.0, 1.0, k as f64 * 250.0);
+        }
+        h.read(KEY, 24.0, 24.0);
+        assert_eq!(h.span(KEY, 23.5, 1.0), None);
+        assert_eq!(h.span(KEY, 24.0, 1.0), Some((24.0, 24.0)));
+        h.stopped();
+        assert_eq!(h.span(KEY, 24.7, 1.0), Some((24.0, 24.75)));
+        // Loaded in time: the first reading stands for the start.
+        h.playing(KEY, 40.25, 40.0, 1.0, 20_000.0);
+        h.playing(KEY, 40.5, 40.0, 1.0, 20_250.0);
+        h.read(KEY, 40.5, 40.5);
+        assert_eq!(h.span(KEY, 40.0, 1.0), Some((40.0, 40.5)));
     }
 
     #[test]
     fn a_jump_leaves_what_it_passed_over_unread() {
+        let play = |h: &mut Heard, start: f64, now: f64| h.playing(KEY, start, 1.0, 1.0, now);
         let mut h = Heard::default();
-        h.playing(KEY, 1.0, 0.0);
-        h.read(KEY, 1.0);
-        h.playing(KEY, 1.5, 500.0);
-        h.read(KEY, 1.5);
-        assert_eq!(h.span(KEY, 1.25), Some((1.0, 1.5)));
+        play(&mut h, 1.0, 0.0);
+        h.read(KEY, 1.0, 1.0);
+        play(&mut h, 1.5, 500.0);
+        h.read(KEY, 1.5, 1.5);
+        assert_eq!(h.span(KEY, 1.25, 1.0), Some((1.0, 1.5)));
         // A click further on in the recording while it plays.
-        h.playing(KEY, 30.0, 550.0);
-        h.read(KEY, 30.0);
-        assert_eq!(h.span(KEY, 20.0), None);
+        play(&mut h, 30.0, 550.0);
+        h.read(KEY, 30.0, 30.0);
+        assert_eq!(h.span(KEY, 20.0, 1.0), None);
         // And back.
-        h.playing(KEY, 10.0, 600.0);
-        h.read(KEY, 10.0);
-        h.playing(KEY, 10.5, 1100.0);
+        play(&mut h, 10.0, 600.0);
+        h.read(KEY, 10.0, 10.0);
+        play(&mut h, 10.5, 1100.0);
         // Its reading was lost: 10.5 has none until the next one in.
-        assert_eq!(h.span(KEY, 10.5), None);
-        h.playing(KEY, 11.0, 1600.0);
-        h.read(KEY, 11.0);
-        assert_eq!(h.span(KEY, 10.5), Some((10.0, 11.0)));
+        assert_eq!(h.span(KEY, 10.5, 1.0), None);
+        play(&mut h, 11.0, 1600.0);
+        h.read(KEY, 11.0, 11.0);
+        assert_eq!(h.span(KEY, 10.5, 1.0), Some((10.0, 11.0)));
         // The end of a play belongs to its last reading.
-        h.playing(KEY, 11.5, 2100.0);
+        play(&mut h, 11.5, 2100.0);
         h.stopped();
-        assert_eq!(h.span(KEY, 11.5), Some((10.0, 11.5)));
-        assert_eq!(h.span(KEY, 11.75), None);
+        assert_eq!(h.span(KEY, 11.5, 1.0), Some((10.0, 11.5)));
+        assert_eq!(h.span(KEY, 11.75, 1.0), None);
         // Another file and other channels have their own.
         let other = (MeasuredChannels::mono(2), Method::BirdNet);
-        assert_eq!(h.span(other, 10.5), None);
+        assert_eq!(h.span(other, 10.5, 1.0), None);
         h.forget_file(1);
-        assert_eq!(h.span(KEY, 10.5), None);
+        assert_eq!(h.span(KEY, 10.5, 1.0), None);
     }
 
     /// Readings of two channels of a file go into two runs, and a window read

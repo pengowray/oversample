@@ -1,4 +1,6 @@
+import { resolve } from "path";
 import { test, expect, type Page } from "@playwright/test";
+import { openSettings, typeInto } from "./tone";
 import { LEFT, RIGHT, V3_BYTES, V3_CLASSES, V3_FILE, status, storeModels, type Hook, type StoredFile } from "./fake_classifier";
 
 /**
@@ -10,7 +12,16 @@ import { LEFT, RIGHT, V3_BYTES, V3_CLASSES, V3_FILE, status, storeModels, type H
  * an Analyse.
  */
 
-test.use({ viewport: { width: 1280, height: 800 } });
+test.use({
+  viewport: { width: 1280, height: 800 },
+  launchOptions: {
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+      `--use-file-for-fake-audio-capture=${resolve(process.cwd(), "e2e", "fixtures", "fake-audio.wav")}`,
+    ],
+  },
+});
 
 let pageErrors: string[] = [];
 test.beforeEach(({ page }) => {
@@ -276,6 +287,80 @@ test("without an Analyse, playing twice reads each part once", async ({ page }) 
   expect(await run(page)).toEqual(kept);
 });
 
+// Faster than the model can read all of the sound.
+for (const [factor, secs] of [
+  ["0.2", 60],
+  ["0.0625", 100],
+] as const) {
+  test(`playing twice with time expansion ×${factor} reads each part once`, async ({ page }) => {
+    test.setTimeout(150_000);
+    const asked = await open(page, V3, { analyse: false, secs });
+    await openSettings(page, "TE");
+    await typeInto(page, "#te-factor", factor);
+    await page.keyboard.press("Escape");
+    await openTab(page, "Call detection");
+    await expect.poll(() => count(asked, "start")).toBe(1);
+    await page.evaluate(() => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.cancel());
+    await expect(page.locator(".cd-live-readout")).toContainText("Emerald-chinned Hummingbird", { timeout: 20_000 });
+    await playToEnd(page);
+    await settled(page, asked);
+    const first = count(asked, "live");
+    expect(first).toBeGreaterThan(4);
+    for (let i = 0; i < 2; i++) {
+      await playToEnd(page);
+      await settled(page, asked);
+      expect(count(asked, "live")).toBe(first);
+    }
+  });
+}
+
+test("the paused reading of a stored window says so", async ({ page }) => {
+  test.setTimeout(60_000);
+  await open(page, V3);
+  await openTab(page, "Call detection");
+  await runDone(page);
+  const times = page.locator(".live-emb .cd-head-fact");
+  await expect(times).toHaveText(/^0\.?0?s to 3\.?0?s$/);
+  await expect(times).toHaveAttribute("title", "The 3 s from where Play starts (blue triangle on the map)");
+  // The start of the view is where Play starts.
+  await scrubTo(page, 6);
+  await expect(times).toHaveText(/^3\.?0?s to 6\.?0?s$/);
+  await expect(times).toHaveAttribute(
+    "title",
+    "The analysed window nearest to where Play starts (blue triangle on the map)",
+  );
+});
+
+for (const [shown, step, until] of [
+  ["a stored window", "window", 4],
+  ["digital silence", "0.5", 10.9],
+] as const) {
+  test(`listening after ${shown} was shown says that the model loads`, async ({ page }) => {
+    test.setTimeout(120_000);
+    const asked = await open(page, V3, { step, loadMs: 5000 });
+    await openTab(page, "Call detection");
+    await runDone(page);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).playheadTime, { intervals: [100], timeout: 30_000 }).toBeGreaterThan(until);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
+    const live = page.locator(".live-emb");
+    const ofTheFile = /[\d.]+s to|Digital silence|Warbler|Hummingbird/;
+    await expect(live).toContainText(ofTheFile);
+    expect(count(asked, "live")).toBe(0);
+
+    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await expect(live).toContainText("Loading BirdNET+ V3.0", { timeout: 3000 });
+    await watch(page, "listening", ".live-emb");
+    // The stand-in has no name for what the test microphone plays.
+    await expect.poll(() => count(asked, "live"), { timeout: 20_000 }).toBeGreaterThan(1);
+    await expect(live).not.toContainText("Loading");
+    await page.waitForTimeout(1000);
+    // Neither the file's reading nor its times.
+    expect((await seen(page, "listening")).filter((t) => /[\d.]+s to|Digital silence/.test(t))).toEqual([]);
+  });
+}
+
 test("Analyse again with a finer step scores only the windows it does not have", async ({ page }) => {
   test.setTimeout(90_000);
   const asked = await open(page, V3);
@@ -364,7 +449,9 @@ test("Analyse this part scores the part chosen in the bar", async ({ page }) => 
 
 test("a part without results says so, and parts can make up the whole recording", async ({ page }) => {
   test.setTimeout(90_000);
-  await open(page, V3);
+  // The reading at the play position is in this part too. The slow model gives
+  // time to see the part before it.
+  await open(page, V3, { loadMs: 7000 });
   await analyseRange(page, "birdnet-v3", 9.5, 13);
   await openTab(page, "Call detection");
   await page.locator(".part-button").click();
@@ -414,6 +501,92 @@ test("the latent space box alone shows the model that has results", async ({ pag
   expect(facts).toContain("Best match: Rufous-faced Warbler, 0.90");
   expect(count(asked, "live")).toBe(0);
   expect(page.workers().filter((w) => w.url().includes("birdnet-worker"))).toHaveLength(1);
+});
+
+for (const playing of [false, true]) {
+  test(`the latent space box forgets a reading from before a correction${playing ? " during playback" : ""}`, async ({ page }) => {
+    test.setTimeout(90_000);
+    const asked = await open(page, V3, { secs: 40 });
+    await analyse(page, "birdnet-v3");
+    await toggleBox(page);
+    const showInfo = page.locator('button[title="Show info panel"]').first();
+    if (await showInfo.count()) await showInfo.click();
+    await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).playheadTime).toBeGreaterThan(2);
+    if (!playing) await page.keyboard.press("Space");
+    await expect(boxFacts(page)).toHaveText("Best match: Emerald-chinned Hummingbird, 0.90");
+    await page.locator(".te-factor-input").fill("2");
+    await page.locator(".te-factor-input").press("Enter");
+    await expect.poll(async () => (await status(page)).results).toEqual([]);
+    await expect(boxFacts(page)).not.toContainText("Best match", { timeout: 2000 });
+    // The marker and trail that the chart was given last.
+    const chart = box(page).locator(".pip-map-host");
+    const last = await chart.evaluate((el) => JSON.stringify((el as unknown as { __last?: unknown }).__last ?? null));
+    expect(last).not.toContain("Hummingbird");
+    expect(count(asked, "live")).toBe(0);
+  });
+}
+
+test("the latent space box alone loads its model once while paused", async ({ page }) => {
+  test.setTimeout(60_000);
+  let workers = 0;
+  page.on("worker", (w) => {
+    if (w.url().includes("birdnet-worker")) workers++;
+  });
+  await open(page, [...V3, ...V2]);
+  await toggleBox(page);
+  await expect(box(page)).toContainText("Loading BirdNET");
+  await expect(box(page)).toContainText("Press Play, or listen with the microphone", { timeout: 20_000 });
+  await watch(page, "box", '.pip-box[data-pip="map"] .pip-empty');
+  await page.waitForTimeout(3000);
+  expect(await seen(page, "box")).toEqual(["Press Play, or listen with the microphone"]);
+  expect(workers).toBe(1);
+});
+
+test("the latent space box offers the model that its map needs", async ({ page }) => {
+  test.setTimeout(120_000);
+  const asked = await open(page, V3, { secs: 40 });
+  await analyseRange(page, "birdnet-v3", 0, 2);
+  const forget = () =>
+    page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory();
+      await root.removeEntry("oversample-models", { recursive: true });
+      const hook = (window as unknown as { __oversample_classifier: Hook & { unload: () => void } }).__oversample_classifier;
+      hook.unload();
+      hook.refresh();
+    });
+  // The box is open when the model is deleted: it has not been loaded for it.
+  await toggleBox(page);
+  await expect(boxFacts(page)).toHaveCount(1);
+  await page.waitForTimeout(500);
+  await forget();
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Space");
+  // The stored window first, then a part without results.
+  await expect(boxFacts(page)).toHaveText("Best match: Emerald-chinned Hummingbird, 0.90");
+  await expect(box(page).getByRole("button", { name: "Download BirdNET+ V3.0 (72 MB)" })).toBeVisible({ timeout: 20_000 });
+  await expect(box(page)).toContainText(
+    "Needs an AI model. It uses sound up to 15 kHz; most bat calls are higher.",
+  );
+  await expect(box(page)).not.toContainText("Best match");
+  await expect(box(page).locator(".pip-map-host")).toBeHidden();
+  await page.screenshot({ path: "test-results/pip-map-download.png" });
+  expect(count(asked, "live")).toBe(0);
+  // BirdNET V2.4 on this device can read all of the file.
+  await page.evaluate(async (files) => {
+    const root = await navigator.storage.getDirectory();
+    const models = await root.getDirectoryHandle("oversample-models", { create: true });
+    for (const { name, bytes, text } of files) {
+      const w = await (await models.getFileHandle(name, { create: true })).createWritable();
+      if (text) await w.write(text.padEnd(bytes, "\n"));
+      await w.truncate(bytes);
+      await w.close();
+    }
+    (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.refresh();
+  }, V2);
+  await expect(boxFacts(page)).toHaveText(/^Best match: Species \d/, { timeout: 20_000 });
+  await expect(box(page).locator(".pip-map-host")).toBeVisible();
 });
 
 test("the latent space box changes to another model's map without going empty", async ({ page }) => {
