@@ -424,7 +424,8 @@ pub fn step_choices(method: Method) -> Vec<(StepPick, f64)> {
     out
 }
 
-/// The `auto` tag value on annotations from this run: `birdnet` (V2.4),
+/// The `auto` tag value on annotations from this run, when they are of the
+/// whole recording: `birdnet` (V2.4),
 /// `birdnet-v3`, `perch2`, or
 /// `battybirdnet-uk` (one per region and `battybirdnet-all` for all regions,
 /// so adding another region's results keeps the first region's annotations).
@@ -443,17 +444,18 @@ pub fn has_auto_tag(annotation: &Annotation, value: &str) -> bool {
     annotation_tags::value_of(&annotation.tags, None, AUTO).is_some_and(|v| v == value)
 }
 
-/// Annotations for `spans`: a time region labelled with the species and its
+/// Annotations of the set `id` for `spans`: a time region labelled with the species and its
 /// best confidence ("Song thrush 0.91"), with the scientific name in the notes.
 /// A species `unlikely` returns true for also gets the `#unlikely-here` tag.
 pub fn build_annotations(
     run: &ClassifierRun,
+    id: &str,
     spans: &[Span],
     now: &str,
     mut new_id: impl FnMut() -> AnnotationId,
     unlikely: impl Fn(&SpeciesLabel) -> bool,
 ) -> Vec<Annotation> {
-    let tag = Tag::with_value(AUTO, auto_tag_value(run)).to_stored();
+    let tag = Tag::with_value(AUTO, id).to_stored();
     let unlikely_tag = Tag::flag(UNLIKELY_HERE).to_stored();
     spans
         .iter()
@@ -525,6 +527,7 @@ mod tests {
                 })
                 .collect(),
             whole_file: true,
+            parts: Default::default(),
             complete: true,
         }
     }
@@ -700,7 +703,14 @@ mod tests {
     fn overlapping_windows_give_annotations_side_by_side() {
         let r = overlapping(&[0.0, 1.0, 2.0], &[(0, 0.9), (1, 0.8), (0, 0.7)]);
         let new_id = || AnnotationId::from("a".to_string());
-        let a = build_annotations(&r, &spans(&r, 0.5, false), "now", new_id, |_| false);
+        let a = build_annotations(
+            &r,
+            &auto_tag_value(&r),
+            &spans(&r, 0.5, false),
+            "now",
+            new_id,
+            |_| false,
+        );
         let times: Vec<(f64, f64)> = a
             .iter()
             .map(|a| match &a.kind {
@@ -786,11 +796,25 @@ mod tests {
     fn annotations_carry_region_tag() {
         let r = run(&[(1, 0.8)]);
         let new_id = || AnnotationId::from("a".to_string());
-        let a = build_annotations(&r, &spans(&r, 0.5, true), "now", new_id, |_| false);
+        let a = build_annotations(
+            &r,
+            &auto_tag_value(&r),
+            &spans(&r, 0.5, true),
+            "now",
+            new_id,
+            |_| false,
+        );
         assert_eq!(a.len(), 1);
         assert!(has_auto_tag(&a[0], "battybirdnet-uk"));
         assert!(!annotation_tags::has_flag(&a[0].tags, UNLIKELY_HERE));
-        let a = build_annotations(&r, &spans(&r, 0.5, true), "now", new_id, |_| true);
+        let a = build_annotations(
+            &r,
+            &auto_tag_value(&r),
+            &spans(&r, 0.5, true),
+            "now",
+            new_id,
+            |_| true,
+        );
         assert!(annotation_tags::has_flag(&a[0].tags, UNLIKELY_HERE));
         assert!(has_auto_tag(&a[0], "battybirdnet-uk"));
         assert_eq!(a[0].notes.as_deref(), Some("Pipistrellus pygmaeus"));

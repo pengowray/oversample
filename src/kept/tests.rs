@@ -34,7 +34,7 @@ fn call_record(made_at: &str) -> KeptRecord {
         ..CallScanParams::default()
     };
     KeptRecord::new(
-        DETECTOR_ID,
+        (DETECTOR_ID, None),
         made_at,
         384_000,
         &ChannelsRead {
@@ -214,7 +214,7 @@ fn a_classifier_is_written_with_the_name_of_its_tag() {
 
 fn classifier_record(id: &str, settings: &str, kept: &str) -> KeptRecord {
     let mut r = KeptRecord::new(
-        id,
+        crate::part_of::split_id(id),
         T1,
         48_000,
         &ChannelsRead {
@@ -434,6 +434,108 @@ fn the_channels_text_names_what_was_read() {
         text(vec![1, 2], Some(ChannelMix::Separate)).as_deref(),
         Some("Channels 1 and 2 separately")
     );
+}
+
+#[test]
+fn a_set_of_a_part_has_its_samples_in_the_record_and_in_the_tag() {
+    let id = "birdnet@480000-1113600";
+    let r = classifier_record(
+        id,
+        "{method: birdnet, step_s: 3.0, unfinished: true}",
+        "{min_confidence: 0.25}",
+    );
+    assert_eq!((r.id.as_str(), r.samples), (id, Some((480_000, 1_113_600))));
+    assert!(makers::classifier_parts(&r).unwrap().1.unfinished);
+    assert_eq!(
+        makers::summary(&r).unwrap(),
+        "10.000s\u{2013}23.200s \u{b7} Minimum confidence 0.25 \u{b7} Step 3\u{a0}s"
+    );
+    // With the model file that this version uses.
+    let url = crate::classifier::catalog::BACKBONE.url;
+    let mut stopped = r.clone();
+    stopped.settings["model_urls"] = vec![url].into();
+    assert_eq!(
+        super::regenerate::may_differ(&stopped).unwrap(),
+        "Kept before the analysis was complete. Regenerate may find more."
+    );
+    let mut set = set_yaml("", &[tagged("a", &auto(id), T1)]);
+    set.generated.put(r.clone());
+    let text = yaml_serde::to_string(&set).unwrap();
+    assert!(text.contains(&format!("- id: {id}\n")), "{text}");
+    let back: AnnotationSet = yaml_serde::from_str(&text).unwrap();
+    let Some(GeneratedEntry::Record(read)) = back.generated.record_for(id, &back.annotations)
+    else {
+        panic!("no record");
+    };
+    assert_eq!(read, &r);
+    // Nothing is written for the whole recording and a finished Analyse.
+    let whole = classifier_record("birdnet", "{step_s: 3.0}", "{min_confidence: 0.25}");
+    let settings: makers::ClassifierSettings = makers::read(&whole.settings).unwrap();
+    let text = yaml_serde::to_string(&whole).unwrap()
+        + &yaml_serde::to_string(&to_file_value(&settings)).unwrap();
+    assert!(!text.contains("samples") && !text.contains("unfinished"));
+}
+
+#[test]
+fn every_program_is_found_by_the_id_of_a_part() {
+    use crate::classifier::Method;
+    use makers::{maker_of, Maker};
+    assert_eq!(
+        maker_of("birdnet-v3@0-9"),
+        Maker::Classifier(Method::BirdNetV3)
+    );
+    assert_eq!(
+        maker_of("battybirdnet-uk@0-9"),
+        Maker::Classifier(Method::Bats)
+    );
+    assert_eq!(maker_of("birds-and-bats@0-9"), Maker::BirdsAndBats);
+    // These are always of the whole recording.
+    assert_eq!(maker_of("calls-4@0-9"), Maker::Other);
+    assert_eq!(maker_of("low-gain-1@0-9"), Maker::Other);
+}
+
+/// Parts of 48 kHz: 10 to 30 s was kept, then 15 to 20 s.
+#[test]
+fn keep_replaces_the_sets_that_share_sound_with_the_new_ones() {
+    let inner = ["birdnet@720000-960000".to_string()];
+    let replaced = |new: &[String], old: &str| {
+        super::one_set_per_sound(old) && super::replaced_by(new)(&tagged("a", &auto(old), T1))
+    };
+    assert!(replaced(&inner, "birdnet@480000-1440000"));
+    assert!(replaced(&inner, "birdnet@720000-960000"));
+    // A set without a part is of the whole recording, both ways.
+    assert!(replaced(&inner, "birdnet"));
+    assert!(replaced(&["birdnet".to_string()], "birdnet@480000-1440000"));
+    // The next part, and another program.
+    assert!(!replaced(&inner, "birdnet@960000-1440000"));
+    assert!(!replaced(&inner, "birdnet-v3@480000-1440000"));
+    assert!(!replaced(&inner, "calls-4"));
+    assert!(!super::one_set_per_sound("power-peaks-1@0-9"));
+}
+
+#[test]
+fn the_note_before_keep_says_what_goes() {
+    use super::{replaces_text, Existing};
+    let mut old = Existing {
+        count: 8,
+        made_at: vec![T1.into()],
+        wider_than: 0,
+    };
+    assert_eq!(
+        replaces_text(&old, "#auto=birdnet").unwrap(),
+        "Replaces the 8 annotations kept on 9 Dec 2026 at 08:10, including any you edited."
+    );
+    old.wider_than = 1;
+    assert_eq!(
+        replaces_text(&old, "#auto=birdnet").unwrap(),
+        "Replaces the 8 annotations kept on 9 Dec 2026 at 08:10, including those outside the analysed part and any you edited."
+    );
+    old.made_at.push(T2.into());
+    assert!(replaces_text(&old, "#auto=birdnet")
+        .unwrap()
+        .starts_with("Replaces the 8 annotations kept before, including"));
+    old.count = 0;
+    assert_eq!(replaces_text(&old, "#auto=birdnet"), None);
 }
 
 #[test]

@@ -116,7 +116,7 @@ fn wanted(state: AppState, file: u64) -> bool {
         RightSidebarTab::Analysis => true,
         RightSidebarTab::CallDetection => {
             state.call_detection.method().get_untracked() == DetectionMethod::Combined
-                && crate::classifier::combined::wanted(state, file)
+                && crate::classifier::combined::scans(state, file).of_whole()
         }
         _ => false,
     }

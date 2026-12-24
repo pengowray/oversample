@@ -61,7 +61,7 @@ generated:
     sample_rate_hz: 48000      # the rate the file was read at
     channels: [1, 2]           # 1-based
     channel_mix: average       # average, stereo_mix, separate or difference; left out for 1 channel
-    samples: [480000, 1113600] # the part measured, end not included; left out for the whole recording
+    samples: [480000, 1113600] # the part the set is of, end not included; left out for the whole recording
     kept: {what: calls, bat_calls_only: true}    # the options of Keep
     settings:                  # the program's own settings
       lowest_bat_hz: 16000.0
@@ -72,16 +72,29 @@ generated:
 - `id` values in use: `calls-<n>` (the in-built detector, `n` is its
   version), `low-gain-1`, `birdnet`, `perch2`, `birdnet-v3`,
   `battybirdnet-<region>`, `birds-and-bats`, `power-peaks-1`.
-- `power-peaks-1` (peaks of the power spectrum) can be kept for several parts
-  of one recording. Each part is a set of its own, with the part's samples in
-  the id: `power-peaks-1@480000-1113600`. Its `settings` are `nfft`,
+- `samples` is the part of the recording that a set is of. The samples are then
+  also in the id, and in the tag of its annotations:
+  `birdnet@480000-1113600`. Both are left out for the whole recording, also
+  when several parts make up the whole of it. Three kinds of set can be of a
+  part: measured sets (`power-peaks-1`), a classifier's, and those of Birds
+  and bats.
+- Two measured sets can be of parts that overlap: each is a result of its own
+  part. Of a classifier (with BattyBirdNET's region) and of Birds and bats, no
+  two sets share any sound. Keep replaces every set of the same program that
+  has some of the new set's sound, and a set without `samples` counts as the
+  whole recording. A merge of two copies of a file keeps the later one of two
+  such sets.
+- `power-peaks-1` is of the peaks of the power spectrum. Its `settings` are `nfft`,
   `peaks_in_hz` (the range the peaks were looked for in), and `eq`, `notch` or
   `noise_reduction` when the spectrum was measured after those filters. A set
   with `noise_reduction` can't be regenerated: the noise floor is not in the
   record.
 - A classifier's `settings` are `method` (the same name as its tag),
   `model_urls` (each holds a pinned revision), `step_s` and, for
-  BattyBirdNET, `region`. Its `kept` are `min_confidence`,
+  BattyBirdNET, `region`. `unfinished: true` is there when some windows of
+  that step had no results in the set's part: an Analyse that was stopped, only
+  readings of the live view, or a shorter step in some of the part. Regenerate
+  is offered for such a set, and can find more. Its `kept` are `min_confidence`,
   `merge_neighbours` and, only when on, `mark_unlikely_here: true`. The
   low-gain scan has no `kept` or `settings`.
 - Birds and bats' `kept` is `include_noise`. Its `settings` have one block
@@ -90,14 +103,21 @@ generated:
   - `detector` (`calls-<n>`) and `calls` (the detector's settings, as for
     `calls-<n>`).
   - `noise_scan: {finished, low_gain}`: whether the noise scan's results,
-    and the low-gain ADC stretches, were in the set.
+    and the low-gain ADC stretches, were in the set. `low_gain` is always
+    `false` in a set of a part: the test needs samples from the whole
+    recording.
   - `birdnet_v3`: as for the classifier, with `min_confidence` (the sounds
     that are not birds get a box from that score).
   - `bird_boxes: {model_urls, min_confidence, one_box_per: call|phrase}`:
     only when bird boxes had been found.
   - `battybirdnet`: as for the classifier, with `region` and
     `min_confidence` (for naming call trains).
-  - `unfinished: true` when a stage was still running at Keep.
+  - `unfinished: true` when a stage had not done all of the set's part: it was
+    still running at Keep, or it was stopped.
+
+  In a set of a part, `step_s` is the length of the model's window (3 s, and
+  0.5625 s for BattyBirdNET), also when BirdNET+ V3.0 has been run on its own
+  with a shorter step.
 
   The keys from `detector` to `unfinished`, and the `min_confidence` of
   `birdnet_v3`, were added after v0.5.511. A set kept before then loads and shows

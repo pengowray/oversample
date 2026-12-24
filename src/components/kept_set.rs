@@ -4,7 +4,7 @@
 //! Call detection
 //!   8 annotations
 //!   Made 9 Dec 2026, 14:32 · Channels 1 + 2 mixed
-//!   Lowest bat frequency 16 kHz · Threshold 12 dB
+//!   Lowest bat frequency 16 kHz · Threshold 12 dB        (first the times of a part)
 //!   Threshold is now 9 dB in the Call detection tab        (amber)
 //!   [Regenerate] [Settings] [Remove]
 //! ```
@@ -238,6 +238,10 @@ pub fn KeptSet(id: String) -> impl IntoView {
         let (n, id) = (n.clone(), id.clone());
         move || {
             let these = kept::annotations_text(n());
+            let again = match crate::part_of::split_id(&id) {
+                (_, Some(_)) => "again on the same part",
+                (_, None) => "again",
+            };
             match maker_of(&id) {
                 Maker::LowGain => {
                     return format!("Run the low-gain ADC scan again, and replace the {these}.")
@@ -249,12 +253,12 @@ pub fn KeptSet(id: String) -> impl IntoView {
                 }
                 Maker::BirdsAndBats => {
                     return format!(
-                        "Run every step of Birds and bats again with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed."
+                        "Run every step of Birds and bats {again} with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed."
                     )
                 }
                 Maker::Classifier(m) => {
                     return format!(
-                        "Run {} again with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed.",
+                        "Run {} {again} with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed.",
                         m.info().name
                     )
                 }

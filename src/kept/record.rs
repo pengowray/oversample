@@ -12,7 +12,9 @@
 //!   settings: {lowest_bat_hz: 16000.0, threshold_db: 12.0, ...}
 //! ```
 //!
-//! `id` is the value of the `auto` tag on the set's annotations. A record
+//! `id` is the value of the `auto` tag on the set's annotations: the program,
+//! and for a set of a part of the recording the part's samples
+//! (`birdnet@480000-1113600`), which are also in `samples`. A record
 //! belongs to the annotations with that tag whose `created_at` is the
 //! record's `made_at` (Keep writes both from one clock reading). An older
 //! version that keeps `generated` as a key it does not know can replace the
@@ -34,6 +36,7 @@
 //! result. Regenerate is offered only at the recorded rate.
 
 use crate::audio::source::ChannelView;
+use crate::part_of::{self, PartOf};
 use crate::unknown_fields::{keep_unknown_fields, UnknownFields};
 use oversample_core::audio::channel_layout::{self, ChannelLayout};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -43,7 +46,8 @@ use yaml_serde::Value;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(remote = "Self")]
 pub struct KeptRecord {
-    /// The `auto` tag value of the set's annotations (`calls-4`).
+    /// The `auto` tag value of the set's annotations (`calls-4`,
+    /// `birdnet@480000-1113600`: [`part_of::set_id`]).
     #[serde(default)]
     pub id: String,
     /// When the set was kept (ISO 8601): the `created_at` of its annotations.
@@ -63,10 +67,10 @@ pub struct KeptRecord {
     /// one channel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel_mix: Option<String>,
-    /// The part that was measured: its first sample, and the one after its
-    /// last. Absent for the whole recording.
+    /// The part of the recording the set is of: its first sample, and the one
+    /// after its last. Absent for the whole recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub samples: Option<(u64, u64)>,
+    pub samples: PartOf,
     /// The options of Keep itself (which detections, minimum confidence).
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub kept: Value,
@@ -216,7 +220,7 @@ impl KeptRecord {
     /// A new record. `kept` and `settings` are written with
     /// [`to_file_value`].
     pub fn new(
-        id: &str,
+        (program, samples): (&str, PartOf),
         made_at: &str,
         sample_rate_hz: u32,
         channels: &ChannelsRead,
@@ -224,17 +228,22 @@ impl KeptRecord {
         settings: Value,
     ) -> Self {
         KeptRecord {
-            id: id.to_string(),
+            id: part_of::set_id(program, samples),
             made_at: made_at.to_string(),
             app_version: crate::version::APP_VERSION.to_string(),
             sample_rate_hz: Some(sample_rate_hz),
             channels: channels.channels.clone(),
             channel_mix: channels.mix.map(|m| m.as_str().to_string()),
-            samples: None,
+            samples,
             kept,
             settings,
             unknown: UnknownFields::default(),
         }
+    }
+
+    /// The part the set is of, in seconds. `None` for the whole recording.
+    pub fn part_secs(&self) -> Option<(f64, f64)> {
+        Some(part_of::secs(self.samples?, self.sample_rate_hz?))
     }
 
     /// The channels, when this version can read their form.

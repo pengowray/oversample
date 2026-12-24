@@ -10,6 +10,8 @@ show it, and how results worked out from the sound are kept.
 | `oversample-core/src/measure.rs` | `Measure`: the form of a calculation on a part, in pieces |
 | `src/measure/` | Runs measures and caches their pieces |
 | `src/kept/measured.rs` | Keep and Regenerate for the results of measures |
+| `src/part_of.rs` | A part as samples (`PartOf`: `None` is the whole recording), the tag of a set with its part, and lists of parts that are done |
+| `src/classifier/parts.rs`, `asked.rs` | Which parts of a recording the classifiers have scored, and which parts Birds and bats was asked for |
 
 ## Adding a kind of result
 
@@ -170,6 +172,29 @@ the id (`auto=power-peaks-1@480000-1113600`), and the id alone for the whole
 file. The record's `samples` has them too. The record is in section 2.1 of
 `scenes-format-draft.md`. `src/power_spectrum.rs` has an example.
 
+`part_of::part_of` is the only code that decides whether samples are the whole
+file. Use it when you make a part and when you join parts, so that a part from
+the first to the last sample has the id of the whole file.
+
+### Classifiers and Birds and bats
+
+They are not measures, and keep their results in `classifier.results`, but
+Keep writes the same `samples` and tag for them. Regenerate then reads only
+the set's part.
+
+- Parts that touch, or that are so near that a window reaches from one into
+  the other, make one set (`parts::sets_of`). So each window is in one set
+  only. The set's step is the finest one used in it. When some of its windows
+  have not been scored at that step, its record has `unfinished`, and the
+  Annotations tab says that Regenerate may find more.
+- Keep replaces every set of the same program that has some of the new set's
+  sound (`kept::replaced_by`). The panel says so before Keep. A set without
+  `samples` counts as the whole file, also one that an earlier version made
+  after "Analyse this part". A merge of two copies of a file has the same rule
+  (`cloud/rules/merge.rs`).
+- Measured sets do not have this rule: the spectrum of a part is another
+  result than the spectrum of the whole file.
+
 ## The tabs
 
 | Tab | With "Auto" | Notes |
@@ -199,9 +224,33 @@ The part filters the lists of Call detection
 (`call_detection_panel/listed.rs`), and Keep says that it includes results
 outside the part. While a part is chosen a classifier has the button "Analyse
 this part" beside "Analyse whole file"; windows that have been scored are not
-scored again. "Birds and bats" and the in-built detector always read the whole
+scored again. The in-built detector on its own always reads the whole
 recording. The bar is left out where the tab works without a
 part: with the mic on, and in a timeline (`Needs::works_without`).
+
+"Birds and bats" has the button too, and then every step keeps to the part:
+
+| Step | In a part |
+|---|---|
+| In-built detector | Reads from 3 s before the part to 1 s after it, and keeps the calls with some of the part. A train of calls that goes on outside the part has only its calls in the part |
+| Noise scan | Reads 10 s more on each side. The noise floor and the usual level come from short pieces of the whole recording (`content_top::sample_plan`), so that wind that lasts longer than the part is found |
+| Low-gain ADC | Left out: the test needs samples from the whole recording |
+| BirdNET+ V3.0, BattyBirdNET | Score the windows with some of the part, and the windows that name a bird box which reaches out of it |
+| BirdBox | Reads 60 s more before the part, because a window's picture depends on the sound before it, and looks only at the windows of the part |
+
+- The detector and the noise scan read each part on its own, as it was asked
+  for (`Scans::parts`). A second part leaves the first one's results as they
+  are. Parts that touch are one set in Keep (`Scans::sets`).
+- Parts that together are the whole recording count as the whole: nothing is
+  scanned again, and "Analyse this part" goes.
+- "Analyse whole file" after a part does not score the part's windows again.
+  The detector and the noise scan do read the recording from its start.
+- A whole Analyse with a longer step than a part had removes the part's
+  windows between those of the longer step, so that the whole recording has
+  one step.
+- The detector's results of the parts are in memory for one recording, with
+  the channels and settings last used. After another recording was open, the
+  parts are searched again.
 
 ## Not part of this
 
@@ -209,3 +258,9 @@ part: with the mic on, and in a timeline (`Needs::works_without`).
   several readers and have stores of their own.
 - The classifiers' results are in `classifier.results`: their windows are kept
   for the session and joined with live readings.
+- The classifiers' runs and their progress. A model runs in a worker of its
+  own and takes seconds or minutes, so it does not need the turns that `queue`
+  gives to work on the main thread, and it has Stop where a measure pauses.
+- The in-built detector (`call_scan`) and the noise scan
+  (`classifier/noise_scan.rs`). They go over the sound from one end to the
+  other with a state, and have stores of their own.

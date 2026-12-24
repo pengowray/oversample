@@ -1,8 +1,9 @@
 //! The part of the recording whose results the Call detection tab lists: the
 //! one chosen in the bar above it (`crate::region`). The results themselves,
-//! the boxes on the spectrogram and Keep are for the whole recording.
+//! the boxes on the spectrogram and Keep are for all that was analysed.
 
 use crate::canvas::tile_work::now_ms;
+use crate::kept::current::ToKeep;
 use crate::region::{self, tabs, Pick};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
@@ -115,15 +116,39 @@ pub(super) fn listed() -> ReadSignal<Listed> {
     expect_context::<ReadSignal<Listed>>()
 }
 
-/// Beside Keep, while a part is listed: it keeps more than the list shows.
-pub(super) fn keep_note(listed: ReadSignal<Listed>) -> impl IntoView {
-    move || {
-        (!listed.get().is_whole()).then(|| {
-            view! {
-                <div class="detection-status-note detection-annotate-row">
-                    "Includes results outside this part."
-                </div>
+const OUTSIDE: &str = "Includes results outside this part.";
+
+/// Beside the in-built detector's Keep, while a part is listed: it keeps all
+/// results of the recording.
+pub(super) fn keeps_all_note(listed: ReadSignal<Listed>) -> impl IntoView {
+    note_row(move || (!listed.get().is_whole()).then_some(OUTSIDE))
+}
+
+/// Beside Keep, when it keeps other results than the list shows.
+pub(super) fn keep_note(listed: ReadSignal<Listed>, to_keep: Memo<ToKeep>) -> impl IntoView {
+    note_row(move || {
+        to_keep.with(|k| {
+            if k.leaves_out {
+                return Some(match k.ids.len() {
+                    1 => "Keeps only the results of the analysed part.",
+                    _ => "Keeps only the results of the analysed parts.",
+                });
             }
+            let beyond = match listed.get() {
+                Listed::WholeRecording => false,
+                Listed::Part(from, to) => k.beyond(from, to),
+                Listed::Nothing => k.count > 0,
+            };
+            beyond.then_some(OUTSIDE)
+        })
+    })
+}
+
+fn note_row(text: impl Fn() -> Option<&'static str> + Send + Sync + 'static) -> impl IntoView {
+    let text = Memo::new(move |_| text());
+    move || {
+        text.get().map(|text| {
+            view! { <div class="detection-status-note detection-annotate-row">{text}</div> }
         })
     }
 }

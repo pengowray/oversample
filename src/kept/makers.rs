@@ -7,13 +7,17 @@
 //! | BirdNET V2.4, BattyBirdNET, Perch 2.0, BirdNET+ V3.0 | `birdnet`, `battybirdnet-<region>`, `perch2`, `birdnet-v3` | [`ClassifierSettings`] | [`ClassifierKeep`] |
 //! | Birds and bats | `birds-and-bats` | [`CombinedSettings`] | [`CombinedKeep`] |
 //! | Low-gain ADC | `low-gain-1` | none | none |
-//! | Each of [`PROGRAMS`](super::measured::PROGRAMS) | its id and part | its `Saved` | none |
+//! | Each of [`PROGRAMS`](super::measured::PROGRAMS) | its id | its `Saved` | none |
+//!
+//! A classifier's, Birds and bats' and a measured set can be of a part of the
+//! recording: its samples follow the id (`crate::part_of`).
 
 use super::measured::Program;
 use super::record::{ChannelMix, ChannelsRead, KeptRecord};
 use crate::call_annotations::AnnotateWhat;
 use crate::classifier::{BatRegion, BatScope, Method};
 use crate::dsp::call_detect::{is_detector_id, CallScanParams, DETECTOR_ID};
+use crate::part_of::split_id;
 use serde::{Deserialize, Serialize};
 use yaml_serde::Value;
 
@@ -41,13 +45,14 @@ pub fn maker_of(id: &str) -> Maker {
     if is_detector_id(id) {
         return Maker::Calls;
     }
-    match id {
+    let (program, part) = split_id(id);
+    match program {
         "birdnet" => Maker::Classifier(Method::BirdNet),
         "perch2" => Maker::Classifier(Method::Perch),
         "birdnet-v3" => Maker::Classifier(Method::BirdNetV3),
         BIRDS_AND_BATS_ID => Maker::BirdsAndBats,
-        LOW_GAIN_ID => Maker::LowGain,
-        _ if id == "battybirdnet" || id.starts_with("battybirdnet-") => {
+        LOW_GAIN_ID if part.is_none() => Maker::LowGain,
+        _ if program == "battybirdnet" || program.starts_with("battybirdnet-") => {
             Maker::Classifier(Method::Bats)
         }
         _ => Program::of_set(id).map_or(Maker::Other, Maker::Measured),
@@ -145,6 +150,11 @@ pub struct ClassifierSettings {
     /// call trains, and BirdNET+ V3.0's for the sounds that are not birds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub min_confidence: Option<f32>,
+    /// True when the set was kept without every window that this step has in
+    /// its part of the recording: an Analyse stopped or still going, or only
+    /// the live view's readings. Regenerate can then find more.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unfinished: bool,
 }
 
 /// Bird boxes: the model that found them, and the Call detection tab's
@@ -637,11 +647,15 @@ pub fn all_rows(record: &KeptRecord) -> Option<Vec<RowGroup>> {
     Some(groups)
 }
 
-/// The two or three settings that matter most, on one line: "Lowest bat
-/// frequency 16 kHz · Threshold 12 dB". `None` for a maker without settings,
-/// and when this version cannot read them.
+/// The part of the recording a set is of, and the two or three settings that
+/// matter most, on one line: "1.250–2.900s · Minimum confidence 0.25 · Step
+/// 3 s". `None` for a maker without settings, and when this version cannot
+/// read them.
 pub fn summary(record: &KeptRecord) -> Option<String> {
-    let parts: Vec<String> = match maker_of(&record.id) {
+    let part = record
+        .part_secs()
+        .map(|(from, to)| crate::format_time::format_time_range(from, to, 3));
+    let settings: Vec<String> = match maker_of(&record.id) {
         Maker::Calls => {
             let (p, _) = call_parts(record)?;
             vec![
@@ -678,7 +692,8 @@ pub fn summary(record: &KeptRecord) -> Option<String> {
         Maker::Measured(p) => return p.summary(record),
         Maker::LowGain | Maker::Other => return None,
     };
-    Some(parts.join(" \u{00B7} "))
+    let line: Vec<String> = part.into_iter().chain(settings).collect();
+    Some(line.join(" \u{00B7} "))
 }
 
 /// The channels part of the "Made" line: "Channels 1 + 2 mixed", "Channel

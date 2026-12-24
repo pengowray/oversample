@@ -14,10 +14,12 @@
 //! the ends of their windows. Two stretches can then hear the same call: their
 //! boxes of it are joined ([`join_same`]).
 
+use super::parts::{has_windows, only_step, Length};
 use super::{boxes, run_key, summary, Method};
 use crate::canvas::box_class::BoxClass;
 use crate::canvas::overlays::LabelledBox;
 use crate::channel_choice::{is_current, measured, MeasuredChannels};
+use crate::part_of::{self, PartOf};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields, DetectionMethod};
 use leptos::prelude::*;
@@ -29,8 +31,10 @@ use std::collections::HashMap;
 const PIECE_S: f64 = 30.0;
 
 /// One stretch to measure: file and channels, top class, start and end in
-/// seconds (as bits, to be a key).
-type Key = (MeasuredChannels, u16, u64, u64);
+/// seconds (as bits, to be a key), and the part of the recording whose
+/// windows it is made of. The same stretch in the whole recording can have
+/// other windows round it.
+type Key = (MeasuredChannels, u16, u64, u64, PartOf);
 
 /// A stretch BirdNET+ V3.0 named, with what the box shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,26 +87,47 @@ pub fn forget_file(file: u64) {
     version().update(|v| *v = v.wrapping_add(1));
 }
 
-/// The stretches BirdNET+ V3.0 named with a class that is not a bird in the
-/// channels now chosen of file `file`, split into pieces of at most
-/// [`PIECE_S`]. Reactive.
-fn stretches(state: AppState, file: u64) -> Vec<Stretch> {
-    let min = super::min_confidence(state, Method::BirdNetV3);
-    let run_key = run_key(state, file, Method::BirdNetV3);
-    state.classifier.results().with(|m| {
-        // Only a finished run: while windows arrive, a stretch grows and
-        // would be measured again each time.
-        let Some(run) = m.get(&run_key).filter(|r| r.complete) else {
-            return Vec::new();
-        };
-        stretches_of(run, min, run_key.0)
+/// The stretches BirdNET+ V3.0 named with a class that is not a bird in `part`
+/// of the channels now chosen of file `file`, split into pieces of at most
+/// [`PIECE_S`]. None before it has scored all of the part: while windows
+/// arrive, a stretch grows and would be measured again each time. Reactive.
+fn stretches(state: AppState, file: u64, part: PartOf) -> Vec<Stretch> {
+    let method = Method::BirdNetV3;
+    let min = super::min_confidence(state, method);
+    let run_key = run_key(state, file, method);
+    let Some(length) = Length::of(state, file) else {
+        return Vec::new();
+    };
+    let step = method.window_secs();
+    let from = (run_key.0, part);
+    state.classifier.results().with(|m| match m.get(&run_key) {
+        Some(run) if part.is_none() && run.complete => stretches_of(run, min, from),
+        Some(run) if has_windows(run, length, part, step, false) => {
+            let span = part.unwrap_or((0, length.total));
+            stretches_of(&only_step(run, length, span, step, true), min, from)
+        }
+        _ => Vec::new(),
     })
 }
 
-/// The stretches BirdNET+ V3.0's run `run` (of `channels`) named, from a
-/// score of `min`, with a class that is not a bird, split into pieces of at
+/// What Keep makes sets of on file `file`: the parts analysed under Birds and
+/// bats, or the whole recording. Reactive.
+fn sets(state: AppState, file: u64) -> Vec<PartOf> {
+    let scans = super::combined::scans(state, file);
+    match scans.sets() {
+        [] => vec![None],
+        sets => sets.to_vec(),
+    }
+}
+
+/// The stretches BirdNET+ V3.0's run `run` (of these channels and this part)
+/// named, from a score of `min`, with a class that is not a bird, split into pieces of at
 /// most [`PIECE_S`].
-fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels) -> Vec<Stretch> {
+fn stretches_of(
+    run: &super::ClassifierRun,
+    min: f32,
+    (channels, part): (MeasuredChannels, PartOf),
+) -> Vec<Stretch> {
     let is_bird = boxes::bird_test(&run.labels);
     let mut out = Vec::new();
     for s in summary::spans(run, min, true) {
@@ -142,7 +167,7 @@ fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels
                 to_s = if last { s.reach.1.max(end) } else { end };
             }
             out.push(Stretch {
-                key: (channels, s.class, t.to_bits(), end.to_bits()),
+                key: (channels, s.class, t.to_bits(), end.to_bits(), part),
                 part: Part {
                     from_s,
                     to_s,
@@ -172,7 +197,7 @@ pub async fn boxes_of_run(
     progress: impl Fn(f64),
     alive: impl Fn() -> bool,
 ) -> Option<Vec<LabelledBox>> {
-    let todo = stretches_of(run, min, channels);
+    let todo = stretches_of(run, min, (channels, None));
     let n = todo.len().max(1) as f64;
     let mut out = Vec::new();
     for (i, s) in todo.iter().enumerate() {
@@ -264,9 +289,20 @@ pub fn boxes(state: AppState) -> Vec<LabelledBox> {
     let Some(file) = state.current_file_id_tracked() else {
         return Vec::new();
     };
+    let whole = boxes_in(state, file, None);
+    if !whole.is_empty() {
+        return whole;
+    }
+    let sets = sets(state, file).into_iter().filter(Option::is_some);
+    sets.flat_map(|part| boxes_in(state, file, part)).collect()
+}
+
+/// The boxes found so far that are at least partly in `part` of file `file`.
+/// Reactive.
+pub fn boxes_in(state: AppState, file: u64, part: PartOf) -> Vec<LabelledBox> {
     version().track();
-    let want = stretches(state, file);
-    FOUND.with(|f| {
+    let want = stretches(state, file, part);
+    let mut out = FOUND.with(|f| {
         let f = f.borrow();
         // A stretch that is to be measured again keeps its boxes until then.
         let found = want.iter().filter_map(|s| Some((s, &f.get(&s.key)?.1)));
@@ -275,14 +311,19 @@ pub fn boxes(state: AppState) -> Vec<LabelledBox> {
                 .flat_map(|(s, b)| b.iter().map(move |b| (s, *b)))
                 .collect(),
         )
-    })
+    });
+    if let (Some(part), Some(length)) = (part, Length::of(state, file)) {
+        let (from, to) = part_of::secs(part, length.rate);
+        out.retain(|b| b.t0 < to && b.t1 > from);
+    }
+    out
 }
 
-/// True when every stretch of file `file` has been measured (with boxes or
-/// none). Reactive.
-pub fn all_measured(state: AppState, file: u64) -> bool {
+/// True when every stretch in `part` of file `file` has been measured (with
+/// boxes or none). Reactive.
+pub fn all_measured(state: AppState, file: u64, part: PartOf) -> bool {
     version().track();
-    let want = stretches(state, file);
+    let want = stretches(state, file, part);
     FOUND.with(|f| {
         let f = f.borrow();
         want.iter().all(|s| is_measured(&f, s))
@@ -303,8 +344,13 @@ pub fn measure_when_shown(state: AppState) {
         if state.classifier.run().with(|r| r.is_busy()) {
             return;
         }
-        let todo: Vec<Stretch> = stretches(state, file)
+        let mut parts = sets(state, file);
+        if !parts.contains(&None) {
+            parts.push(None);
+        }
+        let todo: Vec<Stretch> = parts
             .into_iter()
+            .flat_map(|part| stretches(state, file, part))
             .filter(|s| FOUND.with(|f| !is_measured(&f.borrow(), s)))
             .collect();
         if todo.is_empty() || BUSY.with(|b| b.get()) {
@@ -381,13 +427,14 @@ mod tests {
                 })
                 .collect(),
             whole_file: true,
+            parts: Default::default(),
             complete: true,
         };
         let channels = MeasuredChannels {
             file: 1,
             view: oversample_core::audio::source::ChannelView::MonoMix,
         };
-        stretches_of(&run, 0.25, channels)
+        stretches_of(&run, 0.25, (channels, None))
     }
 
     #[test]

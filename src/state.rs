@@ -2178,22 +2178,20 @@ pub enum DenoiseStatus {
 pub struct CallDetectionState {
     /// Detector settings, kept while the tab is closed.
     pub params: crate::dsp::call_detect::CallScanParams,
-    /// The file, the channels read of it and the settings `detected` came
-    /// from: see [`AppState::detected_on`]. Train settings are left at
-    /// their defaults here: changing them regroups without a new search.
-    pub scanned: Option<(
-        crate::channel_choice::MeasuredChannels,
-        crate::dsp::call_detect::CallScanParams,
-    )>,
+    /// The search `detected` came from: see [`AppState::detected_on`].
+    pub scanned: Option<crate::call_scan::Search>,
     /// The band searched, or `None` when the file's sample rate was too low.
     pub band_hz: Option<(f32, f32)>,
     /// Where a lossy file's sound stops (its encoder's cutoff), in Hz, when
     /// the last search found one. The search stopped there.
     pub content_top_hz: Option<f32>,
     /// Files, with the channels read of them, Analyse was pressed for under
-    /// Birds and bats this session. The call detector and the noise scan run
-    /// on these only.
-    pub combined_asked: std::collections::HashSet<crate::channel_choice::MeasuredChannels>,
+    /// Birds and bats this session, and which parts of them. The call
+    /// detector and the noise scan run on these only.
+    pub combined_asked: std::collections::HashMap<
+        crate::channel_choice::MeasuredChannels,
+        crate::classifier::asked::Asked,
+    >,
     /// Detections in time order, with their kinds.
     pub detected: Vec<crate::dsp::call_detect::DetectedCall>,
     /// Bat calls grouped into trains; indices point into `detected`.
@@ -2208,12 +2206,8 @@ pub struct CallDetectionState {
     /// Index into `detected` of the row under the pointer in the Call
     /// detection tab's list: its box is outlined on the spectrogram.
     pub hovered_index: Option<usize>,
-    /// The file, channels and settings being searched now, if a search is
-    /// running.
-    pub scanning: Option<(
-        crate::channel_choice::MeasuredChannels,
-        crate::dsp::call_detect::CallScanParams,
-    )>,
+    /// The search going on now.
+    pub scanning: Option<crate::call_scan::Search>,
     /// Bumped by each new search; a running search stops when it changes.
     pub scan_generation: u32,
     /// Share of the file searched so far, 0 to 1, while `scanning`.
@@ -4694,7 +4688,7 @@ impl AppState {
         let channels = self
             .call_detection
             .scanned()
-            .with(|s| s.as_ref().map(|(channels, _)| *channels))?;
+            .with(|s| s.as_ref().map(|s| s.channels))?;
         (crate::channel_choice::measured(*self, channels.file) == channels).then_some(channels.file)
     }
 

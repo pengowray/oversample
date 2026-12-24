@@ -2,7 +2,8 @@
 //! annotations.
 
 use super::count;
-use crate::classifier::{summary, Method};
+use crate::classifier::Method;
+use crate::kept::current::ToKeep;
 use crate::state::AppState;
 use leptos::prelude::*;
 
@@ -20,22 +21,14 @@ fn keep_annotations(state: AppState, method: Method) {
 pub(super) fn annotate_body(
     state: AppState,
     method: Method,
-    current_file: Memo<Option<u64>>,
     merge: RwSignal<bool>,
-    to_add: Memo<(usize, String)>,
+    to_keep: Memo<ToKeep>,
 ) -> impl IntoView {
     let note = move || {
-        let (n, tag) = to_add.get();
-        current_file.get()?;
-        if n == 0 {
-            return None;
-        }
-        let (existing, made_at) =
-            crate::kept::existing(state, |a| summary::has_auto_tag(a, &tag));
-        crate::kept::replaces_note(state, existing, made_at.as_deref(), &format!("#auto={tag}")).map(
-            |text| view! { <div class="detection-status-note detection-annotate-row">{text}</div> },
-        )
+        let text = to_keep.with(|k| k.replaces_note(state))?;
+        Some(view! { <div class="detection-status-note detection-annotate-row">{text}</div> })
     };
+    let count_kept = move || to_keep.with(|k| k.count);
     let option = move |value: bool, label: &'static str| {
         view! {
             <label class="setting-label detection-radio">
@@ -57,9 +50,9 @@ pub(super) fn annotate_body(
         {note}
         <button
             class="psd-btn cd-add-btn"
-            disabled=move || to_add.get().0 == 0
+            disabled=move || count_kept() == 0
             on:click=move |_| keep_annotations(state, method)
-        >{move || match to_add.get().0 {
+        >{move || match count_kept() {
             0 => "Keep as annotations".to_string(),
             n => format!("Keep as {}", count(n, "annotation", "annotations")),
         }}</button>

@@ -23,7 +23,7 @@ use crate::classifier::{
 };
 use crate::components::off_button::OffButton;
 use crate::dsp::call_detect::CallKind;
-use crate::off;
+use crate::off::{self, Off};
 use oversample_core::dsp::digital_signals::DigitalKind;
 use oversample_core::dsp::noise_events::NoiseKind;
 use crate::state::store_fields::*;
@@ -298,7 +298,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
         fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
     }) {
         let (channels, stretches) =
-            classifier::noise_scan::low_gain(read, rate).unwrap_or_default();
+            classifier::noise_scan::low_gain(state, read, rate).unwrap_or_default();
         for channel in 0..channels {
             let of_channel: Vec<_> = (stretches.iter())
                 .filter(|s| s.channel == channel && listed.takes(s.start_s, s.end_s))
@@ -690,6 +690,54 @@ fn show(state: AppState, s: Show) {
     }
 }
 
+/// How much of what the list is of has been analysed.
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    All,
+    /// A part of it.
+    Some,
+    /// None of it, but another part of the recording.
+    Elsewhere,
+    Nothing,
+}
+
+/// Reactive.
+fn read_of(state: AppState, file: u64, listed: Listed) -> Read {
+    if combined::analysed(state, file) {
+        return Read::All;
+    }
+    let scans = combined::scans(state, file);
+    let done = (scans.sets().iter()).any(|set| combined::models_done(state, file, *set));
+    let length = classifier::parts::Length::of(state, file);
+    match (listed, length) {
+        _ if !done => Read::Nothing,
+        (Listed::Part(from, to), Some(length)) => {
+            let span = length.span((from, to));
+            if combined::part_done(state, file, (from, to)) {
+                Read::All
+            } else if scans.has_some_of(span) {
+                Read::Some
+            } else {
+                Read::Elsewhere
+            }
+        }
+        _ => Read::Some,
+    }
+}
+
+/// "Results for 10 s of the 60 s recording.", when only parts of file `file`
+/// are analysed. Reactive.
+fn results_for(state: AppState, file: u64) -> Option<String> {
+    let length = classifier::parts::Length::of(state, file)?;
+    let scans = combined::scans(state, file);
+    let done = (scans.sets().iter()).filter(|set| combined::models_done(state, file, **set));
+    let sets: Option<Vec<_>> = done.copied().collect();
+    let samples: u64 = sets?.iter().map(|(from, to)| to - from).sum();
+    let amount = |n: u64| summary::time_amount(n as f64 / f64::from(length.rate));
+    let (some, all) = (amount(samples), amount(length.total));
+    (samples > 0 && some != all).then(|| format!("Results for {some} of the {all} recording."))
+}
+
 #[component]
 pub(super) fn CombinedSection() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -748,8 +796,19 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .is_some_and(|f| combined::analysed(state, f))
     });
 
-    let in_bar = listed();
-    let part_chosen = Memo::new(move |_| !in_bar.get().is_whole());
+    let part = listed();
+    // Not for each step of a part that moves: the buttons are made again.
+    let part_chosen = Memo::new(move |_| matches!(part.get(), Listed::Part(..)));
+    // "Analyse this part" has nothing left to do.
+    let part_done = Memo::new(move |_| match (part.get(), current_file.get()) {
+        (Listed::Part(from, to), Some(file)) => combined::part_done(state, file, (from, to)),
+        _ => false,
+    });
+    let whole_done = Memo::new(move |_| {
+        current_file
+            .get()
+            .is_some_and(|f| combined::models_done(state, f, None))
+    });
     let primary = move || {
         let Some(file) = current_file.get() else {
             // The bar above says that no recording is open.
@@ -780,25 +839,41 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     class="sidebar-btn detection-primary-btn"
                     // It analyses the recording after the download.
                     off=Signal::derive(move || off::analyse(state))
-                    on_press=Callback::new(move |_| combined::run(state, file))
+                    on_press=Callback::new(move |_| combined::run(state, file, None))
                 >{format!("Download models ({})", mb(missing))}</OffButton>
                 <div class="detection-status-note">"Runs on this device. Recordings are not uploaded."</div>
             }
             .into_any(),
             _ => {
                 let first = !analysed.get();
-                let label = match (first, part_chosen.get()) {
-                    (false, _) => "Analyse again",
-                    // It is not for the part in the bar above.
-                    (true, true) => "Analyse whole file",
-                    (true, false) => "Analyse",
-                };
+                // A recording that is analysed to its end has no part left.
+                let part_left = part_chosen.get() && !whole_done.get();
                 view! {
-                    <OffButton
-                        class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
-                        off=Signal::derive(move || off::analyse(state))
-                        on_press=Callback::new(move |_| combined::run(state, file))
-                    >{label}</OffButton>
+                    <div class="cd-analyse">
+                        <OffButton
+                            class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
+                            off=Signal::derive(move || off::analyse(state))
+                            on_press=Callback::new(move |_| combined::run(state, file, None))
+                        >{match (part_left, first) {
+                            (true, _) => "Analyse whole file",
+                            (false, true) => "Analyse",
+                            (false, false) => "Analyse again",
+                        }}</OffButton>
+                        {part_left.then(|| view! {
+                            <OffButton
+                                class="psd-btn cd-again-btn"
+                                off=Signal::derive(move || {
+                                    off::analyse(state)
+                                        .or_else(|| part_done.get().then_some(Off::PartAnalysed))
+                                })
+                                on_press=Callback::new(move |_| {
+                                    if let Listed::Part(from, to) = part.get_untracked() {
+                                        combined::run(state, file, Some((from, to)));
+                                    }
+                                })
+                            >"Analyse this part"</OffButton>
+                        })}
+                    </div>
                 }
                 .into_any()
             }
@@ -829,6 +904,16 @@ pub(super) fn CombinedSection() -> impl IntoView {
             }),
             _ => None,
         }
+    };
+
+    // After "Analyse this part", how much of the recording has results.
+    let covered = move || {
+        let file = current_file.get()?;
+        if busy() {
+            return None;
+        }
+        let text = results_for(state, file)?;
+        Some(view! { <div class="cd-notes"><div class="detection-status-note">{text}</div></div> })
     };
 
     // The models it uses on this file: the call detector from 96 kHz.
@@ -865,7 +950,11 @@ pub(super) fn CombinedSection() -> impl IntoView {
         })
     };
 
-    let part = listed();
+    let read = Memo::new(move |_| {
+        current_file
+            .get()
+            .map_or(Read::Nothing, |f| read_of(state, f, part.get()))
+    });
     let all_rows = Memo::new(move |_| {
         current_file
             .get()
@@ -877,7 +966,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
         // Species are named only by an Analyse; before one, the detector's
         // calls are listed without a count of species.
         let species = r.iter().filter(|r| r.species && r.below.is_none()).count();
-        if r.is_empty() || (species == 0 && !analysed.get()) {
+        if r.is_empty() || (species == 0 && read.get() != Read::All) {
             String::new()
         } else {
             let low = r.iter().filter(|r| r.below.is_some()).count();
@@ -917,10 +1006,12 @@ pub(super) fn CombinedSection() -> impl IntoView {
             }
             return view! {
                 <div class="cd-notes"><div class="detection-status-note">
-                    {move || match (analysed.get(), part.get().is_whole()) {
-                        (true, true) => "No birds, bats or other sounds found in this recording.",
-                        (true, false) => "No birds, bats or other sounds found in this part.",
-                        (false, _) => part.get().analyse_text(),
+                    {move || match (read.get(), part.get().is_whole()) {
+                        (Read::All, true) => "No birds, bats or other sounds found in this recording.",
+                        (Read::All, false) => "No birds, bats or other sounds found in this part.",
+                        (Read::Some, _) => "No birds, bats or other sounds found in the analysed part.",
+                        (Read::Elsewhere, _) => "This part is not analysed.",
+                        (Read::Nothing, _) => part.get().analyse_text(),
                     }}
                 </div></div>
             }
@@ -1039,13 +1130,14 @@ pub(super) fn CombinedSection() -> impl IntoView {
                 </div>
             })}
             {error}
+            {covered}
             {settings}
             <div class="cd-section cd-recording">
                 {move || section_head(part.get().heading(), head_fact, || "Named species, and matches below the minimum confidence (low)".to_string())}
                 {list}
                 {move || (!all_rows.get().is_empty()).then(analyse_adds)}
             </div>
-            {super::combined_annotate::annotate_fold(state, current_file, part)}
+            {super::combined_annotate::annotate_fold(state, part)}
             {models}
         </div>
     }

@@ -21,12 +21,20 @@
 //! picked on its own, so picking that method afterwards shows them in full.
 //! One generation covers the whole scan, so Stop or a new run ends every
 //! stage, and the status never says Done between stages.
+//!
+//! "Analyse this part" runs every one of these on one part of the recording
+//! ([`run`] with a part). What was asked for is in `super::asked`; the call
+//! detector and the noise scan read each part on its own ([`scans`]), and Keep
+//! makes a set of each ([`found_boxes_in`]).
 
+use super::asked::{Asked, Scans};
+use super::parts::{has_windows, only_step, Length};
 use super::{
-    bat_pick, cancel, ensure_files, finds_boxes_for, is_latest, next_generation, run_key, run_task,
-    BirdBoxes, ClassifierError, Method, ModelChoice, ModelFile, RunStatus,
+    bat_pick, cancel, ensure_files, finds_boxes_for, is_latest, next_generation, range_task,
+    run_key, run_task, BirdBoxes, ClassifierError, Method, ModelChoice, ModelFile, RunStatus,
 };
-use crate::channel_choice::{measured, measured_untracked};
+use crate::channel_choice::{measured, measured_untracked, MeasuredChannels};
+use crate::part_of::{self, PartOf};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
@@ -106,49 +114,109 @@ pub fn methods(state: AppState, file_id: u64) -> Vec<Method> {
 }
 
 /// True when every method of the combined scan has results for the channels
-/// now chosen of file `file_id` from an Analyse, and the bird boxes have been
-/// looked for where they apply. Reactive.
+/// now chosen of file `file_id` from an Analyse of the whole recording (also
+/// one that was stopped), and the bird boxes have been looked for where they
+/// apply. Reactive.
 pub fn analysed(state: AppState, file_id: u64) -> bool {
     let stages = stages(state, file_id);
-    if stages
-        .iter()
-        .any(|s| s.boxes && !super::boxes::found_for(state, file_id))
-    {
+    let channels = measured(state, file_id);
+    let boxes_found = if with_asked(state, channels, Asked::whole) {
+        super::boxes::found_for(state, file_id)
+    } else {
+        super::boxes::complete_for(state, channels, None)
+    };
+    if stages.iter().any(|s| s.boxes) && !boxes_found {
         return false;
     }
     state.classifier.results().with(|m| {
         stages.iter().all(|s| {
-            m.get(&run_key(state, file_id, s.choice.method()))
-                .is_some_and(|r| r.analysed_windows() > 0)
+            m.get(&(channels, s.choice.method()))
+                .is_some_and(|r| r.analysed_windows() > 0 && (r.whole_file || r.parts.is_empty()))
         })
     })
 }
 
-/// True when the call detector and the noise scan should run on this file
-/// under Birds and bats: Analyse was pressed for the channels now chosen of
-/// it this session, or they have the models' results already. Opening the
-/// tab starts nothing.
-pub fn wanted(state: AppState, file_id: u64) -> bool {
-    asked(state, file_id) || analysed(state, file_id)
-}
-
-/// True when Analyse was pressed this session for the channels now chosen of
-/// file `file_id`. Reactive.
-pub fn asked(state: AppState, file_id: u64) -> bool {
-    let channels = measured(state, file_id);
+fn with_asked<T>(state: AppState, channels: MeasuredChannels, f: impl FnOnce(&Asked) -> T) -> T {
     state
         .call_detection
         .combined_asked()
-        .with(|asked| asked.contains(&channels))
+        .with(|asked| match asked.get(&channels) {
+            Some(a) => f(a),
+            None => f(&Asked::default()),
+        })
 }
 
-/// Run the combined scan on file `file_id` (the current file): download what
-/// is missing, then each stage in turn. Every stage reads the channels chosen
-/// now. Cancels any other run.
-pub fn run(state: AppState, file_id: u64) {
+/// What the call detector and the noise scan read of file `file_id` under
+/// Birds and bats: what Analyse was pressed for this session with the channels
+/// now chosen, or the whole recording once the models have results for it.
+/// Opening the tab starts nothing. Reactive.
+pub fn scans(state: AppState, file_id: u64) -> Scans {
+    let Some(length) = Length::of(state, file_id) else {
+        return Scans::default();
+    };
+    let analysed = analysed(state, file_id);
+    let channels = measured(state, file_id);
+    with_asked(state, channels, |a| a.scans(length.total, analysed))
+}
+
+/// True when Analyse was pressed this session for the channels now chosen of
+/// file `file_id`, or for a part of them. Reactive.
+pub fn asked(state: AppState, file_id: u64) -> bool {
+    with_asked(state, measured(state, file_id), |a| !a.is_empty())
+}
+
+/// True when the models have scored all of `set`, a part of file `file_id`,
+/// and found its bird boxes: [`run`] of it again would do nothing. Reactive.
+pub fn models_done(state: AppState, file_id: u64, set: PartOf) -> bool {
+    let Some(length) = Length::of(state, file_id) else {
+        return false;
+    };
+    let channels = measured(state, file_id);
+    let part = set.map(|s| part_of::secs(s, length.rate));
+    stages(state, file_id).iter().all(|s| {
+        let method = s.choice.method();
+        let region = match s.choice {
+            ModelChoice::Bats(scope) => Some(scope),
+            _ => None,
+        };
+        let scored = state.classifier.results().with(|m| {
+            m.get(&(channels, method)).is_some_and(|r| {
+                r.source_rate == length.rate
+                    && r.region == region
+                    && has_windows(r, length, set, method.window_secs(), s.boxes)
+            })
+        });
+        scored && (!s.boxes || super::boxes::complete_for(state, channels, part))
+    })
+}
+
+/// True when all of the part from `from` to `to` (seconds) of file `file_id`
+/// is analysed. Reactive.
+pub fn part_done(state: AppState, file_id: u64, part: (f64, f64)) -> bool {
+    let Some(length) = Length::of(state, file_id) else {
+        return false;
+    };
+    let span = length.span(part);
+    scans(state, file_id).has(span) && models_done(state, file_id, Some(span))
+}
+
+/// Run the combined scan on file `file_id` (the current file), or on `part` of
+/// it (from and to, in seconds): download what is missing, then each stage in
+/// turn. Every stage reads the channels chosen now. Cancels any other run.
+///
+/// A part is scored together with the parts it touches, where nothing is
+/// scored again, so that they make one set.
+pub fn run(state: AppState, file_id: u64, part: Option<(f64, f64)>) {
     let channels = measured_untracked(state, file_id);
-    state.call_detection.combined_asked().update(|asked| {
-        asked.insert(channels);
+    let Some(length) = untrack(|| Length::of(state, file_id)) else {
+        return;
+    };
+    let mut asked = untrack(|| with_asked(state, channels, Asked::clone));
+    let part = asked
+        .add(part.map(|p| length.span(p)), length)
+        .map(|span| part_of::secs(span, length.rate));
+    state.call_detection.combined_asked().update(|all| {
+        all.insert(channels, asked);
     });
     cancel(state);
     let generation = next_generation(state);
@@ -192,8 +260,12 @@ pub fn run(state: AppState, file_id: u64) {
             // bird boxes by itself, and BattyBirdNET has no step.
             let step = method.window_secs();
             // Boxes Just-Bird found on its own are named, not found again.
-            let boxes = BirdBoxes::for_channels(state, channels, stage.boxes);
-            let res = run_task(state, generation, channels, stage.choice, step, boxes).await;
+            let boxes = BirdBoxes::for_channels(state, channels, part, stage.boxes);
+            let choice = stage.choice;
+            let res = match part {
+                None => run_task(state, generation, channels, choice, step, boxes).await,
+                Some(p) => range_task(state, generation, channels, choice, p, step, boxes).await,
+            };
             if !is_latest(state, generation) {
                 return;
             }
@@ -405,6 +477,70 @@ pub fn found_boxes(state: AppState, file: u64) -> Vec<FoundBox> {
             })
         })
     })
+}
+
+/// The boxes of [`found_boxes`] for `set`, one of the parts that were analysed
+/// ([`Scans::sets`]): what the combined scan finds when it reads only that
+/// part, also when an earlier Analyse with BirdNET+ V3.0 alone has more
+/// windows there. Regenerate gives the same. Reactive.
+pub fn found_boxes_in(state: AppState, file: u64, set: PartOf) -> Vec<FoundBox> {
+    let by_parts = scans(state, file).parts().iter().any(Option::is_some);
+    let length = match Length::of(state, file) {
+        Some(length) if by_parts => length,
+        _ => return found_boxes(state, file),
+    };
+    let span = set.unwrap_or((0, length.total));
+    let part = part_of::secs(span, length.rate);
+    let channels = measured(state, file);
+    let runs = state.detected_on() == Some(file) && detector_runs(state, file);
+    let noise = super::noise_scan::events(channels, length.rate).unwrap_or_default();
+    let digital = super::noise_scan::digital(channels, length.rate).unwrap_or_default();
+    let modulated = super::noise_scan::modulated_of(&digital);
+    let detector = runs.then(|| {
+        let calls: Vec<_> = state.call_detection.detected().with(|calls| {
+            calls
+                .iter()
+                .filter(|c| c.event.start_sample < span.1 && c.event.end_sample > span.0)
+                .cloned()
+                .collect()
+        });
+        let trains = state
+            .call_detection
+            .params()
+            .with(|p| crate::dsp::call_detect::group_trains(&calls, &p.trains));
+        (calls, trains)
+    });
+    let bats = state.classifier.results().with(|m| {
+        m.get(&(channels, Method::Bats))
+            .filter(|_| runs)
+            .map(|r| only_step(r, length, span, Method::Bats.window_secs(), false))
+    });
+    let min = super::min_confidence(state, Method::Bats);
+    let found = found_boxes_of(FoundInputs {
+        bird_boxes: &super::boxes::drawn_in(state, Some(part)),
+        detector: detector
+            .as_ref()
+            .map(|(calls, trains)| (calls.as_slice(), trains.as_slice())),
+        bats: bats.as_ref().map(|r| (r, min)),
+        modulated: &modulated,
+        noise: &match set {
+            Some(_) => super::noise_scan::noise_boxes_of(&noise, &digital),
+            // With the low-gain stretches, which are looked for in the whole
+            // recording only.
+            None => super::noise_scan::boxes(state),
+        },
+        sounds: &super::sound_boxes::boxes_in(state, file, set),
+    });
+    cut_to(found, Some(part))
+}
+
+/// The boxes of `found` that are at least partly in `part` (seconds; `None`
+/// is the whole recording).
+pub fn cut_to(mut found: Vec<FoundBox>, part: Option<(f64, f64)>) -> Vec<FoundBox> {
+    if let Some((from, to)) = part {
+        found.retain(|b| b.t0 < to && b.t1 > from);
+    }
+    found
 }
 
 /// The boxes of [`found_boxes`], from `inputs`, in time order.

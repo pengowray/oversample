@@ -169,7 +169,7 @@ fn status_json(state: AppState) -> String {
                 serde_json::json!({
                     "file": channels.file,
                     "chosen": measured_untracked(state, channels.file) == *channels,
-                    "windows": b.windows,
+                    "windows": b.done.len(),
                     "windowBoxes": b.raw.len(),
                     "samples": b.samples,
                 })
@@ -267,6 +267,7 @@ fn seed(state: AppState, json: &str) -> String {
         labels,
         windows,
         whole_file: true,
+        parts: Default::default(),
         complete: true,
     };
     let key = (measured_untracked(state, file_id), method);
@@ -314,11 +315,12 @@ fn seed_boxes(state: AppState, json: &str) -> String {
             })
         })
         .collect();
-    let run = boxes::BoxRun {
-        source_rate: rate,
-        windows: raw.len() as u32,
-        raw,
-        samples: v["samples"].as_u64(),
+    let run = match v["samples"].as_u64() {
+        Some(samples) => boxes::BoxRun::of_whole(rate, raw, samples),
+        None => boxes::BoxRun {
+            raw,
+            ..boxes::BoxRun::new(rate)
+        },
     };
     state
         .classifier

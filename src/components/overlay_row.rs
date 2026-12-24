@@ -102,24 +102,23 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
             if n == 0 {
                 return Err(Off::NoLowGain);
             }
-            let (existing, made) = crate::kept::existing(
-                state,
-                current::tagged(crate::kept::makers::LOW_GAIN_ID),
-            );
+            let existing =
+                crate::kept::existing(state, current::tagged(crate::kept::makers::LOW_GAIN_ID));
             let what = if n == 1 {
                 "Keep the low-gain ADC stretch as an annotation.".to_string()
             } else {
                 format!("Keep the {n} low-gain ADC stretches as annotations.")
             };
-            return Ok(match crate::kept::replaces_note(
-                state,
-                existing,
-                made.as_deref(),
-                &format!("#auto={}", crate::kept::makers::LOW_GAIN_ID),
-            ) {
-                Some(note) => format!("{what} {note}"),
-                None => what,
-            });
+            return Ok(
+                match crate::kept::replaces_note(
+                    state,
+                    &existing,
+                    &format!("#auto={}", crate::kept::makers::LOW_GAIN_ID),
+                ) {
+                    Some(note) => format!("{what} {note}"),
+                    None => what,
+                },
+            );
         }
         let Some(maker) = current::detections_maker(state) else {
             return Err(Off::NothingToKeep);
@@ -129,12 +128,11 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
         {
             return Err(Off::Detecting);
         }
-        let (n, tag) = current::count_and_tag(state, maker);
+        let (n, note) = current::count_and_note(state, maker);
         if n == 0 {
             return Err(current::nothing_to_keep(state, maker));
         }
-        let (existing, made) = crate::kept::existing(state, current::replaced_by(maker, &tag));
-        Ok(match crate::kept::replaces_note(state, existing, made.as_deref(), &format!("#auto={tag}")) {
+        Ok(match note {
             Some(note) => format!("Keep the call detection results as annotations. {note}"),
             None => format!(
                 "Keep the call detection results as {}.",

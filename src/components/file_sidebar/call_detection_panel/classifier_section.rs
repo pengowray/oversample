@@ -841,24 +841,8 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         })
     };
     // "Keep as annotations": what Analyse found, as annotations.
-    let to_add = Memo::new(move |_| {
-        let Some(file_id) = current_file.get() else {
-            return (0, String::new());
-        };
-        let min = min_conf();
-        let m = merge.get();
-        state.classifier.results().with(|r| {
-            r.get(&classifier::run_key(state, file_id, method))
-                .map(|run| {
-                    (
-                        summary::spans(run, min, m).len(),
-                        summary::auto_tag_value(run),
-                    )
-                })
-                .unwrap_or_default()
-        })
-    });
-    let can_annotate = Memo::new(move |_| has_results.get() && to_add.with(|a| a.0 > 0));
+    let to_keep = Memo::new(move |_| crate::kept::current::classifier_to_keep(state, method));
+    let can_annotate = Memo::new(move |_| has_results.get() && to_keep.with(|k| k.count > 0));
     let annotate = move || {
         if !can_annotate.get() || busy_here() {
             return None;
@@ -866,8 +850,8 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         let title = Signal::derive(|| "Keep as annotations".to_string());
         Some(view! {
             <Fold name="annotate" title=title>
-                {keep_note(part)}
-                {annotate_body(state, method, current_file, merge, to_add)}
+                {keep_note(part, to_keep)}
+                {annotate_body(state, method, merge, to_keep)}
             </Fold>
         })
     };

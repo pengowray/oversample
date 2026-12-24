@@ -62,14 +62,16 @@
 //! BirdNET V2.4, Apache 2.0 for Perch and BirdNET+ V3.0), the "Powered by" line and link, credits,
 //! citation, source URL and revision, to show with results and in About.
 
+pub mod apart;
+pub mod asked;
 pub mod bat_pick;
 pub mod boxes;
 pub mod combined;
-pub mod noise_scan;
-pub mod sound_boxes;
 pub mod kept_order;
 pub mod location;
 pub mod method_info;
+pub mod noise_scan;
+pub mod parts;
 pub mod percentiles;
 pub mod played;
 pub mod quiet;
@@ -77,11 +79,11 @@ pub mod sound_groups;
 pub mod species_map;
 pub mod moments;
 pub mod store;
+pub mod sound_boxes;
 pub mod strips;
 pub mod summary;
 pub mod test_hook;
 pub mod types;
-pub mod apart;
 mod worker;
 
 pub use bat_pick::BatPick;
@@ -623,7 +625,7 @@ pub fn forget_file(state: AppState, file_id: u64) {
     });
     state.call_detection.combined_asked().maybe_update(|asked| {
         let before = asked.len();
-        asked.retain(|channels| channels.file != file_id);
+        asked.retain(|channels, _| channels.file != file_id);
         asked.len() != before
     });
     kept_order::forget_file(file_id);
@@ -695,12 +697,16 @@ pub enum BirdBoxes {
 
 impl BirdBoxes {
     /// [`BirdBoxes::Find`] or [`BirdBoxes::Name`] when `wanted`, by whether
-    /// `channels` has its boxes from a whole run at the file's present sample
-    /// rate ([`boxes::complete_for`]).
-    pub fn for_channels(state: AppState, channels: MeasuredChannels, wanted: bool) -> BirdBoxes {
+    /// `channels` has the boxes in `part` ([`boxes::complete_for`]).
+    pub fn for_channels(
+        state: AppState,
+        channels: MeasuredChannels,
+        part: Option<(f64, f64)>,
+        wanted: bool,
+    ) -> BirdBoxes {
         match wanted {
             false => BirdBoxes::None,
-            true if untrack(|| boxes::complete_for(state, channels)) => BirdBoxes::Name,
+            true if untrack(|| boxes::complete_for(state, channels, part)) => BirdBoxes::Name,
             true => BirdBoxes::Find,
         }
     }
@@ -753,7 +759,8 @@ pub async fn ensure_files(
 /// grid that overlap a box come first ([`plan_steps`]).
 pub fn run(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
     let channels = measured_untracked(state, file_id);
-    let boxes = BirdBoxes::for_channels(state, channels, finds_boxes(state, file_id, choice));
+    let wanted = finds_boxes(state, file_id, choice);
+    let boxes = BirdBoxes::for_channels(state, channels, None, wanted);
     start_run(state, file_id, choice.method(), move |generation| {
         run_task(state, generation, channels, choice, step_secs, boxes)
     });
@@ -802,8 +809,9 @@ fn start_run<F>(
 /// again. `channels` must be of the current file, as for [`run`]. Finds no
 /// bird boxes. Cancels any other run.
 ///
-/// The results cover the whole recording ([`ClassifierRun::whole_file`]), and
-/// are complete, only once every part of it has been scored.
+/// The part goes into [`ClassifierRun::parts`]. The results cover the whole
+/// recording ([`ClassifierRun::whole_file`]), and are complete, only once
+/// every part of it has been scored.
 pub fn analyse_range(
     state: AppState,
     channels: MeasuredChannels,
@@ -820,10 +828,13 @@ pub fn analyse_range(
             choice,
             (start_s, end_s),
             step_secs,
+            BirdBoxes::None,
         )
     });
 }
 
+/// [`analyse_range`]. With `boxes` (BirdNET+ V3.0 only), also the bird boxes
+/// in the part, with their names.
 async fn range_task(
     state: AppState,
     generation: u32,
@@ -831,40 +842,68 @@ async fn range_task(
     choice: ModelChoice,
     span: (f64, f64),
     step_secs: f64,
+    boxes: BirdBoxes,
 ) -> Result<(), Stopped> {
     let method = choice.method();
-    let ready = load_for_run(state, generation, channels, choice, false).await?;
+    let finds = boxes == BirdBoxes::Find;
+    let names = boxes != BirdBoxes::None;
+    let ready = load_for_run(state, generation, channels, choice, finds).await?;
     let (source, rate, region) = (ready.source.clone(), ready.rate, ready.region);
     let key = (channels, method);
     played::flush(state, worker::now_ms());
     let step_secs = step_for(method, step_secs);
-    let goes_on = state.classifier.results().with_untracked(|m| {
+    // The region of the results that this part is added to.
+    let had = state.classifier.results().with_untracked(|m| {
         m.get(&key)
-            .is_some_and(|r| r.source_rate == rate && r.region == region && r.analysed_windows() > 0)
+            .filter(|r| r.source_rate == rate && r.analysed_windows() > 0)
+            .map(|r| r.region)
     });
-    if !goes_on {
+    if let (Some(had), Some(scope)) = (had, region) {
+        // Windows of other parts, scored for another region: their
+        // embeddings are here, so they get this region's scores.
+        if had != Some(scope) {
+            rescore_task(state, generation, key, scope).await?;
+        }
+    }
+    if had.is_none() {
         begin_run(state, key, choice, ready, step_secs, |w| w.live);
     }
-    let (passes, _) = passes_for(method, step_secs, false);
+    let running = |fraction, finding_boxes| {
+        state.classifier.run().set(RunStatus::Running {
+            file_id: channels.file,
+            method,
+            fraction,
+            refining: None,
+            naming_boxes: false,
+            finding_boxes,
+            of_part: true,
+        })
+    };
+    let mut spans = vec![span];
+    if finds {
+        let progress = |fraction| running(fraction, true);
+        progress(0.0);
+        let part = Some(span);
+        box_pass(state, generation, channels, &*source, rate, part, progress).await?;
+    }
+    if names {
+        // The windows that name a box reach out of the part with it.
+        state.classifier.boxes().with_untracked(|m| {
+            if let Some(b) = m.get(&channels) {
+                spans.extend(b.spans_over(span));
+            }
+        });
+    }
+    let (passes, _) = passes_for(method, step_secs, names);
     let filter = WindowFilter {
-        spans: vec![span],
+        spans,
         inside: true,
     };
     let n = passes.len() as f64;
     for (i, pass) in passes.iter().enumerate() {
         let part = missing_part(state, key, &*source, rate, &pass.offsets, Some(&filter));
         if let Some(part) = part {
-            let progress = |fraction| {
-                state.classifier.run().set(RunStatus::Running {
-                    file_id: channels.file,
-                    method,
-                    fraction: (i as f64 + fraction) / n,
-                    refining: None,
-                    naming_boxes: false,
-                    finding_boxes: false,
-                    of_part: true,
-                })
-            };
+            let progress = |fraction| running((i as f64 + fraction) / n, false);
             progress(0.0);
             score_part(state, generation, key, &*source, rate, part, progress).await?;
         }
@@ -877,10 +916,17 @@ async fn range_task(
             }
         });
     }
+    let length = parts::Length {
+        rate,
+        total: source.total_samples(),
+    };
     state.classifier.results().update(|m| {
-        if let Some(r) = m.get_mut(&key).filter(|r| step_secs < r.step_secs) {
-            r.step_secs = step_secs;
-            r.complete = false;
+        if let Some(r) = m.get_mut(&key) {
+            r.parts.add(length.span(span), length.window(method));
+            if step_secs < r.step_secs {
+                r.step_secs = step_secs;
+                r.complete = false;
+            }
         }
     });
     note_whole_passes(state, key, &*source, rate);
@@ -1004,7 +1050,7 @@ async fn run_task(
         if finds {
             let progress = |fraction| running(fraction, None, false, true);
             progress(0.0);
-            box_pass(state, generation, channels, &*source, rate, progress).await?;
+            box_pass(state, generation, channels, &*source, rate, None, progress).await?;
         }
         spans = boxes::box_spans(state, channels);
     }
@@ -1493,37 +1539,62 @@ async fn find_boxes_task(
         })
     };
     progress(0.0);
-    box_pass(state, generation, channels, &*source, rate, progress).await
+    box_pass(state, generation, channels, &*source, rate, None, progress).await
 }
 
-/// Find the bird boxes of `channels` with Just-Bird alone, over the
-/// whole recording, replacing any they had. Just-Bird must be loaded in the
-/// worker. `progress` gets the share of the recording done.
+/// Find the bird boxes of `channels` in `part` (seconds; `None` is the whole
+/// recording) with Just-Bird alone. The boxes they have at this sample rate
+/// stay, and their windows are not run again. Just-Bird must be loaded in the
+/// worker. `progress` gets the share of the audio done.
 async fn box_pass(
     state: AppState,
     generation: u32,
     channels: MeasuredChannels,
     source: &dyn oversample_core::audio::source::AudioSource,
     rate: u32,
+    part: Option<(f64, f64)>,
     progress: impl Fn(f64),
 ) -> Result<(), Stopped> {
     let method = Method::BirdNetV3;
-    state.classifier.boxes().update(|m| {
-        m.insert(channels, boxes::BoxRun::new(rate));
+    state.classifier.boxes().maybe_update(|m| {
+        let have = m.get(&channels).is_some_and(|b| b.source_rate == rate);
+        if !have {
+            m.insert(channels, boxes::BoxRun::new(rate));
+        }
+        !have
     });
+    let length = parts::Length {
+        rate,
+        total: source.total_samples(),
+    };
+    let missing = state.classifier.boxes().with_untracked(|m| {
+        m.get(&channels)?
+            .missing(part, length, source.length_is_estimated())
+    });
+    let Some(missing) = missing else {
+        return Ok(());
+    };
     let run_id = generation;
     worker::start(
         run_id,
         (channels, method),
         rate,
-        worker::PassSpec::all(vec![0]),
-        worker::BoxPass::Only,
+        missing.pass,
+        worker::BoxPass::Only {
+            to_end: missing.to == length.total,
+        },
     )?;
     let piece_secs = WINDOWS_PER_PIECE * method.window_secs();
     let piece = ((piece_secs * rate as f64) as u64).max(4096);
-    let part = (0, source.total_samples());
     stream_pass(
-        state, generation, channels, source, run_id, piece, part, progress,
+        state,
+        generation,
+        channels,
+        source,
+        run_id,
+        piece,
+        (missing.from, missing.to),
+        progress,
     )
     .await
 }
