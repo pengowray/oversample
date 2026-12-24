@@ -120,6 +120,12 @@ const file = (page: Page, name: string) => page.locator(".file-item", { hasText:
 const range = (page: Page, name: string) =>
   page.getByRole("group", { name: "Peak kHz" }).getByRole("button", { name, exact: true });
 
+/** Presses a row's button again, too late to be a double-click's second press. */
+async function pressesAgain(page: Page, b: Locator) {
+  await page.waitForTimeout(500);
+  await b.click();
+}
+
 /** Turns HFR on with its own switch, and waits for the band the app gives it. */
 async function turnsHfrOn(page: Page) {
   await hfr(page).click();
@@ -401,28 +407,28 @@ test("a peak that can be heard is played at 1:1 when HFR is on in the mode it st
   expect(own.playbackMode).toBe("PitchShift");
   await low.click();
   await expectBandAround(page, LOW, "Normal");
-  await low.click();
+  await pressesAgain(page, low);
   await expect.poll(() => hearing(page)).toEqual(own);
 
   // The same after HFR has been off, which keeps the mode for the next time.
   await hfr(page).click();
   await expect.poll(async () => (await snap(page)).hfrOn).toBe(false);
   expect(await turnsHfrOn(page)).toEqual(own);
-  await low.click();
+  await pressesAgain(page, low);
   await expectBandAround(page, LOW, "Normal");
-  await low.click();
+  await pressesAgain(page, low);
   await expect.poll(() => hearing(page)).toEqual(own);
 
   // A mode the user chooses is kept, also after a peak that was heard at 1:1
   // with HFR off before.
   await page.locator(".mode-radio-btn", { hasText: "TE" }).first().click();
   await hfr(page).click();
-  await low.click();
+  await pressesAgain(page, low);
   await expectBandAround(page, LOW, "Normal");
-  await low.click();
+  await pressesAgain(page, low);
   await expect.poll(async () => (await snap(page)).hfrOn).toBe(false);
   expect((await turnsHfrOn(page)).playbackMode).toBe("TimeExpansion");
-  await low.click();
+  await pressesAgain(page, low);
   await expectBandAround(page, LOW, "TimeExpansion");
 });
 
@@ -513,19 +519,19 @@ test("a species chosen or taken off at a peak is not mixed up with the band from
   await expect.poll(async () => (await snap(page)).hfrBandMark).toBe(null);
   const second = await hearing(page);
   expect(second).not.toEqual(first);
-  await high.click();
+  await pressesAgain(page, high);
   await expectBandAround(page, HIGH, "PitchShift");
-  await high.click();
+  await pressesAgain(page, high);
   await expect.poll(() => hearing(page)).toEqual(second);
 
   // Taken off at the peak, it leaves nothing to go back to: HFR was on for
   // the species only.
-  await high.click();
+  await pressesAgain(page, high);
   await expectBandAround(page, HIGH, "PitchShift");
   await species("Serotine", true);
   await expectBandAround(page, HIGH, "PitchShift");
   await expect(high).toHaveAttribute("title", "Turn HFR off");
-  await high.click();
+  await pressesAgain(page, high);
   await expect.poll(() => hearing(page)).toEqual(start);
   await page.waitForTimeout(200);
   expect(await hearing(page)).toEqual(start);
