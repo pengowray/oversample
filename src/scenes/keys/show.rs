@@ -4,7 +4,7 @@ use super::parts::{choice, field, float, float32, from_name, name_of, or_auto, s
 use super::{Control, Field};
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::dsp::resonators::{ResonatorAlphaMode, ResonatorHybridMode, ResonatorLayout};
-use crate::pip::LineStyle;
+use crate::pip::{LinePart, LinePartsOff, LineStyle};
 use crate::scenes::codec::{num, number, pair, read};
 use crate::state::*;
 use crate::types::FlowColorScheme;
@@ -219,6 +219,7 @@ fn picture() -> Vec<Field> {
                 (LineStyle::Scope, "scope"),
             ],
         ),
+        line_drawing_hidden(),
         choice(
             "show.picture_in_picture.typical_call",
             "view.pip.call_on_pulse",
@@ -226,6 +227,44 @@ fn picture() -> Vec<Field> {
             &[(false, "beside"), (true, "on_top")],
         ),
     ]
+}
+
+/// The parts of the line drawings that are turned off, as a list of words.
+fn line_drawing_hidden() -> Field {
+    const KEY: &str = "view.pip.drawing_off";
+    const NAMES: &[(LinePart, &str)] = &[
+        (LinePart::Rising, "rising"),
+        (LinePart::Falling, "falling"),
+        (LinePart::Level, "level"),
+        (LinePart::Click, "clicks"),
+        (LinePart::Older, "older_lines"),
+        (LinePart::Shapes, "shapes"),
+        (LinePart::Textures, "textures"),
+        (LinePart::NoteLines, "note_lines"),
+        (LinePart::Particles, "particles"),
+        (LinePart::RainDots, "rain_dots"),
+        (LinePart::SplitRings, "split_rings"),
+        // Its name in v0.5.603: read, not written.
+        (LinePart::SplitRings, "double_image"),
+        (LinePart::Beats, "slow_beats"),
+    ];
+    field(
+        "show.picture_in_picture.line_drawing_hidden",
+        &[KEY],
+        OVERLAYS,
+        |s| {
+            let off = read::<LinePartsOff>(s, KEY);
+            Some(Yaml::Sequence(
+                off.iter().filter_map(|p| name_of(NAMES, &p)).collect(),
+            ))
+        },
+        |y, s| {
+            let list = y.as_sequence().ok_or("not a list")?;
+            let parts = list.iter().take(NAMES.len()).map(|x| from_name(NAMES, x));
+            set(s, KEY, parts.collect::<Result<LinePartsOff, _>>()?);
+            Ok(())
+        },
+    )
 }
 
 /// `[low, high]` in Hz, or `full`. `none` in place of an edge is the

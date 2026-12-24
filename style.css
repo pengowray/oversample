@@ -15502,7 +15502,7 @@ body.hfr-nudge-on .hfr-switch {
     display: flex;
     gap: 6px;
 }
-@container (max-width: 445px) {
+@container (max-width: 525px) {
     .pip-styles {
         display: none;
     }
@@ -15518,6 +15518,62 @@ body.hfr-nudge-on .hfr-switch {
         padding: 0 18px 0 5px;
         text-overflow: ellipsis;
     }
+}
+/* The Show menu of Line drawing: a switch for each part of the drawing. */
+.line-parts {
+    flex: none;
+}
+.line-parts-button {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    font-variant-numeric: tabular-nums;
+}
+.line-parts-count {
+    color: #6da;
+}
+/* The styles are in the menu here (`NARROW` in drawing_parts.rs). */
+@container (max-width: 235px) {
+    .pip-toggle.pip-style-list {
+        display: none;
+    }
+}
+@container (max-width: 180px) {
+    .line-parts-count {
+        display: none;
+    }
+}
+.line-parts-menu {
+    width: min(300px, calc(100vw - 16px));
+}
+.line-part .overlay-row-switch {
+    justify-content: flex-start;
+}
+.line-part .overlay-row-text {
+    flex: 1;
+}
+.line-part-mark {
+    flex: none;
+    width: 26px;
+    height: 16px;
+}
+.line-part:not(.on) .line-part-mark {
+    opacity: 0.4;
+}
+.line-parts-all,
+.line-parts-styles .layer-panel-opt:not(.sel) {
+    color: #ccc;
+}
+.line-part-colour {
+    margin-right: 8px;
+    white-space: nowrap;
+}
+.line-part-dot {
+    display: inline-block;
+    width: 7px;
+    height: 7px;
+    margin-right: 4px;
+    border-radius: 50%;
 }
 /* Clear of the corner's grip. */
 .pip-box.grip-top.grip-left .pip-head {
@@ -15591,6 +15647,22 @@ body.hfr-nudge-on .hfr-switch {
     width: 100%;
     height: 100%;
     cursor: crosshair;
+}
+/* On the line of the pulse box's ms bar: 16 px high, or in a low picture
+   inside it. */
+.pip-toggle.pip-auto-scale,
+.pip-box.compact .pip-toggle.pip-auto-scale {
+    position: absolute;
+    left: 28px;
+    bottom: -3px;
+    height: 18px;
+    padding: 0 6px;
+    line-height: 16px;
+}
+.pip-box .pip-toggle.pip-auto-scale.right {
+    left: auto;
+    right: 2px;
+    bottom: 1px;
 }
 .pip-empty {
     position: absolute;
@@ -15769,9 +15841,8 @@ body.hfr-nudge-on .hfr-switch {
     line-height: 13px;
 }
 /* Two lines always, so the picture's height does not change with the text.
-   The power spectrum's text stays the same length, and the pulse box has only
-   the typical call's name, on one line. */
-.pip-box.compact:not([data-pip="spectrum"], [data-pip="pulse"]) .pip-text {
+   The pulse box has only the typical call's name, on one line. */
+.pip-box.compact:not([data-pip="pulse"]) .pip-text {
     height: 26px;
     overflow: hidden;
 }

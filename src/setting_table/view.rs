@@ -5,7 +5,7 @@
 use super::{plain, Entry, Governor, Role, Stage, Typed, Unit};
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::dsp::resonators::{ResonatorAlphaMode, ResonatorHybridMode, ResonatorLayout};
-use crate::pip::LineStyle;
+use crate::pip::{LinePart, LinePartsOff, LineStyle};
 use crate::settings::keys;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -348,6 +348,17 @@ pub(super) fn entries() -> Vec<Entry> {
             ),
         )
         .stored(keys::PIP_DRAWING_STYLE),
+        Entry::new(
+            "view.pip.drawing_off",
+            "Line drawing, Show menu: the parts that are off",
+            Stage::Picture,
+            plain!(
+                viewmode.pip_drawing_off,
+                LinePartsOff::default(),
+                LinePartsOff::from_iter([LinePart::Particles, LinePart::Beats])
+            ),
+        )
+        .stored(keys::PIP_DRAWING_OFF),
         Entry::new(
             "view.pip.call_on_pulse",
             "Pulse close-up: typical call on top of the pulse",

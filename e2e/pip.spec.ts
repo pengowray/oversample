@@ -238,6 +238,64 @@ test("the pulse box keeps its size and scale from pulse to pulse", async ({ page
   expect(errors).toEqual([]);
 });
 
+test("the wheel over the pulse box sets its time scale until another file is opened", async ({ page }) => {
+  const errors = await open(page);
+  await toggle(page, "pulse");
+  const pulse = box(page, "pulse");
+  const auto = pulse.getByRole("button", { name: "Auto" });
+  const lock = pulse.getByRole("button", { name: "Lock" });
+  const mark = page.locator(".pip-pulse-mark");
+  const outline = async () => Math.round((await mark.boundingBox())?.width ?? 0);
+  await pointAt(page, 1.255, 6);
+  await expect(pulse.locator(".pip-detail")).toHaveText("1.25s");
+  await expect(mark).toBeVisible();
+  const first = await outline();
+  await expect(auto).toHaveCount(0);
+  const before = (await snap(page)) as any;
+  const lockAt = await lock.boundingBox();
+
+  const over = async () => {
+    const r = (await pulse.locator("canvas").boundingBox())!;
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+  };
+  const turn = async (steps: number) => {
+    await over();
+    for (let i = 0; i < Math.abs(steps); i++) await page.mouse.wheel(0, Math.sign(steps) * 100);
+  };
+  // Down: more time in the picture, so a wider outline.
+  await turn(4);
+  await expect.poll(outline).toBeGreaterThan(2 * first);
+  await expect(auto).toBeVisible();
+  // The main view has not moved, and neither has Lock.
+  const after = (await snap(page)) as any;
+  expect([after.zoom, after.scrollOffset]).toEqual([before.zoom, before.scrollOffset]);
+  expect(await lock.boundingBox()).toEqual(lockAt);
+
+  // Every pulse has the chosen scale, also during playback and with Lock.
+  const wide = await outline();
+  await page.mouse.move(2, 2);
+  await watchPulse(page);
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await pulseSeen(page)).times.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(3);
+  const widths = (await pulseSeen(page)).outline.map((o) => Number(o.split(" x ")[0]));
+  for (const w of widths) expect(Math.abs(w - wide), `${w} px, not ${wide}`).toBeLessThanOrEqual(1);
+  await page.keyboard.press("Space");
+  await lock.click();
+  await turn(-2);
+  await expect.poll(outline).toBeLessThan(0.6 * wide);
+  await auto.click();
+  await expect.poll(async () => Math.abs((await outline()) - first)).toBeLessThanOrEqual(1);
+  await expect(auto).toHaveCount(0);
+  await lock.click();
+
+  await turn(3);
+  await expect(auto).toBeVisible();
+  await load(page, "sweeps.wav", sweeps(6));
+  await expect(pulse.locator(".pip-detail")).not.toBeEmpty();
+  await expect(auto).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("the pulse box follows playback, and Lock keeps one pulse", async ({ page }) => {
   await open(page);
   await toggle(page, "pulse");
@@ -441,18 +499,30 @@ test("on an upright phone the boxes are in a strip under the time axis", async (
   expect(errors).toEqual([]);
 });
 
-test("the power spectrum box gives the loudest frequency at the pointer", async ({ page }) => {
+/** The frequency of the highest point of the power spectrum box's line, kHz. */
+const loudestKhz = (page: Page) =>
+  box(page, "spectrum")
+    .locator(".pip-chart")
+    .evaluate((el) => {
+      const line = (window as any).echarts?.getInstanceByDom(el)?.getOption().series.find((s: any) => s.id === "now");
+      const points: [number, number][] = line?.data ?? [];
+      return points.reduce((a, b) => (b[1] > a[1] ? b : a), [0, -Infinity])[0];
+    });
+
+test("the power spectrum box shows the sound at the pointer, with values only on its chart", async ({ page }) => {
   const errors = await open(page);
   await toggle(page, "spectrum");
+  const spectrum = box(page, "spectrum");
   await pointAt(page, 1.255, 6);
-  await expect(facts(page, "spectrum")).toContainText(/Loudest at (29\.9|30)/);
-  await expect(box(page, "spectrum").locator(".pip-chart canvas")).toBeVisible();
-  // With HFR on, the loudest frequency of its band: 16 kHz up to 96 kHz here.
-  await pointAt(page, 1, 6);
-  await expect(facts(page, "spectrum")).toContainText("Loudest at");
-  await page.locator(".hfr-switch .switch-btn-top").click();
+  await expect.poll(() => loudestKhz(page)).toBeCloseTo(30, 0);
   await pointAt(page, 0.755, 6);
-  await expect(facts(page, "spectrum")).toContainText(/Loudest in the HFR band: (49\.9|50)/);
+  await expect.poll(() => loudestKhz(page)).toBeCloseTo(50, 0);
+  await expect(spectrum.locator(".pip-detail")).toHaveText(/^0\.7\ds$/);
+  // No text that changes with the sound.
+  await expect(spectrum.locator(".pip-text")).toHaveCount(0);
+  const chart = (await spectrum.locator(".pip-chart").boundingBox())!;
+  await page.mouse.move(chart.x + chart.width / 2, chart.y + chart.height / 2);
+  await expect(spectrum.locator(".pip-chart")).toContainText(/[\d.]+ kHz.*Average: \u2212?\d+ dB/s);
   expect(errors).toEqual([]);
 });
 
@@ -545,12 +615,16 @@ const drawn = (page: Page) =>
     });
 
 /** Picks a style of the Line drawing box, which has a list where five buttons
- * don't fit. */
+ * don't fit, and in a narrow box has the styles in its Show menu. */
 async function pickStyle(page: Page, style: string) {
   const drawing = box(page, "drawing");
   const list = drawing.locator(".pip-style-list");
   if (await list.isVisible()) {
     await list.selectOption(style);
+  } else if (!(await drawing.locator(".pip-styles").isVisible())) {
+    await drawing.locator(".line-parts-button").click();
+    await page.locator(".line-parts-menu").getByRole("menuitemradio", { name: style, exact: true }).click();
+    await page.keyboard.press("Escape");
   } else {
     await drawing.getByRole("button", { name: style, exact: true }).click();
   }
@@ -590,7 +664,7 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
   const at = await inside();
   await page.mouse.move(at.x + at.width - 3, at.y + 3);
   await page.mouse.down();
-  await page.mouse.move(at.x + at.width + 157, at.y - 20, { steps: 5 });
+  await page.mouse.move(at.x + at.width + 237, at.y - 20, { steps: 5 });
   await page.mouse.up();
   await expect(drawing.getByRole("button", { name: "Traces", exact: true })).toBeVisible();
   await expect(list).toBeHidden();
@@ -599,19 +673,96 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
   expect(wide.width).toBeGreaterThan(at.width + 100);
   await page.screenshot({ path: "test-results/pip-drawing-wide.png" });
 
-  // In a phone's strip it is 160 px wide or so: a list, and a shorter name.
+  // In a phone's strip it is 160 px wide or so: the styles are in the Show menu.
   await page.setViewportSize({ width: 375, height: 812 });
   await expect(page.locator(".pip-layer")).toHaveClass(/strip/);
-  await expect(list).toBeVisible();
-  await expect(list).toHaveValue("traces");
+  await expect(list).toBeHidden();
   await expect(drawing.locator(".pip-name-short")).toBeVisible();
   await expect(drawing.locator(".pip-name-more")).toBeHidden();
+  await expect(drawing.getByRole("button", { name: "Show" })).toBeVisible();
   await inside();
   await pickStyle(page, "Scope");
   await drawing.scrollIntoViewIfNeeded();
   await page.screenshot({ path: "test-results/pip-drawing-strip.png" });
   await drawing.getByRole("button", { name: "Close Line drawing" }).click();
   await expect(drawing).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("the Show menu turns parts of the line drawing on and off", async ({ page }) => {
+  const errors = await open(page);
+  const drawing = box(page, "drawing");
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await toggle(page, "drawing");
+  const show = drawing.locator(".line-parts-button"), menu = page.locator(".line-parts-menu");
+  const parts = () => menu.getByRole("menuitemcheckbox");
+  const part = (key: string) => menu.locator(`[data-part=${key}] button`);
+  await expect(show).toHaveText("Show");
+  await show.click();
+  await expect(parts()).toHaveCount(8);
+  await expect(part("particles")).toContainText(/rising\s*falling\s*level\s*click/);
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: "test-results/pip-drawing-parts.png" });
+  // It stays open and in its place, says how many are on, and has a button for all.
+  const place = await menu.boundingBox();
+  await expect(menu.getByRole("menuitem", { name: "Show all" })).toBeDisabled();
+  await part("particles").click();
+  await part("beats").click();
+  await expect(part("particles")).toHaveAttribute("aria-checked", "false");
+  await expect(part("older")).toHaveAttribute("aria-checked", "true");
+  await expect(show).toHaveText("Show6/8");
+  expect(await menu.boundingBox()).toEqual(place);
+
+  // Kept, for all styles. Strokes has its own parts: 6, one of them off.
+  await open(page);
+  await expect(show).toHaveText("Show6/8");
+  await pickStyle(page, "Strokes");
+  await expect(show).toHaveText("Show5/6");
+  await show.click();
+  await expect(parts()).toHaveCount(6);
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: "test-results/pip-drawing-parts-strokes.png" });
+  await menu.getByRole("menuitem", { name: "Show all" }).click();
+  await expect(show).toHaveText("Show");
+  await expect(part("particles")).toHaveAttribute("aria-checked", "true");
+  // The focus is still in the menu, so Escape closes it and nothing else.
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(show).toBeFocused();
+  // A press on the box's title bar closes it too.
+  await show.click();
+  await expect(menu).toBeVisible();
+  await drawing.locator(".pip-name").click();
+  await expect(menu).toHaveCount(0);
+
+  // With no room over the box the menu is beside it, not over the drawing.
+  const name = (await drawing.locator(".pip-name").boundingBox())!;
+  await page.mouse.move(name.x + 5, name.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(name.x + 5, 230, { steps: 5 });
+  await page.mouse.up();
+  await show.click();
+  await expect(menu).toBeVisible();
+  await page.waitForTimeout(150);
+  await page.screenshot({ path: "test-results/pip-drawing-parts-beside.png" });
+  const [m, b] = [(await menu.boundingBox())!, (await drawing.boundingBox())!];
+  expect(m.x + m.width <= b.x || m.x >= b.x + b.width).toBe(true);
+  expect(m.y + m.height).toBeLessThanOrEqual(720);
+  await page.keyboard.press("Escape");
+
+  // On a phone the strip has the button too, and the menu fits the screen.
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expect(page.locator(".pip-layer")).toHaveClass(/strip/);
+  await drawing.scrollIntoViewIfNeeded();
+  await show.click();
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("menuitemradio")).toHaveCount(0);
+  await page.waitForTimeout(150);
+  const at = (await menu.boundingBox())!;
+  expect(at.x).toBeGreaterThanOrEqual(0);
+  expect(at.x + at.width).toBeLessThanOrEqual(375);
+  expect(at.y + at.height).toBeLessThanOrEqual(812);
+  await page.screenshot({ path: "test-results/pip-drawing-parts-phone.png" });
   expect(errors).toEqual([]);
 });
 
@@ -727,7 +878,7 @@ test("the boxes follow the microphone", async ({ page }) => {
   await page.locator('button[title="Toggle live listening (L)"]').first().click();
   await expect(page.locator(".overlays-btn")).not.toHaveClass(/disabled/, { timeout: 20_000 });
   await toggle(page, "spectrum", "pulse");
-  await expect(facts(page, "spectrum")).toContainText("Loudest at");
+  await expect(box(page, "spectrum").locator(".pip-detail")).toHaveText(/\d/);
   const time = () => box(page, "spectrum").locator(".pip-detail").innerText();
   const first = await time();
   await expect.poll(time).not.toBe(first);
