@@ -379,6 +379,20 @@ pub fn spectrogram(file: u64, rate: u32) -> Option<(PreviewImage, u32)> {
     SPECTS.with(|s| s.borrow().get(&(file, rate))?.borrow().image.clone())
 }
 
+/// `f` of the columns of each view of [`spectrogram`]. For the end-to-end
+/// tests.
+pub fn with_overview_columns<T>(
+    file: u64,
+    rate: u32,
+    f: impl Fn(ChannelView, &OverviewColumns) -> T,
+) -> Option<Vec<T>> {
+    SPECTS.with(|s| {
+        let spects = s.borrow();
+        let spect = spects.get(&(file, rate))?.borrow();
+        Some(spect.views.iter().map(|(v, c)| f(*v, c)).collect())
+    })
+}
+
 /// True when the reading computes the Spectrogram overview of streamed file
 /// `file` at its present sample rate: it is computing it, or has finished it,
 /// in which case the finished image is given to the file again if the file

@@ -23,7 +23,11 @@
 //! table and put the values back, so they change what the app shows and
 //! plays while they run. Nothing in the app calls it. And it installs
 //! `window.__oversample_scenes` ([`install_scenes`]), which returns every
-//! setting as text and can set them all.
+//! setting as text and can set them all. And it installs
+//! `window.__oversample_results` ([`results`]), which gives what was measured
+//! over the whole open file.
+
+mod results;
 
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -55,6 +59,7 @@ pub fn install(state: AppState) {
     install_streaming_hooks(state, &window);
     install_setting_table(state, &window);
     install_scenes(state, &window);
+    results::install(state, &window);
 
     let cb = Closure::wrap(Box::new(move || -> JsValue {
         use crate::canvas::live_waterfall as wf;
