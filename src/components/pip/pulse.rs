@@ -8,7 +8,8 @@
 //! for the pulse's shape.
 //!
 //! The picture changes only when another pulse comes. All pulses of a
-//! recording have one scale (`pip::scale`) and start at the same place, and no
+//! recording have one scale (`pip::scale`) and start at the same place. The
+//! mouse wheel sets its ms for as long as the recording is open. No
 //! text about the pulse is under the picture: when there was, a second line of
 //! it made the picture lower. The outline on the spectrogram is round what the
 //! picture shows.
@@ -24,7 +25,7 @@ use crate::dsp::pulse_find::{
 };
 use crate::format_time::format_time_display;
 use crate::off::{self, Off};
-use crate::pip::focus::{view_scales, visible_range, Bands, Focus, SoundKey, Why};
+use crate::pip::focus::{view_scales, visible_range, Bands, Focus, Opened, SoundKey, Why};
 use crate::pip::scale::{Scale, Steady};
 use crate::pip::Marked;
 use crate::region::pulses::{band_of, sample};
@@ -40,6 +41,9 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 const TICK_MS: i32 = 60;
+/// How far the wheel turns for one step of the time scale, px. A notch of a
+/// mouse wheel is 50 to 120.
+const WHEEL_STEP_PX: f64 = 50.0;
 /// While sound goes on, a picture stays at least this long: calls in a
 /// feeding buzz come up to 200 a second.
 const SHOW_MS: f64 = 300.0;
@@ -88,7 +92,7 @@ pub(super) struct Shot {
     view_offset_s: f64,
     /// Where `samples` start, seconds.
     from_s: f64,
-    samples: Vec<f32>,
+    samples: Arc<Vec<f32>>,
     scale: Scale,
 }
 
@@ -218,35 +222,63 @@ pub(super) const NONE_YET: &str = "No pulse found yet";
 impl Shot {
     /// A pulse of the sound that `focus` is in.
     async fn read(state: AppState, focus: &Focus, pulse: Pulse, scale: Scale) -> Option<Self> {
-        let room = room_s(scale);
-        let start = focus.sample(pulse.start_s - room).max(focus.first());
-        let end = focus.sample(pulse.end_s + room);
-        let len = end.saturating_sub(start) as usize;
+        let sound = match focus.recording() {
+            Some(sound) => sound,
+            None => Sound::live(state).filter(|s| s.key == focus.key)?,
+        };
+        let shot = Self::of(state, &sound, pulse, scale).await?;
         Some(Self {
-            key: focus.key,
-            pulse,
             view_offset_s: focus.view_offset_s,
-            from_s: start as f64 / f64::from(focus.key.rate),
-            samples: focus.read(state, start, len).await?,
+            ..shot
+        })
+    }
+
+    /// The pulse `pulse` of `sound`. `None` when the sound cannot be read.
+    async fn of(state: AppState, sound: &Sound, pulse: Pulse, scale: Scale) -> Option<Self> {
+        let room = room_s(scale);
+        // The live buffer drops its oldest sound.
+        let first = match sound.source {
+            Some(_) => 0,
+            None => crate::audio::mic_backend::live_ring_base(),
+        };
+        let from = sound.sample(pulse.start_s - room).max(first);
+        let to = sound.sample(pulse.end_s + room);
+        let read = sound.read(state, &[sound.key.view], from, to).await?;
+        Some(Self {
+            key: sound.key,
+            pulse,
+            view_offset_s: 0.0,
+            from_s: from as f64 / sound.rate(),
+            samples: Arc::new(read.into_iter().next()?),
             scale,
         })
     }
 
-    /// The pulse of the recording that is `part`.
-    async fn of(state: AppState, part: &Part, pulse: Pulse, scale: Scale) -> Option<Self> {
-        let room = room_s(scale);
-        let from = part.sound.sample(pulse.start_s - room);
-        let to = part.sound.sample(pulse.end_s + room);
-        let views = [part.sound.key.view];
-        let read = part.sound.read(state, &views, from, to).await?;
-        Some(Self {
-            key: part.sound.key,
-            pulse,
-            view_offset_s: 0.0,
-            from_s: from as f64 / part.sound.rate(),
-            samples: read.into_iter().next()?,
+    /// The same pulse with another scale. When its start is no longer in the
+    /// live buffer, the picture has only the samples read before.
+    async fn at_scale(&self, state: AppState, scale: Scale) -> Self {
+        let sound = match self.key.file {
+            Some(file) => Sound::of_file(state, file, |_| Some(self.key.view)),
+            None => Sound::live(state),
+        };
+        let again = match sound.filter(|s| s.key == self.key) {
+            Some(sound) => Self::of(state, &sound, self.pulse, scale).await,
+            None => None,
+        };
+        let (from_s, samples) = again
+            .filter(|a| a.from_s <= self.pulse.start_s)
+            .map_or_else(
+                || (self.from_s, self.samples.clone()),
+                |a| (a.from_s, a.samples),
+            );
+        Self {
+            key: self.key,
+            pulse: self.pulse,
+            view_offset_s: self.view_offset_s,
+            from_s,
+            samples,
             scale,
-        })
+        }
     }
 
     fn shows(&self, part: &Part) -> bool {
@@ -318,7 +350,13 @@ pub(super) fn draw_shot(
         .as_ref()
         .filter(|_| look.on_top)
         .map(|t| line_on_pulse(s, t, window_s));
-    let typical_s = beside.map_or(0.0, Typical::length_s);
+    // Zoomed in, the pulse keeps half of the picture.
+    let most_s = if s.scale.by_user {
+        s.scale.span_s
+    } else {
+        f64::INFINITY
+    };
+    let typical_s = beside.map_or(0.0, |t| t.length_s().min(most_s));
     let pads = if beside.is_some() {
         2.0 * call_sketch::STRIP_PAD
     } else {
@@ -329,10 +367,12 @@ pub(super) fn draw_shot(
     if let Some((a, b)) = look.typical.as_ref().and_then(|t| t.form.khz_extent()) {
         sc = sc.and_hz((a * 1000.0, b * 1000.0), top_hz);
     }
-    // The line on the pulse is whole in the picture too.
+    // The line on the pulse is whole in the picture too, unless the user has
+    // zoomed in.
     let ends = line
         .as_ref()
         .and_then(|l| Some((l.first()?.0 + s.from_s, l.last()?.0 + s.from_s)));
+    let ends = ends.filter(|_| !sc.by_user);
     if let Some((a, b)) = ends {
         sc.span_s = sc.span_s.max((b - a) / 0.9);
     }
@@ -464,12 +504,23 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     let sound_on = Memo::new(move |_| state.playback.is_playing().get() || state.sound_in());
 
     let look = Memo::new(move |_| Look::now(state));
+    let zoom = Memo::new(move |_| zoom_now(state));
 
     // ── Finding the pulse ────────────────────────────────────────────────
     let search = Rc::new(RefCell::new(Search::default()));
     every(TICK_MS, move || {
         let search = search.clone();
         async move {
+            let shown = shot.try_get_untracked().flatten();
+            if let Some(shown) = shown {
+                let mut s = search.take();
+                s.zoom = zoom.try_get_untracked().flatten();
+                let new = s.with_zoom(state, &shown).await;
+                search.replace(s);
+                if let Some(new) = new {
+                    let _ = shot.try_set(Some(Arc::new(new)));
+                }
+            }
             if kept_here.try_get_untracked() != Some(false) {
                 return;
             }
@@ -578,6 +629,41 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             khz
         })
     };
+    // Turned down, the picture has more time in it, as in the main view.
+    let turned = StoredValue::new(0.0);
+    let on_wheel = move |ev: web_sys::WheelEvent| {
+        // Sideways, the phone's strip scrolls to the other boxes.
+        if ev.delta_y().abs() <= ev.delta_x().abs() {
+            return;
+        }
+        ev.prevent_default();
+        let Some(scale) = shot.with_untracked(|s| s.as_ref().map(|s| s.scale)) else {
+            return;
+        };
+        let px = match ev.delta_mode() {
+            web_sys::WheelEvent::DOM_DELTA_PIXEL => 1.0,
+            _ => 33.0,
+        };
+        // A pinch on a touchpad comes as Ctrl with small steps.
+        let pinch = if ev.ctrl_key() { 8.0 } else { 1.0 };
+        let mut sum = turned.get_value();
+        if sum * ev.delta_y() < 0.0 {
+            sum = 0.0;
+        }
+        sum += ev.delta_y() * px * pinch;
+        if sum.abs() >= WHEEL_STEP_PX {
+            // The picture can be a step behind the wheel.
+            let at = Scale {
+                span_s: zoom.get_untracked().unwrap_or(scale.span_s),
+                ..scale
+            };
+            let open = untrack(|| Opened::now(state));
+            let span_s = at.next_span_s(sum < 0.0);
+            state.viewmode.pip_pulse_zoom().set(Some((open, span_s)));
+            sum = 0.0;
+        }
+        turned.set_value(sum);
+    };
     let typical_line = move || look.with(Look::typical_text);
     // In the title bar, where no text changes the picture's size.
     let detail = Signal::derive(move || {
@@ -662,13 +748,22 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
 
     view! {
         <PipFrame frame=frame detail=detail tools=head_buttons>
-            <div class="pip-picture" node_ref=body_ref>
+            <div class="pip-picture" node_ref=body_ref on:wheel=on_wheel>
                 <canvas
                     node_ref=canvas_ref
                     on:pointermove=on_move
                     on:pointerleave=move |_| pointer.set(None)
                 />
                 {move || empty().map(|t| view! { <div class="pip-empty">{t}</div> })}
+                // On the line of the ms bar, at the other end of it.
+                <Show when=move || zoom.get().is_some()>
+                    <button
+                        class="pip-toggle pip-auto-scale"
+                        class:right=move || size.get().1 < LOW_H
+                        title="Back to the automatic time scale"
+                        on:click=move |_| state.viewmode.pip_pulse_zoom().set(None)
+                    >"Auto"</button>
+                </Show>
             </div>
             <Show when=move || typical_line().is_some()>
                 <div class="pip-text">
@@ -705,6 +800,18 @@ pub(super) struct Search {
     scale: Option<Chosen>,
     /// The band now, and since when.
     band: Option<(PulseBand, f64)>,
+    /// The seconds across the picture that the user has chosen.
+    zoom: Option<f64>,
+}
+
+/// The seconds across the picture that the user has chosen for what is open.
+/// Tracked.
+fn zoom_now(state: AppState) -> Option<f64> {
+    let open = Opened::now(state);
+    state
+        .viewmode
+        .pip_pulse_zoom()
+        .with(|z| z.as_ref().filter(|(at, _)| *at == open).map(|z| z.1))
 }
 
 /// The scale of a recording or a live session, chosen from its pulses in
@@ -729,11 +836,36 @@ impl Default for Search {
             shown_ms: f64::NEG_INFINITY,
             scale: None,
             band: None,
+            zoom: None,
         }
     }
 }
 
 impl Search {
+    /// With the user's zoom. Not tracked.
+    pub(super) fn on(state: AppState) -> Self {
+        Self {
+            zoom: untrack(|| zoom_now(state)),
+            ..Self::default()
+        }
+    }
+
+    /// `auto` with the user's zoom.
+    fn zoomed(&self, auto: Scale) -> Scale {
+        self.zoom.map_or(auto, |span_s| auto.at_span(span_s))
+    }
+
+    /// `shot` with the zoom now. `None` when it has that already.
+    async fn with_zoom(&self, state: AppState, shot: &Shot) -> Option<Shot> {
+        let now = shot.scale.by_user.then_some(shot.scale.span_s);
+        if now == self.zoom {
+            return None;
+        }
+        let chosen = self.scale.as_ref().filter(|c| c.key == shot.key)?;
+        let scale = self.zoomed(chosen.steady.scale());
+        Some(shot.at_scale(state, scale).await)
+    }
+
     /// Looks for the pulse at `focus`. `now` is the time in ms since any
     /// fixed moment: a video export counts from the video's first frame.
     pub(super) async fn step(
@@ -809,7 +941,7 @@ impl Search {
         // Live, the sound after the pulse has to come first.
         let after = |p: &Pulse| {
             let right = scale
-                .map(|c| c.steady.scale())
+                .map(|c| self.zoomed(c.steady.scale()))
                 .map_or(0.0, |s| s.left_s(p.start_s, p.end_s) + s.span_s - p.end_s);
             right.clamp(LIVE_AFTER_S, LIVE_AFTER_MOST_S)
         };
@@ -861,7 +993,7 @@ impl Search {
         let scale = self
             .scale_for(state, key, Some(&part.sound), band, &pulse, &[pulse])
             .await?;
-        Shot::of(state, part, pulse, scale).await
+        Shot::of(state, &part.sound, pulse, scale).await
     }
 
     /// The scale for `pulse`: that of the recording it is in, or else the one
@@ -886,7 +1018,8 @@ impl Search {
             let steady = Steady::new(&seen, top_hz(key))?;
             self.scale = Some(Chosen { key, band, steady });
         }
-        Some(self.scale.as_mut()?.steady.next(pulse))
+        let auto = self.scale.as_mut()?.steady.next(pulse);
+        Some(self.zoomed(auto))
     }
 
     /// The recording's new scale after the band searched has changed: other
@@ -913,7 +1046,7 @@ impl Search {
         let new = steady.scale();
         let changed = new != chosen.steady.scale();
         chosen.steady = steady;
-        changed.then_some(new)
+        changed.then(|| self.zoomed(new))
     }
 }
 

@@ -108,6 +108,7 @@ pub fn listings() -> Vec<Listing> {
             pip_call_on_pulse => In(&["view.pip.call_on_pulse"]),
             pip_places => LeftOut("where the picture-in-picture boxes are: fits the window they were placed in, not a recording"),
             pip_pulse_mark => CACHE,
+            pip_pulse_zoom => NotSetting("the pulse box's time scale, until another recording is opened"),
             overview_view => In(&["view.overview"]),
             nav_history => NotSetting("navigation history"),
             nav_index => NotSetting("navigation history"),

@@ -15616,6 +15616,22 @@ body.hfr-nudge-on .hfr-switch {
     height: 100%;
     cursor: crosshair;
 }
+/* On the line of the pulse box's ms bar: 16 px high, or in a low picture
+   inside it. */
+.pip-toggle.pip-auto-scale,
+.pip-box.compact .pip-toggle.pip-auto-scale {
+    position: absolute;
+    left: 28px;
+    bottom: -3px;
+    height: 18px;
+    padding: 0 6px;
+    line-height: 16px;
+}
+.pip-box .pip-toggle.pip-auto-scale.right {
+    left: auto;
+    right: 2px;
+    bottom: 1px;
+}
 .pip-empty {
     position: absolute;
     inset: 0;
@@ -15793,9 +15809,8 @@ body.hfr-nudge-on .hfr-switch {
     line-height: 13px;
 }
 /* Two lines always, so the picture's height does not change with the text.
-   The power spectrum's text stays the same length, and the pulse box has only
-   the typical call's name, on one line. */
-.pip-box.compact:not([data-pip="spectrum"], [data-pip="pulse"]) .pip-text {
+   The pulse box has only the typical call's name, on one line. */
+.pip-box.compact:not([data-pip="pulse"]) .pip-text {
     height: 26px;
     overflow: hidden;
 }
