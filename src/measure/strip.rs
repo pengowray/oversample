@@ -94,7 +94,13 @@ pub fn ahead<M: Measure>(
         for_cleanup.try_with_value(|r| r.gone.set(true));
     });
     Effect::new(move |_| {
-        *runner.newest.borrow_mut() = wanted();
+        let want = wanted();
+        // At once, not when the piece being measured is done: while audio
+        // plays that can take seconds, and the view moves on.
+        if let Some(w) = &want {
+            runner.show(w);
+        }
+        *runner.newest.borrow_mut() = want;
         runner.version.set(runner.version.get().wrapping_add(1));
         if !runner.running.replace(true) {
             leptos::task::spawn_local(run(runner.clone()));

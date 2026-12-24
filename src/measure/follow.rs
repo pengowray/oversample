@@ -406,12 +406,17 @@ async fn once<M: Measure>(r: &Runner<M>) -> u32 {
     let mut shown_ms = now_ms();
     for &(span, alone) in &plan[pieces.len()..] {
         current.set((span, alone));
+        let priority = if pieces.len() + 1 == plan.len() {
+            Priority::TabLast
+        } else {
+            Priority::Tab
+        };
         let made = piece::<M>(
             r.state,
             &part.sound,
             &want.settings,
             (span, alone),
-            Priority::Tab,
+            priority,
             &slices,
         )
         .await;
