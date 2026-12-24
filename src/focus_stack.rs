@@ -1,4 +1,4 @@
-use crate::state::{BandpassMode, PlaybackMode};
+use crate::state::{ActiveFocus, BandpassMode, PlaybackMode};
 
 /// Identifies the source of a frequency focus override.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,15 +27,34 @@ impl FocusSource {
 pub struct FocusRange {
     pub lo: f64,
     pub hi: f64,
+    /// The frequency the band was set around: the peak chosen in the Power
+    /// spectrum tab (`crate::listen`). Always inside `lo..=hi`. None for a
+    /// band chosen any other way.
+    pub mark: Option<f64>,
 }
 
 impl FocusRange {
     pub fn new(lo: f64, hi: f64) -> Self {
-        Self { lo, hi }
+        Self { lo, hi, mark: None }
     }
 
     pub fn inactive() -> Self {
-        Self { lo: 0.0, hi: 0.0 }
+        Self::new(0.0, 0.0)
+    }
+
+    /// This range with `mark` as its marked frequency, or with none when
+    /// `mark` is outside it.
+    pub fn with_mark(self, mark: Option<f64>) -> Self {
+        Self {
+            mark: mark.filter(|m| self.is_active() && (self.lo..=self.hi).contains(m)),
+            ..self
+        }
+    }
+
+    /// This range with its edges moved to `lo` and `hi`. The mark stays while
+    /// it is inside.
+    pub fn with_edges(self, lo: f64, hi: f64) -> Self {
+        Self::new(lo, hi).with_mark(self.mark)
     }
 
     pub fn is_active(&self) -> bool {
@@ -43,10 +62,11 @@ impl FocusRange {
     }
 
     /// This range limited to 0..`nyquist`, the frequencies a file can hold.
-    /// The result is empty when the range starts at or above `nyquist`.
+    /// The result is empty when the range starts at or above `nyquist`. The
+    /// mark stays when it is still inside.
     pub fn clip_to(self, nyquist: f64) -> Self {
         // `f64::max` and `f64::min` return the other value for NaN.
-        Self::new(self.lo.max(0.0), self.hi.min(nyquist))
+        self.with_edges(self.lo.max(0.0), self.hi.min(nyquist))
     }
 
     /// The band HFR starts with when it has none, for a file whose highest
@@ -105,6 +125,39 @@ pub struct FocusLayer {
     pub adopted: bool,
 }
 
+/// What was in force before the band was set around a peak, so that pressing
+/// the peak's button again can put it back (`crate::listen`).
+#[derive(Clone, Debug)]
+pub struct BeforePeak {
+    pub user_range: FocusRange,
+    pub overrides: Vec<FocusLayer>,
+    pub hfr_on: bool,
+    /// The mode and PASS that HFR would have come back with.
+    pub saved_playback_mode: Option<PlaybackMode>,
+    pub saved_bandpass_mode: Option<BandpassMode>,
+    pub active_focus: Option<ActiveFocus>,
+    /// The mode chosen for the peak, when choosing it turned HFR on.
+    pub chosen_mode: Option<PlaybackMode>,
+}
+
+impl BeforePeak {
+    /// The band that HFR had, or None when HFR was off.
+    pub fn band(&self) -> Option<FocusRange> {
+        self.hfr_on
+            .then(|| self.overrides.last().map_or(self.user_range, |l| l.range))
+            .filter(FocusRange::is_active)
+    }
+
+    /// The same with every frequency changed by `convert`.
+    pub fn map_ranges(mut self, convert: impl Fn(FocusRange) -> FocusRange) -> Self {
+        self.user_range = convert(self.user_range);
+        for layer in &mut self.overrides {
+            layer.range = convert(layer.range);
+        }
+        self
+    }
+}
+
 /// Debug snapshot of a single layer, returned by `debug_layers()`.
 pub struct DebugLayer {
     pub source: FocusSource,
@@ -136,6 +189,8 @@ pub struct FocusStack {
     hfr_saved_playback_mode: Option<PlaybackMode>,
     /// Saved bandpass mode for HFR restore.
     hfr_saved_bandpass_mode: Option<BandpassMode>,
+    /// Set only while the band is one set around a peak.
+    before_peak: Option<BeforePeak>,
 }
 
 impl Default for FocusStack {
@@ -152,6 +207,7 @@ impl FocusStack {
             hfr_enabled: false,
             hfr_saved_playback_mode: None,
             hfr_saved_bandpass_mode: None,
+            before_peak: None,
         }
     }
 
@@ -240,9 +296,38 @@ impl FocusStack {
 
     // ── Mutations ────────────────────────────────────────────────────────
 
-    /// User sets BandFF directly (drag handle, axis drag, input field).
+    /// User sets BandFF directly (axis drag, preset, input field).
     /// If an override is active, marks it as "adopted" (user took ownership).
     pub fn set_user_range(&mut self, range: FocusRange) {
+        self.before_peak = None;
+        self.write_user_range(range);
+    }
+
+    /// The user moves the edges of the band in force. A marked peak stays
+    /// marked while it is inside.
+    pub fn move_edges(&mut self, lo: f64, hi: f64) {
+        let range = self.effective_range_ignoring_hfr().with_edges(lo, hi);
+        if range.mark.is_none() {
+            self.before_peak = None;
+        }
+        self.write_user_range(range);
+    }
+
+    /// The band is set around a peak. `before` is what to put back.
+    pub fn set_peak_range(&mut self, range: FocusRange, before: BeforePeak) {
+        self.write_user_range(range);
+        self.before_peak = Some(before);
+    }
+
+    pub fn before_peak(&self) -> Option<&BeforePeak> {
+        self.before_peak.as_ref()
+    }
+
+    pub fn set_before_peak(&mut self, before: Option<BeforePeak>) {
+        self.before_peak = before;
+    }
+
+    fn write_user_range(&mut self, range: FocusRange) {
         self.user_range = range;
         if let Some(top) = self.overrides.last_mut() {
             top.range = range; // keep override in sync with what user sees
@@ -292,6 +377,16 @@ impl FocusStack {
     pub fn set_focus_selections(&mut self, user_range: FocusRange, overrides: Vec<FocusLayer>) {
         self.user_range = user_range;
         self.overrides = overrides;
+        self.before_peak = None;
+    }
+
+    /// Change every frequency in the stack with `convert`.
+    pub fn map_ranges(&mut self, convert: impl Fn(FocusRange) -> FocusRange) {
+        self.user_range = convert(self.user_range);
+        for layer in &mut self.overrides {
+            layer.range = convert(layer.range);
+        }
+        self.before_peak = self.before_peak.take().map(|b| b.map_ranges(convert));
     }
 
     /// Set HFR enabled/disabled.
@@ -310,7 +405,82 @@ impl FocusStack {
 
 #[cfg(test)]
 mod tests {
-    use super::FocusRange;
+    use super::{BeforePeak, FocusRange, FocusSource, FocusStack};
+
+    fn marked(lo: f64, hi: f64, mark: f64) -> FocusRange {
+        FocusRange::new(lo, hi).with_mark(Some(mark))
+    }
+
+    #[test]
+    fn a_mark_is_always_inside_its_band() {
+        let r = marked(44_500.0, 45_500.0, 45_000.0);
+        assert_eq!(r.mark, Some(45_000.0));
+        assert_eq!(marked(44_500.0, 45_500.0, 46_000.0).mark, None);
+        assert_eq!(marked(0.0, 0.0, 0.0).mark, None, "no band, no mark");
+        assert_eq!(r.with_mark(Some(f64::NAN)).mark, None);
+    }
+
+    #[test]
+    fn a_mark_stays_through_clip_to_while_it_fits() {
+        let r = marked(44_000.0, 49_000.0, 45_000.0);
+        assert_eq!(r.clip_to(48_000.0), marked(44_000.0, 48_000.0, 45_000.0));
+        assert_eq!(r.clip_to(44_800.0).mark, None);
+        assert!(!r.clip_to(20_000.0).is_active());
+        assert_eq!(r.clip_to(20_000.0).mark, None);
+    }
+
+    fn at_peak(lo: f64, hi: f64, mark: f64) -> FocusStack {
+        let mut s = FocusStack::new();
+        let before = BeforePeak {
+            user_range: FocusRange::new(20_000.0, 80_000.0),
+            overrides: Vec::new(),
+            hfr_on: true,
+            saved_playback_mode: None,
+            saved_bandpass_mode: None,
+            active_focus: None,
+            chosen_mode: None,
+        };
+        s.set_peak_range(marked(lo, hi, mark), before);
+        s
+    }
+
+    #[test]
+    fn a_mark_stays_while_an_edge_is_dragged_and_it_is_inside() {
+        let mut s = at_peak(44_500.0, 45_500.0, 45_000.0);
+        s.move_edges(43_000.0, 45_500.0);
+        assert_eq!(s.user_range(), marked(43_000.0, 45_500.0, 45_000.0));
+        assert!(s.before_peak().is_some());
+        // Dragged past the mark: a band like any other.
+        s.move_edges(45_100.0, 45_500.0);
+        assert_eq!(s.user_range(), FocusRange::new(45_100.0, 45_500.0));
+        assert!(s.before_peak().is_none());
+    }
+
+    #[test]
+    fn another_band_has_no_mark() {
+        let mut s = at_peak(44_500.0, 45_500.0, 45_000.0);
+        s.set_user_range(FocusRange::new(20_000.0, 80_000.0));
+        assert_eq!(s.effective_range_ignoring_hfr().mark, None);
+        assert!(s.before_peak().is_none());
+    }
+
+    #[test]
+    fn a_band_on_top_covers_the_marked_one_until_it_goes() {
+        let mut s = at_peak(44_500.0, 45_500.0, 45_000.0);
+        s.push_override(FocusSource::Annotation, FocusRange::new(30_000.0, 60_000.0));
+        assert_eq!(s.effective_range_ignoring_hfr().mark, None);
+        s.pop_override(FocusSource::Annotation);
+        assert_eq!(s.effective_range_ignoring_hfr().mark, Some(45_000.0));
+        assert!(s.before_peak().is_some());
+    }
+
+    #[test]
+    fn the_band_from_before_a_peak_is_converted_too() {
+        let mut s = at_peak(44_500.0, 45_500.0, 45_000.0);
+        s.map_ranges(|r| FocusRange::new(r.lo / 10.0, r.hi / 10.0));
+        let before = s.before_peak().and_then(BeforePeak::band);
+        assert_eq!(before, Some(FocusRange::new(2_000.0, 8_000.0)));
+    }
 
     /// The default band must not be empty and must fit the file, or turning
     /// HFR on hangs the page (see `FocusRange::hfr_default`).

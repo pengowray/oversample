@@ -302,6 +302,7 @@ fn band() -> Vec<Field> {
     vec![
         switch("hear.hfr", "hear.hfr", HFR),
         hfr_band(),
+        hfr_mark(),
         choice(
             "hear.band_pass",
             "hear.band_pass",
@@ -388,6 +389,34 @@ fn hfr_band() -> Field {
                 return Err("the high edge is not above the low edge".into());
             }
             set(s, KEY, range);
+            Ok(())
+        },
+    )
+    .hz()
+}
+
+/// The peak that the HFR band was set around, or `none`. Part of the same
+/// setting as the band, so it is read after the band.
+fn hfr_mark() -> Field {
+    const BAND: &str = "hear.hfr_band_hz";
+    field(
+        "hear.hfr_mark_hz",
+        &[BAND],
+        HFR,
+        |s| {
+            let mark = read::<FocusRange>(s, BAND).mark;
+            Some(mark.map_or_else(|| Yaml::from("none"), num))
+        },
+        |y, s| {
+            let mut band = read::<FocusRange>(s, BAND);
+            band.mark = None;
+            if y.as_str() != Some("none") {
+                band = band.with_mark(Some(number(y, 0.0, MAX_HZ)?));
+                if band.mark.is_none() {
+                    return Err("outside the HFR band".into());
+                }
+            }
+            set(s, BAND, band);
             Ok(())
         },
     )

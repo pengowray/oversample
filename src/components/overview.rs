@@ -1574,6 +1574,7 @@ pub fn OverviewPanel() -> impl IntoView {
         let max_display_freq = state.view.max_display_freq().get();
         let band_ff_lo_hz = state.filter.band_ff_freq_lo().get();
         let band_ff_hi_hz = state.filter.band_ff_freq_hi().get();
+        let band_ff_mark_hz = state.filter.band_ff_mark().get();
         let overview_view = state.viewmode.overview_view().get();
         // Re-sync overlay dimensions when sidebar layout changes
         let _sidebar = state.panels.left_collapsed().get();
@@ -1785,6 +1786,19 @@ pub fn OverviewPanel() -> impl IntoView {
                             ctx.set_stroke_style_str("rgba(120, 200, 160, 0.7)");
                             ctx.set_line_width(1.0);
                             ctx.stroke_rect(vp_x, band_ff_y1, vp_w, band_ff_y2 - band_ff_y1);
+                        }
+                        // The peak the band was set around. A band this
+                        // narrow is often under a pixel high here, so the
+                        // line may be all there is to see.
+                        if let Some(mark) = band_ff_mark_hz.filter(|m| *m <= max_freq) {
+                            let y = (ch * (1.0 - mark / max_freq / ofc)).clamp(0.0, ch);
+                            let rgb = crate::canvas::overlays::BAND_RGB;
+                            ctx.set_stroke_style_str(&format!("rgba({rgb}, 0.85)"));
+                            ctx.set_line_width(1.0);
+                            ctx.begin_path();
+                            ctx.move_to(vp_x, y);
+                            ctx.line_to(vp_x + vp_w, y);
+                            ctx.stroke();
                         }
                     }
                 }
