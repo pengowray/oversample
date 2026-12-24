@@ -938,7 +938,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await saveEnds(page);
     // The saved file has 1 s at 48 kHz.
     await expect(page.locator(".data-analysis .analysis-stats")).toContainText("48,000", { timeout: 10_000 });
-    await expect(results.filter({ hasText: "Peak" })).toHaveCount(1, { timeout: 10_000 });
+    await expect(results.locator(".da-label", { hasText: /^Peak$/ })).toHaveCount(1, { timeout: 10_000 });
   });
 
   test("a \"To memory\" recording can be played before the app has fetched it", async ({ page }) => {
