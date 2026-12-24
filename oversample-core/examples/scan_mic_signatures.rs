@@ -36,7 +36,7 @@ fn main() {
 
     // Header
     println!(
-        "filename\tdvc\tmic\tsmp_meta\tchannels\tbits\tsmp_actual\tdur_s\teffective_bits\theadroom\tnoise_floor_dbfs\tlsb_verdict\tlsb_gcd_nonzero\tlsb_chi2\tlsb_lag1\tlsb_lag256\tlsb_nonzero_pct\tlsb_quiet_stdev\tlsb_period\tlsb_period_match\tpipi_verdict\tpipi_best_dbcut\tpipi_residual_pct\tpipi_in_range_pct\tpipi_near_int_pct\tpipi_mean_abs_frac\tpipi_windows_used\tpipi_windows_skipped\tnyq_eff_khz\tnyq_ratio\tnyq_drop_db\tnyq_upper_db\tam_verdict\tam_cutoff\tam_osdiv\tam_gain\tam_mean_abs_frac\tam_near_int_pct\tknown_device\tbit_depth\tdevice_check"
+        "filename\tdvc\tmic\tsmp_meta\tchannels\tbits\tsmp_actual\tdur_s\teffective_bits\theadroom\tnoise_floor_dbfs\tlsb_verdict\tlsb_gcd_nonzero\tlsb_chi2\tlsb_lag1\tlsb_lag256\tlsb_nonzero_pct\tlsb_quiet_stdev\tlsb_period\tlsb_period_match\tpipi_verdict\tpipi_pieces\tpipi_silent\tpipi_matching\tpipi_longest_run\tnyq_eff_khz\tnyq_ratio\tnyq_drop_db\tnyq_upper_db\tam_verdict\tam_cutoff\tam_osdiv\tam_gain\tam_mean_abs_frac\tam_near_int_pct\tknown_device\tbit_depth\tdevice_check"
     );
 
     for wav in &wavs {
@@ -59,7 +59,7 @@ fn main() {
 
         let bit = bit_analysis::analyze_bits(mono, bits, is_float, dur);
         let lsb = lsb_autocorr::analyze_lsb_autocorr(mono, bits, is_float);
-        let pip = pipistrelle::detect(mono, sample_rate, bits, is_float);
+        let pip = pipistrelle::detect(mono, bits, is_float);
         let nyq = effective_nyquist::detect(mono, sample_rate, bits, is_float);
         let lsb_zero_padded =
             matches!(lsb.verdict, lsb_autocorr::LsbVerdict::ZeroPaddedNBit { .. });
@@ -92,8 +92,7 @@ fn main() {
         };
 
         let pipi_verdict = match pip.verdict {
-            pipistrelle::PipistrelleVerdict::Match => "match",
-            pipistrelle::PipistrelleVerdict::Possible => "possible",
+            pipistrelle::PipistrelleVerdict::Match(_) => "match",
             pipistrelle::PipistrelleVerdict::NoMatch => "no-match",
             pipistrelle::PipistrelleVerdict::NotApplicable(_) => "n/a",
         };
@@ -172,7 +171,7 @@ fn main() {
         };
 
         println!(
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{:.1}\t{}\t{}\t{:.1}\t{:+.4}\t{:+.4}\t{:.1}\t{:.1}\t{}\t{:.2}\t{}\t{}\t{:.2}\t{:.1}\t{:.1}\t{:.3}\t{}\t{}\t{:.1}\t{:.3}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:.2}\t{}\t{}\t{:.1}\t{}\t{}\t{:.1}\t{:+.4}\t{:+.4}\t{:.1}\t{:.1}\t{}\t{:.2}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{:.3}\t{:.1}\t{:.1}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             stem,
             tsv(&dvc),
             tsv(&mic),
@@ -194,13 +193,10 @@ fn main() {
             period_str,
             lsb.low_bit_period_match,
             pipi_verdict,
-            pip.best_db_cut.map(|v| v.to_string()).unwrap_or_default(),
-            pip.best_normalized_residual * 100.0,
-            pip.best_in_range_frac * 100.0,
-            pip.best_near_integer_frac * 100.0,
-            pip.best_mean_abs_frac,
-            pip.windows_used,
-            pip.windows_skipped_silent,
+            pip.pieces,
+            pip.silent_pieces,
+            pip.matching_pieces,
+            pip.longest_run,
             nyq.effective_hz / 1000.0,
             (nyq.effective_hz / nyq.claimed_nyquist_hz).min(1.0),
             nyq.drop_db,

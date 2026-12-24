@@ -123,7 +123,7 @@ pub enum FactKind {
     LowBitNoise,
     /// The quietest stretch is too loud for the low-bit test.
     LowBitUntestable,
-    /// Pipistrelle firmware filter fits.
+    /// Pipistrelle firmware's filter gives the samples exactly.
     PipistrelleFit,
     /// AudioMoth firmware filter fits.
     AudioMothFit,
@@ -493,17 +493,15 @@ pub fn compose(
 
     // ── 4. Hints: known firmware filters ──────────────────────────────
     if let Some(p) = pip {
-        if matches!(p.verdict, PipistrelleVerdict::Match) {
+        if matches!(p.verdict, PipistrelleVerdict::Match(_)) {
             facts.push(Fact {
                 kind: FactKind::PipistrelleFit,
-                certainty: CertaintyLevel::Suggestive,
-                statement: format!(
-                    "The Pipistrelle firmware's filter fits: undoing it gives values from 0 to \
-                     4095, the range of a 12-bit converter (error {:.2}%).",
-                    p.best_normalized_residual * 100.0,
-                ),
+                certainty: CertaintyLevel::HighConfidence,
+                statement: "The samples are exactly what the Pipistrelle firmware's filter \
+                            makes of a 12-bit converter's readings."
+                    .into(),
                 how: PIPISTRELLE_HOW.into(),
-                data: firmware_data(p.windows_used, p.windows_skipped_silent),
+                data: firmware_data(p.pieces, p.silent_pieces),
                 numbers: Vec::new(),
             });
             best_estimate = best_estimate.min(12);
@@ -553,6 +551,12 @@ pub fn compose(
             CertaintyLevel::HighConfidence,
             format!("{c}-bit, with quiet parts stored at {effective_bits_in_quiet}-bit"),
         )
+    } else if has(FactKind::PipistrelleFit) {
+        (
+            BitDepthKind::Processed { bits: 12 },
+            CertaintyLevel::HighConfidence,
+            format!("{c}-bit file from a 12-bit converter"),
+        )
     } else if has(FactKind::LowBitPattern) && c != 16 {
         (
             BitDepthKind::LowBitPattern,
@@ -570,7 +574,7 @@ pub fn compose(
             CertaintyLevel::HighConfidence,
             format!("{c}-bit file, probably from a converter of about {best_estimate} bits"),
         )
-    } else if c == 16 && (has(FactKind::PipistrelleFit) || has(FactKind::AudioMothFit)) {
+    } else if c == 16 && has(FactKind::AudioMothFit) {
         (
             BitDepthKind::Processed {
                 bits: best_estimate,
@@ -653,10 +657,10 @@ fn low_bit_base_numbers(lsb: &LsbAutocorrResult) -> Vec<(String, String)> {
 }
 
 pub const PIPISTRELLE_HOW: &str = "The firmware of the Pipistrelle family of bat detectors \
-    is published. It takes 12-bit readings (whole numbers from 0 to 4095) and filters them in \
-    a known way before writing the file. The app undoes that filter. If the file came from \
-    this firmware, the results are inside 0 to 4095, and rounding them and applying the \
-    filter again gives back nearly the same sound.";
+    takes 12-bit readings and filters them with whole-number arithmetic. After each sample, \
+    only about 1 in 14 of the possible next samples can come out of that filter. The app \
+    looks for readings that give the recorded samples exactly. In a file from another \
+    recorder, that fails within a few samples.";
 
 pub const AUDIOMOTH_HOW: &str = "AudioMoth firmware is published. It takes 12-bit readings, \
     removes very low frequencies with a simple filter (cut-off 8 or 48 Hz) and multiplies by \
@@ -1034,7 +1038,7 @@ mod tests {
         let bit = crate::dsp::bit_analysis::analyze_bits(&samples, bits, false, 1.0);
         let lsb = lsb_autocorr::analyze_lsb_autocorr(&samples, bits, false);
         assert_eq!(lsb.verdict, LsbVerdict::NotApplicable);
-        let pip = pipistrelle::detect(&samples, rate, bits, false);
+        let pip = pipistrelle::detect(&samples, bits, false);
         let am = audiomoth::detect(&samples, rate, bits, false, false);
         let grid = float_grid::detect(&samples, bits, false);
         let _ = effective_nyquist::detect(&samples, rate, bits, false);

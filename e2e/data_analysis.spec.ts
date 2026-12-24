@@ -170,17 +170,17 @@ test("32-bit float has no flipped view and no red exponent bits", async ({ page 
 });
 
 test("firmware rows answer in a word and keep the reason in the details", async ({ page }) => {
-  await start(page, "rate.wav", { rate: 375_000, samples: noise(80_000).map((v) => v * 20) });
+  await start(page, "rate.wav", { rate: 500_000, samples: noise(80_000).map((v) => v * 20) });
   const title = "Firmware signature";
   const pip = row(page, title, "Pipistrelle");
-  await expect(pip.locator(".da-value")).toHaveText("Not applicable", { timeout: 30_000 });
-  await expect(pip.locator("summary")).not.toContainText("384");
-  await pip.locator("summary").click();
-  await expect(pip.locator(".da-detail")).toContainText(
-    /The test needs a sample rate within 1% of 384\skHz. This file's sample rate is 375\skHz./,
-  );
+  await expect(pip.locator(".da-value")).toHaveText("No match", { timeout: 30_000 });
   const moth = row(page, title, "AudioMoth");
-  await expect(moth.locator(".da-value")).toHaveText("No match");
+  await expect(moth.locator(".da-value")).toHaveText("Not applicable");
+  await expect(moth.locator("summary")).not.toContainText("384");
+  await moth.locator("summary").click();
+  await expect(moth.locator(".da-detail")).toContainText(
+    /The test needs a sample rate from 8\skHz to 384\skHz, the range AudioMoth records at. This file's sample rate is 500\skHz./,
+  );
   await expect(page.locator(".data-analysis")).not.toContainText("app's list");
 });
 
@@ -211,7 +211,7 @@ test("the peak's counts and the clipping row cover the whole file, and are copie
   const copied = await text();
   for (const shown of await headers(page).allInnerTexts()) expect(copied).toContain(shown);
   expect(copied).toContain("Samples: 1,680,000");
-  expect(copied).toMatch(/Pipistrelle: Not applicable\n\s+The test needs a sample rate within 1%/);
+  expect(copied).toContain("Pipistrelle: No match");
   const s = await cell(chart(page, 0), "S").locator(".bit-value").innerText();
   expect(copied).toContain(`S ${s}, 14 ${s}, `);
 });
