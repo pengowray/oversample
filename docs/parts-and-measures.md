@@ -53,6 +53,12 @@ Rules:
   (`text::why_auto`), and its menu marks Auto.
 - "Lock" keeps the exact samples whatever is selected, shown or played. A
   locked part is of one recording, and has no effect while another is open.
+  When the user corrects the file's time expansion, it keeps its samples
+  (`region::rate_changed`).
+- The channels chosen in the bar are for all tabs and files. Where the open
+  file does not have them, they count as not chosen (`Needs::view_with`).
+- A search that found nothing is remembered with everything it depended on
+  (`NoMore`: the channels and the band too).
 - The mouse pointer never changes the sidebar's numbers.
 - The numbers a panel shows always have the part they are for
   (`Shown::part`), so one part's numbers cannot stand under another's name.
