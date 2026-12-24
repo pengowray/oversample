@@ -82,6 +82,12 @@ thread_local! {
     static WAITING: Cell<Option<RunKey>> = const { Cell::new(None) };
 }
 
+/// Forget file `file`'s clusters and levels.
+pub fn forget_file(file: u64) {
+    CACHE.with(|c| c.borrow_mut().retain(|(c, _), _| c.file != file));
+    LEVELS.with(|l| l.borrow_mut().retain(|(c, _), _| c.file != file));
+}
+
 /// Shortest gap between reductions while a run is going, in ms.
 const RUN_GAP_MS: f64 = 1000.0;
 

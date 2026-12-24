@@ -83,6 +83,8 @@ pub enum Lane {
 struct Active {
     run: u32,
     key: RunKey,
+    /// Where the audio sent starts in the recording, in seconds.
+    origin_s: f64,
     windows: Vec<Pending>,
     /// The pending windows' embeddings, back to back.
     embeddings: Vec<f32>,
@@ -366,7 +368,8 @@ fn on_message(lane: Lane, ev: MessageEvent) {
                 ..
             } => {
                 if let Some(a) = client.active.as_mut().filter(|a| a.run == run) {
-                    a.windows.push((start_s, end_s, top));
+                    a.windows
+                        .push((a.origin_s + start_s, a.origin_s + end_s, top));
                     // A missing embedding becomes zeros, keeping the rest in line.
                     let len = a.key.1.embedding_len();
                     let emb = js_sys::Reflect::get(&data, &attach::EMBEDDING.into())
@@ -662,19 +665,42 @@ pub enum BoxPass {
     Only,
 }
 
-/// Start run `run`, or one pass of it: the windows at `offsets` in each
-/// window length (`ToWorker::Start`), only those `filter` keeps when there
-/// is one. Windows go to the results under `key`; with `boxes`, bird boxes
-/// go to the `BoxRun` of its file and channels.
+/// What one pass of a run scores.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PassSpec {
+    /// The windows at these offsets in each window length
+    /// (`ToWorker::Start`).
+    pub offsets: Vec<u32>,
+    /// Only those it keeps, when there is one.
+    pub filter: Option<WindowFilter>,
+    /// The starts of windows to leave out, in seconds into the audio sent, in
+    /// order.
+    pub skip: Vec<f64>,
+    /// Where the audio sent starts in the recording, in seconds. The windows
+    /// come back at their times in the recording.
+    pub origin_s: f64,
+}
+
+impl PassSpec {
+    /// Every window at `offsets` in the whole recording.
+    pub fn all(offsets: Vec<u32>) -> Self {
+        Self {
+            offsets,
+            ..Default::default()
+        }
+    }
+}
+
+/// Start run `run`, or one pass of it. Windows go to the results under `key`;
+/// with `boxes`, bird boxes go to the `BoxRun` of its file and channels.
 pub fn start(
     run: u32,
     key: RunKey,
     source_rate: u32,
-    offsets: Vec<u32>,
-    filter: Option<WindowFilter>,
+    pass: PassSpec,
     boxes: BoxPass,
 ) -> Result<(), Stopped> {
-    start_in(Lane::Tab, run, key, source_rate, offsets, filter, boxes)
+    start_in(Lane::Tab, run, key, source_rate, pass, boxes)
 }
 
 /// [`start`] in `lane`'s worker.
@@ -683,8 +709,7 @@ pub fn start_in(
     run: u32,
     key: RunKey,
     source_rate: u32,
-    offsets: Vec<u32>,
-    filter: Option<WindowFilter>,
+    pass: PassSpec,
     boxes: BoxPass,
 ) -> Result<(), Stopped> {
     slot(lane).with(|c| {
@@ -693,6 +718,7 @@ pub fn start_in(
         client.active = Some(Active {
             run,
             key,
+            origin_s: pass.origin_s,
             windows: Vec::new(),
             embeddings: Vec::new(),
             boxes: Vec::new(),
@@ -705,10 +731,11 @@ pub fn start_in(
                 run,
                 method: key.1,
                 source_rate,
-                offsets,
+                offsets: pass.offsets,
                 boxes: boxes != BoxPass::None,
                 boxes_only: boxes == BoxPass::Only,
-                filter,
+                filter: pass.filter,
+                skip: pass.skip,
             },
             None,
             None,

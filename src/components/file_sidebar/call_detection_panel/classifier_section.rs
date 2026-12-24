@@ -124,6 +124,42 @@ pub(super) fn sound_changed(file: u64) {
     AUTO_ANALYSED.with(|a| a.borrow_mut().retain(|(channels, _)| channels.file != file));
 }
 
+/// True when Analyse is about to start by itself on the file, channels and
+/// method of `key`, whose tab is shown: it waits for the list of downloaded
+/// models, or for another run to end.
+pub(super) fn starts_soon(state: AppState, key: classifier::RunKey) -> bool {
+    let (channels, method) = key;
+    let choice = match method {
+        Method::BirdNet => ModelChoice::BirdNet,
+        Method::Perch => ModelChoice::Perch,
+        Method::BirdNetV3 => ModelChoice::BirdNetV3,
+        Method::Bats => return false,
+    };
+    if AUTO_ANALYSED.with(|a| a.borrow().contains(&key)) || untrack(|| off::sound_is_partial(state))
+    {
+        return false;
+    }
+    let short = state.library.files().with_untracked(|files| {
+        files
+            .iter()
+            .any(|f| f.id == channels.file && f.audio.duration_secs <= AUTO_ANALYSE_MAX_SECS)
+    });
+    let analysed = state
+        .classifier
+        .results()
+        .with_untracked(|m| m.get(&key).is_some_and(|r| r.analysed_windows() > 0));
+    let files = classifier::run_files(state, channels.file, choice);
+    let here = state.classifier.downloads().with_untracked(|m| {
+        files.iter().all(|f| {
+            matches!(
+                m.get(f.id),
+                None | Some(DownloadStatus::Unknown | DownloadStatus::Downloaded)
+            )
+        })
+    });
+    short && !analysed && here
+}
+
 /// Download what `choice` still needs (a region's classifier is about 0.1 MB,
 /// all 11 are 1.1 MB),
 /// then analyse the current file with `step_secs` between window starts. If

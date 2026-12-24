@@ -212,16 +212,24 @@ pub(crate) fn drop_search(state: AppState, file_id: u64) {
 }
 
 /// The sound of file `file_id` has changed: a recording's entry gets the whole
-/// recording. Stops what is reading the file, and drops all that the call
+/// recording, or the file is read at another sample rate, which moves every
+/// time in it. Stops what is reading the file, and drops all that the call
 /// detector, the classifiers and the scans found in it.
 pub(crate) fn sound_changed(state: AppState, file_id: u64) {
     drop_search(state, file_id);
     crate::classifier::forget_file(state, file_id);
     crate::live_embedding::forget_file(file_id);
+    crate::components::sound_groups::forget_file(file_id);
     crate::low_gain_scan::forget_file(file_id);
     crate::measure::forget_file(file_id);
     classifier_section::sound_changed(file_id);
     combined::sound_changed(file_id);
+}
+
+/// True when Analyse is about to start by itself on the file, channels and
+/// method of `key`, whose tab is shown.
+pub(crate) fn analyse_starts_soon(state: AppState, key: crate::classifier::RunKey) -> bool {
+    classifier_section::starts_soon(state, key)
 }
 
 /// Search `channels` of the current file for calls. The whole search reads

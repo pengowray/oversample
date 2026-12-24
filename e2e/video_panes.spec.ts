@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { execFileSync } from "child_process";
 import fs from "fs";
 import { setRows, xformSwitch } from "./xform_util";
-import { LEFT, readingOf, RIGHT, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
+import { LEFT, readingOf, RIGHT, status, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
 
 /**
  * "Waveform below" and the picture-in-picture boxes in an MP4 export
@@ -457,6 +457,43 @@ test("the latent space box needs the model on the device, and is left out with a
   // The other species: the marker has moved and the text has its name.
   expect(first.diff(second, under(r))).toBeGreaterThan(4 * first.diff(still, under(r)));
   expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
+  expect(errors).toEqual([]);
+});
+
+test("the latent space box in a video uses stored readings, and keeps the ones it makes", async ({ page }) => {
+  test.setTimeout(400_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  const worker = { analyse: true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, passes: true };
+  const names = Array.from({ length: 6522 }, (_, i) => `Genus species${i}_Species ${i}`).join("\n");
+  const asked = await storeModels(page, worker, [
+    { name: V3_FILE, bytes: V3_BYTES },
+    { name: "birdnet-v2.4-embeddings-fp32.onnx", bytes: 66_932_350 },
+    { name: "birdnet-v2.4-labels.txt", bytes: 259_894, text: names },
+  ]);
+  const live = () => asked.filter((a) => a === "live").length;
+  await page.goto("/");
+  await load(page, "tones.wav", twoTones());
+  await toggleBoxes(page, "map");
+  await openMp4Options(page);
+  // No results: BirdNET V2.4 reads for the first video, not for the second.
+  await exportMp4(page);
+  const read = live();
+  expect(read).toBeGreaterThan(5);
+  await exportMp4(page);
+  expect(live()).toBe(read);
+  // With results of BirdNET+ V3.0 the box shows its map.
+  await page.evaluate(() => (window as any).__oversample_classifier.run("birdnet-v3@1"));
+  await expect.poll(async () => (await status(page)).run, { timeout: 60_000 }).toMatch(/^Done /);
+  const r = await boxInVideo(page, "map");
+  const mp4 = await exportMp4(page);
+  expect(live()).toBe(read);
+  const [first, second] = [3.2, 7.7].map((t) => new Picture(mp4, t));
+  first.save("video-map-stored-0");
+  second.save("video-map-stored-1");
+  expect(first.lit(under(r), 60)).toBeGreaterThan(500);
+  const text: Rect = { x: r.x + 6, y: r.y + r.h - 26, w: r.w - 12, h: 20 };
+  expect(first.diff(second, text)).toBeGreaterThan(2);
   expect(errors).toEqual([]);
 });
 

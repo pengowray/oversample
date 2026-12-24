@@ -161,10 +161,11 @@ fn build(state: AppState) -> Option<ScoreStrips> {
                 .filter(|&k| k < pcs.variance.len())
                 .collect();
             let slots: Vec<u32> = run.windows.iter().map(|w| w.slot).collect();
-            let cells = state.classifier.embeddings().with(|e| {
+            let by_slot = state.classifier.embeddings().with(|e| {
                 let e = e.get(&key).map_or(&[][..], |v| &v[..]);
-                component_cells(e, method, &slots, &picked, |x| pcs.percentiles(x))
+                classifier::percentiles::by_slot(key, true, e, pcs)
             });
+            let cells = component_cells(&by_slot, &slots, &picked);
             for (k, cells) in picked.iter().zip(cells) {
                 rows.push(ScoreRow {
                     kind: ScoreRowKind::Component,

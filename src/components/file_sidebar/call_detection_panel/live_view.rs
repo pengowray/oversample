@@ -109,7 +109,7 @@ pub(super) fn LiveView(
         let host = web_sys::HtmlElement::from(host);
         live_embedding::call("setMapHost", &[&el, &host]);
         untrack(|| send_pins(&el));
-        live_embedding::set_chart(Some(el.clone()));
+        live_embedding::set_chart(Some((el.clone(), method)));
         drawn.set_value(Some(el));
     });
     // The pins on the component maps follow the picks, without waiting for
@@ -149,8 +149,10 @@ pub(super) fn LiveView(
     );
     on_cleanup(move || on_pin.remove());
 
-    let readout = live_embedding::readout();
-    let (readout1, readout2, readout3) = (readout.clone(), readout.clone(), readout);
+    // Not a reading of the model picked before, which stays on the map box
+    // until this one's names and maps are read.
+    let any = live_embedding::readout();
+    let readout = Memo::new(move |_| any.get().filter(|r| r.method == method));
     let sound_on = move || state.playback.is_playing().get() || state.sound_in();
     // Why there is no reading to show, or what is happening instead.
     let status = move || match state.classifier.live().get() {
@@ -161,7 +163,7 @@ pub(super) fn LiveView(
         )),
         LiveStatus::Loading => Some(format!("Loading {}\u{2026}", method_name)),
         LiveStatus::Failed(e) => Some(format!("Readings at the play position stopped: {e}")),
-        LiveStatus::Ready { .. } if readout1.with(Option::is_some) => None,
+        LiveStatus::Ready { .. } if readout.with(Option::is_some) => None,
         LiveStatus::Ready { .. } if sound_on() => Some("Starting\u{2026}".to_string()),
         LiveStatus::Ready { .. } if current_file.get().is_some() => None,
         LiveStatus::Ready { .. } => Some("Play a file or listen with the microphone.".to_string()),
@@ -172,7 +174,7 @@ pub(super) fn LiveView(
     // last one stays, so the heading does not lose a line and get it back.
     let last_range = StoredValue::new(String::new());
     let where_ = move || {
-        if let Some((a, b)) = readout2.with(|r| r.as_ref().and_then(|r| r.range)) {
+        if let Some((a, b)) = readout.with(|r| r.as_ref().and_then(|r| r.range)) {
             let text = format!(
                 "{} to {}",
                 format_time_display(a, 1),
@@ -190,17 +192,22 @@ pub(super) fn LiveView(
         }
         last_range.get_value()
     };
-    let readout4 = readout3.clone();
-    let readout5 = readout3.clone();
-    let picked = move || readout4.with(|r| r.as_ref().is_some_and(|r| r.picked));
+    let picked = move || readout.with(|r| r.as_ref().is_some_and(|r| r.picked));
     let head = move || {
-        if readout5.with(|r| r.as_ref().is_some_and(|r| r.picked)) {
+        if picked() {
             "In the picked window"
         } else {
             "At the play position"
         }
     };
     let where_title = move || match state.classifier.live().get() {
+        // While a file plays only a stored window has times.
+        _ if sound_on() && readout.with(|r| r.as_ref().is_some_and(|r| r.range.is_some())) => {
+            format!(
+                "The analysed window nearest to the last {} s of audio",
+                model.window_s
+            )
+        }
         LiveStatus::Ready {
             interval_ms,
             model_ms,
@@ -221,7 +228,7 @@ pub(super) fn LiveView(
 
     // The reading's top classes, in the row format of "In this recording".
     let rows = move || {
-        let r: Readout = readout3.get()?;
+        let r: Readout = readout.get()?;
         let min = crate::classifier::min_confidence(state, method);
         let order = state.classifier.results().with(|m| {
             current_file
@@ -268,14 +275,19 @@ pub(super) fn LiveView(
                 }
             })
             .collect::<Vec<_>>();
-        let note = below.then(|| {
-            let mut t = format!("No species above {min:.2}");
-            if r.ultrasonic {
-                t.push_str(". ");
-                t.push_str(model.hearing);
-            }
-            view! { <div class="detection-status-note cd-live-note">{t}</div> }
-        });
+        let note = if r.top.is_empty() {
+            Some("Digital silence".to_string())
+        } else {
+            below.then(|| {
+                let mut t = format!("No species above {min:.2}");
+                if r.ultrasonic {
+                    t.push_str(". ");
+                    t.push_str(model.hearing);
+                }
+                t
+            })
+        }
+        .map(|t| view! { <div class="detection-status-note cd-live-note">{t}</div> });
         Some(view! {
             {note}
             <table class="detection-table cd-list cd-live-rows">

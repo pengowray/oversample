@@ -60,11 +60,11 @@ pub fn LiveExplorerPanel() -> impl IntoView {
         // V3.0: the explorer's views are BirdNET V2.4's, so only the
         // spectrum is drawn.
         s if s != LiveStatus::Off
-            && live_embedding::active().method != classifier::Method::BirdNet =>
+            && live_embedding::shown_model().method != classifier::Method::BirdNet =>
         {
             Some(format!(
                 "Only the spectrum updates while Call detection\u{2019}s live view uses {}.",
-                live_embedding::active().name
+                live_embedding::shown_model().name
             ))
         }
         LiveStatus::NeedsDownload if downloading() => {
@@ -83,7 +83,7 @@ pub fn LiveExplorerPanel() -> impl IntoView {
     let needs_download = move || {
         state.classifier.live().get() == LiveStatus::NeedsDownload
             && !downloading()
-            && live_embedding::active().method == classifier::Method::BirdNet
+            && live_embedding::shown_model().method == classifier::Method::BirdNet
     };
 
     view! {

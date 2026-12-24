@@ -326,3 +326,103 @@ fn a_cut_window_matches_the_run() {
         assert!(worst < 1e-5, "{method:?} {rate} Hz: {worst}");
     }
 }
+
+/// `pass_starts` gives the starts of the windows the worker cuts, so the app
+/// knows which windows of a pass it has already.
+#[test]
+fn the_starts_worked_out_are_the_windows_cut() {
+    use oversample_ipc::classifier::{pass_starts, refine_passes};
+    for (method, rate) in [
+        (Method::BirdNet, 44_100u32),
+        (Method::BirdNet, 22_050),
+        (Method::BirdNet, 192_001),
+        (Method::BirdNetV3, 48_000),
+        (Method::Perch, 11_025),
+        (Method::Bats, 384_000),
+        (Method::Bats, 441_000),
+    ] {
+        for secs in [0.4, 2.0, 7.0, 9.0, 9.8, 10.5, 17.3] {
+            let audio = vec![0.0f32; (secs * rate as f64).round() as usize];
+            let win = method.window_samples() as u32;
+            let step = method.step_samples(0.5).unwrap_or(win);
+            for p in refine_passes(win, step) {
+                let cut = starts(&pass(method, rate, &audio, &p.offsets));
+                let known: Vec<f64> = pass_starts(method, rate, audio.len() as u64, &p.offsets)
+                    .into_iter()
+                    .map(|s| s as f64 / method.model_rate() as f64)
+                    .collect();
+                assert_eq!(known, cut, "{method:?} {rate} Hz {secs} s {:?}", p.offsets);
+            }
+        }
+    }
+}
+
+/// Streaming only the part of a recording that `stretch` gives scores the
+/// same windows, at the same times and on the same samples, as streaming the
+/// whole of it.
+#[test]
+fn a_stretch_gives_the_windows_of_the_whole_recording() {
+    use oversample_ipc::classifier::stretch;
+    for (method, rate, offsets) in [
+        (Method::BirdNet, 44_100u32, vec![0u32]),
+        (Method::BirdNet, 44_100, vec![24_000, 48_000]),
+        (Method::BirdNetV3, 192_000, vec![0]),
+        (Method::Perch, 22_050, vec![0]),
+        (Method::Bats, 384_000, vec![0]),
+        (Method::Bats, 441_000, vec![0]),
+    ] {
+        let win = method.window_secs();
+        let audio = noise((win * 6.4 * rate as f64) as usize, 5);
+        let cut = |audio: &[f32]| {
+            let mut w = Windower::with_offsets(method, rate, &offsets);
+            let mut out = Vec::new();
+            for piece in audio.chunks(rate as usize / 3 + 17) {
+                out.extend(w.push(piece));
+            }
+            out.extend(w.finish());
+            out
+        };
+        let whole = cut(&audio);
+        let of = |t: f64| (t * method.model_rate() as f64).round() as u64;
+        let (first, last) = (&whole[3], &whole[4]);
+        let part = stretch(
+            method,
+            rate,
+            audio.len() as u64,
+            of(first.start_s),
+            of(last.start_s),
+        );
+        assert!(part.from > 0, "{method:?} {rate} Hz");
+        let shift = part.origin as f64 / method.model_rate() as f64;
+        let got = cut(&audio[part.from as usize..part.to as usize]);
+        for w in [first, last] {
+            let g = got
+                .iter()
+                .find(|g| (g.start_s + shift - w.start_s).abs() < 1e-9)
+                .unwrap_or_else(|| panic!("{method:?} {rate} Hz: no window at {}", w.start_s));
+            assert!((g.end_s + shift - w.end_s).abs() < 1e-9);
+            let worst = (g.samples.iter().zip(&w.samples))
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(worst < 1e-5, "{method:?} {rate} Hz: {worst}");
+        }
+    }
+}
+
+/// Windows the app has already are left out, by their starts.
+#[test]
+fn windows_to_skip_are_left_out() {
+    use birdnet_worker::session::filtered;
+    let cut = |skip: &[f64]| -> Vec<f64> {
+        let mut w = Windower::new(Method::BirdNet, 48_000);
+        let mut out = w.push(&vec![0.0; 48_000 * 13]);
+        out.extend(w.finish());
+        filtered(out, None, skip, 3.0)
+            .iter()
+            .map(|w| w.start_s)
+            .collect()
+    };
+    assert_eq!(cut(&[]), vec![0.0, 3.0, 6.0, 9.0, 12.0]);
+    assert_eq!(cut(&[0.0, 6.0, 12.0]), vec![3.0, 9.0]);
+    assert_eq!(cut(&[2.9, 9.0004]), vec![0.0, 3.0, 6.0, 12.0]);
+}
