@@ -231,6 +231,54 @@ test("voice: a preset sets the fields, and a changed field makes it Custom", asy
   await expect(page.locator("#voice-formants")).toHaveValue("5.5");
 });
 
+test("voice: a preset that suits the part better is suggested, within people only", async ({ page }) => {
+  // 110 Hz, with resonances as in a long vocal tract.
+  await openVoice(page, vowelWav(3, undefined, 0, 110));
+  const preset = page.locator("#voice-of");
+  const line = page.locator(".voice-suggested");
+  const top = () => page.locator("#voice-pitch-min").evaluate((e) => e.getBoundingClientRect().top);
+  const choose = async (name: string) => {
+    await preset.click();
+    await page.locator(".voice-of-menu [role=option]", { hasText: name }).click();
+    await expect(preset).toHaveText(name.replace(/ \(.*/, ""));
+  };
+  await expect(preset).toHaveText("Adult speech");
+  const before = await top();
+  await expect(line).toHaveText("TryDeep adult voice", { timeout: 60_000 });
+  expect(await top()).toBe(before);
+  // The menu marks the same one, and none of the animals.
+  await preset.click();
+  const marked = page.locator(".voice-of-menu [role=option]", { hasText: "suggested" });
+  await expect(marked).toHaveCount(1);
+  await expect(marked).toContainText("Deep adult voice");
+  await page.keyboard.press("Escape");
+
+  // Nothing changes before the press.
+  await expect(preset).toHaveText("Adult speech");
+  await line.locator("button").click();
+  await expect(preset).toHaveText("Deep adult voice");
+  await expect(page.locator("#voice-formants")).toHaveValue("5");
+  await expect(line).toHaveText("");
+  expect(await top()).toBe(before);
+
+  await choose("Child");
+  await expect(line).toHaveText("TryDeep adult voice", { timeout: 60_000 });
+
+  // Animals get no suggestion, and neither does Custom.
+  await choose("Large mammal");
+  await expect(value(page, "Pitch")).toHaveText(/^1[01]\d\sHz$/, { timeout: 30_000 });
+  await expect(line).toHaveText("");
+  await preset.click();
+  await expect(page.locator(".voice-of-menu .voice-of-tag")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await choose("Adult speech");
+  await expect(line).toHaveText("TryDeep adult voice", { timeout: 60_000 });
+  await page.locator("#voice-pitch-max").fill("500");
+  await page.keyboard.press("Enter");
+  await expect(preset).toHaveText("Custom");
+  await expect(line).toHaveText("");
+});
+
 test("voice: the settings are remembered", async ({ page }) => {
   await openVoice(page, vowelWav(2));
   await page.locator("#voice-of").click();
