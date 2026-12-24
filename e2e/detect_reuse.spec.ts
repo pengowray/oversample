@@ -105,10 +105,10 @@ const analyseRange = async (page: Page, choice: string, start: number, end: numb
 
 /** Opens the recording with the stand-in worker, and gives what the worker is
  * asked. With `analyse` false an Analyse gets no answers. */
-async function open(page: Page, files: StoredFile[], options: { analyse?: boolean; step?: string; secs?: number } = {}) {
+async function open(page: Page, files: StoredFile[], options: { analyse?: boolean; step?: string; secs?: number; loadMs?: number } = {}) {
   const asked = await storeModels(
     page,
-    { analyse: options.analyse ?? true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, passes: true },
+    { analyse: options.analyse ?? true, waitMs: 0, loadMs: options.loadMs, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, passes: true },
     files,
   );
   await page.evaluate((step) => localStorage.setItem("oversample_classifier_step", step), options.step ?? "window");
@@ -219,8 +219,11 @@ for (const [step, windows] of [
     // The list and its "Windows" or "Time" heading stay as they were.
     expect(await seen(page, "list")).toHaveLength(1);
     // The readout went from window to window, with their times.
-    const times = new Set((await seen(page, "times")).flatMap((t) => t.match(/[\d.:]+ ?s to [\d.:]+ ?s/g) ?? []));
+    const readouts = await seen(page, "times");
+    const times = new Set(readouts.flatMap((t) => t.match(/[\d.:]+ ?s to [\d.:]+ ?s/g) ?? []));
     expect(times.size).toBeGreaterThanOrEqual(step === "window" ? 4 : 9);
+    // The window from 8 to 11 s is digital silence.
+    expect(readouts.some((t) => t.includes("Digital silence"))).toBe(step !== "window");
 
     for (const t of [6, 2, 9.5, 12.8, 0.4]) {
       await scrubTo(page, t);
@@ -240,6 +243,17 @@ for (const [step, windows] of [
     expect(await run(page)).toMatchObject({ windows, liveWindows: 0, complete: true });
   });
 }
+
+test("the play position waits for an Analyse whose model takes long to load", async ({ page }) => {
+  test.setTimeout(120_000);
+  const asked = await open(page, V3, { loadMs: 7000 });
+  await openTab(page, "Call detection");
+  await runDone(page);
+  await expect(page.locator(".cd-live-readout")).toContainText("Emerald-chinned Hummingbird");
+  await expectScored(page, asked, 5);
+  expect(count(asked, "live")).toBe(0);
+  expect(page.workers().filter((w) => w.url().includes("birdnet-worker"))).toHaveLength(1);
+});
 
 test("without an Analyse, playing twice reads each part once", async ({ page }) => {
   test.setTimeout(150_000);
