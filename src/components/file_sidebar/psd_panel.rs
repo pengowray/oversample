@@ -1,9 +1,11 @@
 use crate::annotations::{
     now_iso8601, Annotation, AnnotationId, AnnotationKind, AnnotationSet, Group, Region,
 };
-use crate::audio::playback::effective_selection;
+use crate::audio::playback::selection_with_focus;
 use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
-use crate::dsp::psd::{self, PsdResult};
+use crate::dsp::psd::{self, PsdPeak, PsdResult};
+use crate::focus_stack::FocusRange;
+use crate::listen;
 use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
@@ -12,7 +14,12 @@ use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::spawn_local;
-use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
+
+mod chart;
+mod peak_table;
+
+use chart::PsdChart;
+use peak_table::PeakTable;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum PsdFreqRangeMode {
@@ -37,6 +44,56 @@ fn hex_to_rgba(hex: &str, alpha: f64) -> String {
     let g = u8::from_str_radix(&hex[2..4], 16).unwrap_or(255);
     let b = u8::from_str_radix(&hex[4..6], 16).unwrap_or(255);
     format!("rgba({},{},{},{})", r, g, b, alpha)
+}
+
+/// A level in dB with one decimal and a real minus sign.
+fn db_text(db: f64) -> String {
+    format!("{db:.1}").replace('-', "\u{2212}")
+}
+
+/// The HFR band that hearing `peak` of this spectrum needs.
+fn band_of(psd: &PsdResult, peak: &PsdPeak) -> FocusRange {
+    listen::band_around(
+        &psd.power_db,
+        peak,
+        psd.freq_resolution,
+        f64::from(psd.sample_rate) / 2.0,
+    )
+}
+
+/// Finds the second press of a double-click or double-tap from `click`
+/// events: browsers don't send `dblclick` for every double-tap.
+#[derive(Clone, Copy)]
+struct DoublePress(StoredValue<Option<(f64, f64, f64)>>);
+
+impl DoublePress {
+    /// As the double-tap on the frequency strip.
+    const WINDOW_MS: f64 = 400.0;
+    const REACH_PX: f64 = 30.0;
+
+    fn new() -> Self {
+        Self(StoredValue::new(None))
+    }
+
+    fn is_second(self, ev: &web_sys::MouseEvent) -> bool {
+        let now = js_sys::Date::now();
+        let (x, y) = (f64::from(ev.client_x()), f64::from(ev.client_y()));
+        let near = self.0.get_value().is_some_and(|(t, px, py)| {
+            now - t < Self::WINDOW_MS && (x - px).hypot(y - py) < Self::REACH_PX
+        });
+        // `detail` counts a mouse's clicks by the computer's own
+        // double-click time.
+        let second = near || ev.detail() == 2;
+        self.0.set_value((!second).then_some((now, x, y)));
+        second
+    }
+}
+
+/// `mousedown` handler: the second press of a double-click selects no text.
+fn no_text_selection(ev: web_sys::MouseEvent) {
+    if ev.detail() > 1 {
+        ev.prevent_default();
+    }
 }
 
 #[component]
@@ -436,9 +493,8 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                             let band = off::selected_band(state);
                             let has_sel = band.is_some();
                             // The peak search uses the selection that has the focus.
-                            let in_use = band.is_some_and(|(kind, _)| {
-                                state.interaction.active_focus().get() == Some(kind)
-                            });
+                            let in_use = band
+                                .is_some_and(|(kind, _)| listen::selection_focus(state) == Some(kind));
                             if mode == PsdFreqRangeMode::Selection && in_use { "psd-btn psd-btn-active" }
                             else if mode == PsdFreqRangeMode::Selection { "psd-btn psd-btn-active psd-btn-dimmed" }
                             else if !has_sel { "psd-btn psd-btn-disabled" }
@@ -551,96 +607,10 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                     Some(psd) => {
                         let frames_text = format!("{} frames, {:.1} Hz/bin", psd.frame_count, psd.freq_resolution);
 
-                        let peak_rows: Vec<_> = psd.peaks.iter().enumerate().map(|(i, peak)| {
-                            let color = peak_color(i).to_string();
-                            let freq_hz = peak.freq_hz;
-                            let power_db = peak.power_db;
-
-                            let hover_color = color.clone();
-                            let bw_6 = peak.bw_6db;
-                            let bw_10 = peak.bw_10db;
-
-                            // Peak-only hover (for dot, kHz, dB columns)
-                            let on_enter_peak = {
-                                let hover_color = hover_color.clone();
-                                move |_: web_sys::MouseEvent| {
-                                    let freqs = vec![
-                                        (freq_hz, format!("{:.1}k", freq_hz / 1000.0), hover_color.clone()),
-                                    ];
-                                    state.psd.hover_freqs().set(freqs);
-                                }
-                            };
-                            // -6 dB column hover: peak + -6 dB range
-                            let on_enter_6db = {
-                                let hover_color = hover_color.clone();
-                                move |_: web_sys::MouseEvent| {
-                                    let mut freqs = vec![
-                                        (freq_hz, format!("{:.1}k", freq_hz / 1000.0), hover_color.clone()),
-                                    ];
-                                    if let Some((lo, hi)) = bw_6 {
-                                        freqs.push((lo, "-6dB lo".to_string(), "#44aa66".to_string()));
-                                        freqs.push((hi, "-6dB hi".to_string(), "#44aa66".to_string()));
-                                    }
-                                    state.psd.hover_freqs().set(freqs);
-                                }
-                            };
-                            // -10 dB column hover: peak + -10 dB range
-                            let on_enter_10db = {
-                                let hover_color = hover_color.clone();
-                                move |_: web_sys::MouseEvent| {
-                                    let mut freqs = vec![
-                                        (freq_hz, format!("{:.1}k", freq_hz / 1000.0), hover_color.clone()),
-                                    ];
-                                    if let Some((lo, hi)) = bw_10 {
-                                        freqs.push((lo, "-10dB lo".to_string(), "#aaaa44".to_string()));
-                                        freqs.push((hi, "-10dB hi".to_string(), "#aaaa44".to_string()));
-                                    }
-                                    state.psd.hover_freqs().set(freqs);
-                                }
-                            };
-                            let on_leave = move |_: web_sys::MouseEvent| {
-                                state.psd.hover_freqs().set(Vec::new());
-                            };
-
-                            let bw_6_text = match peak.bw_6db {
-                                Some((lo, hi)) => format!("{:.1}k ({:.1}\u{2013}{:.1})", (hi - lo) / 1000.0, lo / 1000.0, hi / 1000.0),
-                                None => "\u{2014}".to_string(),
-                            };
-                            let bw_10_text = match peak.bw_10db {
-                                Some((lo, hi)) => format!("{:.1}k ({:.1}\u{2013}{:.1})", (hi - lo) / 1000.0, lo / 1000.0, hi / 1000.0),
-                                None => "\u{2014}".to_string(),
-                            };
-
-                            view! {
-                                <tr class="psd-peak-row"
-                                    on:mouseleave=on_leave
-                                >
-                                    <td class="psd-peak-idx" on:mouseenter=on_enter_peak.clone()>
-                                        <span class="psd-peak-dot" style=format!("background:{}", color)></span>
-                                    </td>
-                                    <td class="psd-peak-freq" on:mouseenter=on_enter_peak.clone()>{format!("{:.1}", freq_hz / 1000.0)}</td>
-                                    <td class="psd-peak-power" on:mouseenter=on_enter_peak>{format!("{:.1}", power_db)}</td>
-                                    <td class="psd-peak-bw" on:mouseenter=on_enter_6db>{bw_6_text}</td>
-                                    <td class="psd-peak-bw" on:mouseenter=on_enter_10db>{bw_10_text}</td>
-                                </tr>
-                            }
-                        }).collect();
-
                         view! {
                             <div class="setting-group">
                                 <div class="setting-group-title">"Peaks"</div>
-                                <table class="psd-peak-table">
-                                    <thead>
-                                        <tr>
-                                            <th></th>
-                                            <th title="Peak frequency (kHz)">"kHz"</th>
-                                            <th title="Power (dB)">"dB"</th>
-                                            <th title="-6 dB bandwidth">"-6 dB"</th>
-                                            <th title="-10 dB bandwidth">"-10 dB"</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>{peak_rows}</tbody>
-                                </table>
+                                <PeakTable psd=psd />
                                 <div class="psd-meta-text">{frames_text}</div>
                                 <button
                                     class="analysis-full-btn"
@@ -659,336 +629,36 @@ pub(crate) fn PsdPanel() -> impl IntoView {
     }
 }
 
-// ── PSD Chart Canvas ────────────────────────────────────────────────────────
-
-fn draw_psd_canvas(
-    canvas: &HtmlCanvasElement,
-    power_db: &[f64],
-    freq_res: f64,
-    sample_rate: u32,
-    peaks: &[psd::PsdPeak],
-    peak_freq_range: Option<(f64, f64)>,
-    log_scale: bool,
-) {
-    let parent_width = canvas
-        .parent_element()
-        .map(|p| p.client_width() as u32)
-        .unwrap_or(250);
-    let w = parent_width.max(150);
-    let h = 200u32;
-
-    // Skip drawing if parent has no real width yet (sidebar still opening)
-    if parent_width < 50 {
-        return;
-    }
-
-    canvas.set_width(w);
-    canvas.set_height(h);
-
-    let ctx = canvas
-        .get_context("2d")
-        .unwrap()
-        .unwrap()
-        .dyn_into::<CanvasRenderingContext2d>()
-        .unwrap();
-
-    ctx.set_fill_style_str("#111");
-    ctx.fill_rect(0.0, 0.0, w as f64, h as f64);
-
-    if power_db.is_empty() {
-        return;
-    }
-
-    let margin_left = 36.0;
-    let margin_right = 8.0;
-    let margin_top = 18.0;
-    let margin_bottom = 24.0;
-    let chart_w = w as f64 - margin_left - margin_right;
-    let chart_h = h as f64 - margin_top - margin_bottom;
-
-    let nyquist = sample_rate as f64 / 2.0;
-    let n_bins = power_db.len();
-
-    let db_max = power_db.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
-    let db_min = (db_max - 80.0).max(-200.0);
-    let db_range = db_max - db_min;
-    if db_range <= 0.0 {
-        return;
-    }
-
-    let min_log_freq = 100.0f64;
-    let freq_to_x = |freq: f64| -> f64 {
-        if log_scale {
-            if freq <= 0.0 {
-                return margin_left;
-            }
-            let f = freq.max(min_log_freq);
-            let log_min = min_log_freq.log10();
-            let log_max = nyquist.log10();
-            let frac = (f.log10() - log_min) / (log_max - log_min);
-            margin_left + frac.clamp(0.0, 1.0) * chart_w
-        } else {
-            margin_left + (freq / nyquist) * chart_w
-        }
+/// The frequencies that peaks are looked for in, or None for all. Setting the
+/// HFR band around a peak does not change them. Tracked.
+fn searched_freqs(state: AppState, mode: PsdFreqRangeMode) -> Option<(f64, f64)> {
+    let selected = || {
+        let s = selection_with_focus(&state, listen::selection_focus(state)?)?;
+        s.freq_low.zip(s.freq_high).filter(|(lo, hi)| lo < hi)
     };
-
-    let db_to_y = |db: f64| -> f64 {
-        let frac = (db - db_min) / db_range;
-        margin_top + (1.0 - frac.clamp(0.0, 1.0)) * chart_h
+    let band = || {
+        let (lo, hi) = (
+            state.filter.freq_low().get(),
+            state.filter.freq_high().get(),
+        );
+        (state.viewmode.hfr_enabled().get() && lo < hi).then_some((lo, hi))
     };
-
-    // dB grid
-    ctx.set_stroke_style_str("rgba(255,255,255,0.1)");
-    ctx.set_fill_style_str("#666");
-    ctx.set_font("9px monospace");
-    ctx.set_line_width(0.5);
-    let db_step = if db_range > 60.0 { 20.0 } else { 10.0 };
-    let mut db_tick = (db_min / db_step).ceil() * db_step;
-    while db_tick <= db_max {
-        let y = db_to_y(db_tick);
-        ctx.begin_path();
-        ctx.move_to(margin_left, y);
-        ctx.line_to(w as f64 - margin_right, y);
-        ctx.stroke();
-        let label = format!("{:.0}", db_tick);
-        let _ = ctx.fill_text(&label, 2.0, y + 3.0);
-        db_tick += db_step;
-    }
-
-    // Frequency grid
-    let freq_ticks: Vec<f64> = if log_scale {
-        let mut ticks = Vec::new();
-        for &base in &[100.0, 1000.0, 10000.0, 100000.0] {
-            for mult in 1..10 {
-                let f = base * mult as f64;
-                if f >= min_log_freq && f <= nyquist {
-                    ticks.push(f);
-                }
-            }
-        }
-        ticks
-    } else {
-        let step = if nyquist > 100_000.0 {
-            50_000.0
-        } else if nyquist > 50_000.0 {
-            25_000.0
-        } else if nyquist > 20_000.0 {
-            10_000.0
-        } else {
-            5_000.0
-        };
-        let mut ticks = Vec::new();
-        let mut f = step;
-        while f < nyquist {
-            ticks.push(f);
-            f += step;
-        }
-        ticks
-    };
-
-    for &freq in &freq_ticks {
-        let x = freq_to_x(freq);
-        if x < margin_left || x > w as f64 - margin_right {
-            continue;
-        }
-
-        let is_major = if log_scale {
-            freq == 100.0 || freq == 1000.0 || freq == 10000.0 || freq == 100000.0
-        } else {
-            true
-        };
-
-        if is_major {
-            ctx.set_stroke_style_str("rgba(255,255,255,0.12)");
-        } else {
-            ctx.set_stroke_style_str("rgba(255,255,255,0.04)");
-        }
-        ctx.begin_path();
-        ctx.move_to(x, margin_top);
-        ctx.line_to(x, h as f64 - margin_bottom);
-        ctx.stroke();
-
-        if is_major {
-            ctx.set_fill_style_str("#666");
-            let label = if freq >= 1000.0 {
-                format!("{:.0}k", freq / 1000.0)
+    match mode {
+        PsdFreqRangeMode::All => None,
+        PsdFreqRangeMode::Selection => selected(),
+        PsdFreqRangeMode::BandFF => band(),
+        PsdFreqRangeMode::Auto => selected().or_else(|| {
+            // A band set around one peak would leave out all the others.
+            if state.filter.band_ff_mark().get().is_some() {
+                listen::band_before(state).map(|r| (r.lo, r.hi))
             } else {
-                format!("{:.0}", freq)
-            };
-            let _ = ctx.fill_text(&label, x - 8.0, h as f64 - 6.0);
-        }
-    }
-
-    // Draw frequency range constraint shading (dim regions outside range)
-    if let Some((lo, hi)) = peak_freq_range {
-        ctx.set_fill_style_str("rgba(255,255,255,0.05)");
-        let x_lo = freq_to_x(lo);
-        let x_hi = freq_to_x(hi);
-        // Dim left side
-        ctx.fill_rect(margin_left, margin_top, x_lo - margin_left, chart_h);
-        // Dim right side
-        ctx.fill_rect(x_hi, margin_top, (w as f64 - margin_right) - x_hi, chart_h);
-        // Draw range boundary lines
-        ctx.set_stroke_style_str("rgba(255,200,50,0.4)");
-        ctx.set_line_width(1.0);
-        let _ = ctx.set_line_dash(&JsValue::from(js_sys::Array::of2(
-            &JsValue::from(2.0),
-            &JsValue::from(2.0),
-        )));
-        ctx.begin_path();
-        ctx.move_to(x_lo, margin_top);
-        ctx.line_to(x_lo, h as f64 - margin_bottom);
-        ctx.move_to(x_hi, margin_top);
-        ctx.line_to(x_hi, h as f64 - margin_bottom);
-        ctx.stroke();
-        let _ = ctx.set_line_dash(&JsValue::from(js_sys::Array::new()));
-    }
-
-    // Draw bandwidth shading for the primary peak only (to keep chart clean)
-    if let Some(peak) = peaks.first() {
-        if let Some((lo, hi)) = peak.bw_10db {
-            let x1 = freq_to_x(lo);
-            let x2 = freq_to_x(hi);
-            ctx.set_fill_style_str("rgba(170,170,68,0.15)");
-            ctx.fill_rect(x1, margin_top, x2 - x1, chart_h);
-        }
-        if let Some((lo, hi)) = peak.bw_6db {
-            let x1 = freq_to_x(lo);
-            let x2 = freq_to_x(hi);
-            ctx.set_fill_style_str("rgba(68,170,102,0.2)");
-            ctx.fill_rect(x1, margin_top, x2 - x1, chart_h);
-        }
-    }
-
-    // PSD curve
-    ctx.set_stroke_style_str("#4dd");
-    ctx.set_line_width(1.5);
-    ctx.begin_path();
-    let mut started = false;
-    for (i, &pdb) in power_db.iter().enumerate().take(n_bins) {
-        let freq = i as f64 * freq_res;
-        if log_scale && freq < min_log_freq {
-            continue;
-        }
-        let x = freq_to_x(freq);
-        let y = db_to_y(pdb);
-        if !started {
-            ctx.move_to(x, y);
-            started = true;
-        } else {
-            ctx.line_to(x, y);
-        }
-    }
-    ctx.stroke();
-
-    // Draw all peak markers
-    for (i, peak) in peaks.iter().enumerate() {
-        let color = peak_color(i);
-        let px = freq_to_x(peak.freq_hz);
-        let py = db_to_y(peak.power_db);
-
-        // Dashed vertical line
-        let alpha = if i == 0 { 0.6 } else { 0.35 };
-        ctx.set_stroke_style_str(&hex_to_rgba(color, alpha));
-        ctx.set_line_width(1.0);
-        let _ = ctx.set_line_dash(&JsValue::from(js_sys::Array::of2(
-            &JsValue::from(3.0),
-            &JsValue::from(3.0),
-        )));
-        ctx.begin_path();
-        ctx.move_to(px, margin_top);
-        ctx.line_to(px, h as f64 - margin_bottom);
-        ctx.stroke();
-        let _ = ctx.set_line_dash(&JsValue::from(js_sys::Array::new()));
-
-        // Dot
-        ctx.set_fill_style_str(color);
-        ctx.begin_path();
-        let radius = if i == 0 { 3.0 } else { 2.5 };
-        let _ = ctx.arc(px, py, radius, 0.0, std::f64::consts::TAU);
-        ctx.fill();
-
-        // Label (only for first 3 to avoid clutter)
-        if i < 3 {
-            ctx.set_fill_style_str(color);
-            ctx.set_font("9px monospace");
-            let label = format!("{:.1}k", peak.freq_hz / 1000.0);
-            let _ = ctx.fill_text(&label, px + 5.0, py - 4.0);
-        }
-    }
-
-    // Chart border
-    ctx.set_stroke_style_str("rgba(255,255,255,0.2)");
-    ctx.set_line_width(1.0);
-    ctx.stroke_rect(margin_left, margin_top, chart_w, chart_h);
-}
-
-#[component]
-fn PsdChart(psd: PsdResult, log_scale: bool) -> impl IntoView {
-    let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
-    let power_db = psd.power_db.clone();
-    let freq_res = psd.freq_resolution;
-    let sample_rate = psd.sample_rate;
-    let peaks = psd.peaks.clone();
-    let peak_freq_range = psd.peak_freq_range;
-
-    Effect::new(move || {
-        let Some(el) = canvas_ref.get() else { return };
-        let canvas: &HtmlCanvasElement = el.as_ref();
-        let canvas = canvas.clone();
-
-        // Draw immediately
-        draw_psd_canvas(
-            &canvas,
-            &power_db,
-            freq_res,
-            sample_rate,
-            &peaks,
-            peak_freq_range,
-            log_scale,
-        );
-
-        // Set up ResizeObserver to redraw when the container resizes
-        // (handles sidebar open animation, window resize, etc.)
-        let power_db2 = power_db.clone();
-        let peaks2 = peaks.clone();
-        let canvas2 = canvas.clone();
-        let cb = wasm_bindgen::closure::Closure::<dyn Fn(js_sys::Array)>::new(
-            move |_entries: js_sys::Array| {
-                draw_psd_canvas(
-                    &canvas2,
-                    &power_db2,
-                    freq_res,
-                    sample_rate,
-                    &peaks2,
-                    peak_freq_range,
-                    log_scale,
-                );
-            },
-        );
-        if let Ok(observer) = web_sys::ResizeObserver::new(cb.as_ref().unchecked_ref()) {
-            if let Some(parent) = canvas.parent_element() {
-                observer.observe(&parent);
+                band()
             }
-            // Store observer on the canvas element to prevent GC and tie its
-            // lifetime to the DOM node. When the component unmounts and the
-            // canvas is removed, the observer becomes inert.
-            let _ =
-                js_sys::Reflect::set(&canvas, &JsValue::from_str("__psd_resize_obs"), &observer);
-        }
-        cb.forget();
-    });
-
-    view! {
-        <div class="psd-chart-wrap">
-            <canvas
-                node_ref=canvas_ref
-                style="width:100%;height:200px;display:block;border-radius:3px"
-            />
-        </div>
+        }),
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn start_psd_compute(
     state: AppState,
     psd_result: RwSignal<Option<PsdResult>>,
@@ -1054,52 +724,8 @@ fn start_psd_compute(
     };
     using_selection.set(is_sel);
 
-    let peak_freq_range = {
-        let mode = freq_range_mode.get_untracked();
-        match mode {
-            PsdFreqRangeMode::All => None,
-            PsdFreqRangeMode::Selection => {
-                effective_selection(&state).and_then(|s| match (s.freq_low, s.freq_high) {
-                    (Some(lo), Some(hi)) if lo < hi => Some((lo, hi)),
-                    _ => None,
-                })
-            }
-            PsdFreqRangeMode::BandFF => {
-                if state.viewmode.hfr_enabled().get_untracked() {
-                    let lo = state.filter.freq_low().get_untracked();
-                    let hi = state.filter.freq_high().get_untracked();
-                    if lo < hi {
-                        Some((lo, hi))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            }
-            PsdFreqRangeMode::Auto => {
-                // Try selection first, then BandFF
-                let sel_range =
-                    effective_selection(&state).and_then(|s| match (s.freq_low, s.freq_high) {
-                        (Some(lo), Some(hi)) if lo < hi => Some((lo, hi)),
-                        _ => None,
-                    });
-                sel_range.or_else(|| {
-                    if state.viewmode.hfr_enabled().get_untracked() {
-                        let lo = state.filter.freq_low().get_untracked();
-                        let hi = state.filter.freq_high().get_untracked();
-                        if lo < hi {
-                            Some((lo, hi))
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                })
-            }
-        }
-    };
+    let mode = freq_range_mode.get_untracked();
+    let peak_freq_range = untrack(|| searched_freqs(state, mode));
 
     let source = file.audio.source.clone();
     let view = source.measured_view(state.viewmode.channel_view().get_untracked());
