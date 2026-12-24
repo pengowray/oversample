@@ -119,6 +119,9 @@ pub struct RecordingGuanoExtra {
     /// Seconds of sound lost on the way from the mic and replaced by silence.
     /// None or 0.0 = none lost.
     pub lost_secs: Option<f64>,
+    /// About how many seconds of sound the browser lost. They are cut out: the
+    /// recording is shorter by this much. None = none known.
+    pub lost_in_browser_secs: Option<f64>,
 }
 
 /// Build GUANO metadata for a recording.
@@ -250,6 +253,9 @@ pub fn build_recording_guano(
         if lost > 0.0 {
             g.add("Oversample|Audio|Lost over USB", &format!("{:.3}", lost));
         }
+    }
+    if let Some(lost) = extra.lost_in_browser_secs {
+        g.add("Oversample|Audio|Lost in browser", &format!("{:.1}", lost));
     }
 
     g

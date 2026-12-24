@@ -1,5 +1,5 @@
 use crate::audio::live_recompute::{ColumnKind, Recompute};
-use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebUsbRecordingMeta};
+use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::InMemorySource;
 use crate::dsp::fft::{
     compute_centred_stft_columns, compute_preview, compute_spectrogram_partial,
@@ -1319,8 +1319,8 @@ pub(crate) struct FinalizeParams {
     /// The native side's mic fields and pre-roll, for the GUANO metadata.
     /// `None` for a browser recording.
     pub native: Option<NativeRecordingMeta>,
-    /// Set for a recording from the WebUSB mic.
-    pub webusb: Option<WebUsbRecordingMeta>,
+    /// Set for a recording from the browser or WebUSB mic.
+    pub web: Option<WebRecordingMeta>,
 }
 
 /// What the native side (cpal or USB) reports about a recording, so that the
@@ -1341,8 +1341,8 @@ struct RecordingMeta {
 /// Read mic info, location, device model, and preroll from state to build
 /// GUANO metadata and WAV cue markers. Pure state-read, no mutations.
 /// `native` (cpal and USB recordings) gives the mic fields in place of the ones
-/// in state, and the pre-roll in place of `preroll_samples`. `webusb` gives what
-/// only the WebUSB mic has.
+/// in state, and the pre-roll in place of `preroll_samples`. `web` gives what only
+/// the browser and WebUSB mics have.
 fn build_recording_meta(
     state: &AppState,
     sample_rate: u32,
@@ -1350,7 +1350,7 @@ fn build_recording_meta(
     filename: &str,
     preroll_samples: usize,
     native: Option<&NativeRecordingMeta>,
-    webusb: Option<&WebUsbRecordingMeta>,
+    web: Option<&WebRecordingMeta>,
 ) -> RecordingMeta {
     let mic_name = state.mic.device_name().get_untracked();
     let mic_manufacturer = state.mic.manufacturer().get_untracked();
@@ -1413,8 +1413,9 @@ fn build_recording_meta(
         device_make: dev_make,
         device_model: dev_model,
         preroll_secs,
-        mic_highpass_hz: webusb.map(|w| w.highpass_hz),
-        lost_secs: webusb.map(|w| w.lost_frames as f64 / sample_rate as f64),
+        mic_highpass_hz: web.and_then(|w| w.highpass_hz),
+        lost_secs: web.map(|w| w.lost_over_usb as f64 / sample_rate as f64),
+        lost_in_browser_secs: web.and_then(|w| w.lost_in_browser_secs),
     };
     let guano = crate::audio::guano::build_recording_guano(
         sample_rate,
@@ -1767,7 +1768,7 @@ pub(crate) async fn open_recovered(
         saved_path: recording.path.clone(),
         file_size: Some(recording.file_size_bytes),
         native: None,
-        webusb: None,
+        web: None,
     };
     let name = recording.filename.clone();
     let stopped = StoppedRecording::recovered();
@@ -1837,7 +1838,7 @@ async fn finalize_in_memory_recording(
         saved_path,
         file_size,
         native,
-        webusb,
+        web,
     } = params;
 
     let duration_secs = samples.len() as f64 / sample_rate as f64;
@@ -1850,7 +1851,7 @@ async fn finalize_in_memory_recording(
         &recording_name,
         stopped.preroll_samples,
         native.as_ref(),
-        webusb.as_ref(),
+        web.as_ref(),
     );
 
     // Whether the native side already wrote the file to disk (a "To file"

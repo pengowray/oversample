@@ -10,7 +10,7 @@
 //! into chunks of [`CHUNK_SECS`] and put in the web live buffers, which the
 //! live view and recordings read, and while listening each chunk goes through
 //! the live DSP as it does for the native mics (see
-//! `mic_backend::process_webusb_chunk`). An `AudioContext` is used only to play
+//! `mic_backend::process_web_chunk`). An `AudioContext` is used only to play
 //! the result.
 //!
 //! WebUSB exists in Chrome, Edge and other Chromium browsers, on HTTPS and
@@ -22,7 +22,7 @@
 //! `?batmic=off` hides it again (see [`turned_on`]).
 
 use crate::audio::mic_backend::{
-    cleanup_webusb_state, process_webusb_chunk, setup_het_context, store_lost_web_audio,
+    cleanup_webusb_state, process_web_chunk, setup_het_context, store_lost_web_audio,
 };
 use crate::audio::microphone;
 use crate::state::store_fields::*;
@@ -615,7 +615,7 @@ fn receive(state: &AppState, samples: &js_sys::Int16Array, channels: u16, lost_b
     }
     if lost_before > 0 {
         let (before_gap, _) = take_pending();
-        process_webusb_chunk(state, &before_gap, channels);
+        process_web_chunk(state, &before_gap, channels);
         store_lost_web_audio(lost_before, channels);
         tell_lost(state, channels);
     }
@@ -630,7 +630,7 @@ fn receive(state: &AppState, samples: &js_sys::Int16Array, channels: u16, lost_b
             .then(|| std::mem::take(&mut m.pending))
     });
     if let Some(chunk) = chunk {
-        process_webusb_chunk(state, &chunk, channels);
+        process_web_chunk(state, &chunk, channels);
     }
 }
 

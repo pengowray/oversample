@@ -962,7 +962,7 @@ fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) 
                 mic,
                 preroll_frames: rec.preroll_frames,
             }),
-        webusb: None,
+        web: None,
     }
 }
 
@@ -977,7 +977,7 @@ async fn stop_and_save(state: &AppState, backend: MicBackend, mut stopping: Stop
         stopping.live_view.take(),
         stopping.times.take(),
     );
-    let result = backend.stop_recording(state).await;
+    let result = backend.stop_recording(state, stopping.web.take()).await;
     handle_stop_result(result, stopped, state);
 }
 
@@ -988,6 +988,8 @@ struct Stopping {
     live_view: Option<crate::live_state::LiveViewMark>,
     /// The times stored on the entry in its live view's seconds.
     times: Option<crate::live_times::StoppedTimes>,
+    /// The sound of a browser recording.
+    web: Option<mic_backend::StoppedWebSound>,
 }
 
 /// Counts a press of Listen or Record in `MicState::starts_under_way` until it is
@@ -1023,6 +1025,7 @@ fn recording_off(state: &AppState) -> Stopping {
     let times = origin
         .zip(state.live_entry_untracked())
         .map(|(origin, entry)| crate::live_times::StoppedTimes::new(entry, gen, origin));
+    let web = mic_backend::stopped_web_sound();
     let marks = crate::live_state::start_save(state, length);
     crate::live_state::recording_off(state);
     state.mic.samples_recorded().set(0);
@@ -1031,6 +1034,7 @@ fn recording_off(state: &AppState) -> Stopping {
         being_saved: marks.being_saved,
         live_view: marks.live_view,
         times,
+        web,
     }
 }
 
@@ -1043,7 +1047,7 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
             samples,
             interleaved,
             sample_rate,
-            webusb,
+            meta,
         } => {
             finalize_recording(
                 FinalizeParams {
@@ -1055,7 +1059,7 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
                     saved_path: String::new(),
                     file_size: None,
                     native: None,
-                    webusb,
+                    web: Some(meta),
                 },
                 stopped,
                 *state,
