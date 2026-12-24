@@ -28,6 +28,16 @@ test("bat voice: a synthetic recording opens as a file", async ({ page }) => {
     "Approach and feeding buzz",
     "Growls",
   ]);
+  // Under the sequence: what is measured, with the sources in its tooltip.
+  const basis = dialog.locator(".bat-voice-basis");
+  await expect(basis).toHaveText(
+    /^Measured in this species: peak frequency, bandwidth, call length, call shape\. Estimated:/,
+  );
+  await expect(basis).toHaveAttribute("title", /Castro et al\. 2024/);
+  await dialog.locator("#bat-voice-phrase").selectOption("Growls");
+  await expect(basis).toContainText("Same growl for every species");
+  await dialog.locator("#bat-voice-phrase").selectOption("Search flight");
+  await expect(dialog.locator("label[for=bat-voice-flight]")).toHaveText("Movement");
   // The status line shows what will be made.
   await expect(dialog.locator(".bat-voice-plan")).toHaveText("0.41 s recording · 5 calls · 1 m from the microphone");
 

@@ -47,13 +47,17 @@
     font-size: 13px;
     padding: 4px 24px 4px 6px; /* the arrow is drawn over the right end of the text */
 }
-.bat-voice-intro {
-    margin: 0 0 10px;
-}
+/* Under Sequence: what is measured, and the note of a sequence no recording backs. The line is
+   1 or 2 lines long (3 on phones), and keeps room for 2 (3) so the rows below stay put. */
+.bat-voice-basis,
 .bat-voice-note {
     margin: 2px 0 6px;
     font-size: 12px;
     color: #999;
+}
+.bat-voice-basis {
+    min-height: 2lh;
+    cursor: help;
 }
 /* the height of one status line, so the buttons stay put when a render starts */
 .bat-voice-status-line {
@@ -84,6 +88,9 @@
     }
 }
 @media (max-width: 520px) {
+    .bat-voice-basis {
+        min-height: 3lh;
+    }
     .bat-voice-status-line {
         min-height: 40px;
         min-height: 2lh;
