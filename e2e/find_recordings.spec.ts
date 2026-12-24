@@ -4,8 +4,8 @@ import { test, expect, Page, Route } from "@playwright/test";
  * Find recordings dialog against a stubbed `/search/*` server: the Soundscapes and All
  * recordings rows, lists that load their next page as they scroll, sorting by column
  * heading, the two quality orders of the Quality heading, the sample-rate and Source
- * filters, older servers that take neither `sort` nor `min_smp`, or no `sources`, and a
- * server that cannot be reached.
+ * filters, older servers that take neither `sort` nor `min_smp`, or no `sources`, a
+ * server that cannot be reached, and Random species and Random recording.
  */
 
 type Seen = { species: URL[]; recordings: URL[]; facets: URL[] };
@@ -996,17 +996,20 @@ test.describe("Find recordings", () => {
       "Xeno-canto5,000",
       "iNaturalist1,200",
       "RBINS40",
+      "Synths",
     ]);
-    await expect(menu.locator("input:checked")).toHaveCount(4);
+    await expect(menu.locator("input:checked")).toHaveCount(5);
     await menu.locator(".find-source-opt", { hasText: "iNaturalist" }).click();
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sources")).toBe("xc,rbins");
     await expect.poll(() => seen.species.at(-1)?.searchParams.get("sources")).toBe("xc,rbins");
     await expect.poll(() => seen.facets.at(-1)?.searchParams.get("sources")).toBe("xc,rbins");
-    await expect(button).toHaveText(/2 of 3 sources/);
+    await expect(button).toHaveText(/3 of 4 sources/);
     await expect(page.locator(".find-detail-head")).toContainText("from Xeno-canto and RBINS");
-    await expect(menu.locator("input:checked")).toHaveCount(2);
+    await expect(menu.locator("input:checked")).toHaveCount(3);
     await menu.locator(".find-source-opt", { hasText: "RBINS" }).click();
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sources")).toBe("xc");
+    await expect(button).toHaveText(/2 of 4 sources/);
+    await menu.locator(".find-source-opt", { hasText: "Synths" }).click();
     await expect(button).toHaveText(/Xeno-canto/);
     await expect(page.locator(".find-detail-head")).toContainText("from Xeno-canto");
     // A press outside closes the list.
@@ -1026,7 +1029,8 @@ test.describe("Find recordings", () => {
     await expect(page.locator(".find-modal")).toBeVisible();
     await saved.click();
     await expect.poll(() => seen.recordings.at(-1)?.searchParams.get("sources")).toBe("xc");
-    await expect(button).toHaveText(/Xeno-canto/);
+    // Xeno-canto and Synths, which All sources ticked and a saved search does not have.
+    await expect(button).toHaveText(/2 of 4 sources/);
   });
 
   test("a server without the source-grade order gets no sources", async ({ page }) => {
@@ -1454,5 +1458,208 @@ test.describe("Find recordings", () => {
     release();
     await expect(page.locator(".find-modal")).toHaveCount(0, { timeout: 30_000 });
     await expect(page.locator(".file-item", { hasText: "Daubenton's Bat" })).toBeVisible();
+  });
+
+  /** The routes of the random buttons, over `stubSearch`: `species` and `recordings` are
+   *  the server's answers in order (the last one again after that). Returns the requests. */
+  async function stubRandom(page: Page, species: unknown[], recordings: unknown[] = []) {
+    await page.route("**/search/facets**", (route) =>
+      json(route, {
+        groups: [{ grp: "bats", n: 5000, species: SPECIES_TOTAL }],
+        countries: [{ cc: "GB", name: "United Kingdom", n: 5000, species: SPECIES_TOTAL }],
+        sources: [{ source: "xc", n: 5000 }],
+        rates: [{ min_smp: 96000, n: 4000, species: 200 }],
+        supports_random: true,
+        status: { xc: "ready" },
+      }),
+    );
+    const asked: URL[] = [];
+    const next = (list: unknown[]) => (list.length > 1 ? list.shift() : list[0]);
+    await page.route("**/search/random/**", (route) => {
+      const url = new URL(route.request().url());
+      asked.push(url);
+      return json(route, next(url.pathname.endsWith("/species") ? species : recordings));
+    });
+    return asked;
+  }
+
+  const randomSpecies = (page: Page) => page.getByRole("button", { name: "Random species" });
+  const randomRecording = (page: Page) => page.getByRole("button", { name: "Random recording" });
+
+  test("a server without the random routes has no random buttons", async ({ page }) => {
+    await stubSearch(page, { modern: true });
+    await openDialog(page);
+    await expect(page.locator(".find-rec-row")).toHaveCount(50);
+    await expect(page.locator("select.find-rate-select")).toBeVisible();
+    await expect(page.locator(".find-random")).toHaveCount(0);
+  });
+
+  test("Random species opens a species under the filters and clears the search text", async ({
+    page,
+  }) => {
+    const seen = await stubSearch(page, { modern: true });
+    const pick = (i: number) => ({ species: species(i), total: SPECIES_TOTAL });
+    // The third answer is the species shown already.
+    const asked = await stubRandom(page, [pick(3), pick(120), pick(120), pick(7)]);
+    await openDialog(page);
+    await page.locator("select.find-rate-select").selectOption("96000");
+    const box = page.locator(".find-modal input").first();
+    await box.fill("something else");
+    await randomSpecies(page).click();
+    const heading = page.locator(".find-detail-head h3");
+    await expect(heading).toContainText("Test Bat 3");
+    await expect(box).toHaveValue("");
+    expect(asked[0].searchParams.get("min_smp")).toBe("96000");
+    expect(asked[0].searchParams.has("q")).toBe(false);
+    // It is on the first page of the list, so its row is marked, and stays so after the
+    // list without the search text has come.
+    await expect(page.locator(".find-fixed-row")).toHaveCount(2);
+    await expect(page.locator(".find-species-row.selected")).toContainText("Test Bat 3");
+    await expect
+      .poll(() => seen.recordings.at(-1)?.searchParams.get("species"))
+      .toBe("b:Genus3 sp3");
+
+    // Not on a page that is loaded.
+    await randomSpecies(page).click();
+    await expect(heading).toContainText("Test Bat 120");
+    await expect(page.locator(".find-species-row.selected")).toHaveCount(0);
+    await expect(page.locator(".find-rec-row")).toHaveCount(50);
+
+    // The same species again: the server is asked once more.
+    await randomSpecies(page).click();
+    await expect(heading).toContainText("Test Bat 7");
+    expect(asked.length).toBe(4);
+  });
+
+  test("Random species: an answer after another choice is dropped, none and errors are said", async ({
+    page,
+  }) => {
+    await stubSearch(page, { modern: true });
+    await stubRandom(page, [{ species: null, total: 0 }]);
+    await openDialog(page);
+    await randomSpecies(page).click();
+    const error = page.locator(".find-modal .xc-error");
+    await expect(error).toContainText("No species with recordings match the filters above.");
+
+    let release!: () => void;
+    const released = new Promise<void>((r) => (release = r));
+    await page.route("**/search/random/species**", async (route) => {
+      await released;
+      return json(route, { species: species(9), total: 250 });
+    });
+    await randomSpecies(page).click();
+    await expect(error).toHaveCount(0);
+    await expect(randomSpecies(page)).toHaveAttribute("aria-busy", "true");
+    await page.locator(".find-species-row", { hasText: "Test Bat 5" }).first().click();
+    release();
+    await expect(randomSpecies(page)).not.toHaveAttribute("aria-busy", "true");
+    await expect(page.locator(".find-detail-head h3")).toContainText("Test Bat 5");
+
+    await page.route("**/search/random/species**", (route) =>
+      json(route, { error: "The server is busy." }, 500),
+    );
+    await randomSpecies(page).click();
+    await expect(error).toContainText("Could not choose a random species: The server is busy.");
+  });
+
+  test("Random recording lists its pick above the table and plays it", async ({ page }) => {
+    await stubSearch(page, { modern: true });
+    const item = (i: number, smp: number) => ({
+      ...recording(i),
+      id: `inat:${i}/0`,
+      source: "inat",
+      smp,
+      len_s: 2,
+      audio_via: "direct",
+      audio_url: `https://sounds.example/${i}.wav`,
+    });
+    const asked = await stubRandom(
+      page,
+      [],
+      [
+        { item: item(900, 44100), total: 120 },
+        { item: item(900, 44100), total: 120 },
+        { item: item(901, 384000), total: 120 },
+        { item: item(902, 44100), total: 120 },
+      ],
+    );
+    await page.route("https://sounds.example/**", (route) =>
+      serveAudio(
+        route,
+        route.request().url().includes("901") ? burstWav(2, 384000, 40000) : silentWav(20),
+      ),
+    );
+    await openDialog(page);
+    const pick = page.locator(".find-random-pick");
+    const rows = page.locator(".find-rec-row");
+    await expect(rows).toHaveCount(50);
+    await expect(pick).toHaveCount(0);
+
+    // All recordings: the row has its species.
+    await randomRecording(page).click();
+    await expect(pick).toContainText("Random pick");
+    await expect(pick.locator(".find-rec-row")).toContainText("Pond 900");
+    await expect(pick.locator(".find-rec-species")).toHaveText("Daubenton's Bat");
+    await expect(rows).toHaveCount(51);
+    const bar = page.locator(".find-player");
+    await expect(bar).toHaveAttribute("data-engine", "stream");
+    await expect(bar).toHaveAttribute("data-state", "playing");
+    expect(asked[0].searchParams.has("species")).toBe(false);
+
+    // The next press replaces it. The server gave the same one first.
+    await randomRecording(page).click();
+    await expect(pick.locator(".find-rec-row")).toContainText("Pond 901");
+    await expect(rows).toHaveCount(51);
+    expect(asked.length).toBe(3);
+    await expect(bar).toHaveAttribute("data-engine", "download");
+    await expect(bar).toHaveAttribute("data-state", "playing");
+    expect((await findPreview(page)).ctxState).toBe("running");
+
+    // It goes with a filter and with the list.
+    await page.locator("select.find-rate-select").selectOption("96000");
+    await expect(pick).toHaveCount(0);
+    await page.locator(".find-species-row", { hasText: "Test Bat 5" }).first().click();
+    await expect(page.locator(".find-detail-head h3")).toContainText("Test Bat 5");
+    await randomRecording(page).click();
+    await expect(pick.locator(".find-rec-row")).toContainText("Pond 902");
+    await expect(pick.locator(".find-rec-species")).toHaveCount(0);
+    expect(asked.at(-1)!.searchParams.get("species")).toBe("b:Genus5 sp5");
+    expect(asked.at(-1)!.searchParams.get("min_smp")).toBe("96000");
+    await page.locator(".find-fixed-row", { hasText: "Soundscapes" }).click();
+    await expect(page.locator(".find-detail-head h3")).toHaveText("Soundscapes");
+    await expect(pick).toHaveCount(0);
+    await expect(randomRecording(page)).toBeVisible();
+  });
+
+  test("Random recording: a list with none has no button", async ({ page }) => {
+    await stubSearch(page, { modern: true });
+    await stubRandom(page, []);
+    await page.route("**/search/recordings**", (route) =>
+      json(route, { total: 0, total_exact: true, cursor: null, items: [], status: { xc: "ready" } }),
+    );
+    await openDialog(page);
+    await expect(page.locator(".find-empty")).toBeVisible();
+    await expect(randomRecording(page)).toHaveCount(0);
+    await expect(randomSpecies(page)).toBeVisible();
+  });
+
+  test.describe("on a phone", () => {
+    test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
+
+    test("Random species shows the species' pane, from either pane", async ({ page }) => {
+      await stubSearch(page, { modern: true });
+      await stubRandom(page, [
+        { species: species(3), total: 250 },
+        { species: species(4), total: 250 },
+      ]);
+      await openDialog(page);
+      const heading = page.locator(".find-detail-head h3");
+      await randomSpecies(page).tap();
+      await expect(heading).toBeVisible();
+      await expect(heading).toContainText("Test Bat 3");
+      await randomSpecies(page).tap();
+      await expect(heading).toContainText("Test Bat 4");
+      await expect(page.locator(".find-species")).toBeHidden();
+    });
   });
 });

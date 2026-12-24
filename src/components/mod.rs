@@ -9,7 +9,6 @@ pub mod app;
 pub mod axis_drag;
 pub mod bar_pan;
 pub mod bat_book_menu;
-pub mod bat_voice_dialog;
 pub mod bottom_toolbar;
 pub mod channel_delay_row;
 pub mod channel_menu;

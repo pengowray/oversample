@@ -50,8 +50,15 @@ thread_local! {
 }
 
 /// "3s / 12s": the position and the length, as the Length column writes lengths.
-/// "3s" alone while the length is unknown.
+/// "3s" alone while the length is unknown. A sound under 1 s has tenths
+/// ("0.2s / 0.4s"), as most of Batsune's sequences do.
 fn time_text(pos: f64, len: f64) -> String {
+    if len > 0.0 && len < 1.0 {
+        let tenths = |s: f64| crate::format_time::format_duration(s, 1);
+        // Down, so that the position stays under the length until the end.
+        let at = (pos.max(0.0) * 10.0).floor() / 10.0;
+        return format!("{} / {}", tenths(at), tenths(len));
+    }
     let at = crate::format_time::format_duration(pos.max(0.0).floor(), 0);
     if len > 0.0 {
         let total = crate::format_time::format_duration(len.round(), 0);
@@ -362,6 +369,20 @@ fn strip_note(f: Find) -> impl IntoView {
                 </div>
             }
             .into_any(),
+            PreviewStage::Making => view! {
+                <div class="find-player-note">
+                    <span role="status">{MAKING_SOUND}</span>
+                    <div
+                        class="export-progress-bar find-load-bar indeterminate"
+                        role="progressbar"
+                        aria-valuemin="0"
+                        aria-valuemax="100"
+                    >
+                        <div class="export-progress-fill"></div>
+                    </div>
+                </div>
+            }
+            .into_any(),
             PreviewStage::Decoding => view! {
                 <div class="find-player-note"><span role="status">{DECODING}</span></div>
             }
@@ -492,12 +513,13 @@ fn load_status(f: Find) -> impl IntoView {
 
 /// Space plays or stops the preview while the dialog is open, unless a text box, a
 /// menu, a button or a link has the focus: those keep their own use of Space. It
-/// does nothing while the location map is open over the dialog.
+/// does nothing while the location map or a synthesizer's options are open over the
+/// dialog.
 fn on_space(f: Find, ev: &web_sys::KeyboardEvent) {
     if ev.key() != " " || ev.ctrl_key() || ev.alt_key() || ev.meta_key() {
         return;
     }
-    if f.map_open.get_untracked() {
+    if f.map_open.get_untracked() || f.synth_options.with_untracked(Option::is_some) {
         return;
     }
     if let Some(el) = ev
@@ -559,5 +581,6 @@ mod tests {
         assert_eq!(time_text(3.7, 12.0), "3s / 12s");
         assert_eq!(time_text(65.0, 400.0), "1m05s / 6m40s");
         assert_eq!(time_text(2.0, 0.0), "2s");
+        assert_eq!(time_text(0.29, 0.37), "0.2s / 0.4s");
     }
 }

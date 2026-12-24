@@ -155,6 +155,9 @@ pub enum Off {
     ScenesFull,
     /// The bit charts' "Flipped", for a 32-bit float recording.
     FloatFlip,
+    /// An admin's up and down buttons in the Recordings library.
+    HighestVote,
+    LowestVote,
 }
 
 pub const BEING_SAVED: &str = "This recording is still being saved.";
@@ -289,6 +292,15 @@ impl Off {
             ),
             Off::FloatFlip => {
                 "Not needed for 32-bit float, which stores the sign separately.".into()
+            }
+            Off::HighestVote => {
+                format!("+{} is the highest vote.", crate::search_client::MAX_VOTE)
+            }
+            Off::LowestVote => {
+                format!(
+                    "\u{2212}{} is the lowest vote.",
+                    crate::search_client::MAX_VOTE
+                )
             }
         }
     }
@@ -859,7 +871,9 @@ mod tests {
             | Off::FullRange
             | Off::NoiseLeftOut
             | Off::ScenesFull
-            | Off::FloatFlip => {}
+            | Off::FloatFlip
+            | Off::HighestVote
+            | Off::LowestVote => {}
         }
         vec![
             Off::NoRecording,
@@ -925,6 +939,8 @@ mod tests {
             Off::NoiseLeftOut,
             Off::ScenesFull,
             Off::FloatFlip,
+            Off::HighestVote,
+            Off::LowestVote,
         ]
     }
 

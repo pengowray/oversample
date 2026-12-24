@@ -9731,10 +9731,37 @@ button.toolbar-settings-btn {
     gap: 8px;
 }
 
+.find-search-row {
+    display: flex;
+    gap: 8px;
+}
+
 .find-search {
-    width: 100%;
+    flex: 1 1 0;
+    min-width: 0;
     font-size: 14px;
     padding: 7px 10px;
+}
+
+/* Random species (beside the search box) and Random recording (in a list's heading).
+   The spinner has the icon's size, so a busy button keeps its width. */
+.find-random {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-shrink: 0;
+    min-height: 24px;
+}
+
+.find-random .icon {
+    width: 14px;
+    height: 14px;
+}
+
+.find-random .find-spinner {
+    width: 14px;
+    height: 14px;
 }
 
 /* Save search sits beside the menus, which wrap among themselves, so at desktop
@@ -10270,8 +10297,45 @@ button.find-fav-toggle:hover {
 }
 
 .find-detail-head {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 12px;
     padding: 10px 16px 8px;
     border-bottom: 1px solid #333;
+}
+
+.find-detail-head > * {
+    grid-column: 1 / -1;
+}
+
+/* Random recording is at the right of the name, which wraps beside it. The margin keeps
+   the heading's line as high as it is without the button. */
+.find-detail-head > h3 {
+    grid-column: 1;
+}
+
+.find-detail-head > .find-random-rec {
+    grid-column: 2;
+    grid-row: 1;
+    align-self: start;
+    margin: -2px 0;
+}
+
+/* The recording that Random recording chose, above the table: a row like the others,
+   with "Random pick" over it. */
+.find-random-pick {
+    border-bottom: 1px solid #333;
+    background: #232338;
+}
+
+.find-random-head {
+    padding: 6px 16px 0;
+    color: #a0a0a0;
+    font-size: 11px;
+}
+
+.find-random-pick .find-rec-row {
+    border-bottom: none;
 }
 
 .find-detail-head h3 {
@@ -10645,14 +10709,73 @@ button.find-fav-toggle:hover {
     color: #f0a0a0;
 }
 
-/* "Hide from search" shows on the row under the pointer or holding keyboard focus,
-   and on every row where there is no pointer to hover with (touch screens). */
+/* "Hide from search" and the vote are together at the right end of the line. */
+.find-row-admin {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.find-row-admin .find-admin-btn {
+    margin-left: 0;
+}
+
+/* An admin's vote: up, the number, down. The number's width fits "+6" and "−6", so the
+   buttons keep their place when it changes. */
+.find-votes {
+    display: inline-flex;
+    align-items: center;
+}
+
+.find-vote {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 24px;
+    padding: 0;
+    border: none;
+    border-radius: 4px;
+    background: none;
+    color: #a0a0a0;
+    font-size: 14px;
+    cursor: pointer;
+}
+
+.find-vote:hover:not(.disabled) {
+    color: #e8e8e8;
+    background: #3a3a5a;
+}
+
+.find-vote.disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+
+.find-vote-n {
+    min-width: 20px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+}
+
+.find-votes.voted .find-vote-n {
+    color: #e8e8e8;
+    font-weight: 600;
+}
+
+/* "Hide from search" and a vote of 0 show on the row under the pointer or holding
+   keyboard focus, and on every row where there is no pointer to hover with (touch
+   screens). A vote other than 0 always shows. */
 @media (hover: hover) {
-    .find-rec-row .find-admin-hide {
+    .find-rec-row .find-admin-hide,
+    .find-rec-row .find-votes:not(.voted) {
         opacity: 0;
     }
     .find-rec-row:hover .find-admin-hide,
+    .find-rec-row:hover .find-votes,
     .find-rec-row:focus-within .find-admin-hide,
+    .find-rec-row:focus-within .find-votes,
     .find-rec-row .find-admin-hide[aria-busy="true"] {
         opacity: 1;
     }
@@ -10722,6 +10845,7 @@ button.find-fav-toggle:hover {
 /* Admins only: "Show hidden recordings (2)" under a species' heading. */
 .find-show-hidden {
     display: inline-flex;
+    justify-self: start;
     align-items: center;
     gap: 6px;
     min-height: 24px;

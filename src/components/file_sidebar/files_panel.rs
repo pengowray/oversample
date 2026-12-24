@@ -770,14 +770,6 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     <Icon kind=Icon::Search/>
                                     <span>"Recordings library"</span>
                                 </button>
-                                <button
-                                    class="upload-btn add-files-btn"
-                                    title="Make a recording with a computer model of a bat's voice"
-                                    on:click=move |_| state.dialogs.bat_voice_open().set(true)
-                                >
-                                    <Icon kind=Icon::Bat/>
-                                    <span>"Synthetic recording"</span>
-                                </button>
                             </div>
                         </div>
                     }.into_any()

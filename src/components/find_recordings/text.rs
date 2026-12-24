@@ -57,11 +57,23 @@ pub(super) const SHOWN_OF_ABOUT: &str = "{shown} of about {total}";
 pub(super) const LOADING_MORE: &str = "Loading more\u{2026}";
 pub(super) const MORE_FAILED: &str = "Couldn't load more: {reason}";
 pub(super) const TRY_AGAIN: &str = "Try again";
+// The random buttons (`random.rs`).
+pub(super) const RANDOM_SPECIES: &str = "Random species";
+pub(super) const RANDOM_SPECIES_TIP: &str = "Open a random species that matches the filters";
+pub(super) const RANDOM_RECORDING: &str = "Random recording";
+pub(super) const RANDOM_RECORDING_TIP: &str = "Play a random recording from this list";
+/// Over the row of the random recording, above the table.
+pub(super) const RANDOM_PICK: &str = "Random pick";
+pub(super) const RANDOM_NO_SPECIES: &str = "No species with recordings match the filters above.";
+pub(super) const RANDOM_SPECIES_FAILED: &str = "Could not choose a random species: {reason}";
+pub(super) const RANDOM_RECORDING_FAILED: &str = "Could not choose a random recording: {reason}";
 pub(super) const RATE_LABEL: &str = "Sample rate";
 pub(super) const RATE_ANY: &str = "Any";
 /// The Source filter: its label, and its value (and first entry) with every source.
 pub(super) const SOURCE_LABEL: &str = "Source";
 pub(super) const ALL_SOURCES: &str = "All sources";
+/// The Source filter's entry for the synthesizers (`synth.rs`), after the sources.
+pub(super) const SYNTHS: &str = "Synths";
 
 /// The Source filter's value with some of the sources listed chosen: "2 of 5 sources".
 pub(super) fn sources_chosen(n: usize, of: usize) -> String {
@@ -118,13 +130,37 @@ pub(super) const MODE_TE_TIP: &str = "8 times slower, so every frequency is divi
 /// follows), then while it is decoded.
 pub(super) const DOWNLOADING_WHOLE: &str = "Downloading whole file";
 pub(super) const DECODING: &str = "Decoding";
+/// While a synthesizer makes the sound of a preview.
+pub(super) const MAKING_SOUND: &str = "Making the sound";
 /// In the strip's place for a recording too large to download for a preview.
 pub(super) const TOO_LONG: &str = "Too long to preview. Load opens the whole recording.";
 /// The status line above the footer while a recording loads, then the amount after it.
 pub(super) const STATUS_DOWNLOADING: &str = "Downloading recording: {name}";
+pub(super) const STATUS_MAKING: &str = "Making the sound: {name}\u{2026}";
 pub(super) const STATUS_OPENING: &str = "Opening recording: {name}\u{2026}";
 /// A pasted Wikimedia Commons or A2O link, whose loading reports no stages.
 pub(super) const STATUS_LINK: &str = "Loading {kind}\u{2026}";
+pub(super) const SYNTH_FAILED: &str = "Could not make the sound: {name} ({reason})";
+
+/// A synthesizer's line under a species' heading, its tooltip, and its Options dialog.
+pub(super) const SYNTH_NAME: &str = "Synth: {synth}";
+pub(super) const SYNTH_LINES_LABEL: &str = "Synths";
+pub(super) const BATSUNE_NOTE: &str = "Physical model of the bat\u{2019}s voice";
+pub(super) const DREAM_NOTE: &str = "Made from what BirdNET listens for \u{00B7} {match}";
+pub(super) const DREAM_MATCH: &str = "{percent}% match";
+/// Below 50%.
+pub(super) const DREAM_WEAK_MATCH: &str = "weak match ({percent}%)";
+pub(super) const DREAM_MATCH_TIP: &str =
+    "BirdNET+ V3.0\u{2019}s confidence that this sound is the species: {percent}%";
+/// "Type" in the Info panel of a synthesizer's sound.
+pub(super) const SYNTHETIC: &str = "Synthetic sound, not a recording";
+pub(super) const OPTIONS: &str = "Options";
+pub(super) const OPTIONS_LABEL: &str = "{synth} options";
+pub(super) const OPTIONS_LOADING: &str = "Loading options\u{2026}";
+pub(super) const OPTIONS_FAILED: &str = "Could not load the options.";
+pub(super) const OPTIONS_OPENING: &str = "Opening {name}\u{2026}";
+pub(super) const OPTIONS_OPEN_FAILED: &str = "Could not open {name} ({reason})";
+
 pub(super) const AMOUNT_OF: &str = "({received} of {total})";
 pub(super) const AMOUNT_SO_FAR: &str = "({received} so far)";
 pub(super) const LOAD: &str = "Load";
@@ -210,6 +246,13 @@ pub(super) const UNDO: &str = "Undo";
 pub(super) const REMOVE_FAILED: &str = "Could not remove from list: {reason}";
 /// Undo after Remove from list failed.
 pub(super) const RESTORE_FAILED: &str = "Could not put back on list: {reason}";
+/// The vote on a row (`votes.rs`): its two buttons, the number between them, and the
+/// name of the three for screen readers.
+pub(super) const VOTE_UP: &str = "Move up in search";
+pub(super) const VOTE_DOWN: &str = "Move down in search";
+pub(super) const VOTE_TIP: &str = "Admin vote. Used in the order of adjusted grades.";
+pub(super) const VOTE_LABEL: &str = "Admin vote";
+pub(super) const VOTE_FAILED: &str = "Could not save the vote: {reason}";
 /// The {reason} of the errors above.
 pub(super) const ADMIN_SIGNED_OUT: &str = "not signed in to Google";
 pub(super) const ADMIN_NOT_ADMIN: &str = "this Google account is not a site admin";
@@ -874,10 +917,19 @@ pub(super) fn one_line_name(common: Option<&str>, sci: &str, kind: Option<&str>)
 /// A result row's name in messages: "XC928094, Common Pipistrelle".
 pub(super) fn row_name(item: &RecordingItem) -> String {
     let species = one_line_name(item.common_name(), &item.scientific(), item.kind.as_deref());
+    if item.is_synth() {
+        return synth_title(search::source_label(&item.source), &species);
+    }
     match item.xc_number() {
         Some(n) => format!("XC{n}, {species}"),
         None => species,
     }
+}
+
+/// "Batsune: Common Pipistrelle": a synthesizer's sound of a species, in the player
+/// bar and as the title of the Options dialog.
+pub(super) fn synth_title(synth: &str, species: &str) -> String {
+    format!("{synth}: {species}")
 }
 
 /// A result row's second line: the recordist and the licence label, the
@@ -899,6 +951,17 @@ pub(super) fn quality_label(q: &str) -> String {
         "research" => "Research grade".into(),
         "needs_id" => "Needs ID".into(),
         other => other.to_string(),
+    }
+}
+
+/// "+2", "0" or "−2".
+pub(super) fn vote_text(vote: i8) -> String {
+    if vote < 0 {
+        format!("\u{2212}{}", vote.unsigned_abs())
+    } else if vote > 0 {
+        format!("+{vote}")
+    } else {
+        "0".to_string()
     }
 }
 
@@ -980,6 +1043,7 @@ pub(super) fn amount_text(p: Progress) -> Option<String> {
 pub(super) fn status_head(s: &LoadStatus) -> String {
     match &s.stage {
         LoadStage::Downloading(_) => fill(STATUS_DOWNLOADING, &[("name", &s.name)]),
+        LoadStage::Making => fill(STATUS_MAKING, &[("name", &s.name)]),
         LoadStage::Opening => fill(STATUS_OPENING, &[("name", &s.name)]),
         LoadStage::Link => fill(STATUS_LINK, &[("kind", &s.name)]),
     }
@@ -994,12 +1058,12 @@ pub(super) fn status_amount(s: &LoadStatus) -> Option<String> {
 }
 
 /// The loading row's Load button: "42%", "Opening", or None for a spinner (a download
-/// of unknown size).
+/// of unknown size, or a synthesizer making the sound).
 pub(super) fn load_button_text(s: &LoadStatus) -> Option<String> {
     match s.stage {
         LoadStage::Downloading(p) => p.percent().map(|n| format!("{n}%")),
         LoadStage::Opening => Some(LOAD_OPENING.to_string()),
-        LoadStage::Link => None,
+        LoadStage::Making | LoadStage::Link => None,
     }
 }
 

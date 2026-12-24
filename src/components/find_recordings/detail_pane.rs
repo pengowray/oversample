@@ -10,7 +10,10 @@ use crate::source_site::SourceSite;
 
 use super::admin;
 use super::list_end;
+use super::load::load_button;
 use super::model::{Availability, Find, ListState, NearMode, Selected, SOUNDSCAPES_KEY};
+use super::random::random_recording_button;
+use super::synth::synth_lines;
 use super::text::*;
 
 pub(super) fn detail_pane(find: Find) -> impl IntoView {
@@ -27,8 +30,6 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
         recs_exact,
         recs_truncated,
         no_rate,
-        loading,
-        load_status,
         filter,
         supports_sort,
         supports_sources,
@@ -252,12 +253,10 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             let id = id.clone();
             Memo::new(move |_| greyed || list_state.is_some_and(|s| s.with(|s| s.is_removed(&id))))
         };
-        let id_for_btn = id.clone();
         let admin_action = match &listed {
             Some((list, h)) => admin::list_row_end(find, *list, h).into_any(),
-            None => admin::hide_action(find, id.clone()).into_any(),
+            None => admin::row_actions(find, id.clone()).into_any(),
         };
-        let for_click = item.clone();
         let place = {
             let mut parts = Vec::new();
             if !item.country.is_empty() {
@@ -339,12 +338,9 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
             }
             .into_any(),
         });
-        let grp = match selected.get_untracked() {
-            Selected::Species(hit) => Some(hit.grp),
-            _ => filter.with_untracked(|f| f.group.clone()),
-        };
+        let grp = find.listed_group();
         let preview_btn = find.preview_button(&item, grp.as_deref());
-        let busy = Memo::new(move |_| loading.with(|l| l.as_deref() == Some(id.as_str())));
+        let load = load_button(find, item.clone());
         view! {
             <div class="find-rec-row" class:with-species=show_species class:named=named class:with-dist=dist_on class:find-rec-off=move || off.get()>
                 {species_cell}
@@ -369,26 +365,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 <a class="find-rec-source" href=item.page_url.clone() title=source_tip target="_blank" rel="noopener">{source}</a>
                 <span class="find-rec-actions">
                     {preview_btn}
-                    <button
-                        class="xc-btn xc-btn-small find-rec-load"
-                        class:busy=move || busy.get()
-                        disabled=move || loading.get().is_some()
-                        aria-busy=move || busy.get().then_some("true")
-                        title=move || busy.get().then(|| load_status.with(|s| s.as_ref().map(status_head))).flatten()
-                        on:click=move |_| find.start_load(id_for_btn.clone(), for_click.clone())
-                    >
-                        // Only the loading row reads the status, so a download's progress
-                        // redraws one button.
-                        {move || {
-                            if !busy.get() {
-                                return LOAD.into_any();
-                            }
-                            match load_status.with(|s| s.as_ref().and_then(load_button_text)) {
-                                Some(text) => text.into_any(),
-                                None => view! { <span class="find-spinner" aria-hidden="true"></span> }.into_any(),
-                            }
-                        }}
-                    </button>
+                    {load}
                 </span>
                 <span class="find-rec-detail">
                     {method}
@@ -397,6 +374,20 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                     {admin_action}
                 </span>
             </div>
+        }
+    };
+
+    // Random recording's pick, above the table.
+    let random_pick = move |show_species: bool| {
+        move || {
+            find.random_rec.get().map(|item| {
+                view! {
+                    <div class="find-random-pick" role="group" aria-label=RANDOM_PICK>
+                        <p class="find-random-head">{RANDOM_PICK}</p>
+                        {rec_row(item, show_species, None, false)}
+                    </div>
+                }
+            })
         }
     };
 
@@ -634,11 +625,13 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 {back}
                 <div class="find-detail-head">
                     <h3>{SOUNDSCAPES}</h3>
+                    {random_recording_button(find, true)}
                     <p class="find-detail-sub">{SOUNDSCAPES_NOTE}</p>
                     <p class="find-detail-sub">{count_line}</p>
                     {no_rate_note}
                     {show_hidden_box}
                 </div>
+                {random_pick(false)}
                 {empty_text(NO_SOUNDSCAPES)}
                 {move || (recs.total.get() > 0 || hidden_rows_on()).then(|| recordings_table(false))}
                 {loading_line}
@@ -653,9 +646,11 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                 {back}
                 <div class="find-detail-head">
                     <h3>{ALL_RECORDINGS}</h3>
+                    {random_recording_button(find, true)}
                     <p class="find-detail-sub">{count_line}</p>
                     {no_rate_note}
                 </div>
+                {random_pick(true)}
                 {move || (recs_loaded.get() && recs.total.get() == 0).then(filtered_empty)}
                 // No column headings under "No recordings match", as in a
                 // species' list.
@@ -711,6 +706,7 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                     {back}
                     <div class="find-detail-head">
                         <h3>{title}{super::saved_view::species_star(find, hit.clone())}</h3>
+                        {random_recording_button(find, hit.n > 0)}
                         {kind.map(|k| view! { <p class="find-detail-kind">{k}</p> })}
                         <p class="find-detail-sub">
                             {move || count_line().filter(|_| recs.total.get() > 0).map(|c| format!("{c} \u{00B7} "))}
@@ -721,6 +717,8 @@ pub(super) fn detail_pane(find: Find) -> impl IntoView {
                         {no_rate_note}
                         {show_hidden_box}
                     </div>
+                    {synth_lines(find, hit)}
+                    {random_pick(false)}
                     {empty_text(NO_RECORDINGS_SPECIES)}
                     {move || (recs.total.get() > 0 || hidden_rows_on()).then(|| recordings_table(false))}
                     {loading_line}

@@ -427,7 +427,6 @@ pub fn listings() -> Vec<Listing> {
             xc_browser_open => OPEN,
             wiki_browser_open => OPEN,
             find_recordings_open => OPEN,
-            bat_voice_open => OPEN,
             surface_3d => OPEN,
             hfr_tour_step => OPEN,
             hfr_nudge => OPEN,

@@ -152,6 +152,9 @@ pub mod keys {
     pub const FIND_PREVIEW_MODE: &str = "oversample_find_preview_mode";
     /// Find recordings' Favourite species section is folded ("true"), or open.
     pub const FIND_FAV_FOLDED: &str = "oversample_find_fav_folded";
+    /// Find recordings lists the synthesizers under a species ("true", the default, or
+    /// "false"): Synths in its Source filter.
+    pub const FIND_SYNTHS: &str = "oversample_find_synths";
     /// Site admins: show Find recordings' admin rows, buttons and quality tags
     /// ("true", the default, or "false").
     pub const FIND_ADMIN_TOOLS: &str = "oversample_find_admin_tools";

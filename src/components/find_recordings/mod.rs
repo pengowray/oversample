@@ -25,7 +25,10 @@
 //!   in a mode (1:1, pitch shift, time expansion).
 //! - `player.rs`: the player bar at the bottom, for the preview and for Load's
 //!   progress.
+//! - `random.rs`: Random species and Random recording.
 //! - `load.rs`: Load, for result rows and pasted links.
+//! - `synth.rs`: the synthesizers of a species, listed above its recordings;
+//!   `synth_options.rs`: the dialog with a synthesizer's own page.
 //! - `obs_link.rs`: pasted iNaturalist, observation.org and GBIF links, whose
 //!   recordings the right pane lists.
 //! - `favourites.rs`: favourite species and countries and saved searches, kept in
@@ -43,9 +46,13 @@ mod obs_link;
 mod player;
 mod preview;
 mod preview_download;
+mod random;
 mod saved_view;
 mod species_pane;
+mod synth;
+mod synth_options;
 mod text;
+mod votes;
 /// The "Try again in ..." sentence, for the Xeno-canto browser's errors too.
 pub(crate) use text::retry_text;
 
@@ -139,7 +146,8 @@ impl Find {
         let my = recs.gen.get_value();
         recs.loading_more.set(true);
         spawn_local(async move {
-            let result = search::recordings(key.as_deref(), &f, sort, Some(&cursor), false).await;
+            let fresh = self.fresh_recs();
+            let result = search::recordings(key.as_deref(), &f, sort, Some(&cursor), fresh).await;
             if !recs.is_current(my) {
                 return;
             }
@@ -155,6 +163,12 @@ impl Find {
             }
             recs.loading_more.try_set(false);
         });
+    }
+
+    /// Whether the recordings are asked for past the browser's HTTP cache, which keeps an
+    /// answer for 10 minutes: for an admin, whose votes and hides change the lists.
+    fn fresh_recs(self) -> bool {
+        self.admin_tools.try_get_untracked() == Some(true)
     }
 
     // The next page loads when a pane is scrolled near its end.
@@ -293,12 +307,24 @@ pub fn FindRecordings() -> impl IntoView {
         recs_truncated: RwSignal::new(false),
         no_rate: RwSignal::new(BTreeMap::new()),
         facets,
+        supports_random: Memo::new(move |_| {
+            facets.with(|f| f.as_ref().is_some_and(|f| f.supports_random))
+        }),
+        random_busy: RwSignal::new(None),
+        random_gen: StoredValue::new(0),
+        random_rec: RwSignal::new(None),
         where_countries: RwSignal::new(None),
         loading: RwSignal::new(None),
         load_status: RwSignal::new(None),
         preview: RwSignal::new(None::<Preview>),
         preview_stage: RwSignal::new(None),
         preview_image: RwSignal::new(None),
+        synths_on: RwSignal::new(crate::settings::get_bool(
+            crate::settings::keys::FIND_SYNTHS,
+            true,
+        )),
+        dream_names: RwSignal::new(None),
+        synth_options: RwSignal::new(None),
         saved: RwSignal::new(favourites::load()),
         fav_counts: RwSignal::new(FavCounts::Waiting),
         fav_folded: RwSignal::new(saved_view::fav_folded_stored()),
@@ -312,6 +338,7 @@ pub fn FindRecordings() -> impl IntoView {
         show_hidden: RwSignal::new(false),
         recs_reload: RwSignal::new(0),
         quality_rev: RwSignal::new(0),
+        votes_rev: RwSignal::new(0),
         species_el: NodeRef::<html::Div>::new(),
         detail_el: NodeRef::<html::Div>::new(),
         scope_cc,
@@ -329,6 +356,9 @@ pub fn FindRecordings() -> impl IntoView {
     }
     f.watch_admin();
     f.watch_quality();
+    f.watch_votes();
+    f.watch_random();
+    f.watch_dream_names();
     let Find {
         show_detail,
         availability,
@@ -623,7 +653,8 @@ pub fn FindRecordings() -> impl IntoView {
             }
         }
         spawn_local(async move {
-            let result = search::recordings(key.as_deref(), &flt, sort, None, reload).await;
+            let fresh = reload || f.fresh_recs();
+            let result = search::recordings(key.as_deref(), &flt, sort, None, fresh).await;
             if !recs.is_current(my) {
                 return;
             }
@@ -671,21 +702,24 @@ pub fn FindRecordings() -> impl IntoView {
         <Modal title=TITLE on_close=move |_| f.close() class="find-modal">
 
                 <div class="find-controls">
-                    <input
-                        class="xc-input find-search"
-                        r#type="search"
-                        placeholder=if narrow_screen() { SEARCH_PLACEHOLDER_SHORT } else { SEARCH_PLACEHOLDER }
-                        title=SEARCH_TIP
-                        prop:value=move || query.get()
-                        on:input=move |ev| query.set(event_target_value(&ev))
-                        on:keydown=move |ev: web_sys::KeyboardEvent| {
-                            if ev.key() == "Enter" {
-                                if let Some(l) = detect_link(&query.get_untracked()) {
-                                    f.load_link(l);
+                    <div class="find-search-row">
+                        <input
+                            class="xc-input find-search"
+                            r#type="search"
+                            placeholder=if narrow_screen() { SEARCH_PLACEHOLDER_SHORT } else { SEARCH_PLACEHOLDER }
+                            title=SEARCH_TIP
+                            prop:value=move || query.get()
+                            on:input=move |ev| query.set(event_target_value(&ev))
+                            on:keydown=move |ev: web_sys::KeyboardEvent| {
+                                if ev.key() == "Enter" {
+                                    if let Some(l) = detect_link(&query.get_untracked()) {
+                                        f.load_link(l);
+                                    }
                                 }
                             }
-                        }
-                    />
+                        />
+                        {random::random_species_button(f)}
+                    </div>
                     {filters::filters(f)}
                 </div>
 
@@ -706,6 +740,7 @@ pub fn FindRecordings() -> impl IntoView {
                 </div>
 
                 {player::player_bar(f)}
+                {move || f.synth_options.get().map(|line| synth_options::synth_options(f, line))}
                 // The unavailable notice shows the same two buttons, so the footer hides then.
                 {move || (availability.get() != Availability::Unavailable).then(|| view! {
                     <div class="find-footer">

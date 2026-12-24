@@ -3151,8 +3151,6 @@ pub struct DialogsState {
     pub wiki_browser_open: bool,
     /// The "Find recordings" dialog (combined species search).
     pub find_recordings_open: bool,
-    /// "New synthetic recording" (`components/bat_voice_dialog.rs`) is open.
-    pub bat_voice_open: bool,
     /// Region shown in the 3D spectrogram dialog; `None` when it is closed.
     pub surface_3d: Option<Selection>,
     /// The HFR tutorial step on screen; `None` when the tutorial is closed.
@@ -3860,7 +3858,6 @@ impl AppState {
                 xc_browser_open: false,
                 wiki_browser_open: false,
                 find_recordings_open: false,
-                bat_voice_open: false,
                 surface_3d: None,
                 hfr_tour_step: None,
                 hfr_nudge: false,

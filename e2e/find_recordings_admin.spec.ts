@@ -6,7 +6,7 @@ import { closeSettings, openSettings as openSettingsWindow } from "./settings";
  * Find recordings, signed in as a site admin (the admin routes are stubbed): the
  * Likely talking and Silent or faint lists, Hide from search and Remove from list on their rows,
  * a server older than the lists or than Remove from list, a species' hidden
- * recordings listed under it, and the measured quality tag on each row.
+ * recordings listed under it, the measured quality tag on each row, and the votes.
  */
 
 function json(route: Route, body: unknown, status = 200) {
@@ -303,6 +303,160 @@ test("no quality request for a signed-out user", async ({ page }) => {
   expect(asked.filter((p) => p.endsWith("/admin/quality"))).toEqual([]);
 });
 
+/** Votes: `/search/admin/votes` answers `start`, and `/search/admin/vote` saves what it
+ *  gets, or fails while `fail` is set. Returns the votes sent. */
+async function stubVotes(page: Page, start: Record<string, number>, opts: { fail?: boolean } = {}) {
+  const sent: { id: string; vote: number }[] = [];
+  await page.route("**/search/admin/vote**", (route) => {
+    const req = route.request();
+    if (new URL(req.url()).pathname.endsWith("/votes"))
+      return json(route, { items: Object.entries(start).map(([id, vote]) => ({ id, vote })) });
+    const body = JSON.parse(req.postData()!);
+    sent.push(body);
+    if (opts.fail) return json(route, { error: "database locked" }, 500);
+    return json(route, { ok: true, vote: body.vote });
+  });
+  return sent;
+}
+
+const up = (row: ReturnType<Page["locator"]>) => row.getByRole("button", { name: "Move up in search" });
+const down = (row: ReturnType<Page["locator"]>) => row.getByRole("button", { name: "Move down in search" });
+
+/** Opens Common Blackbird with votes; `setup` must come before `stubVotes`' routes, so
+ *  the page is loaded again. */
+async function votedRows(page: Page, start: Record<string, number>, opts: { fail?: boolean } = {}) {
+  await setup(page, true);
+  const sent = await stubVotes(page, start, opts);
+  await page.reload();
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
+  await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
+  const rows = page.locator(".find-rec-row");
+  await expect(rows).toHaveCount(2);
+  return { rows, sent };
+}
+
+test("votes: the number changes at the press, and the row keeps its place", async ({ page }) => {
+  const { rows, sent } = await votedRows(page, { "xc:200011": -2 });
+  const [first, second] = [rows.nth(0), rows.nth(1)];
+  const vote = (row: typeof first) => row.locator(".find-vote-n");
+  await expect(vote(first)).toHaveText("0");
+  await expect(vote(second)).toHaveText("\u22122");
+
+  // A vote always shows; 0 shows on the row under the pointer, with no change in height.
+  await page.mouse.move(1, 1);
+  await expect(first.locator(".find-votes")).toHaveCSS("opacity", "0");
+  await expect(second.locator(".find-votes")).toHaveCSS("opacity", "1");
+  const height = (await first.boundingBox())!.height;
+  await first.hover();
+  await expect(first.locator(".find-votes")).toHaveCSS("opacity", "1");
+  expect((await first.boundingBox())!.height).toBe(height);
+  for (const b of [up(first), down(first)]) {
+    const box = (await b.boundingBox())!;
+    expect(Math.min(box.width, box.height)).toBeGreaterThanOrEqual(24);
+  }
+
+  const lists: string[] = [];
+  page.on("request", (r) => r.url().includes("/search/recordings") && lists.push(r.url()));
+  await up(first).click();
+  await expect(vote(first)).toHaveText("+1");
+  await expect.poll(() => sent).toEqual([{ id: "xc:200010", vote: 1 }]);
+  await down(second).click();
+  await expect(vote(second)).toHaveText("\u22123");
+  await expect.poll(() => sent.at(-1)).toEqual({ id: "xc:200011", vote: -3 });
+  await expect(first).toContainText("Riverside");
+  await expect(second).toContainText("Garden");
+  expect(lists).toEqual([]);
+
+  // The next list skips the browser's cache.
+  // (The headers of a request that a test answers do not say so.)
+  await page.evaluate(() => {
+    const w = window as unknown as { listCache: (string | undefined)[] };
+    w.listCache = [];
+    const real = window.fetch;
+    window.fetch = (url, init) => {
+      if (String(url).includes("/search/recordings")) w.listCache.push(init?.cache);
+      return real(url, init);
+    };
+  });
+  await listRow(page, "All recordings").click();
+  await expect
+    .poll(() => page.evaluate(() => (window as unknown as { listCache: unknown[] }).listCache))
+    .toEqual(["reload"]);
+});
+
+test("votes: quick presses end at the limit, where the button is off", async ({ page }) => {
+  const { rows, sent } = await votedRows(page, { "xc:200010": 3 });
+  const row = rows.nth(0);
+  await row.hover();
+  await up(row).click();
+  await up(row).click();
+  await up(row).click();
+  await expect(row.locator(".find-vote-n")).toHaveText("+6");
+  await expect(up(row)).toHaveAttribute("aria-disabled", "true");
+  await expect(up(row)).toHaveAttribute("title", /\+6 is the highest vote\./);
+  await expect.poll(() => sent.at(-1)).toEqual({ id: "xc:200010", vote: 6 });
+  const n = sent.length;
+  await up(row).click({ force: true });
+  await expect(row.locator(".find-vote-n")).toHaveText("+6");
+  expect(sent.length).toBe(n);
+  await expect(down(row)).not.toHaveAttribute("aria-disabled", "true");
+});
+
+test("votes: a failed one goes back, and the row says why", async ({ page }) => {
+  const opts = { fail: true };
+  const { rows } = await votedRows(page, { "xc:200010": 2 }, opts);
+  const row = rows.nth(0);
+  await up(row).click();
+  await expect(row.locator(".find-more-error")).toHaveText("Could not save the vote: database locked");
+  await expect(row.locator(".find-vote-n")).toHaveText("+2");
+  opts.fail = false;
+  await up(row).click();
+  await expect(row.locator(".find-more-error")).toHaveCount(0);
+  await expect(row.locator(".find-vote-n")).toHaveText("+3");
+});
+
+test("votes: none on the admin lists, or from a server without votes", async ({ page }) => {
+  const { rows } = await votedRows(page, { "xc:200000": 2 });
+  await expect(page.locator(".find-votes")).toHaveCount(2);
+  await listRow(page, "Likely talking").click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toContainText("Talking for");
+  await expect(page.locator(".find-votes")).toHaveCount(0);
+
+  await page.route("**/search/admin/votes", (route) => route.fulfill({ status: 404, body: "" }));
+  await page.reload();
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
+  await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
+  await expect(rows).toHaveCount(2);
+  await rows.nth(0).hover();
+  await expect(button(rows.nth(0), "Hide from search")).toBeVisible();
+  await expect(page.locator(".find-votes")).toHaveCount(0);
+  await expect(page.locator(".find-modal")).not.toContainText("Could not");
+});
+
+test("a random pick can be voted on and hidden", async ({ page }) => {
+  await setup(page, true);
+  const sent = await stubVotes(page, { "xc:200000": 1 });
+  await page.route("**/search/facets**", (route) =>
+    json(route, { groups: [], countries: [], sources: [{ source: "xc", n: 10 }], rates: [], supports_random: true, status: { xc: "ready" } }),
+  );
+  await page.route("**/search/random/recording**", (route) =>
+    json(route, { item: rec(0, { place: "Far page" }), total: 40 }),
+  );
+  await page.reload();
+  await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
+  await page.getByRole("button", { name: "Random recording" }).click();
+  const pick = page.locator(".find-random-pick .find-rec-row");
+  await expect(pick).toContainText("Far page");
+  await expect(pick.locator(".find-vote-n")).toHaveText("+1");
+  await up(pick).click();
+  await expect(pick.locator(".find-vote-n")).toHaveText("+2");
+  await expect.poll(() => sent).toEqual([{ id: "xc:200000", vote: 2 }]);
+  await button(pick, "Hide from search").click();
+  await expect(page.locator(".find-random-pick")).toHaveCount(0);
+  await expect(count(page, "Hidden recordings")).toHaveText("3");
+});
+
 test.describe("the Admin tools setting", () => {
   const adminTools = (page: Page) => page.getByLabel("Admin tools", { exact: true });
 
@@ -341,7 +495,7 @@ test.describe("the Admin tools setting", () => {
     for (const name of ["Hidden recordings", "Likely talking", "Silent or faint"]) await expect(listRow(page, name)).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Hide from search" })).toHaveCount(0);
     await expect(page.locator(".find-show-hidden")).toHaveCount(0);
-    await expect(page.locator(".find-quality, .find-quality-short, .find-admin-btn, .find-admin-end")).toHaveCount(0);
+    await expect(page.locator(".find-quality, .find-quality-short, .find-admin-btn, .find-admin-end, .find-votes")).toHaveCount(0);
     expect(adminAsked.length).toBeGreaterThan(0);
     expect(adminAsked.filter((p) => !p.endsWith("/admin/me"))).toEqual([]);
 
