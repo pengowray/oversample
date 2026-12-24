@@ -863,6 +863,7 @@ async fn range_task(
                     refining: None,
                     naming_boxes: false,
                     finding_boxes: false,
+                    of_part: true,
                 })
             };
             progress(0.0);
@@ -929,6 +930,7 @@ async fn run_task(
             refining,
             naming_boxes,
             finding_boxes,
+            of_part: false,
         })
     };
     // Bird boxes are named first: Just-Bird finds them if the file does not

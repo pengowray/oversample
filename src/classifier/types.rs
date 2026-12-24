@@ -51,6 +51,9 @@ pub enum RunStatus {
         /// Analyse with BirdNET+ V3.0 that names them. `fraction` is its
         /// share done.
         finding_boxes: bool,
+        /// It scores a part of the recording
+        /// (`crate::classifier::analyse_range`), and `fraction` is of that.
+        of_part: bool,
     },
     /// BirdBox's Just-Bird finding bird boxes on its own, without BirdNET+
     /// V3.0's scores (`crate::classifier::find_boxes`). `fraction` is the

@@ -14130,6 +14130,15 @@ body.hfr-nudge-on .hfr-switch {
     margin: 0 0 2px;
     min-height: 28px;
 }
+/* "Analyse whole file" and "Analyse this part" side by side. */
+.cd-analyse {
+    display: flex;
+    gap: 6px;
+}
+.cd-analyse > * {
+    flex: 1 1 0;
+    min-width: 0;
+}
 /* After a run, Analyse is no longer the main action: the outlined style. */
 .psd-btn.cd-again-btn {
     width: 100%;

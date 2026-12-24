@@ -299,6 +299,39 @@ test("a part of the recording is analysed on the whole one's grid", async ({ pag
   await expectScored(page, asked, 12);
 });
 
+test("Analyse this part scores the part chosen in the bar", async ({ page }) => {
+  test.setTimeout(90_000);
+  const asked = await open(page, V3, { step: "1" });
+  // With some results, Analyse does not start by itself. Windows from 10, 11 and 12 s.
+  await analyseRange(page, "birdnet-v3@1", 12.5, 13);
+  await openTab(page, "Call detection");
+  const part = page.getByRole("button", { name: "Analyse this part" });
+  const whole = page.locator(".cd-analyse button").first();
+  await expect(whole).toHaveText("Analyse again");
+  await expect(part).toHaveCount(0);
+  await expect(page.locator(".right-sidebar")).toContainText("of the 13 s recording.");
+  await expectScored(page, asked, 3);
+
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "In view" }).last().click();
+  await expect(page.locator(".part-name")).toHaveText("In view");
+  const { partStart, partEnd } = (await snap(page)) as Snap & { partStart: number; partEnd: number };
+  expect(partEnd).toBeLessThan(9);
+  await expect(whole).toHaveText("Analyse whole file");
+  await part.click();
+  // Windows of 3 s, one each second.
+  const inPart = Array.from({ length: 12 }, (_, i) => i).filter((t) => t < partEnd && t + 3 > partStart).length;
+  await expectScored(page, asked, 3 + inPart);
+  await runDone(page);
+  expect(await run(page)).toMatchObject({ windows: 3 + inPart, wholeFile: false });
+
+  await whole.click();
+  await expectScored(page, asked, 12);
+  await expect.poll(async () => (await run(page))!.wholeFile).toBe(true);
+  await expect(part).toHaveCount(0);
+  await expect(whole).toHaveText("Analyse again");
+});
+
 test("results from before a time expansion correction are dropped", async ({ page }) => {
   test.setTimeout(90_000);
   const asked = await open(page, V3);

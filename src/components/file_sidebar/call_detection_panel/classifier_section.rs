@@ -26,7 +26,7 @@ use super::annotate::annotate_body;
 use super::bird_boxes;
 use super::every_window::window_table;
 use super::in_recording::in_recording_section;
-use super::listed::{keep_note, listed};
+use super::listed::{keep_note, listed, Listed};
 use super::live_view::LiveView;
 use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, settings_button, Fold};
@@ -162,15 +162,29 @@ pub(super) fn starts_soon(state: AppState, key: classifier::RunKey) -> bool {
 
 /// Download what `choice` still needs (a region's classifier is about 0.1 MB,
 /// all 11 are 1.1 MB),
-/// then analyse the current file with `step_secs` between window starts. If
-/// other channels are chosen during the download, nothing is analysed.
-fn analyse(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
+/// then analyse the current file, or only `part` of it (from and to, in
+/// seconds), with `step_secs` between window starts. If other channels are
+/// chosen during the download, nothing is analysed.
+fn analyse(
+    state: AppState,
+    file_id: u64,
+    choice: ModelChoice,
+    step_secs: f64,
+    part: Option<(f64, f64)>,
+) {
+    let run = move || match part {
+        None => classifier::run(state, file_id, choice, step_secs),
+        Some((from, to)) => {
+            let channels = measured_untracked(state, file_id);
+            classifier::analyse_range(state, channels, choice, from, to, step_secs);
+        }
+    };
     state.call_detection.selected_window().set(None);
     state.call_detection.picked_box().set(None);
     // With bird boxes on, BirdBox's model too.
     let files = classifier::run_files(state, file_id, choice);
     if untrack(|| classifier::files_ready(state, &files)) {
-        classifier::run(state, file_id, choice, step_secs);
+        run();
         return;
     }
     let method = choice.method();
@@ -185,7 +199,7 @@ fn analyse(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
             return;
         }
         match downloaded {
-            Ok(()) => classifier::run(state, file_id, choice, step_secs),
+            Ok(()) => run(),
             Err(error) => state.classifier.run().set(RunStatus::Failed {
                 file_id,
                 method,
@@ -334,6 +348,8 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 .map(|r| summary::summarise_where(r, min, |a, b| takes.takes(a, b)))
         })
     });
+    // Not for each step of a part that moves: the buttons are made again.
+    let part_chosen = Memo::new(move |_| matches!(part.get(), Listed::Part(..)));
     let run_status = move || state.classifier.run().get();
     let busy_here = move || {
         let file = current_file.get();
@@ -403,7 +419,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             return;
         }
         let step = step_pick.get_untracked().secs(method);
-        analyse(state, file, choice, step);
+        analyse(state, file, choice, step, None);
     });
 
     // ── 1. The action ────────────────────────────────────────────────────
@@ -542,6 +558,14 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                     ),
                     Some(fraction * 100.0),
                 ),
+                RunStatus::Running {
+                    fraction,
+                    of_part: true,
+                    ..
+                } => (
+                    format!("Analysing this part: {:.0}%", (fraction * 100.0).floor()),
+                    Some(fraction * 100.0),
+                ),
                 RunStatus::Running { fraction, .. } => {
                     // Windows end to end Analyse made: the readings at the
                     // play position kept in the results, and the windows
@@ -573,15 +597,35 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         // The method is named in the drop-down above, so the button says
         // only what it does. After a run it is no longer the main action.
         let first = !analysed.get();
+        let press = move |part| {
+            let step = step_pick.get_untracked().secs(method);
+            analyse(state, file_id, choice(), step, part)
+        };
+        // A recording that is analysed to its end has no part left to do.
+        let part_left = part_chosen.get() && !results_info.get().is_some_and(|r| r.whole_file);
         view! {
-            <OffButton
-                class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
-                off=Signal::derive(move || off::analyse(state))
-                on_press=Callback::new(move |_| {
-                    let step = step_pick.get_untracked().secs(method);
-                    analyse(state, file_id, choice(), step)
-                })
-            >{if first { "Analyse" } else { "Analyse again" }}</OffButton>
+            <div class="cd-analyse">
+                <OffButton
+                    class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
+                    off=Signal::derive(move || off::analyse(state))
+                    on_press=Callback::new(move |_| press(None))
+                >{match (part_left, first) {
+                    (true, _) => "Analyse whole file",
+                    (false, true) => "Analyse",
+                    (false, false) => "Analyse again",
+                }}</OffButton>
+                {part_left.then(|| view! {
+                    <OffButton
+                        class="psd-btn cd-again-btn"
+                        off=Signal::derive(move || off::analyse(state))
+                        on_press=Callback::new(move |_| {
+                            if let Listed::Part(from, to) = part.get_untracked() {
+                                press(Some((from, to)));
+                            }
+                        })
+                    >"Analyse this part"</OffButton>
+                })}
+            </div>
         }
         .into_any()
     };
@@ -599,6 +643,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             } if f == file_id && m == method => Some(error),
             _ => None,
         };
+        let length = source_rate.get().map_or(0.0, |(_, d)| d);
         let partial = results_info.get().and_then(|r| {
             if r.complete || r.windows == 0 {
                 None
@@ -612,7 +657,6 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             } else if r.analysed == 0 {
                 // Only readings at the play position (`classifier::played`):
                 // no Analyse has run on this file.
-                let length = source_rate.get().map_or(0.0, |(_, d)| d);
                 Some(format!(
                     "Results for {} of the {} recording, from the play position. Analyse for the whole recording.",
                     summary::time_amount(r.covered_secs),
@@ -620,8 +664,9 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 ))
             } else {
                 Some(format!(
-                    "Stopped after {}. Analyse again for the whole recording.",
-                    count(r.analysed, "window", "windows")
+                    "Results for {} of the {} recording.",
+                    summary::time_amount(r.covered_secs),
+                    summary::time_amount(length)
                 ))
             }
         });
