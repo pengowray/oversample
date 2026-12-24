@@ -6,6 +6,7 @@ use crate::components::file_sidebar::file_groups;
 use crate::components::icons::Icon;
 use crate::components::modal::Modal;
 use crate::components::off_button::OffButton;
+use crate::file_status::FileStatus;
 use crate::license::{license_dialog_title, license_label, license_name_row, parse_cc_license};
 use crate::off::Off;
 use crate::state::store_fields::*;
@@ -137,11 +138,23 @@ pub fn Toolbar() -> impl IntoView {
 
     // Derived: is current file unsaved (recording not yet saved by user)
     let is_unsaved = Memo::new(move |_| {
-        let files = state.library.files().get();
         let idx = state.library.current_index().get();
-        idx.and_then(|i| files.get(i))
-            .map(|f| f.unsaved)
-            .unwrap_or(false)
+        state.library.files().with(|files| {
+            idx.and_then(|i| files.get(i))
+                .is_some_and(|f| f.status == FileStatus::Unsaved)
+        })
+    });
+
+    // Derived: the current file is offered for saving. In the apps a recording
+    // in progress is written by the native side ("To file") or kept until it
+    // stops ("To memory"), so Save is offered only once it has stopped.
+    let offers_save = Memo::new(move |_| {
+        let idx = state.library.current_index().get();
+        let live_entry = state.live_entry();
+        state.library.files().with(|files| {
+            idx.and_then(|i| files.get(i))
+                .is_some_and(|f| crate::file_status::shown_unsaved(state, f, live_entry))
+        })
     });
 
     // Derived: a Save of the current file is running (Tauri), so Save is
@@ -453,31 +466,17 @@ pub fn Toolbar() -> impl IntoView {
 
     // Download/save handler for toolbar
     let on_toolbar_download = move |_: web_sys::MouseEvent| {
-        let files = state.library.files().get_untracked();
-        if let Some(idx) = state.library.current_index().get_untracked() {
-            if let Some(f) = files.get(idx) {
-                if is_tauri {
-                    // A "To memory" recording: write the file now. The unsaved
-                    // mark is cleared once the file is written.
-                    let file_id = f.id;
-                    wasm_bindgen_futures::spawn_local(async move {
-                        crate::audio::live_recording::save_unsaved_recording(state, file_id).await;
-                    });
-                    return;
-                }
-                // On web, trigger browser download with preserved GUANO + cue markers
-                crate::audio::wav_encoder::download_recording_wav(
-                    &f.audio,
-                    &f.name,
-                    &f.wav_markers,
-                );
-                // Clear unsaved state
-                state.library.files().update(|files| {
-                    if let Some(f) = files.get_mut(idx) {
-                        f.unsaved = false;
-                    }
-                });
-            }
+        let Some(file_id) = state.current_file_id() else {
+            return;
+        };
+        if is_tauri {
+            // A "To memory" recording: write the file now. It counts as saved
+            // once the file is written.
+            wasm_bindgen_futures::spawn_local(async move {
+                crate::audio::live_recording::save_unsaved_recording(state, file_id).await;
+            });
+        } else {
+            crate::file_status::download_recording(state, file_id);
         }
     };
 
@@ -575,13 +574,7 @@ pub fn Toolbar() -> impl IntoView {
 
                         let badge_data = current_badge_data.get();
                         let license = license_badge.get();
-                        // On Tauri a recording in progress is written by the
-                        // native side ("To file") or kept until it stops ("To
-                        // memory"), so Save is offered only once it has stopped.
-                        let recording_now = is_tauri
-                            && state.live_index().is_some()
-                            && state.live_index() == state.library.current_index().get();
-                        let unsaved = is_unsaved.get() && !recording_now;
+                        let unsaved = offers_save.get();
 
                         Some(view! {
                             // FileBadgeRow (sample rate, bit depth, duration, streaming, seq, track)

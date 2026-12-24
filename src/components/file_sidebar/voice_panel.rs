@@ -666,7 +666,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         state.library.files().with(|files| {
             match index
                 .and_then(|i| files.get(i))
-                .map(|f| partial || f.is_live_listen)
+                .map(|f| partial || f.status.is_mic_only())
             {
                 None => FileKind::NoFile,
                 Some(true) => FileKind::Live,

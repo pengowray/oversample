@@ -17,6 +17,7 @@ mod zero_crossing;
 
 use super::rate_notes_view::{note_selector, GuanoControls, RateNotes, TimeExpansionRow};
 use crate::components::device_drawing::{DeviceDialog, DevicePictures};
+use crate::file_status::FileStatus;
 use crate::rate_notes::{file_rate_notes, NoteKind};
 use crate::state::store_fields::*;
 use crate::state::{AppState, MetadataView, RightSidebarTab};
@@ -154,6 +155,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                         // Given out from the top of the panel down, so the
                         // sections below are built in the order they are shown.
                         let mut pictures = DevicePictures::new(view_mode, device_dialog);
+                        let saved = f.status == FileStatus::Saved;
 
                         view! {
                             <div class="setting-group">
@@ -161,14 +163,14 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                 {inline_row("Name".into(), f.name.clone(), None)}
                                 // Not while a recording is shown as unsaved
                                 // (in progress, or "To memory").
-                                {(crate::recording_folder::is_desktop(state) && !f.unsaved)
+                                {(crate::recording_folder::is_desktop(state) && saved)
                                     .then(|| f.disk_path().map(|p| path_row(state, p.to_string())))
                                     .flatten()}
                                 {inline_row("Format".into(), format_text(meta), None)}
                                 {inline_row("Duration".into(), crate::format_time::format_duration(f.audio.duration_secs, 3), None)}
                                 // Not for a live recording: its length is still growing, and
                                 // its rate is the microphone's.
-                                {(f.audio.can_set_time_expansion() && !f.unsaved && !f.is_live_listen).then(|| view! {
+                                {(f.audio.can_set_time_expansion() && saved).then(|| view! {
                                     <TimeExpansionRow
                                         file_id=f.id
                                         factor=f.audio.metadata.time_expansion.map_or(1.0, |te| te.factor)
@@ -207,7 +209,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                             {recorder_section(recorder_block, &[], view_mode, &mut pictures)}
                             {recorder_section(wamd, &guano_fields, view_mode, &mut pictures)}
                             {x8_project_section(f, &mut pictures)}
-                            {if !f.unsaved && !f.is_live_listen {
+                            {if saved {
                                 file_identity_section(f).into_any()
                             } else {
                                 view! { <span></span> }.into_any()

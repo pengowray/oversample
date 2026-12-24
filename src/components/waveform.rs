@@ -9,6 +9,7 @@ use crate::components::playhead::Playhead;
 use crate::components::shift_extend::{self, SelectionExtend};
 use crate::dsp::filters::{apply_eq_filter, apply_eq_filter_fast, split_three_bands_fft};
 use crate::dsp::zc_divide::zc_rate_per_bin;
+use crate::file_status::FileStatus;
 use crate::state::store_fields::*;
 use crate::state::{AppState, CanvasTool, FilterQuality, PlaybackMode, WaveformView};
 use crate::viewport;
@@ -320,12 +321,12 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         // A streamed file (not held in memory) draws from what has been read
         // of it (canvas::wave_streamed); a live recording never is one. The
         // split of a long file held in memory is drawn the same way, also of a
-        // finished recording that is not saved yet (`unsaved`).
+        // finished recording that is not saved yet.
         let live = state.live_view_shown_tracked();
         let streamed = !timeline_on
             && idx.and_then(|i| files.get(i)).is_some_and(|f| {
                 if is_streaming(f.audio.source.as_ref()) {
-                    !(f.is_live_listen || f.unsaved)
+                    f.status == FileStatus::Saved
                 } else {
                     split_shown && !live && f.audio.samples.len() > WHOLE_SPLIT_MAX
                 }

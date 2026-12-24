@@ -822,8 +822,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
             let origin = recording_origin(state, backend, has_listen_file, first_frame);
             // Recording on and listening off in one write: the loop goes on.
             crate::live_state::recording_on(state, js_sys::Date::now(), origin);
-            // Keep capturing if the app is backgrounded (Android foreground service).
-            start_foreground_service(state, "recording").await;
+            // Its entry changes with it, before any await: Stop can come during one.
             let sr = state.mic.sample_rate().get_untracked();
 
             let armed_now = armed_id.and_then(|id| state.file_idx_for_id(id));
@@ -849,6 +848,8 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
                 spawn_smooth_scroll_animation(*state);
                 Some(idx)
             };
+            // Keep capturing if the app is backgrounded (Android foreground service).
+            start_foreground_service(state, "recording").await;
             log::info!(
                 "Recording started ({:?}, pre-roll={}, file_idx={:?})",
                 backend,

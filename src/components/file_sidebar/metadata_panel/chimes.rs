@@ -63,7 +63,7 @@ pub(super) fn start_chime_search(
                     rate: f.audio.source.sample_rate(),
                     source: Arc::as_ptr(&f.audio.source) as *const () as usize,
                 };
-                let searchable = f.audio.metadata.zc_data.is_none() && !f.is_live_listen;
+                let searchable = f.audio.metadata.zc_data.is_none() && !f.status.is_mic_only();
                 (of, searchable, f.audio.source.clone(), f.audio.channels)
             })
         })

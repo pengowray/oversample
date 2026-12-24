@@ -279,7 +279,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
 
                 let sort_mode = state.library.sort_mode().get();
                 let sorted_indices = compute_sorted_indices(&file_vec, sort_mode, &names, &group_infos);
-                let live_idx = state.live_index_untracked();
+                let live_entry = state.live_entry_untracked();
 
                 // While a timeline is open and its files have an order (one
                 // after another, or one row each), its files are listed
@@ -306,7 +306,9 @@ pub(super) fn FilesPanel() -> impl IntoView {
                         let f = &file_vec[i];
                         let name = f.name.clone();
                         let preview = f.preview.clone();
-                        let is_rec = f.unsaved;
+                        // In the apps one in progress is not marked (see the toolbar).
+                        let show_unsaved = crate::file_status::shown_unsaved(state, f, live_entry);
+                        let file_id = f.id;
                         let gi = &group_infos[i];
                         // A denoised copy whose original is loaded is listed
                         // under the original, indented.
@@ -428,21 +430,8 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             }
                             remove_file_at(&state, i);
                         };
-                        let name_dl = name.clone();
-                        let on_download = move |_: ()| {
-                            let files = state.library.files().get_untracked();
-                            if let Some(f) = files.get(i) {
-                                crate::audio::wav_encoder::download_recording_wav(
-                                    &f.audio, &name_dl, &f.wav_markers,
-                                );
-                            }
-                            // Clear unsaved state after download
-                            state.library.files().update(|files| {
-                                if let Some(f) = files.get_mut(i) {
-                                    f.unsaved = false;
-                                }
-                            });
-                        };
+                        let on_download =
+                            move |_: ()| crate::file_status::download_recording(state, file_id);
                         let on_toggle_readonly = move |ev: MouseEvent| {
                             ev.stop_propagation();
                             state.library.files().update(|files| {
@@ -456,12 +445,8 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                 files.get(i).map(|f| (f.read_only, f.had_sidecar)).unwrap_or((false, false))
                             })
                         };
-                        // On Tauri a finished "To memory" recording is unsaved;
-                        // one in progress is not marked (see the toolbar).
-                        let show_unsaved = is_rec
-                            && (!is_tauri || live_idx != Some(i));
                         let name_title = name.clone();
-                        let has_download = is_rec && !is_tauri;
+                        let has_download = show_unsaved && !is_tauri;
                         let file_view = view! {
                             <div
                                 class=move || {

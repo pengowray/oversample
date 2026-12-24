@@ -5,7 +5,7 @@ import path from "node:path";
 
 /**
  * A recording made in the browser stays marked as unsaved until it is
- * downloaded (`LoadedFile::unsaved`). Once it has stopped, the Info and Voice
+ * downloaded (`FileStatus::Unsaved`). Once it has stopped, the Info and Voice
  * tabs and Source layers must measure it as they do an opened file. Chromium's fake mic
  * plays an AudioMoth chime, over and over.
  */
@@ -190,7 +190,8 @@ test("Source layers read a recording that has just stopped", async ({ page }) =>
   await expect.poll(() => page.evaluate(() => (window as any).asked), { timeout: 20_000 }).toBeGreaterThan(0);
 });
 
-test("listening is not marked as an unsaved recording", async ({ page }) => {
+/** Listens, and leaves the sound a moment to come in. */
+async function startsListening(page: Page) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press("l");
@@ -204,8 +205,81 @@ test("listening is not marked as an unsaved recording", async ({ page }) => {
       { timeout: 25_000 },
     )
     .toBe(1);
-  // The overview still shows the sound as it comes in.
   await page.waitForTimeout(1_500);
+}
+
+/** Whether the browser would ask before the page closes. */
+const asksBeforeClosing = (page: Page) =>
+  page.evaluate(() => {
+    const closing = new Event("beforeunload", { cancelable: true });
+    window.dispatchEvent(closing);
+    return closing.defaultPrevented;
+  });
+
+const unsavedMark = (page: Page) => page.locator(".file-item .file-unsaved-asterisk");
+
+test("listening is not marked as an unsaved recording", async ({ page }) => {
+  await startsListening(page);
   await expect(page.locator(".unsaved-banner")).toHaveCount(0);
   await expect(page.locator(".file-unsaved-asterisk")).toHaveCount(0);
+  expect(await asksBeforeClosing(page)).toBe(false);
+});
+
+test("a recording started while listening is unsaved while it is made", async ({ page }) => {
+  await startsListening(page);
+  await page.keyboard.press("r");
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__oversample_test().recording), { timeout: 15_000 })
+    .toBe(true);
+  await expect(unsavedMark(page)).toHaveCount(1);
+  await expect(page.locator(".unsaved-banner")).toBeVisible();
+  expect(await asksBeforeClosing(page)).toBe(true);
+});
+
+test("a download saves a recording that has stopped, and not one being made", async ({ page }) => {
+  await startsRecording(page);
+  await page.waitForTimeout(1_500);
+  const downloads = async (button: string) => {
+    const started = page.waitForEvent("download");
+    await page.locator(button).first().click();
+    await started;
+  };
+  await downloads(".toolbar .badge-btn.unsaved");
+  await page.waitForTimeout(300);
+  await expect(unsavedMark(page)).toHaveCount(1);
+  expect(await asksBeforeClosing(page)).toBe(true);
+
+  await stopsRecording(page, 1_500);
+  await expect.poll(() => page.locator(".unsaved-banner").count()).toBe(1);
+  await page.waitForTimeout(1_000);
+  await downloads(".unsaved-banner");
+  await expect(unsavedMark(page)).toHaveCount(0);
+  await expect(page.locator(".unsaved-banner")).toHaveCount(0);
+  await expect(page.locator(".toolbar .badge-btn.unsaved")).toHaveCount(0);
+  expect(await asksBeforeClosing(page)).toBe(false);
+});
+
+test("an empty live entry has no file details, and is not unsaved", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.getByText("New live recording", { exact: true }).click();
+  const entry = page.locator(".file-item", { hasText: "Live mic (" });
+  const confirm = page.locator(".modal-dialog button.primary, .modal-dialog button:text-is('OK')").first();
+  await expect
+    .poll(
+      async () => {
+        if (await confirm.isVisible()) await confirm.click();
+        return entry.count();
+      },
+      { timeout: 25_000 },
+    )
+    .toBe(1);
+  await showTab(page, "Info");
+  const info = page.locator(".right-sidebar");
+  await expect(info.getByText("Sample rate", { exact: true })).toBeVisible();
+  await expect(info.getByText("MIC", { exact: true })).toBeVisible();
+  await expect(info.getByText("File Identity", { exact: true })).toHaveCount(0);
+  await expect(info.getByText("Time expansion", { exact: true })).toHaveCount(0);
+  await expect(unsavedMark(page)).toHaveCount(0);
+  expect(await asksBeforeClosing(page)).toBe(false);
 });
