@@ -153,7 +153,7 @@ fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels
                     from_s,
                     to_s,
                     heard,
-                    bands: s.bands,
+                    bands: bands_heard(run, s.class, from_s, to_s),
                 },
                 name: name.clone(),
                 best: s.best,
@@ -163,6 +163,19 @@ fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels
         }
     }
     out
+}
+
+/// The frequency bands (`Score::bands`) in which the windows of `run` that
+/// reach into `from_s` to `to_s`, and have `class` as their best match, heard
+/// it. 0 when that is not known for all of them.
+fn bands_heard(run: &super::ClassifierRun, class: u16, from_s: f64, to_s: f64) -> u8 {
+    let first = run.windows.partition_point(|w| w.end_s <= from_s);
+    (run.windows[first..].iter())
+        .take_while(|w| w.start_s < to_s)
+        .filter_map(|w| w.top.first().filter(|t| t.class == class))
+        .map(|t| t.bands)
+        .reduce(|a, b| if a == 0 || b == 0 { 0 } else { a | b })
+        .unwrap_or(0)
 }
 
 /// The sound boxes of BirdNET+ V3.0's finished run `run` of `channels` of
@@ -365,10 +378,10 @@ mod tests {
     use std::sync::Arc;
 
     /// `n` windows of 3 s every 1.5 s that name a cricket, heard in `steps`.
-    fn stretches(n: usize, steps: u16) -> Vec<Stretch> {
+    fn cricket_run(n: usize, steps: u16) -> ClassifierRun {
         let labels = Arc::new(parse_labels("Gryllus campestris_Field Cricket\n"));
         boxes::set_v3_birds(labels.clone(), vec![false]);
-        let run = ClassifierRun {
+        ClassifierRun {
             method: Method::BirdNetV3,
             region: None,
             backbone: &catalog::BACKBONE,
@@ -394,12 +407,16 @@ mod tests {
                 .collect(),
             whole_file: true,
             complete: true,
-        };
+        }
+    }
+
+    /// The stretches of [`cricket_run`].
+    fn stretches(n: usize, steps: u16) -> Vec<Stretch> {
         let channels = MeasuredChannels {
             file: 1,
             view: oversample_core::audio::source::ChannelView::MonoMix,
         };
-        stretches_of(&run, 0.25, channels)
+        stretches_of(&cricket_run(n, steps), 0.25, channels)
     }
 
     #[test]
@@ -412,6 +429,20 @@ mod tests {
         };
         assert!(from == 1.0 && (to - 5.0 / 3.0).abs() < 1e-9);
         assert_eq!(s[0].part.bands, 0b110_0000);
+    }
+
+    #[test]
+    fn the_bands_are_those_of_the_windows_that_reach_into_a_piece() {
+        let mut run = cricket_run(4, 0b0_0001_0000);
+        for (w, bands) in run.windows.iter_mut().zip([0b1, 0b10, 0b100, 0]) {
+            w.top[0].bands = bands;
+        }
+        // The windows start at 0, 1.5, 3 and 4.5 s.
+        assert_eq!(bands_heard(&run, 0, 0.0, 1.5), 0b1);
+        assert_eq!(bands_heard(&run, 0, 1.0, 4.0), 0b111);
+        // Not known for the last one.
+        assert_eq!(bands_heard(&run, 0, 3.0, 6.0), 0);
+        assert_eq!(bands_heard(&run, 1, 0.0, 1.5), 0);
     }
 
     #[test]

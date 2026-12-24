@@ -91,6 +91,8 @@ struct Row {
     /// names a box ([`boxes::NAME_FROM`]). The row is grey and marked "low",
     /// and not counted in the heading.
     below: Option<f32>,
+    /// `below` is the one that names a box.
+    below_names_box: bool,
     /// Its colour on the spectrogram, for a bat species that has one
     /// (`overlays::SPECIES_COLOURS`).
     colour: Option<usize>,
@@ -145,6 +147,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 n: 1,
                 best: score,
                 below: None,
+                below_names_box: false,
                 colour: None,
                 show: Some(Show::Box(b.t0, b.t1, b.f0)),
                 title: String::new(),
@@ -196,6 +199,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     n,
                     best: None,
                     below: None,
+                    below_names_box: false,
                     colour: None,
                     show: Some(Show::Time(t0, t1)),
                 });
@@ -222,6 +226,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     n,
                     best: None,
                     below: None,
+                    below_names_box: false,
                     colour: None,
                     show: Some(Show::Time(t0, t1)),
                 });
@@ -260,6 +265,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 n,
                 best: None,
                 below: None,
+                below_names_box: false,
                 colour: None,
                 show: Some(Show::Time(first.start_s, first.end_s)),
             });
@@ -289,6 +295,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 n,
                 best: None,
                 below: None,
+                below_names_box: false,
                 colour: None,
                 show: Some(Show::Time(first.start_s, first.end_s)),
             });
@@ -319,6 +326,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 n,
                 best: None,
                 below: None,
+                below_names_box: false,
                 colour: None,
                 show: Some(Show::Time(first.start_s, first.end_s)),
             });
@@ -380,6 +388,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     n: sp.windows,
                     best: Some(sp.best),
                     below: low.then_some(min),
+                    below_names_box: false,
                     colour,
                     show: Some(Show::Time(from, to)),
                 });
@@ -396,6 +405,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     n: s.not_species_windows,
                     best: None,
                     below: None,
+                    below_names_box: false,
                     colour: None,
                     show: None,
                 });
@@ -455,6 +465,7 @@ fn low_birds(drawn: &[boxes::DrawnBox], left_out: &[boxes::DrawnBox]) -> Vec<Row
                 n,
                 best: Some(*score),
                 below: Some(boxes::NAME_FROM),
+                below_names_box: true,
                 colour: None,
                 show,
                 title: String::new(),
@@ -865,6 +876,11 @@ pub(super) fn CombinedSection() -> impl IntoView {
         })
     };
 
+    let help = Memo::new(move |_| {
+        (current_file.get())
+            .map(|f| found_help(state, f))
+            .unwrap_or_default()
+    });
     let part = listed();
     let all_rows = Memo::new(move |_| {
         current_file
@@ -971,22 +987,22 @@ pub(super) fn CombinedSection() -> impl IntoView {
                         })}
                     </td>
                     <td class="detection-col-num">
-                        {r.below.map(|from| match r.show {
-                            Some(Show::Box(..)) => low_for(format!("Below {from:.2}, the minimum for naming a box")).into_any(),
-                            _ => low_before().into_any(),
+                        {r.below.map(|from| if r.below_names_box {
+                            low_for(format!("Below {from:.2}, the minimum for naming a box")).into_any()
+                        } else {
+                            low_before().into_any()
                         })}
                         {r.best.map_or_else(|| "\u{2013}".to_string(), |b| summary::confidence_text(b, r.below.unwrap_or(0.0)))}
                     </td>
                 </tr>
             }.into_any());
         }
-        let help = current_file.get().map(|f| found_help(state, f)).unwrap_or_default();
         view! {
             <table class="detection-table cd-list">
                 <thead>
                     <tr>
                         <th></th>
-                        <th class="detection-col-num" title=help>"Found"</th>
+                        <th class="detection-col-num" title=move || help.get()>"Found"</th>
                         <th class="detection-col-num" title="Highest confidence">"Conf."</th>
                     </tr>
                 </thead>
@@ -1076,6 +1092,7 @@ mod tests {
             n,
             best: Some(best),
             below,
+            below_names_box: false,
             colour: None,
             show: None,
             title: String::new(),

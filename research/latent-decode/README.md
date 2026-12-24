@@ -225,38 +225,47 @@ and puts them in other recordings, so their frequencies and times are known
   answer. The rest are sounds with two or more loud parts.
 - With a louder background at other frequencies, the box has the sound's loudest
   frequency in 91% of windows when it is chosen by the bands, against 73%
-  without them. When the sound goes on through the whole window it is 95% against
+  without them. When the sound goes on through the whole window it is 96% against
   60%. In quiet noise the boxes are the same ones.
 - A simpler rule was tried, without the bands: prefer the sound that is louder at
   the marked steps than at the others. With a single call the box has the loudest
   frequency in 85% of windows. When the sound goes on through the whole window it
   is 76%.
 - Looking for the sound only in the bands cuts off sounds that reach over their
-  edges, so the bands only choose between the sounds found.
-- In 279 windows of recordings as they are, 73 boxes are other ones. The list in
+  edges, so that is done only where nothing else is found there.
+- In 279 windows of recordings as they are, 82 boxes are other ones. The list in
   `bands.txt` has them: tree crickets move from 7 to 15 kHz down to 3 kHz, and toads
-  from over 7 kHz to under 1. 6 of them (5 trains, a coyote) have no box now: theirs
+  from over 7 kHz to under 1. 7 of them (6 trains, a coyote) have no box now: theirs
   were between 3 and 15 kHz, and nothing stands out where the bands heard them.
+- In 93 of those windows the range of the species is known from another recording.
+  The middle of the box is in that range in 72%, against 57% without the bands.
 
 So when the best class of a window scores 0.05 or more, the worker runs the last
 layer once more, on the bands averaged over the marked steps, and marks the bands
 within 4 of the best one (before the sigmoid; 0 to 6 give nearly the same). The
-box is round the most prominent sound with its loudest frequency in a marked
-band. 9% of the windows have no such sound. In a loud pond this is the usual case:
-the bullfrog's call and the insects over it are found as one sound that is loudest
-at 5 kHz. Then the box is round the part near the bands of a sound that reaches
-into them, or else round what stands out when only the bands are looked at. In
-those windows the box has the loudest frequency in 94%, against 82% when it is
-round the most prominent sound. For results without marked bands, the box is chosen
-as before.
+box is round the sound that is loudest in a marked band and stands out most there.
+9% of the windows have no such sound. In a loud pond this is the usual case: the
+bullfrog's call and the insects over it are found as one sound that is loudest at
+5 kHz. Then the box is round the part near the bands of a sound that reaches into
+them, or else round what stands out when only the bands are looked at. In those
+windows the box has the loudest frequency in 94%, against 82% when it is round
+the most prominent sound. For results without marked bands, the box is chosen as
+before.
+
+A louder sound beside a band can leave a thin edge of its own in the band. An edge
+is loudest where it touches the louder sound, so it is not taken for the call
+(`is_edge` in `oversample-core/src/dsp/sound_box.rs`). Two other rules for this were
+tried: taking the sound that stands out most in the bands, wherever it is loudest,
+and the same with those that are loudest elsewhere counted for less. Both made
+narrow boxes of crickets in the real recordings too wide.
 
 The second run adds about 15 ms to the 320 ms of a window (native, on a busy
 computer, `v3_timing` in `birdnet-worker/src/v3.rs`). It is not measured in the
 browser.
 
 Hardly measured: named sounds such as engines and trains. Only two vehicle sounds
-could be cut out. In the recordings as they are, 14 of their boxes are other
-ones or gone, and all of the others are narrower and lower.
+could be cut out. In the recordings as they are, 16 of their boxes are other
+ones or gone, and all of the others are lower.
 
 ## Bird boxes on other animals
 
