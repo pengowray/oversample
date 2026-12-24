@@ -2,8 +2,6 @@
 // clicks, partials, bands and beats. js/line-drawing.js says how the files of
 // the box fit together. Nothing here depends on what was measured before.
 (function () {
-  const PARTICLE = window.oversampleLineParticles;
-
   const TAU = Math.PI * 2;
   const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
   const lerp = (a, b, t) => a + (b - a) * t;
@@ -20,21 +18,52 @@
   // Loudness every 2 ms, for single clicks: of the change from sample to
   // sample, so that a hum does not hide them.
   const FINE = 0.002, FINES = KEEP_S / FINE, FINE_IN_PIECE = PIECE_S / FINE;
-  const cos = new Float32Array(FFT / 2), sine = new Float32Array(FFT / 2), hann = new Float32Array(FFT);
-  for (let i = 0; i < FFT / 2; i++) { cos[i] = Math.cos((2 * Math.PI * i) / FFT); sine[i] = -Math.sin((2 * Math.PI * i) / FFT); }
-  for (let i = 0; i < FFT; i++) hann[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FFT);
-  const rev = Uint16Array.from({ length: FFT }, (_, i) => { let r = 0; for (let b = 1; b < FFT; b <<= 1) { r = (r << 1) | (i & 1); i >>= 1; } return r; });
-  const re = new Float32Array(FFT), im = new Float32Array(FFT);
-  function power(S, at, out) {
-    for (let i = 0; i < FFT; i++) { re[rev[i]] = S.at(at + i) * hann[i]; im[i] = 0; }
-    for (let n = 2; n <= FFT; n <<= 1) {
-      const h = n >> 1, st = FFT / n;
-      for (let i = 0; i < FFT; i += n) for (let j = 0, k = 0; j < h; j++, k += st) {
-        const a = i + j, b = a + h, xr = re[b] * cos[k] - im[b] * sine[k], xi = re[b] * sine[k] + im[b] * cos[k];
-        re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+  // A Fourier transform of n values: `run(get)` leaves that of get(0) to get(n - 1) in
+  // `re` and `im`.
+  function transform(n) {
+    const re = new Float32Array(n), im = new Float32Array(n), cos = Float32Array.from({ length: n / 2 }, (_, i) => Math.cos((TAU * i) / n)), sine = Float32Array.from({ length: n / 2 }, (_, i) => -Math.sin((TAU * i) / n));
+    const rev = Uint16Array.from({ length: n }, (_, i) => { let r = 0; for (let b = 1; b < n; b <<= 1) { r = (r << 1) | (i & 1); i >>= 1; } return r; });
+    const run = (get) => {
+      for (let i = 0; i < n; i++) { re[rev[i]] = get(i); im[i] = 0; }
+      for (let m = 2; m <= n; m <<= 1) {
+        const h = m >> 1, st = n / m;
+        for (let i = 0; i < n; i += m) for (let j = 0, k = 0; j < h; j++, k += st) {
+          const a = i + j, b = a + h, xr = re[b] * cos[k] - im[b] * sine[k], xi = re[b] * sine[k] + im[b] * cos[k];
+          re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+        }
       }
-    }
+    };
+    return { re, im, run };
+  }
+  const hann = Float32Array.from({ length: FFT }, (_, i) => 0.5 - 0.5 * Math.cos((TAU * i) / FFT)), short = transform(FFT);
+  function power(S, at, out) {
+    const { re, im, run } = short; run((i) => S.at(at + i) * hann[i]);
     for (let i = 0; i < FFT / 2; i++) out[i] = re[i] * re[i] + im[i] * im[i];
+  }
+
+  // How much of the 32 ms of sound around the time `mid` repeats, 0 to 1: the highest
+  // peak of its autocorrelation after the first dip, for pitches of 95 Hz to 4 kHz
+  // (a higher tone repeats at one of those, too). 1 for a clean tone or voice, 0.9
+  // with noise 10 dB under it, 0.5 with as much noise as tone, 0 for noise. What is
+  // under 250 Hz counts for little: a rumble looks like a tone in so short a time,
+  // and a voice repeats in its harmonics too.
+  const LONG = 2048, REPEAT_S = 0.032, there = transform(LONG), back = transform(LONG), P2 = new Float32Array(LONG);
+  let own = null; // the window, and its own autocorrelation, which that of the sound is divided by
+  function repeats(S, mid) {
+    const n = Math.min(1536, Math.round(REPEAT_S * S.rate)), at = Math.round(mid * S.rate) - (n >> 1);
+    if (own?.n !== n) {
+      const w = Float32Array.from({ length: n }, (_, i) => 0.5 - 0.5 * Math.cos((TAU * i) / n));
+      own = { n, w, r: Float32Array.from({ length: LONG - n + 1 }, (_, l) => { let s = 0; for (let i = 0; i + l < n; i++) s += w[i] * w[i + l]; return s; }) };
+    }
+    there.run((i) => (i < n ? S.at(at + i) * own.w[i] : 0));
+    for (let i = 1; i < LONG / 2; i++) { const r = (i * S.rate) / LONG / 250; P2[i] = P2[LONG - i] = (there.re[i] ** 2 + there.im[i] ** 2) / (1 + r ** -8); }
+    back.run((i) => P2[i]);
+    const c = back.re, all = c[0] / own.r[0] + 1e-20; let best = 0, dip = false;
+    for (let l = Math.floor(S.rate / 4000); l <= Math.min(LONG - n, S.rate / 95); l++) {
+      const r = c[l] / own.r[l] / all;
+      if (r < 0.3) dip = true; else if (dip && r > best) best = r;
+    }
+    return clamp(best);
   }
 
   const pct = (a, p) => a.sort()[Math.floor(p * (a.length - 1))];
@@ -44,12 +73,14 @@
   // before it, so a quiet recording moves as much as a loud one. The levels
   // are worked out every GRID_S.
   const SCALE_S = 5, GRID_S = 0.25;
+  // The oldest sound in a picture.
+  const DRAWN_S = 3.4;
 
   class Sound {
     constructor(rate, first) {
       this.rate = rate;
       // The first time that can be measured: a frame needs sound on both sides.
-      this.start = first ? first * PIECE_S + FFT / 2 / rate : 0;
+      this.start = first ? first * PIECE_S + Math.max(FFT / 2 / rate, REPEAT_S / 2) : 0;
       this.x = new Float32Array(Math.round(KEEP_S * rate));
       this.have = new Int32Array(PIECES).fill(-1);
       this.done = new Int32Array(FRAMES).fill(-1);
@@ -58,11 +89,13 @@
       this.wide = new Float32Array(FRAMES); // share of the spectrum within 15 dB of it
       this.fine = new Float32Array(FINES).fill(-120);
       this.spec = new Float32Array(FRAMES * BINS);
+      // How much of the sound repeats, for every second frame that can be drawn.
+      this.clean = new Float32Array(FRAMES / 2);
+      this.cleanOf = new Int32Array(FRAMES / 2).fill(-1);
       this.edge = Array.from({ length: BINS + 1 }, (_, i) => (LOW * (HIGH / LOW) ** (i / BINS) * FFT) / rate);
       this.P = new Float32Array(FFT / 2);
       this.kept = new Map(); // levels, by GRID_S
       this.part = new Map(); // the same with sound missing, until more comes
-      this.rounds = new Map(); // `roundAt`, by frame
       this.to = Infinity; // `at` gives no sound from here on
       this.scale = null; // the levels in use: see `use`
     }
@@ -115,6 +148,11 @@
         this.wide[j] = near / BINS; this.peak[j] = pos((ti * this.rate) / FFT);
         this.done[j] = k;
       }
+      // Each of these takes as long as 4 frames.
+      for (let k = last - (last % 2); k >= Math.max(first, (t - DRAWN_S) / STEP) && left > 0; k -= 2) {
+        const j = (k % FRAMES) / 2, mid = (k + 0.5) * STEP; if (this.cleanOf[j] === k || !this.has(mid - REPEAT_S / 2, mid + REPEAT_S / 2)) continue;
+        left -= 4; this.clean[j] = repeats(this, mid); this.cleanOf[j] = k;
+      }
       return left > 0;
     }
     // All that pictures at t0 to t1 use is there and measured.
@@ -122,6 +160,8 @@
       const [first, last] = this.span(t0, t1);
       if (!this.has(first * STEP, last * STEP + 0.07)) return false;
       for (let k = first; k <= last; k++) if (this.done[k % FRAMES] !== k) return false;
+      // One picture goes back 1/3 s or less from its moment.
+      for (let k = 2 * Math.ceil(Math.max(first, (t0 - 1 / 3) / STEP) / 2); k <= last; k += 2) if (this.cleanOf[(k % FRAMES) / 2] !== k) return false;
       return true;
     }
     // The levels at q * GRID_S. The first second has those at its end.
@@ -167,14 +207,13 @@
       for (let a = 0; a < 25 && this.done[(k - a) % FRAMES] === k - a; a++) { const j = (k - a) % FRAMES, q = (this.loud(j) ** 2 + 0.003) * 0.78 ** a; v += q * this.peak[j]; w += q; }
       return w ? v / w : 0.5;
     }
-    // How well the sound of frame k repeats (js/line-particles.js), kept once all of
-    // that sound is there.
-    roundAt(k) {
-      const old = this.rounds.get(k); if (old !== undefined) return old;
-      const mid = (k + 0.5) * STEP, from = Math.round(mid * this.rate) - PARTICLE.WINDOW / 2, half = PARTICLE.WINDOW / 2 / this.rate;
-      const x = PARTICLE.roundness((i) => this.at(from + i), this.rate);
-      if (this.has(mid - half, mid + half)) { this.rounds.set(k, x); if (this.rounds.size > 300) this.rounds.delete(this.rounds.keys().next().value); }
-      return x;
+    // How much of the sound at time t repeats (`repeats`), between the two nearest
+    // frames that have it. For the newest sound it can be up to 60 ms old.
+    cleanAt(t) {
+      const x = Math.max(0, t / STEP - 0.5) / 2, i = Math.floor(x), half = FRAMES / 2, has = (i) => i >= 0 && this.cleanOf[i % half] === 2 * i;
+      if (has(i) && has(i + 1)) return lerp(this.clean[i % half], this.clean[(i + 1) % half], x - i);
+      for (let k = i + 1; k > i - 3; k--) if (has(k)) return this.clean[k % half];
+      return 0;
     }
     measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return this.done[k % FRAMES] === k; }
   }

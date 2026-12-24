@@ -62,7 +62,7 @@
       const fine = Math.round((k * STEP) / FINE) - PARTICLE.BEAT + 1;
       let partials = 0; for (let b = 2; b < BINS - 2; b++) if (S.level(k, b) > 0.4 && db(k, b) >= db(k, b - 1) && db(k, b) > db(k, b + 1) && S.level(k, b) > Math.min(S.level(k, b - 2), S.level(k, b + 2)) + 0.04) partials++;
       const beat = PARTICLE.beat((i) => S.fineLoud(fine + i));
-      f = { T: texturesAt(v, k * STEP), round: S.roundAt(k), beat, loud: S.loud(k % FRAMES), wide: S.wide[k % FRAMES],
+      f = { T: texturesAt(v, k * STEP), round: S.cleanAt((k + 0.5) * STEP), beat, loud: S.loud(k % FRAMES), wide: S.wide[k % FRAMES],
         partials: clamp(Math.round(partials / 3), 2, 3), bars: beat.depth > 0.1 ? clamp(Math.round(beat.hz / 12), 2, 5) : 3 };
       at.set(k, f); return f;
     };

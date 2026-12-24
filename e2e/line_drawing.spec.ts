@@ -337,15 +337,9 @@ test("the rings swell with 2 to 8 sounds a second", async ({ page }) => {
 test("a particle's shape follows the sound", async ({ page }) => {
   await open(page);
   const out = await page.evaluate(() => {
-    const { roundness, beat, shapeOf, WINDOW, BEAT } = (window as any).oversampleLineParticles;
-    const RATE = 32_000, tone = (hz: number) => (i: number) => Math.sin((2 * Math.PI * hz * i) / RATE);
-    const noise = Array.from({ length: WINDOW }, (_, i) => frac(Math.sin(i * 12.9898) * 43758.5453) - 0.5);
-    function frac(x: number) { return x - Math.floor(x); }
-    const harmonics = (i: number) => [1, 2, 3, 4].reduce((a, n) => a + tone(300 * n)(i) / n, 0);
+    const { beat, shapeOf, BEAT } = (window as any).oversampleLineParticles;
     const none = { stack: 0, pulses: 0, noise: 0, start: 0 };
     return {
-      round: [tone(110), tone(1000), tone(3500), harmonics].map((f) => roundness(f, RATE) > 0.9),
-      rough: roundness((i: number) => noise[i], RATE) < 0.5,
       beats: [12, 30, 80].map((hz) => Math.abs(beat((i: number) => 0.5 + 0.4 * Math.sin(2 * Math.PI * hz * 0.002 * i)).hz / hz - 1) < 0.1),
       steady: beat(() => 0.8).depth,
       length: BEAT * 0.002,
@@ -353,7 +347,7 @@ test("a particle's shape follows the sound", async ({ page }) => {
     };
   });
   expect(out).toEqual({
-    round: [true, true, true, true], rough: true, beats: [true, true, true], steady: 0, length: 0.25,
+    beats: [true, true, true], steady: 0, length: 0.25,
     shapes: ["clean", "plain", "start", "stack", "noise"],
   });
 });
@@ -401,6 +395,37 @@ test("no shape flickers during a long steady note", async ({ page }) => {
     return out;
   }, { VALUES, FIRST_MARK });
   expect(flickers).toEqual([]);
+});
+
+test("a clean tone repeats, noise and rumble do not", async ({ page }) => {
+  await open(page);
+  const clean = await page.evaluate(() => {
+    const { Sound } = (window as any).oversampleLineSound, TAU = 2 * Math.PI;
+    let seed = 1;
+    const noise = Array.from({ length: 96_000 }, () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (2 * seed) / 0x7fffffff - 1; });
+    // Noise under about 100 Hz.
+    let low = 0;
+    const rumble = noise.map((x) => (low += 0.013 * (x - low)));
+    const voice = (hz: number) => (t: number) => [1, 2, 3, 4, 5, 6, 7, 8].reduce((a, n) => a + Math.sin(TAU * hz * n * t + n) / n, 0);
+    const sounds: Record<string, (t: number, i: number) => number> = {
+      tone: (t) => Math.sin(TAU * 440 * t), whistle: (t) => Math.sin(TAU * 7300 * t), low: voice(110), high: voice(220),
+      half: (t, i) => Math.sin(TAU * 3000 * t) + 1.22 * noise[i], noise: (_, i) => noise[i], rumble: (_, i) => rumble[i] + 0.0005 * noise[i], silence: () => 0,
+    };
+    // The mean of 1 s, for each rate that the app sends.
+    return [32_000, 44_100, 48_000].map((rate) => Object.fromEntries(Object.entries(sounds).map(([name, f]) => {
+      const S = new Sound(rate, 0), n = rate / 10;
+      for (let p = 0; p < 20; p++) S.add(p, Float32Array.from({ length: n }, (_, i) => 0.2 * f((p * n + i) / rate, p * n + i)));
+      while (!S.measure(1.8));
+      let sum = 0; for (let i = 0; i < 100; i++) sum += S.cleanAt(0.7 + i / 100);
+      return [name, sum / 100];
+    })));
+  });
+  for (const c of clean) {
+    for (const name of ["tone", "whistle", "low", "high"]) expect(c[name], name).toBeGreaterThan(0.95);
+    expect(c.half).toBeGreaterThan(0.4);
+    expect(c.half).toBeLessThan(0.65);
+    for (const name of ["noise", "rumble", "silence"]) expect(c[name], name).toBeLessThan(0.35);
+  }
 });
 
 test("digital silence is a plain grey line", async ({ page }) => {
