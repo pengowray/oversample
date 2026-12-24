@@ -32,7 +32,7 @@ use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, settings_button, Fold};
 use super::settings::{place_fact, place_rows, step_row};
 use super::species_map::SpeciesMapDialog;
-use super::{count, event_target_value};
+use super::event_target_value;
 use crate::channel_choice::measured_untracked;
 use crate::classifier::summary;
 use crate::classifier::{
