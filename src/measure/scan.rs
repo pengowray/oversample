@@ -2,7 +2,7 @@
 
 use super::clock::now_ms;
 use super::queue::{self, Line, PieceKey, Priority, Slices, Urgency, ASKED, OPENED};
-use super::store::{self, Asked};
+use super::store::{self, Asked, Progress};
 use crate::audio::streaming_source::read_views_ready;
 use crate::pip::focus::SoundId;
 use crate::region::Sound;
@@ -36,8 +36,9 @@ pub struct Ask<'a, S: Scan> {
     pub settings: &'a S::Settings,
     /// Somebody still needs the result.
     pub wanted: &'a dyn Fn() -> bool,
-    /// Called with the share of the work that is done, 0 to 1.
-    pub progress: &'a dyn Fn(f64),
+    /// Also called while another caller's task does the reading. A new one
+    /// for each ask.
+    pub progress: Progress,
 }
 
 /// The result of a scan that a tab or a button asks for: the one that is
@@ -83,7 +84,7 @@ async fn run<S: Scan>(
     if let Some(out) = there() {
         return Some(out);
     }
-    let asked = Asked::<S>::new(id.clone(), settings.clone());
+    let asked = Asked::<S>::new(id.clone(), settings.clone(), ask.progress.clone());
     let wanted = || (ask.wanted)() && open();
     let slices = Slices::in_line(line, urgency, &wanted);
     let which = Which::<S> {
@@ -96,11 +97,7 @@ async fn run<S: Scan>(
         return Some(out);
     }
     let began = now_ms();
-    let share = |share| {
-        asked.progress(share);
-        (ask.progress)(share);
-    };
-    share(0.0);
+    asked.progress(0.0);
     let mut scan = make();
     let mut shown = f64::NEG_INFINITY;
     let mut longest: f64 = 0.0;
@@ -144,7 +141,7 @@ async fn run<S: Scan>(
                 at += len as u64;
                 done += len as u64;
                 let (from, to) = reading.share;
-                share(from + (to - from) * done as f64 / samples as f64);
+                asked.progress(from + (to - from) * done as f64 / samples as f64);
                 let now = now_ms();
                 if now - shown >= SHOW_EVERY_MS && at < end {
                     if let Some(out) = scan.so_far() {
@@ -280,12 +277,14 @@ mod tests {
         log: &Log,
     ) -> Running {
         let (sound, wanted, open, log) = (sound.clone(), wanted.clone(), open.clone(), log.clone());
+        let last = Rc::new(Cell::new(0.0));
+        let done = last.clone();
         Box::pin(async move {
             let ask = Ask::<Sum<TEST>> {
                 sound: &sound,
                 settings: &0,
                 wanted: &|| wanted.get(),
-                progress: &|_| (),
+                progress: Rc::new(move |share| last.set(share)),
             };
             let make = || {
                 log.borrow_mut().push(format!("{name} reads"));
@@ -299,6 +298,8 @@ mod tests {
             let urgency = Urgency::new(priority);
             let out = run(&ask, &ASKED, urgency, &|| open.get(), make).await;
             let got = out.map_or("nothing".into(), |out| format!("{}", out.0));
+            // Progress reaches those who wait for another's reading too.
+            assert!(got == "nothing" || name == "c" || done.get() == 1.0);
             log.borrow_mut().push(format!("{name}: {got}"));
         })
     }

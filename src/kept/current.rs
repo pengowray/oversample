@@ -3,8 +3,8 @@
 //! them.
 
 use super::makers::{
-    BoxPer, BoxSettings, CallKeep, ClassifierKeep, ClassifierSettings, CombinedKeep, CombinedSettings, NoiseScanKept,
-    BIRDS_AND_BATS_ID, LOW_GAIN_ID,
+    BoxPer, BoxSettings, CallKeep, ClassifierKeep, ClassifierSettings, CombinedKeep,
+    CombinedSettings, NoiseScanKept, BIRDS_AND_BATS_ID, LOW_GAIN_ID,
 };
 use super::record::{to_file_value, ChannelsRead, KeptRecord};
 use super::{keep, options, Kept};
@@ -457,8 +457,7 @@ fn combined_settings(state: AppState, file: u64, set: PartOf) -> CombinedSetting
                     unfinished |= !classifier::sound_boxes::all_measured(state, file, set);
                 }
                 out.birdnet_v3 = run.map(|mut s| {
-                    s.min_confidence =
-                        Some(classifier::min_confidence(state, Method::BirdNetV3));
+                    s.min_confidence = Some(classifier::min_confidence(state, Method::BirdNetV3));
                     s
                 });
                 if stage.boxes && classifier::boxes::found_for(state, file) {
@@ -586,7 +585,7 @@ pub fn keep_low_gain_of(
 pub fn keep_low_gain(state: AppState) -> Option<Kept> {
     let file = state.current_file_id()?;
     let (rate, _, _) = file_facts(state, file)?;
-    let each = untrack(|| crate::low_gain_scan::result(file, rate))?;
+    let each = untrack(|| crate::low_gain_scan::result(state, file))?;
     keep_low_gain_of(state, file, &each, rate)
 }
 

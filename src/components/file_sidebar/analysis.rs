@@ -119,7 +119,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         if !ready || off::sound_is_partial(state) {
             return;
         }
-        let status = crate::low_gain_scan::status(file.id, file.audio.sample_rate);
+        let status = crate::low_gain_scan::status(state, file.id);
         if status == crate::low_gain_scan::Status::NotStarted {
             untrack(|| crate::low_gain_scan::ensure(state, file.id));
         }
@@ -134,7 +134,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         let of_start = of_file(file_tests.shown, &file)?;
         let tests = of_start.out.as_ref()?;
         let rate = f64::from(file.audio.sample_rate);
-        let low_gain = crate::low_gain_scan::status(file.id, file.audio.sample_rate);
+        let low_gain = crate::low_gain_scan::status(state, file.id);
         let part = &of_part.part;
         let wsnr_part = &of_quality.part;
         // The part it was cut from has the same start.

@@ -31,7 +31,7 @@
 use crate::measure::{finish, NoPause, Pace};
 
 mod low_gain;
-pub use low_gain::{find_low_gain, LowGainChannel, LowGainScanner, StepSampler};
+pub use low_gain::{find_low_gain, LowGainChannel, LowGainScan, LowGainScanner, StepSampler};
 
 /// One measured step.
 #[derive(Clone, Copy, Debug, PartialEq)]

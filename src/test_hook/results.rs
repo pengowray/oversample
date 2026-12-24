@@ -111,7 +111,7 @@ fn results(state: AppState) -> Option<Value> {
         ))
     })?;
     let channels = crate::channel_choice::measured(state, file);
-    let low_gain = crate::low_gain_scan::result(file, rate);
+    let low_gain = crate::low_gain_scan::result(state, file);
     let noise = crate::classifier::noise_scan::events(channels, rate);
     let digital = crate::classifier::noise_scan::digital(channels, rate);
     let detected = (state.detected_on() == Some(file)).then(|| {
@@ -149,7 +149,9 @@ fn results(state: AppState) -> Option<Value> {
 
 pub(super) fn install(state: AppState, window: &web_sys::Window) {
     let cb = Closure::wrap(Box::new(move || -> String {
-        untrack(|| results(state)).unwrap_or(Value::Null).to_string()
+        untrack(|| results(state))
+            .unwrap_or(Value::Null)
+            .to_string()
     }) as Box<dyn Fn() -> String>);
     let _ = js_sys::Reflect::set(
         window,

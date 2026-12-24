@@ -7,8 +7,8 @@ use oversample_core::measure::Scan;
 use std::any::Any;
 use std::rc::Rc;
 
-/// Readers are told of progress in steps of this share.
-const STEP: f64 = 0.05;
+/// Readers are told of progress in this many steps.
+const STEPS: f64 = 20.0;
 
 /// How far a scan is.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,6 +34,9 @@ impl<S: Scan> Looked<S> {
     }
 }
 
+/// Called with the share of the work that is done, 0 to 1.
+pub type Progress = Rc<dyn Fn(f64)>;
+
 /// One scan of one sound.
 struct Kept<S: Scan> {
     sound: SoundId,
@@ -41,8 +44,9 @@ struct Kept<S: Scan> {
     out: Option<Rc<S::Out>>,
     finished: bool,
     going: Going,
-    /// How many tasks wait for the result.
-    asked: usize,
+    /// The tasks that wait for the result, by what they do with the share
+    /// that is done.
+    asked: Vec<Progress>,
     bytes: usize,
     used: u64,
 }
@@ -64,7 +68,7 @@ impl<S: Scan> AnyShelf for ScanShelf<S> {
     fn oldest(&self) -> Option<u64> {
         self.kept
             .iter()
-            .filter(|k| !S::STAYS && k.finished && k.asked == 0)
+            .filter(|k| !S::STAYS && k.finished && k.asked.is_empty())
             .map(|k| k.used)
             .min()
     }
@@ -125,7 +129,7 @@ impl<S: Scan> ScanShelf<S> {
                     out: None,
                     finished: false,
                     going: Going::No,
-                    asked: 0,
+                    asked: Vec::new(),
                     bytes: 0,
                     used: 0,
                 });
@@ -203,32 +207,41 @@ pub fn going<S: Scan>(sound: &SoundId, settings: &S::Settings) -> Going {
 pub struct Asked<S: Scan> {
     sound: SoundId,
     settings: S::Settings,
+    progress: Progress,
 }
 
 impl<S: Scan> Asked<S> {
-    pub fn new(sound: SoundId, settings: S::Settings) -> Self {
+    pub fn new(sound: SoundId, settings: S::Settings, progress: Progress) -> Self {
         change::<S, _>(|store, shelf| {
             let shelf = shelf(store);
             let kept = shelf.place(&sound, &settings);
-            kept.asked += 1;
-            let first = kept.asked == 1 && !kept.finished;
+            kept.asked.push(progress.clone());
+            let first = kept.asked.len() == 1 && !kept.finished;
             if first {
                 kept.going = Going::Waiting;
             }
             ((), first.then(|| shelf.changed.clone()))
         });
-        Self { sound, settings }
+        Self {
+            sound,
+            settings,
+            progress,
+        }
     }
 
-    /// `share` of the work is done.
+    /// `share` of the work is done. Tells every task that waits.
     pub fn progress(&self, share: f64) {
-        change::<S, _>(|store, shelf| {
+        let tasks = change::<S, _>(|store, shelf| {
             let shelf = shelf(store);
             let kept = shelf.place(&self.sound, &self.settings);
-            let going = Going::Reading((share / STEP).floor() * STEP);
+            let going = Going::Reading((share * STEPS).floor() / STEPS);
             let new = std::mem::replace(&mut kept.going, going) != going;
-            ((), new.then(|| shelf.progress.clone()))
+            let tasks = kept.asked.clone();
+            (tasks, new.then(|| shelf.progress.clone()))
         });
+        for progress in tasks {
+            progress(share);
+        }
     }
 
     /// The result so far, or the whole one.
@@ -263,8 +276,8 @@ impl<S: Scan> Drop for Asked<S> {
             let Some(kept) = on.find(&self.sound, &self.settings) else {
                 return ((), None);
             };
-            kept.asked = kept.asked.saturating_sub(1);
-            if kept.finished || kept.asked > 0 {
+            kept.asked.retain(|p| !Rc::ptr_eq(p, &self.progress));
+            if kept.finished || !kept.asked.is_empty() {
                 return ((), None);
             }
             let freed = on.drop_where(|k| k.sound == self.sound && k.settings == self.settings);

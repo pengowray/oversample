@@ -174,7 +174,7 @@ pub fn low_gain(
     if !all {
         return None;
     }
-    let each = crate::low_gain_scan::result(channels.file, rate)?;
+    let each = crate::low_gain_scan::result(state, channels.file)?;
     Some((each.len() as u32, stretches_of(&each)))
 }
 
@@ -299,7 +299,7 @@ pub fn low_gain_boxes(state: AppState) -> Vec<LabelledBox> {
     let Some(rate) = file_rate(state, file) else {
         return Vec::new();
     };
-    let Some(each) = crate::low_gain_scan::result(file, rate) else {
+    let Some(each) = crate::low_gain_scan::result(state, file) else {
         return Vec::new();
     };
     low_gain_box_list(stretches_of(&each), each.len() as u32, rate).collect()
@@ -386,7 +386,7 @@ pub fn scan_when_shown(state: AppState) {
         // After this file's scan, so the two do not read the file at once.
         // Tracked, so a low-gain scan that stopped part-way starts again.
         if asked.of_whole()
-            && crate::low_gain_scan::status(file, rate) == crate::low_gain_scan::Status::NotStarted
+            && crate::low_gain_scan::status(state, file) == crate::low_gain_scan::Status::NotStarted
         {
             untrack(|| crate::low_gain_scan::ensure(state, file));
         }
