@@ -2,6 +2,7 @@
 //! the app compares to say which settings suit a sound.
 
 use super::part::{VoiceOfPart, VoicePiece, VoicePieceSettings};
+use super::summary::percentile;
 use super::{summarize_voice, VoiceParams, VoiceRhythm, VoiceSummary};
 use crate::measure::{Cut, Edges, Measure, Pace, PieceSound, Pieces, Span};
 use std::sync::Arc;
@@ -30,6 +31,8 @@ pub struct VoiceTrial {
     pub voiced_s: f32,
     /// Time with F1 to F3, in seconds.
     pub formants_s: f32,
+    /// Median pitch of the frames with F1 to F3. A hum in the background also
+    /// has a pitch, and can last longer than the voice.
     pub pitch_median_hz: Option<f32>,
     /// See [`VoiceSummary::formant_spacing_hz`].
     pub formant_spacing_hz: Option<f32>,
@@ -113,8 +116,12 @@ impl Measure for VoiceTrials {
             );
             let track = part.track;
             let voiced = track.frames.iter().filter(|f| f.f0_hz.is_some()).count();
+            let mut pitches: Vec<f32> = (track.frames.iter())
+                .filter(|f| f.formants.len() >= 3)
+                .filter_map(|f| f.f0_hz)
+                .collect();
+            pitches.sort_by(f32::total_cmp);
             let VoiceSummary {
-                f0_median_hz,
                 formant_spacing_hz,
                 frames_with_f1_to_f3,
                 ..
@@ -122,7 +129,7 @@ impl Measure for VoiceTrials {
             VoiceTrial {
                 voiced_s: voiced as f32 * track.hop_s,
                 formants_s: frames_with_f1_to_f3 as f32 * track.hop_s,
-                pitch_median_hz: f0_median_hz,
+                pitch_median_hz: percentile(&pitches, 50.0),
                 formant_spacing_hz,
             }
         };

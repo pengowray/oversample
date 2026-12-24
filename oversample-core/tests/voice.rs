@@ -1394,7 +1394,15 @@ fn trials_of_a_part_are_those_of_the_whole() {
         let once = run_in_one::<VoiceTrials>(&settings, &(), &views, sr, (0, len));
         assert_eq!(whole, once, "{sr}");
         assert_eq!(whole.len(), settings.len());
-        let full = summarize(&analyze_voice(&views[0], sr, &settings[0]));
+        let track = analyze_voice(&views[0], sr, &settings[0]);
+        let full = summarize(&track);
+        // The trial's pitch is of the frames with F1 to F3 only.
+        let mut pitches: Vec<f32> = (track.frames.iter())
+            .filter(|f| f.formants.len() >= 3)
+            .filter_map(|f| f.f0_hz)
+            .collect();
+        pitches.sort_by(f32::total_cmp);
+        let pitch = pitches.get(pitches.len() / 2).copied();
         let VoiceTrial {
             voiced_s,
             pitch_median_hz,
@@ -1405,7 +1413,7 @@ fn trials_of_a_part_are_those_of_the_whole() {
             let (a, b) = (a.unwrap(), b.unwrap());
             assert!((a / b - 1.0).abs() < by, "{sr}: {a} and {b}");
         };
-        near(pitch_median_hz, full.f0_median_hz, 0.03);
+        near(pitch_median_hz, pitch, 0.03);
         near(formant_spacing_hz, full.formant_spacing_hz, 0.05);
         let full_voiced = full.voiced_fraction.map(|v| v * full.duration_s as f32);
         near(Some(voiced_s), full_voiced, 0.08);
