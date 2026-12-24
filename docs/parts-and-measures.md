@@ -92,7 +92,8 @@ on which part was asked for, except through `PieceSound::alone`.
 
 One piece is measured at a time, in slices after the tiles of the main view:
 8 ms while the view is still, up to 5 ms after each frame while it moves or
-sound plays, less when tiles are missing. Between two slices a piece lets one
+sound plays, less when tiles are missing. A device that draws few frames gives
+it at least 15% of the time. Between two slices a piece lets one
 with a higher `Priority` go first:
 
 1. `Asked`: the user pressed something and waits for the answer

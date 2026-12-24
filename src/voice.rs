@@ -133,8 +133,9 @@ pub fn open_sound(state: AppState) -> Option<Sound> {
 /// of a bat takes 12 s.
 const LONGEST_VIEW_S: f64 = 300.0;
 /// Sound after the view that is measured too: as long as the view, and at
-/// least this.
-const AHEAD_S: f64 = 10.0;
+/// least this. It is measured last, and on a slow device it lasts for some
+/// time of playback.
+const AHEAD_S: f64 = 30.0;
 
 /// What the pitch strip and the formant dots show. In the context of the
 /// main view.

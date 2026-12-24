@@ -122,6 +122,8 @@ thread_local! {
     static LAST_PAN_MS: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     static PAN_DIR: Cell<i8> = const { Cell::new(0) };
     static PLAYING: Cell<bool> = const { Cell::new(false) };
+    /// When the last slice of [`next_other_slice`] began.
+    static LAST_OTHER_MS: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     /// Read only while the view scrolls. [`note_view`] clears it when a new
     /// scroll begins.
     static LACKING: Cell<Lacking> = const { Cell::new(Lacking { own: None, picture: None }) };
@@ -450,6 +452,14 @@ const OTHER_LEAST_MS: f64 = 1.5;
 /// While the page is hidden. A slice then begins only every
 /// [`FRAME_WAIT_MAX_MS`].
 const OTHER_HIDDEN_MS: f64 = 30.0;
+/// The least share of the time on a device that draws few frames a second.
+/// A few ms after each frame would be next to nothing there, and the pitch
+/// strip would fall behind the play position.
+const OTHER_SHARE: f64 = 0.15;
+/// Slices further apart than this are of a device that draws few frames.
+const SLOW_FRAME_MS: f64 = 25.0;
+/// Slices further apart than this are of different work.
+const OTHER_WORK_MS: f64 = 300.0;
 /// While the view lacks even baseline tiles, other work gets one slice in
 /// this many frames.
 const OTHER_BEHIND_FRAMES: u32 = 10;
@@ -467,21 +477,30 @@ pub(crate) async fn next_other_slice() -> f64 {
             break;
         }
     }
-    let since_frame = now_ms() - FRAME_START_MS.with(|f| f.get());
-    other_slice_ms(since_frame, BUSY.with(|b| b.get()))
+    if web_sys::window()
+        .and_then(|w| w.document())
+        .is_some_and(|d| d.hidden())
+    {
+        return OTHER_HIDDEN_MS;
+    }
+    let now = now_ms();
+    let since_last = now - LAST_OTHER_MS.with(|t| t.replace(now));
+    let since_frame = now - FRAME_START_MS.with(|f| f.get());
+    other_slice_ms(since_frame, since_last, BUSY.with(|b| b.get()))
 }
 
 /// How long a slice of other work may last that begins `since_frame` ms after
-/// the frame began, while the view moves.
-fn other_slice_ms(since_frame: f64, beside_tiles: bool) -> f64 {
-    if since_frame >= 0.9 * f64::from(FRAME_WAIT_MAX_MS) {
-        // No frame was drawn (a hidden page): no frame to keep to.
-        return OTHER_HIDDEN_MS;
-    }
-    if beside_tiles {
-        return OTHER_LEAST_MS;
-    }
-    (FRAME_WORK_END_MS - since_frame).clamp(OTHER_LEAST_MS, OTHER_MOVING_MS)
+/// the frame began and `since_last` ms after the slice before it began, while
+/// the view moves.
+fn other_slice_ms(since_frame: f64, since_last: f64, beside_tiles: bool) -> f64 {
+    let slow = (SLOW_FRAME_MS..OTHER_WORK_MS).contains(&since_last);
+    let share = if slow { OTHER_SHARE * since_last } else { 0.0 };
+    let after_frame = if beside_tiles {
+        OTHER_LEAST_MS
+    } else {
+        (FRAME_WORK_END_MS - since_frame).clamp(OTHER_LEAST_MS, OTHER_MOVING_MS)
+    };
+    after_frame.max(share)
 }
 
 /// Resolves after the browser has drawn its next frame, or after
@@ -659,12 +678,20 @@ mod tests {
 
     #[test]
     fn other_work_leaves_time_for_the_frame() {
-        assert_eq!(other_slice_ms(3.0, false), OTHER_MOVING_MS);
-        assert_eq!(other_slice_ms(10.0, false), FRAME_WORK_END_MS - 10.0);
-        assert_eq!(other_slice_ms(50.0, false), OTHER_LEAST_MS);
-        assert_eq!(other_slice_ms(100.0, false), OTHER_HIDDEN_MS);
-        assert_eq!(other_slice_ms(100.0, true), OTHER_HIDDEN_MS);
-        assert_eq!(other_slice_ms(3.0, true), OTHER_LEAST_MS);
+        assert_eq!(other_slice_ms(3.0, 16.7, false), OTHER_MOVING_MS);
+        assert_eq!(other_slice_ms(10.0, 16.7, false), FRAME_WORK_END_MS - 10.0);
+        assert_eq!(other_slice_ms(20.0, 16.7, false), OTHER_LEAST_MS);
+        assert_eq!(other_slice_ms(3.0, 16.7, true), OTHER_LEAST_MS);
+        // Work that has just begun.
+        assert_eq!(other_slice_ms(3.0, 5000.0, true), OTHER_LEAST_MS);
+    }
+
+    #[test]
+    fn a_slow_device_gives_other_work_a_share() {
+        for beside_tiles in [false, true] {
+            let slice = other_slice_ms(60.0, 140.0, beside_tiles);
+            assert!((slice - 21.0).abs() < 1e-9, "{slice}");
+        }
     }
 
     #[test]

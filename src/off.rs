@@ -209,7 +209,9 @@ impl Off {
             Off::NoBandSelection => {
                 "First select an area or annotation that has a frequency range.".into()
             }
-            Off::NoPartBand => "This part has no frequency range. A selection or a pulse has one.".into(),
+            Off::NoPartBand => {
+                "This part has no frequency range. A selection or a pulse has one.".into()
+            }
             Off::NoPeaks => "No peaks were found in this part.".into(),
             Off::NotAllMeasured => "Wait until the whole part is measured.".into(),
             Off::NoMicPicked => format!("{press} the mic button to choose a mic."),

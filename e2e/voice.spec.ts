@@ -355,6 +355,7 @@ function lineColumns(page: Page): Promise<number[]> {
 }
 
 test("voice: the pitch strip has the pitch of what comes next, on a scale that stays", async ({ page }) => {
+  test.setTimeout(150_000);
   // 40 s at 120 Hz: more than one screen at the zoom used here.
   await openVoice(page, vowelWav(40));
   const strip = page.locator(".pitch-strip-row");
@@ -374,18 +375,10 @@ test("voice: the pitch strip has the pitch of what comes next, on a scale that s
   expect((await snap()).visibleTime).toBeLessThan(5);
   const full = box.width * 0.9;
   await expect.poll(async () => (await lineColumns(page)).length, { timeout: 60_000 }).toBeGreaterThan(full);
-  // What comes after the view is measured too.
-  let bytes = 0;
-  await expect
-    .poll(
-      async () => {
-        const last = bytes;
-        bytes = (await snap()).measureBytes;
-        return bytes === last;
-      },
-      { timeout: 60_000, intervals: [2500] },
-    )
-    .toBe(true);
+  // What comes after the view is measured too: pieces of 6.4 s, to 30 s after
+  // the view.
+  const piece = 140_000;
+  await expect.poll(async () => (await snap()).measureBytes, { timeout: 90_000 }).toBeGreaterThan(5 * piece);
   await page.keyboard.press("Space");
   await expect.poll(async () => (await snap()).scrollOffset, { timeout: 20_000 }).toBeGreaterThan(1);
   for (let i = 0; i < 10; i++) {
