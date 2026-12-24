@@ -16,7 +16,7 @@ use crate::annotations::AnnotationId;
 use crate::focus_stack::{BeforePeak, FocusLayer, FocusRange};
 use crate::setting_table::{self as settings_table, entry, snapshot, table, Role, Snapshot, Value};
 use crate::state::store_fields::*;
-use crate::state::{AppState, PlaybackMode, Selection};
+use crate::state::{AppState, BandpassMode, PlaybackMode, Selection};
 use crate::te_correction::RateChange;
 use crate::viewport;
 use leptos::prelude::*;
@@ -77,6 +77,11 @@ pub(super) struct Reopen {
     pub deleted_from: Option<(usize, bool)>,
 }
 
+/// `FocusStack::peak_mode` and `FocusStack::peak_pass`: the user's mode and
+/// PASS when the app chose them because of a peak. A scene has its own, which
+/// must not change like that.
+type PeakChoices = (Option<PlaybackMode>, Option<BandpassMode>);
+
 pub(super) struct Session {
     pub file_id: u64,
     /// The scene as it is in the annotation set.
@@ -87,9 +92,7 @@ pub(super) struct Session {
     own_selected: Vec<AnnotationId>,
     /// The HFR band from before one was set around a peak.
     own_before_peak: Option<BeforePeak>,
-    /// `FocusStack::peak_mode`: the user's mode was chosen by the app because
-    /// of a peak. A scene has its own mode, which must not change like that.
-    own_peak_mode: Option<PlaybackMode>,
+    own_peak_choices: PeakChoices,
     /// The scene's settings as the app shows them. `None` until the Effects
     /// have run.
     pub baseline: Option<Encoded>,
@@ -380,23 +383,23 @@ fn hold_own(state: AppState, file_id: u64, scene: &Scene) {
                     .viewmode
                     .focus_stack()
                     .with_untracked(|f| f.before_peak().cloned()),
-                own_peak_mode: state
+                own_peak_choices: state
                     .viewmode
                     .focus_stack()
-                    .with_untracked(|f| f.peak_mode()),
+                    .with_untracked(|f| (f.peak_mode(), f.peak_pass())),
                 baseline: None,
                 closing: false,
             });
         }
     });
-    set_peak_mode(state, None);
+    set_peak_choices(state, (None, None));
 }
 
-fn set_peak_mode(state: AppState, mode: Option<PlaybackMode>) {
-    state
-        .viewmode
-        .focus_stack()
-        .update(|f| f.set_peak_mode(mode));
+fn set_peak_choices(state: AppState, (mode, pass): PeakChoices) {
+    state.viewmode.focus_stack().update(|f| {
+        f.set_peak_mode(mode);
+        f.set_peak_pass(pass);
+    });
 }
 
 fn set_baseline(state: AppState, rec: Recording) {
@@ -540,14 +543,14 @@ pub(super) fn end(state: AppState) {
 /// Writes the user's settings, also the values whose Auto is on, so that
 /// turning an Auto off later shows the number it had.
 fn put_own_back(state: AppState, own: &Snapshot) {
-    let (layers, selected, before_peak, peak_mode) = SESSION.with_borrow(|s| {
+    let (layers, selected, before_peak, peak_choices) = SESSION.with_borrow(|s| {
         s.as_ref()
             .map(|s| {
                 (
                     s.own_layers.clone(),
                     s.own_selected.clone(),
                     s.own_before_peak.clone(),
-                    s.own_peak_mode,
+                    s.own_peak_choices,
                 )
             })
             .unwrap_or_default()
@@ -576,7 +579,7 @@ fn put_own_back(state: AppState, own: &Snapshot) {
             .focus_stack()
             .update(|f| f.set_before_peak(before_peak));
     }
-    set_peak_mode(state, peak_mode);
+    set_peak_choices(state, peak_choices);
 }
 
 /// "Close scene and keep these settings": the settings on screen become the

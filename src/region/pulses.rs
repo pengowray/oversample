@@ -27,11 +27,11 @@ const AROUND_S: f64 = 1.0;
 /// While there is no pulse and the view scrolls, wait until it stops, ms.
 const SCROLL_SETTLE_MS: i32 = 200;
 
-/// The band searched: the HFR band while HFR is on, else what the frequency
-/// axis shows, and a tenth more at each end, so that a call just past the end
-/// is found whole. In steps of 100 Hz.
+/// The band searched ([`Bands::for_pulses`]): the HFR band while HFR is on,
+/// else what the frequency axis shows, and a tenth more at each end, so that a
+/// call just past the end is found whole. In steps of 100 Hz.
 fn band(state: AppState, rate: u32) -> PulseBand {
-    let (lo, hi) = Bands::now(state).sought(rate);
+    let (lo, hi) = Bands::now(state).for_pulses(state).sought(rate);
     let round = |hz: f32| (hz / 100.0).round() * 100.0;
     PulseBand {
         lo_hz: round((lo * 0.9).max(300.0)),

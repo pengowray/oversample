@@ -295,6 +295,20 @@ impl Bands {
         }
     }
 
+    /// The same for finding pulses. A pulse is cut to the band searched, so an
+    /// HFR band set around one peak of the power spectrum would cut every
+    /// pulse to that peak. The band from before it is used instead.
+    pub fn for_pulses(self, state: AppState) -> Self {
+        if state.filter.band_ff_mark().get_untracked().is_none() {
+            return self;
+        }
+        let before = untrack(|| crate::listen::band_before(state));
+        Self {
+            hfr: before.map(|r| (r.lo, r.hi)),
+            ..self
+        }
+    }
+
     /// The frequencies a sound has to be in to be shown, in Hz: the HFR band
     /// while HFR is on, as those are the sounds being listened to, else what
     /// the frequency axis shows.

@@ -5,7 +5,7 @@ use crate::dsp::psd::{self, PsdPeak};
 use crate::dsp::ultrasonic::HEARING_LIMIT_HZ;
 use crate::focus_stack::{BeforePeak, FocusRange};
 use crate::state::store_fields::*;
-use crate::state::{ActiveFocus, AppState, PlaybackMode};
+use crate::state::{ActiveFocus, AppState, BandpassMode, PlaybackMode};
 use leptos::prelude::*;
 
 /// Narrowest band set around a peak, twice what the band's handles allow. The
@@ -64,15 +64,47 @@ fn mode_after(band: FocusRange, now: PlaybackMode, usual: PlaybackMode) -> Playb
     }
 }
 
-/// Called when the HFR band has changed. A mode that the app chose because of
-/// a peak is chosen again for the band now in force, so that 1:1, chosen for a
-/// low peak, is not left on for the calls of the next file. When the user has
-/// chosen a mode since, that one stays.
-pub fn sync_peak_mode(state: AppState) {
-    let stack = state.viewmode.focus_stack();
+/// Called when the HFR band has changed, and when a drag of it ends. A mode
+/// and a PASS that the app chose because of a peak are chosen again for the
+/// band now in force, so that 1:1, chosen for a low peak, is not left on for
+/// the calls of the next file. What the user has chosen since stays. They do
+/// not change while the band is dragged and the peak is still marked.
+pub fn sync_with_band(state: AppState) {
     let Some((lo, hi)) = state.band_ff_range_untracked() else {
         return;
     };
+    let band = FocusRange::new(lo, hi).with_mark(state.filter.band_ff_mark().get_untracked());
+    if band.mark.is_some() && untrack(|| state.band_ff_in_drag()) {
+        return;
+    }
+    sync_peak_pass(state, band);
+    sync_peak_mode(state, band);
+}
+
+/// At 1:1 the band around a peak is heard only through PASS, so PASS is Auto
+/// there also when the user's own is Off.
+fn sync_peak_pass(state: AppState, band: FocusRange) {
+    let stack = state.viewmode.focus_stack();
+    let Some(chosen) = stack.with_untracked(|s| s.peak_pass()) else {
+        return;
+    };
+    let now = state.filter.bandpass_mode().get_untracked();
+    if now != chosen {
+        stack.update(|s| s.set_peak_pass(None));
+        return;
+    }
+    let pass = match band.mark {
+        Some(_) => BandpassMode::Auto,
+        None => BandpassMode::Off,
+    };
+    if pass != now {
+        stack.update(|s| s.set_peak_pass(Some(pass)));
+        state.filter.bandpass_mode().set(pass);
+    }
+}
+
+fn sync_peak_mode(state: AppState, band: FocusRange) {
+    let stack = state.viewmode.focus_stack();
     let (chosen, saved) = stack.with_untracked(|s| {
         (
             s.hfr_enabled() && s.peak_mode().is_some(),
@@ -86,7 +118,6 @@ pub fn sync_peak_mode(state: AppState) {
         stack.update(|s| s.set_peak_mode(None));
         return;
     }
-    let band = FocusRange::new(lo, hi).with_mark(state.filter.band_ff_mark().get_untracked());
     let now = state.playback.mode().get_untracked();
     let mode = mode_after(band, now, state.hfr_start_mode(saved, PlaybackMode::Normal));
     if mode != now {
@@ -96,40 +127,32 @@ pub fn sync_peak_mode(state: AppState) {
 }
 
 /// Sets the HFR band to `band`, which is around a peak, and turns HFR on. The
-/// playback mode is chosen only when HFR was off, or is on because of an
-/// earlier peak and still in the mode chosen for that one
-/// ([`sync_peak_mode`]).
+/// playback mode is chosen for the band ([`sync_with_band`]), except when HFR
+/// is on in a mode that the user has chosen.
 pub fn around_peak(state: AppState, band: FocusRange) {
     if !band.is_active() {
         return;
     }
     let stack = state.viewmode.focus_stack().get_untracked();
     let hfr_on = stack.hfr_enabled();
-    // From one peak to the next, "before" stays what it was before the first.
-    let earlier = stack
-        .before_peak()
-        .filter(|_| stack.effective_range_ignoring_hfr().mark.is_some())
-        .cloned();
-    let before = match earlier {
-        Some(b) => BeforePeak {
-            // False when HFR has been turned off since.
-            hfr_on: b.hfr_on && hfr_on,
-            ..b
-        },
-        None => {
-            let (user_range, overrides) = stack.focus_selections();
-            BeforePeak {
-                user_range,
-                overrides,
-                hfr_on,
-                active_focus: state.interaction.active_focus().get_untracked(),
-            }
-        }
+    let mode = state.playback.mode().get_untracked();
+    let (user_range, overrides) = stack.focus_selections();
+    let now = BeforePeak {
+        user_range,
+        overrides,
+        hfr_on,
+        mode,
+        peak_mode: stack.peak_mode(),
+        active_focus: state.interaction.active_focus().get_untracked(),
     };
+    let at_peak = stack.effective_range_ignoring_hfr().mark.is_some();
+    let before = before_next_peak(stack.before_peak(), now, at_peak);
     state.viewmode.focus_stack().update(|s| {
         s.set_peak_range(band, before);
         if !hfr_on {
             s.set_peak_mode(Some(PlaybackMode::Normal));
+        } else if s.peak_mode().is_none() && s.is_start_mode(mode) {
+            s.set_peak_mode(Some(mode));
         }
     });
     if hfr_on {
@@ -143,28 +166,67 @@ pub fn around_peak(state: AppState, band: FocusRange) {
         .set(Some(ActiveFocus::FrequencyFocus));
 }
 
-/// Puts back the band from before the peak was chosen, and turns HFR off again
-/// if it was off. With nothing known from before, only turns HFR off.
+/// What to put back after the next peak. `now` is what is in force and
+/// `earlier` the same from before the peak chosen last, whose band is the
+/// user's band still. `at_peak`: that band is the one in force.
+fn before_next_peak(earlier: Option<&BeforePeak>, now: BeforePeak, at_peak: bool) -> BeforePeak {
+    let Some(earlier) = earlier else {
+        return now;
+    };
+    let active_focus = match now.active_focus {
+        // Choosing the peak gave the focus to its band.
+        Some(ActiveFocus::FrequencyFocus) => earlier.active_focus,
+        chosen_since => chosen_since,
+    };
+    if at_peak {
+        // From one peak to the next, "before" stays what it was before the
+        // first.
+        BeforePeak {
+            // False when HFR has been turned off since.
+            hfr_on: earlier.hfr_on && now.hfr_on,
+            active_focus,
+            ..earlier.clone()
+        }
+    } else {
+        // A species or an annotation chosen since has its own band over the
+        // peak's.
+        BeforePeak {
+            user_range: earlier.user_range,
+            active_focus,
+            ..now
+        }
+    }
+}
+
+/// Puts back the band and the mode from before the peak was chosen, and turns
+/// HFR off again if it was off. With nothing known from before, only turns HFR
+/// off.
 pub fn leave_peak(state: AppState) {
     let stack = state.viewmode.focus_stack().get_untracked();
     let before = stack.before_peak().cloned();
-    if stack.hfr_enabled() && !before.as_ref().is_some_and(|b| b.hfr_on) {
-        state.toggle_hfr();
+    // False when the user has chosen a mode since.
+    let in_peak_mode = state.in_peak_mode();
+    if stack.hfr_enabled() && stack.band_without_peak().is_none() {
+        if before.as_ref().is_some_and(|b| b.hfr_on) {
+            state.turn_off_layers_hfr();
+        } else {
+            state.toggle_hfr();
+        }
     }
-    let Some(before) = before else { return };
+    let (Some(before), Some((user_range, layers))) = (before, stack.selections_without_peak())
+    else {
+        return;
+    };
     state.viewmode.focus_stack().update(|s| {
-        // An annotation's or species' band that is still on top gets back the
-        // range it had.
-        let (_, layers) = s.focus_selections();
-        let layers = layers
-            .into_iter()
-            .map(|now| {
-                let old = before.overrides.iter().find(|l| l.source == now.source);
-                old.cloned().unwrap_or(now)
-            })
-            .collect();
-        s.set_focus_selections(before.user_range, layers);
+        s.set_focus_selections(user_range, layers);
+        if in_peak_mode {
+            s.set_peak_mode(before.peak_mode);
+        }
     });
+    let stays_on = stack.band_without_peak().is_some();
+    if in_peak_mode && stays_on && state.playback.mode().get_untracked() != before.mode {
+        state.playback.mode().set(before.mode);
+    }
     state.sync_focus_outputs();
     let focus = state.interaction.active_focus();
     if focus.get_untracked() == Some(ActiveFocus::FrequencyFocus) {
@@ -172,13 +234,10 @@ pub fn leave_peak(state: AppState) {
     }
 }
 
-/// The band HFR had before a peak was chosen, or None when it was off or
-/// nothing is known. Tracked.
+/// The band HFR has again once the peak is left, or None when HFR goes off or
+/// nothing is known from before the peak. Tracked.
 pub fn band_before(state: AppState) -> Option<FocusRange> {
-    state
-        .viewmode
-        .focus_stack()
-        .with(|s| s.before_peak().and_then(BeforePeak::band))
+    state.viewmode.focus_stack().with(|s| s.band_without_peak())
 }
 
 /// The kind of selection that has the focus. Setting the HFR band around a
@@ -196,14 +255,10 @@ pub fn selection_focus(state: AppState) -> Option<ActiveFocus> {
         .with(|s| s.before_peak().and_then(|b| b.active_focus))
 }
 
-/// Which of `peaks` the band in force is around: the one nearest its mark, if
-/// it is within a bin and a half or half a percent, so the same peak is found
-/// again after the spectrum is worked out with another FFT size. Tracked.
-pub fn chosen_peak(state: AppState, peaks: &[PsdPeak], freq_resolution: f64) -> Option<usize> {
-    nearest_peak(peaks, state.filter.band_ff_mark().get()?, freq_resolution)
-}
-
-fn nearest_peak(peaks: &[PsdPeak], mark: f64, freq_resolution: f64) -> Option<usize> {
+/// Which of `peaks` a band with this `mark` is around: the nearest one, if it
+/// is within a bin and a half or half a percent, so the same peak is found
+/// again after the spectrum is worked out with another FFT size.
+pub fn nearest_peak(peaks: &[PsdPeak], mark: f64, freq_resolution: f64) -> Option<usize> {
     let away = |p: &PsdPeak| (p.freq_hz - mark).abs();
     let (i, peak) = peaks
         .iter()
@@ -215,6 +270,7 @@ fn nearest_peak(peaks: &[PsdPeak], mark: f64, freq_resolution: f64) -> Option<us
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::focus_stack::{FocusLayer, FocusSource};
 
     const RES: f64 = 187.5;
     const NYQUIST: f64 = 96_000.0;
@@ -343,6 +399,74 @@ mod tests {
         assert_eq!(mode_for(ultrasonic, Normal), PitchShift);
         assert_eq!(mode_for(both, PitchShift), PitchShift);
         assert_eq!(mode_for(both, Normal), Normal);
+    }
+
+    /// HFR on in `mode`, with this band.
+    fn in_force(user_range: FocusRange, mode: PlaybackMode, focus: ActiveFocus) -> BeforePeak {
+        BeforePeak {
+            user_range,
+            overrides: Vec::new(),
+            hfr_on: true,
+            mode,
+            peak_mode: None,
+            active_focus: Some(focus),
+        }
+    }
+
+    #[test]
+    fn from_peak_to_peak_the_first_ones_before_is_kept() {
+        use crate::state::ActiveFocus::*;
+        let own = FocusRange::new(20_000.0, 80_000.0);
+        let peak = FocusRange::new(5_500.0, 6_500.0).with_mark(Some(6_000.0));
+        let first = before_next_peak(
+            None,
+            in_force(own, PlaybackMode::PitchShift, Annotations),
+            false,
+        );
+        assert_eq!(first.user_range, own);
+
+        let now = in_force(peak, PlaybackMode::Normal, FrequencyFocus);
+        let second = before_next_peak(Some(&first), now.clone(), true);
+        assert_eq!((second.user_range, second.hfr_on), (own, true));
+        assert_eq!(second.mode, PlaybackMode::PitchShift);
+        assert_eq!(second.active_focus, Some(Annotations));
+
+        // A selection made since is the one that Play plays.
+        let selected = in_force(peak, PlaybackMode::Normal, TransientSelection);
+        let third = before_next_peak(Some(&first), selected, true);
+        assert_eq!(third.user_range, own);
+        assert_eq!(third.active_focus, Some(TransientSelection));
+
+        let off = BeforePeak {
+            hfr_on: false,
+            ..now
+        };
+        assert!(!before_next_peak(Some(&first), off, true).hfr_on);
+    }
+
+    #[test]
+    fn a_species_chosen_after_a_peak_is_put_back_over_the_users_own_band() {
+        let own = FocusRange::new(20_000.0, 80_000.0);
+        let peak = FocusRange::new(5_500.0, 6_500.0).with_mark(Some(6_000.0));
+        let species = FocusRange::new(40_000.0, 60_000.0);
+        let first = BeforePeak {
+            hfr_on: false,
+            ..in_force(own, PlaybackMode::Normal, ActiveFocus::FrequencyFocus)
+        };
+        let now = BeforePeak {
+            overrides: vec![FocusLayer {
+                source: FocusSource::BatBook,
+                range: species,
+                adopted: false,
+            }],
+            ..in_force(peak, PlaybackMode::PitchShift, ActiveFocus::FrequencyFocus)
+        };
+        let before = before_next_peak(Some(&first), now, false);
+        assert_eq!(before.user_range, own);
+        assert_eq!(before.overrides[0].range, species);
+        // The species turned HFR on.
+        assert!(before.hfr_on);
+        assert_eq!(before.mode, PlaybackMode::PitchShift);
     }
 
     #[test]

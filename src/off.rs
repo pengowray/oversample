@@ -68,7 +68,7 @@ pub enum Off {
     NoSelection,
     /// Nothing with a frequency range is selected.
     NoBandSelection,
-    /// Power spectrum, "Peaks in: Part": the part has no frequency range of
+    /// Power spectrum, "Peak kHz: Part": the part has no frequency range of
     /// its own.
     NoPartBand,
     /// Its "Keep peaks as annotations": there are none.

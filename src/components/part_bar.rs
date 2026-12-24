@@ -421,9 +421,12 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
     let title = move || kind.get().map_or("Auto", Kind::label);
     let line = move || match found.get() {
         Ok(f) if f.auto && f.part.kind != Kind::Microphone => {
-            format!("Auto\u{a0}\u{b7} {}", facts(&f.part, needs.uses_band))
+            format!(
+                "Auto\u{a0}\u{b7} {}",
+                facts(&f.part, (needs.uses_band)(state))
+            )
         }
-        Ok(f) => facts(&f.part, needs.uses_band),
+        Ok(f) => facts(&f.part, (needs.uses_band)(state)),
         Err(why) => why.text().to_string(),
     };
     let is_slow = slow_work(state);

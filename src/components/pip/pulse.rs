@@ -793,7 +793,7 @@ impl Search {
             }
         }
         let rate = focus.key.rate;
-        let band = with_margin(bands.sought(rate), rate);
+        let band = with_margin(bands.for_pulses(state).sought(rate), rate);
         if !going && self.last == Some((focus.key, focus.at_s, band)) {
             return Found::NotYet;
         }

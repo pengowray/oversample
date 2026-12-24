@@ -128,6 +128,19 @@ impl Settings {
     }
 }
 
+/// "Peak kHz" in the Power spectrum tab: the frequencies that peaks are looked
+/// for in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeakRange {
+    /// The part's own when it has some, else the HFR band.
+    Auto,
+    All,
+    /// The part's own: of a selection, an annotation, a pulse or a call.
+    Part,
+    /// The HFR band.
+    Band,
+}
+
 /// [`Psd`] after [`Settings`]' filters. Peaks are looked for in the range of
 /// `Join`, in Hz.
 pub struct PowerSpectrum;

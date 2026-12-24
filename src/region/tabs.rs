@@ -5,6 +5,7 @@
 
 use super::Kind;
 use crate::audio::source::ChannelView;
+use crate::power_spectrum::PeakRange;
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
 use leptos::prelude::*;
@@ -54,8 +55,9 @@ pub struct Needs {
     /// The play position, and the microphone's newest sound, are measured
     /// this often.
     pub moment_every_ms: i32,
-    /// It measures the frequencies of a selection only, when it has some.
-    pub uses_band: bool,
+    /// Whether it measures only the frequencies of a part that has some.
+    /// Tracked.
+    pub uses_band: fn(AppState) -> bool,
     /// It lists results for the part, and measures nothing itself.
     pub lists: bool,
     /// It has something to show without a part too: with the microphone on,
@@ -94,7 +96,10 @@ static POWER_SPECTRUM: Needs = Needs {
     moment_s: 0.1,
     moment_samples: 16_384,
     moment_every_ms: 100,
-    uses_band: true,
+    uses_band: |state| {
+        let range = state.psd.peak_range().get();
+        matches!(range, PeakRange::Auto | PeakRange::Part)
+    },
     lists: false,
     works_without: false,
     zero_crossing: false,
@@ -109,7 +114,7 @@ static STEREO_IMAGE: Needs = Needs {
     moment_samples: 2_048,
     // The plot moves with the sound.
     moment_every_ms: 33,
-    uses_band: true,
+    uses_band: |_| true,
     lists: false,
     works_without: false,
     zero_crossing: false,
@@ -130,7 +135,7 @@ static VOICE: Needs = Needs {
     moment_s: 0.0,
     moment_samples: 0,
     moment_every_ms: 100,
-    uses_band: false,
+    uses_band: |_| false,
     lists: false,
     works_without: false,
     zero_crossing: false,
@@ -144,7 +149,7 @@ static DATA_ANALYSIS: Needs = Needs {
     moment_s: 0.0,
     moment_samples: 0,
     moment_every_ms: 100,
-    uses_band: false,
+    uses_band: |_| false,
     lists: false,
     works_without: false,
     zero_crossing: true,
@@ -164,7 +169,7 @@ static CALL_DETECTION: Needs = Needs {
     moment_s: 0.0,
     moment_samples: 0,
     moment_every_ms: 100,
-    uses_band: false,
+    uses_band: |_| false,
     lists: true,
     works_without: true,
     zero_crossing: true,
