@@ -82,14 +82,7 @@ fn read(data: &JsValue) -> Option<Result<Sound, String>> {
         kind if kind == MAKE_JOB.1 => {
             let [wav, file_name] = MADE_READ.map(|k| get(data, k));
             let wav = Uint8Array::new(&wav).to_vec();
-            Some(if wav.is_empty() {
-                Err("the synthesizer gave an empty file".to_string())
-            } else {
-                Ok(Sound {
-                    wav,
-                    file_name: file_name.as_string(),
-                })
-            })
+            Some(Sound::new(wav, file_name.as_string()))
         }
         kind => Some(Err(format!("the synthesizer answered with \"{kind}\""))),
     }

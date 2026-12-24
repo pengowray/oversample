@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { test, expect, Page, Route, FrameLocator, Locator } from "@playwright/test";
 
 /**
@@ -22,7 +23,11 @@ const SPECIES = {
   none: { gen: "Genus", sp: "nullus", grp: "bats", en: "Test Bat", n: 2 },
 };
 
-const BATSUNE_FILE = "pipistrellus-pipistrellus_search-flight_1m_synthetic.wav";
+/** A recording's row. A synth's row has .find-synth too. */
+const RECORDING = ".find-rec-row:not(.find-synth)";
+const BATSUNE_FILE = "common-pipistrelle_search-flight_1m_synthetic.wav";
+/** The start of a line in the Info panel, and what follows in grey. */
+const SYNTHETIC = "Synthetic sound (not a recording)";
 
 function json(route: Route, body: unknown) {
   return route.fulfill({
@@ -55,6 +60,16 @@ function noiseWav(rate: number, seconds: number): Buffer {
     b.writeInt16LE(Math.round((seed / 0xffffffff - 0.5) * 8000), 44 + i * 2);
   }
   return b;
+}
+
+/** The fields of a WAV file's GUANO metadata. */
+function guanoOf(wav: Buffer): Record<string, string> {
+  const at = wav.lastIndexOf("guan");
+  const text = wav.toString("utf8", at + 8, at + 8 + wav.readUInt32LE(at + 4));
+  const lines = text.split("\n").filter((l) => l.includes(":"));
+  return Object.fromEntries(
+    lines.map((l) => [l.slice(0, l.indexOf(":")).trim(), l.slice(l.indexOf(":") + 1).trim()]),
+  );
 }
 
 /** Serves the species, and two recordings for each that has some. Returns the
@@ -103,6 +118,7 @@ async function stubSearch(page: Page): Promise<string[]> {
       place: `Pond ${i}`,
       smp: 384000,
       len_s: 10,
+      file_type: "wav",
       audio_url: "",
       audio_via: "xc",
     }));
@@ -172,28 +188,38 @@ test.beforeEach(async ({ page }) => {
 
 test("species have the synthesizers that can make them", async ({ page }) => {
   // The lists of many species have none.
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(RECORDING)).toHaveCount(2);
   await expect(page.locator(".find-synth")).toHaveCount(0);
   await page.locator(".find-fixed-row", { hasText: "Soundscapes" }).click();
   await expect(page.locator(".find-synth")).toHaveCount(0);
 
   await openSpecies(page, "Common Pipistrelle");
-  await expect(line(page, "Batsune")).toContainText("Synth: Batsune");
+  await expect(line(page, "Batsune").locator(".find-rec-type")).toHaveAttribute(
+    "aria-label",
+    "Synthetic sound",
+  );
+  // Words, not the Play sign of a recording.
+  await expect(line(page, "Batsune").locator(".find-rec-preview")).toHaveText("Play synth");
+  await expect(page.locator(`${RECORDING} .find-rec-type`).first()).toHaveText(
+    "WAV",
+  );
   await expect(line(page, "Batsune")).toContainText("Physics-based model of the bat\u2019s voice");
   // Load looks like Options: only a recording's Load is filled.
   const fill = (el: Locator) => el.evaluate((e) => getComputedStyle(e).backgroundColor);
   const load = await fill(line(page, "Batsune").locator(".find-rec-load"));
   expect(load).toBe(await fill(line(page, "Batsune").locator(".find-synth-options")));
-  expect(load).not.toBe(await fill(page.locator(".find-rec-row .find-rec-load").first()));
+  expect(load).not.toBe(await fill(page.locator(`${RECORDING} .find-rec-load`).first()));
 
   // The other name, and no recordings.
   await openSpecies(page, "Common Serotine");
   await expect(line(page, "Batsune")).toBeVisible();
-  await expect(page.locator(".find-rec-row")).toHaveCount(0);
+  await expect(page.locator(RECORDING)).toHaveCount(0);
 
   await openSpecies(page, "Common Blackbird");
   const dream = line(page, "BirdNET dream");
-  await expect(dream).toContainText(/Made to be recognised by BirdNET \u00B7 (\d+% confidence|low confidence \(\d+%\))/);
+  await expect(dream.locator(".find-synth-note")).toHaveText(
+    /^(\d+% confidence|low confidence \(\d+%\))$/,
+  );
   await expect(dream.locator(".find-synth-note")).toHaveAttribute(
     "title",
     /^BirdNET\+ V3\.0\u2019s confidence that it hears this species: \d+%$/,
@@ -201,7 +227,7 @@ test("species have the synthesizers that can make them", async ({ page }) => {
   await expect(line(page, "Batsune")).toHaveCount(0);
 
   await openSpecies(page, "Test Bat");
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(RECORDING)).toHaveCount(2);
   await expect(page.locator(".find-synth")).toHaveCount(0);
 });
 
@@ -316,12 +342,41 @@ test("a dream loads as a synthetic sound, not a recording", async ({ page }) => 
   await expect(player).not.toContainText("Making the sound", { timeout: 30_000 });
   await line(page, "BirdNET dream").locator(".find-rec-load").click();
   await expect(page.locator(".find-modal")).toBeHidden({ timeout: 30_000 });
-  const file = files(page, "Common Blackbird (Turdus merula) BirdNET dream.wav");
+  const file = files(page, /Common Blackbird, BirdNET dream \d+ \(synthetic\)\.wav/);
   await expect(file).toHaveCount(1);
   await expect(file.locator(".file-item-info .badge-fact").last()).toHaveText("Synth");
   const info = page.locator(".right-sidebar");
-  await expect(info).toContainText("Synthetic sound, not a recording");
-  await expect(info).toContainText("Turdus merula");
+  await expect(info).toContainText(SYNTHETIC);
+  await expect(info).toContainText("Common Blackbird (Turdus merula)");
+  await expect(info).not.toContainText("Scientific name");
+
+  // An export says what the sound is, and has the scientific name in the synth's own
+  // fields only.
+  await file.getByRole("button", { name: "Export\u2026" }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: /Export whole file/ }).click(),
+  ]);
+  const wav = readFileSync(await download.path());
+  const fields = guanoOf(wav);
+  expect(fields.Note).toBe("Synthetic sound (not a recording).");
+  expect(fields["Oversample|Synth|Name"]).toBe("BirdNET dream");
+  expect(fields["Oversample|Synth|Imitates"]).toBe("Common Blackbird (Turdus merula)");
+  const settings = JSON.parse(fields["Oversample|Synth|Settings"]);
+  expect(settings.synth).toBe("birdnet-dream");
+  expect(settings.settings).toHaveLength(80);
+  expect(settings.oversample_version).toBe(fields["Oversample|App|Version"]);
+  expect(download.suggestedFilename()).toContain("(synthetic)");
+  for (const [key, value] of [...Object.entries(fields), ["name", download.suggestedFilename()]]) {
+    if (!key.startsWith("Oversample|Synth|")) expect(`${key}: ${value}`).not.toContain("merula");
+  }
+
+  // Opened from disk, it is still a synth.
+  await page
+    .locator('input[type="file"]')
+    .first()
+    .setInputFiles({ name: "from-disk.wav", mimeType: "audio/wav", buffer: wav });
+  await expect(files(page, "from-disk.wav").locator(".file-item-info")).toContainText("Synth");
 });
 
 test("Synths in the Source filter", async ({ page }) => {
@@ -352,7 +407,7 @@ test("Synths in the Source filter", async ({ page }) => {
   await openLibrary(page);
   await expect(button).toHaveText(/2 of 3 sources/);
   await openSpecies(page, "Common Pipistrelle");
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(RECORDING)).toHaveCount(2);
   await expect(page.locator(".find-synth")).toHaveCount(0);
   expect(asked.filter((u) => /synth|sources=/.test(u))).toEqual([]);
 });
@@ -369,7 +424,7 @@ test("the Sample rate filter leaves out synths below it", async ({ page }) => {
 
 for (const [species, synth, file] of [
   ["Common Pipistrelle", "Batsune", BATSUNE_FILE],
-  ["Common Blackbird", "BirdNET dream", "BirdNET dream.wav"],
+  ["Common Blackbird", "BirdNET dream", /BirdNET dream \d+ \(synthetic\)\.wav/],
 ]) {
   test(`${synth} options: the page's Load opens a file, Escape closes the dialog`, async ({ page }) => {
     await openSpecies(page, species);
@@ -403,7 +458,7 @@ test("an unchanged dream is one file from the line and from Options, under the l
   await openSpecies(page, SPECIES.robin.en);
   await line(page, "BirdNET dream").locator(".find-rec-load").click();
   await expect(page.locator(".find-modal")).toBeHidden({ timeout: 60_000 });
-  await expect(files(page, "Robin the testone (Erithacus rubecula) BirdNET dream.wav")).toHaveCount(1);
+  await expect(files(page, /Robin the testone, BirdNET dream \d+ \(synthetic\)\.wav/)).toHaveCount(1);
 
   await openLibrary(page);
   await openSpecies(page, SPECIES.robin.en);
@@ -419,8 +474,8 @@ test("two species with one English name each have their dream", async ({ page })
     await openScientific(page, name);
     await line(page, "BirdNET dream").locator(".find-rec-load").click();
     await expect(page.locator(".find-modal")).toBeHidden({ timeout: 60_000 });
-    await expect(files(page, `Common Tree Frog (${name}) BirdNET dream.wav`)).toHaveClass(/active/);
-    await expect(page.locator(".right-sidebar")).toContainText(name);
+    await expect(files(page, /Common Tree Frog, BirdNET dream \d+/).last()).toHaveClass(/active/);
+    await expect(page.locator(".right-sidebar")).toContainText(`Common Tree Frog (${name})`);
     await openLibrary(page);
   }
   await expect(page.locator(".file-item")).toHaveCount(2);
@@ -432,43 +487,39 @@ test("an unchanged dream from Options has the library's names of the species", a
   await frame.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator(".find-modal")).toBeHidden({ timeout: 60_000 });
   await expect(
-    files(page, "Eurasian Wren (Troglodytes troglodytes) BirdNET dream.wav"),
+    files(page, /Eurasian Wren, BirdNET dream \d+ \(synthetic\)\.wav/),
   ).toHaveCount(1);
   const info = page.locator(".right-sidebar");
-  await expect(info).toContainText("Synthetic sound, not a recording");
-  await expect(info).toContainText("Troglodytes troglodytes");
+  await expect(info).toContainText(SYNTHETIC);
+  await expect(info).toContainText("Eurasian Wren (Troglodytes troglodytes)");
 });
 
-test("a dream made in another species' Options gets its species from its own line", async ({
-  page,
-}) => {
-  // A dream's page can give the sound of any species, here the blackbird's from the robin's.
-  const name = "Common Blackbird (Turdus merula) BirdNET dream.wav";
-  await fakePage(
-    page,
-    `tell({ type: "ready" });
-     document.querySelector("button").onclick = () =>
-       tell({ type: "load", name: "${name}", wav: Uint8Array.from(atob("${noiseWav(32000, 1).toString("base64")}"), (c) => c.charCodeAt(0)).buffer });`,
-  );
-  await openSpecies(page, SPECIES.robin.en);
-  const frame = await openOptions(page, "BirdNET dream");
-  await frame.getByRole("button").click();
-  await expect(page.locator(".find-modal")).toBeHidden({ timeout: 30_000 });
-  await expect(files(page, name)).toHaveCount(1);
-  const info = page.locator(".right-sidebar");
-  await expect(info).toContainText("Synthetic sound, not a recording");
-  await expect(info).not.toContainText("Scientific name");
-
-  await openLibrary(page);
+test("Options go back to the species they were opened for", async ({ page }) => {
   await openSpecies(page, SPECIES.bird.en);
-  await line(page, "BirdNET dream").locator(".find-rec-load").click();
-  await expect(page.locator(".find-modal")).toBeHidden({ timeout: 60_000 });
-  await expect(page.locator(".file-item")).toHaveCount(1);
-  await expect(info).toContainText("Scientific name");
+  const dream = await openOptions(page, "BirdNET dream");
+  const back = dream.getByRole("button", { name: "Back to Common Blackbird" });
+  await expect(dream.locator("#start")).toHaveValue("Common Blackbird");
+  await expect(back).toBeHidden();
+  await dream.locator("#dice").click();
+  await expect(dream.locator("#start")).not.toHaveValue("Common Blackbird");
+  await back.click();
+  await expect(dream.locator("#start")).toHaveValue("Common Blackbird");
+  await expect(back).toBeHidden();
+  await page.locator(".synth-options .modal-close").click();
+
+  await openSpecies(page, SPECIES.bat.en);
+  const bat = await openOptions(page, "Batsune");
+  const toBat = bat.getByRole("button", { name: "Back to Common pipistrelle" });
+  await expect(toBat).toBeHidden();
+  const first = await bat.locator("#species").inputValue();
+  await bat.locator("#species").selectOption({ index: 3 });
+  await toBat.click();
+  await expect(bat.locator("#species")).toHaveValue(first);
+  await expect(toBat).toBeHidden();
 });
 
 test("a changed dream has a name of its own and no species", async ({ page }) => {
-  // The page names a changed song with a code after "BirdNET dream".
+  // The page names a changed song with a code.
   await fakePage(
     page,
     `tell({ type: "ready" });
@@ -481,16 +532,16 @@ test("a changed dream has a name of its own and no species", async ({ page }) =>
        b.setUint16(32, 2, true); b.setUint16(34, 16, true);
        text(36, "data"); b.setUint32(40, 64000, true);
        for (let i = 0; i < 32000; i++) b.setInt16(44 + i * 2, 8000 * Math.sin(i / 3), true);
-       tell({ type: "load", name: "Common Blackbird BirdNET dream 3f2a1.wav", wav: b.buffer });
+       tell({ type: "load", name: "Common Blackbird, BirdNET dream changed 3f2a1 (synthetic).wav", wav: b.buffer });
      };`,
   );
   await openSpecies(page, "Common Blackbird");
   const frame = await openOptions(page, "BirdNET dream");
   await frame.getByRole("button").click();
   await expect(page.locator(".find-modal")).toBeHidden({ timeout: 30_000 });
-  await expect(files(page, "Common Blackbird BirdNET dream 3f2a1.wav")).toHaveCount(1);
+  await expect(files(page, "Common Blackbird, BirdNET dream changed 3f2a1 (synthetic).wav")).toHaveCount(1);
   const info = page.locator(".right-sidebar");
-  await expect(info).toContainText("Synthetic sound, not a recording");
+  await expect(info).toContainText(SYNTHETIC);
   await expect(info).not.toContainText("Turdus merula");
 });
 
@@ -500,7 +551,7 @@ test("a sound that was made but does not open says so", async ({ page }) => {
       onmessage: ((e: unknown) => void) | null = null;
       onerror = null;
       postMessage() {
-        setTimeout(() => this.onmessage?.({ data: { wav: new ArrayBuffer(8) } }), 0);
+        setTimeout(() => this.onmessage?.({ data: { wav: new ArrayBuffer(8), fileName: "a.wav" } }), 0);
       }
       terminate() {}
     };

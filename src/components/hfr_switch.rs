@@ -161,10 +161,11 @@ fn file_species_source(state: AppState) -> Option<String> {
     let idx = state.library.current_index().get_untracked()?;
     let file = files.get(idx)?;
     if let Some(meta) = &file.site_metadata {
-        if meta
-            .fields
-            .iter()
-            .any(|(k, v)| k == "Scientific name" && !v.is_empty())
+        if crate::synth_file::imitated_species(meta).is_some()
+            || meta
+                .fields
+                .iter()
+                .any(|(k, v)| k == "Scientific name" && !v.is_empty())
         {
             return Some(format!("{}: species", meta.site.name()));
         }

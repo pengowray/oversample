@@ -1,41 +1,29 @@
 /* The synthesizers in the Recordings library:
-   src/components/find_recordings/synth.rs (the lines under a species' heading) and
+   src/components/find_recordings/synth.rs (their rows in a species' table) and
    synth_options.rs (the dialog with a synthesizer's own page). */
 
-.find-synths {
-    flex-shrink: 0;
-    border-bottom: 1px solid #333;
-    background: #1a1a27;
+/* A row of the recordings table (.find-rec-row in style.css). Its three buttons take the
+   place of Quality and Source, which a synthetic sound has none of. */
+.find-synth .find-rec-actions {
+    grid-column: -4 / -1;
+    grid-row: 1;
 }
-
-.find-synth {
-    display: grid;
-    grid-template-columns: 18px auto minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 0 8px;
-    min-height: 32px;
-    padding: 4px 16px;
-    font-size: 12px;
-    color: #ddd;
+/* Quieter than a recording's: the user looks for recordings here, and must not play a
+   synthetic sound without noticing. */
+.find-synth .find-rec-actions .xc-btn:not(:hover, .playing, .loading, .failed, .busy) {
+    background: transparent;
+    border-color: #44445a;
+    color: #b8b8cc;
 }
-.find-synth:hover {
-    background: #26263e;
-}
-.find-synth > svg {
-    color: #8f8fb5;
-}
-.find-synth-name {
-    white-space: nowrap;
-}
-.find-synth-note {
-    color: #999;
-    font-size: 11px;
-}
-/* As tall as preview and Load beside it. */
-.find-synth-options {
+.find-synth .find-rec-actions .xc-btn {
     min-height: 24px;
 }
-.find-synth.weak .find-synth-name {
+/* As wide as "Play synth", so that Options and Load stay where they are when it says
+   "Stop". */
+.find-rec-preview.synth {
+    min-width: 76px;
+}
+.find-synth.weak .find-rec-place {
     color: #999;
 }
 
@@ -76,17 +64,16 @@
 }
 
 @media (max-width: 760px) {
-    .find-synth {
-        grid-template-columns: 18px minmax(0, 1fr) auto;
-        padding: 6px 16px;
+    /* The empty date and length cells only keep the sample rate in its column. */
+    .find-synth .find-rec-date,
+    .find-synth .find-rec-num:empty {
+        display: none;
     }
-    .find-synth-note {
-        grid-row: 2;
+    .find-synth .find-rec-rate {
         grid-column: 2;
     }
-    .find-synth > .find-rec-actions {
-        grid-row: 1 / span 2;
-        grid-column: 3;
+    .find-synth .find-rec-actions {
+        grid-column: -2 / -1;
     }
     .synth-options {
         width: 100%;

@@ -526,6 +526,19 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                         show_download=has_download
                                         on_download=Callback::new(on_download)
                                     />
+                                    // The way to save a file that is not on the
+                                    // computer: a synthetic sound, or a recording
+                                    // from the library.
+                                    {move || is_active().then(|| view! {
+                                        <button
+                                            class="file-badge badge-btn file-export-btn"
+                                            title="Save as a WAV or MP4 file"
+                                            on:click=move |ev: MouseEvent| {
+                                                ev.stop_propagation();
+                                                super::export_section::open_export_panel(state);
+                                            }
+                                        >"Export\u{2026}"</button>
+                                    })}
                                 </div>
                                 {file_loading_id.map(|lid| {
                                     view! {
