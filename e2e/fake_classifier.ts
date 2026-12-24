@@ -310,8 +310,12 @@ export function fakeWorker(options: WorkerOptions) {
       post({ type: "Live", req: msg.req, ms: 1, top: scores }, payload);
     } else if (msg.cmd === "Steps") {
       log("steps");
-      const payload = new Float32Array(9 * 1280);
+      // The embeddings, then the earlier layers' textures and strokes
+      // (oversample-ipc/src/layers.rs): a level line in each step.
+      const payload = new Float32Array(9 * 1280 + 9 * 96 + 9 * 5);
       const rate = msg.source_rate!;
+      for (let k = 0; k < 9; k++) payload.set([k / 3 + 0.02, 0.6, k / 3 + 0.3, 0.6, 1], 9 * (1280 + 96) + 5 * k);
+      payload.fill(0.8, 9 * 1280 + 12, 9 * 1280 + 24);
       // `at` counts the model's own 32 kHz samples.
       const first = Math.round((msg.at! / 32_000) * rate);
       for (let k = 0; k < 9; k++) {

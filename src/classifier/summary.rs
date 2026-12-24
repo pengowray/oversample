@@ -246,6 +246,9 @@ pub struct Span {
     pub end_s: f64,
     pub best: f32,
     pub windows: usize,
+    /// Start of the first window and end of the last one, in seconds: windows
+    /// are longer than their cells when they overlap.
+    pub reach: (f64, f64),
     /// When the windows heard it ([`heard_times`]): this can be outside their
     /// cells, where another window's top match is a different one. Empty when
     /// it is not known for all of them.
@@ -281,6 +284,7 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
             s.end_s = end_s;
             s.best = s.best.max(top.confidence);
             s.windows += 1;
+            s.reach.1 = s.reach.1.max(w.end_s);
             if !s.heard.is_empty() && !heard.is_empty() {
                 s.heard.extend(heard);
                 s.heard = merge_times(std::mem::take(&mut s.heard));
@@ -294,6 +298,7 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
                 end_s,
                 best: top.confidence,
                 windows: 1,
+                reach: (w.start_s, w.end_s),
                 heard,
             });
         }

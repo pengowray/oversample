@@ -98,6 +98,13 @@ const PAD_S: f64 = 0.02;
 /// Parts of a sound with more seconds than this between them are sounds of
 /// their own ([`estimate_heard`]).
 const APART_S: f64 = 1.0;
+/// A part of a sound at none of the known times is the same sound, such as the
+/// next call, when its spectrum correlates this well with that of the parts
+/// at them.
+const ALIKE_CORRELATION: f32 = 0.6;
+/// With fewer bins than this the spectrum says too little: a sound in so
+/// narrow a band is the same one.
+const ALIKE_BINS: usize = 8;
 /// Seconds that a time given to [`estimate_heard`] can be off by.
 const HEARD_OFF_S: f64 = 0.1;
 
@@ -112,8 +119,8 @@ pub fn estimate(samples: &[f32], sample_rate: u32, band: (f32, f32)) -> Option<S
 /// The same for a sound that is known to be heard at `heard` (starts and ends
 /// in seconds), as when a model named it there: the most prominent sound at
 /// those times, whatever else is louder at other times. A box for each time it
-/// comes, with more than [`APART_S`] between them. Without a sound at `heard`,
-/// none.
+/// comes, with more than [`APART_S`] between them, also at other times when it
+/// sounds alike. Without a sound at `heard`, none.
 pub fn estimate_heard(
     samples: &[f32],
     sample_rate: u32,
@@ -434,9 +441,33 @@ impl Spectrum {
             .collect()
     }
 
+    /// The mean level of each bin of `parts` over the background, in dB, in
+    /// the frames `of`.
+    fn mean_excess(
+        &self,
+        parts: &[(usize, usize)],
+        background: &[f32],
+        of: impl Iterator<Item = usize>,
+    ) -> Vec<f32> {
+        let bins = || parts.iter().flat_map(|&(lo, hi)| lo..=hi);
+        let mut sum = vec![0f32; bins().count()];
+        let mut n = 0;
+        for t in of {
+            let row = &self.power[t * self.n_bins..(t + 1) * self.n_bins];
+            for (s, k) in sum.iter_mut().zip(bins()) {
+                *s += row[k];
+            }
+            n += 1;
+        }
+        (sum.iter().zip(bins()))
+            .map(|(s, k)| db(s / n.max(1) as f32) - background[k])
+            .collect()
+    }
+
     /// First and last frame of the sound in the bins of `parts`. With `heard`,
-    /// the frames it is known to be in, first and last of each of its parts
-    /// that has some of them, [`APART_S`] between parts.
+    /// the frames it is known to be in, first and last of each of its parts,
+    /// [`APART_S`] between them: those that have some of the frames, and those
+    /// that sound alike.
     fn times(
         &self,
         parts: &[(usize, usize)],
@@ -478,7 +509,19 @@ impl Spectrum {
                 _ => found.push((start, t)),
             }
         }
-        found.retain(|&(first, last)| (first..=last).any(is_heard));
+        let has_heard = |&(first, last): &(usize, usize)| (first..=last).any(is_heard);
+        let own: Vec<(usize, usize)> = found.iter().copied().filter(has_heard).collect();
+        if own.is_empty() || own.len() == found.len() {
+            return own;
+        }
+        let loud = |(first, last): (usize, usize)| (first..=last).filter(|&t| x[t] >= threshold);
+        let of_own = self.mean_excess(parts, background, own.iter().copied().flat_map(loud));
+        found.retain(|part| {
+            has_heard(part)
+                || of_own.len() < ALIKE_BINS
+                || correlation(&self.mean_excess(parts, background, loud(*part)), &of_own)
+                    >= ALIKE_CORRELATION
+        });
         found
     }
 }
@@ -930,10 +973,11 @@ mod tests {
     #[test]
     fn a_sound_heard_at_known_times_has_a_box_for_each_of_them() {
         let (x, sr) = two_species();
-        // As the steps of a model have them: a part of each sound, to 1/3 s.
+        // As the steps of a model have them: a part of a sound, to 1/3 s. The
+        // one at 6 s is at none of them, but is the same sound.
         let b = estimate_heard(&x, sr, BAND, &[(2.0, 2.333), (9.0, 9.333)]);
-        assert_eq!(b.len(), 2, "{b:?}");
-        for (b, at) in b.iter().zip([2.0, 9.0]) {
+        assert_eq!(b.len(), 3, "{b:?}");
+        for (b, at) in b.iter().zip([2.0, 6.0, 9.0]) {
             assert!((b.start_s - at).abs() < 0.1 && (b.end_s - at - 0.5).abs() < 0.1, "{b:?}");
             assert!(b.lo_hz > 3_700.0 && b.hi_hz < 4_300.0, "{b:?}");
         }
@@ -943,6 +987,25 @@ mod tests {
         assert!((b[0].start_s - 4.0).abs() < 0.1 && (b[0].end_s - 5.0).abs() < 0.1);
         // The most prominent sound of all is the loud one.
         assert!(estimate(&x, sr, BAND).expect("a box").hi_hz < 1_800.0);
+    }
+
+    #[test]
+    fn another_sound_in_the_same_band_has_no_box() {
+        // Stacks of harmonics of two species, in the same band.
+        let sr = 48_000;
+        let mut x = hiss(9 * sr as usize, 0.002, 22);
+        let len = sr as usize / 2;
+        for (at, base) in [(1.0, 700.0), (4.0, 1_000.0), (7.0, 700.0)] {
+            let mut s = vec![0f32; len];
+            for k in 1..=5 {
+                add(&mut s, &tone(len, sr, base * k as f32, 0.05), 0);
+            }
+            gate(&mut s, sr, 0, len);
+            add(&mut x, &s, (at * sr as f32) as usize);
+        }
+        let b = estimate_heard(&x, sr, BAND, &[(1.0, 1.333)]);
+        let starts: Vec<f64> = b.iter().map(|b| b.start_s.round()).collect();
+        assert_eq!(starts, [1.0, 7.0], "{b:?}");
     }
 
     #[test]

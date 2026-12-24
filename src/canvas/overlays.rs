@@ -1398,6 +1398,13 @@ impl BoxLabels {
         self.place(ctx, text, x0, x1, y0, colour, false)
     }
 
+    /// The right edge of a label `text` drawn from `x0`, whatever the width
+    /// of its box.
+    fn right_edge(ctx: &CanvasRenderingContext2d, text: &str, x0: f64) -> f64 {
+        ctx.set_font("11px sans-serif");
+        x0 + ctx.measure_text(text).map_or(0.0, |m| m.width()) + 6.0
+    }
+
     /// [`Self::draw`]; with `always` (the box under the pointer, or the one
     /// picked) the label is drawn above its box whatever its width and
     /// whatever is there.
@@ -1846,8 +1853,9 @@ pub struct LabelledBox {
 }
 
 /// Draw `boxes`: an outline in the class's style, with a dark edge under an
-/// animal box's line, and the label above the box when it fits the box's
-/// width. `top` is the height of the label strip along the top, which
+/// animal box's line, and the label above the box. A box can be narrower than
+/// its label, as round a short call: then the label is drawn when there is
+/// none with the same text just before it. `top` is the height of the label strip along the top, which
 /// labels stay under.
 pub fn draw_labelled_boxes(
     ctx: &CanvasRenderingContext2d,
@@ -1859,6 +1867,8 @@ pub fn draw_labelled_boxes(
     if boxes.is_empty() || view.is_empty() {
         return;
     }
+    // The text and right edge of the last label.
+    let mut last: Option<(&str, f64)> = None;
     for b in boxes {
         if b.t1 < view.start() || b.t0 > view.end() || b.f1 < view.min_freq || b.f0 > view.max_freq {
             continue;
@@ -1874,7 +1884,11 @@ pub fn draw_labelled_boxes(
             BoxClass::Noise => BoxLook::noise(),
         };
         outline_box(ctx, x0, y0, x1 - x0, y1 - y0, look);
-        labels.draw(ctx, &b.label, x0, x1, y0, look.label);
+        let right = BoxLabels::right_edge(ctx, &b.label, x0);
+        if right <= x1 || last.is_none_or(|(text, end)| text != b.label || x0 > end + 40.0) {
+            labels.draw(ctx, &b.label, x0, x1.max(right), y0, look.label);
+            last = Some((&b.label, right));
+        }
     }
 }
 

@@ -14271,6 +14271,13 @@ body.hfr-nudge-on .hfr-switch {
     max-width: 0;
     direction: rtl;
 }
+/* On its own line, so the names keep their width. */
+.cd-also-low {
+    color: #888;
+}
+.cd-also-low > .low-tag {
+    margin-left: 0;
+}
 /* So a count and "low" in the next column don't read as one. */
 .cd-list .detection-col-num + .detection-col-num {
     padding-left: 10px;
@@ -15074,10 +15081,14 @@ body.hfr-nudge-on .hfr-switch {
     .pip-toggle.pip-style-list {
         display: block;
     }
-    /* With space for the list's arrow, as the app's other lists. */
+    /* With space for the list's arrow, as the app's other lists. A list is as
+       wide as its longest name, which a phone's strip has no space for. */
     .pip-toggle.pip-style-list,
     .pip-box.compact .pip-toggle.pip-style-list {
+        flex: 0 1 auto;
+        min-width: 0;
         padding: 0 18px 0 5px;
+        text-overflow: ellipsis;
     }
 }
 /* Clear of the corner's grip. */

@@ -81,6 +81,9 @@ struct Row {
     species: bool,
     /// "12 boxes", "3 windows".
     found: String,
+    /// Windows where the species is the best match but below the minimum, of
+    /// a species that is above it in others: "5 low" under `found`.
+    low: usize,
     /// For ordering: boxes, windows or detections.
     n: usize,
     best: Option<f32>,
@@ -132,6 +135,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 species: b.name.is_some(),
                 name,
                 found: String::new(),
+                low: 0,
                 n: 1,
                 best: score,
                 below: None,
@@ -179,6 +183,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     name: combined::IN_MODULATED.to_string(),
                     species: false,
                     found: count(n, "call", "calls"),
+                    low: 0,
                     n,
                     best: None,
                     below: None,
@@ -204,6 +209,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     name,
                     species: false,
                     found,
+                    low: 0,
                     n,
                     best: None,
                     below: None,
@@ -239,6 +245,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 name: classifier::noise_scan::kind_name(kind).to_string(),
                 species: false,
                 found,
+                low: 0,
                 n,
                 best: None,
                 below: None,
@@ -265,6 +272,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 name: classifier::noise_scan::digital_kind_name(kind).to_string(),
                 species: false,
                 found: count(n, "detection", "detections"),
+                low: 0,
                 n,
                 best: None,
                 below: None,
@@ -292,6 +300,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 name: classifier::noise_scan::low_gain_name(channel, channels),
                 species: false,
                 found: count(n, "stretch", "stretches"),
+                low: 0,
                 n,
                 best: None,
                 below: None,
@@ -334,10 +343,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 } else {
                     (Group::OtherAnimals, Swatch::Animal)
                 };
-                let mut found = count(sp.windows, "window", "windows");
-                if sp.low > 0 {
-                    found = format!("{found}, {} low", sp.low);
-                }
+                let found = count(sp.windows, "window", "windows");
                 let name = classifier::strips::display_name(label);
                 let w = &run.windows[sp.best_window];
                 // Where it is heard in the window, if that is known.
@@ -353,14 +359,20 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                 } else {
                     format!("at confidence {min:.2} or above")
                 };
+                let place = if heard.is_empty() {
+                    "the window"
+                } else {
+                    "where it is heard in the window"
+                };
                 out.push(Row {
                     group,
                     title: format!(
-                        "Go to the window with the highest confidence. Found counts the {window} {by} windows where this species is the top match {at}."
+                        "Go to {place} with the highest confidence. Found counts the {window} {by} windows where this species is the top match {at}."
                     ),
                     name,
                     species: !label.is_sound,
                     found,
+                    low: sp.low,
                     n: sp.windows,
                     best: Some(sp.best),
                     below: low.then_some(min),
@@ -378,6 +390,7 @@ fn rows(state: AppState, file: u64) -> Vec<Row> {
                     name: "Noise and other sounds".to_string(),
                     species: false,
                     found,
+                    low: 0,
                     n: s.not_species_windows,
                     best: None,
                     below: None,
@@ -429,6 +442,7 @@ fn low_birds(drawn: &[boxes::DrawnBox]) -> Vec<Row> {
                 name: name.clone(),
                 species: true,
                 found: String::new(),
+                low: 0,
                 n: 1,
                 best: Some(*score),
                 below: Some(boxes::NAME_FROM),
@@ -911,7 +925,14 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     <td class="detection-col-kind">
                         <span class="cd-name-line">{swatch_view(r.swatch)}<span>{r.name.clone()}</span></span>
                     </td>
-                    <td class="detection-col-num">{r.found.clone()}</td>
+                    <td class="detection-col-num">
+                        {r.found.clone()}
+                        {(r.low > 0).then(|| view! {
+                            <div class="cd-also-low" title="Windows where this species is the best match, below the minimum confidence">
+                                {r.low} " " <span class="low-tag">"low"</span>
+                            </div>
+                        })}
+                    </td>
                     <td class="detection-col-num">
                         {r.below.map(|from| match r.show {
                             Some(Show::Box(..)) => low_for(format!("Below {from:.2}, the minimum for naming a box")).into_any(),
@@ -1013,6 +1034,7 @@ mod tests {
             name: name.to_string(),
             species: true,
             found: String::new(),
+            low: 0,
             n,
             best: Some(best),
             below,

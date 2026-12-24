@@ -34,7 +34,8 @@ type Key = (MeasuredChannels, u16, u64, u64);
 #[derive(Clone, Debug, PartialEq)]
 struct Stretch {
     key: Key,
-    /// The sound to measure, in seconds: the stretch, and the times heard.
+    /// The sound to measure, in seconds: the stretch, and with the times
+    /// heard the whole of its windows, which can be longer.
     from_s: f64,
     to_s: f64,
     /// When the class is heard in it. Empty: not known.
@@ -115,8 +116,11 @@ fn stretches_of(run: &super::ClassifierRun, min: f32, channels: MeasuredChannels
                 t = end;
                 continue;
             }
-            let from_s = heard.iter().fold(t, |x, h| x.min(h.0));
-            let to_s = heard.iter().fold(end, |x, h| x.max(h.1));
+            let (mut from_s, mut to_s) = (t, end);
+            if !heard.is_empty() {
+                from_s = if first { s.reach.0.min(t) } else { t };
+                to_s = if last { s.reach.1.max(end) } else { end };
+            }
             out.push(Stretch {
                 key: (channels, s.class, t.to_bits(), end.to_bits()),
                 from_s,
@@ -277,4 +281,80 @@ fn measure(state: AppState, channels: MeasuredChannels, todo: Vec<Stretch>) {
         // bump once more so the Effect looks again.
         version().update(|v| *v = v.wrapping_add(1));
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::classifier::types::{parse_labels, WindowScores};
+    use crate::classifier::{catalog, ClassifierRun, Score};
+    use std::sync::Arc;
+
+    /// `n` windows of 3 s every 1.5 s that name a cricket, heard in `steps`.
+    fn stretches(n: usize, steps: u16) -> Vec<Stretch> {
+        let run = ClassifierRun {
+            method: Method::BirdNetV3,
+            region: None,
+            backbone: &catalog::BACKBONE,
+            head: None,
+            source_rate: 48_000,
+            model_rate: 32_000,
+            window_secs: 3.0,
+            step_secs: 1.5,
+            spacing_secs: 1.5,
+            labels: Arc::new(parse_labels("Gryllus campestris_Field Cricket\n")),
+            windows: (0..n)
+                .map(|i| WindowScores {
+                    start_s: 1.5 * i as f64,
+                    end_s: 1.5 * i as f64 + 3.0,
+                    slot: i as u32,
+                    live: false,
+                    top: vec![Score {
+                        heard: steps,
+                        ..Score::new(0, 0.9)
+                    }],
+                })
+                .collect(),
+            whole_file: true,
+            complete: true,
+        };
+        let channels = MeasuredChannels {
+            file: 1,
+            view: oversample_core::audio::source::ChannelView::MonoMix,
+        };
+        stretches_of(&run, 0.25, channels)
+    }
+
+    #[test]
+    fn the_sound_measured_is_the_whole_of_the_windows() {
+        let s = stretches(1, 0b0_0001_1000);
+        assert_eq!(s.len(), 1);
+        assert_eq!((s[0].from_s, s[0].to_s), (0.0, 3.0));
+        assert_eq!(s[0].heard, [(1.0, 5.0 / 3.0)]);
+    }
+
+    #[test]
+    fn a_long_stretch_has_the_heard_times_of_each_piece() {
+        // 40 windows: 61.5 s.
+        let s = stretches(40, 0b0_0001_0000);
+        assert_eq!(s.len(), 3);
+        assert_eq!((s[1].from_s, s[1].to_s), (30.0, 60.0));
+        assert!(s[2].to_s == 61.5);
+        for piece in &s {
+            assert!(!piece.heard.is_empty());
+            for h in &piece.heard {
+                assert!(piece.from_s <= h.0 && h.1 <= piece.to_s);
+            }
+        }
+        let all: usize = s.iter().map(|p| p.heard.len()).sum();
+        assert!(all >= 40);
+    }
+
+    #[test]
+    fn without_heard_times_the_stretch_is_measured() {
+        let s = stretches(2, 0);
+        assert_eq!(s.len(), 1);
+        assert!(s[0].heard.is_empty());
+        assert_eq!((s[0].from_s, s[0].to_s), (0.0, 4.5));
+    }
 }

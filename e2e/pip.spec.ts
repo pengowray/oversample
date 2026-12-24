@@ -487,9 +487,9 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
   await page.setViewportSize({ width: 1600, height: 900 });
   await toggle(page, "formants", "spectrum", "drawing");
   await expect(drawing.locator(".pip-name")).toHaveText(/^Line drawing/);
-  await expect(drawing.getByRole("button", { name: "Traces", exact: true })).toBeVisible();
-  await expect(list).toBeHidden();
-  await pickStyle(page, "Traces");
+  // A list in the box's first size.
+  await expect(list).toBeVisible();
+  await expect(list).toHaveValue("rings-traces");
   await inside();
 
   // Between the two boxes beside it, also in a narrower window.
@@ -501,6 +501,19 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
     expect(own.x).toBeGreaterThanOrEqual(left.x + left.width);
     expect(own.x + own.width).toBeLessThanOrEqual(right.x);
   }).toPass({ timeout: 10_000 });
+
+  // Five buttons in a wider box.
+  const at = await inside();
+  await page.mouse.move(at.x + at.width - 3, at.y + 3);
+  await page.mouse.down();
+  await page.mouse.move(at.x + at.width + 157, at.y - 20, { steps: 5 });
+  await page.mouse.up();
+  await expect(drawing.getByRole("button", { name: "Traces", exact: true })).toBeVisible();
+  await expect(list).toBeHidden();
+  await pickStyle(page, "Traces");
+  const wide = await inside();
+  expect(wide.width).toBeGreaterThan(at.width + 100);
+  await page.screenshot({ path: "test-results/pip-drawing-wide.png" });
 
   // In a phone's strip it is 160 px wide or so: a list, and a shorter name.
   await page.setViewportSize({ width: 375, height: 812 });
@@ -560,7 +573,7 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   await pointAt(page, 2, secs);
   await expect(facts(page, "drawing")).toHaveText("Sounds like insects");
   const sums: number[] = [];
-  for (const style of ["Rings", "Traces", "Scope"]) {
+  for (const style of ["Rings + Traces", "Rings", "Traces", "Strokes", "Scope"]) {
     await pickStyle(page, style);
     await pointAt(page, 2, secs);
     await expect.poll(async () => (await drawn(page)).share).toBeGreaterThan(0.01);
@@ -573,9 +586,9 @@ test("the line drawing box offers the model, then follows the kind of sound", as
       })
       .toBe(true);
     sums.push((await drawn(page)).sum);
-    await page.screenshot({ path: `test-results/pip-drawing-${style.toLowerCase()}.png` });
+    await page.screenshot({ path: `test-results/pip-drawing-${style.toLowerCase().replace(" + ", "-")}.png` });
   }
-  expect(new Set(sums).size).toBe(3);
+  expect(new Set(sums).size).toBe(5);
 
   // The style is kept, and the drawing moves while playing.
   await page.reload();

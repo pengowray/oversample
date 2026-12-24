@@ -556,7 +556,10 @@ test("Birds and bats shows the minimum confidence, and a listed species' low win
   await seedV3(page, ["Gryllus campestris_Field Cricket"], [[0, 3, [[0, 0.1]]], [3, 6, [[0, 0.7]]], [6, 9, [[0, 0.12]]], [9, 12, [[0, 0.2]]]]);
   const cricket = page.locator(".cd-recording .cd-list tr", { hasText: "Field Cricket" });
   await expect(cricket).toHaveCount(1);
-  await expect(cricket).toContainText("1 window, 3 low");
+  await expect(cricket.locator("td").nth(1)).toHaveText(/^1 window\s*3 low$/);
+  // Inside the panel, with the longest counts.
+  const [table, panel] = [(await page.locator(".cd-list").boundingBox())!, (await page.locator(".cd-recording").boundingBox())!];
+  expect(table.x + table.width).toBeLessThanOrEqual(panel.x + panel.width);
   await page.screenshot({ path: "test-results/birds-and-bats-listed-low.png" });
 });
 
@@ -645,7 +648,7 @@ test("Birds and bats leaves out the bat call detector below 96 kHz", async ({ pa
   await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
   await openWav(page, "bursts.wav", burstWav());
   await pickMethod(page, "Birds and bats");
-  await expect(page.locator(".cd-in-force")).toHaveText("BirdNET+ V3.0 with BirdBox");
+  await expect(page.locator(".cd-in-force")).toHaveText(/^BirdNET\+ V3\.0 with BirdBox\W*Min confidence 0\.25$/);
   // The in-built method on its own still searches a 48 kHz file, and draws the bursts' boxes.
   await pickMethod(page, "In-built bat call detection");
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 15_000 });
