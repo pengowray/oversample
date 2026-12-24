@@ -477,7 +477,7 @@ async fn regenerate_calls(
         state,
         MeasuredChannels { file, view },
         (&params, None),
-        Priority::Asked,
+        || Priority::Asked,
         &alive,
         move |done| set_done(generation, done),
     )
@@ -604,7 +604,7 @@ async fn low_gain_result(
 ) -> Option<std::rc::Rc<Vec<low_gain_scan::LowGainChannel>>> {
     let wanted = || alive() && state.current_file_id() == Some(file);
     let done = move |share| set_done(generation, share);
-    low_gain_scan::read(state, file, Priority::Asked, &wanted, done)
+    low_gain_scan::read(state, file, || Priority::Asked, &wanted, done)
         .await
         .filter(|_| alive())
 }
@@ -691,7 +691,7 @@ async fn regenerate_combined(
             start(DETECTOR);
             let what = (params, part);
             let run =
-                crate::call_scan::read(state, channels, what, Priority::Asked, &alive, progress);
+                crate::call_scan::read(state, channels, what, || Priority::Asked, &alive, progress);
             let result = run.await.filter(|_| alive())?;
             let trains = group_trains(&result.calls, &params.trains);
             settings.calls = Some(params.clone());

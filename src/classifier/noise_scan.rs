@@ -511,7 +511,8 @@ fn scan(state: AppState, channels: MeasuredChannels, sound: Sound, part: PartOf)
     spawn_local(async move {
         let wanted = || is_current(state, channels);
         let new = || Noise::new(&sound, part);
-        ask.scan(state, Priority::Tab, &wanted, new).await;
+        let priority = measure::of_tab(state, RightSidebarTab::CallDetection);
+        ask.scan(state, priority, &wanted, new).await;
     });
 }
 
@@ -528,7 +529,7 @@ pub async fn read(
     let sound = untrack(|| channels.sound(state))?;
     let ask = Ask::new(sound.clone(), part, progress);
     let new = || Noise::new(&sound, part);
-    ask.scan(state, Priority::Asked, wanted, new).await
+    ask.scan(state, || Priority::Asked, wanted, new).await
 }
 
 #[cfg(test)]

@@ -27,7 +27,7 @@ mod without_browser {
     }
 
     /// Other tasks run, then this one goes on.
-    pub async fn next_scan_slice() -> f64 {
+    pub async fn next_scan_slice(_: Option<i32>) -> f64 {
         let mut waited = false;
         std::future::poll_fn(|_| {
             if std::mem::replace(&mut waited, true) {
@@ -41,6 +41,6 @@ mod without_browser {
     }
 
     pub async fn next_other_slice() -> f64 {
-        next_scan_slice().await
+        next_scan_slice(None).await
     }
 }

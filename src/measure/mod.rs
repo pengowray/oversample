@@ -29,7 +29,7 @@ mod strip;
 pub(crate) use clock::now_ms;
 pub use follow::{follow, work_in_bar, Following, Shown, Wanted};
 pub use queue::Priority;
-pub use scan::Ask;
+pub use scan::{of_tab, Ask};
 pub use store::{finished, forget_file, going, look, result_changed, size, Going, Looked};
 pub use strip::{ahead, Strip, StripWanted};
 

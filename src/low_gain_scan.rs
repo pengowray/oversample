@@ -92,7 +92,7 @@ pub fn ensure(state: AppState, file: u64) {
     }
     spawn_local(async move {
         let wanted = move || wanted(state, file);
-        read(state, file, Priority::Tab, &wanted, |_| {}).await;
+        read(state, file, || Priority::Tab, &wanted, |_| {}).await;
     });
 }
 
@@ -102,7 +102,7 @@ pub fn ensure(state: AppState, file: u64) {
 pub async fn read(
     state: AppState,
     file: u64,
-    priority: Priority,
+    priority: impl Fn() -> Priority + 'static,
     wanted: &dyn Fn() -> bool,
     progress: impl Fn(f64) + 'static,
 ) -> Option<Rc<Vec<LowGainChannel>>> {

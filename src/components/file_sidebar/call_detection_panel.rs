@@ -32,7 +32,6 @@ use crate::call_scan::{without_trains, Found, Search};
 use crate::channel_choice::{measured, measured_untracked};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
 use crate::dsp::call_detect::{group_trains, CallKind, CallScanParams, DetectedCall, TrainParams};
-use crate::measure::Priority;
 use crate::part_of::PartOf;
 use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, MethodKind, RightSidebarTab};
@@ -284,9 +283,10 @@ fn start_search(state: AppState, search: Search) {
                 }
             };
             let what = (&search.params, part);
+            // The search goes on in another tab, whose own scans come first.
+            let priority = crate::measure::of_tab(state, RightSidebarTab::CallDetection);
             let of_part =
-                crate::call_scan::read(state, channels, what, Priority::Tab, &is_latest, progress);
-            let of_part = of_part.await;
+                crate::call_scan::read(state, channels, what, priority, &is_latest, progress).await;
             // Another search has begun, or the results were dropped.
             if !is_latest() {
                 return;

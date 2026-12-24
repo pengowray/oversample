@@ -216,7 +216,7 @@ pub async fn read(
     state: AppState,
     channels: MeasuredChannels,
     (params, part): (&CallScanParams, PartOf),
-    priority: Priority,
+    priority: impl Fn() -> Priority + 'static,
     wanted: &dyn Fn() -> bool,
     progress: impl Fn(f64) + 'static,
 ) -> Option<Rc<Found>> {

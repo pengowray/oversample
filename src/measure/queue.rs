@@ -154,15 +154,24 @@ pub(super) struct Line {
     waiters: RefCell<Vec<Waiter>>,
     /// How many have asked for a turn.
     asked: Cell<u64>,
-    /// Work a few milliseconds in each frame, and leave the rest unused.
-    /// False: take all the time that the screen leaves.
-    spares: bool,
+    takes: Takes,
+}
+
+/// How much of the time the tasks of a line work.
+#[derive(Clone, Copy, PartialEq)]
+enum Takes {
+    /// A few milliseconds in each frame. The rest stays unused.
+    Little,
+    /// All that the screen leaves.
+    All,
+    /// The same while the result is on screen. Else other work goes first.
+    AllOnScreen,
 }
 
 impl Line {
-    const fn new(spares: bool) -> Self {
+    const fn new(takes: Takes) -> Self {
         Self {
-            spares,
+            takes,
             busy: Cell::new(false),
             waiters: RefCell::new(Vec::new()),
             asked: Cell::new(0),
@@ -172,14 +181,14 @@ impl Line {
 
 thread_local! {
     /// The pieces of measures.
-    pub(super) static PIECES: Line = const { Line::new(true) };
+    pub(super) static PIECES: Line = const { Line::new(Takes::Little) };
     /// Scans of every recording that is opened. They do not take turns with
     /// the pieces: those leave most of a frame unused, and a scan that waited
     /// for them would only end later.
-    pub(super) static OPENED: Line = const { Line::new(false) };
+    pub(super) static OPENED: Line = const { Line::new(Takes::All) };
     /// Scans that a tab or a button asks for. They do not wait for those in
     /// [`OPENED`], which can take a minute for a long recording.
-    pub(super) static ASKED: Line = const { Line::new(false) };
+    pub(super) static ASKED: Line = const { Line::new(Takes::AllOnScreen) };
 }
 
 /// The most urgent of `own` and the tasks that wait for `piece`.
@@ -437,6 +446,28 @@ impl<'a> Slices<'a> {
         self.end_ms.set(now + self.slice_ms.get());
     }
 
+    /// The same, but the slice ends when it would have without the reading.
+    /// For long blocks: a chunk of a streamed file is decoded in one go, and
+    /// takes as long as a slice.
+    pub fn go_on_after_reading(&self) {
+        let end = self.began_ms.get() + self.slice_ms.get();
+        self.began_ms.set(now_ms());
+        self.end_ms.set(end);
+    }
+
+    /// Waits for the time of the next slice, and returns its length in ms.
+    async fn next(&self) -> f64 {
+        let takes = self.line.with(|line| line.takes);
+        if takes == Takes::Little {
+            return next_other_slice().await;
+        }
+        // Its tab or its recording is not on screen. The open tab's pieces
+        // get nearly all the time.
+        let unseen = takes == Takes::AllOnScreen && self.urgency.get() == Priority::Ahead;
+        let pieces = PIECES.with(|line| line.busy.get());
+        next_scan_slice(unseen.then_some(if pieces { 100 } else { 0 })).await
+    }
+
     fn count(&self, now: f64) {
         if self.end_ms.get() > 0.0 {
             // A slice can go far past its end when the page was suspended.
@@ -467,10 +498,7 @@ impl Pace for Slices<'_> {
                 return None;
             }
         }
-        let ms = match self.line.with(|line| line.spares) {
-            true => next_other_slice().await,
-            false => next_scan_slice().await,
-        };
+        let ms = self.next().await;
         self.slice_ms.set(ms);
         self.go_on();
         task.map_or_else(self.wanted, |t| t.needed()).then_some(())

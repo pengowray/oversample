@@ -3,16 +3,19 @@
 use super::clock::now_ms;
 use super::queue::{self, Line, PieceKey, Priority, Slices, Urgency, ASKED, OPENED};
 use super::store::{self, Asked};
-use crate::audio::streaming_source::read_views_ready;
+use crate::audio::streaming_source::{read_views_ready, CHUNK_FRAMES};
 use crate::pip::focus::SoundId;
 use crate::region::Sound;
-use crate::state::AppState;
-use oversample_core::measure::{Block, Next, Scan};
+use crate::state::store_fields::*;
+use crate::state::{AppState, RightSidebarTab};
+use leptos::prelude::*;
+use oversample_core::measure::{Block, Next, Pace, Scan};
 use std::rc::Rc;
 use std::thread::LocalKey;
 
-/// Frames read at a time.
-const BLOCK: u64 = 1 << 19;
+/// Frames read at a time: one chunk of a streamed file. Two would be decoded
+/// without a pause between them.
+const BLOCK: u64 = CHUNK_FRAMES as u64;
 /// A result that is not complete is shown this often.
 const SHOW_EVERY_MS: f64 = 500.0;
 
@@ -51,24 +54,20 @@ impl<S: Scan> Ask<S> {
 
     /// The result, for a tab or a button: the one that is there, or a new
     /// one. `None`: it is not `wanted` any more, or the sound was closed.
-    /// `make` gives the scan, when its turn has come.
+    /// `priority` is asked for again and again, and counts while the recording
+    /// is the one on screen: scans of others wait for it. `make` gives the
+    /// scan, when its turn has come.
     pub async fn scan(
         self,
         state: AppState,
-        priority: Priority,
+        priority: impl Fn() -> Priority + 'static,
         wanted: &dyn Fn() -> bool,
         make: impl FnOnce() -> S,
     ) -> Option<Rc<S::Out>> {
+        let urgency = on_screen(state, self.sound.key.file, priority);
         let open = || self.sound.is_open(state);
         let wanted = || wanted() && open();
-        run(
-            &self,
-            &ASKED,
-            Urgency::new(priority),
-            (&wanted, &open),
-            make,
-        )
-        .await
+        run(&self, &ASKED, urgency, (&wanted, &open), make).await
     }
 
     /// The same for a scan that every recording gets when it is opened. The
@@ -78,13 +77,29 @@ impl<S: Scan> Ask<S> {
         state: AppState,
         make: impl FnOnce() -> S,
     ) -> Option<Rc<S::Out>> {
-        let file = self.sound.key.file;
-        let urgency = Urgency::worked_out(move || match state.current_file_id() == file {
-            true => Priority::Tab,
-            false => Priority::Ahead,
-        });
+        let urgency = on_screen(state, self.sound.key.file, || Priority::Tab);
         let open = || self.sound.is_open(state);
         run(&self, &OPENED, urgency, (&open, &open), make).await
+    }
+}
+
+/// `priority` while `file` is the recording on screen, else after all others.
+fn on_screen(
+    state: AppState,
+    file: Option<u64>,
+    priority: impl Fn() -> Priority + 'static,
+) -> Urgency {
+    Urgency::worked_out(move || match state.current_file_id() == file {
+        true => priority(),
+        false => Priority::Ahead,
+    })
+}
+
+/// For the results that `tab` shows: they come first while it is open.
+pub fn of_tab(state: AppState, tab: RightSidebarTab) -> impl Fn() -> Priority + 'static {
+    move || match state.panels.right_tab().try_get_untracked() == Some(tab) {
+        true => Priority::Tab,
+        false => Priority::Ahead,
     }
 }
 
@@ -134,14 +149,14 @@ async fn run<S: Scan>(
         let mut done = 0;
         for (mut at, end) in reading.spans {
             while at < end {
-                slices.pause().await?;
+                slices.rest().await?;
                 if !open() {
                     return None;
                 }
                 let len = BLOCK.min(end - at) as usize;
                 slices.end();
                 let read = read_views_ready(source, &reading.views, at, len).await;
-                slices.go_on();
+                slices.go_on_after_reading();
                 if !open() {
                     return None;
                 }
@@ -184,7 +199,7 @@ mod tests {
     use super::*;
     use crate::audio::source::{AudioSource, ChannelView, InMemorySource};
     use crate::pip::focus::SoundKey;
-    use oversample_core::measure::{Pace, Reading};
+    use oversample_core::measure::Reading;
     use std::cell::{Cell, RefCell};
     use std::future::Future;
     use std::pin::Pin;
@@ -282,12 +297,23 @@ mod tests {
 
     type Log = Rc<RefCell<Vec<String>>>;
 
-    /// A task that asks for the sum of `sound`, and writes down when its scan
-    /// is made and what it got.
+    /// [`asks_as`] with a priority that stays the same.
     fn asks<const TEST: u32>(
         name: &'static str,
         sound: &Sound,
         priority: Priority,
+        needed: (&Rc<Cell<bool>>, &Rc<Cell<bool>>),
+        log: &Log,
+    ) -> Running {
+        asks_as::<TEST>(name, sound, Urgency::new(priority), needed, log)
+    }
+
+    /// A task that asks for the sum of `sound`, and writes down when its scan
+    /// is made and what it got.
+    fn asks_as<const TEST: u32>(
+        name: &'static str,
+        sound: &Sound,
+        urgency: Urgency,
         (wanted, open): (&Rc<Cell<bool>>, &Rc<Cell<bool>>),
         log: &Log,
     ) -> Running {
@@ -305,7 +331,6 @@ mod tests {
                     lost: 0,
                 }
             };
-            let urgency = Urgency::new(priority);
             let wanted: &dyn Fn() -> bool = &|| wanted.get() && open.get();
             let out = run(&ask, &ASKED, urgency, (wanted, &|| open.get()), make).await;
             drop(ask);
@@ -403,6 +428,35 @@ mod tests {
                 format!("tab: {all}"),
                 "other reads".into(),
                 format!("other: {all}"),
+            ]
+        );
+    }
+
+    /// A long search goes on while another recording is on screen.
+    #[test]
+    fn a_scan_that_became_less_urgent_lets_another_go_first() {
+        let log = Log::default();
+        let on_screen = yes();
+        let now = on_screen.clone();
+        let urgency = Urgency::worked_out(move || match now.get() {
+            true => Priority::Tab,
+            false => Priority::Ahead,
+        });
+        let long = asks_as::<10>("long", &sound(1), urgency, (&yes(), &yes()), &log);
+        let mut tasks = vec![long];
+        poll(&mut tasks, 4);
+        on_screen.set(false);
+        let new = asks::<10>("new", &sound(2), Priority::Tab, (&yes(), &yes()), &log);
+        tasks.push(new);
+        finish(tasks);
+        let all = all();
+        assert_eq!(
+            *log.borrow(),
+            [
+                "long reads".to_string(),
+                "new reads".into(),
+                format!("new: {all}"),
+                format!("long: {all}"),
             ]
         );
     }
