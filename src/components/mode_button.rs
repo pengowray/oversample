@@ -15,12 +15,13 @@
 // were previously inside `ModeButton`.
 
 use crate::after_mode::AfterMode;
-use crate::components::layer_panel::toggle_panel;
 use crate::components::factor_row::PITCH_STOPS;
+use crate::components::layer_panel::toggle_panel;
 use crate::components::mode_settings::ModeSettingsBody;
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::dsp::heterodyne::CombBands;
 use crate::dsp::pitch_shift::PitchFactor;
+use crate::focus_stack::FocusRange;
 use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -43,16 +44,55 @@ pub(crate) enum AutoSetting {
     PsFactor,
 }
 
-/// The HFR band, when one is set.
-fn hfr_band(state: AppState) -> Option<(f64, f64)> {
-    let lo = state.filter.band_ff_freq_lo().get_untracked();
-    let hi = state.filter.band_ff_freq_hi().get_untracked();
-    (hi > lo).then_some((lo, hi))
+/// The HFR band with its marked peak, when one is set.
+fn hfr_band(state: AppState) -> Option<FocusRange> {
+    let (lo, hi) = state.band_ff_range_untracked()?;
+    Some(FocusRange::new(lo, hi).with_mark(state.filter.band_ff_mark().get_untracked()))
 }
 
 /// The highest LP cutoff Auto sets. One carrier then hears a band twice as
 /// wide, 30 kHz, and Auto uses the comb for anything wider.
 const AUTO_CUTOFF_MAX_HZ: f64 = 15_000.0;
+
+/// How far below a marked peak Auto tunes HET, so that a steady tone at the
+/// peak is heard at 1 kHz. A carrier on the peak would put it at 0 Hz, which
+/// is silence.
+const HET_PEAK_BEAT_HZ: f64 = 1_000.0;
+
+/// The peak in `band` that HET is tuned beside. None below 2 kHz: HET lowers
+/// frequencies, and there is no room for a carrier below such a peak.
+fn het_peak(band: FocusRange) -> Option<f64> {
+    band.mark.filter(|mark| *mark >= 2.0 * HET_PEAK_BEAT_HZ)
+}
+
+/// The LP cutoff Auto sets: half the band, or with a marked peak, enough to
+/// hear the whole band from the carrier beside the peak.
+fn auto_het_cutoff(band: FocusRange) -> f64 {
+    let cutoff = match het_peak(band) {
+        Some(mark) => {
+            let carrier = mark - HET_PEAK_BEAT_HZ;
+            // The low-pass is 3 dB down at the cutoff.
+            (band.hi - carrier)
+                .max(carrier - band.lo)
+                .max(1.5 * HET_PEAK_BEAT_HZ)
+        }
+        None => (band.hi - band.lo) / 2.0,
+    };
+    cutoff.min(AUTO_CUTOFF_MAX_HZ)
+}
+
+/// The carrier Auto sets for the LP cutoff in force, which can be one set by
+/// hand.
+fn auto_het_carrier(band: FocusRange, cutoff: f64) -> f64 {
+    match het_peak(band) {
+        Some(mark) => mark - HET_PEAK_BEAT_HZ.min(cutoff / 1.5),
+        // Anchor the comb at the BOTTOM of the focus band: the lowest
+        // carrier's lower LP edge lands on band_lo, and any comb teeth tile
+        // upward from there. For a single full-band carrier this equals the
+        // band centre.
+        None => band.lo + cutoff,
+    }
+}
 
 /// The bands of the HET comb for the HFR band and the open recording. None
 /// when HET uses carriers picked by hand, or the comb can't play the HFR band
@@ -90,20 +130,20 @@ fn auto_het_pitch(bands: Option<CombBands>) -> PitchFactor {
     PitchFactor::from_signed(stop.unwrap_or(PITCH_STOPS[PITCH_STOPS.len() - 1]))
 }
 
-/// Set every setting whose Auto is on from the band `lo` to `hi` (Hz), or
-/// only the setting `only`. A setting is written only when its value
+/// Set every setting whose Auto is on from the HFR band `band`, or only the
+/// setting `only`. A setting is written only when its value
 /// changes, because each write restarts playback and redraws the XForm
 /// tiles; the spectrogram's picture is kept on screen until they are redrawn.
-fn apply_auto_values(state: AppState, lo: f64, hi: f64, only: Option<AutoSetting>) {
-    if hi <= lo {
+fn apply_auto_values(state: AppState, band: FocusRange, only: Option<AutoSetting>) {
+    if !band.is_active() {
         return;
     }
+    let (lo, hi) = (band.lo, band.hi);
     let t = state.transform;
     let wanted = |which: AutoSetting| only.is_none_or(|o| o == which);
     let freeze = || crate::components::fine_output::freeze_spectrogram(&state);
-    // Auto LP cutoff: half the focus band, capped. Computed first so the
-    // carrier anchor below can sit one cutoff above the band's low edge.
-    let auto_cutoff = ((hi - lo) / 2.0).min(AUTO_CUTOFF_MAX_HZ);
+    // The LP cutoff first: the carrier depends on it.
+    let auto_cutoff = auto_het_cutoff(band);
     if wanted(AutoSetting::HetCutoff)
         && t.het_cutoff_auto().get_untracked()
         && t.het_cutoff().get_untracked() != auto_cutoff
@@ -112,11 +152,7 @@ fn apply_auto_values(state: AppState, lo: f64, hi: f64, only: Option<AutoSetting
         t.het_cutoff().set(auto_cutoff);
     }
     if wanted(AutoSetting::HetCarrier) && t.het_freq_auto().get_untracked() {
-        // Anchor the comb at the BOTTOM of the focus band: the lowest
-        // carrier's lower LP edge lands on band_lo, and any comb teeth tile
-        // upward from there. For a single full-band carrier this equals the
-        // band centre, so single-carrier auto behaviour is unchanged.
-        let carrier = lo + t.het_cutoff().get_untracked();
+        let carrier = auto_het_carrier(band, t.het_cutoff().get_untracked());
         if t.het_frequency().get_untracked() != carrier {
             freeze();
             t.het_frequency().set(carrier);
@@ -149,8 +185,8 @@ pub(crate) fn turn_auto_on(state: AppState, which: AutoSetting) {
         AutoSetting::TeFactor => t.te_factor_auto().set(true),
         AutoSetting::PsFactor => t.ps_factor_auto().set(true),
     }
-    if let Some((lo, hi)) = hfr_band(state) {
-        apply_auto_values(state, lo, hi, Some(which));
+    if let Some(band) = hfr_band(state) {
+        apply_auto_values(state, band, Some(which));
         return;
     }
     // No HFR band. A TE or PS factor is worked out for the whole recording,
@@ -158,7 +194,7 @@ pub(crate) fn turn_auto_on(state: AppState, which: AutoSetting) {
     // is set: a carrier worked out from the whole recording would be a guess.
     let nyquist = crate::components::hfr_switch::nyquist_for_current(state);
     if nyquist > 0.0 && matches!(which, AutoSetting::TeFactor | AutoSetting::PsFactor) {
-        apply_auto_values(state, 0.0, nyquist, Some(which));
+        apply_auto_values(state, FocusRange::new(0.0, nyquist), Some(which));
     }
 }
 
@@ -359,14 +395,12 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
 
     // ── Effect B: BandFF range → auto parameter values (smart auto) ──
     Effect::new(move || {
-        let band_ff_lo = state.filter.band_ff_freq_lo().get();
-        let band_ff_hi = state.filter.band_ff_freq_hi().get();
-
-        if band_ff_hi <= band_ff_lo {
-            return;
+        state.filter.band_ff_freq_lo().track();
+        state.filter.band_ff_freq_hi().track();
+        state.filter.band_ff_mark().track();
+        if let Some(band) = hfr_band(state) {
+            apply_auto_values(state, band, None);
         }
-
-        apply_auto_values(state, band_ff_lo, band_ff_hi, None);
     });
 
     // ── Effect B2: Comb-auto recompute ──
@@ -804,9 +838,76 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
 
 #[cfg(test)]
 mod tests {
-    use super::{auto_het_pitch, smart_auto_factor};
-    use crate::dsp::heterodyne::{CombBands, CombTuning};
+    use super::{auto_het_carrier, auto_het_cutoff, auto_het_pitch, smart_auto_factor};
+    use crate::dsp::heterodyne::{heterodyne_mix, CombBands, CombTuning};
     use crate::dsp::pitch_shift::PitchFactor;
+    use crate::focus_stack::FocusRange;
+
+    /// (carrier, LP cutoff) that Auto sets for a band and its marked peak.
+    fn auto_het(lo: f64, hi: f64, mark: Option<f64>) -> (f64, f64) {
+        let band = FocusRange::new(lo, hi).with_mark(mark);
+        let cutoff = auto_het_cutoff(band);
+        (auto_het_carrier(band, cutoff), cutoff)
+    }
+
+    #[test]
+    fn auto_tunes_het_to_the_middle_of_a_band_without_a_peak() {
+        assert_eq!(auto_het(30_000.0, 50_000.0, None), (40_000.0, 10_000.0));
+        // One carrier's widest band starts at the bottom of a wider one.
+        assert_eq!(auto_het(16_000.0, 96_000.0, None), (31_000.0, 15_000.0));
+    }
+
+    #[test]
+    fn auto_tunes_het_beside_a_marked_peak() {
+        assert_eq!(
+            auto_het(44_500.0, 45_500.0, Some(45_000.0)),
+            (44_000.0, 1_500.0)
+        );
+        for (lo, hi, mark) in [
+            (44_500.0, 45_500.0, 45_500.0),
+            (44_500.0, 45_500.0, 44_500.0),
+            (30_600.0, 41_200.0, 34_900.0),
+            (12_000.0, 40_000.0, 24_000.0),
+            (2_000.0, 3_000.0, 2_500.0),
+        ] {
+            let (carrier, cutoff) = auto_het(lo, hi, Some(mark));
+            assert_eq!(mark - carrier, 1_000.0);
+            assert!(cutoff >= 1_500.0);
+            assert!(carrier - cutoff <= lo, "{lo} is heard");
+            assert!(
+                carrier + cutoff >= hi || cutoff == 15_000.0,
+                "{hi} is heard"
+            );
+        }
+        // A range set by hand still lets the peak through.
+        let band = FocusRange::new(44_500.0, 45_500.0).with_mark(Some(45_000.0));
+        assert_eq!(auto_het_carrier(band, 1_200.0), 44_200.0);
+        // Too low for a carrier below the peak.
+        assert_eq!(auto_het(250.0, 750.0, Some(500.0)), (500.0, 250.0));
+    }
+
+    /// The carrier on the peak played a steady tone at 0 Hz.
+    #[test]
+    fn a_steady_tone_at_a_marked_peak_is_heard_in_het() {
+        const RATE: u32 = 192_000;
+        let tone: Vec<f32> = (0..RATE as usize / 4)
+            .map(|i| {
+                let turns = 45_000.0 * i as f64 / f64::from(RATE);
+                (std::f64::consts::TAU * turns.fract()).sin() as f32
+            })
+            .collect();
+        let (carrier, cutoff) = auto_het(44_500.0, 45_500.0, Some(45_000.0));
+        let heard = heterodyne_mix(&tone, RATE, carrier, cutoff);
+        let settled = &heard[heard.len() / 2..];
+        let peak = settled.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        assert!((0.45..0.55).contains(&peak), "{peak}");
+        let rises = settled
+            .windows(2)
+            .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
+            .count();
+        let hz = rises as f64 / (settled.len() as f64 / f64::from(RATE));
+        assert!((hz - 1_000.0).abs() < 20.0, "{hz} Hz");
+    }
 
     #[test]
     fn auto_lowers_only_a_comb_heard_by_pitch() {

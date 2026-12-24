@@ -70,6 +70,10 @@ impl DoublePress {
     }
 
     fn is_second(self, ev: &web_sys::MouseEvent) -> bool {
+        // A button pressed with the keyboard, which gives no place.
+        if ev.detail() == 0 {
+            return false;
+        }
         let now = js_sys::Date::now();
         let (x, y) = (f64::from(ev.client_x()), f64::from(ev.client_y()));
         let near = self.0.get_value().is_some_and(|(t, px, py)| {

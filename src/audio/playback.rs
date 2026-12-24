@@ -350,7 +350,7 @@ pub fn play_start(state: &AppState) -> (PlayStart, Option<Selection>) {
 }
 
 /// What Play plays when a selection is played: the one in focus, or the one
-/// beside a peak that was chosen in the Power spectrum tab.
+/// beside a peak that was chosen in the Power spectrum tab. Untracked.
 pub fn selection_to_play(state: &AppState) -> Option<Selection> {
     effective_selection(state).or_else(|| selection_beside_peak(state))
 }

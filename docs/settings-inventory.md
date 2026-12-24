@@ -172,8 +172,8 @@ the one in use.
 | Ctrl-click on a mode button | `playback.modes_extra` `src/state.rs:3029` | list of modes | empty | memory (app-wide) | not in a scene | Adds a Play button per mode. Shots can play the same range in several modes. |
 | HET "Carriers": 1 to 5, Comb (`src/components/mode_settings.rs:175`) | `transform.het_comb_count` `src/state.rs:2558` and `transform.het_ssb_comb` `src/state.rs:2552` | count 1 to 5, or Comb (bool) | 1, not Comb | memory (app-wide) | `hear.het.carriers: auto`: 1 to 5 or `comb` | Two fields for one choice. |
 | HET Carriers "Auto" (`src/components/mode_settings.rs:195`) | `transform.het_comb_auto` `src/state.rs:2563` | bool | true | memory (app-wide) | `hear.het.carriers: auto` | While on, Effect B2 sets count, Comb and spacing from the HFR band (`src/components/mode_button.rs:372`). |
-| "Carrier" or "Lowest carrier" (`src/components/mode_settings.rs:231`) | `transform.het_frequency` `src/state.rs:2546` | f64 Hz, 0 to Nyquist, step 500 | 45 000 | memory (app-wide) | `hear.freq_hz: auto` (draft) | Auto (`transform.het_freq_auto` `src/state.rs:2565`, default true) sets it to band low + range (`src/components/mode_button.rs:113`). With Auto off, converted by a time-expansion correction that the user makes or removes on the current file (`src/te_correction.rs:580`); not converted when a file opens with a saved correction (section 4.6). Playing a selection retunes HET to its centre (`src/audio/playback.rs:871`). |
-| "Range" ± (`src/components/mode_settings.rs:255`) | `transform.het_cutoff` `src/state.rs:2547` | f64 Hz, 1 000 to 30 000, step 100 (`src/components/mode_button.rs:34`) | 15 000 | memory (app-wide) | `hear.het.range_hz: auto` | Auto (`transform.het_cutoff_auto` `src/state.rs:2566`, default true) is half the band, at most 15 kHz (`src/components/mode_button.rs:105`). |
+| "Carrier" or "Lowest carrier" (`src/components/mode_settings.rs:231`) | `transform.het_frequency` `src/state.rs:2546` | f64 Hz, 0 to Nyquist, step 500 | 45 000 | memory (app-wide) | `hear.freq_hz: auto` (draft) | Auto (`transform.het_freq_auto` `src/state.rs:2565`, default true) sets it to band low + range, or 1 kHz below the band's marked peak (`auto_het_carrier` in `src/components/mode_button.rs`). With Auto off, converted by a time-expansion correction that the user makes or removes on the current file (`src/te_correction.rs:580`); not converted when a file opens with a saved correction (section 4.6). Playing a selection retunes HET to its centre (`src/audio/playback.rs:871`). |
+| "Range" ± (`src/components/mode_settings.rs:255`) | `transform.het_cutoff` `src/state.rs:2547` | f64 Hz, 1 000 to 30 000, step 100 (`src/components/mode_button.rs:34`) | 15 000 | memory (app-wide) | `hear.het.range_hz: auto` | Auto (`transform.het_cutoff_auto` `src/state.rs:2566`, default true) is half the band, or with a marked peak the distance from the carrier to the far end of the band, at most 15 kHz (`auto_het_cutoff` in `src/components/mode_button.rs`). |
 | "Spacing" (`src/components/mode_settings.rs:272`) | `transform.het_comb_spacing` `src/state.rs:2560` | f64 Hz, 5 000 to 100 000, step 1 000 | 30 000 | memory (app-wide) | `hear.het.spacing_hz` | 2 to 5 carriers only; Carriers Auto overwrites it. |
 | "Band width" (`src/components/mode_settings.rs:309`) | `transform.het_comb.width_hz` `src/state.rs:2555` | f64 Hz, 2 000 to 20 000, step 500 (`oversample-core/src/dsp/heterodyne.rs:287`) | 8 000 | memory (app-wide) | `hear.het.comb.band_width_hz` | Comb only. Changing it moves `edge_hz` so the lowest band stays put. |
 | none (drag in "Fine output adjustment") | `transform.het_comb.edge_hz` `oversample-core/src/dsp/heterodyne.rs:261` | f64 Hz, 0 to one band width | 500 | memory (app-wide) | `hear.het.comb.edge_hz` | |
@@ -338,6 +338,12 @@ holds (`src/components/mode_button.rs:650`). Pushing a Bat book or annotation ba
 sets PS when the mode is 1:1 (`src/state.rs:4960` to `:4978`). Playing 1:1 from a multi-mode
 selection turns HFR off for that play and on again when it stops
 (`src/components/bottom_toolbar.rs:174`, `:255`).
+
+Choosing a peak in the Power spectrum tab turns HFR on in a mode that the app chooses, for example
+1:1 for a band below 20 kHz. Until the user chooses a mode, the app chooses it again when another
+HFR band comes into force, also after a file switch (`listen::sync_peak_mode`), and turning HFR off
+does not store it (`FocusStack::peak_mode`). A scene that opens ends this, and closing the scene
+puts it back (`src/scenes/apply.rs`).
 
 - Way A: a scene stores `hear.mode` only; `direct` means HFR off and any other mode means HFR on.
   This loses HFR on with 1:1, which a file at 48 kHz or less uses for the band-pass alone

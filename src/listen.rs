@@ -5,7 +5,7 @@ use crate::dsp::psd::{self, PsdPeak};
 use crate::dsp::ultrasonic::HEARING_LIMIT_HZ;
 use crate::focus_stack::{BeforePeak, FocusRange};
 use crate::state::store_fields::*;
-use crate::state::{ActiveFocus, AppState, BandpassMode, PlaybackMode};
+use crate::state::{ActiveFocus, AppState, PlaybackMode};
 use leptos::prelude::*;
 
 /// Narrowest band set around a peak, twice what the band's handles allow. The
@@ -14,6 +14,12 @@ use leptos::prelude::*;
 /// HET, whose low-pass is half the band. A peak below this frequency gets a
 /// band as wide as the frequency itself.
 const MIN_BAND_HZ: f64 = 1_000.0;
+
+/// The band's edges are at most an octave from the peak: not below half its
+/// frequency or above twice. The -10 dB range of a broadband sound can be over
+/// 100 kHz wide, and the -6 dB range of a weak peak can hold all the noise
+/// around it.
+const MAX_REACH: f64 = 2.0;
 
 /// The band to hear `peak` in, with the peak marked. `power_db` is the
 /// spectrum the peak is in and `nyquist` the highest frequency of the file.
@@ -24,6 +30,8 @@ pub fn band_around(
     nyquist: f64,
 ) -> FocusRange {
     let (lo, hi) = psd::range_around(power_db, peak, freq_resolution);
+    let lo = lo.max(peak.freq_hz / MAX_REACH);
+    let hi = hi.min(peak.freq_hz * MAX_REACH);
     let width = (hi - lo).max(MIN_BAND_HZ.min(peak.freq_hz)).min(nyquist);
     // Wider by the same amount on both sides, then moved inside the file.
     let lo = ((lo + hi - width) / 2.0).min(nyquist - width).max(0.0);
@@ -43,31 +51,69 @@ fn mode_for(band: FocusRange, usual: PlaybackMode) -> PlaybackMode {
     }
 }
 
+/// The mode for `band` when the app chose the mode in force, `now`, because of
+/// a peak. A band that has no marked peak was chosen in another way, or is
+/// another file's: it stays at 1:1 only if it can be heard.
+fn mode_after(band: FocusRange, now: PlaybackMode, usual: PlaybackMode) -> PlaybackMode {
+    if band.mark.is_some() {
+        mode_for(band, usual)
+    } else if band.hi <= HEARING_LIMIT_HZ {
+        now
+    } else {
+        usual
+    }
+}
+
+/// Called when the HFR band has changed. A mode that the app chose because of
+/// a peak is chosen again for the band now in force, so that 1:1, chosen for a
+/// low peak, is not left on for the calls of the next file. When the user has
+/// chosen a mode since, that one stays.
+pub fn sync_peak_mode(state: AppState) {
+    let stack = state.viewmode.focus_stack();
+    let Some((lo, hi)) = state.band_ff_range_untracked() else {
+        return;
+    };
+    let (chosen, saved) = stack.with_untracked(|s| {
+        (
+            s.hfr_enabled() && s.peak_mode().is_some(),
+            s.saved_playback_mode(),
+        )
+    });
+    if !chosen {
+        return;
+    }
+    if !state.in_peak_mode() {
+        stack.update(|s| s.set_peak_mode(None));
+        return;
+    }
+    let band = FocusRange::new(lo, hi).with_mark(state.filter.band_ff_mark().get_untracked());
+    let now = state.playback.mode().get_untracked();
+    let mode = mode_after(band, now, state.hfr_start_mode(saved, PlaybackMode::Normal));
+    if mode != now {
+        stack.update(|s| s.set_peak_mode(Some(mode)));
+        state.playback.mode().set(mode);
+    }
+}
+
 /// Sets the HFR band to `band`, which is around a peak, and turns HFR on. The
 /// playback mode is chosen only when HFR was off, or is on because of an
-/// earlier peak and still in the mode chosen for that one.
+/// earlier peak and still in the mode chosen for that one
+/// ([`sync_peak_mode`]).
 pub fn around_peak(state: AppState, band: FocusRange) {
     if !band.is_active() {
         return;
     }
     let stack = state.viewmode.focus_stack().get_untracked();
     let hfr_on = stack.hfr_enabled();
-    let mode = state.playback.mode().get_untracked();
     // From one peak to the next, "before" stays what it was before the first.
     let earlier = stack
         .before_peak()
         .filter(|_| stack.effective_range_ignoring_hfr().mark.is_some())
         .cloned();
-    let mut before = match earlier {
-        Some(b) if hfr_on => b,
-        // HFR has been turned off since, which kept the mode of the peak.
+    let before = match earlier {
         Some(b) => BeforePeak {
-            hfr_on: false,
-            saved_playback_mode: if stack.saved_playback_mode() == b.chosen_mode {
-                b.saved_playback_mode
-            } else {
-                stack.saved_playback_mode()
-            },
+            // False when HFR has been turned off since.
+            hfr_on: b.hfr_on && hfr_on,
             ..b
         },
         None => {
@@ -76,35 +122,20 @@ pub fn around_peak(state: AppState, band: FocusRange) {
                 user_range,
                 overrides,
                 hfr_on,
-                saved_playback_mode: stack.saved_playback_mode(),
-                saved_bandpass_mode: stack.saved_bandpass_mode(),
                 active_focus: state.interaction.active_focus().get_untracked(),
-                chosen_mode: None,
             }
         }
     };
-    let choose_mode = !hfr_on || before.chosen_mode == Some(mode);
-    let now = if hfr_on { PlaybackMode::Normal } else { mode };
-    let new_mode = mode_for(band, state.hfr_start_mode(before.saved_playback_mode, now));
-    if choose_mode {
-        before.chosen_mode = Some(new_mode);
-    }
-
-    state
-        .viewmode
-        .focus_stack()
-        .update(|s| s.set_peak_range(band, before));
+    state.viewmode.focus_stack().update(|s| {
+        s.set_peak_range(band, before);
+        if !hfr_on {
+            s.set_peak_mode(Some(PlaybackMode::Normal));
+        }
+    });
     if hfr_on {
         state.sync_focus_outputs();
     } else {
         state.toggle_hfr();
-        // At 1:1 the band is heard only through PASS.
-        if state.filter.bandpass_mode().get_untracked() == BandpassMode::Off {
-            state.filter.bandpass_mode().set(BandpassMode::Auto);
-        }
-    }
-    if choose_mode && state.playback.mode().get_untracked() != new_mode {
-        state.playback.mode().set(new_mode);
     }
     state
         .interaction
@@ -116,18 +147,11 @@ pub fn around_peak(state: AppState, band: FocusRange) {
 /// if it was off. With nothing known from before, only turns HFR off.
 pub fn leave_peak(state: AppState) {
     let stack = state.viewmode.focus_stack().get_untracked();
-    let hfr_on = stack.hfr_enabled();
-    let Some(before) = stack.before_peak().cloned() else {
-        if hfr_on {
-            state.toggle_hfr();
-        }
-        return;
-    };
-    let mode = state.playback.mode().get_untracked();
-    let pass = state.filter.bandpass_mode().get_untracked();
-    if hfr_on && !before.hfr_on {
+    let before = stack.before_peak().cloned();
+    if stack.hfr_enabled() && !before.as_ref().is_some_and(|b| b.hfr_on) {
         state.toggle_hfr();
     }
+    let Some(before) = before else { return };
     state.viewmode.focus_stack().update(|s| {
         // An annotation's or species' band that is still on top gets back the
         // range it had.
@@ -140,16 +164,6 @@ pub fn leave_peak(state: AppState) {
             })
             .collect();
         s.set_focus_selections(before.user_range, layers);
-        // `toggle_hfr` kept the mode and PASS for next time. Those chosen for
-        // the peak are not the user's own.
-        if hfr_on && !before.hfr_on {
-            if before.chosen_mode == Some(mode) {
-                s.set_saved_playback_mode(before.saved_playback_mode);
-            }
-            if pass == BandpassMode::Auto {
-                s.set_saved_bandpass_mode(before.saved_bandpass_mode);
-            }
-        }
     });
     state.sync_focus_outputs();
     let focus = state.interaction.active_focus();
@@ -260,6 +274,62 @@ mod tests {
             );
             assert_eq!(r.mark, Some(hz));
         }
+    }
+
+    #[test]
+    fn the_band_reaches_an_octave_from_the_peak_at_most() {
+        // 10 dB down 9 kHz below the peak and 60 kHz above it.
+        let p: Vec<f64> = (0..=512)
+            .map(|bin| {
+                let away = bin as f64 * RES - 23_625.0;
+                let half = if away < 0.0 { 9_000.0 } else { 60_000.0 };
+                -20.0 - 10.0 * away.abs() / half
+            })
+            .collect();
+        let peak = psd::peak_at(&p, 126, RES).unwrap();
+        assert!(
+            peak.bw_10db.is_some_and(|(_, hi)| hi > 80_000.0),
+            "{peak:?}"
+        );
+        let r = band_around(&p, &peak, RES, NYQUIST);
+        assert!((r.lo - 14_625.0).abs() < 1.0, "{r:?}");
+        assert_eq!((r.hi, r.mark), (47_250.0, Some(23_625.0)));
+        // 5 dB over the noise around it, which has no 10 dB step.
+        let p: Vec<f64> = (0..=512)
+            .map(|bin| match bin {
+                120 => -70.0,
+                0..=40 | 480.. => -77.0,
+                _ => -75.0,
+            })
+            .collect();
+        let peak = psd::peak_at(&p, 120, RES).unwrap();
+        assert!(peak.bw_10db.is_none(), "{peak:?}");
+        assert!(
+            peak.bw_6db
+                .is_some_and(|(lo, hi)| lo < 8_000.0 && hi > 80_000.0),
+            "{peak:?}"
+        );
+        let r = band_around(&p, &peak, RES, NYQUIST);
+        assert_eq!((r.lo, r.hi), (11_250.0, 45_000.0));
+    }
+
+    #[test]
+    fn the_mode_of_a_peak_follows_the_band() {
+        use PlaybackMode::*;
+        let low = FocusRange::new(7_000.0, 8_000.0);
+        let low_peak = low.with_mark(Some(7_500.0));
+        let high_peak = FocusRange::new(44_500.0, 45_500.0).with_mark(Some(45_000.0));
+        let next_file = FocusRange::new(16_000.0, 156_250.0);
+        assert_eq!(mode_after(next_file, Normal, PitchShift), PitchShift);
+        assert_eq!(mode_after(next_file, Normal, Heterodyne), Heterodyne);
+        // Back to the file with the low peak.
+        assert_eq!(mode_after(low_peak, PitchShift, PitchShift), Normal);
+        assert_eq!(mode_after(high_peak, Normal, PitchShift), PitchShift);
+        // An edge was dragged past the peak, or another low band was chosen.
+        assert_eq!(mode_after(low, Normal, PitchShift), Normal);
+        assert_eq!(mode_after(low, PitchShift, PitchShift), PitchShift);
+        // 1:1 is the user's own.
+        assert_eq!(mode_after(next_file, Normal, Normal), Normal);
     }
 
     #[test]

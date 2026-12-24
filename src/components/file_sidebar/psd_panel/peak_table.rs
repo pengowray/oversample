@@ -141,9 +141,15 @@ fn peak_row(
             }
         }
     };
+    let double_on_button = DoublePress::new();
     let on_button = move |ev: web_sys::MouseEvent| {
-        // Two presses of the button are not a double-click on the row.
+        // The row must not count this press.
         ev.stop_propagation();
+        // The first press of a double-click sets the band. The second would
+        // put it back.
+        if double_on_button.is_second(&ev) || ev.detail() > 1 {
+            return;
+        }
         if chosen.get_untracked() == Some(i) {
             listen::leave_peak(state);
         } else if let Some(r) = now() {
