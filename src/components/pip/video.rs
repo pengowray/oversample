@@ -141,14 +141,16 @@ pub(crate) struct VideoBoxes {
 impl VideoBoxes {
     /// The boxes that are on now, for a video of `size` px whose picture has
     /// the frequencies `axis`, Hz, and which plays the times `range` (s) of the
-    /// recording. Gives also a note when a box is left out. Waits for BirdNET
-    /// when a box needs it; `None` when the export was cancelled meanwhile.
+    /// recording at `speed` times normal speed. Gives also a note when a box is
+    /// left out. Waits for BirdNET when a box needs it; `None` when the export
+    /// was cancelled meanwhile.
     pub(crate) async fn new(
         state: AppState,
         file: LoadedFile,
         size: (f64, f64),
         axis: (f64, f64),
         range: (f64, f64),
+        speed: f64,
     ) -> Option<(Self, Option<String>)> {
         let mut kinds: Vec<PipBox> =
             untrack(|| PipBox::ALL.into_iter().filter(|b| b.shown(state)).collect());
@@ -159,7 +161,7 @@ impl VideoBoxes {
         let mut _model = None;
         for kind in kinds.clone() {
             let ready = match kind {
-                PipBox::Map => live_embedding::ready_for_video(state, &file, range)
+                PipBox::Map => live_embedding::ready_for_video(state, &file, range, speed)
                     .await
                     .map(|keep| _model = Some(keep)),
                 PipBox::Drawing => ForVideo::ready(state).await,
@@ -184,7 +186,7 @@ impl VideoBoxes {
         let boxes = kinds
             .into_iter()
             .zip(rects)
-            .filter_map(|(kind, rect)| VideoBox::new(state, &file, kind, rect, scale))
+            .filter_map(|(kind, rect)| VideoBox::new(state, &file, kind, rect, scale, speed))
             .collect();
         let bands = Bands {
             axis: (Some(axis.0), Some(axis.1)),
@@ -384,6 +386,7 @@ impl VideoBox {
         kind: PipBox,
         rect: Rect,
         scale: f64,
+        speed: f64,
     ) -> Option<Self> {
         let (back, back_ctx) = box_canvas(rect, scale)?;
         draw_back(&back_ctx, (rect.w / scale, rect.h / scale), scale);
@@ -411,7 +414,7 @@ impl VideoBox {
                 next_ms: 0.0,
             })),
             PipBox::Map => Body::Map(Box::new(MapBody {
-                readings: VideoReadings::new(state, file),
+                readings: VideoReadings::new(state, file, speed),
                 facts: Default::default(),
                 host: MapHost::new()?,
             })),

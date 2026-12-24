@@ -133,6 +133,7 @@ fn json(state: AppState) -> serde_json::Value {
         let ago = |p: &SessionPoint| r3(((p.t - now) / 1000.0) as f32);
         let top: Vec<_> = session
             .back()
+            .filter(|_| live_embedding::reading_shown())
             .and_then(|p| p.scores.as_ref())
             .map(|s| {
                 live_embedding::top_classes(s, MAX_TOP_CLASSES)
