@@ -6,10 +6,10 @@ use std::collections::HashMap;
 
 const CHUNK_SIZE: usize = 256 * 1024; // 256K samples per chunk
 
-/// Key for the selection peak cache: (file_index, start_sample, end_sample,
-/// and the view measured, from `AudioSource::measured_view`).
+/// Key for the selection peak cache: (`LoadedFile::id`, start_sample,
+/// end_sample, and the view measured, from `AudioSource::measured_view`).
 /// Using sample indices avoids floating-point comparison issues.
-type SelectionPeakKey = (usize, u64, u64, ChannelView);
+type SelectionPeakKey = (u64, u64, u64, ChannelView);
 
 /// LRU-style cache for recently computed selection peaks.
 /// Keeps the most recent entries so switching between selections is instant.
@@ -41,10 +41,10 @@ impl PeakCache {
         self.entries.insert(key, value);
     }
 
-    /// Invalidate all entries for a given file index (e.g. when file is replaced).
-    pub fn invalidate_file(&mut self, file_index: usize) {
-        self.order.retain(|k| k.0 != file_index);
-        self.entries.retain(|k, _| k.0 != file_index);
+    /// Forget the peaks of `file_id` (it was closed, or its sound has changed).
+    pub fn forget_file(&mut self, file_id: u64) {
+        self.order.retain(|k| k.0 != file_id);
+        self.entries.retain(|k, _| k.0 != file_id);
     }
 }
 
@@ -70,12 +70,12 @@ fn peak_db_of(peak: f32) -> Option<f64> {
 /// whole file takes the whole-file reading's peak once it has finished.
 pub fn start_selection_peak_scan(
     state: AppState,
-    file_index: usize,
+    file_id: u64,
     start_sample: u64,
     end_sample: u64,
     view: ChannelView,
 ) {
-    let key: SelectionPeakKey = (file_index, start_sample, end_sample, view);
+    let key: SelectionPeakKey = (file_id, start_sample, end_sample, view);
 
     // Already cached, or being measured?
     if state
@@ -87,10 +87,11 @@ pub fn start_selection_peak_scan(
         return;
     }
 
-    let Some((id, sr, source)) = state.library.files().with_untracked(|files| {
+    let Some((sr, source)) = state.library.files().with_untracked(|files| {
         files
-            .get(file_index)
-            .map(|f| (f.id, f.audio.sample_rate, f.audio.source.clone()))
+            .iter()
+            .find(|f| f.id == file_id)
+            .map(|f| (f.audio.sample_rate, f.audio.source.clone()))
     }) else {
         return;
     };
@@ -98,7 +99,7 @@ pub fn start_selection_peak_scan(
 
     // The whole file: the whole-file reading may have the peak already.
     if start_sample == 0 && end_sample >= total_file_samples {
-        let whole = untrack(|| crate::level_pass::levels(id, sr, &source))
+        let whole = untrack(|| crate::level_pass::levels(file_id, sr, &source))
             .filter(|l| l.whole_file())
             .and_then(|l| l.played_peak(view));
         if let Some(peak) = whole {
@@ -130,13 +131,15 @@ pub fn start_selection_peak_scan(
 
     SELECTION_IN_FLIGHT.with(|f| f.borrow_mut().insert(key));
     leptos::task::spawn_local(async move {
-        let peak = selection_peak(state, key, sr, total_file_samples, source).await;
+        let peak = selection_peak(state, key, sr, source.clone()).await;
         SELECTION_IN_FLIGHT.with(|f| f.borrow_mut().remove(&key));
-        if let Some(peak) = peak {
-            state
-                .gain
-                .selection_peak_cache()
-                .update(|c| c.insert(key, peak_db_of(peak)));
+        let cache = state.gain.selection_peak_cache();
+        if !state.file_has_source(file_id, &source) {
+            // What shows the peak looks again, and starts on the file's new
+            // sound when it is still open.
+            cache.update(|c| c.forget_file(file_id));
+        } else if let Some(peak) = peak {
+            cache.update(|c| c.insert(key, peak_db_of(peak)));
         }
     });
 }
@@ -148,12 +151,11 @@ async fn selection_peak(
     state: AppState,
     key: SelectionPeakKey,
     sr: u32,
-    total_file_samples: u64,
     source: std::sync::Arc<dyn crate::audio::source::AudioSource>,
 ) -> Option<f32> {
-    let (file_index, start_sample, end_sample, view) = key;
+    let (file_id, start_sample, end_sample, view) = key;
     let views = source.played_views(view);
-    let end_sample = end_sample.min(total_file_samples);
+    let end_sample = end_sample.min(source.total_samples());
     let mut peak: f32 = 0.0;
     let mut offset = start_sample;
     while offset < end_sample {
@@ -193,11 +195,6 @@ async fn selection_peak(
         crate::web_util::yield_now().await;
 
         // Stop if the file was closed or changed, or another selection was made.
-        let still_valid = state.library.files().with_untracked(|files| {
-            files.get(file_index).is_some_and(|f| {
-                f.audio.sample_rate == sr && f.audio.source.total_samples() == total_file_samples
-            })
-        });
         let same_selection = state
             .interaction
             .selection()
@@ -206,7 +203,7 @@ async fn selection_peak(
                 (sel.time_start * sr as f64) as u64 == key.1
                     && (sel.time_end * sr as f64) as u64 == key.2
             });
-        if !still_valid || !same_selection {
+        if !same_selection || !state.file_has_source(file_id, &source) {
             return None;
         }
     }
@@ -242,7 +239,7 @@ impl ProcessedPeakCache {
         self.entries.insert(file_id, (fingerprint, peak_db));
     }
 
-    /// Forget the peak of `file_id` (its sound has changed).
+    /// Forget the peak of `file_id` (it was closed, or its sound has changed).
     pub fn forget_file(&mut self, file_id: u64) {
         self.entries.remove(&file_id);
     }

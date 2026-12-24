@@ -1496,17 +1496,6 @@ fn update_or_create_file(
             }
             // What was found and measured during the recording is of a part of it.
             crate::forget::new_sound(state, id);
-            state.spect.noise_floors().update(|m| {
-                m.remove(&id);
-            });
-            state
-                .gain
-                .processed_peak_cache()
-                .update(|c| c.forget_file(id));
-            state
-                .gain
-                .selection_peak_cache()
-                .update(|c| c.invalidate_file(idx));
         }
 
         tile_cache::clear_file(idx);

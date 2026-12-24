@@ -244,6 +244,11 @@ fn peak_db(peak: f32) -> Option<f64> {
     (peak > 1e-10).then(|| 20.0 * f64::from(peak).log10())
 }
 
+/// Forget the peaks of `file`'s first 30 s. For `crate::forget`.
+pub fn forget_file(file: u64) {
+    FIRST_PEAKS.with(|p| p.borrow_mut().retain(|(id, ..), _| *id != file));
+}
+
 /// The peak in dBFS of the first 30 s: of the mono mix, or for a file with
 /// more than 2 channels, of what each speaker gets with the present choice.
 /// Tracks the choice.

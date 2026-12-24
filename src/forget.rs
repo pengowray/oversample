@@ -1,9 +1,12 @@
 //! Dropping what was found and measured in a recording, when it is closed and
 //! when its sound changes. The only place that does: a new store of results
-//! for each file has a line here, unless `crate::measure` keeps them.
+//! for each file has a line here, unless `crate::measure` keeps them. Pictures
+//! are not dropped here but in `canvas::tile_cache` and `canvas::spectral_store`.
 
 use crate::components::file_sidebar::call_detection_panel;
+use crate::state::store_fields::*;
 use crate::state::AppState;
+use leptos::prelude::*;
 
 /// The file `file` was closed.
 pub fn closed(state: AppState, file: u64) {
@@ -16,6 +19,11 @@ pub fn closed(state: AppState, file: u64) {
 pub fn new_sound(state: AppState, file: u64) {
     detections(state, file);
     crate::measure::forget_file(file);
+    crate::channel_choice::forget_file(file);
+    let gain = state.gain;
+    gain.selection_peak_cache().update(|c| c.forget_file(file));
+    gain.processed_peak_cache().update(|c| c.forget_file(file));
+    (state.spect.noise_floors()).maybe_update(|m| m.remove(&file).is_some());
 }
 
 /// The file is read at another sample rate, which moves every time in it.

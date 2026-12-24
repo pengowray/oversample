@@ -5090,7 +5090,7 @@ impl AppState {
                 crate::channel_choice::whole_file_peak_db(self, file).or(first_30s_db)
             }
             PeakSource::Selection => self
-                .lookup_selection_peak(file_index, file)
+                .lookup_selection_peak(file)
                 .or(first_30s_db),
             // Until the processed peak is measured (and while playing, when
             // no scan starts), use the raw first-30 s peak.
@@ -5177,7 +5177,7 @@ impl AppState {
     /// Look up cached selection peak, or trigger an async scan if not cached.
     /// Returns None if no selection or not yet computed.
     /// Does not start new scans while audio is playing to avoid mid-play gain jumps.
-    fn lookup_selection_peak(&self, file_index: usize, file: &LoadedFile) -> Option<f64> {
+    fn lookup_selection_peak(&self, file: &LoadedFile) -> Option<f64> {
         let sel = self.interaction.selection().get()?;
         let sr = file.audio.sample_rate as f64;
         let start_sample = (sel.time_start * sr) as u64;
@@ -5190,7 +5190,7 @@ impl AppState {
             .audio
             .source
             .measured_view(self.viewmode.channel_view().get());
-        let key = (file_index, start_sample, end_sample, view);
+        let key = (file.id, start_sample, end_sample, view);
 
         // Check cache (reactive read so we re-run when cache updates)
         if let Some(&peak_db) = self.gain.selection_peak_cache().get().get(&key) {
@@ -5205,7 +5205,7 @@ impl AppState {
         // Not cached — kick off async scan
         crate::audio::peak::start_selection_peak_scan(
             *self,
-            file_index,
+            file.id,
             start_sample,
             end_sample,
             view,

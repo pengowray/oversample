@@ -573,7 +573,7 @@ pub fn install(state: AppState) {
             &o,
             "selectionPeak",
             match (current_key, state.interaction.selection().get_untracked()) {
-                (Some((idx, _, rate)), Some(sel)) => {
+                (Some((idx, id, rate)), Some(sel)) => {
                     let view = state.viewmode.channel_view().get_untracked();
                     let view = state.library.files().with_untracked(|files| {
                         files
@@ -581,7 +581,7 @@ pub fn install(state: AppState) {
                             .map_or(view, |f| f.audio.source.measured_view(view))
                     });
                     let key = (
-                        idx,
+                        id,
                         (sel.time_start * rate as f64) as u64,
                         (sel.time_end * rate as f64) as u64,
                         view,
