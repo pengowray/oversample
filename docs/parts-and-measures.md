@@ -51,15 +51,19 @@ Rules:
   own choice (`Auto`) and says so in the bar.
 - "Selection" and "Annotation" with nothing selected show the tab's own choice
   until there is one.
-- "Lock" keeps the exact samples whatever is selected, shown or played. It
-  belongs to the recording.
+- "Lock" keeps the exact samples whatever is selected, shown or played. A
+  locked part is of one recording, and has no effect while another is open.
 - The mouse pointer never changes the sidebar's numbers.
 - The numbers a panel shows always have the part they are for
   (`Shown::part`), so one part's numbers cannot stand under another's name.
-  A panel dims an old result (`Following::is_old`).
+  A panel dims an old result (`Following::is_old`). When another recording is
+  opened the result is removed at once: its buttons would act on the new one.
 - A closed sidebar measures nothing (`region::shown_part`).
 - Pulses are found a piece of the recording at a time around the moment asked
-  for. A long recording is never searched as a whole.
+  for. The arrows search on until there is a pulse or the recording ends.
+- A zero-crossing file has the times of dots and no waveform, so there is
+  nothing to measure. The bar says so (`Why::ZeroCrossing`), except in tabs
+  that work with such a file (`Needs::zero_crossing`).
 
 Each kind has a name, an icon and a colour in `region/text.rs` and
 `css/part-bar.css`. Use them wherever something says what part it is about:
@@ -89,11 +93,16 @@ plays, less when tiles are missing. `Priority` says which piece goes first.
 
 `follow` shows a part whose pieces are all there at once. Otherwise it waits
 until the part has not changed for 120 ms (300 ms at most), measures from the
-part's start, and shows what it has every 500 ms. After a minute of work on
+part's start, and shows what it has every 500 ms. When the part moves on
+during a measurement, as "In view" does while the recording plays, that
+measurement is finished and shown first. After a minute of work on
 one part it pauses, and the bar offers "Measure the rest". The play position
 and the microphone's sound are measured as one piece, at once, and not kept.
 
 `ahead` measures the pieces in view and then the ones after it.
+
+`Sound::read` gives all the samples asked for, or `None`. A calculation never
+gets fewer samples than its piece has.
 
 ### The cache
 
@@ -145,7 +154,9 @@ Data analysis has three measures (`oversample-core/src/dsp/data_tests.rs`):
 - `Quality`: wSNR, which needs its samples in one buffer, so it is of the
   part's first 15 million samples at most. Its group says so.
 - `FileTests`: firmware, low bits, float steps. They are about the file, not
-  about a part, and always read the file's first 15 million samples. While
+  about a part, and always read the start of the file: 30 s, or less at
+  sample rates over 500 kHz and for 32-bit float files with many channels
+  (`file_test_samples`). While
   another part is chosen, their groups say what they were measured on.
 
 It reads one channel, never a mix: a mean of two channels has sample values
