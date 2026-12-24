@@ -1,6 +1,6 @@
 //! The sets that Keep makes from a classifier's results: one for the whole
-//! recording, or one for each part that "Analyse this part" scored
-//! ([`ClassifierRun::parts`]), so that Regenerate can read the same part.
+//! recording, or one for each part that "Analyse this part" was pressed for
+//! ([`ClassifierRun::asked`]), so that Regenerate can read the same part.
 //!
 //! Parts that touch, or have a gap shorter than a window between them, are
 //! one ([`crate::part_of::Parts`]), so no window is in two sets. A part whose
@@ -63,8 +63,10 @@ impl SetOf<'_> {
     }
 }
 
-/// The sets of `run`, on a recording of `length`: the whole recording once it
-/// has windows end to end all over it, or when no part was asked for.
+/// The sets of `run`, on a recording of `length`: one for each part, or one
+/// for the whole recording when all of it was asked for (also when that was
+/// stopped), when it has windows end to end all over it, and when nothing was
+/// asked for (the live view's readings).
 pub fn sets_of(run: &ClassifierRun, length: Length) -> Vec<SetOf<'_>> {
     let whole = || SetOf {
         part: None,
@@ -72,10 +74,10 @@ pub fn sets_of(run: &ClassifierRun, length: Length) -> Vec<SetOf<'_>> {
         step_secs: run.step_secs,
         unfinished: !run.complete,
     };
-    if run.whole_file || run.parts.is_empty() {
+    if run.whole_file || run.asked.whole() || run.asked.is_empty() {
         return vec![whole()];
     }
-    run.parts
+    run.asked
         .joined(length.total)
         .into_iter()
         .map(|part| match part {
@@ -242,7 +244,7 @@ mod tests {
                     }
                 }
             }
-            run.parts.add(l.span((from, to)), l.window(method));
+            run.asked.add(Some(l.span((from, to))), l, method);
         }
         run
     }
@@ -331,10 +333,42 @@ mod tests {
         // An Analyse of the whole recording that was stopped, or only the
         // live view's readings.
         let mut run = analysed(Method::BirdNet, 60, &[((0.0, 20.0), 3.0)]);
-        run.parts = Default::default();
+        run.asked = Default::default();
         let sets = sets_of(&run, length(60));
         assert_eq!((sets.len(), sets[0].part), (1, None));
         assert!(sets[0].unfinished);
+    }
+
+    /// The windows of a part that was stopped are that part's, not all that
+    /// the recording has.
+    #[test]
+    fn a_part_that_was_stopped_is_a_part() {
+        let mut run = analysed(Method::BirdNet, 60, &[((10.0, 40.0), 3.0)]);
+        run.windows.truncate(4);
+        let sets = sets_of(&run, length(60));
+        let part = Some((s(10.0), s(40.0)));
+        assert_eq!((sets.len(), sets[0].part), (1, part));
+        assert!(sets[0].unfinished);
+        assert_eq!(sets[0].run.windows.len(), 4);
+    }
+
+    /// Whichever came first, every result is in the set.
+    #[test]
+    fn a_stopped_analyse_of_all_of_it_and_a_part_are_one_set() {
+        let mut run = analysed(Method::BirdNet, 60, &[((0.0, 60.0), 3.0)]);
+        run.windows
+            .retain(|w| w.start_s < 12.0 || (w.start_s >= 30.0 && w.start_s < 40.0));
+        for whole_first in [true, false] {
+            run.asked = Default::default();
+            for whole in [whole_first, !whole_first] {
+                let part = (!whole).then(|| (s(30.0), s(40.0)));
+                run.asked.add(part, length(60), Method::BirdNet);
+            }
+            let sets = sets_of(&run, length(60));
+            assert_eq!((sets.len(), sets[0].part), (1, None));
+            assert!(sets[0].unfinished);
+            assert_eq!(sets[0].run.windows.len(), run.windows.len());
+        }
     }
 
     #[test]

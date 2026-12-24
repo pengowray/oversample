@@ -808,9 +808,10 @@ fn start_run<F>(
 /// again. `channels` must be of the current file, as for [`run`]. Finds no
 /// bird boxes. Cancels any other run.
 ///
-/// The part goes into [`ClassifierRun::parts`]. The results cover the whole
-/// recording ([`ClassifierRun::whole_file`]), and are complete, only once
-/// every part of it has been scored.
+/// The part goes into [`ClassifierRun::asked`] before it is scored, so it is
+/// there after a Stop too. The results cover the whole recording
+/// ([`ClassifierRun::whole_file`]), and are complete, only once every part of
+/// it has been scored.
 pub fn analyse_range(
     state: AppState,
     channels: MeasuredChannels,
@@ -867,6 +868,15 @@ async fn range_task(
     if had.is_none() {
         begin_run(state, key, choice, ready, step_secs, |w| w.live);
     }
+    let length = parts::Length {
+        rate,
+        total: source.total_samples(),
+    };
+    state.classifier.results().update(|m| {
+        if let Some(r) = m.get_mut(&key) {
+            r.asked.add(Some(length.span(span)), length, method);
+        }
+    });
     let running = |fraction, finding_boxes| {
         state.classifier.run().set(RunStatus::Running {
             file_id: channels.file,
@@ -915,13 +925,8 @@ async fn range_task(
             }
         });
     }
-    let length = parts::Length {
-        rate,
-        total: source.total_samples(),
-    };
     state.classifier.results().update(|m| {
         if let Some(r) = m.get_mut(&key) {
-            r.parts.add(length.span(span), length.window(method));
             if step_secs < r.step_secs {
                 r.step_secs = step_secs;
                 r.complete = false;
@@ -1031,6 +1036,15 @@ async fn run_task(
                 .any(|p| on_pass(method, &p.offsets, w.start_s))
     };
     begin_run(state, key, choice, ready, step_secs, wanted);
+    let length = parts::Length {
+        rate,
+        total: source.total_samples(),
+    };
+    state.classifier.results().update(|m| {
+        if let Some(r) = m.get_mut(&key) {
+            r.asked.add(None, length, method);
+        }
+    });
     let running = |fraction, refining, naming_boxes, finding_boxes| {
         state.classifier.run().set(RunStatus::Running {
             file_id: channels.file,

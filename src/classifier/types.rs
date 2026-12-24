@@ -3,7 +3,7 @@
 use oversample_core::erased_sort::SortErased;
 use super::catalog::ModelFile;
 use super::{BatScope, ClassifierError, Method, Score};
-use crate::part_of::Parts;
+use crate::classifier::asked::Asked;
 use std::sync::Arc;
 
 /// Whether one model file is on this device.
@@ -314,10 +314,9 @@ pub struct ClassifierRun {
     pub windows: Vec<WindowScores>,
     /// The windows end to end are done, so the whole recording has results.
     pub whole_file: bool,
-    /// The parts that "Analyse this part" scored, in samples. Empty when the
-    /// last Analyse was of the whole recording, and for the live view's
-    /// readings.
-    pub parts: Parts,
+    /// What Analyse was pressed for, also when it was stopped. Empty for the
+    /// readings of the live view.
+    pub asked: Asked,
     /// False while the run is going, and for a run that was cancelled or failed
     /// part way (its windows so far are kept).
     pub complete: bool,
@@ -400,7 +399,7 @@ impl ClassifierRun {
             labels,
             windows: Vec::new(),
             whole_file: false,
-            parts: Parts::default(),
+            asked: Asked::default(),
             complete: false,
         }
     }
@@ -418,7 +417,7 @@ impl ClassifierRun {
             backbone: self.backbone,
             head: self.head,
             labels: self.labels.clone(),
-            parts: Parts::default(),
+            asked: Asked::default(),
             ..*self
         }
     }
@@ -661,7 +660,7 @@ mod tests {
             labels: Arc::new(Vec::new()),
             windows: Vec::new(),
             whole_file: false,
-            parts: Parts::default(),
+            asked: Asked::default(),
             complete: false,
         }
     }

@@ -275,6 +275,17 @@ pub struct Span {
 /// covers its windows' cells, so spans never overlap, even when the windows
 /// do; for windows end to end the cells are the windows.
 pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span> {
+    spans_where(run, min_confidence, merge, |_, _| true)
+}
+
+/// [`spans`] of the windows whose cells (start and end in seconds) `takes`
+/// picks.
+pub fn spans_where(
+    run: &ClassifierRun,
+    min_confidence: f32,
+    merge: bool,
+    takes: impl Fn(f64, f64) -> bool,
+) -> Vec<Span> {
     let cells = run.cells();
     let mut out: Vec<Span> = Vec::new();
     let mut last: Option<usize> = None;
@@ -286,6 +297,9 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
         }
         let top = w.top[0];
         let (start_s, end_s) = cells[i];
+        if !takes(start_s, end_s) {
+            continue;
+        }
         let heard = heard_times(w, &top);
         // Neighbours only: windows next to each other in the list whose cells
         // touch. Readings made while parts of a file played can have long
@@ -527,7 +541,7 @@ mod tests {
                 })
                 .collect(),
             whole_file: true,
-            parts: Default::default(),
+            asked: Default::default(),
             complete: true,
         }
     }

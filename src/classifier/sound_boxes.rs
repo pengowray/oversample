@@ -427,7 +427,7 @@ mod tests {
                 })
                 .collect(),
             whole_file: true,
-            parts: Default::default(),
+            asked: Default::default(),
             complete: true,
         };
         let channels = MeasuredChannels {

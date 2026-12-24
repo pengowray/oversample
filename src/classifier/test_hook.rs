@@ -267,7 +267,7 @@ fn seed(state: AppState, json: &str) -> String {
         labels,
         windows,
         whole_file: true,
-        parts: Default::default(),
+        asked: Default::default(),
         complete: true,
     };
     let key = (measured_untracked(state, file_id), method);

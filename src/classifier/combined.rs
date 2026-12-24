@@ -113,25 +113,20 @@ pub fn methods(state: AppState, file_id: u64) -> Vec<Method> {
         .collect()
 }
 
-/// True when every method of the combined scan has results for the channels
-/// now chosen of file `file_id` from an Analyse of the whole recording (also
-/// one that was stopped), and the bird boxes have been looked for where they
-/// apply. Reactive.
+/// True when every method of the combined scan has results for all of the
+/// recording, for the channels now chosen of file `file_id`, and the bird
+/// boxes in all of it have been found where they apply. Not after an Analyse
+/// that was stopped, unless the results from before it have it all. Reactive.
 pub fn analysed(state: AppState, file_id: u64) -> bool {
     let stages = stages(state, file_id);
     let channels = measured(state, file_id);
-    let boxes_found = if with_asked(state, channels, Asked::whole) {
-        super::boxes::found_for(state, file_id)
-    } else {
-        super::boxes::complete_for(state, channels, None)
-    };
-    if stages.iter().any(|s| s.boxes) && !boxes_found {
+    if stages.iter().any(|s| s.boxes) && !super::boxes::complete_for(state, channels, None) {
         return false;
     }
     state.classifier.results().with(|m| {
         stages.iter().all(|s| {
             m.get(&(channels, s.choice.method()))
-                .is_some_and(|r| r.analysed_windows() > 0 && (r.whole_file || r.parts.is_empty()))
+                .is_some_and(|r| r.whole_file)
         })
     })
 }
@@ -204,6 +199,14 @@ pub fn models_done(state: AppState, file_id: u64, set: PartOf) -> bool {
     })
 }
 
+/// True when the models have not scored all that Analyse was pressed for this
+/// session with the channels now chosen of file `file_id`: the run is going,
+/// was stopped or failed. Reactive.
+pub fn part_way(state: AppState, file_id: u64) -> bool {
+    asked(state, file_id)
+        && (scans(state, file_id).sets().iter()).any(|set| !models_done(state, file_id, *set))
+}
+
 /// True when all of the part from `from` to `to` (seconds) of file `file_id`
 /// is analysed. Reactive.
 pub fn part_done(state: AppState, file_id: u64, part: (f64, f64)) -> bool {
@@ -227,7 +230,8 @@ pub fn run(state: AppState, file_id: u64, part: Option<(f64, f64)>) {
     };
     let mut asked = untrack(|| with_asked(state, channels, Asked::clone));
     let part = asked
-        .add(part.map(|p| length.span(p)), length)
+        // BirdNET+ V3.0's and BirdBox's windows are the longest, 3 s.
+        .add(part.map(|p| length.span(p)), length, Method::BirdNetV3)
         .map(|span| part_of::secs(span, length.rate));
     state.call_detection.combined_asked().update(|all| {
         all.insert(channels, asked);

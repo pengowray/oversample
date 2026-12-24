@@ -1,7 +1,10 @@
-//! What Analyse was pressed for under Birds and bats on a recording: the whole
-//! of it, or parts of it ("Analyse this part").
+//! What Analyse was pressed for on a recording: the whole of it, or parts of
+//! it ("Analyse this part"). Birds and bats has one for all of its programs
+//! (`CallDetectionState::combined_asked`), and each classifier's results have
+//! their own (`ClassifierRun::asked`). An Analyse that was stopped is in it
+//! too, so its results are never taken for those of the whole recording.
 //!
-//! The in-built call detector and the noise scan go over a recording from one
+//! For Birds and bats, the in-built call detector and the noise scan go over a recording from one
 //! end to the other, so each part is read on its own, once, as it was asked
 //! for ([`Scans::parts`]): a part added later leaves the results of the others
 //! as they are. Keep makes one set of the parts that touch ([`Scans::sets`]).
@@ -30,16 +33,16 @@ impl Asked {
         self.whole
     }
 
-    /// Adds `span` of a recording of `length`, or all of it for `None`.
+    /// Adds `span` of a recording of `length`, or all of it for `None`, for
+    /// an Analyse whose longest windows are those of `method`.
     /// Returns what the models then score: `span` with the parts it touches,
     /// `None` when all was asked for.
-    pub fn add(&mut self, span: Option<Span>, length: Length) -> Option<Span> {
+    pub fn add(&mut self, span: Option<Span>, length: Length, method: Method) -> Option<Span> {
         let Some(span) = span else {
             self.whole = true;
             return None;
         };
-        // BirdNET+ V3.0's and BirdBox's windows are the longest, 3 s.
-        self.parts.add(span, length.window(Method::BirdNetV3));
+        self.parts.add(span, length.window(method));
         let has = |p: &Span| p.0 <= span.0 && span.1.min(length.total) <= p.1;
         let all = (0, length.total);
         let joined = self.parts.joined(length.total).into_iter();
@@ -48,6 +51,12 @@ impl Asked {
 
     pub fn is_empty(&self) -> bool {
         !self.whole && self.parts.is_empty()
+    }
+
+    /// The parts of a recording of `total` samples, those that touch as one:
+    /// `[None]` when they are all of it.
+    pub fn joined(&self, total: u64) -> Vec<PartOf> {
+        self.parts.joined(total)
     }
 
     /// The parts of a recording of `total` samples that were asked for, also
@@ -129,10 +138,12 @@ mod tests {
         total: 200 * S,
     };
 
+    const V3: Method = Method::BirdNetV3;
+
     fn asked(spans: &[(u64, u64)]) -> Asked {
         let mut a = Asked::default();
         for &(from, to) in spans {
-            a.add(Some((from * S, to * S)), LENGTH);
+            a.add(Some((from * S, to * S)), LENGTH, V3);
         }
         a
     }
@@ -173,15 +184,15 @@ mod tests {
     #[test]
     fn the_models_score_the_parts_that_touch() {
         let mut a = asked(&[(10, 20)]);
-        let scored = a.add(Some((20 * S + 500, 30 * S)), LENGTH);
+        let scored = a.add(Some((20 * S + 500, 30 * S)), LENGTH, V3);
         assert_eq!(scored, Some((10 * S, 30 * S)));
         assert_eq!(
-            a.add(Some((50 * S, 60 * S)), LENGTH),
+            a.add(Some((50 * S, 60 * S)), LENGTH, V3),
             Some((50 * S, 60 * S))
         );
         // Parts that are all of it are scored as parts, so their windows stay.
-        assert_eq!(a.add(Some((0, 200 * S)), LENGTH), Some((0, 200 * S)));
-        assert_eq!(a.add(None, LENGTH), None);
+        assert_eq!(a.add(Some((0, 200 * S)), LENGTH, V3), Some((0, 200 * S)));
+        assert_eq!(a.add(None, LENGTH, V3), None);
         assert_eq!(a.scans(LENGTH.total, false).parts(), [None]);
     }
 

@@ -690,7 +690,12 @@ enum Read {
 
 /// Reactive.
 fn read_of(state: AppState, file: u64, listed: Listed) -> Read {
-    if combined::analysed(state, file) {
+    let all = match listed {
+        // Also after an Analyse of the whole recording that was stopped.
+        Listed::Part(from, to) => combined::part_done(state, file, (from, to)),
+        _ => false,
+    };
+    if all || combined::analysed(state, file) {
         return Read::All;
     }
     let scans = combined::scans(state, file);
@@ -698,15 +703,8 @@ fn read_of(state: AppState, file: u64, listed: Listed) -> Read {
     let length = classifier::parts::Length::of(state, file);
     match (listed, length) {
         _ if !done => Read::Nothing,
-        (Listed::Part(from, to), Some(length)) => {
-            let span = length.span((from, to));
-            if combined::part_done(state, file, (from, to)) {
-                Read::All
-            } else if scans.has_some_of(span) {
-                Read::Some
-            } else {
-                Read::Elsewhere
-            }
+        (Listed::Part(from, to), Some(length)) if !scans.has_some_of(length.span((from, to))) => {
+            Read::Elsewhere
         }
         _ => Read::Some,
     }
@@ -893,14 +891,23 @@ pub(super) fn CombinedSection() -> impl IntoView {
         }
     };
 
-    // After "Analyse this part", how much of the recording has results.
+    // After "Analyse this part", how much of the recording has results. After
+    // a Stop, that they are not all of them.
     let covered = move || {
         let file = current_file.get()?;
         if busy() {
             return None;
         }
-        let text = results_for(state, file)?;
-        Some(view! { <div class="cd-notes"><div class="detection-status-note">{text}</div></div> })
+        let failed = state
+            .classifier
+            .run()
+            .with(|r| matches!(r, RunStatus::Failed { file_id, .. } if *file_id == file));
+        let stopped = !failed && combined::part_way(state, file);
+        let stopped = stopped.then(|| "The analysis was stopped before it was complete.".to_string());
+        let notes: Vec<_> = (results_for(state, file).into_iter().chain(stopped))
+            .map(|text| view! { <div class="detection-status-note">{text}</div> })
+            .collect();
+        (!notes.is_empty()).then(|| view! { <div class="cd-notes">{notes}</div> })
     };
 
     // The models it uses on this file: the call detector from 96 kHz.
