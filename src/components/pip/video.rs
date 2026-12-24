@@ -295,7 +295,6 @@ struct PulseBody {
 
 struct SpectrumBody {
     shown: spectrum::Shown,
-    facts: Option<String>,
     chart: ChartHost,
     next_ms: f64,
 }
@@ -392,13 +391,12 @@ impl VideoBox {
         let body = match kind {
             PipBox::Pulse => Body::Pulse(Box::new(PulseBody {
                 look: untrack(|| Look::now(state)),
-                search: Search::default(),
+                search: Search::on(state),
                 shot: None,
                 marked: None,
             })),
             PipBox::Spectrum => Body::Spectrum(Box::new(SpectrumBody {
                 shown: Default::default(),
-                facts: None,
                 chart: ChartHost::new("spectrum")?,
                 next_ms: 0.0,
             })),
@@ -467,10 +465,7 @@ impl VideoBox {
                     true => s.shown.step(state, focus, bands).await,
                     false => None,
                 };
-                made.map(|m| {
-                    s.facts = s.shown.facts_text(&m);
-                    s.shown.chart(&m)
-                })
+                made.map(|m| s.shown.chart(&m))
             }
             Body::Formants(f) => {
                 let made = match due(&mut f.next_ms) {
@@ -571,20 +566,19 @@ impl VideoBox {
     fn detail(&self) -> String {
         match &self.body {
             Body::Pulse(p) => p.shot.as_ref().map_or(String::new(), |s| s.when()),
-            Body::Spectrum(s) if s.facts.is_some() => s.shown.when(),
+            Body::Spectrum(s) => s.shown.when(),
             Body::Formants(f) => f
                 .vowel
                 .as_ref()
                 .map_or(String::new(), |(_, at)| format_time_display(*at, 2)),
-            Body::Spectrum(_) | Body::Map(_) | Body::Drawing(_) => String::new(),
+            Body::Map(_) | Body::Drawing(_) => String::new(),
         }
     }
 
     /// The text under the picture.
     fn text(&self) -> Vec<Item> {
         match &self.body {
-            Body::Pulse(_) => Vec::new(),
-            Body::Spectrum(s) => words(s.facts.as_deref()),
+            Body::Pulse(_) | Body::Spectrum(_) => Vec::new(),
             Body::Map(m) => {
                 let mut items = words(Some(&m.facts.text));
                 if m.facts.grade == Grade::Low {
@@ -770,8 +764,9 @@ impl Layout {
         let (pad_x, pad_bottom) = if compact { (5.0, 3.0) } else { (6.0, 5.0) };
         let line = if compact { 13.0 } else { FONT_PX * 1.35 };
         // The pulse box has only the typical call's line.
-        let lines = if kind == PipBox::Pulse { 0 } else { lines };
-        let fixed = compact && !matches!(kind, PipBox::Spectrum | PipBox::Pulse);
+        let no_text = matches!(kind, PipBox::Pulse | PipBox::Spectrum);
+        let lines = if no_text { 0 } else { lines };
+        let fixed = compact && !no_text;
         let (text_h, above) = if fixed {
             (26.0, 1.0)
         } else if lines == 0 && typical.is_none() {

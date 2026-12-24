@@ -299,7 +299,11 @@ test.describe("timeline arrangement", () => {
       const proto = CanvasRenderingContext2D.prototype as unknown as { drawImage: (...a: unknown[]) => void };
       const draw = proto.drawImage;
       proto.drawImage = function (this: CanvasRenderingContext2D, ...a: unknown[]) {
-        if (a.length === 9 && this.canvas.matches(".main-view .chart-stage canvas")) {
+        // Until its tiles are ready, a file has one small picture in their
+        // place, 128 rows high. It starts where the file does, also at a part
+        // of a pixel.
+        const isTile = a[4] !== 128;
+        if (a.length === 9 && isTile && this.canvas.matches(".main-view .chart-stage canvas")) {
           places.add(this.getTransform().e + (a[5] as number));
         }
         draw.apply(this, a);

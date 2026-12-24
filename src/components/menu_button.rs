@@ -7,6 +7,7 @@
 use crate::components::popup::{Align, PopupPanel, Side};
 use leptos::context::Provider;
 use leptos::prelude::*;
+use wasm_bindgen::prelude::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::{Element, HtmlElement, KeyboardEvent};
 
@@ -64,6 +65,15 @@ pub fn MenuButton(
     /// What the menu is for, for screen readers and the tooltip.
     #[prop(into)]
     title: Signal<String>,
+    /// `listbox` for a choice, `menu` for switches that leave it open.
+    #[prop(default = "listbox")]
+    role: &'static str,
+    /// Where the menu opens if there is room, and which of its sides stays in
+    /// line with the button's.
+    #[prop(default = Side::Below)]
+    side: Side,
+    #[prop(default = Align::Start)]
+    align: Align,
     /// The button's content.
     label: ChildrenFn,
     /// The menu's content.
@@ -81,9 +91,11 @@ pub fn MenuButton(
                 .and_then(|d| d.query_selector(&selector).ok().flatten())
         }
     };
-    let outside = window_event_listener(leptos::ev::pointerdown, {
+    // In the capture phase, so that a press whose handler stops the event (the
+    // title bar of a picture-in-picture box) closes the menu too.
+    let outside = Closure::<dyn Fn(web_sys::PointerEvent)>::new({
         let selector = selector.clone();
-        move |ev| {
+        move |ev: web_sys::PointerEvent| {
             if open.try_get_untracked() != Some(true) {
                 return;
             }
@@ -99,7 +111,14 @@ pub fn MenuButton(
             }
         }
     });
-    on_cleanup(move || outside.remove());
+    let press = outside.as_ref().unchecked_ref::<js_sys::Function>().clone();
+    let _ = window().add_event_listener_with_callback_and_bool("pointerdown", &press, true);
+    let listener = StoredValue::new_local((outside, press));
+    on_cleanup(move || {
+        listener.try_with_value(|(_, press)| {
+            let _ = window().remove_event_listener_with_callback_and_bool("pointerdown", press, true);
+        });
+    });
     let on_key = {
         let find_menu = find_menu.clone();
         move |ev: KeyboardEvent| {
@@ -152,7 +171,7 @@ pub fn MenuButton(
         <div node_ref=anchor class="menu-button">
             <button
                 class=class
-                aria-haspopup="listbox"
+                aria-haspopup=role
                 aria-expanded=move || open.get().to_string()
                 title=move || title.get()
                 on:click=move |_| open.update(|o| *o = !*o)
@@ -165,11 +184,11 @@ pub fn MenuButton(
         <PopupPanel
             is_open=Signal::derive(move || open.get())
             anchor=anchor
-            preferred_side=Side::Below
-            preferred_align=Align::Start
+            preferred_side=side
+            preferred_align=align
             class=panel_class
         >
-            <div role="listbox" aria-label=move || title.get() on:keydown=menu_key.clone()>
+            <div role=role aria-label=move || title.get() on:keydown=menu_key.clone()>
                 <Provider value=menu>{children.with_value(|c| c())}</Provider>
             </div>
         </PopupPanel>
