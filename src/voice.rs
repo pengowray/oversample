@@ -150,8 +150,8 @@ pub enum StripShows {
     Nothing,
     /// The view is longer than [`LONGEST_VIEW_S`].
     TooLong,
-    /// The picture is of changed sound (XForm, Decimate), and pitch is
-    /// measured on the recording.
+    /// XForm is on, so the picture is of changed sound, and pitch is measured
+    /// on the recording.
     OtherSound,
     Pitch,
 }
@@ -183,10 +183,7 @@ pub fn install(state: AppState) {
         if !state.voice.show_on_spectrogram().get() || sound.with(Option::is_none) {
             return StripShows::Nothing;
         }
-        if state.display.transform().get()
-            || state.display.xform_enabled().get()
-            || state.display.decimate_effective().get() > 0
-        {
+        if state.display.xform_enabled().get() {
             return StripShows::OtherSound;
         }
         match view_secs(state) {

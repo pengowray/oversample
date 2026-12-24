@@ -218,9 +218,6 @@ fn strip_text(state: AppState, strip: VoiceStrip) -> Option<String> {
     match strip.shows.get() {
         StripShows::Nothing => None,
         StripShows::TooLong => says("Zoom in to see the pitch"),
-        StripShows::OtherSound if state.display.decimate_effective().get() > 0 => {
-            says("Pitch is not shown for decimated sound")
-        }
         StripShows::OtherSound => says("Pitch is not shown while XForm is on"),
         StripShows::Pitch => {
             let measuring = strip.measured.measuring.get();
