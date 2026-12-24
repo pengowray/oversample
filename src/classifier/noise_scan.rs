@@ -8,9 +8,9 @@
 //! scan, so it reads the file again only when there is no result.
 //!
 //! In a 32-bit float file that was analysed as a whole, the scan in
-//! `crate::low_gain_scan` then finds
-//! where each channel was on a dual-ADC recorder's low-gain ADC, which raises
-//! the background noise. Data analysis uses the same scan.
+//! `crate::low_gain_scan` then finds where each channel was on a dual-ADC
+//! recorder's low-gain ADC, which raises the background noise. Data analysis
+//! uses the same scan.
 
 use crate::audio::source::ChannelView;
 use crate::canvas::overlays::LabelledBox;
@@ -24,8 +24,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::dsp::call_detect::content_top::sample_plan;
 use oversample_core::dsp::digital_signals::{self, DigitalEvent, DigitalKind, DigitalScanner};
-use oversample_core::dsp::noise_events::UsualLevels;
-use oversample_core::dsp::noise_events::{NoiseEvent, NoiseKind, NoiseScanner};
+use oversample_core::dsp::noise_events::{NoiseEvent, NoiseKind, NoiseScanner, UsualLevels};
 use oversample_core::erased_sort::SortErased;
 use oversample_core::measure::{Block, Next, Pace, Reading, Scan};
 use std::rc::Rc;

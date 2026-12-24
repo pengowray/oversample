@@ -464,27 +464,21 @@ async fn regenerate_calls(
         Using::Tab => untrack(|| state.call_detection_params()),
     };
     let read = record.channels_read()?;
-    let (source, rate, view, lossy) = state.library.files().with_untracked(|files| {
+    let (rate, view) = state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file).and_then(|f| {
             let layout = f.audio.source.channel_layout();
-            Some((
-                f.audio.source.clone(),
-                f.audio.sample_rate,
-                read.view(f.audio.channels, layout.as_ref())?,
-                f.audio.metadata.pcm_bits().is_none(),
-            ))
+            let view = read.view(f.audio.channels, layout.as_ref())?;
+            Some((f.audio.sample_rate, view))
         })
     })?;
     crate::web_util::yield_now().await;
-    let result = crate::call_scan::scan(
-        &*source,
-        view,
-        rate,
-        lossy,
-        &params,
-        None,
-        |done| set_done(generation, done),
-        alive,
+    let result = crate::call_scan::read(
+        state,
+        MeasuredChannels { file, view },
+        (&params, None),
+        Priority::Asked,
+        &alive,
+        move |done| set_done(generation, done),
     )
     .await?;
     if !alive() {
@@ -626,16 +620,11 @@ async fn regenerate_combined(
     use makers::{BoxPer, BoxSettings, CombinedSettings};
     let plan = makers::combined_parts(record).ok()?;
     let read = record.channels_read()?;
-    let (source, rate, view, lossy, duration) = state.library.files().with_untracked(|files| {
+    let (source, rate, view, duration) = state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file).and_then(|f| {
-            let layout = f.audio.source.channel_layout();
-            Some((
-                f.audio.source.clone(),
-                f.audio.sample_rate,
-                read.view(f.audio.channels, layout.as_ref())?,
-                f.audio.metadata.pcm_bits().is_none(),
-                f.audio.duration_secs,
-            ))
+            let source = f.audio.source.clone();
+            let view = read.view(f.audio.channels, source.channel_layout().as_ref())?;
+            Some((source, f.audio.sample_rate, view, f.audio.duration_secs))
         })
     })?;
     let channels = MeasuredChannels { file, view };
@@ -695,13 +684,14 @@ async fn regenerate_combined(
     let detector = match &plan.calls {
         Some(params) => {
             start(DETECTOR);
-            let result =
-                crate::call_scan::scan(&*source, view, rate, lossy, params, part, progress, alive)
-                    .await?;
+            let what = (params, part);
+            let run =
+                crate::call_scan::read(state, channels, what, Priority::Asked, &alive, progress);
+            let result = run.await.filter(|_| alive())?;
             let trains = group_trains(&result.calls, &params.trains);
             settings.calls = Some(params.clone());
             settings.detector = Some(DETECTOR_ID.to_string());
-            Some((result.calls, trains))
+            Some((result.calls.clone(), trains))
         }
         None => None,
     };

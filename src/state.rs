@@ -2193,7 +2193,7 @@ pub struct CallDetectionState {
         crate::classifier::asked::Asked,
     >,
     /// Detections in time order, with their kinds.
-    pub detected: Vec<crate::dsp::call_detect::DetectedCall>,
+    pub detected: std::sync::Arc<Vec<crate::dsp::call_detect::DetectedCall>>,
     /// Bat calls grouped into trains; indices point into `detected`.
     pub trains: Vec<crate::dsp::call_detect::CallTrain>,
     /// The "Call detection" overlay's switch (`crate::overlays`), once the
@@ -3926,7 +3926,7 @@ impl AppState {
                 band_hz: None,
                 content_top_hz: None,
                 combined_asked: Default::default(),
-                detected: Vec::new(),
+                detected: Default::default(),
                 trains: Vec::new(),
                 boxes_shown: None,
                 selected_index: None,

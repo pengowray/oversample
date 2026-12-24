@@ -172,16 +172,10 @@ test("calls of other channels are not drawn while the tab is closed", async ({ p
 test("other channels chosen during a search start a search of their own", async ({ page }) => {
   test.setTimeout(180_000);
   await openBats(page, "long.wav");
-  await choose(page, "Surround right");
-  await expectListed(page, "right");
-  const right = await found(page).textContent();
-  await choose(page, "Surround left");
-  await expectListed(page, "left");
-  const left = await found(page).textContent();
-  expect(left).not.toBe(right);
   await choose(page, "Centre");
   await expect(found(page)).toHaveText("Nothing detected", { timeout: 60_000 });
-  // Choose each in turn, the next one while the search of the last goes on.
+  // Choose each in turn, the next one while the search of the last goes on. A
+  // search that was stopped leaves no result, so each choice starts one.
   const searching = await page.evaluate(async () => {
     const frame = () => new Promise((r) => requestAnimationFrame(r));
     let n = 0;
@@ -203,6 +197,14 @@ test("other channels chosen during a search start a search of their own", async 
     return n;
   });
   expect(searching).toBe(4);
+  await expectListed(page, "right");
+  await expect(found(page)).toContainText(/^\d+ bat calls/);
+  const right = await found(page).textContent();
+  await choose(page, "Surround left");
+  await expectListed(page, "left");
+  await expect(found(page)).not.toHaveText(right!);
+  // The search that ended is kept.
+  await choose(page, "Surround right");
   await expectListed(page, "right");
   await expect(found(page)).toHaveText(right!);
 });

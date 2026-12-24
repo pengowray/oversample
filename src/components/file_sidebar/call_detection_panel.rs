@@ -6,10 +6,9 @@
 //! its kind, and adds calls or trains as annotations.
 //!
 //! The search runs when the tab is open and the file, the channels chosen of a
-//! file with more than 2 or the detector settings change. It reads the file a
-//! piece at a time and yields to the browser between pieces, so long files
-//! keep the page responsive. Results live in `AppState::call_detection`, so
-//! they survive closing the tab and the overlay keeps showing them.
+//! file with more than 2 or the detector settings change (`crate::call_scan`).
+//! The results shown are in `AppState::call_detection`, so they survive
+//! closing the tab and the overlay keeps showing them.
 
 mod annotate;
 mod bird_boxes;
@@ -31,11 +30,12 @@ mod species_search;
 use crate::call_annotations::{
     count_call_annotations, count_detector_annotations, detector_tags_in, kind_label, AnnotateWhat,
 };
-use crate::call_scan::{ScanResult, Search};
-use crate::channel_choice::{measured, measured_untracked, MeasuredChannels};
+use crate::call_scan::{without_trains, Found, Search};
+use crate::channel_choice::{measured, measured_untracked};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
 use crate::dsp::call_detect::{group_trains, CallKind, CallScanParams, DetectedCall, TrainParams};
-use crate::part_of::{PartOf, Span};
+use crate::measure::Priority;
+use crate::part_of::PartOf;
 use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, MethodKind, RightSidebarTab};
 use classifier_section::ClassifierSection;
@@ -43,21 +43,13 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use listed::Listed;
 use parts::{in_force_line, section_head, settings_button, Fold};
-use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListFilter {
     BatCalls,
     All,
-}
-
-/// The settings that need a new search when they change: everything except
-/// the train settings, which only regroup.
-fn search_key(params: &CallScanParams) -> CallScanParams {
-    CallScanParams {
-        trains: TrainParams::default(),
-        ..params.clone()
-    }
 }
 
 /// `1 bat call`, `2 bat calls`.
@@ -191,77 +183,25 @@ fn row_tooltip(n: usize, call: &DetectedCall, train: Option<usize>) -> String {
     text
 }
 
-thread_local! {
-    /// What was found in the parts of a recording that were searched on their
-    /// own, for the channels and settings of the newest such search: a part
-    /// added later is searched alone.
-    static PARTS_FOUND: RefCell<Option<PartsFound>> = const { RefCell::new(None) };
-}
-
-struct PartsFound {
-    channels: MeasuredChannels,
-    params: CallScanParams,
-    found: Vec<(Span, ScanResult)>,
-}
-
-/// The parts of `search` that are not in [`PARTS_FOUND`]. Drops what is there
-/// for other channels or settings.
-fn not_found_yet(search: &Search) -> Vec<PartOf> {
-    PARTS_FOUND.with(|p| {
-        let mut p = p.borrow_mut();
-        if p.as_ref()
-            .is_some_and(|p| p.channels != search.channels || p.params != search.params)
-        {
-            *p = None;
-        }
-        let have = |part: &PartOf| {
-            (p.as_ref()).is_some_and(|p| p.found.iter().any(|(s, _)| Some(*s) == *part))
-        };
-        search.parts.iter().copied().filter(|x| !have(x)).collect()
-    })
-}
-
-fn keep_found(search: &Search, part: Span, result: ScanResult) {
-    PARTS_FOUND.with(|p| {
-        p.borrow_mut()
-            .get_or_insert_with(|| PartsFound {
-                channels: search.channels,
-                params: search.params.clone(),
-                found: Vec::new(),
-            })
-            .found
-            .push((part, result));
-    });
-}
-
-/// The results of the parts of `search` as one.
-fn found_in_parts(search: &Search) -> Option<ScanResult> {
-    PARTS_FOUND.with(|p| {
-        let p = p.borrow();
-        let found = &p.as_ref()?.found;
-        let of_search = || {
-            found
-                .iter()
-                .filter(|(s, _)| search.parts.contains(&Some(*s)))
-        };
-        let (_, last) = of_search().last()?;
-        Some(ScanResult {
-            calls: crate::call_scan::joined(of_search().map(|(s, r)| (*s, &r.calls[..]))),
-            band_hz: last.band_hz,
-            content_top_hz: last.content_top_hz,
-        })
+/// The calls of the parts of a search as one, from what was found in each.
+fn joined(found: &[(PartOf, Rc<Found>)]) -> Option<Found> {
+    let (part, last) = found.last()?;
+    if part.is_none() {
+        return Some((**last).clone());
+    }
+    let parts = found
+        .iter()
+        .filter_map(|(p, f)| Some(((*p)?, &f.calls[..])));
+    Some(Found {
+        calls: Arc::new(crate::call_scan::joined(parts)),
+        band_hz: last.band_hz,
+        content_top_hz: last.content_top_hz,
     })
 }
 
 /// Stop a search of file `file_id` and drop its results, if there are any.
 /// A later search (the in-built method's) starts again.
 pub(crate) fn drop_search(state: AppState, file_id: u64) {
-    PARTS_FOUND.with(|p| {
-        let mut p = p.borrow_mut();
-        if p.as_ref().is_some_and(|p| p.channels.file == file_id) {
-            *p = None;
-        }
-    });
     let of_file = |s: &Option<Search>| s.as_ref().is_some_and(|s| s.channels.file == file_id);
     let scanned = state.call_detection.scanned().with_untracked(of_file);
     let scanning = state.call_detection.scanning().with_untracked(of_file);
@@ -279,7 +219,7 @@ pub(crate) fn drop_search(state: AppState, file_id: u64) {
 
 fn clear_results(state: AppState) {
     state.call_detection.scanned().set(None);
-    state.call_detection.detected().set(Vec::new());
+    state.call_detection.detected().set(Arc::default());
     state.call_detection.trains().set(Vec::new());
     state.call_detection.selected_index().set(None);
     state.call_detection.hovered_index().set(None);
@@ -304,18 +244,6 @@ pub(crate) fn analyse_starts_soon(state: AppState, key: crate::classifier::RunKe
 /// chosen now.
 fn start_search(state: AppState, search: Search) {
     let channels = search.channels;
-    let file = state.library.files().with_untracked(|files| {
-        files.iter().find(|f| f.id == channels.file).map(|f| {
-            (
-                f.audio.source.clone(),
-                f.audio.sample_rate,
-                f.audio.metadata.pcm_bits().is_none(),
-            )
-        })
-    });
-    let Some((source, rate, lossy)) = file else {
-        return;
-    };
     // Yield first, so the panel is not rebuilt while the event that changed a
     // setting is still being handled.
     spawn_local(async move {
@@ -343,30 +271,36 @@ fn start_search(state: AppState, search: Search) {
         state.call_detection.progress().set(0.0);
         let is_latest =
             move || state.call_detection.scan_generation().get_untracked() == generation;
-        let todo = not_found_yet(&search);
-        let n = todo.len() as f64;
-        let mut whole = None;
-        for (i, part) in todo.into_iter().enumerate() {
-            let Some(result) = crate::call_scan::scan(
-                &*source,
-                channels.view,
-                rate,
-                lossy,
-                &search.params,
-                part,
-                |done| state.call_detection.progress().set((i as f64 + done) / n),
-                is_latest,
-            )
-            .await
-            else {
+        // A part that was searched before is not searched again.
+        let is_new =
+            |part: &PartOf| !crate::call_scan::is_found(state, channels, (&search.params, *part));
+        let n = search.parts.iter().filter(|p| is_new(p)).count().max(1) as f64;
+        let mut begun = 0.0;
+        let mut found = Vec::new();
+        for &part in &search.parts {
+            let from = begun;
+            begun += if is_new(&part) { 1.0 } else { 0.0 };
+            let progress = move |done| {
+                if is_latest() {
+                    state.call_detection.progress().set((from + done) / n);
+                }
+            };
+            let what = (&search.params, part);
+            let of_part =
+                crate::call_scan::read(state, channels, what, Priority::Tab, &is_latest, progress);
+            let of_part = of_part.await;
+            // Another search has begun, or the results were dropped.
+            if !is_latest() {
+                return;
+            }
+            let Some(of_part) = of_part else {
+                // The recording was closed.
+                state.call_detection.scanning().set(None);
                 return;
             };
-            match part {
-                Some(span) => keep_found(&search, span, result),
-                None => whole = Some(result),
-            }
+            found.push((part, of_part));
         }
-        let Some(result) = whole.or_else(|| found_in_parts(&search)) else {
+        let Some(result) = joined(&found) else {
             return;
         };
         state
@@ -430,7 +364,8 @@ fn search_when_open(state: AppState, after_analyse: bool) {
         };
         let search = Search {
             channels: measured(state, file_id),
-            params: search_key(&state.call_detection_params()),
+            // The train settings only regroup.
+            params: without_trains(&state.call_detection_params()),
             parts,
         };
         let is_it = |s: &Option<Search>| s.as_ref() == Some(&search);
