@@ -1610,6 +1610,7 @@ fn trigger_blob_download(blob: &web_sys::Blob, filename: &str) {
 
 #[cfg(test)]
 mod tests {
+    use crate::file_status::FileStatus;
     use super::*;
 
     fn meta(bits_per_sample: u16, is_float: bool) -> FileMetadata {
@@ -1946,40 +1947,13 @@ mod tests {
             sample_rate: audio.sample_rate,
         };
         LoadedFile {
-            id: 1,
-            name: "2022-09-17 22-59-30.wav".into(),
-            audio,
-            spectrogram,
-            preview: None,
-            overview_image: None,
             site_metadata: site,
-            heterodyne_hint: None,
-            species_range: None,
-            xc_hashes: None,
-            is_demo: false,
-            is_recording: false,
-            is_live_listen: false,
-            settings: crate::state::FileSettings::default(),
-            add_order: 0,
-            last_modified_ms: None,
-            origin_clip: None,
-            identity: None,
-            file_handle: None,
-            cached_peak_db: None,
-            cached_full_peak_db: None,
-            read_only: false,
-            had_sidecar: false,
-            beside_only: false,
-            saved_hashes: None,
-            hash_source: None,
-            wav_markers: Vec::new(),
-            loading_id: None,
-            min_display_freq: None,
-            max_display_freq: None,
-            opened_time_expansion: None,
-            hfr_on_at_correction: None,
-            suggested_time_expansion: None,
-            x8_project: None,
+            ..LoadedFile::new(
+                "2022-09-17 22-59-30.wav".into(),
+                audio,
+                spectrogram,
+                FileStatus::Saved,
+            )
         }
     }
 

@@ -1,5 +1,6 @@
 use crate::canvas::waveform_renderer::draw_not_read;
 use crate::components::icons::Icon;
+use crate::file_status::FileStatus;
 use crate::state::store_fields::*;
 use crate::state::{AppState, OverviewView};
 use crate::types::PreviewImage;
@@ -814,7 +815,7 @@ fn draw_live_status(
 ) {
     ctx.set_fill_style_str("#1a1a1a");
     ctx.fill_rect(0.0, 0.0, w as f64, h as f64);
-    let (label, color) = live_status_label(file.is_live_listen);
+    let (label, color) = live_status_label(file.status == FileStatus::Listening);
     let elapsed = crate::canvas::live_waterfall::total_time().max(file.audio.duration_secs);
     let text = if elapsed >= 1.0 {
         format!(
@@ -1438,6 +1439,9 @@ pub fn OverviewPanel() -> impl IntoView {
                     }
                     OverviewView::Spectrogram => {
                         let overview_src = file.overview_image.as_ref().or(file.preview.as_ref());
+                        // Sound from the mic, which has no overview image yet.
+                        let live =
+                            matches!(file.status, FileStatus::Unsaved | FileStatus::Listening);
                         if let Some(preview) = overview_src {
                             // Draw spectrogram image only (clean_view=true skips all overlays).
                             draw_overview_spectrogram(
@@ -1456,7 +1460,7 @@ pub fn OverviewPanel() -> impl IntoView {
                                 None,
                                 true, // clean_view — overlays drawn by overlay Effect
                             );
-                        } else if file.is_recording && !file.audio.samples.is_empty() {
+                        } else if live && !file.audio.samples.is_empty() {
                             let buf_scroll = state.view.scroll_offset().get_untracked();
                             draw_overview_waveform(
                                 &ctx,
@@ -1472,11 +1476,11 @@ pub fn OverviewPanel() -> impl IntoView {
                                 gain_db,
                                 true,
                             );
-                        } else if file.is_recording {
+                        } else if live {
                             ctx.set_fill_style_str("#1a1a1a");
                             ctx.fill_rect(0.0, 0.0, w as f64, h as f64);
-                            let is_listen = file.is_live_listen;
-                            let (label, color) = live_status_label(is_listen);
+                            let (label, color) =
+                                live_status_label(file.status == FileStatus::Listening);
                             let elapsed = file.audio.duration_secs;
                             let text = if elapsed >= 1.0 {
                                 let mins = elapsed as u32 / 60;

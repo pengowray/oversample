@@ -2854,51 +2854,137 @@ a.open-link-btn {
 .metadata-json-sep { color: #666; }
 .metadata-json-val { color: #ddd; word-break: break-word; }
 
-/* Drawing of the recorder or microphone that the row above names
-   (device_drawing.rs, js/device-view.js). It sits against the row above, at
-   the row's left edge like the row's own text. */
-.device-drawing {
-    margin: 0;
-    padding: 0 16px 8px;
+/* Pictures of the recorder and microphone (device_drawing.rs,
+   js/device-view.js). In the Info tab each is a small one at the right of the
+   row that names the device. The row's text wraps beside it. */
+.device-row {
+    display: flow-root;
 }
-/* pan-y: an up or down swipe still scrolls the panel on a phone, and a
-   sideways one turns the drawing. */
-.device-drawing canvas {
+/* Oversample's rows have the name beside the label. There is no room for that
+   beside a picture, so the name goes under it, and a long one goes on under the
+   picture. */
+.device-row .metadata-row-wraps {
     display: block;
-    width: 100%;
-    /* The greatest height; device-view.js lowers it for wide devices. */
-    height: 160px;
-    touch-action: pan-y;
-    cursor: grab;
+}
+.device-row .metadata-row-wraps .setting-label,
+.device-row .metadata-row-wraps .setting-value.metadata-value {
+    display: block;
+    overflow: visible;
+    text-align: left;
+}
+.device-row .metadata-row-wraps .copy-btn {
+    z-index: 2;
+}
+/* device-view.js makes the element the device's shape, up to these sizes. Its
+   canvas grows past the edges while the device is turned, over the text. */
+.device-picture,
+.device-view {
+    position: relative;
+    display: block;
+    box-sizing: content-box;
+    padding: 0;
+    background: none;
+    border: none;
     border-radius: 3px;
+    /* An up or down swipe still scrolls the panel on a phone, and a sideways
+       one turns the device. */
+    touch-action: pan-y;
     user-select: none;
     -webkit-user-select: none;
 }
-.device-drawing canvas:active {
+.device-picture {
+    float: right;
+    margin: 5px 16px 2px 10px;
+    max-width: 84px;
+    max-height: 60px;
+    /* Over the row, whose box goes on under the picture. */
+    z-index: 1;
+    cursor: pointer;
+}
+.device-picture:hover {
+    filter: brightness(1.15);
+}
+.device-picture[hidden] {
+    display: none;
+}
+.device-picture[data-turned],
+.device-view[data-turned] {
+    z-index: 5;
+}
+.device-view {
+    max-width: var(--picture-width);
+    max-height: var(--picture-height);
+    cursor: grab;
+}
+.device-view:active {
     cursor: grabbing;
 }
-.device-drawing canvas:focus {
+.device-view:focus {
     outline: none;
 }
-.device-drawing canvas:focus-visible {
+.device-picture:focus-visible,
+.device-view:focus-visible {
     outline: 1px solid rgba(0, 200, 255, 0.6);
+    outline-offset: 3px;
 }
-.device-drawing figcaption {
+
+/* The larger ones, in the dialog a click opens. The dialog does not scroll: a
+   device that is being turned may reach past its edges. So the pictures are
+   made to fit, from the number of devices (--devices, set by device_drawing.rs):
+   side by side, or one above the other on a narrow screen. */
+.modal-dialog.device-dialog {
+    width: fit-content;
+    min-width: min(90vw, 340px);
+    max-width: 94vw;
+    max-height: 100vh;
+}
+.device-dialog .modal-body {
+    --picture-width: min(300px, calc((94vw - 38px) / var(--devices) - 28px));
+    --picture-height: max(70px, min(280px, 100vh - 230px));
     display: flex;
-    flex-wrap: wrap;
     justify-content: center;
-    gap: 0 8px;
-    margin-top: 4px;
-    font-size: 11px;
+    gap: 20px 28px;
+    overflow: visible;
+}
+.device-dialog figure {
+    margin: 0;
+    width: var(--picture-width);
     text-align: center;
 }
-.device-drawing-name {
-    color: #ccc;
+.device-view-area {
+    display: flex;
+    align-items: flex-end;
+    justify-content: center;
+    min-height: var(--picture-height);
 }
-.device-drawing-size {
+@media (max-width: 640px) {
+    .device-dialog .modal-body {
+        --picture-width: min(300px, 80vw);
+        --picture-height: max(70px, min(220px, (100vh - 100px) / var(--devices) - 95px));
+        flex-direction: column;
+        align-items: center;
+    }
+    .device-view-area {
+        min-height: 0;
+    }
+}
+.device-dialog figcaption {
+    margin-top: 12px;
+    font-size: 12px;
+    line-height: 1.45;
+}
+.device-name {
+    font-size: 14px;
+    color: #ddd;
+    overflow-wrap: anywhere;
+}
+.device-typical {
+    color: #888;
+    font-style: italic;
+}
+.device-size {
     color: #888;
     font-variant-numeric: tabular-nums;
-    white-space: nowrap;
 }
 
 /* Map of the country round a GPS position (gps_block in metadata_panel/position.rs,
@@ -14299,6 +14385,13 @@ body.hfr-nudge-on .hfr-switch {
     max-width: 0;
     direction: rtl;
 }
+/* On its own line, so the names keep their width. */
+.cd-also-low {
+    color: #888;
+}
+.cd-also-low > .low-tag {
+    margin-left: 0;
+}
 /* So a count and "low" in the next column don't read as one. */
 .cd-list .detection-col-num + .detection-col-num {
     padding-left: 10px;
@@ -15088,23 +15181,28 @@ body.hfr-nudge-on .hfr-switch {
         display: inline;
     }
 }
-/* Line drawing: three buttons, or a list where they don't fit beside Close. */
+/* Line drawing: five buttons, or a list where they don't fit beside Close, as
+   in the box's first size. */
 .pip-styles {
     flex: none;
     display: flex;
     gap: 6px;
 }
-@container (max-width: 320px) {
+@container (max-width: 445px) {
     .pip-styles {
         display: none;
     }
     .pip-toggle.pip-style-list {
         display: block;
     }
-    /* With space for the list's arrow, as the app's other lists. */
+    /* With space for the list's arrow, as the app's other lists. A list is as
+       wide as its longest name, which a phone's strip has no space for. */
     .pip-toggle.pip-style-list,
     .pip-box.compact .pip-toggle.pip-style-list {
+        flex: 0 1 auto;
+        min-width: 0;
         padding: 0 18px 0 5px;
+        text-overflow: ellipsis;
     }
 }
 /* Clear of the corner's grip. */
@@ -15385,7 +15483,9 @@ body.hfr-nudge-on .hfr-switch {
 }
 .pip-box.compact .pip-empty .psd-btn {
     flex: none;
+    max-width: 100%;
     min-height: 32px;
+    white-space: normal;
 }
 @container (max-width: 235px) {
     /* The Bat book's button has the species. */

@@ -613,10 +613,7 @@ mod tests {
     }
 
     fn score(class: u16) -> Vec<Score> {
-        vec![Score {
-            class,
-            confidence: 0.5,
-        }]
+        vec![Score::new(class, 0.5)]
     }
 
     /// An embedding whose every value is `v`.

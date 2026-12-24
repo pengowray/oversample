@@ -43,30 +43,46 @@ pub enum PipBox {
 /// The drawings of the Line drawing box (`js/line-drawing.js`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineStyle {
-    /// A ring for each 1/3 s, the newest in the middle.
+    /// Rings for what the model takes the sound for, and Traces for the sound
+    /// itself, one above or beside the other.
     #[default]
+    RingsTraces,
+    /// A ring for each 1/3 s, the newest in the middle.
     Rings,
     /// Spectra one behind the other, the newest in front.
     Traces,
+    /// The lines, slides and clicks of the last 3 s, as the model's 2nd stage
+    /// has them.
+    Strokes,
     /// The waveform against itself, as on an oscilloscope in XY mode.
     Scope,
 }
 
 impl LineStyle {
-    pub const ALL: [LineStyle; 3] = [Self::Rings, Self::Traces, Self::Scope];
+    pub const ALL: [LineStyle; 5] = [
+        Self::RingsTraces,
+        Self::Rings,
+        Self::Traces,
+        Self::Strokes,
+        Self::Scope,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::RingsTraces => "Rings + Traces",
             Self::Rings => "Rings",
             Self::Traces => "Traces",
+            Self::Strokes => "Strokes",
             Self::Scope => "Scope",
         }
     }
 
     pub fn key(self) -> &'static str {
         match self {
+            Self::RingsTraces => "rings-traces",
             Self::Rings => "rings",
             Self::Traces => "traces",
+            Self::Strokes => "strokes",
             Self::Scope => "scope",
         }
     }

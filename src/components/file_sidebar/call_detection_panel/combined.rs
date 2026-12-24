@@ -82,6 +82,9 @@ struct Row {
     species: bool,
     /// "12 boxes", "3 windows".
     found: String,
+    /// Windows where the species is the best match but below the minimum, of
+    /// a species that is above it in others: "5 low" under `found`.
+    low: usize,
     /// For ordering: boxes, windows or detections.
     n: usize,
     best: Option<f32>,
@@ -136,6 +139,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 species: b.name.is_some(),
                 name,
                 found: String::new(),
+                low: 0,
                 n: 1,
                 best: score,
                 below: None,
@@ -186,6 +190,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     name: combined::IN_MODULATED.to_string(),
                     species: false,
                     found: count(n, "call", "calls"),
+                    low: 0,
                     n,
                     best: None,
                     below: None,
@@ -211,6 +216,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     name,
                     species: false,
                     found,
+                    low: 0,
                     n,
                     best: None,
                     below: None,
@@ -248,6 +254,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 name: classifier::noise_scan::kind_name(kind).to_string(),
                 species: false,
                 found,
+                low: 0,
                 n,
                 best: None,
                 below: None,
@@ -276,6 +283,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 name: classifier::noise_scan::digital_kind_name(kind).to_string(),
                 species: false,
                 found: count(n, "detection", "detections"),
+                low: 0,
                 n,
                 best: None,
                 below: None,
@@ -305,6 +313,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 name: classifier::noise_scan::low_gain_name(channel, channels),
                 species: false,
                 found: count(n, "stretch", "stretches"),
+                low: 0,
                 n,
                 best: None,
                 below: None,
@@ -350,24 +359,38 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 let found = count(sp.windows, "window", "windows");
                 let name = classifier::strips::display_name(label);
                 let w = &run.windows[sp.best_window];
+                // Where it is heard in the window, if that is known.
+                let heard = (w.top.iter().find(|t| t.class == sp.class))
+                    .map(|t| summary::heard_times(w, t))
+                    .unwrap_or_default();
+                let (from, to) = match (heard.first(), heard.last()) {
+                    (Some(a), Some(b)) => (a.0, b.1),
+                    _ => (w.start_s, w.end_s),
+                };
                 let at = if low {
                     format!("below confidence {min:.2}")
                 } else {
                     format!("at confidence {min:.2} or above")
                 };
+                let place = if heard.is_empty() {
+                    "the window"
+                } else {
+                    "where it is heard in the window"
+                };
                 out.push(Row {
                     group,
                     title: format!(
-                        "Go to the window with the highest confidence. Found counts the {window} {by} windows where this species is the top match {at}."
+                        "Go to {place} with the highest confidence. Found counts the {window} {by} windows where this species is the top match {at}."
                     ),
                     name,
                     species: !label.is_sound,
                     found,
+                    low: sp.low,
                     n: sp.windows,
                     best: Some(sp.best),
                     below: low.then_some(min),
                     swatch: if low { Swatch::Low } else { swatch },
-                    show: Some(Show::Time(w.start_s, w.end_s)),
+                    show: Some(Show::Time(from, to)),
                 });
             }
             if s.not_species_windows > 0 {
@@ -380,6 +403,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     name: "Noise and other sounds".to_string(),
                     species: false,
                     found,
+                    low: 0,
                     n: s.not_species_windows,
                     best: None,
                     below: None,
@@ -431,6 +455,7 @@ fn low_birds(drawn: &[boxes::DrawnBox]) -> Vec<Row> {
                 name: name.clone(),
                 species: true,
                 found: String::new(),
+                low: 0,
                 n: 1,
                 best: Some(*score),
                 below: Some(boxes::NAME_FROM),
@@ -626,6 +651,18 @@ pub(super) fn other_run_progress(state: AppState) -> (String, Option<f64>) {
     (format!("{name}, {rest}"), pct)
 }
 
+/// The minimum confidence in force, below which a match is low: BirdNET+
+/// V3.0's, and BattyBirdNET's where it runs.
+fn min_confidences(state: AppState, file: u64) -> String {
+    let min = |m| classifier::min_confidence(state, m);
+    let v3 = min(Method::BirdNetV3);
+    if combined::methods(state, file).contains(&Method::Bats) {
+        format!("Min confidence {v3:.2}, bats {:.2}", min(Method::Bats))
+    } else {
+        format!("Min confidence {v3:.2}")
+    }
+}
+
 fn swatch_view(s: Swatch) -> impl IntoView {
     use crate::canvas::spectrogram_renderer::species_colour;
     match s {
@@ -800,6 +837,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     name.to_string()
                 });
             }
+            f.push(min_confidences(state, file));
         }
         f
     };
@@ -905,7 +943,14 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     <td class="detection-col-kind">
                         <span class="cd-name-line">{swatch_view(r.swatch)}<span>{r.name.clone()}</span></span>
                     </td>
-                    <td class="detection-col-num">{r.found.clone()}</td>
+                    <td class="detection-col-num">
+                        {r.found.clone()}
+                        {(r.low > 0).then(|| view! {
+                            <div class="cd-also-low" title="Windows where this species is the best match, below the minimum confidence">
+                                {r.low} " " <span class="low-tag">"low"</span>
+                            </div>
+                        })}
+                    </td>
                     <td class="detection-col-num">
                         {r.below.map(|from| match r.show {
                             Some(Show::Box(..)) => low_for(format!("Below {from:.2}, the minimum for naming a box")).into_any(),
@@ -922,7 +967,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     <tr>
                         <th></th>
                         <th class="detection-col-num">"Found"</th>
-                        <th class="detection-col-num" title="Best confidence">"Best"</th>
+                        <th class="detection-col-num" title="Highest confidence">"Confidence"</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -1007,6 +1052,7 @@ mod tests {
             name: name.to_string(),
             species: true,
             found: String::new(),
+            low: 0,
             n,
             best: Some(best),
             below,

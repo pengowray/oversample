@@ -1,0 +1,57 @@
+994 windows of 3 s, with a sound of 0.4 to 1.5 s of a class
+the class's highest step is in the sound: 0.993
+the window's score against the highest step's, before the sigmoid: median -4.44
+
+A step is heard when its score is at most `d` under the highest step's (before the sigmoid)
+  d     right   found   heard s   start off by   end off by   start and end within 0.34 s   gaps
+  0.5    0.94    0.36     0.37   +0.24 (0.68)   -0.36 (0.77)   0.26   0.01
+  1.0    0.93    0.40     0.42   +0.23 (0.67)   -0.34 (0.76)   0.29   0.02
+  1.5    0.92    0.43     0.47   +0.22 (0.67)   -0.32 (0.76)   0.32   0.03
+  2.0    0.91    0.46     0.53   +0.21 (0.66)   -0.30 (0.73)   0.32   0.04
+  2.5    0.89    0.49     0.60   +0.18 (0.67)   -0.28 (0.75)   0.34   0.06
+  3.0    0.87    0.53     0.68   +0.15 (0.67)   -0.25 (0.76)   0.35   0.06
+  4.0    0.82    0.62     0.92   +0.08 (0.75)   -0.18 (0.88)   0.38   0.09
+  5.0    0.75    0.70     1.22   -0.01 (1.02)   -0.08 (1.20)   0.35   0.12
+  whole window: right 0.34, found 1.00. The sounds are 1.02 s long
+
+d = 2, right and found by group and background
+  Amphibia           37   steps right 1.00   sounds with a step in them 1.00
+  Aves              774   steps right 0.92   sounds with a step in them 1.00
+  Insecta            87   steps right 1.00   sounds with a step in them 1.00
+  Mammalia           34   steps right 0.85   sounds with a step in them 1.00
+  Music              60   steps right 0.95   sounds with a step in them 1.00
+  in noise          593   steps right 0.91   sounds with a step in them 1.00
+  in a recording    401   steps right 0.97   sounds with a step in them 1.00
+
+steps read as heard that are in or beside the sound, by the step's place in the window
+  0.66 0.94 0.94 0.97 0.97 0.96 0.94 0.84 0.46
+
+360 recordings of 15 s with 1418 sounds of 0.6 to 2.5 s, 6.2 s of sound in each
+A class is given to the times of windows where it is the best one, 0.25 or more.
+  windows      times                 right   found   right and found (F1)
+  every   3 s  whole windows' cells         0.33    0.56    0.41
+  every   3 s  steps, 2 under, edges 0      0.65    0.18    0.28
+  every   3 s  steps, 2 under, edges 2      0.65    0.17    0.27
+  every   3 s  steps, 2 under, edges 9      0.66    0.16    0.25
+  every   3 s  steps, 3 under, edges 0      0.60    0.22    0.32
+  every   3 s  steps, 3 under, edges 2      0.61    0.21    0.31
+  every   3 s  steps, 3 under, edges 9      0.61    0.19    0.29
+  every   3 s  steps, 4 under, edges 0      0.53    0.26    0.35
+  every   3 s  steps, 4 under, edges 2      0.55    0.25    0.34
+  every   3 s  steps, 4 under, edges 9      0.55    0.22    0.32
+  every   3 s  steps, 5 under, edges 0      0.46    0.30    0.36
+  every   3 s  steps, 5 under, edges 2      0.48    0.29    0.36
+  every   3 s  steps, 5 under, edges 9      0.48    0.26    0.33
+  every 1.5 s  whole windows' cells         0.35    0.61    0.45
+  every 1.5 s  steps, 2 under, edges 0      0.63    0.27    0.38
+  every 1.5 s  steps, 2 under, edges 2      0.64    0.26    0.37
+  every 1.5 s  steps, 2 under, edges 9      0.65    0.25    0.36
+  every 1.5 s  steps, 3 under, edges 0      0.57    0.31    0.40
+  every 1.5 s  steps, 3 under, edges 2      0.59    0.30    0.40
+  every 1.5 s  steps, 3 under, edges 9      0.60    0.29    0.39
+  every 1.5 s  steps, 4 under, edges 0      0.50    0.36    0.42
+  every 1.5 s  steps, 4 under, edges 2      0.52    0.35    0.42
+  every 1.5 s  steps, 4 under, edges 9      0.53    0.33    0.41
+  every 1.5 s  steps, 5 under, edges 0      0.43    0.40    0.42
+  every 1.5 s  steps, 5 under, edges 2      0.45    0.39    0.42
+  every 1.5 s  steps, 5 under, edges 9      0.46    0.38    0.42

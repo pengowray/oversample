@@ -5,8 +5,9 @@ use crate::audio::loader::{
 };
 use crate::audio::streaming_source::{FileHandle, StreamingM4aSource, StreamingWavSource};
 use crate::dsp::fft::compute_preview;
+use crate::file_status::FileStatus;
 use crate::state::store_fields::*;
-use crate::state::{AppState, FileSettings, LoadedFile};
+use crate::state::{AppState, LoadedFile};
 use crate::types::{AudioData, SpectrogramData};
 use crate::web_util::sleep_ms;
 use leptos::prelude::*;
@@ -104,44 +105,17 @@ pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> usize
         silence_check,
         display_dc,
     } = f;
-    let id = crate::state::next_file_id();
     let opened_time_expansion = audio.metadata.time_expansion;
     let mut new_file = LoadedFile {
-        id,
-        name,
-        audio,
-        spectrogram,
         preview: Some(preview),
-        overview_image: None,
-        site_metadata: None,
-        heterodyne_hint: None,
-        species_range: None,
-        xc_hashes: None,
-        is_demo: false,
-        is_recording: false,
-        is_live_listen: false,
-        settings: FileSettings::default(),
-        add_order: 0,
-        last_modified_ms: None,
-        origin_clip: None,
-        identity: None,
         file_handle: Some(handle),
         cached_peak_db,
-        cached_full_peak_db: None,
-        read_only: false,
-        had_sidecar: false,
-        beside_only: false,
-        saved_hashes: None,
-        hash_source: None,
         wav_markers,
         loading_id: Some(load_id),
-        min_display_freq: None,
-        max_display_freq: None,
         opened_time_expansion,
-        hfr_on_at_correction: None,
-        suggested_time_expansion: None,
-        x8_project: None,
+        ..LoadedFile::new(name, audio, spectrogram, FileStatus::Saved)
     };
+    let id = new_file.id;
     // A local file's GUANO can name the species.
     new_file.species_range = crate::species_check::file_finding(&new_file);
     let file_index;

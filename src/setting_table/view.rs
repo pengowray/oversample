@@ -339,12 +339,12 @@ pub(super) fn entries() -> Vec<Entry> {
         .stored(keys::PIP_DRAWING),
         Entry::new(
             "view.pip.drawing_style",
-            "Line drawing: Rings, Traces, Scope",
+            "Line drawing: Rings + Traces, Rings, Traces, Strokes, Scope",
             Stage::Picture,
             plain!(
                 viewmode.pip_drawing_style,
-                LineStyle::Rings,
-                LineStyle::Traces
+                LineStyle::RingsTraces,
+                LineStyle::Strokes
             ),
         )
         .stored(keys::PIP_DRAWING_STYLE),

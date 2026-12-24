@@ -468,14 +468,15 @@ function toneWav(): Buffer {
   return wav;
 }
 
-test("Birds and bats draws a box round an insect BirdNET+ V3.0 names", async ({ page }) => {
+/** Opens `buffer` as the only file, with the Call detection tab on Birds and bats. */
+async function openSound(page: Page, name: string, buffer: Buffer) {
   await page.goto("/");
   await page.waitForFunction(() => typeof (window as { __oversample_classifier?: unknown }).__oversample_classifier === "object");
   await page
     .locator('input[type="file"][accept*=".wav"]')
     .first()
-    .setInputFiles({ name: "cricket.wav", mimeType: "audio/wav", buffer: toneWav() });
-  await expect(page.locator(".file-item", { hasText: "cricket.wav" })).toBeVisible({ timeout: 30_000 });
+    .setInputFiles({ name, mimeType: "audio/wav", buffer });
+  await expect(page.locator(".file-item", { hasText: name })).toBeVisible({ timeout: 30_000 });
   const tabs = page.locator(".sidebar-tab-dropdown").last();
   if (!(await tabs.isVisible())) await page.locator(".toolbar-sidebar-tab-right").click();
   if (!((await tabs.textContent()) ?? "").includes("Call detection")) {
@@ -483,6 +484,87 @@ test("Birds and bats draws a box round an insect BirdNET+ V3.0 names", async ({ 
     await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
   }
   await pickMethod(page, "Birds and bats");
+}
+
+/** Results of BirdNET+ V3.0; a score can have a third number, a bit for each
+ * step of 1/3 s in which its class is heard. */
+async function seedV3(page: Page, labels: string[], windows: [number, number, number[][]][]) {
+  const err = await page.evaluate(
+    (a) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seed(a),
+    JSON.stringify({ method: "birdnet-v3", labels, birds: labels.map((l) => l.startsWith("Turdus")), windows }),
+  );
+  expect(err).toBe("");
+}
+
+/** The columns of the first row above the spectrogram that are filled in lime
+ * (heard), and those that are not. */
+const rowColumns = (page: Page) =>
+  page.evaluate(() => {
+    const c = document.querySelector(".chart-stage canvas") as HTMLCanvasElement;
+    // The bar along the row's bottom, under the label's letters.
+    const d = c.getContext("2d")!.getImageData(0, 13, c.width, 1).data;
+    let [filled, plain] = [0, 0];
+    for (let i = 0; i < d.length; i += 4) if (d[i + 1] - d[i + 2] > 40) filled++; else if (d[i] < 45 && d[i + 1] < 45) plain++;
+    return { filled, plain };
+  });
+
+test("a cricket's boxes and its row show when BirdNET+ V3.0 heard it, to 1/3 s", async ({ page }) => {
+  // Two quiet 4.5 kHz songs, and a louder 2 kHz tone in between.
+  const rate = 48_000, wav = noiseWav(rate, 12);
+  for (const [from, to, hz, amp] of [[1, 1.7, 4500, 0.15], [3, 4, 2000, 0.6], [5, 5.7, 4500, 0.15]]) {
+    for (let i = Math.round(from * rate); i < to * rate; i++) {
+      const v = wav.readInt16LE(44 + i * 2) + Math.round(amp * 32767 * Math.sin((2 * Math.PI * hz * i) / rate));
+      wav.writeInt16LE(Math.max(-32768, Math.min(32767, v)), 44 + i * 2);
+    }
+  }
+  await openSound(page, "two-songs.wav", wav);
+  await page.locator(".cd-gear").click();
+  await page.locator(".cd-settings").getByRole("switch", { name: /^Call detection results/ }).check();
+  const cricket = ["Gryllus campestris_Field Cricket"];
+  const boxes = async (): Promise<[string, number, number, number, number][]> =>
+    JSON.parse(await page.evaluate(() => (window as unknown as { __oversample_classifier: { soundBoxes(): string } }).__oversample_classifier.soundBoxes()));
+  // Steps 3 and 4 of the first window (1 to 1.67 s) and 6 and 7 of the second.
+  await seedV3(page, cricket, [[0, 3, [[0, 0.7, 0b000011000]]], [3, 6, [[0, 0.6, 0b011000000]]]]);
+  await expect.poll(async () => (await boxes()).length).toBe(2);
+  const found = await boxes();
+  for (const [k, at] of [1, 5].entries()) {
+    const [name, from, to, low, high] = found[k];
+    expect(name).toBe("Field Cricket 0.70");
+    expect(Math.abs(from - at)).toBeLessThan(0.12);
+    expect(Math.abs(to - at - 0.7)).toBeLessThan(0.12);
+    expect(low).toBeGreaterThan(4000);
+    expect(high).toBeLessThan(5000);
+  }
+  await expect.poll(async () => (await rowColumns(page)).filled).toBeGreaterThan(20);
+  const { filled, plain } = await rowColumns(page);
+  expect(plain).toBeGreaterThan(filled);
+  await page.screenshot({ path: "test-results/heard-steps.png" });
+});
+
+test("without the times it is heard, a species has one box round the most prominent sound", async ({ page }) => {
+  await openSound(page, "cricket.wav", toneWav());
+  await seedV3(page, ["Gryllus campestris_Field Cricket"], [[3, 6, [[0, 0.7]]], [6, 9, [[0, 0.6]]]]);
+  await page.locator(".cd-gear").click();
+  await page.locator(".cd-settings").getByRole("switch", { name: /^Call detection results/ }).check();
+  await expect.poll(async () => (await rowColumns(page)).plain).toBeGreaterThan(20);
+  expect((await rowColumns(page)).filled).toBeLessThan(6);
+});
+
+test("Birds and bats shows the minimum confidence, and a listed species' low windows", async ({ page }) => {
+  await openSound(page, "cricket.wav", toneWav());
+  await expect(page.locator(".cd-in-force")).toContainText("Min confidence 0.25");
+  await seedV3(page, ["Gryllus campestris_Field Cricket"], [[0, 3, [[0, 0.1]]], [3, 6, [[0, 0.7]]], [6, 9, [[0, 0.12]]], [9, 12, [[0, 0.2]]]]);
+  const cricket = page.locator(".cd-recording .cd-list tr", { hasText: "Field Cricket" });
+  await expect(cricket).toHaveCount(1);
+  await expect(cricket.locator("td").nth(1)).toHaveText(/^1 window\s*3 low$/);
+  // Inside the panel, with the longest counts.
+  const [table, panel] = [(await page.locator(".cd-list").boundingBox())!, (await page.locator(".cd-recording").boundingBox())!];
+  expect(table.x + table.width).toBeLessThanOrEqual(panel.x + panel.width);
+  await page.screenshot({ path: "test-results/birds-and-bats-listed-low.png" });
+});
+
+test("Birds and bats draws a box round an insect BirdNET+ V3.0 names", async ({ page }) => {
+  await openSound(page, "cricket.wav", toneWav());
   const err = await page.evaluate(
     (a) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seed(a),
     JSON.stringify({
@@ -566,7 +648,7 @@ test("Birds and bats leaves out the bat call detector below 96 kHz", async ({ pa
   await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
   await openWav(page, "bursts.wav", burstWav());
   await pickMethod(page, "Birds and bats");
-  await expect(page.locator(".cd-in-force")).toHaveText("BirdNET+ V3.0 with BirdBox");
+  await expect(page.locator(".cd-in-force")).toHaveText(/^BirdNET\+ V3\.0 with BirdBox\W*Min confidence 0\.25$/);
   // The in-built method on its own still searches a 48 kHz file, and draws the bursts' boxes.
   await pickMethod(page, "In-built bat call detection");
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 15_000 });

@@ -11,6 +11,7 @@ pub mod video;
 
 pub use pulse::PulseMark;
 
+use crate::file_status::FileStatus;
 use crate::pip::place::{Corner, Rect};
 use crate::pip::PipBox;
 use crate::state::store_fields::*;
@@ -109,7 +110,7 @@ pub fn PipLayer() -> impl IntoView {
                     .current_index()
                     .get()
                     .and_then(|i| files.get(i))
-                    .is_some_and(|f| f.is_recording)
+                    .is_some_and(|f| f.status == FileStatus::Unsaved)
             })
     });
     view! {

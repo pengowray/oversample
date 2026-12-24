@@ -1248,18 +1248,7 @@ async fn try_create_shared_fd(state: &AppState) -> Option<i32> {
                 .files()
                 .with_untracked(|f| f.get(idx).map(|f| f.name.clone()))
         })
-        .unwrap_or_else(|| {
-            let now = js_sys::Date::new_0();
-            format!(
-                "batcap_{:04}{:02}{:02}_{:02}{:02}{:02}.wav",
-                now.get_full_year(),
-                now.get_month() + 1,
-                now.get_date(),
-                now.get_hours(),
-                now.get_minutes(),
-                now.get_seconds(),
-            )
-        });
+        .unwrap_or_else(crate::audio::live_recording::generate_recording_name);
 
     match create_shared_entry(filename.clone()).await {
         Ok(result) => {

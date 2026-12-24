@@ -1,8 +1,10 @@
 # Drawings of recorders and microphones
 
-The Info tab shows a small 3D drawing under the row that names the recorder or
-microphone, so you can see at a glance what a file was recorded with. Dragging
-it, or the left and right arrow keys, turns it.
+The Info tab shows a small 3D drawing beside the row that names the recorder or
+microphone, so you can see at a glance what a file was recorded with. A click
+opens a dialog with every device the file names, larger, with its name and size.
+Dragging a drawing, or the left and right arrow keys, turns it. The Original
+view of the Info tab has no drawings.
 
 | File | What it does |
 |---|---|
@@ -15,7 +17,7 @@ it, or the left and right arrow keys, turns it.
 | `js/device-view.js` | Draws a device on a canvas with WebGL 2, and handles turning it |
 | `js/earcut-3.3.0.min.js` | Cuts flat shapes into triangles (ISC licence) |
 | `oversample-core/src/device_drawings.rs` | Which drawing goes with which metadata text |
-| `src/components/device_drawing.rs` | The canvas and its caption in the Info tab |
+| `src/components/device_drawing.rs` | The small pictures in the Info tab, and the dialog with the captions |
 
 No real lettering or logo is drawn. `text()` turns each printed word into a bar
 as long as the word, and a number into a mark for each digit. A logo becomes a
@@ -52,7 +54,7 @@ shape. It is in `../batchi-extras/device-drawings`.
    plugs and knobs that the maker's size leaves out make a drawing larger than
    its stated size. For a microphone or plug, use `case_size` in
    `device_drawings.rs`, or `SIZE_IS_CASE` there if the device is in
-   `devices_table.rs`. The caption then reads "Case 80 × 170 × 35 mm":
+   `devices_table.rs`. The dialog then says "Case 80 × 170 × 35 mm (W × H × D)":
 
    ```sh
    node research/device-drawings/shot.mjs --sizes
@@ -69,7 +71,7 @@ drawings to trust least:
 - **Song Meter Mini Bat** (first generation) is based on one photo.
 - **EM3, Pipistrelle, SMM-U2, SM2 and SM2BAT, Magenta Bat 5, Teensy Active
   Recorder and Zoom H1 XLR** have no stated size that could be found. Theirs is
-  estimated from photos, and the caption gives none.
+  estimated from photos, and the dialog gives none.
 - **Titley Ranger and Song Meter SM4** have their sizes from dealers and a
   device directory. Those give the SM4 both without its microphones (152 mm
   wide, used here) and with them (186 mm).
@@ -82,11 +84,13 @@ drawings to trust least:
 - **Song Meter SM3BAT** has its size from a dealer's page. The maker's guide was
   not reachable.
 - **Kinds of device**, such as a phone, laptop, camera, voice recorder or shotgun
-  microphone, show no particular model, and the Info tab's caption says
-  "Typical". The voice recorder is based on the Olympus VN-8600PC, the cassette
+  microphone, show no particular model, and the dialog says "Typical". The voice recorder is based on the Olympus VN-8600PC, the cassette
   recorder on the Sony TCM-5000EV and the reel-to-reel on the Racal Store 4.
   "Raspberry Pi" covers WURB recorders, which often have a Pettersson
   microphone plugged in.
+- **Miniature microphones** (Clippy, Primo EM272, lavaliers) have six drawings:
+  one or two microphones, with a 3.5 mm, XLR or mini-XLR plug. A text that does
+  not say gets one microphone with a 3.5 mm plug. The plugs are to scale.
 
 The Echo Meter Touch 2 and 2 Pro, Mini 2, Mini Bat 2, Micro 2, SM5 and SM5BAT were
 measured in the

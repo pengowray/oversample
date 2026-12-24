@@ -21,6 +21,7 @@ use crate::components::waveform::Waveform;
 use crate::components::wiki_browser::WikiBrowser;
 use crate::components::xc_browser::XcBrowser;
 use crate::components::zc_chart::ZcDotChart;
+use crate::file_status::FileStatus;
 use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -2024,22 +2025,12 @@ fn MainArea() -> impl IntoView {
                                     let files = state.library.files().get();
                                     let idx = state.library.current_index().get()?;
                                     let file = files.get(idx)?;
-                                    if !file.is_recording { return None; }
-                                    let name = file.name.clone();
+                                    if file.status != FileStatus::Unsaved { return None; }
+                                    let file_id = file.id;
                                     Some(view! {
                                         <div
                                             class="unsaved-banner"
-                                            on:click=move |_| {
-                                                let files = state.library.files().get_untracked();
-                                                let idx = state.library.current_index().get_untracked();
-                                                if let Some(i) = idx {
-                                                    if let Some(f) = files.get(i) {
-                                                        crate::audio::wav_encoder::download_recording_wav(
-                                                            &f.audio, &name, &f.wav_markers,
-                                                        );
-                                                    }
-                                                }
-                                            }
+                                            on:click=move |_| crate::file_status::download_recording(state, file_id)
                                         >
                                             "Unsaved recording \u{2014} click to download"
                                         </div>

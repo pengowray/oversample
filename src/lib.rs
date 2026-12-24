@@ -20,6 +20,7 @@ pub mod dsp;
 pub mod fetch_progress;
 pub mod factor;
 pub mod file_identity;
+pub mod file_status;
 pub mod focus_stack;
 pub mod format_time;
 pub mod format_units;

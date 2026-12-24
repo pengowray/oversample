@@ -123,7 +123,7 @@ pub fn open_sound(state: AppState) -> Option<Sound> {
         state
             .library
             .files()
-            .with(|files| files.get(i).is_none_or(|f| f.is_live_listen))
+            .with(|files| files.get(i).is_none_or(|f| f.status.is_mic_only()))
     });
     let needs = tabs::needs(RightSidebarTab::Voice)?;
     (!live).then(|| Sound::open(state, needs.view(state)))?

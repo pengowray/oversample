@@ -9,10 +9,11 @@ use crate::dsp::resonators::{
     adaptive_fast_bw, adaptive_tonal_fft, apply_adaptive_blend, apply_clean_gate, warmup_samples,
     ResonatorAlphaMode, ResonatorHybridMode, StreamingResonators,
 };
+use crate::file_status::FileStatus;
 use crate::live_state::{BeingSavedMark, LiveViewMark};
 use crate::state::store_fields::*;
 use crate::state::MainView;
-use crate::state::{AppState, FileSettings, LoadedFile};
+use crate::state::{AppState, LoadedFile};
 use crate::types::{AudioData, AudioFormat, FileMetadata, SpectrogramData};
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -40,6 +41,8 @@ pub(crate) struct StoppedRecording {
     preroll_samples: usize,
     /// See `MicState::pending_shared_uri`.
     shared_uri: Option<String>,
+    /// The recording was made "To memory". Native mics only.
+    to_memory: bool,
     /// `MicState::processing_gen` of the recording's live view.
     live_gen: u32,
     /// The times stored on the entry in its live view's seconds. `None`: the
@@ -81,6 +84,7 @@ impl StoppedRecording {
             entry,
             preroll_samples,
             shared_uri: state.mic.pending_shared_uri().get_untracked(),
+            to_memory: state.recording_to_memory_untracked(),
             live_gen: state.mic.processing_gen().get_untracked(),
             times,
             _saving: entry.map(|id| SavingMark::new(*state, id)),
@@ -96,6 +100,7 @@ impl StoppedRecording {
             entry: None,
             preroll_samples: 0,
             shared_uri: None,
+            to_memory: false,
             // That of no live view.
             live_gen: u32::MAX,
             times: None,
@@ -204,8 +209,7 @@ impl Drop for SavingMark {
 
 /// Clean up the live recording file when finalization fails (empty samples,
 /// command error, etc.).  If the file has no audio data and no preview,
-/// removes it entirely.  Otherwise marks it as not-recording so the overview
-/// doesn't say "Recording…" forever.
+/// removes it entirely.  Otherwise it stays.
 pub(crate) fn cleanup_failed_recording(state: &AppState, stopped: StoppedRecording) {
     stopped.end_live(state);
     let SavedPlace::Entry(idx) = stopped.place(state) else {
@@ -219,45 +223,39 @@ pub(crate) fn cleanup_failed_recording(state: &AppState, stopped: StoppedRecordi
     if is_empty {
         stopped.remove_entry(state);
     } else {
-        // File has partial data — keep it but stop the recording indicator
+        // The sound that the entry has is in no file, and can still be saved.
+        // Not that of a "To file" recording: the entry has only its last
+        // seconds, and the native side has been writing all of it to a file.
+        let status = if state.is_tauri && !stopped.to_memory {
+            FileStatus::Saved
+        } else {
+            FileStatus::Unsaved
+        };
         state.library.files().update(|files| {
             if let Some(f) = files.get_mut(idx) {
-                f.is_recording = false;
+                f.status = status;
             }
         });
     }
 }
 
-/// Create a live LoadedFile at recording start for real-time visualization.
-/// Returns the file index where the live file was inserted.
-pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize {
-    let now = js_sys::Date::new_0();
-    let name = format!(
-        "batcap_{:04}{:02}{:02}_{:02}{:02}{:02}.wav",
-        now.get_full_year(),
-        now.get_month() + 1,
-        now.get_date(),
-        now.get_hours(),
-        now.get_minutes(),
-        now.get_seconds(),
-    );
-
+/// Audio with no sound in it yet, at the mic's sample format.
+fn no_audio(state: &AppState, sample_rate: u32, format: AudioFormat) -> AudioData {
     let samples: Arc<Vec<f32>> = Arc::new(Vec::new());
-    let source = Arc::new(InMemorySource {
-        samples: samples.clone(),
-        raw_samples: None,
-        sample_rate,
-        channels: 1,
-    });
-    let audio = AudioData {
+    AudioData {
+        source: Arc::new(InMemorySource {
+            samples: samples.clone(),
+            raw_samples: None,
+            sample_rate,
+            channels: 1,
+        }),
         samples,
-        source,
         sample_rate,
         channels: 1,
         duration_secs: 0.0,
         metadata: FileMetadata {
             file_size: 0,
-            format: AudioFormat::Rec,
+            format,
             bits_per_sample: state.mic.bits_per_sample().get_untracked(),
             is_float: state.mic.is_float().get_untracked(),
             guano: None,
@@ -267,72 +265,66 @@ pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize 
             time_expansion: None,
             wav: None,
         },
-    };
+    }
+}
 
-    let placeholder_spec = SpectrogramData {
+/// A live entry's spectrogram before it has any columns.
+fn no_columns(sample_rate: u32) -> SpectrogramData {
+    SpectrogramData {
         columns: Arc::new(Vec::new()),
         total_columns: 0,
         freq_resolution: sample_rate as f64 / LIVE_FFT as f64,
         time_resolution: LIVE_HOP as f64 / sample_rate as f64,
         max_freq: sample_rate as f64 / 2.0,
         sample_rate,
-    };
+    }
+}
 
+/// The format a live entry shows: MIC, and REC once it is recorded.
+fn live_format(status: FileStatus) -> AudioFormat {
+    if status.is_mic_only() {
+        AudioFormat::Mic
+    } else {
+        AudioFormat::Rec
+    }
+}
+
+/// Changes what a live entry is, and the format it shows with it.
+fn set_live_status(file: &mut LoadedFile, status: FileStatus) {
+    file.status = status;
+    file.audio.metadata.format = live_format(status);
+}
+
+/// Adds an entry with no sound yet to the file list, opens it and makes it the
+/// live entry. Returns its place in the list.
+fn add_live_entry(state: &AppState, name: String, sample_rate: u32, status: FileStatus) -> usize {
+    let mut file = LoadedFile::new(
+        name,
+        no_audio(state, sample_rate, live_format(status)),
+        no_columns(sample_rate),
+        status,
+    );
     let mut file_index = 0;
     state.library.files().update(|files| {
         file_index = files.len();
-        files.push(LoadedFile {
-            id: crate::state::next_file_id(),
-            name,
-            audio,
-            spectrogram: placeholder_spec,
-            preview: None,
-            overview_image: None,
-            site_metadata: None,
-            heterodyne_hint: None,
-            species_range: None,
-            xc_hashes: None,
-            is_demo: false,
-            is_recording: true,
-            is_live_listen: false,
-            settings: FileSettings::default(),
-            add_order: file_index,
-            last_modified_ms: None,
-            origin_clip: None,
-            identity: None,
-            file_handle: None,
-            cached_peak_db: None,
-            cached_full_peak_db: None,
-            read_only: false,
-            had_sidecar: false,
-            beside_only: false,
-            saved_hashes: None,
-            hash_source: None,
-            wav_markers: Vec::new(),
-            loading_id: None,
-            min_display_freq: None,
-            max_display_freq: None,
-            opened_time_expansion: None,
-            hfr_on_at_correction: None,
-            suggested_time_expansion: None,
-            x8_project: None,
-        });
+        file.add_order = file_index;
+        files.push(file);
     });
-
     open_live_entry(state, file_index);
     crate::live_state::set_entry(state, state.file_id_at(file_index));
-
-    // Set zoom for comfortable live recording scroll speed.
-    // Use hop=256 to match the actual hop size in spawn_live_processing_loop.
-    let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-    let live_time_res = LIVE_HOP as f64 / sample_rate as f64;
-    state
-        .view
-        .zoom_level()
-        .set(crate::viewport::recording_zoom(canvas_w, live_time_res));
-    state.view.scroll_offset().set(0.0);
-
+    set_live_recording_zoom(state, sample_rate);
     file_index
+}
+
+/// Create a live LoadedFile at recording start for real-time visualization.
+/// Returns the file index where the live file was inserted.
+pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize {
+    add_live_entry(
+        state,
+        generate_recording_name(),
+        sample_rate,
+        FileStatus::Unsaved,
+    )
 }
 
 /// Create an empty "armed" live document — mic is open and ready, but no
@@ -340,106 +332,28 @@ pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize 
 /// before they press Listen or Record. The file persists in the list until
 /// closed, listened-to, or recorded-into. Returns the file index.
 pub(crate) fn start_live_armed(state: &AppState, sample_rate: u32) -> usize {
-    let now = js_sys::Date::new_0();
-    let name = format!(
-        "Live mic ({:02}:{:02}:{:02})",
-        now.get_hours(),
-        now.get_minutes(),
-        now.get_seconds(),
-    );
-
-    let samples: Arc<Vec<f32>> = Arc::new(Vec::new());
-    let source = Arc::new(InMemorySource {
-        samples: samples.clone(),
-        raw_samples: None,
-        sample_rate,
-        channels: 1,
-    });
-    let audio = AudioData {
-        samples,
-        source,
-        sample_rate,
-        channels: 1,
-        duration_secs: 0.0,
-        metadata: FileMetadata {
-            file_size: 0,
-            format: AudioFormat::Mic,
-            bits_per_sample: state.mic.bits_per_sample().get_untracked(),
-            is_float: state.mic.is_float().get_untracked(),
-            guano: None,
-            data_offset: None,
-            data_size: None,
-            zc_data: None,
-            time_expansion: None,
-            wav: None,
-        },
-    };
-
-    let placeholder_spec = SpectrogramData {
-        columns: Arc::new(Vec::new()),
-        total_columns: 0,
-        freq_resolution: sample_rate as f64 / LIVE_FFT as f64,
-        time_resolution: LIVE_HOP as f64 / sample_rate as f64,
-        max_freq: sample_rate as f64 / 2.0,
-        sample_rate,
-    };
-
-    let mut file_index = 0;
-    state.library.files().update(|files| {
-        file_index = files.len();
-        files.push(LoadedFile {
-            id: crate::state::next_file_id(),
-            name,
-            audio,
-            spectrogram: placeholder_spec,
-            preview: None,
-            overview_image: None,
-            site_metadata: None,
-            heterodyne_hint: None,
-            species_range: None,
-            xc_hashes: None,
-            is_demo: false,
-            is_recording: false,
-            is_live_listen: false,
-            settings: FileSettings::default(),
-            add_order: file_index,
-            last_modified_ms: None,
-            origin_clip: None,
-            identity: None,
-            file_handle: None,
-            cached_peak_db: None,
-            cached_full_peak_db: None,
-            read_only: false,
-            had_sidecar: false,
-            beside_only: false,
-            saved_hashes: None,
-            hash_source: None,
-            wav_markers: Vec::new(),
-            loading_id: None,
-            min_display_freq: None,
-            max_display_freq: None,
-            opened_time_expansion: None,
-            hfr_on_at_correction: None,
-            suggested_time_expansion: None,
-            x8_project: None,
-        });
-    });
-
-    open_live_entry(state, file_index);
-    crate::live_state::set_entry(state, state.file_id_at(file_index));
+    let file_index = add_live_entry(state, empty_entry_name(), sample_rate, FileStatus::Empty);
     // Reset display so the gutter immediately picks up the mic Nyquist.
     state.view.min_display_freq().set(None);
     state.view.max_display_freq().set(None);
-    // Pre-set the live recording zoom + scroll origin so the user sees the
-    // same viewport they'll get once audio actually starts streaming.
-    set_live_recording_zoom(state, sample_rate);
-
     file_index
 }
 
+/// Create a transient listening file — appears in the file list, shows the
+/// waterfall / waveform, and is auto-removed when listening stops.
+/// Returns the file index.
+pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32) -> usize {
+    add_live_entry(
+        state,
+        "Listening".to_string(),
+        sample_rate,
+        FileStatus::Listening,
+    )
+}
+
 /// Apply the standard live-recording zoom (~recording_zoom) and reset
-/// scroll_offset. Shared by start_live_recording, start_live_armed, and the
-/// armed→record promotion path.
+/// scroll_offset, for a new live entry and for an armed one that starts.
+/// It uses the hop of spawn_live_processing_loop.
 pub(crate) fn set_live_recording_zoom(state: &AppState, sample_rate: u32) {
     let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
     let live_time_res = LIVE_HOP as f64 / sample_rate as f64;
@@ -451,20 +365,14 @@ pub(crate) fn set_live_recording_zoom(state: &AppState, sample_rate: u32) {
 }
 
 /// True when `f` is a throwaway live-mic placeholder with no recorded content
-/// behind it — an armed doc OR a (possibly stale) listen entry. Such entries
-/// have the synthetic "MIC" format, no real samples, and no backing file, so
-/// they're safe to reuse or prune. Distinguished from a saved recording (which
-/// has samples / a "REC" format) and from a loaded file (real format + samples
-/// or a file handle).
+/// behind it — an armed doc OR a (possibly stale) listen entry with no sound
+/// yet. Such entries are safe to reuse or prune.
 pub(crate) fn is_empty_live_placeholder(f: &crate::state::LoadedFile) -> bool {
-    f.audio.samples.is_empty()
-        && f.file_handle.is_none()
-        && f.audio.metadata.format == AudioFormat::Mic
+    f.status.is_mic_only() && f.audio.samples.is_empty()
 }
 
 /// True when the file at `idx` is a reusable live-mic placeholder — an armed
-/// (idle, empty) doc OR a stale listen entry (its `is_live_listen`/
-/// `is_recording` flags still set but carrying no recorded audio). Used to
+/// (idle, empty) doc OR a stale listen entry with no sound. Used to
 /// decide whether Listen/Record/+New can reuse the existing live entry rather
 /// than spawning a second one.
 pub(crate) fn is_reusable_live_doc(state: &AppState, idx: usize) -> bool {
@@ -526,16 +434,12 @@ pub(crate) fn prune_empty_live_placeholders(state: &AppState, keep_idx: Option<u
     }
 }
 
-/// Promote an armed live doc to a listening file. Sets the flags the live
-/// processing loop and waveform overview key off without altering the file's
+/// Promote an armed live doc to a listening file, without altering the file's
 /// position or name. Use only on a file that satisfies `is_reusable_live_doc`.
 pub(crate) fn promote_armed_to_listening(state: &AppState, idx: usize) {
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
-            f.is_live_listen = true;
-            // Reuse the recording display path for the live waveform/overview,
-            // matching what start_live_listening sets.
-            f.is_recording = true;
+            set_live_status(f, FileStatus::Listening);
         }
     });
     open_live_entry(state, idx);
@@ -556,22 +460,10 @@ pub(crate) fn promote_armed_to_listening(state: &AppState, idx: usize) {
 /// sidecar/.wav.part filename (built by `build_start_recording_args` from the
 /// live entry) picks up the new name.
 pub(crate) fn promote_armed_to_recording(state: &AppState, idx: usize) {
-    let now = js_sys::Date::new_0();
-    let new_name = format!(
-        "batcap_{:04}{:02}{:02}_{:02}{:02}{:02}.wav",
-        now.get_full_year(),
-        now.get_month() + 1,
-        now.get_date(),
-        now.get_hours(),
-        now.get_minutes(),
-        now.get_seconds(),
-    );
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
-            f.name = new_name;
-            f.is_recording = true;
-            f.is_live_listen = false;
-            f.audio.metadata.format = AudioFormat::Rec;
+            f.name = generate_recording_name();
+            set_live_status(f, FileStatus::Unsaved);
         }
     });
     open_live_entry(state, idx);
@@ -580,118 +472,20 @@ pub(crate) fn promote_armed_to_recording(state: &AppState, idx: usize) {
 /// Roll back a recording-promoted file to its armed state. Used when
 /// `start_recording` fails after we've already renamed the armed file.
 pub(crate) fn revert_recording_to_armed(state: &AppState, idx: usize) {
-    let now = js_sys::Date::new_0();
-    let armed_name = format!(
-        "Live mic ({:02}:{:02}:{:02})",
-        now.get_hours(),
-        now.get_minutes(),
-        now.get_seconds(),
-    );
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
-            f.name = armed_name;
-            f.is_recording = false;
-            f.is_live_listen = false;
-            f.audio.metadata.format = AudioFormat::Mic;
+            f.name = empty_entry_name();
+            set_live_status(f, FileStatus::Empty);
         }
     });
 }
 
-/// Create a transient listening file — appears in the file list, shows the
-/// waterfall / waveform, and is auto-removed when listening stops.
-/// Returns the file index.
-pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32) -> usize {
-    let samples: Arc<Vec<f32>> = Arc::new(Vec::new());
-    let source = Arc::new(InMemorySource {
-        samples: samples.clone(),
-        raw_samples: None,
-        sample_rate,
-        channels: 1,
-    });
-    let audio = AudioData {
-        samples,
-        source,
-        sample_rate,
-        channels: 1,
-        duration_secs: 0.0,
-        metadata: FileMetadata {
-            file_size: 0,
-            format: AudioFormat::Mic,
-            bits_per_sample: state.mic.bits_per_sample().get_untracked(),
-            is_float: state.mic.is_float().get_untracked(),
-            guano: None,
-            data_offset: None,
-            data_size: None,
-            zc_data: None,
-            time_expansion: None,
-            wav: None,
-        },
-    };
-
-    let placeholder_spec = SpectrogramData {
-        columns: Arc::new(Vec::new()),
-        total_columns: 0,
-        freq_resolution: sample_rate as f64 / LIVE_FFT as f64,
-        time_resolution: LIVE_HOP as f64 / sample_rate as f64,
-        max_freq: sample_rate as f64 / 2.0,
-        sample_rate,
-    };
-
-    let mut file_index = 0;
-    state.library.files().update(|files| {
-        file_index = files.len();
-        files.push(LoadedFile {
-            id: crate::state::next_file_id(),
-            name: "Listening".to_string(),
-            audio,
-            spectrogram: placeholder_spec,
-            preview: None,
-            overview_image: None,
-            site_metadata: None,
-            heterodyne_hint: None,
-            species_range: None,
-            xc_hashes: None,
-            is_demo: false,
-            is_recording: true, // reuse recording display path for waveform/overview
-            is_live_listen: true,
-            settings: FileSettings::default(),
-            add_order: file_index,
-            last_modified_ms: None,
-            origin_clip: None,
-            identity: None,
-            file_handle: None,
-            cached_peak_db: None,
-            cached_full_peak_db: None,
-            read_only: false,
-            had_sidecar: false,
-            beside_only: false,
-            saved_hashes: None,
-            hash_source: None,
-            wav_markers: Vec::new(),
-            loading_id: None,
-            min_display_freq: None,
-            max_display_freq: None,
-            opened_time_expansion: None,
-            hfr_on_at_correction: None,
-            suggested_time_expansion: None,
-            x8_project: None,
-        });
-    });
-
-    open_live_entry(state, file_index);
-    crate::live_state::set_entry(state, state.file_id_at(file_index));
-
-    // Set zoom for comfortable waterfall viewing.
-    // Use LIVE_HOP to match the actual hop size in spawn_live_processing_loop.
-    let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-    let live_time_res = LIVE_HOP as f64 / sample_rate as f64;
-    state
-        .view
-        .zoom_level()
-        .set(crate::viewport::recording_zoom(canvas_w, live_time_res));
-    state.view.scroll_offset().set(0.0);
-
-    file_index
+fn is_listening_entry(state: &AppState, idx: usize) -> bool {
+    state.library.files().with_untracked(|files| {
+        files
+            .get(idx)
+            .is_some_and(|f| f.status == FileStatus::Listening)
+    })
 }
 
 /// Convert the transient listening file into an empty "armed" live doc.
@@ -703,47 +497,20 @@ pub(crate) fn convert_listen_to_armed(state: &AppState) {
     let Some(idx) = state.live_index_untracked() else {
         return;
     };
-    let is_listen = state
-        .library
-        .files()
-        .with_untracked(|files| files.get(idx).map_or(false, |f| f.is_live_listen));
-    if !is_listen {
+    if !is_listening_entry(state, idx) {
         return;
     }
-
-    let now = js_sys::Date::new_0();
-    let armed_name = format!(
-        "Live mic ({:02}:{:02}:{:02})",
-        now.get_hours(),
-        now.get_minutes(),
-        now.get_seconds(),
-    );
 
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
             let sr = f.audio.sample_rate;
-            let empty: Arc<Vec<f32>> = Arc::new(Vec::new());
-            let source = Arc::new(InMemorySource {
-                samples: empty.clone(),
-                raw_samples: None,
-                sample_rate: sr,
-                channels: 1,
-            });
-            f.name = armed_name;
-            f.is_live_listen = false;
-            f.is_recording = false;
-            f.audio.samples = empty;
-            f.audio.source = source;
+            let empty = no_audio(state, sr, live_format(FileStatus::Empty));
+            f.name = empty_entry_name();
+            set_live_status(f, FileStatus::Empty);
+            f.audio.samples = empty.samples;
+            f.audio.source = empty.source;
             f.audio.duration_secs = 0.0;
-            f.audio.metadata.format = AudioFormat::Mic;
-            f.spectrogram = SpectrogramData {
-                columns: Arc::new(Vec::new()),
-                total_columns: 0,
-                freq_resolution: sr as f64 / LIVE_FFT as f64,
-                time_resolution: LIVE_HOP as f64 / sr as f64,
-                max_freq: sr as f64 / 2.0,
-                sample_rate: sr,
-            };
+            f.spectrogram = no_columns(sr);
             f.preview = None;
             f.overview_image = None;
             f.wav_markers.clear();
@@ -762,11 +529,7 @@ pub(crate) fn cleanup_listen_file(state: &AppState) {
 
     let Some(idx) = live_idx else { return };
 
-    let is_listen = state
-        .library
-        .files()
-        .with_untracked(|files| files.get(idx).map_or(false, |f| f.is_live_listen));
-    if !is_listen {
+    if !is_listening_entry(state, idx) {
         return;
     }
 
@@ -799,7 +562,7 @@ pub(crate) fn cleanup_listen_file(state: &AppState) {
 }
 
 /// Rename the listening file to its final `batcap_*.wav` name, keeping the
-/// rest of the listening state intact (still `is_live_listen=true`, etc.).
+/// rest of the listening state intact (its status is still Listening).
 ///
 /// MUST be called BEFORE `mic_backend::start_recording` so the recovery
 /// sidecar/.wav.part filename and any shared-storage MediaStore entry (built
@@ -823,18 +586,7 @@ pub(crate) fn rename_listen_to_recording(state: &AppState, sample_rate: u32) {
     } else {
         0.0
     };
-    let ts = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(
-        js_sys::Date::now() - preroll_ms,
-    ));
-    let name = format!(
-        "batcap_{:04}{:02}{:02}_{:02}{:02}{:02}.wav",
-        ts.get_full_year(),
-        ts.get_month() + 1,
-        ts.get_date(),
-        ts.get_hours(),
-        ts.get_minutes(),
-        ts.get_seconds(),
-    );
+    let name = recording_name_at(js_sys::Date::now() - preroll_ms);
 
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(file_index) {
@@ -847,8 +599,10 @@ pub(crate) fn rename_listen_to_recording(state: &AppState, sample_rate: u32) {
 /// Returns the existing file index.  Does NOT clear the audio buffer so the
 /// last ≤10 s of listened audio becomes pre-roll in the recording.
 ///
-/// Assumes `rename_listen_to_recording` has already run — this only flips the
-/// listening-state flags and updates metadata. `None` when the listening entry
+/// Assumes `rename_listen_to_recording` has already run — this only changes the
+/// status and updates metadata. Call it in the same task step as
+/// `live_state::recording_on`: during an await between the two, a Stop would
+/// find an entry that is not marked as a recording. `None` when the listening entry
 /// was closed while the recording started: the recording then has no entry,
 /// as when its entry is closed during a recording, and gets a new one at the
 /// stop.
@@ -857,8 +611,7 @@ pub(crate) fn convert_listen_to_recording(state: &AppState, _sample_rate: u32) -
 
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(file_index) {
-            f.is_live_listen = false;
-            f.audio.metadata.format = AudioFormat::Rec;
+            set_live_status(f, FileStatus::Unsaved);
             f.audio.metadata.bits_per_sample = state.mic.bits_per_sample().get_untracked();
             f.audio.metadata.is_float = state.mic.is_float().get_untracked();
         }
@@ -1757,9 +1510,7 @@ fn update_or_create_file(
         state.library.files().update(|files| {
             if let Some(f) = files.get_mut(idx) {
                 f.audio = audio;
-                // Not saved yet, as a new entry is. A Download pressed during the
-                // recording has cleared the mark.
-                f.is_recording = true;
+                f.status = FileStatus::Unsaved;
                 f.preview = Some(preview);
                 // Replace the live (1024/256) placeholder with one at the final
                 // baseline resolution so progressive tiles render under matching
@@ -1780,40 +1531,9 @@ fn update_or_create_file(
         state.library.files().update(|files| {
             idx = files.len();
             files.push(LoadedFile {
-                id: crate::state::next_file_id(),
-                name: name_clone,
-                audio,
-                spectrogram: placeholder_spec,
                 preview: Some(preview),
-                overview_image: None,
-                site_metadata: None,
-                heterodyne_hint: None,
-                species_range: None,
-                xc_hashes: None,
-                is_demo: false,
-                is_recording: true,
-                is_live_listen: false,
-                settings: FileSettings::default(),
                 add_order: idx,
-                last_modified_ms: None,
-                origin_clip: None,
-                identity: None,
-                file_handle: None,
-                cached_peak_db: None,
-                cached_full_peak_db: None,
-                read_only: false,
-                had_sidecar: false,
-                beside_only: false,
-                saved_hashes: None,
-                hash_source: None,
-                wav_markers: Vec::new(),
-                loading_id: None,
-                min_display_freq: None,
-                max_display_freq: None,
-                opened_time_expansion: None,
-                hfr_on_at_correction: None,
-                suggested_time_expansion: None,
-                x8_project: None,
+                ..LoadedFile::new(name_clone, audio, placeholder_spec, FileStatus::Unsaved)
             });
         });
         if select_new {
@@ -1937,7 +1657,7 @@ async fn write_recording(state: AppState, wav: &[u8], name: &str) -> Result<Opti
 fn mark_saved(state: AppState, file_id: u64, path: Option<String>) {
     state.library.files().update(|files| {
         if let Some(f) = files.iter_mut().find(|f| f.id == file_id) {
-            f.is_recording = false;
+            f.status = FileStatus::Saved;
             // Desktop: the Info panel shows where it was saved, and hashes can
             // be read from it again.
             if let Some(path) = path {
@@ -2256,7 +1976,7 @@ async fn finalize_in_memory_recording(
     if has_disk_file {
         state.library.files().update(|files| {
             if let Some(f) = files.get_mut(file_index) {
-                f.is_recording = false;
+                f.status = FileStatus::Saved;
             }
         });
     }
@@ -2437,7 +2157,7 @@ async fn finalize_streaming_tauri_recording(
         if let Some(f) = files.get_mut(file_index) {
             f.name = name.clone();
             f.file_handle = Some(handle.clone());
-            f.is_recording = false;
+            f.status = FileStatus::Saved;
             f.audio.metadata.bits_per_sample = header.bits_per_sample;
             f.audio.metadata.is_float = header.is_float;
             f.spectrogram = SpectrogramData {
@@ -2573,13 +2293,31 @@ fn save_shifted_annotations(state: AppState, file_id: Option<u64>) {
     crate::opfs::save_annotations(state, idx);
 }
 
-fn generate_recording_name() -> String {
-    let now = js_sys::Date::new_0();
+/// The file name of a recording that starts now.
+pub(crate) fn generate_recording_name() -> String {
+    recording_name_at(js_sys::Date::now())
+}
+
+/// The file name of a recording that started at `ms` since the epoch, in local
+/// time: "batcap_20261224_120000.wav".
+fn recording_name_at(ms: f64) -> String {
+    let at = js_sys::Date::new(&JsValue::from_f64(ms));
     format!(
         "batcap_{:04}{:02}{:02}_{:02}{:02}{:02}.wav",
-        now.get_full_year(),
-        now.get_month() + 1,
-        now.get_date(),
+        at.get_full_year(),
+        at.get_month() + 1,
+        at.get_date(),
+        at.get_hours(),
+        at.get_minutes(),
+        at.get_seconds(),
+    )
+}
+
+/// The name of an empty live entry made now.
+fn empty_entry_name() -> String {
+    let now = js_sys::Date::new_0();
+    format!(
+        "Live mic ({:02}:{:02}:{:02})",
         now.get_hours(),
         now.get_minutes(),
         now.get_seconds(),

@@ -1462,29 +1462,31 @@ impl BoxLabels {
     /// Draw `text` for the box from `x0` to `x1` whose top is at `y0`, when
     /// it fits the box's width and a free place.
     fn draw(&mut self, ctx: &CanvasRenderingContext2d, text: &str, x0: f64, x1: f64, y0: f64, colour: &str) {
-        self.place(ctx, text, x0, x1, y0, colour, false)
+        if Self::width(ctx, text) <= x1 - x0 {
+            self.place(ctx, text, x0, y0, colour, false);
+        }
     }
 
-    /// [`Self::draw`]; with `always` (the box under the pointer, or the one
-    /// picked) the label is drawn above its box whatever its width and
-    /// whatever is there.
-    #[allow(clippy::too_many_arguments)]
+    /// The width of a label `text` with its ground.
+    fn width(ctx: &CanvasRenderingContext2d, text: &str) -> f64 {
+        ctx.set_font("11px sans-serif");
+        ctx.measure_text(text).map_or(0.0, |m| m.width()) + 6.0
+    }
+
+    /// [`Self::draw`] whatever the width of the box; with `always` (the box
+    /// under the pointer, or the one picked) also where another label is. True
+    /// when the label is drawn.
     fn place(
         &mut self,
         ctx: &CanvasRenderingContext2d,
         text: &str,
         x0: f64,
-        x1: f64,
         y0: f64,
         colour: &str,
         always: bool,
-    ) {
-        ctx.set_font("11px sans-serif");
+    ) -> bool {
+        let w = Self::width(ctx, text);
         ctx.set_text_baseline("bottom");
-        let w = ctx.measure_text(text).map_or(0.0, |m| m.width()) + 6.0;
-        if w > (x1 - x0).max(0.0) && !always {
-            return;
-        }
         let lx = x0.min(self.canvas_width - w).max(0.0);
         let floor = self.top + Self::HEIGHT + 1.0;
         let above = (y0 - 1.0).max(floor);
@@ -1498,13 +1500,14 @@ impl BoxLabels {
         let ly = match [above, inside].into_iter().find(|&ly| free(ly)) {
             Some(ly) => ly,
             None if always => above,
-            None => return,
+            None => return false,
         };
         self.placed.push([lx, ly - Self::HEIGHT, lx + w, ly]);
         ctx.set_fill_style_str(BIRD_BOX_LABEL_BG);
         ctx.fill_rect(lx, ly - Self::HEIGHT, w, Self::HEIGHT);
         ctx.set_fill_style_str(colour);
         crate::view_3d::fill_text(ctx, text, lx + 3.0, ly - 1.0);
+        true
     }
 }
 
@@ -1835,7 +1838,11 @@ pub fn draw_bird_boxes(
         outline_box(ctx, x0, y0, x1 - x0, y1 - y0, look);
         // The label over the box's top edge, when it fits the box's width
         // and no other label is there; always for the box in focus.
-        labels.place(ctx, b.label(), x0, x1, y0, look.label, is_focus);
+        if is_focus {
+            labels.place(ctx, b.label(), x0, y0, look.label, true);
+        } else {
+            labels.draw(ctx, b.label(), x0, x1, y0, look.label);
+        }
     }
     let Some((b, x0, x1, y0, y1)) = focused else {
         return;
@@ -1913,9 +1920,9 @@ pub struct LabelledBox {
 }
 
 /// Draw `boxes`: an outline in the class's style, with a dark edge under an
-/// animal box's line, and the label above the box when it fits the box's
-/// width. `top` is the height of the label strip along the top, which
-/// labels stay under.
+/// animal box's line, and the label above the box. A box can be narrower than
+/// its label, as round a short call: then the label is drawn when there is
+/// none with the same text just before it.
 pub fn draw_labelled_boxes(
     ctx: &CanvasRenderingContext2d,
     boxes: &[LabelledBox],
@@ -1926,6 +1933,8 @@ pub fn draw_labelled_boxes(
     if boxes.is_empty() || view.is_empty() {
         return;
     }
+    // The text and right edge of the last label.
+    let mut last: Option<(&str, f64)> = None;
     for b in boxes {
         if b.t1 < view.start() || b.t0 > view.end() || b.f1 < view.min_freq || b.f0 > view.max_freq {
             continue;
@@ -1941,7 +1950,11 @@ pub fn draw_labelled_boxes(
             BoxClass::Noise => BoxLook::noise(),
         };
         outline_box(ctx, x0, y0, x1 - x0, y1 - y0, look);
-        labels.draw(ctx, &b.label, x0, x1, y0, look.label);
+        let w = BoxLabels::width(ctx, &b.label);
+        let again = last.is_some_and(|(text, end)| text == b.label && x0 <= end + 40.0);
+        if (w <= x1 - x0 || !again) && labels.place(ctx, &b.label, x0, y0, look.label, false) {
+            last = Some((&b.label, x0 + w));
+        }
     }
 }
 
@@ -1952,7 +1965,7 @@ pub struct StripSpan {
     pub start_s: f64,
     pub end_s: f64,
     pub name: String,
-    /// The first window's confidence: "0.91"
+    /// The highest confidence of the windows: "0.91"
     pub confidence: String,
     /// Below the minimum confidence: drawn in grey and marked "low".
     pub low: bool,
@@ -1965,14 +1978,46 @@ pub struct StripSpan {
     pub noise: bool,
     /// Window boundaries inside the span, in seconds, drawn as ticks.
     pub inner_bounds: Vec<f64>,
+    /// When in the span the class is heard, in seconds, drawn as a bar along
+    /// the bottom. Empty when it is not known.
+    pub heard: Vec<(f64, f64)>,
     /// A bird the location list says is unlikely at the recording's place
     /// and month: a small flag is drawn before the label.
     pub unlikely: bool,
 }
 
+/// Make each stretch of a row that is not low long enough for all the times its
+/// class is heard, where the stretch beside it is low.
+pub fn low_gives_way(spans: &mut Vec<StripSpan>) {
+    for i in 0..spans.len() {
+        let s = &spans[i];
+        if s.low || s.heard.is_empty() {
+            continue;
+        }
+        let from = s.heard.iter().map(|h| h.0).fold(s.start_s, f64::min);
+        let to = s.heard.iter().map(|h| h.1).fold(s.end_s, f64::max);
+        if i > 0 && spans[i - 1].low && spans[i - 1].end_s >= spans[i].start_s - 1e-6 {
+            let at = from.max(spans[i - 1].start_s);
+            (spans[i - 1].end_s, spans[i].start_s) = (at, at);
+        }
+        if i + 1 < spans.len() && spans[i + 1].low && spans[i + 1].start_s <= spans[i].end_s + 1e-6
+        {
+            let at = to.min(spans[i + 1].end_s);
+            (spans[i].end_s, spans[i + 1].start_s) = (at, at);
+        }
+    }
+    spans.retain(|s| s.end_s > s.start_s + 1e-6);
+    for s in spans {
+        let (from, to) = (s.start_s, s.end_s);
+        s.inner_bounds.retain(|b| *b > from && *b < to);
+    }
+}
+
 /// Height of the label strip along the top of the spectrogram, in canvas
 /// pixels. Clicks in this band select a window (spectrogram_events).
 pub const SPECIES_STRIP_H: f64 = 16.0;
+/// Height of the bar in it at the times a species is heard.
+const HEARD_H: f64 = 3.0;
 
 /// Colour of the flag on a bird unlikely at the recording's place.
 const UNLIKELY_FLAG_COLOUR: &str = "#ffcc88";
@@ -2213,17 +2258,23 @@ fn draw_group_row(
     }
 }
 
-/// The strip's label of a match below the minimum confidence, for `room` px:
-/// "Song thrush 0.12 low". Without room for all of it, the number goes, then
-/// the end of the name: "Song… low". In a very narrow box the label is cut
-/// off by the box, and only its grey marks it.
-fn low_label(ctx: &CanvasRenderingContext2d, name: &str, confidence: &str, room: f64) -> String {
+/// The label of a stretch in the strip, in `room` px: the name with its
+/// confidence, the name alone, or the start of the name. A low one keeps the
+/// word "low" in all of them.
+fn strip_label(
+    ctx: &CanvasRenderingContext2d,
+    name: &str,
+    confidence: &str,
+    low: bool,
+    room: f64,
+) -> String {
     let width = |s: &str| ctx.measure_text(s).map_or(f64::MAX, |m| m.width());
-    let full = format!("{name} {confidence} low");
+    let end = if low { " low" } else { "" };
+    let full = format!("{name} {confidence}{end}");
     if width(&full) <= room {
         return full;
     }
-    let short = format!("{name} low");
+    let short = format!("{name}{end}");
     let short_px = width(&short);
     if short_px <= room {
         return short;
@@ -2231,14 +2282,15 @@ fn low_label(ctx: &CanvasRenderingContext2d, name: &str, confidence: &str, room:
     let letters: Vec<char> = name.chars().collect();
     // From a little over the share that fits, so few are measured.
     let most = (letters.len() as f64 * room.max(0.0) / short_px) as usize + 2;
-    (3..=most.min(letters.len().saturating_sub(1)))
+    (2..=most.min(letters.len().saturating_sub(1)))
         .rev()
         .map(|n| {
             let start: String = letters[..n].iter().collect();
-            format!("{}\u{2026} low", start.trim_end())
+            format!("{}\u{2026}{end}", start.trim_end())
         })
         .find(|l| width(l) <= room)
-        .unwrap_or_else(|| format!("{name} {confidence}"))
+        // The strip cuts it.
+        .unwrap_or(full)
 }
 
 /// Draw BirdNET or BattyBirdNET results as a strip along the top of the
@@ -2293,12 +2345,22 @@ pub fn draw_species_strip(
             "rgba(25, 25, 35, 0.88)"
         });
         ctx.fill_rect(x0, top, w, SPECIES_STRIP_H);
-        ctx.set_stroke_style_str(match (span.colour, class) {
+        let colour = match (span.colour, class) {
             _ if span.low => "rgba(140, 140, 146, 0.55)",
             (Some(slot), _) => species_colour(slot).0,
             (None, BoxClass::Animal) => bc::ANIMAL_STROKE,
             (None, BoxClass::Noise) => NOT_SPECIES_COLOUR,
-        });
+        };
+        // Under the name, not behind it.
+        ctx.set_fill_style_str(colour);
+        for &(from, to) in &span.heard {
+            let (a, b) = (x_of(from).max(x0), x_of(to).min(x1));
+            if b > a {
+                let y = top + SPECIES_STRIP_H - HEARD_H;
+                ctx.fill_rect(a, y, (b - a).max(1.0), HEARD_H);
+            }
+        }
+        ctx.set_stroke_style_str(colour);
         ctx.set_line_width(1.0);
         bc::set_dash(ctx, class);
         ctx.stroke_rect(x0 + 0.5, top + 0.5, w - 1.0, SPECIES_STRIP_H - 1.0);
@@ -2333,11 +2395,8 @@ pub fn draw_species_strip(
             } else {
                 "rgba(240, 240, 245, 0.95)"
             });
-            let label = if span.low {
-                low_label(ctx, &span.name, &span.confidence, x1 - 4.0 - text_x)
-            } else {
-                format!("{} {}", span.name, span.confidence)
-            };
+            let room = x1 - 4.0 - text_x;
+            let label = strip_label(ctx, &span.name, &span.confidence, span.low, room);
             crate::view_3d::fill_text(ctx, &label, text_x, top + SPECIES_STRIP_H / 2.0 + 0.5);
             ctx.restore();
         }
@@ -3282,6 +3341,33 @@ pub fn draw_time_marker_lines(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_low_stretch_gives_way_to_the_times_its_neighbour_is_heard() {
+        let span = |start_s: f64, end_s: f64, low: bool, heard: &[(f64, f64)]| super::StripSpan {
+            start_s,
+            end_s,
+            name: String::new(),
+            confidence: String::new(),
+            low,
+            colour: None,
+            noise: false,
+            inner_bounds: vec![(start_s + end_s) / 2.0],
+            heard: heard.to_vec(),
+            unlikely: false,
+        };
+        let mut row = vec![
+            span(0.0, 2.25, false, &[(1.0, 1.3), (2.6, 3.0)]),
+            span(2.25, 3.75, true, &[]),
+            span(3.75, 5.25, false, &[(3.0, 3.3)]),
+            span(5.25, 6.75, false, &[(4.7, 5.0)]),
+        ];
+        super::low_gives_way(&mut row);
+        let ends: Vec<_> = row.iter().map(|s| (s.start_s, s.end_s)).collect();
+        // Nothing is left of the low one. A listed one keeps its place.
+        assert_eq!(ends, [(0.0, 3.0), (3.0, 5.25), (5.25, 6.75)]);
+        assert_eq!(row[1].inner_bounds, [4.5]);
+    }
+
     #[test]
     fn freq_divisions_stay_a_label_apart_on_a_file_read_at_mhz() {
         // Ranges of an ordinary bat recording keep their steps.

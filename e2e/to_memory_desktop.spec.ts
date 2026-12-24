@@ -286,3 +286,25 @@ test("a To memory recording under way stays unsaved for the close warning when t
   await page.waitForTimeout(500);
   expect(await running()).toMatch(/^batcap_/);
 });
+
+test("a To memory recording started while listening is in the close warning", async ({ page }) => {
+  await desktopWithMic(page);
+  const last = async () =>
+    (await calls(page)).filter((c) => c.cmd === "set_unsaved_recordings").at(-1)?.args;
+  await page.getByTitle("Record settings").first().click();
+  await page.getByRole("button", { name: "To memory", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("l");
+  await page.getByText("System default", { exact: true }).click();
+  await expect(page.locator(".file-item", { hasText: "Listening" })).toHaveCount(1, { timeout: 15_000 });
+  await page.waitForTimeout(500);
+  expect((await last())?.running ?? null).toBeNull();
+  await page.keyboard.press("r");
+  const confirm = page.locator('button:text-is("Record")');
+  await expect
+    .poll(async () => {
+      if (await confirm.isVisible()) await confirm.click().catch(() => {});
+      return (await last())?.running ?? null;
+    }, { timeout: 15_000 })
+    .toMatch(/^batcap_/);
+});

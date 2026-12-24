@@ -1,12 +1,13 @@
 //! Tells the desktop app which recordings are not saved, so it can ask
 //! before the window closes (`src-tauri/src/close_warning.rs`).
 //!
-//! A finished recording that is not saved has `is_recording` set (it shows
-//! "* File unsaved" and Save). A "To memory" recording still running is sent
+//! A recording that is not saved has [`FileStatus::Unsaved`] (a finished one
+//! shows "* File unsaved" and Save). A "To memory" recording still running is sent
 //! separately, because it has to be stopped before it can be saved.
 //!
 //! In a browser the same check runs before the tab closes or reloads.
 
+use crate::file_status::FileStatus;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -21,12 +22,12 @@ fn unsaved(state: AppState) -> (Vec<String>, Option<String>) {
         let names = files
             .iter()
             .enumerate()
-            .filter(|(i, f)| f.is_recording && !f.is_live_listen && Some(*i) != live)
+            .filter(|(i, f)| f.status == FileStatus::Unsaved && Some(*i) != live)
             .map(|(_, f)| f.name.clone())
             .collect();
         let running = live
             .and_then(|i| files.get(i))
-            .filter(|f| f.is_recording && !f.is_live_listen && to_memory)
+            .filter(|f| f.status == FileStatus::Unsaved && to_memory)
             .map(|f| f.name.clone());
         (names, running)
     })
@@ -78,7 +79,7 @@ fn watch_browser(state: AppState) {
     let on_unload = Closure::<dyn Fn(web_sys::BeforeUnloadEvent)>::new(
         move |ev: web_sys::BeforeUnloadEvent| {
             let any = state.library.files().try_with_untracked(|files| {
-                files.iter().any(|f| f.is_recording && !f.is_live_listen)
+                files.iter().any(|f| f.status == FileStatus::Unsaved)
             });
             if any == Some(true) {
                 ev.prevent_default();

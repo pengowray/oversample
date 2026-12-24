@@ -1,16 +1,22 @@
 // Draws the recorders and microphones of js/device-models-*.js: solid parts in
 // their own colours, with a line along every edge, on a clear background.
 //
-//   oversampleDevices.has(id)                 whether there is a drawing
-//   oversampleDevices.mount(canvas, id)       draws it at the canvas's width;
-//                                             dragging or the left and right
-//                                             arrow keys turn it, and it turns
-//                                             back when let go. The CSS height
-//                                             is the greatest height: a wide
-//                                             device gets a lower canvas
-//   oversampleDevices.unmount(canvas)
-//   oversampleDevices.paint(canvas, id, view) one still picture; view is
-//                                             { yaw, pitch } in degrees
+//   oversampleDevices.has(id)               whether there is a drawing
+//   oversampleDevices.mount(host, id)       draws it in `host`, an element that
+//                                           holds one canvas. The host gets the
+//                                           device's shape, as large as its CSS
+//                                           max-width and max-height (in px)
+//                                           allow. Dragging or the left and right
+//                                           arrow keys turn the device, and it
+//                                           turns back when let go. A drag is not
+//                                           a click
+//   oversampleDevices.unmount(host)
+//   oversampleDevices.paint(canvas, id, view) one still picture that fills the
+//                                           canvas; view is { yaw, pitch } in
+//                                           degrees
+//
+// A device keeps its size while it turns. The canvas grows past the host's edges
+// for as long as the device is turned, over whatever is beside it.
 //
 // One WebGL canvas draws for all of them and is copied to each 2D canvas, so
 // any number can be on the page. Without WebGL 2 the canvas is hidden.
@@ -21,11 +27,14 @@
 // down, which smooths the lines.
 (function () {
   const SCALE = 3; // drawing pixels per canvas pixel, each way
-  const FOV = 20; // degrees, top to bottom
+  const MAX_SIDE = 2600; // drawing pixels: a large picture gets a smaller SCALE
+  const DISTANCE = 5; // from the camera to the device's middle, in device radii
+  const FILL = 0.94; // how much of the picture the device fills
   const TURN = 0.6; // degrees turned per pixel dragged
   const KEY_TURN = 15; // degrees turned per arrow key
   const PITCH_LIMIT = 80;
   const SETTLE_MS = 450;
+  const DRAG_PX = 4; // a shorter move of the pointer is a click
   const RAD = Math.PI / 180;
   const FLOATS = 13; // position 3, normal 3, colour 3, part, material, uv 2
 
@@ -206,7 +215,7 @@
     });
     const middle = lo.map((v, k) => (v + hi[k]) / 2), points = [];
     for (let i = 0; i < data.length; i += FLOATS * 7) points.push([data[i] - middle[0], data[i + 1] - middle[1], data[i + 2] - middle[2]]);
-    m = { vao, count: data.length / FLOATS, middle, points, radius: Math.hypot(...hi.map((v, k) => v - lo[k])) / 2, glass: device.parts.some((p) => p.mat === 6), view: { yaw: 25, pitch: 14, ...def.view }, fits: new Map(), bounds: [lo, hi] };
+    m = { vao, count: data.length / FLOATS, middle, points, radius: Math.max(...points.map((p) => Math.hypot(...p))) * 1.02, glass: device.parts.some((p) => p.mat === 6), view: { yaw: 25, pitch: 14, ...def.view }, bounds: [lo, hi] };
     g.models.set(id, m);
     return m;
   }
@@ -218,43 +227,32 @@
     const mul = (p, q) => p.map((r) => [0, 1, 2].map((j) => r[0] * q[0][j] + r[1] * q[1][j] + r[2] * q[2][j]));
     return mul(c, mul(b, a));
   }
-  // How far back the camera must be, and where it must point, to fill the
-  // picture with the device as seen in this view.
-  function fit(m, R, aspect) {
-    const t = Math.tan((FOV / 2) * RAD), pad = 0.94;
-    let far = m.radius * 2, cx = 0, cy = 0;
-    const q = m.points.map((p) => R.map((r) => r[0] * p[0] + r[1] * p[1] + r[2] * p[2]));
-    for (let pass = 0; pass < 6; pass++) {
-      let [x0, x1, y0, y1] = [1e9, -1e9, 1e9, -1e9];
-      for (const [x, y, z] of q) {
-        const d = far - z, sx = (x - cx) / d, s = (y - cy) / d;
-        if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (s < y0) y0 = s; if (s > y1) y1 = s;
-      }
-      cx += ((x0 + x1) / 2) * far; cy += ((y0 + y1) / 2) * far;
-      const need = Math.max((x1 - x0) / 2 / (t * aspect), (y1 - y0) / 2 / t) / pad;
-      far = Math.max(m.radius * 1.05, far * need);
+  // The part of the picture the device takes up in this view: its middle and its
+  // width and height, as seen from DISTANCE and divided by the depth.
+  function extent(m, view) {
+    const R = rotation(view), far = m.radius * DISTANCE;
+    let [x0, x1, y0, y1] = [1e9, -1e9, 1e9, -1e9];
+    for (const p of m.points) {
+      const [x, y, z] = R.map((r) => r[0] * p[0] + r[1] * p[1] + r[2] * p[2]), sx = x / (far - z), sy = y / (far - z);
+      if (sx < x0) x0 = sx; if (sx > x1) x1 = sx; if (sy < y0) y0 = sy; if (sy > y1) y1 = sy;
     }
-    return { far, cx, cy };
+    return { x: (x0 + x1) / 2, y: (y0 + y1) / 2, w: x1 - x0, h: y1 - y0 };
   }
-  // Width over height of the device in its resting view.
-  function restShape(m) {
-    const [X, Y] = rotation(m.view), across = (r) => { const v = m.points.map((p) => r[0] * p[0] + r[1] * p[1] + r[2] * p[2]); return Math.max(...v) - Math.min(...v); };
-    return across(X) / across(Y);
-  }
-  function render(g, m, view, W, H) {
-    const { gl } = g, w = W * SCALE, h = H * SCALE, aspect = W / H;
+  // Pixels per unit of `extent`, to fill W x H.
+  const zoomFor = (e, W, H) => FILL * Math.min(W / e.w, H / e.h);
+  // Draws at W x H, with the point `at` of the picture in the middle.
+  function render(g, m, view, W, H, zoom, at) {
+    const { gl } = g, n = Math.max(1, Math.min(SCALE, Math.floor(MAX_SIDE / Math.max(W, H)))), w = W * n, h = H * n;
     if (g.canvas.width < W || g.canvas.height < H) { g.canvas.width = Math.max(W, g.canvas.width); g.canvas.height = Math.max(H, g.canvas.height); }
     targets(g, w, h);
-    const R = rotation(view), key = aspect.toFixed(3);
-    // The size stays the one that suits the resting view, unless the turned
-    // device would not fit.
-    if (!m.fits.has(key)) m.fits.set(key, fit(m, rotation(m.view), aspect));
-    const rest = m.fits.get(key), now = fit(m, R, aspect), far = Math.max(rest.far, now.far);
-    const zn = Math.max(far - m.radius * 1.02, far * 0.02), zf = far + m.radius * 1.02, f = 1 / Math.tan((FOV / 2) * RAD);
+    const R = rotation(view), far = m.radius * DISTANCE, zn = far - m.radius, zf = far + m.radius;
     const T = [0, 1, 2].map((i) => -(R[i][0] * m.middle[0] + R[i][1] * m.middle[1] + R[i][2] * m.middle[2]));
-    T[0] -= now.cx; T[1] -= now.cy; T[2] -= far;
-    const P = [f / aspect, f, (zf + zn) / (zn - zf), (2 * zf * zn) / (zn - zf)], mvp = [];
-    for (let j = 0; j < 4; j++) { const c = j < 3 ? [R[0][j], R[1][j], R[2][j], 0] : [...T, 1]; mvp.push(P[0] * c[0], P[1] * c[1], P[2] * c[2] + P[3] * c[3], -c[2]); }
+    T[2] -= far;
+    const px = (2 * zoom) / W, py = (2 * zoom) / H, mvp = [];
+    for (let j = 0; j < 4; j++) {
+      const c = j < 3 ? [R[0][j], R[1][j], R[2][j], 0] : [...T, 1];
+      mvp.push(px * (c[0] + at.x * c[2]), py * (c[1] + at.y * c[2]), ((zf + zn) * c[2] + 2 * zf * zn * c[3]) / (zn - zf), -c[2]);
+    }
     gl.bindFramebuffer(gl.FRAMEBUFFER, g.first);
     gl.viewport(0, 0, w, h);
     gl.clearColor(0, 0, 0, 0); gl.clearDepth(1);
@@ -274,7 +272,7 @@
     gl.useProgram(g.line.program);
     ["col", "nor", "depth"].forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, g[t]); gl.uniform1i(g.line[t], i); });
     const dpr = Math.max(1, Math.min(2, window.devicePixelRatio || 1));
-    gl.uniform1f(g.line.reach, Math.max(1, 0.5 * SCALE * dpr * (view.line || 1)));
+    gl.uniform1f(g.line.reach, Math.max(1, 0.5 * n * dpr * (view.line || 1)));
     gl.uniform1f(g.line.zNear, zn); gl.uniform1f(g.line.zFar, zf);
     gl.bindVertexArray(g.empty);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
@@ -293,45 +291,61 @@
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.useProgram(g.shrink.program);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, g.lines);
-    gl.uniform1i(g.shrink.src, 0); gl.uniform1i(g.shrink.n, SCALE);
+    gl.uniform1i(g.shrink.src, 0); gl.uniform1i(g.shrink.n, n);
     gl.bindVertexArray(g.empty);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+  function copy(g, canvas) {
+    const { width: W, height: H } = canvas, ctx = canvas.getContext("2d");
+    ctx.clearRect(0, 0, W, H);
+    ctx.drawImage(g.canvas, 0, g.canvas.height - H, W, H, 0, 0, W, H);
   }
   function paint(canvas, id, view) {
     const g = setup(), m = g && model(g, id);
     if (!m) { canvas.style.display = "none"; return false; }
-    const { width: W, height: H } = canvas;
-    render(g, m, { ...m.view, ...view }, W, H);
-    const ctx = canvas.getContext("2d");
-    ctx.clearRect(0, 0, W, H);
-    ctx.drawImage(g.canvas, 0, g.canvas.height - H, W, H, 0, 0, W, H);
+    const { width: W, height: H } = canvas, turned = { ...m.view, ...view }, now = extent(m, turned);
+    render(g, m, turned, W, H, Math.min(zoomFor(now, W, H), zoomFor(extent(m, m.view), W, H)), now);
+    copy(g, canvas);
     return true;
   }
 
   const live = new Map();
-  // How each drawing was turned at its last unmount, by device. The Info panel
-  // builds its contents again when anything about the open files changes. That
-  // unmounts each drawing and mounts it again at once, on the same canvas or a
+  // How each drawing was turned at its last unmount, by place and device. The Info
+  // panel builds its contents again when anything about the open files changes. That
+  // unmounts each drawing and mounts it again at once, in the same element or a
   // new one, and a drag or a turn made with the keys goes on from here.
   const left = new Map(), FOLLOWS_MS = 500;
-  function mount(canvas, id) {
-    unmount(canvas);
+  function mount(host, id) {
+    unmount(host);
     const g = setup(), m = g && model(g, id);
-    if (!m) { canvas.style.display = "none"; return false; }
-    canvas.style.height = "";
-    const rest = m.view, now = { ...rest }, tallest = parseFloat(getComputedStyle(canvas).height), shape = restShape(m);
-    const was = left.get(id);
-    left.delete(id);
+    if (!m) { host.style.display = "none"; return false; }
+    const canvas = host.querySelector("canvas"), rest = m.view, now = { ...rest }, at = extent(m, rest);
+    Object.assign(canvas.style, { position: "absolute", pointerEvents: "none" });
+    const place = `${host.className} ${id}`, was = left.get(place);
+    left.delete(place);
     const resumes = was && performance.now() - was.at < FOLLOWS_MS;
     if (resumes) Object.assign(now, was.now);
-    let drag = null, settle = null, frame = 0;
+    let drag = null, settle = null, frame = 0, moved = false, size = null;
+    // The host's size, in CSS pixels, and how far the device can reach past its
+    // edges when turned.
+    const measure = () => {
+      const css = getComputedStyle(host), maxW = parseFloat(css.maxWidth), maxH = parseFloat(css.maxHeight);
+      const W = Math.round(Math.min(maxW, (maxH * at.w) / at.h)), H = Math.round(Math.min(maxH, (maxW * at.h) / at.w));
+      const zoom = zoomFor(at, W, H), reach = zoom / Math.sqrt(DISTANCE ** 2 - 1);
+      const past = (half, middle) => Math.max(0, Math.ceil(Math.abs(middle) * zoom + reach - half) + 2);
+      size = { W, H, zoom, pastX: past(W / 2, at.x), pastY: past(H / 2, at.y) };
+      host.style.width = W + "px"; host.style.height = H + "px";
+    };
     const draw = () => {
-      const wanted = Math.min(tallest, Math.ceil(canvas.clientWidth / shape));
-      if (wanted && canvas.clientHeight !== wanted) canvas.style.height = wanted + "px";
-      const dpr = Math.min(3, window.devicePixelRatio || 1), W = Math.round(canvas.clientWidth * dpr), H = Math.round(canvas.clientHeight * dpr);
-      if (!W || !H) return;
+      const turned = now.yaw !== rest.yaw || now.pitch !== rest.pitch, x = turned ? size.pastX : 0, y = turned ? size.pastY : 0;
+      const w = size.W + 2 * x, h = size.H + 2 * y, dpr = Math.min(3, window.devicePixelRatio || 1), W = Math.round(w * dpr), H = Math.round(h * dpr);
       if (canvas.width !== W || canvas.height !== H) { canvas.width = W; canvas.height = H; }
-      paint(canvas, id, now);
+      Object.assign(canvas.style, { left: -x + "px", top: -y + "px", width: w + "px", height: h + "px" });
+      host.toggleAttribute("data-turned", turned);
+      const g = setup(), m = g && model(g, id);
+      if (!m) return;
+      render(g, m, now, W, H, size.zoom * dpr, at);
+      copy(g, canvas);
     };
     const tick = (t) => {
       frame = 0;
@@ -340,7 +354,7 @@
         const u = Math.min(1, (t - settle.start) / SETTLE_MS), e = 1 - (1 - u) ** 3;
         now.yaw = settle.yaw + (rest.yaw - settle.yaw) * e;
         now.pitch = settle.pitch + (rest.pitch - settle.pitch) * e;
-        if (u < 1) ask(); else settle = null;
+        if (u < 1) ask(); else { settle = null; Object.assign(now, rest); }
       }
       draw();
     };
@@ -349,24 +363,34 @@
     const back = () => {
       if (drag) return;
       now.yaw = rest.yaw + ((((now.yaw - rest.yaw + 180) % 360) + 360) % 360) - 180;
+      if (now.yaw === rest.yaw && now.pitch === rest.pitch) return;
       settle = { yaw: now.yaw, pitch: now.pitch };
       ask();
     };
     const on = {
       pointerdown(e) {
         if (e.pointerType === "mouse" && e.button !== 0) return;
-        canvas.setPointerCapture(e.pointerId);
-        settle = null;
+        host.setPointerCapture(e.pointerId);
+        settle = null; moved = false;
         drag = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw: now.yaw, pitch: now.pitch };
       },
       pointermove(e) {
         if (drag?.id !== e.pointerId) return;
-        now.yaw = drag.yaw + (e.clientX - drag.x) * TURN;
-        now.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, drag.pitch + (e.clientY - drag.y) * TURN));
+        const x = e.clientX - drag.x, y = e.clientY - drag.y;
+        if (!moved && Math.hypot(x, y) < DRAG_PX) return;
+        moved = true;
+        now.yaw = drag.yaw + x * TURN;
+        now.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, drag.pitch + y * TURN));
         ask();
       },
-      // Also after a touch turned into a page scroll, or a lost capture.
-      lostpointercapture(e) { if (drag?.id === e.pointerId) { drag = null; back(); } },
+      // Also after a touch turned into a page scroll, or a lost capture. The
+      // click that ends a drag comes straight after.
+      lostpointercapture(e) {
+        if (drag?.id !== e.pointerId) return;
+        drag = null; back();
+        setTimeout(() => { moved = false; });
+      },
+      click(e) { if (moved) { e.preventDefault(); e.stopImmediatePropagation(); } },
       keydown(e) {
         const step = { ArrowLeft: -KEY_TURN, ArrowRight: KEY_TURN }[e.key];
         if (!step || drag) return;
@@ -376,29 +400,29 @@
       },
       blur: back,
     };
-    for (const [k, f] of Object.entries(on)) canvas.addEventListener(k, f);
-    const size = new ResizeObserver(ask);
-    size.observe(canvas);
-    // At once when it has a size already, so a rebuilt panel does not blink.
-    draw();
+    for (const [k, f] of Object.entries(on)) host.addEventListener(k, f, k === "click");
+    const resized = () => { measure(); ask(); };
+    window.addEventListener("resize", resized);
+    // At once, so a rebuilt panel does not blink.
+    measure(); draw();
     if (resumes) {
-      if (was.focused) canvas.focus({ preventScroll: true });
+      if (was.focused) host.focus({ preventScroll: true });
       if (was.drag) {
         // Fails when the button or finger was lifted in the meantime.
-        try { canvas.setPointerCapture(was.drag.id); } catch { /* the pointer is gone */ }
-        if (canvas.hasPointerCapture(was.drag.id)) drag = was.drag;
+        try { host.setPointerCapture(was.drag.id); } catch { /* the pointer is gone */ }
+        if (host.hasPointerCapture(was.drag.id)) { drag = was.drag; moved = was.moved; }
       }
       if (!drag && !was.keyed) back();
     }
-    live.set(canvas, () => {
-      const focused = document.activeElement === canvas;
-      left.set(id, { now, drag, focused, keyed: focused && !settle, at: performance.now() });
-      for (const [k, f] of Object.entries(on)) canvas.removeEventListener(k, f);
-      size.disconnect(); cancelAnimationFrame(frame);
+    live.set(host, () => {
+      const focused = document.activeElement === host;
+      left.set(place, { now, drag, moved, focused, keyed: focused && !settle, at: performance.now() });
+      for (const [k, f] of Object.entries(on)) host.removeEventListener(k, f, k === "click");
+      window.removeEventListener("resize", resized); cancelAnimationFrame(frame);
     });
     return true;
   }
-  function unmount(canvas) { live.get(canvas)?.(); live.delete(canvas); }
+  function unmount(host) { live.get(host)?.(); live.delete(host); }
 
   window.oversampleDevices = {
     has: (id) => !!window.oversampleDeviceModels[id],

@@ -631,10 +631,7 @@ mod tests {
                     live: false,
                     top: t
                         .iter()
-                        .map(|&class| Score {
-                            class,
-                            confidence: 0.01,
-                        })
+                        .map(|&class| Score::new(class, 0.01))
                         .collect(),
                 })
                 .collect(),
@@ -672,10 +669,7 @@ mod tests {
         for (w, c) in r.windows.iter_mut().zip([0.9, 1.0, 0.2, 0.1, 0.5]) {
             w.top[0].confidence = c;
         }
-        r.windows[2].top.push(Score {
-            class: 0,
-            confidence: 0.05,
-        });
+        r.windows[2].top.push(Score::new(0, 0.05));
         let tops = group_tops(&g, &r);
         assert!((tops[0].mean - 0.95).abs() < 1e-6);
         assert_eq!(tops[0].second, None);

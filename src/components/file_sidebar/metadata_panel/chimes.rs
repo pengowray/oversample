@@ -52,7 +52,6 @@ pub(super) fn start_chime_search(
     search: RwSignal<Option<ChimeSearch>>,
     generation: RwSignal<u32>,
 ) {
-    // `is_recording` stays set on a recording that has stopped and is not saved.
     if crate::off::sound_is_partial(state) {
         return;
     }
@@ -64,7 +63,7 @@ pub(super) fn start_chime_search(
                     rate: f.audio.source.sample_rate(),
                     source: Arc::as_ptr(&f.audio.source) as *const () as usize,
                 };
-                let searchable = f.audio.metadata.zc_data.is_none() && !f.is_live_listen;
+                let searchable = f.audio.metadata.zc_data.is_none() && !f.status.is_mic_only();
                 (of, searchable, f.audio.source.clone(), f.audio.channels)
             })
         })
@@ -180,6 +179,17 @@ fn chime_heading(chime: &FoundChime) -> String {
     format!("{what}{code} at {}", file_position(chime.start_secs))
 }
 
+/// The line about chimes that were found but whose code could not be read, with
+/// `read` other chimes listed above it.
+fn unreadable_text(unreadable: u32, read: usize) -> String {
+    let more = if read > 0 { "more " } else { "" };
+    if unreadable == 1 {
+        format!("1 {more}chime was detected but could not be read.")
+    } else {
+        format!("{unreadable} {more}chimes were detected but could not be read.")
+    }
+}
+
 fn chime_signal_text(chime: &FoundChime) -> String {
     let snr = match chime.snr_db {
         Some(snr) => format!("SNR {snr:.0} dB"),
@@ -277,14 +287,7 @@ pub(super) fn chime_section(
         );
     }
     if result.unreadable > 0 {
-        let line = if result.unreadable == 1 {
-            "1 more chime was detected but could not be read.".to_string()
-        } else {
-            format!(
-                "{} more chimes were detected but could not be read.",
-                result.unreadable
-            )
-        };
+        let line = unreadable_text(result.unreadable, result.chimes.len());
         items.push(view! { <div class="metadata-note">{line}</div> }.into_any());
     }
     if f.audio.duration_secs > 2.0 * CHIME_EDGE_SECS {
@@ -303,7 +306,7 @@ const CHIME_SEARCHED_EDGES: &str = "Searched only the first 30 s and the last 30
 
 #[cfg(test)]
 mod tests {
-    use super::{channel_list, file_position};
+    use super::{channel_list, file_position, unreadable_text};
 
     #[test]
     fn chime_positions_and_channels_read_naturally() {
@@ -312,5 +315,17 @@ mod tests {
         assert_eq!(channel_list(&[0]), "1");
         assert_eq!(channel_list(&[0, 1]), "1 and 2");
         assert_eq!(channel_list(&[0, 1, 3]), "1, 2 and 4");
+    }
+
+    #[test]
+    fn unreadable_chimes_are_more_only_beside_read_ones() {
+        assert_eq!(
+            unreadable_text(3, 0),
+            "3 chimes were detected but could not be read."
+        );
+        assert_eq!(
+            unreadable_text(1, 2),
+            "1 more chime was detected but could not be read."
+        );
     }
 }

@@ -4,6 +4,7 @@ readings against these scripts.
   python bundle.py               write v3-moments.bin (read by oversample-ipc/src/moments.rs)
   python bundle.py regions       print which regions each uncommon sound is heard in:
       the names in src/components/pip/drawing.rs use it
+  python bundle.py layers        write v3-layers.bin (read by oversample-ipc/src/layers.rs)
   python bundle.py check DIR     compare with the readings that the worker's test wrote to DIR:
       V3_MOMENTS_DIR=DIR cargo test -p birdnet-worker --release --test real_models moments
 """
@@ -81,6 +82,83 @@ def write():
     print(len(out), "bytes")
 
 
+BANDS = 12  # of the drawings' frequency axis, 100 Hz to 15 kHz by octaves
+STROKE_ROWS, LEAST = 56, 0.4  # how sure a stroke must be to be drawn
+
+
+def layers():
+    """What reads strokes from the 2nd stage and textures from the 4th
+    (strokes.py, textures.py), as float32: for each of the 6 outputs of a
+    stroke cell (nothing, line, click, noise, height in the cell, rise) its 48
+    weights and what is added; for each of the 6 of a texture cell (nothing,
+    tone, stack, pulses, noise, start) its 128 and the same; then where 57
+    heights of the model's picture, top to bottom, are on the axis (0 to 1)."""
+    from strokes import scale
+
+    out = []
+    s, t = (np.load(f"{lib.CACHE}/{n}.npz") for n in ("strokes", "textures"))
+    for z, k, parts in ((s, "s2", ("k", "l")), (t, "s4", ("k", "s"))):
+        W = np.concatenate([z[f"{k}_{p}w"] for p in parts])
+        b = np.concatenate([z[f"{k}_{p}b"] for p in parts])
+        # The reading is of (value - mean) / SD.
+        W = W / z[f"{k}_sd"]
+        out.append(np.c_[W, b - W @ z[f"{k}_m"]])
+    y = scale()
+    # The picture ends near 16 kHz, a little over the axis.
+    hz = 100 * 150 ** np.linspace(-0.4, 1.013, 4000)
+    at = np.linspace(0, 1, STROKE_ROWS + 1)
+    out.append(np.log(np.interp(at, y(hz)[::-1], hz[::-1]) / 100) / np.log(150))
+    return out
+
+
+def write_layers():
+    out = b"".join(np.asarray(b, "<f4").tobytes() for b in layers())
+    with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "v3-layers.bin"), "wb") as f:
+        f.write(out)
+    print(len(out), "bytes")
+
+
+def read_layers(s2, s4, table):
+    """One window's strokes [n, 5] (time in s and place on the axis of both
+    ends, strength) and textures [18, 4, BANDS] (stack, pulses, noise, start).
+    The app's version is oversample-ipc/src/layers.rs."""
+    A, B, at = table
+    c, h, w = s2.shape
+    k = np.einsum("oc,crt->ort", A[:, :c], s2) + A[:, c][:, None, None]
+    p = np.exp(k[:4] - k[:4].max(0))
+    p /= p.sum(0)
+    axis = lambda y: np.interp(y, np.arange(h + 1), at)
+    out = []
+    line = p[1]
+    above, below = np.pad(line, ((1, 0), (0, 0)))[:-1], np.pad(line, ((0, 1), (0, 0)))[1:]
+    for r, t in np.argwhere((line > LEAST) & (line >= above) & (line > below)):
+        y = r + 0.5 + np.clip(k[4, r, t], -0.7, 0.7)
+        # `rise` is over 0.1 s, as a share of the picture's height. A line is
+        # drawn a little longer than its cell, so it joins the next one.
+        half = 0.575 * 3 / w
+        d = np.clip(k[5, r, t] / 0.1 * half * h, -2.5, 2.5)
+        m = (t + 0.5) / w * 3
+        out.append((m - half, axis(y + d), m + half, axis(y - d), (line[r, t] - LEAST) / (1 - LEAST)))
+    # A click's cells one over the other are one stroke.
+    for t in range(w):
+        r = 0
+        while r < h:
+            r0 = r
+            while r < h and p[2, r, t] > LEAST:
+                r += 1
+            if r - r0 >= 3:
+                m = (t + 0.5) / w * 3
+                out.append((m, axis(r), m, axis(r0), (p[2, r0:r, t].mean() - LEAST) / (1 - LEAST)))
+            r += 1
+    c, h, w = s4.shape
+    k = np.einsum("oc,crt->ort", B[:, :c], s4) + B[:, c][:, None, None]
+    p = np.exp(k[:5] - k[:5].max(0))
+    p /= p.sum(0)
+    p = np.stack([p[2], p[3], p[4], 1 / (1 + np.exp(-k[5]))])
+    y = np.interp((np.arange(BANDS) + 0.5) / BANDS, at[::-1], np.linspace(h, 0, STROKE_ROWS + 1))
+    return np.array(out, np.float32).reshape(-1, 5), p[:, np.clip(y.astype(int), 0, h - 1)].transpose(2, 0, 1)
+
+
 def marks_and_regions():
     """For each uncommon sound, the share of its moments that is in each region.
 
@@ -122,6 +200,20 @@ def check(folder):
         got = np.fromfile(f"{folder}/{name}.f32", "<f4").reshape(want.shape)
         spread = want.reshape(-1, want.shape[2]).std(0).mean()
         print(f"{name}: {want.shape}, largest difference {np.abs(got - want).max():.5f}, mean spread {spread:.4f}")
+    import layers as earlier
+
+    s, got, at = earlier.session(gpu=False), np.fromfile(f"{folder}/layers.f32", "<f4"), 0
+    for w in x:
+        s2, s4 = s.run(["s2", "s4"], {"input": w[None]})
+        lines, tex = read_layers(s2[0], s4[0], layers())
+        n = int(got[at])
+        t = got[at + 1 :][: tex.size].reshape(tex.shape)
+        at += 1 + tex.size
+        own = got[at : at + 5 * n].reshape(-1, 5)
+        at += 5 * n
+        order = lambda a: a[np.lexsort(np.round(a[:, [1, 0]], 3).T)]
+        far = np.abs(order(own) - order(lines)).max() if n == len(lines) else np.nan
+        print(f"textures: largest difference {np.abs(t - tex).max():.5f}; strokes: {n} and {len(lines)}, largest difference {far:.5f}")
 
 
 if __name__ == "__main__":
@@ -129,5 +221,7 @@ if __name__ == "__main__":
         check(sys.argv[2])
     elif sys.argv[1:] == ["regions"]:
         marks_and_regions()
+    elif sys.argv[1:] == ["layers"]:
+        write_layers()
     else:
         write()

@@ -1,4 +1,4 @@
-// The Line drawing box (src/components/pip/drawing.rs): three moving line
+// The Line drawing box (src/components/pip/drawing.rs): moving line
 // drawings of what BirdNET+ V3.0 hears. Made in research/latent-decode, where
 // the README has what the regions are and why each has its shape.
 //
@@ -13,6 +13,10 @@
 //                                                   (Table::details in oversample-ipc/src/
 //                                                   moments.rs): NaN not read yet, all 0
 //                                                   no sound
+//   oversampleLineDrawing.layers(el, m, strokes, textures)
+//                                                   what the model's earlier layers have of
+//                                                   the 1/3 s number m: STROKE numbers for each
+//                                                   stroke, and TEX for each half
 //   oversampleLineDrawing.frame(el, t, style)       draw the moment t, in seconds
 //   oversampleLineDrawing.picture(el, t, style, scale)
 //                                                   the canvas with the moment t, for a video
@@ -536,6 +540,74 @@
     return D;
   }
 
+  // ---- the model's earlier layers -----------------------------------------
+  // For each moment: its strokes, 5 numbers each (time from its start and place on the
+  // frequency axis of both ends, how sure), a click being one that takes no time;
+  // and for both halves of the moment how much of each texture is in each of
+  // TEX_BANDS bands of the axis (oversample-ipc/src/layers.rs).
+  const TEX_BANDS = 12, TEX = TEX_BANDS * 4, [STACK, PULSES, NOISE, START] = [0, 1, 2, 3], STROKE = 5;
+  const halfOf = (v, i) => { const l = v.layers.get(i >> 1); return l && l.tex.subarray((i & 1) * TEX, ((i & 1) + 1) * TEX); };
+  // The textures at t, as a function of the kind and the place on the axis, 0 to 1.
+  function texturesAt(v, t) {
+    const k = t * 6 - 0.5, i = Math.floor(k), a = halfOf(v, i), b = halfOf(v, i + 1), one = a && b ? null : a || b;
+    if (!a && !b) return () => 0;
+    return (kind, q) => {
+      const x = clamp(q * TEX_BANDS - 0.5, 0, TEX_BANDS - 1), j = Math.floor(x), n = kind * TEX_BANDS + j, m = Math.min(n + 1, kind * TEX_BANDS + TEX_BANDS - 1);
+      const get = (h) => lerp(h[n], h[m], x - j);
+      return one ? get(one) : lerp(get(a), get(b), k - i);
+    };
+  }
+  // The strokes whose middle is after t0 and up to t1, oldest first. `next` is the
+  // stroke that goes on from this one: the nearest that starts where it ends.
+  // Where two windows meet, both can have a column at about the same time (the
+  // columns of one window are 42 ms apart): the second one's strokes that are on
+  // the first one's are left out.
+  function strokesIn(v, t0, t1) {
+    const out = [], S = v.sound;
+    for (let m = Math.floor(t0 * 3) - 1; m <= t1 * 3; m++) {
+      const l = v.layers.get(m); if (!l) continue; const before = out.length;
+      for (let i = 0; i < l.strokes.length; i += STROKE) {
+        const [from, p, to, q, sure] = l.strokes.subarray(i, i + STROKE), a = m / 3 + from, b = m / 3 + to, mid = (a + b) / 2, k = Math.floor(mid / STEP);
+        if (mid <= t0 || mid > t1) continue;
+        const click = b - a < 1e-4, rise = click ? 0 : (q - p) / (b - a), low = Math.min(p, q), high = Math.max(p, q);
+        if (mid < m / 3 + 0.06 && out.some((o, n) => n < before && o.click === click && mid - o.mid < 0.03 && low < Math.max(o.p, o.q) + 0.03 && high > Math.min(o.p, o.q) - 0.03)) continue;
+        out.push({ a, p, b, q, sure, mid, at: (p + q) / 2, rise, click, level: S.done[((k % FRAMES) + FRAMES) % FRAMES] === k ? S.level(k, Math.round(clamp((p + q) / 2) * (BINS - 1))) : 0 });
+      }
+    }
+    out.sort((x, y) => x.mid - y.mid || x.at - y.at);
+    out.forEach((x, i) => {
+      if (x.click) return;
+      let best = 0.045;
+      for (let j = i + 1; j < out.length && out[j].mid < x.mid + 0.1; j++) {
+        const y = out[j], gap = y.mid - x.mid; if (y.click || y.after || gap < 0.02) continue;
+        const off = Math.abs(y.at - x.at - ((x.rise + y.rise) / 2) * gap) + 0.2 * (gap - 0.04);
+        if (off < best) { best = off; x.next = y; }
+      }
+      if (x.next) x.next.after = true;
+    });
+    return out;
+  }
+  // `xy` places a time and a frequency, `look` gives a stroke's colour and width.
+  // Joined strokes are one curve with the slope of each at its middle.
+  function drawStrokes(g, list, xy, look) {
+    g.setLineDash([]); g.lineCap = 'round';
+    for (const s of list) {
+      const { colour, width } = look(s), n = s.next, line = (t, p) => g.lineTo(...xy(t, p, s));
+      g.strokeStyle = colour; g.lineWidth = width; g.beginPath();
+      if (s.click) { g.moveTo(...xy(s.a, s.p, s)); line(s.b, s.q); g.stroke(); continue; }
+      g.moveTo(...xy(s.after ? s.mid : s.a, s.after ? s.at : s.p, s)); line(s.mid, s.at);
+      if (n) { const d = (n.mid - s.mid) / 3; g.bezierCurveTo(...xy(s.mid + d, s.at + s.rise * d, s), ...xy(n.mid - d, n.at - n.rise * d, n), ...xy(n.mid, n.at, n)); }
+      else line(s.b, s.q);
+      g.stroke();
+    }
+    g.lineCap = 'butt';
+  }
+  // By direction. Under an octave in a second is level.
+  const STROKES = { up: [255, 179, 71], down: [92, 200, 255], level: [236, 236, 240], click: [255, 107, 139] };
+  const strokeColour = (s) => STROKES[s.click ? 'click' : s.rise > 0.14 ? 'up' : s.rise < -0.14 ? 'down' : 'level'];
+  // Mixed with the ground, not see-through: joined strokes lie over each other.
+  const onGround = (rgb, a) => css(rgb.map((c) => lerp(16, c, clamp(a))), 1);
+
   // ---- the readings -----------------------------------------------------
   // Not read yet, or no sound: a plain grey line.
   const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, split: [0, 0], rain: { much: 0 }, marks: [], light: [139, 144, 158], f: () => 0 };
@@ -662,17 +734,45 @@
 
   // How high 1 of a mark's height is against the radius.
   const TALL = 0.62;
+  // The textures around the ring, in SLOT_T places: each at its own time, over
+  // the frequencies by how loud they are then.
+  const SLOT_T = 48;
+  function texturesAround(v, t) {
+    const S = v.sound, out = [0, 1, 2, 3].map(() => new Float32Array(SLOT_T));
+    for (let i = 0; i < SLOT_T; i++) {
+      const at = t - frac(3 * t - i / SLOT_T) / 3, k = Math.max(0, Math.floor(at / STEP)), get = texturesAt(v, at); let sum = 1e-3;
+      for (let b = 0; b < TEX_BANDS; b++) {
+        const q = (b + 0.5) / TEX_BANDS, w = S.done[k % FRAMES] === k ? S.level(k, Math.floor(q * BINS)) ** 2 : 0; sum += w;
+        for (const o of [0, 1, 2, 3]) out[o][i] += w * get(o, q);
+      }
+      for (const o of out) o[i] /= sum;
+    }
+    return (kind, u) => { const x = frac(u) * SLOT_T, i = Math.floor(x); return lerp(out[kind][i], out[kind][(i + 1) % SLOT_T], x - i); };
+  }
+  // What a stack of harmonics adds to a line: a thin one for each partial of the
+  // sound over the lowest, as far out as it is higher and as strong as it is.
+  const overtones = (D) => D.partials.slice(1).map((p) => ({ up: p.at - D.partials[0].at, much: p.level, path: new Path2D() })).filter((o) => o.much > 0.05);
   // The lines of one ring, as paths of radius about 1, its dots and its marks.
+  // The textures change the line where they are heard: noise makes it follow the
+  // sound's own waveform more, pulses break it in the pauses between them, a
+  // stack of harmonics adds lines beside it (`overtones`), and a start is a
+  // stroke across it.
   function ringPaths(v, st, t, points) {
-    const D = details(v, t, "time"), w = wave(v.sound, t), out = [];
+    const D = details(v, t, "time"), w = wave(v.sound, t), T = texturesAround(v, t), out = [];
+    const over = overtones(D), starts = new Path2D(), xy = (u, r) => { const q = TAU * u + Math.PI / 2; return [Math.cos(q) * r, Math.sin(q) * r]; };
     for (let s = 0; s < st.strands; s++) {
-      const p = new Path2D();
+      const p = new Path2D(); let on = false;
       for (let i = 0; i <= points; i++) {
-        const u = i / points, r = 1 + 0.42 * st.f(u, s, D) + 0.22 * st.wave * D.loud * w(u), q = TAU * u + Math.PI / 2;
-        p.lineTo(Math.cos(q) * r, Math.sin(q) * r);
+        const u = i / points, r = 1 + 0.42 * st.f(u, s, D) + 0.22 * (st.wave + 1.2 * smooth(T(NOISE, u))) * D.loud * w(u);
+        const pause = T(PULSES, u) > 0.45 && D.grain(u) < -0.05;
+        if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](...xy(u, r)); on = true; }
+        if (s) continue;
+        if (T(STACK, u) > 0.35) for (const o of over) { o.path.moveTo(...xy((i - 0.6) / points, r + 0.5 * o.up)); o.path.lineTo(...xy((i + 0.6) / points, r + 0.5 * o.up)); }
       }
       out.push(p);
     }
+    for (let i = 0; i < SLOT_T; i++) { const x = T(START, i / SLOT_T); if (x > 0.5 && x >= T(START, (i - 1) / SLOT_T) && x > T(START, (i + 1) / SLOT_T)) { starts.moveTo(...xy(i / SLOT_T, 1 - 0.16 * x)); starts.lineTo(...xy(i / SLOT_T, 1 + 0.3 * x)); out.starts = starts; } }
+    out.overtones = over;
     out.drops = dropPaths(st, D, dropsAround(st));
     out.marks = markPaths(st, D, aroundRing(TALL), TALL / TAU);
     return out;
@@ -680,14 +780,17 @@
 
   // Rings: the newest third of a second in the middle, the 3 s before it
   // around it. A ring lies to the side by how far the reading has moved since.
-  function rings(g, W, H, v, t, z) {
+  // `at` is the middle and the size of the square it is in.
+  function rings(g, W, H, v, t, z, at = [W / 2, H / 2, Math.min(W, H)]) {
     // In a small box the newest ring is larger, and the older ones grow less, so
     // that the outermost has the same size.
-    const least = Math.min(W, H), part = lerp(0.25, 0.165, clamp((least - 60) / 140)), grown = 0.404 / part - 1;
+    const [X, Y, least] = at, part = lerp(0.25, 0.165, clamp((least - 60) / 140)), grown = 0.404 / part - 1;
     const R = least * part, m0 = Math.floor(t * 3), KEEP = 9, S = v.sound;
     const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => twice(st.split, (sx, sy, faint) => {
-      g.save(); g.translate(W / 2 + (dx * 0.9 + sx) * R, H / 2 - (dy * 0.9 + sy) * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
+      g.save(); g.translate(X + (dx * 0.9 + sx) * R, Y - (dy * 0.9 + sy) * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
       paths.forEach((p, s) => { g.strokeStyle = css(st.rgb, faint * alpha * (s ? 0.75 : 1)); g.stroke(p); });
+      if (dots) for (const o of paths.overtones) { g.lineWidth = z / r; g.strokeStyle = css(st.rgb, (0.25 + 0.6 * o.much) * faint * alpha); g.stroke(o.path); }
+      if (dots && paths.starts) { g.lineWidth = (1.6 * z) / r; g.strokeStyle = css(st.light, faint * alpha); g.stroke(paths.starts); }
       if (dots) drawDrops(g, st, paths.drops, faint * alpha, z / r);
       if (marks) drawMarks(g, st, paths.marks, faint * marks, z / r);
       g.restore();
@@ -697,8 +800,8 @@
     for (let j = KEEP; j >= 1; j--) {
       const m = m0 - j, end = (m + 1) / 3 - 0.001, age = t - end;
       if (m < 0 || age > 3) continue;
-      let c = v.kept.get(m);
-      if (!c) { const st = past(v, end); if (!st) continue; c = { st, paths: ringPaths(v, st, end, 360) }; keep(v, m, end, c); }
+      let c = v.kept.get(`r${m}`);
+      if (!c) { const st = past(v, end); if (!st) continue; c = { st, paths: ringPaths(v, st, end, 360) }; keep(v, `r${m}`, end, c); }
       const k = age / 3;
       ring(c.paths, c.st, R * (1 + grown * k ** 0.8), 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), moved(v, end, t), true, 0.45 * (1 - k) ** 3);
     }
@@ -711,33 +814,49 @@
   // the shape. Older lines lie to the side as in Rings. Separate calls give no
   // second line here: a place along the line is a frequency, so it would show
   // a call that is not there.
-  function traces(g, W, H, v, t, z) {
-    const RATE = 9, S = v.sound, KEEP = Math.round(clamp((H * 0.66) / 6, 9, 27)), k0 = Math.floor(t * RATE), pad = Math.max(8, W * 0.05);
-    const front = H * 0.92, step = (H * 0.66) / KEEP, tall = H * 0.22;
+  // The textures change the line at their own frequencies as they do in Rings.
+  // The strokes join the tops of the lines: a level note runs straight back, a
+  // sliding one across.
+  // `plain`: without the shape of the region and the marks, for `both`, where the
+  // ring has them. `at` is the left side, the width, the line in front, how far
+  // the oldest is over it, and the height of a line.
+  function traces(g, W, H, v, t, z, plain = false, at = [0, W, H * 0.92, H * 0.66, H * 0.22]) {
+    const [left, across, front, far, tall] = at;
+    const RATE = 9, S = v.sound, KEEP = Math.round(clamp(far / 6, 9, 27)), k0 = Math.floor(t * RATE), pad = Math.max(8, across * 0.05), step = far / KEEP;
     for (let j = KEEP; j >= 0; j--) {
       const k = k0 - j, live = j === 0, tk = live ? t : (k + 1) / RATE - 0.001, back = live ? 0 : (t - tk) * RATE;
       if (k < 0 || back > KEEP) continue;
-      let c = live ? null : v.kept.get(k);
+      let c = live ? null : v.kept.get(`t${k}`);
       if (!c) {
         const st = live ? styleAt(v, t) || PLAIN : past(v, tk);
         if (!st || !S.measured(tk)) continue;
-        const D = details(v, tk, "frequency"), w = wave(S, tk), row = Math.floor(tk / STEP), points = live ? 360 : 220, lines = [];
-        for (let s = 0; s < Math.min(st.strands, 4); s++) {
-          const p = new Path2D(); let fill = null;
+        const D = details(v, tk, "frequency"), w = wave(S, tk), T = texturesAt(v, tk), row = Math.floor(tk / STEP), points = live ? 360 : 220, lines = [];
+        // Pulses break the line, into shorter pieces the faster they are.
+        const cuts = clamp(3 * D.throb.humps, 24, 90), over = [];
+        for (let s = 0; s < (plain ? 1 : Math.min(st.strands, 4)); s++) {
+          const p = new Path2D(), fill = s ? null : new Path2D(); let on = false;
           for (let i = 0; i <= points; i++) {
             const u = i / points, b = u * (BINS - 1), bi = Math.floor(b), sp = lerp(S.level(row, bi), S.level(row, Math.min(BINS - 1, bi + 1)), b - bi), fade = smooth(clamp(Math.min(u, 1 - u) / 0.06));
-            p.lineTo(u, -fade * (sp ** 1.6 * lerp(0.35, 1, D.loud) + 0.34 * st.f(u, s, D) * lerp(0.35, 1, sp) + 0.1 * st.wave * D.loud * w(u)));
+            const y = -fade * (sp ** 1.6 * lerp(0.35, 1, D.loud) + (plain ? 0 : 0.34 * st.f(u, s, D) * lerp(0.35, 1, sp)) + (0.1 * st.wave + 0.22 * T(NOISE, u) * sp) * D.loud * w(u));
+            if (sp > 0.25 && T(PULSES, u) > 0.45 && frac(u * cuts) < 0.4) on = false; else { p[on ? "lineTo" : "moveTo"](u, y); on = true; }
+            if (!s) { fill.lineTo(u, y); if (sp > 0.25 && T(STACK, u) > 0.4) over.push([u, y]); }
           }
-          if (!s) { fill = new Path2D(p); fill.lineTo(1, 1); fill.lineTo(0, 1); }
+          if (fill) { fill.lineTo(1, 1); fill.lineTo(0, 1); }
           lines.push({ p, fill });
         }
+        // A stack of harmonics: more lines over this one.
+        lines.overtones = overtones(D);
+        for (const o of lines.overtones) over.forEach(([u, y], i) => { const next = i && u - over[i - 1][0] < 1.5 / points; o.path[next ? "lineTo" : "moveTo"](u, y - 0.8 * o.up); });
+        // A start: a short line up from this one, at its frequency.
+        lines.starts = new Path2D();
+        for (let b = 0; b < TEX_BANDS; b++) { const u = (b + 0.5) / TEX_BANDS, x = T(START, u), y = S.level(row, Math.floor(u * BINS)); if (x > 0.5 && y > 0.2) { const top = y ** 1.6 * lerp(0.35, 1, D.loud); lines.starts.moveTo(u, -top - 0.08); lines.starts.lineTo(u, -top - 0.08 - 0.4 * x); } }
         // A dot over the line for each drop, at its frequency: a sudden one is higher.
-        lines.drops = dropPaths(st, D, (d) => [d.pitch, -0.3 - (0.4 + 0.5 * st.rain.spread) * d.size]);
-        const flat = (0.8 * tall) / (W - 2 * pad);
-        lines.marks = markPaths(st, D, (u, h) => [u, -0.12 - 0.8 * h], flat);
-        c = { st, lines }; if (!live) keep(v, k, tk, c);
+        lines.drops = plain ? null : dropPaths(st, D, (d) => [d.pitch, -0.3 - (0.4 + 0.5 * st.rain.spread) * d.size]);
+        const flat = (0.8 * tall) / (across - 2 * pad);
+        lines.marks = plain ? [] : markPaths(st, D, (u, h) => [u, -0.12 - 0.8 * h], flat);
+        c = { st, lines, row }; if (!live) keep(v, `t${k}`, tk, c);
       }
-      const depth = back / KEEP, squeeze = 1 - 0.3 * depth, x0 = W / 2 - (W / 2 - pad) * squeeze + (live ? 0 : moved(v, tk, t)[0] * W * 0.07), wide = (W - 2 * pad) * squeeze, y0 = front - back * step, high = tall * (1 - 0.35 * depth);
+      const depth = back / KEEP, squeeze = 1 - 0.3 * depth, x0 = left + across / 2 - (across / 2 - pad) * squeeze + (live || plain ? 0 : moved(v, tk, t)[0] * across * 0.07), wide = (across - 2 * pad) * squeeze, y0 = front - back * step, high = tall * (1 - 0.35 * depth);
       // The paths are 1 wide and 1 high; placing them here, not with g.scale,
       // keeps the line the same thickness in both directions.
       const place = (path) => { const q = new Path2D(); q.addPath(path, new DOMMatrix([wide, 0, 0, high, x0, y0])); return q; };
@@ -748,10 +867,80 @@
         if (line.fill) { g.save(); g.beginPath(); g.rect(x0, 0, wide, y0 + step * 1.2); g.clip(); g.fillStyle = GROUND; g.fill(place(line.fill)); g.restore(); }
         g.strokeStyle = css(c.st.rgb, (1 - depth) ** 0.9 * (s ? 0.6 : 1)); g.stroke(place(line.p));
       });
-      drawDrops(g, c.st, c.lines.drops.map(place), (1 - depth) ** 0.9, z);
+      if (back < 10) {
+        g.setLineDash([]);
+        g.lineWidth = 0.9 * z;
+        for (const o of c.lines.overtones) { g.strokeStyle = css(c.st.rgb, (0.2 + 0.6 * o.much) * (1 - depth) ** 2); g.stroke(place(o.path)); }
+        g.lineWidth = 1.8 * z; g.strokeStyle = css(c.st.light, 0.8 * (1 - depth) ** 3); g.stroke(place(c.lines.starts));
+      }
+      if (c.lines.drops) drawDrops(g, c.st, c.lines.drops.map(place), (1 - depth) ** 0.9, z);
       drawMarks(g, c.st, c.lines.marks, live ? 1 : 0.7 * (1 - depth) ** 4, z, place);
     }
     g.setLineDash([]);
+    // Over them the strokes, on the tops of the lines: each at its time and
+    // frequency, as high as the lines are there and as far to the side.
+    S.use(t);
+    const light = (styleAt(v, t) || PLAIN).light, list = strokesIn(v, t - KEEP / RATE, t).filter((s) => !s.click);
+    for (const s of list) { s.high = 0.9 * lerp(0.35, 1, now(S, s.mid).loud) * s.level ** 1.6; s.aside = plain ? 0 : moved(v, s.mid, t)[0] * across * 0.07 * smooth(clamp((t - s.mid) * RATE)); }
+    S.use(t);
+    drawStrokes(g, list, (at, p, s) => {
+      const back = clamp((t - at) * RATE, 0, KEEP), depth = back / KEEP;
+      return [left + across / 2 + (across - 2 * pad) * (clamp(p) - 0.5) * (1 - 0.3 * depth) + s.aside, front - back * step - tall * (1 - 0.35 * depth) * s.high];
+    }, (s) => { const age = clamp((t - s.mid) * RATE / KEEP); return { colour: css(light, (0.35 + 0.65 * s.sure) * (0.35 + 0.65 * s.level) * (1 - age) ** 1.1), width: 2.4 * (1 - 0.6 * age) * z }; });
+  }
+
+  // Rings over Traces. The traces show the sound itself, as the model's first
+  // layers have it: frequencies, strokes and textures. The rings show what its
+  // last layer takes it for: the kind of sound, the uncommon sounds, separate
+  // calls, and how far that has moved.
+  function both(g, W, H, v, t, z) {
+    if (W > 1.7 * H) {
+      const side = Math.min(H, W * 0.42);
+      traces(g, W, H, v, t, z, true, [side, W - side, H * 0.92, H * 0.66, H * 0.22]);
+      rings(g, W, H, v, t, z, [side / 2, H / 2, side]);
+      return;
+    }
+    const size = Math.min(W, H * 0.72);
+    rings(g, W, H, v, t, z, [W / 2, size * 0.47, size]);
+    traces(g, W, H, v, t, z, true, [0, W, H * 0.955, H * 0.36, H * 0.15]);
+  }
+
+  // Strokes: the last 3 s from left to right, frequency upwards, with only what
+  // the model's first layers make of them. The textures say what is drawn where
+  // the sound is: lines on the partials of a stack of harmonics, upright ticks on
+  // pulses, dots on noise.
+  function strokes(g, W, H, v, t, z) {
+    const S = v.sound, SPAN = 3, pad = 8 * z, X = (at) => W - pad - ((t - at) / SPAN) * (W - 2 * pad), Y = (p) => H - pad - clamp(p) * (H - 2 * pad);
+    const frame = (k) => S.done[((k % FRAMES) + FRAMES) % FRAMES] === k, seen = (at) => at > t - SPAN && at <= t, dot = 1.1 * z;
+    for (let i = Math.floor((t - SPAN) * 6); i <= t * 6; i++) {
+      const h = halfOf(v, i), a = i / 6; if (!h || a < 0) continue;
+      const st = past(v, Math.min(t, a + 1 / 12)) || PLAIN, age = clamp((t - a) / SPAN); S.use(t);
+      const first = Math.ceil(a / STEP), last = Math.ceil((a + 1 / 6) / STEP), ticks = [];
+      // A pulse: louder than the 10 ms on both sides.
+      for (let q = Math.ceil(a / FINE); q < (a + 1 / 6) / FINE; q++) {
+        const l = S.fineLoud(q); let top = l > 0.4 && seen(q * FINE);
+        for (let d = 1; d <= 5 && top; d++) top = l >= S.fineLoud(q - d) && l > S.fineLoud(q + d);
+        if (top) ticks.push([X(q * FINE), l]);
+      }
+      for (let b = 0; b < TEX_BANDS; b++) {
+        const b0 = Math.floor((b / TEX_BANDS) * BINS), b1 = Math.floor(((b + 1) / TEX_BANDS) * BINS), much = (kind) => smooth(clamp((h[kind * TEX_BANDS + b] - 0.25) / 0.5));
+        const draw = (kind, width, add) => { const m = much(kind); if (m < 0.05) return; const p = new Path2D(); add(p); g.strokeStyle = g.fillStyle = css(st.rgb, (0.35 + 0.6 * m) * (1 - 0.5 * age)); g.lineWidth = width * z; if (kind === NOISE) g.fill(p); else g.stroke(p); };
+        draw(STACK, 1.1, (p) => {
+          for (let k = first; k < last; k++) if (frame(k) && seen(k * STEP)) for (let n = Math.max(1, b0); n < Math.min(b1, BINS - 1); n++) {
+            const l = S.level(k, n); if (l < 0.3 || l < S.level(k, n - 1) || l <= S.level(k, n + 1)) continue;
+            p.moveTo(X(k * STEP), Y((n + 0.5) / BINS)); p.lineTo(X(Math.min(t, (k + 1) * STEP)), Y((n + 0.5) / BINS));
+          }
+        });
+        draw(PULSES, 1.4, (p) => { let l = 0; for (let k = first; k < last; k++) if (frame(k)) for (let n = b0; n < b1; n++) l = Math.max(l, S.level(k, n)); if (l > 0.3) for (const [x, loud] of ticks) { p.moveTo(x, Y((b + 0.5 - 0.5 * loud) / TEX_BANDS)); p.lineTo(x, Y((b + 0.5 + 0.5 * loud) / TEX_BANDS)); } });
+        draw(NOISE, 1, (p) => { for (let k = first + (first & 1); k < last; k += 2) if (frame(k) && seen(k * STEP)) for (let n = b0; n < b1; n += 2) { const l = S.level(k, n); if (l > 0.35) p.rect(X(k * STEP), Y((n + 0.5) / BINS), dot * (0.6 + l), dot * (0.6 + l)); } });
+      }
+    }
+    S.use(t);
+    // The newest are the thickest, and louder ones thicker.
+    drawStrokes(g, strokesIn(v, t - SPAN, t), (at, p) => [clamp(X(at), pad, W - pad), Y(p)], (s) => {
+      const age = clamp((t - s.mid) / SPAN);
+      return { colour: onGround(strokeColour(s), (0.55 + 0.45 * s.sure) * (1 - 0.45 * age)), width: (s.click ? 1.4 : lerp(5.5, 3, age) * (0.55 + 0.45 * s.level)) * z };
+    });
   }
 
   // Scope: the waveform against itself a quarter wave later, as an
@@ -763,7 +952,7 @@
     g.save(); g.translate(W / 2, H / 2); g.lineJoin = 'round';
     for (let j = KEEP; j >= 0; j--) {
       const k = k0 - j + 1, tk = j ? k * GAP : t; if (tk < 0) continue;
-      let c = j ? v.kept.get(k) : null;
+      let c = j ? v.kept.get(`s${k}`) : null;
       if (!c) {
         const st = j ? past(v, tk) : styleAt(v, t) || PLAIN; if (!st) continue;
         const D = details(v, tk, "time"), o = orbit(S, tk, points), p = new Path2D();
@@ -771,7 +960,7 @@
           const x = o[2 * i], y = o[2 * i + 1], q = 1 + 0.45 * st.f(Math.atan2(y, x) / TAU + 0.5, 0, D);
           p.lineTo(x * q, y * q);
         }
-        c = { st, p, size: lerp(0.35, 1, D.loud), spot: D.spot, drops: j ? null : dropPaths(st, D, dropsAround(st)), marks: j ? [] : markPaths(st, D, aroundRing(0.42), 0.42 / TAU) }; if (j) keep(v, k, tk, c);
+        c = { st, p, size: lerp(0.35, 1, D.loud), spot: D.spot, drops: j ? null : dropPaths(st, D, dropsAround(st)), marks: j ? [] : markPaths(st, D, aroundRing(0.42), 0.42 / TAU) }; if (j) keep(v, `s${k}`, tk, c);
       }
       const { st } = c, age = j ? (t - tk) / (KEEP * GAP) : 0, fade = j ? 0.5 * Math.max(0, 1 - age) ** 1.7 : 1, r = R * c.size * (1 + 0.35 * age);
       twice(st.split, (sx, sy, faint) => {
@@ -790,8 +979,8 @@
   }
 
   // ---- the box ----------------------------------------------------------
-  const GROUND = '#101010'; // .pip-box
-  const DRAW = { rings, traces, scope };
+  const GROUND = '#101010'; // .pip-box: also in `onGround`
+  const DRAW = { 'rings-traces': both, rings, traces, strokes, scope };
   const views = new WeakMap();
   // Drawn at most this often, so the spectrogram's own work keeps its share.
   const GAP_MS = 30;
@@ -807,7 +996,7 @@
       views.set(el, v);
     }
     v.canvas.width = 0;
-    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), kept: new Map(), late, t: -1, style: '', drawnAt: 0, dirty: true });
+    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), layers: new Map(), kept: new Map(), late, t: -1, style: '', drawnAt: 0, dirty: true });
   }
 
   function sound(el, piece, samples) {
@@ -830,6 +1019,15 @@
       v.dirty = true;
     }
     for (const m of v.shares.keys()) { if (v.shares.size <= 200) break; v.shares.delete(m); }
+  }
+
+  function layers(el, m, strokes, tex) {
+    const v = views.get(el);
+    if (!v) return;
+    v.layers.delete(m); v.layers.set(m, { strokes, tex });
+    for (const [k, c] of v.kept) if (m > 3 * c.t - 3 && m < 3 * c.t + 2) v.kept.delete(k);
+    for (const m of v.layers.keys()) { if (v.layers.size <= 200) break; v.layers.delete(m); }
+    v.dirty = true;
   }
 
   function frame(el, t, style) {
@@ -879,5 +1077,5 @@
     if (v) { v.seen.disconnect(); v.canvas.remove(); views.delete(el); }
   }
 
-  window.oversampleLineDrawing = { start, sound, readings, frame, picture, dispose };
+  window.oversampleLineDrawing = { start, sound, readings, layers, frame, picture, dispose };
 })();
