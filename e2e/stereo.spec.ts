@@ -12,8 +12,8 @@ import path from "path";
  * that some output blocks are loud on L and quiet on R, and others the reverse.
  *
  * The init script records what the app sends to Web Audio: every
- * AudioBufferSourceNode buffer (file playback, native live listen) and every
- * ScriptProcessorNode output block (browser live listen).
+ * AudioBufferSourceNode buffer (file playback and live listen), and the channels
+ * of each browser mic capture (js/mic-capture.js).
  */
 const fixtures = path.resolve(process.cwd(), "e2e", "fixtures");
 const fileFixture = path.join(fixtures, "stereo-alternating.wav");
@@ -31,7 +31,7 @@ test.use({
 });
 
 type Block = { channels: number; left: number; right: number };
-type Tap = { blocks: Block[]; windows: Block[]; processorChannels: number[] };
+type Tap = { blocks: Block[]; windows: Block[]; captureChannels: number[] };
 
 function installAudioTap() {
   const rms = (d: Float32Array) => {
@@ -56,7 +56,7 @@ function installAudioTap() {
       });
     }
   };
-  const tap: Tap = { blocks: [], windows: [], processorChannels: [] };
+  const tap: Tap = { blocks: [], windows: [], captureChannels: [] };
   (window as unknown as { __audioTap: Tap }).__audioTap = tap;
 
   const start = AudioBufferSourceNode.prototype.start;
@@ -68,27 +68,13 @@ function installAudioTap() {
     return start.apply(this, args);
   };
 
-  const createProcessor = BaseAudioContext.prototype.createScriptProcessor;
-  BaseAudioContext.prototype.createScriptProcessor = function (
-    this: BaseAudioContext,
-    ...args: Parameters<typeof createProcessor>
-  ) {
-    const node = createProcessor.apply(this, args);
-    tap.processorChannels.push(args[1] ?? 2);
-    let handler: ((ev: AudioProcessingEvent) => void) | null = null;
-    Object.defineProperty(node, "onaudioprocess", {
-      get: () => handler,
-      set: (fn) => {
-        handler = fn;
-      },
-    });
-    node.addEventListener("audioprocess", (ev) => {
-      if (!handler) return;
-      handler(ev as AudioProcessingEvent);
-      record((ev as AudioProcessingEvent).outputBuffer);
-    });
-    return node;
-  } as typeof createProcessor;
+  const Node = window.AudioWorkletNode;
+  window.AudioWorkletNode = class extends Node {
+    constructor(ctx: BaseAudioContext, name: string, options?: AudioWorkletNodeOptions) {
+      super(ctx, name, options);
+      if (name === "mic-capture") tap.captureChannels.push(options!.processorOptions.channels);
+    }
+  };
 }
 
 function readTap(page: Page): Promise<Tap> {
@@ -176,7 +162,7 @@ test.describe("live listen", () => {
       await waitForBlocks(page, 30);
       const tap = await readTap(page);
       console.log(`live ${name}:`, JSON.stringify(tap.blocks.slice(0, 12)));
-      expect(tap.processorChannels.at(-1)).toBe(2);
+      expect(tap.captureChannels.at(-1)).toBe(2);
       expect(tap.blocks.every((b) => b.channels === 2)).toBe(true);
       const s = separation(tap.blocks);
       expect(s.leftOnly).toBeGreaterThan(0);
@@ -191,7 +177,7 @@ test.describe("live listen", () => {
     await page.locator('button[title^="Microphone options"]').first().click();
     await page.locator('select:has(option[value="stereo"])').first().selectOption("stereo");
     await page.waitForFunction(
-      () => (window as unknown as { __audioTap: Tap }).__audioTap.processorChannels.at(-1) === 2,
+      () => (window as unknown as { __audioTap: Tap }).__audioTap.captureChannels.at(-1) === 2,
       undefined,
       { timeout: 15_000 },
     );
@@ -215,7 +201,7 @@ test.describe("live listen", () => {
     await selectMode(page, "HET");
     await waitForBlocks(page, 5);
     const tap = await readTap(page);
-    expect(tap.processorChannels.at(-1)).toBe(2);
+    expect(tap.captureChannels.at(-1)).toBe(2);
   });
 
   test("Channels set to Mono mixes the channels down", async ({ page }) => {
@@ -223,7 +209,7 @@ test.describe("live listen", () => {
     await selectMode(page, "HET");
     await waitForBlocks(page, 30);
     const tap = await readTap(page);
-    expect(tap.processorChannels.at(-1)).toBe(1);
+    expect(tap.captureChannels.at(-1)).toBe(1);
     // One microphone channel is played the same on both sides.
     expect(tap.blocks.some((b) => b.left > 1e-3)).toBe(true);
     expect(tap.blocks.filter((b) => b.left !== b.right)).toEqual([]);

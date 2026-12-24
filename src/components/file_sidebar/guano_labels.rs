@@ -34,6 +34,8 @@ pub(super) const OVERSAMPLE_FIELDS: &[(&str, &str)] = &[
     ("Oversample|Audio|Preroll", "Pre-roll (s)"),
     // Sound lost between a USB mic and the app. Those parts are silent.
     ("Oversample|Audio|Lost over USB", "Sound lost over USB (s)"),
+    // About how much sound the browser lost. Those parts are cut out.
+    ("Oversample|Audio|Lost in browser", "Sound lost in browser (s)"),
 ];
 
 /// Labels for another vendor's fields whose own name does not say enough.
@@ -282,6 +284,7 @@ mod tests {
             preroll_secs: Some(1.5),
             mic_highpass_hz: Some(10_000),
             lost_secs: Some(0.16),
+            lost_in_browser_secs: Some(0.4),
         };
         for (tauri, mobile) in [(true, true), (true, false), (false, false)] {
             let g = build_recording_guano(

@@ -1733,6 +1733,7 @@ pub fn build_tauri_guano(
         // Only the web build reads a mic that filters (over WebUSB).
         mic_highpass_hz: None,
         lost_secs: None,
+        lost_in_browser_secs: None,
     };
 
     guano::build_recording_guano(
