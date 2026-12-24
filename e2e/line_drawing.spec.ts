@@ -282,11 +282,11 @@ test("each part of a drawing can be turned off", async ({ page }) => {
   await open(page);
   // As `LinePart::is_in` in src/pip/mod.rs.
   const parts = {
-    "rings-traces": ["older", "shapes", "textures", "notes", "particles", "rain", "double"],
-    rings: ["older", "shapes", "textures", "particles", "rain", "double"],
+    "rings-traces": ["older", "shapes", "textures", "notes", "particles", "rain", "split"],
+    rings: ["older", "shapes", "textures", "particles", "rain", "split"],
     traces: ["older", "shapes", "textures", "notes", "particles", "rain"],
     strokes: ["up", "down", "level", "click", "textures", "particles"],
-    scope: ["older", "shapes", "rain", "double"],
+    scope: ["older", "shapes", "rain", "split"],
   };
   const out = await page.evaluate((parts) => {
     const { Box, lit, unlike } = window as any;

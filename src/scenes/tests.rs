@@ -3,6 +3,7 @@ use super::keys::{fields, Control, Field, LEFT_OUT, POSITION};
 use super::*;
 use crate::annotations::AnnotationSet;
 use crate::focus_stack::FocusRange;
+use crate::pip::{LinePart, LinePartsOff};
 use crate::setting_table::{checks, entry, table, Kept, Role, Snapshot, Unit, Value as Setting};
 use crate::state::PlaybackMode;
 use std::collections::HashSet;
@@ -527,4 +528,15 @@ fn every_voice_preset_comes_back_from_a_scene() {
         };
         assert_eq!(back, v, "{}", text(&show));
     }
+}
+
+#[test]
+fn the_first_word_for_split_rings_is_still_read() {
+    let show = "picture_in_picture: { line_drawing_hidden: [older_lines, double_image] }";
+    let (s, problems) = read_scene(show, "{}");
+    assert!(problems.is_empty(), "{problems:?}");
+    let off = get::<LinePartsOff>(&s, "view.pip.drawing_off");
+    assert!(off.has(LinePart::SplitRings) && off.has(LinePart::Older));
+    let show = text(&written(&s).0);
+    assert!(show.contains("split_rings") && !show.contains("double_image"), "{show}");
 }

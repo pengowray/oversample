@@ -36,7 +36,7 @@ fn name(part: LinePart) -> &'static str {
         LinePart::NoteLines => "Note lines",
         LinePart::Particles => "Particles",
         LinePart::RainDots => "Rain dots",
-        LinePart::DoubleImage => "Double image",
+        LinePart::SplitRings => "Split rings",
         LinePart::Beats => "Slow beats",
     }
 }
@@ -52,7 +52,7 @@ fn note(part: LinePart) -> Option<&'static str> {
         LinePart::Textures => "Harmonics, pulses and noise",
         LinePart::NoteLines => "On the traces: rising, falling and level",
         LinePart::RainDots => "For sudden sounds in rain-like sound",
-        LinePart::DoubleImage => "Two copies, further apart for calls",
+        LinePart::SplitRings => "Two copies, further apart for calls",
         LinePart::Beats => "Rings swell when sounds repeat evenly",
     })
 }
@@ -118,7 +118,7 @@ fn mark(part: LinePart) -> Mark {
             ("M5 8h.01M19 9h.01", "#63b4dc", 3.0, 1.0),
             ("M12 4h.01", "#63b4dc", 4.5, 1.0),
         ],
-        LinePart::DoubleImage => &[
+        LinePart::SplitRings => &[
             ("M4 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0", LINE, 1.5, 1.0),
             ("M10 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0", LINE, 1.5, 0.65),
         ],
