@@ -1,6 +1,6 @@
 // XForm toggle — a switch button in the View bar. The top row turns XForm
 // display-processing on or off; the bottom row opens its menu: a sentence
-// saying what the spectrogram shows now, then a grid with a row for each
+// saying what the picture shows now, then a grid with a row for each
 // Hear bar control (PASS filter, Notch filter, Noise reduction, Playback
 // mode, Gain, Resampling) and a column for each choice (Off, Auto, As heard,
 // Custom), then the custom rate.
@@ -12,8 +12,9 @@
 //
 // XForm used to be a separate `MainView::XformedSpec` that duplicated all the
 // spectrogram settings. It is now an independent toggle layered over any
-// spectro-like view (Spectrogram / Flow / Chromagram / Resonators): the
-// spectrogram settings stay in the Spectrogram menu and apply to both.
+// spectro-like view (Spectrogram / Flow / Chromagram / Resonators) and the
+// waveform (`canvas::wave_xform`): the settings of the views stay in their own
+// menus and apply to both. `off::xform` has the views it does not work in.
 
 use crate::components::layer_panel::toggle_panel;
 use crate::components::mode_button::ssb_bands;
@@ -23,7 +24,7 @@ use leptos::prelude::*;
 use crate::components::app::{disable_xform, enable_xform};
 use crate::components::display_filter_button::{DspFilterHeader, DspFilterRow, HEARD_OFF};
 use crate::components::switch_button::SwitchButton;
-use crate::state::{AppState, DisplayFilterMode, GainMode, LayerPanel, PlaybackMode};
+use crate::state::{AppState, DisplayFilterMode, GainMode, LayerPanel, MainView, PlaybackMode};
 
 /// The most characters of summary the button's bottom row holds beside its
 /// caret, at the button's fixed 92px.
@@ -147,14 +148,15 @@ pub fn XformButton() -> impl IntoView {
             && state.display.filter_decimate().get() == DisplayFilterMode::Custom
     });
 
-    // Dynamic blurb describing what the transformed spectrogram is showing,
+    // Dynamic blurb describing what the transformed picture is showing,
     // composed from the *resolved* display_* signals so it tracks reality.
     let blurb = Signal::derive(move || {
         if !state.display.xform_enabled().get() {
-            return "Off — the spectrogram shows the raw signal. Turn XForm on to \
-                    view the signal as transformed for playback (heterodyne, gain, \
-                    filtering, …)."
+            return "XForm is off. Turn it on to see the sound as processed for playback."
                 .to_string();
+        }
+        if state.live_view_shown_tracked() {
+            return "For live input, XForm changes only the gain.".to_string();
         }
         let mut parts: Vec<String> = Vec::new();
         if state.display.eq().get() {
@@ -190,28 +192,34 @@ pub fn XformButton() -> impl IntoView {
             parts.push(format!("{:+.0} dB gain", boost));
         }
         // With heard axes the rate is given as heard, like the axis labels.
-        let heard = crate::heard_axis::heard_axis(&state);
+        let heard = crate::heard_axis::heard_time_axis(&state);
         if let Some(rate) = display_resample_rate(&state) {
             let shown = rate as f64 * heard.map_or(1.0, |h| h.label_scale());
-            parts.push(format!("resample to {:.0} kHz", shown / 1000.0));
+            parts.push(format!("resampling to {:.0} kHz", shown / 1000.0));
         }
-        let picture = if parts.is_empty() {
-            None
+        let mut text = if !parts.is_empty() {
+            format!("Showing the signal after {}.", join_clauses(&parts))
+        } else if heard.is_some() {
+            "This is the recording itself.".to_string()
         } else {
-            Some(format!(
-                "Spectrogram of the signal after {}.",
-                join_clauses(&parts)
-            ))
+            "No stage is on: this is the recording itself. \"As heard\" uses the setting in the \
+             Hear bar."
+                .to_string()
         };
-        match (picture, heard) {
-            (Some(picture), Some(heard)) => format!("{picture} {}", heard.blurb()),
-            (None, Some(heard)) => format!("The recording's own spectrogram. {}", heard.blurb()),
-            (Some(picture), None) => picture,
-            (None, None) => "Showing the spectrogram of the unmodified signal — no processing \
-                             stages are active. A row set to \"As heard\" uses that control's \
-                             setting from the Hear bar."
-                .to_string(),
+        if let Some(heard) = heard {
+            let axes = if state.viewmode.main_view().get() == MainView::Waveform {
+                heard.time_blurb()
+            } else {
+                heard.blurb()
+            };
+            text = format!("{text} {axes}");
         }
+        let wave_below =
+            state.viewmode.wave_below().get() && crate::components::wave_below::offered(state);
+        if wave_below && state.timeline.active().with(|t| t.is_some()) {
+            text.push_str(" On a timeline, the waveform stays as recorded.");
+        }
+        text
     });
 
     view! {
@@ -225,14 +233,14 @@ pub fn XformButton() -> impl IntoView {
             toggle_menu=toggle_menu
             off=Signal::derive(move || crate::off::xform(state))
             width="92px"
-            switch_title="XForm: show the spectrogram of the signal as transformed for playback"
+            switch_title="XForm: show the spectrogram and waveform of the sound as processed for playback"
             menu_title="XForm settings"
             // A fixed width, like the Noise menu: nothing moves when a cell's
             // text changes.
             panel_style="width: min(340px, calc(100vw - 16px));"
         >
             <div class="xform-blurb">{move || blurb.get()}</div>
-            <div class="layer-panel-title">"Show in the spectrogram"</div>
+            <div class="layer-panel-title">"Show in the spectrogram and waveform"</div>
             <DspFilterHeader />
             <DspFilterRow label="PASS filter" signal=state.display.filter_eq() heard=pass_heard custom_available=false auto_available=false />
             <DspFilterRow label="Notch filter" signal=state.display.filter_notch() heard=notch_heard custom_available=false auto_available=false />

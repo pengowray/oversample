@@ -27,6 +27,11 @@
 //! the plain wave, the band split of Band wave and Triple, and the
 //! zero-crossing rate, so those are read and worked out for the part in
 //! view instead of from the file's first 30 s.
+//!
+//! With XForm on, the cells of every display are filled from the samples
+//! after XForm's stages (`crate::canvas::wave_xform`), also for a file held in
+//! memory. When a setting changes, the cells of the setting before are drawn
+//! until the new ones have the view, or [`SWAP_MS`] later a part of it.
 
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -35,6 +40,7 @@ use leptos::prelude::*;
 use web_sys::CanvasRenderingContext2d;
 
 use crate::audio::source::{AudioSource, ChannelView};
+use crate::canvas::wave_xform::WaveXform;
 use crate::canvas::waveform_renderer::{compute_viewport, draw_center_line, draw_selection};
 use crate::dsp::band_lanes::{band_peak_frames, peak_frame_len};
 use crate::dsp::filters::{split_bands_fft, split_three_bands_fft};
@@ -67,6 +73,19 @@ const FILTER_PAD: u64 = 4096;
 /// its samples are already in memory.
 const SYNC_MAX_EXACT: u64 = 98_304;
 const SYNC_MAX_MINMAX: u64 = 262_144;
+/// The same for a wave after XForm, whose stages take longer for each sample.
+const SYNC_MAX_XFORM: u64 = 32_768;
+/// Samples per slice after XForm.
+const XFORM_SLICE: u64 = 65_536;
+/// The same for ZC, which reads whole blocks of 96,000 samples.
+const XFORM_SLICE_ZC: u64 = 196_608;
+/// Most samples per cell after XForm, so that a slice stays short.
+const XFORM_CELL_MAX: u64 = 65_536;
+/// How long the wave of the settings before stays when the new wave has only
+/// a part of the view.
+const SWAP_MS: f64 = 250.0;
+/// Time between two redraws while a wave after XForm is worked out.
+const XFORM_TICK_MS: f64 = 80.0;
 /// Cells folded per pixel before a coarser set is computed.
 const MAX_CELLS_PER_PX: f64 = 16.0;
 /// When the view comes within this share of its width of the computed
@@ -118,6 +137,8 @@ pub struct CellKey {
     total: u64,
     sample_rate: u32,
     kind: CellKind,
+    /// What XForm does to the samples. `None` for the recording itself.
+    xform: Option<Arc<WaveXform>>,
 }
 
 impl CellKey {
@@ -127,7 +148,22 @@ impl CellKey {
             total: source.total_samples(),
             sample_rate,
             kind,
+            xform: None,
         }
+    }
+
+    /// The same display of the samples after `xform`.
+    pub fn with_xform(self, xform: Option<Arc<WaveXform>>) -> Self {
+        CellKey { xform, ..self }
+    }
+
+    /// Whether both are the same display of the same file, with other
+    /// settings.
+    fn akin(&self, other: &CellKey) -> bool {
+        self.source_id == other.source_id
+            && self.total == other.total
+            && self.sample_rate == other.sample_rate
+            && std::mem::discriminant(&self.kind) == std::mem::discriminant(&other.kind)
     }
 }
 
@@ -188,6 +224,11 @@ fn make_plan(key: &CellKey, vis_start: u64, vis_end: u64, spp: f64) -> Plan {
     let vis_len = vis_end.saturating_sub(vis_start).max(1);
     let method = method_for(key, vis_len);
     let mut cell = ((spp / 2.0).floor() as u64).max(1);
+    if key.xform.is_some() {
+        // A power of two, so that zooming out can use the cells there are
+        // (`CellSet::take_from`).
+        cell = (1 << cell.ilog2()).min(XFORM_CELL_MAX);
+    }
     // A whole view width on each side where the work allows: following the
     // playhead turns the page by one view width, and the next page is then
     // already computed (and the one after starts, as the view is near the
@@ -311,12 +352,82 @@ impl CellSet {
         Some(slice_read(&self.plan, s))
     }
 
+    /// Copies the cells that `old` has of the same display, and leaves out the
+    /// slices that are then filled. Its cells can be shorter than these.
+    fn take_from(&mut self, old: &CellSet) {
+        let (p, q) = (&self.plan, &old.plan);
+        if p.key != q.key || p.method != q.method || !p.cell.is_multiple_of(q.cell) {
+            return;
+        }
+        let slice = slice_len(p);
+        let bands = &mut self.bands;
+        let (peak, band_peaks) = (&mut self.peak, &mut self.band_peaks);
+        self.slices_left.retain(|&s| {
+            let e = (s + slice).min(p.end);
+            if s < q.start || e > q.end || !(s - q.start).is_multiple_of(q.cell) {
+                return true;
+            }
+            let from = ((s - q.start) / q.cell) as usize;
+            let to = (e - q.start).div_ceil(q.cell) as usize;
+            if old.bands.iter().any(|b| b[from..to].contains(&EMPTY)) {
+                return true;
+            }
+            let first = ((s - p.start) / p.cell) as usize;
+            let step = (p.cell / q.cell) as usize;
+            for (b, (band, had)) in bands.iter_mut().zip(&old.bands).enumerate() {
+                for (into, cells) in band[first..].iter_mut().zip(had[from..to].chunks(step)) {
+                    for &(lo, hi) in cells {
+                        *into = (into.0.min(lo), into.1.max(hi));
+                    }
+                    let top = into.0.abs().max(into.1.abs());
+                    *peak = peak.max(top);
+                    band_peaks[b] = band_peaks[b].max(top);
+                }
+            }
+            false
+        });
+    }
+
+    /// Whether these cells can take the place of other ones in a view of
+    /// samples `a0..a1`: they have all of it, or `part` is enough.
+    fn has(&self, a0: u64, a1: u64, part: bool) -> bool {
+        let p = &self.plan;
+        let (from, to) = (a0.max(p.start), a1.min(p.end));
+        if from >= to {
+            return false;
+        }
+        let whole = p.start <= a0 && p.end >= a1.min(p.key.total);
+        if whole && self.is_complete() {
+            // Also when some of its samples could not be read.
+            return true;
+        }
+        let cells = &self.bands[0][((from - p.start) / p.cell) as usize..]
+            [..((to - 1 - p.start) / p.cell - (from - p.start) / p.cell) as usize + 1];
+        let filled = |c: &(f32, f32)| c.0.is_finite();
+        if part {
+            cells.iter().any(filled)
+        } else {
+            whole && cells.iter().all(filled)
+        }
+    }
+
     /// Fill the cells of one slice from what was read for it (`None` when
     /// the samples could not be loaded; its cells stay empty).
     fn fill(&mut self, read: &SliceRead, data: Option<Vec<Vec<f32>>>) {
         self.in_flight = self.in_flight.saturating_sub(1);
-        let Some(data) = data else { return };
+        let Some(mut data) = data else { return };
         let plan = &self.plan;
+        if let Some(xform) = &plan.key.xform {
+            let total = plan.key.total;
+            let (start, _) = read.file_span(total);
+            // The samples that the display needs, out of what was read.
+            let (a, n) = read.display_span(total);
+            let from = (a - start) as usize;
+            for (side, buf) in data.iter_mut().enumerate() {
+                let out = xform.apply(buf, start, plan.key.sample_rate, side);
+                *buf = out[from.min(out.len())..(from + n).min(out.len())].to_vec();
+            }
+        }
         let (s, e) = (read.slice_start, read.slice_end);
         let cell_of = |abs: u64| ((abs - plan.start) / plan.cell) as usize;
         let mut peak = self.peak;
@@ -467,6 +578,8 @@ impl CellSet {
 
 fn slice_len(plan: &Plan) -> u64 {
     let base = match plan.method {
+        _ if plan.key.xform.as_ref().is_some_and(|x| x.is_zc()) => XFORM_SLICE_ZC,
+        _ if plan.key.xform.is_some() => XFORM_SLICE,
         Method::Exact => EXACT_SLICE,
         Method::Peaks { .. } => PEAKS_SLICE,
         Method::MinMax | Method::Zc => MINMAX_SLICE,
@@ -474,7 +587,7 @@ fn slice_len(plan: &Plan) -> u64 {
     base.div_ceil(plan.cell).max(1) * plan.cell
 }
 
-/// One slice: the samples it fills, and the samples to read for it
+/// One slice: the samples it fills, and the samples the display needs for it
 /// (`read_start` may be before 0; the part outside the file reads as zeros).
 struct SliceRead {
     slice_start: u64,
@@ -482,11 +595,19 @@ struct SliceRead {
     read_start: i64,
     read_len: usize,
     views: Vec<ChannelView>,
+    /// The longer part `(first, end)` that is read for XForm's stages.
+    for_xform: Option<(u64, u64)>,
 }
 
 fn slice_read(plan: &Plan, s: u64) -> SliceRead {
     let e = (s + slice_len(plan)).min(plan.end);
+    let xform = plan.key.xform.as_ref();
     let (pad, views) = match (&plan.key.kind, plan.method) {
+        // HET's comb spread from left to right is played from the channels
+        // mixed (`streaming_playback::output_views`).
+        (CellKind::LeftRight, _) if xform.is_some_and(|x| x.makes_stereo(plan.key.sample_rate)) => {
+            (0, vec![ChannelView::MonoMix; 2])
+        }
         (CellKind::LeftRight, _) => (0, vec![ChannelView::Channel(0), ChannelView::Channel(1)]),
         (CellKind::Wave { view }, _) => (0, vec![*view]),
         // A whole number of bins, so the read starts on a bin edge.
@@ -498,27 +619,37 @@ fn slice_read(plan: &Plan, s: u64) -> SliceRead {
             (FILTER_PAD, vec![*view])
         }
     };
+    let total = plan.key.total;
     SliceRead {
         slice_start: s,
         slice_end: e,
         read_start: s as i64 - pad as i64,
         read_len: (e - s + 2 * pad) as usize,
         views,
+        for_xform: xform.map(|x| x.read_range(s.saturating_sub(pad), (e + pad).min(total), total)),
     }
 }
 
 impl SliceRead {
-    /// The part of the read inside the file.
+    /// The first sample and the number of samples to read from the file.
     fn file_span(&self, total: u64) -> (u64, usize) {
+        match self.for_xform {
+            Some((a, b)) => (a, (b - a) as usize),
+            None => self.display_span(total),
+        }
+    }
+
+    /// The part of what the display needs that is inside the file.
+    fn display_span(&self, total: u64) -> (u64, usize) {
         let a = self.read_start.max(0) as u64;
         let b = ((self.read_start + self.read_len as i64).max(0) as u64).min(total);
         (a, b.saturating_sub(a) as usize)
     }
 }
 
-/// `buf` (read from `file_span`) placed in a zero buffer of `read_len`.
+/// `buf` (the samples of `display_span`) placed in a zero buffer of `read_len`.
 fn padded(buf: &[f32], read: &SliceRead, total: u64) -> Vec<f32> {
-    let (a, _) = read.file_span(total);
+    let (a, _) = read.display_span(total);
     let mut out = vec![0.0f32; read.read_len];
     let off = (a as i64 - read.read_start) as usize;
     let n = buf.len().min(read.read_len - off);
@@ -532,8 +663,112 @@ struct CellsState {
     done: Option<CellSet>,
     /// The set being filled, if any.
     pending: Option<CellSet>,
+    /// The set of the settings before, drawn until the new ones are ready.
+    before: Option<CellSet>,
+    /// When `pending` was begun, in ms.
+    since: f64,
     /// Bumped to stop the running task.
     gen: u64,
+    /// Bumped by the running task as cells are filled: of the waveform that
+    /// asked for them last.
+    tick: Option<RwSignal<u32>>,
+}
+
+impl CellsState {
+    /// Makes `key` the wave on screen once its cells have samples `a0..a1`,
+    /// or [`SWAP_MS`] after they were begun, a part of them.
+    fn swap_when_ready(&mut self, key: &CellKey, a0: u64, a1: u64, now: f64) {
+        // Changed back before the other wave was ready.
+        if let Some(b) = self
+            .before
+            .take_if(|b| b.plan.key == *key && b.is_complete())
+        {
+            self.done = Some(b);
+        }
+        let part = now - self.since >= SWAP_MS;
+        let ready = [&self.pending, &self.done]
+            .into_iter()
+            .flatten()
+            .any(|s| s.plan.key == *key && s.has(a0, a1, part));
+        if ready {
+            self.before = None;
+            self.done.take_if(|d| d.plan.key != *key);
+        }
+    }
+
+    /// The set of other settings that is drawn in place of `key`'s.
+    fn stand_in(&self, key: &CellKey) -> Option<&CellSet> {
+        [&self.done, &self.before]
+            .into_iter()
+            .flatten()
+            .find(|s| s.plan.key != *key && s.plan.key.akin(key))
+    }
+
+    /// Whether `key` is to wait for the running task: while a setting is
+    /// dragged, the wave of a moment ago gets a little time to be finished and
+    /// shown, else none ever would be.
+    fn lets_finish(&self, key: &CellKey, a0: u64, a1: u64, now: f64) -> bool {
+        self.pending.as_ref().is_some_and(|p| {
+            let p = &p.plan;
+            p.key != *key
+                && p.key.akin(key)
+                && p.start <= a0
+                && p.end >= a1.min(key.total)
+                && now - self.since < SWAP_MS
+        })
+    }
+
+    /// Replaces the running task's set with `set`, which gets the cells that
+    /// are there already. The wave of other settings that is on screen is
+    /// kept.
+    fn begin(&mut self, mut set: CellSet, now: f64) {
+        for old in [&self.done, &self.pending, &self.before] {
+            if let Some(old) = old {
+                set.take_from(old);
+            }
+        }
+        let key = &set.plan.key;
+        let same = self.pending.as_ref().is_some_and(|p| p.plan.key == *key);
+        if let Some(p) = self.pending.take_if(|_| !same) {
+            // A part of a wave that has been on screen.
+            if now - self.since >= SWAP_MS && self.stand_in(&p.plan.key).is_none() {
+                self.before = Some(p);
+            }
+        }
+        if let Some(d) = self.done.take_if(|d| d.plan.key != *key) {
+            self.before = Some(d);
+        }
+        self.before
+            .take_if(|b| b.plan.key == *key || !b.plan.key.akin(key));
+        if !same {
+            self.since = now;
+        }
+        self.gen += 1;
+        self.pending = Some(set);
+        self.settle();
+    }
+
+    /// Moves the set being filled to `done` when it is.
+    fn settle(&mut self) {
+        if let Some(set) = self.pending.take_if(|p| p.is_complete()) {
+            self.done = Some(set);
+        }
+    }
+
+    /// Ends the running task.
+    fn stop(&mut self) {
+        if self.pending.take().is_some() {
+            self.gen += 1;
+        }
+    }
+
+    /// Drops all cells.
+    fn clear(&mut self) {
+        *self = CellsState {
+            gen: self.gen + 1,
+            ..CellsState::default()
+        };
+    }
 }
 
 /// Whose cells are used: the picture on screen's, or a video export's. Each
@@ -593,10 +828,13 @@ pub fn request(
     tick: RwSignal<u32>,
 ) {
     let want = make_plan(key, vis_start, vis_end, spp);
+    let now = js_sys::Date::now();
     // The task below runs later, when `Owner::now` can be another one.
     let owner = Owner::now();
     let start_job = owner.with(|c| {
         let mut st = c.borrow_mut();
+        st.tick = Some(tick);
+        st.swap_when_ready(key, vis_start, vis_end, now);
         let pending_ok = st
             .pending
             .as_ref()
@@ -609,17 +847,14 @@ pub fn request(
             .as_ref()
             .is_some_and(|d| d.suits(&want, vis_start, vis_end, spp));
         if done_ok {
-            if st.pending.is_some() {
-                // The running task is for a view that is gone.
-                st.gen += 1;
-                st.pending = None;
-            }
+            // The running task is for a view that is gone.
+            st.stop();
             return st
                 .done
                 .as_ref()
                 .is_some_and(|d| d.near_edge(vis_start, vis_end));
         }
-        true
+        !st.lets_finish(key, vis_start, vis_end, now)
     });
     if !start_job {
         return;
@@ -627,21 +862,23 @@ pub fn request(
 
     let mut set = CellSet::new(want);
     let range_len = set.plan.end - set.plan.start;
+    let xformed = key.xform.is_some();
     let sync_max = match set.plan.method {
+        _ if xformed => SYNC_MAX_XFORM,
         Method::Exact => SYNC_MAX_EXACT,
         Method::MinMax => SYNC_MAX_MINMAX,
         Method::Peaks { .. } | Method::Zc => 0,
     };
-    if range_len <= sync_max
-        && crate::audio::streaming_source::region_ready(
-            &**source,
-            set.plan.start,
-            range_len as usize,
-        )
-    {
+    let in_memory = |set: &CellSet| {
+        set.slices_left.iter().all(|&s| {
+            let (a, n) = slice_read(&set.plan, s).file_span(key.total);
+            crate::audio::streaming_source::region_ready(&**source, a, n)
+        })
+    };
+    if range_len <= sync_max && in_memory(&set) {
         // Small and in memory: fill it now.
         while let Some(read) = set.take_slice() {
-            let (a, n) = read.file_span(set.plan.key.total);
+            let (a, n) = read.file_span(key.total);
             let data = read
                 .views
                 .iter()
@@ -651,8 +888,8 @@ pub fn request(
         }
         owner.with(|c| {
             let mut st = c.borrow_mut();
-            st.gen += 1;
-            st.pending = None;
+            st.stop();
+            st.before = None;
             st.done = Some(set);
         });
         return;
@@ -660,12 +897,14 @@ pub fn request(
 
     let gen = owner.with(|c| {
         let mut st = c.borrow_mut();
-        st.gen += 1;
-        st.pending = Some(set);
-        st.gen
+        st.begin(set, now);
+        // All of it can have been there already.
+        st.pending.is_some().then_some(st.gen)
     });
+    let Some(gen) = gen else { return };
     let source = source.clone();
     leptos::task::spawn_local(async move {
+        let mut ticked = 0.0;
         loop {
             let next = owner.with(|c| {
                 let mut st = c.borrow_mut();
@@ -676,35 +915,48 @@ pub fn request(
                     .as_mut()
                     .and_then(|p| p.take_slice().map(|r| (r, p.plan.key.total)))
             });
-            let Some((read, total)) = next else { break };
+            let Some((read, total)) = next else { return };
             let (a, n) = read.file_span(total);
             let data =
                 crate::audio::streaming_source::read_views_ready(&*source, &read.views, a, n)
                     .await
                     .views;
-            let live = owner.with(|c| {
+            // The state is not borrowed while the tick is bumped, which can
+            // draw.
+            let tick = owner.with(|c| {
                 let mut st = c.borrow_mut();
                 if st.gen != gen {
-                    return false;
+                    return None;
                 }
                 if let Some(p) = st.pending.as_mut() {
                     p.fill(&read, data);
                 }
-                true
+                st.settle();
+                Some((st.tick, st.pending.is_none()))
             });
-            if !live {
+            let Some((tick, all)) = tick else { return };
+            let now = js_sys::Date::now();
+            if all || !xformed || now - ticked >= XFORM_TICK_MS {
+                ticked = now;
+                let shown =
+                    tick.is_some_and(|t| t.try_update(|n| *n = n.wrapping_add(1)).is_some());
+                if !shown {
+                    // The waveform is gone from the screen, and no other has
+                    // asked for these cells.
+                    owner.with(|c| {
+                        let mut st = c.borrow_mut();
+                        if st.gen == gen && st.tick == tick {
+                            st.clear();
+                        }
+                    });
+                    return;
+                }
+            }
+            if all {
                 return;
             }
-            tick.try_update(|n| *n = n.wrapping_add(1));
             crate::web_util::yield_now().await;
         }
-        owner.with(|c| {
-            let mut st = c.borrow_mut();
-            if st.gen == gen && st.pending.as_ref().is_some_and(|p| p.is_complete()) {
-                st.done = st.pending.take();
-            }
-        });
-        tick.try_update(|n| *n = n.wrapping_add(1));
     });
 }
 
@@ -713,22 +965,61 @@ pub fn clear() {
     Owner::now().with(|c| {
         let mut st = c.borrow_mut();
         if st.done.is_some() || st.pending.is_some() {
-            st.gen += 1;
-            st.done = None;
-            st.pending = None;
+            st.clear();
         }
     });
 }
 
-/// The sets to draw for `key`, newest first.
+/// Ends the running task, for when the view is drawn without cells.
+pub fn stop() {
+    Owner::now().with(|c| c.borrow_mut().stop());
+}
+
+/// How long the first cells of `key` have been worked on, in ms, while there
+/// are none to draw: neither its own nor those of the settings before.
+/// `None` when there are, and when only another part of the wave is in view.
+pub fn waiting(key: &CellKey, vis_start: u64, vis_end: u64) -> Option<f64> {
+    Owner::now().with(|c| {
+        let st = c.borrow();
+        if st.stand_in(key).is_some() || st.done.as_ref().is_some_and(|d| d.plan.key == *key) {
+            return None;
+        }
+        let ms = js_sys::Date::now() - st.since;
+        let p = st.pending.as_ref()?;
+        let ready = p.plan.key == *key && p.has(vis_start, vis_end, ms >= SWAP_MS);
+        (!ready).then_some(ms)
+    })
+}
+
+/// Whether `waiting` has lasted so long that a view that has moved is drawn
+/// without the wave.
+pub fn long_wait(ms: f64) -> bool {
+    ms >= SWAP_MS
+}
+
+/// Slices left to fill, to see whether the work goes on.
+pub fn slices_left() -> usize {
+    Owner::now().with(|c| {
+        let st = c.borrow();
+        st.pending
+            .as_ref()
+            .map_or(0, |p| p.slices_left.len() + p.in_flight)
+    })
+}
+
+/// The sets to draw for `key`, newest first: its own, or while they are not
+/// ready the one of the settings before.
 fn with_sets<R>(key: &CellKey, f: impl FnOnce(&[&CellSet]) -> R) -> R {
     Owner::now().with(|c| {
         let st = c.borrow();
-        let sets: Vec<&CellSet> = [st.pending.as_ref(), st.done.as_ref()]
-            .into_iter()
-            .flatten()
-            .filter(|s| s.plan.key == *key)
-            .collect();
+        let sets: Vec<&CellSet> = match st.stand_in(key) {
+            Some(before) => vec![before],
+            None => [st.pending.as_ref(), st.done.as_ref()]
+                .into_iter()
+                .flatten()
+                .filter(|s| s.plan.key == *key)
+                .collect(),
+        };
         f(&sets)
     })
 }
@@ -755,6 +1046,9 @@ pub struct Columns {
     pub line_mode: bool,
     /// `[band][pixel]`, `None` where no cells are filled.
     pub values: Vec<Vec<Option<(f32, f32)>>>,
+    /// The values are of the settings before, while the wave of the present
+    /// ones is worked out.
+    pub stand_in: bool,
 }
 
 /// The first `bands` bands or channels of `key`'s cells per pixel of `v`.
@@ -774,6 +1068,7 @@ pub fn columns(key: &CellKey, v: &WaveView, bands: usize) -> Columns {
             spans,
             line_mode,
             values,
+            stand_in: sets.first().is_some_and(|s| s.plan.key != *key),
         }
     })
 }
@@ -792,9 +1087,10 @@ pub fn zc_bins(key: &CellKey, first: usize, last: usize) -> Vec<Option<(f64, boo
 }
 
 /// Hatch the pixels with no value as not read, and keep what was drawn for
-/// the test hook, when `v` is a streamed file's.
+/// the test hook, when `v` has a `streamed_file`.
 fn mark_streamed(
     ctx: &CanvasRenderingContext2d,
+    key: &CellKey,
     v: &WaveView,
     sets: &[&CellSet],
     spans: &[(f64, u64, u64)],
@@ -815,6 +1111,7 @@ fn mark_streamed(
                     .collect()
             })
             .collect(),
+        stand_in: sets.first().is_some_and(|s| s.plan.key != *key),
     };
     crate::canvas::wave_streamed::hatch_columns(ctx, &cols, &[0], v);
     crate::canvas::wave_streamed::record(file_id, mode, v, &cols);
@@ -840,8 +1137,8 @@ pub struct WaveView {
     pub selection: Option<(f64, f64)>,
     pub gain_db: f64,
     pub total_duration: f64,
-    /// The file's id when it is streamed: pixels whose samples have not been
-    /// read are then drawn as not read.
+    /// The file's id when it is streamed or drawn after XForm: pixels whose
+    /// samples have not been read or worked out are then drawn as not read.
     pub streamed_file: Option<u64>,
 }
 
@@ -1121,7 +1418,7 @@ pub fn draw_lanes(
                 1.0,
             );
         }
-        mark_streamed(ctx, v, sets, &spans, n, "lanes");
+        mark_streamed(ctx, key, v, sets, &spans, n, "lanes");
         // Labels: every lane when there is room, else every 2nd or 3rd
         // lane counting from the bottom, so labels never overlap.
         let every = (15.0 / lane_h).ceil().max(1.0) as usize;
@@ -1200,7 +1497,7 @@ pub fn draw_left_right(ctx: &CanvasRenderingContext2d, key: &CellKey, v: &WaveVi
             trace(ctx, sets, 0, &spans, false, mid, mid, scale, LEFT_FILL, 1.0);
             outline(ctx, sets, 1, &spans, mid, scale, RIGHT_LINE);
         }
-        mark_streamed(ctx, v, sets, &spans, 2, "left-right");
+        mark_streamed(ctx, key, v, sets, &spans, 2, "left-right");
         if let Some(pct) = pending_percent(sets) {
             if spans
                 .iter()
@@ -1243,6 +1540,7 @@ mod tests {
             total,
             sample_rate,
             kind,
+            xform: None,
         }
     }
 
@@ -1508,5 +1806,245 @@ mod tests {
             (hi - 0.4).abs() < 0.04 && (lo + 0.4).abs() < 0.04,
             "{lo} {hi}"
         );
+    }
+
+    // ── After XForm ──
+
+    use crate::audio::streaming_playback::PlaybackParams;
+    use crate::dsp::pitch_shift::PitchFactor;
+    use crate::state::PlaybackMode;
+
+    const XF_RATE: u32 = 256_000;
+
+    fn xf_params(mode: PlaybackMode) -> PlaybackParams {
+        PlaybackParams {
+            het_freq: 40_000.0,
+            het_cutoff: 15_000.0,
+            zc_factor: 8.0,
+            zc_lowest_bat_hz: crate::dsp::ultrasonic::DEFAULT_LOWEST_BAT_HZ,
+            ..PlaybackParams::preview(mode, 10.0, PitchFactor::down(10.0), None, 0.0)
+        }
+    }
+
+    fn xf(params: PlaybackParams, resample: u32) -> Option<Arc<WaveXform>> {
+        let xform = WaveXform::new(params, resample, XF_RATE);
+        assert!(xform.is_some());
+        xform.map(Arc::new)
+    }
+
+    fn wave_key(xform: Option<Arc<WaveXform>>, total: u64) -> CellKey {
+        let view = ChannelView::MonoMix;
+        key(CellKind::Wave { view }, total, XF_RATE).with_xform(xform)
+    }
+
+    /// Sweeps from 20 to 70 kHz of 20 ms, five a second, over a weak tone.
+    fn calls(n: usize) -> Vec<f32> {
+        let sr = f64::from(XF_RATE);
+        (0..n)
+            .map(|i| {
+                let t = i as f64 / sr;
+                let u = t % 0.2;
+                let tone = 0.02 * (std::f64::consts::TAU * 9_000.0 * t).sin();
+                let call = if u < 0.02 {
+                    let phase = 70_000.0 * u - 0.5 * (50_000.0 / 0.02) * u * u;
+                    0.5 * (std::f64::consts::PI * u / 0.02).sin()
+                        * (std::f64::consts::TAU * phase).sin()
+                } else {
+                    0.0
+                };
+                (tone + call) as f32
+            })
+            .collect()
+    }
+
+    #[test]
+    fn slices_after_xform_are_like_the_whole_file_after_it() {
+        let total = 700_000usize;
+        let samples = calls(total);
+        let pass = || PlaybackParams {
+            filter_enabled: true,
+            filter_freq_low: 30_000.0,
+            filter_freq_high: 50_000.0,
+            filter_db_below: -60.0,
+            filter_db_above: -60.0,
+            ..xf_params(PlaybackMode::Normal)
+        };
+        let floor = crate::dsp::spectral_sub::NoiseFloor {
+            bin_magnitudes: vec![2.0; 8192 / 2 + 1],
+            fft_size: 8192,
+            sample_rate: XF_RATE,
+            analysis_duration_secs: 1.0,
+            frame_count: 60,
+        };
+        let noise = PlaybackParams {
+            noise_reduce_enabled: true,
+            noise_reduce_strength: 1.0,
+            noise_reduce_floor: Some(floor),
+            ..xf_params(PlaybackMode::Normal)
+        };
+        let cases = [
+            ("noise reduction", xf(noise, 0)),
+            ("PASS", xf(pass(), 0)),
+            ("HET", xf(xf_params(PlaybackMode::Heterodyne), 0)),
+            ("PS", xf(xf_params(PlaybackMode::PitchShift), 0)),
+            ("ZC", xf(xf_params(PlaybackMode::ZeroCrossing), 0)),
+            ("resampling", xf(xf_params(PlaybackMode::Normal), 48_000)),
+        ];
+        for (name, xform) in cases {
+            let whole = xform.as_ref().unwrap().apply(&samples, 0, XF_RATE, 0);
+            let peak = whole.iter().fold(0f32, |m, v| m.max(v.abs()));
+            assert!(peak > 0.01, "{name}: silent");
+            let key = wave_key(xform, total as u64);
+            // The middle third: every slice is read from inside the file.
+            let plan = make_plan(&key, 250_000, 450_000, 200.0);
+            assert_eq!(plan.cell, 64, "{name}");
+            let set = fill_all(plan, std::slice::from_ref(&samples));
+            assert!(set.is_complete());
+            let mut worst = 0f32;
+            for (i, &(lo, hi)) in set.bands[0].iter().enumerate() {
+                let a = set.plan.start as usize + i * 64;
+                let b = (a + 64).min(set.plan.end as usize);
+                let (mut wlo, mut whi) = EMPTY;
+                for &v in &whole[a..b] {
+                    wlo = wlo.min(v);
+                    whi = whi.max(v);
+                }
+                worst = worst.max((lo - wlo).abs()).max((hi - whi).abs());
+            }
+            assert!(worst < 0.02 * peak, "{name}: {worst} of {peak}");
+        }
+    }
+
+    #[test]
+    fn plans_after_xform_suit_their_own_view() {
+        let xform = xf(xf_params(PlaybackMode::Heterodyne), 0);
+        let lanes = CellKind::Lanes {
+            edges: crate::dsp::band_lanes::band_lane_edges(f64::from(XF_RATE) / 2.0),
+            view: ChannelView::MonoMix,
+        };
+        let total = 4_000_000_000u64;
+        for kind in [CellKind::LeftRight, lanes] {
+            let key = key(kind, total, XF_RATE).with_xform(xform.clone());
+            for spp in [0.05, 1.0, 3.7, 40.0, 999.0, 20_000.0, 4_000_000.0] {
+                let len = (spp * 1_000.0f64).max(10.0) as u64;
+                let (a, b) = (total / 3, (total / 3 + len).min(total));
+                let plan = make_plan(&key, a, b, spp);
+                let set = CellSet::new(plan.clone());
+                assert!(set.suits(&plan, a, b, spp), "{:?} at {spp}", key.kind);
+                assert!(slice_len(&plan) <= XFORM_CELL_MAX.max(XFORM_SLICE) + plan.cell);
+            }
+        }
+    }
+
+    #[test]
+    fn a_wider_view_takes_the_cells_there_are() {
+        let samples = calls(900_000);
+        let key = wave_key(xf(xf_params(PlaybackMode::Heterodyne), 0), 900_000);
+        let near = fill_all(
+            make_plan(&key, 300_000, 500_000, 100.0),
+            std::slice::from_ref(&samples),
+        );
+        let wide = make_plan(&key, 200_000, 600_000, 400.0);
+        let fresh = fill_all(wide.clone(), std::slice::from_ref(&samples));
+        let mut set = CellSet::new(wide.clone());
+        let all = set.slices_left.len();
+        set.take_from(&near);
+        let left = set.slices_left.len();
+        assert!(left < all && left > 0, "{left} of {all}");
+        while let Some(read) = set.take_slice() {
+            let (a, n) = read.file_span(900_000);
+            set.fill(
+                &read,
+                Some(vec![samples[a as usize..a as usize + n].to_vec()]),
+            );
+        }
+        let peak = fresh.peak;
+        for (got, want) in set.bands[0].iter().zip(&fresh.bands[0]) {
+            assert!((got.0 - want.0).abs() < 0.02 * peak && (got.1 - want.1).abs() < 0.02 * peak);
+        }
+        // Not of another wave.
+        let mut other = CellSet::new(make_plan(&wave_key(None, 900_000), 200_000, 600_000, 400.0));
+        let before = other.slices_left.len();
+        other.take_from(&near);
+        assert_eq!(other.slices_left.len(), before);
+    }
+
+    #[test]
+    fn the_old_wave_stays_until_the_new_one_is_ready() {
+        let samples = calls(900_000);
+        let channels = std::slice::from_ref(&samples);
+        let het = |het_freq| PlaybackParams {
+            het_freq,
+            ..xf_params(PlaybackMode::Heterodyne)
+        };
+        let (old, new) = (
+            wave_key(xf(het(40_000.0), 0), 900_000),
+            wave_key(xf(het(45_000.0), 0), 900_000),
+        );
+        let (a0, a1) = (100_000, 800_000);
+        let plan = |key: &CellKey| make_plan(key, a0, a1, 700.0);
+        let one_slice = |st: &mut CellsState| {
+            let p = st.pending.as_mut().unwrap();
+            let read = p.take_slice().unwrap();
+            let (a, n) = read.file_span(900_000);
+            p.fill(
+                &read,
+                Some(vec![samples[a as usize..a as usize + n].to_vec()]),
+            );
+            st.settle();
+        };
+        let mut st = CellsState {
+            done: Some(fill_all(plan(&old), channels)),
+            ..CellsState::default()
+        };
+        st.begin(CellSet::new(plan(&new)), 1_000.0);
+        one_slice(&mut st);
+        // Part of the new wave is there, but not for long enough.
+        st.swap_when_ready(&new, a0, a1, 1_100.0);
+        assert!(st.stand_in(&new).is_some_and(|s| s.plan.key == old));
+        // A third setting lets the second finish for a moment, not for ever.
+        let third = wave_key(xf(het(50_000.0), 0), 900_000);
+        assert!(st.lets_finish(&third, a0, a1, 1_100.0));
+        assert!(!st.lets_finish(&third, a0, a1, 1_300.0));
+        // After SWAP_MS a part is enough.
+        st.swap_when_ready(&new, a0, a1, 1_000.0 + SWAP_MS);
+        assert!(st.stand_in(&new).is_none());
+        // That part then stays for the third.
+        st.begin(CellSet::new(plan(&third)), 1_400.0);
+        assert!(st.stand_in(&third).is_some_and(|s| s.plan.key == new));
+        // Back to the second, which goes on from its part.
+        let all = CellSet::new(plan(&new)).slices_left.len();
+        st.begin(CellSet::new(plan(&new)), 1_410.0);
+        assert_eq!(st.pending.as_ref().unwrap().slices_left.len(), all - 1);
+        assert!(st.stand_in(&new).is_none());
+        while st.pending.is_some() {
+            one_slice(&mut st);
+        }
+        st.swap_when_ready(&new, a0, a1, 1_411.0);
+        assert!(st.done.as_ref().is_some_and(|s| s.plan.key == new));
+    }
+
+    #[test]
+    fn a_wave_of_another_file_or_mode_never_stands_in() {
+        let samples = calls(200_000);
+        let raw = wave_key(None, 200_000);
+        let st = CellsState {
+            done: Some(fill_all(
+                make_plan(&raw, 0, 200_000, 200.0),
+                std::slice::from_ref(&samples),
+            )),
+            ..CellsState::default()
+        };
+        let het = xf(xf_params(PlaybackMode::Heterodyne), 0);
+        assert!(st.stand_in(&raw.clone().with_xform(het)).is_some());
+        assert!(st
+            .stand_in(&key(CellKind::LeftRight, 200_000, XF_RATE))
+            .is_none());
+        let other_file = CellKey {
+            source_id: 2,
+            ..raw.clone()
+        };
+        assert!(st.stand_in(&other_file).is_none());
+        assert!(st.stand_in(&raw).is_none());
     }
 }

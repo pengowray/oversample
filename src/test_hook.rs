@@ -646,8 +646,10 @@ pub fn install(state: AppState) {
                 None => JsValue::NULL,
             },
         );
-        // The Wave view of a streamed file as last drawn: `{ fileId, mode,
-        // draws, firstTime, secsPerPx, bands }`. `mode` is "wave", "split"
+        // The waveform of a streamed file, or of any file after XForm, as last
+        // drawn in the Wave view or below the spectrogram: `{ fileId, mode,
+        // draws, firstTime, secsPerPx, bands, standIn }`. With `standIn` it is
+        // the wave of the settings before. `mode` is "wave", "split"
         // (below, inside, above the band, then the whole wave), "lanes",
         // "left-right" or "zc"; `bands` holds per band one `[min, max]`
         // (without gain; for "zc" the rate in Hz twice) per pixel column
@@ -663,6 +665,7 @@ pub fn install(state: AppState) {
                     set(&wo, "draws", JsValue::from_f64(draws as f64));
                     set(&wo, "firstTime", JsValue::from_f64(d.first_time));
                     set(&wo, "secsPerPx", JsValue::from_f64(d.secs_per_px));
+                    set(&wo, "standIn", JsValue::from_bool(d.stand_in));
                     let bands = js_sys::Array::new();
                     for band in &d.bands {
                         let arr = js_sys::Array::new();

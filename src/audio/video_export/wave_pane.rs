@@ -7,6 +7,8 @@ use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::is_streaming;
 use crate::canvas::overlays::{draw_time_marker_lines, TimeMarkerStyle};
 use crate::canvas::wave_cells;
+use crate::canvas::wave_streamed::OnCanvas;
+use crate::canvas::wave_xform::{self, WaveXform, XformGain};
 use crate::components::file_wave::{draw_file_wave, BandSplit, FileWave, WHOLE_SPLIT_MAX};
 use crate::components::hfr_switch::hfr_band;
 use crate::components::wave_below;
@@ -15,6 +17,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile, WaveformView};
 use crate::web_util::sleep_ms;
 use leptos::prelude::*;
+use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
@@ -33,8 +36,8 @@ pub fn wanted(state: AppState) -> bool {
 /// The line between the spectrogram and the waveform, px.
 const DIVIDER_H: f64 = 2.0;
 
-/// Longest wait for samples that a frame's waveform needs. The rest is then
-/// drawn as not read.
+/// Longest wait for more of the samples that a frame's waveform needs. The
+/// rest is then drawn as not read.
 const MOST_WAIT_MS: f64 = 20_000.0;
 
 /// How the main view draws the waveform, read when the export starts.
@@ -47,16 +50,26 @@ struct Look {
     auto_gain: bool,
     per_lane: f64,
     band: (f64, f64),
+    xform: Option<Arc<WaveXform>>,
+    xform_gain: XformGain,
 }
 
 impl Look {
-    fn now(state: AppState) -> Self {
+    fn now(state: AppState, file: &LoadedFile) -> Self {
         let view = state.viewmode.waveform_view().get_untracked();
         let auto_gain = state.gain.wave_view_auto().get_untracked();
         let banded = matches!(view, WaveformView::Frequency | WaveformView::Triple);
+        let overlay_lr = state.viewmode.wave_overlay_lr().get_untracked();
+        let left_right =
+            view == WaveformView::Simple && overlay_lr && file.audio.source.channel_count() == 2;
         Self {
             view,
-            overlay_lr: state.viewmode.wave_overlay_lr().get_untracked(),
+            overlay_lr,
+            xform: untrack(|| {
+                let selection = wave_xform::selection_band_now(state);
+                wave_xform::current(state, file.audio.sample_rate, selection, left_right)
+            }),
+            xform_gain: untrack(|| XformGain::current(state)),
             hfr_on: state
                 .viewmode
                 .focus_stack()
@@ -85,11 +98,12 @@ impl Look {
 
     /// One plain wave, which a long file's level pass has when zoomed out.
     fn plain(&self, channels: u32) -> bool {
-        match self.view {
-            WaveformView::Simple => !(self.overlay_lr && channels == 2),
-            WaveformView::Frequency => !self.hfr_on,
-            WaveformView::Triple | WaveformView::Lanes => false,
-        }
+        self.xform.is_none()
+            && match self.view {
+                WaveformView::Simple => !(self.overlay_lr && channels == 2),
+                WaveformView::Frequency => !self.hfr_on,
+                WaveformView::Triple | WaveformView::Lanes => false,
+            }
     }
 }
 
@@ -133,10 +147,12 @@ impl WavePane {
             .get_context("2d")?
             .ok_or_else(|| JsValue::from_str("No canvas context"))?
             .dyn_into()?;
-        let look = Look::now(state);
+        let look = Look::now(state, &file);
         let source = &file.audio.source;
         let len = file.audio.samples.len();
-        let streamed = is_streaming(source.as_ref()) || (look.split() && len > WHOLE_SPLIT_MAX);
+        let streamed = is_streaming(source.as_ref())
+            || look.xform.is_some()
+            || (look.split() && len > WHOLE_SPLIT_MAX);
         let split = (look.split() && !streamed).then(|| {
             split_three_bands_fft(
                 &file.audio.samples_of(look.cv),
@@ -173,10 +189,21 @@ impl WavePane {
     /// Draws the waveform from `scroll` seconds, `zoom` pixels for each
     /// spectrogram column, once the samples it needs have been read.
     pub(super) async fn draw(&self, scroll: f64, zoom: f64) {
-        let started = js_sys::Date::now();
-        let waited = || js_sys::Date::now() - started > MOST_WAIT_MS;
         self.draw_now(scroll, zoom);
-        while !wave_cells::for_export(wave_cells::settled) && !waited() && !self.cancelled() {
+        let mut left = wave_cells::for_export(wave_cells::slices_left);
+        let mut since = js_sys::Date::now();
+        while !wave_cells::for_export(wave_cells::settled) && !self.cancelled() {
+            // Running XForm's stages over a long file can take longer than
+            // MOST_WAIT_MS, so the wait starts again after each slice.
+            let now_left = wave_cells::for_export(wave_cells::slices_left);
+            if now_left != left {
+                left = now_left;
+                since = js_sys::Date::now();
+            }
+            if js_sys::Date::now() - since > MOST_WAIT_MS {
+                self.draw_now(scroll, zoom);
+                break;
+            }
             sleep_ms(2).await;
             if wave_cells::for_export(wave_cells::settled) {
                 self.draw_now(scroll, zoom);
@@ -245,6 +272,9 @@ impl WavePane {
                         band: look.band,
                         split: self.split.as_ref(),
                         streamed: self.streamed,
+                        xform: look.xform.clone(),
+                        xform_gain: look.xform_gain,
+                        on_canvas: OnCanvas::Nothing,
                         live: false,
                         live_pane: false,
                         tick: self.tick,

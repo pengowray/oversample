@@ -63,7 +63,7 @@ test("with nothing open, off controls say why and do nothing", async ({ page }) 
   await expect(threeD(page)).toHaveAttribute("aria-checked", "false");
 });
 
-test("in the Wave view, XForm and 3D say which view they need", async ({ page }) => {
+test("in the Wave and Dots views, 3D and XForm say which view they need", async ({ page }) => {
   await start(page);
   await page
     .locator('input[type="file"][accept*=".wav"]')
@@ -75,12 +75,14 @@ test("in the Wave view, XForm and 3D say which view they need", async ({ page })
   await expect(wave).toHaveClass(/\bselected\b/);
 
   const xform = page.locator('.switch-btn-top[title^="XForm: show the spectrogram"]');
-  await expect(xform).toHaveAttribute("title", /\nXForm works only in a spectrogram view\. Click "Spec"\.$/);
+  await expect(xform).not.toHaveAttribute("aria-disabled", "true");
   await expect(threeD(page)).toHaveAttribute("title", /\n3D works only in the Spectrogram and Resonators views\.$/);
   await expect(page.locator(".view-3d-switch .switch-btn-value")).toHaveAttribute(
     "title",
     "3D settings\n3D works only in the Spectrogram and Resonators views.",
   );
+  await page.locator(".view-radio-group .mode-radio-btn", { hasText: "Dots" }).click();
+  await expect(xform).toHaveAttribute("title", /\nXForm doesn't work in the Dots view\. Click "Spec"\.$/);
   // Play is on with a recording open.
   await expect(page.locator(".play-main-btn")).not.toHaveClass(/\bdisabled\b/);
   await expect(page.locator(".play-main-btn")).toHaveAttribute("title", "Play / Stop");

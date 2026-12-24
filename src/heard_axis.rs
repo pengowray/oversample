@@ -22,7 +22,7 @@
 
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::state::store_fields::*;
-use crate::state::{AppState, PlaybackMode};
+use crate::state::{AppState, MainView, PlaybackMode};
 use leptos::prelude::*;
 
 /// "r,g,b" of labels and notes that give heard values: the green of the
@@ -191,12 +191,9 @@ impl HeardAxis {
             .then(|| format!("heard time = recording {}", self.time_op()))
     }
 
-    /// The sentences in the XForm menu.
-    pub fn blurb(self) -> String {
-        let time = self.time_op();
-        // The limit comes first: it is why the labels are not of the factor
-        // that was set.
-        let limit = self.asked_factor.map_or(String::new(), |asked| {
+    /// Why the labels are not of the factor that was set, when they are not.
+    fn limit_blurb(self) -> String {
+        self.asked_factor.map_or(String::new(), |asked| {
             let (limit, factor) = if self.time_scale > 1.0 {
                 ("time expansion", self.time_scale)
             } else {
@@ -207,7 +204,23 @@ impl HeardAxis {
                 number(factor),
                 number(asked)
             )
-        });
+        })
+    }
+
+    /// The sentences in the XForm menu for the Wave view, which has no
+    /// frequency axis.
+    pub fn time_blurb(self) -> String {
+        format!(
+            "{}The time axis shows heard time: recording {}.",
+            self.limit_blurb(),
+            self.time_op()
+        )
+    }
+
+    /// The sentences in the XForm menu.
+    pub fn blurb(self) -> String {
+        let time = self.time_op();
+        let limit = self.limit_blurb();
         match self.picture {
             _ if !self.scales_time() => format!(
                 "The frequency axis shows heard kHz: {}.",
@@ -355,8 +368,8 @@ fn heard_axis_inner(state: &AppState, tracked: bool) -> Option<HeardAxis> {
         Track::No
     };
     let axis = mode_axis(state, track).filter(|_| transform)?;
-    // XForm does nothing on the Wave and ZC views, which share the time
-    // strip, or on the live waterfall.
+    // XForm does nothing on the Dots view or on the live waterfall, and the
+    // Wave view has only a time axis (`heard_time_axis`).
     let live = state.live_view_shown();
     (view.is_spectrogram() && !live).then_some(axis)
 }
@@ -365,6 +378,17 @@ fn heard_axis_inner(state: &AppState, tracked: bool) -> Option<HeardAxis> {
 /// they give the recording's own. Subscribes the calling Effect or Memo.
 pub fn heard_axis(state: &AppState) -> Option<HeardAxis> {
     heard_axis_inner(state, true)
+}
+
+/// [`heard_axis`] for the time strip, which the Wave view has too.
+pub fn heard_time_axis(state: &AppState) -> Option<HeardAxis> {
+    if state.viewmode.main_view().get() != MainView::Waveform {
+        return heard_axis(state);
+    }
+    let shown = state.display.transform().get()
+        && crate::off::xform(*state).is_none()
+        && !state.live_view_shown_tracked();
+    mode_axis(state, Track::SettingsAndFiles).filter(|axis| shown && axis.scales_time())
 }
 
 /// [`heard_axis`] without subscribing.

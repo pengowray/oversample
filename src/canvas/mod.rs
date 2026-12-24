@@ -22,4 +22,5 @@ pub mod time_markers;
 pub mod voice_marks;
 pub mod wave_cells;
 pub mod wave_streamed;
+pub mod wave_xform;
 pub mod waveform_renderer;

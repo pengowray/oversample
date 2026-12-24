@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { execFileSync } from "child_process";
 import fs from "fs";
+import { setRows, xformSwitch } from "./xform_util";
 import { LEFT, readingOf, RIGHT, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
 
 /**
@@ -322,6 +323,42 @@ test("the waveform is under the spectrogram, with its bursts at their times", as
   const [a, b] = [new Picture(scrolling, 1), new Picture(scrolling, 1.4)];
   b.save("video-wave-scroll");
   expect(a.diff(b, pane)).toBeGreaterThan(1);
+  expect(errors).toEqual([]);
+});
+
+test("the waveform in a video is after XForm's stages", async ({ page }) => {
+  test.setTimeout(300_000);
+  // PASS takes out the 5 kHz of the even seconds.
+  const tones = wav(4, RATE, (t) => 0.5 * Math.sin(2 * Math.PI * (Math.floor(t) % 2 ? 40_000 : 5_000) * t));
+  const errors = await open(page, "tones.wav", tones);
+  await toggleWave(page);
+  await openMp4Options(page);
+  const share = await page.evaluate(() => {
+    const wave = document.querySelector(".wave-below-stage")!.getBoundingClientRect().height;
+    const spec = document.querySelector(".main-view .chart-stage")!.getBoundingClientRect().height;
+    return wave / (wave + spec);
+  });
+  const paneH = Math.round(H * share);
+  const column = (t: number): Rect => ({
+    x: Math.round((t / 4) * W) - 3,
+    y: H - paneH + Math.round(paneH * 0.12),
+    w: 8,
+    h: Math.round(paneH * 0.6),
+  });
+  const raw = new Picture(await exportMp4(page), 0.1);
+  expect(raw.lit(column(2.5))).toBeGreaterThan(0.7 * raw.lit(column(3.5)));
+  await page
+    .locator(".switch-btn", { has: page.locator(".switch-btn-name", { hasText: /^PASS$/ }) })
+    .locator(".switch-btn-value")
+    .click();
+  await page.locator(".layer-panel button", { hasText: /^ON$/ }).first().click();
+  await page.keyboard.press("Escape");
+  await xformSwitch(page).click();
+  await setRows(page, { "Playback mode": "Off", Gain: "Off", Resampling: "Off" });
+  const after = new Picture(await exportMp4(page), 0.1);
+  after.save("video-wave-xform");
+  expect(after.lit(column(2.5))).toBeLessThan(0.2 * after.lit(column(3.5)));
+  expect(after.lit(column(3.5))).toBeGreaterThan(0.7 * raw.lit(column(3.5)));
   expect(errors).toEqual([]);
 });
 

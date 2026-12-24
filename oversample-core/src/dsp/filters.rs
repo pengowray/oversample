@@ -633,32 +633,40 @@ pub fn lowpass_filter(samples: &[f32], cutoff_hz: f64, sample_rate: u32) -> Vec<
 
 /// Decimate (downsample) audio from `source_rate` to `target_rate`.
 ///
-/// Applies an 8th-order Butterworth anti-aliasing low-pass, then takes every
-/// M-th sample where M = source_rate / target_rate.
+/// Applies [`decimation_lowpass`], then takes every M-th sample where
+/// M = source_rate / target_rate.
 ///
 /// Returns the original samples unchanged if `target_rate >= source_rate`.
 /// Rounds to the nearest integer decimation factor.
 pub fn decimate(samples: &[f32], source_rate: u32, target_rate: u32) -> Vec<f32> {
-    if target_rate >= source_rate || target_rate == 0 || samples.is_empty() {
-        return samples.to_vec();
+    let mut filtered = samples.to_vec();
+    let m = decimation_lowpass(&mut filtered, source_rate, target_rate);
+    if m <= 1 {
+        return filtered;
     }
+    // Take every M-th sample
+    filtered.iter().step_by(m).copied().collect()
+}
 
+/// The low-pass that [`decimate`] runs before it drops samples, in place and
+/// still at `source_rate`. Returns M, the number of samples of which one is
+/// kept: 1, with `samples` unchanged, when nothing is to be dropped.
+pub fn decimation_lowpass(samples: &mut [f32], source_rate: u32, target_rate: u32) -> usize {
+    if target_rate >= source_rate || target_rate == 0 {
+        return 1;
+    }
     let factor = source_rate as f64 / target_rate as f64;
     let m = factor.round() as usize;
     if m <= 1 {
-        return samples.to_vec();
+        return 1;
     }
 
     // Anti-aliasing: 8th-order Butterworth low-pass at 45% of the rate the
     // output actually gets (source / m, which can be below target_rate), so
     // little above its Nyquist folds back and the band below stays flat.
     let out_rate = source_rate as f64 / m as f64;
-    let mut filtered = samples.to_vec();
-    Butterworth::lowpass(8, source_rate as f32, (0.45 * out_rate) as f32)
-        .process_in_place(&mut filtered);
-
-    // Take every M-th sample
-    filtered.iter().step_by(m).copied().collect()
+    Butterworth::lowpass(8, source_rate as f32, (0.45 * out_rate) as f32).process_in_place(samples);
+    m
 }
 
 /// Compute the effective sample rate after decimation (integer-ratio rounded).

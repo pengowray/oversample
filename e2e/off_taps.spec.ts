@@ -112,7 +112,9 @@ test("with a recording open, Ch, 3D, XForm and the Play menu say what they need"
   await page.locator(".view-radio-group .mode-radio-btn", { hasText: "Wave" }).tap();
   await saysWhy(page, page.locator(".view-3d-switch .switch-btn-top"), "3D works only in the Spectrogram and Resonators views.");
   const xform = page.locator('.switch-btn-top[title^="XForm: show the spectrogram"]');
-  await saysWhy(page, xform, 'XForm works only in a spectrogram view. Tap "Spec".');
+  await expect(xform).not.toHaveAttribute("aria-disabled", "true");
+  await page.locator(".view-radio-group .mode-radio-btn", { hasText: "Dots" }).tap();
+  await saysWhy(page, xform, 'XForm doesn\'t work in the Dots view. Tap "Spec".');
 });
 
 test("Record says why it is off, and Listen stops with the mic set to None", async ({ page }) => {
