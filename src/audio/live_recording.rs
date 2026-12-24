@@ -855,6 +855,7 @@ pub(crate) fn convert_listen_to_recording(state: &AppState, _sample_rate: u32) -
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(file_index) {
             f.is_live_listen = false;
+            f.unsaved = true;
             f.audio.metadata.format = AudioFormat::Rec;
             f.audio.metadata.bits_per_sample = state.mic.bits_per_sample().get_untracked();
             f.audio.metadata.is_float = state.mic.is_float().get_untracked();
