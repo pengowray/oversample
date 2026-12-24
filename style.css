@@ -2878,10 +2878,18 @@ details.da-row > summary:focus-visible {
     word-break: break-all;
     padding-top: 1px;
 }
-/* Fahrenheit conversion next to the primary °C value — dimmer so the
-   primary unit reads first. */
-.metadata-temp-f {
+/* Fahrenheit beside the °C value, or "(not a recording)" after "Synthetic sound":
+   grey, so that the value is read first. */
+.metadata-aside {
     color: #888;
+}
+/* Settings of a synthetic sound: some KB of JSON on one line. */
+.metadata-json-text {
+    max-height: 160px;
+    overflow: auto;
+    font-family: monospace;
+    font-size: 11px;
+    word-break: break-all;
 }
 
 /* Copy button in spacious rows: sits inline next to the key, fades in
@@ -4007,6 +4015,38 @@ a.open-link-btn {
     width: 100%;
     height: 100%;
     display: block;
+}
+
+/* The Chromagram's note at the pointer: a light band over its row, with its
+   name beside the pointer. */
+.chroma-note {
+    position: absolute;
+    left: 0;
+    right: 0;
+    background: rgba(255, 255, 255, 0.12);
+    pointer-events: none;
+}
+
+.chroma-note > span {
+    position: absolute;
+    top: 50%;
+    transform: translate(16px, -50%);
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(0, 0, 0, 0.8);
+    color: #eee;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.chroma-note > span.left-of-pointer {
+    transform: translate(calc(-100% - 16px), -50%);
+}
+
+/* The sliders start under each other. */
+.chroma-controls .dsp-slider-label {
+    flex: 0 0 68px;
 }
 
 /* The 3D spectrogram (src/view_3d.rs) covers the spectrogram's own canvas,
@@ -8419,7 +8459,8 @@ button.toolbar-settings-btn {
     display: none;
 }
 @media (max-width: 480px) {
-    button.toolbar-settings-btn {
+    button.toolbar-settings-btn,
+    .toolbar-badge-row button.toolbar-export-btn {
         display: none;
     }
     button.toolbar-overflow-item.toolbar-overflow-phone-only {
@@ -10409,10 +10450,11 @@ button.find-fav-toggle:hover {
 
 /* Recordings: one grid row per recording, recordist and licence on a second
    line. Numbers are right-aligned with tabular figures so a column can be
-   scanned. */
+   scanned. The first column is the type of the file, or a piano for a synthesizer's
+   sound, so that a synthetic sound is seen to be one before it is played. */
 .find-rec-head, .find-rec-row {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+    grid-template-columns: 34px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
     gap: 2px 8px;
     padding: 5px 16px;
     font-size: 12px;
@@ -10420,19 +10462,21 @@ button.find-fav-toggle:hover {
 }
 
 .find-rec-head.with-species, .find-rec-row.with-species {
-    grid-template-columns: minmax(0, 0.6fr) minmax(0, 1.4fr) 84px 52px 72px 64px 84px 92px;
+    grid-template-columns: 34px minmax(0, 0.6fr) minmax(0, 1.4fr) 84px 52px 72px 64px 84px 92px;
 }
 
-/* Desktop, with a distance (a point chosen in Where): Distance is a column of its
-   own, right-aligned like the other numbers, before Place. The cell and heading
-   that hold the two on a phone give their children to the grid. */
-@media (min-width: 761px) {
+/* A table, in a pane wide enough for its columns. In a narrower pane, as on a phone, the
+   place has a line of its own ("A narrow pane" below).
+   With a distance (a point chosen in Where), Distance is a column of its own,
+   right-aligned like the other numbers, before Place. The cell and heading that hold
+   the two in a narrow pane give their children to the grid. */
+@container find-detail (min-width: 621px) {
     .find-rec-head.with-dist, .find-rec-row.with-dist {
-        grid-template-columns: 60px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+        grid-template-columns: 34px 60px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
     }
 
     .find-rec-head.with-species.with-dist, .find-rec-row.with-species.with-dist {
-        grid-template-columns: minmax(0, 0.8fr) 60px minmax(0, 1.2fr) 84px 52px 72px 64px 84px 92px;
+        grid-template-columns: 34px minmax(0, 0.8fr) 60px minmax(0, 1.2fr) 84px 52px 72px 64px 84px 92px;
     }
 
     .find-rec-head.with-dist .find-head-place,
@@ -10459,8 +10503,13 @@ button.find-fav-toggle:hover {
        the first line of its row, beside preview and Load. The table has no
        Species column, since Xeno-canto's soundscapes have no name. */
     .find-rec-row.named .find-rec-species {
-        grid-column: 1 / -2;
+        grid-column: 2 / -2;
         font-weight: 600;
+    }
+
+    .find-rec-row.named .find-rec-place-cell,
+    .find-rec-row.named .find-rec-dist {
+        grid-column: 2;
     }
 
     .find-rec-row.named .find-rec-actions {
@@ -10475,11 +10524,11 @@ button.find-fav-toggle:hover {
        of running into the next column. */
     @container find-detail (max-width: 820px) {
         .find-rec-head.with-species {
-            grid-template-columns: minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+            grid-template-columns: 34px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
         }
 
         .find-rec-head.with-species.with-dist {
-            grid-template-columns: 60px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+            grid-template-columns: 34px 60px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
         }
 
         .find-rec-head .find-head-species {
@@ -10487,16 +10536,21 @@ button.find-fav-toggle:hover {
         }
 
         .find-rec-row.with-species {
-            grid-template-columns: minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+            grid-template-columns: 34px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
         }
 
         .find-rec-row.with-species.with-dist {
-            grid-template-columns: 60px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
+            grid-template-columns: 34px 60px minmax(0, 1fr) 84px 52px 72px 64px 84px 92px;
         }
 
         .find-rec-row.with-species .find-rec-species {
-            grid-column: 1 / -2;
+            grid-column: 2 / -2;
             font-weight: 600;
+        }
+
+        .find-rec-row.with-species .find-rec-place-cell,
+        .find-rec-row.with-species .find-rec-dist {
+            grid-column: 2;
         }
 
         .find-rec-row.with-species .find-rec-actions {
@@ -10505,18 +10559,25 @@ button.find-fav-toggle:hover {
         }
     }
 
-    /* A narrower pane (the window at 1024 px): the data columns are as narrow as
+    /* A narrower pane (the window at 1024 to 1120 px): the data columns are as narrow as
        their values allow, and a heading wider than its column ("Sample rate")
-       takes two lines, so the place keeps about 100 px beside a distance. */
-    @container find-detail (max-width: 700px) {
+       takes two lines. A distance is in front of the place, not in its own column. */
+    @container find-detail (max-width: 740px) {
         .find-rec-head, .find-rec-row,
-        .find-rec-head.with-species, .find-rec-row.with-species {
-            grid-template-columns: minmax(0, 1fr) 74px 48px 60px 56px 72px 88px;
-        }
-
+        .find-rec-head.with-species, .find-rec-row.with-species,
         .find-rec-head.with-dist, .find-rec-row.with-dist,
         .find-rec-head.with-species.with-dist, .find-rec-row.with-species.with-dist {
-            grid-template-columns: 60px minmax(0, 1fr) 74px 48px 60px 56px 72px 88px;
+            grid-template-columns: 34px minmax(0, 1fr) 74px 48px 60px 56px 72px 88px;
+        }
+
+        .find-rec-head.with-dist .find-head-place,
+        .find-rec-row.with-dist .find-rec-place-cell {
+            display: flex;
+            gap: 6px;
+        }
+
+        .find-rec-place-cell > .find-rec-dist:empty {
+            display: none;
         }
 
         .find-rec-head .find-sort {
@@ -10544,6 +10605,22 @@ button.find-fav-toggle:hover {
 
 .find-rec-row:hover {
     background: #26263e;
+}
+
+/* Beside the first line of the row, whatever that line has. */
+.find-rec-type {
+    grid-column: 1;
+    grid-row: 1;
+    color: #a0a0a0;
+    font-size: 11px;
+    white-space: nowrap;
+}
+
+.find-rec-type .icon {
+    display: block;
+    width: 18px;
+    height: 18px;
+    color: #a9a9d6;
 }
 
 /* Distance (the sort order when Near is set) comes first; the place text is
@@ -10586,7 +10663,7 @@ button.find-fav-toggle:hover {
 }
 
 .find-rec-detail {
-    grid-column: 1 / -1;
+    grid-column: 2 / -1;
     color: #999;
     font-size: 11px;
     display: flex;
@@ -11335,11 +11412,13 @@ button.find-fav-toggle:hover {
         width: auto;
         max-width: 100%;
     }
+}
 
-    /* Phone: place takes the first line; date, length, rate, quality and
-       source share the second; preview and Load stay at the right of the
-       first line.
-       The heading row keeps only its sort buttons, after "Sort by". */
+/* A narrow pane (a phone, or a window under about 1000 px): the species or the place takes
+   the first line of a row, with preview and Load at its right end. The date, length, rate,
+   quality and source follow on the next line, and go on to another when they are too long.
+   The heading row has only its sort buttons, after "Sort by". */
+@container find-detail (max-width: 620px) {
     .find-rec-head {
         display: none;
     }
@@ -11359,50 +11438,66 @@ button.find-fav-toggle:hover {
         display: inline;
     }
 
-    /* Six columns: four for date, length, rate and quality, a 1fr column
-       for the source, and one for preview and Load. The species and place
-       lines span the 1fr column too, so a long place name wraps instead of
-       widening the four data columns (which spread one row's data line
-       apart from the others'). */
-    .find-rec-row, .find-rec-row.with-species {
-        grid-template-columns: repeat(4, auto) minmax(0, 1fr) auto;
-        justify-content: start;
+    .find-rec-row {
+        position: relative;
+        display: flex;
+        flex-wrap: wrap;
+        padding-left: 58px;
+    }
+
+    .find-rec-type {
+        position: absolute;
+        left: 16px;
+        top: 5px;
+        line-height: 24px;
+    }
+
+    .find-rec-type .icon {
+        margin: 3px 0;
+    }
+
+    .find-rec-row > * {
+        order: 3;
+    }
+
+    /* The first line: the species, or else the place, and the buttons. */
+    .find-rec-row > :is(.find-rec-species, .find-rec-place-cell) {
+        order: 0;
+        flex: 1 1 0;
+        min-width: 0;
     }
 
     .find-rec-row .find-rec-species {
-        grid-column: 1 / -2;
         font-weight: 600;
     }
 
-    .find-rec-row .find-rec-place-cell {
-        grid-column: 1 / -2;
-    }
-
-    /* The data line starts on a line of its own, under the place, also when
-       the species takes the first line. */
-    .find-rec-row .find-rec-date {
-        grid-column: 1;
-    }
-
     .find-rec-row .find-rec-actions {
-        grid-column: -2 / -1;
-        grid-row: 1;
+        order: 1;
     }
 
-    /* The source runs on under the preview and Load buttons (which sit on the
-       first line), and is cut, with the full name in its tooltip, only when the
-       data line is still too long for the screen. */
-    .find-rec-row .find-rec-source {
-        grid-column: 5 / -1;
-        justify-self: start;
-        min-width: 0;
-        max-width: 100%;
-        overflow: hidden;
-        text-overflow: ellipsis;
+    /* The end of the first line. */
+    .find-rec-row::before {
+        content: "";
+        order: 2;
+        flex-basis: 100%;
+    }
+
+    .find-rec-row > .find-rec-species ~ .find-rec-place-cell {
+        order: 3;
+        flex-basis: 100%;
+    }
+
+    .find-rec-row .find-rec-detail {
+        order: 4;
+        flex-basis: 100%;
     }
 
     .find-rec-row .find-rec-num {
         text-align: left;
+    }
+
+    .find-rec-place-cell > .find-rec-dist:empty {
+        display: none;
     }
 }
 

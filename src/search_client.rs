@@ -370,6 +370,10 @@ pub struct RecordingItem {
     /// False from servers before 2026-12-04.
     #[serde(default)]
     pub voice: bool,
+    /// The type of the audio file, "wav" or "mp3". None when the server does not know, and
+    /// from servers before 2026-12-26: read it with [`Self::file_type_text`].
+    #[serde(default)]
+    pub file_type: Option<String>,
     #[serde(default)]
     pub page_url: String,
     #[serde(default)]
@@ -391,6 +395,19 @@ impl RecordingItem {
     /// Whether the entry is a synthesizer's sound, not a recording.
     pub fn is_synth(&self) -> bool {
         self.audio_via == AUDIO_VIA_SYNTH
+    }
+
+    /// "WAV": the server's type, or else the end of the audio's address. None when neither
+    /// says, as for Xeno-canto's addresses.
+    pub fn file_type_text(&self) -> Option<String> {
+        const TYPES: [&str; 8] = ["wav", "mp3", "m4a", "ogg", "flac", "aac", "amr", "webm"];
+        let from_address = || {
+            let path = self.audio_url.split(['?', '#']).next()?;
+            let end = path.rsplit_once('.')?.1.to_ascii_lowercase();
+            TYPES.contains(&end.as_str()).then_some(end)
+        };
+        let known = self.file_type.clone().filter(|t| !t.is_empty());
+        known.or_else(from_address).map(|t| t.to_uppercase())
     }
 
     /// "Myotis daubentonii", or the genus alone.

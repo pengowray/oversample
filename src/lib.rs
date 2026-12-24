@@ -67,6 +67,7 @@ pub mod source_site;
 pub mod species_check;
 pub mod state;
 pub mod tauri_bridge;
+pub mod synth_file;
 pub mod synth_render;
 pub mod te_correction;
 pub mod test_hook;

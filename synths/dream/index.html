@@ -31,7 +31,7 @@ canvas{display:block;width:100%;background:#000;border-radius:6px}
 .knob{font-size:12px;color:var(--focus);margin-left:7px;white-space:nowrap}.asking .row{cursor:pointer;outline:1px dashed var(--focus);outline-offset:3px;border-radius:2px}.asking .row *{pointer-events:none}
 #play{background:var(--ink);color:#111;font-weight:600;width:88px}#play:hover{background:#fff}
 label.tick{display:inline-flex;gap:7px;align-items:center;cursor:pointer;min-height:28px}input[type=checkbox]{width:17px;height:17px;margin:0;accent-color:var(--focus)}
-.starts{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:3px 8px;margin-top:16px}.starts label{display:block;font-size:14px;color:var(--soft);margin-bottom:3px}.starts>label,#sure{grid-column:1/-1}.starts>label{margin:0}#startpick{grid-column:1/3}#blendrow{grid-column:2/-1;margin:0 0 0 12px}#blendrow input{height:36px;margin-top:3px}#unblend{position:absolute;right:26px;top:4px;min-height:28px;width:28px;padding:0;background:none;color:var(--soft);font-size:18px;line-height:1}#unblend:hover{color:var(--ink)}#unblend[hidden]{display:none}#with{padding-right:56px}#blendrow.off{color:#8a8a8a}#blendrow.off output{visibility:hidden}
+.starts{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:3px 8px;margin-top:16px}.starts label{display:block;font-size:14px;color:var(--soft);margin-bottom:3px}.from,#sure{grid-column:1/-1}.from{display:flex;align-items:center;gap:0 14px;height:24px}.from label{margin:0 auto 0 0;flex:none}.from button{min-height:28px;padding:0 4px;background:none;color:var(--focus);font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.from button:hover{text-decoration:underline}#reset{flex:none}#startpick{grid-column:1/3}#blendrow{grid-column:2/-1;margin:0 0 0 12px}#blendrow input{height:36px;margin-top:3px}#unblend{position:absolute;right:26px;top:4px;min-height:28px;width:28px;padding:0;background:none;color:var(--soft);font-size:18px;line-height:1}#unblend:hover{color:var(--ink)}#unblend[hidden]{display:none}#with{padding-right:56px}#blendrow.off{color:#8a8a8a}#blendrow.off output{visibility:hidden}
 .pick{position:relative}.pick::after{content:"";position:absolute;right:11px;top:15px;border:5px solid transparent;border-top-color:var(--soft);border-bottom:0;pointer-events:none}
 input[type=text]{display:block;width:100%;font:inherit;color:var(--ink);background:var(--button);border:0;border-radius:6px;padding:7px 28px 7px 12px;min-height:36px;text-overflow:ellipsis}input[type=text]:hover{background:var(--over)}input::placeholder{color:var(--soft);opacity:1}
 /* Above the piano keys, also when .sound is sticky. */.sound:has(#list:not([hidden])){z-index:5}#list{position:absolute;z-index:5;left:0;right:0;background:var(--popup);border:1px solid var(--edge);border-radius:8px;box-shadow:0 8px 30px #000a;padding:8px 0 0;overflow:hidden}
@@ -89,7 +89,7 @@ h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;colo
 <div class="bar"><button id="play">Play</button><label class="tick"><input type="checkbox" id="repeat" checked>Loop</label><button id="back" aria-disabled="true">Undo</button><button id="keys" aria-pressed="false" >Piano</button><button id="save" aria-label="Save WAV" hidden><span class="wide">Save </span>WAV</button></div>
 </div>
 <div class="starts">
-<label for="start">Start from</label>
+<div class="from"><label for="start">Start from</label><button id="reset" title="Remove all changes and the blend from this song" hidden>Reset song</button><button id="first" hidden></button></div>
 <div class="pick" id="startpick"><input type="text" id="start" role="combobox" aria-expanded="false" aria-controls="rows" aria-autocomplete="list" autocomplete="off" spellcheck="false"></div>
 <button id="dice">Random</button>
 <div id="sure"></div>
@@ -125,10 +125,10 @@ h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;colo
 </div>
 <div id="piano" aria-hidden="true"></div>
 </section>
-<script src="synth.js?v=7d331fa9"></script>
+<script src="synth.js?v=3a5c3b88"></script>
 <script src="noise.js?v=99b4610a"></script>
-<script src="render.js?v=a8bd20f8"></script>
-<script src="save.js?v=26c32dc3"></script>
+<script src="render.js?v=7509b279"></script>
+<script src="save.js?v=37d062aa"></script>
 <script src="keys.js?v=17b3cb81"></script>
 <script src="songs.js?v=2aaf43c3"></script>
 <script>
@@ -185,16 +185,16 @@ function guess(z,known=[]){
 }
 
 // ---- state
-// name: what the song started from; chosen: its row in the list, or null if the
-// song was changed or blended (no scores then); origin: what a changed song was
+// name: what the song started from; row: its row in the list, or null if it has none;
+// chosen: the same row, or null if the song was changed or blended (no scores then); origin: what a changed song was
 // before the change; mixed: a blend, {base: the state before it, other: the row
 // of the other song, f: its share}; root: the settings whose pitches the piano
 // keys are tuned to. Sliders of the synthesizer leave them as they are, so a new
 // pitch is heard on the keys.
-let z=null,at=null,measured=true,known=[],want=null,name='',chosen=null,origin=null,mixed=null,root=null,wave=null,tail=null,past=[],options=[],round=0;
+let z=null,at=null,measured=true,known=[],want=null,name='',row=null,chosen=null,origin=null,mixed=null,root=null,wave=null,tail=null,past=[],options=[],round=0;
 // All that is known about the song, to come back to it.
-const now=()=>({z:z.slice(),at:at.slice(),measured,known,name,chosen,origin,mixed,root});
-const take=s=>{({measured,known,name,chosen,origin,mixed,root}=s);z=s.z.slice();at=s.at.slice()},set=s=>{take(s);label()};
+const now=()=>({z:z.slice(),at:at.slice(),measured,known,name,row,chosen,origin,mixed,root});
+const take=s=>{({measured,known,name,row,chosen,origin,mixed,root}=s);z=s.z.slice();at=s.at.slice()},set=s=>{take(s);label()};
 
 // ---- pictures
 const MAGMA=[[0,0,4],[28,16,68],[79,18,123],[129,37,129],[181,54,122],[229,80,100],[251,135,97],[254,194,135],[252,253,191]];
@@ -209,7 +209,7 @@ let worker=null,jobs=new Map(),last=0;
 const make=(z,cols,rows,sounds)=>new Promise(done=>{const job={id:++last,z:Array.from(z),cols,rows};jobs.set(job.id,{job,sounds,done});start(job)});
 const answer=a=>{const j=jobs.get(a.id);if(!j)return;if(a.wave)j.sounds?.(a.wave,a.tail);else{jobs.delete(a.id);j.done(a)}};
 const start=job=>{if(worker)worker.postMessage(job);else setTimeout(()=>{if(jobs.has(job.id))render(job,answer)})};
-try{worker=new Worker('render.js?v=a8bd20f8');worker.onmessage=e=>answer(e.data);worker.onerror=()=>{worker=null;for(const {job} of jobs.values())start(job)}}catch{worker=null}
+try{worker=new Worker('render.js?v=7509b279');worker.onmessage=e=>answer(e.data);worker.onerror=()=>{worker=null;for(const {job} of jobs.values())start(job)}}catch{worker=null}
 
 // ---- sound
 // The song goes round while it plays. A new version of it takes over from the
@@ -378,6 +378,7 @@ function label(){
   if(box!==$('start'))$('start').value=name;$('start').title=name;
   if(box!==$('with'))$('with').value=mixed?nameOf(mixed.other):'';
   const p=mixed?Math.round(mixed.f*100):0;if(!move?.sliders.has($('blend')))$('blend').value=p;$('blend').disabled=!mixed;$('blendout').textContent=p+'%';$('blendrow').classList.toggle('off',!mixed);$('unblend').hidden=!mixed;
+  $('reset').hidden=row===null||chosen!==null;$('first').hidden=hit<0||row===hit;
   sure();
 }
 // The settings are no longer those of the song it started from.
@@ -387,7 +388,7 @@ const remember=()=>{if(move)endMove();past.push({...now(),want:want.slice(),loca
 function restore(){clearTimeout(settle);settle=0;move=grabbed=prior=null;const p=past.pop();set(p);want=p.want.slice();local=p.local;undoable();show()}
 $('back').onclick=()=>{if(!past.length)return;restore();keepSounding();vary()};
 // A measured song: row i of the list, or a song that no row has (i null).
-const ready=({z,p},name,i)=>({z,at:p,measured:true,known:[measuredSong(z,p)],name,chosen:i,origin:null,mixed:null,root:z});
+const ready=({z,p},name,i)=>({z,at:p,measured:true,known:[measuredSong(z,p)],name,row:i,chosen:i,origin:null,mixed:null,root:z});
 
 // ---- moving sliders
 // A move is one step of Undo. It can have several sliders: the one that the mouse or
@@ -473,7 +474,7 @@ function turn(e,v,was){
 function blended(base,other,f){
   if(!f)return {...base,mixed:{base,other,f}};
   const b=song(other),y=base.z.map((v,k)=>v*(1-f)+b.z[k]*f),known=[...base.known,measuredSong(b.z,b.p)];
-  return {z:y,at:f===1?b.p:guess(y,known),measured:f===1,known,name:base.name,chosen:null,origin:null,mixed:{base,other,f},root:y};
+  return {z:y,at:f===1?b.p:guess(y,known),measured:f===1,known,name:base.name,row:base.row,chosen:null,origin:null,mixed:{base,other,f},root:y};
 }
 $('zero').onclick=()=>{
   if($('zero').ariaDisabled==='true')return;
@@ -588,8 +589,11 @@ $('more').onclick=vary;$('far').onchange=vary;
 $('tiles').onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.tile,o=options[i];if(o.z.some((v,k)=>v!==z[k])){remember();set(o);want=at.slice();if(i)changed()}for(const c of $('tiles').children)c.ariaPressed=String(c===b);show();keepSounding();setTimeout(()=>{if(!move)renew()})};
 $('home').href=DATA.home||'index.html';$('home').hidden=DATA.home==='';
 // The address can name the first song: its row, or the scientific name of its species.
-// `name`: the app's name for that species, for the name of the file.
+// `name`: the app's English name for that species, if it has one.
 const asked=new URLSearchParams(location.search),latin=plain(asked.get('species')||''),hit=/^\d+$/.test(asked.get('row')||'')&&+asked.get('row')<M?+asked.get('row'):latin?ROWS.findIndex(r=>plain(r[1]||r[0])===latin||r[2].split(', ').some(n=>plain(n)===latin)):-1;
+// The way back to that song, and to the song that the present one was made from.
+if(hit>=0){const t='Back to '+(asked.get('name')||nameOf(hit));$('first').textContent=t;$('first').title=t+', the species chosen in the library'}
+$('first').onclick=()=>{startFrom(hit);$('play').focus()};$('reset').onclick=()=>{startFrom(row);$('play').focus()};
 begin(hit<0?ROWS.findIndex(r=>r[0]===DATA.first):hit);
 // The keys are tuned to the song when they are opened.
 const keyboard=Keyboard({song:()=>z,root:()=>root,tune:()=>{root=z;for(const p of past)p.root=p.z},notes,heard,audio:()=>{wake();return ctx},turn,embed:EMBED});
@@ -597,21 +601,18 @@ const keyboard=Keyboard({song:()=>z,root:()=>root,tune:()=>{root=z;for(const p o
 // ---- saving
 // The 3 s and the echo after them. claude.ai saves no WAV files, so the file is
 // in a zip there.
-const title=()=>mixed?.f?`${name} with ${Math.round(mixed.f*100)}% ${nameOf(mixed.other)}`:origin?origin+' changed':name;
 async function wavFile(){
   while(making)await making;
-  const x=Save.whole(wave,tail),named=s=>s.replace(/[\\/:*?"<>|]/g,'')+'.wav';
-  if(!EMBED)return {file:named(title()+' synthetic'),data:Save.wav(x,RATE,`Synthetic song from the Dream sound explorer, not a recording. Made from: ${title()}`)};
-  // The app selects a file that is already open if a new one has its name, so the name of
-  // a changed song has a code made from its settings.
   if(origin||mixed?.f){
-    const code=Save.hash(new TextEncoder().encode(z.map(v=>v.toFixed(3)).join())).toString(36).slice(-5);
-    return {file:named(`${mixed?.f?name+' with '+nameOf(mixed.other):origin.replace(/ with \d+% /,' with ')} BirdNET dream ${code}`),data:Save.wav(x,RATE,Save.changed(mixed?.f?title():origin))};
+    const plain=t=>t.replace(/ with \d+% /,' with '),from=mixed?.f?`${name} with ${Math.round(mixed.f*100)}% ${nameOf(mixed.other)}`:origin;
+    // Without the names that are scientific ones.
+    const parts=plain(from).split(' with ').filter(n=>!ROWS.some(r=>r[0]===n&&!r[1]));
+    return Save.song(wave,tail,{z,from,called:parts.join(' with ')});
   }
-  // Several species can have one English name, and a latent place can have that of a label.
-  const i=chosen??-1,own=i>=0&&i<M,latin=own?ROWS[i][1]:'';
-  const called=own&&i===hit&&asked.get('name')||name+(latin?` (${latin})`:i>=M?' (latent place)':'');
-  return {file:named(called+' BirdNET dream'),data:Save.wav(x,RATE,own?Save.about(name,latin,i<KNOWN?V3[i]:undefined):Save.other(name))};
+  const i=chosen??-1;
+  if(i<0||i>=M)return Save.song(wave,tail,{z,place:name});
+  const own=i===hit;
+  return Save.song(wave,tail,{z,row:i,name:own&&asked.has('name')?asked.get('name')||asked.get('species'):name,latin:own&&asked.get('species')||ROWS[i][1]||name,sure:i<KNOWN?V3[i]:undefined});
 }
 let website=null,saving=false,said=0; // website: claude.ai's way to save a file
 if(EMBED){$('save').textContent='Load';$('save').ariaLabel='Load';$('save').title='Open this sound in Oversample'}

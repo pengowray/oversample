@@ -18,7 +18,7 @@
 //! it. Its press handlers start with [`refused`].
 
 use crate::audio::playback;
-use crate::live_state::Live;
+use crate::live_state::{EntryPart, Live};
 use crate::state::store_fields::*;
 use crate::state::{
     ActiveFocus, AppState, BandpassMode, LeftSidebarTab, MainView, MicStrategy, PlaybackMode,
@@ -444,7 +444,9 @@ pub fn save_beside(state: AppState) -> Option<Off> {
 
 /// Starting playback, from any play control or with Space. Not off while
 /// recording without listening: the recording goes on and a play control plays
-/// the open file (Space stops the recording).
+/// the open file (Space stops the recording). Not off either for a stopped
+/// recording that has the sound received so far ([`EntryPart::Received`]):
+/// playback waits at its end for the saved sound.
 pub fn start_playback(state: AppState) -> Option<Off> {
     if state.no_recording_open() {
         Some(Off::NoRecording)
@@ -452,25 +454,27 @@ pub fn start_playback(state: AppState) -> Option<Off> {
         Some(Off::Listening {
             muted: state.mic.mute_output().get(),
         })
-    } else if being_saved(state) {
+    } else if saved_part(state) == Some(EntryPart::LastSeconds) {
         Some(Off::BeingSaved)
     } else {
         None
     }
 }
 
+/// The part of its sound that the open recording has, when it has stopped and
+/// its entry does not have the saved sound yet.
+fn saved_part(state: AppState) -> Option<EntryPart> {
+    if !state.any_being_saved() || state.timeline.active().get().is_some() {
+        return None;
+    }
+    let open = state.library.current_index().get()?;
+    state.saved_part(state.file_id_at(open)?)
+}
+
 /// The open recording has stopped, and its entry does not have the saved sound
 /// yet.
 fn being_saved(state: AppState) -> bool {
-    if !state.any_being_saved() || state.timeline.active().get().is_some() {
-        return false;
-    }
-    let open = state
-        .library
-        .current_index()
-        .get()
-        .and_then(|idx| state.file_id_at(idx));
-    open.is_some_and(|id| state.being_saved(id))
+    saved_part(state).is_some()
 }
 
 /// The open recording's entry has only a part of its sound: the mic is adding to

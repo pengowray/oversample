@@ -1,0 +1,174 @@
+//! The piano keys at the left edge of the Chromagram, the line at each C, and
+//! which note is at a height in the view.
+
+use crate::dsp::notes::{note_hz, NOTES, NOTE_NAMES};
+use crate::format_units;
+use oversample_core::canvas::note_picture::{NoteLayout, NoteLook};
+use web_sys::CanvasRenderingContext2d;
+
+/// How wide the keys are (px). The 12 notes have their names on them.
+pub fn keys_width(layout: NoteLayout) -> f64 {
+    match layout {
+        NoteLayout::PianoRoll => 22.0,
+        NoteLayout::TwelveNotes => 32.0,
+    }
+}
+
+/// Octaves from this one up (4.2 kHz) are above a piano's range: their lines
+/// have the frequency beside the name.
+const FIRST_OCTAVE_IN_KHZ: usize = 8;
+
+const WHITE_KEY: &str = "#b4b4b4";
+const BLACK_KEY: &str = "#1d1d1d";
+
+fn is_black(name: usize) -> bool {
+    matches!(name, 1 | 3 | 6 | 8 | 10)
+}
+
+/// A row of the view for one note.
+#[derive(Clone, PartialEq, Debug)]
+pub struct NoteAt {
+    /// Of the row, from the top of the view (px).
+    pub top: f64,
+    pub height: f64,
+    /// "A4 440 Hz". `None` where the name is on the key.
+    pub text: Option<String>,
+}
+
+/// The note at `y` px from the top of a view `height` px high.
+pub fn note_at(y: f64, height: f64, look: &NoteLook) -> Option<NoteAt> {
+    let rows = semitones(look);
+    if rows == 0 || height <= 0.0 || !(0.0..height).contains(&y) {
+        return None;
+    }
+    let each = height / rows as f64;
+    let row = ((height - y) / each).ceil() as usize - 1;
+    let name = NOTE_NAMES[row % NOTES];
+    let text = match look.layout {
+        NoteLayout::TwelveNotes => None,
+        NoteLayout::PianoRoll => {
+            let note = look.first_octave * NOTES + row;
+            let hz = note_hz(note as f64).round() as i64;
+            let hz = if hz < 1000 {
+                format!("{hz}\u{a0}Hz")
+            } else {
+                format_units::khz(hz, 2)
+            };
+            Some(format!("{name}{} {hz}", note / NOTES))
+        }
+    };
+    Some(NoteAt {
+        top: height - (row + 1) as f64 * each,
+        height: each,
+        text,
+    })
+}
+
+fn semitones(look: &NoteLook) -> usize {
+    match look.layout {
+        NoteLayout::PianoRoll => look.octaves * NOTES,
+        NoteLayout::TwelveNotes => NOTES,
+    }
+}
+
+/// Draws the keys and lines over the picture.
+pub fn draw(ctx: &CanvasRenderingContext2d, width: f64, height: f64, look: &NoteLook) {
+    let rows = semitones(look);
+    if rows == 0 {
+        return;
+    }
+    let keys = keys_width(look.layout);
+    let each = height / rows as f64;
+    // The top edge of a row, on whole pixels.
+    let edge = |row: usize| (height - row as f64 * each).round();
+
+    // The rows of the black keys are a little lighter, as in a piano roll.
+    ctx.set_fill_style_str("rgba(255, 255, 255, 0.045)");
+    for row in (0..rows).filter(|r| is_black(r % NOTES)) {
+        ctx.fill_rect(keys, edge(row + 1), width, edge(row) - edge(row + 1));
+    }
+
+    ctx.set_fill_style_str(WHITE_KEY);
+    ctx.fill_rect(0.0, 0.0, keys, height);
+    ctx.set_text_baseline("middle");
+    for row in 0..rows {
+        let name = row % NOTES;
+        let (top, bottom) = (edge(row + 1), edge(row));
+        if is_black(name) {
+            ctx.set_fill_style_str(BLACK_KEY);
+            let long = if look.layout == NoteLayout::TwelveNotes {
+                keys
+            } else {
+                keys * 0.6
+            };
+            ctx.fill_rect(0.0, top, long, bottom - top);
+            // Two white keys meet in the middle of the black one.
+            ctx.fill_rect(long, ((top + bottom) / 2.0).round(), keys - long, 1.0);
+        } else if name == 0 || name == 5 {
+            // B and C, E and F have no black key between them.
+            ctx.set_fill_style_str(BLACK_KEY);
+            ctx.fill_rect(0.0, bottom - 1.0, keys, 1.0);
+        }
+        if look.layout == NoteLayout::TwelveNotes {
+            ctx.set_font("12px sans-serif");
+            ctx.set_text_align("center");
+            ctx.set_fill_style_str(if is_black(name) { "#ddd" } else { "#111" });
+            let _ = ctx.fill_text(NOTE_NAMES[name], keys / 2.0, (top + bottom) / 2.0);
+        }
+    }
+    if look.layout == NoteLayout::PianoRoll {
+        for row in (0..rows).step_by(NOTES) {
+            let octave = look.first_octave + row / NOTES;
+            let bottom = edge(row);
+            if row > 0 {
+                ctx.set_fill_style_str("rgba(255, 255, 255, 0.16)");
+                ctx.fill_rect(keys, bottom - 1.0, width, 1.0);
+            }
+            let mut name = format!("C{octave}");
+            if octave >= FIRST_OCTAVE_IN_KHZ {
+                let hz = note_hz((octave * NOTES) as f64).round() as i64;
+                name = format!("{name} {}", format_units::khz(hz, 1));
+            }
+            ctx.set_font("11px sans-serif");
+            ctx.set_text_align("left");
+            // A dark edge, because notes are drawn under the name.
+            ctx.set_line_width(3.0);
+            ctx.set_stroke_style_str("rgba(0, 0, 0, 0.8)");
+            let _ = ctx.stroke_text(&name, keys + 5.0, bottom - 8.0);
+            ctx.set_fill_style_str("rgba(255, 255, 255, 0.75)");
+            let _ = ctx.fill_text(&name, keys + 5.0, bottom - 8.0);
+        }
+    }
+    ctx.set_text_align("start");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oversample_core::canvas::note_picture::NoteColours;
+
+    fn look(layout: NoteLayout) -> NoteLook {
+        NoteLook {
+            layout,
+            colours: NoteColours::Name,
+            first_octave: 1,
+            octaves: 7,
+            floor_db: -35.0,
+            gamma: 1.0,
+            overtones_db: 0.0,
+        }
+    }
+
+    #[test]
+    fn heights_have_the_names_of_their_notes() {
+        let roll = look(NoteLayout::PianoRoll);
+        let text = |y| note_at(y, 840.0, &roll).and_then(|n| n.text);
+        // 10 px for each of 84 notes, from C1 at the bottom.
+        assert_eq!(text(839.0).as_deref(), Some("C1 33\u{a0}Hz"));
+        assert_eq!(text(840.0 - 10.0 * 45.5).as_deref(), Some("A4 440\u{a0}Hz"));
+        assert_eq!(text(0.0).as_deref(), Some("B7 3.95\u{a0}kHz"));
+        assert_eq!((text(840.0), text(-1.0)), (None, None));
+        let twelve = note_at(839.0, 840.0, &look(NoteLayout::TwelveNotes)).unwrap();
+        assert_eq!((twelve.text, twelve.height), (None, 70.0));
+    }
+}

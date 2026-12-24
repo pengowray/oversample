@@ -823,11 +823,13 @@ impl Find {
 
     /// A result row's preview button, or None for a row with nowhere to get the audio
     /// from. It shows whether the row is the one in the player bar, and its state
-    /// there.
+    /// there. A synthesizer's row has the words "Play synth" in place of the Play sign,
+    /// so that nobody takes its sound for a recording.
     pub fn preview_button(self, item: &RecordingItem, grp: Option<&str>) -> Option<impl IntoView> {
         let preview = self.preview;
         let engine = preview_engine(item, grp);
         let bats = is_bat_row(item, grp);
+        let synth = item.is_synth();
         has_source(item).then(|| {
             let url = preview_url(item, &crate::xc_client::proxy_base()).unwrap_or_default();
             let row_id = item.id.clone();
@@ -837,6 +839,7 @@ impl Find {
             let label = move || match state.get() {
                 Some(PreviewState::Loading | PreviewState::Playing) => PREVIEW_STOP,
                 Some(PreviewState::Failed) => PREVIEW_RETRY,
+                _ if synth => SYNTH_PLAY,
                 _ => PREVIEW_PLAY,
             };
             let tip = move || match state.get() {
@@ -847,6 +850,7 @@ impl Find {
             view! {
                 <button
                     class="xc-btn xc-btn-small find-rec-preview"
+                    class:synth=synth
                     class:loading=move || state.get() == Some(PreviewState::Loading)
                     class:playing=move || state.get() == Some(PreviewState::Playing)
                     class:failed=move || state.get() == Some(PreviewState::Failed)
@@ -857,6 +861,11 @@ impl Find {
                 >
                     // Loading: a turning ring round a small Stop square (style.css).
                     {move || match state.get() {
+                        Some(PreviewState::Loading | PreviewState::Playing) if synth => {
+                            SYNTH_STOP.into_any()
+                        }
+                        Some(PreviewState::Failed) if synth => SYNTH_RETRY.into_any(),
+                        _ if synth => SYNTH_PLAY.into_any(),
                         Some(PreviewState::Loading) => view! {
                             <span class="find-spinner" aria-hidden="true"></span>
                             {stop_icon()}

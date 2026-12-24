@@ -97,7 +97,7 @@ pub const ROWS: usize = LONG / 2 + 1;
 /// notes). The choice follows the short size, not the hop, because callers
 /// that resample the audio pass the short size for the hop before
 /// resampling, and the picture should keep its character.
-const WIDE_SHORT: usize = 512;
+pub(super) const WIDE_SHORT: usize = 512;
 /// Rows in the click rule's frequency mean (centred on the cell), 512 window.
 const CLICK_SPAN_ROWS: usize = 31;
 /// Short windows covered by the click rule's time mean.
@@ -306,7 +306,7 @@ fn fast_log2(x: f32) -> f32 {
 
 /// `10 * log10(x)` from [`fast_log2`], within 0.005 dB.
 #[inline]
-fn fast_db(x: f32) -> f32 {
+pub(super) fn fast_db(x: f32) -> f32 {
     fast_log2(x) * DB_PER_OCTAVE
 }
 
@@ -321,7 +321,7 @@ const ROUND_MAGIC: f32 = 12_582_912.0;
 /// `2^x` within 0.001 dB, for `x` from -126 to 126 (clamped there): the
 /// nearest whole number goes into the exponent, a cubic gives the rest.
 #[inline]
-fn fast_exp2(x: f32) -> f32 {
+pub(super) fn fast_exp2(x: f32) -> f32 {
     let x = x.clamp(-126.0, 126.0);
     let t = x + ROUND_MAGIC;
     let i = t.to_bits() as i32 - ROUND_MAGIC.to_bits() as i32;

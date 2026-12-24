@@ -90,7 +90,7 @@ impl ViewportGeometry {
 const PX_NOISE: f64 = 1e-6;
 
 /// The edge between two pixels that is nearest to `x`.
-fn nearest_edge(x: f64) -> f64 {
+pub(crate) fn nearest_edge(x: f64) -> f64 {
     (x + 0.5 + PX_NOISE).floor()
 }
 
@@ -126,7 +126,7 @@ impl TileBlitCoords {
 
 /// Compute source/destination rectangles for blitting a tile at a given LOD.
 ///
-/// This is the core geometry shared by all tile blit functions (normal, flow, chromagram).
+/// This is the core geometry shared by all tile blit functions (spectrogram, flow, Chromagram).
 /// Returns None if the tile has zero size or the clip range doesn't intersect.
 ///
 /// The whole tile is fitted to whole pixels, and the clip range is cut out of

@@ -132,7 +132,7 @@ test("admin review lists: measures, Hide from search, counts", async ({ page }) 
 
   await listRow(page, "Likely talking").click();
   await expect(page.locator(".find-detail-sub").first()).toHaveText("2 recordings, most speech first");
-  const first = page.locator(".find-rec-row").first();
+  const first = page.locator(".find-rec-row:not(.find-synth)").first();
   await expect(first).toContainText("Talking for 90% of the recording");
   // A bordered button, shown without hovering over the row.
   await page.mouse.move(1, 1);
@@ -141,15 +141,15 @@ test("admin review lists: measures, Hide from search, counts", async ({ page }) 
   await expect(hide).toBeVisible();
   await expect(hide).toHaveCSS("opacity", "1");
   await hide.click();
-  await expect(page.locator(".find-rec-row")).toHaveCount(1);
-  await expect(page.locator(".find-rec-row").first()).toContainText("Talking for 42% of the recording");
+  await expect(page.locator(".find-rec-row:not(.find-synth)")).toHaveCount(1);
+  await expect(page.locator(".find-rec-row:not(.find-synth)").first()).toContainText("Talking for 42% of the recording");
   await expect(count(page, "Likely talking")).toHaveText("1");
   await expect(count(page, "Hidden recordings")).toHaveText("3");
 
   await listRow(page, "Silent or faint").click();
   await expect(page.locator(".find-detail-sub").first()).toHaveText("2 recordings, lowest peak level first");
-  await expect(page.locator(".find-rec-row").nth(0)).toContainText("No sound");
-  await expect(page.locator(".find-rec-row").nth(1)).toContainText("Very quiet");
+  await expect(page.locator(".find-rec-row:not(.find-synth)").nth(0)).toContainText("No sound");
+  await expect(page.locator(".find-rec-row:not(.find-synth)").nth(1)).toContainText("Very quiet");
 });
 
 test("a server without the review lists shows neither row", async ({ page }) => {
@@ -164,7 +164,7 @@ test("a server without the review lists shows neither row", async ({ page }) => 
 test("Remove from list greys the row, Undo puts it back", async ({ page }) => {
   await setup(page, true);
   await listRow(page, "Likely talking").click();
-  const rows = page.locator(".find-rec-row");
+  const rows = page.locator(".find-rec-row:not(.find-synth)");
   await expect(rows).toHaveCount(2);
   await button(rows.nth(0), "Remove from list").click();
   // The row stays in place, greyed, and the counts drop at once.
@@ -198,7 +198,7 @@ test("Remove from list greys the row, Undo puts it back", async ({ page }) => {
 test("Remove from list on a server without it shows an error", async ({ page }) => {
   await setup(page, true, false);
   await listRow(page, "Silent or faint").click();
-  const row = page.locator(".find-rec-row").first();
+  const row = page.locator(".find-rec-row:not(.find-synth)").first();
   await button(row, "Remove from list").click();
   await expect(row.locator(".find-more-error")).toHaveText("Could not remove from list: the search server needs an update");
   await expect(row).not.toHaveClass(/find-rec-off/);
@@ -208,7 +208,7 @@ test("Remove from list on a server without it shows an error", async ({ page }) 
 test("a species' hidden recordings, shown on request", async ({ page }) => {
   await setup(page, true);
   await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
-  const rows = page.locator(".find-rec-row");
+  const rows = page.locator(".find-rec-row:not(.find-synth)");
   await expect(rows).toHaveCount(2);
   const box = page.getByLabel("Show hidden recordings (1)");
   await expect(box).not.toBeChecked();
@@ -229,12 +229,12 @@ test("a species' hidden recordings, shown on request", async ({ page }) => {
   // Put back: it leaves the hidden part and the list above gets it again.
   await button(rows.nth(1), "Show in search again").click();
   await expect(page.getByLabel("Show hidden recordings (1)")).toBeChecked();
-  await expect(page.locator(".find-rec-row:not(.find-rec-off)")).toHaveCount(2);
-  await expect(page.locator(".find-rec-row.find-rec-off")).toHaveCount(1);
-  await expect(page.locator(".find-rec-row:not(.find-rec-off)").nth(1)).toContainText("Garden");
+  await expect(page.locator(".find-rec-row:not(.find-synth):not(.find-rec-off)")).toHaveCount(2);
+  await expect(page.locator(".find-rec-row:not(.find-synth).find-rec-off")).toHaveCount(1);
+  await expect(page.locator(".find-rec-row:not(.find-synth):not(.find-rec-off)").nth(1)).toContainText("Garden");
 
   // The last hidden one put back: the checkbox goes, and the list has all three.
-  await button(page.locator(".find-rec-row.find-rec-off"), "Show in search again").click();
+  await button(page.locator(".find-rec-row:not(.find-synth).find-rec-off"), "Show in search again").click();
   await expect(page.locator(".find-show-hidden")).toHaveCount(0);
   await expect(rows).toHaveCount(3);
 });
@@ -242,7 +242,7 @@ test("a species' hidden recordings, shown on request", async ({ page }) => {
 test("measured quality tags on an admin's rows", async ({ page }) => {
   const asked = await setup(page, true);
   await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
-  const rows = page.locator(".find-rec-row");
+  const rows = page.locator(".find-rec-row:not(.find-synth)");
   await expect(rows).toHaveCount(2);
   const better = rows.nth(0).locator(".find-quality");
   await expect(better).toHaveText("Better: FLAC, wSNR\u00A052\u00A0dB");
@@ -252,7 +252,7 @@ test("measured quality tags on an admin's rows", async ({ page }) => {
 
   // The Likely talking rows were asked for too; they have no measurement, so no tag.
   await listRow(page, "Likely talking").click();
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(".find-rec-row:not(.find-synth)")).toHaveCount(2);
   await expect(page.locator(".find-quality")).toHaveCount(0);
   // Each id is asked for once, in requests of at most 200.
   const all = asked.flat();
@@ -264,11 +264,11 @@ test("measured quality tags on an admin's rows", async ({ page }) => {
 test("a server without quality tags shows none and no error", async ({ page }) => {
   const asked = await setup(page, true, true, false);
   await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(".find-rec-row:not(.find-synth)")).toHaveCount(2);
   await expect.poll(() => asked.length).toBeGreaterThan(0);
   const before = asked.length;
   await listRow(page, "Likely talking").click();
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(".find-rec-row:not(.find-synth)")).toHaveCount(2);
   await page.waitForTimeout(500);
   await expect(page.locator(".find-quality")).toHaveCount(0);
   await expect(page.locator(".find-modal")).not.toContainText("Could not");
@@ -297,7 +297,7 @@ test("no quality request for a signed-out user", async ({ page }) => {
   await page.goto("/");
   await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
   await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(".find-rec-row:not(.find-synth)")).toHaveCount(2);
   await page.waitForTimeout(1000);
   await expect(page.locator(".find-quality")).toHaveCount(0);
   expect(asked.filter((p) => p.endsWith("/admin/quality"))).toEqual([]);
@@ -330,7 +330,7 @@ async function votedRows(page: Page, start: Record<string, number>, opts: { fail
   await page.reload();
   await page.locator("button.add-files-btn", { hasText: "Recordings library" }).click({ timeout: 30_000 });
   await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
-  const rows = page.locator(".find-rec-row");
+  const rows = page.locator(".find-rec-row:not(.find-synth)");
   await expect(rows).toHaveCount(2);
   return { rows, sent };
 }
@@ -488,7 +488,7 @@ test.describe("the Admin tools setting", () => {
     await openFind(page);
     await expect(listRow(page, "All recordings")).toBeVisible();
     await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
-    const rows = page.locator(".find-rec-row");
+    const rows = page.locator(".find-rec-row:not(.find-synth)");
     await expect(rows).toHaveCount(2);
     await rows.nth(0).hover();
     await page.waitForTimeout(1000);
@@ -544,7 +544,7 @@ test.describe("on a phone", () => {
   async function blackbirdRows(page: Page, quality: boolean) {
     await setup(page, true, true, quality, phoneTags);
     await page.locator(".find-species-row", { hasText: "Common Blackbird" }).click();
-    const rows = page.locator(".find-rec-row");
+    const rows = page.locator(".find-rec-row:not(.find-synth)");
     await expect(rows).toHaveCount(2);
     if (quality) await expect(page.locator(".find-quality-short")).toHaveCount(2);
     return rows;

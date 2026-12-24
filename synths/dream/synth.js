@@ -4,6 +4,8 @@
 // steps, names and numbers are those of song.py: change both together.
 // check_js.py compares them. note() gives one note alone, for the piano keys.
 (function (root) {
+  // Raise it when a change here changes the sound. It is in the metadata of every file.
+  const VERSION = '1.0';
   const RATE = 32000, WIN = 96000, KINDS = 3, PITCH = 5, LOUD = 4, OTHER = 15, NOTE = 24, SIZE = 80, EVENTS = 48, OVERTONES = 14;
   const sig = v => 1 / (1 + Math.exp(-v)), span = (v, lo, hi) => lo * Math.pow(hi / lo, v);
   const smooth = (z, from, points, u) => {
@@ -287,5 +289,5 @@
     }
     return out;
   }
-  root.Synth = Object.assign(Synth, { wav, unpack, notes, pitch, sig, SIZE, NOTE, KINDS, RATE, WIN });
+  root.Synth = Object.assign(Synth, { wav, unpack, notes, pitch, sig, SIZE, NOTE, KINDS, RATE, WIN, VERSION });
 })(typeof module === 'object' ? module.exports : globalThis);

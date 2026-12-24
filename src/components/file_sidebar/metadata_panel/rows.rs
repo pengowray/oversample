@@ -5,7 +5,9 @@
 
 use super::dates::date_block;
 use super::position::gps_block;
-use super::values::{classify, extract_json, format_temp_c_f, json_block, FieldKind};
+use super::values::{
+    classify, extract_json, format_file_size, format_temp_c_f, json_block, FieldKind,
+};
 use crate::state::{AppState, MetadataView};
 use leptos::prelude::*;
 use oversample_core::position::parse_lat_lon;
@@ -143,6 +145,39 @@ pub(super) fn spacious_row_showing(
     }
 }
 
+/// The row of a long JSON value: its size, or in the Original view the text in a box that
+/// scrolls. Copy is always shown, because the row is there to copy the text from.
+pub(super) fn json_row(
+    label: String,
+    value: String,
+    label_title: String,
+    view_mode: MetadataView,
+) -> impl IntoView {
+    let for_copy = value.clone();
+    let on_copy = move |ev: web_sys::MouseEvent| {
+        ev.stop_propagation();
+        super::super::copy_to_clipboard(&for_copy);
+    };
+    let body = if view_mode == MetadataView::Original {
+        view! { <div class="metadata-value-block metadata-json-text" tabindex="0">{value}</div> }
+            .into_any()
+    } else {
+        let size = format_file_size(value.len());
+        view! { <div class="metadata-value-block">{format!("JSON, {size}")}</div> }.into_any()
+    };
+    view! {
+        <div class="metadata-row metadata-row-spacious">
+            <div class="metadata-key-line">
+                <span class="metadata-key" title=label_title>{label}</span>
+                <button class="hash-calc-btn" on:click=on_copy title="Copy the settings as JSON">
+                    "Copy"
+                </button>
+            </div>
+            {body}
+        </div>
+    }
+}
+
 /// The address a row's open-in-new-tab button opens: the value, when it is
 /// one web address. A License row opens the licence's page from
 /// `license_link`, so Xeno-canto's "//creativecommons.org/..." values, short
@@ -196,7 +231,7 @@ fn render_value_body(
                     <div class="metadata-value-block">
                         {c}
                         " "
-                        <span class="metadata-temp-f">"("{f}")"</span>
+                        <span class="metadata-aside">"("{f}")"</span>
                     </div>
                 }
                 .into_any()

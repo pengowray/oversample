@@ -278,6 +278,21 @@ impl Drop for StoppedTimes {
     }
 }
 
+/// Where the recording in the entry `file_id` starts, while the entry's times
+/// are in the live view's seconds. Sound heard before Record was pressed comes
+/// before it. `None` when the times are in the file's seconds.
+pub fn recording_start(file_id: u64) -> Option<f64> {
+    PENDING.with_borrow(|pending| {
+        pending
+            .iter()
+            .filter(|p| p.entry == file_id)
+            .find_map(|p| match p.times {
+                TimesIn::LiveView { origin } => Some(origin),
+                TimesIn::File => None,
+            })
+    })
+}
+
 /// The live session `gen` begins on the entry `entry`, and takes the live
 /// view. The times of stopped recordings still in an older live view's
 /// seconds are moved to their files' seconds now: their entries show their
@@ -302,6 +317,8 @@ pub fn session_begins(state: AppState, gen: u32, entry: Option<u64>) {
     for (id, shift, earlier) in moves {
         if state.file_idx_for_id(id).is_some() {
             shift_entry(state, id, shift, &earlier);
+            // It played the live view's sound, at the times from before the move.
+            crate::audio::playback::stop_file(&state, id);
         }
     }
     let earlier = entry
@@ -385,9 +402,9 @@ fn shift_entry(state: AppState, file_id: u64, shift: TimeShift, keep: &[Earlier]
     }
 }
 
-/// Moves the times of the view in the view signals. Playback of the entry is
-/// stopped, after its start position is moved: the sound it played has just
-/// changed, and the stop puts the scroll back at that position.
+/// Moves the times of the view in the view signals, with those of playback.
+/// Playback of a selection that lies wholly outside the file is stopped. The
+/// caller stops other playback or starts it again in the new sound.
 fn shift_open_view(state: AppState, shift: TimeShift) {
     use crate::state::store_fields::*;
     use leptos::prelude::*;
@@ -410,10 +427,8 @@ fn shift_open_view(state: AppState, shift: TimeShift) {
         .last_selection()
         .set(last.and_then(|s| shift.selection(s)));
     let active = state.playback.active_selection().get_untracked();
-    state
-        .playback
-        .active_selection()
-        .set(active.and_then(|s| shift.selection(s)));
+    let active_in_file = active.and_then(|s| shift.selection(s));
+    state.playback.active_selection().set(active_in_file);
     let playhead = state.playback.playhead_time().get_untracked();
     state
         .playback
@@ -435,7 +450,7 @@ fn shift_open_view(state: AppState, shift: TimeShift) {
             shift.nav_entry(entry);
         }
     });
-    if playing {
+    if playing && active.is_some() && active_in_file.is_none() {
         crate::audio::playback::stop(&state);
     }
 }

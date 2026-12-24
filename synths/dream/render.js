@@ -48,7 +48,7 @@
     answer({ id, picture: picture(wave, cols, rows), cols, rows });
   };
   if (typeof document === 'undefined' && typeof importScripts === 'function') {
-    importScripts('synth.js?v=7d331fa9', 'noise.js?v=99b4610a');
+    importScripts('synth.js?v=3a5c3b88', 'noise.js?v=99b4610a');
     onmessage = e => render(e.data, a => postMessage(a));
   } else root.render = render;
 })(globalThis);

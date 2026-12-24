@@ -233,7 +233,7 @@ pub fn FileBadgeRow(
 
         // A synthesizer's sound, in a file row.
         {in_synth_row.then(|| view! {
-            <span class="file-badge badge-fact" title=crate::source_site::SYNTHETIC>"Synth"</span>
+            <span class="file-badge badge-fact" title=crate::synth_file::SYNTHETIC>"Synth"</span>
         })}
 
         // 3a. "Corrected ×10" in the heading, after the rate, bit depth and
