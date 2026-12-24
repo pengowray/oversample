@@ -186,13 +186,17 @@ test("firmware rows answer in a word and keep the reason in the details", async 
 
 test("the peak's counts and the clipping row cover the whole file, and are copied", async ({ page, context }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  // 35 s, clipped only after the first 30 s, which the other tests read.
+  // 35 s, clipped only after the first 30 s, which some other tests read.
   const samples = noise(35 * 48_000);
   samples.fill(32_767, 32 * 48_000, 32 * 48_000 + 70);
   samples.fill(-32_768, 33 * 48_000, 33 * 48_000 + 30);
   await start(page, "late.wav", { rate: 48_000, samples });
-  await expect(group(page, "Level").locator(".da-group-note")).toHaveText("Whole file", { timeout: 60_000 });
-  await expect(row(page, "Level", "Clipping").locator(".da-value")).toHaveText("100 samples at full scale");
+  await expect(row(page, "Level", "Clipping").locator(".da-value")).toHaveText("100 samples at full scale", {
+    timeout: 45_000,
+  });
+  // The bar says which part it is. Only a group of another part repeats it.
+  await expect(page.locator(".part-facts")).toHaveText("35.0s");
+  await expect(group(page, "Level").locator(".da-group-note")).toHaveCount(0);
   await expect(row(page, "Level", "Clipping")).toHaveClass(/da-warning/);
   const peak = row(page, "Level", "Peak");
   await peak.locator("summary").click();
@@ -200,7 +204,7 @@ test("the peak's counts and the clipping row cover the whole file, and are copie
   await expect(peak.locator(".da-numbers")).toContainText("Highest sample+1.0000 of full scale, in 70 samples");
 
   await choice(page, "Merged").click();
-  await expect(headers(page).first()).toHaveText("All 1,440,000 samples");
+  await expect(headers(page).first()).toHaveText("All 1,680,000 samples");
   await page.locator(".copy-report-btn").click();
   const text = () => page.evaluate(() => navigator.clipboard.readText());
   await expect.poll(text).toContain("Highest sample: +1.0000 of full scale, in 70 samples");
