@@ -128,8 +128,8 @@ pub fn MainViewButton() -> impl IntoView {
         }
         // XForm is an independent toggle now (see XformButton) — the view
         // switch only changes which renderer is shown. The xform_enabled
-        // state persists across view changes; it's gated to spectro-like
-        // views by the XForm button being inert elsewhere.
+        // state persists across view changes; `off::xform` has the views it
+        // works in.
         // A view the user picks is kept: no automatic return from Dots
         // after a .zc file.
         state.viewmode.zc_auto_from().set(None);

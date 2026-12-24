@@ -649,9 +649,10 @@ pub fn App() -> impl IntoView {
         }
 
         // EQ, noise (notch + spectral subtraction) and transform
-        let (eq_on, noise_on, xform_on) = resolve_display_stages(&state);
-        state.display.eq().set(eq_on);
-        state.display.noise_filter().set(noise_on);
+        let stages = resolve_display_stages(&state);
+        let xform_on = stages.mode;
+        state.display.eq().set(stages.pass);
+        state.display.noise_filter().set(stages.noise_filter());
         state.display.transform().set(xform_on);
 
         // Gain — compute display_gain_boost (dB) and display_auto_gain
@@ -2279,35 +2280,56 @@ fn dismiss_notif_rationale(state: &AppState, enable: bool) {
     }
 }
 
-/// Resolve the EQ, noise and transform rows of the XForm menu into what the
-/// spectrogram shows: `(eq, noise_filter, transform)`. Reads are tracked, so
-/// the resolve Effect re-runs when a row or the playback setting it mirrors
-/// changes.
-fn resolve_display_stages(state: &AppState) -> (bool, bool, bool) {
-    let eq_on = match state.display.filter_eq().get() {
+/// The XForm stages that are on, without Gain and Resampling: each row of
+/// the menu together with the Hear bar control it is named after.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct DisplayStages {
+    pub pass: bool,
+    pub notch: bool,
+    pub noise_reduction: bool,
+    /// The playback mode, when it is not 1:1.
+    pub mode: bool,
+}
+
+impl DisplayStages {
+    fn noise_filter(self) -> bool {
+        self.noise_reduction || self.notch
+    }
+}
+
+/// Resolve the rows of the XForm menu into the stages that are on. Reads are
+/// tracked, so the resolve Effect re-runs when a row or the playback setting
+/// it mirrors changes.
+pub(crate) fn resolve_display_stages(state: &AppState) -> DisplayStages {
+    let pass = match state.display.filter_eq().get() {
         DisplayFilterMode::Off => false,
         // auto = show if playback EQ is on
         DisplayFilterMode::Auto | DisplayFilterMode::Same => state.filter.enabled().get(),
         DisplayFilterMode::Custom => false, // not yet implemented
     };
-    let nr_on = match state.display.filter_nr().get() {
+    let noise_reduction = match state.display.filter_nr().get() {
         DisplayFilterMode::Off => false,
         DisplayFilterMode::Auto | DisplayFilterMode::Custom => true,
         DisplayFilterMode::Same => state.noise_reduce.enabled().get(),
     };
-    let notch_on = match state.display.filter_notch().get() {
+    let notch = match state.display.filter_notch().get() {
         DisplayFilterMode::Off => false,
         // auto = show if playback notch is on
         DisplayFilterMode::Auto | DisplayFilterMode::Same => state.notch.enabled().get(),
         DisplayFilterMode::Custom => false,
     };
-    let xform_on = match state.display.filter_transform().get() {
+    let mode = match state.display.filter_transform().get() {
         DisplayFilterMode::Off => false,
         DisplayFilterMode::Auto => false, // auto = off for transform
         DisplayFilterMode::Same => state.playback.mode().get() != PlaybackMode::Normal,
         DisplayFilterMode::Custom => false, // not yet implemented
     };
-    (eq_on, nr_on || notch_on, xform_on)
+    DisplayStages {
+        pass,
+        notch,
+        noise_reduction,
+        mode,
+    }
 }
 
 /// Turn the XForm display-processing panel on. The per-stage rows keep the
@@ -2317,10 +2339,10 @@ fn resolve_display_stages(state: &AppState) -> (bool, bool, bool) {
 /// tick for the resolve Effect).
 pub fn enable_xform(state: &AppState) {
     state.display.xform_enabled().set(true);
-    let (eq_on, noise_on, xform_on) = untrack(|| resolve_display_stages(state));
-    state.display.eq().set(eq_on);
-    state.display.noise_filter().set(noise_on);
-    state.display.transform().set(xform_on);
+    let stages = untrack(|| resolve_display_stages(state));
+    state.display.eq().set(stages.pass);
+    state.display.noise_filter().set(stages.noise_filter());
+    state.display.transform().set(stages.mode);
 }
 
 /// Turn the XForm panel off and reset all derived display_* signals so the

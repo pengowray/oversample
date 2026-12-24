@@ -3,11 +3,14 @@
 //! export (`audio::video_export`).
 
 use crate::audio::source::{AudioSource, ChannelView};
+use crate::canvas::wave_streamed::OnCanvas;
+use crate::canvas::wave_xform::{WaveXform, XformGain};
 use crate::canvas::waveform_renderer;
 use crate::components::zc_chart::ZcFilter;
 use crate::state::{AppState, LoadedFile, WaveformView};
 use crate::viewport;
 use leptos::prelude::*;
+use std::sync::Arc;
 use web_sys::CanvasRenderingContext2d;
 
 const ZC_BIN_DURATION: f64 = crate::canvas::wave_cells::ZC_BIN_SECS;
@@ -59,13 +62,30 @@ pub struct FileWave<'a> {
     /// Without it (and not `streamed`) these draw the plain wave.
     pub split: Option<&'a BandSplit>,
     /// Drawn from what has been read of the file (`canvas::wave_streamed`).
+    /// Needed with `xform`.
     pub streamed: bool,
+    /// What XForm does to the samples. Not for the zero-crossing chart.
+    pub xform: Option<Arc<WaveXform>>,
+    /// Added to `gain_db`.
+    pub xform_gain: XformGain,
+    /// What is drawn on the canvas now.
+    pub on_canvas: OnCanvas,
     /// Live input, drawn from the microphone's buffer.
     pub live: bool,
     /// Live input in the pane under the spectrogram: the plain wave.
     pub live_pane: bool,
     /// Bumped when more of what the drawing needs is ready.
     pub tick: RwSignal<u32>,
+}
+
+/// What was drawn.
+#[derive(Default)]
+pub struct WaveDrawn {
+    /// Nothing was drawn, because no part of the new wave is ready: the
+    /// picture that is on the canvas stays.
+    pub kept: bool,
+    /// For tests, as the fields below.
+    pub texts: WaveTexts,
 }
 
 /// Texts of the last drawing, for tests.
@@ -98,50 +118,51 @@ struct StreamedMode {
 }
 
 /// Draw the Wave view of a streamed file from what has been read of it. Gives
-/// the dB texts of Stacked bands.
+/// the dB texts of Stacked bands, and `None` when the picture on the canvas
+/// stays.
 fn draw_streamed(
     ctx: &CanvasRenderingContext2d,
     s: &crate::canvas::wave_streamed::Streamed,
     v: &crate::canvas::wave_cells::WaveView,
     m: StreamedMode,
-) -> Option<String> {
-    use crate::canvas::wave_cells::{self, CellKey, CellKind, WaveView};
+) -> Option<Option<String>> {
+    use crate::canvas::wave_cells::{self, CellKind, WaveView};
     use crate::canvas::wave_streamed as ws;
-    if let Some((filter, lowest_bat_hz, max_freq_khz)) = m.zc {
-        ws::draw_zc(ctx, s, v, m.cv, filter, lowest_bat_hz, max_freq_khz);
-        return None;
-    }
-    match m.view {
-        WaveformView::Simple if m.overlay_lr => {
-            let key = CellKey::new(s.source, s.sample_rate, CellKind::LeftRight);
-            wave_cells::request(s.source, &key, s.vis.0, s.vis.1, s.spp, s.tick);
-            if !wave_cells::draw_left_right(ctx, &key, v) {
-                ws::draw_nothing_read(ctx, s, v, "left-right");
+    let moved = s.xform.as_ref().is_some_and(|x| x.moves_frequencies());
+    let drawn = if let Some((filter, lowest_bat_hz, max_freq_khz)) = m.zc {
+        ws::draw_zc(ctx, s, v, m.cv, filter, lowest_bat_hz, max_freq_khz)
+    } else {
+        match m.view {
+            WaveformView::Simple if m.overlay_lr => {
+                let key = s.cells(CellKind::LeftRight)?;
+                if !wave_cells::draw_left_right(ctx, &key, v) {
+                    ws::draw_nothing_read(ctx, s, v, "left-right");
+                }
+                true
+            }
+            WaveformView::Simple => {
+                ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_GREEN)
+            }
+            // After HET, PS or ZC the HFR band's sound is not in the band any
+            // more: the wave is what the band is heard as.
+            WaveformView::Frequency if !m.hfr_on || moved => {
+                ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_BLUE)
+            }
+            WaveformView::Frequency => ws::draw_split(ctx, s, v, m.cv, m.band, None),
+            WaveformView::Triple => ws::draw_split(ctx, s, v, m.cv, m.band, Some(&m.lanes)),
+            WaveformView::Lanes => {
+                let edges = crate::dsp::band_lanes::band_lane_edges(s.sample_rate as f64 / 2.0);
+                let key = s.cells(CellKind::Lanes { edges, view: m.cv })?;
+                let lane_view = WaveView {
+                    gain_db: m.lane_gain,
+                    ..v.clone()
+                };
+                let boosts = wave_cells::draw_lanes(ctx, &key, &lane_view, m.per_lane);
+                return Some(Some(boosts.join(",")));
             }
         }
-        WaveformView::Simple => ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_GREEN),
-        WaveformView::Frequency if !m.hfr_on => {
-            ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_BLUE)
-        }
-        WaveformView::Frequency => ws::draw_split(ctx, s, v, m.cv, m.band, None),
-        WaveformView::Triple => ws::draw_split(ctx, s, v, m.cv, m.band, Some(&m.lanes)),
-        WaveformView::Lanes => {
-            let edges = crate::dsp::band_lanes::band_lane_edges(s.sample_rate as f64 / 2.0);
-            let key = CellKey::new(
-                s.source,
-                s.sample_rate,
-                CellKind::Lanes { edges, view: m.cv },
-            );
-            wave_cells::request(s.source, &key, s.vis.0, s.vis.1, s.spp, s.tick);
-            let lane_view = WaveView {
-                gain_db: m.lane_gain,
-                ..v.clone()
-            };
-            let boosts = wave_cells::draw_lanes(ctx, &key, &lane_view, m.per_lane);
-            return Some(boosts.join(","));
-        }
-    }
-    None
+    };
+    drawn.then_some(None)
 }
 
 /// The whole file's samples of `cv` when they are in one buffer: the mono mix,
@@ -161,7 +182,7 @@ pub(super) fn whole_buffer<'a>(
 
 /// Draws the waveform of an open file over the whole of `ctx`'s canvas, or of
 /// its live input.
-pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveTexts {
+pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn {
     let &FileWave {
         state,
         file,
@@ -181,10 +202,24 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveTexts
         band,
         split,
         streamed,
+        ref xform,
+        xform_gain,
+        on_canvas,
         live: is_live,
         live_pane,
         tick,
     } = w;
+    // Lanes are scaled from the loudest part in and around the view: each
+    // lane its own, or all from the loudest lane (the scale setting). A manual
+    // gain magnifies all lanes from there; Auto gain adds nothing.
+    let lane_gain =
+        if auto_gain { 0.0 } else { gain_db } + if xform_gain.auto { 0.0 } else { xform_gain.db };
+    let gain_db = if auto_gain && xform_gain.auto {
+        // Both are from the level of the file, which is raised once.
+        xform_gain.db
+    } else {
+        gain_db + xform_gain.db
+    };
     let wave_h = f64::from(height);
     let max_freq_khz = file.spectrogram.max_freq / 1000.0;
     let buf_duration = file.audio.duration_secs;
@@ -260,6 +295,8 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveTexts
             ),
             spp,
             tick,
+            xform: xform.clone(),
+            on_canvas,
         }
     });
     let streamed_view = |gain_db: f64| crate::canvas::wave_cells::WaveView {
@@ -288,7 +325,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveTexts
     }
 
     if let Some(s) = streamed_draw.as_ref() {
-        texts.lane_db = draw_streamed(
+        let drawn = draw_streamed(
             ctx,
             s,
             &streamed_view(gain_db),
@@ -305,10 +342,14 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveTexts
                 band,
                 lanes: lanes.clone(),
                 cv,
-                lane_gain: if auto_gain { 0.0 } else { gain_db },
+                lane_gain,
                 per_lane,
             },
         );
+        match drawn {
+            Some(lane_db) => texts.lane_db = lane_db,
+            None => return WaveDrawn { kept: true, texts },
+        }
     } else if let Some(zc) = zc {
         if let ZcChart::Bins(Some(bins)) = zc {
             waveform_renderer::draw_zc_rate(
@@ -534,12 +575,6 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveTexts
                     spp,
                     tick,
                 );
-                // Lanes are scaled from the loudest part in and
-                // around the view: each lane its own, or all from the
-                // loudest lane (the scale setting). A manual Waveform
-                // Gain magnifies all lanes from there; Auto gain adds
-                // nothing.
-                let lane_gain = if auto_gain { 0.0 } else { gain_db };
                 let boosts = wave_cells::draw_lanes(ctx, &key, &cell_view(lane_gain), per_lane);
                 texts.lane_db = Some(boosts.join(","));
             }
@@ -596,5 +631,5 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveTexts
             }
         }
     }
-    texts
+    WaveDrawn { kept: false, texts }
 }

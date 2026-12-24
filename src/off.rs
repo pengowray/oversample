@@ -44,9 +44,14 @@ pub enum Off {
     MicOff,
     /// The Record menu is set to "Listen only".
     ListenOnly,
-    /// XForm in the Wave or Dots view. Holds the kind of spectrogram that the
-    /// View bar's first button names.
+    /// XForm in the Dots view. Holds the kind of spectrogram that the View
+    /// bar's first button names, as do the two below.
     XformView(MainView),
+    /// XForm in the Wave view on a timeline, whose clips are drawn as recorded.
+    XformTimeline(MainView),
+    /// XForm in the Wave view in ZC mode: the zero-crossing chart is of the
+    /// recording.
+    XformZcChart(MainView),
     /// 3D in a view that has none.
     View3d,
     /// 3D while a timeline shows recordings on several rows.
@@ -155,7 +160,15 @@ impl Off {
                 "The Record menu is set to \"Listen only\". Choose another option.".into()
             }
             Off::XformView(first) => format!(
-                "XForm works only in a spectrogram view. {press} \"{}\".",
+                "XForm doesn't work in the Dots view. {press} \"{}\".",
+                first.short_label()
+            ),
+            Off::XformTimeline(first) => format!(
+                "On a timeline, XForm works only in a spectrogram view. {press} \"{}\".",
+                first.short_label()
+            ),
+            Off::XformZcChart(first) => format!(
+                "In ZC mode, XForm works only in a spectrogram view. {press} \"{}\".",
                 first.short_label()
             ),
             Off::View3d => "3D works only in the Spectrogram and Resonators views.".into(),
@@ -498,11 +511,22 @@ pub fn channel(state: AppState) -> Option<Off> {
     }
 }
 
-/// XForm, which changes only what a spectrogram shows.
+/// XForm, which changes what the spectrogram and the waveform show.
 pub fn xform(state: AppState) -> Option<Off> {
     no_recording(state).or_else(|| {
-        (!state.viewmode.main_view().get().is_spectrogram())
-            .then(|| Off::XformView(crate::components::view_button::first_view_kind(state)))
+        let view = state.viewmode.main_view().get();
+        let why = if view.is_spectrogram() {
+            return None;
+        } else if view != MainView::Waveform {
+            Off::XformView
+        } else if state.timeline.active().with(|t| t.is_some()) {
+            Off::XformTimeline
+        } else if state.playback.mode().get() == PlaybackMode::ZeroCrossing {
+            Off::XformZcChart
+        } else {
+            return None;
+        };
+        Some(why(crate::components::view_button::first_view_kind(state)))
     })
 }
 
@@ -750,6 +774,8 @@ mod tests {
             | Off::MicOff
             | Off::ListenOnly
             | Off::XformView(_)
+            | Off::XformTimeline(_)
+            | Off::XformZcChart(_)
             | Off::View3d
             | Off::View3dRows
             | Off::OneChannel
@@ -801,6 +827,8 @@ mod tests {
             Off::ListenOnly,
             Off::XformView(MainView::Spectrogram),
             Off::XformView(MainView::Chromagram),
+            Off::XformTimeline(MainView::Spectrogram),
+            Off::XformZcChart(MainView::Spectrogram),
             Off::View3d,
             Off::View3dRows,
             Off::OneChannel,

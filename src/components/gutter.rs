@@ -941,7 +941,7 @@ pub fn TimeGutter(#[prop(default = 0.0)] data_left_offset: f64) -> impl IntoView
         // Under XForm with TE the labels give the times heard. Clock-time
         // labels are times of day and stay as they are. PS leaves time
         // unchanged, so its strip keeps the recording's times.
-        let heard = crate::heard_axis::heard_axis(&state).filter(|h| h.scales_time());
+        let heard = crate::heard_axis::heard_time_axis(&state).filter(|h| h.scales_time());
         let Some((scroll, visible_time, duration, _time_res, clock)) = time_window() else {
             return;
         };
