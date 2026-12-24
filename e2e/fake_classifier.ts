@@ -127,6 +127,8 @@ export const V3_CRICKET = 63;
 export type WorkerOptions = {
   analyse: boolean;
   waitMs: number;
+  /** How long it takes to load a model (0). */
+  loadMs?: number;
   tones: number[];
   classes: number;
   /** Length of a live answer's embedding: 1280 for BirdNET+ V3.0 (the
@@ -301,7 +303,9 @@ export function fakeWorker(options: WorkerOptions) {
     if (msg.cmd === "Load") {
       if (msg.key!.includes("birdnet-v2.4")) model = { rate: 48_000, embedding: 1024, classes: 6522 };
       else model = { rate: 32_000, embedding: 1280, classes: 11_725 };
-      post({ type: "Loaded", key: msg.key, ms: 1 });
+      const loaded = () => post({ type: "Loaded", key: msg.key, ms: 1 });
+      if (options.loadMs) setTimeout(loaded, options.loadMs);
+      else loaded();
     } else if (msg.cmd === "Start") {
       log(msg.boxes_only ? "boxes" : "start");
       run = msg.run!;

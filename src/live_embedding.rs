@@ -434,6 +434,9 @@ thread_local! {
     /// Goes up with each start and stop; an older loop stops when it changes.
     static GENERATION: Cell<u32> = const { Cell::new(0) };
     static HISTORY: RefCell<VecDeque<Reading>> = const { RefCell::new(VecDeque::new()) };
+    /// The part of the file (s) of the stored window shown last, when it is
+    /// digital silence: [`HISTORY`] has only windows with scores.
+    static SILENT: Cell<Option<(f64, f64)>> = const { Cell::new(None) };
     /// The request in flight: its number and when it went out.
     static IN_FLIGHT: Cell<Option<(u32, f64)>> = const { Cell::new(None) };
     static LAST_SENT: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
@@ -922,6 +925,16 @@ fn analysing(state: AppState, (channels, method): classifier::RunKey) -> bool {
     })
 }
 
+/// True while the model loads for an Analyse of the file and method of `key`.
+fn loading_to_analyse(state: AppState, (channels, method): classifier::RunKey) -> bool {
+    state.classifier.run().with_untracked(|r| {
+        *r == classifier::RunStatus::LoadingModel {
+            file_id: channels.file,
+            method,
+        }
+    })
+}
+
 /// True when no reading is on screen.
 fn nothing_drawn() -> bool {
     HISTORY.with(|h| h.borrow().is_empty()) && PREVIEW.with(|p| p.borrow().is_none())
@@ -946,6 +959,7 @@ fn clear_readings(state: AppState) {
     classifier::played::flush(state, now_ms());
     stop_filling(state);
     HISTORY.with(|h| h.borrow_mut().clear());
+    SILENT.with(|s| s.set(None));
     set_readout(None);
     SESSION.with(|h| h.borrow_mut().clear());
     crate::live_explorer::reset();
@@ -1180,7 +1194,8 @@ fn set_status(state: AppState, status: LiveStatus) {
 
 /// How long a window without a stored reading waits for an Analyse of the
 /// same file with the same model, under way or about to start, before the
-/// live view starts a worker of its own beside it.
+/// live view starts a worker of its own beside it. The time in which the
+/// Analyse loads the model does not count: this worker needs as long.
 const ANALYSE_FIRST_MS: f64 = 5_000.0;
 
 /// A window is wanted that has no stored reading, and the worker is not there
@@ -1205,12 +1220,15 @@ fn need_model(state: AppState, gen: u32, now: f64) {
         }
         return;
     }
+    let key = current_channels(state).map(|(c, _)| (c, active().method));
     let since = MISSING_SINCE.with(|m| {
-        let since = m.get().unwrap_or(now);
+        let since = m
+            .get()
+            .filter(|_| !key.is_some_and(|k| loading_to_analyse(state, k)))
+            .unwrap_or(now);
         m.set(Some(since));
         since
     });
-    let key = current_channels(state).map(|(c, _)| (c, active().method));
     let starts_soon = crate::components::file_sidebar::call_detection_panel::analyse_starts_soon;
     if key.is_some_and(|k| analysing(state, k) || (live_view_on() && starts_soon(state, k)))
         && !not_of_a_file(state)
@@ -2008,7 +2026,9 @@ async fn run_loop(state: AppState, mut gen: u32) {
                 } else {
                     classifier::played::read(w.run_key(), w.start_s);
                 }
-                if !r.scores.is_empty() {
+                if r.scores.is_empty() {
+                    add_silence(state, r.of);
+                } else {
                     let mut payload = r.embedding;
                     payload.extend(r.scores);
                     add_reading(state, payload, None, Some(r.of));
@@ -2154,6 +2174,7 @@ fn add_reading(state: AppState, payload: Vec<f32>, model_ms: Option<f64>, of: Op
             }
         });
     }
+    SILENT.with(|s| s.set(None));
     HISTORY.with(|h| {
         let mut h = h.borrow_mut();
         h.push_back(Reading {
@@ -2185,6 +2206,19 @@ fn add_reading(state: AppState, payload: Vec<f32>, model_ms: Option<f64>, of: Op
     set_status(state, status);
     draw(state);
     crate::live_explorer::draw(state);
+}
+
+/// Show that the stored window of the part `of` the file (s) is digital
+/// silence. The charts keep the readings before it.
+fn add_silence(state: AppState, of: (f64, f64)) {
+    SILENT.with(|s| s.set(Some(of)));
+    if !matches!(
+        state.classifier.live().get_untracked(),
+        LiveStatus::Ready { .. }
+    ) {
+        set_status(state, READY);
+    }
+    draw(state);
 }
 
 /// Cosine distance between two embeddings: 0 for the same direction, 1 for
@@ -2508,6 +2542,17 @@ fn draw_view(state: AppState, view: PausedView) {
             "model": model_json(model),
         }))
     });
+    if let Some(of) = SILENT.with(|s| s.get()) {
+        if preview.is_none() && !pending {
+            shown_readout = Some(Readout {
+                method: model.method,
+                top: Vec::new(),
+                range: Some(of),
+                picked: false,
+                ultrasonic: false,
+            });
+        }
+    }
     set_readout(shown_readout);
     let Some(json) = json else { return };
     // The species are sent to an element once.
