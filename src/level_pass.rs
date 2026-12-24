@@ -468,7 +468,6 @@ pub fn show_view(state: AppState, file: u64, rate: u32, view: ChannelView) {
 /// Queue the file with id `file` to be read, unless it has been read or is
 /// waiting at its present sample rate.
 pub fn ensure(state: AppState, file: u64) {
-    // `is_recording` is also set on a recording that has stopped and is not saved.
     let being_made =
         state.live_entry_untracked() == Some(file) || state.being_saved_untracked(file);
     let found = state.library.files().with_untracked(|files| {

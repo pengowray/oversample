@@ -3,16 +3,16 @@
 
 use super::rows::{open_link, spacious_row_as};
 use super::values::{classify, FieldKind};
-use crate::components::device_drawing::DeviceDrawings;
+use crate::components::device_drawing::DevicePictures;
 use crate::state::MetadataView;
 use leptos::prelude::*;
 
-/// The fields the site gives for the recording, under the site's name. A
-/// device's or microphone's drawing goes after the row that names it.
+/// The fields the site gives for the recording, under the site's name. A picture of
+/// the device or microphone goes beside the row that names it.
 pub(super) fn site_section(
     f: &crate::state::LoadedFile,
     view_mode: MetadataView,
-    drawings: &mut DeviceDrawings,
+    pictures: &mut DevicePictures,
 ) -> impl IntoView {
     let site = f.site_metadata.as_ref().map(|m| m.site.clone());
     let is_xc = f.site_metadata.as_ref().is_some_and(|m| m.is_xeno_canto());
@@ -21,7 +21,7 @@ pub(super) fn site_section(
         .unwrap_or_default();
     let has_xc = !xc_fields.is_empty();
     let license_url = super::super::file_badges::get_xc_field(&xc_fields, "License URL");
-    let mut items: Vec<AnyView> = Vec::with_capacity(xc_fields.len() + 1);
+    let mut items: Vec<AnyView> = Vec::with_capacity(xc_fields.len());
     for (key, value) in xc_fields {
         let label = site.as_ref()
             .map_or(key.as_str(), |s| s.field_label(&key))
@@ -33,11 +33,10 @@ pub(super) fn site_section(
             classify(&label)
         };
         let open = open_link(kind, &value, license_url.as_deref());
-        let drawing = matches!(key.as_str(), "Device" | "dvc" | "Microphone" | "mic")
-            .then(|| drawings.under(&value))
-            .flatten();
-        items.push(spacious_row_as(label, value, None, view_mode, kind, open).into_any());
-        items.extend(drawing);
+        let device = matches!(key.as_str(), "Device" | "dvc" | "Microphone" | "mic")
+            .then(|| value.clone());
+        let row = spacious_row_as(label, value, None, view_mode, kind, open);
+        items.push(pictures.beside(device.as_deref(), row));
     }
     has_xc.then(|| view! {
         <div class="setting-group">

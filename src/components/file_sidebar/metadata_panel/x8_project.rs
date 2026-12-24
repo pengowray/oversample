@@ -2,7 +2,7 @@
 
 use super::super::file_groups::channel_of;
 use super::rows::inline_row;
-use crate::components::device_drawing::DeviceDrawings;
+use crate::components::device_drawing::DevicePictures;
 use leptos::prelude::*;
 use oversample_core::audio::x8_project::X8App;
 
@@ -30,7 +30,7 @@ fn x8_tracks_in_file(name: &str, app: X8App) -> std::ops::RangeInclusive<u8> {
 /// names the stereo mix.
 pub(super) fn x8_project_section(
     f: &crate::state::LoadedFile,
-    drawings: &mut DeviceDrawings,
+    pictures: &mut DevicePictures,
 ) -> impl IntoView {
     let Some(project) = f.x8_project.as_ref() else {
         return view! { <span></span> }.into_any();
@@ -69,7 +69,7 @@ pub(super) fn x8_project_section(
     view! {
         <div class="setting-group" data-testid="x8-project">
             <div class="setting-group-title setting-group-title-major">"TASCAM X8 project file"</div>
-            {drawings.under("TASCAM Portacapture X8")}
+            {pictures.picture("TASCAM Portacapture X8")}
             {app}
             {punch("AUTO PUNCH IN", project.punch_in)}
             {punch("AUTO PUNCH OUT", project.punch_out)}

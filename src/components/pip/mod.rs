@@ -110,7 +110,7 @@ pub fn PipLayer() -> impl IntoView {
                     .current_index()
                     .get()
                     .and_then(|i| files.get(i))
-                    .is_some_and(|f| f.is_recording)
+                    .is_some_and(|f| f.unsaved)
             })
     });
     view! {

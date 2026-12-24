@@ -4,7 +4,7 @@
 use super::position::lat_lon_rows;
 use super::rows::{inline_row_wrapping, spacious_row, spacious_row_as};
 use super::values::FieldKind;
-use crate::components::device_drawing::DeviceDrawings;
+use crate::components::device_drawing::DevicePictures;
 use crate::state::store_fields::*;
 use crate::state::{AppState, MetadataView};
 use crate::types::AudioFormat;
@@ -31,7 +31,7 @@ pub(super) fn guano_action(
     ))
 }
 
-/// The key of the GUANO row the recorder's drawing goes after: Make or Model,
+/// The key of the GUANO row the recorder's picture goes beside: Make or Model,
 /// whichever comes later in the block and is not empty.
 fn guano_device_row(guano: &[(String, String)]) -> Option<String> {
     guano
@@ -44,13 +44,13 @@ fn guano_device_row(guano: &[(String, String)]) -> Option<String> {
 }
 
 /// The rows of `guano_fields`, under the headings that `guano_labels` gives
-/// them. The recorder's and microphone's drawings, and the Position row with
-/// the map, go after the rows they belong to.
+/// them. The recorder's and microphone's pictures go beside the rows that name
+/// them, and the Position row with the map after the rows it belongs to.
 pub(super) fn guano_section(
     guano_fields: &[(String, String)],
     format: AudioFormat,
     view_mode: MetadataView,
-    drawings: &mut DeviceDrawings,
+    pictures: &mut DevicePictures,
 ) -> impl IntoView {
     let has_guano = !guano_fields.is_empty();
     if has_guano {
@@ -69,9 +69,9 @@ pub(super) fn guano_section(
         let (lat_lon, lat_lon_after) = lat_lon_rows(guano_fields, is_guano_source);
         let sections = super::super::guano_labels::guano_sections(guano_fields, is_guano_source);
         // The recorder's name is in two rows, Make and
-        // Model. Its drawing goes after the later one.
+        // Model. Its picture goes beside the later one.
         let device = oversample_core::device_hint::extract_device_claim(None, Some(guano_fields));
-        let device_after = guano_device_row(guano_fields);
+        let device_row = guano_device_row(guano_fields);
         for (i, section) in sections.into_iter().enumerate() {
             let heading_class = if i == 0 {
                 "setting-group-title setting-group-title-major"
@@ -87,14 +87,13 @@ pub(super) fn guano_section(
             }.into_any());
             for r in section.rows {
                 let after_lat_lon = lat_lon_after.as_deref() == Some(r.key.as_str());
-                let drawing = if device_after.as_deref() == Some(r.key.as_str()) {
-                    device.as_deref().and_then(|d| drawings.under(d))
-                } else if matches!(r.key.as_str(), "Oversample|Mic|Name" | "Oversample|Mic|Audio Device") {
-                    drawings.under(&r.value)
+                let named = if device_row.as_deref() == Some(r.key.as_str()) {
+                    device.clone()
                 } else {
-                    None
+                    matches!(r.key.as_str(), "Oversample|Mic|Name" | "Oversample|Mic|Audio Device")
+                        .then(|| r.value.clone())
                 };
-                items.push(if r.inline {
+                let row = if r.inline {
                     inline_row_wrapping(r.label, r.value, Some(r.key)).into_any()
                 } else if is_guano_position_key(&r.key) {
                     // Matched by key, so a vendor's label
@@ -102,8 +101,8 @@ pub(super) fn guano_section(
                     spacious_row_as(r.label, r.value, Some(r.key), view_mode, FieldKind::GpsPosition, None).into_any()
                 } else {
                     spacious_row(r.label, r.value, Some(r.key), view_mode).into_any()
-                });
-                items.extend(drawing);
+                };
+                items.push(pictures.beside(named.as_deref(), row));
                 // Loc|Lat and Loc|Lon are two rows; the
                 // map goes in a Position row after them.
                 if let (true, Some((lat, lon))) = (after_lat_lon, lat_lon) {

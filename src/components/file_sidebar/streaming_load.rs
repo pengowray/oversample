@@ -118,7 +118,7 @@ pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> usize
         species_range: None,
         xc_hashes: None,
         is_demo: false,
-        is_recording: false,
+        unsaved: false,
         is_live_listen: false,
         settings: FileSettings::default(),
         add_order: 0,

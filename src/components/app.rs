@@ -2020,7 +2020,7 @@ fn MainArea() -> impl IntoView {
                                     let files = state.library.files().get();
                                     let idx = state.library.current_index().get()?;
                                     let file = files.get(idx)?;
-                                    if !file.is_recording { return None; }
+                                    if !file.unsaved { return None; }
                                     let name = file.name.clone();
                                     Some(view! {
                                         <div

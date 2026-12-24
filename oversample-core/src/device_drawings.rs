@@ -46,6 +46,8 @@ struct DrawnOnly {
     /// Names that count only when they are the whole text, because other
     /// texts have them inside a longer name.
     whole: &'static [&'static str],
+    /// The text must also have a word from each of these lists.
+    also: &'static [&'static [&'static str]],
 }
 
 impl DrawnOnly {
@@ -62,6 +64,10 @@ impl DrawnOnly {
     }
     const fn whole(mut self, names: &'static [&'static str]) -> Self {
         self.whole = names;
+        self
+    }
+    const fn also(mut self, lists: &'static [&'static [&'static str]]) -> Self {
+        self.also = lists;
         self
     }
 }
@@ -82,6 +88,7 @@ const fn model(
         drawing,
         aliases,
         whole: &[],
+        also: &[],
     }
 }
 
@@ -401,13 +408,48 @@ const KINDS: &[DrawnOnly] = &[
             "rodent5", "rødent5",
         ],
     ),
-    // Small capsules on a cable, sold with clips or built at home.
     kind(
-        "miniature-mic",
-        "miniature microphone",
-        &["em272", "em258", "aom5024", "clippy", "lavalier", "lomusi"],
-    ),
+        "miniature-mic-mini-xlr-pair",
+        "pair of miniature microphones with mini-XLR plugs",
+        MINIATURE,
+    )
+    .also(&[MINI_XLR, PAIR]),
+    kind(
+        "miniature-mic-mini-xlr",
+        "miniature microphone with mini-XLR plug",
+        MINIATURE,
+    )
+    .also(&[MINI_XLR]),
+    kind(
+        "miniature-mic-xlr-pair",
+        "pair of miniature microphones with XLR plugs",
+        MINIATURE,
+    )
+    .also(&[XLR, PAIR]),
+    kind(
+        "miniature-mic-xlr",
+        "miniature microphone with XLR plug",
+        MINIATURE,
+    )
+    .also(&[XLR]),
+    kind(
+        "miniature-mic-pair",
+        "pair of miniature microphones",
+        MINIATURE,
+    )
+    .also(&[PAIR]),
+    kind("miniature-mic", "miniature microphone", MINIATURE),
     kind("laptop", "laptop", &["computer", "audacity"]),
+];
+
+/// Small capsules on a cable, sold with clips or built at home. They are drawn
+/// with a 3.5 mm plug unless the text names another.
+const MINIATURE: &[&str] = &["em272", "em258", "aom5024", "clippy", "lavalier", "lomusi"];
+const XLR: &[&str] = &["xlr"];
+const MINI_XLR: &[&str] = &["minixlr", "xlrmini", "ta3f", "ta4f", "ta5f"];
+/// Words for two microphones. "2x" alone would also be in "EM272 XLR".
+const PAIR: &[&str] = &[
+    "stereo", "pair", "paar", "paire", "binaural", "x2", "2xem", "2xaom", "2xclippy", "2xprimo",
 ];
 
 /// Texts with one of these are not about a phone, though the maker's name
@@ -457,6 +499,7 @@ pub fn drawing_for(text: &str) -> Option<(Drawing, bool)> {
     KINDS
         .iter()
         .filter(|k| longest(k.aliases, k.whole).is_some())
+        .filter(|k| k.also.iter().all(|list| list.iter().any(|w| text.contains(w))))
         .find(|k| k.drawing.id != "phone" || !NOT_A_PHONE.iter().any(|w| text.contains(w)))
         .map(|k| (k.drawing, false))
 }
@@ -632,7 +675,15 @@ mod tests {
             ("Olympus VN-8600PC", Some("voice-recorder")),
             ("Sony TCM-5.000 EV K7", Some("cassette-recorder")),
             ("Racal (tape)", Some("tape-recorder")),
-            ("Micbooster stereo Clippy EM272", Some("miniature-mic")),
+            ("Clippy EM272", Some("miniature-mic")),
+            ("Micbooster stereo Clippy EM272", Some("miniature-mic-pair")),
+            ("EM272 x 2", Some("miniature-mic-pair")),
+            ("Clippy XLR EM272Z1", Some("miniature-mic-xlr")),
+            ("Clippy EM272XLR Stereo", Some("miniature-mic-xlr-pair")),
+            ("Primo EM258 + Rode VXLR Plus", Some("miniature-mic-xlr")),
+            ("Lavalier, mini-XLR (TA4F)", Some("miniature-mic-mini-xlr")),
+            ("2 x EM272 mini XLR", Some("miniature-mic-mini-xlr-pair")),
+            ("Telinga with Clippy XLR stereo", Some("parabolic-mic")),
             ("", None),
         ];
         for (text, want) in cases {

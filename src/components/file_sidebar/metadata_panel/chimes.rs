@@ -52,7 +52,6 @@ pub(super) fn start_chime_search(
     search: RwSignal<Option<ChimeSearch>>,
     generation: RwSignal<u32>,
 ) {
-    // `is_recording` stays set on a recording that has stopped and is not saved.
     if crate::off::sound_is_partial(state) {
         return;
     }

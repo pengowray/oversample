@@ -204,8 +204,7 @@ impl Drop for SavingMark {
 
 /// Clean up the live recording file when finalization fails (empty samples,
 /// command error, etc.).  If the file has no audio data and no preview,
-/// removes it entirely.  Otherwise marks it as not-recording so the overview
-/// doesn't say "Recording…" forever.
+/// removes it entirely.  Otherwise it stays.
 pub(crate) fn cleanup_failed_recording(state: &AppState, stopped: StoppedRecording) {
     stopped.end_live(state);
     let SavedPlace::Entry(idx) = stopped.place(state) else {
@@ -219,10 +218,11 @@ pub(crate) fn cleanup_failed_recording(state: &AppState, stopped: StoppedRecordi
     if is_empty {
         stopped.remove_entry(state);
     } else {
-        // File has partial data — keep it but stop the recording indicator
+        // In a browser the part that was recorded can still be downloaded. With
+        // no sound in it, the overview would go on saying "Recording…".
         state.library.files().update(|files| {
             if let Some(f) = files.get_mut(idx) {
-                f.is_recording = false;
+                f.unsaved = !state.is_tauri && !f.audio.samples.is_empty();
             }
         });
     }
@@ -293,7 +293,7 @@ pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize 
             species_range: None,
             xc_hashes: None,
             is_demo: false,
-            is_recording: true,
+            unsaved: true,
             is_live_listen: false,
             settings: FileSettings::default(),
             add_order: file_index,
@@ -399,7 +399,7 @@ pub(crate) fn start_live_armed(state: &AppState, sample_rate: u32) -> usize {
             species_range: None,
             xc_hashes: None,
             is_demo: false,
-            is_recording: false,
+            unsaved: false,
             is_live_listen: false,
             settings: FileSettings::default(),
             add_order: file_index,
@@ -463,8 +463,8 @@ pub(crate) fn is_empty_live_placeholder(f: &crate::state::LoadedFile) -> bool {
 }
 
 /// True when the file at `idx` is a reusable live-mic placeholder — an armed
-/// (idle, empty) doc OR a stale listen entry (its `is_live_listen`/
-/// `is_recording` flags still set but carrying no recorded audio). Used to
+/// (idle, empty) doc OR a stale listen entry (`is_live_listen` still set but
+/// carrying no recorded audio). Used to
 /// decide whether Listen/Record/+New can reuse the existing live entry rather
 /// than spawning a second one.
 pub(crate) fn is_reusable_live_doc(state: &AppState, idx: usize) -> bool {
@@ -533,9 +533,6 @@ pub(crate) fn promote_armed_to_listening(state: &AppState, idx: usize) {
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
             f.is_live_listen = true;
-            // Reuse the recording display path for the live waveform/overview,
-            // matching what start_live_listening sets.
-            f.is_recording = true;
         }
     });
     open_live_entry(state, idx);
@@ -569,7 +566,7 @@ pub(crate) fn promote_armed_to_recording(state: &AppState, idx: usize) {
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
             f.name = new_name;
-            f.is_recording = true;
+            f.unsaved = true;
             f.is_live_listen = false;
             f.audio.metadata.format = AudioFormat::Rec;
         }
@@ -590,7 +587,7 @@ pub(crate) fn revert_recording_to_armed(state: &AppState, idx: usize) {
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
             f.name = armed_name;
-            f.is_recording = false;
+            f.unsaved = false;
             f.is_live_listen = false;
             f.audio.metadata.format = AudioFormat::Mic;
         }
@@ -652,7 +649,7 @@ pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32) -> usize 
             species_range: None,
             xc_hashes: None,
             is_demo: false,
-            is_recording: true, // reuse recording display path for waveform/overview
+            unsaved: false,
             is_live_listen: true,
             settings: FileSettings::default(),
             add_order: file_index,
@@ -731,7 +728,7 @@ pub(crate) fn convert_listen_to_armed(state: &AppState) {
             });
             f.name = armed_name;
             f.is_live_listen = false;
-            f.is_recording = false;
+            f.unsaved = false;
             f.audio.samples = empty;
             f.audio.source = source;
             f.audio.duration_secs = 0.0;
@@ -1759,7 +1756,7 @@ fn update_or_create_file(
                 f.audio = audio;
                 // Not saved yet, as a new entry is. A Download pressed during the
                 // recording has cleared the mark.
-                f.is_recording = true;
+                f.unsaved = true;
                 f.preview = Some(preview);
                 // Replace the live (1024/256) placeholder with one at the final
                 // baseline resolution so progressive tiles render under matching
@@ -1791,7 +1788,7 @@ fn update_or_create_file(
                 species_range: None,
                 xc_hashes: None,
                 is_demo: false,
-                is_recording: true,
+                unsaved: true,
                 is_live_listen: false,
                 settings: FileSettings::default(),
                 add_order: idx,
@@ -1937,7 +1934,7 @@ async fn write_recording(state: AppState, wav: &[u8], name: &str) -> Result<Opti
 fn mark_saved(state: AppState, file_id: u64, path: Option<String>) {
     state.library.files().update(|files| {
         if let Some(f) = files.iter_mut().find(|f| f.id == file_id) {
-            f.is_recording = false;
+            f.unsaved = false;
             // Desktop: the Info panel shows where it was saved, and hashes can
             // be read from it again.
             if let Some(path) = path {
@@ -2256,7 +2253,7 @@ async fn finalize_in_memory_recording(
     if has_disk_file {
         state.library.files().update(|files| {
             if let Some(f) = files.get_mut(file_index) {
-                f.is_recording = false;
+                f.unsaved = false;
             }
         });
     }
@@ -2437,7 +2434,7 @@ async fn finalize_streaming_tauri_recording(
         if let Some(f) = files.get_mut(file_index) {
             f.name = name.clone();
             f.file_handle = Some(handle.clone());
-            f.is_recording = false;
+            f.unsaved = false;
             f.audio.metadata.bits_per_sample = header.bits_per_sample;
             f.audio.metadata.is_float = header.is_float;
             f.spectrogram = SpectrogramData {

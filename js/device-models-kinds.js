@@ -163,18 +163,69 @@
       for (const x of [-148, -62, 24, 110, 156]) { d.add(gripKnob(11, 12, 22).at(x, -128, 1.6), "#1b1c1f"); d.ink(sheet(rect(1.8, 8, 0, x, -122)).at(0, 0, 13.7), WHITE); d.ink(sheet(circle(2.6, x + 20, -146)).at(0, 0, 1.66), RED); d.label("CH", 4, x, -108, 1.66, DEEP); }
     });
   } };
-  // Two small microphones on clips, wired to one plug.
-  D["miniature-mic"] = { view: { yaw: 24, pitch: 12 }, build(d) {
-    for (const [x, y, end] of [[-30, 62, -6], [24, 50, 6]]) d.in((m) => m.rz(x < 0 ? 6 : -4).at(x, y, 0), () => {
-      d.add(lathe([[1.8, -14], [2.6, -13], [2.6, -4], [4, -3], [4, 4], [5.4, 5], [5.4, 9], [5, 9.4], [5, 11], [5.8, 11.6], [5.8, 26], [5.2, 26.8]], 34), "#33363b"); d.add(lathe([[5.2, 26.4], [4, 27.6], [0, 28]], 30), "#a7abb0", { mat: "mesh" });
+  const DARK = "#26282c", CORD = "#33363b";
+  // One or two small microphones on clips. Two share one 3.5 mm plug, or have an
+  // XLR or mini-XLR plug each.
+  const plugs = {
+    // Each lies along +y from where its cable ends.
+    jack(d) {
+      d.add(lathe([[2.2, 0], [4.2, 4], [4.2, 18], [3.4, 19]], 28), "#26282c"); d.add(lathe([[1.75, 18], [1.75, 30], [1.3, 31], [1.6, 32], [0, 34]], 22), GOLD, { mat: "metal" });
+      for (const y of [23, 27]) d.ink(lathe([[1.8, y], [1.8, y + 0.7]], 22), DEEP);
+    },
+    xlr(d) {
+      cannon(d, 9.4, 26, 58, 12);
+      for (const [x, z] of [[-3.8, 1.8], [3.8, 1.8], [0, -4]]) d.add(cyl(1.3, 11.5, 0.5).at(x, 51.5, z), GOLD, { mat: "metal" });
+    },
+    // The kind at the end of a microphone cable has holes, and a button that lets go.
+    "mini-xlr"(d) {
+      cannon(d, 5.4, 16, 35, 0.6);
+      onTop(d, 34.5, () => { for (const [x, y] of [[-1.9, -0.9], [1.9, -0.9], [0, 1.9]]) { d.ink(sheet(circle(1.05, x, y, 20)).at(0, 0, 0.05), GOLD, "metal"); hole(d, 0.55, x, y, 0.1); } });
+      d.add(box(2.6, 7, 1.6, 0.6, 0.3).at(0, 25, 5.2), DARK);
+    },
+  };
+  // The sleeve and metal shell of an XLR plug of radius r, up to y = long. Its dark
+  // inside is `deep` mm down from there.
+  function cannon(d, r, sleeve, long, deep) {
+    const at = (y) => r * (0.4 + (0.36 * y) / sleeve);
+    d.add(lathe([[r * 0.3, 0], [at(1), 1], [at(sleeve), sleeve]], 32), DARK);
+    for (let k = 1; k < 5; k++) { const y = sleeve * k * 0.19; d.ink(lathe([[at(y) + 0.06, y], [at(y + 1) + 0.06, y + 1]], 32), "#0f1012"); }
+    d.add(lathe([[r * 0.8, sleeve], [r, sleeve + r * 0.15], [r, long * 0.68], [r * 0.95, long * 0.69], [r * 0.95, long - 0.8], [r, long - 0.6], [r, long], [r * 0.88, long], [r * 0.88, long - deep], [0, long - deep]], 40), SILVER, { mat: "metal" });
+    d.add(lathe([[r * 0.87, long - deep - 0.5], [r * 0.87, long - 0.5], [r * 0.86, long - 0.5], [r * 0.86, long - deep + 0.1], [0, long - deep + 0.1]], 40), "#17181b");
+  }
+  function clipMic(d, x, y, lean) {
+    d.in((m) => m.rz(lean).at(x, y, 0), () => {
+      d.add(lathe([[1.8, -14], [2.6, -13], [2.6, -4], [4, -3], [4, 4], [5.4, 5], [5.4, 9], [5, 9.4], [5, 11], [5.8, 11.6], [5.8, 26], [5.2, 26.8]], 34), CORD); d.add(lathe([[5.2, 26.4], [4, 27.6], [0, 28]], 30), "#a7abb0", { mat: "mesh" });
       // The clip, holding the stem.
-      d.add(slab(poly([[-6, -11, 1.4], [6, -11, 1.4], [30, -7, 3], [31, -3, 2], [14, -5, 6], [-6, -5, 1.4]]), 8, 1), "#26282c"); d.add(slab(poly([[-5, -12, 1], [8, -12.4, 1], [30, -14, 2], [30, -11.6, 1], [8, -10.6, 1]]), 7, 0.8), "#33363b");
+      d.add(slab(poly([[-6, -11, 1.4], [6, -11, 1.4], [30, -7, 3], [31, -3, 2], [14, -5, 6], [-6, -5, 1.4]]), 8, 1), DARK); d.add(slab(poly([[-5, -12, 1], [8, -12.4, 1], [30, -14, 2], [30, -11.6, 1], [8, -10.6, 1]]), 7, 0.8), CORD);
     });
-    const cable = (x, y, side) => d.add(tube([[x, y, 0], [x + side, y - 20, 0, 12], [side * 3, 14, 0, 14], [side * 0.8, -2, 0, 8], [side * 0.8, -12, 0]], 1.3, { n: 10 }), "#26282c");
-    cable(-28.6, 48.6, -6); cable(23, 36.4, 7);
-    d.add(cyl(2.6, 8, 0.8).at(0, -13, 0), "#26282c"); d.add(tube([[0, -16, 0], [0, -30, 0, 14], [26, -36, 0, 10], [34, -36, 0]], 1.6, { n: 10 }), "#26282c");
-    d.in((m) => m.rz(-90).at(34, -36, 0), () => { d.add(lathe([[2.2, 0], [4.2, 4], [4.2, 18], [3.4, 19]], 28), "#26282c"); d.add(lathe([[1.75, 18], [1.75, 30], [1.3, 31], [1.6, 32], [0, 34]], 22), GOLD, { mat: "metal" }); for (const y of [23, 27]) d.ink(lathe([[1.8, y], [1.8, y + 0.7]], 22), DEEP); });
-  } };
+  }
+  const cord = (d, points, r = 1.3) => d.add(tube(points, r, { n: 10 }), DARK);
+  function miniature(count, plug) {
+    return { view: { yaw: 24, pitch: 12 }, build(d) {
+      if (count === 2 && plug === "jack") {
+        clipMic(d, -30, 62, 6); clipMic(d, 24, 50, -4);
+        const join = (x, y, side) => cord(d, [[x, y, 0], [x + side, y - 20, 0, 12], [side * 3, 14, 0, 14], [side * 0.2, -2, 0, 8], [side * 0.15, -12, 0]]);
+        join(-28.6, 48.6, -6); join(23, 36.4, 7);
+        d.add(cyl(2.6, 8, 0.8).at(0, -13, 0), DARK); cord(d, [[0, -16, 0], [0, -30, 0, 14], [26, -36, 0, 10], [34, -36, 0]], 1.6);
+        d.in((m) => m.rz(-90).at(34, -36, 0), () => plugs.jack(d));
+        return;
+      }
+      // The cable loops, and the plug's end faces the viewer.
+      const one = (x, y) => {
+        clipMic(d, x, y, 5);
+        cord(d, [[x + 1.2, y - 14, 0], [x + 1, y - 46, 0, 14], [x - 16, y - 62, 2, 10], [x - 24, y - 50, 3, 9], [x - 14, y - 38, 4, 9], [x + 4, y - 58, 2, 12], [x + 13, y - 64, 0]]);
+        d.in((m) => m.rz(-58).ry(-46).at(x + 12, y - 64, 0), () => plugs[plug](d));
+      };
+      if (count === 1) one(0, 60);
+      else { one(-42, 68); one(42, 52); }
+    } };
+  }
+  D["miniature-mic"] = miniature(1, "jack");
+  D["miniature-mic-pair"] = miniature(2, "jack");
+  D["miniature-mic-xlr"] = miniature(1, "xlr");
+  D["miniature-mic-xlr-pair"] = miniature(2, "xlr");
+  D["miniature-mic-mini-xlr"] = miniature(1, "mini-xlr");
+  D["miniature-mic-mini-xlr-pair"] = miniature(2, "mini-xlr");
   // A slim condenser microphone, its grille towards the viewer.
   D["condenser-mic"] = { view: { yaw: 0, pitch: 34, roll: 122 }, build(d) {
     const r = 10.5;

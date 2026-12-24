@@ -463,7 +463,7 @@ pub(crate) async fn load_named_bytes_id(
         species_range: None,
         xc_hashes,
         is_demo,
-        is_recording: false,
+        unsaved: false,
         is_live_listen: false,
         settings: FileSettings::default(),
         add_order: 0,

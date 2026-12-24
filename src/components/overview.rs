@@ -1456,7 +1456,9 @@ pub fn OverviewPanel() -> impl IntoView {
                                 None,
                                 true, // clean_view — overlays drawn by overlay Effect
                             );
-                        } else if file.is_recording && !file.audio.samples.is_empty() {
+                        } else if (file.unsaved || file.is_live_listen)
+                            && !file.audio.samples.is_empty()
+                        {
                             let buf_scroll = state.view.scroll_offset().get_untracked();
                             draw_overview_waveform(
                                 &ctx,
@@ -1472,7 +1474,7 @@ pub fn OverviewPanel() -> impl IntoView {
                                 gain_db,
                                 true,
                             );
-                        } else if file.is_recording {
+                        } else if file.unsaved || file.is_live_listen {
                             ctx.set_fill_style_str("#1a1a1a");
                             ctx.fill_rect(0.0, 0.0, w as f64, h as f64);
                             let is_listen = file.is_live_listen;

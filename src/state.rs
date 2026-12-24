@@ -232,9 +232,11 @@ pub struct LoadedFile {
     pub xc_hashes: Option<SidecarHashes>,
     /// Loaded from the bat-demo-sounds archive (not directly from XC or user's disk).
     pub is_demo: bool,
-    /// A recording in progress, or a finished one that is unsaved ("To memory",
-    /// or a browser recording not yet downloaded).
-    pub is_recording: bool,
+    /// A recording that is not saved: one still being made, or a finished one ("To
+    /// memory", or a browser recording not yet downloaded). A finished one has all
+    /// its sound: [`crate::off::sound_is_partial`] finds one that does not. False
+    /// while listening, which is never saved.
+    pub unsaved: bool,
     /// Transient listening file — auto-removed when listening stops, converted to
     /// a recording file when the user hits record.
     pub is_live_listen: bool,
@@ -4307,15 +4309,12 @@ impl AppState {
         let Some(idx) = self.display_file_index() else {
             return;
         };
-        // `is_recording` stays set on an unsaved web recording after it stops,
-        // so a file counts as live only while the mic is recording or
-        // listening. Reading these here re-runs the measurement when it stops.
-        let mic_live = self.sound_in();
+        // Tracked, so the measurement runs again when the sound stops.
+        if self.sound_in() && self.live_index() == Some(idx) {
+            return;
+        }
         let job = self.library.files().with(|files| {
             let f = files.get(idx)?;
-            if (f.is_recording || f.is_live_listen) && mic_live {
-                return None;
-            }
             if self
                 .spect
                 .noise_floors()
