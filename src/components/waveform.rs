@@ -274,6 +274,16 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             Some((audio.sample_rate, audio.source.channel_count()))
         })
     });
+    // How far left and right are apart, for the overlay of the two.
+    let lr_difference = Memo::new(move |_| {
+        if !state.viewmode.wave_overlay_lr().get()
+            || state.viewmode.waveform_view().get() != WaveformView::Simple
+        {
+            return None;
+        }
+        let (sample_rate, _) = open_file.get()?;
+        crate::level_pass::left_right_difference(state.current_file_id_tracked()?, sample_rate)
+    });
     let wave_xform = Memo::new(move |before: Option<&Option<Arc<WaveXform>>>| {
         if let Some(before) = before.filter(|_| state.filter.band_ff_dragging().get()) {
             return before.clone();
@@ -672,6 +682,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                     zc,
                     view: waveform_view,
                     overlay_lr,
+                    lr_difference: lr_difference.get(),
                     hfr_on,
                     cv,
                     gain_db,
@@ -705,6 +716,11 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             if let Some(t) = texts.lane_db {
                 let _ = canvas.set_attribute("data-lane-db", &t);
             }
+            match texts.left_right {
+                Some(t) => canvas.set_attribute("data-left-right", t),
+                None => canvas.remove_attribute("data-left-right"),
+            }
+            .unwrap_or(());
 
             // Time labels moved to the sibling <TimeGutter/> strip.
 

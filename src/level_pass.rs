@@ -63,6 +63,8 @@ pub struct FileLevels {
     /// For a file with more than 2 channels, the highest sample value of each
     /// choice that is heard in stereo: the larger of its two sides.
     pub stereo_peaks: Vec<(ChannelView, f32)>,
+    /// For a file with 2 channels, the highest `|left - right|` of any frame.
+    pub left_right_difference: Option<f32>,
     /// Frames read so far, from the start of the file, counting any that
     /// could not be read.
     pub frames_read: u64,
@@ -278,6 +280,8 @@ struct Job {
     /// The choices heard in stereo of a file with more than 2 channels, and
     /// the highest sample value of each so far.
     stereo: Vec<(StereoChannels, f32)>,
+    /// See [`FileLevels::left_right_difference`].
+    left_right_difference: f32,
     last_publish: f64,
     /// When the first piece was read (`Date.now()` ms).
     started: Option<f64>,
@@ -322,6 +326,7 @@ impl Job {
                 .iter()
                 .map(|(s, peak)| (s.view, *peak))
                 .collect(),
+            left_right_difference: (self.channels == 2).then_some(self.left_right_difference),
             frames_read: self.at,
             total: self.total,
             missing: self.mono.missing(),
@@ -360,6 +365,15 @@ fn bump() {
 pub fn levels(file: u64, rate: u32) -> Option<Rc<FileLevels>> {
     VERSION.with(|v| v.track());
     RESULTS.with(|r| r.borrow().get(&(file, rate)).cloned())
+}
+
+/// The highest `|left - right|` of any frame of file `file`, which has 2
+/// channels: 0 when they are identical. `None` until the whole file has been
+/// read. Reactive.
+pub fn left_right_difference(file: u64, rate: u32) -> Option<f32> {
+    levels(file, rate)
+        .filter(|l| l.whole_file())?
+        .left_right_difference
 }
 
 /// The waveform envelopes of streamed file `file` at sample rate `rate`, as
@@ -537,6 +551,7 @@ pub fn ensure(state: AppState, file: u64) {
                 .map(|_| LevelAccumulator::new())
                 .collect(),
             mono: LevelAccumulator::new(),
+            left_right_difference: 0.0,
             last_publish: 0.0,
             started: None,
             longest_block_ms: 0.0,
@@ -673,6 +688,12 @@ async fn work(state: AppState) {
                         acc.push(samples);
                         acc.gap((len - samples.len()) as u64);
                     }
+                }
+                if let [left, right] = channels {
+                    job.left_right_difference = (left.iter().zip(right).take(len))
+                        .fold(job.left_right_difference, |most, (l, r)| {
+                            most.max((l - r).abs())
+                        });
                 }
                 if let Some(waves) = job.waves.as_mut() {
                     waves.mono.push(job.at, mono);
