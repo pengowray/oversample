@@ -56,6 +56,9 @@ pub struct Needs {
     pub moment_every_ms: i32,
     /// It measures the frequencies of a selection only, when it has some.
     pub uses_band: bool,
+    /// It has something to show without a part too: with the microphone on,
+    /// in a timeline, or with nothing open. The bar is left out then.
+    pub works_without: bool,
 }
 
 const SPANS: &[Kind] = &[
@@ -87,6 +90,7 @@ static POWER_SPECTRUM: Needs = Needs {
     moment_samples: 16_384,
     moment_every_ms: 100,
     uses_band: true,
+    works_without: false,
 };
 
 static STEREO_IMAGE: Needs = Needs {
@@ -99,6 +103,7 @@ static STEREO_IMAGE: Needs = Needs {
     // The plot moves with the sound.
     moment_every_ms: 33,
     uses_band: true,
+    works_without: false,
 };
 
 static VOICE: Needs = Needs {
@@ -117,6 +122,7 @@ static VOICE: Needs = Needs {
     moment_samples: 0,
     moment_every_ms: 100,
     uses_band: false,
+    works_without: false,
 };
 
 static DATA_ANALYSIS: Needs = Needs {
@@ -128,6 +134,7 @@ static DATA_ANALYSIS: Needs = Needs {
     moment_samples: 0,
     moment_every_ms: 100,
     uses_band: false,
+    works_without: false,
 };
 
 static CALL_DETECTION: Needs = Needs {
@@ -144,7 +151,8 @@ static CALL_DETECTION: Needs = Needs {
     moment_s: 0.0,
     moment_samples: 0,
     moment_every_ms: 100,
-    uses_band: true,
+    uses_band: false,
+    works_without: true,
 };
 
 /// What `tab` needs, or `None` for a tab that is not about a part of the

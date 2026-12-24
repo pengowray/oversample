@@ -26,6 +26,7 @@ use super::annotate::annotate_body;
 use super::bird_boxes;
 use super::every_window::window_table;
 use super::in_recording::in_recording_section;
+use super::listed::{keep_note, listed};
 use super::live_view::LiveView;
 use super::model_line::model_line;
 use super::parts::{busy_row, in_force_line, settings_button, Fold};
@@ -287,13 +288,15 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // The Step picked for the next Analyse (saved for every classifier).
     let step_pick = RwSignal::new(crate::settings::get_classifier_step());
     let min_conf = move || classifier::min_confidence(state, method);
+    let part = listed();
     let summary = Memo::new(move |_| {
+        let takes = part.get();
         let key = classifier::run_key(state, current_file.get()?, method);
         let min = min_conf();
         state
             .classifier
             .results()
-            .with(|m| m.get(&key).map(|r| summary::summarise(r, min)))
+            .with(|m| m.get(&key).map(|r| summary::summarise_where(r, min, |a, b| takes.takes(a, b))))
     });
     let run_status = move || state.classifier.run().get();
     let busy_here = move || {
@@ -685,6 +688,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             has_results,
             bat_scope,
             step_pick,
+            part,
         ))
     };
 
@@ -700,7 +704,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         any_listed.get().then(|| {
             view! {
                 <Fold name="windows" title="Every window".to_string()>
-                    {window_table(state, method, current_file)}
+                    {window_table(state, method, current_file, part)}
                 </Fold>
             }
         })
@@ -734,6 +738,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         let title = Signal::derive(|| "Keep as annotations".to_string());
         Some(view! {
             <Fold name="annotate" title=title>
+                {keep_note(part)}
                 {annotate_body(state, method, current_file, merge, to_add)}
             </Fold>
         })

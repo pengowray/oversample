@@ -1,6 +1,7 @@
 //! The "Every window" fold: each window's best match, in time order. Those
 //! below the minimum confidence are grey and marked "low".
 
+use super::listed::Listed;
 use super::rows::{class_name, flag_cell, flag_header, low_before, row_swatch, show_window};
 use crate::classifier::summary::{self, WindowKind};
 use crate::classifier::{self, Method};
@@ -60,9 +61,11 @@ pub(super) fn window_table(
     state: AppState,
     method: Method,
     current_file: Memo<Option<u64>>,
+    listed: ReadSignal<Listed>,
 ) -> impl IntoView {
     let rows = Memo::new(move |_| {
         let min = classifier::min_confidence(state, method);
+        let listed = listed.get();
         state.classifier.results().with(|m| {
             let Some((key, run)) = current_file
                 .get()
@@ -79,6 +82,7 @@ pub(super) fn window_table(
                 .windows
                 .iter()
                 .enumerate()
+                .filter(|(_, w)| listed.takes(w.start_s, w.end_s))
                 .filter_map(|(i, w)| {
                     let kind = summary::window_kind(run, i, min);
                     // A window without scores (digital silence) has no row.

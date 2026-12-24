@@ -337,10 +337,14 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
         }
     };
     let paused = move || matches!(work(), Work::Paused(_));
+    let left_out = move || {
+        needs.works_without && found.with(|f| f.as_ref().is_err_and(|why| !why.is_no_item()))
+    };
 
     view! {
         <div
             class=move || format!("part-bar {}", kind.get().map_or("", Kind::class))
+            style:display=move || if left_out() { "none" } else { "" }
             class:locked=move || locked.get()
         >
             <div class="part-row">

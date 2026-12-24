@@ -220,6 +220,13 @@ pub enum Why {
     NoCall,
 }
 
+impl Why {
+    /// There is a recording, but nothing of the kind chosen in it.
+    pub fn is_no_item(self) -> bool {
+        matches!(self, Self::LookingForPulse | Self::NoPulse | Self::NoCall)
+    }
+}
+
 /// The state of the search for a pulse ([`pulses`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PulseSearch {

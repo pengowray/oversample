@@ -2,10 +2,10 @@
 //! windows at or above the minimum confidence, the species they name, and the
 //! annotations made from them.
 
-use oversample_core::erased_sort::SortErased;
 use super::{ClassifierRun, Method, MethodFacts, Score, SpeciesLabel};
 use crate::annotations::{Annotation, AnnotationId, AnnotationKind, Region};
 use oversample_core::annotation_tags::{self, Tag, AUTO, UNLIKELY_HERE};
+use oversample_core::erased_sort::SortErased;
 
 /// How a window's top class compares with the minimum confidence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +123,16 @@ pub struct Summary {
 }
 
 pub fn summarise(run: &ClassifierRun, min_confidence: f32) -> Summary {
+    summarise_where(run, min_confidence, |_, _| true)
+}
+
+/// [`summarise`] for the windows that `takes` is true for, given the start and
+/// end in seconds of each one's cell.
+pub fn summarise_where(
+    run: &ClassifierRun,
+    min_confidence: f32,
+    takes: impl Fn(f64, f64) -> bool,
+) -> Summary {
     let mut out = Summary {
         overlapping: run.overlapping(),
         ..Summary::default()
@@ -130,7 +140,11 @@ pub fn summarise(run: &ClassifierRun, min_confidence: f32) -> Summary {
     let cells = run.cells();
     let mut low: Vec<SpeciesRow> = Vec::new();
     for (i, w) in run.windows.iter().enumerate() {
-        let secs = cells.get(i).map_or(0.0, |(s, e)| e - s);
+        let (start, end) = cells.get(i).copied().unwrap_or((w.start_s, w.start_s));
+        if !takes(start, end) {
+            continue;
+        }
+        let secs = end - start;
         match window_kind(run, i, min_confidence) {
             WindowKind::Below => match low_match(run, i, min_confidence) {
                 Some(top) => {

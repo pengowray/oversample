@@ -18,6 +18,7 @@ mod combined;
 mod combined_annotate;
 mod every_window;
 mod in_recording;
+mod listed;
 mod live_view;
 mod model_line;
 mod parts;
@@ -39,6 +40,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, MethodKind, RightSidebarTab};
 use classifier_section::ClassifierSection;
 use leptos::prelude::*;
+use listed::Listed;
 use leptos::task::spawn_local;
 use parts::{in_force_line, section_head, settings_button, Fold};
 
@@ -67,9 +69,9 @@ fn khz(hz: f32) -> String {
 }
 
 /// What the in-built detector found in the current file: all detections,
-/// bat calls and call trains. None while it searches, and when it has no
-/// results for this file. Reactive.
-fn found_counts(state: AppState) -> Option<(usize, usize, usize)> {
+/// bat calls and call trains, of those in the part `listed`. None while it
+/// searches, and when it has no results for this file. Reactive.
+fn found_counts(state: AppState, listed: Listed) -> Option<(usize, usize, usize)> {
     let scanned = state.detected_on();
     let has_results = state.call_detection.scanning().with(|s| s.is_none())
         && scanned.is_some()
@@ -78,12 +80,14 @@ fn found_counts(state: AppState) -> Option<(usize, usize, usize)> {
         return None;
     }
     let (total, bats) = state.call_detection.detected().with(|d| {
+        let found = || d.iter().filter(|c| listed.takes(c.start_s, c.end_s));
         (
-            d.len(),
-            d.iter().filter(|c| c.kind == CallKind::Bat).count(),
+            found().count(),
+            found().filter(|c| c.kind == CallKind::Bat).count(),
         )
     });
-    let trains = state.call_detection.trains().with(|t| t.len());
+    let trains = (state.call_detection.trains())
+        .with(|t| t.iter().filter(|t| listed.takes(t.start_s, t.end_s)).count());
     Some((total, bats, trains))
 }
 
@@ -91,7 +95,10 @@ fn found_counts(state: AppState) -> Option<(usize, usize, usize)> {
 /// "Nothing detected". None with no results ([`found_counts`]). Reactive.
 /// The Overlays menu's note shows it too, so the two agree.
 pub fn found_summary(state: AppState) -> Option<String> {
-    let (total, bats, trains) = found_counts(state)?;
+    summary_of(found_counts(state, Listed::WholeRecording)?)
+}
+
+fn summary_of((total, bats, trains): (usize, usize, usize)) -> Option<String> {
     if total == 0 {
         return Some("Nothing detected".to_string());
     }
@@ -106,7 +113,10 @@ pub fn found_summary(state: AppState) -> Option<String> {
 /// detector found anything other than bat calls. Reactive. The Overlays
 /// menu's note shows it too.
 pub fn others_summary(state: AppState) -> Option<String> {
-    let (total, bats, _) = found_counts(state)?;
+    others_of(found_counts(state, Listed::WholeRecording)?)
+}
+
+fn others_of((total, bats, _): (usize, usize, usize)) -> Option<String> {
     let others = total - bats;
     (others > 0).then(|| count(others, "other detection", "other detections"))
 }
@@ -583,7 +593,12 @@ fn InbuiltDetection() -> impl IntoView {
     };
 
     // The heading's right side: what was found.
-    let head_fact = move || found_summary(state).unwrap_or_default();
+    let part = listed::listed();
+    let head_fact = move || {
+        found_counts(state, part.get())
+            .and_then(summary_of)
+            .unwrap_or_default()
+    };
     let notes = move || {
         if !has_results.get() {
             return None;
@@ -601,7 +616,7 @@ fn InbuiltDetection() -> impl IntoView {
                 .into_any(),
             );
         }
-        others_summary(state).map(|others| {
+        found_counts(state, part.get()).and_then(others_of).map(|others| {
             view! {
                 <div class="cd-notes">
                     <div class="detection-status-note">{others}</div>
@@ -741,6 +756,7 @@ fn InbuiltDetection() -> impl IntoView {
                     " Bat calls only"
                 </label>
             </div>
+            {listed::keep_note(part)}
             {reason}
             {note}
             <button
@@ -772,6 +788,7 @@ fn InbuiltDetection() -> impl IntoView {
             return None;
         }
         let filter = list_filter.get();
+        let listed = part.get();
         let params = state.call_detection_params();
         // Which train each call is in.
         let train_of: std::collections::HashMap<usize, usize> =
@@ -787,6 +804,7 @@ fn InbuiltDetection() -> impl IntoView {
                 .iter()
                 .enumerate()
                 .filter(|(_, c)| filter == ListFilter::All || c.kind == CallKind::Bat)
+                .filter(|(_, c)| listed.takes(c.start_s, c.end_s))
                 .map(|(i, c)| {
                     let is_bat = c.kind == CallKind::Bat;
                     let tooltip = row_tooltip(i + 1, c, train_of.get(&i).copied());
@@ -967,7 +985,7 @@ fn InbuiltDetection() -> impl IntoView {
             {settings}
             {move || has_results.get().then(|| view! {
                 <div class="cd-section">
-                    {section_head("In this recording", head_fact, String::new)}
+                    {move || section_head(part.get().heading(), head_fact, String::new)}
                     {notes}
                     {list_section}
                 </div>
@@ -1092,6 +1110,7 @@ fn MethodPicker() -> impl IntoView {
 #[component]
 pub(crate) fn CallDetectionPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
+    listed::provide(state);
     let method = move || state.call_detection.method().get();
 
     // What "Auto" gives the current recording, and where that came from.

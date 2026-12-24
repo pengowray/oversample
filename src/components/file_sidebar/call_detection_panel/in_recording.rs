@@ -7,6 +7,7 @@
 use super::bird_boxes;
 use super::classifier_section::RunInfo;
 use super::count;
+use super::listed::Listed;
 use super::parts::{pin_button, section_head};
 use super::rows::{
     class_name, component_picked, flag_cell, flag_header, low_before, low_tag, row_swatch,
@@ -91,6 +92,7 @@ pub(super) fn in_recording_section(
     has_results: Memo<bool>,
     bat_scope: Memo<classifier::BatScope>,
     step_pick: RwSignal<summary::StepPick>,
+    listed: ReadSignal<Listed>,
 ) -> impl IntoView {
     let min_conf = move || classifier::min_confidence(state, method);
     // "2 species, 1 sound, 16 windows", or "No species".
@@ -168,16 +170,17 @@ pub(super) fn in_recording_section(
     // second while a file plays) redraw nothing.
     let species_rows = Memo::new(move |_| {
         let min = min_conf();
+        let summed = summary.get();
         state.classifier.results().with(|m| {
-            let Some((key, run)) = current_file
+            let Some(((key, run), s)) = current_file
                 .get()
                 .map(|f| classifier::run_key(state, f, method))
                 .and_then(|key| m.get(&key).map(|r| (key, r)))
+                .zip(summed)
             else {
                 return (false, Vec::new(), 0, 0);
             };
             let order = classifier::kept_order::colour_order(key, run, min);
-            let s = summary::summarise(run, min);
             let pinned = |class: u16| {
                 state.call_detection.strip_species().with(|v| {
                     v.iter().any(|p| {
@@ -408,7 +411,7 @@ pub(super) fn in_recording_section(
 
     view! {
         <div class="cd-section cd-recording">
-            {section_head("In this recording", move || head_fact(), head_title)}
+            {move || section_head(listed.get().heading(), move || head_fact(), head_title)}
             {move || results_notes().map(|t| view! { <div class="cd-notes"><div class="detection-status-note">{t}</div></div> })}
             {move || (!has_results.get()).then(|| view! {
                 <div class="cd-notes"><div class="detection-status-note">"Analyse to list the species found in this recording."</div></div>
