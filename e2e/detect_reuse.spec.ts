@@ -449,7 +449,9 @@ test("Analyse this part scores the part chosen in the bar", async ({ page }) => 
 
 test("a part without results says so, and parts can make up the whole recording", async ({ page }) => {
   test.setTimeout(90_000);
-  await open(page, V3);
+  // The reading at the play position is in this part too. The slow model gives
+  // time to see the part before it.
+  await open(page, V3, { loadMs: 7000 });
   await analyseRange(page, "birdnet-v3", 9.5, 13);
   await openTab(page, "Call detection");
   await page.locator(".part-button").click();
