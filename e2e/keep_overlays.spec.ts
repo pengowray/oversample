@@ -598,9 +598,38 @@ test("Keep on the Low-gain ADC row keeps one annotation per stretch, and Regener
 let classifierDir = "";
 const sixWav = () => path.join(classifierDir, "six.wav");
 
+/** How often the stand-in worker was asked for `what`. */
+const count = (asked: string[], what: string) => asked.filter((a) => a === what).length;
+
+/** Seconds of the recording in the tests of a part, on one channel. */
+const PART_SECS = 30;
+const partWav = () => wav([LEFT], 4, PART_SECS);
+
+/** The part shown in the bar over the tabs, in seconds. */
+const chosenPart = (page: Page): Promise<{ partStart: number; partEnd: number }> =>
+  page.evaluate(() => {
+    const { partStart, partEnd } = (
+      window as unknown as { __oversample_test: () => { partStart: number; partEnd: number } }
+    ).__oversample_test();
+    return { partStart, partEnd };
+  });
+
+async function choosePart(page: Page, name: string) {
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: name }).last().click();
+  await expect(page.locator(".part-name")).toHaveText(name);
+}
+
+/** The ids in the saved `generated` list of the recording `file`. */
+async function savedIds(page: Page, file: string): Promise<string[]> {
+  const text = (await saved(page)).find((t) => t.includes(file)) ?? "";
+  return [...(text.split("\ngenerated:")[1] ?? "").matchAll(/^- id: (.*)$/gm)].map((m) => m[1]);
+}
+
 test.describe("a classifier set", () => {
   test.beforeAll(() => {
     classifierDir = fs.mkdtempSync(path.join(os.tmpdir(), "oversample-keep-classifier-"));
+    fs.writeFileSync(path.join(classifierDir, "part.wav"), partWav());
     fs.writeFileSync(sixWav(), wav([null, null, null, null, LEFT, RIGHT], 0x3f));
   });
   test.afterAll(() => fs.rmSync(classifierDir, { recursive: true, force: true }));
@@ -661,6 +690,118 @@ test.describe("a classifier set", () => {
     await expectSpecies(page, "right");
     await page.locator(".cd-gear").click();
     await expect(page.getByRole("button", { name: "Step 1 s", exact: true })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("a set of a part says which, is regenerated from that part, and is replaced by the whole's", async ({ page }) => {
+    test.setTimeout(180_000);
+    const asked = await openWithModels(
+      page,
+      path.join(classifierDir, "part.wav"),
+      { analyse: true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, passes: true },
+      [{ name: V3_FILE, bytes: V3_BYTES }],
+    );
+    /** The windows scored so far are `n`, with the reading at the play position,
+     * 0 to 3 s, which the open tab asks for. An Analyse does not score it again. */
+    const scored = async (n: number) => {
+      const read = () => count(asked, "window") + count(asked, "live");
+      await expect.poll(read, { timeout: 60_000 }).toBeGreaterThanOrEqual(n);
+      await page.waitForTimeout(500);
+      expect(read()).toBe(n);
+    };
+    const analyseRange = async (start: number, end: number) => {
+      await page.evaluate(
+        ([a, b]) =>
+          (
+            window as unknown as { __oversample_classifier: { analyseRange: (c: string, a: number, b: number) => boolean } }
+          ).__oversample_classifier.analyseRange("birdnet-v3", a, b),
+        [start, end],
+      );
+      await expect.poll(async () => (await status(page)).run, { timeout: 60_000 }).toMatch(/^Done /);
+    };
+    await analyseRange(6, 12);
+    await openTab(page, "Call detection");
+    await scored(3);
+    await expect(page.locator(".right-sidebar")).toContainText("Results for 9 s of the 30 s recording.");
+    await page.locator('.cd-fold[data-fold="annotate"] .cd-fold-head').click();
+    await expect(page.locator(".right-sidebar")).toContainText("Keeps only the results of the analysed part.");
+    await page.locator(".cd-add-btn").click();
+    await expect(page.getByText(/^\d+ annotations? kept\./)).toBeVisible();
+    const id = (from: number, to: number) => `birdnet-v3@${from * 192_000}-${to * 192_000}`;
+    await expect.poll(() => savedIds(page, "part.wav")).toEqual([id(6, 12)]);
+    const kept = await setAnnotations(page, id(6, 12));
+    expect(kept.length).toBeGreaterThan(0);
+
+    await openTab(page, "Annotations");
+    const set = keptSet(page, id(6, 12));
+    await expect(set.locator(".kept-set-summary")).toContainText("6.000s\u201312.000s \u00b7 Minimum confidence 0.25 \u00b7 Step 3 s");
+    const again = set.locator(".kept-set-regenerate");
+    await expect(again).toHaveAttribute("title", /^Run BirdNET\+ V3\.0 again on the same part with this set's settings and channels/);
+    const before = await status(page);
+    await again.click();
+    await expect(page.getByText(/annotations? regenerated\./)).toBeVisible({ timeout: 60_000 });
+    await scored(5);
+    expect(await setAnnotations(page, id(6, 12))).toEqual(kept);
+    expect(await savedIds(page, "part.wav")).toEqual([id(6, 12)]);
+    expect(await status(page)).toEqual(before);
+
+    // The part after it: one set of both, in place of the first.
+    await openTab(page, "Call detection");
+    await analyseRange(12, 18);
+    await scored(7);
+    await expect(page.locator(".right-sidebar")).toContainText(/Replaces the \d+ annotations? kept on /);
+    await page.locator(".cd-add-btn").click();
+    await expect.poll(() => savedIds(page, "part.wav")).toEqual([id(6, 18)]);
+    expect(await setAnnotations(page, id(6, 12))).toEqual([]);
+
+    // The rest of the recording: a plain set, and no window scored again.
+    await page.evaluate(() => (window as unknown as { __oversample_classifier: { run: (c: string) => boolean } }).__oversample_classifier.run("birdnet-v3"));
+    await expect.poll(() => chosenComplete(page), { timeout: 60_000 }).toEqual([true]);
+    // Those of the recording, and the two that Regenerate scored.
+    await scored(PART_SECS / 3 + 2);
+    await expect(page.locator(".right-sidebar")).not.toContainText("of the 30 s recording");
+    await page.locator(".cd-add-btn").click();
+    await expect.poll(() => savedIds(page, "part.wav")).toEqual(["birdnet-v3"]);
+    expect(await setAnnotations(page, id(6, 18))).toEqual([]);
+    expect((await setAnnotations(page, "birdnet-v3")).length).toBeGreaterThan(0);
+  });
+
+  test("another BattyBirdNET region for a second part scores the first part's windows again", async ({ page }) => {
+    test.setTimeout(120_000);
+    const labels = (region: string, bytes: number) => ({
+      name: `BattyBirdNET-${region}-256kHz_Labels.txt`,
+      bytes,
+      text: "Barbastella barbastellus_Western Barbastelle\nMyotis daubentonii_Daubenton's Bat\nPipistrellus pipistrellus_Common Pipistrelle\n",
+    });
+    const asked = await openWithModels(
+      page,
+      path.join(classifierDir, "part.wav"),
+      { analyse: true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, passes: true },
+      [
+        { name: "birdnet-v2.4-embeddings-fp32.onnx", bytes: 66_932_350 },
+        { name: "BattyBirdNET-UK-256kHz_fp32.onnx", bytes: 82_625 },
+        labels("UK", 649),
+        { name: "BattyBirdNET-EU-256kHz_fp32.onnx", bytes: 123626 },
+        labels("EU", 1081),
+      ],
+    );
+    const analyse = async (region: string, start: number, end: number) => {
+      await page.evaluate(
+        ([r, a, b]) =>
+          (
+            window as unknown as { __oversample_classifier: { analyseRange: (c: string, a: number, b: number) => boolean } }
+          ).__oversample_classifier.analyseRange(`bats:${r}`, a as number, b as number),
+        [region, start, end],
+      );
+      await expect.poll(async () => (await status(page)).run, { timeout: 60_000 }).toMatch(/^Done /);
+    };
+    const results = async () => (await status(page)).results as unknown as { region: string; windows: number }[];
+    // Windows of 0.5625 s: 5 to 8 have some of 3 to 5 s, and 21 to 24 some of 12 to 14 s.
+    await analyse("UK", 3, 5);
+    expect(await results()).toMatchObject([{ region: "UK", windows: 4 }]);
+    await analyse("EU", 12, 14);
+    expect(await results()).toMatchObject([{ region: "EU", windows: 8 }]);
+    await expect.poll(() => count(asked, "bat-window")).toBe(8);
+    expect(count(asked, "rescore")).toBe(1);
   });
 
   /** How long the stand-in worker takes over each piece of the recording in the
@@ -925,6 +1066,199 @@ test.describe("a Birds and bats set", () => {
     await expect(page.locator('input[aria-label="Minimum confidence"]')).toHaveValue("0.9");
     await expect(page.locator('input[aria-label="Minimum box confidence"]')).toHaveValue("0.9");
     await expect(page.locator('[aria-label="One box per"]').getByRole("button", { name: "Call" })).toHaveAttribute("aria-pressed", "true");
+  });
+
+  test("Analyse this part keeps every step to the part, and Regenerate reads that part again", async ({ page }) => {
+    test.setTimeout(300_000);
+    const file = path.join(dir, "part.wav");
+    fs.writeFileSync(file, partWav());
+    const asked = await openWithModels(
+      page,
+      file,
+      { analyse: true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, boxes: true, passes: true, extra: V3_CRICKET },
+      COMBINED_FILES,
+    );
+    await openTab(page, "Call detection");
+    await pickMethod(page, "Birds and bats");
+    const uk = await page.locator(".detection-region option", { hasText: /^UK:/ }).getAttribute("value");
+    await page.locator(".detection-region select").selectOption(uk!);
+    // Opening it runs BirdBox alone, on the whole recording.
+    await expect.poll(() => status(page).then((s) => s.boxes?.[0]?.samples ?? 0), { timeout: 60_000 }).toBeGreaterThan(0);
+    const clips = count(asked, "clip");
+    expect(clips).toBe(PART_SECS / 1.5 - 1);
+    await choosePart(page, "In view");
+    // Wide enough for two of BirdNET+ V3.0's windows.
+    await page.locator(".main-view .chart-stage > canvas").first().hover();
+    await page.keyboard.down("Control");
+    for (let i = 0; i < 20 && (await chosenPart(page)).partEnd < 7; i++) {
+      await page.mouse.wheel(0, 100);
+      await page.waitForTimeout(150);
+    }
+    await page.keyboard.up("Control");
+    await page.keyboard.press("Control+Home");
+    await expect.poll(async () => (await chosenPart(page)).partStart).toBe(0);
+    // "In view" follows the zoom with a delay.
+    let part = await chosenPart(page);
+    await expect
+      .poll(
+        async () => {
+          const before = part.partEnd;
+          await page.waitForTimeout(1000);
+          part = await chosenPart(page);
+          return part.partEnd === before;
+        },
+        { timeout: 20_000 },
+      )
+      .toBe(true);
+    expect(part.partEnd).toBeGreaterThan(6);
+    const secs = part.partEnd - part.partStart;
+    expect(secs).toBeLessThan(PART_SECS / 2);
+    const sidebar = page.locator(".right-sidebar");
+    await expect(page.getByRole("button", { name: "Analyse whole file" })).toBeVisible();
+    const analysePart = page.getByRole("button", { name: "Analyse this part" });
+    await analysePart.click();
+    await expect.poll(() => runIs(page), { timeout: 90_000 }).toMatch(/^Done \d+ Bats$/);
+    await expect(sidebar).toContainText(/Results for [\d.]+ s of the 30 s recording\./);
+    expect(await chosenPart(page)).toEqual(part);
+    await expect(analysePart).toHaveAttribute("title", "This part is already analysed.");
+    /** Windows of `win` s, one each `step` s, with some of the part in them. */
+    const windowsIn = (win: number, step: number) =>
+      Array.from({ length: Math.ceil(PART_SECS / step) }, (_, i) => i * step).filter((t) => t < part.partEnd && t + win > part.partStart).length;
+    // BirdNET+ V3.0 also scores the windows that name a bird box, one each 1.5 s.
+    // The last box can reach out of the part, into one more.
+    expect(count(asked, "window")).toBeGreaterThan(windowsIn(3, 3));
+    expect(count(asked, "window")).toBeLessThanOrEqual(windowsIn(3, 1.5) + 1);
+    expect(count(asked, "bat-window")).toBe(windowsIn(0.5625, 0.5625));
+    expect(count(asked, "clip")).toBe(clips);
+
+    await settledCount(page);
+    await page.locator('.cd-fold[data-fold="combined-annotate"] input[type="checkbox"]').check();
+    await settledCount(page);
+    await expect(sidebar).toContainText("Keeps only the results of the analysed part.");
+    await page.screenshot({ path: path.join(SHOTS, "birds-and-bats-part.png") });
+    await page.locator(".cd-add-btn").click();
+    await expect(page.getByText(/^\d+ annotations? kept\./)).toBeVisible();
+    await expect.poll(() => savedIds(page, "part.wav").then((s) => s.length)).toBe(1);
+    const [id] = await savedIds(page, "part.wav");
+    expect(id).toMatch(/^birds-and-bats@\d+-\d+$/);
+    const [from, to] = id.split("@")[1].split("-").map((n) => Number(n) / 192_000);
+    expect(Math.abs(from - part.partStart)).toBeLessThan(0.001);
+    expect(Math.abs(to - part.partEnd)).toBeLessThan(0.001);
+    const text = async () => (await saved(page)).find((t) => t.includes("part.wav")) ?? "";
+    /** Label and times of each annotation. */
+    const made = async () =>
+      (await text())
+        .split("\ngenerated:")[0]
+        .split(/\n- id: /)
+        .slice(1)
+        .map((a) => ["label", "time_start", "time_end"].map((k) => a.match(new RegExp(`\\n {2}${k}: (.*)`))?.[1] ?? ""));
+    const record = async () => (await text()).split("\ngenerated:")[1].replace(/made_at: .*/, "");
+    const kept = await made();
+    const labels = kept.map((a) => a[0]).join("\n");
+    expect(labels).toContain("Emerald-chinned Hummingbird");
+    expect(labels).toContain("Western Barbastelle");
+    expect(labels).toContain("House Cricket");
+    for (const [label, start, end] of kept) {
+      expect(Number(start), label).toBeLessThan(to);
+      expect(Number(end), label).toBeGreaterThan(from);
+    }
+    const firstRecord = await record();
+    expect(firstRecord).toMatch(/samples:/);
+    expect(firstRecord).not.toContain("unfinished");
+    expect(firstRecord).toContain("low_gain: false");
+
+    await openTab(page, "Annotations");
+    const set = keptSet(page, id);
+    await page.locator(".right-sidebar").screenshot({ path: path.join(SHOTS, "birds-and-bats-part-kept.png") });
+    const again = set.locator(".kept-set-regenerate");
+    await expect(again).toHaveAttribute("title", /^Run every step of Birds and bats again on the same part/);
+    const before = await status(page);
+    const n = { window: count(asked, "window"), bats: count(asked, "bat-window") };
+    await again.click();
+    await expect(page.getByText(/annotations? regenerated\./)).toBeVisible({ timeout: 120_000 });
+    expect(count(asked, "window") - n.window).toBe(n.window);
+    expect(count(asked, "bat-window") - n.bats).toBe(n.bats);
+    // BirdBox reads the clips of the part, not all of them again.
+    const clipsAgain = count(asked, "clip") - clips;
+    expect(clipsAgain).toBeGreaterThan(0);
+    expect(clipsAgain).toBeLessThan(clips * 0.75);
+    expect(await made()).toEqual(kept);
+    expect(await record()).toBe(firstRecord);
+    expect(await status(page)).toEqual(before);
+
+    // The end of the recording is not analysed yet. Its results come beside the first part's.
+    await openTab(page, "Call detection");
+    await page.keyboard.press("Control+End");
+    await expect.poll(async () => (await chosenPart(page)).partEnd).toBeGreaterThan(PART_SECS - 0.1);
+    await expect(analysePart).not.toHaveAttribute("aria-disabled", "true");
+    await expect(page.locator("tr.detection-row", { hasText: "Bat call" })).toHaveCount(0);
+    await analysePart.click();
+    await expect.poll(() => runIs(page), { timeout: 90_000 }).toMatch(/^Done \d+ Bats$/);
+    await expect(analysePart).toHaveAttribute("title", "This part is already analysed.");
+    await expect(page.locator("tr.detection-row", { hasText: "Bat call" })).toBeVisible();
+    await page.keyboard.press("Control+Home");
+    await expect(analysePart).toHaveAttribute("title", "This part is already analysed.");
+    await expect(page.locator("tr.detection-row", { hasText: "Bat call" })).toBeVisible();
+
+    // The whole recording: only what is left is scored, and one set takes the place of both.
+    const scored = count(asked, "window") - n.window;
+    await page.getByRole("button", { name: "Analyse whole file" }).click();
+    await expect(page.getByRole("button", { name: "Analyse again" })).toBeVisible({ timeout: 90_000 });
+    await expect(analysePart).toHaveCount(0);
+    await expect(sidebar).not.toContainText("of the 30 s recording");
+    // Each window end to end, and those that name a bird box, once.
+    await expect.poll(() => count(asked, "window") - n.window).toBeGreaterThanOrEqual(PART_SECS / 3);
+    expect(count(asked, "window") - n.window).toBeLessThanOrEqual(PART_SECS / 1.5);
+    expect(count(asked, "window") - n.window).toBeGreaterThan(scored);
+    await settledCount(page);
+    await expect(sidebar).toContainText(/Replaces the \d+ annotations? kept on /);
+    await page.locator(".cd-add-btn").click();
+    await expect.poll(() => savedIds(page, "part.wav")).toEqual(["birds-and-bats"]);
+  });
+
+  test("Analyse this part finds the bird boxes of the part alone, to the end of the recording", async ({ page }) => {
+    test.setTimeout(180_000);
+    const file = path.join(dir, "part.wav");
+    fs.writeFileSync(file, partWav());
+    const asked = await openWithModels(
+      page,
+      file,
+      { analyse: true, waitMs: 2000, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, boxes: true, passes: true },
+      COMBINED_FILES,
+    );
+    await openTab(page, "Call detection");
+    await pickMethod(page, "Birds and bats");
+    // BirdBox starts by itself: stop it in the first piece of the recording.
+    await expect.poll(() => count(asked, "clip")).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => runIs(page)).toBe("Idle");
+    const uk = await page.locator(".detection-region option", { hasText: /^UK:/ }).getAttribute("value");
+    await page.locator(".detection-region select").selectOption(uk!);
+    await choosePart(page, "In view");
+    // The last 2.5 s: BirdBox's last clip starts at 27 s, and the stand-in's
+    // box in it is from 27.5 to 28 s.
+    const strip = (await page.locator(".overview-strip").first().boundingBox())!;
+    await page.mouse.click(strip.x + (strip.width * 28.8) / PART_SECS, strip.y + strip.height / 2);
+    await expect.poll(async () => (await chosenPart(page)).partEnd).toBe(PART_SECS);
+    await page.waitForTimeout(1000);
+    const part = await chosenPart(page);
+    expect(part.partStart).toBeGreaterThan(27);
+    expect(part.partStart).toBeLessThan(28);
+    const clips = count(asked, "clip");
+    expect(clips).toBeLessThan(PART_SECS / 1.5);
+    const analysePart = page.getByRole("button", { name: "Analyse this part" });
+    await analysePart.click();
+    await expect.poll(() => runIs(page), { timeout: 90_000 }).toMatch(/^Done \d+ Bats$/);
+    await expect(analysePart).toHaveAttribute("title", "This part is already analysed.");
+    // One clip more on each side of those with some of the part in them.
+    const [first, last] = [Math.floor((part.partStart - 3) / 1.5), PART_SECS / 1.5 - 2];
+    expect(count(asked, "clip") - clips).toBe(last - first + 1);
+    await settledCount(page);
+    await page.locator(".cd-add-btn").click();
+    await expect(page.getByText(/^\d+ annotations? kept\./)).toBeVisible();
+    await expect.poll(async () => (await annotations(page)).map(([label]) => label).join()).toContain("Emerald-chinned Hummingbird");
+    const text = (await saved(page)).find((t) => t.includes("part.wav"))!;
+    expect(text.split("\ngenerated:")[1]).not.toContain("unfinished");
   });
 
   test("a set with bird boxes found before Analyse is regenerated with BirdBox alone", async ({ page }) => {
