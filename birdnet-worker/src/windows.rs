@@ -2,6 +2,7 @@
 
 use crate::resample::StreamResampler;
 use oversample_ipc::classifier::Method;
+pub use oversample_ipc::classifier::TAIL_SLACK_S;
 
 /// One window of model-rate audio, ready for the model.
 pub struct Window {
@@ -48,11 +49,6 @@ pub struct Windower {
     /// audio (the bird box detector), when [`Windower::tap`] turned it on.
     tapped: Option<Vec<f32>>,
 }
-
-/// How far a window of a later pass may run past the end of the audio and
-/// still be kept, in seconds: the resampler can end a few samples short of
-/// the source's length.
-pub const TAIL_SLACK_S: f64 = 0.01;
 
 impl Windower {
     /// The windows end to end.

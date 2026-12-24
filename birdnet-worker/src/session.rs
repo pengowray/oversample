@@ -45,6 +45,8 @@ struct Run {
     score: bool,
     /// Only the windows it keeps are scored; the rest are cut but skipped.
     filter: Option<WindowFilter>,
+    /// The starts of windows the app has already (`ToWorker::Start`).
+    skip: Vec<f64>,
 }
 
 /// The model that takes the audio.
@@ -183,6 +185,7 @@ impl Session {
                 boxes,
                 boxes_only,
                 filter,
+                skip,
             } => {
                 self.run = None;
                 if let Some(min) = method.min_source_rate() {
@@ -235,6 +238,7 @@ impl Session {
                     boxes: boxes.then(birdbox::BoxStream::new),
                     score: !boxes_only,
                     filter,
+                    skip,
                 });
             }
             ToWorker::Chunk { run, seq } => {
@@ -649,6 +653,7 @@ impl Session {
         let windows = filtered(
             windows,
             self.run.as_ref().and_then(|r| r.filter.as_ref()),
+            self.run.as_ref().map_or(&[], |r| &r.skip),
             method.window_secs(),
         );
         if windows.is_empty() {
@@ -720,19 +725,25 @@ impl Session {
 
 /// The windows of `windows` that `filter` keeps (all of them without one),
 /// each taken as a whole window of `window_secs` from its start, so a
-/// zero-padded last window counts as long as the others.
+/// zero-padded last window counts as long as the others, without those that
+/// start at one of `skip` (in order).
 pub fn filtered(
     windows: Vec<Window>,
     filter: Option<&WindowFilter>,
+    skip: &[f64],
     window_secs: f64,
 ) -> Vec<Window> {
-    match filter {
-        Some(f) => windows
-            .into_iter()
-            .filter(|w| f.keeps(w.start_s, w.start_s + window_secs))
-            .collect(),
-        None => windows,
-    }
+    /// Half the shortest distance between two starts a run can have is far
+    /// longer than this.
+    const SAME_START_S: f64 = 0.001;
+    windows
+        .into_iter()
+        .filter(|w| filter.is_none_or(|f| f.keeps(w.start_s, w.start_s + window_secs)))
+        .filter(|w| {
+            let at = skip.partition_point(|&s| s < w.start_s - SAME_START_S);
+            skip.get(at).is_none_or(|&s| s > w.start_s + SAME_START_S)
+        })
+        .collect()
 }
 
 /// BirdNET+ V3.0's scores and embedding for one window. A window of digital

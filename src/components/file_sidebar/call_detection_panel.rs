@@ -215,6 +215,12 @@ pub(crate) fn sound_changed(state: AppState, file_id: u64) {
     combined::sound_changed(file_id);
 }
 
+/// True when Analyse is about to start by itself on the file, channels and
+/// method of `key`, whose tab is shown.
+pub(crate) fn analyse_starts_soon(state: AppState, key: crate::classifier::RunKey) -> bool {
+    classifier_section::starts_soon(state, key)
+}
+
 /// Search `channels` of the current file for calls. The whole search reads
 /// these channels.
 fn start_search(state: AppState, channels: MeasuredChannels, params: CallScanParams) {

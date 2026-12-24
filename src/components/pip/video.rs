@@ -140,14 +140,15 @@ pub(crate) struct VideoBoxes {
 
 impl VideoBoxes {
     /// The boxes that are on now, for a video of `size` px whose picture has
-    /// the frequencies `axis`, Hz. Gives also a note when a box is left out.
-    /// Waits for BirdNET when a box needs it; `None` when the export was
-    /// cancelled meanwhile.
+    /// the frequencies `axis`, Hz, and which plays the times `range` (s) of the
+    /// recording. Gives also a note when a box is left out. Waits for BirdNET
+    /// when a box needs it; `None` when the export was cancelled meanwhile.
     pub(crate) async fn new(
         state: AppState,
         file: LoadedFile,
         size: (f64, f64),
         axis: (f64, f64),
+        range: (f64, f64),
     ) -> Option<(Self, Option<String>)> {
         let mut kinds: Vec<PipBox> =
             untrack(|| PipBox::ALL.into_iter().filter(|b| b.shown(state)).collect());
@@ -155,9 +156,12 @@ impl VideoBoxes {
         // So that closing the box on screen does not stop the drawing's model
         // before the video's own box is made.
         let _in_use = kinds.contains(&PipBox::Drawing).then(InUse::new);
+        let mut _model = None;
         for kind in kinds.clone() {
             let ready = match kind {
-                PipBox::Map => live_embedding::ready_for_video(state).await,
+                PipBox::Map => live_embedding::ready_for_video(state, &file, range)
+                    .await
+                    .map(|keep| _model = Some(keep)),
                 PipBox::Drawing => ForVideo::ready(state).await,
                 PipBox::Pulse | PipBox::Spectrum | PipBox::Formants => Ok(()),
             };

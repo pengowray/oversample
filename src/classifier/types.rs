@@ -263,7 +263,8 @@ pub struct WindowScores {
     /// Made by the live view from the file's own audio, while the file
     /// played or of the window Play starts with (`crate::classifier::
     /// played`), not by Analyse. The scores are the ones Analyse gives a
-    /// window with the same start.
+    /// window with the same start, so an Analyse that gets to it takes it
+    /// over ([`ClassifierRun::pass_done`]).
     pub live: bool,
 }
 
@@ -395,18 +396,19 @@ impl ClassifierRun {
         }
     }
 
-    /// The windows the live view made ([`WindowScores::live`]) and their
-    /// embeddings, from `embeddings` (this run's), as a new run starts with
-    /// them: the windows in time order, their embeddings in the order they
-    /// arrived, as before, in slots 0, 1, 2...
-    pub fn live_windows(&self, embeddings: &[f32]) -> (Vec<WindowScores>, Vec<f32>) {
+    /// The windows `keep` picks and their embeddings, from `embeddings` (this
+    /// run's), as another run starts with them: the windows in time order,
+    /// their embeddings in the order they arrived, as before, in slots 0, 1,
+    /// 2...
+    pub fn picked_windows(
+        &self,
+        embeddings: &[f32],
+        keep: impl Fn(&WindowScores) -> bool,
+    ) -> (Vec<WindowScores>, Vec<f32>) {
         let len = self.method.embedding_len();
-        let mut old_slots: Vec<u32> = self
-            .windows
-            .iter()
-            .filter(|w| w.live)
-            .map(|w| w.slot)
-            .collect();
+        let mut kept: Vec<WindowScores> =
+            self.windows.iter().filter(|w| keep(w)).cloned().collect();
+        let mut old_slots: Vec<u32> = kept.iter().map(|w| w.slot).collect();
         old_slots.sort_erased();
         let mut emb = Vec::with_capacity(old_slots.len() * len);
         for &s in &old_slots {
@@ -415,16 +417,47 @@ impl ClassifierRun {
                 None => emb.resize(emb.len() + len, 0.0),
             }
         }
-        let kept = self
-            .windows
-            .iter()
-            .filter(|w| w.live)
-            .map(|w| WindowScores {
-                slot: old_slots.partition_point(|&s| s < w.slot) as u32,
-                ..w.clone()
-            })
-            .collect();
+        for w in &mut kept {
+            w.slot = old_slots.partition_point(|&s| s < w.slot) as u32;
+        }
         (kept, emb)
+    }
+
+    /// A pass of Analyse over the whole recording is done, one with the
+    /// windows `on_pass` says: those the live view made there are now
+    /// Analyse's own.
+    pub fn pass_done(&mut self, on_pass: impl Fn(f64) -> bool) {
+        for w in &mut self.windows {
+            if w.live && on_pass(w.start_s) {
+                w.live = false;
+            }
+        }
+    }
+
+    /// The window that answers for the one starting at `start_s`, so that no
+    /// model has to run for it: the nearest of
+    ///
+    /// - all windows, once the whole recording has them ([`Self::whole_file`]);
+    /// - before that, Analyse's windows at most half the step between them
+    ///   ([`Self::spacing_secs`]) away, and the live view's where `live_near`
+    ///   says their start is near enough.
+    pub fn window_for(
+        &self,
+        start_s: f64,
+        live_near: impl Fn(f64) -> bool,
+    ) -> Option<&WindowScores> {
+        let away = |w: &WindowScores| (w.start_s - start_s).abs();
+        self.windows
+            .iter()
+            .filter(|w| {
+                self.whole_file
+                    || if w.live {
+                        live_near(w.start_s)
+                    } else {
+                        away(w) <= self.spacing_secs / 2.0 + 1e-6
+                    }
+            })
+            .min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
     /// Windows Analyse made (not [`WindowScores::live`]).
@@ -443,13 +476,6 @@ impl ClassifierRun {
                 !w.live && (w.start_s - (w.start_s / len).round() * len).abs() < SAME_WINDOW_S
             })
             .count()
-    }
-
-    /// The whole window starting at `start_s` (within [`SAME_WINDOW_S`]):
-    /// one of a full window's length, not a run's zero-padded last window.
-    pub fn full_window_at(&self, start_s: f64) -> Option<&WindowScores> {
-        let w = self.windows.get(self.window_at_start(start_s)?)?;
-        (w.end_s - w.start_s >= self.window_secs - 1e-6).then_some(w)
     }
 
     /// The window starting at `start_s` (within [`SAME_WINDOW_S`]).
@@ -727,6 +753,70 @@ mod tests {
         assert!(r.overlapping());
         assert_eq!(r.windows.len(), 19);
         assert_eq!(r.cells()[5], (3.75, 4.25));
+    }
+
+    /// Which stored window stands in for one starting at a given time.
+    #[test]
+    fn the_nearest_window_answers() {
+        let mut r = empty_run(Method::BirdNet);
+        let mut e = Vec::new();
+        for s in [0.0, 3.0, 6.0] {
+            r.insert_reading(&mut e, s, s + 3.0, score(0), &emb(0.0));
+        }
+        let at = |r: &ClassifierRun, t: f64| r.window_for(t, |_| false).map(|w| w.start_s);
+        // Analyse stopped after 9 s: up to half its 3 s step from a window.
+        assert_eq!(at(&r, 0.0), Some(0.0));
+        assert_eq!(at(&r, 1.75), Some(3.0));
+        assert_eq!(at(&r, 7.5), Some(6.0));
+        assert_eq!(at(&r, 7.75), None);
+        // A reading of the live view answers only where it is near enough.
+        let i = r
+            .insert_reading(&mut e, 9.25, 12.25, score(1), &emb(1.0))
+            .unwrap();
+        r.windows[i].live = true;
+        assert_eq!(at(&r, 9.5), None);
+        let near = r.window_for(9.5, |s| (s - 9.5).abs() < 0.3);
+        assert_eq!(near.map(|w| w.start_s), Some(9.25));
+        // A 1 s step reaches half a second.
+        r.spacing_secs = 1.0;
+        assert_eq!(at(&r, 6.5), Some(6.0));
+        assert_eq!(at(&r, 6.75), None);
+        // The whole recording has windows: one always answers, also before
+        // the first window ends and for the zero-padded last one.
+        r.insert_reading(&mut e, 12.0, 13.5, score(2), &emb(2.0));
+        r.whole_file = true;
+        assert_eq!(at(&r, -2.5), Some(0.0));
+        assert_eq!(at(&r, 10.75), Some(12.0));
+        assert_eq!(at(&r, 40.0), Some(12.0));
+        assert_eq!(empty_run(Method::BirdNet).window_for(0.0, |_| true), None);
+    }
+
+    /// Windows a finer Analyse takes over keep their embeddings, and a live
+    /// reading on a finished pass counts as Analyse's.
+    #[test]
+    fn windows_taken_over_by_another_run() {
+        let mut r = empty_run(Method::BirdNet);
+        let mut e = Vec::new();
+        for (s, live) in [(3.0, false), (0.0, false), (1.25, true), (1.0, true)] {
+            let i = r
+                .insert_reading(&mut e, s, s + 3.0, score(0), &emb(s as f32))
+                .unwrap();
+            r.windows[i].live = live;
+        }
+        let whole_s = |s: f64| (s - s.round()).abs() < 1e-9;
+        let (kept, kept_e) = r.picked_windows(&e, |w| whole_s(w.start_s));
+        assert_eq!(
+            kept.iter().map(|w| (w.start_s, w.slot)).collect::<Vec<_>>(),
+            vec![(0.0, 1), (1.0, 2), (3.0, 0)]
+        );
+        for w in &kept {
+            let got = embedding(&kept_e, Method::BirdNet, w.slot as usize).unwrap();
+            assert!(got.iter().all(|&v| v == w.start_s as f32));
+        }
+        assert_eq!(r.analysed_windows(), 2);
+        r.pass_done(whole_s);
+        assert_eq!(r.analysed_windows(), 3);
+        assert!(r.windows[r.window_at_start(1.25).unwrap()].live);
     }
 
     #[test]

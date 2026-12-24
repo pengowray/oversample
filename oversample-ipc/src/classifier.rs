@@ -280,6 +280,95 @@ pub fn live_cut(method: Method, source_rate: u32, start_s: f64, total: u64) -> O
     })
 }
 
+/// How far a window of a later pass ([`refine_passes`]) may run past the end
+/// of the audio and still be scored, in seconds: the resampler can end a few
+/// samples short of the recording's length.
+pub const TAIL_SLACK_S: f64 = 0.01;
+
+/// The starts, in model samples, of the windows that the pass at `offsets`
+/// ([`Pass::offsets`]) over a whole recording of `total` samples at
+/// `source_rate` gives, in time order: the windows inside the recording and,
+/// for the windows end to end, the zero-padded last one where it is kept.
+pub fn pass_starts(method: Method, source_rate: u32, total: u64, offsets: &[u32]) -> Vec<u64> {
+    if source_rate == 0 || total == 0 {
+        return Vec::new();
+    }
+    let win = method.window_samples() as u64;
+    let end = (total as u128 * method.model_rate() as u128 / source_rate as u128) as u64;
+    let mut offsets: Vec<u64> = offsets
+        .iter()
+        .map(|&o| o as u64)
+        .filter(|&o| o < win)
+        .collect();
+    offsets.sort_unstable();
+    offsets.dedup();
+    let end_to_end = offsets.is_empty() || offsets == [0];
+    let mut starts = Vec::new();
+    if end_to_end {
+        let full = end / win;
+        starts.extend((0..full).map(|k| k * win));
+        let left = end - full * win;
+        if left > 0 && (left >= win / 3 || full == 0) {
+            starts.push(full * win);
+        }
+        return starts;
+    }
+    let slack = (TAIL_SLACK_S * method.model_rate() as f64) as u64;
+    for k in 0.. {
+        for &o in &offsets {
+            let start = k * win + o;
+            if start >= end || start + win > end + slack {
+                return starts;
+            }
+            starts.push(start);
+        }
+    }
+    starts
+}
+
+/// The part of a recording to stream so that a pass scores the windows from
+/// one start to another ([`stretch`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stretch {
+    /// First sample of the recording to send, and the one after the last.
+    pub from: u64,
+    pub to: u64,
+    /// The time of `from`, in model samples: a whole number of windows into
+    /// the recording, so the pass's windows sit where they do in a pass over
+    /// the whole recording.
+    pub origin: u64,
+}
+
+/// The part of a recording of `total` samples at `source_rate` that holds
+/// the windows starting from `first` to `last` (model samples), with
+/// [`CUT_MARGIN_S`] of audio round them. Windows in it have the samples a
+/// pass over the whole recording gives them, to float rounding, as for
+/// [`live_cut`].
+pub fn stretch(method: Method, source_rate: u32, total: u64, first: u64, last: u64) -> Stretch {
+    let whole = Stretch {
+        from: 0,
+        to: total,
+        origin: 0,
+    };
+    if source_rate == 0 {
+        return whole;
+    }
+    let (inn, out) = (source_rate as u128, method.model_rate() as u128);
+    let g = gcd_u64(inn as u64, out as u64) as u128;
+    let (qa, qm) = (inn / g, out / g);
+    let win = method.window_samples() as u128;
+    // Both a whole number of windows and a whole source sample.
+    let unit = win / gcd_u64(win as u64, qm as u64) as u128 * qm;
+    let margin = (CUT_MARGIN_S * out as f64).ceil() as u128;
+    let origin = (first as u128).saturating_sub(margin) / unit * unit;
+    let to = ((last as u128 + win + margin) * inn).div_ceil(out);
+    Stretch {
+        from: (origin / qm * qa) as u64,
+        to: (to as u64).min(total),
+        origin: origin as u64,
+    }
+}
+
 /// What a model file is to the worker. The worker holds one model of each
 /// [`ModelSlot`]; a model of another [`ModelFamily`] replaces it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -677,7 +766,8 @@ pub enum ToWorker {
     ///
     /// With `filter`, every window is still cut, but only those it keeps
     /// are scored and sent ([`WindowFilter`]); `Done` counts every window
-    /// cut.
+    /// cut. A window that starts at one of `skip` (seconds into the audio
+    /// sent, in order) is not scored or sent either: the app has its result.
     Start {
         run: u32,
         method: Method,
@@ -690,6 +780,8 @@ pub enum ToWorker {
         boxes_only: bool,
         #[serde(default)]
         filter: Option<WindowFilter>,
+        #[serde(default)]
+        skip: Vec<f64>,
     },
     /// The next piece of source-rate mono audio, in [`attach::SAMPLES`].
     /// Answered by `ChunkDone` after the windows it completed.
@@ -924,6 +1016,61 @@ mod tests {
         assert_eq!(c.from + c.len, total);
     }
 
+    /// The starts of a pass are what the worker's windows start at:
+    /// `birdnet-worker/tests/windowing.rs` compares them with the windower.
+    #[test]
+    fn starts_of_a_pass_over_a_recording() {
+        let secs = |total_s: f64, offsets: &[u32]| -> Vec<f64> {
+            let total = (total_s * 44_100.0) as u64;
+            pass_starts(Method::BirdNet, 44_100, total, offsets)
+                .into_iter()
+                .map(|s| s as f64 / 48_000.0)
+                .collect()
+        };
+        assert_eq!(secs(9.0, &[0]), vec![0.0, 3.0, 6.0]);
+        // The padded last window is kept with 1 s of audio or more, or when
+        // it is the only one.
+        assert_eq!(secs(10.5, &[0]), vec![0.0, 3.0, 6.0, 9.0]);
+        assert_eq!(secs(9.9, &[]), vec![0.0, 3.0, 6.0]);
+        assert_eq!(secs(0.4, &[0]), vec![0.0]);
+        // A later pass has only windows inside the recording.
+        assert_eq!(secs(10.5, &[48_000, 96_000]), vec![1.0, 2.0, 4.0, 5.0, 7.0]);
+        assert_eq!(secs(2.0, &[48_000]), Vec::<f64>::new());
+        assert!(pass_starts(Method::BirdNet, 44_100, 0, &[0]).is_empty());
+    }
+
+    #[test]
+    fn a_stretch_starts_a_whole_number_of_windows_in() {
+        for (method, rate) in [
+            (Method::BirdNet, 44_100u32),
+            (Method::BirdNet, 192_001),
+            (Method::BirdNetV3, 48_000),
+            (Method::Perch, 22_050),
+            (Method::Bats, 441_000),
+            (Method::Bats, 384_000),
+        ] {
+            let win = method.window_samples() as u64;
+            let out = method.model_rate() as u64;
+            let total = rate as u64 * 600;
+            for (first, last) in [(0, 0), (win / 2, 5 * win), (100 * win, 101 * win + win / 4)] {
+                let s = stretch(method, rate, total, first, last);
+                assert_eq!(s.origin % win, 0, "{rate} Hz");
+                // `from` is the same moment as `origin`, to the sample.
+                assert_eq!(
+                    s.from as u128 * out as u128,
+                    s.origin as u128 * rate as u128
+                );
+                let margin = (CUT_MARGIN_S * out as f64) as u64;
+                assert!(s.origin == 0 || s.origin + margin <= first);
+                assert!(s.to as u128 * out as u128 >= (last + win + margin) as u128 * rate as u128);
+                assert!(s.to <= total);
+            }
+        }
+        // Near the end it stops with the recording.
+        let s = stretch(Method::BirdNet, 48_000, 480_000, 0, 432_000);
+        assert_eq!((s.from, s.to), (0, 480_000));
+    }
+
     #[test]
     fn window_lengths() {
         assert_eq!(Method::BirdNet.window_secs(), 3.0);
@@ -1024,8 +1171,8 @@ mod tests {
                 .unwrap();
         assert!(matches!(
             msg,
-            ToWorker::Start { offsets, boxes: false, boxes_only: false, filter: None, .. }
-                if offsets.is_empty()
+            ToWorker::Start { offsets, boxes: false, boxes_only: false, filter: None, skip, .. }
+                if offsets.is_empty() && skip.is_empty()
         ));
     }
 

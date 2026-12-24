@@ -673,8 +673,14 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
 
     let mut boxes = if untrack(|| pip_video::wanted(*state)) {
         let size = (f64::from(vid_w), f64::from(vid_h));
-        let made =
-            pip_video::VideoBoxes::new(*state, file.clone(), size, (min_freq, max_freq)).await;
+        let made = pip_video::VideoBoxes::new(
+            *state,
+            file.clone(),
+            size,
+            (min_freq, max_freq),
+            (start_time, end_time),
+        )
+        .await;
         let Some((boxes, left_out)) = made else {
             return Ok(None);
         };

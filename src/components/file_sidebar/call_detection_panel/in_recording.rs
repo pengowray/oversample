@@ -168,16 +168,17 @@ pub(super) fn in_recording_section(
     // second while a file plays) redraw nothing.
     let species_rows = Memo::new(move |_| {
         let min = min_conf();
+        let summed = summary.get();
         state.classifier.results().with(|m| {
-            let Some((key, run)) = current_file
+            let Some(((key, run), s)) = current_file
                 .get()
                 .map(|f| classifier::run_key(state, f, method))
                 .and_then(|key| m.get(&key).map(|r| (key, r)))
+                .zip(summed)
             else {
                 return (false, Vec::new(), 0, 0);
             };
             let order = classifier::kept_order::colour_order(key, run, min);
-            let s = summary::summarise(run, min);
             let pinned = |class: u16| {
                 state.call_detection.strip_species().with(|v| {
                     v.iter().any(|p| {

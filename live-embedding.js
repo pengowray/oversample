@@ -5,7 +5,7 @@
 //   oversampleLiveEmbedding.setMapHost(el, host)  (where the map goes)
 //   oversampleLiveEmbedding.setPins(el, pinsJson)  (pins on the component maps)
 //   oversampleLiveEmbedding.update(el, json, speciesJson, pcJson)
-//   oversampleLiveEmbedding.dispose(el)  (also when the model changes)
+//   oversampleLiveEmbedding.dispose(el)
 // The reading's top classes are drawn by the Call detection tab itself
 // (live_view.rs); `top` below is not drawn here.
 // `json` is { min, top: [[name, score, unlikelyHere]...],
@@ -17,14 +17,15 @@
 //   pcSpan: [from, to], the seconds the graphs span (the whole recording, or
 //     the microphone's history), pcAt: the place shown, in the same seconds,
 //   preview: null, or while nothing plays the reading of the 3 s Play would
-//     start with: { at: { x, y, ux, uy, s } or null, range ("12.4s to 15.4s") };
-//     `top` is then that reading's,
+//     start with: { at: { x, y, ux, uy, s } or null, range ("12.4s to 15.4s",
+//     the window read) }; `top` is then that reading's,
 //   pending: paused and that reading not in yet; `top` is then empty and the
 //     map shows no marker,
 //   model: { name, hearing (said for bat recordings), jump: [t-SNE, UMAP]
 //     (placement radius on each layout) } }
 // `speciesJson` is [[x, y, name, scientific]...] for the map's species (t-SNE
-// places), or null when it was sent before. `pcJson` comes with it:
+// places), or null when it was sent before. Sent again, the map changes to
+// another model's species in one frame. `pcJson` comes with it:
 // { variance: [share...] (empty without components), ranks: [[0..255 per
 // species]...], basis: 'rows' | 'recordings', umap: [[x, y]...] or null (UMAP
 // places), ends: [[low end, high end]...] per component, or empty }.
@@ -1247,6 +1248,16 @@
     async update(el, json, speciesJson, pcJson) {
       const d = JSON.parse(json);
       el.__last = d;
+      // The map on screen gets other species.
+      if (speciesJson && el.__species) el.__swap = true;
+      const otherModel = el.__model && el.__model !== d.model.name;
+      el.__model = d.model.name;
+      if (otherModel) {
+        // Its components are others, and its places mean other sounds.
+        el.__sel = null;
+        el.__whole = true;
+        if (el.__parts) el.__parts.pcs.__built = null;
+      }
       if (speciesJson) {
         el.__species = JSON.parse(speciesJson);
         el.__liveSpecies = true;
@@ -1270,8 +1281,18 @@
         map.__ready = true;
         mapExplore(el, map, p.map);
         viewChanged(el);
+        el.__swap = el.__whole = false;
       } else if (map.__ready) {
         map.setOption({ series: mapSeries(el, d) });
+        if (el.__swap) {
+          p.map.__explore.hide();
+          viewChanged(el);
+        }
+        if (el.__whole) {
+          const batch = [0, 1].map((dataZoomIndex) => ({ dataZoomIndex, start: 0, end: 100 }));
+          map.dispatchAction({ type: 'dataZoom', batch });
+        }
+        el.__swap = el.__whole = false;
       }
       el.__ms = performance.now() - t0;
       const tl = performance.now();
@@ -1332,6 +1353,8 @@
       el.__sel = null;
       el.__view = null;
       el.__last = null;
+      el.__model = null;
+      el.__swap = el.__whole = false;
       el.innerHTML = '';
       if (el.__mapHost) el.__mapHost.innerHTML = '';
     },
