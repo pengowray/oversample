@@ -7,8 +7,9 @@ show it, and how results worked out from the sound are kept.
 |---|---|
 | `src/region/` | Which part of the sound: one choice for all tabs |
 | `src/components/part_bar.rs` | The bar that shows and changes it, and its mark on the spectrogram |
-| `oversample-core/src/measure.rs` | `Measure`: the form of a calculation on a part, in pieces |
-| `src/measure/` | Runs measures and caches their pieces |
+| `oversample-core/src/measure.rs` | `Measure`: the form of a calculation on a part, in pieces. `Scan`: the form of a calculation that reads a recording from start to end |
+| `src/measure/` | Runs measures and scans, and has the store of their results |
+| `src/forget.rs` | Drops everything that was found in a recording when it is closed, gets another sound or is read at another sample rate |
 | `src/kept/measured.rs` | Keep and Regenerate for the results of measures |
 | `src/part_of.rs` | A part as samples (`PartOf`: `None` is the whole recording), the tag of a set with its part, and lists of parts that are done |
 | `src/classifier/parts.rs`, `asked.rs` | Which parts of a recording the classifiers have scored, and which parts Birds and bats was asked for |
@@ -17,7 +18,9 @@ show it, and how results worked out from the sound are kept.
 
 1. The calculation: a `Measure` in `oversample-core`, with a test that its
    pieces give what the whole gives (`measure::testing::run` and
-   `run_in_one`). `dsp/psd.rs` and `dsp/pulse_find.rs` have examples.
+   `run_in_one`). `dsp/psd.rs` and `dsp/pulse_find.rs` have examples. When the
+   calculation has to go over the sound in order, with a state, it is a
+   `Scan`: see "Scans".
 2. A panel that calls `measure::follow` and draws `Following::shown`, or a
    strip that calls `measure::ahead`.
 3. For a new sidebar tab: its `Needs` in `region/tabs.rs`. The compiler asks
@@ -139,12 +142,68 @@ has newer left and right channels. A panel that reads those tracks
 `Sound::read` gives all the samples asked for, or `None`. A calculation never
 gets fewer samples than its piece has.
 
-### The cache
+## Scans
 
-One store for all measures, 96 MB, which drops the pieces used longest ago.
-The key is the sound (file, rate, channels, and the `AudioSource` itself), the
-settings, and the samples. `measure::forget_file` drops a file's pieces when it
-is closed or gets another sound.
+A `Scan` reads the sound from start to end, in blocks of 524,288 frames, and
+can read it more than once. A test must show that the result does not depend on
+the blocks (`measure::testing::scan_in_blocks`).
+
+| Scan | Where | Settings | When |
+|---|---|---|---|
+| Levels, waveform envelopes and Spectrogram overview | `src/level_pass.rs` | None | Every recording that is opened |
+| Low-gain ADC | `dsp/float_grid/low_gain.rs`, `src/low_gain_scan.rs` | None | Data analysis, Birds and bats, Regenerate |
+| Noise and digital signals | `src/classifier/noise_scan.rs` | The part | Birds and bats, Regenerate |
+| Bat calls (in-built detector) | `src/call_scan.rs` | The detector's settings and the part | Call detection, Regenerate |
+
+- `next` says what to read next: which channels, which samples, and how much of
+  the progress that reading is. Several results that need the same samples
+  belong in one scan, because each scan reads the file again. That is why the
+  levels, the envelopes and the overview are one scan: a streamed FLAC, MP3 or
+  Ogg file is decoded once for all of them.
+- `block` gets the samples of one block and calls `Pace::rest` about every
+  millisecond of work. Samples that could not be read are counted in
+  `Block::view`.
+- `so_far` gives the result of what was read so far. The levels use it: the
+  overview fills while the file is read.
+- `STAYS` is for small results that need the whole file read again. They are
+  in the store until the recording is closed. The bat calls of a long recording
+  take megabytes, so they count for the 96 MB like the pieces.
+
+`Ask::new(sound, settings, progress)` asks for a result, and `Ask::scan` or
+`Ask::scan_opened` waits for it. When there is a result, it comes at once. When
+the same scan is under way, for example for the tab when Regenerate is pressed,
+both get the result of the one reading, and the reading goes on as long as one
+of them wants it. A scan that nobody wants any more stops, and what it had
+found is dropped. `look` gives what there is of a result, `finished` all
+finished results of a sound with their settings, and `going` the progress for a
+status line.
+
+Scans have two queues of their own beside the one for pieces
+(`measure/queue.rs`): one for the scan that every opened recording gets, and one
+for the scans that a tab or a button asks for. In each, one scan is read at a
+time, the most urgent first, and between two slices it lets a more urgent one
+go first. They do not wait for pieces: a piece works 5 ms after a frame at most
+while the view moves, and a scan can use the rest of the time. A slice of a
+scan is 12 ms, also while sound plays.
+
+Regenerate can scan any part, so the store can have scans of parts that the tab
+did not ask for. Birds and bats shows those of `combined::parts_asked` only.
+
+## The store
+
+One store for the results of all measures and scans. Pieces, and results of
+scans without `STAYS`, have 96 MB together, and those used longest ago are
+dropped first. The key is the sound (file, rate, channels, and the samples
+themselves), the settings, and for a piece its samples.
+
+A recording's results at one sample rate stay when it is read at another one
+("Correct for ×10 time expansion"), and are there again when the correction is
+removed.
+
+`src/forget.rs` is the only code that drops what was found in a recording:
+`closed`, `new_sound` and `new_rate`. It calls `measure::forget_file`, and the
+stores that are not part of this. A new store of results for a file needs a
+line there.
 
 ## Kept results
 
@@ -248,19 +307,23 @@ part: with the mic on, and in a timeline (`Needs::works_without`).
 - A whole Analyse with a longer step than a part had removes the part's
   windows between those of the longer step, so that the whole recording has
   one step.
-- The detector's results of the parts are in memory for one recording, with
-  the channels and settings last used. After another recording was open, the
-  parts are searched again.
+- What the detector found in a part stays in the store while another recording
+  is open, or other settings are used, as long as there is room for it.
 
 ## Not part of this
 
-- `level_pass` and `low_gain_scan` read a file once from start to end for
-  several readers and have stores of their own.
-- The classifiers' results are in `classifier.results`: their windows are kept
-  for the session and joined with live readings.
+- The classifiers' results (`classifier.results`, `embeddings`, `boxes`) and
+  what is made from them (`sound_boxes`, `percentiles`). A worker scores the
+  windows, not the main thread in slices. Analyse and playing the recording
+  both add windows to one run, while a scan has one producer. Choosing another
+  region changes the scores of all windows from the stored embeddings, without
+  the model (`classifier::rescore`), while the result of a scan never changes.
+  The windows must not be dropped to make room, because scoring them again
+  takes seconds to minutes. Their key is `run_key`, and `src/forget.rs` drops
+  them with everything else.
 - The classifiers' runs and their progress. A model runs in a worker of its
   own and takes seconds or minutes, so it does not need the turns that `queue`
   gives to work on the main thread, and it has Stop where a measure pauses.
-- The in-built detector (`call_scan`) and the noise scan
-  (`classifier/noise_scan.rs`). They go over the sound from one end to the
-  other with a state, and have stores of their own.
+- `AppState::call_detection` has the detections that the Call detection tab
+  shows, with their trains and the row that is selected. The list of calls is
+  the same one as in the store (an `Arc`), not a copy.
