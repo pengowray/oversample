@@ -1,0 +1,632 @@
+<!DOCTYPE html>
+<html lang="en" class="waiting">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dream sound explorer</title>
+<script>if(new URLSearchParams(location.search).get('embed')==='1')document.documentElement.classList.add('embed')</script>
+<style>
+:root{color-scheme:dark;--bg:#111;--panel:#1a1a1a;--line:#333;--ink:#e0e0e0;--soft:#a0a0a0;--focus:#6ea8fe;--mark:#f0a050;--button:#2a2a2a;--over:#383838;--off:#1e1e1e;--popup:#222;--edge:#444;--chosen:#3a4a63}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-bottom:var(--dock,0px)}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 "Segoe UI",system-ui,-apple-system,sans-serif;overflow-x:clip}
+main{max-width:1440px;margin:0 auto;padding:16px 16px calc(40px + var(--dock,0px));display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,1fr);gap:16px 28px;align-items:start}
+header{grid-column:1/-1}header p{max-width:none}h1{font-size:26px;line-height:1.2;font-weight:600;margin:0 0 4px}
+h2{font-size:18px;font-weight:600;margin:0 0 10px}
+p{margin:0;max-width:80ch;color:var(--soft)}a{color:#9cc2ff;text-decoration:none}a:hover{text-decoration:underline}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+button,select{font:inherit;color:var(--ink);background:var(--button);border:0;border-radius:6px;padding:7px 12px;min-height:36px;cursor:pointer}
+button:hover,select:hover{background:var(--over)}button[aria-disabled=true]{color:#777;cursor:default;background:var(--off)}
+select{width:100%}
+canvas{display:block;width:100%;background:#000;border-radius:6px}
+.pic{position:relative}.pic canvas{height:240px}.pic i{position:absolute;top:0;bottom:0;left:0;width:2px;background:#fff;display:none}
+.pic span{position:absolute;font-size:12px;line-height:1;color:#ddd;text-shadow:0 0 3px #000,0 0 3px #000;pointer-events:none}.pic .hz{left:6px}.pic .hz::before{content:"";position:absolute;left:-6px;top:50%;width:4px;height:1px;background:#ddd}.pic .s{bottom:5px;transform:translateX(-50%)}
+.bar{display:flex;gap:8px;align-items:center;margin-top:8px;flex-wrap:wrap}
+.wide,.thin{display:inline}.thin{display:none}#keys[aria-pressed=true]{background:var(--focus);color:#111}
+#dock{position:fixed;z-index:4;left:0;right:0;bottom:0;background:var(--panel);border-top:1px solid var(--edge);padding:8px 16px 12px}#dock[hidden]{display:none}#dock>*{max-width:1408px;margin:0 auto}
+.deck{position:relative;padding-right:44px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 22px;font-size:14px;color:var(--soft)}.deck button{min-height:32px;padding:4px 10px;font-size:14px}.deck>div{display:flex;align-items:center;gap:8px}#partrow{white-space:nowrap}#part{display:flex;gap:4px}#part button{white-space:nowrap}#part [aria-pressed=true]{background:var(--focus);color:#111}
+#lower,#higher{width:34px;padding:0;font-size:18px;line-height:1}#range{min-width:76px;text-align:center;color:var(--ink)}.dot{width:9px;height:9px;border-radius:5px;background:var(--mark);flex:none}/* The room for the MIDI text does not depend on the text, so that the rows stay. */#midi{flex:1 1 310px;justify-content:flex-end;min-height:32px}#midi>span:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#midi>span:last-child{display:flex;gap:6px}#midi button{white-space:nowrap}#shut{position:absolute;right:0;top:0;background:none;color:var(--soft);font-size:20px;line-height:1;width:32px;padding:0}#shut:hover{color:var(--ink)}
+#piano{position:relative;height:104px;margin-top:8px!important;touch-action:none;user-select:none;-webkit-user-select:none;cursor:pointer}#piano div{position:absolute;top:0;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;gap:1px;border-radius:0 0 5px 5px;line-height:1.15}#piano .white{height:100%;background:#d9d9d9;border:1px solid #1a1a1a;border-top:0;color:#444;padding-bottom:6px}#piano .black{height:60%;background:#222;border:1px solid #000;border-top:0;color:#bbb;z-index:1;padding-bottom:4px}
+#piano kbd{font:600 13px/1.15 inherit;font-family:inherit}#piano span{font-size:12px}#piano .white:hover{background:#eee}#piano .black:hover{background:#333}#piano .off,#piano .off:hover{background:#555;cursor:default}#piano .on,#piano .on:hover{background:var(--focus);color:#111}#piano .own::before{content:"";position:absolute;top:13px;width:9px;height:9px;border-radius:5px;background:var(--mark);box-shadow:0 0 0 1px #1a1a1a}
+@media(hover:none){#piano kbd{display:none}}
+.knob{font-size:12px;color:var(--focus);margin-left:7px;white-space:nowrap}.asking .row{cursor:pointer;outline:1px dashed var(--focus);outline-offset:3px;border-radius:2px}.asking .row *{pointer-events:none}
+#play{background:var(--ink);color:#111;font-weight:600;width:88px}#play:hover{background:#fff}
+label.tick{display:inline-flex;gap:7px;align-items:center;cursor:pointer;min-height:28px}input[type=checkbox]{width:17px;height:17px;margin:0;accent-color:var(--focus)}
+.starts{position:relative;display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:3px 8px;margin-top:16px}.starts label{display:block;font-size:14px;color:var(--soft);margin-bottom:3px}.starts>label,#sure{grid-column:1/-1}.starts>label{margin:0}#startpick{grid-column:1/3}#blendrow{grid-column:2/-1;margin:0 0 0 12px}#blendrow input{height:36px;margin-top:3px}#unblend{position:absolute;right:26px;top:4px;min-height:28px;width:28px;padding:0;background:none;color:var(--soft);font-size:18px;line-height:1}#unblend:hover{color:var(--ink)}#unblend[hidden]{display:none}#with{padding-right:56px}#blendrow.off{color:#8a8a8a}#blendrow.off output{visibility:hidden}
+.pick{position:relative}.pick::after{content:"";position:absolute;right:11px;top:15px;border:5px solid transparent;border-top-color:var(--soft);border-bottom:0;pointer-events:none}
+input[type=text]{display:block;width:100%;font:inherit;color:var(--ink);background:var(--button);border:0;border-radius:6px;padding:7px 28px 7px 12px;min-height:36px;text-overflow:ellipsis}input[type=text]:hover{background:var(--over)}input::placeholder{color:var(--soft);opacity:1}
+/* Above the piano keys, also when .sound is sticky. */.sound:has(#list:not([hidden])){z-index:5}#list{position:absolute;z-index:5;left:0;right:0;background:var(--popup);border:1px solid var(--edge);border-radius:8px;box-shadow:0 8px 30px #000a;padding:8px 0 0;overflow:hidden}
+.groups{display:flex;flex-wrap:wrap;gap:4px;padding:0 8px}.groups button{font-size:13px;min-height:28px;padding:3px 9px}.groups [aria-pressed=true]{background:var(--focus);color:#111}
+.cols{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 12px;font-size:13px;color:var(--soft);padding:7px 14px 4px}
+#rows{position:relative;overflow-y:auto;overscroll-behavior:contain;border-top:1px solid var(--line);scrollbar-color:#666 transparent}
+#rows div[role=option]{position:absolute;left:0;right:0;height:var(--rowh);display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr) 76px;gap:0 12px;align-items:center;padding:0 14px;cursor:pointer;white-space:nowrap}
+#rows span,#rows i{overflow:hidden;text-overflow:ellipsis}#rows i{font-size:13px;color:var(--soft)}#rows .kind{font-style:normal}#rows i:empty{display:none}#rows span:has(+i:empty){grid-column:1/3}#rows b{font-weight:400;font-variant-numeric:tabular-nums;text-align:right}#rows .weak span,#rows .weak b{color:#8d8d8d}
+#rows [aria-selected=true]{background:var(--chosen)}#rows [aria-selected=true] :is(span,i,b){color:var(--ink)}#rows .now span::before{content:"";display:inline-block;width:6px;height:6px;border-radius:3px;background:var(--focus);margin:0 7px 2px 0}#none{padding:14px;color:var(--soft)}
+/* The height is fixed, so that the sliders below stay where they are. */#sure{display:grid;grid-template-columns:max-content max-content minmax(0,1fr);gap:0 14px;margin:8px 0 10px;height:82px;line-height:20px;font-size:14px;align-content:start;overflow:hidden}#sure p{grid-column:1/-1}#sure>*{overflow:hidden;text-overflow:ellipsis}#sure>:not(.about){white-space:nowrap}#sure .model,#sure small{font-size:13px;color:var(--soft)}#sure .weak{color:var(--soft)}
+#localhead{margin-top:22px}#localhead+.note{margin-top:0}#zero{min-height:30px;padding:3px 11px;font-size:14px}.vars{margin-top:22px}.head{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:8px}.head h2{margin:0 auto 0 0}
+.head select{width:auto}
+.tiles{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.tiles button{padding:0;background:none;border-radius:6px;text-align:left;font-size:14px;color:var(--soft)}
+.tiles canvas{aspect-ratio:2/1;margin-bottom:3px;border:2px solid transparent}.tiles button:hover canvas{border-color:#666}.tiles [aria-pressed=true]{color:var(--ink)}.tiles [aria-pressed=true] canvas,.tiles [aria-pressed=true]:hover canvas{border-color:var(--focus)}
+.row{margin-bottom:9px}.row>div:first-child{display:flex;justify-content:space-between;gap:10px;font-size:14px}
+.row output{font-variant-numeric:tabular-nums;color:var(--soft);white-space:nowrap}
+.track{position:relative;padding-bottom:9px}input[type=range]{display:block;width:100%;height:24px;margin:0;accent-color:var(--focus);cursor:pointer}
+.track b{position:absolute;bottom:0;left:0;width:0;height:0;border:6px solid transparent;border-top:0;border-bottom:8px solid var(--mark);margin-left:-6px}
+.note+.tick{font-size:14px;margin:-4px 0 4px}.legend{font-size:14px;margin:2px 0 14px;display:flex;gap:7px;align-items:center}.guess .track b{border-bottom-color:#8f7a60}
+.track b.low{transform:rotate(-90deg)}.track b.high{transform:rotate(90deg)}.note{font-size:14px;color:var(--soft);margin:-4px 0 10px}
+.legend b{flex:none;width:0;height:0;border:6px solid transparent;border-top:0;border-bottom:8px solid var(--mark)}.guess .legend b{border-bottom-color:#8f7a60}
+details{margin:4px 0 8px}summary{cursor:pointer;padding:5px 0;color:#9cc2ff;width:max-content}summary:hover{text-decoration:underline}#axes2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 18px;margin-top:4px}#axes2 h3{grid-column:1/-1}#axes2 h3:first-child{margin-top:4px}
+h3{font-size:14px;font-weight:600;margin:16px 0 6px}h3 span{font-weight:400;color:var(--soft);margin-left:8px}h3:first-of-type{margin-top:0}
+/* The picture has the same height with the keys open and closed, so that the buttons under it stay where they are. If the column does not fit above the keys, it scrolls until its end is in view (--rest: its height without the picture). */
+@media(min-width:1001px) and (min-height:680px){.sound{--pic:clamp(140px,calc(100vh - 740px),240px);--rest:575px;position:sticky;top:min(0px,calc(100vh - var(--dock,0px) - var(--pic) - var(--rest)));align-self:start;padding-top:4px}.pic canvas{height:var(--pic)}}
+@media(max-width:1250px){.deck{gap:6px 14px}#part .wide{display:none}#part .thin{display:inline}#midi{flex-basis:250px}}
+@media(max-width:740px){.deck>div:first-child .wide{display:none}}
+@media(max-width:1000px){#midi{flex-basis:200px;order:1}#partrow{order:2;flex-basis:100%}#part .wide{display:inline}#part .thin{display:none}}
+@media(min-width:1001px) and (max-width:1250px){#keys .wide{display:none}#keys .thin{display:inline}.bar{gap:6px}.bar button{padding:7px 9px}#play{width:64px}#sure :is(.of,.that){display:none}#withcell{grid-column:1/3}#blendrow{grid-column:1/-1;margin:6px 0 0}}
+@media(max-width:1000px){main{grid-template-columns:1fr 1fr}.sound{grid-column:1/-1}}
+@media(max-width:640px){main{grid-template-columns:minmax(0,1fr);gap:22px}.sound{display:contents}.wide{display:none}.thin{display:inline}.bar{gap:6px}.bar button{padding:7px 9px}#play{width:64px}.deck{gap:6px 12px}.deck>div{gap:6px}#range{min-width:70px}.deck #midi{display:none}.legend2{font-size:13px}#part .wide{display:none}#part .thin{display:inline}.top{position:sticky;top:0;z-index:2;background:var(--bg);padding:8px 0}.pic canvas{height:110px}.vars{order:9;margin-top:0}.starts{margin-top:0;grid-template-columns:minmax(0,1fr) auto}#startpick{grid-column:1/2}#withcell,#blendrow{grid-column:1/-1}#blendrow{margin:6px 0 0}#sure :is(.of,.that){display:none}#rows div[role=option]{grid-template-columns:minmax(0,1fr) 76px}#rows div[role=option] span{align-self:end;grid-column:1}#rows i{grid-row:2;align-self:start}#rows b{grid-row:1/3;grid-column:2}.tiles{grid-template-columns:1fr 1fr}input[type=range]{height:30px}}
+/* In the app's dialog: the app's colours (style.css there), and Load instead of Save WAV. */
+.embed{--bg:#1e1e2e;--panel:#1a1a27;--ink:#ddd;--soft:#a3a3ad;--button:#2a2a3a;--over:#3a3a4c;--off:#222232;--popup:#1a1a27;--edge:#484860;--chosen:#33335a}.embed body{font-size:14px}.embed a{color:var(--focus)}
+.embed main{padding-top:12px}.embed :is(h1,#home){display:none}.embed header p{font-size:13px;max-width:none}.embed h2{font-size:16px}
+.embed :is(select,input[type=text],.bar button,.deck button,.head button,#dice){border:1px solid var(--edge)}.embed #shut{border:0}
+.embed #play{background:#3a3a4a;color:var(--ink)}.embed #play:hover{background:#4a4a5a}
+.embed #save{background:#2b3a6a;border-color:#3d4f8a;color:#e6ecff;font-weight:600;margin-left:auto;min-width:76px}.embed #save:hover{background:#354a85;border-color:#4a5fa0;color:#fff}
+#wait{padding:22vh 16px 0;text-align:center;color:var(--soft)}#wait button{display:block;margin:14px auto 0}#wait:not(.waiting *),.waiting main,.waiting #dock{display:none}
+</style>
+</head>
+<body>
+<div id="wait" role="status">Loading</div>
+<main>
+<header>
+<h1>Dream sound explorer</h1>
+<p>Synthesizer songs. A computer search made most of them so that bird sound models hear a certain species. They are not copies of real calls, and the BirdNET project did not make or check them. <a id="home" href="index.html">How the songs were made</a></p>
+</header>
+<section class="sound">
+<div class="top">
+<div class="pic"><canvas id="pic" width="750" height="240" role="img" aria-label="Spectrogram of the song, 0 to 15 kHz, 3 seconds"></canvas><span class="hz" style="top:calc(33.3% - 6px)">10 kHz</span><span class="hz" style="top:calc(66.7% - 6px)">5 kHz</span><span class="s" style="left:33.3%">1 s</span><span class="s" style="left:66.7%">2 s</span><i id="head"></i></div>
+<div class="bar"><button id="play">Play</button><label class="tick"><input type="checkbox" id="repeat" checked>Loop</label><button id="back" aria-disabled="true">Undo</button><button id="keys" aria-pressed="false" aria-label="Keyboard"><span class="wide">Keyboard</span><span class="thin">Keys</span></button><button id="save" aria-label="Save WAV" hidden><span class="wide">Save </span>WAV</button></div>
+</div>
+<div class="starts">
+<label for="start">Start from</label>
+<div class="pick" id="startpick"><input type="text" id="start" role="combobox" aria-expanded="false" aria-controls="rows" aria-autocomplete="list" autocomplete="off" spellcheck="false"></div>
+<button id="dice">Random</button>
+<div id="sure"></div>
+<div id="withcell"><label for="with">Blend with</label><div class="pick"><input type="text" id="with" role="combobox" aria-expanded="false" aria-controls="rows" aria-autocomplete="list" autocomplete="off" spellcheck="false" placeholder="Nothing"><button id="unblend" aria-label="Remove the blend" title="Remove the blend" hidden>×</button></div></div>
+<div class="row" id="blendrow"><div><span>Blend</span><output id="blendout"></output></div><input type="range" id="blend" min="0" max="100" step="1" value="0" aria-label="Blend"></div>
+<div id="list" hidden><div class="groups" id="groups"></div><div class="cols"><span id="count"></span><span id="scale">BirdNET+ V3.0 score, grey: under 50%</span></div><div id="rows" role="listbox" aria-label="Songs"></div></div>
+</div>
+<div class="vars">
+<div class="head"><h2>Variations</h2><select id="far" aria-label="How different"><option value="0.3">Small changes</option><option value="0.7" selected>Medium changes</option><option value="1.5">Large changes</option></select><button id="more" aria-label="New variations" title="New variations">New</button></div>
+<div class="tiles" id="tiles"></div>
+</div>
+</section>
+<section id="place">
+<h2>Place in BirdNET’s latent space</h2>
+<p class="note">Moving a slider switches to the ready-made song that is closest to all the slider positions. Songs to pick from: <span id="others"></span>.</p>
+<label class="tick"><input type="checkbox" id="keep"><span id="keeptext"></span></label>
+<div class="legend"><b></b><span id="legend"></span></div>
+<div id="axes"></div>
+<details><summary>More components</summary><div id="axes2"></div></details>
+<div class="head" id="localhead"><h2>Local components</h2><button id="zero" aria-disabled="true">Reset</button></div>
+<p class="note">Each slider changes several synthesizer settings at once, in a direction that moves this song far in the latent space. After any other change to the song, new directions are worked out and the sliders go back to 0%.</p>
+<div id="locals"></div>
+</section>
+<section id="synth"><h2>Synthesizer</h2><p class="note">These sliders change the song you have now.</p><div id="knobs"></div></section>
+</main>
+<section id="dock" aria-label="Keyboard" hidden>
+<div class="deck">
+<div><span class="wide">Octave</span><button id="lower" aria-label="One octave lower" title="One octave lower (Z)">−</button><span id="range"></span><button id="higher" aria-label="One octave higher" title="One octave higher (X)">+</button></div>
+<div class="legend2" title="This key plays the song at its original pitch"><span class="dot"></span>original pitch</div>
+<div id="partrow">Keys play<span id="part" role="group" aria-label="Keys play"></span></div>
+<div id="midi"><span role="status"></span><span></span></div>
+<button id="shut" aria-label="Close the keyboard" title="Close the keyboard">×</button>
+</div>
+<div id="piano" aria-hidden="true"></div>
+</section>
+<script src="synth.js?v=7d331fa9"></script>
+<script src="noise.js?v=99b4610a"></script>
+<script src="render.js?v=a8bd20f8"></script>
+<script src="save.js?v=b699c7ff"></script>
+<script src="keys.js?v=17b3cb81"></script>
+<script src="songs.js?v=2aaf43c3"></script>
+<script>
+// In the app (embed=1 in the address, build_app.py) the page is in a dialog. It sends the
+// app three messages: ready, load (a WAV) and close.
+const EMBED=document.documentElement.classList.contains('embed');
+const tell=(message,files=[])=>parent.postMessage({app:'oversample-synth',...message},location.origin==='null'?'*':location.origin,files);
+// Escape closes the list, a choice for a MIDI knob or the piano keys if one of them is
+// open, and the dialog if none is.
+if(EMBED)addEventListener('keydown',e=>{
+  if(e.key!=='Escape')return;
+  let menu=false;try{menu=document.activeElement.matches('select:open')}catch{/* the browser has no :open */}
+  setTimeout(()=>{if(e.defaultPrevented||menu)return;if(window.explorer?.keyboard.open)explorer.keyboard.close();else tell({type:'close'})});
+},true);
+// Needs DATA, SPECIES and NOISE of the data files. In the app, load.js gets them.
+function explore(){
+const $=id=>document.getElementById(id),{sig,SIZE,NOTE,KINDS,RATE,WIN}=Synth,A=9; // A: where a kind's settings after the curves begin
+const logit=p=>Math.log(p/(1-p)),clamp=(v,a,b)=>Math.min(b,Math.max(a,v)),bytes=s=>typeof s==='string'?Uint8Array.from(atob(s),c=>c.charCodeAt(0)):s; // base64, or bytes already
+const i8=s=>new Int8Array(bytes(s).buffer),f32=s=>new Float32Array(bytes(s).buffer);
+const join=(a,b)=>{const c=new Int8Array(a.length+b.length);c.set(a);c.set(b,a.length);return c};
+// Measured songs for the sliders of the place: those of the bank, then those of
+// the species, which begin at BANK.
+if(String(SPECIES.made)!==String(DATA.made))throw Error('explore-data.js and species-data.js do not belong together: run build_explore.py, then build_species.py');
+const BANK=bytes(DATA.bankZ).length/SIZE,bankZ=join(i8(DATA.bankZ),i8(SPECIES.z)),bankP=join(i8(DATA.bankP),i8(SPECIES.p)),N=bankZ.length/SIZE,STEP=4.5/127;
+// The components: six with names, then the uncommon kinds of sound, then PC 7 and on.
+const AX=DATA.axes,D=AX.length,MAIN=6;
+const settings=i=>Array.from(bankZ.subarray(i*SIZE,(i+1)*SIZE),v=>v*STEP),placeOf=i=>Array.from(bankP.subarray(i*D,i*D+D),v=>v*DATA.stepP);
+const net={mean:f32(DATA.net.mean),sd:f32(DATA.net.sd),layers:DATA.net.layers.map(l=>[f32(l[0]),f32(l[1])])};
+
+// ---- what a song's settings say
+const used=z=>{const u=[0,1,2].filter(k=>sig(z[k*NOTE+A+12])>.25);return u.length?u:[0]};
+const voices=z=>Math.floor(1+3.99*sig(z[78])**4);
+// The notes that start within the 3 s, and their kinds: the first kinds can fill
+// the whole time.
+const notes=z=>Synth.notes(z).filter(n=>n.start+n.length<WIN/RATE-.01);
+const heard=z=>{const h=new Set(notes(z).map(n=>n.kind)),u=used(z).filter(k=>h.has(k));return u.length?u:used(z)};
+function look(z){ // x: features of bank.py, g: the guess of its network
+  const u=used(z),F=[],o=k=>sig(z[k]);let times=0;
+  for(let k=0;k<KINDS;k++){const on=u.includes(k)?1:0,t=Math.floor(1+7.99*o(k*NOTE+A+3)**2)/8;times+=on*t;for(let i=0;i<A;i++)F.push(on*z[k*NOTE+i]/3);for(let i=0;i<15;i++)F.push(on*o(k*NOTE+A+i));F.push(on*t,on)}
+  for(let i=72;i<80;i++)F.push(o(i));
+  const v=voices(z);F.push(v>1?o(79):0,v/4,o(76)**2,o(76)**2*o(77),u.length/3,times/3);
+  const first=F.map((f,i)=>(f-net.mean[i])/net.sd[i]);let x=first;
+  net.layers.forEach(([w,b],l)=>{const n=x.length;x=Array.from(b,(c,j)=>{let s=c;for(let i=0;i<n;i++)s+=w[j*n+i]*x[i];return l<2?s*sig(s):s})});
+  return {x:first,g:x};
+}
+// The guess is also wrong for songs that were measured. Its error for the measured
+// songs that this one was made from (known) is taken off, less the more the
+// settings have changed (NEAR: fitted in check_moves.py).
+const NEAR=4;
+const measuredSong=(z,p)=>({...look(z),p:p.slice()});
+function guess(z,known=[]){
+  const {x,g:all}=look(z),g=AX.map(a=>all[a.at]),w=known.map(k=>Math.exp(-Math.hypot(...x.map((v,i)=>v-k.x[i]))/NEAR)),sum=Math.max(1,w.reduce((a,b)=>a+b,0));
+  return g.map((v,k)=>v+known.reduce((s,m,i)=>s+w[i]*(m.p[k]-m.g[AX[k].at]),0)/sum);
+}
+
+// ---- state
+// name: what the song started from; chosen: its row in the list, or null if the
+// song was changed or blended (no scores then); origin: what a changed song was
+// before the change; mixed: a blend, {base: the state before it, other: the row
+// of the other song, f: its share}; root: the settings whose pitches the piano
+// keys are tuned to. Sliders of the synthesizer leave them as they are, so a new
+// pitch is heard on the keys.
+let z=null,at=null,measured=true,known=[],want=null,name='',chosen=null,origin=null,mixed=null,root=null,wave=null,tail=null,past=[],options=[],round=0;
+// All that is known about the song, to come back to it.
+const now=()=>({z:z.slice(),at:at.slice(),measured,known,name,chosen,origin,mixed,root});
+const take=s=>{({measured,known,name,chosen,origin,mixed,root}=s);z=s.z.slice();at=s.at.slice()},set=s=>{take(s);label()};
+
+// ---- pictures
+const MAGMA=[[0,0,4],[28,16,68],[79,18,123],[129,37,129],[181,54,122],[229,80,100],[251,135,97],[254,194,135],[252,253,191]];
+const LUT=Array.from({length:256},(_,i)=>{const p=i/255*8,k=Math.min(7,p|0);return MAGMA[k].map((c,j)=>c+(MAGMA[k+1][j]-c)*(p-k))});
+function draw(canvas,{picture,cols,rows}){
+  canvas.width=cols;canvas.height=rows;const g=canvas.getContext('2d'),I=g.createImageData(cols,rows);
+  picture.forEach((v,i)=>{const c=LUT[v];I.data.set([c[0],c[1],c[2],255],i*4)});g.putImageData(I,0,0);
+}
+// Songs are made one at a time, in a worker if the page may start one.
+let worker=null,jobs=new Map(),last=0;
+// sounds: called with the samples, before the picture is made.
+const make=(z,cols,rows,sounds)=>new Promise(done=>{const job={id:++last,z:Array.from(z),cols,rows};jobs.set(job.id,{job,sounds,done});start(job)});
+const answer=a=>{const j=jobs.get(a.id);if(!j)return;if(a.wave)j.sounds?.(a.wave,a.tail);else{jobs.delete(a.id);j.done(a)}};
+const start=job=>{if(worker)worker.postMessage(job);else setTimeout(()=>{if(jobs.has(job.id))render(job,answer)})};
+try{worker=new Worker('render.js?v=a8bd20f8');worker.onmessage=e=>answer(e.data);worker.onerror=()=>{worker=null;for(const {job} of jobs.values())start(job)}}catch{worker=null}
+
+// ---- sound
+// The song goes round while it plays. A new version of it takes over from the
+// old one at the same point of the 3 s, and the two overlap for FADE seconds.
+// From the second round on, the echo of the round before is under its beginning:
+// a version's samples are the first round and one like all the others.
+const FADE=.15,LONG=WIN/RATE;
+let ctx=null,live=null,t0=0,end=0; // live: the version that sounds now; t0: when its 3 s began
+// The levels of a fade in or out. Two versions that are alike would be louder in
+// the middle of their overlap, so both are turned down there (same: 0 to 1).
+const curve=(out,same)=>Float32Array.from({length:32},(_,i)=>{const p=i/31*Math.PI/2;return (out?Math.cos(p):Math.sin(p))/Math.sqrt(1+same*Math.sin(2*p))});
+function alike(a,b,from){let ab=0,aa=0,bb=0;for(let i=0;i<FADE*RATE;i++){const k=(from+i)%WIN;ab+=a[k]*b[k];aa+=a[k]*a[k];bb+=b[k]*b[k]}return clamp(ab/(Math.sqrt(aa*bb)+1e-9),0,1)}
+const wake=()=>{ctx??=new AudioContext();if(ctx.state==='suspended')ctx.resume()};
+const fadeOut=(v,at,time,same=0)=>{v.out.gain.setValueCurveAtTime(curve(true,same),at,time);v.source.stop(at+time+.02)};
+// Puts the newest version on; first: from its beginning.
+function sing(first){
+  const at=ctx.currentTime+.01,old=live;if(!old||first)t0=at;
+  let top=0;for(const v of wave)top=Math.max(top,Math.abs(v)); // as loud as the sounds of the other page
+  const b=ctx.createBuffer(1,2*WIN,RATE),d=b.getChannelData(0),g=Math.min(.1,.8/top);for(let i=0;i<WIN;i++){d[i]=wave[i]*g;d[WIN+i]=(wave[i]+tail[i])*g}
+  const gone=at-t0,same=old?alike(old.wave,d,Math.round(gone%LONG*RATE)):0,source=ctx.createBufferSource(),fade=ctx.createGain(),out=ctx.createGain(),stop=ctx.createGain();
+  source.buffer=b;source.loop=true;source.loopStart=LONG;source.loopEnd=2*LONG;source.connect(fade).connect(out).connect(stop).connect(ctx.destination);
+  fade.gain.setValueCurveAtTime(curve(false,same),at,old?FADE:.005);source.start(at,gone<LONG?gone:LONG+gone%LONG);
+  live={source,out,stop:stop.gain,wave:d};if(old)fadeOut(old,at,FADE,same);else{setPlaying(true);run()}
+  ending();
+}
+function silence(){starting='';clearTimeout(end);if(live)fadeOut(live,ctx.currentTime,.03);live=null;setPlaying(false)}
+// Without Loop the song stops at the end of its 3 s, but not while a slider moves.
+// It fades over the last 20 ms: the timer alone would be late.
+function ending(){
+  clearTimeout(end);if(!live)return;
+  const t=ctx.currentTime,g=live.stop,left=LONG-(t-t0)%LONG;g.cancelScheduledValues(t);
+  if($('repeat').checked||move){g.setTargetAtTime(1,t,.005);return}
+  g.setValueAtTime(1,Math.max(t,t+left-.02));g.linearRampToValueAtTime(0,t+left);end=setTimeout(silence,left*1000);
+}
+const setPlaying=on=>{$('play').textContent=on?'Stop':'Play';$('head').style.display=on?'block':'none'};
+const run=()=>{if(!live)return;const t=Math.max(0,ctx.currentTime-(ctx.outputLatency||0)-t0)%LONG;$('head').style.transform=`translateX(${t/LONG*($('pic').clientWidth-2)}px)`;requestAnimationFrame(run)};
+// Starts the song from its beginning: with the newest settings, or while a
+// slider moves with the next that are made.
+const sound=(when='newest')=>{wake();if(making){clearTimeout(end);starting=when}else sing(true)};
+// Not for a MIDI knob, and not while the piano is played.
+const keepSounding=()=>{if(!live&&!byKnob&&!move?.quiet&&!keyboard.busy())sound('next')};
+$('play').onclick=()=>{if(live||starting)silence();else sound()};
+$('repeat').onchange=ending;
+
+// ---- the sliders of the place
+const track=k=>`<div class="track"><input type="range" data-axis="${k}" min="${AX[k].from}" max="${AX[k].to}" step="0.01" aria-label="${AX[k].name||AX[k].low+' to '+AX[k].high}"><b></b></div>`;
+$('axes').innerHTML=AX.slice(0,MAIN).map((a,k)=>`<div class="row"><div><span>${a.low}</span><span>${a.high}</span></div>${track(k)}</div>`).join('');
+const PC=AX.findIndex(a=>a.name?.startsWith('PC ')),more=(from,to)=>AX.slice(from,to).map((a,k)=>`<div class="row"><div><span>${a.name}</span></div>${track(from+k)}</div>`).join('');
+$('axes2').innerHTML='<h3>Kinds of sound</h3>'+more(MAIN,PC)+`<h3>Principal components ${MAIN+1} to ${MAIN+D-PC}<span>not named; the first six sliders are 1 to 6</span></h3>`+more(PC,D);
+const axisInputs=[...document.querySelectorAll('[data-axis]')];
+// The bank's song with the smallest distance from the sliders. The slider just
+// moved counts three times, those after the first six little. A small part of the distance is how different the
+// settings are from the present song's, so a song slightly further off can win.
+const OTHERS=.1;
+// The number of voices and of kinds of note, as one number.
+const sizeOf=z=>voices(z)*10+used(z).length,SIZES=Uint8Array.from({length:N},(_,i)=>sizeOf(settings(i)));
+const count=(n,one,more)=>`${n} ${n===1?one:more}`;
+function showKeep(){
+  const same=sizeOf(z);$('keeptext').textContent=`Pick only songs with ${count(voices(z),'voice','voices')} and ${count(used(z).length,'kind','kinds')} of note`;
+  $('others').textContent=($('keep').checked?SIZES.reduce((n,s)=>n+(s===same),0):N).toLocaleString('en');
+}
+$('keep').onchange=showKeep;
+function nearest(moved){
+  const keep=$('keep').checked,same=sizeOf(z);let best=-1,low=1e9;const c=new Float64Array(SIZE);
+  for(let i=0;i<N;i++){
+    if(keep&&SIZES[i]!==same)continue;
+    let d=0;for(let k=0;k<D&&d<low;k++){const e=bankP[i*D+k]*DATA.stepP-want[k];d+=(k===moved?3:k<MAIN?1:OTHERS)*e*e}
+    if(d>=low)continue;
+    let s=0;for(let k=0;k<SIZE;k++){c[k]=bankZ[i*SIZE+k]*STEP;s+=(c[k]-z[k])**2}
+    d+=.03*s/SIZE;if(d>=low)continue;
+    low=d;best=i;
+  }
+  return best;
+}
+
+// ---- the local components
+// In which direction do small changes of this song's settings move its place
+// most? The network guesses the place with each setting a little lower and
+// higher (J: 80 settings by 12 axes). The directions are the singular vectors of
+// J, the strongest first. A slider's end is where the guess has moved by FAR.
+const LOCAL=6,FAR=1.4;
+let local=null; // {z: the song they were worked out for, d: directions, to: slider positions}
+function components(z){
+  const n=12,u=used(z),J=z.map((v,k)=>{if(k<72&&!u.includes(k/NOTE|0))return new Array(n).fill(0);const a=z.slice(),b=z.slice();a[k]=Math.max(-4.5,v-.25);b[k]=Math.min(4.5,v+.25);const p=look(a).g,q=look(b).g;return Array.from({length:n},(_,i)=>(q[i]-p[i])/(b[k]-a[k]))});
+  // Eigenvectors of J'J, by turning pairs of axes until none are linked (Jacobi).
+  const C=Array.from({length:n},(_,i)=>Array.from({length:n},(_,j)=>J.reduce((s,r)=>s+r[i]*r[j],0))),V=C.map((_,i)=>C.map((_,j)=>+(i===j)));
+  for(let round=0;round<12;round++)for(let p=0;p<n;p++)for(let q=p+1;q<n;q++){
+    if(Math.abs(C[p][q])<1e-12)continue;
+    const h=(C[q][q]-C[p][p])/(2*C[p][q]),t=(h<0?-1:1)/(Math.abs(h)+Math.hypot(h,1)),c=1/Math.hypot(t,1),s=t*c;
+    for(let i=0;i<n;i++){const a=C[i][p],b=C[i][q];C[i][p]=c*a-s*b;C[i][q]=s*a+c*b}
+    for(let i=0;i<n;i++){const a=C[p][i],b=C[q][i];C[p][i]=c*a-s*b;C[q][i]=s*a+c*b}
+    for(let i=0;i<n;i++){const a=V[i][p],b=V[i][q];V[i][p]=c*a-s*b;V[i][q]=s*a+c*b}
+  }
+  const order=C.map((_,i)=>i).sort((a,b)=>C[b][b]-C[a][a]),here=look(z).g;
+  return order.slice(0,LOCAL).map(c=>{
+    let d=J.map(r=>r.reduce((s,v,i)=>s+v*V[i][c],0));const top=Math.max(...d.map(Math.abs),1e-9);
+    // To the right the notes get higher.
+    const up=u.reduce((s,k)=>s+d[k*NOTE+A],0)<0?-1:1;d=d.map(v=>v/top*up);
+    const end=s=>{for(let t=.25;t<6;t+=.25)if(Math.hypot(...look(moved(z,d,s*t)).g.slice(0,n).map((v,i)=>v-here[i]))>=FAR)return t;return 6};
+    return {d,low:end(-1),high:end(1)};
+  });
+}
+const moved=(z,d,t)=>z.map((v,k)=>clamp(v+d[k]*t,-4.5,4.5));
+const placed=({z,d,to})=>to.reduce((y,t,c)=>t?y.map((v,k)=>v+d[c].d[k]*t*(t<0?d[c].low:d[c].high)):y,z).map(v=>clamp(v,-4.5,4.5));
+$('locals').innerHTML=Array.from({length:LOCAL},(_,c)=>`<div class="row"><div><span>Local ${c+1}</span><output></output></div><input type="range" data-local="${c}" min="-1" max="1" step="0.01" value="0" aria-label="Local component ${c+1}"></div>`).join('');
+const localInputs=[...document.querySelectorAll('[data-local]')];
+const directions=s=>({z:s.z,from:s,d:components(s.z),to:Array(LOCAL).fill(0),now:s.z});
+const fits=(l,z)=>!!l&&!l.now.some((v,k)=>v!==z[k]);
+// New directions, if the song is no longer the one that the sliders made.
+function renew(){if(!fits(local,z))local=directions(now());showLocal()}
+function showLocal(){localInputs.forEach((e,c)=>{const t=local?local.to[c]:0;if(!move?.sliders.has(e))e.value=t;e.previousElementSibling.lastElementChild.textContent=(t>0?'+':t<0?'−':'')+Math.round(Math.abs(t)*100)+'%'});$('zero').ariaDisabled=String(!local||!local.to.some(t=>t))}
+
+// ---- the sliders of the synthesizer
+const span=(v,a,b)=>a*(b/a)**v,range=(v,f)=>{const s=v.map(f);return s.every(x=>x===s[0])?s[0]:s[0]+' to '+s[s.length-1]};
+const khz=v=>(v<1000?(v/1000).toFixed(2):(v/1000).toFixed(1)),many=(i,f,unit)=>z=>{const v=heard(z).map(k=>f(sig(z[k*NOTE+A+i]))).sort((a,b)=>a-b);return range(v,unit[0])+unit[1]};
+// Slider positions run evenly over the value that is shown, 0 to 1. A slider's
+// position is the mean over the kinds of note. It moves them all by the same
+// amount, and the kinds that are not yet at an end of the range by more, so that
+// the mean is always where the slider is.
+const times=what=>z=>{const v=notes(z).map(n=>n[what]*1000).sort((a,b)=>a-b);return v.length?range([v[0],v[v.length-1]],x=>String(Math.round(x)))+' ms':''};
+const back=v=>clamp(logit(clamp(v,.0001,.9999)),-4.5,4.5);
+const each=(name,i,p,out,flip)=>{const to=z=>(flip?1-sig(z):sig(z))**p,from=v=>{const s=clamp(v,0,1)**(1/p);return back(flip?1-s:s)};
+  return {name,min:0,max:1,step:.005,get:z=>{const u=used(z);return u.reduce((s,k)=>s+to(z[k*NOTE+A+i]),0)/u.length},set:(z,v)=>{
+    const u=used(z),was=u.map(k=>to(z[k*NOTE+A+i]));let a=-1,b=1;
+    for(let n=0;n<30;n++){const s=(a+b)/2;if(was.reduce((m,w)=>m+clamp(w+s,0,1),0)/u.length<v)a=s;else b=s}
+    u.forEach((k,j)=>{z[k*NOTE+A+i]=from(was[j]+b)})},out:out||many(i,v=>Math.round((flip?1-v:v)**p*100),[String,'%'])}};
+const KNOBS=[
+ {name:'Voices',min:1,max:4,step:1,get:voices,set:(z,v)=>{z[78]=v<2?-4.5:logit(((v-.5)/3.99)**.25);if(v>1&&z[79]<-1)z[79]=-1},out:z=>String(voices(z))},
+ {name:'Kinds of note',min:1,max:3,step:1,get:z=>used(z).length,set:(z,v)=>{let u=used(z);if(sig(z[u[0]*NOTE+A+12])<=.25)z[u[0]*NOTE+A+12]=1;while(u.length>v){z[u[u.length-1]*NOTE+A+12]=-3;u=used(z)}for(let k=0;k<KINDS&&u.length<v;k++)if(!u.includes(k)){z[k*NOTE+A+12]=1;u=used(z)}if(!u.some(k=>z[k*NOTE+A+12]>-1))z[u[0]*NOTE+A+12]=1},out:z=>{const u=used(z).length,h=heard(z).length;return u===h?String(u):`${u} (${h} heard)`}},
+ each('Same note in a row',3,2,many(3,v=>Math.floor(1+7.99*v*v),[String,''])),
+ {name:'Pause between phrases',min:0,max:1,step:.005,get:z=>sig(z[74]),set:(z,v)=>{z[74]=back(v)},out:z=>Math.round(span(sig(z[74]),10,1200))+' ms'},
+ {name:'Tempo change per note',min:0,max:1,step:.005,get:z=>1-sig(z[73]),set:(z,v)=>{z[73]=back(1-v)},out:z=>{const p=Math.round((span(sig(z[73]),.94,1.06)-1)*100);return (p?p>0?'−':'+':'')+Math.abs(p)+'%'}},
+ {name:'Echo',min:0,max:1,step:.005,get:z=>sig(z[76])**2,set:(z,v)=>{z[76]=back(Math.sqrt(v));if(v>.01&&z[77]<-1)z[77]=0},out:z=>Math.round(sig(z[76])**2*100)+'%'},
+ 0,
+ each('Pitch',0,1,many(0,v=>span(v,250,8000),[khz,' kHz'])),
+ each('Pitch sweep',14,1),
+ each('Length',1,1,times('length')),
+ each('Pause after a note',2,1,times('gap')),
+ each('Overtones',4,1,null,true),
+ each('Breath',5,2),each('Roughness',13,2),each('Vibrato',8,2),each('Tremolo',6,2),
+];
+$('knobs').innerHTML='<h3>Song</h3>'+KNOBS.map((k,i)=>k?`<div class="row"><div><span>${k.name}</span><output></output></div><input type="range" data-knob="${i}" min="${k.min}" max="${k.max}" step="${k.step}" aria-label="${k.name}"></div>`:'<h3>Notes<span id="kinds"></span></h3>').join('');
+const knobInputs=[...document.querySelectorAll('[data-knob]')];
+
+// ---- showing a song
+// The newest settings are made next; settings that were passed over never are.
+let making=null,dirty=false,starting='';
+function remake(){
+  dirty=true;
+  return making??=(async()=>{while(dirty){dirty=false;draw($('pic'),await make(z,375,240,(w,more)=>{
+    wave=w;tail=more;if(starting==='next'||starting&&!dirty){starting='';sing(true)}else if(live&&!starting)sing(false);
+  }))}making=null;if(starting){starting='';sing(true)}})();
+}
+function show(){ // the sliders that are being moved stay where they are
+  const hold=move?.sliders;
+  remake();showKeep();
+  axisInputs.forEach((e,k)=>{if(!hold?.has(e))e.value=want[k];const a=AX[k],p=clamp((at[k]-a.from)/(a.to-a.from),0,1);const b=e.nextElementSibling;b.style.left=`calc(8px + ${p} * (100% - 16px))`;b.className=at[k]<a.from-.05?'low':at[k]>a.to+.05?'high':'';b.title=b.className?'Past the end of the slider':''});
+  knobInputs.forEach(e=>{const k=KNOBS[e.dataset.knob];if(!hold?.has(e))e.value=k.get(z);e.previousElementSibling.lastElementChild.textContent=k.out(z)});
+  keyboard.update();
+  $('legend').textContent=measured?'BirdNET’s place for this song':'Estimated place for this song';$('place').classList.toggle('guess',!measured);
+  const u=heard(z).length;$('kinds').textContent=u>1?`from the lowest to the highest of the ${u} kinds${u<used(z).length?' heard':''}`:'';
+}
+// The name, the scores and the blend, as the page shows them.
+function label(){
+  if(box!==$('start'))$('start').value=name;$('start').title=name;
+  if(box!==$('with'))$('with').value=mixed?nameOf(mixed.other):'';
+  const p=mixed?Math.round(mixed.f*100):0;if(!move?.sliders.has($('blend')))$('blend').value=p;$('blend').disabled=!mixed;$('blendout').textContent=p+'%';$('blendrow').classList.toggle('off',!mixed);$('unblend').hidden=!mixed;
+  sure();
+}
+// The settings are no longer those of the song it started from.
+function changed(){if(mixed)origin=mixed.f?`${name} with ${Math.round(mixed.f*100)}% ${nameOf(mixed.other)}`:mixed.base.origin||name;origin??=name;chosen=mixed=null;label()}
+const undoable=()=>{$('back').ariaDisabled=String(!past.length)};
+const remember=()=>{if(move)endMove();past.push({...now(),want:want.slice(),local});if(past.length>60)past.shift();undoable()};
+function restore(){clearTimeout(settle);settle=0;move=grabbed=prior=null;const p=past.pop();set(p);want=p.want.slice();local=p.local;undoable();show()}
+$('back').onclick=()=>{if(!past.length)return;restore();keepSounding();vary()};
+// A measured song: row i of the list, or a song that no row has (i null).
+const ready=({z,p},name,i)=>({z,at:p,measured:true,known:[measuredSong(z,p)],name,chosen:i,origin:null,mixed:null,root:z});
+
+// ---- moving sliders
+// A move is one step of Undo. It can have several sliders: the one that the mouse or
+// a finger holds (grabbed), and those that MIDI knobs turn. The song is made anew from
+// the one at the start of the move (base) with the newest value of each slider. So
+// no change is made twice, and a kind of note that reached the end of its range
+// comes back to where it was. prior: the move before.
+let move=null,prior=null,grabbed=null,finger=null,keys=false,byKnob=false,settle=0;
+document.addEventListener('pointerdown',e=>{keys=false;if(prior)prior.keys=false;if(e.target.type==='range')finger=e.pointerId});
+document.addEventListener('keydown',e=>{if(/^(Arrow|Page|Home|End)/.test(e.key))keys=true});
+function startMove(t){
+  // The same slider again: from the song before its first move.
+  const again=prior?.z===z&&prior.sliders.has(t),same=again&&!prior.local&&prior.values.has(t),pressed=keys&&!byKnob;
+  if(!(again&&pressed&&prior.keys))remember(); // key presses on one slider are one step of Undo
+  move={base:same?prior.base:now(),values:new Map(same?prior.values:[]),local:null,want:null,sliders:new Set(),silent:!live,quiet:false,keys:pressed};
+  move.values.delete(t);round++;if(!live)wake();
+}
+document.addEventListener('input',e=>{
+  const t=e.target;if(t.type!=='range')return;
+  if(!byKnob)grabbed=t;
+  if(!move)startMove(t);
+  const m=move,base=m.base;m.sliders.add(t);m.quiet||=keyboard.busy();
+  if(t.dataset.axis!==undefined){
+    const k=+t.dataset.axis;m.want??=want.slice();m.want[k]=+t.value;want=m.want.slice();
+    const i=nearest(k);if(i<0)return;
+    m.base=i<BANK?ready({z:settings(i),p:placeOf(i)},'Unnamed song '+en(i+1),null):ready(song(i-BANK),nameOf(i-BANK),i-BANK);
+  }else if(t.id==='blend'){
+    const b=base.mixed;if(!b)return;
+    m.base=blended(b.base,b.other,t.value/100);
+  }else if(t.dataset.local!==undefined){
+    const c=+t.dataset.local,v=+t.value;
+    if(!m.local){m.local=fits(local,base.z)?local:directions(base);m.was=m.local.to}
+    m.local={...m.local,to:m.local.to.map((o,k)=>k!==c?o:!m.keys&&Math.abs(v)<.03?0:v)};
+  }else m.values.set(t,+t.value);
+  if(m.local&&m.base!==base)m.local={...directions(m.base),to:m.local.to};
+  work();show();keepSounding();
+});
+// The song of the move now.
+function work(){
+  const m=move;take(m.base);
+  if(m.local){
+    if(m.local.to.some(t=>t))z=placed(m.local);else take(m.local.from);
+    local=m.local={...m.local,now:z.slice()};
+  }
+  for(const [t,v] of m.values)KNOBS[t.dataset.knob].set(z,v);
+  if(m.values.size||m.local?.to.some(t=>t)){at=guess(z,known);measured=false;changed()}else label();
+  want=(m.want||at).slice();if(m.local)showLocal();
+}
+// The step of Undo is taken back if the song is the same as before the move.
+function endMove(){
+  const p=past[past.length-1],same=p&&!p.z.some((v,k)=>v!==z[k]);
+  clearTimeout(settle);settle=0;prior=same?null:{...move,z};move=grabbed=null;
+  if(same){past.pop();undoable()}
+  label();
+}
+const over=()=>{if(move)endMove();ending();vary()};
+document.addEventListener('change',e=>{if(e.target.type!=='range'||!grabbed)return;grabbed=null;if(!settle)over()});
+// Leaves the song as it was before the slider was moved.
+function cancel(){
+  const t=grabbed,m=move;grabbed=null;if(!m)return;
+  if(settle||m.sliders.size>1){ // only this slider: a knob was turned too
+    m.values.delete(t);m.sliders.delete(t);const c=t.dataset.local;if(c!==undefined)m.local={...m.local,to:m.local.to.map((o,k)=>k===+c?m.was[k]:o)};
+    work();show();if(!settle)over();return;
+  }
+  restore();if(m.silent)silence();vary();
+}
+// A slider that is dragged back to where it was sends no change event.
+document.addEventListener('pointerup',e=>{if(e.pointerId===finger)setTimeout(()=>{if(grabbed)cancel()})});
+// The browser takes over a finger that starts on a slider and scrolls the page.
+document.addEventListener('pointercancel',e=>{if(e.pointerId===finger&&grabbed)cancel()});
+// A MIDI knob moves a slider to v (0 to 1; was: the knob's value before). The move
+// ends when no knob has been turned for half a second. The sliders of the local
+// components go back to 0 by themselves, so a knob moves them by its own change.
+function turn(e,v,was){
+  if(e.disabled)return false;
+  const size=e.max-e.min,step=+e.step||1;
+  if(e.dataset.local!==undefined){if(was===undefined)return true;v+=(e.value-e.min)/size-was}
+  const to=+e.min+Math.round(clamp(v,0,1)*size/step)*step;if(Math.abs(e.value-to)<step/2)return true;
+  byKnob=true;e.value=to;e.dispatchEvent(new Event('input',{bubbles:true}));byKnob=false;
+  clearTimeout(settle);settle=setTimeout(()=>{settle=0;if(!grabbed)over()},500);
+  return true;
+}
+function blended(base,other,f){
+  if(!f)return {...base,mixed:{base,other,f}};
+  const b=song(other),y=base.z.map((v,k)=>v*(1-f)+b.z[k]*f),known=[...base.known,measuredSong(b.z,b.p)];
+  return {z:y,at:f===1?b.p:guess(y,known),measured:f===1,known,name:base.name,chosen:null,origin:null,mixed:{base,other,f},root:y};
+}
+$('zero').onclick=()=>{
+  if($('zero').ariaDisabled==='true')return;
+  if(move)over();if(!fits(local,z)){renew();return} // they are at 0 now
+  remember();set(local.from);local={...local,to:local.to.map(()=>0),now:z.slice()};want=at.slice();show();showLocal();keepSounding();vary();
+};
+
+// ---- the songs to start from: a row for each species, then the places
+const ROWS=SPECIES.rows.split('\n').map(r=>r.split('|')),M=ROWS.length,PLACES=DATA.songs,ALL=M+PLACES.length;
+const u8=bytes,u16=s=>new Uint16Array(bytes(s).buffer),V3=u8(SPECIES.v3),V2=u8(SPECIES.v2),SHARE=u8(SPECIES.share),RANK=u16(SPECIES.rank),TOPS=u16(SPECIES.tops);
+const nameOf=i=>i<M?ROWS[i][0]:PLACES[i-M].name,song=i=>i<M?{z:settings(BANK+i),p:placeOf(BANK+i)}:PLACES[i-M];
+// Labels from KNOWN on are not in V3.0, so Perch's share stands for V3.0's.
+const KNOWN=SPECIES.known,share=i=>i<KNOWN?V3[i]:SHARE[i],weak=i=>i<M&&share(i)<50;
+const GROUPS=[['','All'],['B','Birds'],['A','Frogs'],['I','Insects'],['M','Mammals'],['F','Fish and reptiles'],['S','Other sounds'],['P','Latent places']];
+const groupOf=i=>i<M?SPECIES.group[i]:'P',order=[...Array(M).keys()].sort((a,b)=>ROWS[a][0].localeCompare(ROWS[b][0],'en')).concat([...PLACES.keys()].map(i=>M+i));
+const pct=v=>v?v+'%':'<1%',en=n=>n.toLocaleString('en'),th=n=>en(n)+(n%100>10&&n%100<14?'th':['th','st','nd','rd'][n%10]||'th');
+
+// How sure each model is of the song that was started from. The models do not
+// run in the page, so nothing is known about a song that was changed.
+function sure(){
+  const i=chosen,box=$('sure');
+  if(i===null||i>=M){box.innerHTML='<p class="about">'+(origin?`Changed from ${origin}. No scores for a changed song.`:mixed?.f?'No scores for a blend.':i===null?'Not made for a species, so it has no scores.':'Not made for a species but for a place in the latent space, so it has no scores.')+'</p>';return}
+  // The place of the species among the model's labels, or what is 1st instead.
+  // BirdNET's places after the 1st are not known. A share of 255: not in its list.
+  const cell=(model,share,place,low,k)=>{
+    const j=TOPS[i*3+k],best=j<M?ROWS[j][0]:SPECIES.extra[j-M],own=j===i;
+    return `<span class="model">${model}</span>`+(share===255?'<span class="weak">not in its list</span><small></small>':`<span${low?' class="weak"':''}>${pct(share)}${place||(own?', 1st':'')}</span>`+(own?'<small></small>':`<small title="1st: ${best}">1st: ${best}</small>`));
+  };
+  box.innerHTML=`<p title="${name}">How sure each model is<span class="that"> that it hears ${name}</span></p>`+cell('BirdNET+ V3.0',V3[i],'',V3[i]<50,0)+cell('BirdNET V2.4',V2[i],'',V2[i]<50,1)+cell('Perch 2.0',RANK[i]?SHARE[i]:255,`, ${th(RANK[i])}<span class="${RANK[i]>1?'of':''}"> of 14,795</span>`,RANK[i]!==1,2);
+}
+
+// ---- the list under "Start from" and "Blend with"
+const plain=s=>s.normalize('NFD').replace(/[\u0300-\u036f'’.]/g,'').toLowerCase().replace(/[-_]/g,' ').replace(/gray/g,'grey');
+let keysOf=null,box=null,found=[],active=0,group={start:'',with:''},tall=34;
+function search(text,g){
+  keysOf??=Array.from({length:ALL},(_,i)=>i<M?ROWS[i].map(plain):[plain(nameOf(i)),'','']);
+  const all=order.filter(i=>!g||groupOf(i)===g),words=plain(text).split(/\s+/).filter(Boolean),q=words.join(' ');
+  if(!q)return all;
+  // First the names that are the text, then those that begin with it, then those with a word that does,
+  // then the scientific names, then any with all words somewhere.
+  const score=i=>{const [c,s,o]=keysOf[i];if(c===q||s===q||o.split(', ').includes(q))return 0;if(c.startsWith(q))return 1;if((' '+c).includes(' '+q))return 2;if(s.startsWith(q)||(' '+o).includes(' '+q))return 3;const t=` ${c} ${s} ${o}`;return words.every(w=>t.includes(' '+w))?4:words.every(w=>t.includes(w))?5:9};
+  return all.map(i=>[score(i),i]).filter(([v])=>v<9).sort((a,b)=>a[0]-b[0]).map(([,i])=>i);
+}
+function fill(text,to=0){
+  const g=group[box.id];found=search(text,g);
+  tall=matchMedia('(max-width:640px)').matches?46:34;$('rows').style.setProperty('--rowh',tall+'px');
+  $('groups').innerHTML=GROUPS.map(([k,t])=>`<button aria-pressed="${k===g}" data-group="${k}" tabindex="-1">${t}</button>`).join('');
+  const n=found.length;$('count').textContent=text?en(n)+' found':en(n)+(g==='P'?' places':g==='S'?' sounds':g?' species':' species and sounds');
+  $('scale').hidden=g==='P';
+  active=Math.max(0,to);$('rows').scrollTop=0;rows(true);
+}
+// Only the rows in view are in the page.
+function rows(follow){
+  const e=$('rows'),H=e.clientHeight||300;if(follow)e.scrollTop=Math.min(Math.max(e.scrollTop,(active+1)*tall-H),active*tall);
+  const a=Math.max(0,Math.floor(e.scrollTop/tall)-3),b=Math.min(found.length,Math.ceil((e.scrollTop+H)/tall)+3),own=box.id==='start'?chosen:mixed?.other;
+  let h=`<div style="height:${found.length*tall}px"></div>`;
+  for(let k=a;k<b;k++){const i=found[k];h+=`<div role="option" id="row${k}" data-row="${k}" style="top:${k*tall}px" aria-selected="${k===active}" aria-setsize="${found.length}" aria-posinset="${k+1}" class="${weak(i)?'weak':''}${i===own?' now':''}">`+`<span>${nameOf(i)}</span><i${i<M?'':' class="kind"'}>${i<M?ROWS[i][1]:'latent place'}</i>${i<M?`<b>${i<KNOWN?'':'Perch '}${pct(share(i))}</b>`:''}</div>`}
+  e.innerHTML=h+(found.length?'':'<div id="none">Nothing found'+(group[box.id]?' in this group':'')+'</div>');
+  box.setAttribute('aria-activedescendant',found.length?'row'+active:'');
+}
+function open(e){
+  if(box===e)return;if(box)close();box=e;e.setAttribute('aria-expanded','true');
+  const l=$('list');l.hidden=false;l.style.top=e.getBoundingClientRect().bottom-l.parentElement.getBoundingClientRect().top+4+'px';
+  const own=e.id==='start'?chosen:mixed?mixed.other:null;if(own!==null&&group[e.id]&&groupOf(own)!==group[e.id])group[e.id]='';
+  $('rows').style.height='300px';fill('');const room=()=>innerHeight-$('rows').getBoundingClientRect().top-12;if(room()<200)scrollBy(0,200-room());
+  $('rows').style.height=Math.max(150,Math.min(400,room()))+'px';
+  active=Math.max(0,found.indexOf(own));$('rows').scrollTop=active*tall-$('rows').clientHeight/2+tall/2;rows();
+}
+const shown=e=>e.id==='start'?name:mixed?nameOf(mixed.other):'';
+function close(){if(!box)return;box.setAttribute('aria-expanded','false');box.removeAttribute('aria-activedescendant');box.value=shown(box);$('list').hidden=true;box=null}
+// A new blend begins half way, so that it can be heard at once. i null: none.
+function blendWith(i){
+  remember();const base=mixed?mixed.base:now();
+  set(i===null?base:blended(base,i,mixed?.f||.5));want=at.slice();
+  show();keepSounding();vary();
+}
+function choose(k){
+  const i=found[k],what=box.id;if(i===undefined)return;
+  close();if(what==='start')startFrom(i);else blendWith(i);
+}
+for(const e of [$('start'),$('with')]){
+  e.onfocus=e.onclick=()=>{if(box!==e){open(e);e.select()}};e.oninput=()=>{open(e);fill(e.value)};
+  e.onblur=()=>{if(box===e)close()};
+  e.onkeydown=k=>{
+    if(k.key==='Escape'&&box){close();k.preventDefault();return}
+    if(k.key==='Enter'){if(box){choose(active);if(keyboard.open)e.blur()}else open(e);k.preventDefault();return} // then the letters play the keys
+    const d={ArrowDown:1,ArrowUp:-1,PageDown:8,PageUp:-8}[k.key];if(!d)return;
+    k.preventDefault();if(!box){open(e);return}active=clamp(active+d,0,found.length-1);rows(true);
+  };
+}
+// The text field keeps the focus while the list is used.
+$('list').onmousedown=e=>e.preventDefault();
+$('list').onclick=e=>{const g=e.target.closest('[data-group]'),o=e.target.closest('[data-row]');if(g){group[box.id]=g.dataset.group;fill(box.value===shown(box)?'':box.value)}else if(o){const e=box;choose(+o.dataset.row);e.blur()}};
+$('rows').onscroll=()=>{if(box)rows()};
+const begin=i=>{set(ready(song(i),nameOf(i),i));want=at.slice()};
+const startFrom=i=>{remember();begin(i);show();sound();vary()};
+$('unblend').onclick=()=>{blendWith(null);$('with').focus({preventScroll:true});close()};
+$('dice').onclick=()=>{const g=group.start,some=order.filter(i=>i!==chosen&&(!g||groupOf(i)===g)&&!weak(i));startFrom(some[Math.random()*some.length|0])};
+
+// ---- variations
+const normal=()=>Math.sqrt(-2*Math.log(1-Math.random()))*Math.cos(2*Math.PI*Math.random());
+function vary(){
+  setTimeout(()=>{if(!move)renew()});
+  const far=+$('far').value,me=++round,u=used(z);
+  options=[now(),...Array.from({length:7},()=>{
+    const y=z.map((v,k)=>k<72&&!u.includes(k/NOTE|0)&&far<1?v:Math.random()<.6&&(k<76||far>.5)?clamp(v+normal()*far,-4.5,4.5):v);
+    return {...now(),z:y,at:guess(y,known),measured:false,root:y}})];
+  $('tiles').innerHTML=options.map((_,i)=>`<button aria-pressed="${i===0}" data-tile="${i}"><canvas width="160" height="80"></canvas>${i?'Variation '+i:'No change'}</button>`).join('');
+  (async()=>{await making;if(me!==round)return;for(let i=0;i<8;i++){const m=await make(options[i].z,160,80);if(me!==round)return;draw($('tiles').children[i].firstChild,m)}})();
+}
+$('more').onclick=vary;$('far').onchange=vary;
+$('tiles').onclick=e=>{const b=e.target.closest('button');if(!b)return;const i=+b.dataset.tile,o=options[i];if(o.z.some((v,k)=>v!==z[k])){remember();set(o);want=at.slice();if(i)changed()}for(const c of $('tiles').children)c.ariaPressed=String(c===b);show();keepSounding();setTimeout(()=>{if(!move)renew()})};
+$('home').href=DATA.home||'index.html';$('home').hidden=DATA.home==='';
+// The address can name the first song: its row, or the scientific name of its species.
+// `name`: the app's own English name for that species, for the names of its files.
+const asked=new URLSearchParams(location.search),latin=plain(asked.get('species')||''),hit=/^\d+$/.test(asked.get('row')||'')&&+asked.get('row')<M?+asked.get('row'):latin?ROWS.findIndex(r=>plain(r[1]||r[0])===latin||r[2].split(', ').some(n=>plain(n)===latin)):-1;
+begin(hit<0?ROWS.findIndex(r=>r[0]===DATA.first):hit);
+// The keys are tuned to the song when they are opened.
+const keyboard=Keyboard({song:()=>z,root:()=>root,tune:()=>{root=z;for(const p of past)p.root=p.z},notes,heard,audio:()=>{wake();return ctx},turn,embed:EMBED});
+
+// ---- saving
+// The 3 s and the echo after them. claude.ai saves no WAV files, so the file is
+// in a zip there.
+const title=()=>mixed?.f?`${name} with ${Math.round(mixed.f*100)}% ${nameOf(mixed.other)}`:origin?origin+' changed':name;
+async function wavFile(){
+  while(making)await making;
+  const x=Save.whole(wave,tail),named=s=>s.replace(/[\\/:*?"<>|]/g,'')+'.wav';
+  if(!EMBED)return {file:named(title()+' synthetic'),data:Save.wav(x,RATE,`Synthetic song from the Dream sound explorer, not a recording. Made from: ${title()}`)};
+  // The app selects a file that is already open if a new one has its name, so the name of
+  // a changed song has a code made from its settings.
+  if(origin||mixed?.f){
+    const code=Save.hash(new TextEncoder().encode(z.map(v=>v.toFixed(3)).join())).toString(36).slice(-5);
+    return {file:named(`${mixed?.f?name+' with '+nameOf(mixed.other):origin.replace(/ with \d+% /,' with ')} BirdNET dream ${code}`),data:Save.wav(x,RATE,Save.changed(mixed?.f?title():origin))};
+  }
+  const i=chosen??-1,own=i>=0&&i<M;
+  return {file:named((i===hit&&asked.get('name')||name)+' BirdNET dream'),data:Save.wav(x,RATE,Save.about(own?name:(i<0?'no species in particular: ':'a place in BirdNET’s latent space: ')+name,own?ROWS[i][1]:'',own&&i<KNOWN?V3[i]:undefined))};
+}
+let website=null,saving=false,said=0; // website: claude.ai's way to save a file
+if(EMBED){$('save').textContent='Load';$('save').ariaLabel='Load';$('save').title='Open this sound in Oversample'}
+const SAVE=$('save').innerHTML;
+async function save(){
+  const {file,data}=await wavFile();
+  if(EMBED){tell({type:'load',name:file,wav:data.buffer},[data.buffer]);return}
+  if(website){await website.save({filename:file.replace(/wav$/,'zip'),data:Save.zip(file,data)});return}
+  const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type:'audio/wav'}));a.download=file;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+}
+$('save').onclick=async()=>{
+  if(saving)return;saving=true; // claude.ai asks first
+  try{await save()}catch(e){if(e?.code!=='declined'){$('save').textContent=EMBED?'Not loaded':'Not saved';clearTimeout(said);said=setTimeout(()=>{$('save').innerHTML=SAVE},2500)}}
+  saving=false;
+};
+if(window.claude?.use)claude.use('downloads').then(d=>{website=d;$('save').hidden=!d;$('save').title='Saves a zip file with the WAV in it'},()=>{});else $('save').hidden=false;
+show();vary();
+window.explorer={keyboard,get move(){return move},get past(){return past},wavFile,turn,sing,get local(){return local},components,placed,get sound(){return {live,t0,ctx,starting}},get state(){return {...now(),want}},guess,look,heard,notes,used,make,nearest,search,song,nameOf,ALL,ROWS,startFrom,blendWith};
+if(EMBED)tell({type:'ready'});
+}
+if(!document.documentElement.classList.contains('waiting'))explore();
+</script>
+<script src="load.js?v=1cbb553f"></script>
+</body>
+</html>

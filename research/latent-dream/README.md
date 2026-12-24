@@ -311,6 +311,49 @@ Save WAV saves the 3 s and the echo after them, 16 bit at 32 kHz (`page/save.js`
 file's comment says that it is a synthetic song. claude.ai lets a page save zip files but
 not WAV files, so there the WAV is inside a zip.
 
+## In the app
+
+The app's Recordings library has these songs as "BirdNET dream". Its files are in
+`synths/dream/` at the root of the repository, and are in git. `build_app.py` makes them
+from the data of the slider page:
+
+- `worker.js` makes the song of one species as a WAV file, for the library's preview and
+  Load.
+- `index.html` is the slider page. With `embed=1` in the address it has the app's colours
+  and no title, and Load in place of Save WAV sends the sound to the app. The messages are
+  `ready`, `load` and `close`. Change `page/explore.html`, not this copy, then run
+  `build_app.py`.
+- `names.bin` lists which species have a song. The library has some species under another
+  name than BirdNET+ V3.0. `app-names.tsv` has 3,936 such names, each with the rule that
+  found it (see `write_names` in `build_app.py`).
+
+The app has the 11,725 labels of V3.0, weak songs included, and not the labels that only
+Perch has. On 2026-12-25 the library listed 16,594 species. 11,521 of them (69%) have a
+song, and these have 95% of all recordings:
+
+| Group in the library | Species | With a song | With a strong song (V3.0 50% or more) | Share of the group's recordings |
+|---|---|---|---|---|
+| Birds | 10,919 | 90% | 3,641 | 98% |
+| Frogs | 1,618 | 37% | 160 | 96% |
+| Grasshoppers | 1,561 | 30% | 126 | 71% |
+| Insects | 1,183 | 21% | 37 | 91% |
+| Land mammals | 741 | 41% | 79 | 94% |
+| Bats | 320 | 10% | 9 | 5% |
+| Marine mammals | 38 | 89% | 9 | 99% |
+| Other | 214 | 8% | 1 | 64% |
+
+The library's species without a song are ones that V3.0 has no label for, such as the
+pipistrelles, or that it has only as part of another species, such as the Dark-capped Bulbul.
+
+The noise in the app is a smaller copy (134,000 bytes in place of 576,000). With it V3.0's
+scores changed by 0.3 points in the median and by 7 at most, in two tests with 160 and 81
+strong songs. The scores hold only with this noise: with new random noise, about 18% of the
+160 songs lost more than 20 points.
+
+The songs belong to the rows of `../birdnet-v3-bench/birdnet-v3-labels.tsv`. If that file
+changes, `build_app.py` stops when the names no longer match, and the page and the worker
+refuse a label file that is not the one the songs were made for.
+
 ## Control: rebuilding a real clip
 
 `control.py` asks for a sound with the same inner values as a real clip. It
@@ -366,11 +409,14 @@ Needs the files of `../latent-decode`. About 5 GB of GPU memory.
 | `bank.py near`, `learn`, `apart` | the network that guesses places, from the songs of the page and changed copies of them | 3 min |
 | `build_page.py [address]`, `build_explore.py [address]` | data of the two pages; the address is that of the other page | 2 min |
 | `build_species.py` | the slider page's songs per species. Always run it after `build_explore.py`: the page stops if the two files do not belong together | 5 s |
+| `build_app.py` | the app's files in `synths/dream`, without a GPU. Run it after a change to `page/` or `app/`. `--check` only compares | 1 s |
+| `build_app.py names NAMES.sqlite [SPECIES.json]` | `app-names.tsv`, from the name list of the Oversample server and the species that its `/search/species` lists | 10 s |
 | `python3 serve.py` | opens the slider page from this computer, for MIDI | until Ctrl+C |
 | `check_js.py > check_js.txt` | synth.js against song.py | 5 min |
 | `check_moves.py > check_moves.txt` | the slider page's estimates against measured places | 1 min |
 | `check_local.py > check_local.txt` | what the local components move | 80 s |
 | `node check_page.cjs [folder] [part]` | the slider page in a browser: states, keyboard, sound, piano keys, MIDI, saved files, touch, six widths; screenshots go to the folder | 5 min |
+| `node check_app.cjs [folder] [part]` | the app's files in a browser: the noise, 20 songs of the worker, the slider page in a dialog, its messages and file names; screenshots go to the folder | 3 min |
 | `imitate.py` | the synthesizer fitted to real clips | 1 min |
 | `compare.py > compare.txt` | three models on every sound | 4 min |
 | `likeness.py > likeness.txt` | dreams beside real clips, and how full they are | 10 s |

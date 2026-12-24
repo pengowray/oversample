@@ -269,10 +269,22 @@
     for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode(...b.subarray(i, i + 32768));
     return 'data:audio/wav;base64,' + btoa(s);
   }
-  // The noise of noise.js: whole numbers in base64 -> samples.
+  // The noise of noise.js: whole numbers in base64 -> samples. The app has a smaller
+  // copy (build_app.py) with only every `step`th sample of a noise. Those in between are
+  // on a cubic through the two kept samples on each side, going round at the ends.
   function unpack(N) {
     const out = {};
-    for (const k of ['breath', 'rough', 'room']) out[k] = Float32Array.from(new Int16Array(Uint8Array.from(atob(N[k]), c => c.charCodeAt(0)).buffer), v => v / N.scale);
+    for (const k of ['breath', 'rough', 'room']) {
+      if (typeof N[k] === 'string') { out[k] = Float32Array.from(new Int16Array(Uint8Array.from(atob(N[k]), c => c.charCodeAt(0)).buffer), v => v / N.scale); continue; }
+      const { step, scale, data } = N[k], v = new Int8Array(Uint8Array.from(atob(data), c => c.charCodeAt(0)).buffer), n = v.length, x = out[k] = new Float32Array(n * step);
+      for (let i = 0; i < n; i++) {
+        const a = v[(i + n - 1) % n], b = v[i], c = v[(i + 1) % n], e = v[(i + 2) % n];
+        for (let j = 0; j < step; j++) {
+          const t = j / step;
+          x[i * step + j] = (b + 0.5 * t * (c - a + t * (2 * a - 5 * b + 4 * c - e + t * (3 * (b - c) + e - a)))) / scale;
+        }
+      }
+    }
     return out;
   }
   root.Synth = Object.assign(Synth, { wav, unpack, notes, pitch, sig, SIZE, NOTE, KINDS, RATE, WIN });

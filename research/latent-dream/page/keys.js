@@ -2,7 +2,7 @@
 // the pitch of a key, from the mouse, fingers, the computer's keyboard or MIDI.
 // MIDI knobs move the page's sliders.
 //
-//   Keyboard({song, root, tune, notes, heard, audio, turn}) with
+//   Keyboard({song, root, tune, notes, heard, audio, turn, embed}) with
 //   song()     the settings of the song now
 //   root()     the settings whose pitches the keys are tuned to
 //   tune()     tunes the keys to the song now
@@ -11,6 +11,7 @@
 //   audio()    the AudioContext, running
 //   turn(e, v, was)  moves the slider e to v (0 to 1), false if it is off; was: the
 //              value of the MIDI knob before
+//   embed      whether the page is in the app, on whose website MIDI can work
 (function (root) {
   const RATE = Synth.RATE, A4 = Math.log2(440), $ = id => document.getElementById(id);
   const LETTERS = ['KeyA', 'KeyW', 'KeyS', 'KeyE', 'KeyD', 'KeyF', 'KeyT', 'KeyG', 'KeyY', 'KeyH', 'KeyU', 'KeyJ', 'KeyK', 'KeyO', 'KeyL', 'KeyP', 'Semicolon'];
@@ -22,7 +23,7 @@
 
   const fill = (e, html) => { if (e.shown !== html) e.innerHTML = e.shown = html; };
 
-  root.Keyboard = ({ song, root, tune, notes, heard, audio, turn }) => {
+  root.Keyboard = ({ song, root, tune, notes, heard, audio, turn, embed }) => {
     // ---- what a key plays
     // part: the whole song, or its low, middle or high kind of note.
     let part = 'song', kept = null, synth = null;
@@ -216,7 +217,7 @@
     // The computer's keyboard: the two rows that begin with A and W.
     addEventListener('keydown', e => {
       if (!open || e.ctrlKey || e.altKey || e.metaKey || e.target.matches?.('input[type=text]')) return;
-      if (e.key === 'Escape' && asking) { asking = false; say(); return; }
+      if (e.key === 'Escape' && asking) { asking = false; say(); e.preventDefault(); return; }
       const i = LETTERS.indexOf(e.code), o = { KeyZ: -1, KeyX: 1 }[e.code];
       if (i < 0 && !o) return;
       e.preventDefault();
@@ -280,7 +281,7 @@
       if (midi || waiting) return;
       refused = null;
       waiting = ' ';
-      const local = /(^|\.)localhost$|^127\.|^\[::1\]$|^$/.test(location.hostname);
+      const local = embed || /(^|\.)localhost$|^127\.|^\[::1\]$|^$/.test(location.hostname);
       const may = await navigator.permissions?.query({ name: 'midi' }).catch(() => null);
       if (may) may.onchange = () => { if (may.state === 'granted') connect(); };
       try {
@@ -306,7 +307,7 @@
         }
       } catch {
         midi = null;
-        refused = { text: !local ? 'MIDI is not available on this website' : !navigator.requestMIDIAccess ? 'This browser has no MIDI' : may?.state === 'denied' ? 'MIDI is blocked in the browser’s site settings' : 'The browser did not allow MIDI' };
+        refused = { text: !local ? 'MIDI is not available on this website' : !navigator.requestMIDIAccess ? embed ? 'MIDI is not available here' : 'This browser has no MIDI' : may?.state === 'denied' ? 'MIDI is blocked in the browser’s site settings' : 'The browser did not allow MIDI' };
         refused.again = local && !!navigator.requestMIDIAccess && may?.state !== 'denied';
       }
       waiting = '';
@@ -356,6 +357,6 @@
     tags();
     if (was.open) show(true); else if (was.midi) connect();
     // busy: the keys are played, or were until 2 s ago.
-    return { update, busy: () => held.size > 0 || performance.now() - played < 2000, press, release, message, plan, get open() { return open; }, get held() { return held; }, get sources() { return sources; }, get base() { return base; } };
+    return { update, close: () => $('shut').onclick(), busy: () => held.size > 0 || performance.now() - played < 2000, press, release, message, plan, get open() { return open; }, get held() { return held; }, get sources() { return sources; }, get base() { return base; } };
   };
 })(globalThis);
