@@ -22,9 +22,18 @@
    "Stop". */
 .find-rec-preview.synth {
     min-width: 76px;
+    font-size: 11px;
 }
 .find-synth.weak .find-rec-place {
     color: #999;
+}
+/* The empty date and length cells keep the sample rate in its column of the table. A narrow
+   pane has no columns. */
+@container find-detail (max-width: 620px) {
+    .find-synth .find-rec-date,
+    .find-synth .find-rec-num:empty {
+        display: none;
+    }
 }
 
 /* Over the library, which is a .modal-overlay (1000) too. */
@@ -64,17 +73,6 @@
 }
 
 @media (max-width: 760px) {
-    /* The empty date and length cells only keep the sample rate in its column. */
-    .find-synth .find-rec-date,
-    .find-synth .find-rec-num:empty {
-        display: none;
-    }
-    .find-synth .find-rec-rate {
-        grid-column: 2;
-    }
-    .find-synth .find-rec-actions {
-        grid-column: -2 / -1;
-    }
     .synth-options {
         width: 100%;
         height: 100%;

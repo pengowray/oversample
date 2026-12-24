@@ -1,4 +1,5 @@
 use crate::audio::streaming_source;
+use crate::components::file_sidebar::export_section::open_export_panel;
 use crate::components::file_sidebar::file_badges::{
     self, get_xc_field, FileBadgeData, FileBadgeRow,
 };
@@ -155,6 +156,12 @@ pub fn Toolbar() -> impl IntoView {
             idx.and_then(|i| files.get(i))
                 .is_some_and(|f| crate::file_status::shown_unsaved(state, f, live_entry))
         })
+    });
+
+    // Derived: the current file is the live sound, which has nothing to export yet.
+    let is_live = Memo::new(move |_| {
+        let live = state.live_index();
+        live.is_some() && live == state.library.current_index().get()
     });
 
     // Derived: a Save of the current file is running (Tauri), so Save is
@@ -649,6 +656,18 @@ pub fn Toolbar() -> impl IntoView {
                                     </button>
                                 }
                             })}
+
+                            // How to save a file that is not on the computer, such as a
+                            // recording from the library or a synthetic sound. An unsaved
+                            // recording has Download in its place. On a phone, which has
+                            // no room here, it is in the "…" menu (style.css).
+                            {(!unsaved && !is_live.get()).then(|| view! {
+                                <button
+                                    class="badge-btn toolbar-export-btn"
+                                    title="Save as a WAV or MP4 file"
+                                    on:click=move |_| open_export_panel(state)
+                                ><Icon kind=Icon::Download />" Export\u{2026}"</button>
+                            })}
                         })
                     }}
 
@@ -782,8 +801,18 @@ pub fn Toolbar() -> impl IntoView {
                                 "Forward"
                             </button>
                             // Phones only (style.css): the gear button beside
-                            // this menu is hidden there.
+                            // this menu and Export under the file name are hidden
+                            // there.
                             <div class="toolbar-overflow-separator toolbar-overflow-phone-only"></div>
+                            {file_name.get().is_some().then(|| view! {
+                                <button
+                                    class="toolbar-overflow-item toolbar-overflow-phone-only"
+                                    on:click=move |_| open_export_panel(state)
+                                >
+                                    <span class="toolbar-overflow-icon"><Icon kind=Icon::Download /></span>
+                                    "Export\u{2026}"
+                                </button>
+                            })}
                             <button
                                 class="toolbar-overflow-item toolbar-overflow-phone-only"
                                 on:click=move |_| state.dialogs.settings_open().set(true)

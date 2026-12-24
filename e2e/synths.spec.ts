@@ -352,7 +352,7 @@ test("a dream loads as a synthetic sound, not a recording", async ({ page }) => 
 
   // An export says what the sound is, and has the scientific name in the synth's own
   // fields only.
-  await file.getByRole("button", { name: "Export\u2026" }).click();
+  await page.locator(".toolbar").getByRole("button", { name: "Export\u2026" }).click();
   const [download] = await Promise.all([
     page.waitForEvent("download"),
     page.getByRole("button", { name: /Export whole file/ }).click(),
