@@ -427,19 +427,56 @@ fn find_peaks(
 
     peaks
         .iter()
-        .map(|&(bin, power, _)| {
-            let freq_hz = bin as f64 * freq_resolution;
-            let bw_6db = find_bandwidth(power_db, bin, power, 6.0, freq_resolution);
-            let bw_10db = find_bandwidth(power_db, bin, power, 10.0, freq_resolution);
-            PsdPeak {
-                freq_hz,
-                power_db: power,
-                bin_index: bin,
-                bw_6db,
-                bw_10db,
-            }
-        })
+        .filter_map(|&(bin, ..)| peak_at(power_db, bin, freq_resolution))
         .collect()
+}
+
+/// The peak at `bin` of a spectrum, with its bandwidths: also for a point that
+/// [`compute_psd`] does not list as a peak. None when `bin` is outside the
+/// spectrum.
+pub fn peak_at(power_db: &[f64], bin: usize, freq_resolution: f64) -> Option<PsdPeak> {
+    let power = *power_db.get(bin)?;
+    Some(PsdPeak {
+        freq_hz: bin as f64 * freq_resolution,
+        power_db: power,
+        bin_index: bin,
+        bw_6db: find_bandwidth(power_db, bin, power, 6.0, freq_resolution),
+        bw_10db: find_bandwidth(power_db, bin, power, 10.0, freq_resolution),
+    })
+}
+
+/// The frequencies around `peak` that belong to it rather than to its
+/// neighbours, in Hz: its -10 dB range, or its -6 dB range where the level
+/// does not drop by 10 dB, or a third of an octave. A side that has a louder
+/// point in it ends at the lowest level before that point: the -10 dB range
+/// of a small peak beside a large one covers both.
+pub fn range_around(power_db: &[f64], peak: &PsdPeak, freq_resolution: f64) -> (f64, f64) {
+    let sixth = 2f64.powf(1.0 / 6.0);
+    let (lo, hi) = peak
+        .bw_10db
+        .or(peak.bw_6db)
+        .unwrap_or((peak.freq_hz / sixth, peak.freq_hz * sixth));
+    // The lowest level between the peak and the first louder point, if there
+    // is a louder point `inside` the range.
+    let valley = |bins: &mut dyn Iterator<Item = usize>, inside: &dyn Fn(f64) -> bool| {
+        let mut lowest = (peak.bin_index, peak.power_db);
+        for bin in bins {
+            let level = power_db[bin];
+            if !inside(bin as f64 * freq_resolution) {
+                return None;
+            }
+            if level > peak.power_db {
+                return Some(lowest.0 as f64 * freq_resolution);
+            }
+            if level < lowest.1 {
+                lowest = (bin, level);
+            }
+        }
+        None
+    };
+    let below = valley(&mut (1..peak.bin_index).rev(), &|hz| hz >= lo);
+    let above = valley(&mut (peak.bin_index + 1..power_db.len()), &|hz| hz <= hi);
+    (below.unwrap_or(lo), above.unwrap_or(hi))
 }
 
 /// Find bandwidth at `drop_db` below peak using linear interpolation.
@@ -533,6 +570,63 @@ mod tests {
             top.freq_hz,
             bin_hz,
         );
+    }
+
+    /// A spectrum of 100 Hz bins at -80 dB with triangles on it: (bin of the
+    /// top, its level, dB lost per bin).
+    fn spectrum(tops: &[(usize, f64, f64)]) -> Vec<f64> {
+        (0..200)
+            .map(|bin| {
+                tops.iter()
+                    .map(|&(top, level, slope)| level - usize::abs_diff(bin, top) as f64 * slope)
+                    .fold(-80.0f64, f64::max)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_range_around_a_peak_is_its_10_db_range() {
+        let p = spectrum(&[(50, -20.0, 2.0)]);
+        let peak = peak_at(&p, 50, 100.0).unwrap();
+        assert_eq!(range_around(&p, &peak, 100.0), peak.bw_10db.unwrap());
+        assert_eq!(peak.bw_10db, Some((4_500.0, 5_500.0)));
+        // A point that is not in the spectrum.
+        assert!(peak_at(&p, 200, 100.0).is_none());
+    }
+
+    #[test]
+    fn the_range_around_a_small_peak_ends_before_a_louder_one() {
+        // The small peak at 5 kHz is 4 dB over the valley at 5.8 kHz, so its
+        // -10 dB range runs over the large one at 8 kHz.
+        let p = spectrum(&[(50, -30.0, 0.5), (80, -20.0, 0.636)]);
+        let peak = peak_at(&p, 50, 100.0).unwrap();
+        assert!(peak.bw_10db.unwrap().1 > 8_000.0);
+        let (lo, hi) = range_around(&p, &peak, 100.0);
+        assert_eq!(lo, peak.bw_10db.unwrap().0);
+        assert!((5_500.0..6_500.0).contains(&hi), "{hi}");
+    }
+
+    #[test]
+    fn a_peak_that_never_drops_gets_the_6_db_range_or_a_third_of_an_octave() {
+        // 8 dB down on the left, to the end of the spectrum.
+        let p: Vec<f64> = (0..200)
+            .map(|bin: usize| match bin {
+                0..50 => -38.0,
+                50 => -30.0,
+                _ => -80.0,
+            })
+            .collect();
+        let peak = peak_at(&p, 50, 100.0).unwrap();
+        assert_eq!(peak.bw_10db, None);
+        assert_eq!(range_around(&p, &peak, 100.0), peak.bw_6db.unwrap());
+        // 3 dB down: no bandwidth at all.
+        let p: Vec<f64> = (0..200)
+            .map(|bin| if bin == 50 { -30.0 } else { -33.0 })
+            .collect();
+        let peak = peak_at(&p, 50, 100.0).unwrap();
+        let (lo, hi) = range_around(&p, &peak, 100.0);
+        assert!((hi / lo - 2f64.powf(1.0 / 3.0)).abs() < 1e-9);
+        assert!(lo < 5_000.0 && hi > 5_000.0);
     }
 
     #[test]

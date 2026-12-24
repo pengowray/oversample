@@ -2,6 +2,7 @@ use super::codec::{self, controls_of, decode, encode, lookup, put, Recording};
 use super::keys::{fields, Control, Field, LEFT_OUT, POSITION};
 use super::*;
 use crate::annotations::AnnotationSet;
+use crate::focus_stack::FocusRange;
 use crate::setting_table::{checks, entry, table, Kept, Role, Snapshot, Unit, Value as Setting};
 use crate::state::PlaybackMode;
 use std::collections::HashSet;
@@ -382,6 +383,37 @@ fn the_mode_decides_what_factor_and_then_mean() {
     let (s, _) = read_scene("", "mode: zero_crossing\nfactor: 16");
     assert_eq!(get::<f64>(&s, "hear.zc.division"), 16.0);
     assert!(get::<bool>(&s, "hear.te.factor_auto"));
+}
+
+/// The peak that the HFR band was set around is a key of its own, and a scene
+/// from before that key has no peak.
+#[test]
+fn the_marked_peak_of_the_hfr_band_is_kept() {
+    let band = |s: &Snapshot| get::<FocusRange>(s, "hear.hfr_band_hz");
+    let mut s = super::defaults::format_defaults();
+    let peak = FocusRange::new(44_500.0, 45_500.0).with_mark(Some(45_000.0));
+    s.insert("hear.hfr_band_hz", Setting::new(peak));
+    let (show, mut hear) = written(&s);
+    assert_eq!(
+        text(&hear),
+        "hfr_band_hz:\n- 44500\n- 45500\nhfr_mark_hz: 45000\n"
+    );
+    let (back, problems) = decode(&show, &hear, REC);
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(band(&back), peak);
+
+    // Read at a tenth of the rate, the peak is still in the band.
+    let rc = crate::te_correction::RateChange::new(441_000, 44_100);
+    codec::convert(&mut Mapping::new(), &mut hear, rc);
+    assert_eq!(hear["hfr_mark_hz"].as_f64(), Some(4_500.0));
+
+    let (none, problems) = read_scene("{}", "hfr_band_hz: [44500, 45500]");
+    assert_eq!(problems, Vec::<String>::new());
+    assert_eq!(band(&none), FocusRange::new(44_500.0, 45_500.0));
+
+    let (outside, problems) = read_scene("{}", "hfr_band_hz: [44500, 45500]\nhfr_mark_hz: 60000");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(band(&outside), FocusRange::new(44_500.0, 45_500.0));
 }
 
 #[test]

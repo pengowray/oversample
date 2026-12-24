@@ -126,10 +126,10 @@ impl RateChange {
         }
     }
 
-    /// An HFR band or other frequency focus. The inactive range (0 to 0)
-    /// stays inactive.
+    /// An HFR band or other frequency focus, with its marked peak. The
+    /// inactive range (0 to 0) stays inactive.
     pub fn focus_range(self, r: FocusRange) -> FocusRange {
-        FocusRange::new(self.freq(r.lo), self.freq(r.hi))
+        FocusRange::new(self.freq(r.lo), self.freq(r.hi)).with_mark(self.freq_opt(r.mark))
     }
 
     pub fn annotation_kind(self, kind: &mut AnnotationKind) {
@@ -561,6 +561,10 @@ pub fn set_time_expansion(
                 for layer in &mut focus.overrides {
                     layer.range = rc.focus_range(layer.range);
                 }
+                focus.before_peak = focus
+                    .before_peak
+                    .take()
+                    .map(|b| b.map_ranges(|r| rc.focus_range(r)));
             }
             for entry in scope.history.entries.iter_mut() {
                 entry.scroll_offset = rc.time(entry.scroll_offset);
@@ -710,13 +714,10 @@ fn convert_current_file_signals(state: AppState, rc: RateChange) {
         }
     });
 
-    state.viewmode.focus_stack().update(|stack| {
-        let (user, mut overrides) = stack.focus_selections();
-        for layer in &mut overrides {
-            layer.range = rc.focus_range(layer.range);
-        }
-        stack.set_focus_selections(rc.focus_range(user), overrides);
-    });
+    state
+        .viewmode
+        .focus_stack()
+        .update(|stack| stack.map_ranges(|r| rc.focus_range(r)));
 
     state.notch.bands().update(|bands| {
         for band in bands.iter_mut() {
@@ -1156,6 +1157,10 @@ mod tests {
         assert_eq!(sel.freq_high, None);
         // An inactive HFR band stays inactive.
         assert!(!TENFOLD_UP.focus_range(FocusRange::inactive()).is_active());
+        let peak = FocusRange::new(4_400.0, 4_600.0).with_mark(Some(4_500.0));
+        let peak = TENFOLD_UP.focus_range(peak);
+        assert_eq!((peak.lo, peak.hi), (44_000.0, 46_000.0));
+        assert_eq!(peak.mark, Some(45_000.0));
         let band = TENFOLD_UP.focus_range(FocusRange::new(2_000.0, 6_000.0));
         assert_eq!((band.lo, band.hi), (20_000.0, 60_000.0));
     }

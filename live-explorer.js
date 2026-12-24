@@ -51,9 +51,13 @@
   const SEQ = ['#1b1b1b', '#1f4a38', '#2f8a60', '#50dc96', '#c9f5df'];
   const DIV = ['#3b7dd8', '#2a3f5c', '#2a2a2a', '#6b5326', '#e0a030'];
 
+  // Rows of "Top classes now". The chart has room for all of them at any time,
+  // so it keeps its height. MAX_TOP_CLASSES in src/live_explorer.rs.
+  const TOP_ROWS = 10;
+
   const PANELS = [
     ['spectrum', 'Frequency peaks', 'Power spectrum of the last 3 s. The strongest peaks are marked in kHz.'],
-    ['top', 'Top classes now', 'BirdNET’s highest scores for the last 3 s, up to 15. The dashed line is the minimum confidence.'],
+    ['top', 'Top classes now', 'BirdNET’s highest scores for the last 3 s, up to 10. The dashed line is the minimum confidence.'],
     ['map', 'This session’s readings', 'One dot per reading, newest brightest. Dots close together sound alike to BirdNET.'],
     ['sim', 'Similarity, last 15 s', 'How alike each pair of readings is. Bright squares away from the diagonal are a sound that came back.'],
     ['emb', 'Embedding, last 15 s', 'The 48 of BirdNET’s 1,024 values that changed most, one row each, scaled per row.'],
@@ -77,12 +81,17 @@
         sec.appendChild(bar);
         p.mapbar = bar;
       }
+      // The box has the chart's size whether it shows the chart or a text, so
+      // the panels below stay where they are.
+      const box = document.createElement('div');
+      box.className = `live-exp-box live-exp-box-${key}`;
       const chart = document.createElement('div');
-      chart.className = `live-exp-chart-${key}`;
-      sec.appendChild(chart);
+      chart.className = 'live-exp-chart-area';
+      box.appendChild(chart);
       const empty = document.createElement('div');
       empty.className = 'live-exp-empty';
-      sec.appendChild(empty);
+      box.appendChild(empty);
+      sec.appendChild(box);
       el.appendChild(sec);
       p[key] = chart;
       p[key + 'Empty'] = empty;
@@ -110,7 +119,15 @@
 
   function setEmpty(p, key, text) {
     p[key + 'Empty'].textContent = text || '';
-    p[key].style.display = text ? 'none' : '';
+    p[key].style.visibility = text ? 'hidden' : '';
+  }
+
+  // One line that ends in "…" when it is too long, with all of it on hover.
+  function setInfo(p, text) {
+    const info = p.mapbar.querySelector('.live-exp-mapinfo');
+    if (info.textContent === text) return;
+    info.textContent = text;
+    info.title = text;
   }
 
   // The axis ends at the highest frequency within 40 dB of the loudest bin
@@ -182,13 +199,19 @@
   }
 
   function topOptions(d) {
-    const rows = d.top;
+    const rows = d.top.slice(0, TOP_ROWS);
     return {
       animation: false,
       grid: { left: 4, right: 34, top: 2, bottom: 18 },
       tooltip: { ...TOOLTIP, trigger: 'item', formatter: (p) => `${esc(p.name)}<br>${p.value.toFixed(3)}` },
       xAxis: { type: 'value', min: 0, max: 1, axisLabel: axisText, splitLine: { lineStyle: { color: GRID } } },
-      yAxis: { type: 'category', inverse: true, data: rows.map((r) => r[0]), show: false },
+      // Always TOP_ROWS places, so a row is as high with 1 class as with 10.
+      yAxis: {
+        type: 'category',
+        inverse: true,
+        data: Array.from({ length: TOP_ROWS }, (_, i) => (rows[i] ? rows[i][0] : '')),
+        show: false,
+      },
       series: [
         {
           type: 'bar',
@@ -307,14 +330,13 @@
 
   async function runUmap(el) {
     const get = window.__oversampleExplorerEmbeddings;
-    const info = el.__parts.mapbar.querySelector('.live-exp-mapinfo');
     if (!get) return;
     const e = get();
     if (e.n < 10) {
-      info.textContent = 'UMAP needs 10 or more readings.';
+      setInfo(el.__parts, 'UMAP needs 10 or more readings.');
       return;
     }
-    info.textContent = `Running UMAP on ${e.n} readings…`;
+    setInfo(el.__parts, `Running UMAP on ${e.n} readings…`);
     try {
       await loadUmap();
       const rows = [];
@@ -333,7 +355,7 @@
       el.__mapMode = 'umap';
       if (el.__last) draw(el, el.__last, true);
     } catch (err) {
-      info.textContent = `UMAP failed: ${err.message}`;
+      if (el.__parts) setInfo(el.__parts, `UMAP failed: ${err.message}`);
     }
   }
 
@@ -368,7 +390,6 @@
     // Top classes
     if (d.top.length) {
       setEmpty(p, 'top');
-      p.top.style.height = `${d.top.length * 17 + 26}px`;
       chartFor(p.top).setOption(topOptions(d), true);
     } else {
       setEmpty(p, 'top', noBirdnet || 'No reading yet.');
@@ -377,22 +398,22 @@
     const pca = el.__mapMode !== 'umap';
     p.mapbar.querySelector('.live-exp-pca').classList.toggle('active', pca);
     p.mapbar.querySelector('.live-exp-umap').classList.toggle('active', !pca);
-    const info = p.mapbar.querySelector('.live-exp-mapinfo');
     if (pca) {
       if (d.map && d.map.pts.length >= 3) {
         setEmpty(p, 'map');
         const [a, b] = d.map.share.map((s) => Math.round(s * 100));
-        info.textContent = `${d.map.n} readings`;
+        setInfo(p, `${d.map.n} readings`);
         if (due(el, 'map', force))
           chartFor(p.map).setOption(mapOptions(d.map.pts, `PC1, ${a}% of the variation`, `PC2, ${b}%`), true);
       } else {
-        info.textContent = '';
+        setInfo(p, '');
         setEmpty(p, 'map', noBirdnet || 'Needs 3 or more readings.');
       }
     } else if (el.__umap) {
       setEmpty(p, 'map');
       const u = el.__umap;
-      info.textContent = `${u.n} readings at ${u.made.toLocaleTimeString()}. Press UMAP to update.`;
+      const made = u.made.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      setInfo(p, `${u.n} readings at ${made}. Press UMAP to update.`);
       if (el.__umapDrawn !== u) {
         chartFor(p.map).setOption(mapOptions(u.pts, 'UMAP 1', 'UMAP 2'), true);
         el.__umapDrawn = u;
@@ -408,7 +429,6 @@
         ),
         true
       );
-      p.sim.style.height = `${Math.max(120, Math.min(220, el.clientWidth))}px`;
       if (due(el, 'emb', force)) chartFor(p.emb).setOption(
         heatOptions(d, d.emb, d.dims, [-3, 3], DIV, (q) =>
           `Value ${d.dims[q.value[1]] + 1} of 1,024, ${ago(d.times[q.value[0]])}<br>${q.value[3].toFixed(3)} (${q.value[2] >= 0 ? '+' : ''}${q.value[2].toFixed(1)} SD from its mean)`
@@ -428,8 +448,10 @@
     async update(el, json) {
       const d = JSON.parse(json);
       el.__last = d;
+      parts(el);
       await loadEcharts();
-      draw(el, d);
+      // The tab can be closed while ECharts loads.
+      if (el.__parts) draw(el, d);
     },
     dispose(el) {
       if (!el.__parts) return;

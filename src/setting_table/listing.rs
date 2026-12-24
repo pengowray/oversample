@@ -204,6 +204,7 @@ pub fn listings() -> Vec<Listing> {
             bandpass_range => In(&["hear.band_pass_follows"]),
             band_ff_freq_lo => NotSetting("output of the focus stack, worked out by `sync_focus_outputs`"),
             band_ff_freq_hi => NotSetting("output of the focus stack, worked out by `sync_focus_outputs`"),
+            band_ff_mark => NotSetting("output of the focus stack, worked out by `sync_focus_outputs`"),
             band_ff_dragging => DRAG,
         }),
         listing!(GainState {

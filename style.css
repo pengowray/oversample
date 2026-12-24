@@ -843,6 +843,39 @@ details.da-row > summary:focus-visible {
     padding: 4px 8px;
 }
 
+/* The height is HEIGHT in psd_panel/chart.rs. */
+.psd-chart-stage {
+    position: relative;
+    height: 200px;
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.psd-chart-stage canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    /* A finger moved sideways reads the curve; up and down still scrolls. */
+    touch-action: pan-y;
+}
+
+/* The pointer's place: over the plot, between the chart's margins. */
+.psd-chart-line {
+    position: absolute;
+    top: 18px;
+    bottom: 24px;
+    width: 1px;
+    background: rgba(255, 255, 255, 0.45);
+    pointer-events: none;
+}
+
+/* At the bottom of the plot, where it covers no peaks. */
+.psd-chart-tip {
+    bottom: 28px;
+    white-space: nowrap;
+}
+
 .psd-meta-text {
     font-size: 10px;
     color: #888;
@@ -1231,8 +1264,7 @@ details.da-row > summary:focus-visible {
 }
 
 .psd-peak-table th:first-child {
-    width: 12px;
-    text-align: center;
+    width: 24px;
 }
 
 .psd-peak-row {
@@ -1243,16 +1275,55 @@ details.da-row > summary:focus-visible {
     background: #1a2a3a;
 }
 
-.psd-peak-idx {
-    text-align: center;
-    padding: 2px 2px;
+/* The peak the HFR band is set around. */
+.psd-peak-row.chosen {
+    background: #2a3a4a;
 }
 
-.psd-peak-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
+.psd-peak-table .psd-peak-row.chosen .psd-peak-bw {
+    color: #bbb;
+}
+
+.psd-peak-row.chosen .psd-peak-freq {
+    color: rgb(255, 220, 60);
+}
+
+.psd-listen-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 3px;
+    background: #2a2a2a;
+    /* The peak's colour in the chart (peak_table.rs). */
+    color: var(--peak);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.psd-listen-btn:hover {
+    background: #3c3c3c;
+}
+
+.psd-listen-btn[aria-pressed="true"] {
+    background: var(--peak);
+    color: #111;
+}
+
+.app.mobile .psd-listen-btn {
+    width: 32px;
+    height: 28px;
+}
+
+.psd-peak-table .psd-peak-idx {
+    padding: 2px 0 2px 4px;
+}
+
+.psd-peak-ends {
+    white-space: nowrap;
 }
 
 .psd-peak-freq,
@@ -13596,11 +13667,17 @@ body.hfr-nudge-on .hfr-switch {
     gap: 6px;
     flex-wrap: wrap;
 }
-.live-exp-download {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
+/* Two lines of text, or one line and the download button. */
+.live-exp-status {
+    flex: none;
+    height: 40px;
+    overflow: hidden;
+}
+.live-exp-status-text {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
 }
 .live-exp-panel {
     margin-top: 8px;
@@ -13618,15 +13695,37 @@ body.hfr-nudge-on .hfr-switch {
 .live-exp-empty:empty {
     display: none;
 }
+/* Each chart's box keeps its size with a chart or a text in it: nothing
+   below moves while audio plays. */
+.live-exp-box {
+    position: relative;
+}
+.live-exp-chart-area {
+    position: absolute;
+    inset: 0;
+}
 .live-exp-empty {
-    padding: 12px 0;
+    position: absolute;
+    top: 12px;
+    left: 0;
+    right: 0;
     font-style: italic;
 }
-.live-exp-chart-spectrum { height: 150px; }
-.live-exp-chart-top { height: 60px; }
-.live-exp-chart-map { width: 100%; aspect-ratio: 1; max-height: 360px; }
-.live-exp-chart-sim { width: 100%; height: 200px; }
-.live-exp-chart-emb { height: 200px; }
+.live-exp-box-spectrum { height: 150px; }
+/* 10 rows of 17px and the axis: TOP_ROWS in live-explorer.js. */
+.live-exp-box-top { height: 196px; }
+.live-exp-box-map { aspect-ratio: 1; max-height: 360px; }
+.live-exp-box-sim { aspect-ratio: 1; min-height: 120px; max-height: 220px; }
+.live-exp-box-emb { height: 200px; }
+/* On its own line under the buttons, which has its height without a text. */
+.live-exp-mapinfo {
+    flex: 0 0 100%;
+    height: 15px;
+    line-height: 15px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
 .live-exp-mapbar {
     display: flex;
     align-items: center;

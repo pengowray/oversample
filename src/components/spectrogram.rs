@@ -486,6 +486,7 @@ pub fn Spectrogram() -> impl IntoView {
             let pointer_down = state.interaction.pointer_is_down().get();
             let band_ff_lo = state.filter.band_ff_freq_lo().get();
             let band_ff_hi = state.filter.band_ff_freq_hi().get();
+            let band_ff_mark = state.filter.band_ff_mark().get();
             let het_freq_auto = state.transform.het_freq_auto().get();
             let het_cutoff_auto = state.transform.het_cutoff_auto().get();
             let hfr_enabled = state.viewmode.hfr_enabled().get();
@@ -1586,6 +1587,15 @@ pub fn Spectrogram() -> impl IntoView {
                         pointer_down,
                         mouse_freq,
                     );
+                    if let Some(mark) = band_ff_mark {
+                        spectrogram_renderer::draw_band_mark(
+                            &ctx,
+                            mark,
+                            (overlay_lo, overlay_hi),
+                            (min_freq, max_freq),
+                            (display_w as f64, display_h as f64),
+                        );
+                    }
                 }
 
                 // Output frequency highlight (from HFR panel hover)

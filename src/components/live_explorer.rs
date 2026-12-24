@@ -63,7 +63,7 @@ pub fn LiveExplorerPanel() -> impl IntoView {
             && live_embedding::active().method != classifier::Method::BirdNet =>
         {
             Some(format!(
-                "Only the spectrum updates while the live view in the Call detection tab uses {}.",
+                "Only the spectrum updates while Call detection\u{2019}s live view uses {}.",
                 live_embedding::active().name
             ))
         }
@@ -92,16 +92,24 @@ pub fn LiveExplorerPanel() -> impl IntoView {
                 <span class="live-emb-tag">"Experimental"</span>
                 <span class="detection-status-note">"What BirdNET hears, and the spectrum, live."</span>
             </div>
-            {move || status().map(|s| view! { <div class="detection-status-note">{s}</div> })}
-            <Show when=needs_download>
-                <div class="live-exp-download">
-                    <span class="detection-status-note">"BirdNET is not downloaded. The spectrum works without it."</span>
+            // Always two lines high, so the charts stay where they are when the
+            // text changes.
+            <div class="detection-status-note live-exp-status">
+                <Show
+                    when=needs_download
+                    fallback=move || view! {
+                        <span class="live-exp-status-text" title=move || status().unwrap_or_default()>
+                            {move || status().unwrap_or_default()}
+                        </span>
+                    }
+                >
+                    <div>"BirdNET is not downloaded."</div>
                     <button
                         class="psd-btn"
                         on:click=move |_| classifier::download(state, ModelChoice::BirdNet)
                     >"Download BirdNET (67 MB)"</button>
-                </div>
-            </Show>
+                </Show>
+            </div>
             <div class="live-exp-chart" node_ref=chart_ref></div>
         </div>
     }

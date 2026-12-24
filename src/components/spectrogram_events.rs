@@ -351,7 +351,7 @@ pub fn apply_band_handle_drag(
     let lo = state.filter.band_ff_freq_lo().get_untracked();
     let hi = state.filter.band_ff_freq_hi().get_untracked();
     if let Some((new_lo, new_hi)) = dragged_band(handle, lo, hi, freq_at_pointer, file_max_freq) {
-        state.set_band_ff_range(new_lo, new_hi);
+        state.move_band_ff_edges(new_lo, new_hi);
     }
 }
 
