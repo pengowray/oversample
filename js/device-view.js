@@ -331,7 +331,7 @@
     // Where the label goes, measured from the first ring: of the places beside, above
     // and below the rings that are inside the figure, the one that covers the least
     // of the device. It stays there while the device turns.
-    let offset = null;
+    let offset = null, placedAt = 0; // the figure's width at rest when it was placed
     const placeLabel = (now, size) => {
       const w = label.offsetWidth, h = label.offsetHeight, area = host.parentElement.getBoundingClientRect(), box = host.getBoundingClientRect();
       const least = (k, s) => Math.min(...now.map((q) => q[k] + s * q.r)), most = (k) => Math.max(...now.map((q) => q[k] + q.r));
@@ -351,7 +351,7 @@
       move(view, size, at, rests) {
         const now = places(view, size, at);
         now.forEach(({ x, y, r }, i) => Object.assign(rings[i].style, { left: x - r + "px", top: y - r + "px", width: 2 * r + "px", height: 2 * r + "px" }));
-        if (rests || !offset) placeLabel(now, size);
+        if (!offset || (rests && placedAt !== size.W)) { placeLabel(now, size); placedAt = rests ? size.W : 0; }
         if (offset) Object.assign(label.style, { left: now[0].x + offset[0] + "px", top: now[0].y + offset[1] + "px" });
       },
       remove() { for (const el of [...rings, label]) el.remove(); },
