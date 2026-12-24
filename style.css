@@ -881,6 +881,39 @@ details.da-row > summary:focus-visible {
     padding: 4px 8px;
 }
 
+/* The height is HEIGHT in psd_panel/chart.rs. */
+.psd-chart-stage {
+    position: relative;
+    height: 200px;
+    border-radius: 3px;
+    overflow: hidden;
+}
+
+.psd-chart-stage canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: crosshair;
+    /* A finger moved sideways reads the curve; up and down still scrolls. */
+    touch-action: pan-y;
+}
+
+/* The pointer's place: over the plot, between the chart's margins. */
+.psd-chart-line {
+    position: absolute;
+    top: 18px;
+    bottom: 24px;
+    width: 1px;
+    background: rgba(255, 255, 255, 0.45);
+    pointer-events: none;
+}
+
+/* At the bottom of the plot, where it covers no peaks. */
+.psd-chart-tip {
+    bottom: 28px;
+    white-space: nowrap;
+}
+
 .psd-meta-text {
     font-size: 10px;
     color: #888;
@@ -1300,8 +1333,7 @@ details.da-row > summary:focus-visible {
 }
 
 .psd-peak-table th:first-child {
-    width: 12px;
-    text-align: center;
+    width: 24px;
 }
 
 .psd-peak-row {
@@ -1312,16 +1344,55 @@ details.da-row > summary:focus-visible {
     background: #1a2a3a;
 }
 
-.psd-peak-idx {
-    text-align: center;
-    padding: 2px 2px;
+/* The peak the HFR band is set around. */
+.psd-peak-row.chosen {
+    background: #2a3a4a;
 }
 
-.psd-peak-dot {
-    display: inline-block;
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
+.psd-peak-table .psd-peak-row.chosen .psd-peak-bw {
+    color: #bbb;
+}
+
+.psd-peak-row.chosen .psd-peak-freq {
+    color: rgb(255, 220, 60);
+}
+
+.psd-listen-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 20px;
+    padding: 0;
+    border: none;
+    border-radius: 3px;
+    background: #2a2a2a;
+    /* The peak's colour in the chart (peak_table.rs). */
+    color: var(--peak);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.psd-listen-btn:hover {
+    background: #3c3c3c;
+}
+
+.psd-listen-btn[aria-pressed="true"] {
+    background: var(--peak);
+    color: #111;
+}
+
+.app.mobile .psd-listen-btn {
+    width: 32px;
+    height: 28px;
+}
+
+.psd-peak-table .psd-peak-idx {
+    padding: 2px 0 2px 4px;
+}
+
+.psd-peak-ends {
+    white-space: nowrap;
 }
 
 .psd-peak-freq,
