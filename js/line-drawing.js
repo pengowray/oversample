@@ -749,9 +749,9 @@
         for (let b = Math.max(1, Math.ceil(mid - reach)); b <= Math.min(BINS - 2, mid + reach); b++) if (S.level(k, b) > (s.click ? 0.2 : 0.33) && db(k, b) >= db(k, b - 1) && db(k, b) > db(k, b + 1)) tops.push(b);
         // The 3 loudest, so that a dense sound has no more than a clear one. A click has all.
         tops.sort((a, b) => db(k, b) - db(k, a) || a - b); if (!s.click) tops.length = Math.min(3, tops.length);
-        for (const b of tops) {
+        for (const [rank, b] of tops.entries()) {
           const q = b / BINS, { T, ...f } = frameAt(k), level = S.level(k, b);
-          list.push({ ...f, k, b, born: k * STEP, at: q, off: q - on, level, click: s.click, colour: strokeColour(s), way: s.click ? 0 : Math.sign(s.rise) * Math.sqrt(clamp(Math.abs(s.rise) / 1.5)),
+          list.push({ ...f, k, b, rank, born: k * STEP, at: q, off: q - on, level, click: s.click, colour: strokeColour(s), way: s.click ? 0 : Math.sign(s.rise) * Math.sqrt(clamp(Math.abs(s.rise) / 1.5)),
             sudden: ok(k - 3) ? clamp(2.5 * (level - S.level(k - 3, b))) : 0, shape: PARTICLE.shapeOf({ stack: T(STACK, q), pulses: T(PULSES, q), noise: T(NOISE, q), start: T(START, q) }, f.round, s.click) });
         }
       }
@@ -783,6 +783,10 @@
   const TAIL_S = 0.09, CROWD = 80;
   function drawParticles(g, list, place, z, big, strong) {
     const sets = new Map();
+    // A small box has only the loudest of each 10 ms, large enough for their shapes
+    // to be seen.
+    if (z < 0.7) list = list.filter((m) => m.rank < (m.click ? 3 : 1));
+    z = Math.max(z, 0.8);
     for (const m of list) {
       const a = Math.ceil(5 * clamp(m.fade * (0.35 + 0.65 * m.level))) / 5, fill = PARTICLE.FILLED.has(m.shape), key = `${m.colour}|${a}|${fill}`;
       if (!sets.has(key)) sets.set(key, { colour: m.colour, a, fill, shapes: new Path2D(), tails: new Path2D() });

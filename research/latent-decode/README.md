@@ -404,7 +404,9 @@ with the line it came from, and fades half a second after its frequency stops
 sounding. In Rings + Traces a particle is in one of the two: clicks, sudden
 starts and pulses around the rings, where the angle is the time, and tones,
 harmonics, noise and the rest on the traces, along the frequencies. In Strokes
-they are faint and stay close to the newest strokes. Scope has none.
+they are faint and stay close to the newest strokes. Scope has none. A small box
+(under 290 px on its shorter side) has only the loudest one of each 10 ms, and 3
+for a click, at a size where their shapes can still be seen.
 
 | Of the particle | From the sound |
 |---|---|
