@@ -1123,7 +1123,10 @@ details.da-row > summary:focus-visible {
 /* Keeps its line when empty, so the table does not move when the line
    appears. */
 .voice-message {
-    min-height: 16px;
+    box-sizing: border-box;
+    /* One line of text and the padding. */
+    min-height: 22px;
+    line-height: 16px;
     /* 11px: in line with the table's row names. */
     padding: 4px 11px 2px;
     font-size: 11px;

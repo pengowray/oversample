@@ -370,7 +370,7 @@ test("parts: the bar says why it shows another part than the one chosen", async 
   await picks(page, "Play position");
   await opensTab(page, "Voice (beta)");
   await expect(name(page)).toHaveText("In view");
-  await expect(page.locator(".part-note")).toHaveText('"Play position" is not available in this tab');
+  await expect(page.locator(".part-note")).toHaveText('This tab can\'t use "Play position"');
 });
 
 test("parts: Unlock says what comes back", async ({ page }) => {

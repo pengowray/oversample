@@ -135,7 +135,7 @@ pub fn so_far(part: &Part, work: Work) -> Option<String> {
 /// `takes`: the tab can show that kind.
 pub fn why_auto(kind: Kind, takes: bool) -> String {
     match kind {
-        _ if !takes => format!("\"{}\" is not available in this tab", kind.label()),
+        _ if !takes => format!("This tab can't use \"{}\"", kind.label()),
         Kind::Annotation => "No annotation selected".to_string(),
         _ => "No area selected".to_string(),
     }
