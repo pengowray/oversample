@@ -86,7 +86,7 @@ async function filledAt(page: Page, degrees: number): Promise<boolean> {
 const cases: { kind: Kind; filled: number | null; correlation: string }[] = [
   { kind: "left", filled: 135, correlation: "a channel is silent" },
   { kind: "right", filled: 45, correlation: "a channel is silent" },
-  { kind: "same", filled: 90, correlation: "+1.00" },
+  { kind: "same", filled: 90, correlation: "+1.00 (identical)" },
   // Opposite polarity draws a flat line along the baseline, so none of the
   // three directions is filled.
   { kind: "inverted", filled: null, correlation: "-1.00" },
@@ -96,6 +96,17 @@ for (const { kind, filled, correlation } of cases) {
   test(`stereo image: ${kind}`, async ({ page }) => {
     await openStereoImage(page, kind);
     await expect(page.locator(".stereo-corr-value")).toHaveText(correlation);
+    if (kind === "same" || kind === "inverted") {
+      // The marker is beside the label of its value, and not to the left or
+      // the right: a scale across the panel looked like a left/right balance.
+      const label = kind === "same" ? "L and R are the same" : "Opposite polarity";
+      const [marker, text] = await Promise.all([
+        page.locator(".stereo-corr-marker").boundingBox(),
+        page.locator(".stereo-corr-labels > div", { hasText: label }).boundingBox(),
+      ]);
+      expect(Math.abs(marker!.y + marker!.height / 2 - (text!.y + text!.height / 2))).toBeLessThan(2);
+      expect(marker!.x + marker!.width).toBeLessThan(text!.x);
+    }
     for (const degrees of [45, 90, 135]) {
       await expect.poll(() => filledAt(page, degrees)).toBe(degrees === filled);
     }

@@ -66,6 +66,9 @@ pub struct FileWave<'a> {
     pub zc: Option<ZcChart>,
     pub view: WaveformView,
     pub overlay_lr: bool,
+    /// The most that left and right are apart in the file, for `overlay_lr`
+    /// (`level_pass::left_right_difference`).
+    pub lr_difference: Option<f32>,
     pub hfr_on: bool,
     pub cv: ChannelView,
     pub gain_db: f64,
@@ -114,6 +117,8 @@ pub struct WaveTexts {
     pub triple_lanes: Option<String>,
     /// The dB texts on the lanes of Stacked bands.
     pub lane_db: Option<String>,
+    /// The legend of the left and right overlay.
+    pub left_right: Option<&'static str>,
 }
 
 /// What the Wave view shows of a streamed file.
@@ -124,6 +129,7 @@ struct StreamedMode {
     view: WaveformView,
     /// Left and right overlaid (Simple mode, two channels).
     overlay_lr: bool,
+    lr_difference: Option<f32>,
     hfr_on: bool,
     /// The band of Band wave and Triple, in Hz.
     band: (f64, f64),
@@ -136,25 +142,28 @@ struct StreamedMode {
     per_lane: f64,
 }
 
-/// Draw the Wave view of a streamed file from what has been read of it. Gives
-/// the dB texts of Stacked bands, and `None` when the picture on the canvas
-/// stays.
+/// Draw the Wave view of a streamed file from what has been read of it. False
+/// when the picture on the canvas stays.
 fn draw_streamed(
     ctx: &CanvasRenderingContext2d,
     s: &crate::canvas::wave_streamed::Streamed,
     v: &crate::canvas::wave_cells::WaveView,
     m: StreamedMode,
-) -> Option<Option<String>> {
+    texts: &mut WaveTexts,
+) -> bool {
     use crate::canvas::wave_cells::{self, CellKind, WaveView};
     use crate::canvas::wave_streamed as ws;
     let moved = moved(s.xform.as_ref());
-    let drawn = if let Some((filter, lowest_bat_hz, max_freq_khz)) = m.zc {
+    if let Some((filter, lowest_bat_hz, max_freq_khz)) = m.zc {
         ws::draw_zc(ctx, s, v, m.cv, filter, lowest_bat_hz, max_freq_khz)
     } else {
         match m.view {
             WaveformView::Simple if m.overlay_lr => {
-                let key = s.cells(CellKind::LeftRight)?;
-                if !wave_cells::draw_left_right(ctx, &key, v) {
+                let Some(key) = s.cells(CellKind::LeftRight) else {
+                    return false;
+                };
+                texts.left_right = wave_cells::draw_left_right(ctx, &key, v, m.lr_difference);
+                if texts.left_right.is_none() {
                     ws::draw_nothing_read(ctx, s, v, "left-right");
                 }
                 true
@@ -172,7 +181,9 @@ fn draw_streamed(
             }
             WaveformView::Lanes => {
                 let edges = crate::dsp::band_lanes::band_lane_edges(s.sample_rate as f64 / 2.0);
-                let key = s.cells(CellKind::Lanes { edges, view: m.cv })?;
+                let Some(key) = s.cells(CellKind::Lanes { edges, view: m.cv }) else {
+                    return false;
+                };
                 let lane_view = WaveView {
                     gain_db: m.lane_gain,
                     ..v.clone()
@@ -183,11 +194,11 @@ fn draw_streamed(
                     crate::heard_axis::heard_time_axis(&s.state).map_or(1.0, |h| h.label_scale())
                 });
                 let boosts = wave_cells::draw_lanes(ctx, &key, &lane_view, m.per_lane, heard);
-                return Some(Some(boosts.join(",")));
+                texts.lane_db = Some(boosts.join(","));
+                true
             }
         }
-    };
-    drawn.then_some(None)
+    }
 }
 
 /// The whole file's samples of `cv` when they are in one buffer: the mono mix,
@@ -219,6 +230,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
         ref zc,
         view: waveform_view,
         overlay_lr,
+        lr_difference,
         hfr_on,
         cv,
         gain_db,
@@ -365,6 +377,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
                 },
                 view: waveform_view,
                 overlay_lr: overlay_lr && file.audio.source.channel_count() == 2,
+                lr_difference,
                 hfr_on,
                 band,
                 lanes: lanes.clone(),
@@ -372,10 +385,10 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
                 lane_gain,
                 per_lane,
             },
+            &mut texts,
         );
-        match drawn {
-            Some(lane_db) => texts.lane_db = lane_db,
-            None => return WaveDrawn { kept: true, texts },
+        if !drawn {
+            return WaveDrawn { kept: true, texts };
         }
     } else if let Some(zc) = zc {
         if let ZcChart::Bins(Some(bins)) = zc {
@@ -574,7 +587,9 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
             WaveformView::Simple if overlay_lr && is_stereo && !is_live => {
                 let key = CellKey::new(&file.audio.source, sr, CellKind::LeftRight);
                 wave_cells::request(&file.audio.source, &key, vis_samples, spp, beside, tick);
-                if !wave_cells::draw_left_right(ctx, &key, &cell_view(gain_db)) {
+                texts.left_right =
+                    wave_cells::draw_left_right(ctx, &key, &cell_view(gain_db), lr_difference);
+                if texts.left_right.is_none() {
                     draw_full_wave(waveform_renderer::WAVEFORM_GREEN);
                 }
             }

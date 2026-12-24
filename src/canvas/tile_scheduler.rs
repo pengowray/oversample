@@ -9,34 +9,29 @@ use std::sync::Arc;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 
-/// `last_tile` cut to the last of `tile_count` tiles, or `None` when no
-/// tile from `first_tile` on exists.
-fn clamp_last_tile(first_tile: usize, last_tile: usize, tile_count: usize) -> Option<usize> {
-    let last = last_tile.min(tile_count.checked_sub(1)?);
-    (last >= first_tile).then_some(last)
-}
-
 /// Tiles past the edge of the view that are asked for while it scrolls
 /// toward them (see `schedule_normal_tiles`).
 const SCROLL_LOOKAHEAD_TILES: usize = 2;
 
-fn visible_tile_order(first_tile: usize, last_tile: usize, center_tile: usize) -> Vec<usize> {
-    if first_tile > last_tile {
-        return Vec::new();
-    }
+/// How many full tiles of the view are asked for at a time where quick ones
+/// come first (`tile_cache::has_quick_tiles`): in a timeline, of all its clips
+/// together. The rest of the task limit is left for quick tiles.
+const FULL_TILES_AT_ONCE: usize = 2;
 
-    let clamped_center = center_tile.clamp(first_tile, last_tile);
+/// The tiles `first_tile..=last_tile` in order of their distance from
+/// `middle`, which is one of them.
+fn visible_tile_order(first_tile: usize, last_tile: usize, middle: usize) -> Vec<usize> {
     let mut order = Vec::with_capacity(last_tile - first_tile + 1);
-    order.push(clamped_center);
+    order.push(middle);
 
     let mut distance = 1usize;
     while order.len() < last_tile - first_tile + 1 {
-        if let Some(left) = clamped_center.checked_sub(distance) {
+        if let Some(left) = middle.checked_sub(distance) {
             if left >= first_tile {
                 order.push(left);
             }
         }
-        let right = clamped_center + distance;
+        let right = middle + distance;
         if right <= last_tile {
             order.push(right);
         }
@@ -63,16 +58,51 @@ pub fn visible_columns(
     (end > start).then_some((start, end))
 }
 
-/// The tiles in view of one level of a file.
+/// The tiles of one level that a view of a file shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
 struct TilesInView {
     lod: u8,
     first: usize,
     last: usize,
+    /// The tile in the middle of the view.
+    centre: usize,
     /// How many tiles the file has at this level.
     count: usize,
 }
 
 impl TilesInView {
+    /// The tiles of level `lod` in a view of the baseline columns `start` to
+    /// `end` ([`visible_columns`]), for a file with `count` tiles at that
+    /// level. `None` when none of them are in view. The last baseline column
+    /// can reach past the end of a finer level's last tile (by up to a
+    /// baseline hop less the level's hop). A tile past that is never made, so
+    /// asking for it would retry every 250 ms.
+    fn new(lod: u8, (start, end): (f64, f64), count: usize) -> Option<Self> {
+        let (first, last) = tile_cache::tiles_over(lod, start, end);
+        let last = last.min(count.checked_sub(1)?);
+        let centre = (start + end) / 2.0 * tile_cache::lod_ratio(lod) / TILE_COLS as f64;
+        (last >= first).then(|| Self {
+            lod,
+            first,
+            last,
+            centre: (centre as usize).clamp(first, last),
+            count,
+        })
+    }
+
+    /// The tiles, the one in the middle of the view first.
+    fn from_middle(&self) -> Vec<usize> {
+        visible_tile_order(self.first, self.last, self.centre)
+    }
+
+    /// The next tile to come into a view that scrolls in direction `dir`.
+    fn next(&self, dir: Option<i8>) -> Option<usize> {
+        match dir? {
+            d if d > 0 => Some(self.last + 1).filter(|&t| t < self.count),
+            _ => self.first.checked_sub(1),
+        }
+    }
+
     /// The tiles that are not in the cache, out of those in view and the next
     /// one in direction `dir`. That next one is first in the list.
     fn missing(&self, file_idx: usize, dir: i8) -> Vec<usize> {
@@ -113,21 +143,37 @@ fn catch_up(state: AppState, file_idx: usize, own: TilesInView, baseline: Option
     if !tile_work::behind() {
         return;
     }
-    // An MP4 export of the same file asks for tiles outside the view.
-    if state.export.progress().get_untracked().is_none() {
-        tile_cache::cancel_outside_view(file_idx, SCROLL_LOOKAHEAD_TILES);
-    }
+    drop_outside_view(state, file_idx, SCROLL_LOOKAHEAD_TILES);
     for t in baseline_missing {
         // Not from the spectral store: that waits until playback stops.
         tile_cache::schedule_tile_lod(state, file_idx, tile_cache::LOD_BASELINE, t);
     }
 }
 
+/// Drops the requests for tiles that are neither in the main view nor among
+/// the next `ahead` tiles to come into it. Not during an MP4 export, which
+/// asks for tiles outside the view.
+fn drop_outside_view(state: AppState, file_idx: usize, ahead: usize) {
+    if state.export.progress().get_untracked().is_none() {
+        tile_cache::cancel_outside_view(file_idx, ahead);
+    }
+}
+
+/// What the tiles that [`schedule_normal_tiles`] asks for are drawn in.
+#[derive(Clone, Copy, PartialEq)]
+pub enum TilesFor {
+    /// The main view of one file, which `tile_work::note_view` describes.
+    MainView,
+    /// A clip of a timeline.
+    TimelineClip,
+    /// A frame of an MP4, which waits until its tiles are the full ones.
+    Export,
+}
+
 /// Schedule missing normal/reassignment tiles for the visible viewport.
 ///
 /// Called from the render Effect after blitting, to ensure tiles are being
-/// computed for the current viewport. `main_view` is true for the view that
-/// `tile_work::note_view` describes, not for a timeline's rows or an export.
+/// computed for the current viewport.
 pub fn schedule_normal_tiles(
     state: AppState,
     file_idx: usize,
@@ -138,58 +184,42 @@ pub fn schedule_normal_tiles(
     time_res: f64,
     is_playing: bool,
     line_on: bool,
-    main_view: bool,
+    tiles_for: TilesFor,
     disposed: &Arc<AtomicBool>,
 ) {
     let ideal_lod = tile_cache::select_lod(zoom);
-    let ratio = tile_cache::lod_ratio(ideal_lod);
-
-    let Some((vis_start, vis_end)) = visible_columns(scroll_col, display_w, zoom, total_cols)
-    else {
-        return;
+    let total_samples = tile_cache::file_total_samples(&state, file_idx);
+    let level = |columns, lod| {
+        TilesInView::new(
+            lod,
+            columns,
+            tile_cache::tile_count_for_samples(total_samples, lod),
+        )
     };
 
-    // Tile range at ideal LOD
-    let vis_start_lod = vis_start * ratio;
-    let vis_end_lod = vis_end * ratio;
-    let first_tile = (vis_start_lod / TILE_COLS as f64).floor() as usize;
-    let last_tile = ((vis_end_lod - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
-    // The baseline's last column can reach past the end of the level's last
-    // tile (by up to a baseline hop less the level's hop). A tile past that
-    // is never made, so asking for it would retry every 250 ms.
-    let tile_count = tile_cache::tile_count_for_samples(
-        tile_cache::file_total_samples(&state, file_idx),
-        ideal_lod,
-    );
-    let Some(last_tile) = clamp_last_tile(first_tile, last_tile, tile_count) else {
+    let Some(columns) = visible_columns(scroll_col, display_w, zoom, total_cols) else {
+        return;
+    };
+    let Some(own) = level(columns, ideal_lod) else {
         return;
     };
 
     // Cancel stale in-flight entries far from viewport
-    let viewport_center_tile = ((vis_start_lod + vis_end_lod) / 2.0 / TILE_COLS as f64) as usize;
-    let visible_tile_count = last_tile.saturating_sub(first_tile) + 1;
-    let keep_cancel = visible_tile_count.max(10) * 3;
+    let keep_cancel = (own.last - own.first + 1).max(10) * 3;
 
     // During playback, also protect tiles near the pre-play scroll position
     if is_playing {
         let pre_scroll = state.view.pre_play_scroll().get_untracked();
-        let pre_col = (pre_scroll / time_res)
-            .max(0.0)
-            .min((total_cols as f64 - 1.0).max(0.0));
-        let pre_end_col = (pre_col + display_w / zoom).min(total_cols as f64);
-        let pre_center =
-            (((pre_col * ratio) + (pre_end_col * ratio)) / 2.0 / TILE_COLS as f64) as usize;
-
-        tile_cache::cancel_far_in_flight_multi(
-            file_idx,
-            ideal_lod,
-            &[
-                (viewport_center_tile, keep_cancel),
-                (pre_center, keep_cancel),
-            ],
-        );
+        let pre_start = (pre_scroll / time_res).max(0.0);
+        let before_play = visible_columns(pre_start, display_w, zoom, total_cols)
+            .and_then(|columns| level(columns, ideal_lod));
+        let centres: Vec<_> = std::iter::once(own)
+            .chain(before_play)
+            .map(|view| (view.centre, keep_cancel))
+            .collect();
+        tile_cache::cancel_far_in_flight_multi(file_idx, ideal_lod, &centres);
     } else {
-        tile_cache::cancel_far_in_flight(file_idx, ideal_lod, viewport_center_tile, keep_cancel);
+        tile_cache::cancel_far_in_flight(file_idx, ideal_lod, own.centre, keep_cancel);
     }
 
     let is_loading = state.library.loading().with_untracked(|v| !v.is_empty());
@@ -198,33 +228,59 @@ pub fn schedule_normal_tiles(
     // Not at the levels coarser than the baseline: one of their tiles is the
     // work of 4 or 16 baseline tiles, so it takes longer than
     // `BEHIND_AFTER_MS` on a fast computer too, and it stays in view for many
-    // seconds. Not while the mic is open: a browser's mic hands over its sound
-    // on this thread every 11 to 21 ms at 384 to 192 kHz.
-    if main_view
-        && ideal_lod >= tile_cache::LOD_BASELINE
-        && !is_loading
-        && !state.sound_in_untracked()
-    {
-        let baseline = (ideal_lod > tile_cache::LOD_BASELINE).then(|| TilesInView {
-            lod: tile_cache::LOD_BASELINE,
-            first: (vis_start / TILE_COLS as f64).floor() as usize,
-            last: ((vis_end - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize,
-            count: total_cols.div_ceil(TILE_COLS),
-        });
-        let own = TilesInView {
-            lod: ideal_lod,
-            first: first_tile,
-            last: last_tile,
-            count: tile_count,
-        };
+    // seconds. Those levels have quick tiles instead (below). Not while the
+    // mic is open: a browser's mic hands over its sound on this thread every
+    // 11 to 21 ms at 384 to 192 kHz.
+    let main_view = tiles_for == TilesFor::MainView;
+    let may_catch_up = main_view && !is_loading && !state.sound_in_untracked();
+    if may_catch_up && ideal_lod >= tile_cache::LOD_BASELINE {
+        let baseline = (ideal_lod > tile_cache::LOD_BASELINE)
+            .then(|| level(columns, tile_cache::LOD_BASELINE))
+            .flatten();
         catch_up(state, file_idx, own, baseline);
     } else if main_view {
-        // Otherwise what the view lacked before would go on counting.
-        tile_work::note_lacking(false, false);
+        // Called every time, or what the view lacked before would go on
+        // counting.
+        let quick_missing = may_catch_up
+            && tile_cache::has_quick_tiles(state, ideal_lod)
+            && tile_work::scroll_direction()
+                .is_some_and(|dir| !own.missing(file_idx, dir).is_empty());
+        tile_work::note_lacking(false, quick_missing);
     }
 
-    let tile_order = visible_tile_order(first_tile, last_tile, viewport_center_tile);
+    let tile_order = own.from_middle();
     let mut any_missing = false;
+
+    // Where a full tile takes long, every tile in view gets a quick picture
+    // before any of them gets the full one.
+    let quick_first =
+        tiles_for != TilesFor::Export && tile_cache::has_quick_tiles(state, ideal_lod);
+    let mut full_tiles = usize::MAX;
+    if quick_first {
+        let ahead = tile_work::scroll_direction().filter(|_| main_view);
+        for t in tile_order.iter().copied().chain(own.next(ahead)) {
+            if tile_cache::get_tile(file_idx, ideal_lod, t).is_none() {
+                if main_view && tile_cache::at_spawn_limit() {
+                    // Requests for full tiles that a fast scroll has left
+                    // behind wait for the tiles in view, and fill the task
+                    // limit after a few seconds.
+                    drop_outside_view(state, file_idx, 1);
+                }
+                tile_cache::schedule_quick_tile(state, file_idx, ideal_lod, t);
+                any_missing = true;
+            }
+        }
+        full_tiles = if main_view {
+            // The preload's full tiles are not counted.
+            let asked = |&&t: &&usize| {
+                tile_cache::get_tile(file_idx, ideal_lod, t).is_some()
+                    && tile_cache::magnitude_tile_active(file_idx, ideal_lod, t)
+            };
+            FULL_TILES_AT_ONCE.saturating_sub(tile_order.iter().filter(asked).count())
+        } else {
+            FULL_TILES_AT_ONCE.saturating_sub(tile_cache::full_tiles_in_flight())
+        };
+    }
 
     for &t in &tile_order {
         // Schedule reassignment tiles when enabled (skip coarse overview LODs 0-1)
@@ -239,50 +295,31 @@ pub fn schedule_normal_tiles(
         }
 
         // Always schedule normal tiles (for fallback and non-reassign mode)
-        if tile_cache::get_tile(file_idx, ideal_lod, t).is_none() {
+        if full_tiles > 0
+            && (!quick_first || tile_cache::get_tile(file_idx, ideal_lod, t).is_some())
+            && !tile_cache::has_full_tile(file_idx, ideal_lod, t)
+            && !tile_cache::magnitude_tile_active(file_idx, ideal_lod, t)
+        {
             tile_cache::schedule_tile_lod(state, file_idx, ideal_lod, t);
+            full_tiles -= 1;
             any_missing = true;
         }
     }
 
-    for &t in &tile_order {
-        // Also ensure a baseline-LOD fallback tile exists (for smooth transitions)
-        if ideal_lod != tile_cache::LOD_BASELINE {
-            let (fb_tile, _, _) =
-                tile_cache::fallback_tile_info(ideal_lod, t, tile_cache::LOD_BASELINE);
-            if tile_cache::get_tile(file_idx, tile_cache::LOD_BASELINE, fb_tile).is_none()
-                && !is_loading
-            {
-                let tile_start = fb_tile * TILE_COLS;
-                let tile_end = (tile_start + TILE_COLS).min(total_cols);
-                if spectral_store::has_store(file_idx)
-                    && spectral_store::tile_complete(file_idx, tile_start, tile_end)
-                {
-                    tile_cache::schedule_tile_from_store(state, file_idx, fb_tile);
-                } else {
-                    tile_cache::schedule_tile_on_demand(state, file_idx, fb_tile);
-                }
-                any_missing = true;
-            }
-        }
-    }
-
-    // When ideal LOD is the baseline, also schedule from store/on-demand
-    if ideal_lod == tile_cache::LOD_BASELINE && !is_loading {
-        let bl_first = (vis_start / TILE_COLS as f64).floor() as usize;
-        let bl_last = ((vis_end - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
-        let bl_center = ((vis_start + vis_end) / 2.0 / TILE_COLS as f64) as usize;
-        for t in visible_tile_order(bl_first, bl_last, bl_center) {
-            if tile_cache::get_tile(file_idx, tile_cache::LOD_BASELINE, t).is_none() {
-                let tile_start = t * TILE_COLS;
-                let tile_end = (tile_start + TILE_COLS).min(total_cols);
-                if spectral_store::has_store(file_idx)
-                    && spectral_store::tile_complete(file_idx, tile_start, tile_end)
-                {
-                    tile_cache::schedule_tile_from_store(state, file_idx, t);
-                } else {
-                    tile_cache::schedule_tile_on_demand(state, file_idx, t);
-                }
+    // The view's own tile at the baseline level. At finer levels, the baseline
+    // tile that is drawn until the view's own is ready. A coarser level never
+    // draws baseline tiles (`tile_blit::for_each_visible_tile`), but with a
+    // plain FFT they also fill the spectral store, where the display's Auto
+    // gain finds the loudest level.
+    if !is_loading && !tile_cache::has_quick_tiles(state, ideal_lod) {
+        for &t in &tile_order {
+            let baseline = if ideal_lod == tile_cache::LOD_BASELINE {
+                t
+            } else {
+                tile_cache::fallback_tile_info(ideal_lod, t, tile_cache::LOD_BASELINE).0
+            };
+            if tile_cache::get_tile(file_idx, tile_cache::LOD_BASELINE, baseline).is_none() {
+                ask_for_baseline_tile(state, file_idx, baseline, total_cols);
                 any_missing = true;
             }
         }
@@ -303,14 +340,14 @@ pub fn schedule_normal_tiles(
     if let Some(dir) = scroll_dir {
         for k in 1..=SCROLL_LOOKAHEAD_TILES {
             let t = if dir > 0 {
-                last_tile + k
+                own.last + k
             } else {
-                match first_tile.checked_sub(k) {
+                match own.first.checked_sub(k) {
                     Some(t) => t,
                     None => break,
                 }
             };
-            if t >= tile_count {
+            if t >= own.count {
                 break;
             }
             if tile_cache::get_tile(file_idx, ideal_lod, t).is_none() {
@@ -325,7 +362,7 @@ pub fn schedule_normal_tiles(
     if !any_missing {
         return;
     }
-    let missing = tile_cache::count_missing_visible(file_idx, ideal_lod, first_tile, last_tile);
+    let missing = tile_cache::count_missing_visible(file_idx, ideal_lod, own.first, own.last);
     if missing > 0 {
         let state_recovery = state;
         let disposed_rc = disposed.clone();
@@ -348,6 +385,18 @@ pub fn schedule_normal_tiles(
     }
 }
 
+/// Asks for baseline tile `t` of a file with `total_cols` baseline columns,
+/// made from the spectral store when that holds all its columns.
+fn ask_for_baseline_tile(state: AppState, file_idx: usize, t: usize, total_cols: usize) {
+    let start = t * TILE_COLS;
+    let end = (start + TILE_COLS).min(total_cols);
+    if spectral_store::has_store(file_idx) && spectral_store::tile_complete(file_idx, start, end) {
+        tile_cache::schedule_tile_from_store(state, file_idx, t);
+    } else {
+        tile_cache::schedule_tile_on_demand(state, file_idx, t);
+    }
+}
+
 /// Schedule missing flow tiles for the visible viewport.
 pub fn schedule_flow_tiles(
     state: AppState,
@@ -358,46 +407,42 @@ pub fn schedule_flow_tiles(
     display_w: f64,
     algo: FlowAlgo,
 ) {
-    let ideal_lod = tile_cache::select_lod(zoom);
-    let ratio = tile_cache::lod_ratio(ideal_lod);
-
-    let Some((vis_start, vis_end)) = visible_columns(scroll_col, display_w, zoom, total_cols)
-    else {
-        return;
+    let count = |lod| {
+        tile_cache::tile_count_for_samples(tile_cache::file_total_samples(&state, file_idx), lod)
     };
-
-    // Convert to ideal-LOD tile space
-    let vis_start_lod = vis_start * ratio;
-    let vis_end_lod = vis_end * ratio;
-    let first_tile = (vis_start_lod / TILE_COLS as f64).floor() as usize;
-    let last_tile = ((vis_end_lod - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
-    // Not past the level's last tile (see `schedule_normal_tiles`).
-    let tile_count = tile_cache::tile_count_for_samples(
-        tile_cache::file_total_samples(&state, file_idx),
-        ideal_lod,
+    ask_for_missing(
+        visible_columns(scroll_col, display_w, zoom, total_cols),
+        zoom,
+        count,
+        |lod, t| tile_cache::get_flow_tile(file_idx, lod, t).is_none(),
+        |lod, t| tile_cache::schedule_flow_tile(state, file_idx, lod, t, algo),
     );
-    let Some(last_tile) = clamp_last_tile(first_tile, last_tile, tile_count) else {
+}
+
+/// Asks (`ask`) for the tiles that a view of the baseline columns `columns`
+/// lacks (`missing`): those of the level for `zoom`, and at levels finer than
+/// the baseline also the baseline tiles, which are drawn until those are
+/// ready. `count` gives the number of tiles the file has at a level. `missing`
+/// and `ask` take a level and a tile.
+fn ask_for_missing(
+    columns: Option<(f64, f64)>,
+    zoom: f64,
+    count: impl Fn(u8) -> usize,
+    missing: impl Fn(u8, usize) -> bool,
+    ask: impl Fn(u8, usize),
+) {
+    let lod = tile_cache::select_lod(zoom);
+    let Some(own) = columns.and_then(|c| TilesInView::new(lod, c, count(lod))) else {
         return;
     };
-
-    for t in first_tile..=last_tile {
-        // Schedule ideal LOD tile
-        if tile_cache::get_flow_tile(file_idx, ideal_lod, t).is_none() {
-            tile_cache::schedule_flow_tile(state, file_idx, ideal_lod, t, algo);
+    for t in own.first..=own.last {
+        if missing(lod, t) {
+            ask(lod, t);
         }
-
-        // Also ensure a baseline-LOD fallback exists for smooth transitions
-        if ideal_lod != tile_cache::LOD_BASELINE {
-            let (fb_tile, _, _) =
-                tile_cache::fallback_tile_info(ideal_lod, t, tile_cache::LOD_BASELINE);
-            if tile_cache::get_flow_tile(file_idx, tile_cache::LOD_BASELINE, fb_tile).is_none() {
-                tile_cache::schedule_flow_tile(
-                    state,
-                    file_idx,
-                    tile_cache::LOD_BASELINE,
-                    fb_tile,
-                    algo,
-                );
+        if lod > tile_cache::LOD_BASELINE {
+            let (baseline, _, _) = tile_cache::fallback_tile_info(lod, t, tile_cache::LOD_BASELINE);
+            if missing(tile_cache::LOD_BASELINE, baseline) {
+                ask(tile_cache::LOD_BASELINE, baseline);
             }
         }
     }
@@ -415,45 +460,19 @@ pub fn schedule_resonator_tiles(
     zoom: f64,
     display_w: f64,
 ) {
-    let ideal_lod = tile_cache::select_lod(zoom);
-    let ratio = tile_cache::lod_ratio(ideal_lod);
-
-    let Some((vis_start, vis_end)) = visible_columns(scroll_col, display_w, zoom, total_cols)
-    else {
-        return;
+    let count = |lod| {
+        tile_cache::resonator_tile_count_for_samples(
+            tile_cache::file_total_samples(&state, file_idx),
+            lod,
+        )
     };
-
-    let vis_start_lod = vis_start * ratio;
-    let vis_end_lod = vis_end * ratio;
-    let first_tile = (vis_start_lod / TILE_COLS as f64).floor() as usize;
-    let last_tile = ((vis_end_lod - 0.001).max(0.0) / TILE_COLS as f64).floor() as usize;
-    // Not past the level's last resonator tile (see `schedule_normal_tiles`).
-    let tile_count = tile_cache::resonator_tile_count_for_samples(
-        tile_cache::file_total_samples(&state, file_idx),
-        ideal_lod,
+    ask_for_missing(
+        visible_columns(scroll_col, display_w, zoom, total_cols),
+        zoom,
+        count,
+        |lod, t| tile_cache::get_resonator_tile(file_idx, lod, t).is_none(),
+        |lod, t| tile_cache::schedule_resonator_tile(state, file_idx, lod, t),
     );
-    let Some(last_tile) = clamp_last_tile(first_tile, last_tile, tile_count) else {
-        return;
-    };
-
-    for t in first_tile..=last_tile {
-        if tile_cache::get_resonator_tile(file_idx, ideal_lod, t).is_none() {
-            tile_cache::schedule_resonator_tile(state, file_idx, ideal_lod, t);
-        }
-        if ideal_lod != tile_cache::LOD_BASELINE {
-            let (fb_tile, _, _) =
-                tile_cache::fallback_tile_info(ideal_lod, t, tile_cache::LOD_BASELINE);
-            if tile_cache::get_resonator_tile(file_idx, tile_cache::LOD_BASELINE, fb_tile).is_none()
-            {
-                tile_cache::schedule_resonator_tile(
-                    state,
-                    file_idx,
-                    tile_cache::LOD_BASELINE,
-                    fb_tile,
-                );
-            }
-        }
-    }
 }
 
 /// Set up all tile-cache-clearing Effects. Call once from the component body.
@@ -720,6 +739,25 @@ mod tests {
             Some((8500.0, 9000.0))
         );
         assert_eq!(visible_columns(0.0, 1000.0, 1.0, 0), None);
+    }
+
+    #[test]
+    fn a_view_has_the_tiles_its_columns_are_in() {
+        let own = |lod, start: f64, end: f64, count| {
+            TilesInView::new(lod, (start, end), count).map(|v| (v.first, v.centre, v.last))
+        };
+        let cols = TILE_COLS as f64;
+        let baseline = tile_cache::LOD_BASELINE;
+        assert_eq!(own(baseline, 2.5 * cols, 5.5 * cols, 9), Some((2, 4, 5)));
+        // A view that ends where a tile begins does not show that tile.
+        assert_eq!(own(baseline, 2.0 * cols, 5.0 * cols, 9), Some((2, 3, 4)));
+        // The same view one level coarser and one level finer.
+        assert_eq!(own(1, 2.5 * cols, 5.5 * cols, 3), Some((0, 1, 1)));
+        assert_eq!(own(3, 2.5 * cols, 5.5 * cols, 36), Some((10, 16, 21)));
+        // No tiles past the file's last one.
+        assert_eq!(own(baseline, 2.5 * cols, 5.5 * cols, 4), Some((2, 3, 3)));
+        assert_eq!(own(baseline, 2.5 * cols, 5.5 * cols, 2), None);
+        assert_eq!(own(baseline, 0.0, cols, 0), None);
     }
 
     #[test]

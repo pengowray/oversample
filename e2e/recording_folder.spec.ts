@@ -142,19 +142,24 @@ async function openFile(page: Page) {
   await page.locator("button.add-files-btn", { hasText: "Open files" }).click();
   await expect(page.locator(".file-item:not(.loading)")).toHaveCount(1, { timeout: 30_000 });
   await page.setViewportSize(size);
-  await hideSidebar(page);
+  // The app closes the Files sidebar by itself when the window becomes narrow
+  // and a recording is open. Until it has, its button's title is "Hide
+  // sidebar", and a click that arrives just after opens the sidebar again. So
+  // the test waits and does not click.
+  if (size.width < 768) await expect(openFilesSidebar(page)).toHaveCount(0);
   const btn = page.locator('button[title="Show info panel"]');
   if (await btn.count()) await btn.first().click();
   await expect(page.getByTestId("info-path-row")).toBeVisible();
 }
 
-/** At phone width the file sidebar covers the page: close it. */
+const openFilesSidebar = (page: Page) => page.locator(".sidebar:not(.right-sidebar):not(.collapsed)");
+
+/** At phone width the file sidebar is open over the page while no recording is
+ * open: close it. */
 async function hideSidebar(page: Page) {
   if (page.viewportSize()!.width < 768) {
-    // The sidebar can close by itself after a resize, so the button may go.
-    const hide = page.getByTitle("Hide sidebar").first();
-    if (await hide.isVisible()) await hide.click({ timeout: 5_000 }).catch(() => {});
-    await expect(page.locator(".sidebar:not(.right-sidebar):not(.collapsed)")).toHaveCount(0);
+    await page.getByTitle("Hide sidebar").first().click();
+    await expect(openFilesSidebar(page)).toHaveCount(0);
   }
 }
 

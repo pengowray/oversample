@@ -7,9 +7,11 @@
 //! the spectrogram's tiles, which at a zoomed-out level have too few columns
 //! for the pulse's shape.
 //!
-//! The scales change in steps, and stay while the next pulse still fits
-//! ([`Scales::fit`]). Were each pulse fitted to the box, a short and a long
-//! one would look the same.
+//! The picture changes only when another pulse comes. All pulses of a
+//! recording have one scale (`pip::scale`) and start at the same place, and no
+//! text about the pulse is under the picture: when there was, a second line of
+//! it made the picture lower. The outline on the spectrogram is round what the
+//! picture shows.
 
 use super::{every, now_ms, Frame, PipFrame};
 use crate::bat_book::call_sketch::{self, Form};
@@ -18,15 +20,15 @@ use crate::components::species_panel::{
     draw_calls, drawn_form, khz_step, lower_first, scale_bar_ms, sized_context, sketch_colormap,
 };
 use crate::dsp::pulse_find::{
-    matched_window_s, measure, picture, start_along, Frame as PictureFrame, Measured, Pulse,
-    PulseColumns,
+    measure, picture, start_along, Frame as PictureFrame, Pulse, PulseBand, PulseColumns,
 };
 use crate::format_time::format_time_display;
-use crate::format_units::{khz, khz_range};
 use crate::off::{self, Off};
 use crate::pip::focus::{view_scales, visible_range, Bands, Focus, SoundKey, Why};
+use crate::pip::scale::{Scale, Steady};
 use crate::pip::Marked;
-use crate::region::Part;
+use crate::region::pulses::{band_of, sample};
+use crate::region::{Part, Sound};
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -46,13 +48,20 @@ const SEARCH_MS: f64 = 110.0;
 /// How far past the play position a recording is read, so a pulse is shown
 /// whole when the play position reaches it.
 const AHEAD_S: f64 = 0.12;
-/// A live pulse is shown this long after its end, so the picture has some of
-/// what comes after it.
+/// A live pulse is shown once there is sound for the rest of the picture, but
+/// at least and at most this long after its end.
 const LIVE_AFTER_S: f64 = 0.02;
+const LIVE_AFTER_MOST_S: f64 = 0.12;
 /// Times closer than this are of the same pulse, seconds.
 const SAME_S: f64 = 0.004;
 /// Longest part of a sound that is drawn: its last 2 s.
 const LONGEST_S: f64 = 2.0;
+/// With fewer pulses than this in a look through the recording, the scale is
+/// chosen from those near the moment shown too.
+const FEW: usize = 4;
+/// The scale is chosen again when the band searched has been another one for
+/// this long.
+const BAND_SETTLE_MS: f64 = 400.0;
 /// Quietest level drawn, below the pulse's loudest point, in dB.
 const DEPTH_DB: f32 = 50.0;
 
@@ -66,17 +75,10 @@ fn stretch_s(rate: u32) -> f64 {
     }
 }
 
-/// The band searched for pulses: a tenth wider at each end than `band`. The
-/// Bat book can set a band of a few kHz for a horseshoe bat, and of a call
-/// just outside it only the loudest part would be found and measured.
-fn with_margin((lo, hi): (f32, f32), rate: u32) -> (f32, f32) {
-    ((lo * 0.9).max(300.0), (hi * 1.1).min(rate as f32 / 2.0))
-}
-
-/// Seconds of sound kept each side of a pulse: enough to fill the picture at
-/// any scale it can get.
-fn room_s(p: &Pulse) -> f64 {
-    ((p.end_s - p.start_s) * 2.0).clamp(0.06, 1.0)
+/// Seconds of sound kept each side of a pulse: enough to fill the picture,
+/// also when a long typical call on the pulse makes it wider.
+fn room_s(scale: Scale) -> f64 {
+    scale.span_s.max(0.06)
 }
 
 /// The pulse shown, with the samples round it.
@@ -87,61 +89,7 @@ pub(super) struct Shot {
     /// Where `samples` start, seconds.
     from_s: f64,
     samples: Vec<f32>,
-}
-
-/// The box's time and frequency scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Scales {
-    /// Seconds across the whole picture, the typical call included.
-    span_s: f64,
-    lo_hz: f64,
-    hi_hz: f64,
-}
-
-/// Spans a picture can have, seconds.
-const SPANS_S: [f64; 9] = [0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1.0, 2.5];
-
-impl Scales {
-    /// Scales for `need_s` of picture and the frequencies `lo` to `hi`:
-    /// `before` when they still fit and fill enough of it. `top_hz` is the
-    /// highest frequency the sound can have.
-    fn fit(before: Option<Self>, need_s: f64, (lo, hi): (f64, f64), top_hz: f64) -> Self {
-        let span_s = before
-            .map(|b| b.span_s)
-            .filter(|&s| need_s <= s && need_s >= 0.3 * s)
-            .unwrap_or_else(|| {
-                SPANS_S
-                    .into_iter()
-                    .find(|&s| need_s <= s)
-                    .unwrap_or(SPANS_S[SPANS_S.len() - 1])
-            });
-        let kept = before
-            .filter(|b| lo >= b.lo_hz && hi <= b.hi_hz && hi - lo >= 0.4 * (b.hi_hz - b.lo_hz));
-        let (lo_hz, hi_hz) = kept.map_or_else(
-            || {
-                // A steady tone still gets some room round it.
-                let least = if hi > 15_000.0 { 20_000.0 } else { 3_000.0 };
-                let grow = (least - (hi - lo)).max(0.0) / 2.0;
-                // The quieter ends of a call go beyond its range.
-                let pad = (hi - lo) * 0.25 + grow;
-                let step = if hi - lo + 2.0 * pad >= 20_000.0 {
-                    5_000.0
-                } else {
-                    1_000.0
-                };
-                (
-                    (((lo - pad) / step).floor() * step).max(0.0),
-                    (((hi + pad) / step).ceil() * step).min(top_hz.max(hi)),
-                )
-            },
-            |b| (b.lo_hz, b.hi_hz),
-        );
-        Self {
-            span_s,
-            lo_hz,
-            hi_hz,
-        }
-    }
+    scale: Scale,
 }
 
 /// The typical call drawn with the pulse.
@@ -264,42 +212,31 @@ impl Look {
     }
 }
 
-/// The pulse's length and frequencies.
-pub(super) fn facts_text(m: &Measured) -> String {
-    format!(
-        "{} long \u{b7} {} \u{b7} loudest at {}",
-        ms_text(m.end_s - m.start_s),
-        khz_range(
-            m.lo_hz as i64,
-            m.hi_hz as i64,
-            u32::from(m.hi_hz < 15_000.0)
-        ),
-        khz(m.peak_hz as i64, 1),
-    )
-}
-
 /// Shown while sound goes on and no pulse has come.
 pub(super) const NONE_YET: &str = "No pulse found yet";
 
 impl Shot {
-    /// The pulse that is `part`.
-    async fn of(state: AppState, part: &Part) -> Option<Self> {
-        let (start_s, end_s) = part.secs();
-        let top = part.sound.rate() / 2.0;
-        let (lo, hi) = part.band.unwrap_or((0.0, top));
-        let pulse = Pulse {
-            start_s,
-            end_s,
-            lo_hz: lo as f32,
-            hi_hz: hi as f32,
-            // The picture is measured again: these are not used.
-            peak_hz: 0.0,
-            peak_db: 0.0,
-            unfinished: false,
-        };
-        let room = room_s(&pulse);
-        let from = part.sound.sample(start_s - room);
-        let to = part.sound.sample(end_s + room);
+    /// A pulse of the sound that `focus` is in.
+    async fn read(state: AppState, focus: &Focus, pulse: Pulse, scale: Scale) -> Option<Self> {
+        let room = room_s(scale);
+        let start = focus.sample(pulse.start_s - room).max(focus.first());
+        let end = focus.sample(pulse.end_s + room);
+        let len = end.saturating_sub(start) as usize;
+        Some(Self {
+            key: focus.key,
+            pulse,
+            view_offset_s: focus.view_offset_s,
+            from_s: start as f64 / f64::from(focus.key.rate),
+            samples: focus.read(state, start, len).await?,
+            scale,
+        })
+    }
+
+    /// The pulse of the recording that is `part`.
+    async fn of(state: AppState, part: &Part, pulse: Pulse, scale: Scale) -> Option<Self> {
+        let room = room_s(scale);
+        let from = part.sound.sample(pulse.start_s - room);
+        let to = part.sound.sample(pulse.end_s + room);
         let views = [part.sound.key.view];
         let read = part.sound.read(state, &views, from, to).await?;
         Some(Self {
@@ -308,6 +245,7 @@ impl Shot {
             view_offset_s: 0.0,
             from_s: from as f64 / part.sound.rate(),
             samples: read.into_iter().next()?,
+            scale,
         })
     }
 
@@ -318,34 +256,53 @@ impl Shot {
             && (self.pulse.end_s - end).abs() < SAME_S
     }
 
+    /// `new` goes on after the end this picture was made with.
+    fn grew(&self, new: &Pulse) -> bool {
+        self.pulse.unfinished && new.end_s > self.pulse.end_s + SAME_S
+    }
+
+    /// `new` is the pulse shown, found again. Its ends are then a little
+    /// different: the noise floor is that of the stretch searched.
+    fn is_again(&self, new: &Pulse) -> bool {
+        let old = &self.pulse;
+        let both = old.end_s.min(new.end_s) - old.start_s.max(new.start_s);
+        let either = old.end_s.max(new.end_s) - old.start_s.min(new.start_s);
+        both >= 0.6 * either || either - both < SAME_S
+    }
+
+    /// `new` is whole in the picture.
+    fn has(&self, new: &Pulse) -> bool {
+        let left = self.scale.left_s(self.pulse.start_s, self.pulse.end_s);
+        let read_to = self.from_s + self.samples.len() as f64 / f64::from(self.key.rate);
+        new.start_s >= left && new.end_s <= (left + self.scale.span_s).min(read_to)
+    }
+
     /// When the pulse starts, in the main view's time.
     pub(super) fn when(&self) -> String {
         format_time_display(self.pulse.start_s + self.view_offset_s, 2)
     }
+}
 
-    /// The pulse's place in the main view.
-    pub(super) fn marked(&self, m: &Measured) -> Marked {
-        let from = self.from_s + self.view_offset_s;
-        Marked {
-            from_s: from + m.start_s,
-            to_s: from + m.end_s,
-            lo_hz: m.lo_hz,
-            hi_hz: m.hi_hz,
-        }
+/// The level that `share` of a picture is under, dB.
+fn level_under(db: &[f32], share: f64) -> f32 {
+    let mut db = db.to_vec();
+    if db.is_empty() {
+        return f32::MIN;
     }
+    let at = ((db.len() - 1) as f64 * share) as usize;
+    *db.select_nth_unstable_by(at, f32::total_cmp).1
 }
 
 /// Draws the pulse `s` on `w` by `h` CSS px, with `density` pixels for each,
-/// and gives its measurements. `scales` are those of the last picture. `None`
-/// when there is no room.
+/// and gives what the picture shows of the main view. `None` when there is no
+/// room.
 pub(super) fn draw_shot(
     ctx: &CanvasRenderingContext2d,
     (w, h): (f64, f64),
     density: f64,
     s: &Shot,
     look: &Look,
-    scales: &mut Option<Scales>,
-) -> Option<(Measured, Drawn)> {
+) -> Option<(Marked, Drawn)> {
     let plot_w = w - AXIS_W;
     // A low picture has the ms bar inside it.
     let bar_inside = h < LOW_H;
@@ -354,8 +311,7 @@ pub(super) fn draw_shot(
         return None;
     }
     let p = s.pulse;
-    let pulse_s = (p.end_s - p.start_s).max(0.001);
-    let window_s = matched_window_s(pulse_s, f64::from(p.hi_hz - p.lo_hz));
+    let window_s = s.scale.window_s;
     let beside = look.typical.as_ref().filter(|_| !look.on_top);
     let line = look
         .typical
@@ -368,43 +324,32 @@ pub(super) fn draw_shot(
     } else {
         0.0
     };
-    // What the pulse's part has to show: the pulse, and a line on it.
-    let (first_s, last_s) = line
-        .as_ref()
-        .and_then(|l| Some((l.first()?.0 + s.from_s, l.last()?.0 + s.from_s)))
-        .map_or((p.start_s, p.end_s), |(a, b)| {
-            (a.min(p.start_s), b.max(p.end_s))
-        });
-    let shown_s = (last_s - first_s).max(pulse_s);
-    let need_s = ((pulse_s * 1.3).max(shown_s * 1.1) + typical_s) * plot_w / (plot_w - pads);
-    let (mut lo, mut hi) = (f64::from(p.lo_hz), f64::from(p.hi_hz));
-    if let Some((a, b)) = look.typical.as_ref().and_then(|t| t.form.khz_extent()) {
-        lo = lo.min(a * 1000.0);
-        hi = hi.max(b * 1000.0);
-    }
     let top_hz = f64::from(s.key.rate) / 2.0;
-    let sc = Scales::fit(
-        scales.filter(|b| b.hi_hz <= top_hz.max(hi)),
-        need_s,
-        (lo, hi),
-        top_hz,
-    );
-    *scales = Some(sc);
+    let mut sc = s.scale;
+    if let Some((a, b)) = look.typical.as_ref().and_then(|t| t.form.khz_extent()) {
+        sc = sc.and_hz((a * 1000.0, b * 1000.0), top_hz);
+    }
+    // The line on the pulse is whole in the picture too.
+    let ends = line
+        .as_ref()
+        .and_then(|l| Some((l.first()?.0 + s.from_s, l.last()?.0 + s.from_s)));
+    if let Some((a, b)) = ends {
+        sc.span_s = sc.span_s.max((b - a) / 0.9);
+    }
+    let mut left_s = sc.left_s(p.start_s, p.end_s);
+    if let Some((a, b)) = ends {
+        let pad = 0.04 * sc.span_s;
+        left_s = left_s.min(a - pad).max(b + pad - sc.span_s);
+    }
 
-    let px_per_s = plot_w / sc.span_s;
-    let typical_w = if beside.is_some() {
-        typical_s * px_per_s + pads
+    let part_s = sc.span_s;
+    let px_per_s = (plot_w - pads) / (part_s + typical_s);
+    let pulse_w = if beside.is_some() {
+        part_s * px_per_s
     } else {
-        0.0
+        plot_w
     };
-    let pulse_w = plot_w - typical_w;
-    let part_s = pulse_w / px_per_s;
-    // The pulse in the middle; of one longer than the picture, its end.
-    let left_s = if shown_s <= part_s {
-        (first_s + last_s - part_s) / 2.0
-    } else {
-        p.end_s - part_s
-    };
+    let typical_w = plot_w - pulse_w;
     let picture_frame = PictureFrame {
         start_s: left_s - s.from_s,
         span_s: part_s,
@@ -423,14 +368,20 @@ pub(super) fn draw_shot(
         &pic,
         picture_frame,
         (p.start_s - s.from_s - 0.001, p.end_s - s.from_s + 0.001),
-        (f64::from(p.lo_hz) - 1500.0, f64::from(p.hi_hz) + 1500.0),
+        // Not the rumble under it, which can be the loudest.
+        (
+            (f64::from(p.lo_hz) - 1500.0).max(300.0),
+            f64::from(p.hi_hz) + 1500.0,
+        ),
     );
-    let floor = (m.quiet_db + 3.0).clamp(m.peak_db - DEPTH_DB, m.peak_db - 15.0);
+    // Louder sound beside the pulse is not all in the brightest colour.
+    let top_db = m.peak_db.max(level_under(&pic.db, 0.95));
+    let floor = (m.quiet_db + 3.0).clamp(top_db - DEPTH_DB, top_db - 15.0);
     let pixels: Vec<u8> = pic
         .db
         .iter()
         .flat_map(|db| {
-            let g = ((db - floor) / (m.peak_db - floor)).clamp(0.0, 1.0) * 255.0;
+            let g = ((db - floor) / (top_db - floor)).clamp(0.0, 1.0) * 255.0;
             let [r, g, b] = look.colormap.apply(g as u8);
             [r, g, b, 255]
         })
@@ -472,9 +423,15 @@ pub(super) fn draw_shot(
             look.line_colours.apply(240),
         );
     }
-    draw_time_scale(ctx, sc.span_s, px_per_s, (w, h), bar_inside);
+    draw_time_scale(ctx, part_s + typical_s, px_per_s, (w, h), bar_inside);
+    let from_s = left_s + s.view_offset_s;
     Some((
-        m,
+        Marked {
+            from_s,
+            to_s: from_s + part_s,
+            lo_hz: sc.lo_hz,
+            hi_hz: sc.hi_hz,
+        },
         Drawn {
             plot: (AXIS_W, 0.0, plot_w, plot_h),
             px_per_s,
@@ -519,7 +476,10 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             if let Some(part) = locked.try_get_untracked().flatten() {
                 let there = shot.with_untracked(|s| s.as_ref().is_some_and(|s| s.shows(&part)));
                 if !there {
-                    if let Some(new) = Shot::of(state, &part).await {
+                    let mut s = search.take();
+                    let new = s.locked(state, &part).await;
+                    search.replace(s);
+                    if let Some(new) = new {
                         let _ = shot.try_set(Some(Arc::new(new)));
                         let _ = searched.try_set(true);
                     }
@@ -567,9 +527,8 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     });
 
     // ── Drawing it ───────────────────────────────────────────────────────
-    let measured = RwSignal::new(None::<Measured>);
+    let mark = RwSignal::new(None::<Marked>);
     let drawn = RwSignal::new(None::<Drawn>);
-    let scales = StoredValue::new(None::<Scales>);
     Effect::new(move |_| {
         let (w, h) = size.get();
         let current = shot.get();
@@ -582,18 +541,12 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             return;
         };
         ctx.clear_rect(0.0, 0.0, w, h);
-        let mut kept = scales.get_value();
-        let made = current.and_then(|s| draw_shot(&ctx, (w, h), 1.0, &s, &look, &mut kept));
-        scales.set_value(kept);
-        measured.set(made.as_ref().map(|m| m.0));
+        let made = current.and_then(|s| draw_shot(&ctx, (w, h), 1.0, &s, &look));
+        mark.set(made.as_ref().map(|m| m.0));
         drawn.set(made.map(|m| m.1));
     });
 
-    // ── The pulse's place on the spectrogram ─────────────────────────────
-    let mark = Memo::new(move |_| {
-        let m = measured.get()?;
-        shot.with(|s| Some(s.as_ref()?.marked(&m)))
-    });
+    // ── The picture's place on the spectrogram ───────────────────────────
     Effect::new(move |_| state.viewmode.pip_pulse_mark().set(mark.get()));
     on_cleanup(move || state.viewmode.pip_pulse_mark().set(None));
 
@@ -616,21 +569,20 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             return None;
         }
         let khz = (d.hi_hz - py / d.plot.3 * (d.hi_hz - d.lo_hz)) / 1000.0;
-        Some(match d.typical_x {
-            Some(at) if px >= at => format!("Pointer: {khz:.1}\u{a0}kHz"),
-            _ => format!(
-                "Pointer: {}, {khz:.1}\u{a0}kHz",
-                ms_text(d.left_s + px / d.px_per_s)
-            ),
+        let from_start = d.left_s + px / d.px_per_s;
+        let on_pulse = from_start >= 0.0 && d.typical_x.is_none_or(|at| px < at);
+        let khz = format!("{khz:.1}\u{a0}kHz");
+        Some(if on_pulse {
+            format!("{khz}, {} from start", ms_text(from_start))
+        } else {
+            khz
         })
     };
-    let facts = move || measured.get().map(|m| facts_text(&m));
-    let typical_line = move || {
-        measured.get()?;
-        look.with(Look::typical_text)
-    };
-    let when =
-        Signal::derive(move || shot.with(|s| s.as_ref().map_or(String::new(), |s| s.when())));
+    let typical_line = move || look.with(Look::typical_text);
+    // In the title bar, where no text changes the picture's size.
+    let detail = Signal::derive(move || {
+        readout().unwrap_or_else(|| shot.with(|s| s.as_ref().map_or(String::new(), |s| s.when())))
+    });
     let empty = move || {
         (searched.get() && shot.with(Option::is_none)).then(|| {
             if sound_on.get() {
@@ -709,7 +661,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     .into_any();
 
     view! {
-        <PipFrame frame=frame detail=when tools=head_buttons>
+        <PipFrame frame=frame detail=detail tools=head_buttons>
             <div class="pip-picture" node_ref=body_ref>
                 <canvas
                     node_ref=canvas_ref
@@ -718,9 +670,8 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                 />
                 {move || empty().map(|t| view! { <div class="pip-empty">{t}</div> })}
             </div>
-            <div class="pip-text">
-                <div class="pip-facts">{move || readout().or_else(facts)}</div>
-                <Show when=move || typical_line().is_some()>
+            <Show when=move || typical_line().is_some()>
+                <div class="pip-text">
                     <div class="pip-typical">
                         <span class="pip-typical-name">
                             {move || typical_line().map(|t| t.0)}
@@ -728,8 +679,8 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                         </span>
                         {move || (!compact.get()).then(overlay_button)}
                     </div>
-                </Show>
-            </div>
+                </div>
+            </Show>
         </PipFrame>
     }
 }
@@ -748,9 +699,25 @@ pub(super) struct Search {
     columns: Option<(SoundKey, PulseColumns)>,
     /// The last search's moment and band, to skip searching again while
     /// paused.
-    last: Option<(SoundKey, f64, (f32, f32))>,
+    last: Option<(SoundKey, f64, PulseBand)>,
     searched_ms: f64,
     shown_ms: f64,
+    scale: Option<Chosen>,
+    /// The band now, and since when.
+    band: Option<(PulseBand, f64)>,
+}
+
+/// The scale of a recording or a live session, chosen from its pulses in
+/// `band`.
+struct Chosen {
+    key: SoundKey,
+    band: PulseBand,
+    steady: Steady,
+}
+
+/// The highest frequency there can be, Hz.
+fn top_hz(key: SoundKey) -> f64 {
+    f64::from(key.rate) / 2.0
 }
 
 impl Default for Search {
@@ -760,6 +727,8 @@ impl Default for Search {
             last: None,
             searched_ms: f64::NEG_INFINITY,
             shown_ms: f64::NEG_INFINITY,
+            scale: None,
+            band: None,
         }
     }
 }
@@ -780,6 +749,15 @@ impl Search {
         if now - self.searched_ms < wait || (going && now - self.shown_ms < SHOW_MS) {
             return Found::NotYet;
         }
+        let rate = focus.key.rate;
+        let band = untrack(|| band_of(state, bands, rate));
+        if let Some((old, scale)) = old
+            .as_ref()
+            .zip(self.rescaled(state, focus, band, now).await)
+        {
+            let again = Shot::read(state, focus, old.pulse, scale).await;
+            return again.map_or(Found::NotYet, Found::Pulse);
+        }
         if focus.why == Why::Rest {
             // The pulse shown stays while it is in view.
             let seen = visible_range(state)
@@ -792,8 +770,6 @@ impl Search {
                 return Found::NotYet;
             }
         }
-        let rate = focus.key.rate;
-        let band = with_margin(untrack(|| bands.for_pulses(state)).sought(rate), rate);
         if !going && self.last == Some((focus.key, focus.at_s, band)) {
             return Found::NotYet;
         }
@@ -828,45 +804,123 @@ impl Search {
             columns.add(start, &samples);
         }
         self.last = Some((focus.key, focus.at_s, band));
-        let pulses = columns.find(band);
-        let Some(mut pulse) = choose(&pulses, focus) else {
+        let pulses = columns.find((band.lo_hz, band.hi_hz));
+        let scale = self.scale.as_ref().filter(|c| c.key == focus.key);
+        // Live, the sound after the pulse has to come first.
+        let after = |p: &Pulse| {
+            let right = scale
+                .map(|c| c.steady.scale())
+                .map_or(0.0, |s| s.left_s(p.start_s, p.end_s) + s.span_s - p.end_s);
+            right.clamp(LIVE_AFTER_S, LIVE_AFTER_MOST_S)
+        };
+        let Some(mut pulse) = choose(&pulses, focus, after) else {
             return Found::Nothing;
         };
-        pulse.start_s = pulse.start_s.max(pulse.end_s - LONGEST_S);
-        let same = old.is_some_and(|o| {
-            (o.pulse.start_s - pulse.start_s).abs() < SAME_S
-                && (o.pulse.end_s - pulse.end_s).abs() < SAME_S
-        });
-        if same {
-            return Found::Nothing;
+        if let Some(old) = &old {
+            if old.grew(&pulse) && old.pulse.end_s > pulse.start_s {
+                pulse.start_s = old.pulse.start_s;
+            } else if old.is_again(&pulse) || (going && old.has(&pulse)) {
+                return Found::Nothing;
+            } else if going && pulse.start_s < old.pulse.start_s && old.pulse.start_s <= focus.at_s
+            {
+                // The newest pulse was not found this time.
+                return Found::Nothing;
+            }
         }
-        let room = room_s(&pulse);
-        let start = focus.sample(pulse.start_s - room);
-        let end = focus.sample(pulse.end_s + room);
-        let start = match focus.why {
-            Why::Live => start.max(crate::audio::mic_backend::live_ring_base()),
-            _ => start,
-        };
-        let Some(samples) = focus
-            .read(state, start, end.saturating_sub(start) as usize)
+        pulse.start_s = pulse.start_s.max(pulse.end_s - LONGEST_S);
+        let recording = focus.recording();
+        let Some(scale) = self
+            .scale_for(state, focus.key, recording.as_ref(), band, &pulse, &pulses)
             .await
         else {
             return Found::NotYet;
         };
+        let Some(shot) = Shot::read(state, focus, pulse, scale).await else {
+            return Found::NotYet;
+        };
         self.shown_ms = now;
-        Found::Pulse(Shot {
-            key: focus.key,
-            pulse,
-            view_offset_s: focus.view_offset_s,
-            from_s: start as f64 / f64::from(rate),
-            samples,
-        })
+        Found::Pulse(shot)
+    }
+
+    /// The locked pulse `part`.
+    async fn locked(&mut self, state: AppState, part: &Part) -> Option<Shot> {
+        let (start_s, end_s) = part.secs();
+        let key = part.sound.key;
+        let (lo, hi) = part.band.unwrap_or((0.0, top_hz(key)));
+        let pulse = Pulse {
+            start_s,
+            end_s,
+            lo_hz: lo as f32,
+            hi_hz: hi as f32,
+            // The picture is measured again: these are not used.
+            peak_hz: 0.0,
+            peak_db: 0.0,
+            unfinished: false,
+        };
+        let band = untrack(|| band_of(state, Bands::now(state), key.rate));
+        let scale = self
+            .scale_for(state, key, Some(&part.sound), band, &pulse, &[pulse])
+            .await?;
+        Shot::of(state, part, pulse, scale).await
+    }
+
+    /// The scale for `pulse`: that of the recording it is in, or else the one
+    /// that suits the pulses found with it, `near`.
+    async fn scale_for(
+        &mut self,
+        state: AppState,
+        key: SoundKey,
+        recording: Option<&Sound>,
+        band: PulseBand,
+        pulse: &Pulse,
+        near: &[Pulse],
+    ) -> Option<Scale> {
+        if self.scale.as_ref().is_none_or(|c| c.key != key) {
+            let mut seen = match recording {
+                Some(sound) => sample(state, sound, &band).await,
+                None => Vec::new(),
+            };
+            if seen.len() < FEW {
+                seen.extend_from_slice(near);
+            }
+            let steady = Steady::new(&seen, top_hz(key))?;
+            self.scale = Some(Chosen { key, band, steady });
+        }
+        Some(self.scale.as_mut()?.steady.next(pulse))
+    }
+
+    /// The recording's new scale after the band searched has changed: other
+    /// sounds are shown now. `None` when it is the same.
+    async fn rescaled(
+        &mut self,
+        state: AppState,
+        focus: &Focus,
+        band: PulseBand,
+        now: f64,
+    ) -> Option<Scale> {
+        if self.band.is_none_or(|(b, _)| b != band) {
+            self.band = Some((band, now));
+        }
+        let (_, since) = self.band?;
+        let chosen = self.scale.as_mut().filter(|c| c.key == focus.key)?;
+        // Not at each step of a drag that moves the band.
+        if chosen.band == band || now - since < BAND_SETTLE_MS {
+            return None;
+        }
+        chosen.band = band;
+        let seen = sample(state, &focus.recording()?, &band).await;
+        let steady = Steady::new(&seen, top_hz(focus.key))?;
+        let new = steady.scale();
+        let changed = new != chosen.steady.scale();
+        chosen.steady = steady;
+        changed.then_some(new)
     }
 }
 
 /// The pulse to show: the newest one the play position has reached, the
-/// newest one heard, or the one nearest to the pointer.
-fn choose(pulses: &[Pulse], focus: &Focus) -> Option<Pulse> {
+/// newest one heard with `after` seconds of sound after it, or the one nearest
+/// to the pointer.
+fn choose(pulses: &[Pulse], focus: &Focus, after: impl Fn(&Pulse) -> f64) -> Option<Pulse> {
     let t = focus.at_s;
     match focus.why {
         Why::Playing => pulses.iter().rev().find(|p| p.start_s <= t),
@@ -874,7 +928,7 @@ fn choose(pulses: &[Pulse], focus: &Focus) -> Option<Pulse> {
             if p.unfinished {
                 t - p.start_s > 0.15
             } else {
-                t - p.end_s >= LIVE_AFTER_S
+                t - p.end_s >= after(p)
             }
         }),
         Why::Pointer | Why::Rest => {
@@ -946,7 +1000,7 @@ fn draw_line_on_pulse(
 
 fn draw_khz_axis(
     ctx: &CanvasRenderingContext2d,
-    sc: Scales,
+    sc: Scale,
     (plot_w, plot_h): (f64, f64),
     y_of: impl Fn(f64) -> f64,
 ) {
@@ -1013,12 +1067,12 @@ fn ms_text(s: f64) -> String {
     }
 }
 
-/// Room between a pulse and its outline, px.
+/// Room between the outline and what it is round, px.
 pub(super) const MARK_PAD: f64 = 3.0;
 
-/// Where the outline of a pulse goes in a flat spectrogram `w` px wide that
+/// Where the outline of the box's picture goes in a flat spectrogram `w` px wide that
 /// shows the times `from` to `to` and the frequencies `lo` to `hi`: its left
-/// edge and width in px, and the pulse's top and bottom in percent of the
+/// edge and width in px, and the picture's top and bottom in percent of the
 /// height. `scale`: px of the picture for one px on screen. `None` when it is
 /// outside the picture.
 pub(super) fn mark_place(
@@ -1029,7 +1083,7 @@ pub(super) fn mark_place(
     scale: f64,
 ) -> Option<(f64, f64, f64, f64)> {
     let x = |t: f64| (t - from) / (to - from) * w;
-    // At least 8 px wide: zoomed out, a pulse is under a pixel.
+    // At least 8 px wide: zoomed out, the picture is under a pixel.
     let pad = MARK_PAD * scale;
     let (x0, x1) = (x(m.from_s) - pad, x(m.to_s) + pad);
     let grow = (8.0 * scale - (x1 - x0)).max(0.0) / 2.0;
@@ -1038,7 +1092,7 @@ pub(super) fn mark_place(
     (x1 > 0.0 && x0 < w).then(|| (x0, x1 - x0, y(m.hi_hz), y(m.lo_hz)))
 }
 
-/// An outline round the pulse the box shows, on the spectrogram. DOM
+/// An outline on the spectrogram round what the box shows enlarged. DOM
 /// elements, so a new pulse does not redraw the spectrogram.
 #[component]
 pub fn PulseMark() -> impl IntoView {
@@ -1102,46 +1156,6 @@ pub fn PulseMark() -> impl IntoView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn scales_stay_while_pulses_of_like_length_and_range_come() {
-        let a = Scales::fit(None, 0.012, (40_000.0, 80_000.0), 192_000.0);
-        assert_eq!(a.span_s, 0.02);
-        assert_eq!((a.lo_hz, a.hi_hz), (30_000.0, 90_000.0));
-        assert_eq!(
-            Scales::fit(Some(a), 0.008, (42_000.0, 70_000.0), 192_000.0),
-            a
-        );
-        // Too long, then too short, for the scale.
-        assert_eq!(
-            Scales::fit(Some(a), 0.03, (40_000.0, 80_000.0), 192_000.0).span_s,
-            0.05
-        );
-        assert_eq!(
-            Scales::fit(Some(a), 0.004, (40_000.0, 80_000.0), 192_000.0).span_s,
-            0.005
-        );
-        // Nothing above what the recording can have.
-        let c = Scales::fit(None, 0.012, (2_000.0, 20_000.0), 22_050.0);
-        assert_eq!(c.hi_hz, 22_050.0);
-        // Outside the frequencies shown.
-        assert!(Scales::fit(Some(a), 0.012, (20_000.0, 60_000.0), 192_000.0).lo_hz <= 20_000.0);
-    }
-
-    #[test]
-    fn a_steady_tone_gets_room_round_it() {
-        let s = Scales::fit(None, 0.05, (109_000.0, 110_000.0), 192_000.0);
-        assert!(s.hi_hz - s.lo_hz >= 20_000.0, "{s:?}");
-        let s = Scales::fit(None, 0.05, (500.0, 600.0), 192_000.0);
-        assert!(s.lo_hz >= 0.0 && s.hi_hz - s.lo_hz >= 2_000.0, "{s:?}");
-    }
-
-    #[test]
-    fn the_search_goes_a_tenth_past_the_band() {
-        let (lo, hi) = with_margin((78_000.0, 84_000.0), 384_000);
-        assert!((lo - 70_200.0).abs() < 1.0 && (hi - 92_400.0).abs() < 1.0);
-        assert_eq!(with_margin((300.0, 96_000.0), 192_000), (300.0, 96_000.0));
-    }
 
     #[test]
     fn lengths_have_units() {

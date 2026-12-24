@@ -240,8 +240,7 @@ impl Measure for FileTests {
         }
         let low_bits =
             lsb_autocorr::analyze_lsb_autocorr_with(samples, bits, is_float, pace).await?;
-        let pipistrelle = pipistrelle::detect(samples, sound.rate, bits, is_float);
-        pace.rest().await?;
+        let pipistrelle = pipistrelle::detect_with(samples, bits, is_float, pace).await?;
         let zero_padded = matches!(low_bits.verdict, LsbVerdict::ZeroPaddedNBit { .. });
         let audiomoth = audiomoth::detect(samples, sound.rate, bits, is_float, zero_padded);
         let mut float_steps = Vec::new();

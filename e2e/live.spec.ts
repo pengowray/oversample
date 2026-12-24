@@ -271,9 +271,15 @@ test("a diagram drag ends when live listening stops", async ({ page }) => {
   const box = (await knob.boundingBox())!;
   const x = box.x + box.width / 2;
   const y = box.y + box.height / 2;
+  // The page gets pointer moves once per frame, so on a busy computer the last
+  // ones come after `mouse.move` has returned.
+  await page.evaluate(() => {
+    window.addEventListener("pointermove", (e) => { (window as any).__pointerY = e.clientY; });
+  });
   await page.mouse.move(x, y);
   await page.mouse.down();
   for (let i = 1; i <= 6; i++) await page.mouse.move(x, y + 5 * i);
+  await expect.poll(() => page.evaluate(() => (window as any).__pointerY)).toBeCloseTo(y + 30, 0);
   await expect(division).not.toHaveValue("8");
   const during = await division.inputValue();
   // Stop listening with its key, then keep moving: the drag has ended.

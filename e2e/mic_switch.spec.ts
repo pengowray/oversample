@@ -64,8 +64,10 @@ const mainCanvas = (page: Page) => page.locator(".main-view .chart-stage > canva
 
 /** Drags a selection over the main view from `a` to `b` (parts of the sound
  * in view: the live sound, or the open file's) and makes it an annotation.
- * Gives the selection's times. */
-async function annotates(page: Page, a: number, b: number): Promise<Times> {
+ * `top` and `bottom` are parts of the view's height: a drag that starts on a
+ * handle of an earlier annotation resizes that one, so a second annotation at
+ * about the same time needs other heights. Gives the selection's times. */
+async function annotates(page: Page, a: number, b: number, top = 0.3, bottom = 0.6): Promise<Times> {
   const box = (await mainCanvas(page).boundingBox())!;
   const view = await liveSnap(page);
   const length = view.liveViewShown ? view.liveTotalTime : view.duration;
@@ -73,9 +75,9 @@ async function annotates(page: Page, a: number, b: number): Promise<Times> {
   const x = (part: number) => box.x + (box.width * part * (end - view.scrollOffset)) / view.visibleTime;
   await page.locator(".tool-combo-btn").click();
   await page.locator(".layer-panel button", { hasText: "Selection" }).click();
-  await page.mouse.move(x(a), box.y + box.height * 0.3);
+  await page.mouse.move(x(a), box.y + box.height * top);
   await page.mouse.down();
-  await page.mouse.move(x(b), box.y + box.height * 0.6, { steps: 5 });
+  await page.mouse.move(x(b), box.y + box.height * bottom, { steps: 5 });
   await page.mouse.up();
   const sel = (await liveSnap(page)).selection;
   expect(sel).not.toBeNull();
@@ -113,22 +115,24 @@ function sameTimes(got: number[][], want: number[][]) {
   });
 }
 
-/** Notes on every animation frame whether the live view is shown, and the
- * open file, until `stopsSampling`. */
+type Sample = { shown: boolean; file: string | null; playing: boolean };
+
+/** Notes on every animation frame whether the live view is shown, the open
+ * file and whether it plays, until `stopsSampling`. */
 const startsSampling = (page: Page) =>
   page.evaluate(() => {
     const w = window as any;
-    w.__samples = [] as { shown: boolean; file: string | null }[];
+    w.__samples = [] as Sample[];
     w.__sampling = true;
     const tick = () => {
       if (!w.__sampling) return;
       const s = w.__oversample_test();
-      w.__samples.push({ shown: s.liveViewShown, file: s.currentFile });
+      w.__samples.push({ shown: s.liveViewShown, file: s.currentFile, playing: s.isPlaying });
       requestAnimationFrame(tick);
     };
     requestAnimationFrame(tick);
   });
-const stopsSampling = (page: Page): Promise<{ shown: boolean; file: string | null }[]> =>
+const stopsSampling = (page: Page): Promise<Sample[]> =>
   page.evaluate(() => {
     const w = window as any;
     w.__sampling = false;
@@ -955,10 +959,19 @@ test.describe("a save that takes minutes, in the apps", () => {
   test("a \"To memory\" recording can be played before the app has fetched it", async ({ page }) => {
     await opensApp(page);
     await records(page, "To memory");
+    // The live view has sound, and so has the entry.
+    await expect.poll(async () => (await snap(page)).liveTotalTime).toBeGreaterThan(0);
     await stops(page);
     await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
+    // The entry can have as little as 0.1 s of sound, and playing that can end
+    // before the test reads `isPlaying`. So the page notes `isPlaying` on every
+    // frame.
+    await startsSampling(page);
     await page.keyboard.press("Space");
-    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__samples.some((s: { playing: boolean }) => s.playing)))
+      .toBe(true);
+    await stopsSampling(page);
     await expect(page.locator(".off-bubble.shown")).toHaveCount(0);
     await saveEnds(page);
     await expect(unsaved(page)).toHaveCount(1);
@@ -1104,7 +1117,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     expect(later.liveTotalTime).toBe(first.liveTotalTime);
     expect(later.scrollOffset).toBe(first.scrollOffset);
     expect(await litPart(page)).toBeCloseTo(lit, 3);
-    const saving = await annotates(page, 0.55, 0.65);
+    const saving = await annotates(page, 0.55, 0.65, 0.7, 0.85);
     await saveEnds(page);
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
     await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(false);

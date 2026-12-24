@@ -292,6 +292,17 @@ pub fn lod_ratio(lod: u8) -> f64 {
     BASELINE_HOP as f64 / LOD_CONFIGS[lod as usize].hop_size as f64
 }
 
+/// The first and the last tile of level `lod` over the baseline columns
+/// `start` to `end`, also where the file has no such tiles.
+pub fn tiles_over(lod: u8, start: f64, end: f64) -> (usize, usize) {
+    let ratio = lod_ratio(lod);
+    let cols = TILE_COLS as f64;
+    (
+        (start * ratio / cols).floor() as usize,
+        ((end * ratio - 0.001).max(0.0) / cols).floor() as usize,
+    )
+}
+
 /// Tile count at a given LOD for a file with `total_samples` audio samples:
 /// enough for every display column, one per hop up to the last sample
 /// (`fft::display_column_count`), whatever the FFT size.
@@ -563,6 +574,12 @@ pub fn get_tile(file_idx: usize, lod: u8, tile_idx: usize) -> Option<()> {
     magnitude_ctx().get(file_idx, lod, tile_idx)
 }
 
+/// True when the magnitude tile is in the cache and is the full one, not only
+/// a quick picture of it ([`schedule_quick_tile`]).
+pub fn has_full_tile(file_idx: usize, lod: u8, tile_idx: usize) -> bool {
+    CACHE.with(|c| c.borrow().has_full(&TileKey::new(file_idx, lod, tile_idx)))
+}
+
 pub fn borrow_tile<R>(
     file_idx: usize,
     lod: u8,
@@ -780,6 +797,20 @@ pub fn magnitude_tile_active(file_idx: usize, lod: u8, tile_idx: usize) -> bool 
 
 pub fn flow_tile_active(file_idx: usize, lod: u8, tile_idx: usize) -> bool {
     flow_ctx().tile_active(file_idx, lod, tile_idx)
+}
+
+/// How many full tiles are asked for that have a quick picture now.
+pub fn full_tiles_in_flight() -> usize {
+    let now = js_sys::Date::now();
+    CACHE.with(|c| {
+        let c = c.borrow();
+        IN_FLIGHT.with(|s| {
+            s.borrow()
+                .iter()
+                .filter(|(key, &since)| now - since < IN_FLIGHT_TIMEOUT_MS && c.contains_key(key))
+                .count()
+        })
+    })
 }
 
 fn magnitude_request_still_active(key: &TileKey) -> bool {
@@ -1003,21 +1034,52 @@ fn hand_two_size_tile_to_lod_path(state: AppState, file_idx: usize, tile_idx: us
     true
 }
 
+/// True when tiles of level `lod` are drawn as a quick picture first
+/// ([`schedule_quick_tile`]). A "Dual FFT" tile coarser than the baseline
+/// joins 4 or 16 columns into each of its own, and takes about 10 times as
+/// long as the same tile with a plain FFT.
+pub fn has_quick_tiles(state: AppState, lod: u8) -> bool {
+    lod < LOD_BASELINE && state.spect.fft_mode().get_untracked().is_two_size()
+}
+
+/// Asks for a quick picture of a "Dual FFT" tile, unless the tile has a
+/// picture: the same columns from the long FFT alone. Only at the levels of
+/// [`has_quick_tiles`].
+pub fn schedule_quick_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
+    schedule_tile_from_samples(state, TileKey::new(file_idx, lod, tile_idx), true);
+}
+
 /// Schedule a tile at any LOD level. Computes STFT from audio samples.
 /// Uses the user's chosen FFT mode (from `state.spect.fft_mode()`).
 /// An FFT no longer than the hop the columns are computed at takes several
 /// windows per column, joined (`fft::ColumnFrames`), so the whole column is
-/// looked at.
+/// looked at. Replaces a quick picture of the tile.
 pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
+    schedule_tile_from_samples(state, TileKey::new(file_idx, lod, tile_idx), false);
+}
+
+/// Asks for the next picture that tile `key` lacks: a quick one first at the
+/// levels of [`has_quick_tiles`], then the full one.
+fn schedule_next_picture(state: AppState, key: TileKey) {
+    let quick =
+        has_quick_tiles(state, key.lod) && !CACHE.with(|c| c.borrow().contains_key(&key));
+    schedule_tile_from_samples(state, key, quick);
+}
+
+fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
     use crate::dsp::two_size::short_size_for_hop;
     use oversample_core::dsp::column_pool::PoolAcc;
 
-    let key = TileKey {
+    let TileKey {
         file_idx,
         lod,
         tile_idx,
-    };
-    if CACHE.with(|c| c.borrow().contains_key(&key)) {
+    } = key;
+    let made = CACHE.with(|c| {
+        let c = c.borrow();
+        c.has_full(&key) || (quick && c.contains_key(&key))
+    });
+    if made {
         return;
     }
     if IN_FLIGHT.with(|s| has_active_in_flight(&mut s.borrow_mut(), &key)) {
@@ -1048,7 +1110,9 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
     let config_hop = LOD_CONFIGS[lod as usize].hop_size;
     let fft_mode = state.spect.fft_mode().get_untracked();
     let actual_fft = fft_mode.fft_for_lod(lod);
-    let two_size = fft_mode.is_two_size();
+    // The quick picture has the rows of the "Dual FFT" tile, which are those
+    // of its long FFT.
+    let two_size = fft_mode.is_two_size() && !quick;
     // Tiles are made again when the switch changes (`tile_scheduler`).
     let smear_shown = state.spect.smear().get_untracked();
     let with_smear = two_size && smear_shown == crate::state::SmearShown::Rose;
@@ -1229,7 +1293,7 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             return;
         };
         // One tile is computed at a time, in slices (`tile_work`).
-        let mut turn = tile_work::take_turn(key).await;
+        let mut turn = tile_work::take_turn(key, quick).await;
         if !tile_still_wanted(&key, gen) {
             return;
         }
@@ -1373,7 +1437,14 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
             return;
         }
 
-        CACHE.with(|c| c.borrow_mut().insert(file_idx, lod, tile_idx, rendered));
+        CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            if quick {
+                c.insert_quick(key, rendered);
+            } else {
+                c.insert(file_idx, lod, tile_idx, rendered);
+            }
+        });
         notify_tile_ready(state, &key);
     });
 }
@@ -1443,7 +1514,7 @@ pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_id
         }
 
         // One tile is made at a time, in slices (`tile_work`).
-        let mut turn = tile_work::take_turn(key).await;
+        let mut turn = tile_work::take_turn(key, false).await;
         let columns = file.spectrogram.columns.clone();
         let rendered = build_tile_sliced(
             &mut turn,
@@ -1692,7 +1763,7 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
             spectral_store::with_columns(file_idx, col_start, col_end, |cols, _| cols.len());
         let rendered = match width {
             Some(width) => {
-                let mut turn = tile_work::take_turn(key).await;
+                let mut turn = tile_work::take_turn(key, false).await;
                 let mut next = col_start;
                 let mut missing = false;
                 let step = |_: &mut Vec<u8>| {
@@ -1853,7 +1924,7 @@ pub fn schedule_prefetch_tiles(
         // Magnitude tiles (base layer / fallback), leaving room in the task
         // limit for the tiles in view (see `PRELOAD_MAX_IN_FLIGHT`).
         if magnitude_in_flight() < PRELOAD_MAX_IN_FLIGHT {
-            schedule_tile_lod(state, file_idx, lod, t);
+            schedule_next_picture(state, TileKey::new(file_idx, lod, t));
         }
 
         if let Some(algo) = flow_algo {
@@ -1990,7 +2061,7 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
         display_dc::subtract_dc(&mut raw, dc);
         let samples = plan.extract(&plan.assemble(&raw));
         // One tile is computed at a time, in slices (`tile_work`).
-        let mut turn = tile_work::take_turn(key).await;
+        let mut turn = tile_work::take_turn(key, false).await;
         let it = frames.columns_iter(&samples, audio.sample_rate, 0, TILE_COLS);
         let width = it.remaining();
         let mut cols = Vec::with_capacity(width);
@@ -2766,12 +2837,25 @@ struct BgPreloadState {
     /// Farthest tile from `center_tile` to make.
     max_distance: usize,
     next_distance: usize,
+    /// True while only quick pictures are made ([`has_quick_tiles`]). The
+    /// full tiles are made after all of those.
+    quick_pass: bool,
     generation: u32,
     batch_timer: Option<i32>,
 }
 
 thread_local! {
     static BG_PRELOAD: RefCell<Option<BgPreloadState>> = const { RefCell::new(None) };
+}
+
+thread_local! {
+    static PRELOAD_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// For tests of the tiles that the view itself asks for: no background
+/// preload starts after this call.
+pub(crate) fn turn_preload_off() {
+    PRELOAD_OFF.with(|p| p.set(true));
 }
 
 /// Start (or restart) background preloading of tiles at the given LOD,
@@ -2788,6 +2872,9 @@ pub fn start_background_preload(
     view_tiles: f64,
     generation: u32,
 ) {
+    if PRELOAD_OFF.with(|p| p.get()) {
+        return;
+    }
     let fft_size = state.spect.fft_mode().get_untracked().fft_for_lod(lod);
     let max_distance = preload_max_distance(fft_size, view_tiles);
     // Cancel any existing preload
@@ -2805,6 +2892,7 @@ pub fn start_background_preload(
             max_tiles,
             max_distance,
             next_distance: 0,
+            quick_pass: has_quick_tiles(state, lod),
             generation,
             batch_timer: None,
         });
@@ -2888,6 +2976,11 @@ fn run_preload_batch(state: AppState, generation: u32) {
         // skipped while the task limit is reached.
         while room > 0 && !at_spawn_limit() {
             if s.next_distance > s.max_tiles.min(s.max_distance) {
+                if s.quick_pass {
+                    s.quick_pass = false;
+                    s.next_distance = 0;
+                    break;
+                }
                 if tiles_to_schedule.is_empty() {
                     return None; // all distances covered
                 }
@@ -2918,10 +3011,22 @@ fn run_preload_batch(state: AppState, generation: u32) {
                     lod: s.lod,
                     tile_idx: t,
                 };
-                if CACHE.with(|c| c.borrow().contains_key(&key))
-                    || magnitude_request_still_active(&key)
-                    || tiles_to_schedule.contains(&key)
-                {
+                let made = CACHE.with(|c| {
+                    let c = c.borrow();
+                    c.has_full(&key) || (s.quick_pass && c.contains_key(&key))
+                });
+                if made || tiles_to_schedule.contains(&key) {
+                    continue;
+                }
+                if magnitude_request_still_active(&key) {
+                    // The request may be for the quick picture. The full pass
+                    // waits here until that is done.
+                    if !s.quick_pass
+                        && has_quick_tiles(state, s.lod)
+                        && !CACHE.with(|c| c.borrow().contains_key(&key))
+                    {
+                        done = false;
+                    }
                     continue;
                 }
                 if room == 0 {
@@ -2942,7 +3047,9 @@ fn run_preload_batch(state: AppState, generation: u32) {
 
     if let Some(tiles) = batch {
         for &k in &tiles {
-            schedule_tile_lod(state, k.file_idx, k.lod, k.tile_idx);
+            // In the full pass too, a tile may have no picture: a changed
+            // setting clears the cache, and the preload goes on.
+            schedule_next_picture(state, k);
         }
         // Schedule next batch
         schedule_preload_batch(state, generation);

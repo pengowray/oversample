@@ -946,6 +946,7 @@ pub fn Spectrogram() -> impl IntoView {
                 // Priority: timeline | flow tiles | normal tiles > pre_rendered > preview > black
                 if let Some(tl) = timeline.as_ref() {
                     // ── Timeline mode: render each visible segment ──
+                    crate::canvas::tile_work::forget_view();
                     crate::components::spectrogram_timeline::draw_timeline(
                         &base_ctx,
                         &ctx,
@@ -1140,7 +1141,7 @@ pub fn Spectrogram() -> impl IntoView {
                             is_playing,
                             // The line is left off with XForm or decimation.
                             line_on && !xform_on && decim_effective == 0,
-                            true,
+                            crate::canvas::tile_scheduler::TilesFor::MainView,
                             &disposed,
                         );
                     }
