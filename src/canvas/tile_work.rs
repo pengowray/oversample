@@ -30,6 +30,13 @@
 //!   which cover more time for the same work.
 //! - When baseline tiles have been missing for as long too, slices are
 //!   [`SLICE_BEHIND_MS`] long. This lowers the frame rate.
+//!
+//! At the levels coarser than the baseline a "Dual FFT" tile takes 0.15 s to
+//! 0.6 s even on a fast computer. Those views get quick pictures of their
+//! tiles first (`tile_cache::has_quick_tiles`). A full tile that is being
+//! computed lets the quick ones go before it ([`Turn::pause`]). When quick ones
+//! have been missing for [`BEHIND_AFTER_MS`], slices are [`SLICE_BEHIND_MS`]
+//! long, as for baseline tiles above.
 
 use crate::canvas::tile_cache::{lod_ratio, TileKey, LOD_BASELINE, TILE_COLS};
 use futures_channel::oneshot;
@@ -87,13 +94,14 @@ struct ViewFocus {
 struct Lacking {
     /// A tile of the view's own level.
     own: Option<f64>,
-    /// A tile of the view's own level, and a baseline tile too.
+    /// A tile of the view's own level, and a baseline tile too. At the levels
+    /// that have quick tiles, a tile that has no picture yet.
     picture: Option<f64>,
 }
 
 impl Lacking {
     /// This record after a draw at `now` that lacks a tile of the view's own
-    /// level (`own`), or also a baseline tile (`picture`).
+    /// level (`own`) or a picture to draw meanwhile (`picture`).
     fn updated(self, own: bool, picture: bool, now: f64) -> Self {
         Self {
             own: own.then(|| self.own.unwrap_or(now)),
@@ -108,8 +116,20 @@ fn late(since: Option<f64>, now: f64) -> bool {
     since.is_some_and(|t| now - t >= BEHIND_AFTER_MS)
 }
 
+/// What a tile task computes, for choosing which one goes next.
+#[derive(Clone, Copy, PartialEq)]
+enum Work {
+    /// A quick picture of the tile.
+    Quick,
+    /// The full tile.
+    Full,
+    /// The rest of a full tile that let quick ones go first.
+    RestOfFull,
+}
+
 struct Waiter {
     key: TileKey,
+    work: Work,
     wake: oneshot::Sender<()>,
 }
 
@@ -243,9 +263,9 @@ pub(crate) fn tile_in_view(key: &TileKey) -> bool {
 }
 
 /// Records whether the main view lacks a tile of its own level (`own`), and
-/// whether it lacks a baseline tile as well (`picture`). The view here
-/// includes the next tile to come into view. Called when the main view is
-/// drawn, after [`note_view`].
+/// whether it lacks a baseline tile as well, or a quick one at the levels that
+/// have those (`picture`). The view here includes the next tile to come into
+/// view. Called when the main view is drawn, after [`note_view`].
 pub(crate) fn note_lacking(own: bool, picture: bool) {
     let now = now_ms();
     LACKING.with(|l| l.set(l.get().updated(own, picture, now)));
@@ -258,9 +278,17 @@ pub(crate) fn behind() -> bool {
     scroll_direction().is_some() && late(LACKING.with(|l| l.get()).own, now_ms())
 }
 
-/// [`behind`], and baseline tiles have been missing for as long.
+/// True when the main view scrolls and has lacked the tiles that are made
+/// first, baseline or quick ones, for [`BEHIND_AFTER_MS`].
 fn picture_behind() -> bool {
     scroll_direction().is_some() && late(LACKING.with(|l| l.get()).picture, now_ms())
+}
+
+/// Called when a timeline is drawn, whose clips [`note_view`] does not
+/// describe. Their tiles are then not compared with the file that was shown
+/// before the timeline.
+pub(crate) fn forget_view() {
+    FOCUS.with(|f| f.set(None));
 }
 
 /// The time range of tile `key` in baseline columns.
@@ -298,14 +326,44 @@ fn moving() -> bool {
 
 /// Lower goes first. `active` is false for a request that has been
 /// cancelled; its task only has to exit, so it goes first.
-fn priority(key: &TileKey, active: bool) -> f64 {
+fn priority(key: &TileKey, work: Work, active: bool) -> f64 {
     if !active {
         return f64::NEG_INFINITY;
     }
-    match FOCUS.with(|f| f.get()) {
-        Some(f) => rank(key, &f, scroll_direction().filter(|_| behind())),
-        None => 0.0,
+    let view = FOCUS.with(|f| f.get());
+    let rank = |behind| view.map_or(0.0, |f| rank(key, &f, behind));
+    match work {
+        Work::Quick if goes_first(key) => QUICK_RANK + rank(None),
+        // A tile keeps its turn until it is done, but for quick ones.
+        Work::RestOfFull => REST_RANK,
+        _ => rank(scroll_direction().filter(|_| self::behind())),
     }
+}
+
+/// Added to the [`rank`] of a quick picture that [`goes_first`]. The sum is
+/// below [`REST_RANK`].
+const QUICK_RANK: f64 = -1e13;
+/// [`priority`] of the rest of a full tile. Below every value of [`rank`].
+const REST_RANK: f64 = -2e12;
+
+/// True when a quick picture of tile `key` goes before all full tiles: the
+/// tile is in the view and of its level, or is the next one to come into it.
+/// True for every tile of a timeline ([`forget_view`]).
+fn goes_first(key: &TileKey) -> bool {
+    FOCUS.with(|f| f.get()).is_none_or(|f| {
+        f.file_idx == key.file_idx && f.lod == key.lod && is_near(key, &f, scroll_direction(), 1)
+    })
+}
+
+/// True when a quick picture that [`goes_first`] waits for its turn.
+fn quick_tile_waits() -> bool {
+    WAITERS.with(|w| {
+        w.borrow().iter().any(|x| {
+            x.work == Work::Quick
+                && goes_first(&x.key)
+                && crate::canvas::tile_cache::magnitude_request_active(&x.key)
+        })
+    })
 }
 
 /// [`priority`] of an active request for a view at `f`. `behind` is the
@@ -350,26 +408,35 @@ fn rank(key: &TileKey, f: &ViewFocus, behind: Option<i8>) -> f64 {
 /// The right to compute one tile's columns. Dropping it passes the turn to
 /// the next waiting tile.
 pub(crate) struct Turn {
-    _private: (),
+    key: TileKey,
+    quick: bool,
 }
 
 /// Waits until no other tile is being computed and this one is next, then
-/// returns its turn.
-pub(crate) async fn take_turn(key: TileKey) -> Turn {
-    if !BUSY.with(|b| b.replace(true)) {
-        return Turn { _private: () };
+/// returns its turn. `quick` is true for a quick picture of the tile.
+pub(crate) async fn take_turn(key: TileKey, quick: bool) -> Turn {
+    if BUSY.with(|b| b.replace(true)) {
+        wait_for_turn(key, if quick { Work::Quick } else { Work::Full }).await;
     }
-    let (tx, rx) = oneshot::channel();
-    WAITERS.with(|w| w.borrow_mut().push(Waiter { key, wake: tx }));
-    // The releasing task leaves `BUSY` set and hands the turn over. If the
-    // sender is dropped instead (it never is), the turn is taken anyway.
-    let _ = rx.await;
-    BUSY.with(|b| b.set(true));
-    Turn { _private: () }
+    Turn { key, quick }
 }
 
-impl Drop for Turn {
-    fn drop(&mut self) {
+/// Resolves when a task that has the turn passes it to this one.
+fn wait_for_turn(key: TileKey, work: Work) -> impl std::future::Future<Output = ()> {
+    let (wake, woken) = oneshot::channel();
+    WAITERS.with(|w| w.borrow_mut().push(Waiter { key, work, wake }));
+    async move {
+        // The task that passes the turn on leaves `BUSY` set. If the sender is
+        // dropped instead (it never is), the turn is taken anyway.
+        let _ = woken.await;
+        BUSY.with(|b| b.set(true));
+    }
+}
+
+/// Gives the turn to the waiting task that goes next. A task that has gone
+/// is passed over.
+fn pass_turn_on() {
+    loop {
         let next = WAITERS.with(|w| {
             let mut w = w.borrow_mut();
             w.retain(|x| !x.wake.is_canceled());
@@ -378,22 +445,30 @@ impl Drop for Turn {
                 .enumerate()
                 .map(|(i, x)| {
                     let active = crate::canvas::tile_cache::magnitude_request_active(&x.key);
-                    (i, priority(&x.key, active))
+                    (i, priority(&x.key, x.work, active))
                 })
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i);
             best.map(|i| w.swap_remove(i))
         });
         match next {
+            // BUSY stays set: the turn goes straight to the waiter.
             Some(waiter) => {
-                // BUSY stays set: the turn goes straight to the waiter. A
-                // waiter that has gone passes it on.
-                if waiter.wake.send(()).is_err() {
-                    drop(Turn { _private: () });
+                if waiter.wake.send(()).is_ok() {
+                    return;
                 }
             }
-            None => BUSY.with(|b| b.set(false)),
+            None => {
+                BUSY.with(|b| b.set(false));
+                return;
+            }
         }
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        pass_turn_on();
     }
 }
 
@@ -401,7 +476,14 @@ impl Turn {
     /// Called between columns. Returns at once while the current slice of
     /// tile work lasts; otherwise yields (after the next frame is drawn while
     /// the view is moving, else to the event loop) and starts a new slice.
+    /// The task of a full tile also waits here while quick pictures of tiles
+    /// in view are computed.
     pub(crate) async fn pause(&mut self) {
+        if !self.quick && quick_tile_waits() {
+            let rest = wait_for_turn(self.key, Work::RestOfFull);
+            pass_turn_on();
+            rest.await;
+        }
         let now = now_ms();
         if now < SLICE_END_MS.with(|s| s.get()) {
             return;
@@ -638,6 +720,18 @@ mod tests {
         // A view that keeps up gets the tiles of its own level first.
         let got = order(&tiles, &view(3), None);
         assert_eq!([got[0].0, got[1].0], [3, 3]);
+    }
+
+    #[test]
+    fn quick_tiles_and_the_rest_of_a_tile_go_before_all_others() {
+        let l = LOD_BASELINE;
+        // The lowest rank: a baseline tile of a zoomed-in view that is behind.
+        let first = rank(&key(l, 13), &view(3), Some(1));
+        assert!(first < rank(&key(l, 13), &view(l), Some(1)));
+        assert!(REST_RANK < first);
+        // The highest rank: a tile of another file.
+        let other_file = TileKey::new(1, l, 0);
+        assert!(QUICK_RANK + rank(&other_file, &view(l), None) < REST_RANK);
     }
 
     #[test]
