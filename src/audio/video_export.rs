@@ -1473,7 +1473,7 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
     let tile_count = tile_cache::tile_count_for_samples(total_samples, lod);
     let first = first.saturating_sub(beside);
     let last = (last + beside).min(tile_count.saturating_sub(1));
-    let ready = || (first..=last).all(|t| tile_cache::get_tile(r.file_idx, lod, t).is_some());
+    let ready = || (first..=last).all(|t| tile_cache::has_full_tile(r.file_idx, lod, t));
     let never_disposed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let started = js_sys::Date::now();
     while !ready() && js_sys::Date::now() - started < 20_000.0 {
@@ -1487,12 +1487,12 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
             r.time_res,
             false,
             false,
-            false,
+            crate::canvas::tile_scheduler::TilesFor::Export,
             &never_disposed,
         );
         if beside > 0 {
             for t in first..=last {
-                if tile_cache::get_tile(r.file_idx, lod, t).is_none() {
+                if !tile_cache::has_full_tile(r.file_idx, lod, t) {
                     tile_cache::schedule_tile_lod(*state, r.file_idx, lod, t);
                 }
             }

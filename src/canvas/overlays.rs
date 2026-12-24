@@ -2820,7 +2820,9 @@ pub fn draw_tile_debug_overlay(
         };
         let (displayed_lod, displayed_tile, lod_label, color) =
             if has_tile(file_idx, ideal_lod, tile_idx) {
-                let label = format!("L{ideal_lod}");
+                let quick = matches!(kind, DebugTileKind::Magnitude { .. })
+                    && !tile_cache::has_full_tile(file_idx, ideal_lod, tile_idx);
+                let label = format!("L{ideal_lod}{}", if quick { "q" } else { "" });
                 let c = match ideal_lod {
                     5 => "#f6f",
                     4 => "#0ff",

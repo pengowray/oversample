@@ -1,19 +1,33 @@
-import { test, expect, type Page } from "@playwright/test";
+import os from "os";
+import { test, expect, type CDPSession, type Page } from "@playwright/test";
 
 /**
  * The spectrogram during playback on a slow device (src/canvas/tile_work.rs,
  * `behind`). Chrome's CPU throttling stands in for the slow device.
  *
- * The limits below fit the computer they were written on (Ryzen 5 3600).
- * There, before v0.5.592, 0 to 17% of the view had a tile in the second half
- * of such a run, because most tiles were done only after they had left the
- * view. On a computer twice as fast these tests could pass without the fix.
+ * The limits below fit a Ryzen 5 3600 with nothing else running, so
+ * `throttleTo` slows the browser less on a slower or busy computer, and more
+ * on a faster one. Before v0.5.592, 0 to 17% of the view had a tile in the
+ * second half of such a run, because most tiles were done only after they had
+ * left the view.
+ *
+ * Zoomed out, each tile in view first gets a quick picture
+ * (`schedule_quick_tile`), and the full tile replaces it later.
+ *
+ * The tests are skipped while the computer has more than 2 running programs
+ * for each processor thread: the page then draws 3 to 9 frames a second also
+ * without throttling (2026-12-24), so no slowdown can be set.
  */
+
+test.beforeEach(() => {
+  const load = os.loadavg()[0];
+  test.skip(load > 2 * os.cpus().length, `The computer is too busy (load ${load.toFixed(0)}, ${os.cpus().length} threads)`);
+});
 
 const RATE = 192_000;
 
 /** Null until a file is open. */
-type ViewTiles = { lod: number; points: (number | null)[] } | null;
+type ViewTiles = { lod: number; points: (number | null)[]; full: number } | null;
 
 function noiseWav(seconds: number): Buffer {
   const n = RATE * seconds;
@@ -46,16 +60,39 @@ const viewTiles = (page: Page) =>
 /** The share of the view that has a tile of any level, from 0 to 1. */
 const covered = (v: ViewTiles) => (v ? v.points.filter((p) => p !== null).length / v.points.length : 0);
 
+/** The time that one round of the work in `throttleTo` takes on the computer
+ * that the limits are for (ms). */
+const REFERENCE_ROUND_MS = 20;
+
+/** Makes the page's processor `slowdown` times slower than the computer that
+ * the limits are for, as it is now. */
+async function throttleTo(page: Page, cdp: CDPSession, slowdown: number) {
+  const roundMs = await page.evaluate(() => {
+    const a = new Float32Array(1 << 14);
+    const rounds = 50;
+    const start = performance.now();
+    for (let k = 0; k < rounds * 40; k++) {
+      for (let i = 0; i < a.length; i++) a[i] = a[i] * 0.5 + Math.sin(i * 0.01 + k);
+    }
+    return (performance.now() - start) / rounds;
+  });
+  const rate = Math.max(1, (slowdown * REFERENCE_ROUND_MS) / roundMs);
+  test.info().annotations.push({ type: "throttling", description: `${roundMs.toFixed(1)} ms a round, rate ${rate.toFixed(1)}` });
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate });
+}
+
 type Snapshot = { currentFile: string | null; scrollOffset: number };
 const snapshot = (page: Page) =>
   page.evaluate(() => (window as unknown as { __oversample_test: () => Snapshot }).__oversample_test());
 
-type Run = { slowdown: number; zoomSteps: number; fftMode?: string };
+/** `zoomSteps` is negative to zoom out. Without `preload`, only the view asks
+ * for tiles. */
+type Run = { slowdown: number; zoomSteps: number; fftMode?: string; preload?: boolean };
 
 /** Opens a file with the processor `slowdown` times slower, plays it for 12 s
  * and returns the level of the view's tiles and the mean share of the view
  * that had a tile of any level in the last 6 s. */
-async function playSlowly(page: Page, { slowdown, zoomSteps, fftMode }: Run): Promise<{ lod: number; share: number }> {
+async function playSlowly(page: Page, { slowdown, zoomSteps, fftMode, preload = true }: Run): Promise<{ lod: number; share: number }> {
   if (fftMode) {
     await page.addInitScript((m) => localStorage.setItem("oversample_fft_mode", m), fftMode);
   }
@@ -63,14 +100,17 @@ async function playSlowly(page: Page, { slowdown, zoomSteps, fftMode }: Run): Pr
   await page.goto("/");
   const input = page.locator('input[type="file"][accept*=".wav"]').first();
   await input.waitFor({ state: "attached" });
-  await cdp.send("Emulation.setCPUThrottlingRate", { rate: slowdown });
+  if (!preload) {
+    await page.evaluate(() => (window as unknown as { __oversample_preload_off: () => void }).__oversample_preload_off());
+  }
+  await throttleTo(page, cdp, slowdown);
   await input.setInputFiles({ name: "noise.wav", mimeType: "audio/wav", buffer: noiseWav(40) });
   await expect.poll(async () => (await snapshot(page)).currentFile, { timeout: 60_000 }).toBe("noise.wav");
-  if (zoomSteps > 0) {
+  if (zoomSteps !== 0) {
     const half = (await page.locator(".main-view .zoom-half-time button").boundingBox())!;
     await page.mouse.move(half.x + half.width / 2, half.y + half.height / 2);
-    for (let i = 0; i < zoomSteps; i++) {
-      await page.mouse.wheel(0, -100);
+    for (let i = 0; i < Math.abs(zoomSteps); i++) {
+      await page.mouse.wheel(0, zoomSteps > 0 ? -100 : 100);
       await page.waitForTimeout(80);
     }
   }
@@ -108,5 +148,20 @@ for (const { fftMode, slowdown } of [
     // The view's own tiles are finer than the baseline's (level 2).
     expect(lod).toBeGreaterThan(2);
     expect(share).toBeGreaterThan(0.6);
+  });
+}
+
+for (const slowdown of [2, 4]) {
+  test(`zoomed out, a device ${slowdown} times slower draws quick tiles while it plays, and full ones after`, async ({
+    page,
+  }) => {
+    test.setTimeout(180_000);
+    const { lod, share } = await playSlowly(page, { slowdown, zoomSteps: -14, preload: false });
+    // Each tile has 4 times the sound of a baseline tile.
+    expect(lod).toBe(1);
+    // About 0.1 on a device 4 times slower before the quick tiles.
+    expect(share).toBeGreaterThan(0.6);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await viewTiles(page))?.full, { timeout: 30_000 }).toBe(40);
   });
 }

@@ -1192,7 +1192,9 @@ pub fn blit_tiles_viewport(
         };
 
         let average = rows_to_average(coords.src_h / coords.dst_h);
-        let fingerprint = fingerprint ^ (average as u64).wrapping_mul(0x9e3779b97f4a7c15);
+        // The full tile is drawn again when it replaces a quick one.
+        let fingerprint = fingerprint
+            ^ (average as u64 * 2 + tile.quick as u64).wrapping_mul(0x9e3779b97f4a7c15);
         let cache_key = TileKey {
             file_idx: tile.file_idx,
             lod: tile_lod,
