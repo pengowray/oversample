@@ -380,7 +380,7 @@ test.describe("scenes", () => {
     await other.context().close();
   });
 
-  // Up to v0.5.595 "Pitch and formants" was on for everybody and showed nothing
+  // Up to v0.5.599 "Pitch and formants" was on for everybody and showed nothing
   // before the Voice tab was opened, and a scene did not say it.
   test("a scene that says nothing of the pitch strip does not turn it on", async ({ page }) => {
     test.setTimeout(120_000);

@@ -186,7 +186,7 @@ pub fn controls_of(changed: &[&'static Field]) -> (Vec<Control>, usize) {
 }
 
 /// "Pitch and formants". A scene always states it, also when it is on, which is
-/// the format's default. Up to v0.5.595 it was on for everybody and showed
+/// the format's default. Up to v0.5.599 it was on for everybody and showed
 /// nothing before the Voice tab was opened, so a scene without this key says
 /// nothing about it (`apply::settings_of`).
 pub const VOICE_OVERLAY: &str = "show.overlays.voice";

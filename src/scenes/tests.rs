@@ -101,7 +101,7 @@ fn a_scene_with_nothing_in_it_is_the_defaults() {
     assert_eq!(text(&hear), "{}\n");
 }
 
-/// A scene without it is from before v0.5.596, and opens with the user's own.
+/// A scene without it is from before v0.5.600, and opens with the user's own.
 #[test]
 fn a_scene_always_says_whether_pitch_and_formants_show() {
     for on in [true, false] {
