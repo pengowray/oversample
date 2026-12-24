@@ -228,7 +228,7 @@ test("a row's double-click and button set the band, and the button takes it back
   await range(page, "Auto").click();
   await expect(row(page, "6.0")).toHaveCount(0);
   await expect(row(page, "45.0")).toHaveClass(/\bchosen\b/);
-  await high.click();
+  await pressesAgain(page, high);
   await expect.poll(() => hearing(page)).toEqual(own);
 });
 
