@@ -32,8 +32,9 @@ tab's code under its 7 subjects, and `compare.py` compares them for each 1/3 s
 All but the level need a pitch, which 15% to 23% of the moments have. Measured
 from the 32 ms spectrum that the drawing has, for every moment and without a
 subject, brightness agrees with the Voice tab's at 0.61 to 0.93, and clean or
-noisy at 0.41 to 0.60. The particles use clean or noisy (`roundness`) and the
-beat in the loudness (`beat`).
+noisy at 0.41 to 0.60. The particles use clean or noisy (`cleanAt` in
+`js/line-sound.js`; up to v0.5.604 `roundness`, which these figures are of) and
+the beat in the loudness (`beat`).
 
 `new.py`: how much of a measure can be told from what the drawing showed
 before the particles (held out by recording, 7,252 moments). Least: regular

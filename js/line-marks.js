@@ -1,9 +1,9 @@
 // The marks of the Line drawing box: one shape for each of the uncommon kinds
 // of sound that research/latent-decode/more.py found in BirdNET+ V3.0's latent
-// space. js/line-drawing.js draws the two that stand out most at a moment on
+// space. js/line-parts.js draws the two that stand out most at a moment on
 // top of the region's line, so any two can come together on any line.
 //
-// Each shape is a function of `detail` (js/line-drawing.js), so where its parts
+// Each shape is a function of `detail` (js/line-sound.js), so where its parts
 // are, how many and how large comes from the sound itself. It draws with a pen
 // in the line's own coordinates: `u` is the place along the line, 0 to 1 (a
 // third of a second in Rings and Scope, frequency in Traces), and `h` the

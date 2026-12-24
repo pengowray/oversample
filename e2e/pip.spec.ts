@@ -699,7 +699,7 @@ test("the Show menu turns parts of the line drawing on and off", async ({ page }
   const part = (key: string) => menu.locator(`[data-part=${key}] button`);
   await expect(show).toHaveText("Show");
   await show.click();
-  await expect(parts()).toHaveCount(8);
+  await expect(parts()).toHaveCount(9);
   await expect(part("particles")).toContainText(/rising\s*falling\s*level\s*click/);
   await page.waitForTimeout(150);
   await page.screenshot({ path: "test-results/pip-drawing-parts.png" });
@@ -710,12 +710,12 @@ test("the Show menu turns parts of the line drawing on and off", async ({ page }
   await part("beats").click();
   await expect(part("particles")).toHaveAttribute("aria-checked", "false");
   await expect(part("older")).toHaveAttribute("aria-checked", "true");
-  await expect(show).toHaveText("Show6/8");
+  await expect(show).toHaveText("Show7/9");
   expect(await menu.boundingBox()).toEqual(place);
 
   // Kept, for all styles. Strokes has its own parts: 6, one of them off.
   await open(page);
-  await expect(show).toHaveText("Show6/8");
+  await expect(show).toHaveText("Show7/9");
   await pickStyle(page, "Strokes");
   await expect(show).toHaveText("Show5/6");
   await show.click();
