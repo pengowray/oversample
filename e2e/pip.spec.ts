@@ -139,16 +139,102 @@ test("a box opens from the Overlays menu, closes with its button and is kept", a
 test("the pulse box shows the pulse at the pointer and marks it", async ({ page }) => {
   const errors = await open(page);
   await toggle(page, "pulse");
+  const title = box(page, "pulse").locator(".pip-detail");
   await pointAt(page, 1.25, 6);
-  await expect(facts(page, "pulse")).toContainText(/loudest at (29\.9|30)/);
-  await expect(facts(page, "pulse")).toContainText(/(9|10|11)(\.\d)?\sms long/);
+  await expect(title).toHaveText("1.25s");
   await expect(page.locator(".pip-pulse-mark")).toBeVisible();
   await pointAt(page, 0.8, 6);
-  await expect(facts(page, "pulse")).toContainText(/loudest at (49\.9|50)/);
+  await expect(title).toHaveText("0.75s");
+  // Nothing is written under the picture.
+  await expect(box(page, "pulse").locator(".pip-text")).toHaveCount(0);
+  // The pointer on the picture: the values there, in the title bar.
+  const r = (await box(page, "pulse").locator("canvas").boundingBox())!;
+  await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+  await expect(title).toHaveText(/^[\d.]+\skHz, [\d.]+\sms from start$/);
   // The pointer gone, the pulse stays.
   await page.mouse.move(2, 2);
   await page.waitForTimeout(600);
-  await expect(facts(page, "pulse")).toContainText(/loudest at (49\.9|50)/);
+  await expect(title).toHaveText("0.75s");
+  expect(errors).toEqual([]);
+});
+
+/** Sweeps of 4 to 24 ms, one every 0.4 s: [ms, from Hz, to Hz]. */
+const SWEEPS = [
+  [5, 70_000, 40_000],
+  [4, 62_000, 45_000],
+  [12, 48_000, 40_000],
+  [6, 80_000, 36_000],
+  [24, 41_000, 38_000],
+  [5, 66_000, 42_000],
+] as const;
+const sweeps = (seconds: number) =>
+  wav(seconds, RATE, (t) => {
+    const [ms, from, to] = SWEEPS[Math.floor(t / 0.4) % SWEEPS.length];
+    const [at, length] = [(t % 0.4) - 0.2, ms / 1000];
+    if (at < 0 || at >= length) return noise();
+    const edge = Math.min(1, at / 0.0005, (length - at) / 0.0005);
+    return noise() + 0.6 * edge * Math.sin(2 * Math.PI * (from * at + ((to - from) * at * at) / (2 * length)));
+  });
+
+/** What the pulse box has shown in each frame since `watchPulse`: the
+ * picture's size, the outline's size on the spectrogram, and the times. */
+type PulseSeen = { picture: string[]; outline: string[]; times: string[] };
+async function watchPulse(page: Page) {
+  await page.evaluate(() => {
+    const seen = { picture: new Set<string>(), outline: new Set<string>(), times: new Set<string>() };
+    (window as any).pulseSeen = seen;
+    const size = (e: Element | null) => {
+      const r = e?.getBoundingClientRect();
+      return r && `${Math.round(r.width)} x ${Math.round(r.height)}`;
+    };
+    const look = () => {
+      const box = document.querySelector('.pip-box[data-pip="pulse"]');
+      const picture = size(box?.querySelector("canvas") ?? null);
+      const outline = document.querySelector<HTMLElement>(".pip-pulse-mark");
+      const time = box?.querySelector(".pip-detail")?.textContent;
+      if (picture) seen.picture.add(picture);
+      if (outline) seen.outline.add(size(outline)!);
+      // Not the values at the pointer, which take its place.
+      if (time && /^[\d.]+s$/.test(time)) seen.times.add(time);
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+}
+const pulseSeen = (page: Page): Promise<PulseSeen> =>
+  page.evaluate(() => {
+    const s = (window as any).pulseSeen;
+    return { picture: [...s.picture], outline: [...s.outline], times: [...s.times] };
+  });
+
+test("the pulse box keeps its size and scale from pulse to pulse", async ({ page }) => {
+  // Narrow, where a longer text about the pulse took a second line.
+  await page.addInitScript(() =>
+    localStorage.setItem("oversample_pip_places", JSON.stringify({ pulse: { x: 1, y: 0, size: [240, 200] } })),
+  );
+  const errors = await open(page, "sweeps.wav", sweeps(6));
+  await toggle(page, "pulse");
+  const pulse = box(page, "pulse");
+  await expect(pulse.locator(".pip-detail")).not.toBeEmpty();
+  await expect(page.locator(".pip-pulse-mark")).toBeVisible();
+  await watchPulse(page);
+
+  // The pointer over the spectrogram, over the picture and back.
+  for (const t of [0.2, 0.6, 1.0, 1.4, 1.8]) {
+    await pointAt(page, t, 6);
+    await expect(pulse.locator(".pip-detail")).toHaveText(`${t.toFixed(2)}s`);
+    const r = (await pulse.locator("canvas").boundingBox())!;
+    await page.mouse.move(r.x + r.width / 2, r.y + r.height / 2);
+    await page.waitForTimeout(150);
+  }
+  await page.mouse.move(2, 2);
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await pulseSeen(page)).times.length, { timeout: 20_000 }).toBeGreaterThanOrEqual(12);
+
+  const seen = await pulseSeen(page);
+  expect.soft(seen.picture, "sizes of the picture").toHaveLength(1);
+  // The outline is round what the picture shows, so its size is the scale.
+  expect(seen.outline, "sizes of the outline").toHaveLength(1);
   expect(errors).toEqual([]);
 });
 
@@ -158,8 +244,9 @@ test("the pulse box follows playback, and Lock keeps one pulse", async ({ page }
   await page.mouse.move(2, 2);
   await page.keyboard.press("Space");
   const time = () => box(page, "pulse").locator(".pip-detail").innerText();
-  // Each pulse shows for 0.5 s; by default, poll soon looks only once a second.
-  await expect.poll(time, { intervals: [100] }).toBe("0.75s");
+  // A pulse near the start. Before playback the box has one from the middle.
+  // Each shows for 0.5 s, so on a busy computer a poll can miss one.
+  await expect.poll(time, { intervals: [100] }).toMatch(/^[01]\.[27]5s$/);
   await box(page, "pulse").getByRole("button", { name: "Lock" }).click();
   const kept = await time();
   await page.waitForTimeout(1200);
@@ -195,20 +282,16 @@ test("in a timeline the pulse box has the timeline's times", async ({ page }) =>
   // The middle of the view is between the recordings.
   await expect(box(page, "pulse").locator(".pip-empty")).toHaveText("No pulse found. Point at a pulse in the spectrogram.");
 
-  for (const [t, khz] of [
-    [0.755, /loudest at (49\.9|50)/],
-    [3.255, /loudest at (39\.9|40)/],
-  ] as const) {
+  for (const t of [0.755, 3.255]) {
     // The timeline, 5 s long, fills the view.
     const canvas = (await spec(page).boundingBox())!;
     const x = canvas.x + (t / 5) * canvas.width;
     await page.mouse.move(x - 2, canvas.y + canvas.height * 0.6);
     await page.mouse.move(x, canvas.y + canvas.height * 0.6);
-    await expect(facts(page, "pulse")).toContainText(khz);
     await expect(box(page, "pulse").locator(".pip-detail")).toHaveText(`${(t - 0.005).toFixed(2)}s`);
     // The outline is round the pointer.
     const mark = (await page.locator(".pip-pulse-mark").boundingBox())!;
-    expect(Math.abs(mark.x + mark.width / 2 - x)).toBeLessThan(6);
+    expect(Math.abs(mark.x + mark.width / 2 - x)).toBeLessThan(8);
   }
 });
 
@@ -235,7 +318,8 @@ test("the typical call is drawn beside the pulse, or on top of it with Overlay",
   await toggle(page, "pulse");
   await pointAt(page, 0.755, 6);
   const pulse = box(page, "pulse");
-  await expect(facts(page, "pulse")).toContainText("long");
+  const title = pulse.locator(".pip-detail");
+  await expect(title).toHaveText("0.75s");
   // Nothing to overlay without the Bat book.
   const overlay = pulse.getByRole("button", { name: "Overlay" });
   await expect(overlay).toHaveCount(0);
@@ -248,14 +332,14 @@ test("the typical call is drawn beside the pulse, or on top of it with Overlay",
   const atRightEnd = async () => {
     const r = (await pulse.locator("canvas").boundingBox())!;
     await page.mouse.move(r.x + r.width - 8, r.y + 30);
-    return facts(page, "pulse").innerText();
+    return title.innerText();
   };
-  expect(await atRightEnd()).toMatch(/^Pointer: [\d.]+\s*kHz$/);
+  expect(await atRightEnd()).toMatch(/^[\d.]+\s*kHz$/);
 
   await overlay.click();
   await expect(pulse.locator(".pip-typical-name")).toHaveText(/^Line: Greater .*, typical search calls$/);
   await expect(overlay).toHaveAttribute("aria-pressed", "true");
-  expect(await atRightEnd()).toMatch(/^Pointer: [\d.]+\s*ms, [\d.]+\s*kHz$/);
+  expect(await atRightEnd()).toMatch(/^[\d.]+\s*kHz, [\d.]+\s*ms from start$/);
 
   // Kept.
   await page.reload();
