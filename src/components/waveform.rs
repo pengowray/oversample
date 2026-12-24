@@ -1,6 +1,5 @@
 use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::is_streaming;
-use crate::canvas::tile_work;
 use crate::canvas::wave_streamed::OnCanvas;
 use crate::canvas::wave_xform::{self, WaveXform, XformGain};
 use crate::canvas::waveform_renderer;
@@ -655,15 +654,6 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                 }
             });
             let view = (scroll, zoom);
-            if let Some(idx) = idx.filter(|_| !pane && !is_live) {
-                // The spectrogram does this in its own views. Work done in
-                // slices between frames goes by it, also the wave's cells.
-                let from = scroll / file.spectrogram.time_resolution;
-                let to = from + display_w as f64 / zoom.max(1e-9);
-                let lod = crate::canvas::tile_cache::select_lod(zoom);
-                tile_work::note_view(idx, lod, from, to, is_playing);
-                tile_work::note_lacking(false, false);
-            }
             let on_canvas = match picture.get_value() {
                 Some((id, seen)) if id == file.id && seen == view => OnCanvas::SameView,
                 Some((id, _)) if id == file.id => OnCanvas::OtherView,
