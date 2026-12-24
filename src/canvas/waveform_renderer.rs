@@ -2,6 +2,7 @@ use std::cell::RefCell;
 
 use web_sys::CanvasRenderingContext2d;
 
+use crate::canvas::wave_trace::{self, Lane};
 use crate::viewport;
 
 /// Common viewport calculation for waveform rendering.
@@ -53,7 +54,31 @@ pub(crate) fn compute_viewport(
     }
 }
 
-/// Draw a single waveform layer with the given color.
+impl WaveViewport {
+    /// The pixel columns that have a part of the file.
+    fn columns(&self, canvas_width: f64) -> std::ops::Range<usize> {
+        let start = self.data_x.floor().max(0.0) as usize;
+        let end = (self.data_x + self.data_width)
+            .ceil()
+            .min(canvas_width)
+            .max(self.data_x) as usize;
+        start..end
+    }
+
+    /// The time at `x`.
+    fn time_at(&self, x: f64) -> f64 {
+        self.start_time + (x - self.data_x) / self.px_per_sec
+    }
+
+    /// The x of a sample of the file.
+    pub(crate) fn sample_x(&self, sample: u64, sample_rate: u32) -> f64 {
+        let time = sample as f64 / f64::from(sample_rate);
+        self.data_x + (time - self.start_time) * self.px_per_sec
+    }
+}
+
+/// Draw one wave in `lane`. `samples[0]` is the file's sample
+/// `vp.region_start_sample`.
 fn draw_waveform_layer(
     ctx: &CanvasRenderingContext2d,
     samples: &[f32],
@@ -61,83 +86,48 @@ fn draw_waveform_layer(
     vp: &WaveViewport,
     canvas_width: f64,
     color: &str,
-    gain_linear: f64,
+    lane: Lane,
 ) {
     if vp.data_width <= 0.0 || vp.px_per_sec <= 0.0 || vp.samples_per_pixel <= 0.0 {
         return;
     }
-
-    ctx.set_stroke_style_str(color);
-    ctx.set_line_width(1.0);
-
     let off = vp.region_start_sample;
-    let px_start = vp.data_x.floor().max(0.0) as usize;
-    let px_end = (vp.data_x + vp.data_width)
-        .ceil()
-        .min(canvas_width)
-        .max(vp.data_x) as usize;
-
-    if vp.samples_per_pixel <= 2.0 {
-        ctx.begin_path();
-        let mut first = true;
-        for px in px_start..px_end {
-            let x = px as f64;
-            let t = vp.start_time + ((x - vp.data_x) / vp.px_per_sec);
-            let abs_idx = (t * sample_rate as f64) as usize;
-            if abs_idx < off {
-                continue;
-            }
-            let idx = abs_idx - off;
-            if idx >= samples.len() {
-                break;
-            }
-            let y = vp.mid_y - (samples[idx] as f64 * gain_linear * vp.mid_y * 0.9);
-            if first {
-                ctx.move_to(x, y);
-                first = false;
-            } else {
-                ctx.line_to(x, y);
-            }
-        }
-        ctx.stroke();
+    let columns = vp.columns(canvas_width);
+    // The place in `samples` of the sample at a pixel's left edge.
+    let index = |px: usize| {
+        let sample = (vp.time_at(px as f64) * f64::from(sample_rate)).max(0.0) as usize;
+        sample.saturating_sub(off).min(samples.len())
+    };
+    if vp.samples_per_pixel < wave_trace::LINE_BELOW {
+        // One more sample on each side, so the line reaches the edges.
+        let first = index(columns.start).saturating_sub(1);
+        let end = (index(columns.end) + 2).min(samples.len());
+        let points = (first..end).map(|i| {
+            let x = vp.sample_x((off + i) as u64, sample_rate);
+            (x, Some(lane.y(samples[i])))
+        });
+        wave_trace::line(ctx, points, lane.line, color);
     } else {
-        // Batch all vertical lines into a single path to minimize WASM→JS bridge calls.
-        ctx.begin_path();
-        for px in px_start..px_end {
-            let x = px as f64;
-            let t0 = vp.start_time + ((x - vp.data_x) / vp.px_per_sec);
-            let t1 = vp.start_time + ((x + 1.0 - vp.data_x) / vp.px_per_sec);
-            let abs_i0 = (t0 * sample_rate as f64) as usize;
-            let abs_i1 = (t1 * sample_rate as f64) as usize;
-            if abs_i1 <= off {
-                continue;
-            }
-            let i0 = abs_i0.saturating_sub(off).min(samples.len());
-            let i1 = abs_i1.saturating_sub(off).min(samples.len());
-
-            if i0 >= i1 || i0 >= samples.len() {
-                continue;
-            }
-
-            let mut min_val = f32::MAX;
-            let mut max_val = f32::MIN;
-            for &s in &samples[i0..i1] {
-                if s < min_val {
-                    min_val = s;
-                }
-                if s > max_val {
-                    max_val = s;
-                }
-            }
-
-            let y_min = vp.mid_y - (max_val as f64 * gain_linear * vp.mid_y * 0.9);
-            let y_max = vp.mid_y - (min_val as f64 * gain_linear * vp.mid_y * 0.9);
-
-            ctx.move_to(x, y_min);
-            ctx.line_to(x, y_max);
-        }
-        ctx.stroke();
+        let values: Vec<_> = columns
+            .map(|px| (px as f64, min_max(&samples[index(px)..index(px + 1)])))
+            .collect();
+        wave_trace::columns(ctx, values.into_iter(), lane, color);
     }
+}
+
+/// The lowest and highest sample.
+fn min_max(samples: &[f32]) -> Option<(f32, f32)> {
+    let (first, rest) = samples.split_first()?;
+    let (mut lo, mut hi) = (*first, *first);
+    for &s in rest {
+        if s < lo {
+            lo = s;
+        }
+        if s > hi {
+            hi = s;
+        }
+    }
+    Some((lo, hi))
 }
 
 /// Draw selection highlight.
@@ -249,7 +239,7 @@ pub fn draw_waveform(
         &vp,
         canvas_width,
         stroke_color,
-        gain_linear,
+        Lane::open(vp.mid_y, gain_linear * vp.mid_y * 0.9),
     );
 }
 
@@ -486,37 +476,20 @@ fn draw_mip_core(
             return;
         }
         let sr = sample_rate as f64;
-        let px_start = vp.data_x.floor().max(0.0) as usize;
-        let px_end = (vp.data_x + vp.data_width)
-            .ceil()
-            .min(canvas_width)
-            .max(vp.data_x) as usize;
-        ctx.set_stroke_style_str(stroke_color);
-        ctx.set_line_width(1.0);
-        ctx.begin_path();
-        for px in px_start..px_end {
-            let x = px as f64;
-            let t0 = vp.start_time + ((x - vp.data_x) / vp.px_per_sec);
-            let t1 = vp.start_time + ((x + 1.0 - vp.data_x) / vp.px_per_sec);
-            let li1 = (t1 * sr) as i64; // buffer-local sample (end)
-            if li1 <= 0 {
-                continue;
-            }
-            let li0 = ((t0 * sr) as i64).max(0); // buffer-local sample (start)
-                                                 // Map buffer-local → absolute → cell range covering [li0, li1).
-            let a0 = abs_offset as i64 + li0;
-            let a1 = abs_offset as i64 + li1;
-            let c0 = a0 / MIP_D as i64;
-            let c1 = (a1 - 1) / MIP_D as i64;
-            let Some((mn, mx)) = mip.range(c0, c1) else {
-                continue;
-            };
-            let y_min = vp.mid_y - (mx as f64 * gain_linear * vp.mid_y * 0.9);
-            let y_max = vp.mid_y - (mn as f64 * gain_linear * vp.mid_y * 0.9);
-            ctx.move_to(x, y_min);
-            ctx.line_to(x, y_max);
-        }
-        ctx.stroke();
+        let values: Vec<_> = vp
+            .columns(canvas_width)
+            .map(|px| {
+                let x = px as f64;
+                // Samples of the buffer, then the cells that have them.
+                let end = (vp.time_at(x + 1.0) * sr) as i64;
+                let start = ((vp.time_at(x) * sr) as i64).max(0);
+                let cell = |sample: i64| (abs_offset as i64 + sample) / MIP_D as i64;
+                let value = (end > 0).then(|| mip.range(cell(start), cell(end - 1)));
+                (x, value.flatten())
+            })
+            .collect();
+        let lane = Lane::open(vp.mid_y, gain_linear * vp.mid_y * 0.9);
+        wave_trace::columns(ctx, values.into_iter(), lane, stroke_color);
     });
 }
 
@@ -612,99 +585,6 @@ pub fn draw_waveform_mipped_live(
         total_duration,
         stroke_color,
     );
-}
-
-/// Draw a waveform layer into a vertical sub-region of the canvas.
-/// `y_offset` and `lane_height` define the vertical band to render into.
-fn draw_waveform_layer_lane(
-    ctx: &CanvasRenderingContext2d,
-    samples: &[f32],
-    sample_rate: u32,
-    vp: &WaveViewport,
-    canvas_width: f64,
-    color: &str,
-    gain_linear: f64,
-    y_offset: f64,
-    lane_height: f64,
-) {
-    if vp.data_width <= 0.0
-        || vp.px_per_sec <= 0.0
-        || vp.samples_per_pixel <= 0.0
-        || lane_height <= 0.0
-    {
-        return;
-    }
-
-    ctx.set_stroke_style_str(color);
-    ctx.set_line_width(1.0);
-
-    let mid_y = y_offset + lane_height / 2.0;
-    let half_h = lane_height / 2.0;
-    let off = vp.region_start_sample;
-    let px_start = vp.data_x.floor().max(0.0) as usize;
-    let px_end = (vp.data_x + vp.data_width)
-        .ceil()
-        .min(canvas_width)
-        .max(vp.data_x) as usize;
-
-    if vp.samples_per_pixel <= 2.0 {
-        ctx.begin_path();
-        let mut first = true;
-        for px in px_start..px_end {
-            let x = px as f64;
-            let t = vp.start_time + ((x - vp.data_x) / vp.px_per_sec);
-            let abs_idx = (t * sample_rate as f64) as usize;
-            if abs_idx < off {
-                continue;
-            }
-            let idx = abs_idx - off;
-            if idx >= samples.len() {
-                break;
-            }
-            let y = mid_y - (samples[idx] as f64 * gain_linear * half_h * 0.9);
-            if first {
-                ctx.move_to(x, y);
-                first = false;
-            } else {
-                ctx.line_to(x, y);
-            }
-        }
-        ctx.stroke();
-    } else {
-        ctx.begin_path();
-        for px in px_start..px_end {
-            let x = px as f64;
-            let t0 = vp.start_time + ((x - vp.data_x) / vp.px_per_sec);
-            let t1 = vp.start_time + ((x + 1.0 - vp.data_x) / vp.px_per_sec);
-            let abs_i0 = (t0 * sample_rate as f64) as usize;
-            let abs_i1 = (t1 * sample_rate as f64) as usize;
-            if abs_i1 <= off {
-                continue;
-            }
-            let i0 = abs_i0.saturating_sub(off).min(samples.len());
-            let i1 = abs_i1.saturating_sub(off).min(samples.len());
-            if i0 >= i1 || i0 >= samples.len() {
-                continue;
-            }
-
-            let mut min_val = f32::MAX;
-            let mut max_val = f32::MIN;
-            for &s in &samples[i0..i1] {
-                if s < min_val {
-                    min_val = s;
-                }
-                if s > max_val {
-                    max_val = s;
-                }
-            }
-
-            let y_min = mid_y - (max_val as f64 * gain_linear * half_h * 0.9);
-            let y_max = mid_y - (min_val as f64 * gain_linear * half_h * 0.9);
-            ctx.move_to(x, y_min);
-            ctx.line_to(x, y_max);
-        }
-        ctx.stroke();
-    }
 }
 
 /// The label of a band `lo..hi` Hz in the Wave view of a file of
@@ -853,6 +733,7 @@ pub fn draw_waveform_freq(
     draw_selection(ctx, selection, &vp, canvas_width, canvas_height);
     draw_center_line(ctx, vp.mid_y, canvas_width);
 
+    let lane = Lane::open(vp.mid_y, gain_linear * vp.mid_y * 0.9);
     // Full waveform behind in dim green
     draw_waveform_layer(
         ctx,
@@ -861,7 +742,7 @@ pub fn draw_waveform_freq(
         &vp,
         canvas_width,
         "rgba(100, 170, 100, 0.35)",
-        gain_linear,
+        lane,
     );
 
     // Selected frequency band overlay in semi-transparent blue
@@ -873,7 +754,7 @@ pub fn draw_waveform_freq(
             &vp,
             canvas_width,
             "rgba(80, 140, 255, 0.7)",
-            gain_linear,
+            lane,
         );
     }
 
@@ -881,6 +762,15 @@ pub fn draw_waveform_freq(
     ctx.set_fill_style_str("rgba(255, 255, 255, 0.35)");
     ctx.set_font("10px sans-serif");
     let _ = ctx.fill_text(&band_label(freq_low, freq_high, sample_rate), 4.0, 12.0);
+}
+
+/// Where Triple draws the wave of a lane, counted from the top.
+pub(crate) fn triple_lane(row: usize, lane_height: f64, gain_linear: f64) -> Lane {
+    let half = lane_height / 2.0;
+    Lane {
+        half,
+        ..Lane::open(row as f64 * lane_height + half, gain_linear * half * 0.9)
+    }
 }
 
 /// Draw Triple: one lane per entry of `lanes` (from [`triple_lanes`]), top
@@ -921,16 +811,14 @@ pub fn draw_waveform_triple(
     for (row, lane) in lanes.iter().enumerate() {
         let samples = bands[lane.band];
         if !samples.is_empty() {
-            draw_waveform_layer_lane(
+            draw_waveform_layer(
                 ctx,
                 samples,
                 sample_rate,
                 &vp,
                 canvas_width,
                 TRIPLE_COLORS[lane.band],
-                gain_linear,
-                row as f64 * lane_height,
-                lane_height,
+                triple_lane(row, lane_height, gain_linear),
             );
         }
     }
