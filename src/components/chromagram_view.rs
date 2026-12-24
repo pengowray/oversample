@@ -237,6 +237,8 @@ pub fn ChromagramView() -> impl IntoView {
     };
 
     let on_touchstart = move |ev: web_sys::TouchEvent| {
+        // A tap names the note under it until the next touch.
+        pointer_y.set(None);
         if state.status.viewport_zoomed().get_untracked() {
             return;
         }
@@ -427,7 +429,10 @@ pub fn ChromagramView() -> impl IntoView {
                     style:top=format!("{:.1}px", note.top)
                     style:height=format!("{:.1}px", note.height)
                 >
-                    <span style:left=format!("{}px", note_keys::KEYS_WIDTH + 6.0)>{note.text}</span>
+                    <span style:left=move || {
+                        let layout = state.chroma.layout().get();
+                        format!("{}px", note_keys::keys_width(layout) + 5.0)
+                    }>{note.text}</span>
                 </div>
             })}
             </div>

@@ -6,9 +6,16 @@ use crate::format_units;
 use oversample_core::canvas::note_picture::{NoteLayout, NoteLook};
 use web_sys::CanvasRenderingContext2d;
 
-pub const KEYS_WIDTH: f64 = 32.0;
+/// How wide the keys are (px). The 12 notes have their names on them.
+pub fn keys_width(layout: NoteLayout) -> f64 {
+    match layout {
+        NoteLayout::PianoRoll => 22.0,
+        NoteLayout::TwelveNotes => 32.0,
+    }
+}
+
 /// Octaves from this one up (4.2 kHz) are above a piano's range: their lines
-/// have the frequency beside them.
+/// have the frequency beside the name.
 const FIRST_OCTAVE_IN_KHZ: usize = 8;
 
 const WHITE_KEY: &str = "#b4b4b4";
@@ -70,6 +77,7 @@ pub fn draw(ctx: &CanvasRenderingContext2d, width: f64, height: f64, look: &Note
     if rows == 0 {
         return;
     }
+    let keys = keys_width(look.layout);
     let each = height / rows as f64;
     // The top edge of a row, on whole pixels.
     let edge = |row: usize| (height - row as f64 * each).round();
@@ -77,11 +85,11 @@ pub fn draw(ctx: &CanvasRenderingContext2d, width: f64, height: f64, look: &Note
     // The rows of the black keys are a little lighter, as in a piano roll.
     ctx.set_fill_style_str("rgba(255, 255, 255, 0.045)");
     for row in (0..rows).filter(|r| is_black(r % NOTES)) {
-        ctx.fill_rect(KEYS_WIDTH, edge(row + 1), width, edge(row) - edge(row + 1));
+        ctx.fill_rect(keys, edge(row + 1), width, edge(row) - edge(row + 1));
     }
 
     ctx.set_fill_style_str(WHITE_KEY);
-    ctx.fill_rect(0.0, 0.0, KEYS_WIDTH, height);
+    ctx.fill_rect(0.0, 0.0, keys, height);
     ctx.set_text_baseline("middle");
     for row in 0..rows {
         let name = row % NOTES;
@@ -89,46 +97,46 @@ pub fn draw(ctx: &CanvasRenderingContext2d, width: f64, height: f64, look: &Note
         if is_black(name) {
             ctx.set_fill_style_str(BLACK_KEY);
             let long = if look.layout == NoteLayout::TwelveNotes {
-                KEYS_WIDTH
+                keys
             } else {
-                KEYS_WIDTH * 0.55
+                keys * 0.6
             };
             ctx.fill_rect(0.0, top, long, bottom - top);
             // Two white keys meet in the middle of the black one.
-            ctx.fill_rect(long, ((top + bottom) / 2.0).round(), KEYS_WIDTH - long, 1.0);
+            ctx.fill_rect(long, ((top + bottom) / 2.0).round(), keys - long, 1.0);
         } else if name == 0 || name == 5 {
             // B and C, E and F have no black key between them.
             ctx.set_fill_style_str(BLACK_KEY);
-            ctx.fill_rect(0.0, bottom - 1.0, KEYS_WIDTH, 1.0);
+            ctx.fill_rect(0.0, bottom - 1.0, keys, 1.0);
         }
         if look.layout == NoteLayout::TwelveNotes {
             ctx.set_font("12px sans-serif");
             ctx.set_text_align("center");
             ctx.set_fill_style_str(if is_black(name) { "#ddd" } else { "#111" });
-            let _ = ctx.fill_text(NOTE_NAMES[name], KEYS_WIDTH / 2.0, (top + bottom) / 2.0);
+            let _ = ctx.fill_text(NOTE_NAMES[name], keys / 2.0, (top + bottom) / 2.0);
         }
     }
     if look.layout == NoteLayout::PianoRoll {
         for row in (0..rows).step_by(NOTES) {
             let octave = look.first_octave + row / NOTES;
             let bottom = edge(row);
-            // C's white key goes up to the middle of the black key above it.
-            let middle = bottom - (each * 0.75).max(5.0);
-            ctx.set_font("10px sans-serif");
-            ctx.set_text_align("right");
-            ctx.set_fill_style_str("#111");
-            let _ = ctx.fill_text(&format!("C{octave}"), KEYS_WIDTH - 2.0, middle);
             if row > 0 {
                 ctx.set_fill_style_str("rgba(255, 255, 255, 0.16)");
-                ctx.fill_rect(KEYS_WIDTH, bottom - 1.0, width, 1.0);
+                ctx.fill_rect(keys, bottom - 1.0, width, 1.0);
             }
+            let mut name = format!("C{octave}");
             if octave >= FIRST_OCTAVE_IN_KHZ {
                 let hz = note_hz((octave * NOTES) as f64).round() as i64;
-                ctx.set_text_align("left");
-                ctx.set_fill_style_str("rgba(255, 255, 255, 0.6)");
-                let text = format_units::khz(hz, 1);
-                let _ = ctx.fill_text(&text, KEYS_WIDTH + 5.0, bottom - 8.0);
+                name = format!("{name} {}", format_units::khz(hz, 1));
             }
+            ctx.set_font("11px sans-serif");
+            ctx.set_text_align("left");
+            // A dark edge, because notes are drawn under the name.
+            ctx.set_line_width(3.0);
+            ctx.set_stroke_style_str("rgba(0, 0, 0, 0.8)");
+            let _ = ctx.stroke_text(&name, keys + 5.0, bottom - 8.0);
+            ctx.set_fill_style_str("rgba(255, 255, 255, 0.75)");
+            let _ = ctx.fill_text(&name, keys + 5.0, bottom - 8.0);
         }
     }
     ctx.set_text_align("start");

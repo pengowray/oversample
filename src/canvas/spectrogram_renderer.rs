@@ -476,22 +476,20 @@ pub fn blit_preview_as_background(
         return;
     }
 
-    // Map viewport time range to preview pixel columns.
-    // The preview spans the entire file: column 0 = time 0, column W = total_duration.
-    let pw = preview.width as f64;
-    let Some((data_start, data_end, dst_x, dst_w)) =
-        viewport::data_region_px(scroll_offset, visible_time, total_duration, cw)
-    else {
-        return;
-    };
-    let src_x = (data_start / total_duration * pw).clamp(0.0, pw);
-    let remaining = pw - src_x;
-    if remaining < 0.5 {
+    // The whole file is fitted to whole pixels and the part in view is cut out
+    // of that, as with tiles (`tile_blit::compute_tile_blit_coords`), so the
+    // tiles that replace this picture are at the same place.
+    let px = |secs: f64| nearest_edge((secs - scroll_offset) * cw / visible_time);
+    let file_x = px(0.0);
+    let file_x_end = px(total_duration).max(file_x + 1.0);
+    let dst_x = file_x.max(0.0);
+    let dst_w = file_x_end.min(cw.ceil()) - dst_x;
+    if dst_w <= 0.0 || !dst_w.is_finite() {
         return;
     }
-    let src_w = (((data_end - data_start) / total_duration) * pw)
-        .max(0.5)
-        .min(remaining);
+    let cols_per_px = preview.width as f64 / (file_x_end - file_x);
+    let src_x = (dst_x - file_x) * cols_per_px;
+    let src_w = dst_w * cols_per_px;
 
     // Vertical crop: row 0 = highest freq, last row = 0 Hz
     let fc_lo = freq_crop_lo.max(0.0);
@@ -547,7 +545,7 @@ pub fn blit_preview_as_background(
 
 // ── Tile-based rendering ─────────────────────────────────────────────────────
 
-use crate::canvas::tile_blit::{compute_tile_blit_coords, ViewportGeometry};
+use crate::canvas::tile_blit::{compute_tile_blit_coords, nearest_edge, ViewportGeometry};
 use crate::canvas::tile_cache::{self, TileKey, TILE_COLS};
 use oversample_core::canvas::row_average::{average_rows, rows_to_average};
 use oversample_core::dsp::column_pool::{columns_to_join, mean_columns, pool_db_columns};

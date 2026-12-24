@@ -90,7 +90,7 @@ impl ViewportGeometry {
 const PX_NOISE: f64 = 1e-6;
 
 /// The edge between two pixels that is nearest to `x`.
-fn nearest_edge(x: f64) -> f64 {
+pub(crate) fn nearest_edge(x: f64) -> f64 {
     (x + 0.5 + PX_NOISE).floor()
 }
 
