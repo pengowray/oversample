@@ -51,6 +51,25 @@ fn db_text(db: f64) -> String {
     format!("{db:.1}").replace('-', "\u{2212}")
 }
 
+/// A spectrum and the file it is of.
+#[derive(Clone)]
+struct FileSpectrum {
+    file_id: u64,
+    psd: PsdResult,
+}
+
+/// Whether the spectrum shown is not of the open file as it is read now: the
+/// panel keeps the last one until the new one is ready. It is dimmed, and its
+/// peaks can't be used on the open file. Tracked.
+fn is_of_another_file(state: AppState, shown: &FileSpectrum) -> bool {
+    let current = state.library.current_index().get();
+    state.library.files().with(|files| {
+        !current
+            .and_then(|i| files.get(i))
+            .is_some_and(|f| f.id == shown.file_id && f.audio.sample_rate == shown.psd.sample_rate)
+    })
+}
+
 /// The HFR band that hearing `peak` of this spectrum needs.
 fn band_of(psd: &PsdResult, peak: &PsdPeak) -> FocusRange {
     listen::band_around(
@@ -76,6 +95,10 @@ impl DoublePress {
     }
 
     fn is_second(self, ev: &web_sys::MouseEvent) -> bool {
+        // A button pressed with the keyboard, which gives no place.
+        if ev.detail() == 0 {
+            return false;
+        }
         let now = js_sys::Date::now();
         let (x, y) = (f64::from(ev.client_x()), f64::from(ev.client_y()));
         let near = self.0.get_value().is_some_and(|(t, px, py)| {
@@ -100,7 +123,10 @@ fn no_text_selection(ev: web_sys::MouseEvent) {
 pub(crate) fn PsdPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
 
-    let psd_result: RwSignal<Option<PsdResult>> = RwSignal::new(None);
+    let psd_result: RwSignal<Option<FileSpectrum>> = RwSignal::new(None);
+    let stale = Memo::new(move |_| {
+        psd_result.with(|r| r.as_ref().is_some_and(|r| is_of_another_file(state, r)))
+    });
     let is_computing = RwSignal::new(false);
     let compute_gen = RwSignal::new(0u32);
     let analysis_is_full = RwSignal::new(false);
@@ -185,7 +211,10 @@ pub(crate) fn PsdPanel() -> impl IntoView {
 
     // Annotate all peaks
     let annotate_peaks = move |_: web_sys::MouseEvent| {
-        let result = psd_result.get_untracked();
+        let result = psd_result
+            .get_untracked()
+            .filter(|_| !stale.get_untracked())
+            .map(|r| r.psd);
         let file_idx = state.library.current_index().get_untracked();
         let selection = state.interaction.selection().get_untracked();
         if let (Some(psd), Some(idx)) = (result, file_idx) {
@@ -590,9 +619,9 @@ pub(crate) fn PsdPanel() -> impl IntoView {
             {move || {
                 let result = psd_result.get();
                 let is_log = log_scale.get();
-                if let Some(psd) = result {
+                if let Some(FileSpectrum { psd, .. }) = result {
                     view! {
-                        <PsdChart psd=psd log_scale=is_log />
+                        <PsdChart psd=psd log_scale=is_log stale=stale />
                     }.into_any()
                 } else {
                     view! { <span></span> }.into_any()
@@ -604,17 +633,18 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                 let result = psd_result.get();
                 match result {
                     None => view! { <span></span> }.into_any(),
-                    Some(psd) => {
+                    Some(FileSpectrum { psd, .. }) => {
                         let frames_text = format!("{} frames, {:.1} Hz/bin", psd.frame_count, psd.freq_resolution);
 
                         view! {
                             <div class="setting-group">
                                 <div class="setting-group-title">"Peaks"</div>
-                                <PeakTable psd=psd />
+                                <PeakTable psd=psd stale=stale />
                                 <div class="psd-meta-text">{frames_text}</div>
                                 <button
                                     class="analysis-full-btn"
                                     style="margin-top:4px"
+                                    disabled=stale
                                     on:click=annotate_peaks
                                     title="Add peak frequency and bandwidth annotations for all peaks"
                                 >
@@ -661,7 +691,7 @@ fn searched_freqs(state: AppState, mode: PsdFreqRangeMode) -> Option<(f64, f64)>
 #[allow(clippy::too_many_arguments)]
 fn start_psd_compute(
     state: AppState,
-    psd_result: RwSignal<Option<PsdResult>>,
+    psd_result: RwSignal<Option<FileSpectrum>>,
     is_computing: RwSignal<bool>,
     compute_gen: RwSignal<u32>,
     analysis_is_full: RwSignal<bool>,
@@ -693,8 +723,10 @@ fn start_psd_compute(
     };
 
     let sample_rate = file.audio.sample_rate;
+    let file_id = file.id;
     let total = file.audio.source.total_samples() as usize;
     if total == 0 {
+        psd_result.set(None);
         is_computing.set(false);
         return;
     }
@@ -768,8 +800,8 @@ fn start_psd_compute(
         if compute_gen.try_get_untracked() != Some(generation) {
             return;
         }
-        if let Some(r) = result {
-            psd_result.set(Some(r));
+        if let Some(psd) = result {
+            psd_result.set(Some(FileSpectrum { file_id, psd }));
         }
         is_computing.set(false);
     });

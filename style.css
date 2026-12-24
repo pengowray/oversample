@@ -914,6 +914,14 @@ details.da-row > summary:focus-visible {
     white-space: nowrap;
 }
 
+/* The spectrum of the file that was open before, while the open file's is
+   worked out: `is_of_another_file` in psd_panel.rs. */
+.psd-chart-wrap.stale,
+.psd-peak-table.stale {
+    opacity: 0.4;
+    pointer-events: none;
+}
+
 .psd-meta-text {
     font-size: 10px;
     color: #888;

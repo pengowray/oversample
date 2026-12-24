@@ -5107,11 +5107,12 @@ impl AppState {
             self.viewmode.channel_view().get(),
             self.interaction.selection().get(),
             self.interaction.active_focus().get(),
+            self.filter.band_ff_mark().get(),
             self.annotations.selected_ids().get(),
         );
         let view = self.viewmode.channel_view().get_untracked();
         // The same selection playback would use: its time range and band.
-        let selection = crate::audio::playback::effective_selection(self);
+        let selection = crate::audio::playback::selection_to_play(self);
         let range_secs = match selection {
             Some(sel) => (sel.time_start, sel.time_end),
             None => (0.0, crate::audio::peak::PROCESSED_PEAK_SECS),
@@ -5230,20 +5231,27 @@ impl AppState {
     /// marked peak stays marked while it is inside the band.
     pub fn move_band_ff_edges(&self, lo: f64, hi: f64) {
         self.viewmode.focus_stack().update(|s| s.move_edges(lo, hi));
-        self.sync_focus_outputs();
+        self.write_focus_outputs();
+        // While the peak is still marked, the mode does not change under the
+        // user's hand.
+        if self.filter.band_ff_mark().get_untracked().is_none() {
+            crate::listen::sync_peak_mode(*self);
+        }
     }
 
     /// Push a bat book BandFF override. Enables HFR if not already on.
     pub fn push_bat_book_ff(&self, lo: f64, hi: f64) {
         use crate::focus_stack::{FocusRange, FocusSource};
+        let peak_mode = self.in_peak_mode();
         self.viewmode.focus_stack().update(|s| {
             s.push_override(FocusSource::BatBook, FocusRange::new(lo, hi));
             if !s.hfr_enabled() {
                 s.set_hfr_enabled(true);
             }
         });
-        // Ensure playback mode is not Normal when HFR is on
-        if self.playback.mode().get_untracked() == PlaybackMode::Normal {
+        // Ensure playback mode is not Normal when HFR is on. The mode of a
+        // peak is chosen again in `sync_focus_outputs`.
+        if self.playback.mode().get_untracked() == PlaybackMode::Normal && !peak_mode {
             let saved = self
                 .viewmode
                 .focus_stack()
@@ -5290,13 +5298,14 @@ impl AppState {
     /// Push an annotation BandFF override. Only for annotations with freq bounds.
     pub fn push_annotation_ff(&self, lo: f64, hi: f64) {
         use crate::focus_stack::{FocusRange, FocusSource};
+        let peak_mode = self.in_peak_mode();
         self.viewmode.focus_stack().update(|s| {
             s.push_override(FocusSource::Annotation, FocusRange::new(lo, hi));
             if !s.hfr_enabled() {
                 s.set_hfr_enabled(true);
             }
         });
-        if self.playback.mode().get_untracked() == PlaybackMode::Normal {
+        if self.playback.mode().get_untracked() == PlaybackMode::Normal && !peak_mode {
             let saved = self
                 .viewmode
                 .focus_stack()
@@ -5458,6 +5467,15 @@ impl AppState {
         }
     }
 
+    /// Whether HFR is on in a mode that was chosen because of a peak
+    /// (`crate::listen::sync_peak_mode`).
+    pub(crate) fn in_peak_mode(&self) -> bool {
+        let mode = self.playback.mode().get_untracked();
+        self.viewmode
+            .focus_stack()
+            .with_untracked(|s| s.in_peak_mode(mode))
+    }
+
     pub fn toggle_hfr(&self) {
         // Swap gain_db between HFR-on and HFR-off so we don't blast eardrums
         let current_gain = self.gain.db().get_untracked();
@@ -5470,27 +5488,32 @@ impl AppState {
             // Turning off: save current mode
             let current_mode = self.playback.mode().get_untracked();
             let current_bp = self.filter.bandpass_mode().get_untracked();
-            self.viewmode.focus_stack().update(|s| {
-                s.set_saved_playback_mode(Some(current_mode));
-                s.set_saved_bandpass_mode(Some(current_bp));
-                s.set_hfr_enabled(false);
-            });
+            self.viewmode
+                .focus_stack()
+                .update(|s| s.turn_hfr_off(current_mode, current_bp));
             self.filter.bandpass_mode().set(BandpassMode::Off);
             self.playback.mode().set(PlaybackMode::Normal);
         } else {
             // Turning on
-            self.viewmode.focus_stack().update(|s| {
-                s.set_hfr_enabled(true);
-            });
-            let stack = self.viewmode.focus_stack().get_untracked();
             let now = self.playback.mode().get_untracked();
             let mode = self.hfr_start_mode(stack.saved_playback_mode(), now);
             if stack.saved_playback_mode().is_some() || mode != now {
                 self.playback.mode().set(mode);
             }
-            self.filter
-                .bandpass_mode()
-                .set(stack.saved_bandpass_mode().unwrap_or(BandpassMode::Auto));
+            let mut pass = stack.saved_bandpass_mode().unwrap_or(BandpassMode::Auto);
+            self.viewmode.focus_stack().update(|s| {
+                s.set_hfr_enabled(true);
+                if s.peak_mode().is_some() {
+                    // `sync_focus_outputs` below chooses it again for the band.
+                    s.set_peak_mode(Some(mode));
+                    if s.effective_range().mark.is_some() && pass == BandpassMode::Off {
+                        // At 1:1 the band is heard only through PASS.
+                        pass = BandpassMode::Auto;
+                        s.set_peak_pass();
+                    }
+                }
+            });
+            self.filter.bandpass_mode().set(pass);
         }
         self.sync_focus_outputs();
     }
@@ -5505,12 +5528,17 @@ impl AppState {
 
     /// Sync the focus stack's effective range to the output signals
     /// (band_ff_freq_lo, band_ff_freq_hi, band_ff_mark, hfr_enabled). The
-    /// output is clamped
-    /// to the active Nyquist (mic SR/2 when listening or recording, file SR/2
-    /// otherwise) so the band can never exceed what the source can resolve.
-    /// The unclamped user intent stays in the focus stack and re-applies when
-    /// the source changes back.
+    /// output is clamped to the active Nyquist (mic SR/2 when listening or
+    /// recording, file SR/2 otherwise) so the band can never exceed what the
+    /// source can resolve. The unclamped user intent stays in the focus stack
+    /// and re-applies when the source changes back. A playback mode that was
+    /// chosen because of a peak is chosen again for the band.
     pub fn sync_focus_outputs(&self) {
+        self.write_focus_outputs();
+        crate::listen::sync_peak_mode(*self);
+    }
+
+    fn write_focus_outputs(&self) {
         let stack = self.viewmode.focus_stack().get_untracked();
         let eff = stack.effective_range();
         let hfr = stack.hfr_enabled();

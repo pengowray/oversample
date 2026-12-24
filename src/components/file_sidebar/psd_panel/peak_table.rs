@@ -44,7 +44,11 @@ fn range_view(range: Option<(f64, f64)>) -> impl IntoView {
 }
 
 #[component]
-pub(super) fn PeakTable(psd: PsdResult) -> impl IntoView {
+pub(super) fn PeakTable(
+    psd: PsdResult,
+    /// See `is_of_another_file`.
+    stale: Memo<bool>,
+) -> impl IntoView {
     let state = expect_context::<AppState>();
     let (peaks, freq_res) = (psd.peaks.clone(), psd.freq_resolution);
     let chosen = Memo::new(move |_| listen::chosen_peak(state, &peaks, freq_res));
@@ -52,11 +56,11 @@ pub(super) fn PeakTable(psd: PsdResult) -> impl IntoView {
         .peaks
         .iter()
         .enumerate()
-        .map(|(i, peak)| row(state, &psd, i, peak, chosen))
+        .map(|(i, peak)| row(state, &psd, i, peak, chosen, stale))
         .collect_view();
 
     view! {
-        <table class="psd-peak-table">
+        <table class="psd-peak-table" class:stale=stale>
             <thead>
                 <tr>
                     <th></th>
@@ -77,12 +81,13 @@ fn row(
     i: usize,
     peak: &PsdPeak,
     chosen: Memo<Option<usize>>,
+    stale: Memo<bool>,
 ) -> impl IntoView {
     let color = peak_color(i);
     let freq_khz = peak.freq_hz / 1000.0;
     let band = band_of(psd, peak);
     let nyquist = f64::from(psd.sample_rate) / 2.0;
-    let is_chosen = move || chosen.get() == Some(i);
+    let is_chosen = move || !stale.get() && chosen.get() == Some(i);
 
     let line: HoverLine = (peak.freq_hz, format!("{freq_khz:.1}k"), color.to_string());
     let show = move |lines: Vec<HoverLine>| {
@@ -94,13 +99,19 @@ fn row(
 
     let double = DoublePress::new();
     let on_row_click = move |ev: web_sys::MouseEvent| {
-        if double.is_second(&ev) {
+        if double.is_second(&ev) && !stale.get_untracked() {
             listen::around_peak(state, band);
         }
     };
+    let double_on_button = DoublePress::new();
     let on_button = move |ev: web_sys::MouseEvent| {
-        // Two presses of the button are not a double-click on the row.
+        // The row must not count this press.
         ev.stop_propagation();
+        // The first press of a double-click sets the band. The second would
+        // put it back.
+        if double_on_button.is_second(&ev) || ev.detail() > 1 || stale.get_untracked() {
+            return;
+        }
         if chosen.get_untracked() == Some(i) {
             listen::leave_peak(state);
         } else {
@@ -136,6 +147,7 @@ fn row(
                     aria-pressed=move || if is_chosen() { "true" } else { "false" }
                     aria-label=format!("HFR band around {freq_khz:.1}\u{a0}kHz")
                     title=title
+                    disabled=stale
                     on:click=on_button
                 >
                     <Icon kind=Icon::Headphones />

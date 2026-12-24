@@ -120,6 +120,14 @@ fn peak_near(psd: &PsdResult, axes: &Axes, x: f64) -> Option<PsdPeak> {
     psd::peak_at(&psd.power_db, bin, psd.freq_resolution)
 }
 
+/// The `style` of the readout for the pointer at `x`. It is beside the pointer
+/// at the ends of the plot and moves over to its other side in between, so the
+/// whole text is always on the chart, however narrow the chart is.
+fn readout_place(axes: &Axes, x: f64) -> String {
+    let part = ((x - MARGIN_LEFT) / axes.plot_w()).clamp(0.0, 1.0);
+    format!("left:{x:.1}px;transform:translateX({:.1}%)", -100.0 * part)
+}
+
 /// The frequency and level of the curve at `x`.
 fn readout(psd: &PsdResult, axes: &Axes, x: f64) -> String {
     let hz = axes.hz(x);
@@ -136,7 +144,12 @@ fn readout(psd: &PsdResult, axes: &Axes, x: f64) -> String {
 }
 
 #[component]
-pub(super) fn PsdChart(psd: PsdResult, log_scale: bool) -> impl IntoView {
+pub(super) fn PsdChart(
+    psd: PsdResult,
+    log_scale: bool,
+    /// See `is_of_another_file`.
+    stale: Memo<bool>,
+) -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let psd = Arc::new(psd);
@@ -193,7 +206,7 @@ pub(super) fn PsdChart(psd: PsdResult, log_scale: bool) -> impl IntoView {
 
     let click_psd = psd.clone();
     let on_click = move |ev: web_sys::MouseEvent| {
-        if !double.is_second(&ev) {
+        if !double.is_second(&ev) || stale.get_untracked() {
             return;
         }
         let Some((x, width)) = place(&ev) else { return };
@@ -210,21 +223,16 @@ pub(super) fn PsdChart(psd: PsdResult, log_scale: bool) -> impl IntoView {
         let canvas: &HtmlCanvasElement = el.as_ref();
         let width = canvas.get_bounding_client_rect().width();
         let axes = Axes::new(&psd, width, log_scale)?;
-        let side = if x > width / 2.0 {
-            format!("right:{:.0}px", width - x + 8.0)
-        } else {
-            format!("left:{:.0}px", x + 8.0)
-        };
         Some(view! {
             <div class="psd-chart-line" style=format!("left:{x:.1}px")></div>
-            <span class="score-strips-tip psd-chart-tip" style=side>
+            <span class="score-strips-tip psd-chart-tip" style=readout_place(&axes, x)>
                 {readout(&psd, &axes, x)}
             </span>
         })
     };
 
     view! {
-        <div class="psd-chart-wrap">
+        <div class="psd-chart-wrap" class:stale=stale>
             <div class="psd-chart-stage">
                 <canvas
                     node_ref=canvas_ref
@@ -572,6 +580,21 @@ mod tests {
         for x in [0.0, MARGIN_LEFT, 292.0, 300.0] {
             let peak = peak_near(&psd, &axes, x).unwrap();
             assert!((0.0..=96_000.0).contains(&peak.freq_hz));
+        }
+    }
+
+    #[test]
+    fn the_readout_stays_inside_the_plot() {
+        // 203 px is the chart's width in a sidebar of the default width.
+        let axes = Axes::new(&result(), 203.0, false).unwrap();
+        for x in [MARGIN_LEFT, 80.0, 101.0, 132.0, 195.0] {
+            let style = readout_place(&axes, x);
+            let percent = style.split("translateX(").nth(1).unwrap();
+            let moved: f64 = percent.trim_end_matches("%)").parse().unwrap();
+            // The text is up to 120 px wide.
+            let left = x + moved / 100.0 * 120.0;
+            assert!(left >= MARGIN_LEFT - 0.1, "{x}: {left}");
+            assert!(left + 120.0 <= 203.0 - MARGIN_RIGHT + 0.1, "{x}: {left}");
         }
     }
 

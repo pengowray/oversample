@@ -16,7 +16,7 @@ use crate::annotations::AnnotationId;
 use crate::focus_stack::{FocusLayer, FocusRange};
 use crate::setting_table::{self as settings_table, entry, snapshot, table, Role, Snapshot, Value};
 use crate::state::store_fields::*;
-use crate::state::{AppState, Selection};
+use crate::state::{AppState, PlaybackMode, Selection};
 use crate::te_correction::RateChange;
 use crate::viewport;
 use leptos::prelude::*;
@@ -85,6 +85,9 @@ pub(super) struct Session {
     own: Snapshot,
     own_layers: Vec<FocusLayer>,
     own_selected: Vec<AnnotationId>,
+    /// `FocusStack::peak_mode`: the user's mode was chosen by the app because
+    /// of a peak. A scene has its own mode, which must not change like that.
+    own_peak_mode: Option<PlaybackMode>,
     /// The scene's settings as the app shows them. `None` until the Effects
     /// have run.
     pub baseline: Option<Encoded>,
@@ -364,11 +367,23 @@ fn hold_own(state: AppState, file_id: u64, scene: &Scene) {
                     .focus_stack()
                     .with_untracked(|f| f.focus_selections().1),
                 own_selected: state.annotations.selected_ids().get_untracked(),
+                own_peak_mode: state
+                    .viewmode
+                    .focus_stack()
+                    .with_untracked(|f| f.peak_mode()),
                 baseline: None,
                 closing: false,
             });
         }
     });
+    set_peak_mode(state, None);
+}
+
+fn set_peak_mode(state: AppState, mode: Option<PlaybackMode>) {
+    state
+        .viewmode
+        .focus_stack()
+        .update(|f| f.set_peak_mode(mode));
 }
 
 fn set_baseline(state: AppState, rec: Recording) {
@@ -512,9 +527,15 @@ pub(super) fn end(state: AppState) {
 /// Writes the user's settings, also the values whose Auto is on, so that
 /// turning an Auto off later shows the number it had.
 fn put_own_back(state: AppState, own: &Snapshot) {
-    let (layers, selected) = SESSION.with_borrow(|s| {
+    let (layers, selected, peak_mode) = SESSION.with_borrow(|s| {
         s.as_ref()
-            .map(|s| (s.own_layers.clone(), s.own_selected.clone()))
+            .map(|s| {
+                (
+                    s.own_layers.clone(),
+                    s.own_selected.clone(),
+                    s.own_peak_mode,
+                )
+            })
             .unwrap_or_default()
     });
     for e in settings_table::apply(state, own).errors {
@@ -534,6 +555,7 @@ fn put_own_back(state: AppState, own: &Snapshot) {
         state.annotations.selected_ids().set(selected);
     }
     set_layers(state, layers);
+    set_peak_mode(state, peak_mode);
 }
 
 /// "Close scene and keep these settings": the settings on screen become the
