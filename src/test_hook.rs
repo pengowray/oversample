@@ -416,6 +416,16 @@ pub fn install(state: AppState) {
             "hfrBandHi",
             JsValue::from_f64(state.filter.band_ff_freq_hi().get_untracked()),
         );
+        // The peak that band was set around, or null.
+        set(
+            &o,
+            "hfrBandMark",
+            state
+                .filter
+                .band_ff_mark()
+                .get_untracked()
+                .map_or(JsValue::NULL, JsValue::from_f64),
+        );
         // The PASS (bandpass) band, whether HFR is on, and whether the
         // "Playing 1:1" card above Play is showing.
         set(

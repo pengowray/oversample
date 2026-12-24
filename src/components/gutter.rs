@@ -147,7 +147,7 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
             let edge = if lo == anchor { hi } else { lo };
             state.interaction.axis_drag_start_freq().set(Some(anchor));
             state.interaction.axis_drag_current_freq().set(Some(edge));
-            state.set_band_ff_range(lo, hi);
+            state.move_band_ff_edges(lo, hi);
         }
     };
     // Canvas-local y at pointerdown — used with TAP_SLOP_PX to block
@@ -226,6 +226,7 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
     Effect::new(move |_| {
         let band_lo = state.filter.band_ff_freq_lo().get();
         let band_hi = state.filter.band_ff_freq_hi().get();
+        let band_mark = state.filter.band_ff_mark().get();
         let hfr_on = state.viewmode.hfr_enabled().get();
         let shield_style = state.viewmode.shield_style().get();
         // Live drag range from either this gutter or the spectrogram's
@@ -309,6 +310,9 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
                 shown.whole_hi * axis_scale,
                 band_lo * axis_scale,
                 band_hi * axis_scale,
+                band_mark
+                    .filter(|_| drag_range.is_none() || extending.get_value())
+                    .map(|m| m * axis_scale),
                 hfr_on,
                 shield_style,
                 drag_range.map(|(s, c)| (s * axis_scale, c * axis_scale)),

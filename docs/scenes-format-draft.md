@@ -421,6 +421,7 @@ version.
 | `ps` | `{offset_hz}` | pitch shift only: Hz added after the division |
 | `then` | `{pitch_shift: n, time_expansion: n}` | the pitch shift and time expansion added after the scene's mode. Both are factors; 1 is no change. |
 | `band_hz` | `[low, high]`, or `none` | band-pass. `none` in place of one edge leaves that side unfiltered: `[100, none]` is a high-pass at 100 Hz and `[none, 20000]` a low-pass at 20 kHz. |
+| `hfr_mark_hz` | a number, or `none` | the peak in the power spectrum that `hfr_band_hz` was set around, drawn as a line in the band. Inside `hfr_band_hz`. Default: `none`. |
 | `channels` | `stereo`, `mono`, `left`, `right`, `difference`, `stereo_mix`, a pair `[a, b]`, or one channel number | channel numbers start at 1, as in `generated`. Also changes the picture. |
 | `gain` | `{mode, db, peak_from}` | `mode` is `none`, `manual`, `peak` or `agc` |
 | `noise` | `{notch, reduction, reduction_strength}` | `notch` and `reduction` are `true` or `false`; strength is 0 to 2. Uses the file's `noise_profile`. |

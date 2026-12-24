@@ -945,10 +945,10 @@ pub fn App() -> impl IntoView {
             // MODE (on/off + saved playback/bandpass) is GLOBAL and persists.
             // [state-scoping: focus + HFR-global]
             if let Some(oid) = old_id {
-                let user_range = state
+                let (user_range, before_peak) = state
                     .viewmode
                     .focus_stack()
-                    .with_untracked(|s| s.user_range());
+                    .with_untracked(|s| (s.user_range(), s.before_peak().cloned()));
                 // `oid` itself is saved even if the file was removed.
                 let mut focus_ids = vec![oid];
                 if let Some(oi) = old_oi {
@@ -963,23 +963,25 @@ pub fn App() -> impl IntoView {
                         m.entry(id).or_default().focus = Some(crate::state::FocusSnapshot {
                             user_range,
                             overrides: Vec::new(),
+                            before_peak: before_peak.clone(),
                         });
                     }
                 });
             }
-            let incoming_range = new_id.and_then(|nid| {
+            let incoming = new_id.and_then(|nid| {
                 state.library.per_file_view().with_untracked(|m| {
                     m.get(&nid)
-                        .and_then(|s| s.focus.as_ref().map(|f| f.user_range))
+                        .and_then(|s| s.focus.as_ref())
+                        .map(|f| (f.user_range, f.before_peak.clone()))
                 })
             });
+            let (incoming_range, incoming_before) =
+                incoming.unwrap_or((crate::focus_stack::FocusRange::inactive(), None));
             // Keep the HFR mode (global); set the per-file user range and clear
             // the transient override layers.
             state.viewmode.focus_stack().update(|s| {
-                s.set_focus_selections(
-                    incoming_range.unwrap_or(crate::focus_stack::FocusRange::inactive()),
-                    Vec::new(),
-                );
+                s.set_focus_selections(incoming_range, Vec::new());
+                s.set_before_peak(incoming_before);
             });
             // Re-derive the effective BandFF band for the new file's focus (and
             // keep the viewmode `hfr_enabled` mirror in sync).

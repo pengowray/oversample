@@ -57,7 +57,7 @@ pub(super) fn entries() -> Vec<Entry> {
                     s.sync_focus_outputs();
                 },
                 default: FocusRange::inactive,
-                sample: || FocusRange::new(4_000.0, 8_000.0),
+                sample: || FocusRange::new(4_000.0, 8_000.0).with_mark(Some(6_000.0)),
             },
         )
         .per_file()

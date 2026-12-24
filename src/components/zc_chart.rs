@@ -721,6 +721,7 @@ pub fn ZcDotChart() -> impl IntoView {
         let display_max_freq = state.view.max_display_freq().get();
         let band_ff_lo = state.filter.band_ff_freq_lo().get();
         let band_ff_hi = state.filter.band_ff_freq_hi().get();
+        let band_ff_mark = state.filter.band_ff_mark().get();
         let axis_drag_start = state.interaction.axis_drag_start_freq().get();
         let axis_drag_current = state.interaction.axis_drag_current_freq().get();
         let spec_hover = state.interaction.spec_hover_handle().get();
@@ -990,6 +991,15 @@ pub fn ZcDotChart() -> impl IntoView {
                     state.interaction.pointer_is_down().get_untracked(),
                     state.interaction.mouse_freq().get_untracked(),
                 );
+                if let Some(mark) = band_ff_mark {
+                    spectrogram_renderer::draw_band_mark(
+                        &ctx,
+                        mark,
+                        (band_ff_lo, band_ff_hi),
+                        (min_freq, max_freq),
+                        (cw, row_h),
+                    );
+                }
             }
 
             // ── Hover readout at the left edge ─────────────────────────

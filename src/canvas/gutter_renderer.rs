@@ -97,6 +97,10 @@ pub fn draw_fog(ctx: &CanvasRenderingContext2d, x: f64, y: f64, w: f64, h: f64, 
 /// alpha — mirroring the spectrogram's `axis_drag_in_range` behaviour so
 /// users see the band light up during the first drag even when HFR is off.
 ///
+/// `band_mark` is the peak the band was set around: a line across the strip,
+/// with its frequency in place of the labels it would cover. Not drawn during
+/// a drag, which sets another band.
+///
 /// Coordinate mapping: `max_freq` is at y=0 (top), `min_freq` is at y=h
 /// (bottom). The labels and the band give the picture's scale: on the
 /// spectrogram that's min/max_display_freq, on views without a display
@@ -114,6 +118,7 @@ pub fn draw_band_gutter(
     whole_max_freq: f64,
     band_lo: f64,
     band_hi: f64,
+    band_mark: Option<f64>,
     hfr_on: bool,
     shield_style: ShieldStyle,
     drag_range: Option<(f64, f64)>,
@@ -167,7 +172,19 @@ pub fn draw_band_gutter(
     };
     draw_fog(ctx, shield_x, 0.0, shield_w, h, fog_dim);
 
-    labels.draw(ctx, shield_x, label_rgb);
+    let mark = band_mark
+        .filter(|m| (min_freq..=max_freq).contains(m))
+        .map(|m| {
+            let y = picture_y(freq_to_y(m, min_freq, max_freq, h), floor);
+            (m, y)
+        });
+    labels.draw(ctx, shield_x, label_rgb, mark.map(|(_, y)| y));
+    // Drawn last, over the band's colours.
+    let draw_mark = || {
+        if let Some((hz, y)) = mark {
+            draw_mark_line(ctx, w, h, hz, y);
+        }
+    };
 
     // Pick the range to paint: prefer the live drag range over the stored
     // band, so a fresh drag lights up immediately (before it's committed).
@@ -177,6 +194,7 @@ pub fn draw_band_gutter(
     };
 
     if range <= 0.0 || draw_hi <= draw_lo {
+        draw_mark();
         return;
     }
     // Clamp to visible range so out-of-view band shields don't leak past
@@ -184,6 +202,7 @@ pub fn draw_band_gutter(
     let lo_clamped = draw_lo.max(min_freq).min(max_freq);
     let hi_clamped = draw_hi.max(min_freq).min(max_freq);
     if hi_clamped <= lo_clamped {
+        draw_mark();
         return;
     }
 
@@ -359,7 +378,41 @@ pub fn draw_band_gutter(
         let _ = ctx.set_line_dash(&js_sys::Array::new());
         ctx.restore();
     }
+    draw_mark();
 }
+
+/// The marked peak on the strip: its line, and its frequency on a dark ground
+/// over the label column. The number can be wider than the column ("107.5"),
+/// so it runs on over the fog rather than moving the strip's other parts.
+fn draw_mark_line(ctx: &CanvasRenderingContext2d, w: f64, h: f64, hz: f64, y: f64) {
+    let rgb = crate::canvas::overlays::BAND_RGB;
+    let label = crate::format_units::khz_value(hz.round() as i64, 1);
+    ctx.save();
+    ctx.set_font("10px sans-serif");
+    ctx.set_text_baseline("middle");
+    ctx.set_text_align("left");
+    let label_w = ctx.measure_text(&label).map_or(20.0, |m| m.width());
+    let label_y = y.min(h - MARK_LABEL_H / 2.0).max(MARK_LABEL_H / 2.0);
+    ctx.set_fill_style_str("#0d0d0d");
+    ctx.fill_rect(
+        LABEL_COL_X,
+        label_y - MARK_LABEL_H / 2.0,
+        label_w + 3.0,
+        MARK_LABEL_H,
+    );
+    ctx.set_stroke_style_str(&format!("rgba({rgb}, 0.95)"));
+    ctx.set_line_width(1.0);
+    ctx.begin_path();
+    ctx.move_to(LABEL_COL_X + label_w + 3.0, y);
+    ctx.line_to(w, y);
+    ctx.stroke();
+    ctx.set_fill_style_str(&format!("rgb({rgb})"));
+    let _ = ctx.fill_text(&label, LABEL_COL_X + 1.0, label_y);
+    ctx.restore();
+}
+
+/// Height (px) of the marked peak's number on the strip.
+const MARK_LABEL_H: f64 = 12.0;
 
 /// Draw the time gutter overlay as a thin strip positioned at the bottom
 /// of the waveform canvas. Fog in empty regions, a solid highlight over
@@ -537,13 +590,23 @@ impl AxisLabels {
     }
 
     /// Draws the labels and their ticks, which end at `tick_end_x` (the
-    /// fog's left edge), and the unit at the top while zoomed.
-    fn draw(&self, ctx: &CanvasRenderingContext2d, tick_end_x: f64, label_rgb: &str) {
+    /// fog's left edge), and the unit at the top while zoomed. Leaves out the
+    /// labels that the marked peak's, at `mark_y`, would cover.
+    fn draw(
+        &self,
+        ctx: &CanvasRenderingContext2d,
+        tick_end_x: f64,
+        label_rgb: &str,
+        mark_y: Option<f64>,
+    ) {
         ctx.save();
         ctx.set_text_baseline("middle");
         ctx.set_text_align("right");
         for (label, y, freq) in &self.rows {
             let y = *y;
+            if mark_y.is_some_and(|m| (m - y).abs() < MARK_LABEL_H) {
+                continue;
+            }
             // Tick: colour-tinted by the shield resistor colour, lightened
             // so it reads against the dark label column.
             let c = freq_shield_color(*freq, self.step);
