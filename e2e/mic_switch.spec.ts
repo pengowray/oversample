@@ -64,8 +64,10 @@ const mainCanvas = (page: Page) => page.locator(".main-view .chart-stage > canva
 
 /** Drags a selection over the main view from `a` to `b` (parts of the sound
  * in view: the live sound, or the open file's) and makes it an annotation.
- * Gives the selection's times. */
-async function annotates(page: Page, a: number, b: number): Promise<Times> {
+ * `top` and `bottom` are parts of the view's height: a drag that starts on a
+ * handle of an earlier annotation resizes that one, so a second annotation at
+ * about the same time needs other heights. Gives the selection's times. */
+async function annotates(page: Page, a: number, b: number, top = 0.3, bottom = 0.6): Promise<Times> {
   const box = (await mainCanvas(page).boundingBox())!;
   const view = await liveSnap(page);
   const length = view.liveViewShown ? view.liveTotalTime : view.duration;
@@ -73,9 +75,9 @@ async function annotates(page: Page, a: number, b: number): Promise<Times> {
   const x = (part: number) => box.x + (box.width * part * (end - view.scrollOffset)) / view.visibleTime;
   await page.locator(".tool-combo-btn").click();
   await page.locator(".layer-panel button", { hasText: "Selection" }).click();
-  await page.mouse.move(x(a), box.y + box.height * 0.3);
+  await page.mouse.move(x(a), box.y + box.height * top);
   await page.mouse.down();
-  await page.mouse.move(x(b), box.y + box.height * 0.6, { steps: 5 });
+  await page.mouse.move(x(b), box.y + box.height * bottom, { steps: 5 });
   await page.mouse.up();
   const sel = (await liveSnap(page)).selection;
   expect(sel).not.toBeNull();
@@ -1115,7 +1117,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     expect(later.liveTotalTime).toBe(first.liveTotalTime);
     expect(later.scrollOffset).toBe(first.scrollOffset);
     expect(await litPart(page)).toBeCloseTo(lit, 3);
-    const saving = await annotates(page, 0.55, 0.65);
+    const saving = await annotates(page, 0.55, 0.65, 0.7, 0.85);
     await saveEnds(page);
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
     await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(false);
