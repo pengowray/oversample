@@ -234,17 +234,22 @@ impl Layers {
         })
     }
 
-    /// What is in step `step`: its textures, and the strokes with their middle
-    /// in it, their times from the step's start.
+    /// What is in step `step`: its textures, and the strokes of the grid's
+    /// columns that start in it, their times from the step's start. By a
+    /// column's start, because the columns of two windows do not line up: by its
+    /// middle, the columns over the boundary between one window's steps and
+    /// another's were in neither. Now a few are in both, up to 30 ms apart
+    /// (`strokesIn` in js/line-drawing.js leaves one out).
     pub fn step(&self, step: usize) -> Layers {
         let start = step as f32 / crate::moments::PER_SECOND as f32;
+        let half = 1.5 / STROKE_GRID.1[2] as f32;
         let textures = self.textures.chunks_exact(STEP_TEXTURES).nth(step);
         Layers {
             textures: textures.unwrap_or_default().to_vec(),
             strokes: (self.strokes.chunks_exact(STROKE))
                 .filter(|s| {
-                    let mid = (s[0] + s[2]) / 2.0;
-                    (mid * crate::moments::PER_SECOND as f32) as usize == step
+                    let from = (s[0] + s[2]) / 2.0 - half;
+                    (from * crate::moments::PER_SECOND as f32 + 1e-3) as usize == step
                 })
                 .flat_map(|s| [s[0] - start, s[1], s[2] - start, s[3], s[4]])
                 .collect(),
@@ -327,5 +332,31 @@ mod tests {
         let flat: Vec<f32> = all.flat().collect();
         assert_eq!(Layers::of(&flat), Some(all));
         assert_eq!(Layers::of(&flat[..flat.len() - 1]), None);
+    }
+
+    #[test]
+    fn a_click_between_two_windows_steps_is_in_one_of_them() {
+        // A click in each column of a window that starts at moment `window`:
+        // the times, from the sound's start, of those in moment `moment`.
+        let cols = STROKE_GRID.1[2];
+        let clicks = |window: u32, moment: u32| -> Vec<f32> {
+            let at = |c: usize| (c as f32 + 0.5) / cols as f32 * 3.0;
+            let all = Layers {
+                textures: Vec::new(),
+                strokes: (0..cols)
+                    .flat_map(|c| [at(c), 0.2, at(c), 0.4, 1.0])
+                    .collect(),
+            };
+            let step = all.step((moment - window) as usize);
+            let of = |s: &[f32]| s[0] + moment as f32 / 3.0;
+            step.strokes.chunks_exact(STROKE).map(of).collect()
+        };
+        // Moment 12 is from the window at 10, moment 13 from the one at 12.
+        let (last, first) = (clicks(10, 12), clicks(12, 13));
+        let gap = first[0] - last[last.len() - 1];
+        assert!(gap <= 3.0 / cols as f32 + 1e-4, "{gap}");
+        // All of a window's columns are in its steps, each once.
+        let all: usize = (10..19).map(|m| clicks(10, m).len()).sum();
+        assert_eq!(all, cols);
     }
 }

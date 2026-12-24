@@ -949,7 +949,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     <tr>
                         <th></th>
                         <th class="detection-col-num">"Found"</th>
-                        <th class="detection-col-num" title="Best confidence">"Best"</th>
+                        <th class="detection-col-num" title="Highest confidence">"Confidence"</th>
                     </tr>
                 </thead>
                 <tbody>

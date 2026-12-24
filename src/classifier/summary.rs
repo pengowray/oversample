@@ -264,6 +264,8 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
     let cells = run.cells();
     let mut out: Vec<Span> = Vec::new();
     let mut last: Option<usize> = None;
+    // The time heard is known for all windows of the last span.
+    let mut known = true;
     for (i, w) in run.windows.iter().enumerate() {
         if window_kind(run, i, min_confidence) != WindowKind::Species {
             continue;
@@ -285,13 +287,14 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
             s.best = s.best.max(top.confidence);
             s.windows += 1;
             s.reach.1 = s.reach.1.max(w.end_s);
-            if !s.heard.is_empty() && !heard.is_empty() {
+            known &= !heard.is_empty();
+            if known {
                 s.heard.extend(heard);
-                s.heard = merge_times(std::mem::take(&mut s.heard));
             } else {
                 s.heard.clear();
             }
         } else {
+            known = !heard.is_empty();
             out.push(Span {
                 class: top.class,
                 start_s,
@@ -303,6 +306,9 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
             });
         }
         last = Some(i);
+    }
+    for s in &mut out {
+        s.heard = merge_times(std::mem::take(&mut s.heard));
     }
     out
 }

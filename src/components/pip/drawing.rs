@@ -799,8 +799,13 @@ impl ForVideo {
             0.0..1.0 => "in the whole video".to_string(),
             at_s => format!("after {} in the video", format_time_display(at_s, 0)),
         };
+        // Strokes has nothing but what the model gives.
+        let shows = match self.style {
+            LineStyle::Strokes => "is empty",
+            _ => "shows only a grey line",
+        };
         Some(format!(
-            "The Line drawing box shows only a grey line {part}: BirdNET+ V3.0 stopped{why}."
+            "The Line drawing box {shows} {part}: BirdNET+ V3.0 stopped{why}."
         ))
     }
 

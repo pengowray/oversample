@@ -39,7 +39,7 @@ const GRID_MIN: f32 = 6.103_515_6e-5;
 
 /// Where the model is cut in two. Its last layer takes an embedding and gives
 /// the classes' confidences. On its own it can also take the reading of each
-/// step, and its 30 MB of weights are still there once.
+/// step, and its weights (60 MB, 30 MB in the file) are still there once.
 const EMBEDDING: &str = "embeddings";
 const CONFIDENCES: &str = "predictions";
 /// What the last layer gets in one go: the window's embedding, then its steps.

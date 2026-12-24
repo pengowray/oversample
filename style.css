@@ -15074,7 +15074,7 @@ body.hfr-nudge-on .hfr-switch {
     display: flex;
     gap: 6px;
 }
-@container (max-width: 430px) {
+@container (max-width: 445px) {
     .pip-styles {
         display: none;
     }
@@ -15365,7 +15365,9 @@ body.hfr-nudge-on .hfr-switch {
 }
 .pip-box.compact .pip-empty .psd-btn {
     flex: none;
+    max-width: 100%;
     min-height: 32px;
+    white-space: normal;
 }
 @container (max-width: 235px) {
     /* The Bat book's button has the species. */

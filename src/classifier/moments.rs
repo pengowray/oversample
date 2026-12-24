@@ -59,7 +59,14 @@ struct Readings {
     /// the one that has it nearest its middle, so that it does not depend on
     /// the order in which the windows are read.
     layers: BTreeMap<u32, (Centred, Rc<Layers>)>,
+    /// Windows read whose layers were dropped: read again when they are wanted.
+    bare: HashSet<u32>,
 }
+
+/// The most moments whose layers are kept, and how many of them stay when there
+/// are more: 40 and 20 minutes. A minute has about 0.1 MB.
+const LAYERS_MAX: usize = 7200;
+const LAYERS_KEPT: u32 = 3600;
 
 /// How far a step is from its window's middle one, then the window.
 type Centred = (usize, u32);
@@ -100,6 +107,22 @@ impl Readings {
         }
     }
 
+    /// Window `window` is read, with its layers.
+    fn has(&self, window: u32) -> bool {
+        self.windows.contains(&window) && !self.bare.contains(&window)
+    }
+
+    /// Drop the layers far from moment `now` when there are too many.
+    fn trim_layers(&mut self, now: u32) {
+        if self.layers.len() <= LAYERS_MAX {
+            return;
+        }
+        let (from, to) = (now.saturating_sub(LAYERS_KEPT / 2), now + LAYERS_KEPT / 2);
+        self.layers.retain(|m, _| (from..=to).contains(m));
+        let whole = |w: &&u32| **w >= from && **w + V3_STEPS as u32 <= to + 1;
+        self.bare = self.windows.iter().filter(|w| !whole(w)).copied().collect();
+    }
+
     /// The window to read next for a play position in moment `now` and the
     /// `ahead` moments after it, of a sound whose last whole window starts at
     /// moment `last`.
@@ -112,7 +135,7 @@ impl Readings {
             (now..=until)
                 .chain((behind..now).rev())
                 .map(|m| window_with(m, phase).min(last))
-                .find(|w| !self.windows.contains(w))
+                .find(|w| !self.has(*w))
         })
     }
 }
@@ -215,6 +238,13 @@ fn last_window(end_s: f64) -> u32 {
     moment_at(end_s - Method::BirdNetV3.window_secs())
 }
 
+/// The start of the window that has the end of a file of `end_s` seconds: up to
+/// 1/3 s after the last whole one. A part under 10 ms is left out.
+fn window_at_end(end_s: f64) -> u32 {
+    let last = (end_s - Method::BirdNetV3.window_secs()) * f64::from(PER_SECOND);
+    (last - 0.03).ceil().max(0.0) as u32
+}
+
 /// The window [`read`] would read next for `focus`, if any is missing.
 pub fn wanted(focus: &Focus) -> Option<u32> {
     match focus.why {
@@ -245,12 +275,17 @@ fn is_read(focus: &Focus, window: u32) -> bool {
     READINGS.with(|r| {
         let r = r.borrow();
         let of_sound = r.iter().find(|(k, _)| *k == focus.key);
-        of_sound.is_some_and(|(_, r)| r.windows.contains(&window))
+        of_sound.is_some_and(|(_, r)| r.has(window))
     })
 }
 
 fn next_window(focus: &Focus, ahead: u32) -> Option<u32> {
-    let (now, last) = (moment_at(focus.at_s), last_window(end_s(focus)));
+    let end_s = end_s(focus);
+    let last = match focus.key.file {
+        Some(_) => window_at_end(end_s),
+        None => last_window(end_s),
+    };
+    let now = moment_at(focus.at_s);
     READINGS.with(|r| match r.borrow().iter().find(|(k, _)| *k == focus.key) {
         Some((_, r)) => r.next(now, last, ahead),
         None => Readings::default().next(now, last, ahead),
@@ -267,15 +302,21 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
     // its start is rounded to a sample.
     let cut = live_cut(method, rate, start_s, focus.end)
         .or_else(|| live_cut(method, rate, start_s - 1e-4, focus.end));
-    // A sound shorter than a window is read with silence after it.
+    // With silence after it: the window at a file's end, and a sound shorter
+    // than a window.
+    let cut = cut.or_else(|| {
+        let longer = focus.end + u64::from(rate);
+        (window > 0 && focus.key.file.is_some())
+            .then(|| live_cut(method, rate, start_s, longer))
+            .flatten()
+    });
     let whole = (method.window_secs() * 1.1 * f64::from(rate)) as u64;
-    let (from, len, skip) = cut.map_or((0, focus.end.min(whole), 0), |c| (c.from, c.len, c.skip));
-    let Some(mut samples) = focus.read(state, from, len as usize).await else {
+    let (from, len, skip) = cut.map_or((0, whole, 0), |c| (c.from, c.len, c.skip));
+    let there = len.min(focus.end.saturating_sub(from));
+    let Some(mut samples) = focus.read(state, from, there as usize).await else {
         return Ok(false);
     };
-    if cut.is_none() {
-        samples.resize(whole as usize, 0.0);
-    }
+    samples.resize(len as usize, 0.0);
     let req = NEXT_REQ.with(|n| {
         n.set(n.get().wrapping_add(1));
         n.get()
@@ -298,16 +339,21 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
         let at = r.iter().position(|(k, _)| *k == focus.key);
         // The sound read last is at the end; the oldest one goes.
         let mut of_sound = at.map_or_else(|| (focus.key, Readings::default()), |i| r.remove(i));
-        of_sound.1.windows.insert(window);
+        let first = of_sound.1.windows.insert(window);
+        of_sound.1.bare.remove(&window);
         let (readings, layers) = steps.split_at(steps.len().min(V3_STEPS * V3_EMBEDDING_LEN));
         let layers = Layers::of(layers);
         for (k, reading) in readings.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
             let place = table.place(k, reading);
-            of_sound.1.add(window + k as u32, k, place);
+            // A window read again for its layers is already in the mean.
+            if first {
+                of_sound.1.add(window + k as u32, k, place);
+            }
             if let Some(layers) = layers.as_ref().filter(|_| place.is_some()) {
                 of_sound.1.add_layers(window, k, layers.step(k));
             }
         }
+        of_sound.1.trim_layers(window);
         r.push(of_sound);
         if r.len() > SOUNDS {
             r.remove(0);
@@ -441,5 +487,44 @@ mod tests {
         order.sort_unstable();
         // Every 5 moments, and the same 2 later, over moments 7 to 22.
         assert_eq!(order, [2, 5, 7, 10, 12, 15, 17, 20]);
+    }
+
+    #[test]
+    fn a_file_s_last_window_has_its_end() {
+        // Whole windows start at moment 21 at most in 10 s.
+        assert_eq!(window_at_end(10.0), 21);
+        assert_eq!(window_at_end(10.005), 21);
+        assert_eq!(window_at_end(10.3), 22);
+        assert_eq!(window_at_end(3.32), 1);
+        assert_eq!((window_at_end(3.0), window_at_end(2.0)), (0, 0));
+    }
+
+    #[test]
+    fn layers_far_away_are_dropped_and_read_again() {
+        let mut r = Readings::default();
+        let layers = || Layers {
+            textures: Vec::new(),
+            strokes: Vec::new(),
+        };
+        let mut read = |r: &mut Readings, w: u32| {
+            r.windows.insert(w);
+            r.bare.remove(&w);
+            (0..9).for_each(|k| r.add_layers(w, k, layers()));
+            r.trim_layers(w);
+        };
+        for w in (0..=8000).step_by(5) {
+            read(&mut r, w);
+        }
+        assert!(r.layers.len() <= LAYERS_MAX);
+        assert!(!r.has(0) && !r.layers.contains_key(&4));
+        // Every moment near the newest has its layers, and every window that
+        // is read has all of its own.
+        assert!((7000..=8000).all(|m| r.layers.contains_key(&m)));
+        for w in r.windows.iter().filter(|w| r.has(**w)) {
+            assert!((*w..w + 9).all(|m| r.layers.contains_key(&m)), "window {w}");
+        }
+        assert_eq!(r.next(10, 9000, 2), Some(5));
+        read(&mut r, 5);
+        assert!(r.has(5) && r.layers.contains_key(&10));
     }
 }

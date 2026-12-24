@@ -501,8 +501,8 @@ async function seedV3(page: Page, labels: string[], windows: [number, number, nu
 const rowColumns = (page: Page) =>
   page.evaluate(() => {
     const c = document.querySelector(".chart-stage canvas") as HTMLCanvasElement;
-    // Over the ticks and under the label's letters.
-    const d = c.getContext("2d")!.getImageData(0, 2, c.width, 1).data;
+    // The bar along the row's bottom, under the label's letters.
+    const d = c.getContext("2d")!.getImageData(0, 13, c.width, 1).data;
     let [filled, plain] = [0, 0];
     for (let i = 0; i < d.length; i += 4) if (d[i + 1] - d[i + 2] > 40) filled++; else if (d[i] < 45 && d[i + 1] < 45) plain++;
     return { filled, plain };

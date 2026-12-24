@@ -159,9 +159,13 @@ fn strip_row(
             }
             last = Some((i, top.class, is_low));
         }
+        // Windows overlap, so a stretch can hear its class where the row has
+        // another one. A low one gives way, so that a species' name is over
+        // its box; not where a click in the row picks a window.
+        if !colours {
+            spectrogram_renderer::low_gives_way(&mut spans);
+        }
         for s in &mut spans {
-            // Windows overlap, so a stretch can hear its class where the row
-            // has another one's box.
             s.heard = merge_times(std::mem::take(&mut s.heard))
                 .into_iter()
                 .map(|(a, b)| (a.max(s.start_s), b.min(s.end_s)))

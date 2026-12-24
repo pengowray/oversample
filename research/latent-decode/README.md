@@ -230,8 +230,9 @@ while a file plays or is paused, or the microphone is on:
 - `bundle.py` writes `v3-moments.bin` (121 KB): place offsets plus mean, 12 axes,
   10 centres, the traits and movement of `inside.py`, and the 26 directions of
   `more.py`. Run it again after any of these scripts.
-- `birdnet-worker/src/v3.rs` takes `clamp_4` as a third output and reduces the
-  7 bands of each step (`run_steps`).
+- `birdnet-worker/src/v3.rs` runs the last layer as a model of its own. The rest
+  gives the embedding, `clamp_4`, whose 7 bands of each step it reduces
+  (`run_steps`), and the two earlier layers `add_550` and `add_1260`.
 - `oversample-ipc/src/moments.rs` turns a reading into a place, and that into
   58 values: the regions' shares, two traits for each region, the place on the
   two directions of movement, and the 26 uncommon sounds.
@@ -267,7 +268,8 @@ while a file plays or is paused, or the microphone is on:
 | Scope | The sound against itself a moment earlier |
 
 The earlier layers also add to Rings and Traces: a stack of harmonics gives a
-line beside the line, pulses break it, noise roughens it, and the start of a
+thin line beside the line for each of the sound's partials over the lowest (as
+far from it as the partial is higher, and as strong), pulses break it, noise roughens it, and the start of a
 sound is a short line across it. In Traces each is at its own frequency, and the
 2nd stage's strokes lie over the tops of the lines. Scope uses none of them.
 

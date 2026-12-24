@@ -559,14 +559,18 @@
   }
   // The strokes whose middle is after t0 and up to t1, oldest first. `next` is the
   // stroke that goes on from this one: the nearest that starts where it ends.
+  // Where two windows meet, both can have a column at about the same time (the
+  // columns of one window are 42 ms apart): the second one's strokes that are on
+  // the first one's are left out.
   function strokesIn(v, t0, t1) {
     const out = [], S = v.sound;
-    for (let m = Math.floor(t0 * 3); m <= t1 * 3; m++) {
-      const l = v.layers.get(m); if (!l) continue;
+    for (let m = Math.floor(t0 * 3) - 1; m <= t1 * 3; m++) {
+      const l = v.layers.get(m); if (!l) continue; const before = out.length;
       for (let i = 0; i < l.strokes.length; i += STROKE) {
         const [from, p, to, q, sure] = l.strokes.subarray(i, i + STROKE), a = m / 3 + from, b = m / 3 + to, mid = (a + b) / 2, k = Math.floor(mid / STEP);
         if (mid <= t0 || mid > t1) continue;
-        const click = b - a < 1e-4, rise = click ? 0 : (q - p) / (b - a);
+        const click = b - a < 1e-4, rise = click ? 0 : (q - p) / (b - a), low = Math.min(p, q), high = Math.max(p, q);
+        if (mid < m / 3 + 0.06 && out.some((o, n) => n < before && o.click === click && mid - o.mid < 0.03 && low < Math.max(o.p, o.q) + 0.03 && high > Math.min(o.p, o.q) - 0.03)) continue;
         out.push({ a, p, b, q, sure, mid, at: (p + q) / 2, rise, click, level: S.done[((k % FRAMES) + FRAMES) % FRAMES] === k ? S.level(k, Math.round(clamp((p + q) / 2) * (BINS - 1))) : 0 });
       }
     }
@@ -745,25 +749,30 @@
     }
     return (kind, u) => { const x = frac(u) * SLOT_T, i = Math.floor(x); return lerp(out[kind][i], out[kind][(i + 1) % SLOT_T], x - i); };
   }
+  // What a stack of harmonics adds to a line: a thin one for each partial of the
+  // sound over the lowest, as far out as it is higher and as strong as it is.
+  const overtones = (D) => D.partials.slice(1).map((p) => ({ up: p.at - D.partials[0].at, much: p.level, path: new Path2D() })).filter((o) => o.much > 0.05);
   // The lines of one ring, as paths of radius about 1, its dots and its marks.
   // The textures change the line where they are heard: noise makes it follow the
   // sound's own waveform more, pulses break it in the pauses between them, a
-  // stack of harmonics adds lines beside it, and a start is a stroke across it.
+  // stack of harmonics adds lines beside it (`overtones`), and a start is a
+  // stroke across it.
   function ringPaths(v, st, t, points) {
     const D = details(v, t, "time"), w = wave(v.sound, t), T = texturesAround(v, t), out = [];
-    const echoes = new Path2D(), starts = new Path2D(), xy = (u, r) => { const q = TAU * u + Math.PI / 2; return [Math.cos(q) * r, Math.sin(q) * r]; };
+    const over = overtones(D), starts = new Path2D(), xy = (u, r) => { const q = TAU * u + Math.PI / 2; return [Math.cos(q) * r, Math.sin(q) * r]; };
     for (let s = 0; s < st.strands; s++) {
-      const p = new Path2D(); let on = false, beside = false;
+      const p = new Path2D(); let on = false;
       for (let i = 0; i <= points; i++) {
         const u = i / points, r = 1 + 0.42 * st.f(u, s, D) + 0.22 * (st.wave + 1.2 * smooth(T(NOISE, u))) * D.loud * w(u);
         const pause = T(PULSES, u) > 0.45 && D.grain(u) < -0.05;
         if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](...xy(u, r)); on = true; }
         if (s) continue;
-        if (T(STACK, u) > 0.35) { for (const k of [1, 2, 3]) { echoes.moveTo(...xy((i - 0.6) / points, r + 0.07 * k)); echoes.lineTo(...xy((i + 0.6) / points, r + 0.07 * k)); } beside = true; }
+        if (T(STACK, u) > 0.35) for (const o of over) { o.path.moveTo(...xy((i - 0.6) / points, r + 0.5 * o.up)); o.path.lineTo(...xy((i + 0.6) / points, r + 0.5 * o.up)); }
       }
-      out.push(p); if (beside) out.echoes = echoes;
+      out.push(p);
     }
     for (let i = 0; i < SLOT_T; i++) { const x = T(START, i / SLOT_T); if (x > 0.5 && x >= T(START, (i - 1) / SLOT_T) && x > T(START, (i + 1) / SLOT_T)) { starts.moveTo(...xy(i / SLOT_T, 1 - 0.16 * x)); starts.lineTo(...xy(i / SLOT_T, 1 + 0.3 * x)); out.starts = starts; } }
+    out.overtones = over;
     out.drops = dropPaths(st, D, dropsAround(st));
     out.marks = markPaths(st, D, aroundRing(TALL), TALL / TAU);
     return out;
@@ -780,7 +789,7 @@
     const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => twice(st.split, (sx, sy, faint) => {
       g.save(); g.translate(X + (dx * 0.9 + sx) * R, Y - (dy * 0.9 + sy) * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
       paths.forEach((p, s) => { g.strokeStyle = css(st.rgb, faint * alpha * (s ? 0.75 : 1)); g.stroke(p); });
-      if (dots && paths.echoes) { g.lineWidth = z / r; g.strokeStyle = css(st.rgb, 0.6 * faint * alpha); g.stroke(paths.echoes); }
+      if (dots) for (const o of paths.overtones) { g.lineWidth = z / r; g.strokeStyle = css(st.rgb, (0.25 + 0.6 * o.much) * faint * alpha); g.stroke(o.path); }
       if (dots && paths.starts) { g.lineWidth = (1.6 * z) / r; g.strokeStyle = css(st.light, faint * alpha); g.stroke(paths.starts); }
       if (dots) drawDrops(g, st, paths.drops, faint * alpha, z / r);
       if (marks) drawMarks(g, st, paths.marks, faint * marks, z / r);
@@ -836,8 +845,8 @@
           lines.push({ p, fill });
         }
         // A stack of harmonics: more lines over this one.
-        lines.echoes = new Path2D();
-        for (const k of [1, 2, 3]) over.forEach(([u, y], i) => { const next = i && u - over[i - 1][0] < 1.5 / points; lines.echoes[next ? "lineTo" : "moveTo"](u, y - 0.11 * k); });
+        lines.overtones = overtones(D);
+        for (const o of lines.overtones) over.forEach(([u, y], i) => { const next = i && u - over[i - 1][0] < 1.5 / points; o.path[next ? "lineTo" : "moveTo"](u, y - 0.8 * o.up); });
         // A start: a short line up from this one, at its frequency.
         lines.starts = new Path2D();
         for (let b = 0; b < TEX_BANDS; b++) { const u = (b + 0.5) / TEX_BANDS, x = T(START, u), y = S.level(row, Math.floor(u * BINS)); if (x > 0.5 && y > 0.2) { const top = y ** 1.6 * lerp(0.35, 1, D.loud); lines.starts.moveTo(u, -top - 0.08); lines.starts.lineTo(u, -top - 0.08 - 0.4 * x); } }
@@ -860,7 +869,8 @@
       });
       if (back < 10) {
         g.setLineDash([]);
-        g.lineWidth = 0.9 * z; g.strokeStyle = css(c.st.rgb, 0.55 * (1 - depth) ** 2); g.stroke(place(c.lines.echoes));
+        g.lineWidth = 0.9 * z;
+        for (const o of c.lines.overtones) { g.strokeStyle = css(c.st.rgb, (0.2 + 0.6 * o.much) * (1 - depth) ** 2); g.stroke(place(o.path)); }
         g.lineWidth = 1.8 * z; g.strokeStyle = css(c.st.light, 0.8 * (1 - depth) ** 3); g.stroke(place(c.lines.starts));
       }
       if (c.lines.drops) drawDrops(g, c.st, c.lines.drops.map(place), (1 - depth) ** 0.9, z);
@@ -868,12 +878,14 @@
     }
     g.setLineDash([]);
     // Over them the strokes, on the tops of the lines: each at its time and
-    // frequency, as high as the lines are there.
+    // frequency, as high as the lines are there and as far to the side.
     S.use(t);
-    const light = (styleAt(v, t) || PLAIN).light, high = 0.9 * lerp(0.35, 1, now(S, t).loud);
-    drawStrokes(g, strokesIn(v, t - KEEP / RATE, t).filter((s) => !s.click), (at, p, s) => {
+    const light = (styleAt(v, t) || PLAIN).light, list = strokesIn(v, t - KEEP / RATE, t).filter((s) => !s.click);
+    for (const s of list) { s.high = 0.9 * lerp(0.35, 1, now(S, s.mid).loud) * s.level ** 1.6; s.aside = plain ? 0 : moved(v, s.mid, t)[0] * across * 0.07 * smooth(clamp((t - s.mid) * RATE)); }
+    S.use(t);
+    drawStrokes(g, list, (at, p, s) => {
       const back = clamp((t - at) * RATE, 0, KEEP), depth = back / KEEP;
-      return [left + across / 2 + (across - 2 * pad) * (clamp(p) - 0.5) * (1 - 0.3 * depth), front - back * step - tall * (1 - 0.35 * depth) * high * s.level ** 1.6];
+      return [left + across / 2 + (across - 2 * pad) * (clamp(p) - 0.5) * (1 - 0.3 * depth) + s.aside, front - back * step - tall * (1 - 0.35 * depth) * s.high];
     }, (s) => { const age = clamp((t - s.mid) * RATE / KEEP); return { colour: css(light, (0.35 + 0.65 * s.sure) * (0.35 + 0.65 * s.level) * (1 - age) ** 1.1), width: 2.4 * (1 - 0.6 * age) * z }; });
   }
 
@@ -911,8 +923,8 @@
         if (top) ticks.push([X(q * FINE), l]);
       }
       for (let b = 0; b < TEX_BANDS; b++) {
-        const b0 = Math.floor((b / TEX_BANDS) * BINS), b1 = Math.floor(((b + 1) / TEX_BANDS) * BINS), much = (kind) => smooth(clamp((h[kind * TEX_BANDS + b] - 0.25) / 0.5)) * (1 - 0.7 * age);
-        const draw = (kind, width, add) => { const m = much(kind); if (m < 0.05) return; const p = new Path2D(); add(p); g.strokeStyle = g.fillStyle = css(st.rgb, 0.75 * m); g.lineWidth = width * z; if (kind === NOISE) g.fill(p); else g.stroke(p); };
+        const b0 = Math.floor((b / TEX_BANDS) * BINS), b1 = Math.floor(((b + 1) / TEX_BANDS) * BINS), much = (kind) => smooth(clamp((h[kind * TEX_BANDS + b] - 0.25) / 0.5));
+        const draw = (kind, width, add) => { const m = much(kind); if (m < 0.05) return; const p = new Path2D(); add(p); g.strokeStyle = g.fillStyle = css(st.rgb, (0.35 + 0.6 * m) * (1 - 0.5 * age)); g.lineWidth = width * z; if (kind === NOISE) g.fill(p); else g.stroke(p); };
         draw(STACK, 1.1, (p) => {
           for (let k = first; k < last; k++) if (frame(k) && seen(k * STEP)) for (let n = Math.max(1, b0); n < Math.min(b1, BINS - 1); n++) {
             const l = S.level(k, n); if (l < 0.3 || l < S.level(k, n - 1) || l <= S.level(k, n + 1)) continue;
@@ -927,7 +939,7 @@
     // The newest are the thickest, and louder ones thicker.
     drawStrokes(g, strokesIn(v, t - SPAN, t), (at, p) => [clamp(X(at), pad, W - pad), Y(p)], (s) => {
       const age = clamp((t - s.mid) / SPAN);
-      return { colour: onGround(strokeColour(s), (s.click ? 0.2 : 0.5) + 0.5 * s.sure - 0.5 * age * (s.click ? 0.4 : 1)), width: (s.click ? 1.4 : lerp(5.5, 3, age) * (0.55 + 0.45 * s.level)) * z };
+      return { colour: onGround(strokeColour(s), (0.55 + 0.45 * s.sure) * (1 - 0.45 * age)), width: (s.click ? 1.4 : lerp(5.5, 3, age) * (0.55 + 0.45 * s.level)) * z };
     });
   }
 
