@@ -430,7 +430,7 @@ pub(crate) fn prune_empty_live_placeholders(state: &AppState, keep_idx: Option<u
         }
     });
     for id in victim_ids {
-        crate::live_state::forget_entry(state, id);
+        crate::forget::closed(*state, id);
     }
 }
 
@@ -533,11 +533,15 @@ pub(crate) fn cleanup_listen_file(state: &AppState) {
         return;
     }
 
+    let closed = state.file_id_at(idx);
     state.library.files().update(|files| {
         if idx < files.len() {
             files.remove(idx);
         }
     });
+    if let Some(id) = closed {
+        crate::forget::closed(*state, id);
+    }
 
     // A file may have been loaded while listening, putting the transient listen
     // doc mid-list; reconcile the positional caches + multi-select + timeline
@@ -1491,7 +1495,7 @@ fn update_or_create_file(
                 crate::audio::playback::stop(&state);
             }
             // What was found and measured during the recording is of a part of it.
-            crate::components::file_sidebar::call_detection_panel::sound_changed(state, id);
+            crate::forget::new_sound(state, id);
             state.spect.noise_floors().update(|m| {
                 m.remove(&id);
             });

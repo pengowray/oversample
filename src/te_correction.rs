@@ -611,7 +611,7 @@ pub fn set_time_expansion(
 
     // The call detector and the classifiers read the file at the old rate, so
     // their results have the old times. What still runs on it stops.
-    crate::components::file_sidebar::call_detection_panel::sound_changed(state, file_id);
+    crate::forget::new_rate(state, file_id);
     if is_current {
         state.call_detection.selected_window().set(None);
         state.call_detection.picked_box().set(None);

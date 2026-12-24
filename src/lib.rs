@@ -22,6 +22,7 @@ pub mod factor;
 pub mod file_identity;
 pub mod file_status;
 pub mod focus_stack;
+pub mod forget;
 pub mod format_time;
 pub mod format_units;
 pub mod guano_write;

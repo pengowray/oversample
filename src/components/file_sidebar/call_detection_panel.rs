@@ -285,16 +285,11 @@ fn clear_results(state: AppState) {
     state.call_detection.hovered_index().set(None);
 }
 
-/// The sound of file `file_id` has changed: a recording's entry gets the whole
-/// recording, or the file is read at another sample rate, which moves every
-/// time in it. Stops what is reading the file, and drops all that the call
-/// detector, the classifiers and the scans found in it.
-pub(crate) fn sound_changed(state: AppState, file_id: u64) {
+/// Drop what the in-built detector found in file `file_id`, and which runs
+/// started on it by themselves: they can start on its new sound. For
+/// `crate::forget`.
+pub(crate) fn forget_file(state: AppState, file_id: u64) {
     drop_search(state, file_id);
-    crate::classifier::forget_file(state, file_id);
-    crate::live_embedding::forget_file(file_id);
-    crate::components::sound_groups::forget_file(file_id);
-    crate::measure::forget_file(file_id);
     classifier_section::sound_changed(file_id);
     combined::sound_changed(file_id);
 }
