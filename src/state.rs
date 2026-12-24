@@ -1601,7 +1601,7 @@ impl ChromaRange {
         match self {
             Self::Auto => "Auto",
             Self::Full => "Full",
-            Self::Audible => "Audible (20\u{2013}20k)",
+            Self::Audible => "Audible (20 Hz–20 kHz)",
             Self::Musical => "Musical (C0\u{2013}B8)",
             Self::Ultrasound => "Ultrasound (over 17 kHz)",
         }
