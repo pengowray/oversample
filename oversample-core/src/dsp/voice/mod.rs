@@ -104,6 +104,7 @@ mod signal;
 mod spectrum;
 mod speech;
 mod summary;
+mod trials;
 mod variation;
 
 use crate::measure::testing::finish;
@@ -119,6 +120,7 @@ pub use part::{SpeechNet, SpeechOfPart, VoiceOfPart, VoicePart, VoicePiece, Voic
 pub use rhythm::{voice_rhythm, PausesBy, VoiceRhythm, MIN_SYLLABLES_FOR_RATE};
 pub use speech::{Speech, SpeechModel, SPEECH_MODEL_BYTES};
 pub use summary::summarize_voice;
+pub use trials::{VoiceTrial, VoiceTrials};
 pub use variation::{voice_variation, VoiceVariation, MIN_PITCH_MOVE_ST};
 
 /// Settings for [`analyze_voice`]. Frequencies in Hz, times in seconds.

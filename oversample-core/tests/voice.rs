@@ -1367,3 +1367,55 @@ fn voice_of_a_part_is_that_of_the_whole() {
         );
     }
 }
+
+/// The trials of several settings: pieces give what one piece gives, and a
+/// trial finds the pitch and formants that the full measurement finds.
+#[test]
+fn trials_of_a_part_are_those_of_the_whole() {
+    use oversample_core::dsp::voice::{VoiceTrial, VoiceTrials};
+    use oversample_core::measure::testing::{run, run_in_one};
+    let settings = vec![
+        VoiceParams::default(),
+        VoiceParams {
+            formant_ceiling_hz: 8000.0,
+            f0_min_hz: 87.0,
+            f0_max_hz: 873.0,
+            ..VoiceParams::default()
+        },
+    ];
+    for sr in [16_000u32, 22_051, 192_000] {
+        let one = babble(sr);
+        let mut x = one.clone();
+        x.extend(one.iter().map(|v| v * 0.5));
+        x.extend(&one);
+        let len = x.len() as u64;
+        let views = [x];
+        let whole = run::<VoiceTrials>(&settings, &(), &views, sr, (0, len));
+        let once = run_in_one::<VoiceTrials>(&settings, &(), &views, sr, (0, len));
+        assert_eq!(whole, once, "{sr}");
+        assert_eq!(whole.len(), settings.len());
+        let track = analyze_voice(&views[0], sr, &settings[0]);
+        let full = summarize(&track);
+        // The trial's pitch is of the frames with F1 to F3 only.
+        let mut pitches: Vec<f32> = (track.frames.iter())
+            .filter(|f| f.formants.len() >= 3)
+            .filter_map(|f| f.f0_hz)
+            .collect();
+        pitches.sort_by(f32::total_cmp);
+        let pitch = pitches.get(pitches.len() / 2).copied();
+        let VoiceTrial {
+            voiced_s,
+            pitch_median_hz,
+            formant_spacing_hz,
+            ..
+        } = whole[0];
+        let near = |a: Option<f32>, b: Option<f32>, by: f32| {
+            let (a, b) = (a.unwrap(), b.unwrap());
+            assert!((a / b - 1.0).abs() < by, "{sr}: {a} and {b}");
+        };
+        near(pitch_median_hz, pitch, 0.03);
+        near(formant_spacing_hz, full.formant_spacing_hz, 0.05);
+        let full_voiced = full.voiced_fraction.map(|v| v * full.duration_s as f32);
+        near(Some(voiced_s), full_voiced, 0.08);
+    }
+}

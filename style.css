@@ -1013,6 +1013,39 @@ details.da-row > summary:focus-visible {
     font-weight: 400;
     font-variant-numeric: tabular-nums;
 }
+/* The preset that suits the part better. Keeps its line when empty, so the
+   fields under it do not move when it comes or goes. */
+.voice-suggested {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 24px;
+    font-size: 12px;
+    color: #aaa;
+}
+.voice-suggested-btn {
+    height: 24px;
+    min-width: 0;
+    padding: 0 8px;
+    background: #2b2b2b;
+    border: none;
+    border-radius: 4px;
+    color: #ddd;
+    font-family: inherit;
+    font-size: 12px;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.voice-suggested-btn:hover {
+    background: #3a3a3a;
+    color: #fff;
+}
+.voice-of-tag {
+    margin-left: auto;
+    color: #999;
+    font-weight: 400;
+}
 /* Name, fields, unit. The fields and the units are in line from row to row. */
 .voice-setting-row {
     display: flex;
@@ -1060,6 +1093,11 @@ details.da-row > summary:focus-visible {
 @media (pointer: coarse), (max-width: 640px) {
     .voice-setting .voice-of-btn {
         min-height: 40px;
+        font-size: 14px;
+    }
+    .voice-suggested,
+    .voice-suggested-btn {
+        height: 40px;
         font-size: 14px;
     }
     .layer-panel-opt.voice-of-opt {
