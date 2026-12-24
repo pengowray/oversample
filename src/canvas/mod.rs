@@ -24,3 +24,4 @@ pub mod wave_cells;
 pub mod wave_streamed;
 pub mod wave_xform;
 pub mod waveform_renderer;
+pub mod xform_picture;

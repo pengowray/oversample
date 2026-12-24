@@ -80,11 +80,7 @@ pub(crate) fn strip_whole_top(state: AppState) -> f64 {
     idx.and_then(|i| files.get(i))
         .map(|f| {
             let rate = f.audio.sample_rate;
-            if decim > 0 && decim < rate {
-                crate::dsp::filters::decimated_rate(rate, decim) as f64 / 2.0
-            } else {
-                rate as f64 / 2.0
-            }
+            crate::canvas::xform_picture::tiles_top(rate as f64 / 2.0, rate, decim)
         })
         .unwrap_or(0.0)
 }

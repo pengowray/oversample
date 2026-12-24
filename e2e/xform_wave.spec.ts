@@ -242,6 +242,61 @@ for (const [where, threshold] of [["held in memory", null], ["streamed", 1]] as 
   });
 }
 
+test("PS under XForm: Triple draws one wave, and Stacked bands labels the frequencies heard", async ({ page }) => {
+  await page.addInitScript(recordCanvasText);
+  await page.goto("/");
+  await openIn(page, file, null);
+  await openSettings(page, "PS");
+  await page.keyboard.press("Escape");
+  await waveView(page);
+  await waveMode(page, "Triple");
+  const canvas = page.locator(".waveform-container .chart-stage canvas").first();
+  await expect(canvas).toHaveAttribute("data-triple-lanes", /kHz/);
+  await xformSwitch(page).click();
+  await setRows(page, only("Playback mode"));
+  // The 40 kHz tone, at 4 kHz after ÷10, is not in the HFR band's lane.
+  const t = await tones(page, "wave");
+  expect(t.high).toHaveLength(1);
+  expect(t.high[0]).toBeGreaterThan(0.1);
+  await expect(canvas).not.toHaveAttribute("data-triple-lanes");
+  const lanes = async () => {
+    const drawn = (await drawnNow(page)).filter((d) => d.where.includes("chart-stage") && /\skHz$/.test(d.text));
+    return new Set(drawn.map((d) => d.text));
+  };
+  await waveMode(page, "Stacked bands");
+  await tones(page, "lanes");
+  let labels = await lanes();
+  expect(labels.size).toBeGreaterThan(2);
+  expect([...labels].filter((l) => !/^heard [\d.]+–[\d.]+\skHz$/.test(l))).toEqual([]);
+  await xformSwitch(page).click();
+  labels = await lanes();
+  expect(labels.size).toBeGreaterThan(2);
+  expect([...labels].filter((l) => l.includes("heard"))).toEqual([]);
+});
+
+test("the wave under XForm waits until the HFR band has been dragged", async ({ page }) => {
+  await page.goto("/");
+  await openIn(page, file, null);
+  await passOn(page);
+  await waveView(page);
+  await waveMode(page, "Simple");
+  await xformSwitch(page).click();
+  await setRows(page, only("PASS filter"));
+  expect((await tones(page, "wave")).high[0]).toBeGreaterThan(0.33);
+  // The strip shows 0 to 96 kHz. The band's low edge goes from 16 to 70 kHz.
+  const strip = (await page.locator(".band-gutter canvas").first().boundingBox())!;
+  const y = (khz: number) => strip.y + strip.height * (1 - khz / 96);
+  await page.mouse.move(strip.x + strip.width / 2, y(16));
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.keyboard.up("Shift");
+  await page.mouse.move(strip.x + strip.width / 2, y(70), { steps: 20 });
+  await page.waitForTimeout(1_000);
+  expect((await tones(page, "wave")).high[0], "while dragged").toBeGreaterThan(0.33);
+  await page.mouse.up();
+  await expect.poll(async () => (await tones(page, "wave")).high[0], { timeout: 30_000 }).toBeLessThan(0.02);
+});
+
 test("ZC under XForm: the pane draws the clicks, and the Wave view keeps its chart", async ({ page }) => {
   await page.goto("/");
   await openIn(page, file, null);

@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import { execFileSync } from "child_process";
 import fs from "fs";
-import { setRows, xformSwitch } from "./xform_util";
+import { type Drawn, recordCanvasText, setRows, xformSwitch } from "./xform_util";
 import { LEFT, readingOf, RIGHT, status, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
 
 /**
@@ -323,6 +323,65 @@ test("the waveform is under the spectrogram, with its bursts at their times", as
   const [a, b] = [new Picture(scrolling, 1), new Picture(scrolling, 1.4)];
   b.save("video-wave-scroll");
   expect(a.diff(b, pane)).toBeGreaterThan(1);
+  expect(errors).toEqual([]);
+});
+
+test("the spectrogram in a video has XForm's PASS filter, and labels for its resampled range", async ({ page }) => {
+  test.setTimeout(300_000);
+  await page.addInitScript(recordCanvasText);
+  // 5 kHz in the even seconds, 20 kHz in the odd ones.
+  const tones = wav(4, RATE, (t) => 0.5 * Math.sin(2 * Math.PI * (Math.floor(t) % 2 ? 20_000 : 5_000) * t));
+  const errors = await open(page, "tones.wav", tones);
+  await openMp4Options(page);
+  await page
+    .locator(".switch-btn", { has: page.locator(".switch-btn-name", { hasText: /^PASS$/ }) })
+    .locator(".switch-btn-value")
+    .click();
+  await page.locator(".layer-panel button", { hasText: /^ON$/ }).first().click();
+  await page.keyboard.press("Escape");
+  await xformSwitch(page).click();
+  await setRows(page, { "PASS filter": "Off", "Playback mode": "Off", Gain: "Off", Resampling: "As heard" });
+  /** The video's kHz labels: each number and the height of its line. */
+  const exported = async () => {
+    await page.evaluate(() => ((window as any).__canvasText as unknown[]).splice(0));
+    const picture = new Picture(await exportMp4(page), 0.1);
+    const drawn = await page.evaluate(() => (window as any).__canvasText as Drawn[]);
+    const labels = new Map(
+      drawn.filter((d) => d.where === "" && d.x < 20 && /^\d+$/.test(d.text)).map((d) => [Number(d.text), d.y]),
+    );
+    return { picture, labels };
+  };
+  /** The lightest row of the picture at `t` seconds, above the time labels. */
+  const row = (p: Picture, t: number) => {
+    const at = (y: number) => {
+      let sum = 0;
+      for (let x = Math.round((t / 4) * W) - 5; x < Math.round((t / 4) * W) + 5; x++)
+        sum += p.px[(y * W + x) * 3] + p.px[(y * W + x) * 3 + 1] + p.px[(y * W + x) * 3 + 2];
+      return sum;
+    };
+    return Array.from({ length: H - 30 }, (_, y) => y).reduce((best, y) => (at(y) > at(best) ? y : best), 0);
+  };
+  const raw = await exported();
+  raw.picture.save("video-resampled");
+  expect(Math.max(...raw.labels.keys())).toBeLessThanOrEqual(24);
+  for (const [khz, t] of [[5, 2.5], [20, 1.5]]) {
+    expect(Math.abs(row(raw.picture, t) - raw.labels.get(khz)!), `${khz} kHz`).toBeLessThan(10);
+  }
+  // The glow just above each tone, which PASS lowers by 40 dB. The tone's own
+  // row has the label's line.
+  const above = (t: number): Rect => {
+    const x = Math.round((t / 4) * W);
+    return { x: x - 20, y: row(raw.picture, t) - 8, w: 40, h: 5 };
+  };
+  const [low, high] = [above(2.5), above(1.5)];
+  expect(raw.picture.lit(low)).toBeGreaterThan(150);
+  expect(raw.picture.lit(high)).toBeGreaterThan(150);
+
+  await setRows(page, { "PASS filter": "As heard" });
+  const pass = await exported();
+  pass.picture.save("video-resampled-pass");
+  expect(pass.picture.lit(low)).toBe(0);
+  expect(pass.picture.lit(high)).toBeGreaterThan(150);
   expect(errors).toEqual([]);
 });
 

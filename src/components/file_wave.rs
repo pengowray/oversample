@@ -22,6 +22,23 @@ const ZC_BIN_DURATION: f64 = crate::canvas::wave_cells::ZC_BIN_SECS;
 /// ran out of memory.
 pub const WHOLE_SPLIT_MAX: usize = 1 << 22;
 
+/// Whether `view` draws the wave split at the HFR band. After HET, PS or ZC
+/// (`moved`) the band's sound is not in the band any more, so Band wave and
+/// Triple draw one wave: what the band is heard as.
+pub fn splits_at_band(view: WaveformView, hfr_on: bool, moved: bool) -> bool {
+    !moved
+        && match view {
+            WaveformView::Triple => true,
+            WaveformView::Frequency => hfr_on,
+            WaveformView::Simple | WaveformView::Lanes => false,
+        }
+}
+
+/// Whether XForm moves the sound to other frequencies.
+pub fn moved(xform: Option<&Arc<WaveXform>>) -> bool {
+    xform.is_some_and(|x| x.moves_frequencies())
+}
+
 /// A file's samples below, inside and above the HFR band.
 pub type BandSplit = (Vec<f32>, Vec<f32>, Vec<f32>);
 
@@ -74,6 +91,8 @@ pub struct FileWave<'a> {
     pub live: bool,
     /// Live input in the pane under the spectrogram: the plain wave.
     pub live_pane: bool,
+    /// The wave beside the view is worked out too, for a view that can move.
+    pub beside: bool,
     /// Bumped when more of what the drawing needs is ready.
     pub tick: RwSignal<u32>,
 }
@@ -128,7 +147,7 @@ fn draw_streamed(
 ) -> Option<Option<String>> {
     use crate::canvas::wave_cells::{self, CellKind, WaveView};
     use crate::canvas::wave_streamed as ws;
-    let moved = s.xform.as_ref().is_some_and(|x| x.moves_frequencies());
+    let moved = moved(s.xform.as_ref());
     let drawn = if let Some((filter, lowest_bat_hz, max_freq_khz)) = m.zc {
         ws::draw_zc(ctx, s, v, m.cv, filter, lowest_bat_hz, max_freq_khz)
     } else {
@@ -143,13 +162,14 @@ fn draw_streamed(
             WaveformView::Simple => {
                 ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_GREEN)
             }
-            // After HET, PS or ZC the HFR band's sound is not in the band any
-            // more: the wave is what the band is heard as.
-            WaveformView::Frequency if !m.hfr_on || moved => {
-                ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_BLUE)
+            WaveformView::Frequency | WaveformView::Triple => {
+                if splits_at_band(m.view, m.hfr_on, moved) {
+                    let lanes = (m.view == WaveformView::Triple).then_some(&m.lanes[..]);
+                    ws::draw_split(ctx, s, v, m.cv, m.band, lanes)
+                } else {
+                    ws::draw_wave(ctx, s, v, m.cv, waveform_renderer::WAVEFORM_BLUE)
+                }
             }
-            WaveformView::Frequency => ws::draw_split(ctx, s, v, m.cv, m.band, None),
-            WaveformView::Triple => ws::draw_split(ctx, s, v, m.cv, m.band, Some(&m.lanes)),
             WaveformView::Lanes => {
                 let edges = crate::dsp::band_lanes::band_lane_edges(s.sample_rate as f64 / 2.0);
                 let key = s.cells(CellKind::Lanes { edges, view: m.cv })?;
@@ -157,7 +177,12 @@ fn draw_streamed(
                     gain_db: m.lane_gain,
                     ..v.clone()
                 };
-                let boosts = wave_cells::draw_lanes(ctx, &key, &lane_view, m.per_lane);
+                // A time expansion after the mode lowers what is heard once
+                // more. It is not in the wave, only in the time labels.
+                let heard = moved.then(|| {
+                    crate::heard_axis::heard_time_axis(&s.state).map_or(1.0, |h| h.label_scale())
+                });
+                let boosts = wave_cells::draw_lanes(ctx, &key, &lane_view, m.per_lane, heard);
                 return Some(Some(boosts.join(",")));
             }
         }
@@ -207,6 +232,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
         on_canvas,
         live: is_live,
         live_pane,
+        beside,
         tick,
     } = w;
     // Lanes are scaled from the loudest part in and around the view: each
@@ -294,6 +320,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
                 (vis_end_time * sr as f64).ceil() as u64,
             ),
             spp,
+            beside,
             tick,
             xform: xform.clone(),
             on_canvas,
@@ -315,7 +342,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
     // Triple's lanes.
     let lanes = waveform_renderer::triple_lanes(band.0, band.1, sr);
     let mut texts = WaveTexts::default();
-    if waveform_view == WaveformView::Triple && zc.is_none() {
+    if waveform_view == WaveformView::Triple && zc.is_none() && !moved(xform.as_ref()) {
         // Top lane first.
         let labels: Vec<String> = lanes
             .iter()
@@ -526,8 +553,10 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
         };
 
         use crate::canvas::wave_cells::{self, CellKey, CellKind, WaveView};
-        let vis_start_sample = (vis_start_time * sr as f64) as u64;
-        let vis_end_sample = (vis_end_time * sr as f64).ceil() as u64;
+        let vis_samples = (
+            (vis_start_time * sr as f64) as u64,
+            (vis_end_time * sr as f64).ceil() as u64,
+        );
         let cell_view = |gain_db: f64| WaveView {
             sample_rate: sr,
             scroll: buf_scroll,
@@ -544,14 +573,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
         match waveform_view {
             WaveformView::Simple if overlay_lr && is_stereo && !is_live => {
                 let key = CellKey::new(&file.audio.source, sr, CellKind::LeftRight);
-                wave_cells::request(
-                    &file.audio.source,
-                    &key,
-                    vis_start_sample,
-                    vis_end_sample,
-                    spp,
-                    tick,
-                );
+                wave_cells::request(&file.audio.source, &key, vis_samples, spp, beside, tick);
                 if !wave_cells::draw_left_right(ctx, &key, &cell_view(gain_db)) {
                     draw_full_wave(waveform_renderer::WAVEFORM_GREEN);
                 }
@@ -567,15 +589,9 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
             WaveformView::Lanes => {
                 let edges = crate::dsp::band_lanes::band_lane_edges(sr as f64 / 2.0);
                 let key = CellKey::new(&file.audio.source, sr, CellKind::Lanes { edges, view: cv });
-                wave_cells::request(
-                    &file.audio.source,
-                    &key,
-                    vis_start_sample,
-                    vis_end_sample,
-                    spp,
-                    tick,
-                );
-                let boosts = wave_cells::draw_lanes(ctx, &key, &cell_view(lane_gain), per_lane);
+                wave_cells::request(&file.audio.source, &key, vis_samples, spp, beside, tick);
+                let boosts =
+                    wave_cells::draw_lanes(ctx, &key, &cell_view(lane_gain), per_lane, None);
                 texts.lane_db = Some(boosts.join(","));
             }
             WaveformView::Frequency if !hfr_on || live_pane => {
@@ -632,4 +648,42 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
         }
     }
     WaveDrawn { kept: false, texts }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::streaming_playback::PlaybackParams;
+    use crate::dsp::pitch_shift::PitchFactor;
+    use crate::state::PlaybackMode;
+
+    #[test]
+    fn triple_has_its_lanes_unless_xform_moves_the_sound_out_of_the_band() {
+        let after = |mode| {
+            let params = PlaybackParams {
+                filter_enabled: true,
+                filter_freq_low: 20_000.0,
+                filter_freq_high: 60_000.0,
+                ..PlaybackParams::preview(mode, 10.0, PitchFactor::down(10.0), None, 0.0)
+            };
+            WaveXform::new(params, 48_000, 384_000).map(Arc::new)
+        };
+        let split = |view, mode| {
+            let xform = after(mode);
+            assert!(xform.is_some());
+            splits_at_band(view, true, moved(xform.as_ref()))
+        };
+        for view in [WaveformView::Triple, WaveformView::Frequency] {
+            // PASS, resampling and time expansion leave a call in the band.
+            assert!(split(view, PlaybackMode::Normal));
+            assert!(split(view, PlaybackMode::TimeExpansion));
+            assert!(!split(view, PlaybackMode::PitchShift));
+            assert!(!split(view, PlaybackMode::Heterodyne));
+            assert!(!split(view, PlaybackMode::ZeroCrossing));
+        }
+        // Without HFR only Triple is split.
+        assert!(splits_at_band(WaveformView::Triple, false, moved(None)));
+        assert!(!splits_at_band(WaveformView::Frequency, false, false));
+        assert!(!splits_at_band(WaveformView::Lanes, true, false));
+    }
 }
