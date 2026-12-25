@@ -1,4 +1,5 @@
 mod alsa_sources;
+mod android_inputs;
 mod close_warning;
 mod cmd_annotations;
 mod cmd_audio_files;
