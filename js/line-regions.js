@@ -73,9 +73,9 @@
       f: (u, s, D, z) => 2.2 * D.band(0.4 + s * 0.18, u) + (0.26 + 0.1 * z[1]) * sin(u, 3 + s, 0.25 * z[0] * (s % 2 ? 1 : -1) + s * 0.3) },
     { id: "calls", colour: "#fff4dc", width: 3, strands: 1, dots: 0, wave: 0.7, copies: 1,
       // The call's own pitch curve: higher is further out, and where there is
-      // no call the line is at rest. Trait 2 (clean to noisy) roughens it. The
-      // whole figure is drawn twice, as in double vision: the larger this
-      // region's share, the further apart. Trait 1 (close to far) tilts the pair.
+      // no call the line is at rest, and fades the larger this region's share
+      // (`apart`): each call is an arc of its own. Trait 2 (clean to noisy)
+      // roughens it.
       f: (u, s, D, z) => 1.5 * D.tone(u) - 0.1 + (0.25 + 0.2 * z[1]) * D.grain(u) },
     { id: "crowd", colour: "#ff86bd", width: 1.2, strands: 7, dots: 0, wave: 0.35, copies: 3,
       // A tangle: each line follows one band of the voices, every second one
@@ -130,11 +130,10 @@
     const avg = (k) => REGIONS.reduce((x, r, i) => x + r[k] * c[i], 0);
     const on = REGIONS.map((r, i) => [r.f, w[i], traits[i]]).filter((x) => x[1] > 0.03);
     const strands = Math.max(1, Math.round(avg("strands"))), middle = (strands - 1) / 2;
-    const apart = clamp((w[CALLS] - 0.05) / 0.9), tilt = 0.5 * traits[CALLS][0];
     const lab = [0, 1, 2].map((i) => REGIONS.reduce((x, r, k) => x + turned(r.lab, traits[k][0])[i] * c[k], 0));
     return { rgb: toRgb(lab), width: avg("width"), strands, dots: avg("dots"), wave: avg("wave"), copies: Math.max(1, Math.round(avg("copies"))),
-      // Half of the way between the two figures, against the radius.
-      split: [0.5 * apart * Math.cos(tilt), 0.5 * apart * Math.sin(tilt)],
+      // How far the line fades in the silence between calls.
+      apart: smooth(clamp((w[CALLS] - 0.05) / 0.6)),
       rain: { much: smooth(clamp((w[RAIN] - 0.05) / 0.5)), spread: 0.55 + 0.25 * traits[RAIN][0], rgb: toRgb(turned(REGIONS[RAIN].lab, traits[RAIN][0])) },
       marks: standouts(v), light: toRgb([lerp(lab[0], 1, 0.6), 0.55 * lab[1], 0.55 * lab[2]]),
       // The strands come apart while the reading moves.
@@ -142,7 +141,7 @@
   }
 
   // Not read yet, or no sound: a plain grey line.
-  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, split: [0, 0], rain: { much: 0 }, marks: [], light: [139, 144, 158], f: () => 0 };
+  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, apart: 0, rain: { much: 0 }, marks: [], light: [139, 144, 158], f: () => 0 };
 
   // Between the plain line of no sound and a style: `much` 1 is the style.
   const fading = (st, much) => ({
@@ -150,7 +149,7 @@
     rgb: st.rgb.map((c, i) => Math.round(lerp(PLAIN.rgb[i], c, much))),
     width: lerp(PLAIN.width, st.width, much),
     wave: lerp(PLAIN.wave, st.wave, much),
-    split: st.split.map((x) => x * much),
+    apart: st.apart * much,
     rain: { ...st.rain, much: st.rain.much * much },
     marks: st.marks.map(([i, x]) => [i, x * much]),
     f: (u, s, D) => much * st.f(u, s, D),

@@ -63,7 +63,7 @@ const MIN_COLUMNS: f64 = 1.5;
 /// are interpolated.
 const MEASURED_PER_WINDOW: f64 = 4.0;
 /// At most this many columns from one measured column to the next.
-const MAX_STRIDE: usize = 16;
+pub(crate) const MAX_STRIDE: usize = 16;
 
 /// The highest frequency used at a sample rate, as a part of that rate.
 const USED_BAND: f64 = 0.4;

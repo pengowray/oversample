@@ -181,32 +181,39 @@ test("live sound whose start is gone is drawn from what there is, and older ring
   expect(out).toEqual({ coloured: true, differ: 0, few: true });
 });
 
-test("separate calls draw the ring twice, further apart the larger their share", async ({ page }) => {
+test("separate calls are arcs with gaps in the silences, clearer the larger their share", async ({ page }) => {
   await open(page);
-  const out = await page.evaluate((VALUES) =>
-    [0, 0.05, 0.5, 0.95].map((share) => {
+  const out = await page.evaluate((VALUES) => {
+    const { Box, lit } = window as any, L = (window as any).oversampleLineDrawing;
+    // A tone in the first half of each 1/3 s, and hardly anything in the second.
+    const calls = (i: number) => (((3 * i) / 32_000) % 1 < 0.5 ? 0.3 : 0.0005) * Math.sin((2 * Math.PI * 3000 * i) / 32_000);
+    const none = () => [[], new Array(96).fill(0)];
+    return ["tone flags", ""].map((off) => [0, 0.05, 0.4, 0.95].map((share) => {
       const v = new Array(VALUES).fill(0);
-      v[7] = share;
-      v[9] = 1 - share;
-      // In the first 1/3 s there are no older rings.
-      const a: Uint8ClampedArray = new (window as any).Box("rings", 0, () => v).rest(0.3);
-      let [left, right, top, bottom] = [240, 0, 160, 0];
-      for (let i = 3; i < a.length; i += 4) {
-        // The line, without its glow.
-        if (a[i] < 90) continue;
-        const [x, y] = [((i - 3) / 4) % 240, Math.floor((i - 3) / 960)];
-        [left, right, top, bottom] = [Math.min(left, x), Math.max(right, x), Math.min(top, y), Math.max(bottom, y)];
-      }
-      return { wide: right - left, high: bottom - top };
-    }),
-    VALUES,
-  );
-  const [none, least, half, most] = out;
-  // A twentieth is what any moment has of it.
-  expect(Math.abs(least.wide - none.wide)).toBeLessThan(3);
-  expect(half.wide).toBeGreaterThan(none.wide + 6);
-  expect(most.wide).toBeGreaterThan(half.wide + 6);
-  expect(most.high).toBeLessThan(none.high + 16);
+      v[7] = share; v[9] = 1 - share;
+      const box = new Box("rings", 0, () => v, calls, none);
+      box.video(6);
+      const draw = (parts: string) => {
+        L.picture(box.el, 6, "rings", 1, `older ${off} ${parts}`);
+        const a: Uint8ClampedArray = box.pixels(), half = [0, 0];
+        // The first half of the 1/3 s goes from the bottom over the left to the top.
+        for (let i = 3; i < a.length; i += 4) half[((i - 3) / 4) % 240 < 120 ? 0 : 1] += a[i] > 60 ? 1 : 0;
+        return { call: half[0], silence: half[1] };
+      };
+      return { with: draw(""), without: draw("gaps"), empty: lit(box.pixels()) < 50 };
+    }));
+  }, VALUES);
+  for (const [none, least, some, most] of out) {
+    const left = (o: typeof none) => o.with.silence / o.without.silence;
+    // A twentieth is what any moment has of it.
+    expect(left(none)).toBe(1);
+    expect(left(least)).toBe(1);
+    expect(left(some)).toBeLessThan(0.97);
+    expect(left(most)).toBeLessThan(0.35);
+    // The call itself stays.
+    expect(most.with.call).toBeGreaterThan(0.85 * most.without.call);
+    expect(most.empty).toBe(false);
+  }
 });
 
 test("rain has a dot around the ring for each drop, at the drop's time", async ({ page }) => {
@@ -220,7 +227,7 @@ test("rain has a dot around the ring for each drop, at the drop's time", async (
     return [2, 9].map((region) => {
       const box = new (window as any).Box("rings", 0, only(region), drop, plain);
       box.rest(0.3);
-      // A drop is noise: without the dots of Tone or noise.
+      // A drop is noise: without the pieces of Tone or noise.
       (window as any).oversampleLineDrawing.picture(box.el, 0.3, "rings", 1, "tone");
       const a: Uint8ClampedArray = box.pixels();
       let [dots, astray] = [0, 0];
@@ -286,11 +293,11 @@ test("each part of a drawing can be turned off", async ({ page }) => {
   await open(page);
   // As `LinePart::is_in` in src/pip/mod.rs.
   const parts = {
-    "rings-traces": ["older", "shapes", "textures", "tone", "notes", "particles", "rain", "split"],
-    rings: ["older", "shapes", "textures", "tone", "particles", "rain", "split"],
-    traces: ["older", "shapes", "textures", "tone", "notes", "particles", "rain"],
+    "rings-traces": ["older", "shapes", "textures", "tone", "flags", "notes", "particles", "rain", "gaps"],
+    rings: ["older", "shapes", "textures", "tone", "flags", "particles", "rain", "gaps"],
+    traces: ["older", "shapes", "textures", "tone", "flags", "notes", "particles", "rain"],
     strokes: ["up", "down", "level", "click", "textures", "particles"],
-    scope: ["older", "shapes", "rain", "split"],
+    scope: ["older", "shapes", "tone", "flags", "rain", "gaps"],
   };
   const out = await page.evaluate((parts) => {
     const { Box, lit, unlike } = window as any;
@@ -451,71 +458,223 @@ test("a clean tone repeats, noise and rumble do not", async ({ page }) => {
 test("a ring says the same about a moment from when it is drawn", async ({ page }) => {
   await open(page);
   const out = await page.evaluate(() => {
-    const { Sound, detail } = (window as any).oversampleLineSound;
-    // Whistles of 150 ms with quiet hiss between them.
-    const RATE = 44_100, S = new Sound(RATE, 0), at = (i: number) => { const u = (i / RATE) % 0.4; return 0.002 * Math.sin(i * i) + (u < 0.15 ? 0.3 * Math.sin((2 * Math.PI * 2500 * i) / RATE) : 0); };
-    for (let p = 0; p < 60; p++) S.add(p, Float32Array.from({ length: RATE / 10 }, (_, i) => at((p * RATE) / 10 + i)));
-    let rough = 0;
-    for (let t = 4; t < 5; t += 1 / 240) {
-      while (!S.measure(t));
-      S.use(t);
-      // The newest sound on the ring: no dust from 6 ms after a whistle starts.
-      const D = detail(S, t, "time"), u = (t % 0.4 + 1e-9) % 0.4;
-      if (u > 0.008 && u < 0.14) rough = Math.max(rough, D.rough((3 * (t - 0.002)) % 1));
-    }
-    // Each of the ring's grains is one sample, however its time is worked out.
-    let moved = 0;
-    for (let i = 0; i < 1440; i++) {
-      const seen = new Set<number>();
-      for (let t = 4.34; t < 4.66; t += 1 / 60) { const back = ((3 * t - i / 1440) % 1 + 1) % 1, when = t - back / 3; if (Math.abs(when - (4 + i / 1440 / 3 + 1 / 3)) < 0.001) seen.add(S.grainAt(when)); }
-      if (seen.size > 1) moved++;
-    }
-    return { rough, moved };
+    const { Sound } = (window as any).oversampleLineSound, { heardPaths } = (window as any).oversampleLineParts;
+    const RATE = 44_100;
+    let seed = 1; const hiss = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (2 * seed) / 0x7fffffff - 1; };
+    // Whistles of 150 ms with hiss between them.
+    const x = Float32Array.from({ length: 6 * RATE }, (_, i) => { const u = (i / RATE) % 0.4; return 0.05 * hiss() + (u < 0.15 ? 0.3 * Math.sin((2 * Math.PI * 2500 * i) / RATE) : 0); });
+    // The pieces that a picture at `to` has of the time `from` to `to`, with the sound
+    // up to `there`.
+    const pieces = (from: number, to: number, there: number) => {
+      const S = new Sound(RATE, 0), n = RATE / 10, list: string[] = [];
+      for (let p = 0; (p + 1) / 10 <= there + 1e-9; p++) S.add(p, x.slice(p * n, (p + 1) * n));
+      while (!S.measure(to)); S.use(4);
+      heardPaths(S, from, to, true, (at: number, p: number) => { list.push(`${at.toFixed(5)} ${p.toFixed(5)}`); return [0, 0]; }, () => 1);
+      return list;
+    };
+    const all = new Set(pieces(3.5, 4.5, 6)); let [seen, other] = [0, 0];
+    // Drawn later or earlier, and live: with only 0.1 to 0.2 s of sound after it.
+    for (let t = 4; t < 4.4; t += 0.0171) for (const q of pieces(t - 1 / 3, t, Math.ceil(t * 10) / 10 + 0.1)) { seen++; if (!all.has(q)) other++; }
+    return { seen, other };
   });
-  expect(out.rough).toBeLessThan(0.1);
-  expect(out.moved).toBe(0);
+  expect(out.seen).toBeGreaterThan(5000);
+  expect(out.other).toBe(0);
 });
 
-test("a clear tone has a smooth ring, noise has dots around a faint one", async ({ page }) => {
+test("a tone is one long line and noise is short pieces, from the sound's own frequencies", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Sound } = (window as any).oversampleLineSound, RATE = 44_100;
+    const of = (sound: (t: number, i: number) => number) => {
+      const S = new Sound(RATE, 0), n = RATE / 10;
+      for (let p = 0; p < 50; p++) S.add(p, Float32Array.from({ length: n }, (_, i) => sound((p * n + i) / RATE, p * n + i)));
+      while (!S.measure(4));
+      // How many spectra the strongest peak of each goes on for, 40 at most.
+      const lasts: number[] = [];
+      for (let k = 320; k < 340; k++) { let i = 0, m = 0; while (m < 40 && (i = S.links(k + m)[i]) >= 0) m++; lasts.push(m); }
+      const top = S.peaks(330)[0];
+      return { lasts: lasts.sort((a, b) => a - b)[10], share: top[2], hz: 100 * 150 ** (top[0] / 160) };
+    };
+    const noise = (seed: number) => () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return 0.2 * ((2 * seed) / 0x7fffffff - 1); };
+    return {
+      tone: of((t) => 0.3 * Math.sin(2 * Math.PI * 3000 * t)),
+      // 2 to 6 kHz in 0.5 s, over and over.
+      slide: of((t) => { const u = t % 0.5; return 0.3 * Math.sin(2 * Math.PI * (2000 * u + 4000 * u * u)); }),
+      noise: of(noise(1)), other: of(noise(2)),
+    };
+  });
+  expect(out.tone.lasts).toBe(40);
+  expect(out.tone.share).toBeGreaterThan(0.95);
+  expect(out.slide.lasts).toBeGreaterThan(12);
+  for (const n of [out.noise, out.other]) { expect(n.lasts).toBeLessThan(6); expect(n.share).toBeLessThan(0.7); }
+  // Two noises that are as noisy as each other are different pictures.
+  expect(out.noise.hz).not.toBe(out.other.hz);
+});
+
+test("the strongest frequency has the colour of its flag, on the ring, the traces and Scope", async ({ page }) => {
   await open(page);
   const out = await page.evaluate((VALUES) => {
     const { Box } = window as any, L = (window as any).oversampleLineDrawing;
-    // Insects, whose ring has teeth, and nothing from the earlier layers.
-    const insects = () => { const v = new Array(VALUES).fill(0); v[0] = 1; return v; }, none = () => [[], new Array(96).fill(0)];
-    let seed = 1;
-    const hiss = Array.from({ length: 64_000 }, () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (2 * seed) / 0x7fffffff - 1; });
-    // Louder and quieter, as real sounds are: loudness is against that of the seconds before.
+    // The quiet region has a grey line.
+    const quiet = () => { const v = new Array(VALUES).fill(0); v[9] = 1; return v; }, none = () => [[], new Array(96).fill(0)];
+    // Which of red, green and blue most coloured pixels have most of.
+    const colour = (a: Uint8ClampedArray) => {
+      const n = [0, 0, 0];
+      for (let i = 0; i < a.length; i += 4) { const c = [a[i], a[i + 1], a[i + 2]], top = Math.max(...c); if (a[i + 3] > 100 && top - Math.min(...c) > 90) n[c.indexOf(top)]++; }
+      const most = Math.max(...n); return most < 8 ? "none" : ["red", "green", "blue"][n.indexOf(most)];
+    };
     const swell = (i: number) => 0.02 + 0.28 * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 64_000));
-    const sounds: Record<string, (i: number) => number> = { tone: (i) => swell(i) * Math.sin((2 * Math.PI * 3000 * i) / 32_000), noise: (i) => swell(i) * hiss[i % 64_000] };
-    const shape = (px: Uint8ClampedArray) => {
-      const at = (x: number, y: number) => { const i = 4 * (240 * y + x); return (Math.max(px[i], px[i + 1], px[i + 2]) * px[i + 3]) / 255; };
-      // `spread`: how much the light is at different distances from the middle.
-      // `grains`: pixels that are brighter than those on both sides.
-      let sum = 0, mean = 0, far = 0, bright = 0, grains = 0;
-      const each = (f: (a: number, r: number, x: number, y: number) => void) => { for (let y = 1; y < 159; y++) for (let x = 1; x < 239; x++) f(at(x, y), Math.hypot(x - 119.5, y - 79.5), x, y); };
-      each((a, r) => { sum += a; mean += a * r; });
-      mean /= sum;
-      each((a, r, x, y) => {
-        far += a * (r - mean) ** 2;
-        if (a > 150) bright++;
-        if (a > 40 && (a > 1.3 * Math.max(at(x - 1, y), at(x + 1, y)) || a > 1.3 * Math.max(at(x, y - 1), at(x, y + 1)))) grains++;
-      });
-      return { spread: Math.sqrt(far / sum), bright, grains };
+    return Object.fromEntries(["rings", "traces", "scope"].map((style) => [style, [500, 2500, 5500, 6500].map((hz) => {
+      const box = new Box(style, 0, quiet, (i: number) => swell(i) * Math.sin((2 * Math.PI * hz * i) / 32_000), none);
+      box.video(7);
+      return ["", "flags"].map((off) => { L.picture(box.el, 7, style, 1, off); return colour(box.pixels()); });
+    })]));
+  }, VALUES);
+  // 500 Hz has no flag.
+  const each = [["none", "none"], ["red", "none"], ["green", "none"], ["blue", "none"]];
+  expect(out).toEqual({ rings: each, traces: each, scope: each });
+});
+
+test("in Scope the samples of a tone are joined and those of noise are loose", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Sound, orbit } = (window as any).oversampleLineSound, RATE = 44_100;
+    let seed = 1; const hiss = () => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return (2 * seed) / 0x7fffffff - 1; };
+    const sounds: Record<string, (t: number) => number> = {
+      tone: (t) => 0.3 * Math.sin(2 * Math.PI * 3000 * t),
+      slide: (t) => { const u = t % 0.2; return 0.3 * Math.sin(2 * Math.PI * (2000 * u + 10_000 * u * u)); },
+      // From nothing to full loudness in 40 ms.
+      louder: (t) => 0.3 * Math.min(1, (t % 0.2) / 0.04) * Math.sin(2 * Math.PI * 1500 * t),
+      noise: () => 0.2 * hiss(),
     };
     return Object.fromEntries(Object.entries(sounds).map(([name, sound]) => {
-      // At 7 s the sound is loudest. Without the older rings.
-      const box = new Box("rings", 0, insects, sound, none), draw = (off: string) => { L.picture(box.el, 7, "rings", 1, off); return shape(box.pixels()); };
-      box.video(7);
-      return [name, { on: draw("older"), off: draw("older tone") }];
+      const S = new Sound(RATE, 0), n = RATE / 10; for (let p = 0; p < 50; p++) S.add(p, Float32Array.from({ length: n }, (_, i) => sound((p * n + i) / RATE)));
+      let sum = 0, all = 0;
+      for (let t = 4.02; t < 4.5; t += 0.05) { while (!S.measure(t)); S.use(t); const { again } = orbit(S, t, 360); for (const x of again) { sum += x; all++; } }
+      return [name, sum / all];
     }));
+  });
+  for (const name of ["tone", "slide", "louder"]) expect(out[name], name).toBeGreaterThan(0.75);
+  expect(out.noise).toBeLessThan(0.5);
+});
+
+/** Puts `Picture` in the page: a style of a sound at a time, with the quiet region's grey line, without the
+ * older lines, and measures of what is lit in it. */
+async function pictures(page: Page) {
+  await open(page);
+  await page.evaluate((VALUES) => {
+    const w = window as any, quiet = () => { const v = new Array(VALUES).fill(0); v[9] = 1; return v; }, none = () => [[], new Array(96).fill(0)];
+    w.swell = (i: number) => 0.02 + 0.28 * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 64_000));
+    w.tone = (hz: number) => (i: number) => w.swell(i) * Math.sin((2 * Math.PI * hz * i) / 32_000);
+    w.hiss = (seed: number) => (i: number) => { let x = Math.imul(i + 1, 0x9e3779b1) ^ Math.imul(seed, 0x85ebca6b); x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d); x = Math.imul(x ^ (x >>> 12), 0x297a2d39); return w.swell(i) * (((x ^ (x >>> 15)) >>> 0) / 2 ** 31 - 1); };
+    w.Picture = class {
+      a: Uint8ClampedArray;
+      constructor(style: string, sound: (i: number) => number, t = 7, off = "") {
+        const box = new w.Box(style, 0, quiet, sound, none); box.video(t);
+        w.oversampleLineDrawing.picture(box.el, t, style, 1, `older ${off}`); this.a = box.pixels();
+      }
+      lit() { const out: [number, number][] = []; for (let i = 0; i < this.a.length; i += 4) if (this.a[i + 3] > 60) out.push([(i / 4) % 240, Math.floor(i / 960)]); return out; }
+      /** How many px apart the 10th and the 90th hundredth of the lit pixels are, by their distance from the middle. */
+      wide() { const r = this.lit().map(([x, y]) => Math.hypot(x - 120, y - 80)).sort((a, b) => a - b); return r[Math.floor(0.9 * r.length)] - r[Math.floor(0.1 * r.length)]; }
+      /** The separate things of 12 px or less. */
+      dots() {
+        const on = new Set(this.lit().map(([x, y]) => y * 240 + x)); let n = 0;
+        for (const first of [...on]) { if (!on.delete(first)) continue; const todo = [first]; let size = 0; while (todo.length) { const k = todo.pop()!; size++; for (const d of [-241, -240, -239, -1, 1, 239, 240, 241]) if (on.delete(k + d)) todo.push(k + d); } if (size <= 12) n++; }
+        return n;
+      }
+      /** The places of the pixels with a clear colour, from left to right. */
+      colours() { return this.lit().filter(([x, y]) => { const c = this.a.slice(4 * (y * 240 + x), 4 * (y * 240 + x) + 3); return Math.max(...c) - Math.min(...c) > 90; }).map(([x]) => x).sort((a, b) => a - b); }
+      /** The mean colour of the bright pixels. */
+      mean() { const m = [0, 0, 0]; let n = 0; for (const [x, y] of this.lit()) { const i = 4 * (y * 240 + x); if (Math.max(this.a[i], this.a[i + 1], this.a[i + 2]) < 90) continue; n++; for (const c of [0, 1, 2]) m[c] += this.a[i + c]; } return m.map((v) => v / (n || 1)); }
+    };
   }, VALUES);
-  // A tone has a bright line without the teeth. Noise has little of the line and
-  // many grains.
-  expect(out.tone.on.spread).toBeLessThan(0.5 * out.tone.off.spread);
-  expect(out.tone.on.grains).toBeLessThan(0.5 * out.tone.off.grains);
-  expect(out.tone.on.bright).toBeGreaterThan(300);
-  expect(out.noise.on.bright).toBeLessThan(0.2 * out.noise.off.bright);
-  expect(out.noise.on.grains).toBeGreaterThan(1.5 * out.noise.off.grains);
+}
+
+test("noise is drawn as pieces at many frequencies on the ring, and as dots in Scope and on the traces", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, tone, hiss, unlike } = window as any, of = (style: string, sound: any, off = "") => new Picture(style, sound, 7, off);
+    return {
+      tone: of("rings", tone(3000)).wide(), noise: of("rings", hiss(1)).wide(), pieces: of("rings", hiss(1)).dots(),
+      others: unlike(of("rings", hiss(1)).a, of("rings", hiss(2)).a),
+      scope: [of("scope", hiss(1)).dots(), of("scope", hiss(1), "tone").dots(), of("scope", tone(3000)).dots()],
+      traces: [of("traces", hiss(1)).dots(), of("traces", hiss(1), "tone").dots(), of("traces", tone(3000)).dots()],
+    };
+  });
+  expect(out.tone).toBeLessThan(6);
+  expect(out.noise).toBeGreaterThan(out.tone + 6);
+  expect(out.pieces).toBeGreaterThan(10);
+  expect(out.others).toBeGreaterThan(3000);
+  for (const [noise, off, tone] of [out.scope, out.traces]) { expect(noise).toBeGreaterThan(2 * off + 15); expect(tone).toBeLessThan(3); }
+});
+
+test("on the traces only the tip of a clear peak has the colour of its frequency", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, tone, hiss } = window as any, a = tone(3300), b = hiss(1);
+    return { noise: new Picture("traces", b).colours().length, both: new Picture("traces", (i: number) => a(i) + 0.15 * b(i)).colours() };
+  });
+  expect(out.noise).toBeLessThan(4);
+  expect(out.both.length).toBeGreaterThan(5);
+  // The peak of 3.3 kHz is at 0.70 of the width, and its tip is narrow.
+  expect(out.both[out.both.length - 1] - out.both[0]).toBeLessThan(14);
+  expect(out.both[0]).toBeGreaterThan(140);
+});
+
+test("a ring keeps what it has of a time when the pitch changes after it", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    // 2.5 kHz until 6.99 s, then 4 kHz.
+    const { Picture, tone } = window as any, a = tone(2500), b = tone(4000), sound = (i: number) => (i < 223_680 ? a(i) : b(i));
+    const [before, after] = [6.975, 7.025].map((t) => new Picture("rings", sound, t, "beats"));
+    // The part of the ring from 6.72 to 6.95 s, by its angle.
+    const lit = (p: any) => new Set(p.lit().filter(([x, y]: number[]) => { const u = (((Math.atan2(y - 80, x - 120) / (2 * Math.PI) - 0.25) % 1) + 1) % 1; return u > 0.16 && u < 0.85; }).map(([x, y]: number[]) => y * 240 + x));
+    const p = lit(before), q = lit(after); let same = 0; for (const k of p) if (q.has(k)) same++;
+    return { size: p.size, same: same / Math.max(p.size, q.size) };
+  });
+  expect(out.size).toBeGreaterThan(200);
+  expect(out.same).toBeGreaterThan(0.85);
+});
+
+test("there is a ring for the lowest and highest sounds and at the start of a recording", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, tone } = window as any, a = tone(2500);
+    return {
+      ...Object.fromEntries([50, 60, 100, 14_800].map((hz) => [`${hz} Hz`, new Picture("rings", tone(hz)).lit().length])),
+      start: new Picture("rings", (i: number) => a(i + 32_000), 0.01).lit().length,
+    };
+  });
+  for (const [name, lit] of Object.entries(out)) expect(lit, name).toBeGreaterThan(250);
+});
+
+test("a frequency just over a whole kHz has the colour of that kHz", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => [2030, 3040, 5050, 7070].map((hz) => {
+    const { Sound } = (window as any).oversampleLineSound, { bandOf } = (window as any).oversampleLineParts, S = new Sound(32_000, 0);
+    for (let p = 0; p < 30; p++) S.add(p, Float32Array.from({ length: 3200 }, (_, i) => 0.3 * Math.sin((2 * Math.PI * hz * (p * 3200 + i)) / 32_000)));
+    while (!S.measure(2)); return bandOf(S.peaks(200)[0][0]);
+  }));
+  expect(out).toEqual([2, 3, 5, 7]);
+});
+
+test("Scope's colour goes slowly from one frequency to the next", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, tone, hiss } = window as any, [a, b, n] = [tone(2500), tone(5500), hiss(1)];
+    const run = (sound: any, from: number, to: number) => {
+      let step = 0, was: number[] | null = null; const all: number[][] = [];
+      for (let t = from; t < to; t += 1 / 30) { const m = new Picture("scope", sound, t).mean(); if (was) step = Math.max(step, ...m.map((v, i) => Math.abs(v - was![i]))); was = m; all.push(m); }
+      return { step, first: all[0], last: all[all.length - 1] };
+    };
+    // From the one to the other between 6.5 and 7.5 s; and both equally loud.
+    const x = (i: number) => Math.min(1, Math.max(0, i / 32_000 - 6.5));
+    return { fade: run((i: number) => (1 - x(i)) * a(i) + x(i) * b(i), 6.6, 7.4), equal: run((i: number) => 0.5 * a(i) + 0.5 * b(i) + 0.03 * n(i), 6.8, 7.2) };
+  });
+  expect(out.fade.first[0] - out.fade.first[1]).toBeGreaterThan(60);
+  expect(out.fade.last[1] - out.fade.last[0]).toBeGreaterThan(60);
+  expect(out.fade.step).toBeLessThan(60);
+  expect(out.equal.step).toBeLessThan(60);
 });
 
 test("digital silence is a plain grey line", async ({ page }) => {
@@ -523,12 +682,12 @@ test("digital silence is a plain grey line", async ({ page }) => {
   const out = await page.evaluate((VALUES) => {
     const { Box } = window as any;
     return ["rings", "traces"].map((style) => {
-      const a: Uint8ClampedArray = new Box(style, 0, () => new Array(VALUES).fill(0)).rest(7.13);
+      const a: Uint8ClampedArray = new Box(style, 0, () => new Array(VALUES).fill(0), () => 0).rest(7.13);
       let grey = 0, other = 0;
       for (let i = 0; i < a.length; i += 4) {
         const c = [a[i], a[i + 1], a[i + 2]], most = Math.max(...c);
         if (a[i + 3] < 60) continue;
-        if (most > 100 && most - Math.min(...c) < 40) grey++;
+        if (most > 60 && most - Math.min(...c) < 40) grey++;
         if (most - Math.min(...c) >= 40) other++;
       }
       return { style, grey: grey > 50, other };

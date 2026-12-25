@@ -15640,6 +15640,16 @@ body.hfr-nudge-on .hfr-switch {
     margin-right: 4px;
     border-radius: 50%;
 }
+/* Nine colours on one line of the menu. */
+.line-part-flags {
+    white-space: nowrap;
+}
+.line-part-flags .line-part-colour {
+    margin-right: 2px;
+}
+.line-part-flags .line-part-dot {
+    margin-right: 2px;
+}
 /* Clear of the corner's grip. */
 .pip-box.grip-top.grip-left .pip-head {
     padding-left: 15px;
