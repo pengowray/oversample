@@ -1165,6 +1165,21 @@ fn highest_rate_config(
         .map(|c| c.clone().with_sample_rate(c.max_sample_rate()))
 }
 
+/// The settings with at most `max` channels, or all of them when none has so
+/// few.
+fn within_channels(
+    configs: Vec<cpal::SupportedStreamConfigRange>,
+    max: u16,
+) -> Vec<cpal::SupportedStreamConfigRange> {
+    if configs.iter().all(|c| c.channels() > max) {
+        return configs;
+    }
+    configs
+        .into_iter()
+        .filter(|c| c.channels() <= max)
+        .collect()
+}
+
 /// Auto rate on Android: the best format by `rank`, then the fewest channels,
 /// at `rate`. The rate need not be in `configs`: what cpal lists for Android's
 /// default input stops at 192 kHz (see [`crate::android_inputs`]).
@@ -1309,11 +1324,19 @@ pub fn open_mic(
                 .map(|d| d.name().to_string())
                 .unwrap_or_else(|_| "Unknown".into())
         });
-    // The settings to choose from: on ALSA only the ones the hardware has,
-    // elsewhere everything the device reports.
-    let all_configs: Vec<cpal::SupportedStreamConfigRange> = match &caps {
-        Some(c) => c.configs.clone(),
-        None => input_configs(&device),
+    let android = if cfg!(target_os = "android") {
+        crate::android_inputs::recorded_input(&host, &device)
+    } else {
+        None
+    };
+    // The settings to choose from: on ALSA only the ones the hardware has, on
+    // Android the ones with as many channels as the microphone has (a rate
+    // picked by hand can be any in the list), elsewhere everything the device
+    // reports.
+    let all_configs: Vec<cpal::SupportedStreamConfigRange> = match (&caps, &android) {
+        (Some(c), _) => c.configs.clone(),
+        (None, Some(real)) => within_channels(input_configs(&device), real.max_channels),
+        (None, None) => input_configs(&device),
     };
     let real_bits = caps.as_ref().and_then(|c| c.real_bits);
     let rank = |f: cpal::SampleFormat| format_rank(f, real_bits);
@@ -1331,11 +1354,9 @@ pub fn open_mic(
 
     let pref_fmts = preferred_formats_for_bit_depth(max_bit_depth);
 
-    let android_rate = if cfg!(target_os = "android") && requested_max_rate == 0 {
-        crate::android_inputs::auto_rate(&host, &device)
-    } else {
-        None
-    };
+    let android_rate = android
+        .filter(|_| requested_max_rate == 0)
+        .map(|real| real.auto_rate);
 
     // On ALSA and Android, Auto takes the highest real rate below: the device
     // default is cpal's guess (48 kHz when offered), which would record a
@@ -2223,6 +2244,31 @@ mod tests {
         // A USB microphone above every rate in the list.
         assert_eq!(at(384_000), (384_000, 2, cpal::SampleFormat::F32));
         assert!(config_at_rate(&[], &rank, 48_000).is_none());
+    }
+
+    /// More than 2 channels makes `open_mic` ignore the Mono/Stereo setting
+    /// and record channels 1 and 2, so the list for Android's default input
+    /// must not have more than the microphone.
+    #[test]
+    fn a_stereo_phone_mic_offers_only_mono_and_stereo() {
+        let channels = |max| {
+            let mut c: Vec<u16> = within_channels(android_default(), max)
+                .iter()
+                .map(|c| c.channels())
+                .collect();
+            c.sort_unstable();
+            c.dedup();
+            c
+        };
+        assert_eq!(channels(2), [1, 2]);
+        assert_eq!(channels(1), [1]);
+        assert_eq!(channels(8), [1, 2, 4, 6, 8]);
+        // Mono opens one channel and stores one.
+        let map = ChannelMap::new(1, 2, &[], false, false);
+        assert_eq!(map.out_channels(), 1);
+        // A device that offers only more channels keeps its settings.
+        let wide = vec![range(8, 48_000, 48_000, cpal::SampleFormat::F32)];
+        assert_eq!(within_channels(wide.clone(), 2), wide);
     }
 
     #[test]
