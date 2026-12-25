@@ -36,6 +36,14 @@ fn select_device(
     state.mic.acquisition_state().set(MicAcquisitionState::Idle);
 }
 
+/// The user chose "System default" in the chooser. `device_info` is empty then,
+/// because the system decides which mic it records from.
+pub(crate) fn system_default_chosen(state: &AppState) -> bool {
+    state.mic.strategy().get() == MicStrategy::Selected
+        && state.mic.backend().get() == Some(MicBackend::Cpal)
+        && state.mic.selected_device().get().is_none()
+}
+
 /// Take and clear the action the user deferred when the chooser opened.
 fn take_pending_action(state: &AppState) -> Option<MicPendingAction> {
     let pending = state.mic.pending_action().get_untracked();
