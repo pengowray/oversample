@@ -64,13 +64,13 @@ const KEPT = 256 * 200;
 
 // ── The app ─────────────────────────────────────────────────────────────
 
-async function openApp(page: Page, kept = KEPT) {
+async function openApp(page: Page, kept = KEPT, longFrom = LONG_FROM) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => "__oversample_set_long_recording" in window);
   await page.evaluate(
     ([from, piece, kept]) => (window as any).__oversample_set_long_recording(from, piece, kept),
-    [LONG_FROM, PIECE, kept],
+    [longFrom, PIECE, kept],
   );
 }
 
@@ -89,6 +89,20 @@ async function starts(page: Page) {
       { timeout: 25_000 },
     )
     .toBe(true);
+}
+
+async function listens(page: Page) {
+  await page.keyboard.press("l");
+  const confirm = page.locator('.modal-dialog button:text-is("Listen")').first();
+  await expect
+    .poll(
+      async () => {
+        if (await confirm.isVisible()) await confirm.click();
+        return page.locator(".file-item", { hasText: "Listening" }).count();
+      },
+      { timeout: 25_000 },
+    )
+    .toBe(1);
 }
 
 /** Stops the recording, and waits until the app reads it as a file. */
@@ -318,7 +332,8 @@ async function plays(page: Page): Promise<{ at: number; place: number }> {
     const c = (window as any).__oversample_playback_capture();
     return c && { pos: c.pos as number, samples: Array.from(c.samples as Float32Array) };
   });
-  const { pos, samples } = (await captured.jsonValue())!;
+  const { samples } = (await captured.jsonValue())!;
+  const pos = Math.round((await snap(page)).lastStream.startSecs * RATE);
   await button.click();
   await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
   // Whole sound from its first sample.
@@ -366,6 +381,42 @@ test("Play during a long recording plays each sound at its own time", async ({ p
   for (const { at, place } of [all, here, selection]) expect(runsOfSound(sound.slice(at, at + 40))[0].from).toBe(place);
 });
 
+test("Play during an ordinary recording that was started while listening begins with sound", async ({ page }) => {
+  await openApp(page, KEPT, 1e9);
+  await listens(page);
+  // While listening, the last 12 s are kept.
+  await page.waitForTimeout(15_000);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  const base = (await snap(page)).liveRingBase as number;
+  expect(base).toBeGreaterThan(1);
+  await playFrom(page, "All — Play from start");
+  const all = await plays(page);
+  expect(all.at / RATE).toBeGreaterThanOrEqual(base - 0.01);
+  expect(all.at / RATE).toBeLessThan(base + 1);
+  await stops(page);
+});
+
+// A tab that was hidden for minutes, or a page that did not run for some time.
+test("the live view and its sound stay together when the page had no time for a while", async ({ page }) => {
+  await openApp(page, KEPT, 1e9);
+  await listens(page);
+  await page.waitForTimeout(1_000);
+  // Slow, so that the live view needs more than one turn for all of it.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 8 });
+  await page.evaluate(() => {
+    const until = performance.now() + 25_000;
+    while (performance.now() < until);
+  });
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  await page.waitForTimeout(4_000);
+  const live = await snap(page);
+  const sound = live.liveRingBase + live.liveRingSamples / RATE;
+  expect(live.liveRingBase).toBeGreaterThan(5);
+  expect(Math.abs(live.liveTotalTime - sound)).toBeLessThan(0.3);
+});
+
 test("a recording that is being made can be downloaded with all of its sound so far", async ({ page }) => {
   await openApp(page);
   await starts(page);
@@ -387,11 +438,11 @@ const STORAGE: [string, () => void, string | null, string | null, [number, numbe
       FileSystemWritableFileStream.prototype.write = () => Promise.reject(new DOMException("No space", "QuotaExceededError"));
       navigator.storage.estimate = async () => ({ quota: 1e9, usage: 1e9 - 1000 });
     },
-    `const write = FileSystemSyncAccessHandle.prototype.write;
+    `const writeSome = FileSystemSyncAccessHandle.prototype.write;
      let writes = 0;
      FileSystemSyncAccessHandle.prototype.write = function (...args) {
        if (++writes > 3) throw new DOMException("No space", "QuotaExceededError");
-       return write.apply(this, args);
+       return writeSome.apply(this, args);
      };`,
     "Browser storage is full. The rest of this recording is kept in memory.",
     [3, 3],
@@ -422,20 +473,27 @@ const STORAGE: [string, () => void, string | null, string | null, [number, numbe
 for (const [name, setup, worker, toast, [least, most]] of STORAGE) {
   test(`a long recording is whole when the browser's storage is ${name}`, async ({ page }) => {
     await page.addInitScript(setup);
-    let asked = 0;
-    await page.route(/opfs-writer\.js/, async (route) => {
-      asked++;
-      if (worker === null) return route.abort();
-      const real = await route.fetch();
-      return route.fulfill({ response: real, body: worker + (await real.text()) });
-    });
+    // The writer's worker starts from a script in the page.
+    await page.addInitScript((first) => {
+      const Real = window.Worker;
+      window.Worker = function (url: string, options?: WorkerOptions) {
+        if (!String(url).startsWith("blob:")) return new Real(url, options);
+        const text = new XMLHttpRequest();
+        text.open("GET", url, false);
+        text.send();
+        if (!text.responseText.includes("createSyncAccessHandle")) return new Real(url, options);
+        (window as any).__writers = ((window as any).__writers ?? 0) + 1;
+        const script = first === null ? "throw new Error('no worker')" : first + text.responseText;
+        return new Real(URL.createObjectURL(new Blob([script], { type: "text/javascript" })), options);
+      } as unknown as typeof Worker;
+    }, worker);
     await openApp(page);
     await starts(page);
     await page.waitForTimeout(5_000);
     if (toast) await expect(page.getByText(toast)).toBeVisible();
     else await expect(page.locator(".status-toast:not(.status-toast-info)")).toHaveCount(0);
     await stops(page);
-    expect(asked).toBe(name === "not there" ? 0 : 1);
+    expect(await page.evaluate(() => (window as any).__writers ?? 0)).toBe(name === "not there" ? 0 : 1);
     if (name !== "not there") {
       const stored = (await storedFiles(page)).length;
       expect(stored).toBeGreaterThanOrEqual(least);
@@ -459,17 +517,7 @@ test("a second long recording has its own sound", async ({ page }) => {
 
 test("a long recording started while listening begins with its first sound", async ({ page }) => {
   await openApp(page);
-  await page.keyboard.press("l");
-  const confirm = page.locator('.modal-dialog button:text-is("Listen")').first();
-  await expect
-    .poll(
-      async () => {
-        if (await confirm.isVisible()) await confirm.click();
-        return page.locator(".file-item", { hasText: "Listening" }).count();
-      },
-      { timeout: 25_000 },
-    )
-    .toBe(1);
+  await listens(page);
   await page.waitForTimeout(1_500);
   await starts(page);
   await page.waitForTimeout(4_000);

@@ -26,7 +26,7 @@ use web_sys::{
 const AUDIO_DIR: &str = "oversample-audio";
 /// Start of the name of each tab's Web Lock; the tab's folder name follows.
 const LOCK_PREFIX: &str = "oversample-audio-";
-const WORKER_URL: &str = concat!("opfs-writer.js?v=", env!("OVERSAMPLE_VERSION"));
+const WORKER: &str = include_str!("../js/opfs-writer.js");
 
 // Defined in js/app-glue.js.
 #[wasm_bindgen]
@@ -34,7 +34,7 @@ extern "C" {
     fn opfs_audio_has_storage() -> bool;
     fn opfs_audio_supported() -> bool;
     fn opfs_audio_write(
-        url: &str,
+        script: &str,
         path: &js_sys::Array,
         bytes: &js_sys::Uint8Array,
     ) -> js_sys::Promise;
@@ -148,7 +148,7 @@ pub async fn write_file(
     let folder = new_folder();
     let path = [AUDIO_DIR, &tab().await, &folder, name].map(JsValue::from_str);
     let path = js_sys::Array::from_iter(path);
-    let e = match JsFuture::from(opfs_audio_write(WORKER_URL, &path, bytes)).await {
+    let e = match JsFuture::from(opfs_audio_write(WORKER, &path, bytes)).await {
         Ok(file) => return Ok((file.unchecked_into(), StoredFile { folder })),
         Err(e) => js_err("write", e),
     };

@@ -264,16 +264,14 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
     });
     let cv = file.audio.source.shown_view(cv);
 
-    // During live listening, scroll_offset is in waterfall time (grows
-    // forever) but the sample buffer only holds the last ~10s.  Map scroll
-    // into the buffer's coordinate space for sample access / waveform draw.
-    let (buf_scroll, _wf_total_duration) = if is_live {
-        let wf_total = crate::canvas::live_waterfall::total_time();
-        let offset = (wf_total - buf_duration).max(0.0);
-        ((scroll - offset).clamp(0.0, buf_duration), wf_total)
-    } else {
-        (scroll, buf_duration)
-    };
+    // Live, the scroll and the selection are in the live view's seconds, and
+    // the copy begins later than 0 when older sound has left the buffer.
+    let starts_at = live_samples.map_or(0.0, |s| {
+        let before = (file.audio.source.total_samples()).saturating_sub(s.len() as u64);
+        before as f64 / f64::from(sr)
+    });
+    let buf_scroll = scroll - starts_at;
+    let buf_sel = sel_time.map(|(a, b)| (a - starts_at, b - starts_at));
 
     // Calculate visible sample range and read from source
     let visible_time =
@@ -347,7 +345,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
         time_resolution: file.spectrogram.time_resolution,
         width: display_w as f64,
         height: wave_h,
-        selection: sel_time,
+        selection: buf_sel,
         gain_db,
         total_duration: buf_duration,
         streamed_file: Some(file.id),
@@ -404,7 +402,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
                 file.spectrogram.time_resolution,
                 display_w as f64,
                 wave_h,
-                sel_time,
+                buf_sel,
                 max_freq_khz,
             );
         }
@@ -535,7 +533,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
                             file.spectrogram.time_resolution,
                             display_w as f64,
                             wave_h,
-                            sel_time,
+                            buf_sel,
                             gain_db,
                             buf_duration,
                             color,
@@ -553,7 +551,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
                             file.spectrogram.time_resolution,
                             display_w as f64,
                             wave_h,
-                            sel_time,
+                            buf_sel,
                             gain_db,
                             buf_duration,
                             region_start,
@@ -579,7 +577,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
             time_resolution: file.spectrogram.time_resolution,
             width: display_w as f64,
             height: wave_h,
-            selection: sel_time,
+            selection: buf_sel,
             gain_db,
             total_duration: buf_duration,
             streamed_file: None,
@@ -627,7 +625,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
                         file.spectrogram.time_resolution,
                         display_w as f64,
                         wave_h,
-                        sel_time,
+                        buf_sel,
                         gain_db,
                         buf_duration,
                         region_start,
@@ -653,7 +651,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
                         file.spectrogram.time_resolution,
                         display_w as f64,
                         wave_h,
-                        sel_time,
+                        buf_sel,
                         gain_db,
                         buf_duration,
                         region_start,

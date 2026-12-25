@@ -29,20 +29,26 @@ function opfs_audio_supported() {
         && opfs_audio_has_storage();
 }
 
-// The worker of opfs_audio_write: `null` before the first file, `false` when it
-// can't be used.
+// The worker of opfs_audio_write: `null` before the first file, and `false` for
+// some minutes after it failed.
 let opfs_writer = null;
 
-// Writes `bytes` to a new file in a worker (`url`: js/opfs-writer.js). `path` has
-// the names of its folders and its own. Resolves to the File.
-function opfs_audio_write(url, path, bytes) {
+// Writes `bytes` to a new file in a worker (`script`: the text of
+// js/opfs-writer.js, which must also start without a network). `path` has the
+// names of its folders and its own. Resolves to the File.
+function opfs_audio_write(script, path, bytes) {
     if (opfs_writer === null) {
-        const worker = new Worker(url);
+        const worker = new Worker(URL.createObjectURL(new Blob([script], { type: 'text/javascript' })));
         const waiting = new Map();
         const stop = (error) => {
+            if (opfs_writer?.worker !== worker) return;
             opfs_writer = false;
+            setTimeout(() => { opfs_writer = null; }, 5 * 60_000);
             worker.terminate();
-            for (const file of waiting.values()) file.reject(error);
+            for (const file of waiting.values()) {
+                clearTimeout(file.timer);
+                file.reject(error);
+            }
         };
         worker.onerror = (e) => stop(new Error(e.message || 'the worker did not start'));
         worker.onmessage = ({ data: { id, file, error } }) => {
@@ -65,11 +71,11 @@ function opfs_audio_write(url, path, bytes) {
 }
 
 // Takes the lock `name` and keeps it until the tab closes. Resolves once the
-// lock is held.
+// lock is held, or refused.
 function opfs_audio_hold_lock(name) {
     if (!navigator.locks) return Promise.resolve();
     return new Promise((held) => {
-        navigator.locks.request(name, () => { held(); return new Promise(() => {}); });
+        navigator.locks.request(name, () => { held(); return new Promise(() => {}); }).catch(held);
     });
 }
 

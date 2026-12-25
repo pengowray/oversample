@@ -1313,11 +1313,13 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                     // persistent streaming resonator bank, which feeds new
                     // samples addressed by column. (A non-aligned trim would
                     // skip up to hop-1 unconsumed samples each tick.)
-                    let trim = ((buffered - max_samples) / hop_size) * hop_size;
+                    // Sound without columns stays for the next tick.
+                    let trim =
+                        ((buffered - max_samples) / hop_size).min(last_processed_col) * hop_size;
                     if trim > 0 {
                         trim_live_samples(is_tauri, trim);
                         let trimmed_cols = trim / hop_size;
-                        last_processed_col = last_processed_col.saturating_sub(trimmed_cols);
+                        last_processed_col -= trimmed_cols;
                         col_base += trimmed_cols; // keep absolute column index intact
                         last_snapshot_len = last_snapshot_len.saturating_sub(trim);
                     }
