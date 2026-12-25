@@ -563,7 +563,7 @@ pub fn merge_xc_set(state: crate::state::AppState, file_id: u64, announce: bool)
     let new_set = state.library.files().with_untracked(|files| {
         files.get(file_idx).map(|f| {
             let id = f.identity.clone().unwrap_or_else(|| {
-                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size as u64)
+                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size)
             });
             crate::annotations::AnnotationSet::new_with_metadata(
                 id,

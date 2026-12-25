@@ -38,7 +38,7 @@ pub fn annotate_selection(state: &AppState) {
                 let id = f.identity.clone().unwrap_or_else(|| {
                     crate::file_identity::identity_layer1(
                         &f.name,
-                        f.audio.metadata.file_size as u64,
+                        f.audio.metadata.file_size,
                     )
                 });
                 AnnotationSet::new_with_metadata(
@@ -125,7 +125,7 @@ pub fn add_marker_at_time(state: &AppState, time: f64) {
     let new_set = state.library.files().with_untracked(|files| {
         files.get(idx).map(|f| {
             let id = f.identity.clone().unwrap_or_else(|| {
-                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size as u64)
+                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size)
             });
             AnnotationSet::new_with_metadata(id, &f.audio, f.cached_peak_db, f.cached_full_peak_db)
         })

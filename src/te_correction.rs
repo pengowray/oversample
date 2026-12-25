@@ -960,7 +960,7 @@ pub fn save_factor(state: AppState, file_id: u64) {
         let f = files.get(idx)?;
         saved_time_expansion(f)?;
         let id = f.identity.clone().unwrap_or_else(|| {
-            crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size as u64)
+            crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size)
         });
         Some(AnnotationSet::new_with_metadata(
             id,

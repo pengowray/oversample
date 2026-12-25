@@ -588,21 +588,35 @@ pub(crate) fn made_in_memory(to: &ForDrive, name: &str, file_id: Option<u64>, wa
     }
 }
 
+/// Recording `file_id` is a long recording of the browser, in `file`. Queues it if it
+/// goes to Drive.
+pub(crate) fn made_in_browser(
+    to: &ForDrive,
+    name: &str,
+    file_id: Option<u64>,
+    file: web_sys::File,
+) {
+    if let (Some(account), Some(file_id)) = (to.account(), file_id) {
+        add_web_file(account, name, file_id, file);
+    }
+}
+
 fn add_from_memory(account: String, name: &str, file_id: u64, wav: &[u8]) {
+    // The browser can keep a File outside the page's memory.
+    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(wav));
+    match web_sys::File::new_with_u8_array_sequence(&parts, name) {
+        Ok(file) => add_web_file(account, name, file_id, file),
+        Err(e) => log::error!("{name} can't be uploaded: {e:?}"),
+    }
+}
+
+/// Queues recording `file_id`, whose file is `file` in this page only.
+fn add_web_file(account: String, name: &str, file_id: u64, file: web_sys::File) {
     // "Save" was pressed just before it was queued by itself.
     if with(|q| q.files.values().any(|f| *f == file_id)) {
         return;
     }
-    // The browser can keep a File outside the page's memory.
-    let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(wav));
-    let file = match web_sys::File::new_with_u8_array_sequence(&parts, name) {
-        Ok(file) => file,
-        Err(e) => {
-            log::error!("{name} can't be uploaded: {e:?}");
-            return;
-        }
-    };
-    let id = add(account, name, wav.len() as u64, Source::Memory);
+    let id = add(account, name, file.size() as u64, Source::Memory);
     with(|q| {
         q.memory.insert(id.clone(), file);
         q.files.insert(id, file_id);
@@ -658,6 +672,8 @@ pub fn can_save(file: &crate::state::LoadedFile) -> bool {
     let whole = file.audio.metadata.data_size.is_some();
     file.audio.metadata.format == crate::types::AudioFormat::Rec
         && match (&file.file_handle, file.status) {
+            // A long recording of the browser.
+            (Some(FileHandle::WebFile(_)), FileStatus::Unsaved | FileStatus::Saved) => whole,
             (Some(handle), FileStatus::Saved) => source_of(handle).is_some(),
             (None, FileStatus::Unsaved) => whole,
             // A recording downloaded in a browser is still in memory.
@@ -679,6 +695,10 @@ pub fn save_file(state: AppState, file_id: u64) {
     else {
         return;
     };
+    if let Some(FileHandle::WebFile(web_file)) = &file.file_handle {
+        add_web_file(account, &file.name, file_id, web_file.clone());
+        return;
+    }
     // `hash_source`: it was made in memory, and saved to a file later.
     let handle = file.file_handle.as_ref().or(file.hash_source.as_ref());
     let Some(source) = handle.and_then(source_of) else {
@@ -686,16 +706,13 @@ pub fn save_file(state: AppState, file_id: u64) {
         add_from_memory(account, &file.name, file_id, &wav);
         return;
     };
-    // `metadata.file_size` has 32 bits in the browser and Android.
     let known = file.identity.as_ref().map(|i| i.file_size);
     wasm_bindgen_futures::spawn_local(async move {
         let size = match &source {
             Source::Path { path } => crate::tauri_bridge::file_size(path).await.ok(),
             _ => None,
         };
-        let size = size
-            .or(known)
-            .unwrap_or(file.audio.metadata.file_size as u64);
+        let size = size.or(known).unwrap_or(file.audio.metadata.file_size);
         let id = add(account, &file.name, size, source);
         shown_as(Some(&id), Some(file_id));
         publish();

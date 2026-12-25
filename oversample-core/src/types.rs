@@ -155,7 +155,7 @@ impl std::fmt::Display for AudioFormat {
 
 #[derive(Clone, Debug, Default)]
 pub struct FileMetadata {
-    pub file_size: usize,
+    pub file_size: u64,
     /// [`AudioFormat::Unknown`] when built with `Default::default()`.
     pub format: AudioFormat,
     /// PCM bit depth of the stored samples, or [`FileMetadata::LOSSY_BITS`]

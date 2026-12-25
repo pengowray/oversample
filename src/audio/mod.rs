@@ -7,6 +7,7 @@ pub mod context;
 pub mod export;
 pub mod live_recompute;
 pub mod live_recording;
+pub mod long_recording;
 pub mod mic_backend;
 pub mod microphone;
 #[cfg(test)]

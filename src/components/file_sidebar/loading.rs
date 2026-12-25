@@ -35,7 +35,7 @@ fn total_open_file_bytes(state: AppState) -> u64 {
     state.library.files().with_untracked(|files| {
         files
             .iter()
-            .map(|file| file.audio.metadata.file_size as u64)
+            .map(|file| file.audio.metadata.file_size)
             .sum()
     })
 }

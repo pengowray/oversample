@@ -320,7 +320,7 @@ pub(super) fn bit_depth_text(meta: &crate::types::FileMetadata) -> String {
     }
 }
 
-pub(super) fn format_file_size(bytes: usize) -> String {
+pub(super) fn format_file_size(bytes: u64) -> String {
     if bytes < 1024 {
         format!("{} B", bytes)
     } else if bytes < 1024 * 1024 {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only OR MIT OR Apache-2.0
 use wasm_bindgen::JsCast;
 
+use crate::audio::wav::{encode_f32_samples, header_bytes, WavWriteFormat};
 use crate::types::{AudioData, WavMarker};
 
 /// Build WAV `cue ` and `LIST`/`adtl` chunks for the given markers.
@@ -76,22 +77,20 @@ pub fn encode_wav_cue_chunks(markers: &[WavMarker]) -> Vec<u8> {
     buf
 }
 
-/// Insert cue marker chunks into an already-encoded WAV byte buffer.
-/// The chunks are inserted just before the GUANO chunk (if present) or at end of RIFF.
-/// Also updates the RIFF file size field.
-pub fn insert_cue_chunks(wav: &mut Vec<u8>, cue_bytes: &[u8]) {
-    if cue_bytes.is_empty() || wav.len() < 44 {
-        return;
+/// The chunks after `data_bytes` bytes of samples in a recording's WAV: the pad byte
+/// when the length is odd, the cue markers, then the GUANO metadata.
+pub fn chunks_after_samples(
+    data_bytes: u64,
+    guano: Option<&crate::audio::guano::GuanoMetadata>,
+    markers: &[WavMarker],
+) -> Vec<u8> {
+    let mut out = vec![0; crate::audio::wav::data_pad_len(data_bytes) as usize];
+    out.extend(encode_wav_cue_chunks(markers));
+    let text = guano.map(|g| g.to_text()).unwrap_or_default();
+    if !text.is_empty() {
+        out.extend(super::export::chunks_after_data(0, &text));
     }
-
-    // Insert just before the "guan" chunk, or at the end.
-    let insert_pos = crate::audio::wav::riff_chunks(wav, 12)
-        .find(|c| c.id == b"guan")
-        .map_or(wav.len(), |c| c.body_offset as usize - 8);
-
-    wav.splice(insert_pos..insert_pos, cue_bytes.iter().copied());
-
-    crate::audio::wav::set_riff_size(wav);
+    out
 }
 
 /// Encode f32 samples as a WAV file of `bits_per_sample` bits: 24 or 32 (32-bit
@@ -105,7 +104,6 @@ pub fn encode_wav_at(
     bits_per_sample: u16,
     is_float: bool,
 ) -> Vec<u8> {
-    use crate::audio::wav::{encode_f32_samples, header_bytes, WavWriteFormat};
     let fmt = WavWriteFormat::for_f32_samples(sample_rate, channels, bits_per_sample, is_float);
     let data = encode_f32_samples(samples, &fmt);
     let mut buf = header_bytes(&fmt, data.len() as u64, 0);
@@ -127,23 +125,13 @@ pub fn encode_wav_complete(
     guano: Option<&crate::audio::guano::GuanoMetadata>,
     markers: &[WavMarker],
 ) -> Vec<u8> {
-    let mut wav_data = encode_wav_at(samples, channels, sample_rate, bits_per_sample, is_float);
-
-    // Insert cue markers (before GUANO)
-    if !markers.is_empty() {
-        let cue_bytes = encode_wav_cue_chunks(markers);
-        insert_cue_chunks(&mut wav_data, &cue_bytes);
-    }
-
-    // Append GUANO metadata
-    if let Some(g) = guano {
-        let text = g.to_text();
-        if !text.is_empty() {
-            crate::audio::guano::append_guano_chunk(&mut wav_data, &text);
-        }
-    }
-
-    wav_data
+    let fmt = WavWriteFormat::for_f32_samples(sample_rate, channels, bits_per_sample, is_float);
+    let data = encode_f32_samples(samples, &fmt);
+    let after = chunks_after_samples(data.len() as u64, guano, markers);
+    let mut wav = header_bytes(&fmt, data.len() as u64, after.len() as u64);
+    wav.extend_from_slice(&data);
+    wav.extend_from_slice(&after);
+    wav
 }
 
 /// Trigger a browser download of raw WAV bytes.
@@ -302,6 +290,55 @@ mod tests {
             );
             let (audio, hashed) = recording(left.to_vec(), None, bits, is_float, &[]);
             assert_eq!(recording_wav_bytes(&audio, &[]), hashed, "mono {bits}");
+        }
+    }
+
+    /// A long recording's file is made of its header, its samples and the chunks after
+    /// them, and must be the file that a short one gets.
+    #[test]
+    fn a_wav_made_of_parts_is_the_same_file() {
+        let markers = [WavMarker {
+            id: 1,
+            position: 2,
+            label: Some("Recording start".to_string()),
+            note: None,
+        }];
+        // An odd number of 24-bit samples needs the pad byte.
+        for (bits, is_float, n) in [(16, false, 4), (24, false, 3), (32, true, 5)] {
+            let samples: Vec<f32> = (0..n).map(|i| i as f32 / 8.0).collect();
+            for text in ["even", "odd"] {
+                let mut guano = crate::audio::guano::GuanoMetadata::new();
+                guano.add("GUANO|Version", "1.0");
+                guano.add("Note", text);
+                for markers in [&markers[..], &[]] {
+                    let whole = encode_wav_complete(
+                        &samples,
+                        1,
+                        48_000,
+                        bits,
+                        is_float,
+                        Some(&guano),
+                        markers,
+                    );
+                    let fmt = WavWriteFormat::for_f32_samples(48_000, 1, bits, is_float);
+                    let data = encode_f32_samples(&samples, &fmt);
+                    let after = chunks_after_samples(data.len() as u64, Some(&guano), markers);
+                    let mut parts = header_bytes(&fmt, data.len() as u64, after.len() as u64);
+                    parts.extend(data);
+                    parts.extend(after);
+                    assert_eq!(parts, whole, "{bits} bits, {text}");
+                    let ids: Vec<_> = crate::audio::wav::riff_chunks(&whole, 12)
+                        .map(|c| c.id)
+                        .filter(|id| id != b"JUNK" && id != b"fmt ")
+                        .collect();
+                    let expected: &[&[u8; 4]] = if markers.is_empty() {
+                        &[b"data", b"guan"]
+                    } else {
+                        &[b"data", b"cue ", b"LIST", b"guan"]
+                    };
+                    assert!(ids.iter().eq(expected.iter().copied()), "{ids:?}");
+                }
+            }
         }
     }
 

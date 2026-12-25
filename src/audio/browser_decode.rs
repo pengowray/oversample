@@ -84,7 +84,7 @@ pub async fn decode_via_audio_context(
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: bytes.len(),
+            file_size: bytes.len() as u64,
             format,
             // The browser gives float samples whatever the codec, so the
             // depth comes from the file: ALAC keeps its depth, and AAC (or any

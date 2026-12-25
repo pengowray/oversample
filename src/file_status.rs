@@ -3,6 +3,9 @@
 //! [`crate::live_state`], and whether an entry has all of its sound yet in
 //! [`crate::off::sound_is_partial`].
 
+use crate::audio::export::trigger_blob_download;
+use crate::audio::streaming_source::FileHandle;
+use crate::live_state::EntryPart;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use leptos::prelude::*;
@@ -13,7 +16,8 @@ pub enum FileStatus {
     /// that has been saved or downloaded.
     Saved,
     /// A recording that is not saved. It is being made, or it has stopped and is
-    /// only in memory ("To memory", or any recording in a browser). A "To file"
+    /// only in memory or in the browser's own storage ("To memory", or any
+    /// recording in a browser). A "To file"
     /// recording is in a file from its start, and has this status until it stops
     /// and the file is complete.
     Unsaved,
@@ -44,14 +48,37 @@ pub fn download_recording(state: AppState, file_id: u64) {
     let Some(idx) = state.file_idx_for_id(file_id) else {
         return;
     };
-    state.library.files().with_untracked(|files| {
-        if let Some(f) = files.get(idx) {
+    let live = state.live_entry_untracked() == Some(file_id);
+    if !live && state.saved_part_untracked(file_id) == Some(EntryPart::LastSeconds) {
+        state.show_info_toast(crate::off::BEING_SAVED);
+        return;
+    }
+    let Some(f) = state
+        .library
+        .files()
+        .with_untracked(|files| files.get(idx).cloned())
+    else {
+        return;
+    };
+    // The entry has only a part of a long recording in memory.
+    let so_far = live.then(|| crate::audio::mic_backend::long_recording_so_far(&f.name));
+    match (so_far.flatten(), &f.file_handle) {
+        (Some(Ok(file)), _) => trigger_blob_download(&file, &f.name),
+        (Some(Err(e)), _) => {
+            state.show_error_toast(format!("Download failed: {e}"));
+            return;
+        }
+        (None, Some(FileHandle::WebFile(file))) => {
+            crate::opfs_audio::download_began(file_id);
+            trigger_blob_download(file, &f.name);
+        }
+        (None, _) => {
             crate::audio::wav_encoder::download_recording_wav(&f.audio, &f.name, &f.wav_markers);
         }
-    });
+    }
     // A recording that has stopped is no longer the live entry for a moment
     // before its entry has all of its sound.
-    let being_made = state.live_entry_untracked() == Some(file_id)
+    let being_made = live
         || state
             .library
             .saving_recordings()

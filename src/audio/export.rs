@@ -1567,7 +1567,7 @@ async fn write_samples(
 
 /// What follows `data_bytes` of samples in an exported WAV: the data
 /// chunk's pad byte when its length is odd, then the GUANO `guan` chunk.
-fn chunks_after_data(data_bytes: u64, guano_text: &str) -> Vec<u8> {
+pub(super) fn chunks_after_data(data_bytes: u64, guano_text: &str) -> Vec<u8> {
     let text = guano_text.as_bytes();
     let mut out = Vec::with_capacity(text.len() + 10);
     if data_bytes % 2 == 1 {
@@ -1593,7 +1593,7 @@ fn no_space_text(needed_bytes: u64, free_bytes: u64) -> String {
 
 /// Have the browser download `blob` (a file in its storage) as `filename`,
 /// without reading it into memory.
-fn trigger_blob_download(blob: &web_sys::Blob, filename: &str) {
+pub(crate) fn trigger_blob_download(blob: &web_sys::Blob, filename: &str) {
     let Ok(url) = web_sys::Url::create_object_url_with_blob(blob) else {
         log::error!("Failed to create object URL");
         return;

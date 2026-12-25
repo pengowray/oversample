@@ -102,9 +102,9 @@ pub(crate) fn remove_file_at(state: &AppState, i: usize) {
     state.library.files().update(|files| {
         if i < files.len() {
             let id = files.remove(i).id;
-            // A denoised copy that is read from the browser's storage has
-            // its file there deleted.
-            crate::denoise_copy::file_closed(id);
+            // A denoised copy or a long recording that is read from the
+            // browser's storage has its files there deleted.
+            crate::opfs_audio::entry_closed(id);
             closed = Some(id);
         }
     });

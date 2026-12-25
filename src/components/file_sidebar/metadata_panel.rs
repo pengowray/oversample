@@ -135,9 +135,9 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                         let (size_str, size_label) = if meta.file_size > 0 {
                             (format_file_size(meta.file_size), "File size".to_string())
                         } else if f.audio.duration_secs > 0.0 {
-                            let bytes_per_sample = (meta.bits_per_sample as usize).max(16) / 8;
-                            let num_samples = (f.audio.duration_secs * f.audio.sample_rate as f64).ceil() as usize;
-                            let estimated = 44 + num_samples * f.audio.channels as usize * bytes_per_sample;
+                            let bytes_per_sample = u64::from(meta.bits_per_sample).max(16) / 8;
+                            let num_samples = (f.audio.duration_secs * f.audio.sample_rate as f64).ceil() as u64;
+                            let estimated = 44 + num_samples * u64::from(f.audio.channels) * bytes_per_sample;
                             (format!("~{}", format_file_size(estimated)), "File size (est.)".to_string())
                         } else {
                             ("0 B".to_string(), "File size".to_string())

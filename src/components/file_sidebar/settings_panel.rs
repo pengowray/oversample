@@ -313,7 +313,7 @@ fn copy_cues_as_markers(state: AppState) {
                 .map(|m| (m.position as f64 / sr, m.label.clone()))
                 .collect();
             let id = f.identity.clone().unwrap_or_else(|| {
-                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size as u64)
+                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size)
             });
             let set = AnnotationSet::new_with_metadata(
                 id,
@@ -1523,7 +1523,7 @@ fn import_annota_json(state: AppState, text: &str) {
                 let id = f.identity.clone().unwrap_or_else(|| {
                     crate::file_identity::identity_layer1(
                         &f.name,
-                        f.audio.metadata.file_size as u64,
+                        f.audio.metadata.file_size,
                     )
                 });
                 AnnotationSet::new_with_metadata(

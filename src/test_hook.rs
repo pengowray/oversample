@@ -885,6 +885,20 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
     put("__oversample_set_stream_threshold", cb.as_ref());
     cb.forget();
 
+    // Sizes from which a recording is long, of its pieces, and what the live buffers
+    // keep, so that a test's recording can be short.
+    let cb = Closure::wrap(Box::new(move |memory_max: f64, piece: f64, frames: f64| {
+        crate::audio::long_recording::set_test_sizes(Some(
+            crate::audio::long_recording::TestSizes {
+                memory_max: memory_max as usize,
+                piece_bytes: piece as usize,
+                kept_frames: frames as usize,
+            },
+        ));
+    }) as Box<dyn Fn(f64, f64, f64)>);
+    put("__oversample_set_long_recording", cb.as_ref());
+    cb.forget();
+
     let cb = Closure::wrap(Box::new(
         move |start: f64, len: f64, channel: JsValue| -> js_sys::Promise {
             let source = current_source();

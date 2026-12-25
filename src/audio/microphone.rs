@@ -964,10 +964,10 @@ fn recording_origin(
         }
     };
     match backend {
-        // The browser's buffer is the recording, and the live loop does not
-        // trim it during a recording: the file starts at the buffer's first
-        // sample. A fresh recording starts a new live view on an empty
-        // buffer.
+        // The file starts with what the browser's buffer has now: the live loop
+        // removes sound from it during a recording only once that sound is in a
+        // piece of the recording (`long_recording`). A fresh recording starts a
+        // new live view on an empty buffer.
         MicBackend::Browser | MicBackend::WebUsb if from_listening => {
             Origin::Secs(secs(mic_backend::live_ring_base() as f64))
         }
@@ -1001,7 +1001,7 @@ fn recording_origin(
 /// every Tauri recording — pre-roll or not — comes back as either a saved path
 /// (streaming-to-disk / shared storage) or to-memory samples, and finalizes
 /// through the same path. The pre-roll cue marker is placed in
-/// `finalize_streaming_tauri_recording` from `mic_preroll_samples`.
+/// `finalize_streamed_recording` from `mic_preroll_samples`.
 fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) -> FinalizeParams {
     FinalizeParams {
         samples: rec.samples,
@@ -1025,8 +1025,9 @@ fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) 
 
 /// Stop `backend`'s recording and put it in its own entry in the file list,
 /// whatever live entry there is by then. The caller holds a [`mic_backend::Turn`].
-/// `stopping`: from [`recording_off`].
-async fn stop_and_save(state: &AppState, backend: MicBackend, mut stopping: Stopping) {
+/// `backend`: `None` when its mic is no longer open. `stopping`: from
+/// [`recording_off`].
+async fn stop_and_save(state: &AppState, backend: Option<MicBackend>, mut stopping: Stopping) {
     let _save = mic_backend::begin_save(state);
     let stopped = StoppedRecording::take(
         state,
@@ -1035,7 +1036,11 @@ async fn stop_and_save(state: &AppState, backend: MicBackend, mut stopping: Stop
         stopping.live_view.take(),
         stopping.times.take(),
     );
-    let result = backend.stop_recording(state, stopping.web.take()).await;
+    let result = match (backend, stopping.web.take()) {
+        (Some(backend), web) => backend.stop_recording(state, web).await,
+        (None, Some(web)) => web.finish(state).await,
+        (None, None) => StopResult::Empty,
+    };
     handle_stop_result(result, stopped, state);
 }
 
@@ -1047,7 +1052,7 @@ struct Stopping {
     live_view: Option<crate::live_state::LiveViewMark>,
     /// The times stored on the entry in its live view's seconds.
     times: Option<crate::live_times::StoppedTimes>,
-    /// The sound of a browser recording.
+    /// The sound of a browser or WebUSB recording.
     web: Option<mic_backend::StoppedWebSound>,
 }
 
@@ -1087,7 +1092,7 @@ fn recording_off(state: &AppState, at_stop: AtStop) -> Stopping {
     let marks = crate::live_state::start_save(state, length);
     // Before the browser's live buffer is emptied.
     crate::audio::live_recording::give_received_sound(state);
-    let web = mic_backend::stopped_web_sound();
+    let web = mic_backend::stopped_web_sound(state);
     crate::live_state::recording_off(state);
     state.mic.samples_recorded().set(0);
     Stopping {
@@ -1128,6 +1133,7 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
                 *state,
             );
         }
+        StopResult::Long(sound, meta) => finalize_long_recording(sound, meta, stopped, *state),
         StopResult::TauriResult(mut rec) => match rec.fetch_error.take() {
             None => finalize_recording(tauri_result_to_params(rec), stopped, *state),
             Some(error) => {
@@ -1161,7 +1167,7 @@ async fn do_stop_recording(state: &AppState, backend: MicBackend, at_stop: AtSto
     // Until this returns: Listen or Record pressed while the recording is saved
     // waits, so that the recording goes to its own file in the list.
     let _turn = mic_backend::queue_turn(state).await;
-    stop_and_save(state, backend, stopping).await;
+    stop_and_save(state, Some(backend), stopping).await;
 
     if mic_backend::stop_count() != stops {
         // `stopped` closes the mic.
@@ -1730,12 +1736,7 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
         if was_recording {
             let at_stop = AtStop::now(state);
             let stopping = recording_off(&state, at_stop);
-            if let Some(b) = open {
-                stop_and_save(&state, b, stopping).await;
-            } else {
-                let stopped = StoppedRecording::take(&state, stopping.at_stop, None, None, None);
-                cleanup_failed_recording(&state, stopped);
-            }
+            stop_and_save(&state, open, stopping).await;
         }
         if was_listening || state.hearing_live_untracked() {
             crate::live_state::set_hearing(&state, false);
@@ -1786,7 +1787,8 @@ pub async fn set_strategy(state: &AppState, strategy: MicStrategy) {
 // Re-export from split modules
 pub(crate) use crate::audio::live_recording::{
     cleanup_failed_recording, cleanup_listen_file, convert_listen_to_armed,
-    convert_listen_to_recording, finalize_received_sound, finalize_recording, is_reusable_live_doc,
+    convert_listen_to_recording, finalize_long_recording, finalize_received_sound,
+    finalize_recording, is_reusable_live_doc,
     promote_armed_to_listening, promote_armed_to_recording, prune_empty_live_placeholders,
     rename_listen_to_recording, revert_recording_to_armed, say_recording_failed,
     set_live_recording_zoom, spawn_live_processing_loop, spawn_smooth_scroll_animation,

@@ -889,7 +889,7 @@ pub fn save_sidecar_explicit(state: crate::state::AppState, file_idx: usize) {
                     let id = f.identity.clone().unwrap_or_else(|| {
                         crate::file_identity::identity_layer1(
                             &f.name,
-                            f.audio.metadata.file_size as u64,
+                            f.audio.metadata.file_size,
                         )
                     });
                     crate::annotations::AnnotationSet::new_with_metadata(

@@ -334,6 +334,35 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(recordSettings(page)).toHaveAttribute("title", /New recordings are saved to Google Drive/);
   });
 
+  test("a long recording, which is in the browser's storage, goes to Drive", async ({ page }) => {
+    const drive = new MockDrive();
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    // Long from 1 s of sound in memory, in pieces of 60,000 bytes.
+    await page.evaluate(() => (window as any).__oversample_set_long_recording(200_000, 60_000, 48_000));
+    await startRecording(page);
+    await page.waitForTimeout(4_000);
+    const name = await stops(page);
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, name);
+    // All of it: more than 3 s at 4 bytes for each sample.
+    expect(drive.recordings()[0].data!.length).toBeGreaterThan(3 * 44_100 * 4);
+    await expect(unsaved(page)).toHaveCount(0);
+    await expect(cloud(page, name)).toHaveAttribute("title", "Saved to Google Drive");
+
+    // A recording made before: the button in the heading.
+    await chooses(page, "To memory");
+    await startRecording(page);
+    await page.waitForTimeout(3_000);
+    const second = await stops(page);
+    await expect(unsaved(page)).toBeVisible();
+    await heading(page).getByRole("button", { name: "Save to Google Drive" }).click();
+    await uploaded(drive).toBe(2);
+    expect(drive.recordings().map((f) => f.name)).toContain(second);
+    await expect(unsaved(page)).toHaveCount(0);
+  });
+
   test("closing the recording, or Cancel, ends its upload", async ({ page }) => {
     const drive = new MockDrive();
     drive.putFaults = Array(50).fill({ status: 503 });

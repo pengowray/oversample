@@ -162,7 +162,7 @@ pub(super) fn json_row(
         view! { <div class="metadata-value-block metadata-json-text" tabindex="0">{value}</div> }
             .into_any()
     } else {
-        let size = format_file_size(value.len());
+        let size = format_file_size(value.len() as u64);
         view! { <div class="metadata-value-block">{format!("JSON, {size}")}</div> }.into_any()
     };
     view! {

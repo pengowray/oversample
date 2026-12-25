@@ -718,6 +718,42 @@ for (const channels of ["mono", "stereo"] as const) {
   });
 }
 
+// A long recording is written to the browser's storage in pieces while it is made
+// (src/audio/long_recording.rs, and e2e/long_recording.spec.ts for its other cases).
+for (const [channels, end] of [
+  ["mono", "stop"],
+  ["stereo", "stop"],
+  ["stereo", "unplug"],
+] as const) {
+  test(`a long ${channels} recording has all of the mic's samples and its lost part (${end})`, async ({ page }) => {
+    await withMic(page);
+    await setChannels(page, channels);
+    // Long from 1 s of sound in memory, in pieces of 100,000 bytes.
+    await page.evaluate(
+      ([from, frames]) => (window as any).__oversample_set_long_recording(from, 100_000, frames),
+      [RATE * 4, 256 * 500],
+    );
+    await startRecording(page);
+    await page.waitForTimeout(700);
+    const lost = 30_000;
+    await control.lose(page, lost);
+    await expect(toast(page, "Some sound was lost")).toBeVisible();
+    await page.waitForTimeout(3_000);
+    if (end === "stop") await recordButton(page).click();
+    else await control.unplug(page);
+    const wav = await saveRecording(page);
+    expect(wav.channels).toBe(channels === "stereo" ? 2 : 1);
+    expect(wav.samples.length / wav.channels).toBeGreaterThan(3 * RATE);
+    const runs = differences(wav);
+    expect(runs).toHaveLength(1);
+    expect(runs[0][1]).toBeGreaterThan(lost - 10);
+    expect(runs[0][1]).toBeLessThanOrEqual(lost);
+    // The lost sound was in a piece by the time of the stop.
+    expect(guanoField(wav, "Oversample|Audio|Lost over USB")).toBe((lost / RATE).toFixed(3));
+    expect(guanoField(wav, "Filter HP")).toBe("10.0");
+  });
+}
+
 test("a recording that starts while listening has the sound from before, with its lost part", async ({ page }) => {
   await withMic(page);
   await listen(page);

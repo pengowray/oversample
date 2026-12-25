@@ -132,7 +132,7 @@ pub(crate) fn new_set(state: AppState, file_id: u64) -> Option<AnnotationSet> {
     state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file_id).map(|f| {
             let id = f.identity.clone().unwrap_or_else(|| {
-                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size as u64)
+                crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size)
             });
             AnnotationSet::new_with_metadata(id, &f.audio, f.cached_peak_db, f.cached_full_peak_db)
         })

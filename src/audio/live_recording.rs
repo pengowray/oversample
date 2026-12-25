@@ -1,5 +1,6 @@
 use crate::audio::guano::LostIn;
 use crate::audio::live_recompute::{ColumnKind, Recompute};
+use crate::audio::long_recording::{LongFile, LongSound};
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
 use crate::audio::streaming_source::FileHandle;
@@ -14,12 +15,14 @@ use crate::dsp::resonators::{
 };
 use crate::file_status::FileStatus;
 use crate::live_state::{BeingSavedMark, EntryPart, LiveViewMark};
+use crate::opfs_audio::{keep_for_entry, StoredFiles};
 use crate::record_to::{self, AtStop};
 use crate::state::store_fields::*;
 use crate::state::MainView;
 use crate::state::{AppState, LoadedFile};
 use crate::types::{AudioData, AudioFormat, FileMetadata, SpectrogramData};
 use leptos::prelude::*;
+use std::rc::Rc;
 use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -1207,7 +1210,8 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             //
             // A recording that needs the full buffer in WASM RAM is not trimmed,
             // also when Listen is turned on during it:
-            //   - In the browser, where this buffer IS the recording.
+            //   - In the browser, where this buffer IS the recording. A long one
+            //     loses the sound that is in pieces (`long_recording`).
             //   - To-memory mode: user explicitly opted out of disk writes.
             let to_memory = state.recording_to_memory_untracked();
             // Pre-roll now streams to disk natively (seeded from the native
@@ -1220,6 +1224,27 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             } else {
                 is_listening
             };
+            let in_pieces = is_recording
+                .then(crate::audio::mic_backend::long_frames_in_buffers)
+                .flatten();
+            if let Some(in_pieces) = in_pieces.filter(|_| any_update) {
+                let kept = crate::audio::long_recording::kept_frames(sample_rate);
+                let buffered = with_live_samples(is_tauri, |samples| samples.len());
+                // Not sound that has no columns yet.
+                let trim = buffered
+                    .saturating_sub(kept)
+                    .min(in_pieces)
+                    .min(last_processed_col * hop_size)
+                    / hop_size;
+                // Not at each tick: what stays is copied to the start of the buffer.
+                if trim * hop_size >= kept / 4 {
+                    trim_live_samples(is_tauri, trim * hop_size);
+                    last_processed_col -= trim;
+                    col_base += trim;
+                    // A new copy for the waveform, with the new times.
+                    last_snapshot_len = 0;
+                }
+            }
             let should_trim = any_update && disposable;
             if should_trim {
                 // Keep an extra 2 s of headroom beyond the user-requested
@@ -1840,9 +1865,23 @@ pub(crate) fn finalize_recording(
             })
             .flatten();
         wasm_bindgen_futures::spawn_local(async move {
-            let done =
-                finalize_streaming_tauri_recording(handle, name, upload, &params, &stopped, state);
-            if let Err(e) = done.await {
+            // The native side's count is the pre-roll in the file, which can be
+            // less than was asked for.
+            let preroll = params
+                .native
+                .as_ref()
+                .map_or(stopped.preroll_samples, |n| n.preroll_frames);
+            let recording = StreamedRecording {
+                handle,
+                name,
+                size: params.file_size.unwrap_or(0),
+                data_end: None,
+                sample_rate: params.sample_rate,
+                preroll,
+                upload,
+                pieces: None,
+            };
+            if let Err(e) = finalize_streamed_recording(recording, &stopped, state).await {
                 log::error!("Streaming finalize failed: {}", e);
                 stopped.remove_entry(&state);
                 state.show_error_toast(format!("Recording saved but load failed: {}", e));
@@ -1866,6 +1905,94 @@ pub(crate) fn finalize_recording(
     // Read now: the entry can be closed before the task runs.
     let name = stopped_name(&stopped, &state);
     wasm_bindgen_futures::spawn_local(finalize_in_memory_recording(params, stopped, name, state));
+}
+
+/// Puts a long recording of the browser's or the WebUSB mic in its entry
+/// ([`crate::audio::long_recording`]). Its file is made at once, before anything is
+/// awaited, and the entry reads its sound from it like a large file from disk.
+pub(crate) fn finalize_long_recording(
+    sound: LongSound,
+    web: WebRecordingMeta,
+    stopped: StoppedRecording,
+    state: AppState,
+) {
+    stopped.end_live(&state);
+    // Its pieces go with `sound`.
+    if matches!(stopped.place(&state), SavedPlace::Closed) {
+        return;
+    }
+    let name = stopped_name(&stopped, &state);
+    let rate = sound.format().sample_rate;
+    let meta = build_recording_meta(
+        &state,
+        rate,
+        sound.duration_secs(),
+        &name,
+        stopped.preroll_samples,
+        None,
+        Some(&web),
+    );
+    let after = crate::audio::wav_encoder::chunks_after_samples(
+        sound.data_bytes(),
+        Some(&meta.guano),
+        &meta.wav_markers,
+    );
+    let LongFile {
+        file,
+        data_end,
+        pieces,
+    } = match sound.into_file(&name, &after) {
+        Ok(long) => long,
+        Err(e) => {
+            log::error!("Long recording: {e}");
+            say_recording_failed(&state, &e);
+            cleanup_failed_recording(&state, stopped);
+            return;
+        }
+    };
+    if let Some(id) = stopped.entry {
+        keep_for_entry(id, pieces.clone());
+    }
+    let recording = StreamedRecording {
+        handle: FileHandle::WebFile(file.clone()),
+        name: name.clone(),
+        size: file.size() as u64,
+        data_end: Some(data_end),
+        sample_rate: rate,
+        preroll: stopped.preroll_samples,
+        upload: None,
+        pieces: Some(pieces.clone()),
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        let done = finalize_streamed_recording(recording, &stopped, state).await;
+        let Err(e) = done else {
+            return;
+        };
+        log::error!("Long recording: {e}");
+        // The file is the only copy of the recording.
+        match stopped.place(&state) {
+            SavedPlace::Entry(idx) => {
+                state.library.files().update(|files| {
+                    if let Some(f) = files.get_mut(idx) {
+                        f.file_handle = Some(FileHandle::WebFile(file));
+                        f.status = FileStatus::Unsaved;
+                    }
+                });
+                state.show_error_toast(format!(
+                    "The recording can't be shown. Download it to keep it. {e}"
+                ));
+            }
+            SavedPlace::New => {
+                crate::audio::export::trigger_blob_download(&file, &name);
+                state.show_error_toast(format!(
+                    "The recording can't be shown. It was downloaded. {e}"
+                ));
+                // The download reads the pieces.
+                crate::opfs_audio::keep_for_download(pieces);
+            }
+            SavedPlace::Closed => {}
+        }
+    });
 }
 
 /// Tells the user why a recording failed.
@@ -1990,24 +2117,21 @@ pub(crate) async fn open_recovered(
     handle: crate::audio::streaming_source::FileHandle,
     recording: &oversample_ipc::mic::RecoveredRecording,
 ) -> Result<(), String> {
-    let params = FinalizeParams {
-        samples: Vec::new(),
-        interleaved: None,
-        sample_rate: recording.sample_rate,
-        // Both are read from the file.
-        bits_per_sample: 0,
-        is_float: false,
-        saved_path: recording.path.clone(),
-        file_size: Some(recording.file_size_bytes),
-        to_be_recovered: false,
-        native: None,
-        web: None,
-    };
     let name = recording.filename.clone();
     let stopped = StoppedRecording::recovered();
     let size = recording.file_size_bytes;
     let upload = recordings::saved(&stopped.for_drive, &name, size, &handle);
-    finalize_streaming_tauri_recording(handle, name, upload, &params, &stopped, state).await
+    let recording = StreamedRecording {
+        handle,
+        name,
+        size,
+        data_end: None,
+        sample_rate: recording.sample_rate,
+        preroll: stopped.preroll_samples,
+        upload,
+        pieces: None,
+    };
+    finalize_streamed_recording(recording, &stopped, state).await
 }
 
 /// The handle of a recording in Android's shared storage.
@@ -2176,7 +2300,7 @@ async fn finalize_in_memory_recording(
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: exact_file_size as usize,
+            file_size: exact_file_size,
             format: AudioFormat::Rec,
             bits_per_sample,
             is_float,
@@ -2286,17 +2410,32 @@ async fn finalize_in_memory_recording(
     spawn_spectrogram_computation(audio_for_stft, file_index, state);
 }
 
-/// Async handoff for Tauri streaming-mode recordings. The `.wav` is already
-/// on disk (written incrementally during recording). We read just the header
-/// + first ~30 s via range reads, build a `StreamingWavSource`, and update
-/// the live file entry so the rest of the recording is streamed on demand
-/// via `read_file_range`. Peak memory = head window (~30 s of f32), not the
-/// full recording. `upload`: its upload to Drive, for [`recordings::shown_as`].
-async fn finalize_streaming_tauri_recording(
-    handle: crate::audio::streaming_source::FileHandle,
+/// A stopped recording whose WAV is complete outside the app's memory.
+struct StreamedRecording {
+    /// Where it is: a file that the native side wrote during the recording, or a
+    /// long recording of the browser ([`crate::audio::long_recording`]).
+    handle: FileHandle,
     name: String,
+    /// Bytes of the file.
+    size: u64,
+    /// Where the samples end in the file, when it is known.
+    data_end: Option<u64>,
+    /// The rate it was made at.
+    sample_rate: u32,
+    /// Frames of pre-roll at its start.
+    preroll: usize,
+    /// Its upload to Drive, for [`recordings::shown_as`].
     upload: Option<String>,
-    params: &FinalizeParams,
+    /// A long recording of the browser: what `handle` reads.
+    pieces: Option<Rc<StoredFiles>>,
+}
+
+/// Puts a recording that is in a file in its entry. We read just the header
+/// + first ~30 s via range reads, build a `StreamingWavSource`, and update
+/// the live file entry so the rest of the recording is streamed on demand.
+/// Peak memory = head window (~30 s of f32), not the full recording.
+async fn finalize_streamed_recording(
+    recording: StreamedRecording,
     stopped: &StoppedRecording,
     state: AppState,
 ) -> Result<(), String> {
@@ -2306,15 +2445,31 @@ async fn finalize_streaming_tauri_recording(
     use crate::canvas::{spectral_store, tile_cache};
     use crate::components::file_sidebar::streaming_load::scan_tail_for_guano;
 
-    let file_size = params.file_size.unwrap_or(0);
-    let expected_sample_rate = params.sample_rate;
+    let StreamedRecording {
+        handle,
+        name,
+        size: file_size,
+        data_end,
+        sample_rate: expected_sample_rate,
+        preroll,
+        upload,
+        pieces,
+    } = recording;
+    // A file in the browser's storage is not one that the user has.
+    let web_file = match &handle {
+        FileHandle::WebFile(file) => Some(file.clone()),
+        _ => None,
+    };
     // Read first 64 KB for header parsing (covers fmt, optional fact, and
     // usually the data chunk start). Reads go through the handle, which is a
     // filesystem path (desktop / internal) or an Android MediaStore content://
     // URI (shared storage) read back via the media-store plugin.
     let header_size = 65536u64.min(file_size);
     let header_bytes = handle.read_range(0, header_size).await?;
-    let header = parse_wav_header_with_file_size(&header_bytes, Some(file_size))?;
+    // With the end of the samples, the parser doesn't have to tell the chunks after
+    // them from a data size that is too small.
+    let header =
+        parse_wav_header_with_file_size(&header_bytes, Some(data_end.unwrap_or(file_size)))?;
     if header.sample_rate != expected_sample_rate {
         log::warn!(
             "recording sample rate mismatch: file says {}, expected {}",
@@ -2371,7 +2526,7 @@ async fn finalize_streaming_tauri_recording(
         channels: header.channels as u32,
         duration_secs,
         metadata: crate::types::FileMetadata {
-            file_size: file_size as usize,
+            file_size,
             format: AudioFormat::Rec,
             bits_per_sample: header.bits_per_sample,
             is_float: header.is_float,
@@ -2435,7 +2590,9 @@ async fn finalize_streaming_tauri_recording(
         if let Some(f) = files.get_mut(file_index) {
             f.name = name.clone();
             f.file_handle = Some(handle.clone());
-            f.status = FileStatus::Saved;
+            if web_file.is_none() {
+                f.status = FileStatus::Saved;
+            }
             f.audio.metadata.bits_per_sample = header.bits_per_sample;
             f.audio.metadata.is_float = header.is_float;
             f.spectrogram = SpectrogramData {
@@ -2454,6 +2611,12 @@ async fn finalize_streaming_tauri_recording(
     // Before the reads below, which take seconds for a long recording: until then
     // the heading offers to save it to Drive.
     recordings::shown_as(upload.as_deref(), file_id);
+    if let (Some(id), Some(pieces)) = (file_id, pieces) {
+        keep_for_entry(id, pieces);
+    }
+    if let Some(file) = web_file {
+        recordings::made_in_browser(&stopped.for_drive, &name, file_id, file);
+    }
 
     fit_view_to_recording(
         &state,
@@ -2464,14 +2627,8 @@ async fn finalize_streaming_tauri_recording(
 
     // Place the "Recording start" cue marker at the pre-roll boundary. The native
     // side seeded the pre-roll from its listening ring (and recorded the duration
-    // in GUANO on disk); this is the visual marker on the displayed file. The
-    // native side's count is the pre-roll in the file, which can be less than was
-    // asked for. Clamp to the file length so a short listen can't push it past
-    // the end.
-    let preroll = params
-        .native
-        .as_ref()
-        .map_or(stopped.preroll_samples, |n| n.preroll_frames);
+    // in GUANO on disk); this is the visual marker on the displayed file. Clamp to
+    // the file length so a short listen can't push it past the end.
     if preroll > 0 {
         let pos = (preroll as u64).min(header.total_frames);
         state.library.files().update(|files| {

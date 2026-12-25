@@ -366,7 +366,7 @@ pub(super) async fn try_streaming_wav_handle(
         channels: header.channels as u32,
         duration_secs,
         metadata: crate::types::FileMetadata {
-            file_size: file_size as usize,
+            file_size,
             format: crate::types::AudioFormat::Wav,
             bits_per_sample: header.bits_per_sample,
             is_float: header.is_float,
@@ -514,7 +514,7 @@ pub(super) async fn try_streaming_flac_handle(
     let (source, info) = crate::audio::streaming_flac::open_flac(&handle, file_size).await?;
     let source = Arc::new(source);
     let metadata = crate::types::FileMetadata {
-        file_size: file_size as usize,
+        file_size,
         format: crate::types::AudioFormat::Flac,
         bits_per_sample: info.bits_per_sample as u16,
         is_float: false,
@@ -609,7 +609,7 @@ pub(super) async fn try_streaming_mp3_handle(
     let source = Arc::new(crate::audio::streaming_mp3::open_mp3(&handle, file_size).await?);
     let data_offset = header.data_offset;
     let metadata = crate::types::FileMetadata {
-        file_size: file_size as usize,
+        file_size,
         format: crate::types::AudioFormat::Mp3,
         bits_per_sample: crate::types::FileMetadata::LOSSY_BITS,
         is_float: false,
@@ -803,7 +803,7 @@ pub(super) async fn try_streaming_ogg_handle(
 
     let source = Arc::new(crate::audio::streaming_ogg::open_ogg(&handle, file_size).await?);
     let metadata = crate::types::FileMetadata {
-        file_size: file_size as usize,
+        file_size,
         format: crate::types::AudioFormat::Ogg,
         bits_per_sample: crate::types::FileMetadata::LOSSY_BITS,
         is_float: false,
@@ -1299,7 +1299,7 @@ pub(super) async fn try_streaming_m4a_handle(
         channels: channels as u32,
         duration_secs,
         metadata: crate::types::FileMetadata {
-            file_size: file_size as usize,
+            file_size,
             format: crate::types::AudioFormat::M4a,
             bits_per_sample: crate::audio::loader::symphonia_pcm_bits(&audio_params),
             is_float: false,

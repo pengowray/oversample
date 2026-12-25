@@ -272,6 +272,7 @@ pub fn App() -> impl IntoView {
 
     // The Batchi Bat Mic in browsers with WebUSB (not Tauri).
     crate::audio::webusb_mic::install(state);
+    crate::opfs_audio::sweep_at_start();
 
     // Live playback parameter switching: when any playback-relevant signal
     // changes while audio is playing, restart the stream from the current

@@ -5,6 +5,7 @@
 //! open/close/record/listen methods. All thread-local state for each backend
 //! lives here, except the WebUSB connection, which is in `webusb_mic`.
 
+use super::long_recording::{self, LongRecording, LongSound};
 use super::web_capture::{BlockFor, Capture, Rest};
 use super::webusb_mic;
 use crate::audio::playback::{apply_gain, snapshot_params};
@@ -24,6 +25,7 @@ use oversample_core::audio::channel_labels::{
 };
 use oversample_core::audio::live_schedule::{plan_live_schedule, DEFAULT_MAX_LOOKAHEAD_SECS};
 use oversample_core::audio::stereo::{mix_stereo, split_stereo};
+use oversample_core::audio::wav::WavWriteFormat;
 use oversample_ipc::mic::RecordingSource;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
@@ -166,6 +168,9 @@ thread_local! {
     static MIC_STEREO_BUFFER: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
     /// Where MIC_BUFFER has silence in place of sound lost over USB (WebUSB mic).
     static WEB_LOST: RefCell<LostSpans> = const { RefCell::new(LostSpans(Vec::new())) };
+    /// The recording being made from the web live buffers, once it is long: they
+    /// then have only its newest sound.
+    static LONG: RefCell<Option<LongRecording>> = const { RefCell::new(None) };
 }
 
 /// The browser mic while it is open.
@@ -306,6 +311,13 @@ impl LostSpans {
     fn total_frames(&self) -> usize {
         self.0.iter().map(|(_, len)| len).sum()
     }
+
+    /// Removes all, and gives how many frames they had.
+    fn take_total(&mut self) -> usize {
+        let total = self.total_frames();
+        self.0.clear();
+        total
+    }
 }
 
 /// What the browser and WebUSB mics add to a recording's metadata.
@@ -320,29 +332,134 @@ pub struct WebRecordingMeta {
     pub lost_in_browser_secs: Option<f64>,
 }
 
-/// The sound of a browser recording that has just stopped.
+/// The sound of a browser or WebUSB recording that has just stopped.
 pub struct StoppedWebSound {
-    /// Mono mix of the sound that has reached the page.
+    /// Mono mix of the sound that has reached the page. Empty for a long recording.
     samples: Vec<f32>,
     /// Interleaved L/R of the same sound. Empty for a mono mic.
     stereo: Vec<f32>,
-    /// The sound after it, which may still be on its way to the page.
-    rest: std::pin::Pin<Box<dyn std::future::Future<Output = Rest>>>,
+    long: Option<LongSound>,
+    /// The browser mic: the sound after it, which may still be on its way to the
+    /// page.
+    rest: Option<std::pin::Pin<Box<dyn std::future::Future<Output = Rest>>>>,
+    sample_rate: u32,
+    meta: WebRecordingMeta,
 }
 
-/// Takes the recording's sound out of the live buffers. Called at the stop,
+/// Takes the recording's sound out of the web live buffers. Called at the stop,
 /// before anything is awaited: sound that comes after it is not in the
-/// recording. `None` when the browser mic is not open.
-pub fn stopped_web_sound() -> Option<StoppedWebSound> {
-    WEB_MIC.with(|m| {
+/// recording. `None` in the apps.
+pub fn stopped_web_sound(state: &AppState) -> Option<StoppedWebSound> {
+    if state.is_tauri {
+        return None;
+    }
+    let mut meta = WebRecordingMeta {
+        highpass_hz: webusb_mic::highpass_hz(),
+        ..Default::default()
+    };
+    if meta.highpass_hz.is_some() {
+        // The newest audio, less than one chunk.
+        let (interleaved, channels) = webusb_mic::take_pending();
+        store_web_audio(&interleaved, channels);
+    }
+    let rest = WEB_MIC.with(|m| {
         let rest = m.borrow().as_ref()?.capture.rest();
-        let (samples, stereo) = take_web_buffers();
-        Some(StoppedWebSound {
-            samples,
-            stereo,
-            rest: Box::pin(rest),
-        })
+        Some(Box::pin(rest) as std::pin::Pin<Box<dyn std::future::Future<Output = Rest>>>)
+    });
+    let (mut samples, mut stereo) = take_web_buffers();
+    meta.lost_over_usb = WEB_LOST.with(|l| l.borrow_mut().take_total());
+    let long = LONG.take().map(|long| {
+        let long = long.stop(&samples, &stereo);
+        (samples, stereo) = Default::default();
+        meta.lost_over_usb += long.lost();
+        long
+    });
+    Some(StoppedWebSound {
+        samples,
+        stereo,
+        long,
+        rest,
+        sample_rate: state.mic.sample_rate().get_untracked(),
+        meta,
     })
+}
+
+impl StoppedWebSound {
+    /// Waits for the end of the sound, and gives the recording.
+    pub async fn finish(self, state: &AppState) -> StopResult {
+        let Self {
+            mut samples,
+            mut stereo,
+            mut long,
+            rest,
+            sample_rate,
+            mut meta,
+        } = self;
+        let rest = match rest {
+            Some(rest) => rest.await,
+            None => Rest::default(),
+        };
+        if let Some(long) = &mut long {
+            long.add(&rest.samples, rest.channels);
+        } else if rest.channels == 2 {
+            let (left, right) = split_stereo(&rest.samples);
+            samples.extend(mix_stereo(&left, &right));
+            stereo.extend_from_slice(&rest.samples);
+        } else {
+            samples.extend_from_slice(&rest.samples);
+        }
+        meta.lost_in_browser_secs = rest.lost_secs;
+        if let Some(secs) = rest.lost_secs {
+            state.show_error_toast(lost_sound_text(secs, false, state.is_mobile_platform));
+        }
+        if let Some(long) = long {
+            log::info!("Long recording stopped: {:.2} s", long.duration_secs());
+            return StopResult::Long(long, meta);
+        }
+        if samples.is_empty() || sample_rate == 0 {
+            log::warn!("No samples recorded (web)");
+            return StopResult::Empty;
+        }
+        log::info!(
+            "Recording stopped: {} samples ({:.2}s at {} Hz)",
+            samples.len(),
+            samples.len() as f64 / sample_rate as f64,
+            sample_rate
+        );
+        // A length mismatch means something else fed MIC_BUFFER (the synthetic
+        // test signal), so only the mono mix is complete.
+        let interleaved = (stereo.len() == samples.len() * 2).then_some(stereo);
+        StopResult::Samples {
+            samples,
+            interleaved,
+            sample_rate,
+            meta,
+        }
+    }
+}
+
+/// The recording that is being made is long: the live buffers have only its newest
+/// sound.
+pub fn recording_is_long() -> bool {
+    LONG.with(|l| l.borrow().is_some())
+}
+
+/// Frames at the start of the web live buffers that may be removed during a
+/// recording, because they are in pieces of a long recording. `None` when there is
+/// no long recording.
+pub fn long_frames_in_buffers() -> Option<usize> {
+    LONG.with(|l| l.borrow().as_ref().map(LongRecording::in_buffers))
+}
+
+/// The long recording that is being made, as a WAV file with the sound so far.
+pub fn long_recording_so_far(name: &str) -> Option<Result<web_sys::File, String>> {
+    let file = |long: &LongRecording| {
+        MIC_BUFFER.with(|mono| {
+            MIC_STEREO_BUFFER
+                .with(|stereo| long.so_far(&mono.borrow(), &stereo.borrow(), name))
+        })
+    };
+    LONG.with(|l| l.borrow().as_ref().map(file))
 }
 
 /// A stopped browser recording waits for the end of its sound.
@@ -379,6 +496,8 @@ pub enum StopResult {
         sample_rate: u32,
         meta: WebRecordingMeta,
     },
+    /// Browser and WebUSB: a recording that got too long for the live buffers.
+    Long(LongSound, WebRecordingMeta),
     /// Native (cpal/USB) mode: parsed result from Tauri command.
     TauriResult(TauriRecordingResult),
     /// Recording produced no usable data.
@@ -1050,9 +1169,9 @@ impl MicBackend {
         )
     }
 
-    /// Stop recording and return the result. The samples are from `web`
-    /// ([`stopped_web_sound`]) in browser mode, and from the web live buffers for
-    /// WebUSB. For native modes, calls the Tauri command.
+    /// Stop recording and return the result. The sound is from `web`
+    /// ([`stopped_web_sound`]) for the browser's mics. For native modes, calls the
+    /// Tauri command.
     pub async fn stop_recording(
         &self,
         state: &AppState,
@@ -1061,60 +1180,10 @@ impl MicBackend {
         match self {
             MicBackend::Browser | MicBackend::WebUsb => {
                 crate::live_state::recording_off(state);
-                let mut meta = WebRecordingMeta::default();
-                if *self == MicBackend::WebUsb {
-                    if let Some(highpass_hz) = webusb_mic::highpass_hz() {
-                        // The newest audio, less than one chunk.
-                        let (interleaved, channels) = webusb_mic::take_pending();
-                        store_web_audio(&interleaved, channels);
-                        meta.highpass_hz = Some(highpass_hz);
-                        meta.lost_over_usb = WEB_LOST.with(|l| l.borrow().total_frames());
-                    }
-                }
-                WEB_LOST.with(|l| l.borrow_mut().0.clear());
-                let sample_rate = state.mic.sample_rate().get_untracked();
                 state.mic.samples_recorded().set(0);
-                let (samples, stereo) = if let Some(web) = web {
-                    let (mut samples, mut stereo) = (web.samples, web.stereo);
-                    let rest = web.rest.await;
-                    if rest.channels == 2 {
-                        let (left, right) = split_stereo(&rest.samples);
-                        samples.extend(mix_stereo(&left, &right));
-                        stereo.extend_from_slice(&rest.samples);
-                    } else {
-                        samples.extend_from_slice(&rest.samples);
-                    }
-                    meta.lost_in_browser_secs = rest.lost_secs;
-                    if let Some(secs) = rest.lost_secs {
-                        state.show_error_toast(lost_sound_text(
-                            secs,
-                            false,
-                            state.is_mobile_platform,
-                        ));
-                    }
-                    (samples, stereo)
-                } else {
-                    take_web_buffers()
-                };
-                if samples.is_empty() || sample_rate == 0 {
-                    log::warn!("No samples recorded (web)");
-                    StopResult::Empty
-                } else {
-                    log::info!(
-                        "Recording stopped: {} samples ({:.2}s at {} Hz)",
-                        samples.len(),
-                        samples.len() as f64 / sample_rate as f64,
-                        sample_rate
-                    );
-                    // A length mismatch means something else fed MIC_BUFFER (the
-                    // synthetic test signal), so only the mono mix is complete.
-                    let interleaved = (stereo.len() == samples.len() * 2).then_some(stereo);
-                    StopResult::Samples {
-                        samples,
-                        interleaved,
-                        sample_rate,
-                        meta,
-                    }
+                match web {
+                    Some(web) => web.finish(state).await,
+                    None => StopResult::Empty,
                 }
             }
             MicBackend::Cpal => stop_native_recording(state, RecordingSource::Cpal).await,
@@ -1287,15 +1356,32 @@ pub fn trim_live_samples(is_tauri: bool, frames: usize) {
             buf.borrow_mut().drain(..frames);
         });
     } else {
-        MIC_BUFFER.with(|buf| {
-            buf.borrow_mut().drain(..frames);
-        });
+        MIC_BUFFER.with(|buf| trim_front(&mut buf.borrow_mut(), frames));
         MIC_STEREO_BUFFER.with(|buf| {
             let mut buf = buf.borrow_mut();
             let stereo_samples = (frames * 2).min(buf.len());
-            buf.drain(..stereo_samples);
+            trim_front(&mut buf, stereo_samples);
         });
-        WEB_LOST.with(|l| l.borrow_mut().trim(frames));
+        let lost = WEB_LOST.with(|l| {
+            let mut spans = l.borrow_mut();
+            let before = spans.total_frames();
+            spans.trim(frames);
+            before - spans.total_frames()
+        });
+        LONG.with(|l| {
+            if let Some(long) = l.borrow_mut().as_mut() {
+                long.note_trim(frames, lost);
+            }
+        });
+    }
+}
+
+/// Removes the oldest `n` samples. A buffer that was much larger, before a recording
+/// got long, gives its memory back.
+fn trim_front(buf: &mut Vec<f32>, n: usize) {
+    buf.drain(..n);
+    if buf.capacity() > buf.len() * 3 {
+        buf.shrink_to(buf.len() * 2);
     }
 }
 
@@ -1355,6 +1441,7 @@ fn clear_web_buffers() {
     MIC_BUFFER.with(|buf| buf.borrow_mut().clear());
     MIC_STEREO_BUFFER.with(|buf| buf.borrow_mut().clear());
     WEB_LOST.with(|l| l.borrow_mut().0.clear());
+    LONG.take();
 }
 
 // ── ContentResolver fd-passing (mobile) ─────────────────────────────────
@@ -1670,10 +1757,45 @@ fn store_web_audio(interleaved: &[f32], channels: u16) {
 pub(super) fn process_web_chunk(state: &AppState, interleaved: &[f32], channels: u16) {
     store_web_audio(interleaved, channels);
     if state.recording_now_untracked() {
+        hand_over_long_recording(state);
+        let before = LONG.with(|l| l.borrow().as_ref().map_or(0, LongRecording::trimmed));
         let frames = MIC_BUFFER.with(|buf| buf.borrow().len());
-        state.mic.samples_recorded().set(frames);
+        state.mic.samples_recorded().set(before as usize + frames);
     }
     play_web_chunk(state, interleaved, channels);
+}
+
+/// Hands the oldest sound of the recording over to be stored, once it is long.
+fn hand_over_long_recording(state: &AppState) {
+    let mono = MIC_BUFFER.with(|buf| buf.borrow().len());
+    let stereo = MIC_STEREO_BUFFER.with(|buf| buf.borrow().len());
+    LONG.with(|l| {
+        let mut long = l.borrow_mut();
+        if long.is_none() && long_recording::is_long((mono + stereo) * 4) {
+            let channels = if stereo == mono * 2 { 2 } else { 1 };
+            *long = Some(LongRecording::new(WavWriteFormat::for_f32_samples(
+                state.mic.sample_rate().get_untracked(),
+                channels,
+                state.mic.bits_per_sample().get_untracked(),
+                state.mic.is_float().get_untracked(),
+            )));
+        }
+        if let Some(long) = long.as_mut() {
+            MIC_BUFFER.with(|mono| {
+                MIC_STEREO_BUFFER
+                    .with(|stereo| long.hand_over(*state, &mono.borrow(), &stereo.borrow()))
+            });
+        }
+    });
+    // The live loop removes the sound that has been handed over. It ends when the
+    // recording's entry is closed.
+    if state.live_entry_untracked().is_none() {
+        let kept = long_recording::kept_frames(state.mic.sample_rate().get_untracked());
+        let extra = long_frames_in_buffers().map_or(0, |n| n.min(mono.saturating_sub(kept)));
+        if extra >= kept {
+            trim_live_samples(false, extra);
+        }
+    }
 }
 
 /// While listening, play one chunk from the browser or WebUSB mic.

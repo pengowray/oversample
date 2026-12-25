@@ -72,7 +72,7 @@ impl GuanoFacts {
             has_web_file: matches!(file.hash_source, Some(FileHandle::WebFile(_))),
             is_wav: file.audio.metadata.format == AudioFormat::Wav,
             read_only: file.read_only,
-            file_size: file.audio.metadata.file_size as u64,
+            file_size: file.audio.metadata.file_size,
             factor: file
                 .audio
                 .metadata
@@ -300,7 +300,7 @@ fn on_disk(state: AppState, file_id: u64) -> Result<OnDisk, String> {
             old_key: Some(crate::opfs::opfs_key(id)),
             old_fallback_key: crate::opfs::opfs_fallback_key(
                 &f.name,
-                f.audio.metadata.file_size as u64,
+                f.audio.metadata.file_size,
             ),
             set: AnnotationSet::new_with_metadata(
                 id.clone(),

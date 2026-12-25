@@ -235,7 +235,7 @@ fn load_zc(bytes: &[u8]) -> Result<AudioData, String> {
     };
     let (samples, source) = decoded_source(synth_samples, channels, sample_rate, None);
     let metadata = FileMetadata {
-        file_size: bytes.len(),
+        file_size: bytes.len() as u64,
         format: AudioFormat::Zc,
         bits_per_sample: 16,
         is_float: false,
@@ -573,7 +573,7 @@ fn load_w4v(bytes: &[u8]) -> Result<AudioData, String> {
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: bytes.len(),
+            file_size: bytes.len() as u64,
             format: AudioFormat::W4v,
             bits_per_sample: 16, // original uncompressed depth
             is_float: false,
@@ -608,7 +608,7 @@ fn load_wav(bytes: &[u8]) -> Result<AudioData, String> {
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: bytes.len(),
+            file_size: bytes.len() as u64,
             format: AudioFormat::Wav,
             bits_per_sample: header.bits_per_sample,
             is_float: header.is_float,
@@ -658,7 +658,7 @@ fn load_flac(bytes: &[u8]) -> Result<AudioData, String> {
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: bytes.len(),
+            file_size: bytes.len() as u64,
             format: AudioFormat::Flac,
             bits_per_sample: bits as u16,
             is_float: false,
@@ -788,7 +788,7 @@ fn load_ogg(bytes: &[u8]) -> Result<AudioData, String> {
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: bytes.len(),
+            file_size: bytes.len() as u64,
             format: AudioFormat::Ogg,
             // lewton decodes only Vorbis, which is lossy: there is no PCM
             // depth stored in the file.
@@ -818,7 +818,7 @@ fn load_ogg_multiplexed(bytes: &[u8]) -> Result<AudioData, String> {
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: bytes.len(),
+            file_size: bytes.len() as u64,
             format: AudioFormat::Ogg,
             bits_per_sample: FileMetadata::LOSSY_BITS,
             is_float: false,
@@ -964,7 +964,7 @@ fn load_mp3(bytes: &[u8]) -> Result<AudioData, String> {
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: bytes.len(),
+            file_size: bytes.len() as u64,
             format: AudioFormat::Mp3,
             bits_per_sample: FileMetadata::LOSSY_BITS,
             is_float: false,
@@ -1654,7 +1654,7 @@ fn load_m4a(bytes: &[u8]) -> Result<AudioData, String> {
         channels,
         duration_secs,
         metadata: FileMetadata {
-            file_size: bytes.len(),
+            file_size: bytes.len() as u64,
             format: AudioFormat::M4a,
             bits_per_sample: symphonia_pcm_bits(&audio_params),
             is_float: false,

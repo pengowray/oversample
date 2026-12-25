@@ -1,6 +1,8 @@
 //! Audio files the app makes itself and is too large to hold in memory,
 //! written to the browser's Origin Private File System a piece at a time.
-//! The denoised copy of a long recording is one (`crate::denoise`).
+//! The denoised copy of a long recording is one (`crate::denoise`), and the
+//! pieces of a long recording that is being made are others
+//! (`crate::audio::long_recording`).
 //!
 //! The files are working copies, not saved documents: the file list is not
 //! kept between visits, so a file is deleted when its entry in the file list
@@ -13,6 +15,7 @@
 //! a tab deletes the folders whose lock nobody holds.
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::JsFuture;
@@ -39,8 +42,9 @@ extern "C" {
 }
 
 thread_local! {
-    /// This tab's folder name, once its lock is held and old folders are gone.
-    static TAB: RefCell<Option<String>> = const { RefCell::new(None) };
+    /// This tab's folder name, and a promise that is kept once the tab holds its
+    /// lock and old folders are gone.
+    static TAB: RefCell<Option<(String, js_sys::Promise)>> = const { RefCell::new(None) };
     /// Numbers the files this tab has written.
     static NEXT_FILE: Cell<u32> = const { Cell::new(0) };
 }
@@ -73,20 +77,27 @@ fn js_err(what: &str, e: JsValue) -> String {
 /// folders of tabs that have closed.
 async fn tab_dir() -> Result<FileSystemDirectoryHandle, String> {
     let root = crate::opfs::get_opfs_subdir(AUDIO_DIR).await?;
-    let tab = match TAB.with(|t| t.borrow().clone()) {
-        Some(tab) => tab,
-        None => {
-            let tab = format!(
-                "{:x}-{:x}",
-                js_sys::Date::now() as u64,
-                (js_sys::Math::random() * 4e9) as u64
-            );
-            let _ = JsFuture::from(opfs_audio_hold_lock(&format!("{LOCK_PREFIX}{tab}"))).await;
-            let _ = JsFuture::from(opfs_audio_sweep(&root, LOCK_PREFIX, &tab)).await;
-            TAB.with(|t| *t.borrow_mut() = Some(tab.clone()));
-            tab
-        }
-    };
+    // Two calls at the same time use one folder.
+    let (tab, ready) = TAB.with(|t| {
+        t.borrow_mut()
+            .get_or_insert_with(|| {
+                let tab = format!(
+                    "{:x}-{:x}",
+                    js_sys::Date::now() as u64,
+                    (js_sys::Math::random() * 4e9) as u64
+                );
+                let (own, root) = (tab.clone(), root.clone());
+                let ready = wasm_bindgen_futures::future_to_promise(async move {
+                    let lock = opfs_audio_hold_lock(&format!("{LOCK_PREFIX}{own}"));
+                    let _ = JsFuture::from(lock).await;
+                    let _ = JsFuture::from(opfs_audio_sweep(&root, LOCK_PREFIX, &own)).await;
+                    Ok(JsValue::UNDEFINED)
+                });
+                (tab, ready)
+            })
+            .clone()
+    });
+    let _ = JsFuture::from(ready).await;
     let opts = web_sys::FileSystemGetDirectoryOptions::new();
     opts.set_create(true);
     Ok(
@@ -190,5 +201,108 @@ impl Writer {
 pub async fn delete(file: &StoredFile) {
     if let Ok(tab) = tab_dir().await {
         let _ = JsFuture::from(opfs_audio_remove(&tab, &file.folder)).await;
+    }
+}
+
+/// Stored files that belong together. They are deleted when it is dropped.
+#[derive(Default)]
+pub struct StoredFiles(RefCell<Vec<StoredFile>>);
+
+impl StoredFiles {
+    pub fn of(file: StoredFile) -> Rc<Self> {
+        Rc::new(Self(RefCell::new(vec![file])))
+    }
+
+    pub fn add(&self, file: StoredFile) {
+        self.0.borrow_mut().push(file);
+    }
+}
+
+impl Drop for StoredFiles {
+    fn drop(&mut self) {
+        let files = std::mem::take(&mut *self.0.borrow_mut());
+        if !files.is_empty() {
+            wasm_bindgen_futures::spawn_local(async move {
+                for file in &files {
+                    delete(file).await;
+                }
+            });
+        }
+    }
+}
+
+/// The browser gives no sign when a download of a stored file ends. The files of an
+/// entry that is closed this soon after a download began stay this much longer.
+const DOWNLOAD_MS: f64 = 15.0 * 60_000.0;
+
+/// The stored files of an entry in the file list.
+struct EntryFiles {
+    file_id: u64,
+    files: Rc<StoredFiles>,
+    /// When the last download of it began (ms).
+    download_began: Option<f64>,
+}
+
+thread_local! {
+    static OF_ENTRIES: RefCell<Vec<EntryFiles>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Entry `file_id` of the file list reads its sound from `files`: they are kept
+/// until it is closed.
+pub fn keep_for_entry(file_id: u64, files: Rc<StoredFiles>) {
+    OF_ENTRIES.with(|e| {
+        let mut entries = e.borrow_mut();
+        if !entries.iter().any(|e| Rc::ptr_eq(&e.files, &files)) {
+            entries.push(EntryFiles {
+                file_id,
+                files,
+                download_began: None,
+            });
+        }
+    });
+}
+
+/// The browser has started to download a file that is made of `files`, which belong
+/// to no entry.
+pub fn keep_for_download(files: Rc<StoredFiles>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        crate::web_util::sleep_ms(DOWNLOAD_MS as i32).await;
+        drop(files);
+    });
+}
+
+/// The browser starts to download the file of entry `file_id`.
+pub fn download_began(file_id: u64) {
+    OF_ENTRIES.with(|e| {
+        for entry in e.borrow_mut().iter_mut().filter(|e| e.file_id == file_id) {
+            entry.download_began = Some(js_sys::Date::now());
+        }
+    });
+}
+
+/// Call when entry `file_id` leaves the file list: deletes the files that it has
+/// in the browser's storage.
+pub fn entry_closed(file_id: u64) {
+    let (closed, open) = OF_ENTRIES.with(|e| {
+        let entries = std::mem::take(&mut *e.borrow_mut());
+        entries
+            .into_iter()
+            .partition::<Vec<_>, _>(|e| e.file_id == file_id)
+    });
+    OF_ENTRIES.with(|e| *e.borrow_mut() = open);
+    for entry in closed {
+        let since = entry.download_began.map(|t| js_sys::Date::now() - t);
+        if since.is_some_and(|s| s < DOWNLOAD_MS) {
+            keep_for_download(entry.files);
+        }
+    }
+}
+
+/// At page load: deletes what closed tabs left behind, which can be some GB.
+pub fn sweep_at_start() {
+    if supported() {
+        wasm_bindgen_futures::spawn_local(async {
+            let _ = tab_dir().await;
+        });
     }
 }

@@ -356,7 +356,8 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             && (waveform_view == WaveformView::Triple
                 || (waveform_view == WaveformView::Frequency && hfr_on));
         // A streamed file (not held in memory) draws from what has been read
-        // of it (canvas::wave_streamed); a live recording never is one. The
+        // of it (canvas::wave_streamed); a recording that is being made never is
+        // one. The
         // split of a long file held in memory is drawn the same way, also of a
         // finished recording that is not saved yet.
         // After XForm the wave of every file is worked out in the same slices.
@@ -369,7 +370,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                 if xform.is_some() {
                     true
                 } else if is_streaming(f.audio.source.as_ref()) {
-                    f.status == FileStatus::Saved
+                    !live || f.status == FileStatus::Saved
                 } else {
                     split_shown && !live && f.audio.samples.len() > WHOLE_SPLIT_MAX
                 }

@@ -671,7 +671,8 @@ pub(crate) fn start_save(state: &AppState, length: Option<f64>) -> SaveMarks {
     );
     let entry = live.entry();
     let part = entry.map(|_| {
-        if state.is_tauri && !to_memory {
+        let long = crate::audio::mic_backend::recording_is_long();
+        if long || state.is_tauri && !to_memory {
             EntryPart::LastSeconds
         } else {
             EntryPart::Received

@@ -14,7 +14,6 @@ use crate::opfs_audio;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
-use std::cell::RefCell;
 
 /// A copy being written.
 pub struct CopyFile {
@@ -48,12 +47,6 @@ pub enum CreateError {
         free: u64,
     },
     Other(String),
-}
-
-thread_local! {
-    /// The copies in the browser's storage that are open in the file list,
-    /// by the file's id, so that closing the file deletes its copy.
-    static STORED: RefCell<Vec<(u64, opfs_audio::StoredFile)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// True when this device can write a copy a piece at a time. Without it a
@@ -223,7 +216,9 @@ pub async fn open(state: AppState, written: Written, name: &str) -> Result<(), S
                     .map(|f| (f.id, f.file_handle.is_some()))
             });
             match (&opened, copy) {
-                (Ok(()), Some((id, true))) => STORED.with(|s| s.borrow_mut().push((id, stored))),
+                (Ok(()), Some((id, true))) => {
+                    opfs_audio::keep_for_entry(id, opfs_audio::StoredFiles::of(stored));
+                }
                 (Ok(()), Some((id, false))) => {
                     // Before the file goes, compute the hashes that need it:
                     // a large copy has only its spot hash so far, and no
@@ -258,17 +253,4 @@ pub async fn open(state: AppState, written: Written, name: &str) -> Result<(), S
     };
     state.loading_done(load_id);
     opened
-}
-
-/// Call when the file with this id leaves the file list: deletes its copy
-/// from the browser's storage, if it has one there.
-pub fn file_closed(file_id: u64) {
-    let stored = STORED.with(|s| {
-        let mut s = s.borrow_mut();
-        let at = s.iter().position(|(id, _)| *id == file_id)?;
-        Some(s.remove(at).1)
-    });
-    if let Some(stored) = stored {
-        wasm_bindgen_futures::spawn_local(async move { opfs_audio::delete(&stored).await });
-    }
 }
