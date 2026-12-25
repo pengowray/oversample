@@ -22,6 +22,7 @@ pub mod level_stats;
 pub mod lsb_autocorr;
 pub mod noise_events;
 pub mod notch;
+pub mod note_survey;
 pub mod notes;
 pub mod phase_tiles;
 pub mod pipistrelle;

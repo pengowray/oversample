@@ -329,7 +329,10 @@ from the data of the slider page:
   name: an unchanged song has the English name of its species and the number of its label
   ("Common Blackbird, BirdNET dream 11172 (synthetic).wav"), and a changed song has a code
   made from its settings in place of the number. `name=` in the address is the app's
-  English name for the species. Change `page/explore.html`, not this copy, then run
+  English name for the species. With `from=file` in the address the app answers `ready` with
+  `open` and the settings of a file, and the page answers `opened` or `refused`
+  (`src/components/synth_options.rs`). A name in the file that is not in this version's list
+  is not shown. Change `page/explore.html`, not this copy, then run
   `build_app.py`.
 - `names.bin` lists which species have a song. The library has some species under another
   name than BirdNET+ V3.0. `app-names.tsv` has 3,936 such names, each with the rule that

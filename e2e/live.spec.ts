@@ -396,3 +396,45 @@ test("the live view keeps running when a recording stops while listening", async
   await page.locator(".file-item", { hasText: "batcap_" }).first().click();
   await expect.poll(async () => (await snapshot(page)).currentFile).toContain("batcap_");
 });
+
+test("the Chromagram of a recording that is being made is at the right times", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
+  const record = page.locator('button[title="Record"]').first();
+  await record.click();
+  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+  await expect
+    .poll(async () => {
+      if (await confirm.isVisible()) await confirm.click().catch(() => {});
+      return (await snapshot(page)).recording;
+    })
+    .toBe(true);
+  await page.locator(".view-radio-group .mode-radio-btn").first().click();
+  await page.getByRole("tab", { name: "Chromagram" }).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 25_000 }).toBeGreaterThan(6);
+
+  // The entry gets the new sound when it is a quarter longer, so the picture
+  // ends at 0.8 of the recording or later.
+  const part = () =>
+    page.evaluate(() => {
+      const canvas = document.querySelector(".main-view .chart-stage canvas") as HTMLCanvasElement;
+      const { width, height } = canvas;
+      const px = canvas.getContext("2d")!.getImageData(0, 0, width, height).data;
+      const lit = (x: number) => {
+        for (let y = 0; y < height; y += 2) {
+          const i = 4 * (y * width + x);
+          if (px[i] + px[i + 1] + px[i + 2] > 200) return true;
+        }
+        return false;
+      };
+      let last = width - 1;
+      while (last > 60 && !lit(last)) last--;
+      const s = (window as any).__oversample_test();
+      return (s.scrollOffset + (last * s.timeRes) / s.zoom) / s.liveTotalTime;
+    });
+  await expect.poll(part, { timeout: 10_000 }).toBeGreaterThan(0.75);
+  expect(await part()).toBeLessThan(1.05);
+  await record.click();
+});

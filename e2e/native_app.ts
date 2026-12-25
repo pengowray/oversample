@@ -214,7 +214,8 @@ export async function stubApp(page: Page) {
         if (!w.__open[args.source]) {
           return Promise.reject(args.source === "usb" ? "USB stream not open" : "Microphone not open");
         }
-        const frames = w.__exactWav ? w.__served[args.source] - w.__firstFrame : rate;
+        // `__unpulled`: frames at the end that the page has not been given.
+        const frames = w.__exactWav ? w.__served[args.source] - w.__firstFrame + (w.__unpulled ?? 0) : rate;
         w.__wavFrames = frames;
         written = wavOf(frames);
         const result = {
@@ -234,7 +235,7 @@ export async function stubApp(page: Page) {
         await w.__readEnds;
         return written.slice(offset, offset + length).buffer;
       },
-      mic_take_recorded_samples: () => saved().then(() => tone(w.__wavFrames ?? rate)),
+      mic_take_recorded_samples: () => saved().then(() => tone(w.__noSamples ? 0 : (w.__wavFrames ?? rate))),
     };
     w.__TAURI_INTERNALS__ = {
       transformCallback: (f: any) => w.__callbacks.push(f) - 1,

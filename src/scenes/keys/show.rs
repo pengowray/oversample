@@ -412,6 +412,15 @@ fn other_views() -> Vec<Field> {
                 (ChromaRange::Ultrasound, "ultrasound"),
             ],
         ),
+        choice(
+            "show.chroma.tuning",
+            "view.chroma.tuning",
+            VIEW,
+            &[
+                (ChromaTuning::Recording, "recording"),
+                (ChromaTuning::A440, "a440"),
+            ],
+        ),
         float32(
             "show.chroma.gain_db",
             "view.chroma.gain_db",

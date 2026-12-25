@@ -1,10 +1,11 @@
+use crate::canvas::note_fit;
 use crate::canvas::note_keys;
 use crate::canvas::note_tiles::{self, Look};
 use crate::components::gutter::TimeGutter;
 use crate::components::playhead::Playhead;
 use crate::components::track_size::track_size;
 use crate::state::store_fields::*;
-use crate::state::{AppState, CanvasTool};
+use crate::state::{AppState, CanvasTool, ChromaTuning};
 use crate::viewport;
 use leptos::ev::MouseEvent;
 use leptos::prelude::*;
@@ -33,13 +34,22 @@ pub fn ChromagramView() -> impl IntoView {
             .files()
             .with(|files| Some(files.get(idx?)?.audio.sample_rate))
     });
+    Effect::new(move || note_fit::look_at_current(state));
+    let fit = Memo::new(move |_| note_fit::current(state));
+    // `None` until the file has been looked at: its rows are not known before.
     let notes = Memo::new(move |_| {
-        let (first_octave, octaves) = state.chroma.range().get().octaves(sample_rate.get()?);
+        let fit = fit.get()?;
+        let range = state.chroma.range().get();
+        let (first_octave, octaves) = range.octaves(sample_rate.get()?, fit.octaves);
         Some(NoteLook {
             layout: state.chroma.layout().get(),
             colours: state.chroma.colormap().get(),
             first_octave,
             octaves,
+            cents: match state.chroma.tuning().get() {
+                ChromaTuning::Recording => fit.cents,
+                ChromaTuning::A440 => 0.0,
+            },
             floor_db: state.chroma.floor_db().get().min(-1.0),
             gamma: state.chroma.gamma().get(),
             overtones_db: state.chroma.overtones_db().get().min(0.0),
@@ -82,18 +92,29 @@ pub fn ChromagramView() -> impl IntoView {
         let time_res = state.library.files().with(|files| {
             let file = files.get(idx?)?;
             let time_res = file.spectrogram.time_resolution;
-            let scroll_col = viewport::whole_px_scroll(scroll, zoom / time_res) / time_res;
+            let scroll = viewport::whole_px_scroll(scroll, zoom / time_res);
             let look = Look {
                 notes: notes?,
                 gain_db,
                 adapt,
             };
-            let ready = note_tiles::draw(state, &ctx, canvas, file, scroll_col, zoom, &look);
+            // A recording that is being made has shorter columns than the tiles.
+            let tile_col = note_tiles::BASELINE_HOP as f64 / f64::from(file.audio.sample_rate);
+            let ready = note_tiles::draw(
+                state,
+                &ctx,
+                canvas,
+                file,
+                scroll / tile_col,
+                zoom * (tile_col / time_res),
+                &look,
+            );
             // For the browser tests.
             let _ = canvas.set_attribute("data-ready", if ready { "true" } else { "false" });
             Some(time_res)
         });
         let (Some(time_res), Some(notes)) = (time_res, notes) else {
+            let _ = canvas.set_attribute("data-ready", "false");
             ctx.set_fill_style_str("#000");
             ctx.fill_rect(0.0, 0.0, display_w, display_h);
             return;

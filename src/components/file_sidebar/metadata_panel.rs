@@ -213,7 +213,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                             {date_section(f, view_mode)}
                             {chime_section(chime_search.get(), f, view_mode)}
                             {zc_header_section(f, view_mode)}
-                            {site_section(f, view_mode, &mut pictures)}
+                            {site_section(state, f, view_mode, &mut pictures)}
                             {guano_section(&guano_fields, meta.format, view_mode, &mut pictures)}
                             {recorder_section(recorder_block, &[], view_mode, &mut pictures)}
                             {recorder_section(wamd, &guano_fields, view_mode, &mut pictures)}
