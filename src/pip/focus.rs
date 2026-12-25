@@ -133,12 +133,18 @@ impl SoundId {
     /// file gets another one when it is saved, and the file's rate can be
     /// corrected. Not tracked.
     pub fn is_open(&self, state: AppState) -> bool {
+        self.is_open_slowed(state, 1)
+    }
+
+    /// The same for a sound that is read `slow` times slower
+    /// ([`Focus::slowed`]).
+    fn is_open_slowed(&self, state: AppState, slow: u32) -> bool {
         let Some(id) = self.key.file else {
             return self.key.session == state.mic.processing_gen().get_untracked();
         };
         state.library.files().with_untracked(|files| {
             files.iter().find(|f| f.id == id).is_some_and(|f| {
-                let rate = f.audio.sample_rate;
+                let rate = f.audio.sample_rate / slow;
                 *self == Self::new(SoundKey { rate, ..self.key }, Some(&f.audio.source))
             })
         })
@@ -303,7 +309,7 @@ impl Focus {
 
     /// See [`SoundId::is_open`].
     pub fn is_open(&self, state: AppState) -> bool {
-        self.sound().is_open(state)
+        self.sound().is_open_slowed(state, self.slow)
     }
 
     /// The sample at `s` seconds, within the sound.
