@@ -20,10 +20,10 @@ kotlin {
 
 dependencies {
     // The version in app/build.gradle.kts.
-    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     // Android has these classes built in.
     implementation("org.json:json:20261213")
-    testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver3:5.4.0")
     testImplementation("junit:junit:4.13.2")
 }
 
