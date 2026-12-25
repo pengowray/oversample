@@ -373,8 +373,13 @@ pub struct TauriRecordingResult {
     pub duration_secs: f64,
     /// To-memory samples as a mono mix (empty when the recording streamed to disk).
     pub samples: Vec<f32>,
+    /// Why the samples of a "To memory" recording could not be fetched: `samples`
+    /// is empty then.
+    pub fetch_error: Option<String>,
     /// To-memory samples as interleaved L/R, for a stereo recording.
     pub interleaved: Option<Vec<f32>>,
+    /// Channels of the recording on the native side.
+    pub channels: u16,
     /// Size of the saved file; `None` when nothing was saved.
     pub file_size_bytes: Option<u64>,
     /// The mic fields the native side writes in GUANO metadata.
@@ -395,10 +400,13 @@ impl TauriRecordingResult {
         if r.duration_secs <= 0.0 && !r.has_memory_samples {
             return None;
         }
-        let fetched = if r.has_memory_samples {
-            fetch_recorded_samples().await
+        let (fetched, fetch_error) = if r.has_memory_samples {
+            match fetch_recorded_samples().await {
+                Ok(samples) => (samples, None),
+                Err(e) => (Vec::new(), Some(e)),
+            }
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
         let (samples, interleaved) = if r.channels == 2 && !fetched.is_empty() {
             let (left, right) = split_stereo(&fetched);
@@ -414,7 +422,9 @@ impl TauriRecordingResult {
             is_float: r.is_float,
             duration_secs: r.duration_secs,
             samples,
+            fetch_error,
             interleaved,
+            channels: r.channels,
             file_size_bytes: (r.file_size_bytes > 0).then_some(r.file_size_bytes),
             mic: r.mic,
             preroll_frames: r.preroll_frames,
@@ -423,20 +433,19 @@ impl TauriRecordingResult {
 }
 
 /// Fetch the to-memory recording samples the native side stashed (raw f32
-/// little-endian bytes as an ArrayBuffer) and decode them. Empty on failure or
-/// when nothing was stashed.
-async fn fetch_recorded_samples() -> Vec<f32> {
-    match crate::tauri_bridge::tauri_invoke_no_args("mic_take_recorded_samples").await {
-        Ok(val) => val
-            .dyn_into::<js_sys::ArrayBuffer>()
-            .ok()
-            .map(|buf| js_sys::Float32Array::new(&buf).to_vec())
-            .unwrap_or_default(),
-        Err(e) => {
-            log::warn!("mic_take_recorded_samples failed: {}", e);
-            Vec::new()
-        }
+/// little-endian bytes as an ArrayBuffer) and decode them. `Err`: the command
+/// failed, or its answer has no samples. It can't be sent again: the native side
+/// no longer has the samples after the first one.
+async fn fetch_recorded_samples() -> Result<Vec<f32>, String> {
+    let answer = crate::tauri_bridge::tauri_invoke_no_args("mic_take_recorded_samples").await?;
+    let samples = answer
+        .dyn_into::<js_sys::ArrayBuffer>()
+        .map(|buf| js_sys::Float32Array::new(&buf).to_vec())
+        .unwrap_or_default();
+    if samples.is_empty() {
+        return Err("its sound couldn't be loaded".to_string());
     }
+    Ok(samples)
 }
 
 // ── Live listen DSP dispatch ──────────────────────────────────────────
@@ -635,11 +644,9 @@ fn process_live_mode(
 ) -> Vec<Vec<f32>> {
     let filtered = apply_live_filter(input, sample_rate, params, &mut channel_dsp.listen);
     match params.mode {
-        PlaybackMode::Heterodyne => {
-            channel_dsp
-                .het
-                .process(&filtered, sample_rate, params, sides)
-        }
+        PlaybackMode::Heterodyne => channel_dsp
+            .het
+            .process(&filtered, sample_rate, params, sides),
         PlaybackMode::ZeroCrossing => {
             let dsp_state = &mut channel_dsp.listen;
             let input_peak = input.iter().fold(0.0f32, |m, s| m.max(s.abs()));
@@ -1091,8 +1098,7 @@ impl MicBackend {
     /// the `mic_set_listening` command. For USB, no backend command needed.
     pub async fn set_listening(&self, _state: &AppState, enabled: bool) {
         match self {
-            MicBackend::Browser | MicBackend::WebUsb => { /* callback checks hearing_live */
-            }
+            MicBackend::Browser | MicBackend::WebUsb => { /* callback checks hearing_live */ }
             MicBackend::Cpal => {
                 let _ = tauri_invoke_args(
                     "mic_set_listening",

@@ -358,7 +358,8 @@ async function appWithMics(page: Page) {
         if (!w.__open[args.source]) {
           return Promise.reject(args.source === "usb" ? "USB stream not open" : "Microphone not open");
         }
-        const frames = w.__exactWav ? w.__served[args.source] - w.__firstFrame : rate;
+        // `__unpulled`: frames at the end that the page has not been given.
+        const frames = w.__exactWav ? w.__served[args.source] - w.__firstFrame + (w.__unpulled ?? 0) : rate;
         w.__wavFrames = frames;
         written = wavOf(frames);
         const result = {
@@ -378,7 +379,7 @@ async function appWithMics(page: Page) {
         await w.__readEnds;
         return written.slice(offset, offset + length).buffer;
       },
-      mic_take_recorded_samples: () => saved().then(() => tone(w.__wavFrames ?? rate)),
+      mic_take_recorded_samples: () => saved().then(() => tone(w.__noSamples ? 0 : (w.__wavFrames ?? rate))),
     };
     w.__TAURI_INTERNALS__ = {
       transformCallback: (f: any) => w.__callbacks.push(f) - 1,
@@ -1070,6 +1071,57 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.evaluate(() => { (window as any).__failSave("No answer"); });
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
     expect(await buffering(page)).toBe(false);
+  });
+
+  /** What a recording is once the app could not fetch its samples: it has the
+   * sound that reached the page, which lacks the last 0.5 s. */
+  async function isKept(page: Page) {
+    await expect(page.locator(".status-toast")).toHaveText(/^About 0\.[56] s of sound is missing from this recording\.$/);
+    await expect(files(page)).toHaveCount(1);
+    await expect(unsaved(page)).toHaveCount(1);
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(false);
+    const length = await recordedLength(page);
+    const kept = (await snap(page)).duration;
+    expect(kept).toBeGreaterThan(length - 0.65);
+    expect(kept).toBeLessThan(length - 0.45);
+    // Play plays all of it.
+    await page.getByTitle("Play start position").first().click();
+    await page.getByRole("button", { name: /^All . Play from start$/ }).click();
+    await notesPlayback(page);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+    await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 20_000 }).toBe(false);
+    const heads = (await playbackNoted(page)).filter((p) => p.playing).map((p) => p.head);
+    expect(Math.max(...heads)).toBeGreaterThan(kept - 0.3);
+    expect(Math.max(...heads)).toBeLessThan(kept + 0.1);
+  }
+  const lacksTheEnd = (page: Page) =>
+    page.evaluate((rate) => { (window as any).__unpulled = rate / 2; }, RATE);
+
+  test("a recording that the app can't fetch is kept with the sound that the page has", async ({ page }) => {
+    await opensApp(page);
+    await lacksTheEnd(page);
+    await stopsUnfetched(page, 2);
+    await page.evaluate(() => { (window as any).__failSave("No answer"); });
+    await isKept(page);
+  });
+
+  test("a recording made while listening, and not fetched, is kept from where it began", async ({ page }) => {
+    await opensApp(page);
+    await lacksTheEnd(page);
+    await recordsFromListening(page, 3, "To memory");
+    await recordsNow(page);
+    await page.waitForTimeout(3000);
+    const during = await annotates(page, 0.8, 0.9);
+    await stops(page);
+    await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
+    // The native side answers, with no sound in the answer.
+    await page.evaluate(() => { (window as any).__noSamples = true; });
+    await saveEnds(page);
+    await isKept(page);
+    const { origin, length } = await savedPlace(page);
+    expect(origin).toBeGreaterThan(1);
+    sameTimes(await regionsOf(page), [[inFile(during.timeStart, origin, length), inFile(during.timeEnd, origin, length)]]);
   });
 
   test("a recording made after long listening plays from its own start before the app has fetched it", async ({ page }) => {

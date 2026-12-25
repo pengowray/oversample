@@ -1067,19 +1067,25 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
                 *state,
             );
         }
-        StopResult::TauriResult(rec) => {
-            finalize_recording(tauri_result_to_params(rec), stopped, *state);
-        }
+        StopResult::TauriResult(mut rec) => match rec.fetch_error.take() {
+            None => finalize_recording(tauri_result_to_params(rec), stopped, *state),
+            Some(error) => {
+                log::error!("The recording's samples could not be fetched: {error}");
+                let native = NativeSound {
+                    duration_secs: rec.duration_secs,
+                    stereo: rec.channels == 2,
+                    error,
+                };
+                finalize_received_sound(native, tauri_result_to_params(rec), stopped, *state);
+            }
+        },
         StopResult::Empty => {
             log::warn!("No samples recorded");
             cleanup_failed_recording(state, stopped);
         }
         StopResult::Error(e) => {
             log::error!("stop_recording failed: {}", e);
-            state.status.message().set(Some(format!(
-                "Recording failed: {}",
-                crate::tauri_bridge::command_error_message(&e)
-            )));
+            say_recording_failed(state, &e);
             cleanup_failed_recording(state, stopped);
         }
     }
@@ -1714,9 +1720,9 @@ pub async fn set_strategy(state: &AppState, strategy: MicStrategy) {
 // Re-export from split modules
 pub(crate) use crate::audio::live_recording::{
     cleanup_failed_recording, cleanup_listen_file, convert_listen_to_armed,
-    convert_listen_to_recording, finalize_recording, is_reusable_live_doc,
+    convert_listen_to_recording, finalize_received_sound, finalize_recording, is_reusable_live_doc,
     promote_armed_to_listening, promote_armed_to_recording, prune_empty_live_placeholders,
-    rename_listen_to_recording, revert_recording_to_armed, set_live_recording_zoom,
-    spawn_live_processing_loop, spawn_smooth_scroll_animation, start_live_armed,
-    start_live_listening, start_live_recording, StoppedRecording,
+    rename_listen_to_recording, revert_recording_to_armed, say_recording_failed,
+    set_live_recording_zoom, spawn_live_processing_loop, spawn_smooth_scroll_animation,
+    start_live_armed, start_live_listening, start_live_recording, NativeSound, StoppedRecording,
 };
