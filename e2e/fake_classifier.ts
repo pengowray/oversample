@@ -407,6 +407,9 @@ export function fakeWorker(options: WorkerOptions) {
     } else if (msg.cmd === "Cancel") {
       log("cancel");
       run = -1;
+    } else if (msg.cmd === "LoadSound") {
+      // Notes and speech sounds: the app goes on without them.
+      post({ type: "Error", error: { ModelLoad: { message: "not in the stand-in worker" } } });
     } else if (msg.cmd === "Live") {
       log("live");
       // The window starts `at` samples of the model's into the audio, which

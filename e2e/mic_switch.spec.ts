@@ -974,7 +974,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       w.__saveEnds = new Promise((r) => { w.__endSave = r; });
     });
     await page.getByTitle("Record settings").first().click();
-    await page.getByRole("button", { name: "Listen only", exact: true }).click();
+    await page.getByRole("button", { name: /^Listen only/ }).click();
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
     await page.evaluate(() => { (window as any).__oversampleStopCapture(); });
     await saveEnds(page);
@@ -1531,10 +1531,44 @@ test.describe("in the Android app", () => {
     expect(await calls(page)).not.toContain(STOPS);
   });
 
+  test("Android keeps the app running until a recording in memory is in its file", async ({ page }) => {
+    await appWithMics(page);
+    await page.setViewportSize({ width: 915, height: 412 });
+    // The Files panel is open at the start, over the Record menu.
+    await page.locator(".toolbar-sidebar-tab-left").click();
+    await expect(page.locator(".mic-detected-text")).not.toBeInViewport();
+    await page.getByTitle("Record settings").first().click();
+    await page.getByRole("button", { name: "To memory", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("r");
+    await page.getByText("System default", { exact: true }).click();
+    await page.locator('button:text-is("Record")').click();
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
+    await page.getByTitle("Record settings").first().click();
+    await page.getByRole("button", { name: /^To file/ }).click();
+    await page.keyboard.press("Escape");
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__fileWritten = new Promise((r) => { w.__endWrite = r; });
+      // The service was stopped at the start of the app too.
+      w.__calls.length = 0;
+      w.__justAllowed = true;
+    });
+    await page.waitForTimeout(500);
+    await page.keyboard.press("r");
+    await expect.poll(() => calls(page), { timeout: 15_000 }).toContain("save_close");
+    await page.waitForTimeout(1_000);
+    expect(await calls(page)).not.toContain(STOPS);
+    await page.evaluate(() => (window as any).__endWrite());
+    await expect.poll(() => calls(page)).toContain(STOPS);
+    const after = await calls(page);
+    expect(after.indexOf(STOPS)).toBeGreaterThan(after.indexOf("plugin:media-store|finishExportEntry"));
+  });
+
   test("Android keeps the app running from a recording to \"Listen only\"", async ({ page }) => {
     await recordsToFile(page);
     await page.getByTitle("Record settings").first().click();
-    await page.getByRole("button", { name: "Listen only", exact: true }).click();
+    await page.getByRole("button", { name: /^Listen only/ }).click();
     await expect.poll(() => calls(page)).toContain("stop_recording");
     await page.waitForTimeout(300);
     await saveEnds(page);

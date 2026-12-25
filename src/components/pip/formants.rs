@@ -2,17 +2,24 @@
 //! voice at the moment shown (`pip::focus`), drawn as phoneticians draw
 //! vowels: F1 downwards and F2 to the left. A line shows the half second
 //! before. Measured with the Voice tab's settings (`voice.settings`).
+//!
+//! Where there is speech, a second line is the last second's path through the
+//! vowels as a small network hears them (`sound_models::Spoken`), with the names
+//! of five vowels where they usually are. It goes on where noise hides the
+//! formants. Recordings only.
 
 use super::{Frame, PipFrame};
+use crate::dsp::speech_sounds::{SoundKind, Timed};
 use crate::dsp::voice::{analyze_voice, VoiceFrame};
 use crate::format_time::format_time_display;
-use crate::pip::focus::{visible_range, Focus, SoundId, Why};
+use crate::pip::focus::{visible_range, Focus, SoundId, SoundKey, Why};
+use crate::sound_models::{SpeechHeard, Spoken};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::voice::VoiceSettings;
 use crate::web_util::every;
 use leptos::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::JsValue;
 
@@ -34,6 +41,59 @@ const MOST_S: f64 = 0.4;
 /// moment.
 const NEAR_S: f64 = 0.03;
 
+/// Length of the path through the vowels.
+const PATH_S: f64 = 1.0;
+/// A path has at least this many readings: one alone is no movement, and the
+/// least sure.
+const PATH_READINGS: usize = 2;
+/// The frequency of F1 for the most closed vowel and the most open one, and of F2
+/// for the front one and the back one: fitted to the app's own formants in clips
+/// of people talking (`speech.py places` in `research/small-models/`). For the
+/// "Adult speech" setting.
+const F1_HZ: (f32, f32) = (350.0, 825.0);
+const F2_HZ: (f32, f32) = (2540.0, 1080.0);
+/// Vowels by their sound in English words: (name, openness, how far back), as
+/// `VOWELS` in `speech.py` has them.
+const NAMES: [(&str, f32, f32); 5] = [
+    ("ee", 0.0, 0.0),
+    ("oo", 0.0, 1.0),
+    ("eh", 0.65, 0.0),
+    ("aw", 0.65, 1.0),
+    ("ah", 1.0, 0.7),
+];
+
+/// (F1, F2) in Hz for a place of a vowel. `scale`: how many times higher the
+/// formants of this kind of voice are.
+fn place_hz(open: f32, back: f32, scale: f32) -> (f32, f32) {
+    let between = |(a, b): (f32, f32), t: f32| a * (b / a).powf(t) * scale;
+    (between(F1_HZ, open), between(F2_HZ, back))
+}
+
+/// The vowels in the [`PATH_S`] before `at_s`: a line for each vowel, oldest
+/// first.
+fn path_to(sounds: &[Timed], at_s: f64, scale: f32) -> Vec<Vec<(f32, f32)>> {
+    let step = 1.0 / SpeechHeard::per_second();
+    let mut lines: Vec<(f64, Vec<_>)> = Vec::new();
+    for (t, s) in sounds {
+        // A reading is about the 20 ms around its time.
+        if s.kind != SoundKind::Vowel || !(at_s - PATH_S..=at_s + step / 2.0).contains(t) {
+            continue;
+        }
+        let place = place_hz(s.open, s.back, scale);
+        match lines.last_mut() {
+            Some((last, line)) if t - *last < 1.5 * step => {
+                line.push(place);
+                *last = *t;
+            }
+            _ => lines.push((*t, vec![place])),
+        }
+    }
+    (lines.into_iter())
+        .map(|(_, line)| line)
+        .filter(|l| l.len() >= PATH_READINGS)
+        .collect()
+}
+
 /// The voice at one moment, Hz.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Vowel {
@@ -43,6 +103,8 @@ pub(super) struct Vowel {
     /// (F1, F2) of the frames up to the moment, oldest first. Empty when
     /// there is no voice at the moment.
     trail: Vec<(f32, f32)>,
+    /// The path through the vowels. `None` without speech near the moment.
+    path: Option<Vec<Vec<(f32, f32)>>>,
 }
 
 fn middle(mut v: Vec<f32>) -> Option<f32> {
@@ -78,6 +140,7 @@ fn vowel_at(frames: &[VoiceFrame], at_s: f64) -> Vowel {
             .filter(|f| (at_s - TRAIL_S..=at_s).contains(&f.time_s))
             .filter_map(|f| Some((f.formants.first()?.freq_hz, f.formants.get(1)?.freq_hz)))
             .collect(),
+        path: None,
     }
 }
 
@@ -85,11 +148,22 @@ fn vowel_at(frames: &[VoiceFrame], at_s: f64) -> Vowel {
 pub(super) type Fact = (Option<&'static str>, String);
 
 /// Shown in place of the values.
-pub(super) const NO_VOICE: &str = "No voice detected";
+const NO_VOICE: &str = "No voice detected";
+/// The same, with a path through the vowels just heard: nothing, in a line as
+/// high as the others.
+const NOTHING_NOW: &str = "\u{a0}";
 /// The same, with a voice setting that has no formants ("Bird").
 pub(super) const NO_FORMANTS: &str = "Formants are off in the Voice tab";
 
 impl Vowel {
+    /// What to say with no [`Self::facts`].
+    pub(super) fn why_none(&self) -> &'static str {
+        match &self.path {
+            Some(path) if !path.is_empty() => NOTHING_NOW,
+            _ => NO_VOICE,
+        }
+    }
+
     /// F1 to F4 in the colours of the marks on the spectrogram, and the
     /// pitch. Empty when there is no voice.
     pub(super) fn facts(&self) -> Vec<Fact> {
@@ -107,13 +181,22 @@ impl Vowel {
 
     /// What `js/pip-charts.js` draws.
     pub(super) fn chart(&self, settings: VoiceSettings) -> String {
+        let scale = settings.formant_scale();
+        let names = (self.path.as_ref()).map(|_| {
+            NAMES.map(|(name, open, back)| {
+                let (f1, f2) = place_hz(open, back, scale);
+                (name, f1, f2)
+            })
+        });
         serde_json::json!({
             "now": self.formants.get(..2),
             "trail": self.trail,
+            "path": self.path,
+            "names": names,
             // Speech has F1 up to about 1.2 kHz and F2 up to about 3.2 kHz;
             // other voices in proportion, as the Voice tab's settings are.
-            "f1": 1200.0 * settings.formant_scale(),
-            "f2": 3200.0 * settings.formant_scale(),
+            "f1": 1200.0 * scale,
+            "f2": 3200.0 * scale,
         })
         .to_string()
     }
@@ -135,6 +218,7 @@ impl Measured {
         state: AppState,
         focus: &Focus,
         settings: VoiceSettings,
+        spoken: Option<&Spoken>,
     ) -> Option<(Vowel, f64)> {
         let (sound, rate) = (focus.sound(), focus.key.rate);
         let after = if focus.why == Why::Live { 0.0 } else { AFTER_S };
@@ -178,7 +262,11 @@ impl Measured {
         );
         self.last = Some((sound, focus.at_s, settings));
         self.moment_s = moment;
-        Some((vowel_at(&self.frames, moment), moment))
+        let mut vowel = vowel_at(&self.frames, moment);
+        vowel.path = spoken
+            .filter(|s| s.has_speech(focus, moment - PATH_S))
+            .map(|s| path_to(&s.sounds, moment, settings.formant_scale()));
+        Some((vowel, moment))
     }
 }
 
@@ -189,10 +277,57 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
     let vowel = RwSignal::new(None::<Vowel>);
     let at = RwSignal::new(None::<f64>);
     let measured = Rc::new(RefCell::new(Measured::default()));
+
+    // The speech sounds around the moment, in a loop of their own: the networks
+    // take time, and the chart goes on without them.
+    let spoken = Rc::new(RefCell::new(None::<Rc<Spoken>>));
+    let seen = Rc::new(RefCell::new(None::<(SoundKey, u32)>));
+    // What the chart shows, or tries to.
+    let shown = Rc::new(RefCell::new(None::<Focus>));
+    // New speech sounds: the chart is drawn again, also at the same moment.
+    let again = Rc::new(Cell::new(false));
+    let gone = Rc::new(Cell::new(false));
+    let flag = StoredValue::new_local(gone.clone());
+    every(TICK_MS, {
+        let (shown, again, spoken) = (shown.clone(), again.clone(), spoken.clone());
+        move || {
+            let (shown, again, spoken) = (shown.clone(), again.clone(), spoken.clone());
+            let (seen, gone) = (seen.clone(), gone.clone());
+            async move {
+                let formants = |s: VoiceSettings| s.formants_up_to_hz.is_some();
+                let settings = state.voice.settings().try_get_untracked();
+                let focus = shown.borrow().clone();
+                let focus = focus.filter(|_| settings.is_some_and(formants));
+                let Some(focus) = focus.filter(|f| f.why != Why::Live) else {
+                    return;
+                };
+                let want = Some((focus.key, focus.at_s.max(0.0) as u32));
+                let is_new = seen.replace(want) != want;
+                let has = (spoken.borrow().as_ref()).is_some_and(|s| s.is_for(&focus));
+                // Not for each second that the pointer passes.
+                if has || (is_new && focus.why != Why::Playing) {
+                    return;
+                }
+                if focus.key.file.is_some() && untrack(|| crate::off::sound_is_partial(state)) {
+                    return;
+                }
+                let near = |f: &Focus| f.key == focus.key && (f.at_s - focus.at_s).abs() < 3.0;
+                let wanted = || !gone.get() && shown.borrow().as_ref().is_some_and(near);
+                if let Some(new) = Spoken::around(state, &focus, false, &wanted).await {
+                    spoken.replace(Some(Rc::new(new)));
+                    again.set(true);
+                }
+            }
+        }
+    });
+
     every(TICK_MS, move || {
         let measured = measured.clone();
+        let spoken = spoken.borrow().clone();
+        let (shown, again) = (shown.clone(), again.clone());
         async move {
-            let Some(focus) = Focus::now(state) else {
+            let Some(mut focus) = Focus::now(state) else {
+                shown.replace(None);
                 return;
             };
             let settings = state.voice.settings().get_untracked();
@@ -206,13 +341,18 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                     .flatten()
                     .zip(visible_range(state))
                     .is_some_and(|(t, (a, b))| (a..=b).contains(&t));
-            if kept || last == Some((sound, focus.at_s, settings)) {
+            if let Some((_, at_s, _)) = last.as_ref().filter(|_| kept) {
+                focus.at_s = *at_s;
+            }
+            shown.replace(Some(focus.clone()));
+            let again = again.take();
+            if !again && last == Some((sound, focus.at_s, settings)) {
                 return;
             }
             // Out of the cell while awaiting: a step never runs beside
             // another, so nothing else looks for it.
             let mut m = measured.take();
-            let new = m.step(state, &focus, settings).await;
+            let new = m.step(state, &focus, settings, spoken.as_deref()).await;
             measured.replace(m);
             let Some((now, moment)) = new else {
                 return;
@@ -229,6 +369,7 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
         }
     });
     on_cleanup(move || {
+        flag.try_with_value(|f| f.set(true));
         if let Some(el) = chart_ref.try_get_untracked().flatten() {
             crate::web_util::call_js("oversamplePipCharts", "dispose", &[&JsValue::from(el)]);
         }
@@ -241,9 +382,10 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
         if state.voice.settings().get().formants_up_to_hz.is_none() {
             return Some(view! { <span class="pip-muted">{NO_FORMANTS}</span> }.into_any());
         }
-        let facts = vowel.get()?.facts();
+        let vowel = vowel.get()?;
+        let facts = vowel.facts();
         if facts.is_empty() {
-            return Some(view! { <span class="pip-muted">{NO_VOICE}</span> }.into_any());
+            return Some(view! { <span class="pip-muted">{vowel.why_none()}</span> }.into_any());
         }
         Some(
             facts
@@ -311,6 +453,37 @@ mod tests {
         assert_eq!(v.formants, [510.0, 1510.0]);
         assert_eq!(v.trail.len(), 3);
         assert_eq!(v.f0, Some(120.0));
+    }
+
+    #[test]
+    fn a_path_has_a_line_for_each_vowel() {
+        let sound = |t: f64, kind, open, back| {
+            let s = crate::dsp::speech_sounds::SpeechSound {
+                kind,
+                sure: 1.0,
+                open,
+                back,
+            };
+            (t, s)
+        };
+        use SoundKind::{Hiss, Vowel};
+        let sounds = [
+            sound(0.01, Vowel, 0.0, 0.0),
+            sound(0.03, Vowel, 0.0, 0.0),
+            sound(1.13, Vowel, 0.0, 0.0),
+            sound(1.15, Vowel, 1.0, 1.0),
+            sound(1.17, Hiss, 0.0, 0.0),
+            sound(1.19, Vowel, 0.5, 0.5),
+            sound(1.21, Vowel, 0.5, 0.5),
+            sound(1.31, Vowel, 0.5, 0.5),
+        ];
+        // The first two are too old, and the last is alone and later.
+        let path = path_to(&sounds, 1.2, 1.0);
+        assert_eq!(path.len(), 2);
+        assert_eq!(path[0], [(F1_HZ.0, F2_HZ.0), (F1_HZ.1, F2_HZ.1)]);
+        // A child's voice has higher formants.
+        let (f1, _) = path_to(&sounds, 1.2, 1.5)[0][0];
+        assert_eq!(f1, 1.5 * F1_HZ.0);
     }
 
     #[test]

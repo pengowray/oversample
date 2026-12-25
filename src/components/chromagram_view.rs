@@ -1,5 +1,6 @@
 use crate::canvas::note_fit;
 use crate::canvas::note_keys;
+use crate::canvas::note_marks;
 use crate::canvas::note_tiles::{self, Look};
 use crate::components::gutter::TimeGutter;
 use crate::components::playhead::Playhead;
@@ -57,6 +58,8 @@ pub fn ChromagramView() -> impl IntoView {
         })
     });
 
+    let detected = crate::sound_models::notes_strip(state);
+
     // Main render effect
     Effect::new(move || {
         let _tile_ready = state.viewmode.tile_ready_signal().get();
@@ -91,7 +94,7 @@ pub fn ChromagramView() -> impl IntoView {
             .dyn_into::<CanvasRenderingContext2d>()
             .unwrap();
 
-        let time_res = state.library.files().with(|files| {
+        let drawn = state.library.files().with(|files| {
             let file = files.get(idx?)?;
             let time_res = file.spectrogram.time_resolution;
             let scroll = viewport::whole_px_scroll(scroll, zoom / time_res);
@@ -113,14 +116,19 @@ pub fn ChromagramView() -> impl IntoView {
             );
             // For the browser tests.
             let _ = canvas.set_attribute("data-ready", if ready { "true" } else { "false" });
-            Some(time_res)
+            let axis = note_marks::TimeAxis {
+                from_s: scroll,
+                px_per_s: zoom / time_res,
+            };
+            Some((time_res, axis))
         });
-        let (Some(time_res), Some(notes)) = (time_res, notes) else {
+        let (Some((time_res, axis)), Some(notes)) = (drawn, notes) else {
             let _ = canvas.set_attribute("data-ready", "false");
             ctx.set_fill_style_str("#000");
             ctx.fill_rect(0.0, 0.0, display_w, display_h);
             return;
         };
+        detected.with(|d| note_marks::draw(&ctx, (display_w, display_h), &notes, axis, d));
         note_keys::draw(&ctx, display_w, display_h, &notes);
 
         // Draw "play here" marker when not playing

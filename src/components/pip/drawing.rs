@@ -3,10 +3,12 @@
 //! the lines come from the sound itself: its clicks, pitch, partials and
 //! loudness. The scripts `js/line-*.js` measure and draw them.
 //!
-//! Two loops: one sends the sound and the readings around the moment shown
-//! to the script, and one draws that moment in each of the browser's frames.
+//! Three loops: one looks for the notes and beats around the moment shown
+//! (`super::drawing_music`), one sends them, the sound and the readings to the
+//! script, and one draws that moment in each of the browser's frames.
 //! A video export draws its own moments with [`ForVideo`].
 
+use super::drawing_music::{Music, Sent as MusicSent, Wants};
 use super::drawing_parts::PartsMenu;
 use super::{now_ms, Frame, PipFrame};
 use crate::classifier::moments::{self, Status, Stopped};
@@ -48,7 +50,7 @@ const NAMES: [&str; REGIONS] = [
     "faint outdoor noise",
 ];
 const INSECTS: usize = 0;
-const MUSIC: usize = 1;
+pub(super) const MUSIC: usize = 1;
 const RUMBLE: usize = 3;
 const CLICKS: usize = 4;
 const MOTORS: usize = 5;
@@ -149,14 +151,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             let mut focus = m.focus;
             focus.at_s = m.at_s;
             let window = moments::wanted(&focus)?;
-            let want = Some((focus.key, moments::moment_at(focus.at_s)));
-            let (seen, since) = still.get();
-            if seen != want {
-                still.set((want, now_ms()));
-            }
-            let moving = seen != want || now_ms() - since < STILL_MS;
-            let waits = matches!(focus.why, Why::Pointer | Why::Rest) && moving;
-            (!waits).then_some((focus, window))
+            (!is_moving(&focus, &still)).then_some((focus, window))
         }
     });
     // The frames.
@@ -200,21 +195,63 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         }
     });
 
-    // Sound and readings to the script.
-    let sent = Rc::new(RefCell::new(Feed::default()));
+    // Notes and beats.
+    let still = Rc::new(Cell::new((None::<(SoundKey, u32)>, 0.0)));
+    let music: Rc<RefCell<Option<Rc<Music>>>> = Rc::default();
+    every(TICK_MS, {
+        let (shown, music, gone) = (shown.clone(), music.clone(), gone.clone());
+        move || {
+            let (shown, music, still) = (shown.clone(), music.clone(), still.clone());
+            let gone = gone.clone();
+            async move {
+                let Some(Moment {
+                    mut focus, at_s, ..
+                }) = shown.borrow().clone()
+                else {
+                    return;
+                };
+                focus.at_s = at_s;
+                if is_partial(state, &focus) || is_moving(&focus, &still) {
+                    return;
+                }
+                let Some(style) = state.viewmode.pip_drawing_style().try_get_untracked() else {
+                    return;
+                };
+                let wants = Wants::of(style, state.viewmode.pip_drawing_off().get_untracked(), &focus);
+                if (music.borrow().as_ref()).is_some_and(|m| m.is_for(&focus, wants)) {
+                    return;
+                }
+                let sound = focus.sound();
+                let wanted = || {
+                    let near = |m: &Moment| {
+                        m.focus.sound() == sound && (m.at_s - focus.at_s).abs() < 3.0
+                    };
+                    !gone.get() && shown.borrow().as_ref().is_some_and(near)
+                };
+                if let Some(new) = Music::around(state, &focus, wants, false, &wanted).await {
+                    music.replace(Some(Rc::new(new)));
+                }
+            }
+        }
+    });
+
+    // Sound, readings, notes and beats to the script.
+    let sent = Rc::new(RefCell::new((Feed::default(), MusicSent::default())));
     every(TICK_MS, {
         let shown = shown.clone();
         move || {
             let (sent, moment) = (sent.clone(), shown.borrow().clone());
+            let music = music.clone();
             async move {
                 let (Some(m), Some(el)) = (moment, host.try_get_untracked().flatten()) else {
                     return;
                 };
                 let el = JsValue::from(el);
-                let mut s = sent.take();
-                s.send_sound(state, &m.focus, m.at_s, &el).await;
-                s.send_readings(&m.focus, m.at_s, &el);
-                sent.replace(s);
+                let (mut feed, mut heard) = sent.take();
+                feed.send_sound(state, &m.focus, m.at_s, &el).await;
+                feed.send_readings(&m.focus, m.at_s, &el);
+                heard.send(&feed, &m.focus, music.borrow().as_ref(), &el);
+                sent.replace((feed, heard));
                 let new = Said::now(state, &m);
                 if said.try_get_untracked().is_some_and(|old| old != new) {
                     said.set(new);
@@ -292,6 +329,18 @@ pub(super) const STYLE_NAME: &str = "Line drawing style";
 pub(super) fn choose_style(state: AppState, s: LineStyle) {
     state.viewmode.pip_drawing_style().set(s);
     settings::set_raw(keys::PIP_DRAWING_STYLE, s.key());
+}
+
+/// The pointer or view has moved to another moment in the last [`STILL_MS`].
+/// `still` has the last moment seen, and since when.
+fn is_moving(focus: &Focus, still: &Cell<(Option<(SoundKey, u32)>, f64)>) -> bool {
+    let want = Some((focus.key, moments::moment_at(focus.at_s)));
+    let (seen, since) = still.get();
+    if seen != want {
+        still.set((want, now_ms()));
+    }
+    let moving = seen != want || now_ms() - since < STILL_MS;
+    matches!(focus.why, Why::Pointer | Why::Rest) && moving
 }
 
 /// The reading at `at_s` seconds.
@@ -436,6 +485,7 @@ pub(super) struct ForVideo {
     style: LineStyle,
     off: LinePartsOff,
     sent: Feed,
+    music: MusicSent,
     at_s: f64,
     /// The text under the picture.
     facts: Option<String>,
@@ -470,6 +520,7 @@ impl ForVideo {
             style: state.viewmode.pip_drawing_style().get_untracked(),
             off: state.viewmode.pip_drawing_off().get_untracked(),
             sent: Feed::default(),
+            music: MusicSent::default(),
             at_s: 0.0,
             facts: None,
             restarted: false,
@@ -501,6 +552,12 @@ impl ForVideo {
         let at_s = focus.at_s;
         while (self.sent.send_sound(state, focus, at_s, &self.el)).await {}
         self.sent.send_readings(focus, at_s, &self.el);
+        let wants = Wants::of(self.style, self.off, focus);
+        if !self.music.is_for(&self.sent, focus, wants) {
+            let wanted = || !state.export.cancel().get_untracked();
+            let music = Music::around(state, focus, wants, true, &wanted).await;
+            self.music.send(&self.sent, focus, music.map(Rc::new).as_ref(), &self.el);
+        }
         self.at_s = at_s;
         self.facts =
             reading_of_second(focus.key, at_s, false).map(|r| sounds_like(&r, focus.key.rate));

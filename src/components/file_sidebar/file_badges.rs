@@ -55,6 +55,7 @@ pub struct FileBadgeData {
     /// The file is a synthesizer's sound: a file row ends its facts with "Synth".
     pub is_synth: bool,
     pub file_index: usize,
+    pub file_id: u64,
 }
 
 /// The badge of a file read at a rate corrected for time expansion, by the
@@ -119,7 +120,8 @@ fn format_sample_rate(sr: u32) -> String {
 /// Shared badge row component used by both file menu items and toolbar heading.
 ///
 /// Renders, in order: sample rate, bit depth, duration, "Corrected ×10"
-/// (heading only; a file row boxes the sample rate instead), "Synth" (file row only),
+/// (heading only; a file row boxes the sample rate instead), the Google Drive cloud,
+/// "Synth" (file row only),
 /// "Heterodyne recording", streaming `[~]`, sequence `#59`, track `[3]`, the
 /// download button and the CC icon. Facts get the `badge-fact` class and are
 /// plain text; controls get `badge-btn` and are drawn as boxes (style.css,
@@ -230,6 +232,9 @@ pub fn FileBadgeRow(
 
         // 3. Duration
         <span class="badge-fact badge-duration" class:dot-after=in_synth_row>{dur_label}</span>
+
+        // The heading says in words that a file is on its way to Drive, or not.
+        {crate::components::recording_uploads::drive_icon(state, data.file_id, !is_file_menu)}
 
         // A synthesizer's sound, in a file row.
         {in_synth_row.then(|| view! {

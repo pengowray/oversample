@@ -8,6 +8,7 @@
 use crate::audio::live_recording::FinalizeParams;
 use crate::audio::mic_backend::{self, StopResult};
 use crate::live_state::{BeingSavedMark, Origin};
+use crate::record_to::AtStop;
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, GpsLocation, MicAcquisitionState, MicBackend, MicPendingAction, MicStrategy,
@@ -467,7 +468,10 @@ async fn check_capture_notification(state: &AppState) {
 /// background, is needed: for listening, for a recording, until that is saved, and
 /// for a Listen or Record that is under way.
 pub(crate) fn foreground_service_needed(state: &AppState) -> bool {
-    state.sound_in() || state.saves_running() || state.mic.starts_under_way().get() > 0
+    state.sound_in()
+        || state.saves_running()
+        || state.mic.file_writes().get() > 0
+        || state.mic.starts_under_way().get() > 0
 }
 
 /// Stop the Android foreground audio service, unless it is still needed. No-op off
@@ -1026,6 +1030,7 @@ async fn stop_and_save(state: &AppState, backend: MicBackend, mut stopping: Stop
     let _save = mic_backend::begin_save(state);
     let stopped = StoppedRecording::take(
         state,
+        stopping.at_stop,
         stopping.being_saved.take(),
         stopping.live_view.take(),
         stopping.times.take(),
@@ -1037,6 +1042,7 @@ async fn stop_and_save(state: &AppState, backend: MicBackend, mut stopping: Stop
 /// Counts a recording in [`AppState::saves_running`] until it is dropped.
 struct Stopping {
     _stop: crate::live_state::StopMark,
+    at_stop: AtStop,
     being_saved: Option<BeingSavedMark>,
     live_view: Option<crate::live_state::LiveViewMark>,
     /// The times stored on the entry in its live view's seconds.
@@ -1064,7 +1070,7 @@ impl Drop for StartUnderWay {
 }
 
 /// Turns the recording off in the app's state, and counts it as being saved.
-fn recording_off(state: &AppState) -> Stopping {
+fn recording_off(state: &AppState, at_stop: AtStop) -> Stopping {
     let start = state.recording_started_ms_untracked();
     let length = start.map(|start| ((js_sys::Date::now() - start) / 1000.0).max(0.0));
     // Read before anything can clear the live buffer.
@@ -1086,6 +1092,7 @@ fn recording_off(state: &AppState) -> Stopping {
     state.mic.samples_recorded().set(0);
     Stopping {
         _stop: marks.stop,
+        at_stop,
         being_saved: marks.being_saved,
         live_view: marks.live_view,
         times,
@@ -1146,10 +1153,10 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
 }
 
 /// Stop recording and finalize.
-async fn do_stop_recording(state: &AppState, backend: MicBackend) {
+async fn do_stop_recording(state: &AppState, backend: MicBackend, at_stop: AtStop) {
     let stops = mic_backend::stop_count();
     let was_listening = state.hearing_live_untracked();
-    let stopping = recording_off(state);
+    let stopping = recording_off(state, at_stop);
 
     // Until this returns: Listen or Record pressed while the recording is saved
     // waits, so that the recording goes to its own file in the list.
@@ -1486,7 +1493,7 @@ pub async fn toggle_record(state: &AppState) {
     if state.recording_now_untracked() {
         state.log_debug("info", "toggle_record: stopping");
         if let Some(backend) = resolve_active_backend(state) {
-            do_stop_recording(state, backend).await;
+            do_stop_recording(state, backend, AtStop::now(*state)).await;
         }
         return;
     }
@@ -1570,11 +1577,15 @@ pub async fn toggle_record(state: &AppState) {
 }
 
 /// Record menu, "Listen only" during a recording: ends the recording and goes on
-/// listening.
-pub async fn stop_recording_and_listen(state: &AppState) {
+/// listening. `at_stop`: the menu's choice before "Listen only".
+pub(crate) async fn stop_recording_and_listen(state: &AppState, at_stop: AtStop) {
     let _under_way = StartUnderWay::new(state);
     let stops = mic_backend::stop_count();
-    toggle_record(state).await;
+    if state.recording_now_untracked() {
+        if let Some(backend) = resolve_active_backend(state) {
+            do_stop_recording(state, backend, at_stop).await;
+        }
+    }
     // Listening goes on by itself when Listen was on during the recording. The mic
     // can have been stopped while the recording was saved.
     if !state.hearing_live_untracked() && mic_backend::stop_count() == stops {
@@ -1590,7 +1601,7 @@ pub async fn toggle_record_with_preroll(state: &AppState) {
     // If already recording, just stop (same as toggle_record)
     if state.recording_now_untracked() {
         if let Some(backend) = resolve_active_backend(state) {
-            do_stop_recording(state, backend).await;
+            do_stop_recording(state, backend, AtStop::now(*state)).await;
         }
         return;
     }
@@ -1717,11 +1728,12 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
         let open = MicBackend::open_now();
         let was_recording = state.recording_now_untracked();
         if was_recording {
-            let stopping = recording_off(&state);
+            let at_stop = AtStop::now(state);
+            let stopping = recording_off(&state, at_stop);
             if let Some(b) = open {
                 stop_and_save(&state, b, stopping).await;
             } else {
-                let stopped = StoppedRecording::take(&state, None, None, None);
+                let stopped = StoppedRecording::take(&state, stopping.at_stop, None, None, None);
                 cleanup_failed_recording(&state, stopped);
             }
         }

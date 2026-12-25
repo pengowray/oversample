@@ -32,6 +32,7 @@
 //!   11,725 confidences that have already been through a sigmoid. Windows that
 //!   are digital silence are not scored: the model gives them false birds.
 
+use crate::sound_models::SoundModel;
 use serde::{Deserialize, Serialize};
 
 mod bat_merge;
@@ -912,6 +913,19 @@ pub enum ToWorker {
     /// recording as for `Live`: the model must be in the audio slot. Answered
     /// by `Steps`. It leaves any run alone.
     Steps { req: u32, source_rate: u32, at: u32 },
+    /// Build one of the small networks from [`attach::BYTES`]. It has a place of
+    /// its own. Answered by `Loaded`, with [`SoundModel::file`] as the key.
+    LoadSound { model: SoundModel },
+    /// Read `windows` windows side by side ([`SoundModel::step`]) in the sound of
+    /// [`attach::SAMPLES`]. The first one's own part starts at sample `lead`.
+    /// Answered by `Heard`. It leaves any run alone.
+    Hear {
+        req: u32,
+        model: SoundModel,
+        source_rate: u32,
+        lead: u32,
+        windows: u32,
+    },
 }
 
 /// Worker to app.
@@ -990,6 +1004,11 @@ pub enum FromWorker {
     /// they mean. After them comes what the model's earlier layers have of the
     /// window, as `crate::layers` writes it.
     Steps { req: u32 },
+    /// The answer to `Hear`: [`attach::EMBEDDING`] has the readings of all the
+    /// windows in time order, [`SoundModel::frames`] of
+    /// [`SoundModel::values`] numbers for each. All zeros for a window of digital
+    /// silence.
+    Heard { req: u32 },
     /// Something failed. `run` is `None` for model loading.
     Error {
         run: Option<u32>,

@@ -64,6 +64,11 @@ export async function stubApp(page: Page) {
       return out;
     };
     let written = wavOf(w.__startFrames ?? rate);
+    // Recordings that the page wrote to a file itself, by name, and the parts of
+    // the one being written. `__fileWritten`: a promise that its end waits for.
+    w.__saved = [] as string[];
+    w.__fileWritten = null;
+    let parts: Uint8Array[] = [];
     // The bytes of the last recording that was saved to a file.
     w.__writtenWav = () => written;
     // Frames queued for the page since each mic opened, as the native side
@@ -250,6 +255,32 @@ export async function stubApp(page: Page) {
       read_file_range: async ({ offset, length }) => {
         await w.__readEnds;
         return written.slice(offset, offset + length).buffer;
+      },
+      save_open_recording: ({ filename }) => {
+        w.__saved.push(filename);
+        parts = [];
+        return { id: 7, path: `/rec/${filename}` };
+      },
+      "plugin:media-store|createExportEntry": ({ filename }) => {
+        // Android 8 and 9: the user has just allowed storage access.
+        if (w.__justAllowed) {
+          w.__justAllowed = false;
+          return { fd: null, uri: "", path: "", folder: "" };
+        }
+        w.__saved.push(filename);
+        parts = [];
+        const uri = `content://media/export/${filename}`;
+        return { fd: 5, uri, path: uri, folder: "Recordings/Oversample" };
+      },
+      save_adopt_fd: () => 8,
+      save_write: (part) => {
+        parts.push(part instanceof Uint8Array ? part.slice() : Uint8Array.from(atob(part.base64), (c) => c.charCodeAt(0)));
+        return null;
+      },
+      save_close: async () => {
+        await w.__fileWritten;
+        written = new Uint8Array(await new Blob(parts as BlobPart[]).arrayBuffer());
+        return null;
       },
       mic_take_recorded_samples: () => saved().then(() => tone(w.__noSamples ? 0 : (w.__wavFrames ?? rate))),
     };

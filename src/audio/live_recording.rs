@@ -3,7 +3,7 @@ use crate::audio::live_recompute::{ColumnKind, Recompute};
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
 use crate::audio::streaming_source::FileHandle;
-use crate::cloud::recordings;
+use crate::cloud::recordings::{self, ForDrive};
 use crate::dsp::fft::{
     compute_centred_stft_columns, compute_preview, compute_spectrogram_partial,
     compute_stft_columns,
@@ -14,6 +14,7 @@ use crate::dsp::resonators::{
 };
 use crate::file_status::FileStatus;
 use crate::live_state::{BeingSavedMark, EntryPart, LiveViewMark};
+use crate::record_to::{self, AtStop};
 use crate::state::store_fields::*;
 use crate::state::MainView;
 use crate::state::{AppState, LoadedFile};
@@ -46,6 +47,10 @@ pub(crate) struct StoppedRecording {
     shared_uri: Option<String>,
     /// The recording was made "To memory". Native mics only.
     to_memory: bool,
+    /// It was made in memory, and has to be written to a file
+    /// (`record_to::needs_file`). Dropped when it is.
+    file_write: Option<FileWriteMark>,
+    for_drive: ForDrive,
     /// `MicState::processing_gen` of the recording's live view.
     live_gen: u32,
     /// The times stored on the entry in its live view's seconds. `None`: the
@@ -57,6 +62,23 @@ pub(crate) struct StoppedRecording {
     _live_view: Option<LiveViewMark>,
     /// Recovered after the app stopped, not recorded now.
     recovered: bool,
+}
+
+/// Counts a recording in `MicState::file_writes` until it is dropped.
+struct FileWriteMark(AppState);
+
+impl FileWriteMark {
+    fn new(state: &AppState) -> Self {
+        state.mic.file_writes().update(|n| *n += 1);
+        Self(*state)
+    }
+}
+
+impl Drop for FileWriteMark {
+    fn drop(&mut self) {
+        let writes = self.0.mic.file_writes();
+        writes.update(|n| *n = n.saturating_sub(1));
+    }
 }
 
 /// The place in the file list for a recording whose save has finished.
@@ -74,6 +96,7 @@ impl StoppedRecording {
     /// state, so that the next recording starts with none.
     pub(crate) fn take(
         state: &AppState,
+        at_stop: AtStop,
         being_saved: Option<BeingSavedMark>,
         live_view: Option<LiveViewMark>,
         times: Option<crate::live_times::StoppedTimes>,
@@ -83,11 +106,15 @@ impl StoppedRecording {
         if preroll_samples > 0 {
             state.mic.preroll_samples().set(0);
         }
+        let to_memory = state.recording_to_memory_untracked();
+        let needs_file = record_to::needs_file(at_stop.to, to_memory, state.is_tauri);
         Self {
             entry,
             preroll_samples,
             shared_uri: state.mic.pending_shared_uri().get_untracked(),
-            to_memory: state.recording_to_memory_untracked(),
+            to_memory,
+            file_write: needs_file.then(|| FileWriteMark::new(state)),
+            for_drive: at_stop.for_drive,
             live_gen: state.mic.processing_gen().get_untracked(),
             times,
             _saving: entry.map(|id| SavingMark::new(*state, id)),
@@ -104,6 +131,8 @@ impl StoppedRecording {
             preroll_samples: 0,
             shared_uri: None,
             to_memory: false,
+            file_write: None,
+            for_drive: recordings::choice_now(),
             // That of no live view.
             live_gen: u32::MAX,
             times: None,
@@ -1707,24 +1736,25 @@ async fn write_unsaved_recording(state: AppState, file_id: u64) {
     }) else {
         return;
     };
-    if let Ok(path) = write_recording(state, &wav, &name).await {
-        mark_saved(state, file_id, path);
+    if let Ok(handle) = write_recording(state, &wav, &name).await {
+        recordings::now_in_file(file_id, &handle, wav.len() as u64);
+        mark_saved(state, file_id, handle);
         state.show_info_toast("Recording saved");
     }
 }
 
-/// Writes a recording's WAV: to the recordings folder on the desktop, which
-/// gives its path, and to shared storage on Android. `Err`: it is not saved, and
-/// the user has been told why.
-async fn write_recording(state: AppState, wav: &[u8], name: &str) -> Result<Option<String>, ()> {
+/// Writes a recording's WAV: to the recordings folder on the desktop, and to
+/// shared storage on Android. `Err`: it is not saved, and the user has been told
+/// why.
+async fn write_recording(state: AppState, wav: &[u8], name: &str) -> Result<FileHandle, ()> {
     use crate::native_save::{save_recording, save_to_shared_storage, SharedSave};
 
     // Android, not `is_mobile`: a narrow desktop window counts as mobile.
     let saved = if crate::recording_folder::is_desktop(state) {
-        save_recording(wav, name).await.map(Some)
+        save_recording(wav, name).await.map(FileHandle::TauriPath)
     } else {
         match save_to_shared_storage(wav, name, "Recordings/Oversample", "audio/wav").await {
-            Ok(SharedSave::Saved { .. }) => Ok(None),
+            Ok(SharedSave::Saved { path, .. }) => Ok(shared_handle(path)),
             Ok(SharedSave::NeedsRetry) => {
                 state.show_info_toast(
                     "Recording not saved. Allow storage access, then press Save again",
@@ -1742,18 +1772,15 @@ async fn write_recording(state: AppState, wav: &[u8], name: &str) -> Result<Opti
     })
 }
 
-/// Clears a recording's unsaved mark. `path`: from [`write_recording`].
-fn mark_saved(state: AppState, file_id: u64, path: Option<String>) {
+/// Clears a recording's unsaved mark. `handle`: from [`write_recording`].
+fn mark_saved(state: AppState, file_id: u64, handle: FileHandle) {
     state.library.files().update(|files| {
         if let Some(f) = files.iter_mut().find(|f| f.id == file_id) {
             f.status = FileStatus::Saved;
-            // Desktop: the Info panel shows where it was saved, and hashes can
-            // be read from it again.
-            if let Some(path) = path {
-                if f.file_handle.is_none() {
-                    f.hash_source =
-                        Some(crate::audio::streaming_source::FileHandle::TauriPath(path));
-                }
+            // Hashes can be read from it again, and an upload to Drive reads it.
+            // Desktop: the Info panel shows where it is.
+            if f.file_handle.is_none() {
+                f.hash_source = Some(handle);
             }
         }
     });
@@ -1800,16 +1827,18 @@ pub(crate) fn finalize_recording(
         // Also when the recording can't be opened, or its entry was closed.
         // One that is recovered at the next start is uploaded then.
         let upload = (!params.to_be_recovered)
-            .then(|| recordings::saved(&name, params.file_size.unwrap_or(0), &handle))
+            .then(|| {
+                let size = params.file_size.unwrap_or(0);
+                recordings::saved(&stopped.for_drive, &name, size, &handle)
+            })
             .flatten();
         wasm_bindgen_futures::spawn_local(async move {
-            match finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await {
-                Ok(file_id) => recordings::shown_as(upload.as_deref(), file_id),
-                Err(e) => {
-                    log::error!("Streaming finalize failed: {}", e);
-                    stopped.remove_entry(&state);
-                    state.show_error_toast(format!("Recording saved but load failed: {}", e));
-                }
+            let done =
+                finalize_streaming_tauri_recording(handle, name, upload, &params, &stopped, state);
+            if let Err(e) = done.await {
+                log::error!("Streaming finalize failed: {}", e);
+                stopped.remove_entry(&state);
+                state.show_error_toast(format!("Recording saved but load failed: {}", e));
             }
         });
         return;
@@ -1969,11 +1998,9 @@ pub(crate) async fn open_recovered(
     };
     let name = recording.filename.clone();
     let stopped = StoppedRecording::recovered();
-    let upload = recordings::saved(&name, recording.file_size_bytes, &handle);
-    let file_id =
-        finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await?;
-    recordings::shown_as(upload.as_deref(), file_id);
-    Ok(())
+    let size = recording.file_size_bytes;
+    let upload = recordings::saved(&stopped.for_drive, &name, size, &handle);
+    finalize_streaming_tauri_recording(handle, name, upload, &params, &stopped, state).await
 }
 
 /// The handle of a recording in Android's shared storage.
@@ -2030,7 +2057,7 @@ fn fit_view_to_recording(
 /// long recording's `encode_wav_complete` can't freeze the UI thread at Stop.
 async fn finalize_in_memory_recording(
     params: FinalizeParams,
-    stopped: StoppedRecording,
+    mut stopped: StoppedRecording,
     recording_name: String,
     state: AppState,
 ) {
@@ -2073,10 +2100,12 @@ async fn finalize_in_memory_recording(
     } else {
         native_saved.then(|| FileHandle::TauriPath(saved_path.clone()))
     };
-    let upload = saved_in
-        .filter(|_| !to_be_recovered)
-        .and_then(|handle| recordings::saved(&recording_name, file_size.unwrap_or(0), &handle));
-    if matches!(stopped.place(&state), SavedPlace::Closed) {
+    let mut upload = saved_in.filter(|_| !to_be_recovered).and_then(|handle| {
+        let size = file_size.unwrap_or(0);
+        recordings::saved(&stopped.for_drive, &recording_name, size, &handle)
+    });
+    // One that gets a file gets it also when its entry is closed.
+    if stopped.file_write.is_none() && matches!(stopped.place(&state), SavedPlace::Closed) {
         return;
     }
 
@@ -2116,6 +2145,17 @@ async fn finalize_in_memory_recording(
             &meta.wav_markers,
         ))
     };
+    // "To memory" was changed during the recording. If this fails, the recording is
+    // shown as unsaved, and goes to Drive from memory.
+    let mut written = None;
+    if let (Some(wav), Some(mark)) = (&wav_bytes, stopped.file_write.take()) {
+        written = write_recording(state, wav, &recording_name).await.ok();
+        if let Some(handle) = &written {
+            let size = wav.len() as u64;
+            upload = recordings::saved(&stopped.for_drive, &recording_name, size, handle);
+        }
+        drop(mark);
+    }
     let exact_file_size = file_size
         .or_else(|| wav_bytes.as_ref().map(|b| b.len() as u64))
         .unwrap_or(0);
@@ -2204,9 +2244,15 @@ async fn finalize_in_memory_recording(
         });
     }
 
+    let in_a_file = has_disk_file || written.is_some();
+    if let (Some(file_id), Some(handle)) = (file_id, written) {
+        mark_saved(state, file_id, handle);
+    }
     match &wav_bytes {
-        Some(wav) => recordings::made_in_memory(&name, file_id, wav),
-        None => recordings::shown_as(upload.as_deref(), file_id),
+        Some(wav) if !in_a_file => {
+            recordings::made_in_memory(&stopped.for_drive, &name, file_id, wav)
+        }
+        _ => recordings::shown_as(upload.as_deref(), file_id),
     }
 
     // ── Phase 4: Hash computation ───────────────────────────────────────
@@ -2224,7 +2270,10 @@ async fn finalize_in_memory_recording(
     }
 
     // ── Phase 5: Spectrogram ────────────────────────────────────────────
-    let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) else {
+    let Some(file_id) = file_id else {
+        return;
+    };
+    let Some(file_index) = state.file_idx_for_id(file_id) else {
         return;
     };
     spawn_spectrogram_computation(audio_for_stft, file_index, state);
@@ -2235,14 +2284,15 @@ async fn finalize_in_memory_recording(
 /// + first ~30 s via range reads, build a `StreamingWavSource`, and update
 /// the live file entry so the rest of the recording is streamed on demand
 /// via `read_file_range`. Peak memory = head window (~30 s of f32), not the
-/// full recording. Returns the entry's id, or `None` when it was closed.
+/// full recording. `upload`: its upload to Drive, for [`recordings::shown_as`].
 async fn finalize_streaming_tauri_recording(
     handle: crate::audio::streaming_source::FileHandle,
     name: String,
+    upload: Option<String>,
     params: &FinalizeParams,
     stopped: &StoppedRecording,
     state: AppState,
-) -> Result<Option<u64>, String> {
+) -> Result<(), String> {
     use crate::audio::loader::parse_wav_header_with_file_size;
     use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
     use crate::audio::streaming_source::StreamingWavSource;
@@ -2340,7 +2390,7 @@ async fn finalize_streaming_tauri_recording(
     let live_idx = match stopped.place(&state) {
         SavedPlace::Entry(idx) => Some(idx),
         SavedPlace::New => None,
-        SavedPlace::Closed => return Ok(None),
+        SavedPlace::Closed => return Ok(()),
     };
     let (file_index, name_check) = update_or_create_file(
         state,
@@ -2392,6 +2442,12 @@ async fn finalize_streaming_tauri_recording(
         }
     });
 
+    // The entry moves in the list when another file is closed during a read.
+    let file_id = state.file_id_at(file_index);
+    // Before the reads below, which take seconds for a long recording: until then
+    // the heading offers to save it to Drive.
+    recordings::shown_as(upload.as_deref(), file_id);
+
     fit_view_to_recording(
         &state,
         file_index,
@@ -2436,8 +2492,6 @@ async fn finalize_streaming_tauri_recording(
         header.sample_rate,
         fft_size,
     );
-    // The entry moves in the list when another file is closed during the read.
-    let file_id = state.file_id_at(file_index);
     if let Some(f) = state
         .library
         .files()
@@ -2450,7 +2504,7 @@ async fn finalize_streaming_tauri_recording(
         }
     }
     let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) else {
-        return Ok(None);
+        return Ok(());
     };
     tile_cache::schedule_visible_tiles_from_store(state, file_index, total_cols);
     state
@@ -2479,7 +2533,7 @@ async fn finalize_streaming_tauri_recording(
         save_shifted_annotations(state, file_id);
     }
 
-    Ok(file_id)
+    Ok(())
 }
 
 /// Saves the annotations of a recording's entry, made while it showed the live

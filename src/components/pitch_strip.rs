@@ -17,12 +17,19 @@
 //! each pause. The tab's table has the same two marks beside "Syllables" and
 //! "Pauses".
 //!
+//! Along the top edge, where there is speech, are the kinds of speech sound that
+//! a small network hears (`crate::sound_models`). A kind the network is not sure
+//! of is faint. Their room is there also without speech, so the line stays where
+//! it is.
+//!
 //! The canvas Effect does not read the playhead; the playhead is the shared
 //! DOM overlay (`Playhead`), mounted in the strip as in the spectrogram.
 
 use crate::canvas::voice_marks::{PAUSE_COLOR, PITCH_COLOR, SYLLABLE_COLOR};
 use crate::components::playhead::Playhead;
+use crate::dsp::speech_sounds::{stretches, SoundKind, Stretch};
 use crate::dsp::voice::{VoiceFrame, VoicePiece};
+use crate::sound_models::SpeechHeard;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::voice::{StripShows, VoiceResult, VoiceStrip};
@@ -34,7 +41,12 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 /// Room above the highest value, so the line and the top label are not cut by
 /// the strip's edge.
-const PAD_TOP: f64 = 7.0;
+const PAD_TOP: f64 = SOUNDS_H + 7.0;
+/// Height of the row of speech sounds.
+const SOUNDS_H: f64 = 12.0;
+/// Room on both sides of a kind's name in its stretch.
+const NAME_PAD: f64 = 3.0;
+const NAME_FONT: &str = "10px \"Segoe UI\", system-ui, sans-serif";
 /// Room below the lowest value, for the syllables and pauses.
 const PAD_BOTTOM: f64 = 11.0;
 /// Height of a syllable's tick and of a pause's bar, and the room under both.
@@ -50,7 +62,7 @@ const MIN_SYLLABLE_GAP: f64 = 5.0;
 const TICK_REACH: f64 = 4.0;
 const TICK_REACH_TOUCH: f64 = 12.0;
 /// Room the readout needs beside the pointer; with less it goes on the left.
-const READOUT_W: f64 = 200.0;
+const READOUT_W: f64 = 260.0;
 /// Round values the scale labels are chosen from, in Hz.
 const NICE: [f64; 33] = [
     20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 100.0, 120.0, 150.0, 200.0, 250.0, 300.0,
@@ -145,6 +157,20 @@ fn readout(f0: Option<f32>, t: f64) -> String {
     }
 }
 
+/// The name in the row, the name with examples, and the colour. The names are in
+/// the row where they fit, and always in the readout, because the colours of
+/// some kinds are alike to a colour-blind viewer. Silence is left empty.
+fn look(kind: SoundKind) -> Option<(&'static str, &'static str, &'static str)> {
+    Some(match kind {
+        SoundKind::Vowel => ("vowel", "Vowel", "#f0b429"),
+        SoundKind::Hiss => ("hiss", "Hiss (s, sh, f)", "#e35d9c"),
+        SoundKind::Stop => ("stop", "Stop (p, t, k)", "#f4f4f4"),
+        SoundKind::Nasal => ("nasal", "Nasal (m, n, ng)", "#3fa7a0"),
+        SoundKind::Glide => ("glide", "Glide (l, r, w, y)", "#8f9cf0"),
+        SoundKind::Silence => return None,
+    })
+}
+
 /// Whether there is room for the syllables' ticks at this zoom.
 fn syllables_fit(result: &VoiceResult, sec_per_px: f64) -> bool {
     let at = &result.rhythm.syllables_s;
@@ -179,8 +205,10 @@ fn near(frames: &[VoiceFrame], t: f64) -> Option<&VoiceFrame> {
 
 /// The readout at `t` seconds: the pause or the syllable there (up to `reach`
 /// CSS px away), or the pitch. `None` where nothing was measured.
+#[allow(clippy::too_many_arguments)]
 fn readout_at(
     pieces: &Measured,
+    sounds: &[Stretch],
     counted: Option<&VoiceResult>,
     hop_s: f64,
     t: f64,
@@ -206,10 +234,15 @@ fn readout_at(
         .filter(|(_, at)| (*at - rel).abs() <= reach * sec_per_px);
     let t = syllable.map_or(t, |(_, at)| start + at);
     let pitch = readout(frame_at(pieces, t, hop_s)?.f0_hz, t);
-    Some(match syllable {
-        Some((i, _)) => format!("Syllable {}: {pitch}", i + 1),
-        None => pitch,
-    })
+    let sound = (sounds.iter())
+        .find(|s| (s.start_s..s.end_s).contains(&t))
+        .and_then(|s| look(s.kind));
+    let name = match (syllable, sound) {
+        (Some((i, _)), _) => format!("Syllable {}", i + 1),
+        (None, Some((_, name, _))) => name.to_string(),
+        (None, None) => return Some(pitch),
+    };
+    Some(format!("{name}: {}", pitch.replace("Unvoiced", "unvoiced")))
 }
 
 /// What the strip says while it can't show the pitch. Sound without a pitch
@@ -241,6 +274,8 @@ pub fn PitchStrip() -> impl IntoView {
     let text = Memo::new(move |_| strip_text(strip));
     let scale = Memo::new(move |_| Scale::of(state.voice.settings().get().pitch_hz));
     let hop_s = move || f64::from(state.voice.settings().get().params().hop_s);
+    let sounds =
+        Memo::new(move |_| (strip.sounds).with(|s| stretches(s, SpeechHeard::per_second())));
     // The syllables and pauses that the Voice tab counted, unless its settings
     // have changed since.
     let counted = move || {
@@ -267,6 +302,7 @@ pub fn PitchStrip() -> impl IntoView {
         let axis = time_axis();
         let (counted, scale, hop_s) = (counted(), scale.get(), hop_s());
         strip.measured.pieces.track();
+        sounds.track();
         let Some((sec_per_px, scroll)) = axis.filter(|_| on.get()) else {
             return;
         };
@@ -308,6 +344,7 @@ pub fn PitchStrip() -> impl IntoView {
             }
             .draw(
                 pieces,
+                &sounds.read_untracked(),
                 hop_s,
                 counted.as_deref(),
                 selection.map(|s| (s.time_start, s.time_end)),
@@ -345,6 +382,7 @@ pub fn PitchStrip() -> impl IntoView {
     Effect::new(move |_| {
         time_axis();
         strip.measured.pieces.track();
+        sounds.track();
         state.voice.result().track();
         if hover.with_untracked(Option::is_some) {
             hover.set(None);
@@ -366,7 +404,16 @@ pub fn PitchStrip() -> impl IntoView {
             let t = scroll + x * sec_per_px;
             let (counted, hop_s) = untrack(|| (counted(), hop_s()));
             let text = strip.measured.pieces.with_untracked(|pieces| {
-                readout_at(pieces, counted.as_deref(), hop_s, t, sec_per_px, reach)
+                let sounds = sounds.read_untracked();
+                readout_at(
+                    pieces,
+                    &sounds,
+                    counted.as_deref(),
+                    hop_s,
+                    t,
+                    sec_per_px,
+                    reach,
+                )
             })?;
             let from_right = rect.width() - x;
             let place = if from_right < READOUT_W && x > from_right {
@@ -410,6 +457,11 @@ pub fn PitchStrip() -> impl IntoView {
             style:display=move || if on.get() { "flex" } else { "none" }
         >
             <div class="view-bottom-corner pitch-strip-scale">
+                {move || {
+                    sounds
+                        .with(|s| !s.is_empty())
+                        .then(|| view! { <span class="pitch-strip-sounds">"Speech"</span> })
+                }}
                 // Beside the numbers, off the pitch line.
                 <span class="pitch-strip-caption">"Pitch"<br/>"Hz"</span>
                 {move || {
@@ -479,6 +531,7 @@ impl Drawing<'_> {
     fn draw(
         &self,
         pieces: &Measured,
+        sounds: &[Stretch],
         hop_s: f64,
         counted: Option<&VoiceResult>,
         selection: Option<(f64, f64)>,
@@ -514,6 +567,7 @@ impl Drawing<'_> {
         }
         ctx.stroke();
 
+        self.speech_sounds(sounds);
         if let Some((a, b)) = selection {
             self.selection_edges(a, b);
         }
@@ -540,6 +594,34 @@ impl Drawing<'_> {
             self.pitch_ranges(frames);
         }
         ctx.stroke();
+    }
+
+    /// Along the top edge.
+    fn speech_sounds(&self, sounds: &[Stretch]) {
+        let (ctx, w) = (self.ctx, self.w);
+        ctx.set_font(NAME_FONT);
+        ctx.set_text_baseline("middle");
+        let to = self.scroll + w * self.sec_per_px;
+        let first = sounds.partition_point(|s| s.end_s <= self.scroll);
+        for s in sounds[first..].iter().take_while(|s| s.start_s < to) {
+            let Some((name, _, colour)) = look(s.kind) else {
+                continue;
+            };
+            let (a, b) = (self.x(s.start_s).max(0.0), self.x(s.end_s).min(w));
+            // Between two of one colour, a dark line.
+            let wide = (b - a - 1.0).max(0.5);
+            ctx.set_global_alpha(0.25 + 0.75 * f64::from(s.sure));
+            ctx.set_fill_style_str(colour);
+            ctx.fill_rect(a, 0.0, wide, SOUNDS_H);
+            ctx.set_global_alpha(1.0);
+            // Most stretches are too short for a name, which needs 20 px.
+            let fits = wide > 20.0
+                && (ctx.measure_text(name)).is_ok_and(|m| m.width() + 2.0 * NAME_PAD <= wide);
+            if fits {
+                ctx.set_fill_style_str(if s.sure > 0.55 { "#000" } else { "#fff" });
+                let _ = ctx.fill_text(name, a + NAME_PAD, SOUNDS_H / 2.0 + 0.5);
+            }
+        }
     }
 
     /// The selection's edges cross the strip as they cross the spectrogram.
@@ -637,13 +719,13 @@ mod tests {
             let range = preset.settings().pitch_hz;
             let s = Scale::of(range);
             assert_eq!((s.lo as f32, s.hi as f32), range);
-            let labels = s.ticks_for(76.0);
+            let labels = s.ticks_for(88.0);
             assert!(
                 (2..=MAX_TICKS).contains(&labels.len()),
                 "{range:?} {labels:?}"
             );
             // The labels cover at least half of the scale.
-            let y = |v: Option<&f64>| s.y(*v.unwrap(), 76.0);
+            let y = |v: Option<&f64>| s.y(*v.unwrap(), 88.0);
             assert!(
                 y(labels.first()) - y(labels.last()) > 26.0,
                 "{range:?} {labels:?}"

@@ -1,6 +1,6 @@
 //! The folder for new recordings on the desktop (`crate::recording_folder`):
-//! the "New recordings" group in Settings, and its one-line form under "To file"
-//! in the Record menu.
+//! the "New recordings" group in Settings, and its one-line form in
+//! the Record menu.
 
 use crate::recording_folder::{self as rf, RecordingFolder};
 use crate::state::AppState;
@@ -55,10 +55,10 @@ pub fn RecordingFolderSettings() -> impl IntoView {
     }
 }
 
-/// Record menu, under "To file": the folder in one line, shortened in the
-/// middle, with the full path on hover.
+/// Record menu, under "To file" or "To Google Drive": the folder in one line,
+/// shortened in the middle, with the full path on hover.
 #[component]
-pub fn RecordMenuFolderLine() -> impl IntoView {
+pub fn RecordMenuFolderLine(label: &'static str) -> impl IntoView {
     let state = expect_context::<AppState>();
     let folder = rf::folder();
     rf::refresh();
@@ -73,7 +73,7 @@ pub fn RecordMenuFolderLine() -> impl IntoView {
         Some(view! {
             <div class="rec-folder-line" class:rec-folder-warn=warn title=title
                 data-testid="rec-folder-line">
-                <span class="rec-folder-label">"Saves to"</span>
+                <span class="rec-folder-label">{label}</span>
                 <span class="rec-folder-path">
                     <span class="path-head">{head}</span>
                     <span class="path-tail">{tail}</span>

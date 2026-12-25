@@ -928,6 +928,17 @@ pub enum RecordMode {
     ListenOnly, // grey out record, user can only listen
 }
 
+impl RecordMode {
+    /// The mode when the app starts.
+    pub fn at_start(is_tauri: bool) -> Self {
+        if is_tauri {
+            RecordMode::ToFile
+        } else {
+            RecordMode::ToMemory
+        }
+    }
+}
+
 /// Waveform sub-view mode.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum WaveformView {
@@ -2056,6 +2067,8 @@ pub struct ChromaState {
     pub overtones_db: f32,
     /// A level this far below the loudest is black (dB, below 0).
     pub floor_db: f32,
+    /// The overlay "Detected notes".
+    pub notes: bool,
 }
 
 /// Resonator (per-bin EMA) view settings.
@@ -2478,6 +2491,9 @@ pub struct DriveState {
     pub save_recordings: bool,
     /// Recordings that are uploaded now, wait, or have stopped.
     pub recording_uploads: Vec<crate::cloud::recordings::Upload>,
+    /// Drive was full at the last upload that ended. Recordings that stopped
+    /// before that stay stopped until Retry.
+    pub full: bool,
     /// The files in the file list that are recordings in Google Drive, by their
     /// id in the list.
     pub recording_copies: std::collections::HashMap<u64, crate::cloud::recordings::DriveCopy>,
@@ -2879,6 +2895,7 @@ pub mod store_fields {
     pub use super::VoiceStateStoreFields;
     pub use crate::region::RegionStateStoreFields;
     pub use crate::scenes::apply::SceneStateStoreFields;
+    pub use crate::sound_models::SoundModelsStateStoreFields;
     pub use crate::source_layers::SourceLayersStateStoreFields;
 }
 
@@ -2976,6 +2993,10 @@ pub struct MicState {
     /// stays on for them too: it can't be started again while the app is in the
     /// background.
     pub starts_under_way: u32,
+    /// How many "To memory" recordings are being written to a file after their
+    /// stop (`record_to::needs_file`). Android's foreground service stays on for
+    /// them: `saves` ends when the native side has given the samples.
+    pub file_writes: u32,
     /// The recording under way, or else the last one, is "To memory". The Record
     /// menu is for the next one. Native mics only.
     pub last_to_memory: bool,
@@ -3471,6 +3492,8 @@ pub struct AppState {
     /// Which part of the sound the sidebar's tabs are about (`crate::region`).
     pub region: Store<crate::region::RegionState>,
     pub voice: Store<VoiceState>,
+    /// Whether the networks for notes and speech sounds are there.
+    pub sound_models: Store<crate::sound_models::SoundModelsState>,
     /// Source layers overlay (beta, local development only).
     pub source_layers: Store<crate::source_layers::SourceLayersState>,
     /// The open scene, its changes and the scene notice (`crate::scenes`).
@@ -3720,6 +3743,7 @@ impl AppState {
             starting_recording: false,
             saves: Vec::new(),
             starts_under_way: 0,
+            file_writes: 0,
             last_to_memory: false,
             slow_save: false,
             start_after_save: false,
@@ -3857,11 +3881,7 @@ impl AppState {
                 playhead_time: 0.0,
                 active_selection: None,
                 start_mode: PlayStartMode::Auto,
-                record_mode: if detect_tauri() {
-                    RecordMode::ToFile
-                } else {
-                    RecordMode::ToMemory
-                },
+                record_mode: RecordMode::at_start(detect_tauri()),
                 from_here_time: 0.0,
             }),
             status: Store::new(StatusState {
@@ -3957,6 +3977,7 @@ impl AppState {
                 adapt: 0.5,
                 overtones_db: -12.0,
                 floor_db: -35.0,
+                notes: true,
             }),
             resonator: Store::new(ResonatorState {
                 bandwidth_hz: 20.0,
@@ -4038,6 +4059,7 @@ impl AppState {
                 settings: crate::voice::saved_settings(),
                 ..VoiceState::default()
             }),
+            sound_models: Store::new(Default::default()),
             source_layers: Store::new(crate::source_layers::SourceLayersState::default()),
             scenes: Store::new(Default::default()),
 

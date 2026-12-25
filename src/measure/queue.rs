@@ -10,6 +10,9 @@
 //! begun it goes on, as urgent as the more urgent of the two and for as long
 //! as one of them needs it, so nothing is measured twice.
 //!
+//! A piece that a worker works out passes the turn on while it waits
+//! ([`Pace::lend`]). Tasks that need the same piece go on waiting for it.
+//!
 //! The scans of a whole recording take turns in the same way, but not with
 //! the pieces ([`Line`]).
 
@@ -19,6 +22,7 @@ use futures_channel::oneshot;
 use oversample_core::measure::Pace;
 use std::any::Any;
 use std::cell::{Cell, RefCell};
+use std::future::Future;
 use std::rc::Rc;
 use std::thread::LocalKey;
 
@@ -152,6 +156,8 @@ struct Waiter {
 pub(super) struct Line {
     busy: Cell<bool>,
     waiters: RefCell<Vec<Waiter>>,
+    /// Pieces that workers have. Nobody gets the turn for one of these.
+    lent: RefCell<Vec<PieceKey>>,
     /// How many have asked for a turn.
     asked: Cell<u64>,
     takes: Takes,
@@ -174,8 +180,13 @@ impl Line {
             takes,
             busy: Cell::new(false),
             waiters: RefCell::new(Vec::new()),
+            lent: RefCell::new(Vec::new()),
             asked: Cell::new(0),
         }
+    }
+
+    fn is_lent(&self, piece: &PieceKey) -> bool {
+        self.lent.borrow().contains(piece)
     }
 }
 
@@ -189,6 +200,36 @@ thread_local! {
     /// Scans that a tab or a button asks for. They do not wait for those in
     /// [`OPENED`], which can take a minute for a long recording.
     pub(super) static ASKED: Line = const { Line::new(Takes::AllOnScreen) };
+}
+
+/// A piece that a worker has. Dropping it takes the piece back.
+struct Lent<'a> {
+    line: &'static LocalKey<Line>,
+    piece: &'a PieceKey,
+}
+
+impl<'a> Lent<'a> {
+    fn new(line: &'static LocalKey<Line>, piece: &'a PieceKey) -> Self {
+        line.with(|line| line.lent.borrow_mut().push(piece.clone()));
+        Self { line, piece }
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        let was_busy = self.line.with(|line| {
+            let mut lent = line.lent.borrow_mut();
+            if let Some(i) = lent.iter().position(|p| p == self.piece) {
+                lent.swap_remove(i);
+            }
+            line.busy.replace(true)
+        });
+        // Tasks that wait for this piece have nobody to wake them when no
+        // other piece is being measured.
+        if !was_busy {
+            pass_on(self.line);
+        }
+    }
 }
 
 /// The most urgent of `own` and the tasks that wait for `piece`.
@@ -293,7 +334,8 @@ async fn wait(task: &Task<'_>, order: u64, wanted: &dyn Fn() -> bool) -> bool {
         if !wanted() {
             return false;
         }
-        if !task.line.with(|line| line.busy.replace(true)) {
+        let got = (task.line).with(|line| !line.is_lent(&task.piece) && !line.busy.replace(true));
+        if got {
             return true;
         }
         place.leave();
@@ -345,7 +387,8 @@ impl Task<'_> {
         let must = self.line.with(|line| {
             let w = line.waiters.borrow();
             let own = most_urgent(&w, self.urgency, &self.piece);
-            w.iter().any(|x| x.wake.is_some() && x.urgency.get() < own)
+            w.iter()
+                .any(|x| x.wake.is_some() && x.urgency.get() < own && !line.is_lent(&x.piece))
         });
         if !must {
             return true;
@@ -356,6 +399,29 @@ impl Task<'_> {
         self.held.set(back);
         back
     }
+
+    /// Passes the turn on until `work` is done, and waits for it to come back.
+    /// The result is kept also when nobody needs the piece now: the work is
+    /// done.
+    async fn lend<T>(&self, work: impl Future<Output = T>) -> T {
+        if !self.held.replace(false) {
+            return work.await;
+        }
+        let lent = Lent::new(self.line, &self.piece);
+        pass_on(self.line);
+        let done = work.await;
+        // This task's place comes before the others that wait for the piece.
+        let mut back = std::pin::pin!(wait(self, 0, &|| true));
+        let mut lent = Some(lent);
+        std::future::poll_fn(|cx| {
+            let got = back.as_mut().poll(cx);
+            lent.take();
+            got
+        })
+        .await;
+        self.held.set(true);
+        done
+    }
 }
 
 /// Hand the turn to the most urgent piece that waits.
@@ -364,7 +430,7 @@ fn pass_on(line: &'static LocalKey<Line>) {
         let wake = line.with(|line| {
             let mut w = line.waiters.borrow_mut();
             let best = (0..w.len())
-                .filter(|&i| w[i].wake.is_some())
+                .filter(|&i| w[i].wake.is_some() && !line.is_lent(&w[i].piece))
                 .min_by_key(|&i| (most_urgent(&w, &w[i].urgency, &w[i].piece), w[i].order))?;
             w.remove(best).wake
         });
@@ -503,12 +569,28 @@ impl Pace for Slices<'_> {
         self.go_on();
         task.map_or_else(self.wanted, |t| t.needed()).then_some(())
     }
+
+    async fn lend<T>(&self, work: impl Future<Output = T>) -> T {
+        // Waiting is not work, and the next slice starts after it.
+        self.end();
+        let piece = self.piece.borrow().clone();
+        let Some(piece) = piece else {
+            return work.await;
+        };
+        let task = Task {
+            line: self.line,
+            piece,
+            urgency: &self.urgency,
+            wanted: self.wanted,
+            held: &self.held,
+        };
+        task.lend(work).await
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::future::Future;
     use std::task::{Context, Poll, Waker};
 
     type Log = Rc<RefCell<Vec<&'static str>>>;
@@ -741,5 +823,86 @@ mod tests {
         assert!(tasks[0].as_mut().poll(&mut cx).is_ready());
         tasks.drain(..2);
         assert_eq!(finish(tasks, &log), ["first", "third"]);
+    }
+
+    /// A piece that a worker has until `answer` comes.
+    async fn lent(name: &'static str, answer: oneshot::Receiver<()>, urgency: Urgency, log: Log) {
+        let held = Cell::new(false);
+        let wanted = always();
+        let task = || Task {
+            line: &PIECES,
+            piece: PieceKey::new(name.rsplit(": ").next().unwrap()),
+            urgency: &urgency,
+            wanted: &*wanted,
+            held: &held,
+        };
+        let _turn = turn(task()).await;
+        log.borrow_mut().push("sent");
+        let _ = task().lend(answer).await;
+        assert!(held.get());
+        log.borrow_mut().push(name);
+    }
+
+    #[test]
+    fn others_are_measured_while_a_worker_has_a_piece() {
+        let log = Log::default();
+        let (answer, wait) = oneshot::channel();
+        let ahead = || Urgency::new(Priority::Ahead);
+        let mut tasks: Vec<Running> = vec![
+            Box::pin(lent("strip: x", wait, ahead(), log.clone())),
+            Box::pin(piece("other", 2, ahead(), always(), log.clone())),
+            // The same piece: it waits for the one that is on its way.
+            Box::pin(piece(
+                "tab: x",
+                1,
+                Urgency::new(Priority::Tab),
+                always(),
+                log.clone(),
+            )),
+        ];
+        poll(&mut tasks, 6);
+        assert_eq!(*log.borrow(), ["sent", "other", "other"]);
+        assert!(!PIECES.with(|line| line.busy.get()));
+        // One that comes later doesn't get the piece either.
+        tasks.push(Box::pin(piece(
+            "late: x",
+            1,
+            Urgency::new(Priority::Asked),
+            always(),
+            log.clone(),
+        )));
+        poll(&mut tasks, 3);
+        assert_eq!(log.borrow().len(), 3);
+        answer.send(()).unwrap();
+        // The two only read the kept piece, in the order they came.
+        assert_eq!(
+            finish(tasks, &log),
+            ["sent", "other", "other", "strip: x", "tab: x", "late: x"]
+        );
+        assert!(PIECES.with(|line| line.lent.borrow().is_empty()));
+    }
+
+    #[test]
+    fn a_piece_whose_task_goes_away_is_measured_by_the_next() {
+        let log = Log::default();
+        let (_answer, wait) = oneshot::channel();
+        let mut tasks: Vec<Running> = vec![
+            Box::pin(lent(
+                "strip: x",
+                wait,
+                Urgency::new(Priority::Ahead),
+                log.clone(),
+            )),
+            Box::pin(piece(
+                "tab: x",
+                1,
+                Urgency::new(Priority::Tab),
+                always(),
+                log.clone(),
+            )),
+        ];
+        poll(&mut tasks, 3);
+        tasks.remove(0);
+        assert_eq!(finish(tasks, &log), ["sent", "tab: x"]);
     }
 }

@@ -282,10 +282,16 @@ test("a To memory recording under way stays unsaved for the close warning when t
   await page.locator('button:text-is("Record")').click();
   await expect.poll(running, { timeout: 10_000 }).toMatch(/^batcap_/);
   await page.getByTitle("Record settings").first().click();
-  await page.getByRole("button", { name: "To file", exact: true }).click();
+  await page.getByRole("button", { name: /^To file/ }).click();
   await page.keyboard.press("Escape");
   await page.waitForTimeout(500);
   expect(await running()).toMatch(/^batcap_/);
+
+  // "To file" when it stops: the recording gets a file.
+  await page.getByTitle("Record", { exact: true }).first().click();
+  await expect.poll(async () => (await calls(page)).map((c) => c.cmd), { timeout: 15_000 }).toContain("save_close");
+  await expect(page.locator(".toolbar .badge-fact.unsaved")).toHaveCount(0);
+  await expect.poll(running).toBeNull();
 });
 
 test("a To memory recording started while listening is in the close warning", async ({ page }) => {

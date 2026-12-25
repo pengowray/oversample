@@ -166,6 +166,19 @@ pub async fn get<M: Measure>(
     get_with_progress::<M>(state, sound, settings, how, span, wanted, &|_| ()).await
 }
 
+/// [`get`] for a picture on screen: it waits for what the user asked for.
+pub async fn get_in_view<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    span: (u64, u64),
+    wanted: &dyn Fn() -> bool,
+) -> Option<M::Out> {
+    let priority = Priority::InView;
+    joined::<M>(state, sound, settings, how, span, priority, wanted, &|_| ()).await
+}
+
 /// [`get`], with `done` called with the share measured, 0 to 1.
 pub async fn get_with_progress<M: Measure>(
     state: AppState,
@@ -176,7 +189,21 @@ pub async fn get_with_progress<M: Measure>(
     wanted: &dyn Fn() -> bool,
     done: &dyn Fn(f64),
 ) -> Option<M::Out> {
-    let slices = Slices::new(Urgency::new(Priority::Asked), wanted);
+    joined::<M>(state, sound, settings, how, span, Priority::Asked, wanted, done).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn joined<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    span: (u64, u64),
+    priority: Priority,
+    wanted: &dyn Fn() -> bool,
+    done: &dyn Fn(f64),
+) -> Option<M::Out> {
+    let slices = Slices::new(Urgency::new(priority), wanted);
     let mut pieces = Vec::new();
     let plan = plan::<M>(sound, settings, span);
     let count = plan.len() as f64;

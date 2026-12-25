@@ -163,6 +163,12 @@ pub trait Pace {
     /// other work is due. `None`: the result is not needed any more. End the
     /// calculation then, with `?`.
     fn rest(&self) -> impl Future<Output = Option<()>>;
+
+    /// Waits for `work` that is done elsewhere, in a worker for example. Other
+    /// pieces are measured meanwhile.
+    fn lend<T>(&self, work: impl Future<Output = T>) -> impl Future<Output = T> {
+        work
+    }
 }
 
 /// Never waits. For tests and for work outside the app.

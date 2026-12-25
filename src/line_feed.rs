@@ -72,6 +72,11 @@ pub struct Feed {
 }
 
 impl Feed {
+    /// How many sounds the script has been told of. It forgets the last one at each.
+    pub fn starts(&self) -> u32 {
+        self.starts
+    }
+
     /// Send the script the sound around `at_s` seconds that it does not have,
     /// [`PIECES_AT_ONCE`] at most. False when it has all of it, or the rest
     /// cannot be read now.

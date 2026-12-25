@@ -5,6 +5,7 @@
   speech.py probe       what a linear reading of each layer tells, in languages
                         and voices left out
   speech.py real        the first layer on people talking, against the app's formants
+  speech.py places      the readings of vowels in Hz, by the app's formants of the same clips
   speech.py draw OUT.png FILE@START@SECONDS ...   real recordings
 
 The plain comparison is the sound itself: Whisper's own input (80 mel bands), 5
@@ -223,7 +224,7 @@ def formants(path, start=0.0, dur=60.0):
     import json
     import tempfile
 
-    exe = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../target/release/examples/voice_measure")
+    exe = os.environ.get("VOICE_MEASURE") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../target/release/examples/voice_measure")
     with tempfile.TemporaryDirectory() as t:
         subprocess.run(["ffmpeg", "-v", "error", "-ss", str(start), "-t", str(dur), "-i", path, "-ac", "1", f"{t}/a.wav"], check=True)
         d = json.loads(subprocess.run([exe, f"{t}/a.wav"], capture_output=True, text=True, check=True).stdout)
@@ -241,20 +242,61 @@ def formants(path, start=0.0, dur=60.0):
         return x, 2 ** np.where(n[:, None] > 0, f / n[:, None], np.nan), v > 1
 
 
-def real():
-    """Reading and formants of the same moments, in clips of people talking."""
+def talking():
+    """Files of clips of people talking."""
     import csv
 
-    from scipy.stats import spearmanr
-    from sklearn.metrics import roc_auc_score
-
-    fit = readers()
     have = {os.path.basename(f).rsplit(".", 1)[0]: f for f in glob.glob(f"{lib.EXTRAS}/talking-clips/audio/*")}
     clips = []
     for r in csv.DictReader(open(f"{lib.EXTRAS}/talking-clips/results.csv")):
         f = have.get(r["id"].replace(":", "_").replace("/", "_"))
         if f and r["label"] == "talking" and float(r["silero_frac"] or 0) > 0.6:
             clips.append(f)
+    return clips
+
+
+def places():
+    """Where the reading's vowels are in Hz: a line fitted to the app's F1 and F2
+    in all clips but one, and its error in that one."""
+    (k, v), _ = readers()
+    clips = []
+    for f in talking():
+        x, fo, _ = formants(f)
+        r, _ = reading(x)
+        n = min(len(r), len(fo))
+        ok = (k.predict(r[:n]) == 0) & np.isfinite(fo[:n, 0])
+        if ok.sum() > 40:
+            clips.append((np.clip(v.predict(r[:n][ok]) / 2, 0, 1), np.log2(fo[:n][ok])))
+
+    def fit(cs):
+        # The median of each clip's own line: no clip counts for more.
+        A = lambda w, j: np.c_[np.ones(len(w)), w[:, j]]
+        return np.array([np.median([np.linalg.lstsq(A(w, j), y[:, j], rcond=None)[0] for w, y in cs], axis=0) for j in (0, 1)])
+
+    def at(c, w):
+        return c[:, 0] + c[:, 1] * w
+
+    err = []
+    for i, (w, y) in enumerate(clips):
+        c = fit(clips[:i] + clips[i + 1 :])
+        d = at(c, w) - y
+        err.append([*np.median(np.abs(d), 0), *np.median(np.abs(y - np.median(y, 0)), 0)])
+    c = fit(clips)
+    print(f"{len(clips)} clips, {sum(len(w) for w, _ in clips)} vowel moments")
+    for j, (n, a, b) in enumerate((("F1", "closed", "open"), ("F2", "front", "back"))):
+        lo, hi = 2 ** at(c, np.array([[0, 0], [1, 1]]))[:, j]
+        e = np.median(np.array(err), 0)
+        print(f"{n}: {lo:.0f} Hz {a}, {hi:.0f} Hz {b}. Typical distance from the app's {n} in a clip left out: "
+              f"{100 * (2 ** e[j] - 1):.0f}% (of the app's {n} from its own middle: {100 * (2 ** e[2 + j] - 1):.0f}%)")
+
+
+def real():
+    """Reading and formants of the same moments, in clips of people talking."""
+    from scipy.stats import spearmanr
+    from sklearn.metrics import roc_auc_score
+
+    fit = readers()
+    clips = talking()
     print(len(clips), "clips of people talking (phone recordings). Rank correlation inside each clip, median (lowest quarter).")
     print("Vowel moments: a vowel to the reading, and the app gives F1 and F2.\n")
     got = []
@@ -355,4 +397,4 @@ if __name__ == "__main__":
     if sys.argv[1] == "draw":
         draw(sys.argv[2], sys.argv[3:])
     else:
-        {"run": run, "probe": probe, "real": real}[sys.argv[1]]()
+        {"run": run, "probe": probe, "real": real, "places": places}[sys.argv[1]]()

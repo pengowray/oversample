@@ -361,6 +361,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             corrected_rate: file_badges::corrected_rate_badge(f),
                             is_synth: f.site().is_some_and(|s| s.is_synth()),
                             file_index: i,
+                            file_id,
                         };
 
                         let on_click = move |ev: MouseEvent| {

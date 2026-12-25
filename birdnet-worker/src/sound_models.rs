@@ -1,0 +1,278 @@
+//! Two small networks: Basic Pitch hears notes, and the first layer of Whisper
+//! tiny hears speech sounds. `oversample_ipc::sound_models` has what they read
+//! and what they give.
+
+use crate::resample::StreamResampler;
+use oversample_ipc::sound_models::{SoundModel, NOTES};
+use realfft::{RealFftPlanner, RealToComplex};
+use std::io::Cursor;
+use std::sync::Arc;
+use tract_onnx::prelude::*;
+use tract_onnx::tract_hir::internal::*;
+
+/// Mel bands of the speech network, and how many columns a window has.
+const MELS: usize = 80;
+const COLUMNS: usize = 200;
+/// The spectrum behind a column: samples in it, and from one to the next.
+const FFT: usize = 400;
+const HOP: usize = 160;
+
+type Net = Arc<TypedRunnableModel>;
+
+#[derive(Default)]
+pub struct SoundModels {
+    notes: Option<Net>,
+    speech: Option<(Net, LogMel)>,
+}
+
+impl SoundModels {
+    pub fn load(&mut self, model: SoundModel, bytes: &[u8]) -> TractResult<()> {
+        let shape: &[usize] = match model {
+            SoundModel::Notes => &[1, SoundModel::Notes.window(), 1],
+            SoundModel::Speech => &[1, MELS, COLUMNS],
+        };
+        let mut m = tract_onnx::onnx()
+            .model_for_read(&mut Cursor::new(bytes))?
+            .with_input_fact(0, f32::fact(shape).into())?;
+        if model == SoundModel::Notes {
+            // Its third output, a finer pitch line, is not used.
+            m = m.with_outputs_by_name(["StatefulPartitionedCall:1", "StatefulPartitionedCall:2"])?;
+        }
+        let net = m.into_optimized()?.into_runnable()?;
+        match model {
+            SoundModel::Notes => self.notes = Some(net),
+            SoundModel::Speech => self.speech = Some((net, LogMel::new())),
+        }
+        Ok(())
+    }
+
+    /// `ToWorker::Hear`.
+    pub fn hear(
+        &mut self,
+        model: SoundModel,
+        samples: &[f32],
+        source_rate: u32,
+        lead: u32,
+        windows: u32,
+    ) -> TractResult<Vec<f32>> {
+        if source_rate == 0 {
+            bail!("no sample rate");
+        }
+        let mut sound = Vec::new();
+        let mut resampler = StreamResampler::new(source_rate, model.rate());
+        resampler.push(samples, &mut sound);
+        resampler.finish(&mut sound);
+        let origin = f64::from(lead) * f64::from(model.rate()) / f64::from(source_rate);
+        let first = origin.round() as isize - model.before() as isize;
+        let mut out = Vec::new();
+        for w in 0..windows as usize {
+            let at = first + (w * model.step()) as isize;
+            let window: Vec<f32> = (at..at + model.window() as isize)
+                .map(|i| usize::try_from(i).ok().and_then(|i| sound.get(i)))
+                .map(|x| x.copied().unwrap_or(0.0))
+                .collect();
+            out.extend(self.window(model, &window)?);
+        }
+        Ok(out)
+    }
+
+    /// The readings of one window that are used.
+    fn window(&mut self, model: SoundModel, x: &[f32]) -> TractResult<Vec<f32>> {
+        if x.iter().all(|x| *x == 0.0) {
+            return Ok(vec![0.0; model.frames() * model.values()]);
+        }
+        let skip = model.before() / model.hop();
+        let used = skip..skip + model.frames();
+        match model {
+            SoundModel::Notes => {
+                let net = self.notes.as_ref().context("no network for notes")?;
+                let r = net.run(tvec!(Tensor::from_shape(&[1, x.len(), 1], x)?.into()))?;
+                let (held, starts) = (r[0].to_plain_array_view::<f32>()?, r[1].to_plain_array_view::<f32>()?);
+                let (held, starts) = (held.as_slice(), starts.as_slice());
+                let (held, starts) = held.zip(starts).context("notes: not one block")?;
+                let row = |of: &[f32], t: usize| of[t * NOTES..(t + 1) * NOTES].to_vec();
+                Ok(used
+                    .flat_map(|t| [row(held, t), row(starts, t)].concat())
+                    .collect())
+            }
+            SoundModel::Speech => {
+                let (net, mel) = (self.speech.as_mut()).context("no network for speech")?;
+                let mel = Tensor::from_shape(&[1, MELS, COLUMNS], &mel.of(x))?;
+                let r = net.run(tvec!(mel.into()))?;
+                let r = r[0].to_plain_array_view::<f32>()?;
+                let r = r.as_slice().context("speech: not one block")?;
+                let n = model.values();
+                Ok(r[used.start * n..used.end * n].to_vec())
+            }
+        }
+    }
+}
+
+/// Whisper's input: the levels of 80 mel bands every 10 ms, from the loudest
+/// down to 80 dB under it.
+struct LogMel {
+    fft: Arc<dyn RealToComplex<f32>>,
+    hann: Vec<f32>,
+    /// For each band its first bin and the weights from there on.
+    bands: Vec<(usize, Vec<f32>)>,
+}
+
+impl LogMel {
+    fn new() -> Self {
+        // Slaney's scale: even steps up to 1 kHz, then even ratios.
+        let hz = |mel: f64| {
+            if mel < 15.0 {
+                mel * 200.0 / 3.0
+            } else {
+                1000.0 * (6.4f64.ln() / 27.0 * (mel - 15.0)).exp()
+            }
+        };
+        let highest = 15.0 + (8000.0f64 / 1000.0).ln() * 27.0 / 6.4f64.ln();
+        let edge = |i: usize| hz(highest * i as f64 / (MELS + 1) as f64);
+        let bands = (0..MELS)
+            .map(|b| {
+                let (low, top, high) = (edge(b), edge(b + 1), edge(b + 2));
+                let weight = |bin: usize| {
+                    let f = bin as f64 * f64::from(SoundModel::Speech.rate()) / FFT as f64;
+                    let w = ((f - low) / (top - low)).min((high - f) / (high - top));
+                    (w.max(0.0) * 2.0 / (high - low)) as f32
+                };
+                let bins: Vec<usize> = (0..=FFT / 2).filter(|&k| weight(k) > 0.0).collect();
+                let first = bins.first().copied().unwrap_or(0);
+                (first, bins.into_iter().map(weight).collect())
+            })
+            .collect();
+        let turn = std::f32::consts::TAU / FFT as f32;
+        Self {
+            fft: RealFftPlanner::new().plan_fft_forward(FFT),
+            hann: (0..FFT).map(|i| 0.5 - 0.5 * (turn * i as f32).cos()).collect(),
+            bands,
+        }
+    }
+
+    /// One band after another, [`COLUMNS`] values each.
+    fn of(&self, x: &[f32]) -> Vec<f32> {
+        let mut out = vec![0.0f32; MELS * COLUMNS];
+        let mut frame = self.fft.make_input_vec();
+        let mut spectrum = self.fft.make_output_vec();
+        // At the ends the sound is read backwards again.
+        let last = x.len() as isize - 1;
+        let at = |i: isize| x[if i > last { 2 * last - i } else { i.abs() } as usize];
+        for t in 0..COLUMNS {
+            let from = (t * HOP) as isize - FFT as isize / 2;
+            for (i, (f, w)) in frame.iter_mut().zip(&self.hann).enumerate() {
+                *f = at(from + i as isize) * w;
+            }
+            self.fft
+                .process(&mut frame, &mut spectrum)
+                .expect("buffers made for this transform");
+            for (b, (first, weights)) in self.bands.iter().enumerate() {
+                let power: f32 = (weights.iter().zip(&spectrum[*first..]))
+                    .map(|(w, s)| w * s.norm_sqr())
+                    .sum();
+                out[b * COLUMNS + t] = power.max(1e-10).log10();
+            }
+        }
+        let loudest = out.iter().copied().fold(f32::MIN, f32::max);
+        for v in &mut out {
+            *v = (v.max(loudest - 8.0) + 4.0) / 4.0;
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const APP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../research/small-models/app/");
+    const RATE: u32 = 44_100;
+
+    fn sound() -> Vec<f32> {
+        let bytes = std::fs::read(format!("{APP}test.wav")).unwrap();
+        let samples = bytes[44..].chunks_exact(2);
+        samples
+            .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.0)
+            .collect()
+    }
+
+    /// What onnxruntime gives: held notes, starts, mel bands, speech sounds.
+    fn answers() -> [Vec<f32>; 4] {
+        let bytes = std::fs::read(format!("{APP}test.bin")).unwrap();
+        let mut all = bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()));
+        [172 * 88, 172 * 88, 80 * 200, 100 * 8].map(|n| all.by_ref().take(n).collect())
+    }
+
+    fn models() -> SoundModels {
+        let mut m = SoundModels::default();
+        for model in SoundModel::ALL {
+            let bytes = std::fs::read(format!("{APP}{}", model.file())).unwrap();
+            m.load(model, &bytes).unwrap();
+        }
+        m
+    }
+
+    fn mean_difference(a: &[f32], b: &[f32]) -> f32 {
+        assert_eq!(a.len(), b.len());
+        a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f32>() / a.len() as f32
+    }
+
+    #[test]
+    fn notes_are_those_of_onnxruntime() {
+        let [held, starts, ..] = answers();
+        let (mut m, x) = (models(), sound());
+        // The reference reads the first 43844 samples, so its reading 15 is this
+        // one's first when the part starts 15 readings into the sound.
+        let lead = (15.0 * 256.0 * f64::from(RATE) / 22_050.0) as u32;
+        let r = m.hear(SoundModel::Notes, &x[..2 * RATE as usize], RATE, lead, 1).unwrap();
+        let rows: Vec<&[f32]> = r.chunks_exact(NOTES).collect();
+        let ours = |odd: usize| rows.iter().skip(odd).step_by(2).copied().collect::<Vec<_>>().concat();
+        let used = 15 * NOTES..157 * NOTES;
+        assert!(mean_difference(&ours(0), &held[used.clone()]) < 2e-3);
+        assert!(mean_difference(&ours(1), &starts[used]) < 2e-3);
+        assert!(ours(0).iter().filter(|v| **v > 0.5).count() > 100);
+    }
+
+    #[test]
+    fn speech_sounds_are_those_of_onnxruntime() {
+        let [_, _, mel, sounds] = answers();
+        let (mut m, x) = (models(), sound());
+        let x = &x[2 * RATE as usize..];
+        let mut at_16k = Vec::new();
+        let mut resampler = StreamResampler::new(RATE, 16_000);
+        resampler.push(x, &mut at_16k);
+        resampler.finish(&mut at_16k);
+        at_16k.resize(32_000, 0.0);
+        let ours = LogMel::new().of(&at_16k);
+        assert!(mean_difference(&ours, &mel) < 0.01, "{}", mean_difference(&ours, &mel));
+        let r = m.hear(SoundModel::Speech, x, RATE, RATE / 2, 1).unwrap();
+        let used = &sounds[25 * 8..75 * 8];
+        let kind = |r: &[f32]| (0..6).max_by(|a, b| r[*a].total_cmp(&r[*b])).unwrap();
+        let same = (r.chunks_exact(8).zip(used.chunks_exact(8))).filter(|(a, b)| kind(a) == kind(b));
+        assert!(same.count() >= 48);
+    }
+
+    #[test]
+    fn silence_and_missing_sound_give_zeros() {
+        let mut m = models();
+        for model in SoundModel::ALL {
+            let r = m.hear(model, &vec![0.0; 30_000], 48_000, 0, 2).unwrap();
+            assert_eq!(r.len(), 2 * model.frames() * model.values());
+            assert!(r.iter().all(|v| *v == 0.0));
+        }
+        assert!(SoundModels::default().hear(SoundModel::Notes, &[0.1; 9000], 48_000, 0, 1).is_err());
+    }
+
+    #[test]
+    fn a_window_s_reading_does_not_depend_on_what_is_asked_with_it() {
+        let (mut m, x) = (models(), sound());
+        for model in SoundModel::ALL {
+            let step = (model.step_s() * f64::from(RATE)).round() as usize;
+            let around = (model.around_s() * f64::from(RATE)) as usize;
+            let both = m.hear(model, &x, RATE, 0, 2).unwrap();
+            let second = m.hear(model, &x[step - around..], RATE, around as u32, 1).unwrap();
+            let d = mean_difference(&both[both.len() / 2..], &second);
+            assert!(d < 0.02, "{model:?}: {d}");
+        }
+    }
+}

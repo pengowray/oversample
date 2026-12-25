@@ -124,12 +124,14 @@ pub enum LinePart {
     /// The line fades in the silence between calls, more the larger the share
     /// of the region of calls.
     CallGaps,
-    /// The rings swell with an even beat of 2 to 8 sounds a second.
+    /// The rings swell with the beat of music, and with 2 to 8 even sounds a second.
     Beats,
+    /// The notes that the note network hears (`crate::sound_models`).
+    Played,
 }
 
 impl LinePart {
-    pub const ALL: [LinePart; 14] = [
+    pub const ALL: [LinePart; 15] = [
         Self::Rising,
         Self::Falling,
         Self::Level,
@@ -144,6 +146,7 @@ impl LinePart {
         Self::RainDots,
         Self::CallGaps,
         Self::Beats,
+        Self::Played,
     ];
 
     /// The part's name in js/line-*.js, in the stored setting and in
@@ -164,6 +167,7 @@ impl LinePart {
             Self::RainDots => "rain",
             Self::CallGaps => "gaps",
             Self::Beats => "beats",
+            Self::Played => "played",
         }
     }
 
@@ -175,7 +179,7 @@ impl LinePart {
             Self::Older | Self::Shapes | Self::RainDots | Self::ToneOrNoise | Self::FlagColours => {
                 style != Strokes
             }
-            Self::Textures | Self::Particles => style != Scope,
+            Self::Textures | Self::Particles | Self::Played => style != Scope,
             Self::NoteLines => matches!(style, RingsTraces | Traces),
             Self::CallGaps => matches!(style, RingsTraces | Rings | Scope),
             Self::Beats => matches!(style, RingsTraces | Rings),
