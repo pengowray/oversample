@@ -144,6 +144,8 @@ export type WorkerOptions = {
    * (0.9). */
   extra?: number;
   extraConfidence?: number;
+  /** "Find bird boxes" is on, as it is until the user turns it off. */
+  findBoxes?: boolean;
   /** The reading of each 1/3 s (`Steps`) with the left tone, with the right
    * tone and with neither: see `readingOf`. */
   steps?: { left: number[]; right: number[]; neither: number[] };
@@ -152,8 +154,8 @@ export type WorkerOptions = {
    * asks to leave out (`filter`, `skip`). Each window scored is logged as
    * "window", or as "bat-window" for BattyBirdNET. After a change of its
    * region, the windows scored before it have class 1 at 0.8. Every answer has 10 classes, the last at 0.3, and a window of
-   * digital silence has none. The model loaded last answers: `classes` and
-   * `embedding` are not used. */
+   * digital silence has none. A reading at the play position is of the model
+   * loaded last: `classes` and `embedding` are not used. */
   passes?: boolean;
 };
 
@@ -270,9 +272,16 @@ export function fakeWorker(options: WorkerOptions) {
       audio.set(h, at);
       at += h.length;
     }
-    // BattyBirdNET's window is 144,000 samples at 256 kHz.
     const bats = pass.method === "Bats";
-    const [win, modelRate, embedding] = bats ? [0.5625, 256_000, 1024] : [3, model.rate, model.embedding];
+    // The window in seconds, the model's sample rate and its embedding.
+    const [win, modelRate, embedding] = (
+      {
+        BirdNet: [3, 48_000, 1024],
+        Bats: [0.5625, 256_000, 1024],
+        Perch: [5, 32_000, 1536],
+        BirdNetV3: [3, 32_000, 1280],
+      } as Record<string, number[]>
+    )[pass.method!];
     const offsets = pass.offsets?.length ? pass.offsets.map((o) => o / modelRate) : [0];
     const secs = heardLen / rate;
     for (; ; next++) {
@@ -318,6 +327,7 @@ export function fakeWorker(options: WorkerOptions) {
   scope.onmessage = ({ data: { msg, samples } }) => {
     if (msg.cmd === "Load") {
       if (msg.key!.includes("birdnet-v2.4")) model = { rate: 48_000, embedding: 1024, classes: 6522 };
+      else if (msg.key!.startsWith("perch")) model = { rate: 32_000, embedding: 1536, classes: 14_795 };
       else model = { rate: 32_000, embedding: 1280, classes: 11_725 };
       const loaded = () => post({ type: "Loaded", key: msg.key, ms: 1 });
       if (options.loadMs) setTimeout(loaded, options.loadMs);
@@ -460,7 +470,7 @@ export async function storeModels(page: Page, options: WorkerOptions, files: Sto
     asked.push(route.request().url().split("/").pop()!);
     return route.fulfill({ body: "" });
   });
-  await page.addInitScript(() => localStorage.setItem("oversample_bird_boxes", "false"));
+  await page.addInitScript((on) => localStorage.setItem("oversample_bird_boxes", String(on)), !!options.findBoxes);
   await page.goto("/");
   // Only the size of a stored model is checked when it is read.
   await page.evaluate(async (files) => {
