@@ -207,12 +207,11 @@ impl ToKeep {
         let combined = (self.ids.first()).is_some_and(|id| maker_of(id) == Maker::BirdsAndBats);
         Some(match (combined, self.ids.len()) {
             (false, _) => "The analysis is not complete. Regenerate may find more.",
-            (true, 1) => "The analysis is not complete, so this set can't be regenerated.",
-            (true, _) if self.unfinished == self.ids.len() => {
-                "The analysis is not complete, so these sets can't be regenerated."
+            (true, n) if self.unfinished == n => {
+                "The analysis is not complete, so annotations kept now can't be regenerated."
             }
             (true, _) => {
-                "The analysis of some parts is not complete, so their sets can't be regenerated."
+                "The analysis of some parts is not complete, so annotations kept from them now can't be regenerated."
             }
         })
     }
@@ -782,11 +781,12 @@ mod tests {
             };
             to_keep.unfinished_note()
         };
+        // It is read before there is a set, so it is about the annotations.
         let one = note(&["birds-and-bats"], 1, 3).unwrap();
-        assert!(one.contains("this set can't be regenerated"));
+        assert!(one.contains("annotations kept now can't be regenerated"));
         let parts = ["birds-and-bats@0-10", "birds-and-bats@50-60"];
         assert!(note(&parts, 1, 3).unwrap().contains("some parts"));
-        assert!(note(&parts, 2, 3).unwrap().contains("these sets"));
+        assert_eq!(note(&parts, 2, 3).unwrap(), one);
         let single = note(&["birdnet-v3@0-10"], 1, 3).unwrap();
         assert!(single.ends_with("Regenerate may find more."));
         assert_eq!(note(&["birdnet-v3"], 0, 3), None);

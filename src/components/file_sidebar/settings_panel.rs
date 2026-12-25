@@ -900,8 +900,16 @@ fn render_tree_nodes(nodes: Vec<AnnotationNode>, state: AppState) -> impl IntoVi
                     } else {
                         let tags_pills = tags_display.clone();
                         let label_class = if label_is_default { "annotation-label default" } else { "annotation-label" };
+                        // Both can be cut off in a narrow sidebar.
+                        let tags: Vec<String> = (tags_pills.iter())
+                            .map(|t| oversample_core::annotation_tags::Tag::from_stored(t).display())
+                            .collect();
+                        let title = match tags.is_empty() {
+                            true => display.clone(),
+                            false => format!("{display}\n{}", tags.join(" ")),
+                        };
                         view! {
-                            <span class=label_class title=display.clone()>
+                            <span class=label_class title=title>
                                 {display.clone()}
                                 {if !tags_pills.is_empty() {
                                     view! {
