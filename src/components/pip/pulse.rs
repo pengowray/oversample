@@ -25,7 +25,7 @@ use crate::dsp::pulse_find::{
 };
 use crate::format_time::format_time_display;
 use crate::off::{self, Off};
-use crate::pip::focus::{view_scales, visible_range, Bands, Focus, Opened, SoundKey, Why};
+use crate::pip::focus::{view_scales, visible_range, Bands, Focus, Opened, SoundId, Why};
 use crate::pip::scale::{Scale, Steady};
 use crate::pip::Marked;
 use crate::region::pulses::{band_of, sample};
@@ -87,7 +87,7 @@ fn room_s(scale: Scale) -> f64 {
 
 /// The pulse shown, with the samples round it.
 pub(super) struct Shot {
-    key: SoundKey,
+    sound: SoundId,
     pub(super) pulse: Pulse,
     view_offset_s: f64,
     /// Where `samples` start, seconds.
@@ -144,7 +144,7 @@ fn line_on_pulse(s: &Shot, typical: &Typical, window_s: f64) -> Vec<(f64, f64)> 
         lo_hz: (f64::from(p.lo_hz) - 3000.0).max(0.0),
         hi_hz: f64::from(p.hi_hz) + 3000.0,
     };
-    let pic = picture(&s.samples, s.key.rate, frame, (96, 72), window_s);
+    let pic = picture(&s.samples, s.sound.rate(), frame, (96, 72), window_s);
     let m = measure(
         &pic,
         frame,
@@ -224,7 +224,7 @@ impl Shot {
     async fn read(state: AppState, focus: &Focus, pulse: Pulse, scale: Scale) -> Option<Self> {
         let sound = match focus.recording() {
             Some(sound) => sound,
-            None => Sound::live(state).filter(|s| s.key == focus.key)?,
+            None => Sound::live(state).filter(|s| s.id() == focus.sound())?,
         };
         let shot = Self::of(state, &sound, pulse, scale).await?;
         Some(Self {
@@ -245,7 +245,7 @@ impl Shot {
         let to = sound.sample(pulse.end_s + room);
         let read = sound.read(state, &[sound.key.view], from, to).await?;
         Some(Self {
-            key: sound.key,
+            sound: sound.id(),
             pulse,
             view_offset_s: 0.0,
             from_s: from as f64 / sound.rate(),
@@ -257,11 +257,11 @@ impl Shot {
     /// The same pulse with another scale. When its start is no longer in the
     /// live buffer, the picture has only the samples read before.
     async fn at_scale(&self, state: AppState, scale: Scale) -> Self {
-        let sound = match self.key.file {
-            Some(file) => Sound::of_file(state, file, |_| Some(self.key.view)),
+        let sound = match self.sound.file() {
+            Some(file) => Sound::of_file(state, file, |_| Some(self.sound.view())),
             None => Sound::live(state),
         };
-        let again = match sound.filter(|s| s.key == self.key) {
+        let again = match sound.filter(|s| s.id() == self.sound) {
             Some(sound) => Self::of(state, &sound, self.pulse, scale).await,
             None => None,
         };
@@ -272,7 +272,7 @@ impl Shot {
                 |a| (a.from_s, a.samples),
             );
         Self {
-            key: self.key,
+            sound: self.sound.clone(),
             pulse: self.pulse,
             view_offset_s: self.view_offset_s,
             from_s,
@@ -283,7 +283,7 @@ impl Shot {
 
     fn shows(&self, part: &Part) -> bool {
         let (start, end) = part.secs();
-        self.key == part.sound.key
+        self.sound == part.sound.id()
             && (self.pulse.start_s - start).abs() < SAME_S
             && (self.pulse.end_s - end).abs() < SAME_S
     }
@@ -305,7 +305,7 @@ impl Shot {
     /// `new` is whole in the picture.
     fn has(&self, new: &Pulse) -> bool {
         let left = self.scale.left_s(self.pulse.start_s, self.pulse.end_s);
-        let read_to = self.from_s + self.samples.len() as f64 / f64::from(self.key.rate);
+        let read_to = self.from_s + self.samples.len() as f64 / f64::from(self.sound.rate());
         new.start_s >= left && new.end_s <= (left + self.scale.span_s).min(read_to)
     }
 
@@ -362,7 +362,7 @@ pub(super) fn draw_shot(
     } else {
         0.0
     };
-    let top_hz = f64::from(s.key.rate) / 2.0;
+    let top_hz = top_hz(s.sound.rate());
     let mut sc = s.scale;
     if let Some((a, b)) = look.typical.as_ref().and_then(|t| t.form.khz_extent()) {
         sc = sc.and_hz((a * 1000.0, b * 1000.0), top_hz);
@@ -403,7 +403,7 @@ pub(super) fn draw_shot(
         (pulse_w * density).min(apart).round() as usize,
         (plot_h * density).round() as usize,
     );
-    let pic = picture(&s.samples, s.key.rate, picture_frame, dims, window_s);
+    let pic = picture(&s.samples, s.sound.rate(), picture_frame, dims, window_s);
     let m = measure(
         &pic,
         picture_frame,
@@ -545,7 +545,8 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                 return;
             };
             let old = shot.try_get_untracked().flatten();
-            if old.as_ref().is_some_and(|o| o.key != focus.key) {
+            let sound = focus.sound();
+            if old.as_ref().is_some_and(|o| o.sound != sound) {
                 shot.set(None);
                 searched.set(false);
             }
@@ -558,7 +559,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                     &focus,
                     Bands::now(state),
                     now_ms(),
-                    old.filter(|o| o.key == focus.key),
+                    old.filter(|o| o.sound == sound),
                 )
                 .await;
             search.replace(s);
@@ -791,10 +792,10 @@ pub(super) enum Found {
 
 /// The search's memory between steps.
 pub(super) struct Search {
-    columns: Option<(SoundKey, PulseColumns)>,
+    columns: Option<(SoundId, PulseColumns)>,
     /// The last search's moment and band, to skip searching again while
     /// paused.
-    last: Option<(SoundKey, f64, PulseBand)>,
+    last: Option<(SoundId, f64, PulseBand)>,
     searched_ms: f64,
     shown_ms: f64,
     scale: Option<Chosen>,
@@ -817,14 +818,14 @@ fn zoom_now(state: AppState) -> Option<f64> {
 /// The scale of a recording or a live session, chosen from its pulses in
 /// `band`.
 struct Chosen {
-    key: SoundKey,
+    sound: SoundId,
     band: PulseBand,
     steady: Steady,
 }
 
 /// The highest frequency there can be, Hz.
-fn top_hz(key: SoundKey) -> f64 {
-    f64::from(key.rate) / 2.0
+fn top_hz(rate: u32) -> f64 {
+    f64::from(rate) / 2.0
 }
 
 impl Default for Search {
@@ -861,7 +862,7 @@ impl Search {
         if now == self.zoom {
             return None;
         }
-        let chosen = self.scale.as_ref().filter(|c| c.key == shot.key)?;
+        let chosen = self.scale.as_ref().filter(|c| c.sound == shot.sound)?;
         let scale = self.zoomed(chosen.steady.scale());
         Some(shot.at_scale(state, scale).await)
     }
@@ -881,7 +882,7 @@ impl Search {
         if now - self.searched_ms < wait || (going && now - self.shown_ms < SHOW_MS) {
             return Found::NotYet;
         }
-        let rate = focus.key.rate;
+        let (sound, rate) = (focus.sound(), focus.key.rate);
         let band = untrack(|| band_of(state, bands, rate));
         if let Some((old, scale)) = old
             .as_ref()
@@ -902,7 +903,8 @@ impl Search {
                 return Found::NotYet;
             }
         }
-        if !going && self.last == Some((focus.key, focus.at_s, band)) {
+        let now_at = Some((sound.clone(), focus.at_s, band));
+        if !going && self.last == now_at {
             return Found::NotYet;
         }
         self.searched_ms = now;
@@ -920,8 +922,8 @@ impl Search {
             }
         };
         let (from, to) = (focus.sample(from), focus.sample(to));
-        if self.columns.as_ref().is_none_or(|(k, _)| *k != focus.key) {
-            self.columns = Some((focus.key, PulseColumns::new(rate)));
+        if self.columns.as_ref().is_none_or(|(s, _)| *s != sound) {
+            self.columns = Some((sound.clone(), PulseColumns::new(rate)));
         }
         let Some((_, columns)) = self.columns.as_mut() else {
             return Found::NotYet;
@@ -935,9 +937,9 @@ impl Search {
             };
             columns.add(start, &samples);
         }
-        self.last = Some((focus.key, focus.at_s, band));
+        self.last = now_at;
         let pulses = columns.find((band.lo_hz, band.hi_hz));
-        let scale = self.scale.as_ref().filter(|c| c.key == focus.key);
+        let scale = self.scale.as_ref().filter(|c| c.sound == sound);
         // Live, the sound after the pulse has to come first.
         let after = |p: &Pulse| {
             let right = scale
@@ -962,7 +964,7 @@ impl Search {
         pulse.start_s = pulse.start_s.max(pulse.end_s - LONGEST_S);
         let recording = focus.recording();
         let Some(scale) = self
-            .scale_for(state, focus.key, recording.as_ref(), band, &pulse, &pulses)
+            .scale_for(state, sound, recording.as_ref(), band, &pulse, &pulses)
             .await
         else {
             return Found::NotYet;
@@ -977,8 +979,8 @@ impl Search {
     /// The locked pulse `part`.
     async fn locked(&mut self, state: AppState, part: &Part) -> Option<Shot> {
         let (start_s, end_s) = part.secs();
-        let key = part.sound.key;
-        let (lo, hi) = part.band.unwrap_or((0.0, top_hz(key)));
+        let (sound, rate) = (part.sound.id(), part.sound.key.rate);
+        let (lo, hi) = part.band.unwrap_or((0.0, top_hz(rate)));
         let pulse = Pulse {
             start_s,
             end_s,
@@ -989,9 +991,9 @@ impl Search {
             peak_db: 0.0,
             unfinished: false,
         };
-        let band = untrack(|| band_of(state, Bands::now(state), key.rate));
+        let band = untrack(|| band_of(state, Bands::now(state), rate));
         let scale = self
-            .scale_for(state, key, Some(&part.sound), band, &pulse, &[pulse])
+            .scale_for(state, sound, Some(&part.sound), band, &pulse, &[pulse])
             .await?;
         Shot::of(state, &part.sound, pulse, scale).await
     }
@@ -1001,13 +1003,13 @@ impl Search {
     async fn scale_for(
         &mut self,
         state: AppState,
-        key: SoundKey,
+        sound: SoundId,
         recording: Option<&Sound>,
         band: PulseBand,
         pulse: &Pulse,
         near: &[Pulse],
     ) -> Option<Scale> {
-        if self.scale.as_ref().is_none_or(|c| c.key != key) {
+        if self.scale.as_ref().is_none_or(|c| c.sound != sound) {
             let mut seen = match recording {
                 Some(sound) => sample(state, sound, &band).await,
                 None => Vec::new(),
@@ -1015,8 +1017,12 @@ impl Search {
             if seen.len() < FEW {
                 seen.extend_from_slice(near);
             }
-            let steady = Steady::new(&seen, top_hz(key))?;
-            self.scale = Some(Chosen { key, band, steady });
+            let steady = Steady::new(&seen, top_hz(sound.rate()))?;
+            self.scale = Some(Chosen {
+                sound,
+                band,
+                steady,
+            });
         }
         let auto = self.scale.as_mut()?.steady.next(pulse);
         Some(self.zoomed(auto))
@@ -1035,14 +1041,15 @@ impl Search {
             self.band = Some((band, now));
         }
         let (_, since) = self.band?;
-        let chosen = self.scale.as_mut().filter(|c| c.key == focus.key)?;
+        let sound = focus.sound();
+        let chosen = self.scale.as_mut().filter(|c| c.sound == sound)?;
         // Not at each step of a drag that moves the band.
         if chosen.band == band || now - since < BAND_SETTLE_MS {
             return None;
         }
         chosen.band = band;
         let seen = sample(state, &focus.recording()?, &band).await;
-        let steady = Steady::new(&seen, top_hz(focus.key))?;
+        let steady = Steady::new(&seen, top_hz(sound.rate()))?;
         let new = steady.scale();
         let changed = new != chosen.steady.scale();
         chosen.steady = steady;

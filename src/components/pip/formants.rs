@@ -6,7 +6,7 @@
 use super::{every, Frame, PipFrame};
 use crate::dsp::voice::{analyze_voice, VoiceFrame};
 use crate::format_time::format_time_display;
-use crate::pip::focus::{visible_range, Focus, SoundKey, Why};
+use crate::pip::focus::{visible_range, Focus, SoundId, Why};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::voice::VoiceSettings;
@@ -121,7 +121,7 @@ impl Vowel {
 /// What has been measured of the sound, up to the moment last shown.
 #[derive(Default)]
 pub(super) struct Measured {
-    last: Option<(SoundKey, f64, VoiceSettings)>,
+    last: Option<(SoundId, f64, VoiceSettings)>,
     moment_s: f64,
     /// Times are the sound's own.
     frames: Vec<VoiceFrame>,
@@ -135,7 +135,7 @@ impl Measured {
         focus: &Focus,
         settings: VoiceSettings,
     ) -> Option<(Vowel, f64)> {
-        let rate = focus.key.rate;
+        let (sound, rate) = (focus.sound(), focus.key.rate);
         let after = if focus.why == Why::Live { 0.0 } else { AFTER_S };
         // Live, the newest frame with a whole window is this much back.
         let moment = if focus.why == Why::Live {
@@ -148,7 +148,8 @@ impl Measured {
         let goes_on = matches!(focus.why, Why::Playing | Why::Live)
             && self
                 .last
-                .is_some_and(|(key, _, c)| key == focus.key && c == settings)
+                .as_ref()
+                .is_some_and(|(s, _, c)| *s == sound && *c == settings)
             && (0.0..MOST_S).contains(&(moment - self.moment_s));
         let keep_to = if goes_on { self.moment_s } else { f64::MIN };
         self.frames.retain(|f| (from..keep_to).contains(&f.time_s));
@@ -174,7 +175,7 @@ impl Measured {
                 })
                 .filter(|f| f.time_s >= keep_to),
         );
-        self.last = Some((focus.key, focus.at_s, settings));
+        self.last = Some((sound, focus.at_s, settings));
         self.moment_s = moment;
         Some((vowel_at(&self.frames, moment), moment))
     }
@@ -194,16 +195,17 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                 return;
             };
             let settings = state.voice.settings().get_untracked();
-            let last = measured.borrow().last;
+            let sound = focus.sound();
+            let last = measured.borrow().last.clone();
             // With no pointer the moment last shown stays while it is in view.
             let kept = focus.why == Why::Rest
-                && last.is_some_and(|(key, _, c)| key == focus.key && c == settings)
+                && (last.as_ref()).is_some_and(|(s, _, c)| *s == sound && *c == settings)
                 && at
                     .try_get_untracked()
                     .flatten()
                     .zip(visible_range(state))
                     .is_some_and(|(t, (a, b))| (a..=b).contains(&t));
-            if kept || last == Some((focus.key, focus.at_s, settings)) {
+            if kept || last == Some((sound, focus.at_s, settings)) {
                 return;
             }
             // Out of the cell while awaiting: a step never runs beside

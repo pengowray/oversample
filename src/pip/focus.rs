@@ -22,8 +22,9 @@ pub enum Why {
     Rest,
 }
 
-/// Which sound is read. Two focuses with the same key read the same samples
-/// for the same times.
+/// Which file or live session is read, and how. A recording's file has the same
+/// key and another sound once it is saved: to tell whether something is still of
+/// the sound that is open, compare [`SoundId`]s.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundKey {
     /// `None`: the live buffer.
@@ -70,8 +71,10 @@ pub struct Focus {
     source: Option<Arc<dyn AudioSource>>,
 }
 
-/// Which sound a [`Focus`] reads. A recording's file has the same key and
-/// another sound once it is saved. Does not keep the sound in memory.
+/// Which sound a [`Focus`] reads. What a picture-in-picture box remembers of a
+/// sound has this with it, so that the box starts again with another sound. Two
+/// focuses with the same id read the same samples for the same times. Does not
+/// keep the sound in memory.
 #[derive(Clone)]
 pub struct SoundId {
     key: SoundKey,
@@ -113,6 +116,14 @@ impl SoundId {
     /// The file, or `None` for sound from the microphone.
     pub fn file(&self) -> Option<u64> {
         self.key.file
+    }
+
+    pub fn rate(&self) -> u32 {
+        self.key.rate
+    }
+
+    pub fn view(&self) -> ChannelView {
+        self.key.view
     }
 
     /// The sound is still the one of its file or live session: a recording's

@@ -531,7 +531,7 @@ fn live_behind(block_s: f64, rate: u32) -> f64 {
 /// `before`.
 fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<Moment> {
     let focus = Focus::now(state)?;
-    let before = before.filter(|b| b.focus.key == focus.key);
+    let before = before.filter(|b| b.focus.sound() == focus.sound());
     let rate = f64::from(focus.key.rate);
     // At most 1 s: more is a page that was in the background.
     let block_s = before.map_or(0.0, |b| {

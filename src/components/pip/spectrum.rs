@@ -6,7 +6,7 @@
 use super::{every, Frame, PipFrame};
 use crate::dsp::moment_spectrum::{self, MomentSpectrum};
 use crate::format_time::format_time_display;
-use crate::pip::focus::{visible_range, Bands, Focus, SoundKey, Why};
+use crate::pip::focus::{visible_range, Bands, Focus, SoundId, Why};
 use crate::state::AppState;
 use leptos::prelude::*;
 use std::cell::RefCell;
@@ -31,7 +31,7 @@ const POINTS: usize = 400;
 /// What the box remembers between pictures.
 #[derive(Default)]
 pub(super) struct Shown {
-    key: Option<SoundKey>,
+    sound: Option<SoundId>,
     /// The time of the last picture, in the sound and in the main view.
     at_s: f64,
     view_at_s: f64,
@@ -97,7 +97,8 @@ fn db_range(before: Option<(f64, f64)>, low: f64, high: f64) -> (f64, f64) {
 impl Shown {
     /// The time of the last picture, or nothing before the first.
     pub(super) fn when(&self) -> String {
-        self.key
+        self.sound
+            .as_ref()
             .map_or(String::new(), |_| format_time_display(self.view_at_s, 2))
     }
 
@@ -110,7 +111,8 @@ impl Shown {
     ) -> Option<MomentSpectrum> {
         let going = matches!(focus.why, Why::Playing | Why::Live);
         let rate = focus.key.rate;
-        let same_sound = self.key == Some(focus.key);
+        let sound = focus.sound();
+        let same_sound = self.sound.as_ref() == Some(&sound);
         let khz = bands.axis_khz(rate);
         // With no pointer the moment last shown stays while it is in view.
         let kept = same_sound
@@ -139,7 +141,7 @@ impl Shown {
             .read(state, start, end.saturating_sub(start) as usize)
             .await?;
         let new = moment_spectrum::of(&samples, rate, (NOW_S * f64::from(rate)) as usize)?;
-        self.key = Some(focus.key);
+        self.sound = Some(sound);
         self.at_s = at_s;
         self.view_at_s = at_s + focus.view_offset_s;
         self.khz = khz;
