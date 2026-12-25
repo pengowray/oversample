@@ -87,7 +87,7 @@
       f: (u, s, D) => 0.35 * D.tone(u) + 0.12 * D.grain(u) },
   ];
 
-  const [RAIN, CALLS] = ["rain", "calls"].map((id) => REGIONS.findIndex((r) => r.id === id));
+  const [RAIN, CALLS, INSECTS, MOTORS, CLICKS] = ["rain", "calls", "insects", "motors", "clicks"].map((id) => REGIONS.findIndex((r) => r.id === id));
 
   // Colour mixing in OKLab, so mixes stay as bright as their parts.
   const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -137,11 +137,15 @@
       rain: { much: smooth(clamp((w[RAIN] - 0.05) / 0.5)), spread: 0.55 + 0.25 * traits[RAIN][0], rgb: toRgb(turned(REGIONS[RAIN].lab, traits[RAIN][0])) },
       marks: standouts(v), light: toRgb([lerp(lab[0], 1, 0.6), 0.55 * lab[1], 0.55 * lab[2]]),
       // The strands come apart while the reading moves.
-      f: (u, s, D) => { let y = 0.16 * D.stir * (s - middle); for (const [f, x, z] of on) y += x * f(u, s, D, z); return y; } };
+      f: (u, s, D) => { let y = 0.16 * D.stir * (s - middle); for (const [f, x, z] of on) y += x * f(u, s, D, z); return y; },
+      // For the sound's own lines (`heardPaths`): the slow bends of the other regions, and
+      // how much of the three whose shape is the pulses of the sound.
+      bend: (u, D) => { let y = 0; REGIONS.forEach((r, i) => { if (w[i] > 0.03 && i !== INSECTS && i !== MOTORS && i !== CLICKS) y += w[i] * r.f(u, 0, D, traits[i]); }); return y; },
+      teeth: w[INSECTS], cogs: w[MOTORS], spikes: w[CLICKS] };
   }
 
   // Not read yet, or no sound: a plain grey line.
-  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, apart: 0, rain: { much: 0 }, marks: [], light: [139, 144, 158], f: () => 0 };
+  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, apart: 0, rain: { much: 0 }, marks: [], light: [139, 144, 158], f: () => 0, bend: () => 0, teeth: 0, cogs: 0, spikes: 0 };
 
   // Between the plain line of no sound and a style: `much` 1 is the style.
   const fading = (st, much) => ({
@@ -153,6 +157,8 @@
     rain: { ...st.rain, much: st.rain.much * much },
     marks: st.marks.map(([i, x]) => [i, x * much]),
     f: (u, s, D) => much * st.f(u, s, D),
+    bend: (u, D) => much * st.bend(u, D),
+    teeth: st.teeth * much, cogs: st.cogs * much, spikes: st.spikes * much,
   });
   const heard = (v) => v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7] + v[8] + v[9] > 0;
 
