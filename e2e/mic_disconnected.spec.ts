@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { stubApp } from "./native_app";
+import { stubApp, systemDefault } from "./native_app";
 
 /**
  * The mic of the desktop app is disconnected while it is open
@@ -35,7 +35,7 @@ async function records(page: Page, mode: "To file" | "To memory") {
   await page.getByRole("button", { name: mode, exact: true }).click();
   await page.keyboard.press("Escape");
   await page.keyboard.press("r");
-  await page.getByText("System default", { exact: true }).click();
+  await systemDefault(page).click();
   await page.locator('button:text-is("Record")').click();
   await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
   await page.waitForTimeout(500);
@@ -46,6 +46,7 @@ const disconnects = (page: Page) =>
 
 /** The next Listen asks which mic to use, and does not take another by itself. */
 async function asksForAMic(page: Page) {
+  await expect(page.locator(".mic-select-btn")).toContainText("No mic selected");
   await page.keyboard.press("l");
   await expect(page.locator(".mic-chooser-device").first()).toBeVisible();
   expect((await snap(page)).listening).toBe(false);
@@ -71,7 +72,7 @@ for (const mode of ["To file", "To memory"] as const) {
 test("listening ends when the mic is disconnected", async ({ page }) => {
   await opensApp(page);
   await page.keyboard.press("l");
-  await page.getByText("System default", { exact: true }).click();
+  await systemDefault(page).click();
   await expect.poll(async () => (await snap(page)).listening, { timeout: 15_000 }).toBe(true);
   await page.waitForTimeout(500);
   await disconnects(page);
