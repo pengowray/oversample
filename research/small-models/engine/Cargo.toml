@@ -9,8 +9,22 @@ description = "Throwaway test: do the small music and speech models run in tract
 # Not part of the Oversample workspace.
 [workspace]
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[[bin]]
+name = "small-models-engine"
+path = "src/main.rs"
+
 [dependencies]
 tract-onnx = "0.23"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+wasm-bindgen = "0.2"
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = false
 
 [profile.release]
 opt-level = 3

@@ -12,9 +12,15 @@ more to draw for music and speech than BirdNET+ V3.0 does. Nothing here is in th
 | charsiu, small Mandarin aligner: speech sounds | 40 MB | MIT | Not needed. Whisper's first layer is better and much smaller. |
 
 The first four run in tract, the app's engine, and give the same answers as onnxruntime
-(`engine/`; the cut-down Whisper differs by about 1% at most). Time on one thread, native, on a busy
-computer: notes 79 ms for 2 s of sound, speech 31 ms for 2 s, beats 670 ms for 10 s, mn04
-66 ms for 3 s. The browser has not been tested and will be slower.
+(`engine/`; the cut-down Whisper differs by about 1% at most). Middle of 12 runs on one thread,
+on a busy computer, built for wasm32 as in the app and run by node:
+
+| Model | Load | Run | Faster than real time |
+|---|---|---|---|
+| notes | 0.2 s | 94 ms for 2 s of sound | 21 times |
+| speech | 0.1 s | 49 ms for 2 s | 40 times |
+| beats | 0.7 s | 1.2 s for 10 s | 9 times |
+| mn04 | 0.3 s | 69 ms for 3 s | 43 times |
 
 ## Notes: Basic Pitch
 
