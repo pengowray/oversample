@@ -135,6 +135,7 @@ which is in git. The venv takes PyTorch from `batchi-noisier2noise/venv`.
 | `speech.py run`, `probe > speech.txt`, `real > speech-real.txt`, `draw` | layers of the speech models |
 | `beats.py others`, `beats.py score` (`beats.txt`), `beats.py aubio > beats-aubio.txt` | beats |
 | `instruments.py run`, `score > instruments.txt` | mn04 and BirdNET |
+| `animals_page.py OUT.html` | a page with animal clips beside the instrument each was matched to |
 | `cut.py SECONDS` | the cut-down Whisper |
 | `export.py`, then `engine/` | the models in tract |
 | `prototype.py OUT.mp4 FILE@START@SECONDS` | the drawing |
