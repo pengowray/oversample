@@ -164,7 +164,9 @@ pub enum TimesIn {
     LiveView { origin: f64 },
     /// In the file's seconds: they were moved when a new live session took
     /// the live view, and times stored since are in the file's seconds too.
-    File,
+    /// `cut`: seconds that the file turned out to lack at its start
+    /// ([`StoppedTimes::starts_later`]).
+    File { cut: f64 },
 }
 
 impl TimesIn {
@@ -178,7 +180,7 @@ impl TimesIn {
                 origin,
                 duration: f64::INFINITY,
             }),
-            TimesIn::File => None,
+            TimesIn::File { .. } => None,
         }
     }
 
@@ -187,8 +189,8 @@ impl TimesIn {
     pub fn at_saved_sound(self, duration: f64) -> TimeShift {
         match self {
             TimesIn::LiveView { origin } => TimeShift { origin, duration },
-            TimesIn::File => TimeShift {
-                origin: 0.0,
+            TimesIn::File { cut } => TimeShift {
+                origin: cut,
                 duration,
             },
         }
@@ -229,6 +231,8 @@ thread_local! {
 /// sound (the save failed), the times are left as they are.
 pub struct StoppedTimes {
     id: u32,
+    /// Where the recording's first sample is in the live view's seconds.
+    pub origin: f64,
 }
 
 impl StoppedTimes {
@@ -254,7 +258,20 @@ impl StoppedTimes {
                 earlier,
             })
         });
-        Self { id }
+        Self { id, origin }
+    }
+
+    /// The entry will get a sound that lacks the first `secs` seconds of the
+    /// recording.
+    pub fn starts_later(&self, secs: f64) {
+        PENDING.with_borrow_mut(|pending| {
+            if let Some(p) = pending.iter_mut().find(|p| p.id == self.id) {
+                match &mut p.times {
+                    TimesIn::LiveView { origin } => *origin += secs,
+                    TimesIn::File { cut } => *cut += secs,
+                }
+            }
+        });
     }
 
     /// The entry has the saved sound, `duration` seconds long: its times are
@@ -288,7 +305,7 @@ pub fn recording_start(file_id: u64) -> Option<f64> {
             .filter(|p| p.entry == file_id)
             .find_map(|p| match p.times {
                 TimesIn::LiveView { origin } => Some(origin),
-                TimesIn::File => None,
+                TimesIn::File { .. } => None,
             })
     })
 }
@@ -309,7 +326,7 @@ pub fn session_begins(state: AppState, gen: u32, entry: Option<u64>) {
             .filter(|p| p.gen != gen)
             .filter_map(|p| {
                 let shift = p.times.at_new_session()?;
-                p.times = TimesIn::File;
+                p.times = TimesIn::File { cut: 0.0 };
                 Some((p.entry, shift, p.earlier.clone()))
             })
             .collect()
@@ -669,11 +686,27 @@ mod tests {
         live.at_new_session()
             .unwrap()
             .annotation_set(&mut twice, &keep);
-        TimesIn::File
+        TimesIn::File { cut: 0.0 }
             .at_saved_sound(40.0)
             .annotation_set(&mut twice, &keep);
         assert_eq!(times(&once.annotations[0].kind), (35.0, 40.0));
         assert_eq!(times(&twice.annotations[0].kind), (35.0, 40.0));
+    }
+
+    /// The file lacks the recording's first 2 s, before or after a new session
+    /// has taken the live view.
+    #[test]
+    fn times_move_by_what_the_file_lacks_at_its_start() {
+        for new_session in [false, true] {
+            let stopped = StoppedTimes::new(1, 1, 50.0);
+            if new_session {
+                PENDING.with_borrow_mut(|p| p[0].times = TimesIn::File { cut: 0.0 });
+            }
+            stopped.starts_later(2.0);
+            let times = PENDING.with_borrow(|p| p[0].times);
+            let origin = if new_session { 2.0 } else { 52.0 };
+            assert_eq!(times.at_saved_sound(38.0).origin, origin);
+        }
     }
 
     /// The times stored in the live view, moved when a new session takes it
@@ -682,8 +715,8 @@ mod tests {
     fn two_steps_give_the_times_of_one() {
         let live = TimesIn::LiveView { origin: 50.0 };
         let first = live.at_new_session().unwrap();
-        assert_eq!(TimesIn::File.at_new_session(), None);
-        let last = TimesIn::File.at_saved_sound(40.0);
+        assert_eq!(TimesIn::File { cut: 0.0 }.at_new_session(), None);
+        let last = TimesIn::File { cut: 0.0 }.at_saved_sound(40.0);
         assert_eq!(live.at_saved_sound(40.0), SHIFT);
         let kinds = [
             region(83.0, 83.5),
@@ -736,7 +769,7 @@ mod tests {
     #[test]
     fn times_stored_after_the_first_step_are_only_cut_at_the_end() {
         // Made on the entry's own sound, in the file's seconds.
-        let last = TimesIn::File.at_saved_sound(40.0);
+        let last = TimesIn::File { cut: 0.0 }.at_saved_sound(40.0);
         let mut inside = region(3.0, 4.0);
         assert!(last.annotation_kind(&mut inside));
         assert_eq!(times(&inside), (3.0, 4.0));

@@ -31,6 +31,7 @@ use crate::project::BatProject;
 use serde::Serialize;
 
 pub mod merge;
+pub mod upload;
 
 /// What the app does with one file key after comparing the two copies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -189,7 +189,8 @@ pub fn download_recording_wav(audio: &AudioData, filename: &str, markers: &[WavM
 }
 
 /// A recording kept in memory as a WAV file, with its GUANO metadata and cue
-/// markers, at its own bit depth. A 2-channel file keeps left and right
+/// markers, at its own bit depth and the rate it was recorded at (not the one of
+/// a time expansion correction). A 2-channel file keeps left and right
 /// separate. Any other channel count is written as a mono mix.
 pub fn recording_wav_bytes(audio: &AudioData, markers: &[WavMarker]) -> Vec<u8> {
     use crate::audio::source::ChannelView;
@@ -207,7 +208,7 @@ pub fn recording_wav_bytes(audio: &AudioData, markers: &[WavMarker]) -> Vec<u8> 
     encode_wav_complete(
         &samples,
         channels,
-        audio.sample_rate,
+        audio.stored_rate(),
         // A lossy file has no PCM depth; it is saved as 16-bit.
         audio.metadata.pcm_bits().unwrap_or(16),
         audio.metadata.is_float,
@@ -302,5 +303,14 @@ mod tests {
             let (audio, hashed) = recording(left.to_vec(), None, bits, is_float, &[]);
             assert_eq!(recording_wav_bytes(&audio, &[]), hashed, "mono {bits}");
         }
+    }
+
+    #[test]
+    fn a_time_expansion_correction_does_not_change_the_saved_wav() {
+        use crate::types::TimeExpansionOrigin;
+        let (mut audio, hashed) = recording(vec![0.5, -0.25, 0.0], None, 16, false, &[]);
+        assert!(audio.set_time_expansion(Some(10.0), TimeExpansionOrigin::User));
+        assert_eq!(audio.sample_rate, 480_000);
+        assert_eq!(recording_wav_bytes(&audio, &[]), hashed);
     }
 }

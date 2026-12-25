@@ -2043,6 +2043,10 @@ fn MainArea() -> impl IntoView {
                                     let idx = state.library.current_index().get()?;
                                     let file = files.get(idx)?;
                                     if file.status != FileStatus::Unsaved { return None; }
+                                    // The heading shows its upload to Google Drive.
+                                    if crate::components::recording_uploads::heading_upload(state).is_some() {
+                                        return None;
+                                    }
                                     let file_id = file.id;
                                     Some(view! {
                                         <div

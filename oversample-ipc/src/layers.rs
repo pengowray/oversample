@@ -239,7 +239,7 @@ impl Layers {
     /// column's start, because the columns of two windows do not line up: by its
     /// middle, the columns over the boundary between one window's steps and
     /// another's were in neither. Now a few are in both, up to 30 ms apart
-    /// (`strokesIn` in js/line-drawing.js leaves one out).
+    /// (`strokesIn` in js/line-moment.js leaves one out).
     pub fn step(&self, step: usize) -> Layers {
         let start = step as f32 / crate::moments::PER_SECOND as f32;
         let half = 1.5 / STROKE_GRID.1[2] as f32;

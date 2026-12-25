@@ -207,6 +207,7 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                 }
                                 {inline_row("Bit depth".into(), bit_depth_text(meta), None)}
                                 {inline_row(size_label, size_str, None)}
+                                {crate::components::recording_uploads::info_row(state, f)}
                                 {structure_warnings}
                             </div>
                             {date_section(f, view_mode)}
