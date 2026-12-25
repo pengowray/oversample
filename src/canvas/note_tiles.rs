@@ -10,6 +10,9 @@
 //! columns as sound comes in. While listening, the buffer has only the last
 //! seconds, so a column that was not made in time is missing for good. The
 //! view then has the columns of another level there, if there are any.
+//!
+//! When a recording has stopped and its entry gets the saved sound, the live
+//! tiles are drawn until those of the saved sound are made ([`Held`]).
 
 use crate::audio::mic_backend::{live_ring_base, with_live_samples};
 use crate::audio::source::ChannelView;
@@ -201,6 +204,14 @@ pub struct Look {
     pub adapt: f32,
 }
 
+/// The live tiles of a recording that has stopped. They are drawn where the
+/// view lacks tiles of the saved sound, until it has them all.
+struct Held {
+    tiles: Box<Tiles>,
+    /// Baseline columns from the first live sound to the recording's start.
+    origin: f64,
+}
+
 #[derive(Default)]
 struct Tiles {
     recording: Option<Recording>,
@@ -219,6 +230,7 @@ struct Tiles {
     /// The tiles that the view needs, the most urgent first.
     wanted: Vec<Key>,
     working: bool,
+    held: Option<Held>,
     /// Counts up. What was used last has the highest.
     clock: u64,
 }
@@ -229,17 +241,79 @@ thread_local! {
 
 /// Throws all tiles away.
 pub fn clear() {
-    TILES.with(|t| t.borrow_mut().clear());
+    TILES.with(|t| {
+        t.borrow_mut().take_out();
+    });
+}
+
+/// The entry `file_id` has the saved sound of the recording that was made in
+/// the live session `session`. The recording's first sample is at `origin`
+/// seconds of the live sound.
+pub fn entry_has_sound(file_id: u64, session: u32, origin: f64) {
+    TILES.with(|t| t.borrow_mut().hold(file_id, session, origin));
 }
 
 impl Tiles {
-    fn clear(&mut self) {
+    /// Starts again without tiles. Returns those there were.
+    fn take_out(&mut self) -> Self {
         let old = std::mem::take(self);
         self.generation = old.generation.wrapping_add(1);
         self.working = old.working;
+        old
+    }
+
+    /// Throws the tiles away, but not those of [`Held`].
+    fn clear(&mut self) {
+        self.held = self.take_out().held;
+    }
+
+    fn hold(&mut self, file_id: u64, session: u32, origin: f64) {
+        let Some(live) = self.recording.as_ref() else {
+            return;
+        };
+        if live.file_id != file_id || live.sound != (Sound::Live { session }) {
+            return;
+        }
+        let origin = origin * f64::from(live.sample_rate) / BASELINE_HOP as f64;
+        let tiles = Box::new(self.take_out());
+        self.held = Some(Held { tiles, origin });
+    }
+
+    /// Draws the live tiles of the recording in the parts `missing` of the
+    /// view.
+    fn draw_held(
+        &mut self,
+        ctx: &CanvasRenderingContext2d,
+        vg: &ViewportGeometry,
+        missing: &[(f64, f64)],
+        look: &Look,
+    ) {
+        let Some(Held { tiles, origin }) = self.held.as_mut() else {
+            return;
+        };
+        let live = |col: f64| col + *origin;
+        let vg = ViewportGeometry {
+            vis_start: live(vg.vis_start),
+            vis_end: live(vg.vis_end),
+            data_start: live(vg.data_start),
+            data_end: live(vg.data_end),
+            ..*vg
+        };
+        let mut missing: Vec<(f64, f64)> = missing
+            .iter()
+            .map(|&(from, to)| (live(from).max(0.0), live(to)))
+            .filter(|(from, to)| from < to)
+            .collect();
+        for lod in levels_from(vg.ideal_lod) {
+            missing = tiles.draw_level(ctx, &vg, lod, &missing, look);
+        }
     }
 
     fn use_recording(&mut self, recording: Recording, heard: Range<usize>, first_octave: usize) {
+        self.held.take_if(|held| {
+            let of = held.tiles.recording.as_ref().map(|r| r.file_id);
+            of != Some(recording.file_id) || matches!(recording.sound, Sound::Live { .. })
+        });
         let same_sound = self.recording.as_ref().is_some_and(|r| {
             let tuned = Recording {
                 cents: r.cents,
@@ -470,11 +544,11 @@ impl Tiles {
                 .map_or(0, |(t, _)| t.version)
         });
         let notes = &look.notes;
-        let loudest = self
-            .loudest
-            .iter()
-            .skip(notes.first_octave)
-            .take(notes.octaves)
+        // As bright as the live tiles beside it, if there are any.
+        let held = self.held.as_ref().map(|h| &h.tiles.loudest);
+        let loudest = std::iter::once(&self.loudest)
+            .chain(held)
+            .flat_map(|l| l.iter().skip(notes.first_octave).take(notes.octaves))
             .copied()
             .fold(SILENT_DB, f32::max);
         let of = PictureOf {
@@ -613,6 +687,13 @@ impl Tiles {
     }
 }
 
+/// The levels to draw in a view for which `ideal` is best, the best first.
+fn levels_from(ideal: u8) -> impl Iterator<Item = u8> {
+    std::iter::once(ideal)
+        .chain((0..ideal).rev())
+        .chain(ideal + 1..=FINEST)
+}
+
 fn hop_of(lod: u8) -> usize {
     LOD_CONFIGS[lod as usize].hop_size
 }
@@ -652,6 +733,11 @@ pub fn draw(
     ctx.fill_rect(0.0, 0.0, cw, ch);
     let (sound, heard) = sound_of(state, file);
     let live = matches!(sound, Sound::Live { .. });
+    // Before a file has been looked at, the tuning of its rows is not known.
+    let measurable = match &sound {
+        Sound::File { key, .. } => note_fit::was_looked_at(key),
+        Sound::Live { .. } => true,
+    };
     let first_octave = match sound {
         Sound::File { .. } => 0,
         Sound::Live { session } => {
@@ -692,9 +778,13 @@ pub fn draw(
         vg.ratio = lod_ratio(ideal);
         (vg.first_tile, vg.last_tile) = tiles_over(ideal, vg.data_start, vg.data_end);
 
-        t.wanted = wanted(&vg, |lod| {
-            display_column_count(t.heard.end, hop_of(lod)).div_ceil(TILE_COLS)
-        });
+        t.wanted = if measurable {
+            wanted(&vg, |lod| {
+                display_column_count(t.heard.end, hop_of(lod)).div_ceil(TILE_COLS)
+            })
+        } else {
+            Vec::new()
+        };
         if live {
             for lod in [ideal, ideal.min(LOD_BASELINE)] {
                 let (lod, last) = newest(lod);
@@ -706,14 +796,18 @@ pub fn draw(
             }
         }
         let mut missing = vec![(vg.data_start, vg.data_end)];
-        let others = (0..ideal).rev().chain(ideal + 1..=FINEST);
-        for lod in std::iter::once(ideal).chain(others) {
+        for lod in levels_from(ideal) {
             missing = t.draw_level(ctx, &vg, lod, &missing, look);
             if missing.is_empty() {
                 break;
             }
         }
         let ready = (vg.first_tile..=vg.last_tile).all(|tile| t.lacks((ideal, tile)).is_none());
+        if ready {
+            t.held = None;
+        } else {
+            t.draw_held(ctx, &vg, &missing, look);
+        }
         let start_work = t.next().is_some() && !t.working;
         t.working |= start_work;
         (ready, start_work)
@@ -923,6 +1017,33 @@ mod tests {
         t.use_recording(live(20.0), 0..0, 1);
         assert_eq!(t.lacks(KEY), None);
         assert_eq!(t.parts(KEY).len(), 1);
+    }
+
+    #[test]
+    fn live_tiles_are_held_for_their_own_recording_only() {
+        let held = |file_id, session, next: Recording| {
+            let mut t = Tiles::default();
+            t.use_recording(live(0.0), 0..480_000, 1);
+            let levels = vec![-20.0; ROWS_PER_OCTAVE * TILE_COLS];
+            t.put((LOD_BASELINE, 0), 0..TILE_COLS, levels);
+            t.hold(file_id, session, 2.0);
+            t.use_recording(next, 0..480_000, 0);
+            t.held.map(|h| (h.tiles.tiles.len(), h.origin))
+        };
+        let file = |file_id| Recording {
+            file_id,
+            sound: Sound::File {
+                key: FileKey::of_nothing(),
+                channels: ChannelView::MonoMix,
+            },
+            ..live(0.0)
+        };
+        assert_eq!(held(1, 1, file(1)), Some((1, 187.5)));
+        // Another entry or session, another file open, or live sound again.
+        assert_eq!(held(2, 1, file(2)), None);
+        assert_eq!(held(1, 2, file(1)), None);
+        assert_eq!(held(1, 1, file(2)), None);
+        assert_eq!(held(1, 1, live(0.0)), None);
     }
 
     #[test]

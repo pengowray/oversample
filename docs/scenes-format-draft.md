@@ -406,7 +406,7 @@ views, XForm and the band-pass.
 | `smear` | `plain`, `rose`, `smooth` | only with `fft: dual` |
 | `wave` | `{mode, overlay_lr, same_gain, gain_db, below}` | the waveform, in the Wave view and below the spectrogram. `mode` is `simple`, `band`, `triple` or `stacked`. |
 | `wave.below` | `{enabled, height_pct}` | the waveform below the spectrogram; height 10 to 75 % of the view's height. Spectrogram, Flow and Resonators views. |
-| `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space, line_drawing, typical_call, line_drawing_style, line_drawing_hidden}` | the small boxes over the main view (5.1.1). The first five are `true` or `false`. |
+| `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space, line_drawing, typical_call, line_drawing_style, line_drawing_hidden, line_drawing_added}` | the small boxes over the main view (5.1.1). The first five are `true` or `false`. |
 | `annotations` | `all`, `none`, or a tag pick (5.4) | which annotations are drawn |
 | `overlays` | `{<overlay id>: true or false}` | ids: `cue_points`, `detections`, `low_gain`, `voice`, `notch_bands`, `loudest_line`, `bat_book`. Overlays not named keep the value from the level before (rule 1). |
 | `detections`, `voice`, `bat_book` | each a block of settings | the settings of the overlay with the same id, such as `bat_book: {species: [...], call_form: ...}` |
@@ -446,12 +446,13 @@ Example: the spectrogram with the waveform below it and two boxes over it.
   box draws.
 - `line_drawing_hidden` is a list of the parts that the box's Show menu has
   turned off, in all styles: `rising`, `falling`, `level`, `clicks`,
-  `older_lines`, `shapes`, `textures`, `tone_or_noise`, `note_lines`,
-  `particles`, `rain_dots`, `split_rings`, `slow_beats`. The default is
-  `[tone_or_noise]`: the key is in scenes since v0.5.603, and this part is newer,
-  so a scene without the key looks as it did when it was saved. A scene with every
-  part has an empty list. `double_image` is the word of v0.5.603 for
-  `split_rings`.
+  `older_lines`, `shapes`, `textures`, `note_lines`, `particles`, `rain_dots`,
+  `call_gaps`, `slow_beats`. The default is an empty list. `double_image` and
+  `split_rings` are older words for `call_gaps`, used up to v0.5.605, when
+  separate calls were drawn as two rings.
+- `line_drawing_added` is a list of the parts that came after v0.5.605 and are
+  turned on: `tone_or_noise`, `frequency_colours`. The default is an empty list,
+  so an older scene opens without them, as it looked when it was saved.
 - The Latent space box needs BirdNET, and the Line drawing box needs BirdNET+
   V3.0 (section 7).
 

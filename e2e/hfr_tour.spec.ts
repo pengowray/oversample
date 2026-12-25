@@ -5,18 +5,27 @@ import { closeSettings, openSettings, settingsWindow } from "./settings";
  * The "Playing 1:1" card and the HFR tutorial (src/components/hfr_tour.rs).
  *
  * Uses a generated 192 kHz WAV with 40 kHz tone bursts, so the card's
- * ultrasonic-recording rule applies, and a 48 kHz one where it must not.
+ * ultrasonic-recording rule applies, and two where it must not: a 48 kHz one,
+ * and a 192 kHz one with audible sound only, as a phone makes that records its
+ * 48 kHz microphone at a higher rate.
  */
 
-/** Mono 16-bit WAV: `seconds` of 5 ms bursts at `toneHz`, every 100 ms. */
-function wav(rate: number, seconds: number, toneHz: number): Buffer {
+/** 5 ms bursts at `toneHz`, every 100 ms. */
+const bursts = (toneHz: number) => (t: number) =>
+  t % 0.1 < 0.005 ? Math.sin(2 * Math.PI * toneHz * t) * 0.5 : 0;
+
+/** Quiet steady tones up to 23 kHz, with a peak near -40 dBFS. */
+const audibleOnly = (t: number) =>
+  [300, 1_700, 6_100, 12_300, 18_700, 23_000]
+    .map((hz) => Math.sin(2 * Math.PI * hz * t) * 0.0017)
+    .reduce((a, b) => a + b);
+
+/** Mono 16-bit WAV: `seconds` of `sample(t)` (-1 to 1). */
+function wav(rate: number, seconds: number, sample: (t: number) => number): Buffer {
   const n = Math.round(rate * seconds);
   const data = Buffer.alloc(n * 2);
   for (let i = 0; i < n; i++) {
-    const t = i / rate;
-    const inBurst = t % 0.1 < 0.005;
-    const v = inBurst ? Math.sin(2 * Math.PI * toneHz * t) * 0.5 : 0;
-    data.writeInt16LE(Math.round(v * 32767), i * 2);
+    data.writeInt16LE(Math.round(sample(i / rate) * 32767), i * 2);
   }
   const h = Buffer.alloc(44);
   h.write("RIFF", 0);
@@ -35,7 +44,12 @@ function wav(rate: number, seconds: number, toneHz: number): Buffer {
   return Buffer.concat([h, data]);
 }
 
-async function openWav(page: Page, rate: number, clearSetting = true) {
+async function openWav(
+  page: Page,
+  rate: number,
+  clearSetting = true,
+  buffer = wav(rate, 2, bursts(rate > 48_000 ? 40_000 : 4_000)),
+) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   if (clearSetting) {
@@ -44,7 +58,7 @@ async function openWav(page: Page, rate: number, clearSetting = true) {
   await page.locator('input[type="file"]').first().setInputFiles({
     name: `tone-${rate}.wav`,
     mimeType: "audio/wav",
-    buffer: wav(rate, 2, rate > 48_000 ? 40_000 : 4_000),
+    buffer,
   });
   await expect(page.locator(".band-gutter").first()).toBeVisible({ timeout: 30_000 });
 }
@@ -181,10 +195,46 @@ test.describe("HFR card and tutorial", () => {
     await expect(card).toHaveCount(0);
   });
 
+  test("no card while listening to a 192 kHz mic with nothing above 24 kHz", async ({ page }) => {
+    // The synthetic mic replays the open recording. It loops after 8 s, a
+    // whole number of cycles of each tone, so without a click.
+    await openWav(page, 192_000, true, wav(192_000, 8, audibleOnly));
+    const start = (signal: string) =>
+      page.evaluate(
+        (s) => (window as unknown as { __synthStart: (s: string) => void }).__synthStart(s),
+        signal,
+      );
+    await start("replay");
+    await page.waitForTimeout(3_000);
+    await expect(page.locator(".hfr-nudge")).toHaveCount(0);
+    // Not shown yet this session, so a mic with ultrasound still gets it.
+    await start("pulses");
+    await expect(page.locator(".hfr-nudge")).toContainText("Listening 1:1");
+  });
+
   test("no card for a 48 kHz recording", async ({ page }) => {
     await openWav(page, 48_000);
     await page.locator(".play-main-btn").click();
     await page.waitForTimeout(500);
+    await expect(page.locator(".hfr-nudge")).toHaveCount(0);
+  });
+
+  test("no card for a 192 kHz recording with nothing above 24 kHz", async ({ page }) => {
+    await openWav(page, 192_000, true, wav(192_000, 8, audibleOnly));
+    const levelPass = () =>
+      page.evaluate(
+        () =>
+          (
+            window as unknown as {
+              __oversample_test: () => { levelPass: { done: boolean; ultrasound: boolean } | null };
+            }
+          ).__oversample_test().levelPass,
+      );
+    await expect.poll(async () => (await levelPass())?.done).toBe(true);
+    expect((await levelPass())?.ultrasound).toBe(false);
+    await page.locator(".play-main-btn").click();
+    // The sound is quiet, and louder helps here: the Gain card shows instead.
+    await expect(page.locator(".gain-nudge")).toBeVisible();
     await expect(page.locator(".hfr-nudge")).toHaveCount(0);
   });
 

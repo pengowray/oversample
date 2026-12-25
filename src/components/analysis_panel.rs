@@ -200,6 +200,8 @@ pub fn AnalysisPanel() -> impl IntoView {
                     let msg = if loading.len() == 1 {
                         let entry = &loading[0];
                         let stage = match &entry.stage {
+                            crate::state::LoadingStage::Downloading(0) => "Downloading".to_string(),
+                            crate::state::LoadingStage::Downloading(pct) => format!("Downloading {}%", pct),
                             crate::state::LoadingStage::Decoding => "Decoding".to_string(),
                             crate::state::LoadingStage::Preview => "Generating preview".to_string(),
                             crate::state::LoadingStage::Spectrogram(pct) => format!("Spectrogram {}%", pct),

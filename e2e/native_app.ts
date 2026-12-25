@@ -1,4 +1,5 @@
 import type { Page } from "@playwright/test";
+import type { MockDrive } from "./drive_mock";
 
 /** The sample rate of the fake mics. */
 export const RATE = 48_000;
@@ -195,6 +196,8 @@ export async function stubApp(page: Page) {
         return { ok: w.__entryFinished };
       },
       "plugin:media-store|cancelRecordingEntry": ({ uri }) => { w.__entries.cancelled.push(uri); return null; },
+      // Without a `NativeUploads`, nothing is queued.
+      "plugin:drive-uploads|state": () => ({ entries: [], current: null, hold: "none", unreachable: false, done: [] }),
       models_sizes: () => Object.entries(w.__models ?? {}),
       models_read: ({ file }) => new ArrayBuffer(w.__models[file]),
       "plugin:media-store|openRecordingForRead": () => ({ fd: 9 }),
@@ -248,8 +251,180 @@ export async function stubApp(page: Page) {
       invoke: (cmd: string, args: any) => {
         w.__calls.push(cmd);
         if (cmd === "plugin:event|listen") w.__listeners[args.event] = w.__callbacks[args.handler];
+        const uploads = /^plugin:drive-uploads\|(\w+)$/.exec(cmd);
+        if (uploads && w.__driveUploads) return w.__driveUploads(uploads[1], args);
         return Promise.resolve(answers[cmd]?.(args) ?? null);
       },
     };
   }, RATE);
+}
+
+type NativeSource = { kind: "path"; path: string } | { kind: "shared"; uri: string };
+/** What the page sends with `add`. */
+type NativeAdd = {
+  id: string;
+  account: string;
+  name: string;
+  size: number;
+  source: NativeSource;
+  queuedMs: number;
+  tried: boolean;
+  seconds: string | null;
+  sampleRate: string | null;
+};
+type NativeEntry = NativeAdd & { stopped: "full" | "refused" | "unreadable" | null; news: boolean };
+
+/**
+ * The Android app's own uploader of recordings (the plugin `drive-uploads`, and
+ * what `google-auth` tells it). It is on the test's side, so that it goes on
+ * while the page is reloaded or closed, as the app's does. It uploads to `drive`
+ * only when the test calls `run`. Use it with `stubApp` and `addGoogleCommands`.
+ */
+export class NativeUploads {
+  entries: NativeEntry[] = [];
+  done: { id: string; driveId: string; link: string | null }[] = [];
+  current: { id: string; percent: number } | null = null;
+  hold: "none" | "needsSignIn" | "folderNeeded" | "folderMissing" = "none";
+  unreachable = false;
+  signedIn = true;
+  /** The signed-in account's id. Empty: not known yet. */
+  account = "";
+  mobileData = false;
+  folder: { id: string; account: string } | null = null;
+  /** The commands in the order in which they came. */
+  calls: { command: string; args: any }[] = [];
+  /** What happens to a command: it is rejected, it does not arrive, or its
+   * answer does not. */
+  faults = new Map<string, "reject" | "lose request" | "lose answer">();
+  /** A command that comes now is done at once, but its answer waits for this. */
+  late = new Map<string, Promise<unknown>>();
+
+  constructor(private readonly drive: MockDrive) {}
+
+  /** Call it before the page is opened. */
+  async connect(page: Page) {
+    await page.exposeBinding("__driveUploads", async (_source, command: string, args: any) => {
+      const fault = this.faults.get(command);
+      const late = this.late.get(command);
+      if (fault === "reject") throw new Error("The queue can't be written");
+      const never = new Promise(() => {});
+      if (fault === "lose request") return never;
+      this.calls.push({ command, args });
+      const answer = structuredClone(this.answer(command, args));
+      await late;
+      return fault === "lose answer" ? never : answer;
+    });
+  }
+
+  called(command: string): any[] {
+    return this.calls.filter((c) => c.command === command).map((c) => c.args);
+  }
+
+  private answer(command: string, args: any): unknown {
+    switch (command) {
+      case "state":
+        return {
+          entries: this.entries.map(({ id, name, account, stopped, news }) => ({ id, name, account, stopped, news })),
+          current: this.current,
+          hold: this.hold,
+          unreachable: this.unreachable,
+          done: this.done,
+        };
+      case "add":
+        return this.add(args);
+      case "remove": {
+        const entry = this.entries.find((e) => e.id === args.id);
+        const mayBeInDrive = !!entry?.tried || this.done.some((d) => d.id === args.id);
+        this.entries = this.entries.filter((e) => e.id !== args.id);
+        this.done = this.done.filter((d) => d.id !== args.id);
+        if (this.current?.id === args.id) this.current = null;
+        return { mayBeInDrive };
+      }
+      case "retry":
+        for (const e of this.entries) Object.assign(e, { stopped: null, news: false });
+        return {};
+      case "moved":
+        for (const e of this.entries) {
+          if (e.source.kind === "path" && e.source.path.endsWith(`/${args.name}`)) {
+            e.source = { kind: "shared", uri: args.uri };
+          }
+        }
+        return {};
+      case "configure":
+        if (args.mobileData !== undefined) this.mobileData = args.mobileData;
+        if (args.folderMissing) this.hold = "folderMissing";
+        if (args.folderId !== undefined) {
+          this.folder = { id: args.folderId, account: args.account };
+          if (this.hold !== "needsSignIn") this.hold = "none";
+        }
+        return {};
+      case "seen":
+        this.done = this.done.filter((d) => !args.ids.includes(d.id));
+        for (const e of this.entries) if (args.ids.includes(e.id)) e.news = false;
+        return {};
+      case "signIn":
+        this.signedIn = true;
+        this.account = "";
+        return {};
+      case "setAccount":
+        this.account = args.accountId;
+        for (const e of this.entries) e.account ||= args.accountId;
+        if (this.hold === "needsSignIn") this.hold = "none";
+        return {};
+      case "signOut":
+        Object.assign(this, { signedIn: false, account: "", folder: null, hold: "none", current: null });
+        this.entries = this.entries.filter((e) => e.account);
+        return {};
+      default:
+        throw new Error(`No such command: ${command}`);
+    }
+  }
+
+  private add(entry: NativeAdd) {
+    if (this.done.some((d) => d.id === entry.id)) return { result: "done", id: entry.id };
+    const same = this.entries.find(
+      (e) => e.id === entry.id || JSON.stringify(e.source) === JSON.stringify(entry.source),
+    );
+    if (same) {
+      same.tried ||= entry.tried;
+      return { result: "queued", id: same.id };
+    }
+    if (!entry.account && !this.signedIn) return { result: "dropped", id: entry.id };
+    this.entries.push({ ...entry, account: entry.account || this.account, stopped: null, news: false });
+    return { result: "added", id: entry.id };
+  }
+
+  /** The upload of `name` has begun: Drive can have it from now on. */
+  begin(name: string, percent: number) {
+    const entry = this.entries.find((e) => e.name === name)!;
+    entry.tried = true;
+    this.current = { id: entry.id, percent };
+  }
+
+  /** Uploads all that can be uploaded now. */
+  run() {
+    this.current = null;
+    for (const e of [...this.entries]) {
+      if (!this.signedIn || !this.account || e.account !== this.account || e.stopped) continue;
+      if (this.hold !== "none") return;
+      const folder = this.folder?.account === this.account && this.drive.files.get(this.folder.id);
+      if (!folder || this.drive.inTrash(folder)) {
+        this.hold = "folderNeeded";
+        return;
+      }
+      const earlier = e.tried && this.drive.recordings().find((f) => f.appProperties.osUpload === e.id);
+      const sound: Record<string, string> = {};
+      if (e.seconds !== null) sound.osSeconds = e.seconds;
+      if (e.sampleRate !== null) sound.osRate = e.sampleRate;
+      const file = earlier || this.drive.add({
+        name: e.name,
+        mimeType: "audio/wav",
+        parents: [folder.id],
+        appProperties: { osKind: "recording", osUpload: e.id, ...sound },
+        data: Buffer.alloc(e.size),
+      });
+      this.entries = this.entries.filter((other) => other !== e);
+      this.done.push({ id: e.id, driveId: file.id, link: `https://drive.google.com/file/d/${file.id}/view` });
+    }
+  }
 }

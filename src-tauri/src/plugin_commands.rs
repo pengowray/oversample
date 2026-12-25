@@ -78,6 +78,18 @@ pub const PLUGIN_COMMANDS: &[(&str, &[&str])] = &[
             "signOut",
         ],
     ),
+    (
+        "drive-uploads",
+        &[
+            "state",
+            "add",
+            "remove",
+            "retry",
+            "moved",
+            "configure",
+            "seen",
+        ],
+    ),
 ];
 
 #[cfg(test)]

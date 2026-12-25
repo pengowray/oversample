@@ -45,6 +45,16 @@ impl FileKey {
             total: file.audio.source.total_samples(),
         }
     }
+
+    #[cfg(test)]
+    pub fn of_nothing() -> Self {
+        Self {
+            file_id: 0,
+            source: std::ptr::null(),
+            sample_rate: 48_000,
+            total: 0,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -56,6 +66,7 @@ pub struct Fit {
     /// The level of the loudest note (dB). `None` when all of the file was
     /// looked at.
     grows_from: Option<f32>,
+    pub sample_rate: u32,
 }
 
 thread_local! {
@@ -67,6 +78,8 @@ thread_local! {
 /// What was heard since the microphone was opened.
 struct Live {
     session: u32,
+    /// Its entry in the file list.
+    file_id: u64,
     sample_rate: u32,
     fit: Fit,
     /// `None` while a part of the sound is being measured.
@@ -74,7 +87,7 @@ struct Live {
 }
 
 impl Live {
-    fn new(session: u32, sample_rate: u32) -> Self {
+    fn new(session: u32, file_id: u64, sample_rate: u32) -> Self {
         let survey = LiveSurvey::new(
             sample_rate,
             searched(sample_rate),
@@ -82,6 +95,7 @@ impl Live {
         );
         Self {
             session,
+            file_id,
             sample_rate,
             fit: live_fit(&survey, sample_rate),
             survey: Some(survey),
@@ -97,6 +111,7 @@ fn live_fit(survey: &LiveSurvey, sample_rate: u32) -> Fit {
         cents: survey.tuning(),
         octaves: (octaves.start, octaves.len()),
         grows_from: None,
+        sample_rate,
     }
 }
 
@@ -119,7 +134,13 @@ fn without_notes(sample_rate: u32) -> Range<usize> {
     }
 }
 
-/// What is known about the file on screen. Reactive.
+/// The file's own notes are known.
+pub fn was_looked_at(key: &FileKey) -> bool {
+    FITS.with(|f| f.borrow().get(key).is_some_and(Option::is_some))
+}
+
+/// What is known about the file on screen. A recording has the values of its
+/// live sound until it was looked at. Reactive.
 pub fn current(state: AppState) -> Option<Fit> {
     let _ = state.viewmode.tile_ready_signal().get();
     let index = state.library.current_index().get()?;
@@ -134,9 +155,16 @@ pub fn current(state: AppState) -> Option<Fit> {
             let l = l.as_ref()?;
             (l.session == session && l.sample_rate == key.sample_rate).then(|| l.fit.clone())
         });
-        return Some(heard.unwrap_or_else(|| Live::new(session, key.sample_rate).fit));
+        return Some(heard.unwrap_or_else(|| Live::new(session, key.file_id, key.sample_rate).fit));
     }
-    FITS.with(|f| f.borrow().get(&key).cloned().flatten())
+    let own = FITS.with(|f| f.borrow().get(&key).cloned().flatten());
+    own.or_else(|| {
+        LIVE.with(|l| {
+            let l = l.borrow();
+            let of_file = |l: &&Live| l.file_id == key.file_id && l.sample_rate == key.sample_rate;
+            l.as_ref().filter(of_file).map(|l| l.fit.clone())
+        })
+    })
 }
 
 /// Looks at the file on screen, unless that was done or is being done.
@@ -212,6 +240,7 @@ async fn measure(source: &dyn AudioSource, key: FileKey) -> Fit {
         cents: survey.tuning(),
         octaves: (octaves.start, octaves.len()),
         grows_from: (!whole).then(|| survey.loudest(searched(rate))),
+        sample_rate: rate,
     }
 }
 
@@ -235,8 +264,14 @@ pub fn listen(state: AppState, file: &LoadedFile, session: u32, there: Range<usi
     let next = LIVE.with(|l| {
         let mut l = l.borrow_mut();
         let live = match l.take() {
-            Some(live) if live.session == session && live.sample_rate == sample_rate => live,
-            _ => Live::new(session, sample_rate),
+            Some(live)
+                if live.session == session
+                    && live.file_id == file.id
+                    && live.sample_rate == sample_rate =>
+            {
+                live
+            }
+            _ => Live::new(session, file.id, sample_rate),
         };
         let live = l.insert(live);
         let part = live.survey.as_ref()?.next_part(there)?;

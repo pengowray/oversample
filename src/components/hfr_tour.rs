@@ -8,8 +8,11 @@
 //     highlights the real control and moves on by itself once the user has
 //     done it there. The overlay and popovers are driver.js, through
 //     js/hfr-tour.js.
-//   • The card shows above Play when an ultrasonic recording starts playing
-//     1:1 with HFR off, at most once per session. It offers HFR or the
+//   • The card shows above Play when a recording with sound above hearing
+//     range plays 1:1 with HFR off, at most once per session. A high sample
+//     rate is not enough: a phone can record its 48 kHz microphone at
+//     192 kHz. The whole-file reading (`level_pass`) looks at the samples,
+//     and while listening the card looks at the mic's. It offers HFR or the
 //     tutorial; "Don't show again" clears a setting in Settings > Playback.
 //     "Turn on HFR" leaves the card up for NUDGE_ON_MS as "HFR is on", with
 //     the tutorial button. That card moves to just under the HFR switch,
@@ -26,6 +29,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, MainView, PlaybackMode};
 use js_sys::{Array, Object, Reflect};
 use leptos::prelude::*;
+use oversample_core::dsp::ultrasonic::UltrasoundCheck;
 use std::cell::RefCell;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
@@ -383,9 +387,33 @@ fn own_setting_mode(state: AppState) -> Option<PlaybackMode> {
     untrack(|| crate::heard_map::playing_setting(state)).and_then(|setting| setting.mode())
 }
 
-/// True when the recording now playing can hold sound above hearing range
-/// and is being played unchanged, so the user hears little or nothing of it.
+/// True when what is playing is a recording with sound above hearing range, or
+/// one whose sample rate can hold it and that has not been read yet, and it is
+/// played unchanged, so the user hears little or nothing of that sound.
 pub(crate) fn playing_ultrasound_at_1_1(state: AppState) -> bool {
+    playing_high_rate_at_1_1(state) && untrack(|| current_file_has_ultrasound(state)) != Some(false)
+}
+
+/// Whether the current recording has sound above hearing range, in the part
+/// the whole-file reading has read. `None` before it has read any. Tracks the
+/// reading only.
+fn current_file_has_ultrasound(state: AppState) -> Option<bool> {
+    let index = state.library.current_index().get_untracked()?;
+    let (id, rate, source, is_zc) = state.library.files().with_untracked(|files| {
+        let f = files.get(index)?;
+        let is_zc = f.audio.metadata.zc_data.is_some();
+        Some((f.id, f.audio.sample_rate, f.audio.source.clone(), is_zc))
+    })?;
+    if is_zc {
+        // A bat detector's zero-crossing file has no waveform to look at.
+        return Some(true);
+    }
+    crate::level_pass::has_ultrasound(id, rate, &source)
+}
+
+/// True when the recording now playing has a sample rate that can hold sound
+/// above hearing range and is being played unchanged.
+fn playing_high_rate_at_1_1(state: AppState) -> bool {
     let changed = match own_setting_mode(state) {
         // A play button's own setting, which HFR doesn't change.
         Some(mode) => mode != PlaybackMode::Normal,
@@ -412,7 +440,7 @@ pub(crate) fn playing_ultrasound_at_1_1(state: AppState) -> bool {
 
 /// True while live listening sends the mic to the speakers unchanged and the
 /// mic's sample rate can hold sound above hearing range.
-fn listening_ultrasound_at_1_1(state: AppState) -> bool {
+fn listening_high_rate_at_1_1(state: AppState) -> bool {
     state.hearing_live_untracked()
         && !state.mic.mute_output().get_untracked()
         && !state.viewmode.hfr_enabled().get_untracked()
@@ -429,6 +457,43 @@ fn nudge_allowed(state: AppState) -> bool {
         && state.dialogs.hfr_tour_step().get_untracked().is_none()
 }
 
+/// Time between looks at the mic's new sound, in ms.
+const MIC_CHECK_MS: i32 = 200;
+
+/// Shows the card as soon as the mic gives sound above hearing range, unless
+/// listening 1:1 ends first.
+async fn show_nudge_on_live_ultrasound(state: AppState) {
+    use crate::audio::mic_backend::{live_ring_base, with_live_samples};
+    let new_check = |rate| UltrasoundCheck::new(rate, 32, true);
+    let mut rate = state.mic.sample_rate().get_untracked();
+    let mut check = new_check(rate);
+    // The end of the sound looked at, counted from the start of listening.
+    let mut seen = 0;
+    while nudge_allowed(state) && listening_high_rate_at_1_1(state) {
+        let rate_now = state.mic.sample_rate().get_untracked();
+        if rate_now != rate {
+            // Another mic.
+            (rate, check, seen) = (rate_now, new_check(rate_now), 0);
+        }
+        with_live_samples(state.is_tauri, |samples| {
+            let base = live_ring_base();
+            let end = base + samples.len() as u64;
+            if !(base..=end).contains(&seen) {
+                // The buffer has dropped the next sound, or was emptied.
+                check.gap();
+                seen = base;
+            }
+            check.push(&samples[(seen - base) as usize..]);
+            seen = end;
+        });
+        if check.found() {
+            show_nudge(state);
+            return;
+        }
+        crate::web_util::sleep_ms(MIC_CHECK_MS).await;
+    }
+}
+
 fn show_nudge(state: AppState) {
     state.dialogs.hfr_nudge_shown().set(true);
     state.dialogs.hfr_nudge().set(true);
@@ -443,25 +508,45 @@ fn hide_nudge(state: AppState) {
 pub fn HfrNudge() -> impl IntoView {
     let state = expect_context::<AppState>();
 
-    // Show on the start of playback, once per session.
-    Effect::new(move |was_playing: Option<bool>| {
-        let playing = state.playback.is_playing().get();
-        if playing
-            && was_playing == Some(false)
-            && nudge_allowed(state)
-            && playing_ultrasound_at_1_1(state)
+    // Show on the start of playback, once per session, or as soon after it as
+    // the whole-file reading finds sound above hearing range. The file is the
+    // one that was playing when the wait began.
+    let may_show = move || {
+        nudge_allowed(state)
+            && playing_high_rate_at_1_1(state)
             // A play button with its own setting: its "Play with" menu sets
             // what it plays, not the HFR switch the card offers.
             && own_setting_mode(state).is_none()
-        {
-            show_nudge(state);
+    };
+    let waiting = RwSignal::new(None::<u64>);
+    Effect::new(move |was_playing: Option<bool>| {
+        let playing = state.playback.is_playing().get();
+        if !playing {
+            waiting.set(None);
+        } else if was_playing == Some(false) && may_show() {
+            waiting.set(state.current_file_id());
         }
         playing
     });
+    Effect::new(move || {
+        let Some(file) = waiting.get() else { return };
+        // A recording just made in the app is not read until it is played.
+        // While it is being saved it can have a part of its sound only.
+        if !state.being_saved(file) {
+            crate::level_pass::ensure(state, file);
+        }
+        if current_file_has_ultrasound(state) == Some(true) {
+            waiting.set(None);
+            if state.current_file_id() == Some(file) && may_show() {
+                show_nudge(state);
+            }
+        }
+    });
 
     // Live listening: show when the speakers start getting the mic (Listen
-    // pressed, or unmuted), once per session; hide when that stops. The
-    // sample rate is part of the edge in case it arrives after the flag.
+    // pressed, or unmuted) and it gives sound above hearing range, once per
+    // session; hide when that stops. The sample rate is part of the edge in
+    // case it arrives after the flag.
     Effect::new(move |was_out: Option<bool>| {
         let out = state.hearing_live()
             && !state.mic.mute_output().get()
@@ -469,9 +554,9 @@ pub fn HfrNudge() -> impl IntoView {
         if out
             && was_out == Some(false)
             && nudge_allowed(state)
-            && listening_ultrasound_at_1_1(state)
+            && listening_high_rate_at_1_1(state)
         {
-            show_nudge(state);
+            wasm_bindgen_futures::spawn_local(show_nudge_on_live_ultrasound(state));
         } else if !out && was_out == Some(true) {
             hide_nudge(state);
         }

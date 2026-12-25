@@ -962,7 +962,7 @@ pub fn MainViewButton() -> impl IntoView {
                             >
                                 {range.label()}
                                 {(range == ChromaRange::Auto).then_some(move || {
-                                    fit.get().map(|f| format!(" ({})", octaves_text(f.octaves)))
+                                    fit.get().map(|f| format!(" ({})", octaves_text(f.octaves, f.sample_rate)))
                                 })}
                             </button>
                         }
@@ -1224,13 +1224,27 @@ fn WaveformSettings() -> impl IntoView {
 }
 
 /// The notes from the first to the last of some octaves: "C3–B5", or
-/// "17–134 kHz" above the notes of music.
-fn octaves_text((first, count): (usize, usize)) -> String {
+/// "17–134 kHz" above the notes of music, up to half the sample rate at most.
+fn octaves_text((first, count): (usize, usize), sample_rate: u32) -> String {
     use crate::dsp::notes::{note_hz, MUSIC_OCTAVES, NOTES};
     let last = first + count.max(1) - 1;
     if first < MUSIC_OCTAVES {
         return format!("C{first}\u{2013}B{last}");
     }
     let hz = |octave: usize| note_hz((octave * NOTES) as f64).round() as i64;
-    crate::format_units::khz_range(hz(first), hz(last + 1), 0)
+    crate::format_units::khz_range(hz(first), hz(last + 1).min(i64::from(sample_rate / 2)), 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::octaves_text;
+
+    #[test]
+    fn octaves_end_at_half_the_sample_rate() {
+        assert_eq!(octaves_text((3, 3), 48_000), "C3\u{2013}B5");
+        let khz = |octaves, rate| octaves_text(octaves, rate).replace(['\u{2060}', '\u{a0}'], " ");
+        assert_eq!(khz((8, 6), 384_000), "4\u{2013} 192 kHz");
+        assert_eq!(khz((10, 3), 384_000), "17\u{2013} 134 kHz");
+        assert_eq!(khz((8, 6), 312_500), "4\u{2013} 156 kHz");
+    }
 }

@@ -28,6 +28,10 @@
 //!   of the channel menu, so another choice needs no new reading: its peak
 //!   ([`FileLevels::played_peak`]), its envelope and its Spectrogram overview
 //!   ([`show_view`] changes which one is drawn).
+//!
+//! - For a file with a sample rate above 48 kHz the reading also looks for
+//!   sound above hearing range ([`has_ultrasound`]): such a rate alone does
+//!   not mean that there is any.
 
 use crate::canvas::display_dc::DcTarget;
 use crate::measure::{self, Ask, Going};
@@ -45,6 +49,7 @@ use oversample_core::dsp::overview_spectrogram::{
     image_columns_done, overview_column_count, overview_image, overview_image_or_black,
     OverviewColumns,
 };
+use oversample_core::dsp::ultrasonic::{is_ultrasonic_rate, UltrasoundCheck};
 use oversample_core::dsp::wave_envelope::{WaveEnvelope, OVERVIEW_BUCKETS};
 use oversample_core::measure::{Block, Next, Pace, Reading, Scan};
 use std::cell::RefCell;
@@ -63,6 +68,8 @@ pub struct FileLevels {
     pub stereo_peaks: Vec<(ChannelView, f32)>,
     /// For a file with 2 channels, the highest `|left - right|` of any frame.
     pub left_right_difference: Option<f32>,
+    /// The part read so far has sound above hearing range.
+    pub ultrasound: bool,
     /// Frames read so far, from the start of the file, counting any that
     /// could not be read.
     pub frames_read: u64,
@@ -274,6 +281,9 @@ struct Levels {
     stereo: Vec<(StereoChannels, f32)>,
     /// See [`FileLevels::left_right_difference`].
     left_right_difference: f32,
+    /// Looks for sound above hearing range in the mono mix. `None` for a file
+    /// whose sample rate can't hold any.
+    ultrasound: Option<UltrasoundCheck>,
     /// When the first block was read (ms).
     started: Option<f64>,
     /// Filled for streamed files only.
@@ -335,6 +345,8 @@ impl Levels {
             per_channel: (0..accumulators).map(|_| LevelAccumulator::new()).collect(),
             mono: LevelAccumulator::new(),
             left_right_difference: 0.0,
+            ultrasound: is_ultrasonic_rate(rate)
+                .then(|| UltrasoundCheck::new(rate, drawn.bits_per_sample, drawn.is_float)),
             started: None,
             waves: streamed.then(|| FileWaves::new(total, channels, &stereo)),
             stereo: stereo.into_iter().map(|s| (s, 0.0)).collect(),
@@ -360,6 +372,7 @@ impl Levels {
                     .map(|(s, peak)| (s.view, *peak))
                     .collect(),
                 left_right_difference: (channel_count == 2).then_some(self.left_right_difference),
+                ultrasound: self.ultrasound.as_ref().is_some_and(|u| u.found()),
                 frames_read: self.at,
                 total: self.total,
                 missing: self.mono.missing(),
@@ -414,6 +427,12 @@ impl Scan for Levels {
         let (mono, missing) = block.view(channels);
         self.mono.push(mono);
         self.mono.gap(missing);
+        if let Some(ultrasound) = self.ultrasound.as_mut() {
+            ultrasound.push(mono);
+            if missing > 0 {
+                ultrasound.gap();
+            }
+        }
         for (c, acc) in self.per_channel.iter_mut().enumerate() {
             let (samples, missing) = block.view(c);
             acc.push(samples);
@@ -543,6 +562,12 @@ pub fn left_right_difference(file: u64, rate: u32, source: &Arc<dyn AudioSource>
     levels(file, rate, source)
         .filter(|l| l.whole_file())?
         .left_right_difference
+}
+
+/// File `file` has sound above hearing range in the part read so far. `None`
+/// before any of it has been read. Reactive.
+pub fn has_ultrasound(file: u64, rate: u32, source: &Arc<dyn AudioSource>) -> Option<bool> {
+    levels(file, rate, source).map(|l| l.ultrasound)
 }
 
 /// [`left_right_difference`] of the current file. Reactive.

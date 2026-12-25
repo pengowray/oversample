@@ -589,7 +589,8 @@ test("the line drawing box is in the video when BirdNET+ V3.0 is on the device",
   const mp4 = await exportMp4(page);
   expect(await page.evaluate(() => (window as any).partsOff)).toBe("particles");
   await expect(page.locator(".export-panel")).not.toContainText("Line drawing");
-  const [first, still, second] = [2, 2.4, 6].map((t) => new Picture(mp4, t));
+  // Whole seconds: a ring is 1/3 s, so its start is at the same place in all three.
+  const [first, still, second] = [2, 3, 6].map((t) => new Picture(mp4, t));
   first.save("video-drawing-0");
   second.save("video-drawing-1");
   expect(first.diff(without, r)).toBeGreaterThan(5);
@@ -597,7 +598,7 @@ test("the line drawing box is in the video when BirdNET+ V3.0 is on the device",
   // The kind of sound changes the shape, its colour and the text.
   const text: Rect = { x: r.x + 6, y: r.y + r.h - 26, w: r.w - 12, h: 20 };
   expect(first.lit(text, 120)).toBeGreaterThan(80);
-  expect(first.diff(second, under(r))).toBeGreaterThan(1.3 * first.diff(still, under(r)));
+  expect(first.diff(second, under(r))).toBeGreaterThan(1.6 * first.diff(still, under(r)));
   expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
   expect(errors).toEqual([]);
 });

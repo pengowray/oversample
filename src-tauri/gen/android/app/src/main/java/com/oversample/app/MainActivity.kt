@@ -56,6 +56,8 @@ class MainActivity : TauriActivity() {
     googleAuthPlugin = gaPlugin
     PluginManager.load(null, "google-auth", gaPlugin, "{}")
 
+    PluginManager.load(null, "drive-uploads", DriveUploadsPlugin(this), "{}")
+
     super.onCreate(savedInstanceState)
     // Note: We do NOT override the WebChromeClient. The generated RustWebChromeClient
     // already handles RESOURCE_AUDIO_CAPTURE by requesting RECORD_AUDIO + MODIFY_AUDIO_SETTINGS

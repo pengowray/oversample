@@ -112,3 +112,47 @@ test("the live Chromagram fits its octaves and tuning to the notes heard so far"
   expect(blank).toEqual([]);
   await expect(canvas(page)).toBeVisible();
 });
+
+for (const listenFirst of [false, true]) {
+  const how = listenFirst ? "Listen and then Record" : "Record";
+  test(`the picture stays when a recording stops, after ${how}`, async ({ page }) => {
+    test.setTimeout(90_000);
+    await page.goto("/");
+    await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
+    const time = async () => (await snapshot(page)).liveTotalTime;
+    if (listenFirst) {
+      await page.locator('button[title="Toggle live listening (L)"]').first().click();
+      await expect.poll(time, { timeout: 20_000 }).toBeGreaterThan(3);
+    }
+    const record = page.locator('button[title="Record"]').first();
+    await record.click();
+    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+    const recording = () => page.evaluate(() => (window as any).__oversample_test().recording as boolean);
+    await expect
+      .poll(async () => {
+        if (await confirm.isVisible()) await confirm.click().catch(() => {});
+        return recording();
+      })
+      .toBe(true);
+    await page.locator(".view-radio-group .mode-radio-btn").first().click();
+    await page.getByRole("tab", { name: "Chromagram" }).click();
+    await expect(page.getByRole("button", { name: /^Match recording/ })).toHaveText(
+      "Match recording (A4 = 450\u00a0Hz)",
+      { timeout: 30_000 },
+    );
+    await page.keyboard.press("Escape");
+
+    await watchForBlanks(page);
+    await page.waitForTimeout(500);
+    await record.click();
+    await expect.poll(recording).toBe(false);
+    // Then the file's own notes are drawn.
+    await expect(page.locator(".main-view .chart-stage canvas").first()).toHaveAttribute("data-ready", "true", {
+      timeout: 20_000,
+    });
+    await page.waitForTimeout(500);
+    const { blank, frames } = await page.evaluate(() => (window as unknown as { __seen: Watched }).__seen);
+    expect(frames).toBeGreaterThan(30);
+    expect(blank).toEqual([]);
+  });
+}

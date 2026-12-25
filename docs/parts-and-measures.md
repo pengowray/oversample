@@ -150,7 +150,7 @@ the blocks (`measure::testing::scan_in_blocks`).
 
 | Scan | Where | Settings | When |
 |---|---|---|---|
-| Levels, waveform envelopes and Spectrogram overview | `src/level_pass.rs` | None | Every recording that is opened |
+| Levels, waveform envelopes and Spectrogram overview | `src/level_pass.rs` | None | Every recording that is opened. One made in the app: when it is played 1:1 at more than 48 kHz, for the "Playing 1:1" card |
 | Low-gain ADC | `dsp/float_grid/low_gain.rs`, `src/low_gain_scan.rs` | None | Data analysis, Birds and bats, Regenerate |
 | Noise and digital signals | `src/classifier/noise_scan.rs` | The part | Birds and bats, Regenerate |
 | Bat calls (in-built detector) | `src/call_scan.rs` | The detector's settings and the part | Call detection, Regenerate |

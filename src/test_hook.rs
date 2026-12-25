@@ -552,6 +552,7 @@ pub fn install(state: AppState) {
                     set(&lo, "total", JsValue::from_f64(l.total as f64));
                     set(&lo, "done", JsValue::from_bool(l.done));
                     set(&lo, "wholeFile", JsValue::from_bool(l.whole_file()));
+                    set(&lo, "ultrasound", JsValue::from_bool(l.ultrasound));
                     set(&lo, "elapsedMs", JsValue::from_f64(l.elapsed_ms));
                     let ch = js_sys::Array::new();
                     for c in &l.channels {

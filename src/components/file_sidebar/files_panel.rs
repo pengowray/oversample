@@ -6,7 +6,7 @@ use crate::canvas::tile_cache;
 use crate::components::icons::Icon;
 use crate::format_time::format_duration_compact;
 use crate::state::store_fields::*;
-use crate::state::{AppState, FileSortMode, LoadedFile};
+use crate::state::{AppState, FileSortMode, LoadedFile, LoadingStage};
 use crate::types::PreviewImage;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -252,7 +252,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
             <input
                 node_ref=file_input_ref
                 type="file"
-                accept=accept_list()
+                accept=accept_list(crate::tauri_bridge::is_android())
                 multiple=true
                 style="display:none"
                 on:change=on_file_input_change
@@ -532,32 +532,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                             {move || {
                                                 let entries = loading_files.get();
                                                 let entry = entries.iter().find(|e| e.id == lid);
-                                                if let Some(entry) = entry {
-                                                    let stage_text = match &entry.stage {
-                                                        crate::state::LoadingStage::Decoding => "Decoding\u{2026}".to_string(),
-                                                        crate::state::LoadingStage::Preview => "Preview\u{2026}".to_string(),
-                                                        crate::state::LoadingStage::Spectrogram(pct) => format!("Spectrogram {pct}%"),
-                                                        crate::state::LoadingStage::Finalizing => "Finalizing\u{2026}".to_string(),
-                                                        crate::state::LoadingStage::Streaming => "Streaming\u{2026}".to_string(),
-                                                    };
-                                                    let pct = if let crate::state::LoadingStage::Spectrogram(p) = entry.stage { p } else { 0 };
-                                                    let show_bar = matches!(entry.stage, crate::state::LoadingStage::Spectrogram(_));
-                                                    view! {
-                                                        <span class="loading-stage">{stage_text}</span>
-                                                        {if show_bar {
-                                                            Some(view! {
-                                                                <div class="loading-bar">
-                                                                    <div class="loading-bar-fill"
-                                                                         style=format!("width:{}%", pct)></div>
-                                                                </div>
-                                                            })
-                                                        } else {
-                                                            None
-                                                        }}
-                                                    }.into_any()
-                                                } else {
-                                                    view! { <span></span> }.into_any()
-                                                }
+                                                entry.map(|entry| loading_stage(&entry.stage))
                                             }}
                                         </div>
                                     }
@@ -650,32 +625,12 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                 let orphan_items: Vec<_> = entries.iter()
                                     .filter(|e| !file_loading_ids.contains(&e.id))
                                     .map(|entry| {
-                                        let stage_text = match &entry.stage {
-                                            crate::state::LoadingStage::Decoding => "Decoding\u{2026}".to_string(),
-                                            crate::state::LoadingStage::Preview => "Preview\u{2026}".to_string(),
-                                            crate::state::LoadingStage::Spectrogram(pct) => format!("Spectrogram {pct}%"),
-                                            crate::state::LoadingStage::Finalizing => "Finalizing\u{2026}".to_string(),
-                                            crate::state::LoadingStage::Streaming => "Streaming\u{2026}".to_string(),
-                                        };
-                                        let pct = if let crate::state::LoadingStage::Spectrogram(p) = entry.stage { p } else { 0 };
-                                        let show_bar = matches!(entry.stage, crate::state::LoadingStage::Spectrogram(_));
-                                        let short_name = if entry.name.len() > 28 {
-                                            format!("{}\u{2026}", &entry.name[..27])
-                                        } else {
-                                            entry.name.clone()
-                                        };
                                         view! {
                                             <div class="file-item loading">
                                                 <div class="loading-spinner"></div>
                                                 <div class="loading-info">
-                                                    <span class="loading-name">{short_name}</span>
-                                                    <span class="loading-stage">{stage_text}</span>
-                                                    {show_bar.then(|| view! {
-                                                        <div class="loading-bar">
-                                                            <div class="loading-bar-fill"
-                                                                 style=format!("width:{}%", pct)></div>
-                                                        </div>
-                                                    })}
+                                                    <span class="loading-name" title=entry.name.clone()>{entry.name.clone()}</span>
+                                                    {loading_stage(&entry.stage)}
                                                 </div>
                                             </div>
                                         }
@@ -770,6 +725,15 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     <Icon kind=Icon::Search/>
                                     <span>"Recordings library"</span>
                                 </button>
+                                {crate::components::drive_recordings::is_offered(state).then(|| view! {
+                                    <button
+                                        class="upload-btn add-files-btn"
+                                        on:click=move |_| state.dialogs.drive_recordings_open().set(true)
+                                    >
+                                        <Icon kind=Icon::Cloud/>
+                                        <span>"Recordings in Drive"</span>
+                                    </button>
+                                })}
                             </div>
                         </div>
                     }.into_any()
@@ -781,6 +745,28 @@ pub(super) fn FilesPanel() -> impl IntoView {
             // line to flicker.
             <BatsForYou demo_entries=demo_entries expanded=bats_expanded />
         </div>
+    }
+}
+
+/// What is done with a file that is not open yet, with a bar where it is known
+/// how far that is.
+fn loading_stage(stage: &LoadingStage) -> impl IntoView {
+    let (text, percent) = match stage {
+        LoadingStage::Downloading(0) => ("Downloading\u{2026}".to_string(), None),
+        LoadingStage::Downloading(p) => (format!("Downloading {p}%"), Some(u16::from(*p))),
+        LoadingStage::Decoding => ("Decoding\u{2026}".to_string(), None),
+        LoadingStage::Preview => ("Preview\u{2026}".to_string(), None),
+        LoadingStage::Spectrogram(p) => (format!("Spectrogram {p}%"), Some(*p)),
+        LoadingStage::Finalizing => ("Finalizing\u{2026}".to_string(), None),
+        LoadingStage::Streaming => ("Streaming\u{2026}".to_string(), None),
+    };
+    view! {
+        <span class="loading-stage">{text}</span>
+        {percent.map(|p| view! {
+            <div class="loading-bar">
+                <div class="loading-bar-fill" style=format!("width:{p}%")></div>
+            </div>
+        })}
     }
 }
 

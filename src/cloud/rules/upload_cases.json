@@ -1,0 +1,96 @@
+{
+  "about": "Cases for the rules of uploads to Google Drive. The Rust tests (upload.rs) and the Kotlin tests (src-tauri/gen/android/drive-upload-tests) both read them, so that the page and the Android worker follow the same rules.",
+  "nextPart": [
+    { "have": 0, "size": 16777221, "start": 0, "length": 8388608 },
+    { "have": 8388608, "size": 16777221, "start": 8388608, "length": 8388608 },
+    { "have": 16777216, "size": 16777221, "start": 16777216, "length": 5 },
+    { "have": 262144, "size": 16777221, "start": 262144, "length": 8388608 },
+    { "have": 16777221, "size": 16777221, "start": 16777221, "length": 0 },
+    { "have": 2000, "size": 1000, "start": 1000, "length": 0 },
+    { "have": 5368709120, "size": 10737418240, "start": 5368709120, "length": 8388608 }
+  ],
+  "contentRange": [
+    { "start": 0, "length": 8388608, "size": 16777221, "text": "bytes 0-8388607/16777221" },
+    { "start": 16777216, "length": 5, "size": 16777221, "text": "bytes 16777216-16777220/16777221" },
+    { "start": 5368709120, "length": 8388608, "size": 10737418240, "text": "bytes 5368709120-5377097727/10737418240" }
+  ],
+  "statusRange": [
+    { "size": 16777221, "text": "bytes */16777221" },
+    { "size": 10737418240, "text": "bytes */10737418240" }
+  ],
+  "bytesHeld": [
+    { "range": null, "bytes": 0 },
+    { "range": "bytes=0-0", "bytes": 1 },
+    { "range": "bytes=0-999", "bytes": 1000 },
+    { "range": " bytes=0-999 ", "bytes": 1000 },
+    { "range": "bytes=0-5368709119", "bytes": 5368709120 },
+    { "range": "bytes=5-999", "bytes": null },
+    { "range": "bytes=0-", "bytes": null },
+    { "range": "nonsense", "bytes": null }
+  ],
+  "partReply": [
+    { "status": 200, "range": null, "body": "{}", "reply": "done" },
+    { "status": 201, "range": null, "body": "{}", "reply": "done" },
+    { "status": 308, "range": "bytes=0-262143", "body": "", "reply": "have", "bytes": 262144 },
+    { "status": 308, "range": null, "body": "", "reply": "have", "bytes": 0 },
+    { "status": 308, "range": "nonsense", "body": "", "reply": "sessionGone" },
+    { "status": 401, "range": null, "body": "", "reply": "tokenRefused" },
+    { "status": 403, "range": null, "body": "{\"reason\":\"storageQuotaExceeded\"}", "reply": "full" },
+    { "status": 403, "range": null, "body": "{\"reason\":\"rateLimitExceeded\"}", "reply": "tryLater" },
+    { "status": 403, "range": null, "body": "{\"reason\":\"userRateLimitExceeded\"}", "reply": "tryLater" },
+    { "status": 403, "range": null, "body": "{}", "reply": "refused" },
+    { "status": 400, "range": null, "body": "", "reply": "refused" },
+    { "status": 404, "range": null, "body": "", "reply": "sessionGone" },
+    { "status": 410, "range": null, "body": "", "reply": "sessionGone" },
+    { "status": 408, "range": null, "body": "", "reply": "tryLater" },
+    { "status": 429, "range": null, "body": "", "reply": "tryLater" },
+    { "status": 500, "range": null, "body": "", "reply": "tryLater" },
+    { "status": 503, "range": null, "body": "", "reply": "tryLater" },
+    { "status": 599, "range": null, "body": "", "reply": "tryLater" }
+  ],
+  "percent": [
+    { "have": 0, "size": 1000, "percent": 0 },
+    { "have": 435, "size": 1000, "percent": 43 },
+    { "have": 995, "size": 1000, "percent": 99 },
+    { "have": 1000, "size": 1000, "percent": 99 },
+    { "have": 0, "size": 0, "percent": 0 },
+    { "have": 5368709120, "size": 10737418240, "percent": 50 }
+  ],
+  "sessionUsable": [
+    { "startedMs": 1000, "nowMs": 2000, "usable": true },
+    { "startedMs": 1000, "nowMs": 561600999, "usable": true },
+    { "startedMs": 1000, "nowMs": 561601000, "usable": false }
+  ],
+  "givenUp": [
+    { "unreadableMs": null, "nowMs": 8640000000, "givenUp": false },
+    { "unreadableMs": 86400000, "nowMs": 604800000, "givenUp": false },
+    { "unreadableMs": 86400000, "nowMs": 691200000, "givenUp": false },
+    { "unreadableMs": 86400000, "nowMs": 691200001, "givenUp": true }
+  ],
+  "nextEntry": [
+    {
+      "account": "1",
+      "entries": [
+        { "id": "a", "account": "1", "queuedMs": 1, "stopped": true },
+        { "id": "b", "account": "2", "queuedMs": 2, "stopped": false },
+        { "id": "d", "account": "1", "queuedMs": 4, "stopped": false },
+        { "id": "c", "account": "1", "queuedMs": 3, "stopped": false }
+      ],
+      "next": "c"
+    },
+    {
+      "account": "1",
+      "entries": [
+        { "id": "z", "account": "1", "queuedMs": 1766620000000, "stopped": false },
+        { "id": "y", "account": "1", "queuedMs": 1766620000000, "stopped": false }
+      ],
+      "next": "y"
+    },
+    {
+      "account": "3",
+      "entries": [{ "id": "a", "account": "1", "queuedMs": 1, "stopped": false }],
+      "next": null
+    },
+    { "account": "1", "entries": [], "next": null }
+  ]
+}

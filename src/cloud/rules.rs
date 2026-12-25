@@ -30,6 +30,7 @@ use crate::annotations::{Annotation, AnnotationSet};
 use crate::project::BatProject;
 use serde::Serialize;
 
+pub mod library;
 pub mod merge;
 pub mod upload;
 

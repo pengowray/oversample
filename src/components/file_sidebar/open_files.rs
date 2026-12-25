@@ -28,13 +28,36 @@ use web_sys::{
 const AUDIO_EXTENSIONS: [&str; 8] = ["wav", "w4v", "flac", "mp3", "ogg", "m4a", "m4b", "zc"];
 
 /// The file input's `accept` list: the audio files, and X8 project files.
-pub(super) fn accept_list() -> String {
-    AUDIO_EXTENSIONS
+///
+/// Android's file picker goes by the type that a file's owner gives it, and makes
+/// one type out of each extension here: audio/x-wav out of .wav. Recordings in
+/// Google Drive are audio/wav, and could not be selected. So on Android the list
+/// also has all audio types, and the type of files with an unknown extension.
+pub(super) fn accept_list(android: bool) -> String {
+    let mut list: Vec<String> = AUDIO_EXTENSIONS
         .iter()
         .chain(&["bin"])
         .map(|ext| format!(".{ext}"))
-        .collect::<Vec<_>>()
-        .join(",")
+        .collect();
+    if android {
+        list.extend(["audio/*".to_string(), UNKNOWN_TYPE.to_string()]);
+    }
+    list.join(",")
+}
+
+/// The type of a file whose extension Android does not know, such as .batm.
+const UNKNOWN_TYPE: &str = "application/octet-stream";
+
+/// The `accept` list for annotation and project files: `extensions`, and on
+/// Android the types that these files have in Google Drive and on the phone.
+pub(super) fn accept_text_files(extensions: &str, android: bool) -> String {
+    if !android {
+        return extensions.to_string();
+    }
+    format!(
+        "{extensions},text/yaml,text/x-yaml,application/yaml,application/x-yaml,\
+         application/json,text/plain,{UNKNOWN_TYPE}"
+    )
 }
 
 /// A file to open.
@@ -313,13 +336,27 @@ async fn files_in(folder: FileSystemDirectoryEntry) -> Result<Vec<File>, JsValue
 
 #[cfg(test)]
 mod tests {
-    use super::{accept_list, extension, is_audio_name, split_path};
+    use super::{accept_list, accept_text_files, extension, is_audio_name, split_path};
 
     #[test]
     fn the_picker_offers_audio_and_project_files() {
         assert_eq!(
-            accept_list(),
+            accept_list(false),
             ".wav,.w4v,.flac,.mp3,.ogg,.m4a,.m4b,.zc,.bin"
+        );
+    }
+
+    #[test]
+    fn androids_picker_offers_files_by_their_type_too() {
+        assert_eq!(
+            accept_list(true),
+            ".wav,.w4v,.flac,.mp3,.ogg,.m4a,.m4b,.zc,.bin,audio/*,application/octet-stream"
+        );
+        assert_eq!(accept_text_files(".batproj,.yaml", false), ".batproj,.yaml");
+        assert_eq!(
+            accept_text_files(".batproj,.yaml", true),
+            ".batproj,.yaml,text/yaml,text/x-yaml,application/yaml,application/x-yaml,\
+             application/json,text/plain,application/octet-stream"
         );
     }
 

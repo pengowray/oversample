@@ -1614,9 +1614,11 @@ fn import_annotations(state: AppState) {
     let doc = web_sys::window().unwrap().document().unwrap();
     let input: web_sys::HtmlInputElement = doc.create_element("input").unwrap().unchecked_into();
     input.set_type("file");
-    input
-        .set_attribute("accept", ".batm,.yaml,.yml,.json")
-        .unwrap();
+    let accept = super::open_files::accept_text_files(
+        ".batm,.yaml,.yml,.json",
+        crate::tauri_bridge::is_android(),
+    );
+    input.set_attribute("accept", &accept).unwrap();
 
     let on_change = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::new(
         move |ev: web_sys::Event| {
