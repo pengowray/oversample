@@ -151,6 +151,29 @@ pub fn format_time_range(start: f64, end: f64, precision: u8) -> String {
     )
 }
 
+/// A time range for headings, with the decimals it needs: `6s–12s`,
+/// `1.5s–20.0s`, and not more than `7.25s–10.56s`, or `7.250s–7.262s` for a
+/// range under 1 s.
+pub fn format_time_range_short(start: f64, end: f64) -> String {
+    // Rounded before it is split, so 119.996 s is "2m00.00s", not "1m60.00s".
+    let rounded = |s: f64, precision: u8| {
+        let scale = 10f64.powi(precision.into());
+        (s * scale).round() / scale
+    };
+    let exact = |precision| {
+        [start, end]
+            .iter()
+            .all(|&s| (rounded(s, precision) - s).abs() < 0.0005)
+    };
+    let most = if end - start >= 1.0 { 2 } else { 3 };
+    let precision = (0..most).find(|&p| exact(p)).unwrap_or(most);
+    format_time_range(
+        rounded(start, precision),
+        rounded(end, precision),
+        precision,
+    )
+}
+
 // ── Offset axis (3D view) ───────────────────────────────────────────────
 
 /// Ticks for a time axis that starts at `start` seconds in the recording and
@@ -295,6 +318,21 @@ mod tests {
         assert_eq!(format_duration(8364.0, 0), "2h19m24s");
         assert_eq!(format_duration(65.25, 3), "1m05.250s");
         assert_eq!(format_duration(9.0, 0), "9s");
+    }
+
+    #[test]
+    fn short_ranges_have_the_decimals_they_need() {
+        assert_eq!(format_time_range_short(6.0, 12.0), "6s–12s");
+        assert_eq!(format_time_range_short(0.0, 90.00001), "0s–1m30s");
+        assert_eq!(format_time_range_short(7.2504, 10.5617), "7.25s–10.56s");
+        // As many for both ends.
+        assert_eq!(format_time_range_short(1.5, 20.0), "1.5s–20.0s");
+        assert_eq!(format_time_range_short(6.0, 12.34), "6.00s–12.34s");
+        assert_eq!(format_time_range_short(7.25, 7.2621), "7.250s–7.262s");
+        assert_eq!(
+            format_time_range_short(59.996, 119.996),
+            "1m00.00s–2m00.00s"
+        );
     }
 
     #[test]

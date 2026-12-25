@@ -18,7 +18,6 @@ use super::makers::{read, Row};
 use super::record::{to_file_value, ChannelsRead, KeptRecord};
 use super::{current, keep, Kept};
 use crate::annotations::{now_iso8601, Annotation, AnnotationId, AnnotationKind, Group, Region};
-use crate::format_time::format_time_range;
 use crate::measure::{self, Shown};
 use crate::part_of;
 use crate::region::Sound;
@@ -261,22 +260,13 @@ impl Program {
         PROGRAMS.iter().find(|p| *p.id == *program)
     }
 
-    /// The part measured, in times at `rate`, and the settings, on one line:
-    /// "1.250–2.900s · NFFT 2048".
-    pub fn summary(&self, record: &KeptRecord, rate: u32) -> Option<String> {
-        let part = record
-            .part_secs(rate)
-            .map(|(from, to)| format_time_range(from, to, 3));
+    /// The first two settings on one line.
+    pub fn summary(&self, record: &KeptRecord) -> Option<String> {
         let settings = (self.rows)(record)?
             .into_iter()
+            .take(2)
             .map(|(name, value)| format!("{name} {value}"));
-        Some(
-            part.or(Some("Whole file".to_string()))
-                .into_iter()
-                .chain(settings.take(2))
-                .collect::<Vec<_>>()
-                .join(" \u{b7} "),
-        )
+        Some(settings.collect::<Vec<_>>().join(" \u{b7} "))
     }
 }
 

@@ -288,6 +288,10 @@ the region, and would take the part for a set of the whole recording.
   rule (`cloud/rules/merge.rs`).
 - Measured sets do not have this rule: the spectrum of a part is another
   result than the spectrum of the whole file.
+- The Annotations tab has the part in the heading of a set ("Birds and bats ·
+  6s–12s"), so sets of one program can be told apart. A set of the whole
+  recording has only the program's name, but a measured one has "Whole file",
+  because it can be beside sets of parts (`kept_set::part_of_title`).
 
 ## The tabs
 

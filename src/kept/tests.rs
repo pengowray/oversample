@@ -175,7 +175,7 @@ fn records_this_version_cannot_read_still_load_and_are_kept() {
     assert_eq!(entry.made_at(), Some(T1));
     if let GeneratedEntry::Record(r) = entry {
         assert!(call_parts(r).is_none());
-        assert!(makers::summary(r, 48_000).is_none());
+        assert!(makers::summary(r).is_none());
     }
     // A `generated` that is not a list is kept as it was.
     let set = set_yaml("generated:\n  calls-4: {made_at: x}\n", &annotations);
@@ -283,7 +283,7 @@ fn battybirdnet_rows_name_each_model_file_and_the_region_once() {
     assert!(rows.contains(&("BirdNET V2.4 model", catalog::BACKBONE.id.to_string())));
     assert!(rows.contains(&("Bat classifier", head.id.to_string())));
     assert!(rows.contains(&("Region", "UK".to_string())), "{rows:?}");
-    assert!(makers::summary(&r, 48_000).unwrap().ends_with("Region UK"));
+    assert!(makers::summary(&r).unwrap().ends_with("Region UK"));
 
     let all = classifier_record(
         "battybirdnet-all",
@@ -298,7 +298,7 @@ fn battybirdnet_rows_name_each_model_file_and_the_region_once() {
     // One file: the row is just "Model".
     assert!(flat.contains(&("Model", catalog::BACKBONE.id.to_string())));
     assert!(flat.contains(&("Region", "All".to_string())));
-    assert!(makers::summary(&all, 48_000).unwrap().ends_with(" \u{00B7} All regions"));
+    assert!(makers::summary(&all).unwrap().ends_with(" \u{00B7} All regions"));
 }
 
 #[test]
@@ -447,15 +447,11 @@ fn a_set_of_a_part_has_its_samples_in_the_record_and_in_the_tag() {
     );
     assert_eq!((r.id.as_str(), r.samples), (id, Some((480_000, 1_113_600))));
     assert!(makers::classifier_parts(&r).unwrap().1.unfinished);
+    // Its times are in the heading (`kept_set::part_of_title`).
     assert_eq!(
-        makers::summary(&r, 48_000).unwrap(),
-        "10.000s\u{2013}23.200s \u{b7} Minimum confidence 0.25 \u{b7} Step 3\u{a0}s"
+        makers::summary(&r).unwrap(),
+        "Minimum confidence 0.25 \u{b7} Step 3\u{a0}s"
     );
-    // After a correction for time expansion: the same samples, and the times
-    // that the annotations then have.
-    assert!(makers::summary(&r, 480_000)
-        .unwrap()
-        .starts_with("1.000s\u{2013}2.320s \u{b7} "));
     // With the model file that this version uses.
     let url = crate::classifier::catalog::BACKBONE.url;
     let mut stopped = r.clone();
@@ -588,7 +584,7 @@ fn the_note_before_keep_says_what_goes() {
 fn the_summary_and_differences_use_units() {
     let r = call_record(T1);
     assert_eq!(
-        makers::summary(&r, 384_000).unwrap(),
+        makers::summary(&r).unwrap(),
         "Lowest bat frequency 16\u{a0}kHz \u{b7} Threshold 12.5\u{a0}dB"
     );
     let (recorded, _) = call_parts(&r).unwrap();

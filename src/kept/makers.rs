@@ -647,15 +647,10 @@ pub fn all_rows(record: &KeptRecord) -> Option<Vec<RowGroup>> {
     Some(groups)
 }
 
-/// The part of the recording a set is of, and the two or three settings that
-/// matter most, on one line: "1.250s–2.900s · Minimum confidence 0.25 · Step
-/// 3 s". The times are at `rate`, the recording's sample rate now, as those of
-/// the annotations are (a time expansion correction changes it). `None` for a
-/// maker without settings, and when this version cannot read them.
-pub fn summary(record: &KeptRecord, rate: u32) -> Option<String> {
-    let part = record
-        .part_secs(rate)
-        .map(|(from, to)| crate::format_time::format_time_range(from, to, 3));
+/// The two or three settings that matter most, on one line: "Minimum
+/// confidence 0.25 · Step 3 s". `None` for a maker without settings, and when
+/// this version cannot read them.
+pub fn summary(record: &KeptRecord) -> Option<String> {
     let settings: Vec<String> = match maker_of(&record.id) {
         Maker::Calls => {
             let (p, _) = call_parts(record)?;
@@ -690,11 +685,10 @@ pub fn summary(record: &KeptRecord, rate: u32) -> Option<String> {
             ));
             v
         }
-        Maker::Measured(p) => return p.summary(record, rate),
+        Maker::Measured(p) => return p.summary(record),
         Maker::LowGain | Maker::Other => return None,
     };
-    let line: Vec<String> = part.into_iter().chain(settings).collect();
-    Some(line.join(" \u{00B7} "))
+    Some(settings.join(" \u{00B7} "))
 }
 
 /// The channels part of the "Made" line: "Channels 1 + 2 mixed", "Channel

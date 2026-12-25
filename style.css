@@ -6333,6 +6333,10 @@ a.open-link-btn {
     font-weight: 600;
     color: #aaa;
 }
+/* The times of a set's part stay on one line. */
+.kept-set-part {
+    display: inline-block;
+}
 .annotation-group-actions {
     justify-content: flex-end;
     padding: 2px 8px;

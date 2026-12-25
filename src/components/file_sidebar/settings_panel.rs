@@ -2,6 +2,7 @@ use crate::annotations::{
     build_annotation_tree, collect_descendants, now_iso8601, renumber_children, Annotation,
     AnnotationId, AnnotationKind, AnnotationNode, AnnotationSet, Group,
 };
+use crate::components::kept_set::{KeptSet, KeptSetTitle};
 use crate::components::off_button::OffButton;
 use crate::off::Off;
 use crate::state::store_fields::*;
@@ -502,11 +503,11 @@ fn annotation_group(
         <div class=format!("setting-group annotation-origin-group {class}")>
             <div class="setting-group-title">{heading}</div>
             {(!nodes.is_empty()).then(|| tree(nodes))}
-            // A program's annotations: its name, the record of how they were
-            // made, then the list.
+            // A program's annotations: its name and their part, the record of
+            // how they were made, then the list.
             {sub_groups.into_iter().map(|(name, id, nodes)| view! {
-                <div class="annotation-subgroup-title">{name}</div>
-                <crate::components::kept_set::KeptSet id=id />
+                <KeptSetTitle name=name id=id.clone() />
+                <KeptSet id=id />
                 {tree(nodes)}
             }).collect::<Vec<_>>()}
         </div>

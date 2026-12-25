@@ -737,7 +737,11 @@ test.describe("a classifier set", () => {
 
     await openTab(page, "Annotations");
     const set = keptSet(page, id(6, 12));
-    await expect(set.locator(".kept-set-summary")).toContainText("6.000s\u201312.000s \u00b7 Minimum confidence 0.25 \u00b7 Step 3 s");
+    // The part is in the heading, with the exact times in its tooltip.
+    const heading = page.locator(".annotation-subgroup-title");
+    await expect(heading).toHaveText("BirdNET+ V3.0 \u00b7 6s\u201312s");
+    await expect(heading).toHaveAttribute("title", "Part of the recording: 6.000s\u201312.000s");
+    await expect(set.locator(".kept-set-summary")).toHaveText("Minimum confidence 0.25 \u00b7 Step 3 s");
     const again = set.locator(".kept-set-regenerate");
     await expect(again).toHaveAttribute("title", /^Run BirdNET\+ V3\.0 again on the same part with this set's settings and channels/);
     const before = await status(page);

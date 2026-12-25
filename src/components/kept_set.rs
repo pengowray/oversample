@@ -1,10 +1,10 @@
-//! A kept set's record in the Annotations tab, under the program's name:
+//! A kept set's heading in the Annotations tab, and its record under it:
 //!
 //! ```text
-//! Call detection
+//! Call detection                              (with a part's times: "· 6s–12s")
 //!   8 annotations
 //!   Made 9 Dec 2026, 14:32 · Channels 1 + 2 mixed
-//!   Lowest bat frequency 16 kHz · Threshold 12 dB        (first the times of a part)
+//!   Lowest bat frequency 16 kHz · Threshold 12 dB
 //!   Threshold is now 9 dB in the Call detection tab        (amber)
 //!   [Regenerate] [Settings] [Remove]
 //! ```
@@ -13,10 +13,13 @@
 //! only Remove.
 
 use crate::classifier::method_info::MethodFacts;
+use crate::format_time::{format_time_range, format_time_range_short};
 use crate::kept::makers::{self, call_parts, maker_of, Maker};
 use crate::kept::record::auto_value;
 use crate::kept::regenerate::Using;
 use crate::kept::{self, regenerate, GeneratedEntry, KeptRecord};
+use crate::part_of;
+use crate::region::Kind;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -29,15 +32,13 @@ struct SetFacts {
     count: usize,
     entry: Option<GeneratedEntry>,
     channels: u32,
-    /// The recording's sample rate now.
-    rate: u32,
 }
 
 fn facts(state: AppState, id: &str) -> Option<SetFacts> {
     let file = state.current_file_id_tracked()?;
-    let (channels, rate) = state.library.files().with(|files| {
+    let channels = state.library.files().with(|files| {
         let file = files.iter().find(|f| f.id == file)?;
-        Some((file.audio.channels, file.audio.sample_rate))
+        Some(file.audio.channels)
     })?;
     state.annotations.store().with(|s| {
         let set = s.get(file)?;
@@ -51,9 +52,60 @@ fn facts(state: AppState, id: &str) -> Option<SetFacts> {
             count,
             entry: set.generated.record_for(id, &set.annotations).cloned(),
             channels,
-            rate,
         })
     })
+}
+
+/// The part of the recording that the set tagged `auto=<id>` is of, as its
+/// heading has it, and the heading's tooltip with the exact times. The times
+/// are at `rate`, the recording's sample rate now, as those of the annotations
+/// are (a time expansion correction changes it). `None` for a set of the whole
+/// recording, except of a program whose sets of the whole and of parts can be
+/// kept together.
+fn part_of_title(id: &str, rate: u32) -> Option<(String, Option<String>)> {
+    match part_of::split_id(id).1 {
+        Some(part) => {
+            let (from, to) = part_of::secs(part, rate);
+            Some((
+                format_time_range_short(from, to),
+                Some(format!(
+                    "Part of the recording: {}",
+                    format_time_range(from, to, 3)
+                )),
+            ))
+        }
+        None => matches!(maker_of(id), Maker::Measured(_))
+            .then(|| (Kind::WholeFile.label().to_string(), None)),
+    }
+}
+
+/// The heading of the set tagged `auto=<id>`: `name`, its program's, and the
+/// part it is of ("Birds and bats · 7.25s–10.56s").
+#[component]
+pub fn KeptSetTitle(name: String, id: String) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let id: Arc<str> = id.into();
+    let part = Arc::new(move || {
+        let file = state.current_file_id_tracked()?;
+        let rate = state.library.files().with(|files| {
+            let file = files.iter().find(|f| f.id == file)?;
+            Some(file.audio.sample_rate)
+        })?;
+        part_of_title(&id, rate)
+    });
+    let tooltip = {
+        let part = part.clone();
+        move || part()?.1
+    };
+    view! {
+        <div class="annotation-subgroup-title" title=tooltip>
+            {name}
+            {move || part().map(|(times, _)| view! {
+                // The line may end with the dot, not begin with it.
+                "\u{a0}\u{b7} "<span class="kept-set-part">{times}</span>
+            })}
+        </div>
+    }
 }
 
 /// The "Made" line: "Made 9 Dec 2026, 14:32 · Channels 1 + 2 mixed".
@@ -211,8 +263,8 @@ pub fn KeptSet(id: String) -> impl IntoView {
         }
     };
     let summary = {
-        let (facts, record) = (facts.clone(), record.clone());
-        move || makers::summary(&record()?, facts()?.rate)
+        let record = record.clone();
+        move || makers::summary(&record()?)
     };
     let differs = {
         let differences = differences.clone();
@@ -239,7 +291,7 @@ pub fn KeptSet(id: String) -> impl IntoView {
         let (n, id) = (n.clone(), id.clone());
         move || {
             let these = kept::annotations_text(n());
-            let again = match crate::part_of::split_id(&id) {
+            let again = match part_of::split_id(&id) {
                 (_, Some(_)) => "again on the same part",
                 (_, None) => "again",
             };
@@ -499,7 +551,27 @@ pub fn KeptSet(id: String) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{differs_line, regenerate_labels};
+    use super::{differs_line, part_of_title, regenerate_labels};
+
+    #[test]
+    fn the_heading_has_the_part() {
+        let title = |id: &str, rate| part_of_title(id, rate).unwrap();
+        let id = "birdnet@480000-1113600";
+        let (times, tooltip) = title(id, 48_000);
+        assert_eq!(times, "10.0s\u{2013}23.2s");
+        assert_eq!(
+            tooltip.unwrap(),
+            "Part of the recording: 10.000s\u{2013}23.200s"
+        );
+        // After a correction for time expansion: the same samples, and the
+        // times that the annotations then have.
+        assert_eq!(title(id, 480_000).0, "1.00s\u{2013}2.32s");
+        assert_eq!(title("birds-and-bats@288000-576000", 48_000).0, "6s\u{2013}12s");
+        assert_eq!(part_of_title("birdnet", 48_000), None);
+        // A whole recording's peaks can be beside those of its parts.
+        let peaks = crate::kept::measured::PROGRAMS[0].id;
+        assert_eq!(title(peaks, 48_000), ("Whole file".to_string(), None));
+    }
 
     fn d(label: &'static str, old: &str, now: &str) -> (&'static str, String, String) {
         (label, old.to_string(), now.to_string())
