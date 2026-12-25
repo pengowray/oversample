@@ -1164,6 +1164,29 @@ test.describe("Recordings to Google Drive (Android app)", () => {
     await expect(infoRow(page)).toContainText("Not signed in");
   });
 
+  test("a recording for an account that is not known waits for the sign-in", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    // Turned on without a connection. Then Google ended the sign-in.
+    native.signedIn = false;
+    await page.addInitScript(() => sessionStorage.setItem("test_signed_in", "false"));
+    await page.addInitScript((key) => localStorage.setItem(key, JSON.stringify({ account: "" })), CHOICE);
+    await app(page, drive, native, false);
+    const name = await records(page);
+    await expect.poll(() => native.called("add").length).toBeGreaterThan(0);
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Not signed in");
+    expect((await queue(page)).map((e) => e.name)).toEqual([name]);
+    expect(native.entries).toEqual([]);
+    await infoRow(page).getByRole("button", { name: "Sign in" }).click();
+    await hasFolder(native);
+    await expect.poll(() => native.entries.map((e) => [e.name, e.account])).toEqual([[name, ACCOUNT_ID]]);
+    await expect.poll(() => queue(page)).toEqual([]);
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+    onlyRecording(drive, name);
+  });
+
   test("the native side gets no access while Drive can't be reached: the page asks again", async ({ page }) => {
     const drive = new MockDrive();
     const native = new NativeUploads(drive);

@@ -646,6 +646,7 @@ pub fn cancel(id: &str) {
 
 /// Move the file of the cancelled upload `id`, if Drive has it, to its trash.
 pub(super) fn discard(id: String) {
+    let gen = sync::generation();
     wasm_bindgen_futures::spawn_local(async move {
         // Drive can still be working on the last part.
         crate::web_util::sleep_ms(DISCARD_DELAY_MS).await;
@@ -655,6 +656,9 @@ pub(super) fn discard(id: String) {
         };
         if let Err(e) = discarded {
             log::warn!("A cancelled upload can still be in Google Drive: {e:?}");
+            if e == DriveError::SignedOut {
+                sync::on_error(gen, e);
+            }
         }
     });
 }
@@ -801,10 +805,6 @@ pub(super) fn session_ended() {
         }
     });
     native_uploads::session_ended();
-    if native_uploads::on() {
-        // The native side drops its own ones too.
-        remove_without_account();
-    }
     publish_choice();
     publish();
 }

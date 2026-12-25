@@ -281,7 +281,7 @@ pub(super) fn add(entry: Entry) {
 
 /// Give the native side the recordings that it does not have yet. One that it
 /// does not take stays in the stored queue, and is given to it again when the
-/// page becomes visible, at Retry and at the next start.
+/// page becomes visible, at Retry, at a sign-in and at the next start.
 async fn hand_over() {
     if with(|n| std::mem::replace(&mut n.handing_over, true)) {
         return;
@@ -321,6 +321,14 @@ async fn hand_over() {
         let answer = call::<DriveUploadAddResult>("add", &args).await;
         drop(turn);
         match answer {
+            // Nobody is signed in, and the account is not known. The next sign-in
+            // fills it in ([`signed_in`]).
+            Ok(DriveUploadAddResult {
+                result: DriveUploadAdded::Dropped,
+                ..
+            }) => {
+                failed.insert(entry.id);
+            }
             Ok(answer) => handed_over(entry, answer),
             Err(e) => {
                 log::warn!("{} was not queued for Google Drive: {e}", entry.name);
@@ -357,9 +365,8 @@ fn handed_over(entry: Entry, answer: DriveUploadAddResult) {
         recordings::is_same_upload(&entry.id, &answer.id);
     }
     match answer.result {
-        DriveUploadAdded::Dropped => recordings::remove(&entry.id),
         // The next state says where it is in Drive.
-        DriveUploadAdded::Done => {}
+        DriveUploadAdded::Done | DriveUploadAdded::Dropped => {}
         // In the list until the next state. Cancelled meanwhile: not any more.
         DriveUploadAdded::Added | DriveUploadAdded::Queued => {
             if waiting && !has(&answer.id) {
@@ -478,14 +485,21 @@ fn configure(args: DriveUploadsConfigureArgs) {
 /// The session is for `account`. Returns whether that was not known for some of
 /// the page's recordings.
 pub(super) fn signed_in(account: &str) -> bool {
-    with(|n| {
+    let filled = with(|n| {
         let mut filled = false;
         for e in n.unconfirmed.iter_mut().filter(|e| e.account.is_empty()) {
             e.account = account.to_string();
             filled = true;
         }
         filled
-    })
+    });
+    if filled {
+        spawn_local(async {
+            hand_over().await;
+            poll();
+        });
+    }
+    filled
 }
 
 /// The session ended. The native side has stopped its uploads.

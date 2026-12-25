@@ -127,6 +127,7 @@ pub(super) fn uploaded_with_id(state: AppState, id: String) {
         match result {
             Ok(file) if !file.trashed => uploaded(state, file),
             Ok(_) => {}
+            Err(DriveError::SignedOut) => sync::on_error(gen, DriveError::SignedOut),
             Err(e) => log::warn!("The details of a new recording in Google Drive: {e:?}"),
         }
     });
