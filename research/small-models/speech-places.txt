@@ -1,0 +1,4 @@
+8 clips, 2978 vowel moments
+F1: 350 Hz closed, 825 Hz open. Typical distance from the app's F1 in a clip left out: 9% (of the app's F1 from its own middle: 20%)
+F2: 2541 Hz front, 1079 Hz back. Typical distance from the app's F2 in a clip left out: 17% (of the app's F2 from its own middle: 21%)
+

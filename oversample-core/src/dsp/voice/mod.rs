@@ -116,7 +116,9 @@ use signal::{Ffts, Signal, Sound};
 use std::f64::consts::TAU;
 
 pub use cycles::{voice_cycles, Cycle, VoiceCycles, MIN_CYCLES, MIN_CYCLE_MATCH};
-pub use part::{SpeechNet, SpeechOfPart, VoiceOfPart, VoicePart, VoicePiece, VoicePieceSettings};
+pub use part::{
+    speech_near, SpeechNet, SpeechOfPart, VoiceOfPart, VoicePart, VoicePiece, VoicePieceSettings,
+};
 pub use rhythm::{voice_rhythm, PausesBy, VoiceRhythm, MIN_SYLLABLES_FOR_RATE};
 pub use speech::{Speech, SpeechModel, SPEECH_MODEL_BYTES};
 pub use summary::summarize_voice;

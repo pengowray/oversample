@@ -87,7 +87,8 @@
       f: (u, s, D) => 0.35 * D.tone(u) + 0.12 * D.grain(u) },
   ];
 
-  const [RAIN, CALLS, INSECTS, MOTORS, CLICKS] = ["rain", "calls", "insects", "motors", "clicks"].map((id) => REGIONS.findIndex((r) => r.id === id));
+  const [RAIN, CALLS, INSECTS, MOTORS, CLICKS, MUSIC] = ["rain", "calls", "insects", "motors", "clicks", "music"].map((id) => REGIONS.findIndex((r) => r.id === id));
+  const MUSIC_MARK = FAR + MARKS.findIndex((m) => m.id === "music");
 
   // Colour mixing in OKLab, so mixes stay as bright as their parts.
   const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -135,6 +136,8 @@
       // How far the line fades in the silence between calls.
       apart: smooth(clamp((w[CALLS] - 0.05) / 0.6)),
       rain: { much: smooth(clamp((w[RAIN] - 0.05) / 0.5)), spread: 0.55 + 0.25 * traits[RAIN][0], rgb: toRgb(turned(REGIONS[RAIN].lab, traits[RAIN][0])) },
+      // How surely it is music: from the region, or the mark of that name.
+      tune: smooth(clamp((Math.max(w[MUSIC], v[MUSIC_MARK] || 0) - 0.15) / 0.3)),
       marks: standouts(v), light: toRgb([lerp(lab[0], 1, 0.6), 0.55 * lab[1], 0.55 * lab[2]]),
       // The strands come apart while the reading moves.
       f: (u, s, D) => { let y = 0.16 * D.stir * (s - middle); for (const [f, x, z] of on) y += x * f(u, s, D, z); return y; },
@@ -145,7 +148,7 @@
   }
 
   // Not read yet, or no sound: a plain grey line.
-  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, apart: 0, rain: { much: 0 }, marks: [], light: [139, 144, 158], f: () => 0, bend: () => 0, teeth: 0, cogs: 0, spikes: 0 };
+  const PLAIN = { rgb: [139, 144, 158], width: 1.2, strands: 1, dots: 0, wave: 0.5, copies: 1, apart: 0, tune: 0, rain: { much: 0 }, marks: [], light: [139, 144, 158], f: () => 0, bend: () => 0, teeth: 0, cogs: 0, spikes: 0 };
 
   // Between the plain line of no sound and a style: `much` 1 is the style.
   const fading = (st, much) => ({
@@ -153,7 +156,7 @@
     rgb: st.rgb.map((c, i) => Math.round(lerp(PLAIN.rgb[i], c, much))),
     width: lerp(PLAIN.width, st.width, much),
     wave: lerp(PLAIN.wave, st.wave, much),
-    apart: st.apart * much,
+    apart: st.apart * much, tune: st.tune * much,
     rain: { ...st.rain, much: st.rain.much * much },
     marks: st.marks.map(([i, x]) => [i, x * much]),
     f: (u, s, D) => much * st.f(u, s, D),

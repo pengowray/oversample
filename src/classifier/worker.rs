@@ -428,6 +428,8 @@ fn on_message(lane: Lane, ev: MessageEvent) {
             | FromWorker::DenoisedPiece { .. } => {}
             // The live view's answers go to its own worker (`crate::live_embedding`).
             FromWorker::Live { .. } => {}
+            // The small networks have a worker of their own (`crate::sound_models`).
+            FromWorker::Heard { .. } => {}
             FromWorker::Error { run, error } => {
                 flush = client.take_flush();
                 // Fail every waiter the error concerns: the run's, or (for a

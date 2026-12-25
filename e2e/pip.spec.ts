@@ -573,6 +573,34 @@ test("the formants box measures a vowel, and says when there is no voice", async
   expect(errors).toEqual([]);
 });
 
+/** 2 s of a piano, then 2 s of speech. */
+const PIANO_THEN_SPEECH = "research/small-models/app/test.wav";
+
+test("the formants box has a path through the vowels where there is speech", async ({ page }) => {
+  const errors = await open(page, "speech.wav", fs.readFileSync(PIANO_THEN_SPEECH));
+  await toggle(page, "formants");
+  const series = (id: string) =>
+    box(page, "formants").locator(".pip-chart").evaluate((el, id) => {
+      const chart = (window as any).oversampleCharts.chartFor(el);
+      return (chart.getOption()?.series ?? []).find((s: any) => s.id === id)?.data?.length ?? 0;
+    }, id);
+  await pointAt(page, 3.2, 4);
+  await expect.poll(() => series("path"), { timeout: 30_000 }).toBeGreaterThan(4);
+  expect(await series("names")).toBe(5);
+  // The pointer leaves: the same moment stays, also when its speech sounds are
+  // looked for again. The middle of the view is 2 s.
+  const when = await box(page, "formants").locator(".pip-detail").innerText();
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(1000);
+  await expect(box(page, "formants").locator(".pip-detail")).toHaveText(when);
+  expect(await series("path")).toBeGreaterThan(4);
+  // The piano has formants to the measurement, but it has no vowels.
+  await pointAt(page, 1.2, 4);
+  await expect.poll(() => series("path")).toBe(0);
+  expect(await series("names")).toBe(0);
+  expect(errors).toEqual([]);
+});
+
 test("the latent space box offers the model, then shows the best match while playing", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
@@ -707,7 +735,7 @@ test("the Show menu turns parts of the line drawing on and off", async ({ page }
   const part = (key: string) => menu.locator(`[data-part=${key}] button`);
   await expect(show).toHaveText("Show");
   await show.click();
-  await expect(parts()).toHaveCount(10);
+  await expect(parts()).toHaveCount(11);
   await expect(part("particles")).toContainText(/rising\s*falling\s*level\s*click/);
   await page.waitForTimeout(150);
   await page.screenshot({ path: "test-results/pip-drawing-parts.png" });
@@ -718,16 +746,16 @@ test("the Show menu turns parts of the line drawing on and off", async ({ page }
   await part("beats").click();
   await expect(part("particles")).toHaveAttribute("aria-checked", "false");
   await expect(part("older")).toHaveAttribute("aria-checked", "true");
-  await expect(show).toHaveText("Show8/10");
+  await expect(show).toHaveText("Show9/11");
   expect(await menu.boundingBox()).toEqual(place);
 
-  // Kept, for all styles. Strokes has its own parts: 6, one of them off.
+  // Kept, for all styles. Strokes has its own parts: 7, one of them off.
   await open(page);
-  await expect(show).toHaveText("Show8/10");
+  await expect(show).toHaveText("Show9/11");
   await pickStyle(page, "Strokes");
-  await expect(show).toHaveText("Show5/6");
+  await expect(show).toHaveText("Show6/7");
   await show.click();
-  await expect(parts()).toHaveCount(6);
+  await expect(parts()).toHaveCount(7);
   await page.waitForTimeout(150);
   await page.screenshot({ path: "test-results/pip-drawing-parts-strokes.png" });
   await menu.getByRole("menuitem", { name: "Show all" }).click();

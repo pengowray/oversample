@@ -9,9 +9,9 @@
   const { BINS, FINE, FRAMES, HIGH, LOW, STEP, clamp, lerp, smooth } = window.oversampleLineSound;
   const { NOISE, PULSES, STACK, TEX_BANDS, halfOf, shows, strokesIn } = window.oversampleLineMoment;
   const { STROKES, css, drawParticles, drawStrokes, gone, onGround, particlesAt, strokeKind } = window.oversampleLineParts;
+  const { noteLines, offNotes } = window.oversampleLineMusic;
 
-  // Textures are grey, as in the Show menu (`LINE` in drawing_parts.rs): only
-  // strokes have a colour.
+  // Textures are grey, as in the Show menu (`LINE` in drawing_parts.rs).
   const TEXTURE = [185, 189, 201];
 
   // The textures from t0 to t1. `use(a)` sets the sound's levels for the 1/6 s from
@@ -52,10 +52,12 @@
     drawTextures(g, v, t - SPAN, t, { X, Y }, z, { use: () => S.use(t), fade: (a) => 1 - 0.5 * old(a) });
     S.use(t);
     // A faint puff of particles close to the newest strokes.
-    drawParticles(g, v, particlesAt(v, t, 0.35).filter((m) => shows(v, m.kind) && (m.click || Math.abs(m.off) < 0.05)), (m, age) => {
+    drawParticles(g, v, offNotes(v, particlesAt(v, t, 0.35)).filter((m) => shows(v, m.kind) && (m.click || Math.abs(m.off) < 0.05)), (m, age) => {
       const e = gone(age, 0.35), far = 0.45 + 0.55 * m.sudden;
       return [X(m.born) + 0.02 * (1 - Math.abs(m.way)) * (W - 2 * pad) * e * far, Y(m.at) - (H - 2 * pad) * e * (0.1 * m.way * far + 0.6 * m.off)];
     }, z, 0.6, 0.5);
+    // The notes are wide bands under the strokes, which have the colours of their direction.
+    noteLines(g, v, Math.max(0, t - SPAN), t, (at, p) => [clamp(X(at), pad, W - pad), Y(p)], z, 9);
     // The newest are the thickest, and louder ones thicker.
     drawStrokes(g, strokesIn(v, t - SPAN, t).filter((s) => shows(v, strokeKind(s))), (at, p) => [clamp(X(at), pad, W - pad), Y(p)], (s) => {
       const age = old(s.mid);

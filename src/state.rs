@@ -2067,6 +2067,8 @@ pub struct ChromaState {
     pub overtones_db: f32,
     /// A level this far below the loudest is black (dB, below 0).
     pub floor_db: f32,
+    /// The overlay "Detected notes".
+    pub notes: bool,
 }
 
 /// Resonator (per-bin EMA) view settings.
@@ -2895,6 +2897,7 @@ pub mod store_fields {
     pub use super::VoiceStateStoreFields;
     pub use crate::region::RegionStateStoreFields;
     pub use crate::scenes::apply::SceneStateStoreFields;
+    pub use crate::sound_models::SoundModelsStateStoreFields;
     pub use crate::source_layers::SourceLayersStateStoreFields;
 }
 
@@ -3491,6 +3494,8 @@ pub struct AppState {
     /// Which part of the sound the sidebar's tabs are about (`crate::region`).
     pub region: Store<crate::region::RegionState>,
     pub voice: Store<VoiceState>,
+    /// Whether the networks for notes and speech sounds are there.
+    pub sound_models: Store<crate::sound_models::SoundModelsState>,
     /// Source layers overlay (beta, local development only).
     pub source_layers: Store<crate::source_layers::SourceLayersState>,
     /// The open scene, its changes and the scene notice (`crate::scenes`).
@@ -3974,6 +3979,7 @@ impl AppState {
                 adapt: 0.5,
                 overtones_db: -12.0,
                 floor_db: -35.0,
+                notes: true,
             }),
             resonator: Store::new(ResonatorState {
                 bandwidth_hz: 20.0,
@@ -4055,6 +4061,7 @@ impl AppState {
                 settings: crate::voice::saved_settings(),
                 ..VoiceState::default()
             }),
+            sound_models: Store::new(Default::default()),
             source_layers: Store::new(crate::source_layers::SourceLayersState::default()),
             scenes: Store::new(Default::default()),
 

@@ -4366,7 +4366,7 @@ a.open-link-btn {
    on the same time scale. Its height comes out of the chart row above, so
    the time axis does not move when it appears. */
 .pitch-strip-row {
-    flex: 0 0 76px;
+    flex: 0 0 88px;
     min-height: 0;
     overflow: hidden;
     flex-direction: row;
@@ -4374,7 +4374,7 @@ a.open-link-btn {
     border-top: 1px solid #333;
 }
 .app.mobile .pitch-strip-row {
-    flex-basis: 56px;
+    flex-basis: 68px;
 }
 /* The scale sits in the column of the spectrogram's frequency numbers. */
 .pitch-strip-scale {
@@ -4404,9 +4404,20 @@ a.open-link-btn {
     display: block;
     cursor: crosshair;
 }
+/* The name of the row of speech sounds, SOUNDS_H (12px) high in
+   pitch_strip.rs. */
+.pitch-strip-sounds {
+    position: absolute;
+    top: 0;
+    right: 5px;
+    font-size: 10px;
+    line-height: 12px;
+    color: #999;
+    pointer-events: none;
+}
 .pitch-strip-caption {
     position: absolute;
-    top: 2px;
+    top: 14px;
     left: 4px;
     font-size: 10px;
     line-height: 12px;
@@ -4428,7 +4439,7 @@ a.open-link-btn {
 }
 /* The hover readout: the score strips' tip, at the top of this strip. */
 .pitch-strip-tip {
-    top: 2px;
+    top: 14px;
     white-space: nowrap;
 }
 

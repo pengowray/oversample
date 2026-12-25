@@ -32,6 +32,9 @@ pub enum Overlay {
     LowGain,
     /// The Voice tab's pitch line and formant dots.
     Voice,
+    /// The notes a small network hears, over the Chromagram
+    /// (`crate::sound_models`).
+    Notes,
     /// Lines at the notch filter's bands.
     NotchBands,
     /// The View menu's loudest-frequency line.
@@ -89,12 +92,13 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 9] = [
+    pub const ALL: [Overlay; 10] = [
         Overlay::Annotations,
         Overlay::CuePoints,
         Overlay::Detections,
         Overlay::LowGain,
         Overlay::Voice,
+        Overlay::Notes,
         Overlay::NotchBands,
         Overlay::LoudestLine,
         Overlay::SourceLayers,
@@ -111,6 +115,7 @@ impl Overlay {
             Overlay::Detections => "Call detection results",
             Overlay::LowGain => "Low-gain ADC",
             Overlay::Voice => "Pitch and formants",
+            Overlay::Notes => "Detected notes",
             Overlay::NotchBands => "Notch filter bands",
             Overlay::LoudestLine => "Loudest-frequency line",
             Overlay::SourceLayers => "Source layers (beta)",
@@ -127,6 +132,10 @@ impl Overlay {
             Overlay::Detections => detections_available(state),
             Overlay::LowGain => !crate::classifier::noise_scan::low_gain_boxes(state).is_empty(),
             Overlay::Voice => crate::voice::open_sound(state).is_some(),
+            Overlay::Notes => {
+                state.viewmode.main_view().get() == MainView::Chromagram
+                    && crate::voice::open_sound(state).is_some()
+            }
             Overlay::NotchBands => state.notch.bands().with(|b| !b.is_empty()),
             Overlay::LoudestLine => {
                 state.current_file_id_tracked().is_some()
@@ -149,6 +158,7 @@ impl Overlay {
             Overlay::Detections => state.boxes_on(),
             Overlay::LowGain => state.viewmode.low_gain_shown().get(),
             Overlay::Voice => state.voice.show_on_spectrogram().get(),
+            Overlay::Notes => state.chroma.notes().get(),
             Overlay::NotchBands => state.notch.shown().get(),
             Overlay::LoudestLine => state.spect.loudest_freq_line().get(),
             Overlay::SourceLayers => state.source_layers.enabled().get(),
@@ -170,6 +180,7 @@ impl Overlay {
             Overlay::Detections => state.call_detection.boxes_shown().set(Some(on)),
             Overlay::LowGain => state.viewmode.low_gain_shown().set(on),
             Overlay::Voice => state.voice.show_on_spectrogram().set(on),
+            Overlay::Notes => state.chroma.notes().set(on),
             Overlay::NotchBands => state.notch.shown().set(on),
             Overlay::LoudestLine => state.spect.loudest_freq_line().set(on),
             Overlay::SourceLayers => state.source_layers.enabled().set(on),
@@ -221,6 +232,7 @@ impl Overlay {
             // The gear says where it comes from; inside the Voice tab a
             // note naming the tab says nothing.
             Overlay::Voice => None,
+            Overlay::Notes => crate::sound_models::notes_note(state),
             Overlay::NotchBands => state.notch.bands().with(|b| {
                 let on = b.iter().filter(|b| b.enabled).count();
                 Some(match b.len() {
@@ -235,7 +247,7 @@ impl Overlay {
     }
 
     /// Where the overlay's settings are. `None` for the loudest-frequency
-    /// line, which has none.
+    /// line and the detected notes, which have none.
     pub fn settings(self) -> Option<SettingsPlace> {
         match self {
             Overlay::Annotations | Overlay::CuePoints => {
@@ -245,7 +257,7 @@ impl Overlay {
             Overlay::LowGain => Some(SettingsPlace::Tab(RightSidebarTab::Analysis)),
             Overlay::Voice => Some(SettingsPlace::Tab(RightSidebarTab::Voice)),
             Overlay::NotchBands => Some(SettingsPlace::Menu(LayerPanel::Noise)),
-            Overlay::LoudestLine => None,
+            Overlay::LoudestLine | Overlay::Notes => None,
             Overlay::SourceLayers => Some(SettingsPlace::Menu(LayerPanel::MainView)),
             Overlay::BatBook => Some(SettingsPlace::Menu(LayerPanel::BatBook)),
         }

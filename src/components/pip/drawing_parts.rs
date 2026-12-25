@@ -40,7 +40,8 @@ fn name(part: LinePart) -> &'static str {
         LinePart::Particles => "Particles",
         LinePart::RainDots => "Rain dots",
         LinePart::CallGaps => "Gaps between calls",
-        LinePart::Beats => "Slow beats",
+        LinePart::Beats => "Beats",
+        LinePart::Played => "Music notes",
     }
 }
 
@@ -57,7 +58,8 @@ fn note(part: LinePart) -> Option<&'static str> {
         LinePart::NoteLines => "On the traces: rising, falling and level",
         LinePart::RainDots => "For sudden sounds in rain-like sound",
         LinePart::CallGaps => "The line fades in the silences",
-        LinePart::Beats => "Rings swell when sounds repeat evenly",
+        LinePart::Beats => "Rings swell with a steady rhythm",
+        LinePart::Played => "Each note name has its own colour",
     })
 }
 
@@ -160,6 +162,12 @@ fn mark(part: LinePart) -> Mark {
             ("M9.5 8a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0", LINE, 1.6, 1.0),
             ("M6 8a7 7 0 1 0 14 0a7 7 0 1 0-14 0", LINE, 1.2, 0.55),
             ("M1 8H4M22 8H25", LEVEL, 1.4, 1.0),
+        ],
+        // In the colours of C, E and A.
+        LinePart::Played => &[
+            ("M3 13H13", "#ff9b92", 2.4, 1.0),
+            ("M8 8H23", "#85d389", 2.4, 1.0),
+            ("M14 3H22", "#c4abff", 2.4, 1.0),
         ],
     }
 }

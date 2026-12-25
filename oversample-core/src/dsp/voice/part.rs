@@ -9,7 +9,7 @@
 
 use super::cycles::voiced_pieces;
 use super::signal::{decimation_lead, Sound};
-use super::speech::{kept_every, reach_s, SpeechMeter, STEP_S, WARM_UP_S};
+use super::speech::{kept_every, reach_s, SpeechMeter, SPEECH, STEP_S, WARM_UP_S};
 use super::{
     decimation_factor, Cycle, Reference, Run, Setup, Speech, SpeechModel, VoiceCycles, VoiceFrame,
     VoiceParams, VoiceTrack, Windows, REFERENCE_S, VITERBI_BLOCK, VITERBI_MARGIN,
@@ -197,6 +197,19 @@ pub struct SpeechOfPart;
 fn steps_in(start: u64, end: u64, rate: u32) -> (usize, usize) {
     let at = |sample: u64| (sample as f64 / f64::from(rate) / STEP_S - 1e-9).ceil() as usize;
     (at(start), at(end))
+}
+
+/// Whether there is speech at most `near_s` from the time `t`, by the `pieces`
+/// there are of [`SpeechOfPart`] in a sound at `rate`.
+pub fn speech_near(pieces: &[(Span, Arc<Vec<f32>>)], rate: u32, t: f64, near_s: f64) -> bool {
+    let from = ((t - near_s).max(0.0) / STEP_S) as usize;
+    let to = ((t + near_s).max(0.0) / STEP_S) as usize + 1;
+    pieces.iter().any(|(span, results)| {
+        let (first, _) = steps_in(span.start, span.end, rate);
+        let hi = to.saturating_sub(first).min(results.len());
+        let lo = from.saturating_sub(first).min(hi);
+        results[lo..hi].iter().any(|r| *r > SPEECH)
+    })
 }
 
 impl Measure for SpeechOfPart {

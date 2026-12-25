@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import * as fs from "node:fs";
 import { RATE, at, canvas, hz, rowsAt, snapshot, tonesWav, type Octaves, type Tone } from "./chroma_util";
 
 /**
@@ -63,6 +64,41 @@ test("each note has its own row, and only its own row is bright", async ({ page 
     for (const r of rows) expect(light[r], `row ${r}`).toBeGreaterThan(0.35);
     expect(Math.max(...others), `beside row ${rows}`).toBeLessThan(0.15);
   }
+  expect(errors).toEqual([]);
+});
+
+test("the notes that the model hears are marked, and the Overlays menu turns the marks off", async ({ page }) => {
+  // The first 2 s are a piano, the last 2 s speech.
+  const buffer = fs.readFileSync("research/small-models/app/test.wav");
+  const errors = await open(page, { name: "piano.wav", mimeType: "audio/wav", buffer });
+  // The marks are white; the Chromagram's own colours are not.
+  const white = () =>
+    canvas(page).evaluate((c: HTMLCanvasElement) => {
+      const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < d.length; i += 4) if (Math.min(d[i], d[i + 1], d[i + 2]) > 185) n++;
+      return n;
+    });
+  await expect.poll(white, { timeout: 30_000 }).toBeGreaterThan(300);
+  const on = await white();
+  await page.locator(".overlays-btn").first().click();
+  const notes = page.getByRole("switch", { name: "Detected notes" });
+  await notes.click();
+  await expect.poll(white).toBeLessThan(on / 4);
+  await notes.click();
+  await expect.poll(white).toBe(on);
+  expect(errors).toEqual([]);
+});
+
+test("a worker that doesn't know the notes network: the Overlays menu says so after 20 s", async ({ page }) => {
+  // As the script of an older version of the app that the browser has kept.
+  await page.route("**/birdnet-worker_loader.js", (r) =>
+    r.fulfill({ contentType: "text/javascript", body: 'postMessage({ msg: { type: "Ready" } });' }));
+  const buffer = fs.readFileSync("research/small-models/app/test.wav");
+  const errors = await open(page, { name: "piano.wav", mimeType: "audio/wav", buffer });
+  await page.locator(".overlays-btn").first().click();
+  const row = page.locator(".overlay-row", { hasText: "Detected notes" });
+  await expect(row).toContainText("Couldn't load: no answer from the worker", { timeout: 40_000 });
   expect(errors).toEqual([]);
 });
 

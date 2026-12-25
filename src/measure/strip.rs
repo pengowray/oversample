@@ -22,6 +22,9 @@ pub struct StripWanted<M: Measure> {
     pub settings: M::Settings,
     /// The samples in view.
     pub view: (u64, u64),
+    /// Samples before the view to have too: they are among the strip's pieces,
+    /// and are measured after those in view.
+    pub before: u64,
     /// Samples after the view to measure too.
     pub ahead: u64,
 }
@@ -32,6 +35,7 @@ impl<M: Measure> Clone for StripWanted<M> {
             sound: self.sound.clone(),
             settings: self.settings.clone(),
             view: self.view,
+            before: self.before,
             ahead: self.ahead,
         }
     }
@@ -45,8 +49,8 @@ impl<M: Measure> StripWanted<M> {
 
 /// What [`ahead`] gives.
 pub struct Strip<M: Measure> {
-    /// The pieces in view that are measured, in time order. The others are
-    /// on their way while `measuring`.
+    /// The pieces in view, and those `before` it, that are measured, in time
+    /// order. The others are on their way while `measuring`.
     pub pieces: RwSignal<Vec<(Span, Arc<M::Piece>)>, LocalStorage>,
     /// Pieces in view are still missing.
     pub measuring: RwSignal<bool>,
@@ -102,7 +106,13 @@ pub fn ahead<M: Measure>(
         let want = wanted();
         // At once, not when the piece being measured is done: while audio
         // plays that can take seconds, and the view moves on.
-        let missing = want.as_ref().and_then(|w| runner.show(w));
+        let missing = match &want {
+            Some(w) => runner.show(w),
+            None => {
+                runner.show_nothing();
+                None
+            }
+        };
         *runner.newest.borrow_mut() = want;
         runner.version.set(runner.version.get().wrapping_add(1));
         // One piece is measured after the other, so while one in view is
@@ -120,25 +130,38 @@ pub fn ahead<M: Measure>(
 
 impl<M: Measure> Runner<M> {
     fn plan(&self, w: &StripWanted<M>) -> Vec<(Span, bool)> {
-        plan::<M>(&w.sound, &w.settings, (w.view.0, w.view.1 + w.ahead))
+        let from = w.view.0.saturating_sub(w.before);
+        plan::<M>(&w.sound, &w.settings, (from, w.view.1 + w.ahead))
     }
 
-    /// Show the pieces in view that there are. Returns the first one, in
-    /// view or after it, that is missing.
+    fn show_nothing(&self) {
+        let shown = |p: &Vec<_>| !p.is_empty();
+        if self.strip.pieces.try_with_untracked(shown) == Some(true) {
+            self.strip.pieces.set(Vec::new());
+        }
+        if self.strip.measuring.try_get_untracked() == Some(true) {
+            self.strip.measuring.set(false);
+        }
+    }
+
+    /// Show the pieces in view and before it that there are. Returns the first
+    /// one that is missing: in view, then before it, then after it.
     fn show(&self, w: &StripWanted<M>) -> Option<((Span, bool), bool)> {
         let id = w.sound.id();
         let mut there = Vec::new();
-        let mut missing = None;
+        let [mut in_view, mut outside] = [None, None];
         for (span, alone) in self.plan(w) {
-            let in_view = span.start < w.view.1;
+            let after = span.start >= w.view.1;
             match store::get::<M>(&id, &w.settings, span, alone) {
-                Some(p) if in_view => there.push((span, p)),
+                Some(p) if !after => there.push((span, p)),
                 Some(_) => {}
-                None => {
-                    missing = missing.or(Some(((span, alone), in_view)));
+                None if !after && span.end > w.view.0 => {
+                    in_view = in_view.or(Some((span, alone)));
                 }
+                None => outside = outside.or(Some((span, alone))),
             }
         }
+        let missing = (in_view.map(|s| (s, true))).or(outside.map(|s| (s, false)));
         let same = self.strip.pieces.try_with_untracked(|now| {
             now.len() == there.len()
                 && now
@@ -181,8 +204,7 @@ async fn run<M: Measure>(r: Rc<Runner<M>>) {
         }
         let version = r.version.get();
         let Some(want) = r.newest.borrow().clone() else {
-            let _ = r.strip.pieces.try_set(Vec::new());
-            let _ = r.strip.measuring.try_set(false);
+            r.show_nothing();
             if r.version.get() == version {
                 break;
             }
