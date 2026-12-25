@@ -1,0 +1,18 @@
+[package]
+name = "small-models-engine"
+version = "0.0.0"
+edition = "2021"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Throwaway test: do the small music and speech models run in tract, and how fast"
+
+# Not part of the Oversample workspace.
+[workspace]
+
+[dependencies]
+tract-onnx = "0.23"
+
+[profile.release]
+opt-level = 3
+lto = "off"
+panic = "abort"

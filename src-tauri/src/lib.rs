@@ -17,6 +17,7 @@ mod cmd_usb;
 #[cfg(desktop)]
 mod google_auth;
 mod ipc_bytes;
+mod lost_sound;
 mod recording;
 mod recovery;
 mod save_folder;

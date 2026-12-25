@@ -1,0 +1,6 @@
+8 clips of people talking (phone recordings). Rank correlation inside each clip, median (lowest quarter).
+Vowel moments: a vowel to the reading, and the app gives F1 and F2.
+
+Whisper, layer 1   open and F1 0.86 (0.81)   back and F2 0.64 (0.52)   vowel, nasal or glide where the app has a pitch: AUC 0.89   2978 moments, 8 clips
+sound itself       open and F1 0.79 (0.70)   back and F2 0.51 (0.27)   vowel, nasal or glide where the app has a pitch: AUC 0.87   534 moments, 4 clips
+the app, made speech F1 and the true openness 0.86, F2 and the true place 0.57 (13 sentences)

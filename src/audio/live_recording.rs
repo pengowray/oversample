@@ -1,3 +1,4 @@
+use crate::audio::guano::LostIn;
 use crate::audio::live_recompute::{ColumnKind, Recompute};
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
@@ -1410,6 +1411,24 @@ pub(crate) struct NativeRecordingMeta {
     pub mic: oversample_ipc::mic::RecordingMic,
     /// Frames of pre-roll at the start of the recording.
     pub preroll_frames: usize,
+    pub lost: Option<oversample_ipc::mic::LostSound>,
+}
+
+/// Where sound was lost that is cut out of a recording, and about how many
+/// seconds, for the GUANO metadata.
+fn cut_out_sound(
+    native: Option<&NativeRecordingMeta>,
+    web: Option<&WebRecordingMeta>,
+) -> Option<(LostIn, f64)> {
+    use oversample_ipc::mic::RecordingSource;
+    if let Some(lost) = native.and_then(|n| n.lost) {
+        let place = match lost.source {
+            RecordingSource::Cpal => LostIn::AudioSystem,
+            RecordingSource::Usb => LostIn::Usb,
+        };
+        return Some((place, lost.secs));
+    }
+    Some((LostIn::Browser, web?.lost_in_browser_secs?))
 }
 
 /// Collected recording metadata (GUANO, markers, naming) built from AppState.
@@ -1495,7 +1514,7 @@ fn build_recording_meta(
         preroll_secs,
         mic_highpass_hz: web.and_then(|w| w.highpass_hz),
         lost_secs: web.map(|w| w.lost_over_usb as f64 / sample_rate as f64),
-        lost_in_browser_secs: web.and_then(|w| w.lost_in_browser_secs),
+        cut_out: cut_out_sound(native, web),
     };
     let guano = crate::audio::guano::build_recording_guano(
         sample_rate,
@@ -2678,6 +2697,7 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
 
 #[cfg(test)]
 mod tests {
+    use super::{cut_out_sound, LostIn, NativeRecordingMeta, WebRecordingMeta};
     use super::{live_view_source, missing_sound_text, recorded_part};
     use crate::audio::source::ChannelView;
     use std::sync::Arc;
@@ -2710,6 +2730,35 @@ mod tests {
         // 3 s of pre-roll from before the live view began.
         assert_eq!(recorded_part(0, 1000, Some(-3.0)), (0, 3000));
         assert_eq!(recorded_part(1500, 1000, None), (0, 0));
+    }
+
+    #[test]
+    fn metadata_says_where_sound_was_lost() {
+        use oversample_ipc::mic::{LostSound, RecordingSource};
+        let native = |lost| NativeRecordingMeta {
+            mic: Default::default(),
+            preroll_frames: 0,
+            lost,
+        };
+        for (source, place) in [
+            (RecordingSource::Cpal, LostIn::AudioSystem),
+            (RecordingSource::Usb, LostIn::Usb),
+        ] {
+            let meta = native(Some(LostSound {
+                source,
+                secs: 1.5,
+                mic_stopped: false,
+            }));
+            assert_eq!(cut_out_sound(Some(&meta), None), Some((place, 1.5)));
+        }
+        assert_eq!(cut_out_sound(Some(&native(None)), None), None);
+        let mut web = WebRecordingMeta::default();
+        assert_eq!(cut_out_sound(None, Some(&web)), None);
+        web.lost_in_browser_secs = Some(0.4);
+        assert_eq!(
+            cut_out_sound(None, Some(&web)),
+            Some((LostIn::Browser, 0.4))
+        );
     }
 
     #[test]

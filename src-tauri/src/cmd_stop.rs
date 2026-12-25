@@ -14,8 +14,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
-use oversample_ipc::mic::{RecordingSource, StopRecordingArgs};
+use oversample_ipc::mic::{LostSound, RecordingSource, StopRecordingArgs};
 
+use crate::lost_sound::now_ms;
 use crate::recording::{
     self, RecordingBuffer, RecordingResult, SharedFdGuard, StopPlan, TauriGuanoParams,
 };
@@ -58,15 +59,19 @@ struct Stopped {
     /// Android's shared-storage file. Closed when this is dropped.
     shared_fd: SharedFdGuard,
     ended: DateTime<Local>,
+    lost: Option<LostSound>,
 }
 
 /// Ends the recording in `buffer` and moves it out, with its `.part` file.
 fn take(
+    source: RecordingSource,
     is_recording: &AtomicBool,
     buffer: &Mutex<RecordingBuffer>,
     recovery: &RecoveryHandle,
 ) -> Result<Stopped, String> {
     is_recording.store(false, Ordering::Relaxed);
+    // Before the locks: a slow disk can hold the first one.
+    let stopped_at = now_ms();
     // Taken before the buffer: while it has this lock, the emitter thread can't be
     // half way through writing samples to the file.
     let writer = recovery.writer.lock().ok().and_then(|mut w| w.take());
@@ -82,11 +87,18 @@ fn take(
         }
         return Err("No samples recorded".into());
     }
+    let lost = buffer
+        .loss
+        .at_stop(source, buffer.sample_rate, stopped_at);
+    if let Some(lost) = lost {
+        eprintln!("The recording lacks sound: {lost:?}");
+    }
     Ok(Stopped {
         buffer,
         writer,
         shared_fd,
         ended: Local::now(),
+        lost,
     })
 }
 
@@ -95,8 +107,9 @@ fn take(
 fn guano_params(
     args: StopRecordingArgs,
     (connection_type, mic_name, mic_make): (Option<String>, Option<String>, Option<String>),
-    buffer: &RecordingBuffer,
+    stopped: &Stopped,
 ) -> TauriGuanoParams {
+    let buffer = &stopped.buffer;
     let location = match (args.loc_latitude, args.loc_longitude) {
         (Some(latitude), Some(longitude)) => Some(recording::RecordingLocation {
             latitude,
@@ -117,6 +130,7 @@ fn guano_params(
         is_mobile: cfg!(target_os = "android"),
         preroll_secs: (buffer.preroll_seeded > 0 && buffer.sample_rate > 0)
             .then(|| buffer.preroll_seeded as f64 / buffer.sample_rate as f64),
+        lost: stopped.lost,
     }
 }
 
@@ -144,6 +158,7 @@ fn save(
         writer,
         mut shared_fd,
         ended,
+        lost,
     } = stopped;
     let plan = recording::stop_plan(writer.is_some(), buffer.to_memory);
     let num_samples = buffer.total_samples;
@@ -162,6 +177,7 @@ fn save(
         mic: Some(recording::guano_mic(params)),
         preroll_frames: buffer.preroll_seeded,
         kept_part: None,
+        lost,
     };
 
     // Named for when the recording began, the time its GUANO timestamp gives
@@ -342,7 +358,7 @@ pub async fn stop_recording(
             let mic = mic.lock().map_err(|e| e.to_string())?;
             let m = mic.as_ref().ok_or("Microphone not open")?;
             (
-                take(&m.is_recording, &m.buffer, &m.recovery)?,
+                take(args.source, &m.is_recording, &m.buffer, &m.recovery)?,
                 recording::guano_mic_fields(m.source.as_ref(), crate::cmd_mic::cpal_host_name()),
             )
         }
@@ -350,13 +366,13 @@ pub async fn stop_recording(
             let usb = usb.lock().map_err(|e| e.to_string())?;
             let s = usb.as_ref().ok_or("USB stream not open")?;
             (
-                take(&s.is_recording, &s.buffer, &s.recovery)?,
+                take(args.source, &s.is_recording, &s.buffer, &s.recovery)?,
                 crate::usb_audio::guano_mic_fields(s),
             )
         }
     };
     let shared_hidden = args.shared_hidden;
-    let params = guano_params(args, mic_fields, &stopped.buffer);
+    let params = guano_params(args, mic_fields, &stopped);
     let (kept, page) = (kept.inner().clone(), kept.page());
     let under_way = saves.begin();
     let saved = tauri::async_runtime::spawn_blocking(move || {
@@ -466,7 +482,12 @@ mod tests {
             writer.as_mut().unwrap().append_bytes(&bytes).unwrap();
         }
         fn stop(&self) -> Result<Stopped, String> {
-            take(&self.is_recording, &self.buffer, &self.recovery)
+            take(
+                RecordingSource::Usb,
+                &self.is_recording,
+                &self.buffer,
+                &self.recovery,
+            )
         }
     }
 
@@ -487,7 +508,7 @@ mod tests {
             Some("Bat USB mic".to_string()),
             None,
         );
-        guano_params(args, mic, &stopped.buffer)
+        guano_params(args, mic, stopped)
     }
 
     /// The samples and the GUANO text of a saved 16-bit file.
@@ -559,6 +580,51 @@ mod tests {
         assert_eq!(saved.result.filename, "batcap_20261211_210230.wav");
         let (_, guano) = read(&saved.result.saved_path);
         assert!(guano.contains("2026-12-11T21:02:30"), "{guano}");
+    }
+
+    /// The sound stops for 2 s in the middle of a recording. The page and the
+    /// file's metadata say so.
+    #[test]
+    fn missing_sound_is_in_the_result_and_in_the_metadata() {
+        let dir = TempDir::new("lost");
+        for (source, key) in [
+            (RecordingSource::Cpal, "Oversample|Audio|Lost in audio system"),
+            (RecordingSource::Usb, "Oversample|Audio|Lost over USB"),
+        ] {
+            let mic = Mic::streamed(&dir);
+            mic.hears(&[1, 2, 3]);
+            {
+                let mut buffer = mic.buffer.lock().unwrap();
+                buffer.loss = Default::default();
+                let start = now_ms() - 12_000.0;
+                for i in 1..=100 {
+                    let late = if i > 50 { 2000.0 } else { 0.0 };
+                    let at = start + f64::from(i) * 100.0 + late;
+                    buffer.loss.block(100, RATE, at);
+                }
+            }
+            let stopped = take(source, &mic.is_recording, &mic.buffer, &mic.recovery).unwrap();
+            let params = params(&stopped);
+            let saved = save(stopped, &params, false, |_| Ok(vec![dir.0.clone()])).unwrap();
+            let lost = saved.result.lost.unwrap();
+            assert_eq!((lost.source, lost.mic_stopped), (source, false));
+            assert!((lost.secs - 2.0).abs() < 0.05, "{lost:?}");
+            let (_, guano) = read(&saved.result.saved_path);
+            assert!(guano.contains(&format!("{key}: 2.0\n")), "{guano}");
+        }
+    }
+
+    #[test]
+    fn a_whole_recording_says_nothing_of_missing_sound() {
+        let dir = TempDir::new("whole");
+        let mic = Mic::streamed(&dir);
+        mic.hears(&[1, 2, 3]);
+        let stopped = mic.stop().unwrap();
+        let params = params(&stopped);
+        let saved = save(stopped, &params, false, |_| Ok(vec![dir.0.clone()])).unwrap();
+        assert_eq!(saved.result.lost, None);
+        let (_, guano) = read(&saved.result.saved_path);
+        assert!(!guano.contains("Lost"), "{guano}");
     }
 
     /// Saves a recording of `samples` to a shared-storage file, as on Android.

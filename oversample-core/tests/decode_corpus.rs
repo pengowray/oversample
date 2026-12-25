@@ -67,11 +67,11 @@ fn read_audio_dir(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// All decodable fixtures (demo corpus + synthetic format fixtures), sorted by
-/// path for determinism.
+/// file name, so that the order is the same wherever the two folders are.
 fn audio_files() -> Vec<PathBuf> {
     let mut v = read_audio_dir(&corpus_dir());
     v.extend(read_audio_dir(&fixtures_dir()));
-    v.sort();
+    v.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
     v
 }
 
@@ -145,8 +145,10 @@ fn corpus_decodes_with_invariants() {
 #[test]
 fn golden_snapshot_stable() {
     let files = audio_files();
-    if files.is_empty() {
-        eprintln!("SKIP golden_snapshot_stable: no fixtures (bat-demo-sounds repo not present at ../batchi-extras?)");
+    // The snapshot has files of the demo corpus, so the synthetic fixtures
+    // alone can't match it.
+    if read_audio_dir(&corpus_dir()).is_empty() {
+        eprintln!("SKIP golden_snapshot_stable: no demo sounds (bat-demo-sounds repo not present at ../batchi-extras?)");
         return;
     }
 

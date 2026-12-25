@@ -1,5 +1,7 @@
+use crate::lost_sound::{now_ms, LossMeter};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 pub use oversample_ipc::mic::{DeviceInfo, MicInfo, MicStatus, RecordingResult, SampleRateRange};
+use oversample_ipc::mic::{LostSound, RecordingSource};
 use serde::Serialize;
 use std::borrow::Cow;
 use std::collections::VecDeque;
@@ -243,6 +245,8 @@ pub struct RecordingBuffer {
     /// Number of pre-roll frames seeded at the last record start (for GUANO /
     /// cue marker). Reset on `clear()`.
     pub preroll_seeded: usize,
+    /// Measures the sound that the current recording lacks.
+    pub loss: LossMeter,
 }
 
 impl RecordingBuffer {
@@ -269,6 +273,7 @@ impl RecordingBuffer {
             preroll_i32: VecDeque::new(),
             preroll_f32: VecDeque::new(),
             preroll_seeded: 0,
+            loss: LossMeter::default(),
         }
     }
 
@@ -303,7 +308,7 @@ impl RecordingBuffer {
     /// top bits of the i32 (full scale is +-2^31).
     pub fn push_i16(&mut self, data: &[i16], recording: bool) {
         if recording {
-            self.total_samples += data.len() / self.channels as usize;
+            self.count_recorded(data.len());
             self.samples_i16.extend_from_slice(data);
         } else {
             self.push_preroll_i16(data);
@@ -314,7 +319,7 @@ impl RecordingBuffer {
     }
     pub fn push_i32(&mut self, data: &[i32], recording: bool) {
         if recording {
-            self.total_samples += data.len() / self.channels as usize;
+            self.count_recorded(data.len());
             self.samples_i32.extend_from_slice(data);
         } else {
             self.push_preroll_i32(data);
@@ -325,13 +330,20 @@ impl RecordingBuffer {
     }
     pub fn push_f32(&mut self, data: &[f32], recording: bool) {
         if recording {
-            self.total_samples += data.len() / self.channels as usize;
+            self.count_recorded(data.len());
             self.samples_f32.extend_from_slice(data);
         } else {
             self.push_preroll_f32(data);
         }
         self.pending_f32.extend_from_slice(data);
         self.count_queued(data.len());
+    }
+
+    /// Counts `samples` interleaved samples that arrived for the recording.
+    fn count_recorded(&mut self, samples: usize) {
+        let frames = samples / self.channels as usize;
+        self.total_samples += frames;
+        self.loss.block(frames, self.sample_rate, now_ms());
     }
 
     /// Counts `samples` interleaved samples queued for the page.
@@ -409,6 +421,7 @@ impl RecordingBuffer {
         self.samples_f32.clear();
         self.total_samples = 0;
         self.preroll_seeded = 0;
+        self.loss = LossMeter::default();
         // Note: shared_fd is NOT cleared here — it persists across clear()
         // because it's set before recording starts and consumed on stop.
         // Note: the pre-roll rings are NOT cleared here — clear() runs at record
@@ -426,6 +439,7 @@ impl RecordingBuffer {
         taken.samples_f32 = std::mem::take(&mut self.samples_f32);
         taken.total_samples = std::mem::take(&mut self.total_samples);
         taken.preroll_seeded = std::mem::take(&mut self.preroll_seeded);
+        taken.loss = std::mem::take(&mut self.loss);
         taken.to_memory = self.to_memory;
         taken.force_bits = self.force_bits;
         taken.write_format = self.write_format;
@@ -1508,8 +1522,16 @@ pub fn open_mic(
     let rec = is_recording.clone();
     let strm = is_streaming.clone();
 
-    let err_callback = |err: cpal::Error| {
+    let failing = buffer.clone();
+    let err_callback = move |err: cpal::Error| {
         eprintln!("Audio stream error: {}", err);
+        // The other errors lose sound only if less of it arrives, which
+        // `LossMeter` measures.
+        if err.kind() == cpal::ErrorKind::Xrun {
+            if let Ok(mut buf) = failing.lock() {
+                buf.loss.overrun();
+            }
+        }
     };
 
     let stream = match format {
@@ -1686,6 +1708,7 @@ pub struct TauriGuanoParams {
     /// Pre-roll duration (seconds) seeded at record start, for the GUANO
     /// `OVRS|Preroll` field. `None` when no pre-roll was used.
     pub preroll_secs: Option<f64>,
+    pub lost: Option<LostSound>,
 }
 
 /// The GUANO mic fields for a cpal recording: interface, name and make.
@@ -1753,8 +1776,12 @@ pub fn build_tauri_guano(
     timestamp: &chrono::DateTime<chrono::Local>,
     params: &TauriGuanoParams,
 ) -> oversample_core::audio::guano::GuanoMetadata {
-    use oversample_core::audio::guano::{self, RecordingGuanoExtra};
+    use oversample_core::audio::guano::{self, LostIn, RecordingGuanoExtra};
 
+    let lost_in = |source| match source {
+        RecordingSource::Cpal => LostIn::AudioSystem,
+        RecordingSource::Usb => LostIn::Usb,
+    };
     let duration_secs = num_samples as f64 / sample_rate as f64;
     let start_time = recording_start(timestamp, sample_rate, num_samples);
     let ts = start_time.format("%Y-%m-%dT%H:%M:%S%:z").to_string();
@@ -1782,7 +1809,7 @@ pub fn build_tauri_guano(
         // Only the web build reads a mic that filters (over WebUSB).
         mic_highpass_hz: None,
         lost_secs: None,
-        lost_in_browser_secs: None,
+        cut_out: params.lost.map(|l| (lost_in(l.source), l.secs)),
     };
 
     guano::build_recording_guano(
@@ -1950,6 +1977,40 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Records 9 s from the real microphone. After 3 s the app does not take its
+    /// sound for 2 s, as when the computer is too busy. Prints how much sound is
+    /// missing, by the length of the recording and by `LossMeter`. No sound is
+    /// kept. It only runs when asked for:
+    /// `cargo test -p oversample-desktop stalled_capture -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn stalled_capture_is_reported() {
+        let name = std::env::var("OVERSAMPLE_TEST_MIC").ok();
+        let m = open_mic(0, name.as_deref(), 0, 1, &[], false).expect("open the mic");
+        let secs = |s: f64| std::thread::sleep(std::time::Duration::from_secs_f64(s));
+        let stall = std::env::var("OVERSAMPLE_TEST_STALL").map_or(2.0, |s| s.parse().unwrap());
+        secs(1.0);
+        let start = now_ms();
+        m.is_recording.store(true, Ordering::Relaxed);
+        secs(3.0);
+        let buffer = m.buffer.lock().unwrap();
+        secs(stall);
+        drop(buffer);
+        secs(4.0);
+        let now = now_ms();
+        m.is_recording.store(false, Ordering::Relaxed);
+        let buf = m.buffer.lock().unwrap();
+        let recorded = buf.total_samples as f64 / f64::from(buf.sample_rate);
+        let lost = buf.loss.at_stop(RecordingSource::Cpal, buf.sample_rate, now);
+        let missing = (now - start) / 1000.0 - recorded;
+        println!(
+            "{} at {} Hz: {recorded:.2} s recorded, {missing:.2} s missing, reported: {lost:?}",
+            m.device_name, m.sample_rate
+        );
+        let reported = lost.map_or(0.0, |l| l.secs);
+        assert!((reported - missing).abs() < 0.3);
     }
 
     /// Opens "System default" with every setting on Auto and Channels on Mono
@@ -2229,6 +2290,7 @@ mod tests {
             app_version: "0.0.0".into(),
             is_mobile: false,
             preroll_secs: None,
+            lost: None,
         };
         build_tauri_guano(48_000, 48_000, "t.wav", &chrono::Local::now(), &params).to_text()
     }
@@ -2618,6 +2680,7 @@ mod tests {
             app_version: "0".to_string(),
             is_mobile: false,
             preroll_secs: None,
+            lost: None,
         };
         let usb = guano_mic(&params("USB (UAC2)"));
         assert_eq!(usb.name.as_deref(), Some("DUO-CAPTURE EX"));

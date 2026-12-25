@@ -344,6 +344,17 @@ fn take_web_buffers() -> (Vec<f32>, Vec<f32>) {
     (samples, stereo)
 }
 
+/// What the user is told about a recording that lacks about `secs` seconds of its
+/// sound. `mic_stopped`: the mic had stopped sending sound before the end.
+fn lost_sound_text(secs: f64, mic_stopped: bool, on_phone: bool) -> String {
+    let cause = match (mic_stopped, on_phone) {
+        (true, _) => "The mic may have been disconnected.",
+        (false, true) => "This can happen when the phone is busy or locked.",
+        (false, false) => "This can happen when the computer is busy or asleep.",
+    };
+    format!("About {secs:.1} s of sound is missing from this recording. {cause}")
+}
+
 /// Result of stopping a recording.
 pub enum StopResult {
     /// Browser and WebUSB: samples from the web live buffers. `samples`
@@ -390,6 +401,7 @@ pub struct TauriRecordingResult {
     /// start of the app deletes it, and recovers the recording from the native
     /// side's own copy.
     pub to_be_recovered: bool,
+    pub lost: Option<oversample_ipc::mic::LostSound>,
 }
 
 impl TauriRecordingResult {
@@ -433,6 +445,7 @@ impl TauriRecordingResult {
             mic: r.mic,
             preroll_frames: r.preroll_frames,
             to_be_recovered: false,
+            lost: r.lost,
         })
     }
 }
@@ -1059,13 +1072,10 @@ impl MicBackend {
                     }
                     meta.lost_in_browser_secs = rest.lost_secs;
                     if let Some(secs) = rest.lost_secs {
-                        let when = if state.is_mobile_platform {
-                            "the phone is busy or locked"
-                        } else {
-                            "the computer is busy or asleep"
-                        };
-                        state.show_error_toast(format!(
-                            "About {secs:.1} s of sound is missing from this recording. This can happen when {when}."
+                        state.show_error_toast(lost_sound_text(
+                            secs,
+                            false,
+                            state.is_mobile_platform,
                         ));
                     }
                     (samples, stereo)
@@ -1310,6 +1320,13 @@ async fn stop_native_recording(state: &AppState, source: RecordingSource) -> Sto
     };
     match result {
         Some(mut r) => {
+            if let Some(lost) = r.lost {
+                state.show_error_toast(lost_sound_text(
+                    lost.secs,
+                    lost.mic_stopped,
+                    state.is_mobile_platform,
+                ));
+            }
             r.to_be_recovered = !finish_shared_entry(shared_uri, &r.saved_path, kept_part).await;
             StopResult::TauriResult(r)
         }
@@ -2849,6 +2866,25 @@ mod tests {
 
     const SAMPLE_RATE: u32 = 192_000;
     const CHUNK: usize = 4096;
+
+    #[test]
+    fn missing_sound_is_told_with_its_length_and_likely_cause() {
+        assert_eq!(
+            lost_sound_text(1.52, false, false),
+            "About 1.5 s of sound is missing from this recording. \
+             This can happen when the computer is busy or asleep."
+        );
+        assert_eq!(
+            lost_sound_text(0.3, false, true),
+            "About 0.3 s of sound is missing from this recording. \
+             This can happen when the phone is busy or locked."
+        );
+        assert_eq!(
+            lost_sound_text(12.0, true, false),
+            "About 12.0 s of sound is missing from this recording. \
+             The mic may have been disconnected."
+        );
+    }
 
     fn params(mode: PlaybackMode) -> PlaybackParams {
         PlaybackParams {

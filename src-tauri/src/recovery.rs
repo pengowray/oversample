@@ -86,6 +86,8 @@ impl RecoveryMeta {
             // Crash recovery can't reconstruct the pre-roll boundary from the
             // raw .part (the cue isn't stored separately), so leave it unset.
             preroll_secs: None,
+            // Nor is it known whether sound was lost.
+            lost: None,
         };
         let start = chrono::DateTime::parse_from_rfc3339(&self.start_time_iso)
             .ok()

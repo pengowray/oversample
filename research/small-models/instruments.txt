@@ -1,0 +1,59 @@
+INSTRUMENTS, 3 s windows. The model's own best class of the 15 families:
+  acoustic guitar     6%   else: piano, synth
+  bass               17%   else: acoustic guitar, synth
+  bowed strings      92%   else: piano, flute
+  brass              83%   else: synth, piano
+  choir              19%   else: flute, piano
+  electric guitar    21%   else: bowed strings, synth
+  electric piano     22%   else: synth, acoustic guitar
+  flute              98%   else: synth
+  harp               75%   else: mallets
+  mallets            94%   else: synth
+  organ              25%   else: synth, piano
+  piano             100%   else: 
+  reed               17%   else: flute, brass
+  saxophone           6%   else: brass, bowed strings
+  synth              96%   else: brass, bowed strings
+  mean 51% (chance 7%)
+  Linear reading, instruments left out (families with 2 or more): mn04 67%, BirdNET 64%
+
+ANIMALS, 3 s windows, recordings left out: {'bird': 17, 'frog': 6, 'insect': 29, 'mammal': 14}
+  group: mn04 59%, BirdNET 62% (chance 25%)
+
+Most common top class of mn04 for each group (all 527 classes):
+  bird     Bird 37%, Fowl 12%, Vehicle 6%, Frog 6%, Whistling 6%
+  frog     Bird 40%, Insect 27%, Vehicle 7%, Environmental noise 7%, Frog 7%
+  insect   Insect 45%, Silence 17%, Cricket 11%, Snake 10%, Bird 4%
+  mammal   Bird 20%, Patter 8%, Silence 8%, Insect 6%, Roar 6%
+
+WHICH INSTRUMENT AN ANIMAL SOUNDS LIKE (of 44 instruments)
+  two windows of a recording have the same instrument: 35%; of two recordings: 6%
+  the best instrument's confidence: median 0.002, highest tenth 0.013
+  bird     Theremin 14%, Bagpipes 10%, Harmonica 10%, Gong 8%, Wind chime 8%
+  frog     Tuning fork 27%, Wind chime 20%, Didgeridoo 20%, Gong 13%, Bagpipes 7%
+  insect   Rattle (instrument) 16%, Tuning fork 13%, Jingle bell 12%, Maraca 9%, Tambourine 8%
+  mammal   Rattle (instrument) 12%, Wind chime 12%, Maraca 10%, Theremin 10%, Harmonica 6%
+
+  Recordings with the clearest answer:
+    XC1028084 - European Badger - Meles meles.wav                      Maraca               0.086
+    XC1157166 - Sepia Bush-cricket - Sepiana sepium.wav                Maraca               0.014
+    XC913744 - Variegated Tinamou - Crypturellus variegatus.wav        Wind chime           0.013
+    XC875004 -  - Mecopoda elongata.wav                                Tuning fork          0.003
+    XC1053609 - Cave Swiftlet - Collocalia linchi.wav                  Gong                 0.002
+    XC1182094 - Upland Green Bush-cricket - Tettigonia cantans.wav     Wind chime           0.028
+    XC945231 -  - Psyrana tigrina.wav                                  Tuning fork          0.001
+    XC1180736 - Eurasian Red Squirrel - Sciurus vulgaris.wav           Tubular bells        0.001
+    XC1161410 -  - Anonconotus occidentalis.wav                        Rattle (instrument)  0.004
+    XC1186685 - Carlotta's Saddle Bush-cricket - Ephippiger carlottae. Rattle (instrument)  0.004
+    XC1083971 - American Bullfrog - Aquarana catesbeiana.wav           Gong                 0.004
+    XC1184661 -  - Eumodicogryllus bordigalensis.wav                   Jingle bell          0.002
+    XC874757 - Blackish Meadow Katydid - Conocephalus semivittatus.wav Tuning fork          0.001
+    XC1186683 - Italian Bow-winged Grasshopper - Chorthippus rubratibi Rattle (instrument)  0.003
+    XC1048203 - Pallas's Squirrel - Callosciurus erythraeus.wav        Gong                 0.001
+    XC1003711 - Giant Gladiator Treefrog - Boana boans.wav             Wind chime           0.005
+    XC1172609 -  - Stenobothrus lineatus.wav                           Maraca               0.002
+    XC1165208 -  - Platycleis albopunctata.wav                         Tuning fork          0.001
+    XC1184660 - Two-spotted Cricket - Gryllus bimaculatus.wav          Jingle bell          0.001
+    XC1100511 - Common Toad - Bufo bufo.wav                            Didgeridoo           0.001
+    XC1083798 - Brown-headed Spider Monkey - Ateles fusciceps.wav      Flute                0.002
+    XC943538 -  - Ameerega hahneli.wav                                 Tuning fork          0.001
