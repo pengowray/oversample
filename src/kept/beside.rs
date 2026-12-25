@@ -7,6 +7,10 @@
 //! has the window over their edge a second time. Keep and Regenerate leave
 //! out of a set what a neighbouring set of the same program has, when both read
 //! the same channels of the recording.
+//!
+//! One Keep of two parts a few seconds apart leaves out nothing, although a
+//! window of one can end in the other. Regenerate does the same with what its
+//! set has: [`Beside::sets_of_kept`].
 
 use super::{record, same_sound, ChannelsRead, GeneratedEntry, KeptRecords};
 use crate::annotations::{Annotation, AnnotationKind};
@@ -26,7 +30,11 @@ struct Area {
 
 /// The annotations of the sets next to new ones.
 #[derive(Default)]
-pub struct Beside(Vec<Area>);
+pub struct Beside {
+    areas: Vec<Area>,
+    /// Those of the set itself, when it is made again.
+    own: Vec<Area>,
+}
 
 impl Beside {
     /// Those of file `file` beside the sets `ids`, which are of one program
@@ -37,6 +45,29 @@ impl Beside {
                 .map(|set| Self::among(&set.annotations, &set.generated, ids, read))
                 .unwrap_or_default()
         })
+    }
+
+    /// Those of file `file` beside the kept set `id`, which is made again.
+    /// What the set has stays in it, also when another set has it. Reactive.
+    pub fn sets_of_kept(state: AppState, file: u64, id: &str, read: &ChannelsRead) -> Self {
+        state.annotations.store().with(|s| {
+            s.get(file)
+                .map(|set| Self::among_kept(&set.annotations, &set.generated, id, read))
+                .unwrap_or_default()
+        })
+    }
+
+    fn among_kept(
+        annotations: &[Annotation],
+        generated: &KeptRecords,
+        id: &str,
+        read: &ChannelsRead,
+    ) -> Self {
+        let is_own = |a: &&Annotation| record::auto_value(a).is_some_and(|value| value == id);
+        Self {
+            own: annotations.iter().filter(is_own).filter_map(area).collect(),
+            ..Self::among(annotations, generated, &[id.to_string()], read)
+        }
     }
 
     fn among(
@@ -72,42 +103,49 @@ impl Beside {
                 }
             })
         };
-        let area = |a: &Annotation| match &a.kind {
-            AnnotationKind::Region(r) => Some(Area {
-                time: (r.time_start, r.time_end),
-                freq: r.freq_low.zip(r.freq_high),
-                label: r.label.clone(),
-            }),
-            _ => None,
-        };
-        Beside(
-            annotations
-                .iter()
-                .filter(|a| is_beside(a))
-                .filter_map(area)
-                .collect(),
-        )
+        let areas = annotations.iter().filter(|a| is_beside(a));
+        Self {
+            areas: areas.filter_map(area).collect(),
+            own: Vec::new(),
+        }
     }
 
-    /// One of them is at `time` (seconds): for windows, of which there is one
-    /// at a time.
+    /// One of them is at `time` (seconds), and the set itself had nothing
+    /// there: for windows, of which there is one at a time.
     pub fn has_time(&self, time: f64) -> bool {
-        self.0.iter().any(|a| a.time.0 <= time && time < a.time.1)
+        self.has(|a| a.time.0 <= time && time < a.time.1)
     }
 
-    /// One of them is the box `b`: the same name, and at least half of the
-    /// smaller one's time and frequencies in both. The part that a set is of
-    /// can change where a box over its edge starts or ends.
+    /// One of them is the box `b`, and the set itself did not have it: the same
+    /// name, and at least half of the smaller one's time and frequencies in
+    /// both. The part that a set is of can change where a box over its edge
+    /// starts or ends.
     pub fn has_box(&self, b: &FoundBox) -> bool {
         let half = |a: (f64, f64), b: (f64, f64)| {
             let shared = a.1.min(b.1) - a.0.max(b.0);
             shared > 0.0 && shared * 2.0 >= (a.1 - a.0).min(b.1 - b.0)
         };
-        self.0.iter().any(|a| {
+        self.has(|a| {
             half(a.time, (b.t0, b.t1))
                 && a.freq.is_none_or(|f| half(f, (b.f0, b.f1)))
                 && a.label.as_deref().map(name) == Some(name(&b.label))
         })
+    }
+
+    fn has(&self, is: impl Fn(&Area) -> bool) -> bool {
+        self.areas.iter().any(&is) && !self.own.iter().any(&is)
+    }
+}
+
+/// `None` for an annotation that is not of a time and a frequency range.
+fn area(a: &Annotation) -> Option<Area> {
+    match &a.kind {
+        AnnotationKind::Region(r) => Some(Area {
+            time: (r.time_start, r.time_end),
+            freq: r.freq_low.zip(r.freq_high),
+            label: r.label.clone(),
+        }),
+        _ => None,
     }
 }
 
@@ -164,6 +202,38 @@ mod tests {
         ] {
             assert!(!beside(other).has_time(10.5), "{other}");
         }
+    }
+
+    /// At 1000 samples a second: 0 to 10 s and 13 to 20 s were kept at once,
+    /// with the windows from 9 to 12 s and from 11 to 14 s.
+    #[test]
+    fn a_set_made_again_has_what_it_had() {
+        let annotations = [
+            kept("birdnet@0-10000", (9.0, 12.0), None, "Song thrush 0.91"),
+            kept("birdnet@13000-20000", (11.0, 14.0), None, "Wren 0.72"),
+        ];
+        let none = KeptRecords::default();
+        let again = |id: &str| Beside::among_kept(&annotations, &none, id, &channel(6));
+        assert!(!again("birdnet@0-10000").has_time(11.5));
+        assert!(!again("birdnet@13000-20000").has_time(11.5));
+        // What only the other one has is still left out.
+        assert!(again("birdnet@0-10000").has_time(13.0));
+        // The same for boxes.
+        let robin = |id: &str| kept(id, (10.5, 12.5), None, "European Robin 0.60");
+        let annotations = [robin("birdnet@0-10000"), robin("birdnet@13000-20000")];
+        let found = FoundBox {
+            t0: 10.5,
+            t1: 12.5,
+            f0: 2000.0,
+            f1: 6000.0,
+            label: "European Robin 0.60".into(),
+            scientific: None,
+            class: BoxClass::Animal,
+        };
+        let again = |set: &[Annotation]| {
+            Beside::among_kept(set, &none, "birdnet@0-10000", &channel(6)).has_box(&found)
+        };
+        assert!(!again(&annotations) && again(&annotations[1..]));
     }
 
     /// The set that was first is of channel 5 or of channel 6.
