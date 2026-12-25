@@ -16,8 +16,7 @@ use std::ops::Range;
 use std::sync::Arc;
 
 pub const NOTES: usize = 12;
-/// Rows of the result for each semitone. The middle row is the note in tune
-/// (A4 = 440 Hz).
+/// Rows of the result for each semitone. The middle row is the note in tune.
 pub const ROWS_PER_NOTE: usize = 3;
 pub const ROWS_PER_OCTAVE: usize = NOTES * ROWS_PER_NOTE;
 /// Octaves from C0 (16.35 Hz) to above any recording's highest frequency.
@@ -83,6 +82,11 @@ pub fn note_of_hz(hz: f64) -> f64 {
     57.0 + 12.0 * (hz / 440.0).log2()
 }
 
+/// The number to multiply a frequency by to make it `cents` higher.
+pub fn tuned(cents: f32) -> f64 {
+    2f64.powf(f64::from(cents) / 1200.0)
+}
+
 /// The frequency of the middle of row `row`. Row 1 is C0.
 fn row_hz(row: f64) -> f64 {
     note_hz((row - (ROWS_PER_NOTE / 2) as f64) / ROWS_PER_NOTE as f64)
@@ -122,8 +126,10 @@ pub struct NotePlan {
 }
 
 impl NotePlan {
-    pub fn new(sample_rate: u32, hop: usize) -> Self {
+    /// `cents` is how far the notes are above those with A4 = 440 Hz.
+    pub fn new(sample_rate: u32, hop: usize, cents: f32) -> Self {
         let rate = f64::from(sample_rate);
+        let row_hz = |row: f64| row_hz(row) * tuned(cents);
         let mut planner = RealFftPlanner::<f32>::new();
         let least = MIN_COLUMNS * hop as f64 / rate;
         let mut pad = 0;
@@ -408,7 +414,7 @@ fn sharpen(column: &mut [f32], narrow: impl Fn(usize) -> f32) {
 }
 
 /// A Hann window that gives a steady tone of amplitude 1 a level of 0 dB.
-fn hann(len: usize) -> Vec<f32> {
+pub(crate) fn hann(len: usize) -> Vec<f32> {
     let mut shape: Vec<f32> = (0..len)
         .map(|i| {
             let x = (i as f64 + 0.5) / len as f64;
@@ -444,7 +450,7 @@ const HALVE_REACH: usize = 23;
 
 /// The odd taps of a half-band low-pass filter (the even ones are 0): flat up
 /// to 0.2 of the sample rate, and 70 dB down from 0.3 of it.
-fn half_band_filter() -> Vec<f32> {
+pub(crate) fn half_band_filter() -> Vec<f32> {
     use std::f64::consts::{FRAC_PI_2, PI};
     let bessel = |x: f64| {
         let (mut sum, mut term) = (1.0, 1.0);
@@ -468,7 +474,7 @@ fn half_band_filter() -> Vec<f32> {
 
 /// Adds samples at half the rate to `out` until it has `to`. Sample `i` is at
 /// the time of sample `2 i`.
-fn halve_rate(samples: &[f32], taps: &[f32], to: usize, out: &mut Vec<f32>) {
+pub(crate) fn halve_rate(samples: &[f32], taps: &[f32], to: usize, out: &mut Vec<f32>) {
     let at = |i: isize| {
         usize::try_from(i)
             .ok()
@@ -520,7 +526,7 @@ mod tests {
 
     /// The levels of a whole recording: rows from the lowest, by column.
     fn levels(samples: &[f32], rate: u32, hop: usize) -> Vec<Vec<f32>> {
-        let plan = NotePlan::new(rate, hop);
+        let plan = NotePlan::new(rate, hop, 0.0);
         let cols = samples.len() / hop;
         let picture = plan.run(samples.to_vec(), 0, cols).into_picture();
         let rows = picture.chunks(cols).rev().collect::<Vec<_>>();
@@ -560,6 +566,17 @@ mod tests {
                 assert!((middle[row] - 20.0 * 0.2f32.log10()).abs() < 1.0);
             }
         }
+    }
+
+    #[test]
+    fn the_rows_follow_the_tuning() {
+        let sound = tones(RATE, 1.0, &[&[57.4]]);
+        let plan = NotePlan::new(RATE, HOP, 40.0);
+        let picture = plan.run(sound, 0, 90).into_picture();
+        let level = |row: usize| picture[(plan.rows() - 1 - row) * 90 + 45];
+        let a4 = 57 * ROWS_PER_NOTE + 1;
+        assert!((level(a4) - 20.0 * 0.2f32.log10()).abs() < 1.0);
+        assert!(level(a4 - 1).max(level(a4 + 1)) < level(a4) - 6.0);
     }
 
     #[test]
@@ -619,7 +636,7 @@ mod tests {
     #[test]
     fn tiles_join_up() {
         let sound = tones(RATE, 1.0, &[&[40.0, 57.0], &[45.0, 61.0], &[33.0, 72.0]]);
-        let plan = NotePlan::new(RATE, HOP);
+        let plan = NotePlan::new(RATE, HOP, 0.0);
         let cols = 256;
         let whole = plan.run(sound.clone(), 0, cols).into_picture();
         let first = 128;

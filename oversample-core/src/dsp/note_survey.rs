@@ -1,0 +1,471 @@
+//! A quick look at a recording for the Chromagram view: how sharp or flat its
+//! notes are, and which octaves have notes.
+
+use crate::dsp::notes::{
+    half_band_filter, halve_rate, hann, note_hz, note_of_hz, NotePlan, MAX_OCTAVES, MUSIC_OCTAVES,
+    NOTES, ROWS_PER_OCTAVE, SILENT_DB,
+};
+use realfft::{num_complex::Complex, RealFftPlanner, RealToComplex};
+use std::ops::Range;
+use std::sync::Arc;
+
+/// Samples in each column of the levels that [`Survey::add_levels`] takes.
+pub const HOP: usize = 8192;
+/// At most this many columns are looked at: 65 s at 48 kHz, 8 s at 384 kHz.
+const MOST_COLUMNS: usize = 384;
+/// A longer recording is looked at in this many places.
+const PLACES: usize = 12;
+
+/// The tuning is measured from C3 to B6. The peaks of lower notes that sound
+/// together are not separate, and higher ones are mostly overtones, which are
+/// a little sharp on a piano.
+const TUNING_FROM: f64 = 36.0;
+const TUNING_TO: f64 = 84.0;
+const TUNING_WINDOW_SECS: f64 = 0.36;
+/// A peak counts when it is at most this far below the highest one at that
+/// time, and that one is over [`TUNING_FLOOR_DB`].
+const PEAK_RANGE_DB: f32 = 20.0;
+const TUNING_FLOOR_DB: f32 = -75.0;
+/// And when half a window earlier there was a peak this near (semitones): a
+/// held note, not a glide or noise.
+const HELD: f64 = 0.1;
+/// Peaks this near the most common place between two notes belong to it.
+const NEAR_CENTS: i32 = 15;
+/// The least part of the peaks that must be near it. In noise and speech it is
+/// 0.31 to 0.36, in the music tried 0.43 to 0.98.
+const LEAST_NEAR: f32 = 0.42;
+/// And the least number of note names among them: one bird call or hum is not a
+/// scale.
+const LEAST_NAMES: usize = 4;
+/// A smaller difference from A4 = 440 Hz is left out (cents).
+const IN_TUNE_CENTS: f32 = 6.0;
+
+/// A note counts when it is at most this far below the loudest at that time,
+/// and when that one is at most [`QUIET_DB`] below the loudest of all.
+const NOTE_RANGE_DB: f32 = 15.0;
+const QUIET_DB: f32 = 25.0;
+/// Peaks at up to this many times the frequency of a louder note are its
+/// overtones.
+const OVERTONES: usize = 24;
+/// An octave is shown when it has notes in this part of the time, or the
+/// loudest note in [`LEAST_LOUDEST`] columns.
+const LEAST_PART: f32 = 0.03;
+const LEAST_LOUDEST: usize = 3;
+/// With fewer octaves than this, the rows are higher than they need to be.
+const FEWEST_OCTAVES: usize = 2;
+
+/// The columns to look at in a recording with `total` samples, a few at a time.
+pub fn places(total: usize) -> Vec<Range<usize>> {
+    let cols = total.div_ceil(HOP);
+    let each = MOST_COLUMNS / PLACES;
+    if cols <= MOST_COLUMNS {
+        return (0..cols)
+            .step_by(each)
+            .map(|from| from..(from + each).min(cols))
+            .collect();
+    }
+    (0..PLACES)
+        .map(|i| i * (cols - each) / (PLACES - 1))
+        .map(|from| from..from + each)
+        .collect()
+}
+
+/// Collects what is in the places of a recording that are looked at.
+pub struct Survey {
+    tuner: Tuner,
+    octaves: OctavesHeard,
+}
+
+impl Survey {
+    pub fn new(sample_rate: u32) -> Self {
+        Self {
+            tuner: Tuner::new(f64::from(sample_rate)),
+            octaves: OctavesHeard::default(),
+        }
+    }
+
+    /// The plan for the levels that [`Self::add_levels`] takes.
+    pub fn plan(sample_rate: u32) -> NotePlan {
+        NotePlan::new(sample_rate, HOP, 0.0)
+    }
+
+    /// Takes the pitches in a part of the recording.
+    pub fn add_pitches(&mut self, samples: &[f32]) {
+        self.tuner.add(samples);
+    }
+
+    /// Takes the levels of some columns, as `NoteRun::into_picture` returns
+    /// them.
+    pub fn add_levels(&mut self, levels: &[f32], cols: usize) {
+        self.octaves.add(levels, cols);
+    }
+
+    /// How sharp (above 0) or flat the notes are (cents, −50 to 50), from
+    /// those with A4 = 440 Hz. 0 when they are near it or no tuning is found.
+    pub fn tuning(&self) -> f32 {
+        self.tuner.cents()
+    }
+
+    /// The octaves from the lowest to the highest with notes, among `within`.
+    /// `None` when there is no sound.
+    pub fn octaves(&self, within: Range<usize>) -> Option<Range<usize>> {
+        self.octaves.range(within)
+    }
+}
+
+/// Finds the most common place of the pitches between two notes.
+struct Tuner {
+    halvings: usize,
+    /// The sample rate after the halvings.
+    rate: f64,
+    halve: Vec<f32>,
+    window: Vec<f32>,
+    fft: Arc<dyn RealToComplex<f32>>,
+    /// How strong the peaks were for each note name, at each number of cents
+    /// above it.
+    cents: Vec<[f32; 100]>,
+}
+
+impl Tuner {
+    fn new(sample_rate: f64) -> Self {
+        let mut halvings = 0;
+        while note_hz(TUNING_TO) <= 0.4 * sample_rate / 2f64.powi(halvings + 1) {
+            halvings += 1;
+        }
+        let rate = sample_rate / 2f64.powi(halvings);
+        let window = hann((TUNING_WINDOW_SECS * rate) as usize);
+        let size = (window.len() * 4).next_power_of_two();
+        Self {
+            halvings: halvings as usize,
+            rate,
+            halve: half_band_filter(),
+            window,
+            fft: RealFftPlanner::<f32>::new().plan_fft_forward(size),
+            cents: vec![[0.0; 100]; NOTES],
+        }
+    }
+
+    fn add(&mut self, samples: &[f32]) {
+        let mut samples = std::borrow::Cow::Borrowed(samples);
+        for _ in 0..self.halvings {
+            let mut half = Vec::new();
+            halve_rate(&samples, &self.halve, samples.len().div_ceil(2), &mut half);
+            samples = half.into();
+        }
+        let bin = self.rate / self.fft.len() as f64;
+        let mut input = self.fft.make_input_vec();
+        let mut bins = self.fft.make_output_vec();
+        let mut scratch = self.fft.make_scratch_vec();
+        let first = ((note_hz(TUNING_FROM) / bin).ceil() as usize).max(1);
+        let last = ((note_hz(TUNING_TO) / bin) as usize).min(bins.len() - 2);
+        let mut earlier: Vec<f64> = Vec::new();
+        for part in samples
+            .windows(self.window.len())
+            .step_by(self.window.len() / 2)
+        {
+            input.fill(0.0);
+            for ((x, s), w) in input.iter_mut().zip(part).zip(&self.window) {
+                *x = s * w;
+            }
+            if self
+                .fft
+                .process_with_scratch(&mut input, &mut bins, &mut scratch)
+                .is_err()
+            {
+                return;
+            }
+            let db: Vec<f32> = bins[first - 1..=last + 1]
+                .iter()
+                .map(|b| 10.0 * Complex::norm_sqr(b).max(1e-14).log10())
+                .collect();
+            let most = db.iter().copied().fold(SILENT_DB, f32::max);
+            let mut now = Vec::new();
+            for (i, near) in db.windows(3).enumerate() {
+                let &[a, b, c] = near else { continue };
+                if most < TUNING_FLOOR_DB || b < most - PEAK_RANGE_DB || b <= a || b < c {
+                    continue;
+                }
+                // The top of the parabola through the three levels.
+                let off = 0.5 * (a - c) / (a - 2.0 * b + c);
+                let note = note_of_hz(((first + i) as f64 + f64::from(off)) * bin);
+                now.push(note);
+                if earlier.iter().any(|e| (e - note).abs() < HELD) {
+                    let cents = (note.fract() * 100.0) as usize;
+                    self.cents[note as usize % NOTES][cents.min(99)] +=
+                        10f32.powf((b - most) / 20.0);
+                }
+            }
+            earlier = now;
+        }
+    }
+
+    fn cents(&self) -> f32 {
+        let all: f32 = self.cents.iter().flatten().sum();
+        if all <= 0.0 {
+            return 0.0;
+        }
+        let at = |c: i32| -> f32 {
+            let c = c.rem_euclid(100) as usize;
+            self.cents.iter().map(|name| name[c]).sum()
+        };
+        let near = || -NEAR_CENTS..=NEAR_CENTS;
+        // More weight in the middle, so that the middle of a group wins.
+        let group = |c: i32| -> f32 {
+            near()
+                .map(|d| at(c + d) * (NEAR_CENTS + 1 - d.abs()) as f32)
+                .sum()
+        };
+        let most = (0..100)
+            .max_by(|a, b| group(*a).total_cmp(&group(*b)))
+            .unwrap_or(0);
+        let weight: f32 = near().map(|d| at(most + d)).sum();
+        if weight < LEAST_NEAR * all || self.names_near(most) < LEAST_NAMES {
+            return 0.0;
+        }
+        let mean = near().map(|d| at(most + d) * d as f32).sum::<f32>() / weight;
+        let cents = most as f32 + 0.5 + mean;
+        let cents = if cents > 50.0 { cents - 100.0 } else { cents };
+        if cents.abs() < IN_TUNE_CENTS {
+            0.0
+        } else {
+            cents.round()
+        }
+    }
+
+    /// How many note names have a good part of the peaks near `cents`.
+    fn names_near(&self, cents: i32) -> usize {
+        let mut of = [0f32; NOTES];
+        for (name, peaks) in self.cents.iter().enumerate() {
+            for d in -NEAR_CENTS..=NEAR_CENTS {
+                // Near 0, the peaks of one note are under two names.
+                let own = (name as i32 - (cents + d).div_euclid(100)).rem_euclid(NOTES as i32);
+                of[own as usize] += peaks[(cents + d).rem_euclid(100) as usize];
+            }
+        }
+        let all: f32 = of.iter().sum();
+        of.iter().filter(|w| **w > 0.05 * all).count()
+    }
+}
+
+/// The level of the loudest note in each octave of each column. Overtones of
+/// a louder note are left out.
+#[derive(Default)]
+pub struct OctavesHeard {
+    columns: Vec<[f32; MAX_OCTAVES]>,
+}
+
+impl OctavesHeard {
+    /// Takes the levels of some columns, as `NoteRun::into_picture` returns
+    /// them.
+    pub fn add(&mut self, levels: &[f32], cols: usize) {
+        if cols == 0 {
+            return;
+        }
+        let rows = levels.len() / cols;
+        // Row 0 is the highest.
+        let at = |row: usize| &levels[row * cols..][..cols];
+        let up: Vec<usize> = (2..=OVERTONES)
+            .map(|n| ((n as f32).log2() * ROWS_PER_OCTAVE as f32).round() as usize)
+            .collect();
+        // Only notes of music have their overtones left out: the harmonics of
+        // a bat's call are part of it.
+        let first_low = rows.saturating_sub(MUSIC_OCTAVES * ROWS_PER_OCTAVE);
+        let from = self.columns.len();
+        self.columns.resize(from + cols, [SILENT_DB; MAX_OCTAVES]);
+        let mut lower = vec![SILENT_DB; cols];
+        for row in 1..rows.saturating_sub(1) {
+            lower.fill(SILENT_DB);
+            for low in up
+                .iter()
+                .flat_map(|up| [row + up - 1, row + up, row + up + 1])
+                .filter(|low| (first_low..rows).contains(low))
+            {
+                for (l, level) in lower.iter_mut().zip(at(low)) {
+                    *l = l.max(*level);
+                }
+            }
+            let octave = (rows - 1 - row) / ROWS_PER_OCTAVE;
+            let beside = at(row - 1).iter().zip(at(row + 1));
+            for (((column, level), (a, b)), lower) in self.columns[from..]
+                .iter_mut()
+                .zip(at(row))
+                .zip(beside)
+                .zip(&lower)
+            {
+                if level >= a && level >= b && level >= lower {
+                    column[octave] = column[octave].max(*level);
+                }
+            }
+        }
+    }
+
+    /// The octaves from the lowest to the highest with notes, among `within`.
+    pub fn range(&self, within: Range<usize>) -> Option<Range<usize>> {
+        let within = within.start..within.end.min(MAX_OCTAVES);
+        let top = |c: &[f32; MAX_OCTAVES]| -> f32 {
+            c[within.clone()].iter().copied().fold(SILENT_DB, f32::max)
+        };
+        let loudest = self.columns.iter().map(top).fold(SILENT_DB, f32::max);
+        if within.is_empty() || loudest <= SILENT_DB {
+            return None;
+        }
+        let mut heard = 0;
+        let mut with_notes = [0usize; MAX_OCTAVES];
+        let mut with_loudest = [0usize; MAX_OCTAVES];
+        for column in &self.columns {
+            let most = top(column);
+            if most < loudest - QUIET_DB {
+                continue;
+            }
+            heard += 1;
+            for octave in within.clone() {
+                with_notes[octave] += usize::from(column[octave] > most - NOTE_RANGE_DB);
+                with_loudest[octave] += usize::from(column[octave] >= most);
+            }
+        }
+        let shown = |o: &usize| {
+            with_notes[*o] as f32 >= LEAST_PART * heard as f32 || with_loudest[*o] >= LEAST_LOUDEST
+        };
+        let first = within.clone().find(shown)?;
+        let last = within.clone().rev().find(shown)?;
+        let mut range = first..last + 1;
+        while range.len() < FEWEST_OCTAVES.min(within.len()) {
+            if range.end < within.end {
+                range.end += 1;
+            } else {
+                range.start -= 1;
+            }
+        }
+        Some(range)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RATE: u32 = 48_000;
+
+    /// Sines at these notes (semitones above C0), `secs` for each chord.
+    fn chords(rate: u32, secs: f64, chords: &[&[f64]]) -> Vec<f32> {
+        let n = (secs * f64::from(rate)) as usize;
+        chords
+            .iter()
+            .flat_map(|chord| {
+                (0..n).map(move |i| {
+                    let t = i as f64 / f64::from(rate);
+                    chord
+                        .iter()
+                        .map(|&note| 0.1 * (std::f64::consts::TAU * note_hz(note) * t).sin() as f32)
+                        .sum()
+                })
+            })
+            .collect()
+    }
+
+    fn survey(samples: &[f32], rate: u32) -> Survey {
+        let plan = Survey::plan(rate);
+        let mut survey = Survey::new(rate);
+        for place in places(samples.len()) {
+            let read = plan.samples_for(place.start, place.len(), samples.len());
+            let part = samples[read.clone()].to_vec();
+            survey.add_pitches(&part);
+            let levels = plan
+                .run(part, place.start * HOP - read.start, place.len())
+                .into_picture();
+            survey.add_levels(&levels, place.len());
+        }
+        survey
+    }
+
+    /// C major, then F, G and A minor, `sharp` semitones above A4 = 440 Hz.
+    fn music(sharp: f64) -> Vec<f32> {
+        let of = |chord: [f64; 3]| chord.map(|n| n + sharp);
+        chords(
+            RATE,
+            1.5,
+            &[
+                &of([48.0, 52.0, 55.0]),
+                &of([53.0, 57.0, 60.0]),
+                &of([55.0, 59.0, 62.0]),
+                &of([57.0, 60.0, 64.0]),
+            ],
+        )
+    }
+
+    #[test]
+    fn the_tuning_of_music_is_found() {
+        for cents in [-45.0, -30.0, -8.0, 8.0, 30.0, 45.0] {
+            let got = survey(&music(cents / 100.0), RATE).tuning();
+            assert!((f64::from(got) - cents).abs() <= 2.0, "{cents}: {got}");
+        }
+        assert_eq!(survey(&music(0.0), RATE).tuning(), 0.0);
+        assert_eq!(survey(&music(0.03), RATE).tuning(), 0.0);
+    }
+
+    #[test]
+    fn noise_and_a_single_tone_have_no_tuning() {
+        let mut seed = 1u32;
+        let noise: Vec<f32> = (0..RATE as usize * 10)
+            .map(|_| {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as f32 / u32::MAX as f32 - 0.5
+            })
+            .collect();
+        assert_eq!(survey(&noise, RATE).tuning(), 0.0);
+        let tone = chords(RATE, 5.0, &[&[57.3]]);
+        assert_eq!(survey(&tone, RATE).tuning(), 0.0);
+        assert_eq!(survey(&vec![0.0; 100_000], RATE).tuning(), 0.0);
+        assert_eq!(survey(&vec![0.0; 100_000], RATE).octaves(1..9), None);
+        assert_eq!(survey(&[], RATE).octaves(1..9), None);
+    }
+
+    #[test]
+    fn the_octaves_with_notes_are_found() {
+        assert_eq!(survey(&music(0.0), RATE).octaves(1..10), Some(4..6));
+        // One octave is too few.
+        let tone = chords(RATE, 3.0, &[&[57.0]]);
+        assert_eq!(survey(&tone, RATE).octaves(1..10), Some(4..6));
+        assert_eq!(survey(&tone, RATE).octaves(1..5), Some(3..5));
+        // Calls of 5 ms at 45 kHz, 10 a second.
+        let call = chords(384_000, 0.005, &[&[note_of_hz(45_000.0)]]);
+        let mut bat = vec![0f32; 384_000 * 3];
+        for at in (10_000..bat.len() - call.len()).step_by(38_400) {
+            bat[at..at + call.len()].copy_from_slice(&call);
+        }
+        assert_eq!(survey(&bat, 384_000).octaves(8..14), Some(11..13));
+    }
+
+    #[test]
+    fn overtones_do_not_count_but_a_short_melody_does() {
+        // A2 with overtones up to 5 kHz, for a minute.
+        let a2 = 33.0;
+        let tone: Vec<f64> = (1..=40).map(|n| a2 + 12.0 * f64::from(n).log2()).collect();
+        let mut sound = vec![0f32; RATE as usize * 60];
+        for (n, note) in tone.iter().enumerate() {
+            let one = chords(RATE, 60.0, &[&[*note]]);
+            for (s, x) in sound.iter_mut().zip(one) {
+                *s += x * 0.8f32.powi(n as i32);
+            }
+        }
+        assert_eq!(survey(&sound, RATE).octaves(1..10), Some(2..4));
+        // Then A6 alone for 1 s.
+        sound.extend(chords(RATE, 1.0, &[&[81.0]]));
+        assert_eq!(survey(&sound, RATE).octaves(1..10), Some(2..7));
+    }
+
+    #[test]
+    fn long_recordings_are_looked_at_from_start_to_end() {
+        for total in [0, 1, HOP * 10, HOP * MOST_COLUMNS, HOP * 384 + 1, 1 << 30] {
+            let places = places(total);
+            let cols = total.div_ceil(HOP);
+            let looked_at: usize = places.iter().map(|p| p.len()).sum();
+            assert_eq!(looked_at, cols.min(MOST_COLUMNS));
+            assert_eq!(places.first().map_or(0, |p| p.start), 0);
+            assert_eq!(places.last().map_or(0, |p| p.end), cols);
+            assert!(places.windows(2).all(|p| p[0].end <= p[1].start));
+        }
+    }
+}
