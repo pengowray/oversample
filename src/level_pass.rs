@@ -26,6 +26,10 @@
 //!   ([`FileLevels::played_peak`]), its envelope and its Spectrogram overview
 //!   ([`show_view`] changes which one is drawn).
 //!
+//! - For a file with a sample rate above 48 kHz the reading also looks for
+//!   sound above hearing range ([`has_ultrasound`]): such a rate alone does
+//!   not mean that there is any.
+//!
 //! Replaces a peak scan that used `read_region`, which reads silence for the
 //! chunks of a streamed file that are not loaded, so long streamed files got
 //! the peak of their first 30 s or so.
@@ -42,6 +46,7 @@ use oversample_core::dsp::level_stats::{LevelAccumulator, LevelStats};
 use oversample_core::dsp::overview_spectrogram::{
     image_columns_done, overview_image, overview_image_or_black, OverviewColumns,
 };
+use oversample_core::dsp::ultrasonic::{is_ultrasonic_rate, UltrasoundCheck};
 use oversample_core::dsp::wave_envelope::{WaveEnvelope, OVERVIEW_BUCKETS};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -65,6 +70,8 @@ pub struct FileLevels {
     pub stereo_peaks: Vec<(ChannelView, f32)>,
     /// For a file with 2 channels, the highest `|left - right|` of any frame.
     pub left_right_difference: Option<f32>,
+    /// The part read so far has sound above hearing range.
+    pub ultrasound: bool,
     /// Frames read so far, from the start of the file, counting any that
     /// could not be read.
     pub frames_read: u64,
@@ -282,6 +289,9 @@ struct Job {
     stereo: Vec<(StereoChannels, f32)>,
     /// See [`FileLevels::left_right_difference`].
     left_right_difference: f32,
+    /// Looks for sound above hearing range in the mono mix. `None` for a file
+    /// whose sample rate can't hold any.
+    ultrasound: Option<UltrasoundCheck>,
     last_publish: f64,
     /// When the first piece was read (`Date.now()` ms).
     started: Option<f64>,
@@ -327,6 +337,7 @@ impl Job {
                 .map(|(s, peak)| (s.view, *peak))
                 .collect(),
             left_right_difference: (self.channels == 2).then_some(self.left_right_difference),
+            ultrasound: self.ultrasound.as_ref().is_some_and(|u| u.found()),
             frames_read: self.at,
             total: self.total,
             missing: self.mono.missing(),
@@ -374,6 +385,12 @@ pub fn left_right_difference(file: u64, rate: u32) -> Option<f32> {
     levels(file, rate)
         .filter(|l| l.whole_file())?
         .left_right_difference
+}
+
+/// File `file` has sound above hearing range in the part read so far. `None`
+/// before any of it has been read. Reactive.
+pub fn has_ultrasound(file: u64, rate: u32) -> Option<bool> {
+    levels(file, rate).map(|l| l.ultrasound)
 }
 
 /// The current file has 2 channels that are the same in every frame. False
@@ -564,6 +581,8 @@ pub fn ensure(state: AppState, file: u64) {
                 .collect(),
             mono: LevelAccumulator::new(),
             left_right_difference: 0.0,
+            ultrasound: is_ultrasonic_rate(rate)
+                .then(|| UltrasoundCheck::new(rate, bits_per_sample, is_float)),
             last_publish: 0.0,
             started: None,
             longest_block_ms: 0.0,
@@ -694,6 +713,12 @@ async fn work(state: AppState) {
                 let mono = &mono[..mono.len().min(len)];
                 job.mono.push(mono);
                 job.mono.gap((len - mono.len()) as u64);
+                if let Some(ultrasound) = job.ultrasound.as_mut() {
+                    ultrasound.push(mono);
+                    if mono.len() < len {
+                        ultrasound.gap();
+                    }
+                }
                 if job.channels > 1 {
                     for (acc, samples) in job.per_channel.iter_mut().zip(channels) {
                         let samples = &samples[..samples.len().min(len)];
@@ -759,6 +784,9 @@ async fn work(state: AppState) {
             }
             None => {
                 job.mono.gap(len as u64);
+                if let Some(ultrasound) = job.ultrasound.as_mut() {
+                    ultrasound.gap();
+                }
                 for acc in &mut job.per_channel {
                     acc.gap(len as u64);
                 }
