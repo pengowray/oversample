@@ -424,17 +424,6 @@ thread_local! {
     static FILE_RMS: RefCell<Vec<((u64, ChannelView), f32)>> = const { RefCell::new(Vec::new()) };
 }
 
-/// True when the page is served from this computer over http, the only
-/// place the development model file can be (`trunk serve`).
-fn is_local_dev() -> bool {
-    let Some(loc) = web_sys::window().map(|w| w.location()) else {
-        return false;
-    };
-    let host = loc.hostname().unwrap_or_default();
-    loc.protocol().ok().as_deref() == Some("http:")
-        && matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
-}
-
 /// Looks for the model file. A dev server answers a missing file with the
 /// page itself, so an HTML answer or a small one counts as missing.
 async fn dev_model_present(log_missing: bool) -> bool {
@@ -537,7 +526,7 @@ fn use_dev_file(state: AppState) {
 /// one, else the stored model, which is downloaded when the switch is turned
 /// on.
 async fn find_model(state: AppState) {
-    let local = is_local_dev();
+    let local = crate::web_util::is_local_dev();
     if local && dev_model_present(true).await {
         use_dev_file(state);
         return;
@@ -576,7 +565,7 @@ async fn find_model(state: AppState) {
 }
 
 /// What went wrong with a download, for the line under the switch.
-fn download_error_detail(e: &crate::classifier::ClassifierError) -> String {
+pub(crate) fn download_error_detail(e: &crate::classifier::ClassifierError) -> String {
     match e {
         crate::classifier::ClassifierError::Download { message, .. } => message.clone(),
         other => other.to_string(),

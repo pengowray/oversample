@@ -7,7 +7,7 @@
 
 use oversample_core::dsp::voice::{
     analyze_voice, analyze_voice_range, summarize_voice, voice_frame_count, voice_reference_level,
-    voice_reference_level_range, voice_rhythm, PausesBy, Speech, SpeechModel, VoiceParams,
+    voice_reference_level_range, voice_rhythm, GrowingSpeech, PausesBy, Speech, SpeechModel, VoiceParams,
     VoiceRhythm, VoiceSummary, VoiceTrack,
 };
 use std::f64::consts::{PI, TAU};
@@ -1039,6 +1039,43 @@ fn voice_speech_network_equals_the_original() {
     for (i, original) in original.iter().enumerate() {
         let ours = ours[i * 8];
         assert!((ours - original).abs() < 0.06, "{i}: {ours} {original}");
+    }
+}
+
+/// Sound that comes in from the microphone, in parts of any length and with only
+/// the samples that are asked for, gives the same as the whole.
+#[test]
+fn voice_growing_speech_is_that_of_the_whole() {
+    let model = speech_model();
+    for sr in [8_000u32, 16_000, 48_000, 192_000] {
+        let x = babble(sr);
+        let whole = Speech::measure(&model, &x, sr);
+        for part_s in [0.02, 0.31, 1.7] {
+            let part = (part_s * f64::from(sr)) as usize;
+            let mut g = GrowingSpeech::new(sr, 0.0);
+            let mut end = 0;
+            while end < x.len() {
+                end = (end + part).min(x.len());
+                g.hear(&model, &x[g.from() as usize..end]);
+                assert!(g.until_s() > end as f64 / f64::from(sr) - 0.04, "{sr} {part_s}");
+            }
+            let steps = (g.until_s() / 0.032).round() as usize;
+            for i in 0..steps {
+                let t = (i as f64 + 0.5) * 0.032;
+                assert_eq!(g.near(t, 0.0), whole.results[i] > 0.5, "{sr} {part_s} {t}");
+            }
+        }
+        // From the middle on, it soon agrees.
+        let mut g = GrowingSpeech::new(sr, 3.0);
+        assert!(g.from() as f64 >= 3.0 * f64::from(sr) && g.until_s() < 3.7, "{sr}");
+        g.hear(&model, &x[g.from() as usize..]);
+        assert!(!g.near(1.0, 0.1));
+        let steps = (3.0 / 0.032) as usize..(g.until_s() / 0.032).round() as usize;
+        let other = steps.filter(|i| {
+            let t = (*i as f64 + 0.5) * 0.032;
+            t > 4.0 && g.near(t, 0.0) != (whole.results[*i] > 0.5)
+        });
+        assert!(other.count() <= 4, "{sr}");
     }
 }
 

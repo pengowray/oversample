@@ -36,7 +36,7 @@ fn name(part: LinePart) -> &'static str {
         LinePart::Textures => "Textures",
         LinePart::ToneOrNoise => "Tone or noise",
         LinePart::FlagColours => "Frequency colours",
-        LinePart::NoteLines => "Note lines",
+        LinePart::NoteLines => "Pitch lines",
         LinePart::Particles => "Particles",
         LinePart::RainDots => "Rain dots",
         LinePart::CallGaps => "Gaps between calls",
@@ -253,7 +253,11 @@ pub(super) fn PartsMenu() -> impl IntoView {
     let row = move |part: LinePart| {
         // The strokes have a switch for each colour of the particles.
         let key = part == LinePart::Particles && !LinePart::Rising.is_in(style.get_untracked());
-        part_row(part, "menuitemcheckbox", key, off.into(), set)
+        let model = part == LinePart::Beats && crate::sound_models::bars::offered();
+        view! {
+            {part_row(part, "menuitemcheckbox", key, off.into(), set)}
+            {model.then(|| view! { <super::beat_model::BeatModel /> })}
+        }
     };
     let label = move || {
         let off = move || Some(count.get()).filter(|(on, of)| on < of);

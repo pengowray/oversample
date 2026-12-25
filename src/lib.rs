@@ -40,6 +40,7 @@ pub mod level_pass;
 pub mod low_gain_scan;
 pub mod live_embedding;
 pub mod live_explorer;
+pub mod live_sounds;
 pub mod live_state;
 pub mod live_times;
 pub mod markdown;

@@ -96,8 +96,97 @@ pub fn notes_in(pieces: &[(Span, Arc<NoteReadings>)], rate: u32, per_second: f64
         });
         rest = after;
     }
-    out.sort_by(|a, b| a.start_s.total_cmp(&b.start_s).then(a.midi.cmp(&b.midi)));
+    out.sort_by(by_start);
     out
+}
+
+/// The notes in sound that goes on coming in, from the microphone. Readings are
+/// added as they are made, and the notes among the newest ones are found again.
+#[derive(Clone, Debug)]
+pub struct GrowingNotes {
+    /// Readings a second.
+    per_second: f64,
+    /// The newest readings, and the number of the first of them.
+    kept: NoteReadings,
+    first: usize,
+    /// Notes that start before this reading are not looked for again.
+    settled: usize,
+    /// By their start.
+    notes: Vec<Detected>,
+}
+
+impl GrowingNotes {
+    /// Readings kept, s. A note that is held longer ends here.
+    const KEPT_S: f64 = 20.0;
+    /// Of the readings kept, the first ones are there only for the notes that began
+    /// before the others: a start can't be told from its last half.
+    const EDGE_S: f64 = 1.0;
+
+    pub fn new(per_second: f64) -> Self {
+        Self {
+            per_second,
+            kept: NoteReadings::default(),
+            first: 0,
+            settled: 0,
+            notes: Vec::new(),
+        }
+    }
+
+    /// The number of the reading to add next. 0 before there are any.
+    pub fn next(&self) -> usize {
+        self.first + self.kept.frames()
+    }
+
+    /// Adds readings, of which the first is number `from`. If some are missing before
+    /// it, the notes that were held end there.
+    pub fn add(&mut self, from: usize, mut new: NoteReadings) {
+        if from != self.next() {
+            self.kept = NoteReadings::default();
+            self.first = from;
+            self.settled = from;
+        }
+        self.kept.held.append(&mut new.held);
+        self.kept.starts.append(&mut new.starts);
+        let (first, settled) = (self.first, self.settled);
+        let time = |frame: usize| (first + frame) as f64 / self.per_second;
+        let settled_s = settled as f64 / self.per_second;
+        let notes = &mut self.notes;
+        notes.retain(|n| n.start_s < settled_s);
+        let before = notes.len();
+        find(self.kept.held.clone(), &self.kept.starts, |frame, end, midi, sure| {
+            if first + frame >= settled {
+                notes.push(Detected {
+                    midi,
+                    start_s: time(frame),
+                    end_s: time(end),
+                    sure,
+                });
+            }
+        });
+        self.notes[before..].sort_by(by_start);
+        let readings = |s: f64| (s * self.per_second) as usize;
+        let extra = self.kept.frames().saturating_sub(readings(Self::KEPT_S));
+        // Not at each call.
+        if extra > readings(1.0) {
+            self.kept.held.drain(..extra * NOTES);
+            self.kept.starts.drain(..extra * NOTES);
+            self.first += extra;
+            self.settled = self.settled.max(self.first + readings(Self::EDGE_S));
+        }
+    }
+
+    pub fn notes(&self) -> &[Detected] {
+        &self.notes
+    }
+
+    /// The time up to which there are readings, s.
+    pub fn until_s(&self) -> f64 {
+        self.next() as f64 / self.per_second
+    }
+}
+
+fn by_start(a: &Detected, b: &Detected) -> std::cmp::Ordering {
+    a.start_s.total_cmp(&b.start_s).then(a.midi.cmp(&b.midi))
 }
 
 /// Calls `found` with each note's first frame, the frame after its last, its
@@ -195,6 +284,44 @@ mod tests {
     fn of_two_neighbours_that_start_together_the_surer_is_the_note() {
         let r = readings(100, &[(10, 40, 60, 0.6), (10, 40, 61, 0.9)]);
         assert_eq!(found(&pieces(&r, 100)), [(61, 100, 400)]);
+    }
+
+    /// 60 s with a note every 0.4 s, and one that is held for 5 s now and then.
+    fn long() -> Vec<f32> {
+        let mut notes: Vec<_> = (0..149)
+            .map(|i| (40 * i + 5, 40 * i + 35, 40 + i % 30, 0.6 + (i % 4) as f32 / 10.0))
+            .collect();
+        notes.extend((0..9).map(|i| (650 * i + 20, 650 * i + 520, 90, 0.9)));
+        readings(6000, &notes)
+    }
+
+    #[test]
+    fn notes_of_growing_sound_are_those_of_the_whole() {
+        let r = long();
+        let whole = notes_in(&pieces(&r, 6000), RATE, PER_SECOND);
+        assert_eq!(whole.len(), 149 + 9);
+        for len in [31, 142] {
+            let mut g = GrowingNotes::new(PER_SECOND);
+            for new in r.chunks(len * 2 * NOTES) {
+                g.add(g.next(), NoteReadings::new(new));
+                assert!(g.kept.frames() <= 2100 + len);
+            }
+            assert_eq!(g.notes(), whole, "{len}");
+            assert_eq!(g.until_s(), 60.0);
+        }
+    }
+
+    #[test]
+    fn sound_that_was_not_heard_ends_the_notes_before_it() {
+        let r = readings(150, &[(10, 140, 60, 0.9), (120, 150, 72, 0.9)]);
+        let part = |a: usize, b: usize| NoteReadings::new(&r[a * 2 * NOTES..b * 2 * NOTES]);
+        let mut g = GrowingNotes::new(PER_SECOND);
+        g.add(0, part(0, 50));
+        for at in (100..150).step_by(10) {
+            g.add(at, part(at, at + 10));
+        }
+        let got: Vec<_> = g.notes().iter().map(|n| (n.midi, n.start_s, n.end_s)).collect();
+        assert_eq!(got, [(60, 0.1, 0.5), (72, 1.2, 1.5)]);
     }
 
     #[test]

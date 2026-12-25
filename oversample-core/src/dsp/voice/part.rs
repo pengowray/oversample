@@ -34,6 +34,17 @@ impl VoicePiece {
     pub fn frames(&self) -> &[VoiceFrame] {
         &self.frames
     }
+
+    /// Frames that were measured another way, for a picture: they have no cycles.
+    /// Don't join it with other pieces.
+    pub fn of_frames(frames: Vec<VoiceFrame>) -> Self {
+        Self {
+            frames,
+            cycles: Vec::new(),
+            analysis_rate: 0,
+            lpc_order: 0,
+        }
+    }
 }
 
 /// What [`VoiceOfPart`]'s pieces depend on.

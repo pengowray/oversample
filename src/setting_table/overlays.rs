@@ -212,7 +212,7 @@ pub(super) fn entries() -> Vec<Entry> {
         ),
         Entry::new(
             "overlays.notes",
-            "Detected notes",
+            "Music notes",
             Stage::Overlays,
             plain!(chroma.notes, true, false),
         ),

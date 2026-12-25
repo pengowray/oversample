@@ -172,3 +172,14 @@ mod tests {
         assert_eq!(encode_component("-_.~AZaz09"), "-_.~AZaz09");
     }
 }
+
+/// True when the page is served from this computer over http, the only
+/// place the development model file can be (`trunk serve`).
+pub fn is_local_dev() -> bool {
+    let Some(loc) = web_sys::window().map(|w| w.location()) else {
+        return false;
+    };
+    let host = loc.hostname().unwrap_or_default();
+    loc.protocol().ok().as_deref() == Some("http:")
+        && matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+}

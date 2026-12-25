@@ -40,8 +40,8 @@
 //                                                   stroke, and TEX for each half
 //   oversampleLineDrawing.music(el, notes, beats)   the notes around the moment, 4 numbers
 //                                                   each: MIDI number, start and end in s, how
-//                                                   sure; and the times of the beats. null: not
-//                                                   known
+//                                                   sure; and 2 numbers for each beat: when, and
+//                                                   1 for the first of a bar. null: not known
 //   oversampleLineDrawing.frame(el, t, style, off)  draw the moment t, in seconds, without
 //                                                   the parts named in `off` (`shows`)
 //   oversampleLineDrawing.picture(el, t, style, scale, off)
@@ -124,7 +124,10 @@
     const v = views.get(el);
     if (!v) return;
     v.notes = notes && Array.from({ length: notes.length / 4 }, (_, i) => { const [midi, a, b, sure] = notes.subarray(4 * i, 4 * i + 4); return { midi, a, b, sure }; });
-    v.beats = beats; v.dirty = true;
+    // aubio doesn't know the first beats of the bars: its beats are all the same.
+    const bars = beats && beats.some((x, i) => i % 2 && x);
+    v.beats = beats && Array.from({ length: beats.length / 2 }, (_, i) => ({ at: beats[2 * i], size: !bars ? 1 : beats[2 * i + 1] ? 1.25 : 0.7 }));
+    v.dirty = true;
   }
 
   // The box's own canvas, from its first picture on.

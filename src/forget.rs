@@ -41,4 +41,5 @@ fn detections(state: AppState, file: u64) {
     crate::classifier::forget_file(state, file);
     crate::live_embedding::forget_file(state, file);
     crate::components::sound_groups::forget_file(file);
+    crate::live_sounds::sound_changed(file);
 }

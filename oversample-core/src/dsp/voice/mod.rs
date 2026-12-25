@@ -120,7 +120,7 @@ pub use part::{
     speech_near, SpeechNet, SpeechOfPart, VoiceOfPart, VoicePart, VoicePiece, VoicePieceSettings,
 };
 pub use rhythm::{voice_rhythm, PausesBy, VoiceRhythm, MIN_SYLLABLES_FOR_RATE};
-pub use speech::{Speech, SpeechModel, SPEECH_MODEL_BYTES};
+pub use speech::{GrowingSpeech, Speech, SpeechModel, SPEECH_MODEL_BYTES};
 pub use summary::summarize_voice;
 pub use trials::{VoiceTrial, VoiceTrials};
 pub use variation::{voice_variation, VoiceVariation, MIN_PITCH_MOVE_ST};
@@ -297,7 +297,7 @@ pub struct Formant {
 }
 
 /// Measurements for one frame.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VoiceFrame {
     /// Frame centre, seconds from the start of the samples given.
     pub time_s: f64,
@@ -467,6 +467,25 @@ pub fn analyze_voice(samples: &[f32], sample_rate: u32, params: &VoiceParams) ->
         None => Reference::WholeInput,
     };
     analyze(samples, sample_rate, params, 0, usize::MAX, reference)
+}
+
+/// The frames of [`analyze_voice`], with pauses. `None` when `pace` ends it.
+pub async fn voice_frames_in_turns(
+    samples: &[f32],
+    sample_rate: u32,
+    params: &VoiceParams,
+    pace: &impl Pace,
+) -> Option<Vec<VoiceFrame>> {
+    let Some(setup) = Setup::new(samples.len(), sample_rate, params) else {
+        return Some(Vec::new());
+    };
+    let reference = match params.reference_level_db {
+        Some(level) => Reference::Fixed(level),
+        None => Reference::WholeInput,
+    };
+    let sound = Sound::whole(samples, sample_rate);
+    let run = setup.run(&sound, 0, usize::MAX, reference, pace).await?;
+    Some(run.frames)
 }
 
 /// Level of the loudest frame of `samples`, measured as

@@ -592,9 +592,10 @@ impl Session {
                 source_rate,
                 lead,
                 windows,
+                late,
             } => {
                 let samples = att.samples.as_deref().unwrap_or_default();
-                let heard = (self.sound).hear(model, samples, source_rate, lead, windows);
+                let heard = (self.sound).hear(model, samples, source_rate, lead, windows, late);
                 match heard {
                     Ok(r) => out.send(FromWorker::Heard { req }, Some(&r)),
                     Err(e) => out.send(inference_error(req, format!("{e:#}")), None),

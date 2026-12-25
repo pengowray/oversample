@@ -9,6 +9,9 @@
 //! within 70 ms) than one run over the whole piece (0.56): `research/small-models`.
 
 use crate::dsp::filters::Butterworth;
+use crate::live_sounds::Turns;
+use crate::region::Sound;
+use crate::state::AppState;
 use crate::web_util::call_js;
 use oversample_core::measure::{Cut, Edges, Measure, Pace, PieceSound, Pieces};
 use std::cell::Cell;
@@ -75,6 +78,111 @@ impl Drop for Finder {
     }
 }
 
+/// aubio over a piece and the sound before it, a part at a time.
+struct Run {
+    finder: Finder,
+    /// Every `by`th sample is used, after a low-pass filter: as `filters::decimate`,
+    /// in short steps.
+    by: usize,
+    filter: Option<Butterworth>,
+    from_s: f64,
+    own_s: f64,
+    /// Those of the piece, s from the sound's first sample.
+    beats: Vec<f64>,
+}
+
+impl Run {
+    /// For a sound at `rate`, from sample `from` on. The piece starts at `own`.
+    fn new(rate: u32, from: u64, own: u64) -> Option<Self> {
+        let rate = f64::from(rate);
+        let by = (rate / f64::from(RATE)).round().max(1.0);
+        let used = rate / by;
+        Some(Self {
+            finder: Finder::new(used)?,
+            by: by as usize,
+            filter: (by > 1.0)
+                .then(|| Butterworth::lowpass(8, rate as f32, (0.45 * used) as f32)),
+            from_s: from as f64 / rate,
+            own_s: own as f64 / rate,
+            beats: Vec::new(),
+        })
+    }
+
+    /// Samples to give to [`Self::hear`]: about 1 ms of work.
+    fn at_once(&self) -> usize {
+        AT_ONCE * self.by
+    }
+
+    /// Goes on with the next samples: [`Self::at_once`], or fewer at the end.
+    fn hear(&mut self, samples: &[f32]) {
+        let mut some = samples.to_vec();
+        if let Some(f) = &mut self.filter {
+            f.process_in_place(&mut some);
+            some = some.into_iter().step_by(self.by).collect();
+        }
+        let (from_s, own_s) = (self.from_s, self.own_s);
+        let beats = self.finder.hear(&some).into_iter().map(|b| from_s + b);
+        self.beats.extend(beats.filter(|b| *b >= own_s));
+    }
+}
+
+/// The beats in sound from the microphone. They are those of the recording: a new
+/// run begins before each piece, and takes over from the last one at its start.
+#[derive(Default)]
+pub struct LiveBeats {
+    /// Of the pieces that are over.
+    done: Vec<f64>,
+    /// The number of a piece, the sample it goes on with, and its run.
+    runs: Vec<(u64, u64, Run)>,
+}
+
+impl LiveBeats {
+    /// Goes on to the end of `sound`, whose samples from `first` on can be read.
+    /// `None` when aubio can't be loaded, or the sound can't be read any more.
+    pub async fn hear(&mut self, state: AppState, sound: &Sound, first: u64) -> Option<()> {
+        if !load().await {
+            FAILED.set(js_sys::Date::now());
+            return None;
+        }
+        let samples = |s: f64| (s * sound.rate()).round() as u64;
+        let start = |piece: u64| samples(piece as f64 * PIECE_S);
+        let now = (sound.total as f64 / sound.rate() / PIECE_S) as u64;
+        // Runs that fell behind what can be read start again.
+        self.runs.retain(|(_, next, _)| *next >= first);
+        for piece in [now, now + 1] {
+            let from = start(piece).saturating_sub(samples(LEAD_S)).max(first);
+            if from < sound.total && !self.runs.iter().any(|(p, ..)| *p == piece) {
+                let run = Run::new(sound.key.rate, from, start(piece))?;
+                self.runs.push((piece, from, run));
+            }
+        }
+        let turns = Turns::default();
+        for (piece, next, run) in &mut self.runs {
+            let to = sound.total.min(start(*piece + 1));
+            let len = run.at_once() as u64;
+            // Whole parts, but for the last of the piece.
+            while *next + len <= to || (to < sound.total && *next < to) {
+                let end = (*next + len).min(to);
+                let read = sound.read(state, &[sound.key.view], *next, end).await?;
+                run.hear(read.first()?);
+                *next = end;
+                turns.rest().await?;
+            }
+        }
+        let over = |(piece, next, _): &(u64, u64, Run)| *next >= start(*piece + 1);
+        while let Some(i) = self.runs.iter().position(over) {
+            self.done.extend(self.runs.remove(i).2.beats);
+        }
+        Some(())
+    }
+
+    /// Seconds from the sound's first sample.
+    pub fn beats(&self) -> Vec<f64> {
+        let runs = self.runs.iter().flat_map(|(_, _, r)| &r.beats);
+        apart(self.done.iter().chain(runs).copied())
+    }
+}
+
 async fn load() -> bool {
     let Some(loading) =
         call_js("oversampleBeats", "load", &[]).and_then(|p| p.dyn_into::<js_sys::Promise>().ok())
@@ -125,27 +233,12 @@ impl Measure for BeatsHeard {
             FAILED.set(js_sys::Date::now());
             return None;
         }
-        // Every `by`th sample, after a low-pass filter: as `filters::decimate`, in
-        // short steps.
-        let by = (f64::from(sound.rate) / f64::from(RATE)).round().max(1.0);
-        let rate = f64::from(sound.rate) / by;
-        let mut filter =
-            (by > 1.0).then(|| Butterworth::lowpass(8, sound.rate as f32, (0.45 * rate) as f32));
-        let finder = Finder::new(rate)?;
-        let from_s = sound.span.from as f64 / f64::from(sound.rate);
-        let own_s = sound.span.start as f64 / f64::from(sound.rate);
-        let mut beats = Vec::new();
-        for some in sound.views.first()?.chunks(AT_ONCE * by as usize) {
+        let mut run = Run::new(sound.rate, sound.span.from, sound.span.start)?;
+        for some in sound.views.first()?.chunks(run.at_once()) {
             pace.rest().await?;
-            let mut some = some.to_vec();
-            if let Some(f) = &mut filter {
-                f.process_in_place(&mut some);
-                some = some.into_iter().step_by(by as usize).collect();
-            }
-            beats.extend(finder.hear(&some).into_iter().map(|b| from_s + b));
+            run.hear(some);
         }
-        beats.retain(|b| *b >= own_s);
-        Some(beats)
+        Some(run.beats)
     }
 
     fn bytes(piece: &Vec<f64>) -> usize {

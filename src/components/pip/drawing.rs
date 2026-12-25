@@ -8,7 +8,7 @@
 //! script, and one draws that moment in each of the browser's frames.
 //! A video export draws its own moments with [`ForVideo`].
 
-use super::drawing_music::{Music, Sent as MusicSent, Wants};
+use super::drawing_music::{self, Music, Sent as MusicSent, Wants};
 use super::drawing_parts::PartsMenu;
 use super::{now_ms, Frame, PipFrame};
 use crate::classifier::moments::{self, Status};
@@ -218,7 +218,16 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 let Some(style) = state.viewmode.pip_drawing_style().try_get_untracked() else {
                     return;
                 };
-                let wants = Wants::of(style, state.viewmode.pip_drawing_off().get_untracked(), &focus);
+                let wants = Wants::of(state, style, state.viewmode.pip_drawing_off().get_untracked(), &focus);
+                if focus.why == Why::Live {
+                    let old = music.borrow().clone();
+                    // Asks for more, also when there is nothing new.
+                    let new = Music::live(state, &focus, wants);
+                    if !old.is_some_and(|m| m.is_for(&focus, wants) && m.is_newest(state, wants)) {
+                        music.replace(Some(Rc::new(new)));
+                    }
+                    return;
+                }
                 if (music.borrow().as_ref()).is_some_and(|m| m.is_for(&focus, wants)) {
                     return;
                 }
@@ -521,7 +530,8 @@ impl ForVideo {
         let at_s = focus.at_s;
         while (self.sent.send_sound(state, focus, at_s, &self.el)).await {}
         self.sent.send_readings(focus, at_s, &self.el);
-        let wants = Wants::of(self.style, self.off, focus);
+        drawing_music::get_ready(state, self.style, self.off).await;
+        let wants = Wants::of(state, self.style, self.off, focus);
         if !self.music.is_for(&self.sent, focus, wants) {
             let wanted = || !state.export.cancel().get_untracked();
             let music = Music::around(state, focus, wants, true, &wanted).await;

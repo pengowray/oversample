@@ -725,6 +725,31 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("the Show menu has the beat model's download, and Delete", async ({ page }) => {
+  const errors = await open(page, "tones.wav", toneWav([LEFT]));
+  await toggle(page, "drawing");
+  await box(page, "drawing").locator(".line-parts-button").click();
+  const line = page.locator(".line-beat-model");
+  const download = line.getByRole("menuitem", { name: "Download (5.8 MB)" });
+  await page.route("**/beat-this-small-fp16.onnx", (r) => r.fulfill({ status: 404, body: "" }));
+  await download.click();
+  await expect(line).toContainText("Sorry, the beat model could not be downloaded: ");
+  await expect(download).toBeVisible();
+
+  // The model's file is not in the repository (research/small-models/README.md).
+  const file = "dev-models/beat-this-small-fp16.onnx";
+  test.skip(!fs.existsSync(file), `no ${file}`);
+  await page.unroute("**/beat-this-small-fp16.onnx");
+  await page.route("**/beat-this-small-fp16.onnx", (r) =>
+    r.fulfill({ body: fs.readFileSync(file), headers: { "Access-Control-Allow-Origin": "*" } }));
+  await download.click();
+  await expect(line).toHaveText("Beat model on this device, 5.8 MB. Delete", { timeout: 20_000 });
+  page.once("dialog", (d) => d.accept());
+  await line.getByRole("menuitem", { name: "Delete" }).click();
+  await expect(download).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("the Show menu turns parts of the line drawing on and off", async ({ page }) => {
   const errors = await open(page);
   const drawing = box(page, "drawing");

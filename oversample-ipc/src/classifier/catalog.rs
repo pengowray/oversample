@@ -56,6 +56,10 @@ pub enum FileKind {
     /// workers of its own (`src/source_layers/`), never by tract, so it has
     /// no [`ModelPart`].
     SourceLayers,
+    /// Beat This!, small: mel bands in, beats and first beats of a bar out. Run
+    /// by the BirdNET worker as a [`SoundModel`](crate::sound_models::SoundModel),
+    /// outside its two slots.
+    Beats,
 }
 
 /// One downloadable file.
@@ -86,6 +90,7 @@ impl ModelFile {
             FileKind::Geomodel => None,
             // Run by onnxruntime-web, not by the model worker.
             FileKind::SourceLayers => None,
+            FileKind::Beats => None,
             FileKind::BirdNetLabels
             | FileKind::BatLabels(_)
             | FileKind::PerchLabels
@@ -150,6 +155,22 @@ pub const SOURCE_LAYERS: ModelFile = ModelFile {
     sha256: "fe3e23eedabf1d9c50be05cf2d93acd92c30de1348c6c6e6f690117838d2d212",
     kind: FileKind::SourceLayers,
 };
+
+/// The beat model: the small version of Beat This! by the Institute of
+/// Computational Perception, JKU Linz (MIT), as ONNX with 16-bit weights
+/// (`research/small-models/beat_app.py`). Downloaded when the user asks for it.
+pub const BEATS: ModelFile = ModelFile {
+    id: "beat-this-small-fp16.onnx",
+    url: "https://huggingface.co/pengowray/oversample-beats/resolve/main/beat-this-small-fp16.onnx",
+    size: 5_793_595,
+    sha256: "7886d955b7d0dc9e721227509e3a2cf90413420d751aa225bf6e91c51935ab38",
+    kind: FileKind::Beats,
+};
+
+/// Whether [`BEATS`] has been uploaded. While this is false the app offers it on
+/// localhost only. After the upload, put the commit in place of `main` in the
+/// address and set this to true.
+pub const BEATS_UPLOADED: bool = false;
 
 /// Files that earlier versions of the app downloaded and that nothing uses
 /// now. They are not in [`all_files`], so they are never downloaded, read or
@@ -402,6 +423,7 @@ pub fn all_files() -> impl Iterator<Item = &'static ModelFile> {
         .chain(GEOMODEL_FILES)
         .chain(std::iter::once(&DENOISER))
         .chain(std::iter::once(&SOURCE_LAYERS))
+        .chain(std::iter::once(&BEATS))
 }
 
 /// BirdNET V2.4's and BattyBirdNET's files (they share the backbone),
@@ -650,6 +672,14 @@ mod tests {
         assert!(SOURCE_LAYERS.url.ends_with(SOURCE_LAYERS.id));
         assert!(!ModelChoice::BirdNetV3.files().contains(&&SOURCE_LAYERS));
         assert!(!birdnet_files().any(|f| f.id == SOURCE_LAYERS.id));
+    }
+
+    #[test]
+    fn an_uploaded_beat_model_has_a_fixed_address() {
+        assert_eq!(file_by_id(BEATS.id), Some(&BEATS));
+        assert_eq!(BEATS.sha256.len(), 64);
+        assert!(BEATS.url.ends_with(BEATS.id));
+        assert_eq!(BEATS_UPLOADED, !BEATS.url.contains("/resolve/main/"));
     }
 
     #[test]

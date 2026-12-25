@@ -917,14 +917,18 @@ pub enum ToWorker {
     /// its own. Answered by `Loaded`, with [`SoundModel::file`] as the key.
     LoadSound { model: SoundModel },
     /// Read `windows` windows side by side ([`SoundModel::step`]) in the sound of
-    /// [`attach::SAMPLES`]. The first one's own part starts at sample `lead`.
-    /// Answered by `Heard`. It leaves any run alone.
+    /// [`attach::SAMPLES`]. The first one's own part starts at sample `lead`; there
+    /// is silence before the first sample and after the last. `late`: take the
+    /// readings this many later in each window ([`SoundModel::latest`] at most), for
+    /// sound that has little after it yet. Answered by `Heard`. It leaves any run
+    /// alone.
     Hear {
         req: u32,
         model: SoundModel,
         source_rate: u32,
-        lead: u32,
+        lead: i32,
         windows: u32,
+        late: u32,
     },
 }
 

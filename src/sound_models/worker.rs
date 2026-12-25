@@ -1,4 +1,4 @@
-//! The worker that the two networks run in.
+//! The worker that the networks run in.
 //!
 //! It starts when a network is first asked for, gets each network's file once,
 //! and stops a minute after its last answer, which frees its memory. The next
@@ -9,6 +9,7 @@ use crate::web_util::within;
 use futures_channel::oneshot;
 use leptos::prelude::*;
 use oversample_core::measure::{Cut, Edges, Pace, PieceSound};
+use oversample_ipc::classifier::catalog::BEATS;
 use oversample_ipc::classifier::{attach, FromWorker, ToWorker};
 use oversample_ipc::sound_models::SoundModel;
 use reactive_stores::Store;
@@ -30,11 +31,14 @@ const NO_ANSWER: &str = "no answer from the worker";
 /// After a failure, no new try before this long.
 const RETRY_MS: f64 = 30_000.0;
 
-/// The state of the two networks, in `AppState::sound_models`.
+/// The state of the networks, in `AppState::sound_models`.
 #[derive(Clone, Debug, Default, Store)]
 pub struct SoundModelsState {
     pub notes: Status,
     pub speech: Status,
+    pub beats: Status,
+    /// Goes up when `crate::live_sounds` has heard more.
+    pub heard_live: u32,
 }
 
 /// Whether a network can be used.
@@ -130,7 +134,7 @@ thread_local! {
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
     static NEXT_REQ: Cell<u32> = const { Cell::new(0) };
     /// When a network last failed, by `Date.now()`.
-    static FAILED: Cell<[f64; 2]> = const { Cell::new([f64::NEG_INFINITY; 2]) };
+    static FAILED: Cell<[f64; 3]> = const { Cell::new([f64::NEG_INFINITY; 3]) };
 }
 
 /// Stops the worker. Whoever waits for it gets `why`.
@@ -230,7 +234,11 @@ async fn load(model: SoundModel) -> Result<(), String> {
         Next::Done => return Ok(()),
         Next::Wait(rx) => rx,
         Next::Fetch => {
-            let bytes = crate::components::file_sidebar::fetch_bytes(model.file()).await;
+            let bytes = match model {
+                SoundModel::Beats => (crate::classifier::store::read(&BEATS).await)
+                    .map_err(|e| e.to_string()),
+                _ => crate::components::file_sidebar::fetch_bytes(model.file()).await,
+            };
             let rx = CLIENT.with(|c| {
                 let mut c = c.borrow_mut();
                 let client = c.as_mut().ok_or("the worker stopped")?;
@@ -264,6 +272,7 @@ fn status(state: AppState, model: SoundModel) -> Status {
     match model {
         SoundModel::Notes => state.sound_models.notes().get(),
         SoundModel::Speech => state.sound_models.speech().get(),
+        SoundModel::Beats => state.sound_models.beats().get(),
     }
 }
 
@@ -271,6 +280,7 @@ fn set_status(state: AppState, model: SoundModel, to: Status) {
     match model {
         SoundModel::Notes => state.sound_models.notes().set(to),
         SoundModel::Speech => state.sound_models.speech().set(to),
+        SoundModel::Beats => state.sound_models.beats().set(to),
     }
 }
 
@@ -371,36 +381,69 @@ pub(super) async fn hear(
     let secs = sound.span.len() as f64 / f64::from(sound.rate);
     let frames = (secs * model.per_second()).round().max(1.0) as usize;
     let windows = frames.div_ceil(model.frames()) as u32;
-    let samples = js_sys::Float32Array::from(&sound.views.first()?[..]);
-    let msg = |req| ToWorker::Hear {
-        req,
-        model,
-        source_rate: sound.rate,
-        lead: (sound.span.start - sound.span.from) as u32,
-        windows,
-    };
-    let heard = pace.lend(async {
+    let samples = sound.views.first()?;
+    let lead = (sound.span.start - sound.span.from) as i32;
+    let heard = pace.lend(ask(model, samples, sound.rate, lead, windows, 0));
+    let mut readings = heard.await?;
+    readings.truncate(frames * model.values());
+    Some(readings)
+}
+
+/// The readings of one window in sound from the microphone, up to its last one:
+/// `samples` end there. The first of the [`SoundModel::frames`] is at sample `lead`,
+/// which can be before the first one.
+pub(crate) async fn hear_live(
+    model: SoundModel,
+    samples: &[f32],
+    rate: u32,
+    lead: i32,
+) -> Option<Vec<f32>> {
+    // Longer than any device takes.
+    let ask = ask(model, samples, rate, lead, 1, model.latest() as u32);
+    let heard = within(LOAD_MS, ask).await;
+    if heard.is_none() {
+        stop(NO_ANSWER);
+        failed(STATE.get()?, model, NO_ANSWER.into());
+    }
+    heard?
+}
+
+/// Asks the worker for `windows` windows of readings ([`ToWorker::Hear`]).
+async fn ask(
+    model: SoundModel,
+    samples: &[f32],
+    source_rate: u32,
+    lead: i32,
+    windows: u32,
+    late: u32,
+) -> Option<Vec<f32>> {
+    let samples = js_sys::Float32Array::from(samples);
+    let heard = async {
         load(model).await?;
         let req = NEXT_REQ.get().wrapping_add(1);
         NEXT_REQ.set(req);
+        let msg = ToWorker::Hear {
+            req,
+            model,
+            source_rate,
+            lead,
+            windows,
+            late,
+        };
         let rx = CLIENT.with(|c| {
             let mut c = c.borrow_mut();
             let client = c.as_mut().ok_or("the worker stopped")?;
-            client.post(&msg(req), attach::SAMPLES, &samples, &samples.buffer());
+            client.post(&msg, attach::SAMPLES, &samples, &samples.buffer());
             Ok::<_, String>(client.wait(Wait::Heard(req)))
         })?;
         answer(rx).await
-    });
+    };
     let heard = heard.await;
     stop_when_idle();
     match heard {
-        Ok(mut readings) => {
-            readings.truncate(frames * model.values());
-            Some(readings)
-        }
+        Ok(readings) => Some(readings),
         Err(why) => {
-            let state = STATE.get()?;
-            failed(state, model, why);
+            failed(STATE.get()?, model, why);
             None
         }
     }
