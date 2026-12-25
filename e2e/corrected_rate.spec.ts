@@ -925,7 +925,8 @@ test.describe("a corrected rate in a phone's heading", () => {
 
   test("a 32-bit float file has the licence icon beside the badge", async ({ page }) => {
     // "384kHz · 32 bit float · 0.3s" takes a line, and the badge is on the next.
-    // The icon fits beside it, the whole label does not.
+    // At 375 px the icon fits beside it, the whole label does not.
+    await page.setViewportSize({ width: 375, height: 812 });
     await openLicensedDemo(page, "float");
     await expect(page.locator(".toolbar-cc-badge .toolbar-cc-icon")).toBeVisible();
     await expect(page.locator(".toolbar-cc-badge .toolbar-cc-label")).toBeHidden();

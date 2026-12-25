@@ -99,7 +99,15 @@ async function opfs_audio_sweep(dir, prefix, own, downloadMs) {
 }
 
 async function opfs_audio_remove(dir, name) {
-    await dir.removeEntry(name, { recursive: true }).catch(() => {});
+    // Chromium locks a file for some milliseconds after its writer was aborted.
+    for (let wait = 10; wait < 3000; wait *= 2) {
+        try {
+            return await dir.removeEntry(name, { recursive: true });
+        } catch (e) {
+            if (e.name !== 'NoModificationAllowedError') return;
+        }
+        await new Promise((go) => setTimeout(go, wait));
+    }
 }
 
 // Bytes the site may still store, or -1 when the browser does not say.
