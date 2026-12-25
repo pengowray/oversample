@@ -4071,7 +4071,7 @@ a.open-link-btn {
 
 /* The sliders start under each other. */
 .chroma-controls .dsp-slider-label {
-    flex: 0 0 68px;
+    flex: 0 0 96px;
 }
 
 /* The 3D spectrogram (src/view_3d.rs) covers the spectrogram's own canvas,

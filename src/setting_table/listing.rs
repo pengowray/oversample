@@ -143,6 +143,7 @@ pub fn listings() -> Vec<Listing> {
             gamma => In(&["view.chroma.contrast"]),
             range => In(&["view.chroma.range"]),
             layout => In(&["view.chroma.layout"]),
+            tuning => In(&["view.chroma.tuning"]),
             adapt => In(&["view.chroma.adapt"]),
             overtones_db => In(&["view.chroma.overtones_db"]),
             floor_db => In(&["view.chroma.floor_db"]),

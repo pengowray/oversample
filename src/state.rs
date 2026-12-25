@@ -1568,7 +1568,7 @@ pub use oversample_core::canvas::note_picture::{
 /// octave 10 at C10 (16.7 kHz), octave 13 at C13 (134 kHz).
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum ChromaRange {
-    /// The notes of music, or in ultrasonic recordings the range of bats.
+    /// The octaves with notes in the recording (`canvas::note_fit`).
     #[default]
     Auto,
     /// From C0 to half the sample rate.
@@ -1579,17 +1579,12 @@ pub enum ChromaRange {
 }
 
 impl ChromaRange {
-    /// Files with a higher sample rate than this are ultrasonic recordings.
-    const MUSIC_MAX_RATE: u32 = 100_000;
-
     /// The first octave and how many there are, all with notes below half the
-    /// sample rate.
-    pub fn octaves(self, sample_rate: u32) -> (usize, usize) {
+    /// sample rate. `with_notes` are those with notes in the recording.
+    pub fn octaves(self, sample_rate: u32, with_notes: (usize, usize)) -> (usize, usize) {
         let there = crate::dsp::notes::octaves_below_nyquist(sample_rate);
         let (first, count) = match self {
-            Self::Auto if sample_rate > Self::MUSIC_MAX_RATE => (8, there),
-            // Up to 4 kHz, near the highest note of a piano.
-            Self::Auto => (1, 7),
+            Self::Auto => with_notes,
             Self::Full => (0, there),
             Self::Audible => (0, 11),
             Self::Musical => (0, 9),
@@ -1616,6 +1611,26 @@ impl ChromaRange {
         Self::Musical,
         Self::Ultrasound,
     ];
+}
+
+/// Which frequencies the notes of the Chromagram have.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum ChromaTuning {
+    /// Those of the recording's own notes (`canvas::note_fit`).
+    #[default]
+    Recording,
+    A440,
+}
+
+impl ChromaTuning {
+    pub const ALL: &'static [ChromaTuning] = &[Self::Recording, Self::A440];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Recording => "Match recording",
+            Self::A440 => "A4 = 440\u{a0}Hz",
+        }
+    }
 }
 
 /// "Smear" under FFT Size: how the Dual FFT draws the cells beside a click
@@ -2012,6 +2027,7 @@ pub struct ChromaState {
     /// Display gamma curve (1.0 = linear in dB).
     pub gamma: f32,
     pub range: ChromaRange,
+    pub tuning: ChromaTuning,
     /// How much of a quiet passage's difference from the loudest note is made
     /// up for: 0 = none, 1 = all.
     pub adapt: f32,
@@ -3861,6 +3877,7 @@ impl AppState {
                 gain: 0.0,
                 gamma: 1.0,
                 range: ChromaRange::Auto,
+                tuning: ChromaTuning::Recording,
                 adapt: 0.5,
                 overtones_db: -12.0,
                 floor_db: -35.0,
