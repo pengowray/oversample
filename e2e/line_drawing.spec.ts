@@ -660,6 +660,47 @@ test("the ring has a tooth for each pulse of an insect or a motor, and a spike f
   for (const at of [0.2, 0.4, 0.6, 0.8]) expect(out.clicks.some((u: number) => Math.abs(u - at) < 0.03), `${at}: ${out.clicks}`).toBe(true);
 });
 
+test("a pulse is there from its loudest moment on, grows as it fades, and is as short as its sound", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Sound } = (window as any).oversampleLineSound, RATE = 32_000, tone = (i: number) => 0.02 * Math.sin((2 * Math.PI * 1000 * i) / RATE);
+    // A click at 2.5 s that fades by 60 dB in `fall` seconds, over a steady tone.
+    const at = (fall: number) => {
+      const S = new Sound(RATE, 0), n = RATE / 10, sound = (i: number) => { const u = i / RATE - 2.5; return tone(i) + (u >= 0 ? 0.5 * 10 ** ((-3 * u) / fall) * Math.sin((2 * Math.PI * 4000 * i) / RATE) : 0); };
+      const list: any[] = [];
+      for (let q = 0; q < 40; q++) S.add(q, Float32Array.from({ length: n }, (_, i) => sound(q * n + i)));
+      for (let t = 2.52; t < 2.8; t += 1 / 60) { while (!S.measure(t)); S.use(t); list.push(S.pulses(t - 1 / 3, t).filter((p: any) => Math.abs(p.at - 2.5) < 0.004)); }
+      return list;
+    };
+    return { slow: at(0.4), short: at(0.01) };
+  });
+  for (const list of [out.slow, out.short]) for (const p of list) expect(p.length).toBe(1);
+  const sizes = out.slow.map((p: any[]) => p[0].size);
+  for (let i = 1; i < sizes.length; i++) expect(sizes[i]).toBeGreaterThan(sizes[i - 1] - 0.5);
+  expect(sizes[sizes.length - 1]).toBeGreaterThan(sizes[0] + 5);
+  // It begins and ends at the click, not where the sound before or after it was quietest.
+  for (const [p] of out.short) { expect(p.b - p.a).toBeLessThan(0.02); expect(p.size).toBeGreaterThan(15); }
+});
+
+test("on the traces a note is solid from its start, and a quiet hum does not flicker", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, hiss } = window as any, h = hiss(1), RATE = 32_000, sin = (hz: number, i: number) => Math.sin((2 * Math.PI * hz * i) / RATE);
+    // A note of 3 kHz from 6.9 s to 7.1 s, over quiet hiss.
+    const note = (i: number) => 0.02 * h(i) + (Math.floor(i / 6400) % 5 === 4 && i >= 6400 ? 0.3 * sin(3000, i) : 0);
+    // A hum of 1 kHz all the time, with a loud call of 0.15 s every second.
+    const hum = (i: number) => 0.01 * sin(1000, i) + 0.002 * h(i) + (i % RATE < 4800 ? 0.3 * sin(4000, i) : 0);
+    const strong = (sound: any, t: number, x0: number, x1: number) => { const p = new Picture("traces", sound, t, "flags"); let sum = 0; for (let i = 0; i < p.a.length; i += 4) { const x = (i / 4) % 240; if (x >= x0 && x < x1) sum += Math.max(p.a[i] - 16, 0); } return sum; };
+    const start = 6400 * 34 / RATE;
+    return {
+      young: strong(note, start + 0.025, 155, 172), old: strong(note, start + 0.15, 155, 172),
+      hum: Array.from({ length: 8 }, (_, i) => strong(hum, 6.5 + i / 60, 104, 120)),
+    };
+  });
+  expect(out.young).toBeGreaterThan(0.75 * out.old);
+  expect(Math.min(...out.hum)).toBeGreaterThan(0.85 * Math.max(...out.hum));
+});
+
 test("on the traces only the tip of a clear peak has the colour of its frequency", async ({ page }) => {
   await pictures(page);
   const out = await page.evaluate(() => {

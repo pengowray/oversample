@@ -76,19 +76,20 @@
     };
   }
 
-  // How long each place of a line of Traces has gone on sounding, 0 to 1, from the peaks
-  // of the spectrum over the 1/9 s before it: 1 where a peak goes back over all of that
-  // time, or as far as the sound does. A peak of noise is new every 20 or 30 ms. Places
-  // between two peaks go with the peak on their side of the lowest place between them.
+  // How surely each place of a line of Traces is a frequency that goes on, 0 to 1, from
+  // the peaks of the spectrum over the 1/9 s before it: 1 where a peak goes back over all
+  // of that time, or as far as the sound does, and where it has most of the sound, as a
+  // call has from its start. A peak of noise is new every 20 or 30 ms. Places between two
+  // peaks go with the peak on their side of the lowest place between them.
   function heldAlong(S, row, points) {
-    const LONG = 11, last = S.peaks(row), life = last.map(() => 1), loud = S.loud(row % FRAMES); let on = last.map((_, i) => i), back = 1, sounds = true;
-    for (let k = row - 1; back < LONG && k >= 0 && S.done[k % FRAMES] === k && sounds; k--) {
-      sounds = S.loud(k % FRAMES) > 0.4 * loud; if (!sounds) break; back++;
-      const links = S.links(k); on = on.map((i) => (i < 0 ? -1 : links.indexOf(i))); on.forEach((i, n) => { if (i >= 0) life[n]++; });
+    const LONG = 11, last = S.peaks(row), life = last.map(() => 1), db = (b) => S.spec[(row % FRAMES) * BINS + b]; let on = last.map((_, i) => i), back = 1;
+    // In dB, not in `loud`: that is 0 for all quiet sound, also for a hum that goes on.
+    for (let k = row - 1; back < LONG && k >= 0 && S.done[k % FRAMES] === k && S.db[k % FRAMES] > S.db[row % FRAMES] - 12; k--) {
+      back++; const links = S.links(k); on = on.map((i) => (i < 0 ? -1 : links.indexOf(i))); on.forEach((i, n) => { if (i >= 0) life[n]++; });
     }
-    const held = new Float32Array(BINS).fill(1), order = last.map((q, i) => [Math.round(q[0]), clamp(life[i] / Math.max(5, back))]).sort((p, q) => p[0] - q[0]);
+    const held = new Float32Array(BINS).fill(1), order = last.map(([b, , share], i) => [Math.round(b), Math.max(clamp(life[i] / Math.max(5, back)), smooth(clamp((share - 0.5) / 0.3)))]).sort((p, q) => p[0] - q[0]);
     let from = 0; order.forEach(([b, much], i) => {
-      const next = order[i + 1]; let cut = BINS; if (next) { cut = b; for (let n = b; n < next[0]; n++) if (S.level(row, n) < S.level(row, cut)) cut = n; }
+      const next = order[i + 1]; let cut = BINS; if (next) { cut = b; for (let n = b; n < next[0]; n++) if (db(n) < db(cut)) cut = n; }
       held.fill(much, from, cut); from = cut;
     });
     return Array.from({ length: points + 1 }, (_, i) => { const x = (i / points) * (BINS - 1), n = Math.min(BINS - 2, Math.floor(x)); return lerp(held[n], held[n + 1], x - n); });
@@ -97,12 +98,16 @@
   // frequency and as high as it was: those of noise are loose pieces over and under the
   // line, and those of a tone lie on it. Of every second frame: two next to each other
   // have half of their sound in common.
-  function looseTips(S, row, high) {
-    const out = [], at = (k, b) => S.spec[(k % FRAMES) * BINS + b], xy = (k, b) => [b / (BINS - 1), -high * smooth(clamp(Math.min(b, BINS - 1 - b) / (0.06 * BINS))) * S.level(k, b) ** 1.6];
-    for (let k = row - (row % 2); k > row - 11 && k >= 0; k -= 2) for (const [mid, db, share] of S.peaks(k)) {
-      const top = Math.round(mid), much = smooth(clamp((share - 0.06) / 0.25)) * smooth(clamp((S.level(k, top) - 0.2) / 0.3)) * clamp((row - k < 7 ? 4 : 11 - row + k) / 4), n = Math.min(LEVELS, Math.round(0.9 * much * LEVELS)) - 1; if (n < 0) continue;
-      let a = top, z = top; while (a > 0 && top - a < 8 && at(k, a - 1) > db - 3) a--; while (z < BINS - 1 && z - top < 8 && at(k, z + 1) > db - 3) z++;
-      const path = pathOf(out, n); path.moveTo(...xy(k, a)); if (a === z) path.lineTo(xy(k, a)[0] + 1e-4, xy(k, a)[1]); for (let b = a + 1; b <= z; b++) path.lineTo(...xy(k, b));
+  function looseTips(S, row) {
+    const out = [], at = (k, b) => S.spec[(k % FRAMES) * BINS + b];
+    for (let k = row - (row % 2); k > row - 11 && k >= 0; k -= 2) {
+      if (S.done[k % FRAMES] !== k) continue;
+      const high = lerp(0.35, 1, S.loud(k % FRAMES)), xy = (b) => [b / (BINS - 1), -high * smooth(clamp(Math.min(b, BINS - 1 - b) / (0.06 * BINS))) * S.level(k, b) ** 1.6];
+      for (const [mid, db, share] of S.peaks(k)) {
+        const top = Math.round(mid), much = smooth(clamp((share - 0.06) / 0.25)) * smooth(clamp((S.level(k, top) - 0.2) / 0.3)) * clamp((11 - row + k) / 4), n = Math.min(LEVELS, Math.round(0.9 * much * LEVELS)) - 1; if (n < 0) continue;
+        let a = top, z = top; while (a > 0 && top - a < 8 && at(k, a - 1) > db - 3) a--; while (z < BINS - 1 && z - top < 8 && at(k, z + 1) > db - 3) z++;
+        const path = pathOf(out, n); path.moveTo(...xy(a)); if (a === z) path.lineTo(xy(a)[0] + 1e-4, xy(a)[1]); for (let b = a + 1; b <= z; b++) path.lineTo(...xy(b));
+      }
     }
     return out;
   }
@@ -187,9 +192,10 @@
           const p = new Path2D(), fill = s ? null : new Path2D(), list = []; let on = false;
           for (let i = 0; i <= points; i++) {
             const u = i / points, b = u * (BINS - 1), bi = Math.floor(b), sp = lerp(S.level(row, bi), S.level(row, Math.min(BINS - 1, bi + 1)), b - bi), fade = smooth(clamp(Math.min(u, 1 - u) / 0.06));
-            // Where a frequency goes on, the line is the sound's alone.
-            const here = clean ? smooth(clamp((sp - 0.15) / 0.3)) : 0, calm = clean ? 1 - 0.85 * here * held[i] : 1;
-            const y = -fade * (sp ** 1.6 * lerp(0.35, 1, D.loud) + (plain ? 0 : 0.34 * st.f(u, s, D) * lerp(0.35, 1, sp) * calm) + (0.1 * st.wave + 0.22 * T(NOISE, u) * sp) * D.loud * calm * w(u));
+            // Where a frequency goes on, the line is the sound's alone, and the waveform is
+            // on it only at the frequencies that sound.
+            const here = clean ? smooth(clamp((sp - 0.15) / 0.3)) : 1, calm = clean ? 1 - 0.85 * here * held[i] : 1;
+            const y = -fade * (sp ** 1.6 * lerp(0.35, 1, D.loud) + (plain ? 0 : 0.34 * st.f(u, s, D) * lerp(0.35, 1, sp) * calm) + (0.1 * st.wave + 0.22 * T(NOISE, u) * sp) * D.loud * calm * here * w(u));
             const pause = sp > 0.25 && T(PULSES, u) > 0.45 && frac(u * cuts) < 0.4;
             if (clean) list.push(pause ? null : [u, y, 1 - here * (1 - smooth(held[i]))]);
             if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](u, y); on = true; }
@@ -197,7 +203,7 @@
           }
           if (fill) { fill.lineTo(1, 1); fill.lineTo(0, 1); }
           lines.push({ p: clean ? faded(list) : p, fill });
-          if (clean && !s) lines.loose = looseTips(S, row, lerp(0.35, 1, D.loud));
+          if (clean && !s) lines.loose = looseTips(S, row);
         }
         // A stack of harmonics: more lines over this one.
         lines.overtones = overtones(D);

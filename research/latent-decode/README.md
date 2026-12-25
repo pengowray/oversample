@@ -380,7 +380,8 @@ bends of the line, and the pulses of the sound give them the shape of three regi
 for each pulse of an insect, a cog with a flat top for each throb of a motor, and a
 spike for each click. A pulse is a rise and fall of 3 dB or more in the loudness of
 2 ms steps. Its tooth is at the pulse's own time, as long as the pulse, and higher the
-more dB the pulse is over its sides, up to 24 dB. The region's share in the reading
+more dB the pulse is over its sides, up to 24 dB. The newest tooth grows as its pulse
+fades. The region's share in the reading
 says how much of the shape there is. So a steady tone has no teeth, also when the
 reading says "insects". In 0.33 s of a Large Conehead's song there are 29 pulses, and
 29 teeth.
@@ -443,7 +444,7 @@ pieces or loose dots.
   the whole figure best.
 - **Traces** alone: at each frequency the line is as strong as its peak has gone on
   (`heldAlong`): fully if the peak goes back over the whole 1/9 s, or as far back as the
-  sound does. A peak of noise lasts 20 to 30 ms, so the line is faint there. Over it are
+  sound does, or has most of the sound, as a call has from its start. A peak of noise lasts 20 to 30 ms, so the line is faint there. Over it are
   the tips of all peaks of every second spectrum in the 1/9 s (`looseTips`), each at its
   own frequency and height. Those of a tone lie on the line, and those of noise lie
   loose around it. A bird stays a solid line while the hiss beside it breaks up. In

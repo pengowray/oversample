@@ -256,22 +256,29 @@
     }
     measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return this.done[k % FRAMES] === k; }
     // The pulses in the loudness from t0 to t1, each with the time of its loudest 2 ms,
-    // where it begins and ends (the lowest places on both sides), and its size: how many
-    // dB it is over the higher of those two. Changes under PULSE_DB, and all that is as
-    // quiet as the background, are none.
+    // its size, how many dB it is over the higher of the lowest places on both sides,
+    // and where it begins and ends: where a fifth of its rise and of its fall is left.
+    // Changes under PULSE_DB, and all that is as quiet as the background, are none. The
+    // newest one is there from its loudest place on, and its size grows as it falls.
     pulses(t0, t1) {
       const out = [], floor = this.scale.el, end = Math.floor(t1 / FINE), at = (i) => Math.max(floor, this.fineAt(i));
+      const add = (low, high, after) => {
+        const most = high[1], size = most - Math.max(low[1], after[1]); if (size <= 0) return;
+        const left = low[1] + (most - low[1]) / 5, right = after[1] + (most - after[1]) / 5; let a = high[0], b = high[0];
+        while (a > low[0] && at(a) > left) a--; while (b < after[0] && at(b) > right) b++;
+        out.push({ a: (a + 0.5) * FINE, at: (high[0] + 0.5) * FINE, b: (b + 0.5) * FINE, size });
+      };
       // From a little earlier, so that the first ones don't depend on t0.
-      let i = Math.max(0, Math.floor(t0 / FINE) - 60), up = true, best = [i, at(i)], low = best, high = null;
+      let i = Math.max(0, Math.floor(t0 / FINE) - 60), up = true, best = [i, at(i)], low = best, high = null, v = best[1];
       for (; i <= end; i++) {
-        const v = at(i);
+        v = at(i);
         if (up ? v > best[1] : v < best[1]) best = [i, v];
-        else if (Math.abs(v - best[1]) >= PULSE_DB || i === end) {
-          if (up) { high = best; } else { if (high) out.push({ a: low[0], at: high[0], b: best[0], size: high[1] - Math.max(low[1], best[1]) }); low = best; high = null; }
+        else if (Math.abs(v - best[1]) >= PULSE_DB) {
+          if (up) high = best; else { if (high) add(low, high, best); low = best; }
           up = !up; best = [i, v];
         }
       }
-      for (const p of out) { p.a = (p.a + 0.5) * FINE; p.at = (p.at + 0.5) * FINE; p.b = (p.b + 0.5) * FINE; }
+      if (!up) add(low, high, best); else if (best[1] - low[1] >= PULSE_DB) add(low, best, [end, v]);
       return out.filter((p) => p.b > t0);
     }
   }
