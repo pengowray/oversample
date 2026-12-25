@@ -79,8 +79,13 @@ test("the notes that the model hears are marked, and the Overlays menu turns the
       for (let i = 0; i < d.length; i += 4) if (Math.min(d[i], d[i + 1], d[i + 2]) > 185) n++;
       return n;
     });
-  await expect.poll(white, { timeout: 30_000 }).toBeGreaterThan(300);
-  const on = await white();
+  // The marks come a part at a time: wait until there are no more for a second.
+  let on = 0;
+  await expect.poll(async () => {
+    const before = on;
+    on = await white();
+    return on > 300 && on === before;
+  }, { timeout: 30_000, intervals: [1000] }).toBe(true);
   await page.locator(".overlays-btn").first().click();
   const notes = page.getByRole("switch", { name: "Music notes" });
   await notes.click();
