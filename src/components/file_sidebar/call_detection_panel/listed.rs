@@ -1,8 +1,9 @@
 //! The part of the recording whose results the Call detection tab lists: the
 //! one chosen in the bar above it (`crate::region`). The results themselves,
-//! the boxes on the spectrogram and Keep are for the whole recording.
+//! the boxes on the spectrogram and Keep are for all that was analysed.
 
 use crate::canvas::tile_work::now_ms;
+use crate::kept::current::ToKeep;
 use crate::region::{self, tabs, Pick};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
@@ -30,6 +31,15 @@ impl Listed {
             Self::Part(from, to) => start_s < to && end_s > from,
             Self::Nothing => false,
         }
+    }
+
+    /// What the part has of the time from `start_s` to `end_s`. `None`: nothing.
+    pub(super) fn cut(self, (start_s, end_s): (f64, f64)) -> Option<(f64, f64)> {
+        let (from, to) = match self {
+            Self::Part(from, to) => (from, to),
+            _ => (f64::NEG_INFINITY, f64::INFINITY),
+        };
+        (self.takes(start_s, end_s)).then(|| (start_s.max(from), end_s.min(to)))
     }
 
     pub(super) fn is_whole(self) -> bool {
@@ -115,15 +125,45 @@ pub(super) fn listed() -> ReadSignal<Listed> {
     expect_context::<ReadSignal<Listed>>()
 }
 
-/// Beside Keep, while a part is listed: it keeps more than the list shows.
-pub(super) fn keep_note(listed: ReadSignal<Listed>) -> impl IntoView {
-    move || {
-        (!listed.get().is_whole()).then(|| {
-            view! {
-                <div class="detection-status-note detection-annotate-row">
-                    "Includes results outside this part."
-                </div>
+const OUTSIDE: &str = "Includes results outside this part.";
+
+/// Beside the in-built detector's Keep, while a part is listed: it keeps all
+/// results of the recording.
+pub(super) fn keeps_all_note(listed: ReadSignal<Listed>) -> impl IntoView {
+    note_row(move || (!listed.get().is_whole()).then_some(OUTSIDE))
+}
+
+/// Beside Keep, when it keeps other results than the list shows.
+pub(super) fn keep_note(listed: ReadSignal<Listed>, to_keep: Memo<ToKeep>) -> impl IntoView {
+    note_row(move || {
+        to_keep.with(|k| {
+            if k.leaves_out {
+                return Some(match k.ids.len() {
+                    1 => "Keeps only the results of the analysed part.",
+                    _ => "Keeps only the results of the analysed parts.",
+                });
             }
+            let beyond = match listed.get() {
+                Listed::WholeRecording => false,
+                Listed::Part(from, to) => k.beyond(from, to),
+                Listed::Nothing => k.count > 0,
+            };
+            beyond.then_some(OUTSIDE)
+        })
+    })
+}
+
+/// Under Keep, while the analysis is not complete: what Regenerate can do with
+/// the set. Under it, so that Keep stays in its place when the analysis ends.
+pub(super) fn unfinished_note(to_keep: Memo<ToKeep>) -> impl IntoView {
+    note_row(move || to_keep.with(ToKeep::unfinished_note))
+}
+
+fn note_row(text: impl Fn() -> Option<&'static str> + Send + Sync + 'static) -> impl IntoView {
+    let text = Memo::new(move |_| text());
+    move || {
+        text.get().map(|text| {
+            view! { <div class="detection-status-note detection-annotate-row">{text}</div> }
         })
     }
 }
@@ -140,5 +180,9 @@ mod tests {
         assert!(!part.takes(1.0, 2.0) && !part.takes(3.0, 4.0));
         assert!(Listed::WholeRecording.takes(1.0, 2.0));
         assert!(!Listed::Nothing.takes(1.0, 2.0));
+        assert_eq!(part.cut((1.5, 2.5)), Some((2.0, 2.5)));
+        assert_eq!(part.cut((3.0, 4.0)), None);
+        assert_eq!(Listed::WholeRecording.cut((1.0, 2.0)), Some((1.0, 2.0)));
+        assert_eq!(Listed::Nothing.cut((1.0, 2.0)), None);
     }
 }

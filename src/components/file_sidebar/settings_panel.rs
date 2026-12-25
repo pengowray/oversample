@@ -2,12 +2,14 @@ use crate::annotations::{
     build_annotation_tree, collect_descendants, now_iso8601, renumber_children, Annotation,
     AnnotationId, AnnotationKind, AnnotationNode, AnnotationSet, Group,
 };
+use crate::components::kept_set::{KeptSet, KeptSetTitle};
 use crate::components::off_button::OffButton;
 use crate::off::Off;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::state::DropPosition;
 use leptos::prelude::*;
+use oversample_core::erased_sort::SortErased;
 use wasm_bindgen::JsCast;
 
 /// Time the resonator hot loop over a range of bank sizes and log the
@@ -165,7 +167,8 @@ fn node_origin(node: &AnnotationNode) -> Origin {
 }
 
 /// The current file's annotation tree split by origin: yours, imported, and
-/// one list per program in the order their tags sort.
+/// one list per set, by program and then in the order of their parts of the
+/// recording.
 fn split_by_origin(
     tree: Vec<AnnotationNode>,
 ) -> (
@@ -183,7 +186,9 @@ fn split_by_origin(
             Origin::Generated(v) => generated.entry(v).or_default().push(node),
         }
     }
-    (yours, imported, generated.into_iter().collect())
+    let mut generated: Vec<_> = generated.into_iter().collect();
+    generated.sort_erased_by(|(a, _), (b, _)| crate::part_of::id_order(a, b));
+    (yours, imported, generated)
 }
 
 /// Read-only list of file-embedded time markers — WAV cue points or
@@ -498,11 +503,11 @@ fn annotation_group(
         <div class=format!("setting-group annotation-origin-group {class}")>
             <div class="setting-group-title">{heading}</div>
             {(!nodes.is_empty()).then(|| tree(nodes))}
-            // A program's annotations: its name, the record of how they were
-            // made, then the list.
+            // A program's annotations: its name and their part, the record of
+            // how they were made, then the list.
             {sub_groups.into_iter().map(|(name, id, nodes)| view! {
-                <div class="annotation-subgroup-title">{name}</div>
-                <crate::components::kept_set::KeptSet id=id />
+                <KeptSetTitle name=name id=id.clone() />
+                <KeptSet id=id />
                 {tree(nodes)}
             }).collect::<Vec<_>>()}
         </div>
@@ -895,8 +900,16 @@ fn render_tree_nodes(nodes: Vec<AnnotationNode>, state: AppState) -> impl IntoVi
                     } else {
                         let tags_pills = tags_display.clone();
                         let label_class = if label_is_default { "annotation-label default" } else { "annotation-label" };
+                        // Both can be cut off in a narrow sidebar.
+                        let tags: Vec<String> = (tags_pills.iter())
+                            .map(|t| oversample_core::annotation_tags::Tag::from_stored(t).display())
+                            .collect();
+                        let title = match tags.is_empty() {
+                            true => display.clone(),
+                            false => format!("{display}\n{}", tags.join(" ")),
+                        };
                         view! {
-                            <span class=label_class>
+                            <span class=label_class title=title>
                                 {display.clone()}
                                 {if !tags_pills.is_empty() {
                                     view! {
@@ -960,6 +973,8 @@ fn render_tree_nodes(nodes: Vec<AnnotationNode>, state: AppState) -> impl IntoVi
                     view! { <span></span> }.into_any()
                 }}
                 <button class="annotation-delete"
+                    title="Delete"
+                    aria-label="Delete"
                     on:click=move |e| {
                         e.stop_propagation();
                         delete_annotation(state, &id_delete);

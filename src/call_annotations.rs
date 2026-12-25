@@ -6,7 +6,6 @@
 //! those from earlier versions of the detector (`auto=calls-1`). Annotations
 //! without such a tag are never removed.
 
-use oversample_core::erased_sort::SortErased;
 use crate::annotations::{Annotation, AnnotationId, AnnotationKind, Region};
 use oversample_core::annotation_tags::{self, Tag, AUTO, CALL, TRAIN};
 use oversample_core::dsp::call_detect::{
@@ -82,22 +81,6 @@ fn detector_tags(kind: &str) -> Vec<String> {
 /// `auto=calls-1`, `auto=calls-2` and so on).
 pub fn is_from_detector(annotation: &Annotation) -> bool {
     annotation_tags::value_of(&annotation.tags, None, AUTO).is_some_and(|v| is_detector_id(&v))
-}
-
-/// The `auto` tags on annotations from this detector, each once, in order,
-/// as the user sees them (`#auto=calls-1`).
-pub fn detector_tags_in(annotations: &[Annotation]) -> Vec<String> {
-    let mut values: Vec<String> = annotations
-        .iter()
-        .filter_map(|a| annotation_tags::value_of(&a.tags, None, AUTO))
-        .filter(|v| is_detector_id(v))
-        .collect();
-    values.sort_erased();
-    values.dedup();
-    values
-        .into_iter()
-        .map(|v| format!("#{}", Tag::with_value(AUTO, &v).to_stored()))
-        .collect()
 }
 
 /// A choice in "Annotate Calls and Trains" that the pointer or keyboard focus
@@ -265,11 +248,6 @@ pub fn count_call_annotations(
     (plan.len() - trains, trains)
 }
 
-/// How many annotations were made by this detector.
-pub fn count_detector_annotations(annotations: &[Annotation]) -> usize {
-    annotations.iter().filter(|a| is_from_detector(a)).count()
-}
-
 /// Remove every annotation made by this detector, and return how many were
 /// removed. An annotation without the tag whose parent is removed moves to
 /// that parent's nearest remaining ancestor, or to the top level.
@@ -311,6 +289,7 @@ pub fn remove_annotations_where(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oversample_core::erased_sort::SortErased;
     use oversample_core::dsp::call_detect::{group_trains, CallEvent, TrainParams};
 
     fn call(at_s: f64, khz: f32, kind: CallKind) -> DetectedCall {
@@ -460,7 +439,6 @@ mod tests {
         top.parent_id = None;
         set.push(top);
 
-        assert_eq!(count_detector_annotations(&set), 9);
         assert_eq!(remove_detector_annotations(&mut set), 9);
         assert_eq!(set.len(), 2);
         assert!(set.iter().all(|a| a.parent_id.is_none()));
@@ -478,11 +456,6 @@ mod tests {
         other.id = AnnotationId::from("other-detector");
         other.tags = vec!["call".into(), "auto=birdnet-1".into()];
         set.push(other);
-        assert_eq!(
-            detector_tags_in(&set),
-            ["#auto=calls-1".to_string(), format!("#auto={DETECTOR_ID}")]
-        );
-        assert_eq!(count_detector_annotations(&set), 7);
         assert_eq!(remove_detector_annotations(&mut set), 7);
         assert_eq!(set.len(), 1);
     }

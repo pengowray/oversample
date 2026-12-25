@@ -625,6 +625,11 @@ impl AudioSource for StreamingWavSource {
         }))
     }
 
+    /// The start of the file, which is always in memory.
+    fn shared_samples(&self) -> Option<&Arc<Vec<f32>>> {
+        Some(&self.head_mono)
+    }
+
     fn can_change_rate(&self) -> bool {
         true
     }

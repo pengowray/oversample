@@ -1239,8 +1239,11 @@ pub fn OverviewPanel() -> impl IntoView {
                 // the image of the part read so far, and the preview of the
                 // part held in memory.
                 if seg_file.overview_image.is_none() && !seg_file.audio.source.is_fully_loaded() {
-                    let partial =
-                        crate::level_pass::spectrogram(seg_file.id, seg_file.audio.sample_rate);
+                    let partial = crate::level_pass::spectrogram(
+                        seg_file.id,
+                        seg_file.audio.sample_rate,
+                        &seg_file.audio.source,
+                    );
                     draw_streamed_spectrogram(
                         &ctx,
                         seg_file.id,
@@ -1423,8 +1426,11 @@ pub fn OverviewPanel() -> impl IntoView {
                         // built as the file is read. This draw runs again each
                         // time the reading publishes its figures, at most
                         // twice a second.
-                        let partial =
-                            crate::level_pass::spectrogram(file.id, file.audio.sample_rate);
+                        let partial = crate::level_pass::spectrogram(
+                            file.id,
+                            file.audio.sample_rate,
+                            &file.audio.source,
+                        );
                         draw_streamed_spectrogram(
                             &ctx,
                             file.id,
@@ -1520,7 +1526,11 @@ pub fn OverviewPanel() -> impl IntoView {
                         // `audio.samples`; its envelope comes from the level
                         // pass, which reads the whole file. Tracks the pass's
                         // updates, at most twice a second.
-                        let waves = crate::level_pass::waves(file.id, file.audio.sample_rate);
+                        let waves = crate::level_pass::waves(
+                            file.id,
+                            file.audio.sample_rate,
+                            &file.audio.source,
+                        );
                         if waves.is_none() {
                             // Not read at this sample rate yet, as after a
                             // time-expansion correction: queue the reading.

@@ -3,6 +3,7 @@
 use oversample_core::erased_sort::SortErased;
 use super::catalog::ModelFile;
 use super::{BatScope, ClassifierError, Method, Score};
+use crate::classifier::asked::Asked;
 use std::sync::Arc;
 
 /// Whether one model file is on this device.
@@ -31,9 +32,8 @@ pub enum RunStatus {
         file_id: u64,
         method: Method,
     },
-    /// Analysing; `fraction` (0 to 1) is the share of the recording done
-    /// in this pass (for the passes round the bird boxes, of both of them
-    /// together). Results fill in as it goes. `refining` is `None` for the
+    /// Analysing; `fraction` (0 to 1) is the share of the run that is done,
+    /// over all of its passes. Results fill in as it goes. `refining` is `None` for the
     /// windows end to end, and for each later pass of a run with a shorter
     /// step, the step between window starts it brings the whole recording to
     /// (`oversample_ipc::classifier::refine_passes`), in seconds.
@@ -48,11 +48,10 @@ pub enum RunStatus {
         /// windows round the boxes before the rest.
         naming_boxes: bool,
         /// BirdBox's Just-Bird finding the bird boxes, at the start of an
-        /// Analyse with BirdNET+ V3.0 that names them. `fraction` is its
-        /// share done.
+        /// Analyse with BirdNET+ V3.0 that names them.
         finding_boxes: bool,
         /// It scores a part of the recording
-        /// (`crate::classifier::analyse_range`), and `fraction` is of that.
+        /// (`crate::classifier::analyse_range`).
         of_part: bool,
     },
     /// BirdBox's Just-Bird finding bird boxes on its own, without BirdNET+
@@ -86,6 +85,17 @@ pub enum RunStatus {
 }
 
 impl RunStatus {
+    /// The file and method of an Analyse that is going on.
+    pub fn analysing(&self) -> Option<(u64, Method)> {
+        match *self {
+            RunStatus::LoadingModel { file_id, method }
+            | RunStatus::Running {
+                file_id, method, ..
+            } => Some((file_id, method)),
+            _ => None,
+        }
+    }
+
     /// True while a run or rescore is going.
     pub fn is_busy(&self) -> bool {
         matches!(
@@ -313,6 +323,9 @@ pub struct ClassifierRun {
     pub windows: Vec<WindowScores>,
     /// The windows end to end are done, so the whole recording has results.
     pub whole_file: bool,
+    /// What Analyse was pressed for, also when it was stopped. Empty for the
+    /// readings of the live view.
+    pub asked: Asked,
     /// False while the run is going, and for a run that was cancelled or failed
     /// part way (its windows so far are kept).
     pub complete: bool,
@@ -395,7 +408,26 @@ impl ClassifierRun {
             labels,
             windows: Vec::new(),
             whole_file: false,
+            asked: Asked::default(),
             complete: false,
+        }
+    }
+
+    /// The results in the part from `start_s` to `end_s`: every window that
+    /// overlaps it.
+    pub fn within(&self, (start_s, end_s): (f64, f64)) -> ClassifierRun {
+        ClassifierRun {
+            windows: self
+                .windows
+                .iter()
+                .filter(|w| w.start_s < end_s && w.end_s > start_s)
+                .cloned()
+                .collect(),
+            backbone: self.backbone,
+            head: self.head,
+            labels: self.labels.clone(),
+            asked: Asked::default(),
+            ..*self
         }
     }
 
@@ -492,6 +524,11 @@ impl ClassifierRun {
                     .get(i)
                     .is_some_and(|w| (w.start_s - start_s).abs() < SAME_WINDOW_S)
             })
+    }
+
+    /// The name of `class` in annotations.
+    pub fn name_of(&self, class: u16) -> &str {
+        (self.labels.get(class as usize)).map_or("Unknown", |l| l.common.as_str())
     }
 
     /// Each window's cell: the part of the timeline it is drawn on
@@ -637,6 +674,7 @@ mod tests {
             labels: Arc::new(Vec::new()),
             windows: Vec::new(),
             whole_file: false,
+            asked: Asked::default(),
             complete: false,
         }
     }

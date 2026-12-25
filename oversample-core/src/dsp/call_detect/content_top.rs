@@ -85,13 +85,23 @@ impl ContentTopEstimator {
 
     /// Add one piece. Pieces need not follow on from each other.
     pub fn push_piece(&mut self, samples: &[f32]) {
+        self.begin_piece();
+        self.push(samples);
+    }
+
+    /// What is pushed next does not follow on from what was pushed before.
+    pub fn begin_piece(&mut self) {
+        self.analyzer.reset();
+    }
+
+    /// Add more of a piece.
+    pub fn push(&mut self, samples: &[f32]) {
         let Self {
             analyzer,
             bins,
             counts,
             columns,
         } = self;
-        analyzer.reset();
         analyzer.push(samples, |column| {
             // Digital silence says nothing about where content stops.
             if column.is_silent() {

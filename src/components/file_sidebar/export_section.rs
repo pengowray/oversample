@@ -12,8 +12,8 @@ use crate::audio::video_export;
 use crate::audio::webcodecs_bindings as wc;
 use crate::components::pip::video as pip_video;
 use crate::state::{
-    AppState, AudioCodecOption, ExportFormat, RightSidebarTab, VideoAnnotations, VideoCodec, VideoFps,
-    VideoFreqRange, VideoResolution, VideoViewMode, WavExportDepth,
+    AppState, AudioCodecOption, ExportFormat, RightSidebarTab, VideoAnnotations, VideoCodec,
+    VideoFps, VideoFreqRange, VideoResolution, VideoViewMode, WavExportDepth,
 };
 
 /// Open the info panel on the Export tab.
@@ -294,18 +294,20 @@ pub fn ExportPanel() -> impl IntoView {
                                         </option>
                                     </select>
                                 </div>
-                                <div class="setting-row">
-                                    <label class="export-radio">
-                                        <input
-                                            type="checkbox"
-                                            prop:checked=move || video_export::in_3d(state)
-                                            on:change=move |ev| {
-                                                state.export.video_3d().set(Some(event_target_checked(&ev)));
-                                            }
-                                        />
-                                        " 3D"
-                                    </label>
-                                </div>
+                                <Show when=move || !video_export::is_abstract(state)>
+                                    <div class="setting-row">
+                                        <label class="export-radio">
+                                            <input
+                                                type="checkbox"
+                                                prop:checked=move || video_export::in_3d(state)
+                                                on:change=move |ev| {
+                                                    state.export.video_3d().set(Some(event_target_checked(&ev)));
+                                                }
+                                            />
+                                            " 3D"
+                                        </label>
+                                    </div>
+                                </Show>
                                 <Show when=move || video_export::wave_pane::offered(state)>
                                     <div class="setting-row">
                                         <label class="export-radio">

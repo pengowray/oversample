@@ -81,16 +81,19 @@ fn auto_name(v: &str) -> String {
     if oversample_core::dsp::call_detect::is_detector_id(v) {
         return "Call detection".to_string();
     }
-    let method = match v {
+    let (program, _) = crate::part_of::split_id(v);
+    let method = match &*program {
         "birdnet" => Some(Method::BirdNet),
         "perch2" => Some(Method::Perch),
         "birdnet-v3" => Some(Method::BirdNetV3),
-        _ if v == "battybirdnet" || v.starts_with("battybirdnet-") => Some(Method::Bats),
+        _ if program == "battybirdnet" || program.starts_with("battybirdnet-") => {
+            Some(Method::Bats)
+        }
         _ => None,
     };
     match method {
         Some(m) => m.info().name.to_string(),
-        None if v == "birds-and-bats" => "Birds and bats".to_string(),
+        None if program == crate::kept::makers::BIRDS_AND_BATS_ID => "Birds and bats".to_string(),
         None if v == crate::kept::makers::LOW_GAIN_ID => "Low-gain ADC".to_string(),
         None => match crate::kept::measured::Program::of_set(v) {
             Some(p) => p.title.to_string(),

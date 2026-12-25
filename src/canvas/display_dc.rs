@@ -33,6 +33,15 @@ pub struct DcTarget {
 }
 
 impl DcTarget {
+    /// A file that keeps its offset, for tests: nothing is measured.
+    #[cfg(test)]
+    pub fn as_it_is() -> Self {
+        DcTarget {
+            file_id: 1,
+            removes_offset: false,
+        }
+    }
+
     pub fn of(file: &LoadedFile) -> Self {
         // The format of a live or recorded entry stays Mic or Rec for the
         // entry's life, even after it is saved, so its tiles never switch.

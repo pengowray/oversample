@@ -1,8 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
+import { execFileSync } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
 import { openIn } from "./streamed_util";
+import { setRows, xformSwitch } from "./xform_util";
 import { LEFT, RATE, RIGHT, readingOf, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav } from "./fake_classifier";
 
 /**
@@ -133,4 +135,147 @@ test("it is drawn during playback, without XForm, and zoomed far out nothing is 
   await page.waitForTimeout(1000);
   expect(asked.length).toBe(read);
   expect(errors).toEqual([]);
+});
+
+test("with Waveform below, XForm changes the waveform and not the picture", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await open(page);
+  const lines = () => whiteAt(page, 10 * LINE_HZ, RATE / 2);
+  await expect.poll(lines, { timeout: 40_000 }).toBeGreaterThan(0.7);
+  await page.keyboard.press("Escape");
+  await expect(xformSwitch(page)).toHaveAttribute("aria-disabled", "true");
+  await expect(xformSwitch(page)).toHaveAttribute(
+    "title",
+    /\nXForm doesn't change the Abstract view, only "Waveform below"\.$/,
+  );
+  await button(page).click();
+  await page.getByRole("switch", { name: "Waveform below" }).click();
+  await page.keyboard.press("Escape");
+  const pixels = (canvas: string) =>
+    page.locator(canvas).first().evaluate((c: HTMLCanvasElement) => {
+      const px = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      let lit = 0;
+      for (let i = 0; i < px.length; i += 4) if (Math.max(px[i], px[i + 1], px[i + 2]) > 90) lit++;
+      return lit / (px.length / 4);
+    });
+  const wave = ".wave-below-stage > canvas";
+  await expect.poll(() => pixels(wave)).toBeGreaterThan(0.02);
+  await expect.poll(lines, { timeout: 40_000 }).toBeGreaterThan(0.7);
+  // Until the pictures for the lower view are made.
+  await page.waitForTimeout(1500);
+  const [picture, before] = [await pixels(".chart-stage > canvas"), await pixels(wave)];
+
+  // PASS from 16 kHz up takes out the file's tone.
+  const pass = page.locator(".switch-btn", { has: page.locator(".switch-btn-name", { hasText: /^PASS$/ }) });
+  await pass.locator(".switch-btn-value").click();
+  await page.locator(".layer-panel button", { hasText: /^ON$/ }).first().click();
+  await page.keyboard.press("Escape");
+  await xformSwitch(page).click();
+  await expect(xformSwitch(page)).toHaveAttribute("aria-checked", "true");
+  await setRows(page, { "PASS filter": "As heard", "Playback mode": "Off", Gain: "Off", Resampling: "As heard" });
+  await expect.poll(() => pixels(wave), { timeout: 40_000 }).toBeLessThan(0.5 * before);
+  await page.getByTitle("XForm settings").click();
+  await expect(page.locator(".layer-panel-title", { hasText: "Show in the waveform below" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  expect(await lines()).toBeGreaterThan(0.7);
+  expect(Math.abs((await pixels(".chart-stage > canvas")) - picture)).toBeLessThan(0.02);
+  expect(errors).toEqual([]);
+});
+
+const W = 1280;
+const H = 720;
+
+/** Exports an MP4. Gives its picture at `t` seconds: the share of the columns that are light near
+ * `hz`, and how many px have a colour. */
+async function video(page: Page) {
+  const started = page.waitForEvent("download", { timeout: 240_000 });
+  await page.locator(".export-panel button", { hasText: /^Export .*\(\./ }).first().click();
+  const mp4 = await (await started).path();
+  return (t: number) => {
+    const px = execFileSync(
+      "ffmpeg",
+      ["-loglevel", "error", "-i", mp4, "-ss", String(t), "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
+      { maxBuffer: 1 << 26 },
+    );
+    const at = (x: number, y: number) => [...px.subarray((y * W + x) * 3, (y * W + x) * 3 + 3)];
+    const light = (hz: number, top: number) => {
+      const y0 = Math.round(H * (1 - hz / top));
+      let n = 0;
+      for (let x = 0; x < W; x++) {
+        if (Array.from({ length: 9 }, (_, r) => Math.min(...at(x, y0 - 4 + r))).some((v) => v > 110)) n++;
+      }
+      return n / W;
+    };
+    // Right of the kHz labels, whose flags have colours.
+    let coloured = 0;
+    for (let y = 0; y < H; y++) {
+      for (let x = 100; x < W; x++) {
+        const c = at(x, y);
+        if (Math.max(...c) - Math.min(...c) > 60) coloured++;
+      }
+    }
+    const save = (name: string) => {
+      fs.mkdirSync("test-results", { recursive: true });
+      const size = ["-f", "rawvideo", "-pix_fmt", "rgb24", "-s", `${W}x${H}`];
+      execFileSync("ffmpeg", ["-y", "-loglevel", "error", ...size, "-i", "-", `test-results/${name}.png`], { input: px });
+    };
+    return { light, coloured, save };
+  };
+}
+
+async function openMp4Options(page: Page) {
+  const showInfo = page.locator('button[title="Show info panel"]').first();
+  if (await showInfo.count()) await showInfo.click();
+  await page.locator(".sidebar-tab-dropdown").first().click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Export$/ }).first().click();
+  await page.locator(".export-radio", { hasText: "MP4" }).locator("input").check();
+  await expect(page.locator(".export-mp4-options")).toBeVisible();
+}
+
+test("an MP4 has the Abstract view, in one picture and scrolling, and the spectrogram from other views", async ({
+  page,
+}) => {
+  test.setTimeout(400_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await open(page);
+  await page.keyboard.press("Escape");
+  await openMp4Options(page);
+  const threeD = page.locator(".export-mp4-options .export-radio", { hasText: "3D" });
+  await expect(threeD).toHaveCount(0);
+  const top = RATE / 2;
+  const fixed = (await video(page))(0.1);
+  fixed.save("abstract-video-fixed");
+  expect(fixed.light(10 * LINE_HZ, top)).toBeGreaterThan(0.7);
+  expect(fixed.coloured).toBeLessThan(200);
+
+  const view = page.locator(".export-mp4-options .setting-row", { hasText: "View:" }).locator("select");
+  await view.selectOption("scroll");
+  const scrolling = await video(page);
+  scrolling(0.5).save("abstract-video-scroll");
+  for (const t of [0.1, 0.8]) expect(scrolling(t).light(10 * LINE_HZ, top), `${t} s`).toBeGreaterThan(0.7);
+  await expect(page.locator(".export-panel")).not.toContainText("The Abstract view");
+
+  await view.selectOption("static");
+  await button(page).click();
+  await page.getByRole("tab", { name: "Spectrogram" }).click();
+  await page.keyboard.press("Escape");
+  await expect(threeD).toHaveCount(1);
+  const plain = (await video(page))(0.1);
+  expect(plain.light(10 * LINE_HZ, top)).toBeLessThan(0.1);
+  expect(plain.coloured).toBeGreaterThan(200);
+  expect(errors).toEqual([]);
+});
+
+test("without the model an MP4 has the spectrogram, and the export says why", async ({ page }) => {
+  test.setTimeout(240_000);
+  await open(page, false);
+  await page.keyboard.press("Escape");
+  await openMp4Options(page);
+  const picture = (await video(page))(0.1);
+  await expect(page.locator(".export-panel")).toContainText(
+    "The Abstract view is not in the video: BirdNET+ V3.0 is not downloaded.",
+  );
+  expect(picture.coloured).toBeGreaterThan(200);
 });

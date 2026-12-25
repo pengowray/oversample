@@ -2190,24 +2190,22 @@ pub enum DenoiseStatus {
 pub struct CallDetectionState {
     /// Detector settings, kept while the tab is closed.
     pub params: crate::dsp::call_detect::CallScanParams,
-    /// The file, the channels read of it and the settings `detected` came
-    /// from: see [`AppState::detected_on`]. Train settings are left at
-    /// their defaults here: changing them regroups without a new search.
-    pub scanned: Option<(
-        crate::channel_choice::MeasuredChannels,
-        crate::dsp::call_detect::CallScanParams,
-    )>,
+    /// The search `detected` came from: see [`AppState::detected_on`].
+    pub scanned: Option<crate::call_scan::Search>,
     /// The band searched, or `None` when the file's sample rate was too low.
     pub band_hz: Option<(f32, f32)>,
     /// Where a lossy file's sound stops (its encoder's cutoff), in Hz, when
     /// the last search found one. The search stopped there.
     pub content_top_hz: Option<f32>,
     /// Files, with the channels read of them, Analyse was pressed for under
-    /// Birds and bats this session. The call detector and the noise scan run
-    /// on these only.
-    pub combined_asked: std::collections::HashSet<crate::channel_choice::MeasuredChannels>,
+    /// Birds and bats this session, and which parts of them. The call
+    /// detector and the noise scan run on these only.
+    pub combined_asked: std::collections::HashMap<
+        crate::channel_choice::MeasuredChannels,
+        crate::classifier::asked::Asked,
+    >,
     /// Detections in time order, with their kinds.
-    pub detected: Vec<crate::dsp::call_detect::DetectedCall>,
+    pub detected: std::sync::Arc<Vec<crate::dsp::call_detect::DetectedCall>>,
     /// Bat calls grouped into trains; indices point into `detected`.
     pub trains: Vec<crate::dsp::call_detect::CallTrain>,
     /// The "Call detection" overlay's switch (`crate::overlays`), once the
@@ -2220,12 +2218,8 @@ pub struct CallDetectionState {
     /// Index into `detected` of the row under the pointer in the Call
     /// detection tab's list: its box is outlined on the spectrogram.
     pub hovered_index: Option<usize>,
-    /// The file, channels and settings being searched now, if a search is
-    /// running.
-    pub scanning: Option<(
-        crate::channel_choice::MeasuredChannels,
-        crate::dsp::call_detect::CallScanParams,
-    )>,
+    /// The search going on now.
+    pub scanning: Option<crate::call_scan::Search>,
     /// Bumped by each new search; a running search stops when it changes.
     pub scan_generation: u32,
     /// Share of the file searched so far, 0 to 1, while `scanning`.
@@ -2359,6 +2353,10 @@ pub struct ClassifierState {
     pub downloads: std::collections::HashMap<&'static str, crate::classifier::DownloadStatus>,
     /// What the classifier is doing.
     pub run: crate::classifier::RunStatus,
+    /// The part (seconds) that Analyse was pressed for in the run that `run`
+    /// is of. `None`: the whole recording, or a part that makes the parts
+    /// analysed all of it. Set together with `run` when a run starts.
+    pub run_part: Option<(f64, f64)>,
     /// Results per file, channels read and method
     /// (`crate::classifier::run_key`). Read with `.with(..)`: runs are large.
     pub results:
@@ -4026,7 +4024,7 @@ impl AppState {
                 band_hz: None,
                 content_top_hz: None,
                 combined_asked: Default::default(),
-                detected: Vec::new(),
+                detected: Default::default(),
                 trains: Vec::new(),
                 boxes_shown: None,
                 selected_index: None,
@@ -4799,7 +4797,7 @@ impl AppState {
         let channels = self
             .call_detection
             .scanned()
-            .with(|s| s.as_ref().map(|(channels, _)| *channels))?;
+            .with(|s| s.as_ref().map(|s| s.channels))?;
         (crate::channel_choice::measured(*self, channels.file) == channels).then_some(channels.file)
     }
 
@@ -5235,7 +5233,7 @@ impl AppState {
                 crate::channel_choice::whole_file_peak_db(self, file).or(first_30s_db)
             }
             PeakSource::Selection => self
-                .lookup_selection_peak(file_index, file)
+                .lookup_selection_peak(file)
                 .or(first_30s_db),
             // Until the processed peak is measured (and while playing, when
             // no scan starts), use the raw first-30 s peak.
@@ -5322,7 +5320,7 @@ impl AppState {
     /// Look up cached selection peak, or trigger an async scan if not cached.
     /// Returns None if no selection or not yet computed.
     /// Does not start new scans while audio is playing to avoid mid-play gain jumps.
-    fn lookup_selection_peak(&self, file_index: usize, file: &LoadedFile) -> Option<f64> {
+    fn lookup_selection_peak(&self, file: &LoadedFile) -> Option<f64> {
         let sel = self.interaction.selection().get()?;
         let sr = file.audio.sample_rate as f64;
         let start_sample = (sel.time_start * sr) as u64;
@@ -5335,7 +5333,7 @@ impl AppState {
             .audio
             .source
             .measured_view(self.viewmode.channel_view().get());
-        let key = (file_index, start_sample, end_sample, view);
+        let key = (file.id, start_sample, end_sample, view);
 
         // Check cache (reactive read so we re-run when cache updates)
         if let Some(&peak_db) = self.gain.selection_peak_cache().get().get(&key) {
@@ -5350,7 +5348,7 @@ impl AppState {
         // Not cached — kick off async scan
         crate::audio::peak::start_selection_peak_scan(
             *self,
-            file_index,
+            file.id,
             start_sample,
             end_sample,
             view,
@@ -5442,14 +5440,27 @@ impl AppState {
         self.sync_focus_outputs();
     }
 
+    /// Takes the band of `source` off the focus stack
+    /// (`FocusStack::pop_override`). Without one the stack is not written:
+    /// each change of any annotation comes here, and a write runs all Effects
+    /// of the HFR band again.
+    fn pop_ff_layer(
+        &self,
+        source: crate::focus_stack::FocusSource,
+    ) -> Option<crate::focus_stack::FocusRange> {
+        let stack = self.viewmode.focus_stack();
+        if !stack.with_untracked(|s| s.has_override(source)) {
+            return None;
+        }
+        let mut restore = None;
+        stack.update(|s| restore = s.pop_override(source));
+        restore
+    }
+
     /// Pop the bat book BandFF override. Restores previous state if not adopted.
     pub fn pop_bat_book_ff(&self) {
-        use crate::focus_stack::{FocusRange, FocusSource};
-        let mut restore: Option<FocusRange> = None;
-        self.viewmode.focus_stack().update(|s| {
-            restore = s.pop_override(FocusSource::BatBook);
-        });
-        if let Some(range) = restore {
+        use crate::focus_stack::FocusSource;
+        if let Some(range) = self.pop_ff_layer(FocusSource::BatBook) {
             if !range.is_active() {
                 // No active focus to restore — turn off HFR
                 self.turn_off_layers_hfr();
@@ -5479,12 +5490,8 @@ impl AppState {
 
     /// Pop the annotation BandFF override.
     pub fn pop_annotation_ff(&self) {
-        use crate::focus_stack::{FocusRange, FocusSource};
-        let mut restore: Option<FocusRange> = None;
-        self.viewmode.focus_stack().update(|s| {
-            restore = s.pop_override(FocusSource::Annotation);
-        });
-        if let Some(range) = restore {
+        use crate::focus_stack::FocusSource;
+        if let Some(range) = self.pop_ff_layer(FocusSource::Annotation) {
             if !range.is_active()
                 && !self
                     .viewmode

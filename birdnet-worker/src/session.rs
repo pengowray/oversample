@@ -10,6 +10,7 @@ use crate::resample::StreamResampler;
 use crate::sound_models::SoundModels;
 use crate::v3;
 use crate::windows::{Window, Windower};
+use oversample_ipc::classifier::boxes::{CLIP_HOP_S, CLIP_S};
 use oversample_ipc::classifier::{
     ClassifierError, FromWorker, Method, ModelPart, ModelSlot, ToWorker, WindowFilter,
     V3_EMBEDDING_LEN, V3_STEPS,
@@ -632,6 +633,14 @@ impl Session {
         if finish {
             clips.extend(stream.finish());
         }
+        if !r.score {
+            // The run is of boxes only, and so are its filter and its starts
+            // to leave out.
+            clips.retain(|c| {
+                let start = c.index as f64 * CLIP_HOP_S;
+                wanted(start, r.filter.as_ref(), &r.skip, CLIP_S)
+            });
+        }
         let Some((_, net)) = self.boxer.as_ref() else {
             self.run = None;
             out.send(
@@ -764,17 +773,20 @@ pub fn filtered(
     skip: &[f64],
     window_secs: f64,
 ) -> Vec<Window> {
+    windows
+        .into_iter()
+        .filter(|w| wanted(w.start_s, filter, skip, window_secs))
+        .collect()
+}
+
+/// [`filtered`] for one window that starts at `start_s`.
+fn wanted(start_s: f64, filter: Option<&WindowFilter>, skip: &[f64], window_secs: f64) -> bool {
     /// Half the shortest distance between two starts a run can have is far
     /// longer than this.
     const SAME_START_S: f64 = 0.001;
-    windows
-        .into_iter()
-        .filter(|w| filter.is_none_or(|f| f.keeps(w.start_s, w.start_s + window_secs)))
-        .filter(|w| {
-            let at = skip.partition_point(|&s| s < w.start_s - SAME_START_S);
-            skip.get(at).is_none_or(|&s| s > w.start_s + SAME_START_S)
-        })
-        .collect()
+    let at = skip.partition_point(|&s| s < start_s - SAME_START_S);
+    filter.is_none_or(|f| f.keeps(start_s, start_s + window_secs))
+        && skip.get(at).is_none_or(|&s| s > start_s + SAME_START_S)
 }
 
 /// BirdNET+ V3.0's scores and embedding for one window. A window of digital

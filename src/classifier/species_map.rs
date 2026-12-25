@@ -174,6 +174,7 @@ mod tests {
                 })
                 .collect(),
             whole_file: true,
+            asked: Default::default(),
             complete: true,
         }
     }

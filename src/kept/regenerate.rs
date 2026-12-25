@@ -15,20 +15,23 @@
 //! The low-gain ADC scan's results are the app's shared ones: they cover
 //! every channel and have no settings.
 
+use super::beside::Beside;
 use super::current::keep_low_gain_of;
 use super::current::{classifier_annotations, classifier_settings, tagged};
-use super::measured::Again;
 use super::makers::{self, call_parts, classifier_parts, maker_of, CombinedProblem, Maker};
+use super::measured::Again;
 use super::record::{to_file_value, KeptRecord};
 use super::{keep, Kept};
 use crate::annotations::{now_iso8601, AnnotationId};
 use crate::call_annotations::{build_call_annotations, is_from_detector};
-use crate::dsp::call_detect::{group_trains, DETECTOR_ID};
 use crate::channel_choice::MeasuredChannels;
 use crate::classifier::apart::{self, Stopped};
 use crate::classifier::method_info::MethodFacts;
 use crate::classifier::{self, DownloadStatus};
-use crate::low_gain_scan::{self, Status};
+use crate::dsp::call_detect::{group_trains, DETECTOR_ID};
+use crate::low_gain_scan;
+use crate::measure::Priority;
+use crate::part_of;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -52,10 +55,10 @@ impl Running {
     /// The progress line: "Regenerating… 45%", or for Birds and bats
     /// "Regenerating step 2 of 4, BirdNET+ V3.0: 45%".
     pub fn line(&self) -> String {
-        let pct = (self.done * 100.0).floor();
+        let done = crate::progress_text::percent(self.done);
         match self.stage {
-            Some((i, n, name)) => format!("Regenerating step {} of {n}, {name}: {pct:.0}%", i + 1),
-            None => format!("Regenerating\u{2026} {pct:.0}%"),
+            Some((i, n, name)) => format!("Regenerating step {} of {n}, {name}: {done}", i + 1),
+            None => format!("Regenerating\u{2026} {done}"),
         }
     }
 }
@@ -144,8 +147,7 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
     } else {
         None
     };
-    let needs_low_gain =
-        maker == Maker::LowGain || plan.as_ref().is_some_and(|p| p.noise.low_gain);
+    let needs_low_gain = maker == Maker::LowGain || plan.as_ref().is_some_and(|p| p.noise.low_gain);
     let facts = state.library.files().with(|files| {
         files.iter().find(|f| f.id == file).map(|f| {
             (
@@ -153,14 +155,16 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
                 f.audio.channels,
                 f.audio.source.channel_layout(),
                 !needs_low_gain || low_gain_scan::applies(f),
+                f.audio.source.total_samples(),
             )
         })
     });
-    let Some((rate, count, layout, applies)) = facts else {
+    let Some((rate, count, layout, applies, total)) = facts else {
         return Err(None);
     };
     if (maker == Maker::Calls && call_parts(record).is_none())
         || (classifier && classifier_parts(record).is_none())
+        || part_of::split_id(&record.id).1 != record.samples
     {
         return cannot(unreadable(record));
     }
@@ -179,6 +183,13 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
         }
         None if from_channels => return cannot("sample rate not recorded".to_string()),
         _ => {}
+    }
+    if let Some((from, _)) = record.samples.filter(|p| p.0 >= total) {
+        let (from, _) = part_of::secs((from, total), rate);
+        return cannot(format!(
+            "the set starts at {}, and this recording is shorter",
+            crate::format_time::format_time_display(from, 3)
+        ));
     }
     if from_channels {
         let Some(read) = record.channels_read() else {
@@ -252,7 +263,8 @@ fn refresh_downloads_once(state: AppState) {
 
 /// The line for a set whose results Regenerate may not give again: made by
 /// an earlier version of the detector, or with another version of the
-/// classifier's model than the one Regenerate uses.
+/// classifier's model than the one Regenerate uses, or kept before its
+/// Analyse was done.
 pub fn may_differ(record: &KeptRecord) -> Option<String> {
     let older = |detector: &str| {
         format!("Made with detector {detector}. Regenerate uses {DETECTOR_ID}, so the results may differ.")
@@ -286,7 +298,10 @@ pub fn may_differ(record: &KeptRecord) -> Option<String> {
             });
     }
     let (choice, s, _) = classifier_parts(record)?;
-    other_model(choice, &s)
+    other_model(choice, &s).or_else(|| {
+        s.unfinished
+            .then(|| "Kept before the analysis was complete. Regenerate may find more.".to_string())
+    })
 }
 
 /// The reason for settings this version cannot read.
@@ -408,7 +423,6 @@ pub fn regenerate(state: AppState, id: String, using: Using) {
         }),
         Maker::LowGain => spawn_local(async move {
             let kept = regenerate_low_gain(state, file, generation, alive).await;
-            low_gain_scan::stop_asking(file);
             if alive() {
                 if let Some(kept) = kept {
                     toast(state, kept, previous);
@@ -451,26 +465,21 @@ async fn regenerate_calls(
         Using::Tab => untrack(|| state.call_detection_params()),
     };
     let read = record.channels_read()?;
-    let (source, rate, view, lossy) = state.library.files().with_untracked(|files| {
+    let (rate, view) = state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file).and_then(|f| {
             let layout = f.audio.source.channel_layout();
-            Some((
-                f.audio.source.clone(),
-                f.audio.sample_rate,
-                read.view(f.audio.channels, layout.as_ref())?,
-                f.audio.metadata.pcm_bits().is_none(),
-            ))
+            let view = read.view(f.audio.channels, layout.as_ref())?;
+            Some((f.audio.sample_rate, view))
         })
     })?;
     crate::web_util::yield_now().await;
-    let result = crate::call_scan::scan(
-        &*source,
-        view,
-        rate,
-        lossy,
-        &params,
-        |done| set_done(generation, done),
-        alive,
+    let result = crate::call_scan::read(
+        state,
+        MeasuredChannels { file, view },
+        (&params, None),
+        || Priority::Asked,
+        &alive,
+        move |done| set_done(generation, done),
     )
     .await?;
     if !alive() {
@@ -487,7 +496,7 @@ async fn regenerate_calls(
         AnnotationId::new,
     );
     let new_record = KeptRecord::new(
-        DETECTOR_ID,
+        (DETECTOR_ID, None),
         &now,
         rate,
         &read,
@@ -514,23 +523,20 @@ async fn regenerate_classifier(
 ) -> Option<Option<Kept>> {
     let (choice, saved, kept) = classifier_parts(record)?;
     let read = record.channels_read()?;
-    let view = state.library.files().with_untracked(|files| {
+    let (rate, view) = state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file).and_then(|f| {
             let layout = f.audio.source.channel_layout();
-            read.view(f.audio.channels, layout.as_ref())
+            let view = read.view(f.audio.channels, layout.as_ref())?;
+            Some((f.audio.sample_rate, view))
         })
     })?;
-    let channels = MeasuredChannels { file, view };
-    let run = match apart::run(
-        state,
-        channels,
+    let what = apart::What {
+        channels: MeasuredChannels { file, view },
         choice,
-        saved.step_s,
-        |done| set_done(generation, done),
-        alive,
-    )
-    .await
-    {
+        step_secs: saved.step_s,
+        part: record.part_secs(rate),
+    };
+    let run = match apart::run(state, what, |done| set_done(generation, done), alive).await {
         Ok(run) => run,
         Err(Stopped::Superseded) => return None,
         Err(Stopped::Failed(e)) => {
@@ -547,17 +553,28 @@ async fn regenerate_classifier(
         return None;
     }
     let now = now_iso8601();
-    let annotations = classifier_annotations(state, file, &run, &kept, &now, AnnotationId::new);
-    let tag = classifier::summary::auto_tag_value(&run);
+    let program = classifier::summary::auto_tag_value(&run);
+    let id = part_of::set_id(&program, record.samples);
+    let annotations = untrack(|| {
+        let beside = Beside::sets_of_kept(state, file, &id, (&read, rate));
+        let set = (&*id, &run, &beside);
+        classifier_annotations(state, file, set, &kept, &now, AnnotationId::new)
+    });
     let new_record = KeptRecord::new(
-        &tag,
+        (&program, record.samples),
         &now,
         run.source_rate,
         &read,
         to_file_value(&kept),
         to_file_value(&classifier_settings(&run)),
     );
-    Some(keep(state, file, annotations, tagged(&tag), Some(new_record)))
+    Some(keep(
+        state,
+        file,
+        annotations,
+        tagged(&id),
+        Some(new_record),
+    ))
 }
 
 async fn regenerate_low_gain(
@@ -572,35 +589,24 @@ async fn regenerate_low_gain(
             .find(|f| f.id == file)
             .map(|f| f.audio.sample_rate)
     })?;
-    let each = low_gain_result(state, file, rate, generation, alive).await?;
+    let each = low_gain_result(state, file, generation, alive).await?;
     Some(keep_low_gain_of(state, file, &each, rate))
 }
 
-/// The low-gain scan's result for file `file` at sample rate `rate`, from
-/// the scan the app shares (started if it has not run). `None` when
-/// stopped or when the scan does not apply. The caller stops asking for
-/// it (`low_gain_scan::stop_asking`).
+/// The low-gain scan's result for file `file`, from the scan the app shares.
+/// `None` when stopped, when the user opens another file, or when the scan
+/// does not apply.
 async fn low_gain_result(
     state: AppState,
     file: u64,
-    rate: u32,
     generation: u32,
     alive: impl Fn() -> bool,
 ) -> Option<std::rc::Rc<Vec<low_gain_scan::LowGainChannel>>> {
-    low_gain_scan::ensure_asked(state, file);
-    let each = loop {
-        if !alive() {
-            return None;
-        }
-        match untrack(|| low_gain_scan::status(file, rate)) {
-            Status::Done(each) => break each,
-            Status::NotStarted => return None,
-            Status::Measuring => {}
-            Status::Checking(p) => set_done(generation, f64::from(p) / 100.0),
-        }
-        crate::web_util::sleep_ms(100).await;
-    };
-    alive().then_some(each)
+    let wanted = || alive() && state.current_file_id() == Some(file);
+    let done = move |share| set_done(generation, share);
+    low_gain_scan::read(state, file, || Priority::Asked, &wanted, done)
+        .await
+        .filter(|_| alive())
 }
 
 /// Regenerate a Birds and bats set: each stage its record has, run apart
@@ -619,19 +625,15 @@ async fn regenerate_combined(
     use makers::{BoxPer, BoxSettings, CombinedSettings};
     let plan = makers::combined_parts(record).ok()?;
     let read = record.channels_read()?;
-    let (source, rate, view, lossy, duration) = state.library.files().with_untracked(|files| {
+    let (source, rate, view, duration) = state.library.files().with_untracked(|files| {
         files.iter().find(|f| f.id == file).and_then(|f| {
-            let layout = f.audio.source.channel_layout();
-            Some((
-                f.audio.source.clone(),
-                f.audio.sample_rate,
-                read.view(f.audio.channels, layout.as_ref())?,
-                f.audio.metadata.pcm_bits().is_none(),
-                f.audio.duration_secs,
-            ))
+            let source = f.audio.source.clone();
+            let view = read.view(f.audio.channels, source.channel_layout().as_ref())?;
+            Some((source, f.audio.sample_rate, view, f.audio.duration_secs))
         })
     })?;
     let channels = MeasuredChannels { file, view };
+    let (part, part_secs) = (record.samples, record.part_secs(rate));
 
     const DETECTOR: &str = "bat call detector";
     const NOISE: &str = "noise scan";
@@ -663,6 +665,12 @@ async fn regenerate_combined(
     let step_of = |name: &'static str| steps.iter().position(|s| *s == name).unwrap_or(0);
     let start = |name: &'static str| set_stage(generation, step_of(name), n, name);
     let progress = move |done: f64| set_done(generation, done);
+    let what = |choice, step_secs| apart::What {
+        channels,
+        choice,
+        step_secs,
+        part: part_secs,
+    };
     // A classifier that could not run: the toast names the step.
     let failed = |name: &'static str, e: String| {
         if alive() {
@@ -681,44 +689,50 @@ async fn regenerate_combined(
     let detector = match &plan.calls {
         Some(params) => {
             start(DETECTOR);
-            let result =
-                crate::call_scan::scan(&*source, view, rate, lossy, params, progress, alive)
-                    .await?;
+            let what = (params, part);
+            let run =
+                crate::call_scan::read(state, channels, what, || Priority::Asked, &alive, progress);
+            let result = run.await.filter(|_| alive())?;
             let trains = group_trains(&result.calls, &params.trains);
             settings.calls = Some(params.clone());
             settings.detector = Some(DETECTOR_ID.to_string());
-            Some((result.calls, trains))
+            Some((result.calls.clone(), trains))
         }
         None => None,
     };
-    let (noise, digital) = if plan.noise.finished {
+    let found = if plan.noise.finished {
         start(NOISE);
-        noise_scan::scan_view(&*source, view, rate, progress, alive).await?
+        let found = noise_scan::read(state, channels, part, &alive, progress);
+        found.await.filter(|_| alive())?
     } else {
         Default::default()
     };
-    let mut noise_boxes = noise_scan::noise_boxes_of(&noise, &digital);
+    let (noise, digital) = (&found.0, &found.1);
+    let mut noise_boxes = noise_scan::noise_boxes_of(noise, digital);
     if plan.noise.low_gain {
         start(LOW_GAIN);
-        let each = low_gain_result(state, file, rate, generation, alive).await;
-        low_gain_scan::stop_asking(file);
+        let each = low_gain_result(state, file, generation, alive).await;
         let Some(each) = each else {
             failed(LOW_GAIN, "the scan did not start".to_string());
             return None;
         };
         noise_boxes.extend(noise_scan::low_gain_boxes_of(&each, rate));
     }
-    let modulated = noise_scan::modulated_of(&digital);
+    let modulated = noise_scan::modulated_of(digital);
 
+    // The windows that name a box reach out of the part with it: they are of
+    // no other use.
+    let in_part = |run: classifier::ClassifierRun| match part_secs {
+        Some(part) => run.within(part),
+        None => run,
+    };
     let mut bird_boxes = Vec::new();
     let mut sounds = Vec::new();
     if let Some((saved, min)) = &plan.birdnet_v3 {
         start(v3_name);
         let found = apart::run_with_boxes(
             state,
-            channels,
-            ModelChoice::BirdNetV3,
-            saved.step_s,
+            what(ModelChoice::BirdNetV3, saved.step_s),
             plan.bird_boxes.is_some(),
             progress,
             alive,
@@ -742,16 +756,16 @@ async fn regenerate_combined(
                 one_box_per: Some(per),
             });
         }
+        let run = in_part(run);
         start(SOUNDS);
-        sounds =
-            sound_boxes::boxes_of_run(&*source, channels, rate, &run, *min, progress, alive)
-                .await?;
+        sounds = sound_boxes::boxes_of_run(&*source, channels, rate, &run, *min, progress, alive)
+            .await?;
         let mut s = classifier_settings(&run);
         s.min_confidence = Some(*min);
         settings.birdnet_v3 = Some(s);
     } else if let Some((box_min, per)) = plan.bird_boxes {
         start(BOXES);
-        let b = match apart::find_boxes(state, channels, progress, alive).await {
+        let b = match apart::find_boxes(state, channels, part_secs, progress, alive).await {
             Ok(b) => b,
             Err(Stopped::Superseded) => return None,
             Err(Stopped::Failed(e)) => {
@@ -773,8 +787,7 @@ async fn regenerate_combined(
         let choice = ModelChoice::Bats(*scope);
         let name = choice.method().info().name;
         start(name);
-        let run = match apart::run(state, channels, choice, saved.step_s, progress, alive).await
-        {
+        let run = match apart::run(state, what(choice, saved.step_s), progress, alive).await {
             Ok(run) => run,
             Err(Stopped::Superseded) => return None,
             Err(Stopped::Failed(e)) => {
@@ -785,7 +798,7 @@ async fn regenerate_combined(
         let mut s = classifier_settings(&run);
         s.min_confidence = Some(*min);
         settings.battybirdnet = Some(s);
-        bats = Some((run, *min));
+        bats = Some((in_part(run), *min));
     }
     if !alive() {
         return None;
@@ -801,26 +814,30 @@ async fn regenerate_combined(
         noise: &noise_boxes,
         sounds: &sounds,
     });
-    let boxes: Vec<_> = found
+    let id = part_of::set_id(makers::BIRDS_AND_BATS_ID, part);
+    let beside = untrack(|| Beside::sets_of_kept(state, file, &id, (&read, rate)));
+    let boxes: Vec<_> = classifier::combined::cut_to(found, part_secs)
         .into_iter()
-        .filter(|b| plan.keep.include_noise || b.class == crate::canvas::box_class::BoxClass::Animal)
+        .filter(|b| {
+            plan.keep.include_noise || b.class == crate::canvas::box_class::BoxClass::Animal
+        })
+        .filter(|b| !beside.has_box(b))
         .collect();
     let now = now_iso8601();
-    let annotations = super::current::combined_annotations(&boxes, &now);
     let new_record = KeptRecord::new(
-        makers::BIRDS_AND_BATS_ID,
+        (makers::BIRDS_AND_BATS_ID, part),
         &now,
         rate,
         &read,
         to_file_value(&plan.keep),
         to_file_value(&settings),
     );
+    let annotations = super::current::combined_annotations(&id, &boxes, &now);
     Some(keep(
         state,
         file,
         annotations,
-        tagged(makers::BIRDS_AND_BATS_ID),
+        tagged(&id),
         Some(new_record),
     ))
 }
-

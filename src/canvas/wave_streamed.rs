@@ -102,7 +102,7 @@ fn envelope_columns(s: &Streamed, v: &WaveView, cv: ChannelView) -> Option<wave_
     }
     crate::level_pass::ensure(s.state, s.file_id);
     let spans = wave_cells::pixel_spans(v).0;
-    let values = match crate::level_pass::waves(s.file_id, s.sample_rate) {
+    let values = match crate::level_pass::waves(s.file_id, s.sample_rate, &s.source) {
         Some(waves) => match waves.view(cv) {
             Some(env) if s.spp < env.frames_per_bucket() as f64 => return None,
             Some(env) => spans.iter().map(|&(_, a0, a1)| env.range(a0, a1)).collect(),

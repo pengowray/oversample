@@ -39,6 +39,11 @@ impl WaveEnvelope {
         self.frames_per_bucket
     }
 
+    /// Memory that it takes.
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of_val(&self.buckets[..])
+    }
+
     /// Adds `samples`, the first of which is frame `start`.
     pub fn push(&mut self, start: u64, samples: &[f32]) {
         self.push_with(start, samples.len(), |i| samples[i]);

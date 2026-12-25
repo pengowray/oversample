@@ -47,7 +47,10 @@ export async function stubApp(page: Page) {
     w.__lost = null;
     // The mics ("cpal", "usb") whose recording was stopped.
     w.__stopped = [] as string[];
-    // A 16-bit mono WAV of a 4 kHz tone, `frames` long.
+    // What the mics hear in place of a 4 kHz tone: the value at `t` seconds of
+    // the recording. `t` is below 0 while nothing is recorded.
+    w.__sound = null as ((t: number) => number) | null;
+    // A 16-bit mono WAV of the sound, `frames` long.
     const wavOf = (frames: number) => {
       const out = new Uint8Array(44 + frames * 2);
       const v = new DataView(out.buffer);
@@ -56,7 +59,8 @@ export async function stubApp(page: Page) {
       v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
       v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
       text(36, "data"); v.setUint32(40, frames * 2, true);
-      for (let i = 0; i < frames; i++) v.setInt16(44 + i * 2, 8000 * Math.sin((2 * Math.PI * 4000 * i) / rate), true);
+      const at = (i: number) => (w.__sound ? 32_767 * w.__sound(i / rate) : 8000 * Math.sin((2 * Math.PI * 4000 * i) / rate));
+      for (let i = 0; i < frames; i++) v.setInt16(44 + i * 2, at(i), true);
       return out;
     };
     let written = wavOf(w.__startFrames ?? rate);
@@ -108,10 +112,10 @@ export async function stubApp(page: Page) {
     w.__copied = [] as string[];
     w.__deleted = [] as string[];
     let phase = 0;
-    const tone = (frames: number) => {
+    const tone = (frames: number, first = 0) => {
       const out = new Float32Array(frames);
       for (let i = 0; i < frames; i++) {
-        out[i] = Math.sin(phase) * 0.25;
+        out[i] = w.__sound ? w.__sound((first + i) / rate) : Math.sin(phase) * 0.25;
         phase += (2 * Math.PI * 4000) / rate;
       }
       return out.buffer;
@@ -216,9 +220,10 @@ export async function stubApp(page: Page) {
         const queues = source === "usb" || w.__streaming || w.__recording[source];
         if (!w.__open[source] || !queues) return new ArrayBuffer(0);
         const frames = rate / 10;
+        const first = w.__recording[source] ? w.__served[source] - w.__firstFrame : w.__served[source] - 3600 * rate;
         w.__served[source] += frames;
         if (!w.__recording[source]) w.__ring[source] += frames;
-        return tone(frames);
+        return tone(frames, first);
       },
       // The recording is 1 s long, unless `__exactWav`, and saving it takes
       // `__saveDelay` ms.

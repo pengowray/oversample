@@ -31,7 +31,7 @@ fn kind_off(state: AppState, kind: Kind) -> Option<Off> {
             Some(Off::NoAnnotationTimes)
         }
         Kind::Call if !step::searched(state) => Some(Off::CallsNotSearched),
-        Kind::Call if state.call_detection.detected().with(Vec::is_empty) => Some(Off::NoCalls),
+        Kind::Call if state.call_detection.detected().with(|c| c.is_empty()) => Some(Off::NoCalls),
         _ => None,
     }
 }

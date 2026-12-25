@@ -935,3 +935,11 @@ test("the rings swell most with the first beat of a bar", async ({ page }) => {
   expect(out.unknown).toBeGreaterThan(out.other + 0.01);
   expect(out.other).toBeGreaterThan(1.02);
 });
+
+test("textures are grey, as in the menu", async ({ page }) => {
+  await open(page);
+  const only = await abstract(page, 8, 10, [[8, 10]], "up down level click");
+  const px = Array.from({ length: only.length / 4 }, (_, i) => only.slice(4 * i, 4 * i + 3));
+  expect(px.filter((c) => Math.max(...c) > 90).length).toBeGreaterThan(200);
+  expect(px.filter((c) => Math.max(...c) - Math.min(...c) > 25).length).toBe(0);
+});

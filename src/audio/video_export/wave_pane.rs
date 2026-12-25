@@ -69,7 +69,8 @@ impl Look {
             view,
             overlay_lr,
             lr_difference: untrack(|| {
-                crate::level_pass::left_right_difference(file.id, file.audio.sample_rate)
+                let audio = &file.audio;
+                crate::level_pass::left_right_difference(file.id, audio.sample_rate, &audio.source)
             }),
             xform: untrack(|| {
                 let selection = wave_xform::selection_band_now(state);
@@ -240,8 +241,10 @@ impl WavePane {
         let mut read = 0;
         let mut since = js_sys::Date::now();
         while !self.cancelled() {
-            let levels =
-                untrack(|| crate::level_pass::levels(self.file.id, self.file.audio.sample_rate));
+            let audio = &self.file.audio;
+            let levels = untrack(|| {
+                crate::level_pass::levels(self.file.id, audio.sample_rate, &audio.source)
+            });
             if let Some(l) = levels {
                 if l.done {
                     return;

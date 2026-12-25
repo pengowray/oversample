@@ -263,6 +263,9 @@ const V3_SEED = JSON.stringify({
   ],
 });
 
+/** As V3_SEED, with no blackbird from 0.25, the minimum confidence. */
+const LOW_SEED = V3_SEED.replace("0.8", "0.2").replace("0.4", "0.2");
+
 /**
  * Window boxes, as BirdBox's model gives them: [window start, t0, t1, f0, f1,
  * confidence]. The robin's window names the first; the second's window
@@ -339,20 +342,164 @@ test("bird sound boxes are drawn and named from BirdNET+ V3.0", async ({ page })
   expect(await page.evaluate(() => localStorage.getItem("oversample_bird_boxes"))).toBe("false");
 });
 
+test("Birds and bats lists the birds that BirdNET+ V3.0 names and no bird box has", async ({ page }) => {
+  await openFile(page);
+  await pickMethod(page, "Birds and bats");
+  const seeds = (windows: unknown[], boxes: string) =>
+    page.evaluate(
+      ([a, b]) => {
+        const h = (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier;
+        return [h.seed(a), h.seedBoxes(b)];
+      },
+      [
+        JSON.stringify({
+          method: "birdnet-v3",
+          labels: ["Turdus merula_Common Blackbird", "Erithacus rubecula_European Robin", "Strix aluco_Tawny Owl"],
+          birds: [true, true, true],
+          windows,
+        }),
+        boxes,
+      ],
+    );
+  const list = page.locator(".cd-recording .cd-list");
+  const row = (name: string) => list.locator("tr", { hasText: name });
+  const heading = page.locator(".cd-recording .cd-head");
+
+  // No box at all: from the minimum confidence, 0.25, a bird is still listed.
+  const none = JSON.stringify({ raw: [], samples: 12 * 32000 });
+  const windows = [
+    [0, 3, [[2, 0.3]]],
+    [1.5, 4.5, [[0, 0.1]]],
+    [3, 6, []],
+    [4.5, 7.5, []],
+    [6, 9, []],
+    [9, 12, []],
+  ];
+  expect(await seeds(windows, none)).toEqual(["", ""]);
+  await expect(row("Tawny Owl")).toContainText("no box");
+  await expect(row("Tawny Owl").locator("td").last()).toHaveText("0.30");
+  await expect(row("Tawny Owl")).not.toHaveClass(/detection-row-other/);
+  await expect(heading).toContainText("1 species");
+  await expect(page.locator(".cd-recording")).not.toContainText(/No birds|Nothing|no species/i);
+  await expect(row("Common Blackbird")).toHaveCount(0);
+
+  // The robin has a box. The owl, at the same time as it, has not, and the
+  // blackbird scores 0.10 for a box and 0.40 at another time.
+  windows[1] = [1.5, 4.5, [[1, 0.6], [2, 0.3], [0, 0.2]]];
+  windows[2] = [3, 6, [[0, 0.1]]];
+  windows[4] = [6, 9, [[0, 0.4]]];
+  expect(await seeds(windows, BOX_SEED)).toEqual(["", ""]);
+  await expect(row("European Robin")).toContainText("1 box");
+  await expect(row("Tawny Owl")).toContainText("no box");
+  await expect(row("Common Blackbird")).toHaveCount(1);
+  await expect(row("Common Blackbird")).toContainText("no box");
+  await expect(row("Common Blackbird").locator("td").last()).toHaveText("0.40");
+  await expect(heading).toContainText("3 species");
+  // Which limit is which.
+  await expect(page.locator(".cd-in-force")).toContainText("Min confidence 0.25, bird box names 0.35");
+});
+
+test("a bird whose box is just outside the part is not listed in it", async ({ page }) => {
+  await openFile(page);
+  await pickMethod(page, "Birds and bats");
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "In view" }).last().click();
+  await expect(page.locator(".part-name")).toHaveText("In view");
+  const end = await page.evaluate(() => (window as unknown as { __oversample_test: () => { partEnd: number } }).__oversample_test().partEnd);
+  expect(end).toBeLessThan(9);
+  // The robin calls from 0.1 to 0.5 s after the part, and the owl in it,
+  // without a box. The windows that have the robin begin in the part.
+  const [t0, t1] = [end + 0.1, end + 0.5];
+  const clip = 1.5 * Math.round((end + 0.3 - 1.5) / 1.5);
+  const seed = (knownWhen: boolean) => {
+    const windows = Array.from({ length: 7 }, (_, i) => {
+      const from = i * 1.5;
+      if (from === 0) return [0, 3, [[1, 0.5]]];
+      if (from >= t1 || from + 3 <= t0) return [from, from + 3, []];
+      // A bit for each third of a second in which it is heard.
+      const steps = Array.from({ length: 9 }, (_, k) => from + k / 3);
+      const heard = steps.reduce((bits, at, k) => (at >= end && at < t1 ? bits | (1 << k) : bits), 0);
+      return [from, from + 3, [[0, 0.6, knownWhen ? heard : 0]]];
+    });
+    return page.evaluate(
+      ([a, b]) => {
+        const h = (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier;
+        return [h.seed(a), h.seedBoxes(b)];
+      },
+      [
+        JSON.stringify({ method: "birdnet-v3", labels: ["Erithacus rubecula_European Robin", "Strix aluco_Tawny Owl"], birds: [true, true], windows }),
+        JSON.stringify({ raw: [[clip, t0, t1, 2000, 4000, 0.7]], samples: 12 * 32000 }),
+      ],
+    );
+  };
+  const row = (name: string) => page.locator(".cd-recording .cd-list tr", { hasText: name });
+  const part = async (name: string) => {
+    await page.locator(".part-button").click();
+    await page.locator(".part-menu .part-opt", { hasText: name }).last().click();
+  };
+  for (const knownWhen of [true, false]) {
+    expect(await seed(knownWhen)).toEqual(["", ""]);
+    await expect(row("Tawny Owl")).toContainText("no box");
+    await expect(row("Tawny Owl")).toHaveAttribute("title", /^No bird box in this part has this name\. /);
+    await expect(row("European Robin")).toHaveCount(0);
+    await part("Whole file");
+    await expect(row("European Robin")).toContainText("1 box");
+    await expect(row("Tawny Owl")).toHaveAttribute("title", /^No bird box has this name\. /);
+    await part("In view");
+  }
+});
+
+test("the confidences of Birds and bats are readable in the sidebar's first width", async ({ page }) => {
+  await openFile(page);
+  await pickMethod(page, "Birds and bats");
+  const names = ["Myotis myotis_Greater Mouse-eared Bat", "Tettigonia viridissima_Great Green Bush-cricket", "Turdus merula_Common Blackbird"];
+  const seed = {
+    method: "birdnet-v3",
+    labels: [...names, "Hyla arborea_European Tree Frog"],
+    birds: [false, false, true, false],
+    // 120 windows of each, and one of the frog.
+    windows: Array.from({ length: 361 }, (_, i) => [i / 40, i / 40 + 3, [i < 360 ? [i % 3, [0.88, 0.67, 0.5][i % 3]] : [3, 0.09]]]),
+  };
+  const errs = await page.evaluate(
+    ([a, b]) => {
+      const h = (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier;
+      return [h.seed(a), h.seedBoxes(b)];
+    },
+    [JSON.stringify(seed), JSON.stringify({ raw: [], samples: 12 * 32000 })],
+  );
+  expect(errs).toEqual(["", ""]);
+  await expect(page.locator(".cd-recording tr", { hasText: "Bush-cricket" })).toContainText("120 windows");
+  const cells = await page.evaluate(() => {
+    const side = document.querySelector(".right-sidebar .cd-recording")!;
+    const right = side.getBoundingClientRect().left + side.clientWidth;
+    return [...side.querySelectorAll(".cd-list tr")]
+      .map((r) => r.lastElementChild as HTMLElement)
+      .filter((c) => /\d/.test(c.textContent!))
+      .map((c) => {
+        const text = document.createRange();
+        text.selectNodeContents(c);
+        return { text: c.textContent, inside: text.getBoundingClientRect().right <= right };
+      });
+  });
+  expect(await page.locator(".right-sidebar").evaluate((e) => (e as HTMLElement).offsetWidth)).toBeLessThan(230);
+  expect(cells.map((c) => c.text)).toEqual(["0.50", "0.88", "0.67", "low 0.09"]);
+  expect(cells.filter((c) => !c.inside)).toEqual([]);
+});
+
 test("a bird box without a name is left out where BirdNET+ V3.0 names a frog", async ({ page }) => {
   await openFile(page);
   await pickMethod(page, "Birds and bats");
-  // As V3_SEED, with a frog in the window of the second box.
+  // As LOW_SEED, with a frog in the window of the second box.
   const seed = {
     method: "birdnet-v3",
     labels: ["Turdus merula_Common Blackbird", "Erithacus rubecula_European Robin", "Hyla arborea_European Tree Frog"],
     birds: [true, true, false],
     windows: [
-      [0, 3, [[0, 0.8]]],
+      [0, 3, [[0, 0.2]]],
       [1.5, 4.5, [[1, 0.6], [0, 0.2]]],
       [3, 6, [[2, 0.5], [0, 0.1]]],
       [4.5, 7.5, [[2, 0.4]]],
-      [6, 9, [[0, 0.4]]],
+      [6, 9, [[0, 0.2]]],
     ],
   };
   const errs = await page.evaluate(
@@ -394,7 +541,7 @@ test("a file analysed without bird boxes asks for another Analyse", async ({ pag
     V3_SEED,
   );
   expect(seedErr).toBe("");
-  await expect(page.locator(".cd-recording")).toContainText("Analyse again to add bird sound boxes to this file.");
+  await expect(page.locator(".cd-recording")).toContainText("Analyse again to add bird sound boxes.");
   // No boxes found: the row says so and has no best confidence.
   const err = await page.evaluate(
     () => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seedBoxes('{"raw":[],"samples":384000}'),
@@ -428,7 +575,7 @@ test("Birds and bats lists bird boxes by species, whatever Find bird boxes is se
       const h = (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier;
       return [h.seed(a), h.seedBoxes(b)];
     },
-    [V3_SEED, BOX_SEED],
+    [LOW_SEED, BOX_SEED],
   );
   expect(errs).toEqual(["", ""]);
   const list = page.locator(".cd-recording .cd-list");
@@ -696,7 +843,7 @@ test("Birds and bats leaves out the bat call detector below 96 kHz", async ({ pa
   await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
   await openWav(page, "bursts.wav", burstWav());
   await pickMethod(page, "Birds and bats");
-  await expect(page.locator(".cd-in-force")).toHaveText(/^BirdNET\+ V3\.0 with BirdBox\W*Min confidence 0\.25$/);
+  await expect(page.locator(".cd-in-force")).toHaveText(/^BirdNET\+ V3\.0 with BirdBox\W*Min\sconfidence\s0\.25,\sbird\sbox\snames\s0\.35$/);
   // The in-built method on its own still searches a 48 kHz file, and draws the bursts' boxes.
   await pickMethod(page, "In-built bat call detection");
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 15_000 });
@@ -836,7 +983,9 @@ test("Stop stays in reach under another method while Birds and bats runs", async
   await expect(busy.getByRole("button", { name: "Stop" })).toBeVisible();
   await pickMethod(page, "BirdNET V2.4");
   await expect(busy).toContainText("Birds and bats, step 1 of 1, loading BirdNET+ V3.0");
-  await busy.getByRole("button", { name: "Stop" }).click();
+  // The button is not here while a run goes, so the list does not name it.
+  await expect(page.locator(".cd-recording")).not.toContainText("Analyse to list the species");
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(busy).toHaveCount(0);
   expect(await runStatus(page)).toBe("Idle");
   await expect(page.locator(".detection-primary-btn")).toBeVisible();

@@ -6,16 +6,16 @@
 //! its kind, and adds calls or trains as annotations.
 //!
 //! The search runs when the tab is open and the file, the channels chosen of a
-//! file with more than 2 or the detector settings change. It reads the file a
-//! piece at a time and yields to the browser between pieces, so long files
-//! keep the page responsive. Results live in `AppState::call_detection`, so
-//! they survive closing the tab and the overlay keeps showing them.
+//! file with more than 2 or the detector settings change (`crate::call_scan`).
+//! The results shown are in `AppState::call_detection`, so they survive
+//! closing the tab and the overlay keeps showing them.
 
 mod annotate;
 mod bird_boxes;
 mod classifier_section;
 mod combined;
 mod combined_annotate;
+mod coverage;
 mod every_window;
 mod in_recording;
 mod listed;
@@ -29,12 +29,13 @@ mod settings;
 mod species_map;
 mod species_search;
 
-use crate::call_annotations::{
-    count_call_annotations, count_detector_annotations, detector_tags_in, kind_label, AnnotateWhat,
-};
-use crate::channel_choice::{measured, measured_untracked, MeasuredChannels};
+use crate::call_annotations::{count_call_annotations, kind_label, AnnotateWhat};
+use crate::call_scan::{without_trains, Found, Search};
+use crate::channel_choice::{measured, measured_untracked};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
 use crate::dsp::call_detect::{group_trains, CallKind, CallScanParams, DetectedCall, TrainParams};
+use crate::part_of::PartOf;
+use crate::progress_text::percent;
 use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, MethodKind, RightSidebarTab};
 use classifier_section::ClassifierSection;
@@ -42,20 +43,13 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use listed::Listed;
 use parts::{in_force_line, section_head, settings_button, Fold};
+use std::rc::Rc;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ListFilter {
     BatCalls,
     All,
-}
-
-/// The settings that need a new search when they change: everything except
-/// the train settings, which only regroup.
-fn search_key(params: &CallScanParams) -> CallScanParams {
-    CallScanParams {
-        trains: TrainParams::default(),
-        ..params.clone()
-    }
 }
 
 /// `1 bat call`, `2 bat calls`.
@@ -189,11 +183,26 @@ fn row_tooltip(n: usize, call: &DetectedCall, train: Option<usize>) -> String {
     text
 }
 
+/// The calls of the parts of a search as one, from what was found in each.
+fn joined(found: &[(PartOf, Rc<Found>)]) -> Option<Found> {
+    let (part, last) = found.last()?;
+    if part.is_none() {
+        return Some((**last).clone());
+    }
+    let parts = found
+        .iter()
+        .filter_map(|(p, f)| Some(((*p)?, &f.calls[..])));
+    Some(Found {
+        calls: Arc::new(crate::call_scan::joined(parts)),
+        band_hz: last.band_hz,
+        content_top_hz: last.content_top_hz,
+    })
+}
+
 /// Stop a search of file `file_id` and drop its results, if there are any.
 /// A later search (the in-built method's) starts again.
 pub(crate) fn drop_search(state: AppState, file_id: u64) {
-    let of_file =
-        |k: &Option<(MeasuredChannels, _)>| k.as_ref().is_some_and(|(c, _)| c.file == file_id);
+    let of_file = |s: &Option<Search>| s.as_ref().is_some_and(|s| s.channels.file == file_id);
     let scanned = state.call_detection.scanned().with_untracked(of_file);
     let scanning = state.call_detection.scanning().with_untracked(of_file);
     if !scanned && !scanning {
@@ -205,25 +214,22 @@ pub(crate) fn drop_search(state: AppState, file_id: u64) {
         .scan_generation()
         .update(|g| *g = g.wrapping_add(1));
     state.call_detection.scanning().set(None);
+    clear_results(state);
+}
+
+fn clear_results(state: AppState) {
     state.call_detection.scanned().set(None);
-    state.call_detection.detected().set(Vec::new());
+    state.call_detection.detected().set(Arc::default());
     state.call_detection.trains().set(Vec::new());
     state.call_detection.selected_index().set(None);
     state.call_detection.hovered_index().set(None);
 }
 
-/// The sound of file `file_id` has changed: a recording's entry gets the whole
-/// recording, or the file is read at another sample rate, which moves every
-/// time in it. Stops what is reading the file, and drops all that the call
-/// detector, the classifiers and the scans found in it.
-pub(crate) fn sound_changed(state: AppState, file_id: u64) {
+/// Drop what the in-built detector found in file `file_id`, and which runs
+/// started on it by themselves: they can start on its new sound. For
+/// `crate::forget`.
+pub(crate) fn forget_file(state: AppState, file_id: u64) {
     drop_search(state, file_id);
-    crate::classifier::forget_file(state, file_id);
-    crate::live_embedding::forget_file(state, file_id);
-    crate::components::sound_groups::forget_file(file_id);
-    crate::low_gain_scan::forget_file(file_id);
-    crate::measure::forget_file(file_id);
-    crate::live_sounds::sound_changed(file_id);
     classifier_section::sound_changed(file_id);
     combined::sound_changed(file_id);
 }
@@ -234,22 +240,10 @@ pub(crate) fn analyse_starts_soon(state: AppState, key: crate::classifier::RunKe
     classifier_section::starts_soon(state, key)
 }
 
-/// Search `channels` of the current file for calls. The whole search reads
-/// these channels.
-fn start_search(state: AppState, channels: MeasuredChannels, params: CallScanParams) {
-    let key = (channels, search_key(&params));
-    let file = state.library.files().with_untracked(|files| {
-        files.iter().find(|f| f.id == channels.file).map(|f| {
-            (
-                f.audio.source.clone(),
-                f.audio.sample_rate,
-                f.audio.metadata.pcm_bits().is_none(),
-            )
-        })
-    });
-    let Some((source, rate, lossy)) = file else {
-        return;
-    };
+/// Search the current file for calls. The whole search reads the channels
+/// chosen now.
+fn start_search(state: AppState, search: Search) {
+    let channels = search.channels;
     // Yield first, so the panel is not rebuilt while the event that changed a
     // setting is still being handled.
     spawn_local(async move {
@@ -264,26 +258,50 @@ fn start_search(state: AppState, channels: MeasuredChannels, params: CallScanPar
             .get_untracked()
             .wrapping_add(1);
         state.call_detection.scan_generation().set(generation);
-        state.call_detection.scanning().set(Some(key.clone()));
-        state.call_detection.scanned().set(None);
-        state.call_detection.detected().set(Vec::new());
-        state.call_detection.trains().set(Vec::new());
-        state.call_detection.selected_index().set(None);
-        state.call_detection.hovered_index().set(None);
+        state.call_detection.scanning().set(Some(search.clone()));
+        // With other parts of the same recording, the detections there stay
+        // until the new ones are ready.
+        let same = state.call_detection.scanned().with_untracked(|s| {
+            s.as_ref()
+                .is_some_and(|s| s.channels == channels && s.params == search.params)
+        });
+        if !same {
+            clear_results(state);
+        }
         state.call_detection.progress().set(0.0);
         let is_latest =
             move || state.call_detection.scan_generation().get_untracked() == generation;
-        let Some(result) = crate::call_scan::scan(
-            &*source,
-            channels.view,
-            rate,
-            lossy,
-            &params,
-            |done| state.call_detection.progress().set(done),
-            is_latest,
-        )
-        .await
-        else {
+        // A part that was searched before is not searched again.
+        let is_new =
+            |part: &PartOf| !crate::call_scan::is_found(state, channels, (&search.params, *part));
+        let n = search.parts.iter().filter(|p| is_new(p)).count().max(1) as f64;
+        let mut begun = 0.0;
+        let mut found = Vec::new();
+        for &part in &search.parts {
+            let from = begun;
+            begun += if is_new(&part) { 1.0 } else { 0.0 };
+            let progress = move |done| {
+                if is_latest() {
+                    state.call_detection.progress().set((from + done) / n);
+                }
+            };
+            let what = (&search.params, part);
+            // The search goes on in another tab, whose own scans come first.
+            let priority = crate::measure::of_tab(state, RightSidebarTab::CallDetection);
+            let of_part =
+                crate::call_scan::read(state, channels, what, priority, &is_latest, progress).await;
+            // Another search has begun, or the results were dropped.
+            if !is_latest() {
+                return;
+            }
+            let Some(of_part) = of_part else {
+                // The recording was closed.
+                state.call_detection.scanning().set(None);
+                return;
+            };
+            found.push((part, of_part));
+        }
+        let Some(result) = joined(&found) else {
             return;
         };
         state
@@ -295,10 +313,11 @@ fn start_search(state: AppState, channels: MeasuredChannels, params: CallScanPar
             .params()
             .with_untracked(|p| p.trains.clone());
         let trains = group_trains(&result.calls, &train_params);
+        clear_results(state);
         state.call_detection.band_hz().set(result.band_hz);
         state.call_detection.detected().set(result.calls);
         state.call_detection.trains().set(trains);
-        state.call_detection.scanned().set(Some(key));
+        state.call_detection.scanned().set(Some(search));
         state.call_detection.scanning().set(None);
         state.call_detection.progress().set(1.0);
     });
@@ -316,8 +335,8 @@ fn keep_annotations(state: AppState) {
 /// open, again when the file, the channels chosen of a file with more than 2
 /// or the search settings change, and regroup the trains when only the train
 /// settings change. For the in-built detector's panel and the combined scan's.
-/// With `after_analyse` (the combined scan), a file is searched only once
-/// Analyse was pressed for it.
+/// With `after_analyse` (the combined scan), only what Analyse was pressed for
+/// is searched: the file, or parts of it.
 fn search_when_open(state: AppState, after_analyse: bool) {
     // Search when the tab is open and the file, its channels or the search
     // settings change.
@@ -328,7 +347,7 @@ fn search_when_open(state: AppState, after_analyse: bool) {
         let Some(file_id) = state.current_file_id_tracked() else {
             return;
         };
-        if after_analyse {
+        let parts = if after_analyse {
             // Birds and bats leaves ordinary-rate recordings to the models,
             // and drops the in-built method's results for them, which would
             // otherwise still be listed and drawn.
@@ -336,19 +355,32 @@ fn search_when_open(state: AppState, after_analyse: bool) {
                 drop_search(state, file_id);
                 return;
             }
-            if !crate::classifier::combined::wanted(state, file_id) {
+            let scans = crate::classifier::combined::scans(state, file_id);
+            if scans.parts().is_empty() {
                 return;
             }
-        }
-        let params = state.call_detection_params();
-        let channels = measured(state, file_id);
-        let key = Some((channels, search_key(&params)));
-        if state.call_detection.scanned().get_untracked() == key
-            || state.call_detection.scanning().get_untracked() == key
+            scans.parts().to_vec()
+        } else {
+            vec![None]
+        };
+        let search = Search {
+            channels: measured(state, file_id),
+            // The train settings only regroup.
+            params: without_trains(&state.call_detection_params()),
+            parts,
+        };
+        let is_it = |s: &Option<Search>| s.as_ref() == Some(&search);
+        // The results of some parts stay while others are searched.
+        let running = state
+            .call_detection
+            .scanning()
+            .with_untracked(Option::is_some);
+        if state.call_detection.scanning().with_untracked(is_it)
+            || (!running && state.call_detection.scanned().with_untracked(is_it))
         {
             return;
         }
-        start_search(state, channels, params);
+        start_search(state, search);
     });
 
     // Regroup trains when the train settings change; no new search needed.
@@ -430,24 +462,6 @@ fn InbuiltDetection() -> impl IntoView {
             .with(|d| d.iter().filter(|c| c.kind == CallKind::Bat).count())
     });
     let total_count = Memo::new(move |_| state.call_detection.detected().with(|d| d.len()));
-    // Annotations in this file made by the detector earlier, and their tags
-    // (an earlier version of the detector has its own tag).
-    let existing_auto = Memo::new(move |_| {
-        let Some(file_id) = current_file.get() else {
-            return (0, Vec::new());
-        };
-        state.annotations.store().with(|store| {
-            store
-                .get(file_id)
-                .map(|set| {
-                    (
-                        count_detector_annotations(&set.annotations),
-                        detector_tags_in(&set.annotations),
-                    )
-                })
-                .unwrap_or_default()
-        })
-    });
     let to_add = Memo::new(move |_| {
         let (what, bat_only) = (annotate_what.get(), bat_calls_only.get());
         state.call_detection.detected().with(|calls| {
@@ -526,25 +540,26 @@ fn InbuiltDetection() -> impl IntoView {
         // A model another method started on this file (Birds and bats finds
         // sounds when the tab opens): its progress, and Stop.
         if combined::run_on(state, file) {
-            let (text, pct) = combined::other_run_progress(state);
+            let busy = combined::other_run_progress(state);
             // In an action row, so it looks as in the other methods.
             return Some(
                 view! {
                     <div class="cd-action-row">
-                        <div class="cd-action">{parts::busy_row(state, text, pct)}</div>
+                        <div class="cd-action">{parts::busy_row(state, busy)}</div>
                     </div>
                 }
                 .into_any(),
             );
         }
         if state.call_detection.scanning().with(|s| s.is_some()) {
-            let pct = (state.call_detection.progress().get() * 100.0).round();
+            let done = state.call_detection.progress().get();
+            let text = format!("Searching for bat calls\u{2026} {} done", percent(done));
             return Some(
                 view! {
                     <div class="cd-notes">
-                        <div class="cd-progress-text">{format!("Searching for bat calls\u{2026} {pct:.0}% done")}</div>
+                        <div class="cd-progress-text">{text}</div>
                         <div class="detection-progress">
-                            <div class="detection-progress-fill" style=format!("width:{pct:.0}%")></div>
+                            <div class="detection-progress-fill" style=format!("width:{:.0}%", done * 100.0)></div>
                         </div>
                     </div>
                 }
@@ -694,13 +709,11 @@ fn InbuiltDetection() -> impl IntoView {
             })
         };
         let note = move || {
-            let (_, existing_tags) = existing_auto.get();
-            let (existing, made_at) =
-                crate::kept::existing(state, crate::call_annotations::is_from_detector);
+            let existing = crate::kept::existing(state, crate::call_annotations::is_from_detector);
             if n_to_add() == 0 {
                 return None;
             }
-            crate::kept::replaces_note(state, existing, made_at.as_deref(), &existing_tags.join(" or "))
+            crate::kept::replaces_note(state, &existing)
                 .map(|text| view! {
                     <div
                         class="detection-status-note detection-annotate-row"
@@ -772,7 +785,7 @@ fn InbuiltDetection() -> impl IntoView {
                     " Bat calls only"
                 </label>
             </div>
-            {listed::keep_note(part)}
+            {listed::keeps_all_note(part)}
             {reason}
             {note}
             <button
@@ -988,7 +1001,7 @@ fn InbuiltDetection() -> impl IntoView {
     view! {
         <div class="cd-inbuilt">
             {move || match current_file.get() {
-                None => ().into_any(),
+                None => parts::no_recording(state).into_any(),
                 Some(_) => view! {
                     <div class="cd-action-row">
                         <div class="cd-action">{in_force_line(state, settings_open, facts)}</div>

@@ -7,7 +7,8 @@
 //! The `Spectrogram` component draws it over a grey spectrogram, which shows
 //! where the model has not read the sound yet and above what it hears, and
 //! under everything else (selections, annotations, the playhead).
-//! `components::abstract_view` runs the model and [`make`]s the pictures.
+//! `components::abstract_view` runs the model and makes the pictures with a
+//! [`Maker`]. An MP4 export has pictures of its own ([`ForVideo`]).
 //!
 //! A picture is a tile of [`TILE_PX`] px at whole px of the recording at this
 //! zoom, so that tiles meet without a line between them. It is drawn in spans
@@ -32,6 +33,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
+
+mod video;
+pub use video::ForVideo;
 
 pub const TILE_PX: u32 = 256;
 /// The longest part drawn at once, s: the script keeps 16 s of sound and uses
@@ -183,6 +187,15 @@ thread_local! {
 }
 
 impl Clip {
+    fn new(state: AppState, focus: Focus, place: Place) -> Self {
+        let hears = state.viewmode.abstract_hears().get_untracked();
+        Self {
+            focus: focus.slowed(hears.slow(place.min_freq, place.max_freq)),
+            place,
+            off: state.viewmode.abstract_off().get_untracked(),
+        }
+    }
+
     fn slow(&self) -> f64 {
         f64::from(self.focus.slow)
     }
@@ -336,16 +349,19 @@ pub fn draw_timeline(
     }
 }
 
-/// Darkens the grey spectrogram in `place`, and draws the pictures there are over
-/// it.
 fn draw(state: AppState, ctx: &CanvasRenderingContext2d, focus: Focus, place: Place) {
-    let slow =
-        (state.viewmode.abstract_hears().get_untracked()).slow(place.min_freq, place.max_freq);
-    let clip = Clip {
-        focus: focus.slowed(slow),
-        place,
-        off: state.viewmode.abstract_off().get_untracked(),
-    };
+    let clip = Clip::new(state, focus, place);
+    VIEW.with_borrow_mut(|v| {
+        v.show(&clip);
+        v.draw(ctx, &clip);
+        v.clips.push(clip);
+    });
+}
+
+/// Darkens the grey spectrogram in `clip`'s place, and calls `then` to draw over
+/// it.
+fn darken(ctx: &CanvasRenderingContext2d, clip: &Clip, then: impl FnOnce()) {
+    let place = &clip.place;
     ctx.save();
     ctx.begin_path();
     ctx.rect(
@@ -365,17 +381,16 @@ fn draw(state: AppState, ctx: &CanvasRenderingContext2d, focus: Focus, place: Pl
         place.right - place.left,
         place.height,
     );
-    VIEW.with_borrow_mut(|v| {
-        if !clip.is_too_far_out() {
-            v.draw(ctx, &clip);
-        }
-        v.clips.push(clip);
-    });
+    then();
     ctx.restore();
 }
 
 impl View {
-    fn draw(&mut self, ctx: &CanvasRenderingContext2d, clip: &Clip) {
+    /// Makes the set of `clip`'s pictures the one used last.
+    fn show(&mut self, clip: &Clip) {
+        if clip.is_too_far_out() {
+            return;
+        }
         let (sound, look) = (clip.focus.sound(), clip.look());
         let own = |s: &Set| s.sound == sound && s.look == look;
         match self.sets.iter().position(own) {
@@ -386,12 +401,25 @@ impl View {
             None => {
                 self.changed_at = crate::canvas::tile_work::now_ms();
                 self.sets.push(Set {
-                    sound: sound.clone(),
+                    sound,
                     look,
                     tiles: HashMap::new(),
                 });
             }
         }
+    }
+
+    /// Draws `clip`, whose set was used last ([`View::show`]).
+    fn draw(&self, ctx: &CanvasRenderingContext2d, clip: &Clip) {
+        darken(ctx, clip, || {
+            if !clip.is_too_far_out() {
+                self.draw_pictures(ctx, clip);
+            }
+        });
+    }
+
+    fn draw_pictures(&self, ctx: &CanvasRenderingContext2d, clip: &Clip) {
+        let sound = clip.focus.sound();
         let place = &clip.place;
         let whole = |t: &Tile| t.spans.iter().all(Option::is_some);
         let set = self.sets.last();
@@ -429,8 +457,8 @@ impl View {
     }
 
     /// The next part to draw: first those that have no picture, from the play
-    /// position or the left on, then those with an older one.
-    fn next(&self, playhead_s: Option<f64>) -> Option<Job> {
+    /// position or the left on, then with `again` those with an older one.
+    fn next(&self, playhead_s: Option<f64>, again: bool) -> Option<Job> {
         let mut older = None;
         for clip in self.clips.iter().filter(|c| !c.is_too_far_out()) {
             let (sound, look) = (clip.focus.sound(), clip.look());
@@ -464,7 +492,8 @@ impl View {
                     // The newest part of live sound gets longer.
                     let readings = readings ^ (to * 1000.0) as u64;
                     let drawn = tile.and_then(|t| t.spans[span]);
-                    if drawn == Some(readings) || (drawn.is_some() && older.is_some()) {
+                    let done = drawn == Some(readings) || !again || older.is_some();
+                    if drawn.is_some() && done {
                         continue;
                     }
                     let px = f64::from(TILE_PX) / count as f64;
@@ -515,10 +544,15 @@ impl View {
     }
 }
 
-/// The sound of the pictures, as the script has it.
-pub struct Maker {
+/// Draws parts of pictures, with the sound as the script has it.
+struct Painter {
     feed: Feed,
     el: JsValue,
+}
+
+/// Makes the pictures of the view on screen.
+pub struct Maker {
+    painter: Painter,
     /// Goes up with each new one.
     number: u32,
 }
@@ -536,8 +570,7 @@ pub enum Made {
 impl Maker {
     pub fn new() -> Self {
         Self {
-            feed: Feed::default(),
-            el: js_sys::Object::new().into(),
+            painter: Painter::new(),
             number: MAKERS.with(|m| {
                 m.set(m.get() + 1);
                 m.get()
@@ -552,33 +585,51 @@ impl Maker {
         let now = crate::canvas::tile_work::now_ms();
         let job = VIEW.with_borrow(|v| {
             let settled = now - v.changed_at > SETTLE_MS || v.sets.len() <= v.clips.len();
-            settled.then(|| v.next(playhead)).flatten()
+            settled.then(|| v.next(playhead, true)).flatten()
         });
         let Some(job) = job else {
             return Made::Nothing;
         };
+        if !self.painter.has_sound(state, &job).await {
+            return Made::Nothing;
+        }
+        VIEW.with_borrow_mut(|v| self.painter.draw(v, &job))
+            .unwrap_or(Made::Nothing)
+    }
+}
+
+impl Painter {
+    fn new() -> Self {
+        Self {
+            feed: Feed::default(),
+            el: js_sys::Object::new().into(),
+        }
+    }
+
+    /// Gives the script the sound and the readings for `job`. False when the
+    /// sound can't be read now.
+    async fn has_sound(&mut self, state: AppState, job: &Job) -> bool {
         let focus = &job.clip.focus;
         let end_s = job.to + AFTER_S - 0.05;
         while self.feed.send_sound(state, focus, end_s, &self.el).await {}
-        if !self.feed.has_sound(focus, end_s) {
-            return Made::Nothing;
+        let there = self.feed.has_sound(focus, end_s);
+        if there {
+            self.feed.send_readings(focus, end_s, &self.el);
         }
-        self.feed.send_readings(focus, end_s, &self.el);
-        self.draw(&job).unwrap_or(Made::Nothing)
+        there
     }
 
-    fn draw(&self, job: &Job) -> Option<Made> {
+    /// Does a slice of the work for `job`.
+    fn draw(&self, view: &mut View, job: &Job) -> Option<Made> {
         let look = job.clip.look();
-        let ctx = VIEW.with_borrow_mut(|v| {
-            let sound = job.clip.focus.sound();
-            // The view may have moved on while the sound was read.
-            let set = (v.sets.iter_mut()).find(|s| s.sound == sound && s.look == look)?;
-            if !set.tiles.contains_key(&job.tile) {
-                set.tiles
-                    .insert(job.tile, Tile::new(look.height, job.clip.spans())?);
-            }
-            Some(set.tiles.get(&job.tile)?.ctx.clone())
-        })?;
+        let sound = job.clip.focus.sound();
+        // The view may have moved on while the sound was read.
+        let set = (view.sets.iter_mut()).find(|s| s.sound == sound && s.look == look)?;
+        if !set.tiles.contains_key(&job.tile) {
+            set.tiles
+                .insert(job.tile, Tile::new(look.height, job.clip.spans())?);
+        }
+        let tile = set.tiles.get_mut(&job.tile)?;
         let slow = job.clip.slow();
         let place = js_sys::Object::new();
         for (name, value) in [
@@ -596,7 +647,7 @@ impl Maker {
             "abstract",
             &[
                 &self.el,
-                &ctx,
+                &tile.ctx,
                 &job.from.into(),
                 &job.to.into(),
                 &place,
@@ -606,19 +657,20 @@ impl Maker {
         if !drawn.is_truthy() {
             return Some(Made::Slice);
         }
-        VIEW.with_borrow_mut(|v| {
-            let sound = job.clip.focus.sound();
-            let set = (v.sets.iter_mut()).find(|s| s.sound == sound && s.look == look)?;
-            set.tiles.get_mut(&job.tile)?.spans[job.span] = Some(job.readings);
-            v.trim();
-            Some(Made::Picture)
-        })
+        tile.spans[job.span] = Some(job.readings);
+        view.trim();
+        Some(Made::Picture)
+    }
+}
+
+impl Drop for Painter {
+    fn drop(&mut self) {
+        call_js("oversampleLineDrawing", "dispose", &[&self.el]);
     }
 }
 
 impl Drop for Maker {
     fn drop(&mut self) {
-        call_js("oversampleLineDrawing", "dispose", &[&self.el]);
         // When another recording is opened the next view is there already.
         if MAKERS.with(std::cell::Cell::get) == self.number {
             VIEW.with_borrow_mut(|v| *v = View::default());

@@ -589,6 +589,14 @@ pub trait AudioSource: Send + Sync {
         None
     }
 
+    /// The samples that this source shares with those that
+    /// [`AudioSource::with_sample_rate`] makes from it. Two sources with the
+    /// same ones have the same sound. `None` for a source whose rate can't be
+    /// changed.
+    fn shared_samples(&self) -> Option<&Arc<Vec<f32>>> {
+        None
+    }
+
     /// Whether [`AudioSource::with_sample_rate`] gives a source. A source
     /// that implements one implements both. This one builds nothing, so the
     /// Info panel can ask it each time it is drawn.
@@ -740,6 +748,10 @@ impl AudioSource for InMemorySource {
         }))
     }
 
+    fn shared_samples(&self) -> Option<&Arc<Vec<f32>>> {
+        Some(&self.samples)
+    }
+
     fn can_change_rate(&self) -> bool {
         true
     }
@@ -844,6 +856,10 @@ impl AudioSource for MultichannelSource {
             self.inner.channels,
             self.layout,
         )))
+    }
+
+    fn shared_samples(&self) -> Option<&Arc<Vec<f32>>> {
+        self.inner.shared_samples()
     }
 
     fn can_change_rate(&self) -> bool {

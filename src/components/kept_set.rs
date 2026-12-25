@@ -1,7 +1,7 @@
-//! A kept set's record in the Annotations tab, under the program's name:
+//! A kept set's heading in the Annotations tab, and its record under it:
 //!
 //! ```text
-//! Call detection
+//! Call detection                              (with a part's times: "· 6s–12s")
 //!   8 annotations
 //!   Made 9 Dec 2026, 14:32 · Channels 1 + 2 mixed
 //!   Lowest bat frequency 16 kHz · Threshold 12 dB
@@ -11,12 +11,19 @@
 //!
 //! A set kept before records were written shows "Settings not recorded" and
 //! only Remove.
+//!
+//! Nothing moves while a set is being regenerated: its progress and Cancel
+//! are laid over lines and buttons that keep their places, hidden, and so is
+//! the line that the other sets show.
 
 use crate::classifier::method_info::MethodFacts;
+use crate::format_time::{format_time_range, format_time_range_short};
 use crate::kept::makers::{self, call_parts, maker_of, Maker};
 use crate::kept::record::auto_value;
 use crate::kept::regenerate::Using;
 use crate::kept::{self, regenerate, GeneratedEntry, KeptRecord};
+use crate::part_of;
+use crate::region::Kind;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -34,11 +41,9 @@ struct SetFacts {
 fn facts(state: AppState, id: &str) -> Option<SetFacts> {
     let file = state.current_file_id_tracked()?;
     let channels = state.library.files().with(|files| {
-        files
-            .iter()
-            .find(|f| f.id == file)
-            .map_or(1, |f| f.audio.channels)
-    });
+        let file = files.iter().find(|f| f.id == file)?;
+        Some(file.audio.channels)
+    })?;
     state.annotations.store().with(|s| {
         let set = s.get(file)?;
         let count = set
@@ -53,6 +58,58 @@ fn facts(state: AppState, id: &str) -> Option<SetFacts> {
             channels,
         })
     })
+}
+
+/// The part of the recording that the set tagged `auto=<id>` is of, as its
+/// heading has it, and the heading's tooltip with the exact times. The times
+/// are at `rate`, the recording's sample rate now, as those of the annotations
+/// are (a time expansion correction changes it). `None` for a set of the whole
+/// recording, except of a program whose sets of the whole and of parts can be
+/// kept together.
+fn part_of_title(id: &str, rate: u32) -> Option<(String, Option<String>)> {
+    match part_of::split_id(id).1 {
+        Some(part) => {
+            let (from, to) = part_of::secs(part, rate);
+            Some((
+                format_time_range_short(from, to),
+                Some(format!(
+                    "Part of the recording: {}",
+                    format_time_range(from, to, 3)
+                )),
+            ))
+        }
+        None => matches!(maker_of(id), Maker::Measured(_))
+            .then(|| (Kind::WholeFile.label().to_string(), None)),
+    }
+}
+
+/// The heading of the set tagged `auto=<id>`: `name`, its program's, and the
+/// part it is of ("Birds and bats · 7.25s–10.56s").
+#[component]
+pub fn KeptSetTitle(name: String, id: String) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let id: Arc<str> = id.into();
+    let part = Arc::new(move || {
+        let file = state.current_file_id_tracked()?;
+        let rate = state.library.files().with(|files| {
+            let file = files.iter().find(|f| f.id == file)?;
+            Some(file.audio.sample_rate)
+        })?;
+        part_of_title(&id, rate)
+    });
+    let tooltip = {
+        let part = part.clone();
+        move || part()?.1
+    };
+    view! {
+        <div class="annotation-subgroup-title" title=tooltip>
+            {name}
+            {move || part().map(|(times, _)| view! {
+                // The line may end with the dot, not begin with it.
+                "\u{a0}\u{b7} "<span class="kept-set-part">{times}</span>
+            })}
+        </div>
+    }
 }
 
 /// The "Made" line: "Made 9 Dec 2026, 14:32 · Channels 1 + 2 mixed".
@@ -75,8 +132,8 @@ fn made_line(entry: &GeneratedEntry, file_channels: u32) -> Option<String> {
 /// regenerated.
 const OTHER_RUNNING: &str = "Another set is being regenerated. Wait for it to finish, or cancel it.";
 
-/// The line over the disabled Regenerate button while another set is being
-/// regenerated.
+/// The line in place of the "Made" line, over a disabled Regenerate button,
+/// while another set is being regenerated.
 const OTHER_RUNNING_LINE: &str = "Another set is being regenerated.";
 
 /// The labels on the settings line, whose old values it already shows.
@@ -130,6 +187,12 @@ fn differences(state: AppState, record: &KeptRecord) -> Vec<(&'static str, Strin
         return Vec::new();
     };
     makers::call_differences(&recorded, &state.call_detection_params())
+}
+
+/// False for the second click of a double click. Cancel is in Regenerate's
+/// place, so that click would undo what the first one did.
+fn first_click(ev: &web_sys::MouseEvent) -> bool {
+    ev.detail() < 2
 }
 
 /// Sets whose settings list is open, by `auto` value. Kept outside the
@@ -211,7 +274,7 @@ pub fn KeptSet(id: String) -> impl IntoView {
     };
     let summary = {
         let record = record.clone();
-        move || record().and_then(|r| makers::summary(&r))
+        move || makers::summary(&record()?)
     };
     let differs = {
         let differences = differences.clone();
@@ -238,6 +301,10 @@ pub fn KeptSet(id: String) -> impl IntoView {
         let (n, id) = (n.clone(), id.clone());
         move || {
             let these = kept::annotations_text(n());
+            let again = match part_of::split_id(&id) {
+                (_, Some(_)) => "again on the same part",
+                (_, None) => "again",
+            };
             match maker_of(&id) {
                 Maker::LowGain => {
                     return format!("Run the low-gain ADC scan again, and replace the {these}.")
@@ -249,12 +316,12 @@ pub fn KeptSet(id: String) -> impl IntoView {
                 }
                 Maker::BirdsAndBats => {
                     return format!(
-                        "Run every step of Birds and bats again with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed."
+                        "Run every step of Birds and bats {again} with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed."
                     )
                 }
                 Maker::Classifier(m) => {
                     return format!(
-                        "Run {} again with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed.",
+                        "Run {} {again} with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed.",
                         m.info().name
                     )
                 }
@@ -361,23 +428,13 @@ pub fn KeptSet(id: String) -> impl IntoView {
 
     let actions = {
         let id = id.clone();
-        let (differences, can_regenerate, running, other_running, regenerate_title) = (
+        let (differences, can_regenerate, other_running, regenerate_title) = (
             differences.clone(),
             can_regenerate.clone(),
-            running.clone(),
             other_running.clone(),
             regenerate_title.clone(),
         );
         move || {
-            if let Some(r) = running() {
-                return view! {
-                    <div class="kept-set-progress">
-                        <span>{r.line()}</span>
-                        <button class="psd-btn" on:click=move |_| regenerate::cancel()>"Cancel"</button>
-                    </div>
-                }
-                .into_any();
-            }
             let has_rows = rows().is_some_and(|g| g.iter().any(|(_, rows)| !rows.is_empty()));
             let (regen_id, toggle_id, remove_id) = (id.clone(), id.clone(), id.clone());
             let open = is_shown();
@@ -398,7 +455,9 @@ pub fn KeptSet(id: String) -> impl IntoView {
                             class:psd-btn-disabled=busy
                             title=title
                             disabled=busy
-                            on:click=move |_| regenerate::regenerate(state, regen_id.to_string(), Using::Saved)
+                            on:click=move |ev| if first_click(&ev) {
+                                regenerate::regenerate(state, regen_id.to_string(), Using::Saved)
+                            }
                         >"Regenerate"</button>
                     })}
                     {has_rows.then(|| view! {
@@ -420,7 +479,6 @@ pub fn KeptSet(id: String) -> impl IntoView {
                     >"Remove"</button>
                 </div>
             }
-            .into_any()
         }
     };
 
@@ -436,7 +494,7 @@ pub fn KeptSet(id: String) -> impl IntoView {
         );
         move || {
             let d = differences();
-            if d.is_empty() || !can_regenerate() || running().is_some() {
+            if d.is_empty() || !can_regenerate() {
                 return None;
             }
             let (saved_label, tab_label) = regenerate_labels(&d);
@@ -454,37 +512,65 @@ pub fn KeptSet(id: String) -> impl IntoView {
                         class:psd-btn-disabled=busy
                         title=saved_title
                         disabled=busy
-                        on:click=move |_| regenerate::regenerate(state, saved_id.to_string(), Using::Saved)
+                        on:click=move |ev| if first_click(&ev) {
+                            regenerate::regenerate(state, saved_id.to_string(), Using::Saved)
+                        }
                     >{saved_label}</button>
                     <button
                         class="psd-btn kept-set-regenerate-tab"
                         class:psd-btn-disabled=busy
                         title=tab_title
                         disabled=busy
-                        on:click=move |_| regenerate::regenerate(state, tab_id.to_string(), Using::Tab)
+                        on:click=move |ev| if first_click(&ev) {
+                            regenerate::regenerate(state, tab_id.to_string(), Using::Tab)
+                        }
                     >{tab_label}</button>
                 </div>
             })
         }
     };
 
+    let is_running = {
+        let running = running.clone();
+        move || running().is_some()
+    };
+    let waiting = move || other_running() && can_regenerate();
     let data_kept = id.to_string();
     move || {
         facts().is_some().then(|| {
             view! {
-                <div class="kept-set" data-kept=data_kept.clone()>
+                <div
+                    class="kept-set"
+                    class:regenerating=is_running.clone()
+                    class:waiting=waiting.clone()
+                    data-kept=data_kept.clone()
+                >
                     <div class="kept-set-line kept-set-count">{count_line.clone()}</div>
-                    <div class="kept-set-line kept-set-made">{made.clone()}</div>
-                    {let summary = summary.clone(); move || summary().map(|s| view! { <div class="kept-set-line kept-set-summary">{s}</div> })}
+                    <div class="kept-set-facts">
+                        <div class="kept-set-line kept-set-made">{made.clone()}</div>
+                        {let summary = summary.clone(); move || summary().map(|s| view! { <div class="kept-set-line kept-set-summary">{s}</div> })}
+                        {let running = running.clone(); move || running().map(|r| view! {
+                            <div class="kept-set-line kept-set-progress">{r.line()}</div>
+                        })}
+                        {let waiting = waiting.clone(); move || waiting().then(|| view! {
+                            <div class="kept-set-line kept-set-waiting">{OTHER_RUNNING_LINE}</div>
+                        })}
+                    </div>
                     {let differs = differs.clone(); move || differs().map(|s| view! { <div class="kept-set-line kept-set-differs">{s}</div> })}
                     {choice.clone()}
                     {let older = older.clone(); move || older().map(|s| view! { <div class="kept-set-line">{s}</div> })}
                     {let cannot = cannot.clone(); move || cannot().map(|s| view! { <div class="kept-set-line kept-set-cannot">{s}</div> })}
-                    {let (other_running, can_regenerate) = (other_running.clone(), can_regenerate.clone());
-                        move || (other_running() && can_regenerate()).then(|| view! {
-                            <div class="kept-set-line kept-set-waiting">{OTHER_RUNNING_LINE}</div>
+                    <div class="kept-set-buttons">
+                        {actions.clone()}
+                        {let is_running = is_running.clone(); move || is_running().then(|| view! {
+                            <div class="kept-set-actions">
+                                <button
+                                    class="psd-btn kept-set-cancel"
+                                    on:click=move |ev| if first_click(&ev) { regenerate::cancel() }
+                                >"Cancel"</button>
+                            </div>
                         })}
-                    {actions.clone()}
+                    </div>
                     {settings_table.clone()}
                 </div>
             }
@@ -494,7 +580,27 @@ pub fn KeptSet(id: String) -> impl IntoView {
 
 #[cfg(test)]
 mod tests {
-    use super::{differs_line, regenerate_labels};
+    use super::{differs_line, part_of_title, regenerate_labels};
+
+    #[test]
+    fn the_heading_has_the_part() {
+        let title = |id: &str, rate| part_of_title(id, rate).unwrap();
+        let id = "birdnet@480000-1113600";
+        let (times, tooltip) = title(id, 48_000);
+        assert_eq!(times, "10.0s\u{2013}23.2s");
+        assert_eq!(
+            tooltip.unwrap(),
+            "Part of the recording: 10.000s\u{2013}23.200s"
+        );
+        // After a correction for time expansion: the same samples, and the
+        // times that the annotations then have.
+        assert_eq!(title(id, 480_000).0, "1.00s\u{2013}2.32s");
+        assert_eq!(title("birds-and-bats@288000-576000", 48_000).0, "6s\u{2013}12s");
+        assert_eq!(part_of_title("birdnet", 48_000), None);
+        // A whole recording's peaks can be beside those of its parts.
+        let peaks = crate::kept::measured::PROGRAMS[0].id;
+        assert_eq!(title(peaks, 48_000), ("Whole file".to_string(), None));
+    }
 
     fn d(label: &'static str, old: &str, now: &str) -> (&'static str, String, String) {
         (label, old.to_string(), now.to_string())

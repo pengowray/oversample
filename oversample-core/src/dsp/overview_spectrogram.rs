@@ -204,6 +204,14 @@ impl OverviewColumns {
         self.dc = dc;
     }
 
+    /// Memory that they take.
+    pub fn bytes(&self) -> usize {
+        self.mags
+            .iter()
+            .map(|m| std::mem::size_of_val(&m[..]))
+            .sum()
+    }
+
     /// The spectra computed so far.
     pub fn mags(&self) -> &[Vec<f32>] {
         &self.mags

@@ -15,6 +15,7 @@
 
 use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
 use crate::canvas::display_dc::{self, DcTarget};
+use crate::region::Sound;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use leptos::prelude::*;
@@ -41,6 +42,12 @@ impl MeasuredChannels {
             file,
             view: ChannelView::MonoMix,
         }
+    }
+
+    /// The sound that they are read of, at its present rate. Reactive.
+    pub fn sound(self, state: AppState) -> Option<Sound> {
+        state.library.files().track();
+        Sound::of_file(state, self.file, |_| Some(self.view))
     }
 }
 
@@ -174,7 +181,7 @@ pub fn install(state: AppState) {
                     m.remove(&id);
                 });
             }
-            crate::level_pass::show_view(state, id, rate, view);
+            crate::level_pass::show_view(state, id, view);
             spawn_local(make_pictures(state, id, rate, view));
         }
     });
@@ -237,6 +244,11 @@ fn peak_db(peak: f32) -> Option<f64> {
     (peak > 1e-10).then(|| 20.0 * f64::from(peak).log10())
 }
 
+/// Forget the peaks of `file`'s first 30 s. For `crate::forget`.
+pub fn forget_file(file: u64) {
+    FIRST_PEAKS.with(|p| p.borrow_mut().retain(|(id, ..), _| *id != file));
+}
+
 /// The peak in dBFS of the first 30 s: of the mono mix, or for a file with
 /// more than 2 channels, of what each speaker gets with the present choice.
 /// Tracks the choice.
@@ -283,7 +295,7 @@ pub fn whole_file_peak_db(state: &AppState, file: &LoadedFile) -> Option<f64> {
         .audio
         .source
         .shown_view(state.viewmode.channel_view().get());
-    crate::level_pass::levels(file.id, file.audio.sample_rate)
+    crate::level_pass::levels(file.id, file.audio.sample_rate, &file.audio.source)
         .filter(|l| l.whole_file())
         .and_then(|l| l.played_peak(view))
         .and_then(peak_db)

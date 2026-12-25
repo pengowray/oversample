@@ -127,15 +127,16 @@ pub struct Summary {
 }
 
 pub fn summarise(run: &ClassifierRun, min_confidence: f32) -> Summary {
-    summarise_where(run, min_confidence, |_, _| true)
+    summarise_where(run, min_confidence, |cell| Some(cell))
 }
 
-/// [`summarise`] for the windows that `takes` is true for, given the start and
-/// end in seconds of each one's cell.
+/// [`summarise`] for a part of the recording. `cut` is given the start and end
+/// in seconds of each window's cell, and gives those of what is in the part:
+/// the times are of that alone. `None` leaves the window out.
 pub fn summarise_where(
     run: &ClassifierRun,
     min_confidence: f32,
-    takes: impl Fn(f64, f64) -> bool,
+    cut: impl Fn((f64, f64)) -> Option<(f64, f64)>,
 ) -> Summary {
     let mut out = Summary {
         overlapping: run.overlapping(),
@@ -144,10 +145,10 @@ pub fn summarise_where(
     let cells = run.cells();
     let mut low: Vec<SpeciesRow> = Vec::new();
     for (i, w) in run.windows.iter().enumerate() {
-        let (start, end) = cells.get(i).copied().unwrap_or((w.start_s, w.start_s));
-        if !takes(start, end) {
+        let cell = cells.get(i).copied().unwrap_or((w.start_s, w.start_s));
+        let Some((start, end)) = cut(cell) else {
             continue;
-        }
+        };
         let secs = end - start;
         match window_kind(run, i, min_confidence) {
             WindowKind::Below => match low_match(run, i, min_confidence) {
@@ -275,6 +276,16 @@ pub struct Span {
 /// covers its windows' cells, so spans never overlap, even when the windows
 /// do; for windows end to end the cells are the windows.
 pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span> {
+    spans_where(run, min_confidence, merge, |_| true)
+}
+
+/// [`spans`] of the windows that `takes` picks.
+pub fn spans_where(
+    run: &ClassifierRun,
+    min_confidence: f32,
+    merge: bool,
+    takes: impl Fn(&WindowScores) -> bool,
+) -> Vec<Span> {
     let cells = run.cells();
     let mut out: Vec<Span> = Vec::new();
     let mut last: Option<usize> = None;
@@ -282,6 +293,9 @@ pub fn spans(run: &ClassifierRun, min_confidence: f32, merge: bool) -> Vec<Span>
     let mut known = true;
     for (i, w) in run.windows.iter().enumerate() {
         if window_kind(run, i, min_confidence) != WindowKind::Species {
+            continue;
+        }
+        if !takes(w) {
             continue;
         }
         let top = w.top[0];
@@ -424,7 +438,8 @@ pub fn step_choices(method: Method) -> Vec<(StepPick, f64)> {
     out
 }
 
-/// The `auto` tag value on annotations from this run: `birdnet` (V2.4),
+/// The `auto` tag value on annotations from this run, when they are of the
+/// whole recording: `birdnet` (V2.4),
 /// `birdnet-v3`, `perch2`, or
 /// `battybirdnet-uk` (one per region and `battybirdnet-all` for all regions,
 /// so adding another region's results keeps the first region's annotations).
@@ -443,24 +458,25 @@ pub fn has_auto_tag(annotation: &Annotation, value: &str) -> bool {
     annotation_tags::value_of(&annotation.tags, None, AUTO).is_some_and(|v| v == value)
 }
 
-/// Annotations for `spans`: a time region labelled with the species and its
+/// Annotations of the set `id` for `spans`: a time region labelled with the species and its
 /// best confidence ("Song thrush 0.91"), with the scientific name in the notes.
 /// A species `unlikely` returns true for also gets the `#unlikely-here` tag.
 pub fn build_annotations(
     run: &ClassifierRun,
+    id: &str,
     spans: &[Span],
     now: &str,
     mut new_id: impl FnMut() -> AnnotationId,
     unlikely: impl Fn(&SpeciesLabel) -> bool,
 ) -> Vec<Annotation> {
-    let tag = Tag::with_value(AUTO, auto_tag_value(run)).to_stored();
+    let tag = Tag::with_value(AUTO, id).to_stored();
     let unlikely_tag = Tag::flag(UNLIKELY_HERE).to_stored();
     spans
         .iter()
         .enumerate()
         .map(|(order, s)| {
             let label = run.labels.get(s.class as usize);
-            let common = label.map_or("Unknown", |l| l.common.as_str());
+            let common = run.name_of(s.class);
             let mut tags = vec![tag.clone()];
             if label.is_some_and(&unlikely) {
                 tags.push(unlikely_tag.clone());
@@ -525,6 +541,7 @@ mod tests {
                 })
                 .collect(),
             whole_file: true,
+            asked: Default::default(),
             complete: true,
         }
     }
@@ -700,7 +717,14 @@ mod tests {
     fn overlapping_windows_give_annotations_side_by_side() {
         let r = overlapping(&[0.0, 1.0, 2.0], &[(0, 0.9), (1, 0.8), (0, 0.7)]);
         let new_id = || AnnotationId::from("a".to_string());
-        let a = build_annotations(&r, &spans(&r, 0.5, false), "now", new_id, |_| false);
+        let a = build_annotations(
+            &r,
+            &auto_tag_value(&r),
+            &spans(&r, 0.5, false),
+            "now",
+            new_id,
+            |_| false,
+        );
         let times: Vec<(f64, f64)> = a
             .iter()
             .map(|a| match &a.kind {
@@ -739,6 +763,25 @@ mod tests {
         let s = summarise(&r, 0.5);
         assert!(s.overlapping);
         assert!((s.species_secs - (4.75 + 3.75)).abs() < 1e-9);
+    }
+
+    /// Windows of 5 s from 0, 2.5 and 5 s, and the part from 3 to 6 s.
+    #[test]
+    fn times_in_a_part_are_not_longer_than_it() {
+        let mut r = run(&[(0, 0.9), (0, 0.8), (1, 0.7)]);
+        r.window_secs = 5.0;
+        for (w, start) in r.windows.iter_mut().zip([0.0, 2.5, 5.0]) {
+            (w.start_s, w.end_s) = (start, start + 5.0);
+        }
+        // The cells are 0 to 3.75, 3.75 to 6.25 and 6.25 to 10 s.
+        let cut = |(from, to): (f64, f64)| {
+            let part = (from.max(3.0), to.min(6.0));
+            (part.0 < part.1).then_some(part)
+        };
+        let s = summarise_where(&r, 0.5, cut);
+        assert_eq!((s.species.len(), s.species[0].windows), (1, 2));
+        assert!((s.species[0].secs - 3.0).abs() < 1e-9);
+        assert!((s.species_secs - 3.0).abs() < 1e-9);
     }
 
     #[test]
@@ -786,11 +829,25 @@ mod tests {
     fn annotations_carry_region_tag() {
         let r = run(&[(1, 0.8)]);
         let new_id = || AnnotationId::from("a".to_string());
-        let a = build_annotations(&r, &spans(&r, 0.5, true), "now", new_id, |_| false);
+        let a = build_annotations(
+            &r,
+            &auto_tag_value(&r),
+            &spans(&r, 0.5, true),
+            "now",
+            new_id,
+            |_| false,
+        );
         assert_eq!(a.len(), 1);
         assert!(has_auto_tag(&a[0], "battybirdnet-uk"));
         assert!(!annotation_tags::has_flag(&a[0].tags, UNLIKELY_HERE));
-        let a = build_annotations(&r, &spans(&r, 0.5, true), "now", new_id, |_| true);
+        let a = build_annotations(
+            &r,
+            &auto_tag_value(&r),
+            &spans(&r, 0.5, true),
+            "now",
+            new_id,
+            |_| true,
+        );
         assert!(annotation_tags::has_flag(&a[0].tags, UNLIKELY_HERE));
         assert!(has_auto_tag(&a[0], "battybirdnet-uk"));
         assert_eq!(a[0].notes.as_deref(), Some("Pipistrellus pygmaeus"));

@@ -25,13 +25,16 @@
 //! ([`is_other_animal`]), so everything that shows, lists or keeps the boxes
 //! leaves out the same ones.
 
+use super::parts::Length;
 use super::{ClassifierRun, Score, SpeciesLabel};
 use crate::channel_choice::{measured, MeasuredChannels};
 use oversample_core::erased_sort::SortErased;
 use oversample_ipc::classifier::boxes::{
     fuse, limit_to_content, padded_end_s, MergedBox, RawBox, CLIP_HOP_S, CLIP_S,
 };
+use oversample_ipc::classifier::stretch;
 use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -105,11 +108,38 @@ pub struct BoxRun {
     pub source_rate: u32,
     /// Each window's boxes after NMS, from a score of 0.05.
     pub raw: Vec<RawBox>,
-    /// Windows done (one every 1.5 s).
-    pub windows: u32,
-    /// Samples of 32 kHz audio in the recording, once the last window is done.
+    /// The windows done: window `k` starts at `1.5 k` s.
+    pub done: BTreeSet<u32>,
+    /// Samples of 32 kHz audio in the recording, known once a pass has read
+    /// its end. The other windows can still be missing then.
     pub samples: Option<u64>,
 }
+
+/// The number of the last window of a recording of `samples` samples at
+/// 32 kHz: the first one that reaches the end.
+pub fn last_window(samples: u64) -> u32 {
+    samples.saturating_sub(CLIP_SAMPLES).div_ceil(HOP_SAMPLES) as u32
+}
+
+/// Samples of 32 kHz audio in a recording of `length`.
+pub fn samples_of(length: Length) -> u64 {
+    (length.total as f64 * RATE / f64::from(length.rate.max(1))).round() as u64
+}
+
+/// The windows that find the boxes in `part` (seconds; the whole recording
+/// when it is `None`), up to window `last`. One more on each side: a box
+/// counts in the window that has it in its middle half (`fuse`).
+fn windows_for(part: Option<(f64, f64)>, last: u32) -> std::ops::RangeInclusive<u32> {
+    let Some((from, to)) = part else {
+        return 0..=last;
+    };
+    let first = ((from - CLIP_S) / CLIP_HOP_S).floor().max(0.0) as u32;
+    let end = (to / CLIP_HOP_S).ceil().max(0.0) as u32;
+    first.min(last)..=end.min(last)
+}
+
+/// Just-Bird compares each window with the 60 s before its end.
+const FLOOR_S: f64 = 60.0;
 
 impl BoxRun {
     pub fn new(source_rate: u32) -> BoxRun {
@@ -119,9 +149,146 @@ impl BoxRun {
         }
     }
 
+    /// The boxes `raw` of every window of a recording of `samples` samples.
+    pub fn of_whole(source_rate: u32, raw: Vec<RawBox>, samples: u64) -> BoxRun {
+        BoxRun {
+            source_rate,
+            raw,
+            done: (0..=last_window(samples)).collect(),
+            samples: Some(samples),
+        }
+    }
+
+    /// Add window `index` and its boxes, unless it is there.
+    pub fn add(&mut self, index: u32, boxes: Vec<RawBox>) {
+        if self.done.insert(index) {
+            self.raw.extend(boxes);
+        }
+    }
+
     /// True once every window is done.
     pub fn complete(&self) -> bool {
-        self.samples.is_some()
+        self.samples.is_some_and(|n| self.has(0..=last_window(n)))
+    }
+
+    fn has(&self, mut windows: std::ops::RangeInclusive<u32>) -> bool {
+        windows.all(|k| self.done.contains(&k))
+    }
+
+    /// True once every window that finds the boxes in `part` is done, in a
+    /// recording of `length`.
+    pub fn complete_in(&self, part: Option<(f64, f64)>, length: Length) -> bool {
+        let samples = self.samples.unwrap_or_else(|| samples_of(length));
+        self.has(windows_for(part, last_window(samples)))
+    }
+
+    /// How many of the windows that find the boxes in `part` are not done.
+    pub fn clips_left(&self, part: Option<(f64, f64)>, length: Length) -> usize {
+        let samples = self.samples.unwrap_or_else(|| samples_of(length));
+        windows_for(part, last_window(samples))
+            .filter(|k| !self.done.contains(k))
+            .count()
+    }
+
+    /// The boxes that a pass over `part` alone finds.
+    pub fn within(&self, part: (f64, f64)) -> BoxRun {
+        let windows = windows_for(Some(part), u32::MAX);
+        let window = |b: &RawBox| (b.clip_start / CLIP_HOP_S).round() as u32;
+        BoxRun {
+            source_rate: self.source_rate,
+            raw: self
+                .raw
+                .iter()
+                .filter(|b| windows.contains(&window(b)))
+                .copied()
+                .collect(),
+            done: self
+                .done
+                .iter()
+                .copied()
+                .filter(|k| windows.contains(k))
+                .collect(),
+            samples: self.samples,
+        }
+    }
+
+    /// The times of the boxes that are partly in `part`, from the lowest score
+    /// on and one box per phrase: no other settings give longer ones.
+    pub fn spans_over(&self, part: (f64, f64)) -> Vec<(f64, f64)> {
+        self.within(part)
+            .merged(0.0, phrase_gap(false))
+            .iter()
+            .filter(|b| b.t0 < part.1 && b.t1 > part.0)
+            .map(|b| (b.t0, b.t1))
+            .collect()
+    }
+
+    /// What to stream to the box detector for the windows that find the boxes
+    /// in `part` and are not done. `None` when they all are. `guessed`: the
+    /// length of the recording is an estimate, so it is read to its end.
+    pub(super) fn missing(
+        &self,
+        part: Option<(f64, f64)>,
+        length: Length,
+        guessed: bool,
+    ) -> Option<super::Part> {
+        use super::worker::PassSpec;
+        let start = |k: u32| f64::from(k) * CLIP_HOP_S;
+        let whole = |pass| super::Part {
+            from: 0,
+            to: length.total,
+            pass,
+        };
+        if guessed {
+            if self.complete() {
+                return None;
+            }
+            return Some(whole(PassSpec {
+                offsets: vec![0],
+                // One window more on each side, as in `windows_for`.
+                filter: part.map(|(from, to)| oversample_ipc::classifier::WindowFilter {
+                    spans: vec![(from - CLIP_HOP_S, to + CLIP_HOP_S)],
+                    inside: true,
+                }),
+                skip: self.done.iter().map(|&k| start(k)).collect(),
+                ..Default::default()
+            }));
+        }
+        let last = last_window(samples_of(length));
+        let wanted: Vec<u32> = windows_for(part, last)
+            .filter(|k| !self.done.contains(k))
+            .collect();
+        let (&first, &end) = (wanted.first()?, wanted.last()?);
+        if wanted.len() as u32 == last + 1 {
+            return Some(whole(PassSpec::all(vec![0])));
+        }
+        let sample = |s: f64| (s * RATE) as u64;
+        let s = stretch(
+            super::Method::BirdNetV3,
+            length.rate,
+            length.total,
+            sample((start(first) - FLOOR_S).max(0.0)),
+            sample(start(end)),
+        );
+        let origin = (s.origin / HOP_SAMPLES) as u32;
+        // The stream's last window is filled up with silence.
+        let sent = samples_of(Length {
+            total: s.to - s.from,
+            ..length
+        });
+        Some(super::Part {
+            from: s.from,
+            to: s.to,
+            pass: PassSpec {
+                offsets: vec![0],
+                skip: (0..=last_window(sent) + 1)
+                    .filter(|k| wanted.binary_search(&(k + origin)).is_err())
+                    .map(start)
+                    .collect(),
+                origin_s: start(origin),
+                ..Default::default()
+            },
+        })
     }
 
     /// The boxes merged across windows: window boxes scoring above
@@ -157,7 +324,7 @@ impl BoxRun {
 /// its end. A window owns its middle 1.5 s; the first also owns the start, the
 /// last (the first that reaches the end) the end.
 pub fn grid_windows(t0: f64, t1: f64, samples: u64) -> std::ops::RangeInclusive<usize> {
-    let last = samples.saturating_sub(CLIP_SAMPLES).div_ceil(HOP_SAMPLES) as usize;
+    let last = last_window(samples) as usize;
     let margin = (CLIP_S - CLIP_HOP_S) / 2.0;
     let owner = |time: f64| {
         let k = ((time - margin) / CLIP_HOP_S).floor();
@@ -451,7 +618,6 @@ pub fn drawn(state: crate::state::AppState) -> Arc<Vec<DrawnBox>> {
 /// sound. Reactive.
 pub fn named_boxes(state: crate::state::AppState) -> NamedBoxes {
     use crate::state::store_fields::*;
-    use crate::state::ClassifierStateStoreFields;
     use leptos::prelude::*;
     let cd = state.call_detection;
     // The combined scan always finds the boxes; BirdNET+ V3.0 on its own
@@ -464,6 +630,17 @@ pub fn named_boxes(state: crate::state::AppState) -> NamedBoxes {
     if !shown {
         return NamedBoxes::default();
     }
+    drawn_in(state, None)
+}
+
+/// [`named_boxes`] for `part` (seconds) alone: the boxes at least partly in it, as a
+/// pass over only that part finds them. `None` is the whole recording.
+/// Reactive.
+pub fn drawn_in(state: crate::state::AppState, part: Option<(f64, f64)>) -> NamedBoxes {
+    use crate::state::store_fields::*;
+    use crate::state::ClassifierStateStoreFields;
+    use leptos::prelude::*;
+    let cd = state.call_detection;
     let Some(file) = state.current_file_id_tracked() else {
         return NamedBoxes::default();
     };
@@ -482,7 +659,10 @@ pub fn named_boxes(state: crate::state::AppState) -> NamedBoxes {
     let merged = state.classifier.boxes().with(|m| {
         m.get(&channels)
             .filter(|b| b.source_rate == rate)
-            .map(|b| (b.merged(min, gap), b.samples))
+            .map(|b| match part {
+                Some(part) => (b.within(part).merged(min, gap), b.samples),
+                None => (b.merged(min, gap), b.samples),
+            })
     });
     let Some((merged, samples)) = merged else {
         return NamedBoxes::default();
@@ -494,7 +674,13 @@ pub fn named_boxes(state: crate::state::AppState) -> NamedBoxes {
             .get(&(channels, super::Method::BirdNetV3))
             .filter(|r| r.source_rate == rate)
             .map(|r| (r, named_from));
-        name_boxes(&merged, run, samples)
+        let mut boxes = name_boxes(&merged, run, samples);
+        if let Some((from, to)) = part {
+            let inside = |b: &DrawnBox| b.t0 < to && b.t1 > from;
+            boxes.drawn.retain(inside);
+            boxes.left_out.retain(inside);
+        }
+        boxes
     })
 }
 
@@ -517,22 +703,27 @@ pub fn found_for(state: crate::state::AppState, file: u64) -> bool {
         .with(|m| m.get(&channels).is_some_and(|b| Some(b.source_rate) == rate))
 }
 
-/// True when `channels` has bird boxes from a run over the whole recording
-/// at the file's present sample rate: an Analyse, or Just-Bird on its own
-/// (`super::find_boxes`), that was not stopped. Reactive.
-pub fn complete_for(state: crate::state::AppState, channels: MeasuredChannels) -> bool {
-    use crate::state::store_fields::*;
+/// True when `channels` has the bird boxes in `part` (seconds; `None` is the
+/// whole recording) at the file's present sample rate, from an Analyse or
+/// from Just-Bird on its own (`super::find_boxes`). Reactive.
+pub fn complete_for(
+    state: crate::state::AppState,
+    channels: MeasuredChannels,
+    part: Option<(f64, f64)>,
+) -> bool {
     use crate::state::ClassifierStateStoreFields;
     use leptos::prelude::*;
-    let rate = state.library.files().with(|files| {
-        files
-            .iter()
-            .find(|f| f.id == channels.file)
-            .map(|f| f.audio.sample_rate)
-    });
+    let Some(length) = Length::of(state, channels.file) else {
+        return false;
+    };
     state.classifier.boxes().with(|m| {
-        m.get(&channels)
-            .is_some_and(|b| Some(b.source_rate) == rate && b.complete())
+        m.get(&channels).is_some_and(|b| {
+            b.source_rate == length.rate
+                && match part {
+                    None => b.complete(),
+                    Some(_) => b.complete_in(part, length),
+                }
+        })
     })
 }
 
@@ -868,16 +1059,108 @@ mod tests {
             f1: 2000.0,
             conf,
         };
-        let run = BoxRun {
-            source_rate: 48_000,
-            raw: vec![b(0.2, 0.5, 0.4), b(0.52, 0.8, 0.4), b(1.5, 1.7, 0.1)],
-            windows: 1,
-            samples: Some(80_000),
-        };
+        let run = BoxRun::of_whole(
+            48_000,
+            vec![b(0.2, 0.5, 0.4), b(0.52, 0.8, 0.4), b(1.5, 1.7, 0.1)],
+            80_000,
+        );
         // The two calls 0.02 s apart are one phrase; single calls keep two.
         assert_eq!(run.merged(0.05, phrase_gap(false)).len(), 2);
         assert_eq!(run.merged(0.05, phrase_gap(true)).len(), 3);
         assert_eq!(run.merged(0.3, phrase_gap(true)).len(), 2);
         assert!(run.complete());
+    }
+
+    fn length(secs: f64) -> Length {
+        Length {
+            rate: 48_000,
+            total: (secs * 48_000.0) as u64,
+        }
+    }
+
+    /// The windows a pass over `part` runs the detector on.
+    fn found_by(p: &super::super::Part) -> Vec<u32> {
+        let origin = (p.pass.origin_s / CLIP_HOP_S).round() as u32;
+        let sent = samples_of(Length {
+            rate: 48_000,
+            total: p.to - p.from,
+        });
+        (0..=last_window(sent))
+            .filter(|&k| {
+                let at = f64::from(k) * CLIP_HOP_S;
+                !p.pass.skip.iter().any(|s| (s - at).abs() < 0.001)
+            })
+            .map(|k| k + origin)
+            .collect()
+    }
+
+    #[test]
+    fn a_part_runs_the_windows_that_find_its_boxes() {
+        let run = BoxRun::new(48_000);
+        let l = length(300.0);
+        let p = run.missing(Some((120.0, 126.0)), l, false).unwrap();
+        // From one window before those that overlap 120 to 126 s to one after.
+        assert_eq!(found_by(&p), (78..=84).collect::<Vec<_>>());
+        // The 60 s that the first one is compared with are read too.
+        assert!(p.pass.origin_s <= 78.0 * 1.5 - 60.0 && p.from > 0);
+        assert!(p.to < l.total);
+        // Near the start there is nothing to leave out before the part.
+        let p = run.missing(Some((0.0, 1.0)), l, false).unwrap();
+        assert_eq!((p.from, found_by(&p)), (0, vec![0, 1]));
+        // The whole recording.
+        let p = run.missing(None, l, false).unwrap();
+        assert_eq!((p.from, p.to, p.pass.skip.len()), (0, l.total, 0));
+        assert_eq!(found_by(&p).len(), 199);
+    }
+
+    #[test]
+    fn a_whole_pass_after_a_part_runs_only_the_other_windows() {
+        let mut run = BoxRun::new(48_000);
+        let l = length(300.0);
+        for k in 78..=84 {
+            run.add(k, Vec::new());
+        }
+        assert!(run.complete_in(Some((120.0, 126.0)), l));
+        assert!(run.missing(Some((120.0, 126.0)), l, false).is_none());
+        assert!(!run.complete_in(Some((120.0, 130.0)), l) && !run.complete());
+        let p = run.missing(None, l, false).unwrap();
+        let rest: Vec<u32> = (0..=198).filter(|k| !(78..=84).contains(k)).collect();
+        assert_eq!(found_by(&p), rest);
+        for k in rest {
+            run.add(k, Vec::new());
+        }
+        assert!(run.missing(None, l, false).is_none());
+        // Whole once a pass has read the end.
+        assert!(!run.complete());
+        run.samples = Some(samples_of(l));
+        assert!(run.complete());
+    }
+
+    /// A box in the last 0.75 s belongs to the last window, once the end of
+    /// the recording is known.
+    #[test]
+    fn a_part_at_the_end_keeps_the_boxes_there() {
+        let l = length(100.0);
+        let last = last_window(samples_of(l));
+        let mut run = BoxRun::new(48_000);
+        let part = (95.0, 100.0);
+        for k in windows_for(Some(part), last) {
+            let start = f64::from(k) * CLIP_HOP_S;
+            let raw = (k == last).then_some(RawBox {
+                clip_start: start,
+                t0: 99.6,
+                t1: 99.9,
+                f0: 1000.0,
+                f1: 2000.0,
+                conf: 0.9,
+            });
+            run.add(k, raw.into_iter().collect());
+        }
+        assert!(run.within(part).merged(0.15, 0.0).is_empty());
+        run.samples = Some(samples_of(l));
+        assert!(run.complete_in(Some(part), l) && !run.complete());
+        let found = run.within(part).merged(0.15, 0.0);
+        assert_eq!(found.len(), 1);
+        assert_eq!((found[0].t0, found[0].t1), (99.6, 99.9));
     }
 }

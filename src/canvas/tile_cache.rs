@@ -36,6 +36,7 @@ use crate::audio::streaming_source;
 use crate::canvas::display_dc::{self, DcTarget};
 use crate::canvas::spectrogram_renderer::{self, FlowAlgo, PreRendered};
 use crate::canvas::tile_work;
+use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::fft::{
     centre_lead, centre_lead_resampled, display_column_count, display_frames_len,
     display_frames_len_resampled, ColumnFrames, DelayedRead,
@@ -1042,8 +1043,7 @@ pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: us
 /// Asks for the next picture that tile `key` lacks: a quick one first at the
 /// levels of [`has_quick_tiles`], then the full one.
 fn schedule_next_picture(state: AppState, key: TileKey) {
-    let quick =
-        has_quick_tiles(state, key.lod) && !CACHE.with(|c| c.borrow().contains_key(&key));
+    let quick = has_quick_tiles(state, key.lod) && !CACHE.with(|c| c.borrow().contains_key(&key));
     schedule_tile_from_samples(state, key, quick);
 }
 
@@ -1146,7 +1146,8 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
         // by hop / m on the resampled audio and still makes TILE_COLS columns
         // at the same times. (With the full hop it made 1/m of them, drawn as
         // a thin strip at the start of each tile.)
-        let decim_target = state.display.decimate_effective().get_untracked();
+        let xform = PictureXform::of_tiles_now(state);
+        let decim_target = xform.resample;
         let decim_m = if decim_target > 0 && decim_target < audio.sample_rate {
             (audio.sample_rate as f64 / decim_target as f64)
                 .round()
@@ -1158,10 +1159,8 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
         // A pitch shift and HET's comb give other output near the ends of a
         // piece than inside it, so with those in XForm more is read before and
         // after the tile and cut off again.
-        let transform = state
-            .display
-            .transform()
-            .get_untracked()
+        let transform = xform
+            .mode
             .then(|| display_transform_params(state, audio.sample_rate));
         let needs_padding = transform.as_ref().is_some_and(|p| p.needs_audio_after());
 
@@ -1189,8 +1188,7 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
             } else {
                 0
             };
-            let margin =
-                two_size_margin_cols(two_short, two_hop, step, needs_padding, blur_cols);
+            let margin = two_size_margin_cols(two_short, two_hop, step, needs_padding, blur_cols);
             (margin.min(col_start * config_hop / step), margin)
         } else if quick {
             let margin = margin_cols(two_hop);

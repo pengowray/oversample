@@ -8,22 +8,26 @@
 //! the spectrogram, every window, annotations). The species below the minimum
 //! confidence come last in each group, grey and marked "low".
 
-use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_MAX_SECS};
+use super::classifier_section::{
+    combined_status, downloading_text, mb, model_files, AUTO_ANALYSE_MAX_SECS,
+};
+use super::coverage::{self, Coverage};
 use super::in_recording::LOW_ROWS;
 use super::listed::{listed, Listed};
 use super::model_line::model_line;
-use super::parts::{busy_row, in_force_line, section_head, settings_button};
+use super::parts::{action_block, download_progress, longer, no_recording, section_head, Busy};
 use super::rows::{low_before, low_for, no_swatch, species_swatch};
 use super::{count, search_when_open};
 use crate::call_annotations::kind_label;
 use crate::canvas::box_class::{call_class, BoxClass};
 use crate::channel_choice::MeasuredChannels;
 use crate::classifier::{
-    self, boxes, combined, summary, DownloadStatus, Method, MethodFacts, RunStatus,
+    self, boxes, combined, summary, ClassifierRun, DownloadStatus, Method, MethodFacts, RunStatus,
 };
 use crate::components::off_button::OffButton;
 use crate::dsp::call_detect::CallKind;
-use crate::off;
+use crate::off::{self, Off};
+use crate::progress_text::percent;
 use oversample_core::dsp::digital_signals::DigitalKind;
 use oversample_core::dsp::noise_events::NoiseKind;
 use crate::state::store_fields::*;
@@ -114,6 +118,9 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
         mut drawn,
         mut left_out,
     } = boxes::named_boxes(state);
+    let named: Vec<(String, (f64, f64))> = (drawn.iter())
+        .filter_map(|b| Some((b.name.clone()?, (b.t0, b.t1))))
+        .collect();
     drawn.retain(|b| listed.takes(b.t0, b.t1));
     left_out.retain(|b| listed.takes(b.t0, b.t1));
     let mut birds: Vec<Row> = Vec::new();
@@ -236,105 +243,94 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
 
     let read = crate::channel_choice::measured(state, file);
     // Wind and handling noise.
-    if let Some(rate) = state.library.files().with(|fs| {
-        fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
-    }) {
-        let events = classifier::noise_scan::events(read, rate).unwrap_or_default();
-        for kind in [NoiseKind::Wind, NoiseKind::Handling] {
-            let of_kind: Vec<_> = (events.iter())
-                .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
-                .collect();
-            let Some(first) = of_kind.first() else {
-                continue;
-            };
-            let n = of_kind.len();
-            let found = match kind {
-                NoiseKind::Wind => count(n, "stretch", "stretches"),
-                NoiseKind::Handling => count(n, "detection", "detections"),
-            };
-            out.push(Row {
-                group: Group::Noise,
-                title: match kind {
-                    NoiseKind::Wind => "Go to the first stretch".to_string(),
-                    NoiseKind::Handling => "Go to the first detection".to_string(),
-                },
-                name: classifier::noise_scan::kind_name(kind).to_string(),
-                species: false,
-                found,
-                low: 0,
-                n,
-                best: None,
-                below: None,
-                below_names_box: false,
-                colour: None,
-                show: Some(Show::Time(first.start_s, first.end_s)),
-            });
-        }
+    let (noise, digital) = classifier::noise_scan::events(state, read).unwrap_or_default();
+    for kind in [NoiseKind::Wind, NoiseKind::Handling] {
+        let of_kind: Vec<_> = (noise.iter())
+            .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
+            .collect();
+        let Some(first) = of_kind.first() else {
+            continue;
+        };
+        let n = of_kind.len();
+        let found = match kind {
+            NoiseKind::Wind => count(n, "stretch", "stretches"),
+            NoiseKind::Handling => count(n, "detection", "detections"),
+        };
+        out.push(Row {
+            group: Group::Noise,
+            title: match kind {
+                NoiseKind::Wind => "Go to the first stretch".to_string(),
+                NoiseKind::Handling => "Go to the first detection".to_string(),
+            },
+            name: classifier::noise_scan::kind_name(kind).to_string(),
+            species: false,
+            found,
+            low: 0,
+            n,
+            best: None,
+            below: None,
+            below_names_box: false,
+            colour: None,
+            show: Some(Show::Time(first.start_s, first.end_s)),
+        });
     }
 
     // Square waves and modulated carriers from electronics.
-    if let Some(rate) = state.library.files().with(|fs| {
-        fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
-    }) {
-        let events = classifier::noise_scan::digital(read, rate).unwrap_or_default();
-        for kind in [DigitalKind::SquareWave, DigitalKind::Modulated] {
-            let of_kind: Vec<_> = (events.iter())
-                .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
-                .collect();
-            let Some(first) = of_kind.first() else {
-                continue;
-            };
-            let n = of_kind.len();
-            out.push(Row {
-                group: Group::Noise,
-                title: "Go to the first detection".to_string(),
-                name: classifier::noise_scan::digital_kind_name(kind).to_string(),
-                species: false,
-                found: count(n, "detection", "detections"),
-                low: 0,
-                n,
-                best: None,
-                below: None,
-                below_names_box: false,
-                colour: None,
-                show: Some(Show::Time(first.start_s, first.end_s)),
-            });
-        }
+    for kind in [DigitalKind::SquareWave, DigitalKind::Modulated] {
+        let of_kind: Vec<_> = (digital.iter())
+            .filter(|e| e.kind == kind && listed.takes(e.start_s, e.end_s))
+            .collect();
+        let Some(first) = of_kind.first() else {
+            continue;
+        };
+        let n = of_kind.len();
+        out.push(Row {
+            group: Group::Noise,
+            title: "Go to the first detection".to_string(),
+            name: classifier::noise_scan::digital_kind_name(kind).to_string(),
+            species: false,
+            found: count(n, "detection", "detections"),
+            low: 0,
+            n,
+            best: None,
+            below: None,
+            below_names_box: false,
+            colour: None,
+            show: Some(Show::Time(first.start_s, first.end_s)),
+        });
     }
 
     // Stretches on a dual-ADC recorder's low-gain ADC: one row per channel.
-    if let Some(rate) = state.library.files().with(|fs| {
-        fs.iter().find(|f| f.id == file).map(|f| f.audio.sample_rate)
-    }) {
-        let (channels, stretches) =
-            classifier::noise_scan::low_gain(read, rate).unwrap_or_default();
-        for channel in 0..channels {
-            let of_channel: Vec<_> = (stretches.iter())
-                .filter(|s| s.channel == channel && listed.takes(s.start_s, s.end_s))
-                .collect();
-            let Some(first) = of_channel.first() else {
-                continue;
-            };
-            let n = of_channel.len();
-            out.push(Row {
-                group: Group::Noise,
-                title: "Go to the first stretch".to_string(),
-                name: classifier::noise_scan::low_gain_name(channel, channels),
-                species: false,
-                found: count(n, "stretch", "stretches"),
-                low: 0,
-                n,
-                best: None,
-                below: None,
-                below_names_box: false,
-                colour: None,
-                show: Some(Show::Time(first.start_s, first.end_s)),
-            });
-        }
+    let (channels, stretches) =
+        classifier::noise_scan::low_gain(state, read).unwrap_or_default();
+    for channel in 0..channels {
+        let of_channel: Vec<_> = (stretches.iter())
+            .filter(|s| s.channel == channel && listed.takes(s.start_s, s.end_s))
+            .collect();
+        let Some(first) = of_channel.first() else {
+            continue;
+        };
+        let n = of_channel.len();
+        out.push(Row {
+            group: Group::Noise,
+            title: "Go to the first stretch".to_string(),
+            name: classifier::noise_scan::low_gain_name(channel, channels),
+            species: false,
+            found: count(n, "stretch", "stretches"),
+            low: 0,
+            n,
+            best: None,
+            below: None,
+            below_names_box: false,
+            colour: None,
+            show: Some(Show::Time(first.start_s, first.end_s)),
+        });
     }
 
-    // BattyBirdNET's bats, and BirdNET+ V3.0's other animals and sounds
-    // (its birds have the boxes, while they apply).
+    // BattyBirdNET's bats, and BirdNET+ V3.0's other animals and sounds. Its
+    // birds have the boxes, while they apply, but those that no box is named
+    // after. Before an Analyse, no box has a name yet.
+    let boxes_named = boxes::scored_for(state, file);
     for method in combined::methods(state, file) {
         let min = classifier::min_confidence(state, method);
         state.classifier.results().with(|m| {
@@ -342,19 +338,33 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
             let Some(run) = m.get(&key) else {
                 return;
             };
-            let s = summary::summarise_where(run, min, |a, b| listed.takes(a, b));
+            let s = summary::summarise_where(run, min, |cell| listed.cut(cell));
             let order = classifier::kept_order::colour_order(key, run, min);
             let is_bird = boxes::bird_test(&run.labels);
             let by = method.info().name;
+            let birds = match method == Method::BirdNetV3 && boxes_apply {
+                true => birds_in_part(run, min, listed, &named),
+                false => Vec::new(),
+            };
             for (row, sp) in s.species.iter().chain(&s.low).enumerate() {
                 let Some(label) = run.labels.get(sp.class as usize) else {
                     continue;
                 };
                 let bird = method == Method::BirdNetV3 && is_bird(sp.class);
-                if bird && boxes_apply {
-                    continue;
-                }
                 let low = row >= s.species.len();
+                let by_box = bird && boxes_apply;
+                let (mut best, mut best_window) = (sp.best, sp.best_window);
+                if by_box {
+                    // Its windows can have heard it just outside the part only.
+                    let here = birds.iter().find(|b| b.0 == sp.class);
+                    let Some(&(_, b, w)) = here.filter(|_| !low) else {
+                        continue;
+                    };
+                    (best, best_window) = (b, w);
+                    if !takes_bird(&mut out, &label.common, best) {
+                        continue;
+                    }
+                }
                 let group = if label.is_sound {
                     Group::Noise
                 } else if method == Method::Bats {
@@ -367,9 +377,13 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 let colour = (group == Group::Bats && !low)
                     .then(|| order.iter().position(|&c| c == sp.class))
                     .flatten();
-                let found = count(sp.windows, "window", "windows");
+                let no_box = by_box && boxes_named;
+                let found = match no_box {
+                    true => NO_BOX.to_string(),
+                    false => count(sp.windows, "window", "windows"),
+                };
                 let name = classifier::strips::display_name(label);
-                let w = &run.windows[sp.best_window];
+                let w = &run.windows[best_window];
                 // Where it is heard in the window, if that is known.
                 let heard = (w.top.iter().find(|t| t.class == sp.class))
                     .map(|t| summary::heard_times(w, t))
@@ -378,15 +392,25 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     (Some(a), Some(b)) => (a.0, b.1),
                     _ => (w.start_s, w.end_s),
                 };
+                let title = match (no_box, listed.is_whole()) {
+                    (true, true) => {
+                        "No bird box has this name. Go to this bird's highest confidence"
+                    }
+                    (true, false) => {
+                        "No bird box in this part has this name. Go to this bird's highest confidence"
+                    }
+                    (false, _) => "Go to the match with the highest confidence",
+                };
                 out.push(Row {
                     group,
-                    title: "Go to the match with the highest confidence".to_string(),
+                    title: title.to_string(),
                     name,
                     species: !label.is_sound,
                     found,
-                    low: sp.low,
-                    n: sp.windows,
-                    best: Some(sp.best),
+                    // The rows with boxes come first.
+                    low: if no_box { 0 } else { sp.low },
+                    n: if no_box { 0 } else { sp.windows },
+                    best: Some(best),
                     below: low.then_some(min),
                     below_names_box: false,
                     colour,
@@ -414,6 +438,66 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
     }
     out.sort_by(in_order);
     out
+}
+
+/// The class, highest confidence and window with it of each bird that BirdNET+
+/// V3.0 heard in the part `listed`, at or above the minimum `min`. A window is
+/// 3 s long: one that is partly in the part can have heard the bird just before
+/// or after it, and then it is not counted. For a window without that time, a
+/// box in it with the bird's name (`named`, the boxes of the whole recording)
+/// that is outside the part says the same.
+fn birds_in_part(
+    run: &ClassifierRun,
+    min: f32,
+    listed: Listed,
+    named: &[(String, (f64, f64))],
+) -> Vec<(u16, f32, usize)> {
+    let mut out: Vec<(u16, f32, usize)> = Vec::new();
+    for (i, (w, cell)) in run.windows.iter().zip(run.cells()).enumerate() {
+        let is_named = summary::window_kind(run, i, min) == summary::WindowKind::Species;
+        if !is_named || !listed.takes(cell.0, cell.1) {
+            continue;
+        }
+        let top = &w.top[0];
+        let mut times = summary::heard_times(w, top);
+        if times.is_empty() {
+            let name = run.label(top).map(|l| l.common.as_str());
+            times = (named.iter())
+                .filter(|(n, (t0, t1))| {
+                    Some(n.as_str()) == name && *t0 < w.end_s && *t1 > w.start_s
+                })
+                .map(|(_, times)| *times)
+                .collect();
+        }
+        if !times.is_empty() && !times.iter().any(|(t0, t1)| listed.takes(*t0, *t1)) {
+            continue;
+        }
+        match out.iter_mut().find(|b| b.0 == top.class) {
+            Some(b) if top.confidence > b.1 => (b.1, b.2) = (top.confidence, i),
+            Some(_) => {}
+            None => out.push((top.class, top.confidence, i)),
+        }
+    }
+    out
+}
+
+/// Under "Found" for a bird without a box.
+const NO_BOX: &str = "no box";
+
+/// True when the list needs a row for the bird `name`, which BirdNET+ V3.0
+/// names in a window with the confidence `best`, at or above the minimum: none
+/// of `rows` is of boxes with that name. A row of a box with less confidence
+/// ([`low_birds`]) goes out for it.
+fn takes_bird(rows: &mut Vec<Row>, name: &str, best: f32) -> bool {
+    let row = (rows.iter()).position(|r| r.group == Group::Birds && r.name == name);
+    let Some(row) = row else {
+        return true;
+    };
+    let is_less = rows[row].below.is_some() && rows[row].best.is_none_or(|b| b < best);
+    if is_less {
+        rows.remove(row);
+    }
+    is_less
 }
 
 /// By group. In each, the rows with the most first, then the low ones, best
@@ -475,7 +559,7 @@ fn low_birds(drawn: &[boxes::DrawnBox], left_out: &[boxes::DrawnBox]) -> Vec<Row
     for r in &mut out {
         (r.found, r.title) = if r.n == 0 {
             let title = "No box, because BirdNET+ V3.0 names another animal here. Go to this bird's highest confidence";
-            ("no box".to_string(), title.to_string())
+            (NO_BOX.to_string(), title.to_string())
         } else {
             let title = "Go to this bird's highest confidence";
             (count(r.n, "box", "boxes"), title.to_string())
@@ -561,37 +645,35 @@ pub(super) fn run_on(state: AppState, file: u64) -> bool {
     state.classifier.run().with(|r| r.busy_file() == Some(file))
 }
 
-/// The progress line of the run going on ([`run_on`]), and its share done
-/// in percent. `downloading` is the share of Birds and bats' models
-/// downloaded and their total size, while they download. Used in its own
-/// section and, for a run started under another method, in every other
-/// section, which shows its own runs in its own words. Reactive.
-pub(super) fn run_progress(
-    state: AppState,
-    downloading: Option<(f64, u64)>,
-) -> (String, Option<f64>) {
+/// The progress line of the run going on ([`run_on`]). `downloading` is the
+/// share of Birds and bats' models downloaded and their total size, while they
+/// download. Used in its own section and, for a run started under another
+/// method, in every other section, which shows its own runs in its own words.
+/// Reactive.
+pub(super) fn run_progress(state: AppState, downloading: Option<(f64, u64)>) -> Busy {
     let stage = state.classifier.combined_stage().get();
     let run = state.classifier.run().get();
-    let pct = |f: f64| (f * 100.0).floor();
-    match (downloading, &run, stage) {
+    let longest = match (stage, &run) {
+        (Some((file, ..)), _) => longest_progress(state, file),
+        (None, RunStatus::FindingBoxes { .. }) => {
+            format!("Finding sounds with BirdBox: {}", percent(1.0))
+        }
+        (None, RunStatus::Running { method, .. } | RunStatus::LoadingModel { method, .. }) => {
+            format!("Analysing with {}: {}", method.info().name, percent(1.0))
+        }
+        _ => String::new(),
+    };
+    let (text, done) = match (downloading, &run, stage) {
         // Just-Bird on its own, started by opening the tab.
         (None, RunStatus::FindingBoxes { fraction, .. }, _) => match fraction {
             Some(f) => (
-                format!("Finding sounds with BirdBox: {:.0}%", pct(*f)),
-                Some(f * 100.0),
+                format!("Finding sounds with BirdBox: {}", percent(*f)),
+                Some(*f),
             ),
-            // While the model loads: as short as the line with a
-            // percentage, so the row keeps its height.
+            // While the model loads.
             None => ("Finding sounds with BirdBox\u{2026}".to_string(), None),
         },
-        (Some((fr, total)), _, _) => (
-            format!(
-                "Downloading models: {:.0} of {}",
-                fr * total as f64 / 1e6,
-                mb(total)
-            ),
-            Some(fr * 100.0),
-        ),
+        (Some((fr, total)), _, _) => (downloading_text("models", fr, total), Some(fr)),
         (
             None,
             RunStatus::Running {
@@ -604,15 +686,15 @@ pub(super) fn run_progress(
             Some((_, i, n)),
         ) => {
             let what = if *finding_boxes {
-                "finding sounds with BirdBox".to_string()
+                FINDING_BOXES.to_string()
             } else if *naming_boxes {
                 "naming the sounds".to_string()
             } else {
                 method.info().name.to_string()
             };
             (
-                format!("Step {} of {n}, {what}: {:.0}%", i + 1, pct(*fraction)),
-                Some(fraction * 100.0),
+                format!("Step {} of {n}, {what}: {}", i + 1, percent(*fraction)),
+                Some(*fraction),
             )
         }
         (None, RunStatus::LoadingModel { method, .. }, Some((_, i, n))) => (
@@ -625,12 +707,8 @@ pub(super) fn run_progress(
         ),
         // A method's own Analyse, seen from another method's section.
         (None, RunStatus::Running { method, fraction, .. }, None) => (
-            format!(
-                "Analysing with {}: {:.0}%",
-                method.info().name,
-                pct(*fraction)
-            ),
-            Some(fraction * 100.0),
+            format!("Analysing with {}: {}", method.info().name, percent(*fraction)),
+            Some(*fraction),
         ),
         (None, RunStatus::LoadingModel { method, .. }, None) => {
             (format!("Loading {}\u{2026}", method.info().name), None)
@@ -639,42 +717,81 @@ pub(super) fn run_progress(
             (format!("Relabelling for {}\u{2026}", scope.label()), None)
         }
         _ => ("Loading\u{2026}".to_string(), None),
+    };
+    Busy {
+        longest: longer(longest, text.clone()),
+        text,
+        done,
     }
+}
+
+const FINDING_BOXES: &str = "finding sounds with BirdBox";
+
+/// The longest text that an Analyse of file `file` has in [`run_progress`].
+/// Reactive.
+fn longest_progress(state: AppState, file: u64) -> String {
+    let stages = combined::stages(state, file);
+    let n = stages.len();
+    (stages.into_iter())
+        .map(|s| match s.boxes {
+            true => format!("Step {n} of {n}, {FINDING_BOXES}: {}", percent(1.0)),
+            false => format!("Step {n} of {n}, loading {}\u{2026}", s.choice.method().info().name),
+        })
+        .fold(String::new(), longer)
 }
 
 /// [`run_progress`] for another method's section: a run of Birds and bats
 /// (its scan, or the sounds found when the tab opens) says so first, since
 /// the method drop-down shows another method. Reactive.
-pub(super) fn other_run_progress(state: AppState) -> (String, Option<f64>) {
-    let (text, pct) = run_progress(state, None);
+pub(super) fn other_run_progress(state: AppState) -> Busy {
+    let busy = run_progress(state, None);
     let ours = state.classifier.combined_stage().with(|s| s.is_some())
         || state
             .classifier
             .run()
             .with(|r| matches!(r, RunStatus::FindingBoxes { .. }));
     if !ours {
-        return (text, pct);
+        return busy;
     }
-    let mut chars = text.chars();
-    let rest: String = chars
-        .next()
-        .map(|c| c.to_lowercase().chain(chars).collect())
-        .unwrap_or_default();
-    let name = super::method_name(crate::state::DetectionMethod::Combined);
-    (format!("{name}, {rest}"), pct)
+    let named = |text: String| {
+        let mut chars = text.chars();
+        let rest: String = chars
+            .next()
+            .map(|c| c.to_lowercase().chain(chars).collect())
+            .unwrap_or_default();
+        let name = super::method_name(crate::state::DetectionMethod::Combined);
+        format!("{name}, {rest}")
+    };
+    Busy {
+        text: named(busy.text),
+        longest: named(busy.longest),
+        done: busy.done,
+    }
 }
 
-/// The minimum confidence in force, below which a match is low: BirdNET+
-/// V3.0's, and BattyBirdNET's where it runs.
+/// The confidences in force, below which a match is low: BirdNET+ V3.0's, the
+/// one that names a bird box, and BattyBirdNET's, the last two where they
+/// apply.
 fn min_confidences(state: AppState, file: u64) -> String {
     let min = |m| classifier::min_confidence(state, m);
-    let v3 = min(Method::BirdNetV3);
-    if combined::methods(state, file).contains(&Method::Bats) {
-        format!("Min confidence {v3:.2}, bats {:.2}", min(Method::Bats))
-    } else {
-        format!("Min confidence {v3:.2}")
+    let mut out = format!("Min confidence {:.2}", min(Method::BirdNetV3)).replace(' ', NBSP);
+    let mut add = |of: &str, min: f32| {
+        out.push_str(", ");
+        out.push_str(&format!("{of} {min:.2}").replace(' ', NBSP));
+    };
+    for stage in combined::stages(state, file) {
+        if stage.boxes {
+            add("bird box names", boxes::NAME_FROM);
+        }
+        if stage.choice.method() == Method::Bats {
+            add("bats", min(Method::Bats));
+        }
     }
+    out
 }
+
+/// The line can break after a comma only.
+const NBSP: &str = "\u{a0}";
 
 /// What the numbers under "Found" count, with the length of each model's windows.
 fn found_help(state: AppState, file: u64) -> String {
@@ -698,6 +815,41 @@ fn show(state: AppState, s: Show) {
             state.call_detection.selected_window().set(None);
             state.call_detection.picked_box().set(Some((t0, f0)));
         }
+    }
+}
+
+/// How much of what the list is of has been analysed.
+#[derive(Clone, Copy, PartialEq)]
+enum Read {
+    All,
+    /// A part of it.
+    Some,
+    /// None of it, but another part of the recording.
+    Elsewhere,
+    Nothing,
+}
+
+/// Reactive.
+fn read_of(state: AppState, file: u64, listed: Listed) -> Read {
+    let all = match listed {
+        // Also after an Analyse of the whole recording that was stopped.
+        Listed::Part(from, to) => combined::part_done(state, file, (from, to)),
+        _ => false,
+    };
+    if all || combined::analysed(state, file) {
+        return Read::All;
+    }
+    let scans = combined::scans(state, file);
+    let done = (scans.sets().iter()).any(|set| combined::models_done(state, file, *set));
+    let length = classifier::parts::Length::of(state, file);
+    match (listed, length) {
+        (Listed::Part(from, to), Some(length))
+            if !scans.sets().is_empty() && !scans.has_some_of(length.span((from, to))) =>
+        {
+            Read::Elsewhere
+        }
+        _ if !done => Read::Nothing,
+        _ => Read::Some,
     }
 }
 
@@ -759,23 +911,51 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .is_some_and(|f| combined::analysed(state, f))
     });
 
-    let in_bar = listed();
-    let part_chosen = Memo::new(move |_| !in_bar.get().is_whole());
+    let part = listed();
+    // Not for each step of a part that moves: the buttons are made again.
+    let part_chosen = Memo::new(move |_| matches!(part.get(), Listed::Part(..)));
+    // "Analyse this part" has nothing left to do.
+    let part_done = Memo::new(move |_| match (part.get(), current_file.get()) {
+        (Listed::Part(from, to), Some(file)) => combined::part_done(state, file, (from, to)),
+        _ => false,
+    });
+    let whole_done = Memo::new(move |_| {
+        current_file
+            .get()
+            .is_some_and(|f| combined::models_done(state, f, None))
+    });
+    let duration = Memo::new(move |_| {
+        let file = current_file.get()?;
+        let of = |fs: &Vec<crate::state::LoadedFile>| {
+            (fs.iter().find(|f| f.id == file)).map(|f| f.audio.duration_secs)
+        };
+        state.library.files().with(of)
+    });
+    let progress = Memo::new(move |_| {
+        let downloading = match status.get() {
+            DownloadStatus::Downloading { fraction } => {
+                Some((fraction, files.get().iter().map(|f| f.size).sum()))
+            }
+            _ => None,
+        };
+        busy().then(|| run_progress(state, downloading))
+    });
+    let longest = Memo::new(move |_| {
+        (current_file.get())
+            .map(|f| longest_progress(state, f))
+            .unwrap_or_default()
+    });
+    // An Analyse of the whole recording. The button for a part goes when it is
+    // pressed, not when it ends.
+    let runs_whole = Memo::new(move |_| {
+        let stage = state.classifier.combined_stage().get();
+        stage.is_some_and(|s| Some(s.0) == current_file.get())
+            && state.classifier.run_part().get().is_none()
+    });
     let primary = move || {
         let Some(file) = current_file.get() else {
-            // The bar above says that no recording is open.
-            return ().into_any();
+            return no_recording(state).into_any();
         };
-        if busy() {
-            let downloading = match status.get() {
-                DownloadStatus::Downloading { fraction } => {
-                    Some((fraction, files.get().iter().map(|f| f.size).sum()))
-                }
-                _ => None,
-            };
-            let (text, pct) = run_progress(state, downloading);
-            return busy_row(state, text, pct).into_any();
-        }
         let missing: u64 = state.classifier.downloads().with(|m| {
             files
                 .get()
@@ -791,25 +971,46 @@ pub(super) fn CombinedSection() -> impl IntoView {
                     class="sidebar-btn detection-primary-btn"
                     // It analyses the recording after the download.
                     off=Signal::derive(move || off::analyse(state))
-                    on_press=Callback::new(move |_| combined::run(state, file))
+                    on_press=Callback::new(move |_| combined::run(state, file, None))
                 >{format!("Download models ({})", mb(missing))}</OffButton>
                 <div class="detection-status-note">"Runs on this device, not on a server."</div>
             }
             .into_any(),
-            _ => {
+            // Also after a Stop: the download goes on.
+            DownloadStatus::Downloading { fraction } => {
+                let total: u64 = files.get().iter().map(|f| f.size).sum();
+                download_progress(downloading_text("models", fraction, total), fraction).into_any()
+            }
+            DownloadStatus::Downloaded => {
                 let first = !analysed.get();
-                let label = match (first, part_chosen.get()) {
-                    (false, _) => "Analyse again",
-                    // It is not for the part in the bar above.
-                    (true, true) => "Analyse whole file",
-                    (true, false) => "Analyse",
-                };
+                // A recording that is analysed to its end has no part left.
+                let part_left = part_chosen.get() && !whole_done.get() && !runs_whole.get();
                 view! {
-                    <OffButton
-                        class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
-                        off=Signal::derive(move || off::analyse(state))
-                        on_press=Callback::new(move |_| combined::run(state, file))
-                    >{label}</OffButton>
+                    <div class="cd-analyse">
+                        <OffButton
+                            class=if first { "sidebar-btn detection-primary-btn" } else { "psd-btn cd-again-btn" }
+                            off=Signal::derive(move || off::analyse(state))
+                            on_press=Callback::new(move |_| combined::run(state, file, None))
+                        >{match (part_left, first) {
+                            (true, _) => "Analyse whole file",
+                            (false, true) => "Analyse",
+                            (false, false) => "Analyse again",
+                        }}</OffButton>
+                        {part_left.then(|| view! {
+                            <OffButton
+                                class="psd-btn cd-again-btn"
+                                off=Signal::derive(move || {
+                                    off::analyse(state)
+                                        .or_else(|| part_done.get().then_some(Off::PartAnalysed))
+                                })
+                                on_press=Callback::new(move |_| {
+                                    if let Listed::Part(from, to) = part.get_untracked() {
+                                        combined::run(state, file, Some((from, to)));
+                                    }
+                                })
+                            >"Analyse this part"</OffButton>
+                        })}
+                    </div>
                 }
                 .into_any()
             }
@@ -822,11 +1023,12 @@ pub(super) fn CombinedSection() -> impl IntoView {
             return None;
         }
         match state.classifier.run().get() {
+            // Not of a model on its own that Birds and bats does not use.
             RunStatus::Failed {
                 file_id,
                 method,
                 error,
-            } if file_id == file => Some(view! {
+            } if file_id == file && combined::methods(state, file).contains(&method) => Some(view! {
                 <div class="cd-notes">
                     <div class="detection-error">{format!("{}: {error}", method.info().name)}</div>
                 </div>
@@ -840,6 +1042,44 @@ pub(super) fn CombinedSection() -> impl IntoView {
             }),
             _ => None,
         }
+    };
+
+    let read = Memo::new(move |_| {
+        current_file
+            .get()
+            .map_or(Read::Nothing, |f| read_of(state, f, part.get()))
+    });
+    // How much of the recording is being analysed, or has results. After a
+    // Stop, that some of what is listed has none.
+    let coverage_notes = Memo::new(move |_| {
+        let (file, length) = (current_file.get()?, duration.get()?);
+        // Not a model on its own that Birds and bats does not use.
+        let is_own = |f, m| f == file && combined::methods(state, file).contains(&m);
+        let (runs, failed) = state.classifier.run().with(|r| {
+            let failed = matches!(r, RunStatus::Failed { file_id, method, .. } if is_own(*file_id, *method));
+            (r.analysing().is_some_and(|(f, m)| is_own(f, m)), failed)
+        });
+        if runs {
+            let part = state.classifier.run_part().get();
+            return Some(coverage::analysing(part, length).into_iter().collect());
+        }
+        let listed = part.get();
+        let of_part = match listed {
+            Listed::Part(from, to) => Some((from, to)),
+            _ => None,
+        };
+        let facts = coverage::Facts {
+            unread: read.get() == Read::Elsewhere,
+            stopped: !failed && combined::part_way(state, file, of_part),
+            played: false,
+        };
+        let done = combined::times_done(state, file);
+        Some(coverage::results(&done, length, listed, facts))
+    });
+    let covered = move || {
+        let notes = coverage_notes.get().filter(|n| !n.is_empty())?;
+        let notes: Vec<_> = notes.into_iter().map(Coverage::view).collect();
+        Some(view! { <div class="cd-notes">{notes}</div> })
     };
 
     // The models it uses on this file: the call detector from 96 kHz.
@@ -881,7 +1121,6 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .map(|f| found_help(state, f))
             .unwrap_or_default()
     });
-    let part = listed();
     let all_rows = Memo::new(move |_| {
         current_file
             .get()
@@ -893,7 +1132,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
         // Species are named only by an Analyse; before one, the detector's
         // calls are listed without a count of species.
         let species = r.iter().filter(|r| r.species && r.below.is_none()).count();
-        if r.is_empty() || (species == 0 && !analysed.get()) {
+        if r.is_empty() || (species == 0 && read.get() != Read::All) {
             String::new()
         } else {
             let low = r.iter().filter(|r| r.below.is_some()).count();
@@ -928,15 +1167,16 @@ pub(super) fn CombinedSection() -> impl IntoView {
         let rows = all_rows.get();
         if rows.is_empty() {
             // While a model runs, the busy row above says what is coming.
-            if busy() {
+            if busy() || current_file.get().is_none() {
                 return ().into_any();
             }
             return view! {
                 <div class="cd-notes"><div class="detection-status-note">
-                    {move || match (analysed.get(), part.get().is_whole()) {
-                        (true, true) => "No birds, bats or other sounds found in this recording.",
-                        (true, false) => "No birds, bats or other sounds found in this part.",
-                        (false, _) => part.get().analyse_text(),
+                    {move || match (read.get(), part.get().is_whole()) {
+                        (Read::All, true) => "No birds, bats or other sounds found in this recording.",
+                        (Read::All, false) => "No birds, bats or other sounds found in this part.",
+                        (Read::Some, _) => "No birds, bats or other sounds found in the analysed part.",
+                        (Read::Elsewhere | Read::Nothing, _) => part.get().analyse_text(),
                     }}
                 </div></div>
             }
@@ -998,27 +1238,29 @@ pub(super) fn CombinedSection() -> impl IntoView {
             }.into_any());
         }
         view! {
-            <table class="detection-table cd-list">
-                <thead>
-                    <tr>
-                        <th></th>
-                        <th class="detection-col-num" title=move || help.get()>"Found"</th>
-                        <th class="detection-col-num" title="Highest confidence">"Conf."</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {body}
-                    {more.then(|| view! {
+            <div class="cd-found">
+                <table class="detection-table cd-list">
+                    <thead>
                         <tr>
-                            <td class="cd-more" colspan="3">
-                                <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
-                                    {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
-                                </button>
-                            </td>
+                            <th></th>
+                            <th class="detection-col-num" title=move || help.get()>"Found"</th>
+                            <th class="detection-col-num" title="Highest confidence">"Conf."</th>
                         </tr>
-                    })}
-                </tbody>
-            </table>
+                    </thead>
+                    <tbody>
+                        {body}
+                        {more.then(|| view! {
+                            <tr>
+                                <td class="cd-more" colspan="3">
+                                    <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
+                                        {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
+                                    </button>
+                                </td>
+                            </tr>
+                        })}
+                    </tbody>
+                </table>
+            </div>
         }
         .into_any()
     };
@@ -1056,23 +1298,16 @@ pub(super) fn CombinedSection() -> impl IntoView {
 
     view! {
         <div class="cd-classifier">
-            <div class="cd-action-row">
-                <div class="cd-action">{primary}</div>
-                {settings_button(settings_open)}
-            </div>
-            {move || current_file.get().is_some().then(|| view! {
-                <div class="cd-action-row">
-                    <div class="cd-action">{in_force_line(state, settings_open, facts)}</div>
-                </div>
-            })}
+            {action_block(state, settings_open, primary, facts, progress, longest)}
             {error}
+            {covered}
             {settings}
-            <div class="cd-section cd-recording">
-                {move || section_head(part.get().heading(), head_fact, || "Named species, and matches below the minimum confidence (low)".to_string())}
+            <div class="cd-section cd-recording" style:display=move || current_file.get().is_none().then_some("none")>
+                {move || section_head(part.get().heading(), head_fact, || "Named species, and matches whose confidence is too low for a name (low)".to_string())}
                 {list}
                 {move || (!all_rows.get().is_empty()).then(analyse_adds)}
             </div>
-            {super::combined_annotate::annotate_fold(state, current_file, part)}
+            {super::combined_annotate::annotate_fold(state, part)}
             {models}
         </div>
     }
@@ -1129,6 +1364,78 @@ mod tests {
             names,
             ["three", "one", "low 0", "low 1", "low 2", "low 3", "low 4", "bat", "low bat"]
         );
+    }
+
+    /// BirdNET+ V3.0 names a bird in a window from the minimum confidence, 0.25,
+    /// and a box from 0.35.
+    #[test]
+    fn a_bird_that_no_box_is_named_after_is_listed() {
+        let mut rows = vec![
+            row(Group::Birds, "Robin", 2, 0.6, None),
+            row(Group::Birds, "Wren", 1, 0.3, Some(boxes::NAME_FROM)),
+            row(Group::Birds, "Raven", 1, 0.1, Some(boxes::NAME_FROM)),
+        ];
+        // Named by a box, and with more confidence in a window without one.
+        assert!(!takes_bird(&mut rows, "Robin", 0.8));
+        // The box's own window.
+        assert!(!takes_bird(&mut rows, "Wren", 0.3));
+        assert_eq!(rows.len(), 3);
+        assert!(takes_bird(&mut rows, "Dunnock", 0.3));
+        // Heard elsewhere than in the box.
+        assert!(takes_bird(&mut rows, "Raven", 0.7));
+        let left: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(left, ["Robin", "Wren"]);
+    }
+
+    #[test]
+    fn a_bird_heard_just_outside_the_part_is_not_listed_in_it() {
+        let label = |common: &str| classifier::SpeciesLabel {
+            scientific: common.into(),
+            common: common.into(),
+            is_species: true,
+            is_sound: false,
+        };
+        let labels = vec![label("Robin"), label("Wren"), label("Dunnock")];
+        let mut run = ClassifierRun::empty(
+            Method::BirdNetV3,
+            None,
+            &classifier::catalog::BIRDNET_V3,
+            None,
+            48_000,
+            labels.into(),
+            3.0,
+        );
+        // Each window is 3 s. It heard the bird in the thirds of a second
+        // that have a bit in `heard`, or does not know when.
+        let mut add = |start: f64, class: u16, confidence: f32, heard: u16| {
+            let mut top = classifier::Score::new(class, confidence);
+            top.heard = heard;
+            run.insert_reading(&mut Vec::new(), start, start + 3.0, vec![top], &[]);
+        };
+        add(6.0, 0, 0.6, 0b11);
+        add(9.0, 0, 0.4, 0b11);
+        add(12.0, 1, 0.5, 0);
+        add(15.0, 2, 0.5, 0);
+        // A box of the wren, in its window.
+        let named = [("Wren".to_string(), (14.0, 14.5))];
+        let birds = |from: f64, to: f64| {
+            let mut found = birds_in_part(&run, 0.25, Listed::Part(from, to), &named);
+            found.sort_by_key(|b| b.0);
+            found
+        };
+        // Heard from 6 to 6.7 s, and in the window after that.
+        assert_eq!(birds(7.0, 8.0), []);
+        assert_eq!(birds(6.5, 8.0), [(0, 0.6, 0)]);
+        assert_eq!(birds(7.0, 9.5), [(0, 0.4, 1)]);
+        // Only its box says when it calls.
+        assert_eq!(birds(12.0, 13.0), []);
+        assert_eq!(birds(12.0, 14.2), [(1, 0.5, 2)]);
+        // Nothing does.
+        assert_eq!(birds(15.0, 15.5), [(2, 0.5, 3)]);
+        let all = birds_in_part(&run, 0.25, Listed::WholeRecording, &named);
+        assert_eq!(all, [(0, 0.6, 0), (1, 0.5, 2), (2, 0.5, 3)]);
+        // Below the minimum.
+        assert_eq!(birds_in_part(&run, 0.7, Listed::WholeRecording, &named), []);
     }
 
     #[test]
