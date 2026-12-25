@@ -685,19 +685,20 @@ test("a pulse is there from its loudest moment on, grows as it fades, and is as 
 test("on the traces a note is solid from its start, and a quiet hum does not flicker", async ({ page }) => {
   await pictures(page);
   const out = await page.evaluate(() => {
-    const { Picture, hiss } = window as any, h = hiss(1), RATE = 32_000, sin = (hz: number, i: number) => Math.sin((2 * Math.PI * hz * i) / RATE);
-    // A note of 3 kHz from 6.9 s to 7.1 s, over quiet hiss.
-    const note = (i: number) => 0.02 * h(i) + (Math.floor(i / 6400) % 5 === 4 && i >= 6400 ? 0.3 * sin(3000, i) : 0);
+    const { Picture, hiss } = window as any, h = hiss(1), RATE = 32_000, START = 6.8, sin = (cycles: number) => Math.sin(2 * Math.PI * cycles);
+    // A note from 6.8 s that glides up from 2 kHz by 60 kHz a second, as a bird's do, over quiet
+    // hiss. The peak of a glide is wide, so its sides show how solid the line is.
+    const note = (i: number) => { const u = i / RATE - START; return 0.02 * h(i) + (u >= 0 && u < 0.2 ? 0.3 * sin(2000 * u + 30_000 * u * u) : 0); };
     // A hum of 1 kHz all the time, with a loud call of 0.15 s every second.
-    const hum = (i: number) => 0.01 * sin(1000, i) + 0.002 * h(i) + (i % RATE < 4800 ? 0.3 * sin(4000, i) : 0);
-    const strong = (sound: any, t: number, x0: number, x1: number) => { const p = new Picture("traces", sound, t, "flags"); let sum = 0; for (let i = 0; i < p.a.length; i += 4) { const x = (i / 4) % 240; if (x >= x0 && x < x1) sum += Math.max(p.a[i] - 16, 0); } return sum; };
-    const start = 6400 * 34 / RATE;
+    const hum = (i: number) => 0.01 * sin((1000 * i) / RATE) + 0.002 * h(i) + (i % RATE < 4800 ? 0.3 * sin((4000 * i) / RATE) : 0);
+    // How bright the picture is from x0 to x1.
+    const bright = (sound: any, t: number, x0 = 0, x1 = 240) => { const p = new Picture("traces", sound, t, "flags"); let sum = 0; for (let i = 0; i < p.a.length; i += 4) { const x = (i / 4) % 240; if (x >= x0 && x < x1) sum += Math.max(p.a[i] - 16, 0); } return sum; };
     return {
-      young: strong(note, start + 0.025, 155, 172), old: strong(note, start + 0.15, 155, 172),
-      hum: Array.from({ length: 8 }, (_, i) => strong(hum, 6.5 + i / 60, 104, 120)),
+      young: [0.012, 0.016, 0.02].map((d) => bright(note, START + d)), old: bright(note, START + 0.04),
+      hum: Array.from({ length: 8 }, (_, i) => bright(hum, 6.5 + i / 60, 104, 120)),
     };
   });
-  expect(out.young).toBeGreaterThan(0.75 * out.old);
+  expect(Math.min(...out.young)).toBeGreaterThan(out.old);
   expect(Math.min(...out.hum)).toBeGreaterThan(0.85 * Math.max(...out.hum));
 });
 
