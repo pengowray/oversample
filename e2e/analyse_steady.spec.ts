@@ -200,7 +200,8 @@ test("Birds and bats: nothing moves when an analysis starts or ends", async ({ p
   const run = async (press: () => Promise<void>) => {
     await page.waitForTimeout(500);
     await press();
-    await expect(page.locator(".detection-busy-row")).toBeVisible();
+    // With all results there already, it can end in less than 0.1 s.
+    await page.waitForFunction(() => (window as unknown as { __frames: { runs: boolean }[] }).__frames.some((f) => f.runs));
     await ended(page);
     await page.waitForTimeout(500);
     const all = await allFrames(page);
