@@ -692,7 +692,8 @@ test.describe("Recordings in Google Drive: opening", () => {
   test("the download goes on when the dialog is closed", async ({ page }) => {
     const drive = new MockDrive();
     addRecording(drive, NAME, LONG);
-    drive.readDelay = 700;
+    // Long enough to see each part's percentage on a busy computer.
+    drive.readDelay = 2_000;
     await openLibrary(page, drive);
     await button(page, NAME, "Open").click();
     await page.keyboard.press("Escape");

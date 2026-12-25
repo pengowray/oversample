@@ -749,7 +749,7 @@ test.describe("Recordings to Google Drive (Android app)", () => {
     await page.getByRole("button", { name: "Files", exact: true }).click();
     await page.getByRole("button", { name: "Recordings in Drive" }).click();
     const library = page.getByRole("dialog", { name: "Recordings in Google Drive" });
-    await expect(library).toContainText("Waiting to upload");
+    await expect(library).toContainText("1 recording to upload");
     await expect(library).not.toContainText("Loading");
     await expect(library.getByTestId("drive-recording")).toHaveCount(0);
     native.run();
@@ -757,7 +757,7 @@ test.describe("Recordings to Google Drive (Android app)", () => {
     await expect(row).toHaveCount(1);
     await expect(row).toContainText(name);
     await expect(row.getByRole("button", { name: "Show" })).toBeVisible();
-    await expect(library).not.toContainText("Waiting to upload");
+    await expect(library).not.toContainText("recording to upload");
   });
 
   test("a recording that is moved to shared storage at the start is still uploaded", async ({ page }) => {
