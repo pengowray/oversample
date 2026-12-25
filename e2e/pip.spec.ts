@@ -579,6 +579,13 @@ test("the formants box has a path through the vowels where there is speech", asy
   await pointAt(page, 3.2, 4);
   await expect.poll(() => series("path"), { timeout: 30_000 }).toBeGreaterThan(4);
   expect(await series("names")).toBe(5);
+  // The pointer leaves: the same moment stays, also when its speech sounds are
+  // looked for again. The middle of the view is 2 s.
+  const when = await box(page, "formants").locator(".pip-detail").innerText();
+  await page.mouse.move(5, 5);
+  await page.waitForTimeout(1000);
+  await expect(box(page, "formants").locator(".pip-detail")).toHaveText(when);
+  expect(await series("path")).toBeGreaterThan(4);
   // The piano has formants to the measurement, but it has no vowels.
   await pointAt(page, 1.2, 4);
   await expect.poll(() => series("path")).toBe(0);

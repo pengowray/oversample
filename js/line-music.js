@@ -15,11 +15,12 @@
   const placeOf = (midi) => Math.log((440 * 2 ** ((midi - 69) / 12)) / LOW) / Math.log(HIGH / LOW);
   // The notes that sound between t0 and t1.
   const notesIn = (v, t0, t1) => (shows(v, 'played') && v.notes ? v.notes.filter((n) => n.b > t0 && n.a <= t1) : []);
-  // How loud the sound is at a note's frequency at frame k, over the 50 ms around
-  // it. Below the axis it is the loudness of the whole sound.
+  // How loud the sound is at a note's frequency at frame k, over 50 ms. Below the
+  // axis it is the loudness of the whole sound. Only one frame after k: later ones
+  // are not measured for the picture of k's moment.
   function levelOf(S, n, k) {
     const b = Math.round(placeOf(n.midi) * BINS - 0.5); let sum = 0, many = 0;
-    for (let i = k - 2; i <= k + 2; i++) {
+    for (let i = k - 3; i <= k + 1; i++) {
       const j = ((i % FRAMES) + FRAMES) % FRAMES; if (i < 0 || S.done[j] !== i) continue;
       sum += b < 0 ? S.loud(j) : Math.max(S.level(i, clamp(b - 1, 0, BINS - 1)), S.level(i, clamp(b, 0, BINS - 1)), S.level(i, clamp(b + 1, 0, BINS - 1))); many++;
     }

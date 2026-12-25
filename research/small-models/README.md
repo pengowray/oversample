@@ -1,7 +1,9 @@
 # Small models for music and speech
 
 Tests made on 2026-12-25 for the Line drawing box: which small models could give it
-more to draw for music and speech than BirdNET+ V3.0 does. Nothing here is in the app.
+more to draw for music and speech than BirdNET+ V3.0 does. The app now has Basic Pitch
+and the first layer of Whisper (`app/`, run by `birdnet-worker/src/sound_models.rs`) and aubio
+(`src/beats.rs`). It does not have Beat This! or mn04.
 
 | Model | File | Licence | Result |
 |---|---|---|---|
@@ -61,6 +63,12 @@ of each layer was tested on a language that was left out (`speech.txt`):
 - **Real people:** in 8 phone recordings of talking, the vowel readings follow the app's own
   formants, although they were fitted on synthetic speech only: rank correlation 0.86 with
   F1 and 0.64 with F2 (`speech-real.txt`). The plain sound gives 0.79 and 0.51.
+- **Vowels in Hz:** the Formants box draws the vowel readings on its F1 and F2 axes. Fitted
+  on the same 8 recordings (2978 vowel moments, `speech-places.txt`), a closed vowel is at
+  F1 350 Hz and an open one at 825 Hz; a front vowel is at F2 2541 Hz and a back one at
+  1079 Hz. In a recording left out of the fit, the typical distance from the app's own
+  measurement is 9% for F1 and 17% for F2, so F2 is a rough place only: the middle of the
+  recording's own F2 is 21% off.
 - It gives an answer for any sound, also for a frog. It needs the app's speech detector
   (Silero) to turn it off.
 - No recording with known speech sounds and real people was tested.
@@ -137,7 +145,7 @@ which is in git. The venv takes PyTorch from `batchi-noisier2noise/venv`.
 | `make_music.py`, `make_music.py instruments`, `make_speech.py` | make the test sounds (FluidSynth with FluidR3, espeak-ng) |
 | `check.py` | a quick look at each model's answers |
 | `notes.py score > notes.txt`, `notes.py draw` | Basic Pitch and the Chromagram |
-| `speech.py run`, `probe > speech.txt`, `real > speech-real.txt`, `draw` | layers of the speech models |
+| `speech.py run`, `probe > speech.txt`, `real > speech-real.txt`, `places > speech-places.txt`, `draw` | layers of the speech models |
 | `beats.py others`, `beats.py score` (`beats.txt`), `beats.py aubio > beats-aubio.txt` | beats |
 | `node beat_leads.cjs > beat-leads.txt` | aubio in pieces, as the app runs it |
 | `instruments.py run`, `score > instruments.txt` | mn04 and BirdNET |
