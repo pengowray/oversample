@@ -27,6 +27,14 @@ pub fn overlap(a: PartOf, b: PartOf) -> bool {
     }
 }
 
+/// The samples that are in both parts, and `None` when there are none.
+pub fn in_both(a: PartOf, b: PartOf) -> Option<PartOf> {
+    match (a, b) {
+        (Some(a), Some(b)) => overlap(Some(a), Some(b)).then(|| Some((a.0.max(b.0), a.1.min(b.1)))),
+        (a, b) => Some(a.or(b)),
+    }
+}
+
 /// `span` in seconds, at sample rate `rate`.
 pub fn secs((start, end): Span, rate: u32) -> (f64, f64) {
     let rate = f64::from(rate.max(1));
@@ -176,6 +184,15 @@ mod tests {
         assert!(p.has(None, 200 * S));
         assert!(!p.has(None, 201 * S));
         assert_eq!(set_id("birdnet", p.joined(200 * S)[0]), "birdnet");
+    }
+
+    #[test]
+    fn what_two_parts_share() {
+        let (a, b) = (Some((10, 20)), Some((15, 40)));
+        assert_eq!(in_both(a, b), Some(Some((15, 20))));
+        assert_eq!(in_both(a, Some((20, 40))), None);
+        assert_eq!(in_both(a, None), Some(a));
+        assert_eq!(in_both(None, None), Some(None));
     }
 
     #[test]

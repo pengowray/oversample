@@ -396,7 +396,57 @@ test("Birds and bats lists the birds that BirdNET+ V3.0 names and no bird box ha
   await expect(row("Common Blackbird").locator("td").last()).toHaveText("0.40");
   await expect(heading).toContainText("3 species");
   // Which limit is which.
-  await expect(page.locator(".cd-in-force")).toContainText("Min confidence 0.25, bird boxes 0.35");
+  await expect(page.locator(".cd-in-force")).toContainText("Min confidence 0.25, bird box names 0.35");
+});
+
+test("a bird whose box is just outside the part is not listed in it", async ({ page }) => {
+  await openFile(page);
+  await pickMethod(page, "Birds and bats");
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "In view" }).last().click();
+  await expect(page.locator(".part-name")).toHaveText("In view");
+  const end = await page.evaluate(() => (window as unknown as { __oversample_test: () => { partEnd: number } }).__oversample_test().partEnd);
+  expect(end).toBeLessThan(9);
+  // The robin calls from 0.1 to 0.5 s after the part, and the owl in it,
+  // without a box. The windows that have the robin begin in the part.
+  const [t0, t1] = [end + 0.1, end + 0.5];
+  const clip = 1.5 * Math.round((end + 0.3 - 1.5) / 1.5);
+  const seed = (knownWhen: boolean) => {
+    const windows = Array.from({ length: 7 }, (_, i) => {
+      const from = i * 1.5;
+      if (from === 0) return [0, 3, [[1, 0.5]]];
+      if (from >= t1 || from + 3 <= t0) return [from, from + 3, []];
+      // A bit for each third of a second in which it is heard.
+      const steps = Array.from({ length: 9 }, (_, k) => from + k / 3);
+      const heard = steps.reduce((bits, at, k) => (at >= end && at < t1 ? bits | (1 << k) : bits), 0);
+      return [from, from + 3, [[0, 0.6, knownWhen ? heard : 0]]];
+    });
+    return page.evaluate(
+      ([a, b]) => {
+        const h = (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier;
+        return [h.seed(a), h.seedBoxes(b)];
+      },
+      [
+        JSON.stringify({ method: "birdnet-v3", labels: ["Erithacus rubecula_European Robin", "Strix aluco_Tawny Owl"], birds: [true, true], windows }),
+        JSON.stringify({ raw: [[clip, t0, t1, 2000, 4000, 0.7]], samples: 12 * 32000 }),
+      ],
+    );
+  };
+  const row = (name: string) => page.locator(".cd-recording .cd-list tr", { hasText: name });
+  const part = async (name: string) => {
+    await page.locator(".part-button").click();
+    await page.locator(".part-menu .part-opt", { hasText: name }).last().click();
+  };
+  for (const knownWhen of [true, false]) {
+    expect(await seed(knownWhen)).toEqual(["", ""]);
+    await expect(row("Tawny Owl")).toContainText("no box");
+    await expect(row("Tawny Owl")).toHaveAttribute("title", /^No bird box in this part has this name\. /);
+    await expect(row("European Robin")).toHaveCount(0);
+    await part("Whole file");
+    await expect(row("European Robin")).toContainText("1 box");
+    await expect(row("Tawny Owl")).toHaveAttribute("title", /^No bird box has this name\. /);
+    await part("In view");
+  }
 });
 
 test("the confidences of Birds and bats are readable in the sidebar's first width", async ({ page }) => {
@@ -793,7 +843,7 @@ test("Birds and bats leaves out the bat call detector below 96 kHz", async ({ pa
   await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
   await openWav(page, "bursts.wav", burstWav());
   await pickMethod(page, "Birds and bats");
-  await expect(page.locator(".cd-in-force")).toHaveText(/^BirdNET\+ V3\.0 with BirdBox\W*Min\sconfidence\s0\.25,\sbird\sboxes\s0\.35$/);
+  await expect(page.locator(".cd-in-force")).toHaveText(/^BirdNET\+ V3\.0 with BirdBox\W*Min\sconfidence\s0\.25,\sbird\sbox\snames\s0\.35$/);
   // The in-built method on its own still searches a 48 kHz file, and draws the bursts' boxes.
   await pickMethod(page, "In-built bat call detection");
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 15_000 });

@@ -1434,7 +1434,7 @@ test.describe("a Birds and bats set", () => {
     await expect(analysePart).not.toHaveAttribute("aria-disabled", "true");
     await settledCount(page);
     const fold = page.locator('.cd-fold[data-fold="combined-annotate"]');
-    await expect(fold).toContainText("The analysis is not complete, so this set can't be regenerated.");
+    await expect(fold).toContainText("The analysis is not complete, so annotations kept now can't be regenerated.");
     await page.screenshot({ path: path.join(SHOTS, "birds-and-bats-stopped.png") });
     await page.locator(".cd-add-btn").click();
     await expect.poll(() => savedIds(page, "slow.wav").then((s) => s.length)).toBe(1);
@@ -1451,6 +1451,75 @@ test.describe("a Birds and bats set", () => {
     await expect(sidebar).not.toContainText(stopped);
     await expect(fold).not.toContainText("not complete");
     await expect(page.getByRole("button", { name: "Analyse whole file" })).toBeVisible();
+  });
+
+  test("a finished part is not called stopped because another one was, and a part without results says so", async ({ page }) => {
+    test.setTimeout(180_000);
+    const asked = await openCombined(
+      page,
+      slowWav(),
+      { analyse: true, waitMs: 700, tones: [LEFT.tone / 4, RIGHT.tone / 4], classes: V3_CLASSES, boxes: true, passes: true },
+      COMBINED_FILES.slice(0, 2),
+    );
+    await expect.poll(() => status(page).then((s) => s.boxes?.[0]?.samples ?? 0), { timeout: 60_000 }).toBeGreaterThan(0);
+    await expect.poll(() => runIs(page)).not.toMatch(/^Running/);
+    await choosePart(page, "In view");
+    const { partEnd: firstEnd } = await chosenPart(page);
+    const sidebar = page.locator(".right-sidebar");
+    const notes = page.locator(".cd-notes").first();
+    const analysePart = page.getByRole("button", { name: "Analyse this part" });
+    const strip = (await page.locator(".overview-strip").first().boundingBox())!;
+    const goTo = async (share: number) => {
+      await page.mouse.click(strip.x + strip.width * share, strip.y + strip.height / 2);
+      await page.waitForTimeout(500);
+    };
+    const stopped = "The analysis was stopped before it was complete.";
+    const done = async () => {
+      await analysePart.click();
+      await expect(analysePart).toHaveAttribute("title", "This part is already analysed.", { timeout: 60_000 });
+      await expect.poll(() => runIs(page)).not.toMatch(/^Running|^Loading/);
+    };
+    const results = /^Results for [\d.]+ s of the 2 min recording\.$/;
+
+    // The first part is stopped, the last one is not.
+    await analysePart.click();
+    await expect.poll(() => count(asked, "window"), { timeout: 60_000 }).toBeGreaterThan(0);
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(() => runIs(page)).toBe("Idle");
+    await expect(notes).toHaveText(stopped);
+    await goTo(0.97);
+    expect((await chosenPart(page)).partStart).toBeGreaterThan(firstEnd);
+    await expect(sidebar).not.toContainText(stopped);
+    await done();
+    await expect(notes).toHaveText(results);
+    await expect(sidebar).not.toContainText(stopped);
+    const fold = page.locator('.cd-fold[data-fold="combined-annotate"]');
+    await expect(fold).toContainText("The analysis of some parts is not complete, so annotations kept from them now can't be regenerated.");
+    // The recording has one that was.
+    await choosePart(page, "Whole file");
+    await expect(sidebar).toContainText(stopped);
+    await choosePart(page, "In view");
+    await expect(sidebar).not.toContainText(stopped);
+
+    // Between the two, nothing is analysed.
+    await goTo(0.5);
+    await expect(notes).toHaveText("This part is not analysed.");
+    await expect(sidebar).toContainText("Analyse to list the species found in this part.");
+    await expect(analysePart).not.toHaveAttribute("aria-disabled", "true");
+    await goTo(0.03);
+    await expect(notes).toHaveText(stopped);
+
+    // BirdNET+ V3.0 alone has the results of both, and says the same.
+    await pickMethod(page, "BirdNET+ V3.0");
+    await expect(sidebar).toContainText(stopped);
+    await goTo(0.97);
+    await expect(notes).toHaveText(results);
+    await goTo(0.5);
+    await expect(notes).toHaveText("This part is not analysed.");
+    await goTo(0.03);
+    await done();
+    await expect(sidebar).not.toContainText(stopped);
+    await expect(sidebar).not.toContainText("This part is not analysed.");
   });
 
   test("a part analysed to its end is not called stopped when BirdNET+ V3.0 had the whole recording", async ({ page }) => {

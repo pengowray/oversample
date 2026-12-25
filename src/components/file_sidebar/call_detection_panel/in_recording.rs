@@ -91,15 +91,20 @@ pub(super) fn in_recording_section(
     results_info: Memo<Option<RunInfo>>,
     has_results: Memo<bool>,
     part_unread: Memo<bool>,
+    runs: Memo<bool>,
     bat_scope: Memo<classifier::BatScope>,
     step_pick: RwSignal<summary::StepPick>,
     listed: ReadSignal<Listed>,
 ) -> impl IntoView {
     let min_conf = move || classifier::min_confidence(state, method);
     let to_analyse = move || !has_results.get() || part_unread.get();
-    // "2 species, 1 sound, 16 windows", or "No species".
+    // "2 species, 1 sound, 16 windows", or "No species", which is not known
+    // while an Analyse is going.
     let head_fact = move || {
         let s = summary.get().filter(|_| !part_unread.get())?;
+        if s.species.is_empty() && runs.get() {
+            return None;
+        }
         if s.species.is_empty() {
             return Some(if s.low.is_empty() {
                 "No species".to_string()
@@ -409,7 +414,7 @@ pub(super) fn in_recording_section(
         <div class="cd-section cd-recording">
             {move || section_head(listed.get().heading(), move || head_fact(), head_title)}
             {move || results_notes().map(|t| view! { <div class="cd-notes"><div class="detection-status-note">{t}</div></div> })}
-            {move || to_analyse().then(|| view! {
+            {move || (to_analyse() && !runs.get()).then(|| view! {
                 <div class="cd-notes"><div class="detection-status-note">{move || listed.get().analyse_text()}</div></div>
             })}
             // Hidden, not removed, before there are results: a row above the
@@ -446,7 +451,7 @@ pub(super) fn in_recording_section(
                     {component_rows}
                 </tbody>
             </table>
-            {strip_search(state, method, current_file)}
+            {strip_search(state, method, current_file, runs)}
             {top_three(state, method, current_file)}
             {notes}
         </div>

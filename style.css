@@ -555,7 +555,9 @@ details.da-row > summary:focus-visible {
     overflow-wrap: anywhere;
 }
 /* The results make the tab long enough to scroll. The scrollbar has its room
-   from the start, so the File tiles are not arranged again for it. */
+   from the start, so nothing is arranged again for it: the File tiles, and the
+   texts and lists of Call detection. */
+.sidebar-panel.cd-panel,
 .sidebar-panel.data-analysis {
     scrollbar-gutter: stable;
 }
@@ -14516,6 +14518,51 @@ body.hfr-nudge-on .hfr-switch {
     color: #8cf;
     border-color: #4a6a8a;
 }
+/* While a model runs, its progress, Stop and what it is doing are over the
+   action and the settings in force, which are hidden. The block has the height
+   of the higher one all the time, so nothing under it moves. */
+.cd-run {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+.cd-idle,
+.cd-busy {
+    grid-area: 1 / 1;
+}
+.cd-run:not(.running) > .cd-busy,
+.cd-run.running > .cd-idle {
+    visibility: hidden;
+}
+/* The settings button stays in reach. */
+.cd-run.running .cd-gear {
+    visibility: visible;
+    position: relative;
+    z-index: 1;
+}
+/* The action row, with the gear's place left free. */
+.cd-busy-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 30px;
+    padding: 8px 52px 0 16px;
+}
+.cd-busy-bar .detection-progress {
+    flex: 1;
+    height: 4px;
+    margin-top: 0;
+}
+.cd-busy-bar .detection-stop-btn {
+    min-height: 28px;
+    padding: 4px 10px;
+    font-size: 12px;
+}
+.cd-busy-text {
+    padding: 4px 16px;
+    font-size: 12px;
+    line-height: 16px;
+    color: #ccc;
+}
 /* The settings in force: facts with a middle dot between them, each on one
    line, so the line wraps between facts. Pressing it opens the settings. */
 .cd-in-force {
@@ -14533,6 +14580,10 @@ body.hfr-nudge-on .hfr-switch {
     line-height: 16px;
     text-align: left;
     cursor: pointer;
+}
+/* No recording is open. */
+.cd-in-force:empty {
+    display: none;
 }
 .cd-in-force:hover,
 .cd-in-force[aria-expanded="true"] {
@@ -14756,6 +14807,10 @@ body.hfr-nudge-on .hfr-switch {
 .cd-recording .strip-search {
     padding: 4px 16px 2px;
 }
+/* Until the model's names are there. */
+.strip-search.coming {
+    visibility: hidden;
+}
 .cd-live-note {
     padding: 0 16px 2px;
 }
@@ -14849,12 +14904,10 @@ body.hfr-nudge-on .hfr-switch {
    three rows, the most it shows. Otherwise the map under it moves up and
    down with every click, as the number of rows changes and as the rows go
    away while the next reading is on its way. */
-.cd-live-readout {
+/* Also while the model loads and starts, but not while it says why there is no
+   reading (no model yet). */
+.cd-live-readout.coming {
     min-height: 96px;
-}
-/* Not while a line above says why there is no reading (no model yet). */
-.live-emb > .cd-live-note + .cd-live-readout {
-    min-height: 0;
 }
 /* For the same reason each name stays on one line; the whole name is in the
    row's hover text. */

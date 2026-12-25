@@ -70,8 +70,12 @@ impl SetOf<'_> {
 
 /// The sets of `run`, on a recording of `length`: one for each part, or one
 /// for the whole recording when all of it was asked for (also when that was
-/// stopped), when it has windows end to end all over it, and when nothing was
-/// asked for (the live view's readings).
+/// stopped), when it has all windows of its step, and when nothing was asked
+/// for (the live view's readings).
+///
+/// Two parts with a gap of a few seconds between them can have windows end to
+/// end over the whole recording ([`ClassifierRun::whole_file`]) without those
+/// of their shorter step in the gap. They stay two sets, which are finished.
 pub fn sets_of(run: &ClassifierRun, length: Length) -> Vec<SetOf<'_>> {
     let whole = || {
         let step_secs = run.step_secs;
@@ -81,7 +85,7 @@ pub fn sets_of(run: &ClassifierRun, length: Length) -> Vec<SetOf<'_>> {
             run.complete || run.asked.whole() && has_windows(run, length, None, step_secs, false);
         finished(Cow::Borrowed(run), length, None, (step_secs, done))
     };
-    if run.whole_file || run.asked.whole() || run.asked.is_empty() {
+    if run.complete || run.asked.whole() || run.asked.is_empty() {
         return vec![whole()];
     }
     run.asked
@@ -119,6 +123,17 @@ pub fn times_done(run: &ClassifierRun, length: Length) -> Vec<(f64, f64)> {
         }
     }
     out
+}
+
+/// True when some of what Analyse was pressed for has no results in `run`,
+/// those for a recording of `length`: it is going, was stopped or failed. With
+/// `part`, only what is in that part counts. Not for a shorter step that is
+/// only in some of it.
+pub fn part_way(run: &ClassifierRun, length: Length, part: PartOf) -> bool {
+    let step = run.method.window_secs();
+    (run.asked.all(length.total).into_iter())
+        .filter_map(|set| part_of::in_both(set, part))
+        .any(|set| !has_windows(run, length, set, step, false))
 }
 
 /// The set of `part`, whose results are `run`, from its step and whether all
@@ -507,6 +522,30 @@ mod tests {
         assert!(!sets[0].unfinished);
     }
 
+    /// The windows from 9 to 12 s and 12 to 15 s are over the gap from 10 to
+    /// 14 s, so the recording has windows end to end, but not every 1 s.
+    #[test]
+    fn parts_with_a_shorter_step_and_a_short_gap_stay_two_sets() {
+        for method in [Method::BirdNet, Method::BirdNetV3] {
+            let mut run = analysed(method, 20, &[((1.0, 10.0), 1.0), ((14.0, 20.0), 1.0)]);
+            assert!(has_windows(&run, length(20), None, 3.0, false));
+            run.whole_file = true;
+            run.step_secs = 1.0;
+            run.spacing_secs = 3.0;
+            let sets = sets_of(&run, length(20));
+            let found: Vec<_> = (sets.iter())
+                .map(|set| (set.part, set.step_secs, set.unfinished))
+                .collect();
+            let first = (Some((s(1.0), s(10.0))), 1.0, false);
+            let second = (Some((s(14.0), s(20.0))), 1.0, false);
+            assert_eq!(found, [first, second], "{method:?}");
+            assert!(!leaves_out(&run, &sets, length(20), 0.25));
+            // With all windows of the step, it is the whole recording.
+            run.complete = true;
+            assert_eq!(sets_of(&run, length(20)).len(), 1);
+        }
+    }
+
     #[test]
     fn two_halves_are_the_whole_recording() {
         let run = analysed(
@@ -542,6 +581,31 @@ mod tests {
         assert_eq!((sets.len(), sets[0].part), (1, part));
         assert!(sets[0].unfinished);
         assert_eq!(sets[0].run.windows.len(), 4);
+    }
+
+    /// The windows from 9 s to 21 s are there.
+    #[test]
+    fn a_stopped_part_is_part_way_only_where_it_has_no_results() {
+        let (m, l) = (Method::BirdNet, length(60));
+        let mut run = analysed(m, 60, &[((10.0, 40.0), 3.0)]);
+        run.windows.truncate(4);
+        let way = |run: &ClassifierRun, part: Option<(f64, f64)>| {
+            part_way(run, l, part.map(|p| l.span(p)))
+        };
+        assert!(way(&run, None));
+        assert!(way(&run, Some((30.0, 35.0))));
+        // All of it was done before the stop.
+        assert!(!way(&run, Some((12.0, 20.0))));
+        // Not asked for.
+        assert!(!way(&run, Some((45.0, 50.0))));
+        // Another part that is done.
+        run.asked.add(Some(l.span((50.0, 56.0))), l, m);
+        add(&mut run, &scored(m, l, (50.0, 56.0), 3.0, false), false);
+        assert!(!way(&run, Some((50.0, 56.0))));
+        assert!(way(&run, None));
+        // A shorter step in some of it is not a stop.
+        let steps = analysed(m, 60, &[((10.0, 30.0), 3.0), ((15.0, 20.0), 1.0)]);
+        assert!(!way(&steps, None));
     }
 
     /// Whichever came first, every result is in the set.

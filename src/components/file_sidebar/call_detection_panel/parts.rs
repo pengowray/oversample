@@ -1,8 +1,7 @@
 //! Controls shared by every method in the Call detection tab: the settings
-//! button and the line under it that lists the settings in force, the row
-//! with Stop while a model runs, the pin
-//! that shows a row above the spectrogram, the folds, and the section
-//! headings.
+//! button and the line under it that lists the settings in force, the
+//! progress and Stop while a model runs, the pin that shows a row above the
+//! spectrogram, the folds, and the section headings.
 
 use crate::components::icons::Icon;
 use crate::state::AppState;
@@ -28,11 +27,8 @@ pub(super) fn settings_button(open: RwSignal<bool>) -> impl IntoView {
 
 /// The line listing the settings in force: facts separated by middle dots. It
 /// wraps between facts, and in a fact that is longer than a line. A press on it
-/// opens or closes the settings, like the gear. Under it, while the "Call
-/// detection results" overlay is switched off: a note that says so, with the
-/// button that switches it on.
-pub(super) fn in_force_line(
-    state: AppState,
+/// opens or closes the settings, like the gear.
+fn facts_line(
     open: RwSignal<bool>,
     facts: impl Fn() -> Vec<String> + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -50,8 +46,15 @@ pub(super) fn in_force_line(
                     .collect::<Vec<_>>()
             }}
         </button>
-        {move || {
-            (!state.boxes_on()).then(|| view! {
+    }
+}
+
+/// While the "Call detection results" overlay is switched off: a note that
+/// says so, with the button that switches it on.
+fn hidden_note(state: AppState) -> impl IntoView {
+    move || {
+        (!state.boxes_on()).then(|| {
+            view! {
                 <div class="cd-hidden-note">
                     <span>"Results hidden"</span>
                     <button
@@ -61,8 +64,21 @@ pub(super) fn in_force_line(
                         "Show"
                     </button>
                 </div>
-            })
-        }}
+            }
+        })
+    }
+}
+
+/// The settings in force ([`facts_line`]), and under them whether the results
+/// are hidden.
+pub(super) fn in_force_line(
+    state: AppState,
+    open: RwSignal<bool>,
+    facts: impl Fn() -> Vec<String> + Send + Sync + 'static,
+) -> impl IntoView {
+    view! {
+        {facts_line(open, facts)}
+        {hidden_note(state)}
     }
 }
 
@@ -116,6 +132,7 @@ pub(super) fn steady_text(text: String, longest: String) -> impl IntoView {
 }
 
 /// What a run is doing.
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Busy {
     pub(super) text: String,
     /// The longest text the run can have. The row is always high enough for it.
@@ -133,19 +150,92 @@ pub(super) fn longer(a: String, b: String) -> String {
     }
 }
 
-/// The action row while a model runs: what it is doing, Stop, and a
-/// progress bar (empty while there is no share to show).
+/// False for the second click of a double click. Stop is where Analyse is, so
+/// that click would undo what the first one did.
+fn first_click(ev: &web_sys::MouseEvent) -> bool {
+    ev.detail() < 2
+}
+
+fn stop_button(state: AppState) -> impl IntoView {
+    view! {
+        <button
+            class="psd-btn detection-stop-btn"
+            on:click=move |ev| if first_click(&ev) { crate::classifier::cancel(state) }
+        >"Stop"</button>
+    }
+}
+
+/// Empty while there is no share to show.
+fn progress_bar(done: Option<f64>) -> impl IntoView {
+    view! {
+        <div class="detection-progress">
+            {done.map(|share| view! {
+                <div class="detection-progress-fill" style=format!("width:{:.1}%", share * 100.0)></div>
+            })}
+        </div>
+    }
+}
+
+/// A run that another method started, in a method that starts none
+/// ([`action_block`]): what it is doing, Stop, and a progress bar.
 pub(super) fn busy_row(state: AppState, busy: Busy) -> impl IntoView {
     view! {
         <div class="detection-busy-row">
             {steady_text(busy.text, busy.longest)}
-            <button class="psd-btn detection-stop-btn" on:click=move |_| crate::classifier::cancel(state)>"Stop"</button>
+            {stop_button(state)}
         </div>
-        <div class="detection-progress">
-            {busy.done.map(|share| view! {
-                <div class="detection-progress-fill" style=format!("width:{:.1}%", share * 100.0)></div>
-            })}
+        {progress_bar(busy.done)}
+    }
+}
+
+/// The top of a method that runs a model: its action (`action`: Download,
+/// Analyse) with the settings button beside it, and the settings in force.
+/// While `busy` has a run, its progress bar, Stop and what it is doing are over
+/// them. Both always have their room, also for `longest`, the longest text of a
+/// run, so what is under them does not move when a run starts or ends. The
+/// settings button stays in reach.
+pub(super) fn action_block(
+    state: AppState,
+    settings_open: RwSignal<bool>,
+    action: impl Fn() -> AnyView + Send + Sync + 'static,
+    facts: impl Fn() -> Vec<String> + Send + Sync + 'static,
+    busy: Memo<Option<Busy>>,
+    longest: Memo<String>,
+) -> impl IntoView {
+    let runs = Memo::new(move |_| busy.with(Option::is_some));
+    let text = move || busy.with(|b| b.as_ref().map(|b| b.text.clone()));
+    let room = move || {
+        let of_run = busy.with(|b| b.as_ref().map(|b| b.longest.clone()));
+        longer(longest.get(), of_run.unwrap_or_default())
+    };
+    // The same for a double click on Stop.
+    let not_second = move |ev: web_sys::MouseEvent| {
+        if !first_click(&ev) {
+            ev.stop_propagation();
+        }
+    };
+    view! {
+        <div class="cd-run" class:running=move || runs.get()>
+            <div class="cd-idle">
+                <div class="cd-action-row">
+                    <div class="cd-action" on:click:capture=not_second>{action}</div>
+                    {settings_button(settings_open)}
+                </div>
+                {facts_line(settings_open, facts)}
+            </div>
+            <div class="cd-busy">
+                <div class="cd-busy-bar">
+                    {move || runs.get().then(|| view! {
+                        {move || progress_bar(busy.with(|b| b.as_ref().and_then(|b| b.done)))}
+                        {stop_button(state)}
+                    })}
+                </div>
+                <div class="cd-busy-text cd-steady" data-longest=room>
+                    {move || text().map(|t| view! { <span class="detection-busy-row">{t}</span> })}
+                </div>
+            </div>
         </div>
+        {hidden_note(state)}
     }
 }
 

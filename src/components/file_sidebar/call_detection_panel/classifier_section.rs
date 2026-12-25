@@ -31,7 +31,7 @@ use super::in_recording::in_recording_section;
 use super::listed::{keep_note, listed, Listed};
 use super::live_view::LiveView;
 use super::model_line::model_line;
-use super::parts::{busy_row, in_force_line, longer, settings_button, Busy, Fold};
+use super::parts::{action_block, longer, Busy, Fold};
 use super::settings::{place_fact, place_rows, step_row};
 use super::species_map::SpeciesMapDialog;
 use crate::channel_choice::measured_untracked;
@@ -429,18 +429,109 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     });
 
     // ── 1. The action ────────────────────────────────────────────────────
-    // Download, Analyse, or progress; the settings button stays beside it.
+    // "Analysing 3 s windows: 12 of 40", from how many are done.
+    let counted = move |done: Option<usize>| {
+        // Windows end to end: Analyse's own, without the readings at the
+        // play position kept in the results and the windows round the bird
+        // boxes between them.
+        let (windows, window_secs) = results_info
+            .get()
+            .map(|r| (r.end_to_end, r.window_secs))
+            .unwrap_or((0, method.window_secs()));
+        let total = source_rate
+            .get()
+            .map(|(_, dur)| expected_windows(dur, window_secs))
+            .unwrap_or(0)
+            .max(windows);
+        let n = as_wide_as(&thousands(done.unwrap_or(total)), &thousands(total));
+        let total = thousands(total);
+        let len = window_len(window_secs);
+        format!("Analysing {len} windows: {n} of {total}")
+    };
+    const FINDING_BOXES: &str = "Finding bird sound boxes: ";
+    let longest =
+        Memo::new(move |_| longer(counted(None), format!("{FINDING_BOXES}{}", percent(1.0))));
+    let progress = Memo::new(move |_| {
+        let file_id = current_file.get()?;
+        if !busy_here() {
+            // A run another method started on this file (Birds and bats finds
+            // sounds when the tab opens).
+            return super::combined::run_on(state, file_id)
+                .then(|| super::combined::other_run_progress(state));
+        }
+        let (text, done) = match run_status() {
+            RunStatus::LoadingModel { .. } => (
+                bird_boxes::download_text(state)
+                    .unwrap_or_else(|| "Loading the model\u{2026}".to_string()),
+                None,
+            ),
+            RunStatus::Rescoring { scope, .. } => {
+                (format!("Relabelling for {}\u{2026}", scope.label()), None)
+            }
+            // Just-Bird finding the bird boxes, before they are named.
+            RunStatus::Running {
+                fraction,
+                finding_boxes: true,
+                ..
+            } => (
+                format!("{FINDING_BOXES}{}", percent(fraction)),
+                Some(fraction),
+            ),
+            // The passes that score the windows that name the bird boxes.
+            RunStatus::Running {
+                fraction,
+                naming_boxes: true,
+                ..
+            } => (
+                format!("Naming bird sound boxes: {}", percent(fraction)),
+                Some(fraction),
+            ),
+            // A later pass of a run with a shorter step: the step it brings
+            // the whole recording to.
+            RunStatus::Running {
+                fraction,
+                refining: Some(step),
+                ..
+            } => (
+                format!(
+                    "Refining to a {} step: {}",
+                    summary::step_text(step),
+                    percent(fraction)
+                ),
+                Some(fraction),
+            ),
+            RunStatus::Running {
+                fraction,
+                of_part: true,
+                ..
+            } => (
+                format!("Analysing this part: {}", percent(fraction)),
+                Some(fraction),
+            ),
+            RunStatus::Running { fraction, .. } => {
+                let done = results_info.get().map_or(0, |r| r.end_to_end);
+                (counted(Some(done)), Some(fraction))
+            }
+            _ => (String::new(), None),
+        };
+        Some(Busy {
+            longest: longer(longest.get(), text.clone()),
+            text,
+            done,
+        })
+    });
+    // An Analyse of the whole recording by this method. The button for a part
+    // goes when it is pressed, not when it ends.
+    let runs_whole = Memo::new(move |_| {
+        run_status().analysing() == current_file.get().map(|f| (f, method))
+            && state.classifier.run_part().get().is_none()
+    });
+    // Download or Analyse.
     let primary = move || {
         let Some(file_id) = current_file.get() else {
             // The bar above says that no recording is open.
             return ().into_any();
         };
-        // A run another method started on this file (Birds and bats finds
-        // sounds when the tab opens): its progress and Stop, in place of
-        // this method's action, whatever this method's download state.
-        if !busy_here() && super::combined::run_on(state, file_id) {
-            return busy_row(state, super::combined::other_run_progress(state)).into_any();
-        }
         // What a download fetches: the files the run needs that are not on
         // this device (with bird boxes on, BirdBox's model too).
         state.call_detection.bird_boxes().track();
@@ -517,86 +608,6 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             }
         }
 
-        if busy_here() {
-            // Windows end to end: Analyse's own, without the readings at the
-            // play position kept in the results and the windows round the bird
-            // boxes between them.
-            let (windows, window_secs) = results_info
-                .get()
-                .map(|r| (r.end_to_end, r.window_secs))
-                .unwrap_or((0, method.window_secs()));
-            let total = source_rate
-                .get()
-                .map(|(_, dur)| expected_windows(dur, window_secs))
-                .unwrap_or(0)
-                .max(windows);
-            let counted = |n: usize| {
-                let total = thousands(total);
-                let n = as_wide_as(&thousands(n), &total);
-                format!(
-                    "Analysing {} windows: {n} of {total}",
-                    window_len(window_secs)
-                )
-            };
-            let boxes = "Finding bird sound boxes: ";
-            let (text, done) = match run_status() {
-                RunStatus::LoadingModel { .. } => (
-                    bird_boxes::download_text(state)
-                        .unwrap_or_else(|| "Loading the model\u{2026}".to_string()),
-                    None,
-                ),
-                RunStatus::Rescoring { scope, .. } => {
-                    (format!("Relabelling for {}\u{2026}", scope.label()), None)
-                }
-                // Just-Bird finding the bird boxes, before they are named.
-                RunStatus::Running {
-                    fraction,
-                    finding_boxes: true,
-                    ..
-                } => (format!("{boxes}{}", percent(fraction)), Some(fraction)),
-                // The passes that score the windows that name the bird boxes.
-                RunStatus::Running {
-                    fraction,
-                    naming_boxes: true,
-                    ..
-                } => (
-                    format!("Naming bird sound boxes: {}", percent(fraction)),
-                    Some(fraction),
-                ),
-                // A later pass of a run with a shorter step: the step it
-                // brings the whole recording to.
-                RunStatus::Running {
-                    fraction,
-                    refining: Some(step),
-                    ..
-                } => (
-                    format!(
-                        "Refining to a {} step: {}",
-                        summary::step_text(step),
-                        percent(fraction)
-                    ),
-                    Some(fraction),
-                ),
-                RunStatus::Running {
-                    fraction,
-                    of_part: true,
-                    ..
-                } => (
-                    format!("Analysing this part: {}", percent(fraction)),
-                    Some(fraction),
-                ),
-                RunStatus::Running { fraction, .. } => (counted(windows), Some(fraction)),
-                _ => (String::new(), None),
-            };
-            let longest = longer(counted(total), format!("{boxes}{}", percent(1.0)));
-            let busy = Busy {
-                longest: longer(longest, text.clone()),
-                text,
-                done,
-            };
-            return busy_row(state, busy).into_any();
-        }
-
         // The method is named in the drop-down above, so the button says
         // only what it does. After a run it is no longer the main action.
         let first = !analysed.get();
@@ -605,7 +616,9 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             analyse(state, file_id, choice(), step, part)
         };
         // A recording that is analysed to its end has no part left to do.
-        let part_left = part_chosen.get() && !results_info.get().is_some_and(|r| r.whole_file);
+        let part_left = part_chosen.get()
+            && !results_info.get().is_some_and(|r| r.whole_file)
+            && !runs_whole.get();
         view! {
             <div class="cd-analyse">
                 <OffButton
@@ -642,36 +655,80 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         let key = classifier::run_key(state, file, method);
         (state.classifier.results()).with(|m| m.get(&key).map(|r| parts::times_done(r, length)))
     });
-    // How much of the recording is being analysed, or has results, and what
-    // went wrong. A run of Birds and bats adds to these results too.
-    let coverage_note = Memo::new(move |_| {
-        let length = source_rate.get().map_or(0.0, |(_, d)| d);
-        let file = current_file.get()?;
+    // An Analyse is going whose results are this method's, also as a step of
+    // Birds and bats.
+    let runs_for = Memo::new(move |_| {
         let stage = state.classifier.combined_stage().get();
-        let runs = (run_status().analysing())
-            .is_some_and(|(f, m)| f == file && (m == method || stage.is_some()));
-        if runs {
-            return coverage::analysing(state.classifier.run_part().get(), length);
+        (run_status().analysing())
+            .is_some_and(|(f, m)| Some(f) == current_file.get() && (m == method || stage.is_some()))
+    });
+    // Some of what Analyse was pressed for, in the part listed, has no results.
+    let stopped = Memo::new(move |_| {
+        let Some(file) = current_file.get() else {
+            return false;
+        };
+        if matches!(run_status(), RunStatus::Failed { file_id, method: m, .. } if file_id == file && m == method)
+        {
+            return false;
         }
-        let r = results_info.get()?;
-        if r.complete || r.windows == 0 {
-            None
-        } else if r.whole_file {
+        let Some(length) = Length::of(state, file) else {
+            return false;
+        };
+        let of_part = match part.get() {
+            Listed::Part(from, to) => Some(length.span((from, to))),
+            _ => None,
+        };
+        let key = classifier::run_key(state, file, method);
+        (state.classifier.results()).with(|m| {
+            m.get(&key)
+                .is_some_and(|r| parts::part_way(r, length, of_part))
+        })
+    });
+    let has_results = Memo::new(move |_| results_info.get().is_some_and(|r| r.windows > 0));
+    // There are results, and none is of the part listed.
+    let part_unread = Memo::new(move |_| {
+        let (Listed::Part(..), Some(file), true) =
+            (part.get(), current_file.get(), has_results.get())
+        else {
+            return false;
+        };
+        let key = classifier::run_key(state, file, method);
+        !state.classifier.results().with(|m| {
+            m.get(&key).is_some_and(|r| {
+                r.windows
+                    .iter()
+                    .any(|w| part.get().takes(w.start_s, w.end_s))
+            })
+        })
+    });
+    // How much of the recording is being analysed, or has results. After a
+    // Stop, that some of what is listed has none.
+    let coverage_notes = Memo::new(move |_| {
+        let length = source_rate.get().map_or(0.0, |(_, d)| d);
+        if current_file.get().is_none() {
+            return Vec::new();
+        }
+        if runs_for.get() {
+            let part = state.classifier.run_part().get();
+            return coverage::analysing(part, length).into_iter().collect();
+        }
+        let Some(r) = results_info.get().filter(|r| !r.complete && r.windows > 0) else {
+            return Vec::new();
+        };
+        if r.whole_file {
             // Only some of the recording has windows with a shorter step.
-            (r.step_secs < r.spacing_secs)
-                .then(|| summary::step_note(r.spacing_secs, r.step_secs).into())
-        } else if r.analysed == 0 {
-            // Only readings at the play position (`classifier::played`): no
-            // Analyse has run on this file.
-            let secs = times_done.with(|t| classifier::types::cells_secs(t.iter().flatten()));
-            let (some, all) = (summary::time_amount(secs), summary::time_amount(length));
-            (some != all).then(|| format!(
-                "Results for {some} of the {all} recording, from the play position. Analyse for the whole recording."
-            ).into())
-        } else {
-            times_done
-                .with(|t| coverage::results(t.as_deref().unwrap_or_default(), length, part.get()))
+            let note = (r.step_secs < r.spacing_secs)
+                .then(|| summary::step_note(r.spacing_secs, r.step_secs).into());
+            return note.into_iter().collect::<Vec<Coverage>>();
         }
+        let done = times_done.get().unwrap_or_default();
+        let facts = coverage::Facts {
+            unread: part_unread.get(),
+            stopped: stopped.get(),
+            // No Analyse has run on this file (`classifier::played`).
+            played: r.analysed == 0,
+        };
+        coverage::results(&done, length, part.get(), facts)
     });
     let action_notes = move || {
         let file_id = current_file.get()?;
@@ -683,12 +740,12 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             } if f == file_id && m == method => Some(error),
             _ => None,
         };
-        let partial = coverage_note.get();
-        (error.is_some() || partial.is_some()).then(|| {
+        let covered = coverage_notes.get();
+        (error.is_some() || !covered.is_empty()).then(|| {
             view! {
                 <div class="cd-notes">
                     {error.map(|e: ClassifierError| view! { <div class="detection-error">{e.to_string()}</div> })}
-                    {partial.map(Coverage::view)}
+                    {covered.into_iter().map(Coverage::view).collect::<Vec<_>>()}
                 </div>
             }
         })
@@ -697,6 +754,9 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // The settings in force, in one line under the action.
     let facts = move || {
         let mut f = Vec::new();
+        if current_file.get().is_none() {
+            return f;
+        }
         if !summary::step_choices(method).is_empty() {
             f.push(format!(
                 "Step {}",
@@ -715,23 +775,6 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // "Use my location" in the Place row: None idle, Some(None) waiting,
     // Some(Some(msg)) failed.
     let locating: RwSignal<Option<Option<String>>> = RwSignal::new(None);
-    let has_results = Memo::new(move |_| results_info.get().is_some_and(|r| r.windows > 0));
-    // There are results, and none is of the part listed.
-    let part_unread = Memo::new(move |_| {
-        let (Listed::Part(..), Some(file), true) =
-            (part.get(), current_file.get(), has_results.get())
-        else {
-            return false;
-        };
-        let key = classifier::run_key(state, file, method);
-        !state.classifier.results().with(|m| {
-            m.get(&key).is_some_and(|r| {
-                r.windows
-                    .iter()
-                    .any(|w| part.get().takes(w.start_s, w.end_s))
-            })
-        })
-    });
     let settings = move || {
         settings_open.get().then(|| {
             view! {
@@ -798,6 +841,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             results_info,
             has_results,
             part_unread,
+            runs_for,
             bat_scope,
             step_pick,
             part,
@@ -836,7 +880,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                         window_table(state, method, current_file, part).into_any()
                     } else {
                         let text = match part_unread.get() {
-                            true => "This part is not analysed.",
+                            true => coverage::NOT_ANALYSED,
                             false => "No matches in this part.",
                         };
                         view! { <div class="detection-status-note">{text}</div> }.into_any()
@@ -866,11 +910,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
 
     view! {
         <div class="cd-classifier">
-            <div class="cd-action-row">
-                <div class="cd-action">{primary}</div>
-                {settings_button(settings_open)}
-            </div>
-            {move || current_file.get().is_some().then(|| in_force_line(state, settings_open, facts))}
+            {action_block(state, settings_open, primary, facts, progress, longest)}
             {action_notes}
             {settings}
             {live}

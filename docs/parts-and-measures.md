@@ -273,6 +273,9 @@ the region, and would take the part for a set of the whole recording.
   (`parts::finished`). When some windows of the step have not been scored, the
   set has all there are, its record has `unfinished`, and the panel says beside
   Keep, and the Annotations tab later, what Regenerate can do with the set.
+  Two parts with a gap of a few seconds can have windows end to end over the
+  whole recording, but not those of their shorter step in the gap. They stay two
+  sets.
 - BirdNET+ V3.0 with bird boxes scores a window every 1.5 s to name them. With
   its whole window, 3 s, as the step, the set's step is then 1.5 s.
 - A part that is kept later can touch the part of a set that is there already.
@@ -346,16 +349,26 @@ part: with the mic on, and in a timeline (`Needs::works_without`).
 - A whole Analyse with a longer step than a part had removes the part's
   windows between those of the longer step, so that the whole recording has
   one step.
-- When "Analyse this part" was stopped, the panel says so, and the button is
-  there again.
+- When "Analyse this part" was stopped, the panel says so while some of what is
+  listed was asked for and has no results (`part_way` in `combined.rs` and
+  `parts.rs`), and the button is there again. Another part that is finished does
+  not get that line.
 - One line under the settings says how much of the recording a part's run reads
   (`ClassifierState::run_part`), and after it how much has results:
   "Results for 6.3 s of the 20 s recording.", or "Results for 6.3 s of this
   13 s part." when that is only some of the part (`call_detection_panel/coverage.rs`).
   The length is that of the parts, not of the windows, which reach out of them.
-- Nothing under the progress row moves during a run. A text that changes there
-  keeps the width of its longest value (`progress_text.rs`, `steady_text`), and
-  the bar's share is of all passes of the run or of the step.
+  For a part that has no results the line is "This part is not analysed."
+- A bird that BirdNET+ V3.0 names in a window over the edge of the part is
+  listed by "Birds and bats" only when the window heard it in the part
+  (`Score::heard`), or, when that is not known, when no box with its name says
+  that it was outside (`birds_in_part` in `call_detection_panel/combined.rs`).
+- Nothing under the progress moves when a run starts or ends, or during it. The
+  progress is over the buttons and the settings line, and both always have their
+  room (`parts::action_block`). A text that changes there keeps the width of its
+  longest value (`progress_text.rs`, `steady_text`), and the bar's share is of
+  all passes of the run or of the step. Only a press changes how many buttons
+  and lines there are. The scrollbar has its room from the start.
 - What the detector found in a part stays in the store while another recording
   is open, or other settings are used, as long as there is room for it.
 

@@ -58,11 +58,13 @@ fn component_matches(query: &str, n: usize) -> Vec<usize> {
 /// every class of the current file's run for this method, so a species the
 /// run never scored highly can be added. Matches are listed in the panel
 /// under the field rather than in a popup, which the narrow sidebar would
-/// clip.
+/// clip. It comes with the names of the model's classes. From the start of an
+/// Analyse (`runs`) it has its room, so it moves nothing when they come.
 pub(super) fn strip_search(
     state: AppState,
     method: Method,
     current_file: Memo<Option<u64>>,
+    runs: Memo<bool>,
 ) -> impl IntoView {
     let query = RwSignal::new(String::new());
     let focused = RwSignal::new(false);
@@ -230,50 +232,50 @@ pub(super) fn strip_search(
     } else {
         "Add a species"
     };
+    let known = Memo::new(move |_| labels.with(|l| l.as_ref().is_some_and(|l| !l.0.is_empty())));
+    let has_room = Memo::new(move |_| known.get() || runs.get());
     move || {
-        labels
-            .with(|l| l.as_ref().is_some_and(|l| !l.0.is_empty()))
-            .then(|| {
-                let list_id = list_id.clone();
-                let list_view = list_view.clone();
-                view! {
-                    <div class="strip-search">
-                        <input
-                            type="text"
-                            class="strip-search-input"
-                            // Off with the pins: the rows it adds are hidden.
-                            class:disabled=move || crate::off::pin(state).is_some()
-                            aria-disabled=move || crate::off::aria(crate::off::pin(state))
-                            prop:readOnly=move || crate::off::pin(state).is_some()
-                            title=move || crate::off::title(state, "", crate::off::pin(state))
-                            on:click=move |ev: web_sys::MouseEvent| {
-                                crate::off::refused(state, &ev, || crate::off::pin(state));
-                            }
-                            placeholder=placeholder
-                            aria-label="Add a row above the spectrogram"
-                            role="combobox"
-                            aria-autocomplete="list"
-                            aria-controls=list_id
-                            aria-expanded=move || open().to_string()
-                            aria-activedescendant=move || {
-                                (open() && matches.with(|v| !v.is_empty()))
-                                    .then(|| option_id(highlight.get()))
-                            }
-                            autocomplete="off"
-                            spellcheck="false"
-                            prop:value=move || query.get()
-                            on:input=move |ev| {
-                                query.set(event_target_value(&ev));
-                                highlight.set(0);
-                            }
-                            on:focus=move |_| focused.set(true)
-                            on:blur=move |_| focused.set(false)
-                            on:keydown=on_keydown
-                        />
-                        {list_view}
-                    </div>
-                }
-            })
+        has_room.get().then(|| {
+            let list_id = list_id.clone();
+            let list_view = list_view.clone();
+            view! {
+                <div class="strip-search" class:coming=move || !known.get()>
+                    <input
+                        type="text"
+                        class="strip-search-input"
+                        // Off with the pins: the rows it adds are hidden.
+                        class:disabled=move || crate::off::pin(state).is_some()
+                        aria-disabled=move || crate::off::aria(crate::off::pin(state))
+                        prop:readOnly=move || crate::off::pin(state).is_some()
+                        title=move || crate::off::title(state, "", crate::off::pin(state))
+                        on:click=move |ev: web_sys::MouseEvent| {
+                            crate::off::refused(state, &ev, || crate::off::pin(state));
+                        }
+                        placeholder=placeholder
+                        aria-label="Add a row above the spectrogram"
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-controls=list_id
+                        aria-expanded=move || open().to_string()
+                        aria-activedescendant=move || {
+                            (open() && matches.with(|v| !v.is_empty()))
+                                .then(|| option_id(highlight.get()))
+                        }
+                        autocomplete="off"
+                        spellcheck="false"
+                        prop:value=move || query.get()
+                        on:input=move |ev| {
+                            query.set(event_target_value(&ev));
+                            highlight.set(0);
+                        }
+                        on:focus=move |_| focused.set(true)
+                        on:blur=move |_| focused.set(false)
+                        on:keydown=on_keydown
+                    />
+                    {list_view}
+                </div>
+            }
+        })
     }
 }
 

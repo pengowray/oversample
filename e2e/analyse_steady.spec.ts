@@ -7,11 +7,14 @@ import { openIn } from "./streamed_util";
 
 /**
  * The Call detection tab while an analysis runs: nothing under the progress
- * row moves, the bar fills once, and one line says what is being analysed and
- * then what has results.
+ * row moves, also when the analysis starts or ends, the bar fills once, and
+ * one line says what is being analysed and then what has results.
+ *
+ * With scrollbars that take room, as on a desktop. The browser has those only
+ * when it is started without `--hide-scrollbars`.
  */
 
-test.use({ viewport: { width: 1280, height: 800 } });
+test.use({ viewport: { width: 1280, height: 800 }, launchOptions: { ignoreDefaultArgs: ["--hide-scrollbars"] } });
 
 const SECS = 21;
 let dir = "";
@@ -51,31 +54,50 @@ async function open(page: Page, method: string, waitMs: number) {
   await openIn(page, file(), null);
 }
 
-type Frame = { settings: number; list: number; bar: number; text: string; note: string };
+type Frame = {
+  runs: boolean;
+  settings: number;
+  list: number;
+  /** The width of the texts and lists. */
+  width: number;
+  scrolls: boolean;
+  bar: number;
+  text: string;
+  note: string;
+  empty: string;
+};
 
-/** Records each drawn frame that has the progress row. */
+/** Records each drawn frame of the tab. */
 const watch = (page: Page) =>
   page.evaluate(() => {
     const w = window as unknown as { __frames: Frame[] };
     w.__frames = [];
-    const top = (s: string) => Math.round(document.querySelector(s)?.getBoundingClientRect().top ?? -1);
     const step = () => {
-      const row = document.querySelector(".detection-busy-row");
-      if (row) {
+      const panel = document.querySelector(".cd-panel");
+      const list = document.querySelector(".cd-recording .cd-head");
+      if (panel && list) {
+        const row = document.querySelector(".detection-busy-row");
+        const top = (e: Element | null) => Math.round((e?.getBoundingClientRect().top ?? -1) + panel.scrollTop);
         w.__frames.push({
-          settings: top(".cd-in-force"),
-          list: top(".cd-recording .cd-head"),
+          runs: !!row,
+          settings: top(document.querySelector(".cd-in-force")),
+          list: top(list),
+          width: Math.round(list.getBoundingClientRect().width),
+          scrolls: panel.scrollHeight > panel.clientHeight,
           bar: parseFloat(document.querySelector<HTMLElement>(".detection-progress-fill")?.style.width ?? "0"),
-          text: row.querySelector("span")!.textContent!,
+          text: row?.textContent ?? "",
           note: document.querySelector(".cd-notes")?.textContent ?? "",
+          empty: document.querySelector(".cd-recording")!.textContent!.match(/Analyse to list|No species/)?.[0] ?? "",
         });
       }
       requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
   });
-const frames = (page: Page): Promise<Frame[]> =>
+const allFrames = (page: Page): Promise<Frame[]> =>
   page.evaluate(() => (window as unknown as { __frames: Frame[] }).__frames.splice(0));
+/** Those with the progress row. */
+const frames = async (page: Page) => (await allFrames(page)).filter((f) => f.runs);
 
 const runIs = async (page: Page) => (await status(page)).run;
 const ended = (page: Page) => expect.poll(() => runIs(page), { timeout: 60_000, intervals: [100] }).toMatch(/^(Done|Idle)/);
@@ -142,14 +164,80 @@ test("BirdNET+ V3.0 with bird boxes: the bar fills once, and nothing moves", asy
   // It analyses the recording by itself.
   await open(page, "BirdNET+ V3.0", 350);
   await expect.poll(() => runIs(page), { timeout: 60_000 }).toMatch(/^Done .*BirdNetV3$/);
-  const all = await frames(page);
+  await page.waitForTimeout(500);
+  const recorded = await allFrames(page);
   // From where the panel has its place: before that, the file opens.
-  const during = all.slice(all.findIndex((f) => f.bar > 0));
+  const fromStart = recorded.slice(recorded.findIndex((f) => f.bar > 0));
+  const during = fromStart.filter((f) => f.runs);
   const texts = unique(during.map((f) => f.text.replace(/[\d,]+(%| of)/, "N$1")));
   expect(texts.length).toBeGreaterThan(1);
   expect(texts.join("\n")).toContain("Finding bird sound boxes");
   expect(texts.join("\n")).toContain("Naming bird sound boxes");
   const bars = during.map((f) => f.bar);
   expect(bars).toEqual([...bars].sort((a, b) => a - b));
-  expect(unique(during.map((f) => f.settings))).toHaveLength(1);
+  // Also when the reading at the play position comes, and at the end.
+  expect(fromStart.at(-1)!.runs).toBe(false);
+  expect(unique(fromStart.map((f) => `${f.settings} ${f.list} ${f.width}`))).toHaveLength(1);
+  // While it runs, it is not known that there is nothing.
+  expect(unique(during.map((f) => f.empty))).toEqual([""]);
+});
+
+test("Birds and bats: nothing moves when an analysis starts or ends", async ({ page }) => {
+  test.setTimeout(120_000);
+  await open(page, "Birds and bats", 200);
+  await expect.poll(() => status(page).then((s) => s.boxes?.[0]?.samples ?? 0), { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect.poll(() => runIs(page)).toBe("Idle");
+  await page.waitForTimeout(500);
+  await allFrames(page);
+  /** What `press` starts, with half a second before and after it. */
+  const run = async (press: () => Promise<void>) => {
+    await page.waitForTimeout(500);
+    await press();
+    await expect(page.locator(".detection-busy-row")).toBeVisible();
+    await ended(page);
+    await page.waitForTimeout(500);
+    const all = await allFrames(page);
+    const first = all.findIndex((f) => f.runs);
+    expect(first).toBeGreaterThan(5);
+    expect(all.at(-1)!.runs).toBe(false);
+    return { all, fromPress: all.slice(first) };
+  };
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const places = (f: Frame[]) => unique(f.map((f) => `${f.settings} ${f.list} ${f.width}`));
+
+  // The whole recording: with a single button, also from before it.
+  const whole = await run(() => button("Analyse").click());
+  expect(places(whole.all)).toHaveLength(1);
+  expect(whole.all.some((f) => f.scrolls) && whole.all.some((f) => !f.scrolls)).toBe(true);
+
+  // Again, and stopped. A double click on Stop does not start the next one.
+  await button("Analyse again").click();
+  await expect(page.locator(".detection-busy-row")).toBeVisible();
+  await page.waitForTimeout(300);
+  await button("Stop").dblclick();
+  await page.waitForTimeout(500);
+  expect(await runIs(page)).not.toMatch(/^(Running|Loading)/);
+  expect(places(await allFrames(page))).toEqual(places(whole.all));
+});
+
+test("Birds and bats: with a part chosen, nothing moves when an analysis ends", async ({ page }) => {
+  test.setTimeout(120_000);
+  await open(page, "Birds and bats", 200);
+  await expect.poll(() => status(page).then((s) => s.boxes?.[0]?.samples ?? 0), { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect.poll(() => runIs(page)).toBe("Idle");
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "In view" }).last().click();
+  await page.waitForTimeout(500);
+  await allFrames(page);
+  // A press can take a line or a button away. The end can't.
+  for (const name of ["Analyse this part", "Analyse whole file"]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.locator(".detection-busy-row")).toBeVisible();
+    await ended(page);
+    await page.waitForTimeout(500);
+    const all = await allFrames(page);
+    const fromPress = all.slice(all.findIndex((f) => f.runs));
+    expect(fromPress.at(-1)!.runs, name).toBe(false);
+    expect(unique(fromPress.map((f) => `${f.settings} ${f.list} ${f.width}`)), name).toHaveLength(1);
+  }
 });

@@ -215,13 +215,17 @@ pub fn times_done(state: AppState, file_id: u64) -> Vec<(f64, f64)> {
 
 /// True when the models have not scored all that Analyse was pressed for this
 /// session with the channels now chosen of file `file_id`: the run is going,
-/// was stopped or failed. Reactive.
-pub fn part_way(state: AppState, file_id: u64) -> bool {
+/// was stopped or failed. With `part` (from and to, in seconds), only what is
+/// in that part counts. Reactive.
+pub fn part_way(state: AppState, file_id: u64, part: Option<(f64, f64)>) -> bool {
     let Some(length) = Length::of(state, file_id) else {
         return false;
     };
+    let part = part.map(|p| length.span(p));
     let asked = with_asked(state, measured(state, file_id), |a| a.all(length.total));
-    asked.iter().any(|set| !models_done(state, file_id, *set))
+    (asked.into_iter())
+        .filter_map(|set| part_of::in_both(set, part))
+        .any(|set| !models_done(state, file_id, set))
 }
 
 /// True when all of the part from `from` to `to` (seconds) of file `file_id`
