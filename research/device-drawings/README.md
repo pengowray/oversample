@@ -7,9 +7,12 @@ Dragging a drawing, or the left and right arrow keys, turns it. The Original
 view of the Info tab has no drawings.
 
 A microphone that is part of the recorder ("built-in", "MEMS", "Advanced
-electret") has no small drawing. Its name opens the dialog, which has a ring
-around the microphone on the recorder and, when the text says what kind it is,
-a drawing of that kind.
+electret") has no small drawing. The dialog has a ring around the microphone on
+the recorder and, when the text or the recorder's maker says what it is, a drawing
+of it. `BUILT_IN_MICS` in `device_drawings.rs` lists the recorders whose maker says.
+A file that names no microphone gets the ring and the drawing too, except when the
+recorder is a field recorder, because any microphone may be plugged into one. A file
+that names another microphone gets neither.
 
 | File | What it does |
 |---|---|
@@ -98,6 +101,11 @@ drawings to trust least:
   recorder on the Sony TCM-5000EV and the reel-to-reel on the Racal Store 4.
   "Raspberry Pi" covers WURB recorders, which often have a Pettersson
   microphone plugged in.
+- **Knowles SPU0410LR5H and FG** (the microphones inside the AudioMoth 1.2.0 and
+  some bat detectors) were measured in dealers' photos on 25 December 2026, and
+  their sizes are from DigiKey. The
+  solder pads under the FG are simplified: they have a hooked shape. Other MEMS and
+  electret microphones have one typical drawing each.
 - **Miniature microphones** (Clippy, Primo EM272, lavaliers) have six drawings:
   one or two microphones, with a 3.5 mm, XLR or mini-XLR plug. A text that does
   not say gets one microphone with a 3.5 mm plug. The plugs are to scale.
