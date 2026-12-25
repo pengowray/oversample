@@ -109,6 +109,20 @@ pub fn DriveRecordings() -> impl IntoView {
     });
     on_cleanup(move || drive_library::dialog_closed(state));
     let shown = Memo::new(move |_| shown(state));
+    let account = move || {
+        let email = state.drive.email().get()?;
+        let count = state.drive.recordings().with(|r| r.as_ref().map(Vec::len));
+        let count = count.filter(|n| *n > 0).map(|n| {
+            let noun = if n == 1 { "recording" } else { "recordings" };
+            format!(" \u{00b7} {n} {noun}")
+        });
+        Some(view! {
+            <div class="drive-recordings-account">
+                <span class="drive-recordings-email">{email}</span>
+                {count}
+            </div>
+        })
+    };
     let content = move || match shown.get() {
         Shown::SignIn => sign_in_block(state, SIGN_IN).into_any(),
         Shown::NotAvailable => {
@@ -136,6 +150,7 @@ pub fn DriveRecordings() -> impl IntoView {
             class="drive-recordings-dialog"
         >
             <div class="modal-body drive-recordings" data-testid="drive-recordings">
+                {account}
                 <RecordingUploadList />
                 {content}
             </div>
@@ -176,7 +191,7 @@ fn list(state: AppState) -> impl IntoView {
                 <button
                     class="xc-btn drive-recordings-more"
                     on:click=move |_| limit.update(|n| *n += ROWS)
-                >"Show more"</button>
+                >{move || format!("Show {} more", ROWS.min(count.get() - limit.get()))}</button>
             })}
         </Show>
     }

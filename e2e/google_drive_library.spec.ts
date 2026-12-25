@@ -216,14 +216,16 @@ test.describe("Recordings in Google Drive: the list", () => {
     for (let i = 0; i < 150; i++) addRecording(drive, `batcap_20261101_${1000 + Math.floor(i / 60)}${String(i % 60).padStart(2, "0")}.wav`);
     await openLibrary(page, drive);
     await expect(rows(page)).toHaveCount(100);
-    await dialog(page).getByRole("button", { name: "Show more" }).click();
+    await expect(dialog(page)).toContainText(`${EMAIL} · 150 recordings`);
+    await dialog(page).getByRole("button", { name: "Show 50 more" }).click();
     await expect(rows(page)).toHaveCount(150);
-    await expect(dialog(page).getByRole("button", { name: "Show more" })).toHaveCount(0);
+    await expect(dialog(page).getByRole("button", { name: /Show \d+ more/ })).toHaveCount(0);
     expect((await names(page)).slice(0, 2)).toEqual(["batcap_20261101_100229.wav", "batcap_20261101_100228.wav"]);
   });
 
   test("no recordings", async ({ page }) => {
     await openLibrary(page, new MockDrive());
+    await expect(dialog(page)).toContainText(EMAIL);
     await expect(dialog(page)).toContainText("No recordings saved by Oversample in this Google account.");
     await expect(dialog(page)).toContainText("Oversample can't see other files in your Drive.");
     await page.keyboard.press("Escape");
@@ -531,7 +533,8 @@ test.describe("Recordings in Google Drive: opening", () => {
     await openLibrary(page, drive);
     await button(page, NAME, "Open").click();
     await expect(row(page, NAME)).toContainText("Couldn't open it: can't reach Google Drive", { timeout: 45_000 });
-    await expect(page.getByText(`Couldn't open ${NAME}: can't reach Google Drive`)).toBeVisible();
+    // The row says it, so there is no message behind the dialog.
+    await expect(page.getByText(`Couldn't open ${NAME}`)).toHaveCount(0);
     expect(drive.reads).toHaveLength(5);
     await expect(loading(page)).toHaveCount(0);
     await expect(files(page)).toHaveCount(0);
@@ -805,7 +808,7 @@ test.describe("Recordings in Google Drive: a download that ends while the user d
   const isInList = async (page: Page, count: number) => {
     await expect(files(page)).toHaveCount(count, { timeout: 30_000 });
     await expect(loading(page)).toHaveCount(0);
-    await expect(page.getByText(`Opened ${NAME}`)).toBeVisible();
+    await expect(page.getByText(`${NAME} is in the file list`)).toBeVisible();
   };
 
   test("a label that is being typed stays", async ({ page }) => {

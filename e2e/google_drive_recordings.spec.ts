@@ -154,7 +154,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(unsaved(page)).toHaveCount(0);
     await expect(heading(page)).not.toContainText("Google Drive");
     await expect(infoRow(page)).toContainText("Saved");
-    await expect(infoRow(page).getByRole("link")).toHaveAttribute("href", /drive\.google\.com/);
+    await expect(infoRow(page).getByRole("link", { name: "View in Drive" })).toHaveAttribute("href", /drive\.google\.com/);
     expect(await page.evaluate((k) => localStorage.getItem(k), CHOICE)).toContain(ACCOUNT_ID);
 
     // The switch in Settings is the same one.
@@ -732,7 +732,7 @@ test.describe("Recordings to Google Drive (Android app)", () => {
     native.unreachable = false;
     native.run();
     await expect(infoRow(page)).toContainText("Saved");
-    await expect(infoRow(page).getByRole("link")).toHaveAttribute("href", /drive\.google\.com/);
+    await expect(infoRow(page).getByRole("link", { name: "View in Drive" })).toHaveAttribute("href", /drive\.google\.com/);
   });
 
   test("a recording that the app uploads while the list is open is added to the list", async ({ page }) => {

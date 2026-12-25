@@ -271,7 +271,9 @@ async fn run(state: AppState, gen: u64, recording: Recording, signal: AbortSigna
             }
             DOWNLOADS.with(|d| d.borrow_mut().remove(&recording.id));
             log::warn!("{} can't be downloaded: {e:?}", recording.name);
-            failed(state, &recording, load_id, failure_text(e, gone).into());
+            let has_row = !gone && e != DriveError::SignedOut;
+            let why = failure_text(e, gone).into();
+            failed(state, &recording, load_id, why, has_row);
             if gone {
                 forget(state, &recording.id);
             }
@@ -326,7 +328,8 @@ async fn run(state: AppState, gen: u64, recording: Recording, signal: AbortSigna
                     state.dialogs.drive_recordings_open().set(false);
                 }
             } else if state.current_file_id() != Some(file_id) {
-                state.show_info_toast(format!("Opened {}", recording.name));
+                // Another file is shown.
+                state.show_info_toast(format!("{} is in the file list", recording.name));
             }
         }
         // The user closed it while it was opening.
@@ -336,7 +339,7 @@ async fn run(state: AppState, gen: u64, recording: Recording, signal: AbortSigna
         }
         Err(why) => {
             log::warn!("{} can't be opened: {why}", recording.name);
-            failed(state, &recording, load_id, why);
+            failed(state, &recording, load_id, why, true);
         }
     }
 }
@@ -350,9 +353,12 @@ fn failure_text(e: DriveError, gone: bool) -> &'static str {
     }
 }
 
-fn failed(state: AppState, recording: &Recording, load_id: u64, why: String) {
+/// `has_row`: the recording stays in the dialog's list, whose row shows why.
+fn failed(state: AppState, recording: &Recording, load_id: u64, why: String, has_row: bool) {
     state.loading_done(load_id);
-    state.show_error_toast(format!("Couldn't open {}: {why}", recording.name));
+    if !has_row || !state.dialogs.drive_recordings_open().get_untracked() {
+        state.show_error_toast(format!("Couldn't open {}: {why}", recording.name));
+    }
     set_opening(state, &recording.id, Some(DriveOpening::Failed(why)));
 }
 

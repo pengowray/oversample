@@ -372,8 +372,9 @@ pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> AnyV
                 .clone()
                 .map(|link| {
                     view! {
-                        <a class="hash-calc-btn" href=link target="_blank" rel="noopener"
-                            aria-label="Open in Google Drive">"Open"</a>
+                        <a class="hash-calc-btn" href=link target="_blank" rel="noopener">
+                            "View in Drive"
+                        </a>
                     }
                 })
                 .into_any(),

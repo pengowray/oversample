@@ -8,6 +8,22 @@
     padding: 8px 0;
 }
 
+.drive-recordings button {
+    font-family: inherit;
+}
+.drive-recordings-account {
+    display: flex;
+    padding: 0 16px 8px;
+    font-size: 12px;
+    line-height: 16px;
+    color: #a0a0a0;
+    white-space: pre;
+}
+.drive-recordings-email {
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 /* The rows of an upload and of a recording start at the same edge. */
 .drive-recordings .recording-uploads {
     padding-bottom: 8px;
@@ -85,6 +101,12 @@
 .drive-recording-buttons .find-rec-load {
     min-width: 72px;
 }
+/* The progress is not something to press. */
+.drive-recording-buttons .find-rec-load.busy,
+.drive-recording-buttons .find-rec-load.busy:hover {
+    background: transparent;
+    border-color: transparent;
+}
 
 .drive-recordings-more {
     display: block;
@@ -105,6 +127,18 @@
 .drive-recordings .drive-note {
     font-size: 13px;
     color: #ccc;
+}
+/* Signing in is the only thing to do then. */
+.drive-recordings .setting-row > .drive-button:first-child:not(:disabled) {
+    min-height: 32px;
+    padding: 0 14px;
+    background: #2b3a6a;
+    border-color: #3d4f8a;
+    color: #e6ecff;
+}
+.drive-recordings .setting-row > .drive-button:first-child:not(:disabled):hover {
+    background: #354a85;
+    border-color: #4a5fa0;
 }
 .drive-recordings-none {
     display: block;
