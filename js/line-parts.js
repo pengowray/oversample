@@ -211,9 +211,8 @@
     return out;
   }
   const strokeFaded = (g, paths, rgb, alpha, path = (p) => p) => paths.forEach((p, k) => { g.strokeStyle = css(rgb, (alpha * (k + 1)) / LEVELS); g.stroke(path(p)); });
-  // A grain of dust: a dot at x, y, `long` along x. Below half a level there is none.
+  // A dot at x, y, `long` along x. Below half a level there is none.
   const grain = (paths, much, [x, y], [x1, y1]) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k >= 0) { const p = pathOf(paths, k); p.moveTo(x, y); p.lineTo(x1, y1); } };
-  const drawDust = (g, paths, rgb, alpha, width, path) => { g.setLineDash([]); g.lineWidth = width; strokeFaded(g, paths, rgb, alpha, path); };
   // ---- the sound's own frequencies --------------------------------------
   // The colours of the app's frequency flags (`RESISTOR_BANDS` in colors.rs), one for
   // each digit of the kHz, here light enough for a thin line on the ground.
@@ -292,5 +291,5 @@
 
   window.oversampleLineParts = { css, dash, GROUND, onGround, STROKES, strokeKind, drawStrokes, particlesAt,
     gone, drawParticles, ofATime, dropPaths, drawDrops, markPaths, drawMarks, aroundRing,
-    dropsAround, faded, pathOf, LEVELS, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, grain, drawDust, TALL, SLOT_T, texturesAround, overtones };
+    dropsAround, faded, pathOf, LEVELS, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, grain, TALL, SLOT_T, texturesAround, overtones };
 })();

@@ -374,8 +374,16 @@ come from the sound of the same moment, or from where the reading lies.
 | quiet | a thin line | a small bump where something is heard | |
 
 With "Tone or noise" on, this line is on the rings only where the sound is quiet.
-Where it is loud, the ring has the sound's own frequencies, which follow the large
-bends of the line. Its teeth, spikes and cogs are not seen there.
+Where it is loud, the ring has the sound's own frequencies. They follow the large
+bends of the line, and the pulses of the sound give them the shape of three regions
+(`pulseShape` in `js/line-styles.js`, `pulses` in `js/line-sound.js`): a pointed tooth
+for each pulse of an insect, a cog with a flat top for each throb of a motor, and a
+spike for each click. A pulse is a rise and fall of 3 dB or more in the loudness of
+2 ms steps. Its tooth is at the pulse's own time, as long as the pulse, and higher the
+more dB the pulse is over its sides, up to 24 dB. The region's share in the reading
+says how much of the shape there is. So a steady tone has no teeth, also when the
+reading says "insects". In 0.33 s of a Large Conehead's song there are 29 pulses, and
+29 teeth.
 
 A region's first trait also turns its colour by up to 11 degrees of hue. Traces
 draws at most 4 of a region's lines, and Scope only the first.
@@ -418,8 +426,8 @@ beat over 0.3 in 15% of the time, music 6%, speech 5%, nightjar and bullfrog
 
 ### Tone or noise
 
-Rings and Scope draw the sound itself: a tone gives a long line, and noise gives short
-pieces or loose dots. Only Traces alone uses a measure of how noisy the sound is.
+The drawing is of the sound itself: a tone gives a long line, and noise gives short
+pieces or loose dots.
 
 - **Rings** (`heardPaths` in `js/line-parts.js`): the peaks of each 10 ms spectrum,
   16 at most, each joined to the peak it goes on as in the next spectrum (`peaks`
@@ -428,18 +436,18 @@ pieces or loose dots. Only Traces alone uses a measure of how noisy the sound is
   circle and a rising one goes outwards. A piece is as strong as its peak's part of
   the sound and the loudness of its 2 ms. A peak that is in one spectrum only is a
   dot at that spectrum's loudest 2 ms. The region's line is drawn only where the sound
-  is quiet. Where it is loud, the lines of the peaks are drawn instead, and they follow
-  the large bends of the region's line but not its small ones, which are not in the
-  sound.
+  is quiet. Where it is loud, the lines of the peaks are drawn instead, with the large
+  bends of the region's line and the teeth, cogs or spikes of the sound's own pulses.
 - **Scope** (`orbit`): a line where the figure comes near itself one wave before or
   after, and a dot for each sample of the sound, 120 at most, where it doesn't. The wave is as long as fits
   the whole figure best.
-- **Traces** alone: a faint line with a grain for each frequency of each spectrum in the
-  1/9 s before it, as far over or under the line as that frequency was louder or
-  quieter than its mean, without what the frequencies around it do too. How faint
-  the line is follows `repeats`: the highest peak of the autocorrelation of 32 ms, for
-  pitches of 95 Hz to 4 kHz. A tone or a voice of 110 Hz has 0.98 to 1, as much noise
-  as tone 0.54, white noise and rain 0. In Rings + Traces only the rings show it.
+- **Traces** alone: at each frequency the line is as strong as its peak has gone on
+  (`heldAlong`): fully if the peak goes back over the whole 1/9 s, or as far back as the
+  sound does. A peak of noise lasts 20 to 30 ms, so the line is faint there. Over it are
+  the tips of all peaks of every second spectrum in the 1/9 s (`looseTips`), each at its
+  own frequency and height. Those of a tone lie on the line, and those of noise lie
+  loose around it. A bird stays a solid line while the hiss beside it breaks up. In
+  Rings + Traces only the rings show tone or noise.
 
 Strokes is without it: noise is dots there.
 
