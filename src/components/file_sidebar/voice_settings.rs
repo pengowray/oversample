@@ -51,7 +51,7 @@ pub(super) fn secs_text(secs: f32) -> String {
 }
 
 /// "500 to 10,000 Hz"
-pub(crate) fn pitch_text(s: VoiceSettings) -> String {
+pub(super) fn pitch_text(s: VoiceSettings) -> String {
     let (lo, hi) = s.pitch_hz;
     format!("{} to {}\u{a0}Hz", hz_value(lo), hz_value(hi))
 }

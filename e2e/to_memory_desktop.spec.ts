@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { systemDefault } from "./native_app";
 
 /**
  * A "To memory" recording in the desktop app: it is kept in memory, shown as
@@ -162,7 +163,7 @@ async function recordToMemory(page: Page) {
   const record = page.getByTitle("Record", { exact: true }).first();
   await record.click();
   // The first press asks which mic to use, opens it, and asks to record.
-  await page.getByText("System default", { exact: true }).click();
+  await systemDefault(page).click();
   await expect(page.getByText("Ready to record")).toBeVisible();
   await page.locator('button:text-is("Record")').click();
   await expect
@@ -277,7 +278,7 @@ test("a To memory recording under way stays unsaved for the close warning when t
   await page.getByRole("button", { name: "To memory", exact: true }).click();
   await page.keyboard.press("Escape");
   await page.getByTitle("Record", { exact: true }).first().click();
-  await page.getByText("System default", { exact: true }).click();
+  await systemDefault(page).click();
   await page.locator('button:text-is("Record")').click();
   await expect.poll(running, { timeout: 10_000 }).toMatch(/^batcap_/);
   await page.getByTitle("Record settings").first().click();
@@ -295,7 +296,7 @@ test("a To memory recording started while listening is in the close warning", as
   await page.getByRole("button", { name: "To memory", exact: true }).click();
   await page.keyboard.press("Escape");
   await page.keyboard.press("l");
-  await page.getByText("System default", { exact: true }).click();
+  await systemDefault(page).click();
   await expect(page.locator(".file-item", { hasText: "Listening" })).toHaveCount(1, { timeout: 15_000 });
   await page.waitForTimeout(500);
   expect((await last())?.running ?? null).toBeNull();

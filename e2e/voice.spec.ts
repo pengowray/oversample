@@ -168,6 +168,15 @@ test("voice: a preset sets the fields, and a changed field makes it Custom", asy
   await expect(page.locator("#voice-pitch-max")).toHaveValue("600");
   await expect(page.locator("#voice-formants")).toHaveValue("5.5");
   await expect(value(page, "Voiced")).toHaveText("0%", { timeout: 30_000 });
+  // Sound without a pitch leaves the strip empty, with no message. The readout
+  // at the pointer shows that the strip has been measured.
+  const strip = page.locator(".pitch-strip-stage canvas");
+  await expect(async () => {
+    await page.mouse.move(0, 0);
+    await strip.hover({ position: { x: 60, y: 30 } });
+    await expect(page.locator(".pitch-strip-tip")).toHaveText(/^Unvoiced at /, { timeout: 500 });
+  }).toPass({ timeout: 30_000 });
+  await expect(page.locator(".pitch-strip-text")).toHaveCount(0);
   await preset.click();
   await expect(names).toHaveText([
     "Deep adult voice",

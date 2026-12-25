@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
 import { ACCOUNT_ID, MockDrive, addGoogleCommands, mockServer } from "./drive_mock";
 import { annotate } from "./annotate";
-import { NativeUploads, stubApp } from "./native_app";
+import { NativeUploads, stubApp, systemDefault } from "./native_app";
 import { closeSettings, openSettings } from "./settings";
 
 /**
@@ -66,7 +66,7 @@ async function openApp(page: Page) {
 async function startRecording(page: Page) {
   await page.keyboard.press("r");
   const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
-  const systemMic = page.getByText("System default", { exact: true });
+  const systemMic = systemDefault(page);
   await expect
     .poll(
       async () => {

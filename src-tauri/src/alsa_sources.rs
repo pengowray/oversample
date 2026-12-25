@@ -7,8 +7,9 @@
 //! or an empty list, and the caller falls back to what cpal reports.
 
 use oversample_core::audio::alsa_card::{self, CaptureFormat, Card, PulseSource};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 /// What a capture device is and who made it, when the system knows.
@@ -26,6 +27,8 @@ pub struct SourceIdentity {
 #[derive(Clone, Debug)]
 pub struct DefaultSource {
     pub format: CaptureFormat,
+    /// The sound server's number for it.
+    pub index: Option<u32>,
     pub identity: Option<SourceIdentity>,
 }
 
@@ -188,5 +191,47 @@ fn read_default_source(ctx: &mut AlsaContext) -> Option<DefaultSource> {
             is_usb: !source.is_monitor() && source.property("device.bus") == Some("usb"),
         })
     });
-    Some(DefaultSource { format, identity })
+    Some(DefaultSource {
+        format,
+        index: source.index,
+        identity,
+    })
+}
+
+/// Watches a source of the sound server until this is dropped. cpal gives no error
+/// when the source is unplugged: PipeWire and PulseAudio go on with another mic, and
+/// with none left PipeWire sends silence.
+pub struct SourceWatch(Child);
+
+impl SourceWatch {
+    /// Calls `removed` when source `index` is removed. `None` when `pactl` is
+    /// missing.
+    pub fn new(index: u32, removed: impl FnOnce() + Send + 'static) -> Option<Self> {
+        let mut child = Command::new("pactl")
+            .arg("subscribe")
+            .env("LC_ALL", "C")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let lines = BufReader::new(child.stdout.take()?).lines();
+        std::thread::spawn(move || {
+            // The lines end when `pactl` does.
+            let gone = lines
+                .map_while(Result::ok)
+                .any(|line| alsa_card::parse_pactl_removed_source(&line) == Some(index));
+            if gone {
+                removed();
+            }
+        });
+        Some(Self(child))
+    }
+}
+
+impl Drop for SourceWatch {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
 }

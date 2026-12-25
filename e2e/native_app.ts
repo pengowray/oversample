@@ -1,6 +1,10 @@
 import type { Page } from "@playwright/test";
 import type { MockDrive } from "./drive_mock";
 
+/** The "System default" row in the mic chooser. The mic button has the same name once it is chosen. */
+export const systemDefault = (page: Page) =>
+  page.locator(".mic-chooser-device-name", { hasText: /^System default$/ });
+
 /** The sample rate of the fake mics. */
 export const RATE = 48_000;
 

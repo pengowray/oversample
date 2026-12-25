@@ -2,8 +2,9 @@
 //! with the pitch line, on the spectrogram's time scale.
 //!
 //! It is there while "Pitch and formants" is on and a recording is open
-//! (`voice::StripShows`); where it has no line to draw it says why, so it
-//! does not come and go with the sound. The spectrogram gives up the strip's
+//! (`voice::StripShows`), also where the sound has no pitch, so it does not
+//! come and go with the sound. There it is empty: the user found a message
+//! about it unnecessary (2026-12-25). The spectrogram gives up the strip's
 //! height, so nothing below it moves.
 //!
 //! Its frequency scale is logarithmic and is the pitch range of the Voice
@@ -25,7 +26,6 @@
 //! DOM overlay (`Playhead`), mounted in the strip as in the spectrogram.
 
 use crate::canvas::voice_marks::{PAUSE_COLOR, PITCH_COLOR, SYLLABLE_COLOR};
-use crate::components::file_sidebar::pitch_text;
 use crate::components::playhead::Playhead;
 use crate::dsp::speech_sounds::{stretches, SoundKind, Stretch};
 use crate::dsp::voice::{VoiceFrame, VoicePiece};
@@ -245,32 +245,18 @@ fn readout_at(
     Some(format!("{name}: {}", pitch.replace("Unvoiced", "unvoiced")))
 }
 
-/// What the strip says where it has no line.
-fn strip_text(state: AppState, strip: VoiceStrip) -> Option<String> {
+/// What the strip says while it can't show the pitch. Sound without a pitch
+/// gets no text.
+fn strip_text(strip: VoiceStrip) -> Option<String> {
     let says = |text: &str| Some(text.to_string());
     match strip.shows.get() {
         StripShows::Nothing => None,
         StripShows::TooLong => says("Zoom in to see the pitch"),
         StripShows::OtherSound => says("Pitch is not shown while XForm is on"),
         StripShows::Pitch => {
-            let measuring = strip.measured.measuring.get();
-            strip.measured.pieces.with(|pieces| {
-                if pieces.is_empty() {
-                    return measuring.then(|| "Measuring\u{2026}".to_string());
-                }
-                let (from, to) = crate::voice::view_secs(state)?;
-                let voiced = pieces.iter().any(|(_, p)| {
-                    let frames = p.frames();
-                    let first = frames.partition_point(|f| f.time_s < from);
-                    (frames[first..].iter())
-                        .take_while(|f| f.time_s <= to)
-                        .any(|f| f.f0_hz.is_some())
-                });
-                (!voiced && !measuring).then(|| {
-                    let range = pitch_text(state.voice.settings().get());
-                    format!("No pitch from {range} here")
-                })
-            })
+            let waiting = strip.measured.measuring.get()
+                && strip.measured.pieces.with(|pieces| pieces.is_empty());
+            waiting.then(|| "Measuring\u{2026}".to_string())
         }
     }
 }
@@ -285,7 +271,7 @@ pub fn PitchStrip() -> impl IntoView {
 
     let strip = expect_context::<VoiceStrip>();
     let on = Memo::new(move |_| strip.shows.get() != StripShows::Nothing);
-    let text = Memo::new(move |_| strip_text(state, strip));
+    let text = Memo::new(move |_| strip_text(strip));
     let scale = Memo::new(move |_| Scale::of(state.voice.settings().get().pitch_hz));
     let hop_s = move || f64::from(state.voice.settings().get().params().hop_s);
     let sounds =

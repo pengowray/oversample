@@ -333,15 +333,10 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
             let closing = (was_active_usb && (was_recording || state.hearing_live_untracked()))
                 .then(|| stopped(state));
 
-            // Clear the shown/selected mic so the button (mic_value reads
-            // device_info) stops displaying the gone device and the user is
-            // re-prompted to pick one. Before the wait: another mic can be picked
-            // while the recording is saved.
+            // Before the wait: another mic can be picked while the recording is
+            // saved.
             if was_active_usb {
-                state.mic.backend().set(None);
-                state.mic.selected_device().set(None);
-                state.mic.device_info().set(None);
-                state.mic.acquisition_state().set(MicAcquisitionState::Idle);
+                forget_mic(state);
             }
             state.mic.new_device_available().set(false);
             state.mic.usb_connected().set(false);
@@ -352,17 +347,73 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
             } else if was_recording {
                 toggle_record(state).await;
             }
-            state.show_info_toast(if was_recording {
-                "USB mic disconnected — recording stopped"
-            } else {
-                "USB mic disconnected"
-            });
+            // cpal can have said first that this mic is gone, and that the recording
+            // was stopped.
+            if was_recording || !shows_disconnect(state) {
+                state.show_info_toast(disconnected_text(true, was_recording));
+            }
             query_mic_info(state).await;
         }
         other => {
             state.log_debug("warn", format!("USB hotplug: unknown event '{other}'"));
         }
     }
+}
+
+/// The mic that is open through cpal was disconnected (the native event
+/// `mic-disconnected`), which has ended its sound. A recording is stopped and saved
+/// and listening ends, as when a USB mic is unplugged ([`handle_usb_hotplug`]).
+pub async fn handle_mic_disconnected(state: &AppState) {
+    state.log_debug("error", "The mic was disconnected");
+    let is_usb = state.mic.connection_type().get_untracked().as_deref() == Some("USB");
+    let was_recording = state.recording_now_untracked();
+    let was_in_use = was_recording
+        || state.hearing_live_untracked()
+        || state.mic.record_ready_state().get_untracked() != crate::state::RecordReadyState::None;
+    let closing = stopped(state);
+    // Before the wait, as in `handle_usb_hotplug`.
+    forget_mic(state);
+    // An open mic chooser lists the mics again.
+    state.mic.hotplug_seq().update(|n| *n = n.wrapping_add(1));
+    let reason = disconnected_text(is_usb, was_recording);
+    if was_recording {
+        state.show_error_toast(reason);
+        mic_backend::set_stop_reason(Some(reason));
+    } else if was_in_use {
+        state.show_info_toast(reason);
+    }
+    closing.await;
+    mic_backend::set_stop_reason(None);
+    query_mic_info(state).await;
+}
+
+/// The mic in use is gone: the mic button no longer shows it, and the next Listen or
+/// Record asks which mic to use.
+fn forget_mic(state: &AppState) {
+    state.mic.backend().set(None);
+    state.mic.selected_device().set(None);
+    state.mic.device_info().set(None);
+    state.mic.acquisition_state().set(MicAcquisitionState::Idle);
+}
+
+/// What the user is told when the open mic is disconnected.
+fn disconnected_text(is_usb: bool, was_recording: bool) -> &'static str {
+    match (is_usb, was_recording) {
+        (true, true) => "USB mic disconnected — recording stopped",
+        (true, false) => "USB mic disconnected",
+        (false, true) => "Mic disconnected — recording stopped",
+        (false, false) => "Mic disconnected",
+    }
+}
+
+/// The message on screen says that a mic was disconnected.
+fn shows_disconnect(state: &AppState) -> bool {
+    let texts = [(true, true), (true, false), (false, true), (false, false)];
+    state.status.message().with_untracked(|shown| {
+        texts
+            .iter()
+            .any(|&(usb, recording)| shown.as_deref() == Some(disconnected_text(usb, recording)))
+    })
 }
 
 // ── Android foreground audio service ─────────────────────────────────────

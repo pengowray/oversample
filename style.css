@@ -4424,7 +4424,7 @@ a.open-link-btn {
     color: #999;
     pointer-events: none;
 }
-/* Why there is no line. */
+/* Why the pitch can't be shown. */
 .pitch-strip-text {
     position: absolute;
     inset: 0;

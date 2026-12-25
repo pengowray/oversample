@@ -87,6 +87,8 @@ fn take(
         }
         return Err("No samples recorded".into());
     }
+    let since_end =
+        chrono::Duration::milliseconds(buffer.loss.ended_before(now_ms()).round() as i64);
     let lost = buffer
         .loss
         .at_stop(source, buffer.sample_rate, stopped_at);
@@ -97,7 +99,7 @@ fn take(
         buffer,
         writer,
         shared_fd,
-        ended: Local::now(),
+        ended: Local::now() - since_end,
         lost,
     })
 }
@@ -625,6 +627,45 @@ mod tests {
         assert_eq!(saved.result.lost, None);
         let (_, guano) = read(&saved.result.saved_path);
         assert!(!guano.contains("Lost"), "{guano}");
+    }
+
+    /// The mic is unplugged during a recording, and the page's stop comes 12 s later.
+    /// The recording ends when the mic is unplugged, with all its sound.
+    #[test]
+    fn a_recording_ends_when_its_mic_is_disconnected() {
+        let dir = TempDir::new("unplugged");
+        for to_memory in [false, true] {
+            let mic = if to_memory {
+                Mic::new(true)
+            } else {
+                Mic::streamed(&dir)
+            };
+            mic.hears(&[1, 2, 3]);
+            let unplugged = now_ms() - 12_000.0;
+            mic.buffer.lock().unwrap().loss = Default::default();
+            for i in 1..=50 {
+                let at = unplugged - 5000.0 + f64::from(i) * 100.0;
+                mic.buffer.lock().unwrap().loss.block(100, RATE, at);
+            }
+            recording::end_with_mic(&mic.is_recording, &AtomicBool::new(false), &mic.buffer);
+            // The sound server sends another mic's sound.
+            mic.hears(&[4, 5]);
+            let source = RecordingSource::Cpal;
+            let stopped = take(source, &mic.is_recording, &mic.buffer, &mic.recovery).unwrap();
+            let ago = (Local::now() - stopped.ended).num_milliseconds();
+            assert!((11_900..13_000).contains(&ago), "{ago}");
+            let params = params(&stopped);
+            let saved = save(stopped, &params, false, |_| Ok(vec![dir.0.clone()])).unwrap();
+            assert_eq!(saved.result.lost, None);
+            assert_eq!(saved.result.num_samples, 3);
+            if to_memory {
+                assert_eq!(saved.samples.len(), 3);
+            } else {
+                let (samples, guano) = read(&saved.result.saved_path);
+                assert_eq!(samples, [1, 2, 3]);
+                assert!(!guano.contains("Lost"), "{guano}");
+            }
+        }
     }
 
     /// Saves a recording of `samples` to a shared-storage file, as on Android.

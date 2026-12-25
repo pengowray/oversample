@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
-import { RATE, stubApp } from "./native_app";
+import { RATE, stubApp, systemDefault } from "./native_app";
 import { starts, storeModels, V3_BYTES, V3_CLASSES, V3_FILE } from "./fake_classifier";
 
 /**
@@ -191,15 +191,37 @@ test.describe("in the apps", () => {
     await usedUsb(page);
     await chooseInMenu(page, "Ask");
     await page.keyboard.press("l");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await hearsAudio(page);
     expect(await open(page)).toEqual({ usb: false, cpal: true });
+  });
+
+  test("System default, once chosen, is the name on the mic button and in its menu", async ({ page }) => {
+    await appWithMics(page);
+    const button = page.locator(".mic-select-btn");
+    await chooseInMenu(page, "Ask");
+    await expect(button).toContainText("No mic selected");
+    await expect(button).toHaveClass(/mic-empty/);
+    await page.keyboard.press("l");
+    await systemDefault(page).click();
+    await hearsAudio(page);
+    await expect(button).toContainText("System default");
+    await expect(button).toHaveClass(/mic-chosen/);
+    await expect(button).toHaveAttribute("title", "Microphone: System default");
+    await micMenu(page).click();
+    await expect(page.locator(".layer-panel")).toContainText("System default");
+    await expect(page.locator(".layer-panel")).not.toContainText("No mic selected");
+    await micMenu(page).click();
+    // Ask forgets the choice.
+    await chooseInMenu(page, "Ask");
+    await expect(button).toContainText("No mic selected");
+    await expect(button).toHaveClass(/mic-empty/);
   });
 
   test("None, chosen while a changed Channels setting opens the mic again, closes it", async ({ page }) => {
     await appWithMics(page);
     await page.keyboard.press("l");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await hearsAudio(page);
     await closesSlowly(page);
     await micMenu(page).click();
@@ -239,7 +261,7 @@ test.describe("while a recording is being saved, in the apps", () => {
     await page.getByRole("button", { name: "To memory", exact: true }).click();
     await page.keyboard.press("Escape");
     await page.keyboard.press("r");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     if (withListen) {
@@ -324,7 +346,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       await page.evaluate(() => { (window as any).__toFile = true; });
     }
     await page.keyboard.press("r");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await page.waitForTimeout(300);
@@ -520,7 +542,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       (window as any).__oversampleUsbHotplug({ event: "detached", product: "Bat USB mic", deviceName: "/dev/usb/1" }));
     await expect.poll(() => page.evaluate(() => (window as any).__stopped)).toEqual(["usb"]);
     await micMenu(page).locator("xpath=preceding-sibling::button[1]").click();
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await saveEnds(page);
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
     await page.waitForTimeout(500);
@@ -608,7 +630,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.locator(".sidebar-tab-dropdown").last().click();
     await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
     await page.keyboard.press("l");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await hearsAudio(page);
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
@@ -650,7 +672,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     const tab = page.locator(".sidebar-panel", { hasText: "At the play position" }).last();
     await expect(tab).toContainText("Emerald-chinned");
     await page.getByRole("button", { name: "New live recording" }).click();
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await expect(files(page)).toHaveCount(2);
     await expect(tab).not.toContainText("Emerald-chinned");
   });
@@ -704,7 +726,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.locator(".sidebar-tab-dropdown").last().click();
     await page.locator(".sidebar-tab-option", { hasText: "Data analysis" }).dispatchEvent("mousedown");
     await page.getByRole("button", { name: "New live recording" }).click();
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await expect(page.locator(".part-bar")).toContainText("Nothing is recorded yet.");
   });
 
@@ -972,7 +994,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect.poll(() => page.evaluate(() => (window as any).__open)).toEqual({ usb: false, cpal: false });
     await page.keyboard.press("l");
     await expect(page.locator(".mic-chooser-device").first()).toBeVisible();
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await hearsAudio(page);
   });
 
@@ -1013,7 +1035,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       await page.evaluate(() => { (window as any).__toFile = true; });
     }
     await page.keyboard.press("l");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
     await page.waitForTimeout(secs * 1000);
   }
@@ -1205,7 +1227,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     expect(before.liveViewShown).toBe(true);
     expect(before.liveRingSamples).toBeGreaterThan(0);
     await page.getByRole("button", { name: "New live recording" }).click();
-    const mic = page.getByText("System default", { exact: true });
+    const mic = systemDefault(page);
     await expect
       .poll(async () => {
         if (await mic.isVisible()) await mic.click().catch(() => {});
@@ -1255,7 +1277,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     // A narrow main view shows 8 s of the live sound.
     await page.setViewportSize({ width: 375, height: 812 });
     await page.keyboard.press("l");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
     await page.waitForTimeout(2000);
     await recordsNow(page);
@@ -1315,7 +1337,7 @@ test.describe("in the Android app", () => {
       w.__saveEnds = new Promise((r) => { w.__endSave = r; });
     });
     await page.keyboard.press("r");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await expect.poll(() => calls(page)).toContain("plugin:audio-service|startForegroundAudio");
@@ -1346,7 +1368,7 @@ test.describe("in the Android app", () => {
     await appWithMics(page);
     await page.evaluate(() => { (window as any).__toFile = true; (window as any).__savedPath = "shared://recording"; });
     await page.keyboard.press("l");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
     await page.waitForTimeout(500);
     // Android is slow to change the notification from listening to recording.
@@ -1546,7 +1568,7 @@ test.describe("recordings that were not saved, at start-up", () => {
     await leftBefore(page, { open: { usb: true, cpal: true } });
     await appWithMics(page);
     await page.keyboard.press("l");
-    await page.getByText("System default", { exact: true }).click();
+    await systemDefault(page).click();
     await hearsAudio(page);
     expect(await at(page, "__open")).toEqual({ usb: false, cpal: true });
     const calls = (await at(page, "__calls")) as string[];
@@ -1656,7 +1678,7 @@ test.describe("recordings that were not saved, at start-up", () => {
       });
       await appWithMics(page);
       await page.keyboard.press("r");
-      await page.getByText("System default", { exact: true }).click();
+      await systemDefault(page).click();
       await page.locator('button:text-is("Record")').click();
       await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
       const recording = (await snap(page)).currentFile;
