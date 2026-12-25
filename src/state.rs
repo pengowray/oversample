@@ -2560,6 +2560,8 @@ pub enum DriveCheck {
 pub enum DriveSignInProblem {
     /// The user declined on Google's page.
     Denied,
+    /// Android: Google does not know the app's package name and signing key.
+    NotRegistered,
     /// The browser did not come back within the time limit.
     TimedOut,
     /// Anything else: no network, a refused request.

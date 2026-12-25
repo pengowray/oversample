@@ -616,6 +616,10 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     await recordSettings(page).click();
     await driveMenu(page).getByRole("button", { name: "Sign in to save to Google Drive" }).click();
     await expect(driveMenu(page)).toContainText("Sign-in failed.");
+    // Android: Google refuses an app whose signing key it does not know.
+    await page.evaluate(() => { (window as any).__signInFails = "not_registered"; });
+    await driveMenu(page).getByRole("button", { name: "Sign in to save to Google Drive" }).click();
+    await expect(driveMenu(page)).toContainText("This build of the app is not registered with Google.");
   });
 
   test("a recording whose file can't be read waits for Retry", async ({ page }) => {
@@ -741,6 +745,8 @@ test.describe("Recordings to Google Drive (Android app)", () => {
     await app(page, drive, native);
     await hasFolder(native);
     const name = await records(page);
+    // The recording closed the Files panel.
+    await page.getByRole("button", { name: "Files", exact: true }).click();
     await page.getByRole("button", { name: "Recordings in Drive" }).click();
     const library = page.getByRole("dialog", { name: "Recordings in Google Drive" });
     await expect(library).toContainText("Waiting to upload");

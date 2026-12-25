@@ -403,6 +403,8 @@ pub enum SignInEnd {
     Cancelled,
     /// The user declined on Google's page (Android: closed Google's screen).
     Denied,
+    /// Android: Google does not know the app's package name and signing key.
+    NotRegistered,
     /// The browser did not come back within the time limit.
     TimedOut,
     /// Anything else (no network, a refused request).
@@ -420,6 +422,7 @@ pub async fn native_sign_in() -> Result<Status, SignInEnd> {
         Err(code) => Err(match code.as_str() {
             "cancelled" => SignInEnd::Cancelled,
             "denied" => SignInEnd::Denied,
+            "not_registered" => SignInEnd::NotRegistered,
             "timed_out" => SignInEnd::TimedOut,
             _ => SignInEnd::Failed,
         }),

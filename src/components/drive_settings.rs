@@ -20,6 +20,8 @@ const SIGNING_IN_NOTE_DESKTOP: &str = "Google's sign-in page is open in your web
 const SIGN_IN_DENIED: &str = "Sign-in cancelled.";
 const SIGN_IN_TIMED_OUT: &str = "Sign-in timed out after 5 minutes.";
 const SIGN_IN_FAILED: &str = "Sign-in failed.";
+const SIGN_IN_NOT_REGISTERED: &str =
+    "Sign-in failed. This build of the app is not registered with Google.";
 /// Desktop, which has no copies of annotations that could be waiting.
 const UNREACHABLE_DESKTOP: &str = "Can't reach Google Drive.";
 const CHECK_RUNNING: &str = "Looking for the Oversample folder in Google Drive\u{2026}";
@@ -132,6 +134,9 @@ pub(super) fn sign_in_note(
         } else {
             match state.drive.sign_in_problem().get()? {
                 DriveSignInProblem::Denied => (SIGN_IN_DENIED, "drive-note"),
+                DriveSignInProblem::NotRegistered => {
+                    (SIGN_IN_NOT_REGISTERED, "drive-note drive-warning")
+                }
                 DriveSignInProblem::TimedOut => (SIGN_IN_TIMED_OUT, "drive-note drive-warning"),
                 DriveSignInProblem::Failed => (SIGN_IN_FAILED, "drive-note drive-warning"),
             }

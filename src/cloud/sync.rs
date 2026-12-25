@@ -918,6 +918,9 @@ fn native_sign_in(state: AppState) {
                 let problem = match end {
                     google_auth::SignInEnd::Cancelled => None,
                     google_auth::SignInEnd::Denied => Some(DriveSignInProblem::Denied),
+                    google_auth::SignInEnd::NotRegistered => {
+                        Some(DriveSignInProblem::NotRegistered)
+                    }
                     google_auth::SignInEnd::TimedOut => Some(DriveSignInProblem::TimedOut),
                     google_auth::SignInEnd::Failed => Some(DriveSignInProblem::Failed),
                 };

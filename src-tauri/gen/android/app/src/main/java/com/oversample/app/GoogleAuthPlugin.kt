@@ -1,6 +1,7 @@
 package com.oversample.app
 
 import android.app.Activity
+import android.content.Intent
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
@@ -14,6 +15,8 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import com.google.android.gms.auth.api.identity.AuthorizationResult
 import com.google.android.gms.auth.api.identity.RevokeAccessRequest
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.CommonStatusCodes
 import com.google.android.gms.common.api.Scope
 import com.oversample.app.driveupload.UploadQueue
 
@@ -21,6 +24,9 @@ private const val TAG = "GoogleAuthPlugin"
 
 /** Google's usual access-token lifetime; the authorization result does not give one. */
 private const val TOKEN_LIFETIME_S = 3600
+
+/** In the text of Google's error for an app whose package name and signing key it does not know. */
+private const val NOT_REGISTERED = "[28444]"
 
 @InvokeArg
 class AccessTokenArgs {
@@ -52,7 +58,7 @@ class SetAccountArgs {
  *
  * Replies match the desktop commands (`cmd_google.rs`). Errors are resolved
  * as `{ "error": code }` with the codes "unavailable", "cancelled",
- * "denied", "signed_out" and "failed".
+ * "denied", "not_registered", "signed_out" and "failed".
  */
 @TauriPlugin
 class GoogleAuthPlugin(private val activity: Activity) : Plugin(activity) {
@@ -159,7 +165,7 @@ class GoogleAuthPlugin(private val activity: Activity) : Plugin(activity) {
             launcher = null
             if (pendingSignIn !== invoke) return@register
             if (activityResult.resultCode != Activity.RESULT_OK) {
-                finishSignIn(invoke, null, "denied")
+                finishSignIn(invoke, null, whyClosed(activityResult.data))
                 return@register
             }
             try {
@@ -171,6 +177,27 @@ class GoogleAuthPlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
         launcher?.launch(req)
+    }
+
+    /**
+     * Why Google's screen closed without giving access. The result code is the same
+     * when the user closed the screen and when Google refused the app: only the
+     * status in [data] tells them apart.
+     */
+    private fun whyClosed(data: Intent?): String {
+        if (data == null) return "denied"
+        try {
+            access.client.getAuthorizationResultFromIntent(data)
+        } catch (e: ApiException) {
+            Log.w(TAG, "sign-in ended without access: ${e.statusCode} ${e.status.statusMessage}")
+            return when {
+                e.statusCode == CommonStatusCodes.DEVELOPER_ERROR ||
+                    e.status.statusMessage?.contains(NOT_REGISTERED) == true -> "not_registered"
+                e.statusCode == CommonStatusCodes.CANCELED -> "denied"
+                else -> "failed"
+            }
+        }
+        return "denied"
     }
 
     private fun finishSignIn(invoke: Invoke, result: AuthorizationResult?, code: String?) {
