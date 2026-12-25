@@ -146,6 +146,8 @@ export type WorkerOptions = {
    * pass starts, and the same window must get the same class again. */
   extra?: number;
   extraConfidence?: number;
+  /** The class BirdNET+ V3.0 gives a window with the left tone alone (0). */
+  leftClass?: number;
   /** "Find bird boxes" is on, as it is until the user turns it off. */
   findBoxes?: boolean;
   /** The reading of each 1/3 s (`Steps`) with the left tone, with the right
@@ -242,7 +244,7 @@ export function fakeWorker(options: WorkerOptions) {
         return [{ class: options.extra, confidence: options.extraConfidence ?? 0.9 }];
       }
       const others = Array.from({ length: 10 }, (_, i) => ({ class: 100 + i, confidence: 0.39 - i * 0.01 }));
-      const found = left || right ? [{ class: left && right ? 2 : right ? 1 : 0, confidence: 0.9 }] : [];
+      const found = left || right ? [{ class: left && right ? 2 : right ? 1 : (options.leftClass ?? 0), confidence: 0.9 }] : [];
       return [...found, ...others].slice(0, 10);
     }
     return left || right ? [{ class: left && right ? 2 : right ? 1 : 0, confidence: 0.9 }] : [];

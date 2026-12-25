@@ -266,6 +266,13 @@ fn keep_step(run: Cow<ClassifierRun>, step_secs: f64, names: bool) -> Cow<Classi
     Cow::Owned(run)
 }
 
+/// True when an Analyse with `step_secs` scores the window of `method` that
+/// starts at `start_s`.
+pub fn on_step(method: Method, step_secs: f64, start_s: f64) -> bool {
+    let (passes, _) = passes_for(method, step_secs, false);
+    (passes.iter()).any(|p| on_pass(method, &p.offsets, start_s))
+}
+
 /// True when results at or above `min_confidence` are in none of the sets of
 /// `run`: Keep leaves them out.
 pub fn leaves_out(

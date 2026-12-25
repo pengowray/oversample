@@ -278,7 +278,7 @@ fn with_classifier_sets<T>(
         let ids: Vec<String> = sets.iter().map(SetOf::id).collect();
         Some(f(ToSet {
             run,
-            beside: Beside::sets(state, file, &ids, &read),
+            beside: Beside::sets(state, file, &ids, (&read, length.rate)),
             sets,
             length,
             keep,
@@ -299,12 +299,9 @@ fn classifier_spans(
     beside: &Beside,
     keep: &ClassifierKeep,
 ) -> Vec<summary::Span> {
-    summary::spans_where(
-        run,
-        keep.min_confidence,
-        keep.merge_neighbours,
-        |from, to| !beside.has_time((from + to) / 2.0),
-    )
+    summary::spans_where(run, keep.min_confidence, keep.merge_neighbours, |w| {
+        !beside.has_window(run.method, w.start_s)
+    })
 }
 
 /// The annotations Keep makes from `run`, the results on file `file` that
@@ -424,7 +421,7 @@ fn beside_combined(state: AppState, file: u64, sets: &[PartOf]) -> (Beside, Vec<
         .collect();
     let channels = crate::channel_choice::measured(state, file);
     let beside = channels_of(state, channels)
-        .map(|(_, read)| Beside::sets(state, file, &ids, &read))
+        .map(|(rate, read)| Beside::sets(state, file, &ids, (&read, rate)))
         .unwrap_or_default();
     (beside, ids)
 }

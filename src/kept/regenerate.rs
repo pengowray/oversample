@@ -556,7 +556,7 @@ async fn regenerate_classifier(
     let program = classifier::summary::auto_tag_value(&run);
     let id = part_of::set_id(&program, record.samples);
     let annotations = untrack(|| {
-        let beside = Beside::sets_of_kept(state, file, &id, &read);
+        let beside = Beside::sets_of_kept(state, file, &id, (&read, rate));
         let set = (&*id, &run, &beside);
         classifier_annotations(state, file, set, &kept, &now, AnnotationId::new)
     });
@@ -815,7 +815,7 @@ async fn regenerate_combined(
         sounds: &sounds,
     });
     let id = part_of::set_id(makers::BIRDS_AND_BATS_ID, part);
-    let beside = untrack(|| Beside::sets_of_kept(state, file, &id, &read));
+    let beside = untrack(|| Beside::sets_of_kept(state, file, &id, (&read, rate)));
     let boxes: Vec<_> = classifier::combined::cut_to(found, part_secs)
         .into_iter()
         .filter(|b| {

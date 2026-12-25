@@ -280,9 +280,13 @@ the region, and would take the part for a set of the whole recording.
   its whole window, 3 s, as the step, the set's step is then 1.5 s.
 - A part that is kept later can touch the part of a set that is there already.
   A window or a box over the edge is then left out when the other set has it
-  and is of the same channels, in Keep and in Regenerate (`kept/beside.rs`). A
-  merge of two copies of a file does not look for this: two parts that touch,
-  kept on two computers, both have the window over the edge.
+  and is of the same channels, in Keep and in Regenerate (`kept/beside.rs`). It
+  must be the same window: it reaches into the other set's part, is of its
+  step, and has an annotation there. A box is left out when the other set's box
+  has all of its time but half a second. A longer one is kept whole, so the two
+  overlap. A box that the set has already stays in it at a Regenerate. A merge
+  of two copies of a file does not look for this: two parts that touch, kept on
+  two computers, both have the window over the edge until one is regenerated.
 - Keep replaces every set of the same program that has some of the new set's
   sound (`kept::replaced_by`). The panel says so before Keep, also when some of
   the annotations to replace are outside the times that have results. A set
