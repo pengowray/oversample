@@ -253,7 +253,7 @@ pub(super) fn PartsMenu() -> impl IntoView {
     let row = move |part: LinePart| {
         // The strokes have a switch for each colour of the particles.
         let key = part == LinePart::Particles && !LinePart::Rising.is_in(style.get_untracked());
-        let model = part == LinePart::Beats && crate::sound_models::bars::offered();
+        let model = part == LinePart::Beats;
         view! {
             {part_row(part, "menuitemcheckbox", key, off.into(), set)}
             {model.then(|| view! { <super::beat_model::BeatModel /> })}

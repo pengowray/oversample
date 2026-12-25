@@ -10,13 +10,8 @@ use crate::classifier::{self, DownloadStatus};
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
 use oversample_core::measure::{Cut, Measure, Pace, PieceSound, Pieces};
-use oversample_ipc::classifier::catalog::{BEATS, BEATS_UPLOADED};
+use oversample_ipc::classifier::catalog::BEATS;
 use oversample_ipc::sound_models::SoundModel;
-
-/// The app offers the download.
-pub fn offered() -> bool {
-    BEATS_UPLOADED || crate::web_util::is_local_dev()
-}
 
 /// The state of the file on this device. Tracked.
 pub fn download_status(state: AppState) -> Option<DownloadStatus> {

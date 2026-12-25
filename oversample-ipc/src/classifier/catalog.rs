@@ -161,16 +161,11 @@ pub const SOURCE_LAYERS: ModelFile = ModelFile {
 /// (`research/small-models/beat_app.py`). Downloaded when the user asks for it.
 pub const BEATS: ModelFile = ModelFile {
     id: "beat-this-small-fp16.onnx",
-    url: "https://huggingface.co/pengowray/oversample-beats/resolve/main/beat-this-small-fp16.onnx",
+    url: "https://huggingface.co/pengowray/oversample-beats/resolve/9c10de2e5680c3c615469c99a24b57269eb91e72/beat-this-small-fp16.onnx",
     size: 5_793_595,
     sha256: "7886d955b7d0dc9e721227509e3a2cf90413420d751aa225bf6e91c51935ab38",
     kind: FileKind::Beats,
 };
-
-/// Whether [`BEATS`] has been uploaded. While this is false the app offers it on
-/// localhost only. After the upload, put the commit in place of `main` in the
-/// address and set this to true.
-pub const BEATS_UPLOADED: bool = false;
 
 /// Files that earlier versions of the app downloaded and that nothing uses
 /// now. They are not in [`all_files`], so they are never downloaded, read or
@@ -675,11 +670,11 @@ mod tests {
     }
 
     #[test]
-    fn an_uploaded_beat_model_has_a_fixed_address() {
+    fn the_beat_model_is_one_pinned_file() {
         assert_eq!(file_by_id(BEATS.id), Some(&BEATS));
         assert_eq!(BEATS.sha256.len(), 64);
         assert!(BEATS.url.ends_with(BEATS.id));
-        assert_eq!(BEATS_UPLOADED, !BEATS.url.contains("/resolve/main/"));
+        assert!(!BEATS.url.contains("/resolve/main/"));
     }
 
     #[test]
