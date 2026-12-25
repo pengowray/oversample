@@ -554,6 +554,11 @@ details.da-row > summary:focus-visible {
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
 }
+/* The results make the tab long enough to scroll. The scrollbar has its room
+   from the start, so the File tiles are not arranged again for it. */
+.sidebar-panel.data-analysis {
+    scrollbar-gutter: stable;
+}
 .data-analysis .bit-grid,
 .data-analysis .bit-sign-header {
     padding-left: 0;
