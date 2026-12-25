@@ -222,7 +222,7 @@ pub fn schedule_normal_tiles(
         tile_cache::cancel_far_in_flight(file_idx, ideal_lod, own.centre, keep_cancel);
     }
 
-    let is_loading = state.library.loading().with_untracked(|v| !v.is_empty());
+    let is_loading = state.is_opening_file();
     let use_line = line_on && ideal_lod > 1;
 
     // Not at the levels coarser than the baseline: one of their tiles is the

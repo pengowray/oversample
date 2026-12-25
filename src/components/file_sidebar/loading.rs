@@ -469,6 +469,7 @@ pub(crate) async fn load_named_bytes_id(
     // strip does, by the recording's country as well as its name.
     file.species_range = crate::species_check::file_finding(&file);
     let file_index;
+    let is_shown;
     {
         let mut idx = 0;
         state.library.files().update(|files| {
@@ -481,7 +482,7 @@ pub(crate) async fn load_named_bytes_id(
         // NB: must be OUTSIDE the files().update() closure — current_index and
         // files are siblings in the `library` store, so setting one while the
         // other's write guard is held silently no-ops (reactive_stores).
-        state.library.current_index().set(Some(idx));
+        is_shown = state.show_loaded(load_id, idx);
         file_index = idx;
     }
     crate::canvas::display_dc::seed_mono(new_id, display_dc);
@@ -539,8 +540,8 @@ pub(crate) async fn load_named_bytes_id(
     // Measure the whole file's levels, including its whole-file peak.
     crate::level_pass::start(state, file_index);
 
-    // Notify user about silent/quiet files
-    if let Some(check) = silence_check {
+    // Notify user about silent/quiet files. The gain is the shown file's.
+    if let Some(check) = silence_check.filter(|_| is_shown) {
         match check {
             SilenceCheck::Silent => {
                 state.gain.auto().set(false);

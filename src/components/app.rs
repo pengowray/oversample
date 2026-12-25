@@ -1931,6 +1931,9 @@ pub fn App() -> impl IntoView {
             {move || state.dialogs.find_recordings_open().get().then(|| view! {
                 <crate::components::find_recordings::FindRecordings />
             })}
+            {move || state.dialogs.drive_recordings_open().get().then(|| view! {
+                <crate::components::drive_recordings::DriveRecordings />
+            })}
             <crate::components::surface_3d::Surface3dDialog />
             <crate::components::synth_options::SynthPageDialog />
             <crate::components::hfr_tour::HfrTour />

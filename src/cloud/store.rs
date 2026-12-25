@@ -196,6 +196,8 @@ pub async fn with_lock<T: 'static>(
     let (Some(locks), Some(request)) = (locks, request) else {
         return Some(f().await);
     };
+    // For the log: the folder's name can have the Google account's id in it.
+    let file = name.rsplit('/').next().unwrap_or_default();
     let out: Rc<RefCell<Option<T>>> = Rc::new(RefCell::new(None));
     let out2 = out.clone();
     // Shared, so that a request refused at once (a throw, not a rejected
@@ -221,7 +223,7 @@ pub async fn with_lock<T: 'static>(
     if promise.is_err() {
         let f = f.borrow_mut().take();
         if let Some(f) = f {
-            log::warn!("Web Lock {name}: the request was refused; running without it");
+            log::warn!("Web Lock for {file}: the request was refused; running without it");
             return Some(f().await);
         }
     }
@@ -233,7 +235,7 @@ pub async fn with_lock<T: 'static>(
     drop(callback);
     let v = out.borrow_mut().take();
     if v.is_none() {
-        log::warn!("Web Lock {name}: the request failed");
+        log::warn!("Web Lock for {file}: the request failed");
     }
     v
 }

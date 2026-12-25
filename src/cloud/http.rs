@@ -1,7 +1,9 @@
 //! One `fetch` helper for the cloud module.
 
+use crate::web_util::within;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
+use web_sys::{AbortController, AbortSignal, Blob, ReadableStreamDefaultReader, Response};
 
 /// What a request sends.
 pub enum Body {
@@ -17,8 +19,11 @@ pub struct Request<'a> {
     pub body: Option<Body>,
     /// Names of the response headers the caller reads ([`Reply::header`]).
     pub read_headers: &'a [&'a str],
+    /// The caller wants the body of a reply with one of these statuses as a
+    /// file ([`Reply::blob`]). The body of any other success is not read then.
+    pub blob_for: &'a [u16],
     /// Stops the request. It then ends as [`NoResponse`].
-    pub signal: Option<&'a web_sys::AbortSignal>,
+    pub signal: Option<&'a AbortSignal>,
     /// Send the browser's cookies for the URL's site (the Oversample API's
     /// sign-in session).
     pub with_cookies: bool,
@@ -36,6 +41,7 @@ impl<'a> Request<'a> {
             headers: Vec::new(),
             body: None,
             read_headers: &[],
+            blob_for: &[],
             signal: None,
             with_cookies: false,
             keepalive: false,
@@ -57,6 +63,8 @@ impl<'a> Request<'a> {
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    /// The body, for the statuses of [`Request::blob_for`].
+    pub blob: Option<Blob>,
     /// Those of [`Request::read_headers`] the response has and the browser lets
     /// the page read.
     headers: Vec<(String, String)>,
@@ -79,10 +87,38 @@ impl Reply {
 /// Largest body sent with `keepalive` (browsers allow 64 KB in all).
 const KEEPALIVE_MAX_BYTES: usize = 60_000;
 
-/// No response at all: offline, the server could not be reached, or the
-/// browser blocked the response.
+/// How long the server may be silent: until it answers a request that has no
+/// body, and between two pieces of an answer. A connection that is lost while the
+/// device sleeps or changes its network can give no error at all.
+const SILENCE_MS: i32 = 30_000;
+
+/// The same until the server answers a request that has a body, which has to be
+/// sent first. The largest body is a part of a recording (8 MiB): at less than
+/// 14 kB/s it takes longer, and the upload goes on from what Drive has by then.
+const SILENCE_AFTER_BODY_MS: i32 = 600_000;
+
+/// No response: offline, the server could not be reached or was silent for
+/// too long, the browser blocked the response, or its body broke off.
 #[derive(Clone, Copy, Debug)]
 pub struct NoResponse;
+
+/// Ends its request when it is dropped, which does nothing to one that has ended.
+struct Running(AbortController);
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl Running {
+    /// End the request also when `signal` is aborted.
+    fn stop_with(&self, signal: &AbortSignal) -> Result<(), JsValue> {
+        let abort = js_sys::Reflect::get(&self.0, &"abort".into())?;
+        let abort = abort.dyn_into::<js_sys::Function>()?.bind0(&self.0);
+        signal.add_event_listener_with_callback("abort", &abort)
+    }
+}
 
 /// Send `req`.
 pub async fn send(req: Request<'_>) -> Result<Reply, NoResponse> {
@@ -105,14 +141,27 @@ pub async fn send(req: Request<'_>) -> Result<Reply, NoResponse> {
     if req.keepalive && small {
         let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &JsValue::TRUE);
     }
-    init.set_signal(req.signal);
+    let running = Running(AbortController::new().map_err(|_| NoResponse)?);
+    if let Some(signal) = req.signal {
+        if signal.aborted() {
+            return Err(NoResponse);
+        }
+        running.stop_with(signal).map_err(|_| NoResponse)?;
+    }
+    init.set_signal(Some(&running.0.signal()));
     match &req.body {
         None => {}
         Some(Body::Text(text)) => init.set_body(&JsValue::from_str(text)),
         Some(Body::Bytes(bytes)) => init.set_body(bytes),
     }
-    let resp: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(req.url, &init))
+    let answer = JsFuture::from(window.fetch_with_str_and_init(req.url, &init));
+    let limit = match req.body {
+        None => SILENCE_MS,
+        Some(_) => SILENCE_AFTER_BODY_MS,
+    };
+    let resp: Response = within(limit, answer)
         .await
+        .ok_or(NoResponse)?
         .map_err(|_| NoResponse)?
         .dyn_into()
         .map_err(|_| NoResponse)?;
@@ -121,19 +170,41 @@ pub async fn send(req: Request<'_>) -> Result<Reply, NoResponse> {
         .iter()
         .filter_map(|&n| Some((n.to_string(), resp.headers().get(n).ok()??)))
         .collect();
-    let body = match resp.text() {
-        Ok(p) => JsFuture::from(p)
-            .await
-            .ok()
-            .and_then(|v| v.as_string())
-            .unwrap_or_default(),
-        Err(_) => String::new(),
-    };
+    let status = resp.status();
+    let mut blob = None;
+    let mut body = String::new();
+    if req.blob_for.contains(&status) {
+        blob = Some(read_body(&resp).await?);
+    } else if !resp.ok() || req.blob_for.is_empty() {
+        let text = JsFuture::from(read_body(&resp).await?.text()).await;
+        body = text.ok().and_then(|t| t.as_string()).unwrap_or_default();
+    }
     Ok(Reply {
-        status: resp.status(),
+        status,
         body,
+        blob,
         headers,
     })
+}
+
+/// The body of `resp`, read piece by piece to notice when no more arrives.
+async fn read_body(resp: &Response) -> Result<Blob, NoResponse> {
+    let pieces = js_sys::Array::new();
+    if let Some(body) = resp.body() {
+        let reader: ReadableStreamDefaultReader = body.get_reader().unchecked_into();
+        loop {
+            let piece = within(SILENCE_MS, JsFuture::from(reader.read()))
+                .await
+                .ok_or(NoResponse)?
+                .map_err(|_| NoResponse)?;
+            let get = |name: &str| js_sys::Reflect::get(&piece, &name.into());
+            if get("done").map_err(|_| NoResponse)?.is_truthy() {
+                break;
+            }
+            pieces.push(&get("value").map_err(|_| NoResponse)?);
+        }
+    }
+    Blob::new_with_u8_array_sequence(&pieces).map_err(|_| NoResponse)
 }
 
 /// `encodeURIComponent`.

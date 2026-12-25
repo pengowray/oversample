@@ -32,6 +32,18 @@ export "$var=${!var:+${!var} }$strip_flags"
 
 cd "$(dirname "$0")/.."
 
+# One shipped build at a time on this computer, over all worktrees. Two or three
+# at once used up 62 GB of memory, and the computer restarted (2026-12-23 and
+# 2026-12-25). The lock ends with this script; trunk does not get it (9>&-
+# below), so nothing that trunk starts can keep it. macOS has no flock.
+if command -v flock >/dev/null; then
+    exec 9>"${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/oversample-shipped-build.lock"
+    if ! flock -n 9; then
+        echo "trunk-release.sh: waiting for another shipped build to end" >&2
+        flock 9
+    fi
+fi
+
 # wasm-bindgen adds a snippets folder per build and never removes old ones.
 # Trunk copies every folder into dist and has the page preload every file in
 # them, which was 382 extra requests at start-up after a few weeks of builds.
@@ -67,4 +79,4 @@ fi
 # Trunk.toml sets a quicker profile for local builds, so name the shipped one.
 # The page goes before --release: with nothing between them, Trunk reads the
 # page's name as --release's value and stops.
-trunk build "$page" --release --cargo-profile release "$@"
+trunk build "$page" --release --cargo-profile release "$@" 9>&-

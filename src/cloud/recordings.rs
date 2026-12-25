@@ -11,14 +11,16 @@
 //! - [`run`] uploads one recording at a time, the oldest first, in parts
 //!   (`rules::upload`). It is started by [`wake`], and ends when nothing can be
 //!   uploaded.
+//! - On Android, `native_uploads` has the recordings that are files. [`run`]
+//!   uploads only those in memory there.
 //!
 //! The queue does not depend on the choice: turning it off keeps new recordings
 //! out, and those in the queue still go up.
 
-use super::drive::{self, DriveError, Uploaded};
+use super::drive::{self, DriveError, DriveFile};
 use super::http::{Body, NoResponse};
 use super::rules::upload::{self as rules, Entry, PartReply, Session, Source, Stopped};
-use super::{google_auth, sync};
+use super::{drive_library, google_auth, native_uploads, sync};
 use crate::audio::streaming_source::FileHandle;
 use crate::file_status::FileStatus;
 use crate::settings::{self, keys};
@@ -61,8 +63,25 @@ pub enum CopyState {
     Unreachable,
     /// Until the user presses Retry.
     Stopped(Stopped),
-    /// The link opens it in Google Drive.
-    Saved(Option<String>),
+    Saved(DriveCopy),
+}
+
+/// A recording's file in Google Drive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DriveCopy {
+    /// Its id in Drive.
+    pub id: String,
+    /// Opens it in Google Drive.
+    pub link: Option<String>,
+}
+
+impl From<DriveFile> for DriveCopy {
+    fn from(file: DriveFile) -> Self {
+        DriveCopy {
+            id: file.id,
+            link: file.web_view_link,
+        }
+    }
 }
 
 /// A recording in the queue, for the UI.
@@ -92,6 +111,7 @@ struct Queue {
     /// The recordings of the last run are recovered (`crate::recovered`), which
     /// can move files of the queue.
     recovered: bool,
+    /// On Android only recordings in memory (`native_uploads`).
     entries: Vec<Entry>,
     /// The ids that this run of the app has read from the stored queue or
     /// written to it (see [`store`]).
@@ -100,8 +120,9 @@ struct Queue {
     memory: HashMap<String, web_sys::File>,
     /// Ids in the file list, by entry.
     files: HashMap<String, u64>,
-    /// The links of uploads that ended before their entry was in the file list.
-    early: HashMap<String, Option<String>>,
+    /// The Drive files of uploads that ended before their entry was in the file
+    /// list.
+    early: HashMap<String, DriveCopy>,
     /// What is uploaded now, and the percentage.
     current: Option<(String, u8)>,
     /// Stops the part that is being sent.
@@ -143,9 +164,13 @@ pub(super) fn init(state: AppState) {
         q.state = Some(state);
         q.choice = choice;
         q.stored = entries.iter().map(|e| e.id.clone()).collect();
-        q.entries = entries;
         q.recovered = !state.is_tauri;
     });
+    if native_uploads::on() {
+        native_uploads::start(entries);
+    } else {
+        with(|q| q.entries = entries);
+    }
     publish_choice();
     publish();
     watch_network(state);
@@ -172,6 +197,22 @@ fn choose(choice: Option<Choice>) {
     publish_choice();
 }
 
+pub(super) fn state() -> Option<AppState> {
+    with(|q| q.state)
+}
+
+/// The signed-in account, once Drive has said which it is.
+pub(super) fn account() -> Option<String> {
+    with(|q| q.account.clone())
+}
+
+/// The signed-in account, if it needs the folder for recordings, and Drive can
+/// be asked for it.
+pub(super) fn account_for_folder() -> Option<String> {
+    let account = account().filter(|_| with(|q| q.folder_checked) && !sync::uploads_held())?;
+    (chosen_account().is_some() || native_uploads::any_for(&account)).then_some(account)
+}
+
 /// The account that new recordings go to; `None` when they are not uploaded.
 fn chosen_account() -> Option<String> {
     with(|q| {
@@ -193,11 +234,12 @@ fn publish_choice() {
 /// Upload the recordings made from now on. Signed out, this opens Google's
 /// sign-in first, so call it from a click handler.
 pub fn turn_on(state: AppState) {
-    if let Some(account) = with(|q| q.account.clone()) {
+    if let Some(account) = account() {
         choose(Some(Choice {
             account,
             signed_out: false,
         }));
+        native_uploads::give_folder();
         return;
     }
     if state.drive.signed_in().get_untracked() {
@@ -226,7 +268,11 @@ pub(super) fn forget_turn_on() {
 
 /// Whether recordings go to Drive, or wait for it.
 pub(super) fn wanted() -> bool {
-    chosen_account().is_some() || with(|q| !q.entries.is_empty())
+    chosen_account().is_some() || has_uploads()
+}
+
+fn has_uploads() -> bool {
+    with(|q| !q.entries.is_empty()) || native_uploads::any()
 }
 
 /// Whether uploads wait for Wi-Fi on this device is known, so that the choice
@@ -241,6 +287,7 @@ pub fn mobile_data_allowed() -> bool {
 
 pub fn allow_mobile_data(on: bool) {
     settings::set_bool(keys::DRIVE_MOBILE_DATA, on);
+    native_uploads::allow_mobile_data(on);
     publish();
     wake();
 }
@@ -293,16 +340,14 @@ fn stored_entries() -> Vec<Entry> {
 }
 
 /// Write the queue to storage. Entries in memory only are left out. The desktop
-/// app can be open twice, so entries of the other window are kept.
-fn store() {
+/// app can be open twice, so entries of the other window are kept. On Android
+/// these are the recordings that `native_uploads` has not handed over.
+pub(super) fn store() {
     let stored = stored_entries();
+    let mut mine = native_uploads::unconfirmed();
     let kept = with(|q| {
-        let mine: Vec<Entry> = q
-            .entries
-            .iter()
-            .filter(|e| e.source != Source::Memory)
-            .cloned()
-            .collect();
+        let saved = q.entries.iter().filter(|e| e.source != Source::Memory);
+        mine.extend(saved.cloned());
         q.stored.extend(mine.iter().map(|e| e.id.clone()));
         rules::merge_stored(mine, stored, &q.stored)
     });
@@ -313,22 +358,36 @@ fn store() {
     }
 }
 
-fn copy_state(q: &Queue, e: &Entry, signed_in: bool, held: bool, wifi: bool) -> CopyState {
+/// A recording in the queue of this page or of `native_uploads`: what
+/// [`copy_state`] depends on.
+pub(super) struct Queued {
+    pub id: String,
+    pub name: String,
+    /// Empty: the signed-in account.
+    pub account: String,
+    pub stopped: Option<Stopped>,
+    /// It is uploaded now: percent.
+    pub uploading: Option<u8>,
+    pub folder_missing: bool,
+    pub unreachable: bool,
+}
+
+fn copy_state(e: &Queued, account: Option<&str>, signed_in: bool, wifi: bool) -> CopyState {
     if let Some(why) = e.stopped {
         return CopyState::Stopped(why);
     }
-    if let Some((_, percent)) = q.current.as_ref().filter(|(id, _)| *id == e.id) {
-        return CopyState::Uploading(*percent);
+    if let Some(percent) = e.uploading {
+        return CopyState::Uploading(percent);
     }
     if !signed_in {
         CopyState::WaitingForSignIn
-    } else if q.account.as_ref().is_some_and(|a| *a != e.account) {
+    } else if !e.account.is_empty() && account.is_some_and(|a| a != e.account) {
         CopyState::OtherAccount
-    } else if held {
+    } else if e.folder_missing {
         CopyState::FolderMissing
     } else if wifi {
         CopyState::WaitingForWifi
-    } else if (q.tries > 0 && q.unreadable == 0) || q.start_failed {
+    } else if e.unreachable {
         CopyState::Unreachable
     } else {
         CopyState::Waiting
@@ -342,14 +401,32 @@ pub(super) fn publish() {
     };
     let signed_in = state.drive.signed_in().get_untracked();
     let (held, wifi) = (sync::uploads_held(), waits_for_wifi());
+    let mut queued = native_uploads::queued();
     let list: Vec<Upload> = with(|q| {
-        q.entries
-            .iter()
-            .map(|e| Upload {
+        let failed = q.tries > 0 && q.unreadable == 0;
+        queued.extend(q.entries.iter().map(|e| {
+            let current = q.current.as_ref().filter(|(id, _)| *id == e.id);
+            Queued {
                 id: e.id.clone(),
                 name: e.name.clone(),
-                file_id: q.files.get(&e.id).copied(),
-                state: copy_state(q, e, signed_in, held, wifi),
+                account: e.account.clone(),
+                stopped: e.stopped,
+                uploading: current.map(|(_, percent)| *percent),
+                folder_missing: false,
+                unreachable: failed,
+            }
+        }));
+        queued
+            .into_iter()
+            .map(|mut e| {
+                e.folder_missing |= held;
+                e.unreachable |= q.start_failed;
+                Upload {
+                    file_id: q.files.get(&e.id).copied(),
+                    state: copy_state(&e, q.account.as_deref(), signed_in, wifi),
+                    id: e.id,
+                    name: e.name,
+                }
             })
             .collect()
     });
@@ -373,8 +450,8 @@ pub fn copy_of(state: AppState, file_id: u64) -> Option<CopyState> {
     queued.or_else(|| {
         state
             .drive
-            .recording_links()
-            .with(|links| links.get(&file_id).cloned())
+            .recording_copies()
+            .with(|copies| copies.get(&file_id).cloned())
             .map(CopyState::Saved)
     })
 }
@@ -392,6 +469,7 @@ fn add(account: String, name: &str, size: u64, source: Source) -> String {
     let known = with(|q| {
         q.entries
             .iter()
+            .chain(&native_uploads::unconfirmed())
             .find(|e| e.source == source && source != Source::Memory)
             .map(|e| e.id.clone())
     });
@@ -411,12 +489,16 @@ fn add(account: String, name: &str, size: u64, source: Source) -> String {
         unreadable_ms: None,
         stopped: None,
     };
-    with(|q| q.entries.push(entry));
-    store();
+    if native_uploads::on() && entry.source != Source::Memory {
+        native_uploads::add(entry);
+    } else {
+        with(|q| q.entries.push(entry));
+        store();
+    }
     id
 }
 
-fn source_of(handle: &FileHandle) -> Option<Source> {
+pub(super) fn source_of(handle: &FileHandle) -> Option<Source> {
     match handle {
         FileHandle::TauriPath(path) => Some(Source::Path { path: path.clone() }),
         FileHandle::MediaStoreUri(uri) => Some(Source::Shared { uri: uri.clone() }),
@@ -442,15 +524,25 @@ pub(crate) fn shown_as(upload: Option<&str>, file_id: Option<u64>) {
     let (Some(upload), Some(file_id)) = (upload, file_id) else {
         return;
     };
-    if let Some(link) = with(|q| q.early.remove(upload)) {
-        show_link(file_id, link);
+    let upload = native_uploads::id_of(upload);
+    if let Some(copy) = with(|q| q.early.remove(&upload)) {
+        set_copy(file_id, copy);
         return;
     }
-    if with(|q| !q.entries.iter().any(|e| e.id == upload)) {
+    if with(|q| !q.entries.iter().any(|e| e.id == upload)) && !native_uploads::has(&upload) {
         return;
     }
-    with(|q| q.files.insert(upload.to_string(), file_id));
+    with(|q| q.files.insert(upload, file_id));
     publish();
+}
+
+/// Upload `id` is the same as `queued`, which was in the queue before it.
+pub(super) fn is_same_upload(id: &str, queued: &str) {
+    with(|q| {
+        if let Some(file_id) = q.files.remove(id) {
+            q.files.insert(queued.to_string(), file_id);
+        }
+    });
 }
 
 /// Recording `file_id` is only in memory; `wav` is its file. Queues it if
@@ -504,7 +596,7 @@ pub fn can_save(file: &crate::state::LoadedFile) -> bool {
 /// go to Drive.
 pub fn save_file(state: AppState, file_id: u64) {
     // Without a connection at the start, the account is not known yet.
-    let account = with(|q| q.account.clone()).unwrap_or_default();
+    let account = account().unwrap_or_default();
     let Some(file) = state
         .library
         .files()
@@ -538,13 +630,23 @@ pub fn save_file(state: AppState, file_id: u64) {
 /// The user's "Cancel": take `id` out of the queue. A copy that is complete in
 /// Drive by then goes to the trash there.
 pub fn cancel(id: &str) {
-    let tried = with(|q| q.entries.iter().any(|e| e.id == id && e.tried));
-    remove(id);
-    publish();
-    if !tried {
+    // The button can be older than the native side's answer to `add`.
+    let id = native_uploads::id_of(id);
+    if native_uploads::has(&id) {
+        native_uploads::cancel(id);
         return;
     }
-    let id = id.to_string();
+    let tried = with(|q| q.entries.iter().any(|e| e.id == id && e.tried));
+    remove(&id);
+    publish();
+    if tried {
+        discard(id);
+    }
+}
+
+/// Move the file of the cancelled upload `id`, if Drive has it, to its trash.
+pub(super) fn discard(id: String) {
+    let gen = sync::generation();
     wasm_bindgen_futures::spawn_local(async move {
         // Drive can still be working on the last part.
         crate::web_util::sleep_ms(DISCARD_DELAY_MS).await;
@@ -554,13 +656,17 @@ pub fn cancel(id: &str) {
         };
         if let Err(e) = discarded {
             log::warn!("A cancelled upload can still be in Google Drive: {e:?}");
+            if e == DriveError::SignedOut {
+                sync::on_error(gen, e);
+            }
         }
     });
 }
 
 const DISCARD_DELAY_MS: i32 = 3_000;
 
-fn remove(id: &str) {
+pub(super) fn remove(id: &str) {
+    native_uploads::forget(id);
     with(|q| {
         q.entries.retain(|e| e.id != id);
         q.memory.remove(id);
@@ -584,6 +690,7 @@ pub fn retry() {
         }
         q.unreadable = 0;
     });
+    native_uploads::retry();
     publish();
     wake();
 }
@@ -605,27 +712,6 @@ fn forget_closed(open: &[u64]) {
         remove(id);
     }
     publish();
-}
-
-/// Android: recording `name` was moved from the app's folder to `uri` in shared
-/// storage.
-pub(crate) fn moved(name: &str, uri: &str) {
-    let source = source_of(&crate::audio::live_recording::shared_handle(
-        uri.to_string(),
-    ));
-    let Some(source) = source else {
-        return;
-    };
-    with(|q| {
-        for e in &mut q.entries {
-            let same = matches!(&e.source, Source::Path { path }
-                if path.rsplit(['/', '\\']).next() == Some(name));
-            if same {
-                e.source = source.clone();
-            }
-        }
-    });
-    store();
 }
 
 /// The file at `path` was changed, and has `size` bytes now: what Drive has of
@@ -652,6 +738,7 @@ pub(crate) fn after_recovery() {
 // ── The session (`sync`) ────────────────────────────────────────────────
 
 pub(super) fn signed_in(account: &str) {
+    let native_filled = native_uploads::signed_in(account);
     let (turn_on, filled) = with(|q| {
         q.account = Some(account.to_string());
         let mut filled = false;
@@ -661,7 +748,7 @@ pub(super) fn signed_in(account: &str) {
         }
         (std::mem::take(&mut q.turn_on_at_sign_in), filled)
     });
-    if filled {
+    if filled || native_filled {
         store();
     }
     let same = with(|q| {
@@ -685,6 +772,7 @@ pub(super) fn folder_checked() {
         q.folder_checked = true;
         q.start_failed = false;
     });
+    native_uploads::folder_checked();
     wake();
 }
 
@@ -695,7 +783,14 @@ pub(super) fn folder_missing() {
         q.folder_checked = false;
         q.start_failed = false;
     });
+    native_uploads::folder_missing();
     publish();
+}
+
+/// Drive could not be reached to look for the folder of `native_uploads`. The
+/// start of the session is tried again ([`run`]), which asks for it anew.
+pub(super) fn folder_unreachable() {
+    with(|q| q.folder_checked = false);
 }
 
 /// The session ended. The queue stays.
@@ -709,6 +804,7 @@ pub(super) fn session_ended() {
             abort.abort();
         }
     });
+    native_uploads::session_ended();
     publish_choice();
     publish();
 }
@@ -720,10 +816,15 @@ pub(super) fn signed_out() {
         choice.signed_out = true;
         choose(Some(choice).filter(|c| !c.account.is_empty()));
     }
-    // Nobody knows which account these were for.
-    let nowhere: Vec<String> = with(|q| {
+    remove_without_account();
+}
+
+/// Nobody knows which account these recordings were for.
+fn remove_without_account() {
+    let mut nowhere = native_uploads::without_account();
+    with(|q| {
         let empty = q.entries.iter().filter(|e| e.account.is_empty());
-        empty.map(|e| e.id.clone()).collect()
+        nowhere.extend(empty.map(|e| e.id.clone()));
     });
     for id in &nowhere {
         remove(id);
@@ -734,7 +835,10 @@ pub(super) fn signed_out() {
 
 /// Go on with the queue now, for example because the connection is back.
 pub(crate) fn wake() {
-    if with(|q| q.entries.is_empty()) {
+    // It could not be given while uploads were held (`sync::uploads_held`). Also
+    // without recordings: the next one can be made without a connection.
+    native_uploads::give_folder();
+    if !has_uploads() {
         return;
     }
     if start_failed() {
@@ -758,11 +862,8 @@ fn start_failed() -> bool {
 /// `sync` could not reach Drive. With recordings in the queue, [`run`] has the
 /// start of the session tried again after a while.
 pub(super) fn unreachable() {
-    let waiting = with(|q| {
-        q.start_failed |= q.account.is_none() || !q.folder_checked;
-        !q.entries.is_empty()
-    });
-    if waiting {
+    with(|q| q.start_failed |= q.account.is_none() || !q.folder_checked);
+    if has_uploads() {
         wasm_bindgen_futures::spawn_local(run());
     }
 }
@@ -791,7 +892,7 @@ async fn wait_for_next_try() {
 
 /// How one try of an upload ended.
 enum End {
-    Saved(Uploaded),
+    Saved(DriveFile),
     Stopped(Stopped),
     /// The file can't be read.
     Unreadable,
@@ -831,7 +932,7 @@ async fn run() {
     loop {
         let gen = sync::generation();
         if !possible(gen) {
-            if !start_failed() || with(|q| q.entries.is_empty()) {
+            if !start_failed() || !has_uploads() {
                 break;
             }
             wait_for_next_try().await;
@@ -854,7 +955,12 @@ async fn run() {
         let end = upload(gen, &id).await;
         with(|q| q.current = None);
         match end {
-            End::Saved(file) => uploaded(&id, file),
+            End::Saved(file) => {
+                if let Some(state) = state() {
+                    drive_library::uploaded(state, file.clone());
+                }
+                uploaded(&id, file.into());
+            }
             End::Cancelled => {}
             // The loop ends, unless uploads are possible again by now.
             End::NotNow => continue,
@@ -910,7 +1016,7 @@ fn unreadable(id: &str, name: &str) {
     }
     store();
     if first {
-        toast(format!("Couldn't upload {name}: can't read the file"));
+        tell_stopped(name, Stopped::Unreadable, 1);
     }
 }
 
@@ -920,24 +1026,25 @@ fn toast(text: String) {
     }
 }
 
-fn show_link(file_id: u64, link: Option<String>) {
+/// `copy` is the file in Drive of entry `file_id` in the file list.
+pub(super) fn set_copy(file_id: u64, copy: DriveCopy) {
     if let Some(state) = with(|q| q.state) {
-        state.drive.recording_links().update(|links| {
-            links.insert(file_id, link);
+        state.drive.recording_copies().update(|copies| {
+            copies.insert(file_id, copy);
         });
     }
 }
 
 /// Drive has all of recording `id`.
-fn uploaded(id: &str, file: Uploaded) {
+pub(super) fn uploaded(id: &str, copy: DriveCopy) {
     let (state, file_id) = with(|q| (q.state, q.files.get(id).copied()));
     let in_memory = with(|q| q.memory.contains_key(id));
     remove(id);
     let Some(file_id) = file_id else {
-        with(|q| q.early.insert(id.to_string(), file.web_view_link));
+        with(|q| q.early.insert(id.to_string(), copy));
         return;
     };
-    show_link(file_id, file.web_view_link);
+    set_copy(file_id, copy);
     let Some(state) = state.filter(|_| in_memory) else {
         return;
     };
@@ -969,6 +1076,12 @@ fn stop(id: &str, name: &str, why: Stopped) {
         }
         n
     });
+    tell_stopped(name, why, stopped);
+}
+
+/// Tell the user why the upload of `name` stopped. `stopped`: how many stopped
+/// because Drive is full.
+pub(super) fn tell_stopped(name: &str, why: Stopped, stopped: usize) {
     toast(match why {
         Stopped::Full if stopped > 1 => {
             format!("Google Drive is full. {stopped} recordings are not uploaded.")
@@ -977,6 +1090,11 @@ fn stop(id: &str, name: &str, why: Stopped) {
         Stopped::Refused => format!("Google Drive did not accept {name}"),
         Stopped::Unreadable => format!("Couldn't upload {name}: can't read the file"),
     });
+}
+
+/// The user pressed Cancel for `name`, and the native side could not do it.
+pub(super) fn tell_not_cancelled(name: &str) {
+    toast(format!("Couldn't cancel the upload of {name}"));
 }
 
 /// The entry `id` as it is now, if its upload may go on.
@@ -1039,7 +1157,7 @@ const STUCK_MAX: u32 = 3;
 /// beginning, in a new session.
 const SESSION_TRIES: u32 = 5;
 
-async fn upload_parts(gen: u64, id: &str) -> Result<Uploaded, End> {
+async fn upload_parts(gen: u64, id: &str) -> Result<DriveFile, End> {
     let drive_error = |e: DriveError| {
         if e == DriveError::SignedOut {
             sync::on_error(gen, e);
@@ -1078,9 +1196,10 @@ async fn upload_parts(gen: u64, id: &str) -> Result<Uploaded, End> {
                 stuck += 1;
                 continue;
             }
+            let sound = sound_of(&entry).await;
             // Looked up again after the waits: the size can have changed.
             let size = current_entry(gen, id)?.size;
-            match drive::start_upload(id, &folder, &entry.name, size).await {
+            match drive::start_upload(id, &folder, &entry.name, size, sound).await {
                 Ok(url) if current_entry(gen, id)?.size == size => {
                     set_session(
                         id,
@@ -1174,7 +1293,10 @@ async fn upload_parts(gen: u64, id: &str) -> Result<Uploaded, End> {
                 show_progress(id, rules::percent(n, size));
             }
             PartReply::Done => {
-                let file = drive::uploaded_from(&body).filter(|f| f.size().is_some());
+                // An upload that an older version of the app started is answered with
+                // fewer details.
+                let file = drive::uploaded_from(&body)
+                    .filter(|f| f.size().is_some() && !f.name.is_empty());
                 let file = match file {
                     Some(file) => Some(file),
                     None => drive::uploaded(id).await.map_err(drive_error)?,
@@ -1202,7 +1324,7 @@ async fn upload_parts(gen: u64, id: &str) -> Result<Uploaded, End> {
                 sessions_lost += 1;
             }
             PartReply::TokenRefused => {
-                google_auth::forget_token();
+                google_auth::drop_token();
                 set_session(id, None);
                 have = None;
                 sessions_lost += 1;
@@ -1225,7 +1347,7 @@ async fn upload_parts(gen: u64, id: &str) -> Result<Uploaded, End> {
 
 /// The file that an earlier try of `entry` made in Drive. One of another size
 /// (the recording was changed since) goes to the trash.
-async fn already_uploaded(entry: &Entry) -> Result<Option<Uploaded>, DriveError> {
+async fn already_uploaded(entry: &Entry) -> Result<Option<DriveFile>, DriveError> {
     let Some(file) = drive::uploaded(&entry.id).await? else {
         return Ok(None);
     };
@@ -1255,15 +1377,27 @@ async fn check_file(entry: &Entry) -> Result<(), End> {
     }
 }
 
-async fn read(entry: &Entry, start: u64, len: u64) -> Result<js_sys::Uint8Array, End> {
-    let handle = match &entry.source {
+/// The file of `entry`; `None` when it is not in the queue any more.
+fn handle_of(entry: &Entry) -> Option<FileHandle> {
+    Some(match &entry.source {
         Source::Path { path } => FileHandle::TauriPath(path.clone()),
         Source::Shared { uri } => FileHandle::MediaStoreUri(uri.clone()),
-        Source::Memory => {
-            let file = with(|q| q.memory.get(&entry.id).cloned()).ok_or(End::Cancelled)?;
-            FileHandle::WebFile(file)
-        }
-    };
+        Source::Memory => FileHandle::WebFile(with(|q| q.memory.get(&entry.id).cloned())?),
+    })
+}
+
+/// The length and rate of `entry`, from its file.
+pub(super) async fn sound_of(entry: &Entry) -> Option<rules::Sound> {
+    const HEAD_BYTES: u64 = 64 * 1024;
+    let head = handle_of(entry)?
+        .read_range(0, HEAD_BYTES.min(entry.size))
+        .await
+        .ok()?;
+    rules::Sound::from_wav(&head, entry.size)
+}
+
+async fn read(entry: &Entry, start: u64, len: u64) -> Result<js_sys::Uint8Array, End> {
+    let handle = handle_of(entry).ok_or(End::Cancelled)?;
     match handle.read_range(start, len).await {
         Ok(bytes) if bytes.len() as u64 == len => {
             readable(&entry.id);

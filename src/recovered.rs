@@ -135,10 +135,7 @@ impl Report {
                 Ok(entry) => {
                     let folder = entry.folder.clone();
                     match move_to(entry, name).await {
-                        Ok(uri) => {
-                            crate::cloud::recordings::moved(name, &uri);
-                            return Some((uri, folder));
-                        }
+                        Ok(uri) => return Some((uri, folder)),
                         Err(e) => Some(e),
                     }
                 }
@@ -208,6 +205,8 @@ async fn move_to(entry: SharedEntry, name: &str) -> Result<String, String> {
         mic_backend::cancel_shared_entry(Some(entry.uri)).await;
         return Err("Android didn't make the file visible".to_string());
     }
+    // Before the deletion: the uploader could have the app's own copy open.
+    crate::cloud::native_uploads::moved(name, &entry.uri).await;
     if let Err(e) = tauri_invoke_args("delete_app_folder_recording", &Delete { name }).await {
         log::warn!("The app's own copy of {name} was not deleted: {e}");
     }

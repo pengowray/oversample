@@ -371,7 +371,7 @@ pub async fn opfs_load_in(dir_name: &str, key: &str) -> Result<Option<String>, S
         match read_file_text(&file_handle).await {
             Ok(text) => return Ok(text),
             Err(e) if attempt < TRIES => {
-                log::debug!("OPFS read of {dir_name}/{key} failed, trying again: {e}");
+                log::debug!("OPFS read of {key} failed, trying again: {e}");
                 crate::web_util::sleep_ms(100 * attempt as i32).await;
                 attempt += 1;
             }
@@ -705,7 +705,8 @@ pub fn save_annotations(state: crate::state::AppState, file_idx: usize) {
             .await;
             match written {
                 Some(Ok(true)) => {
-                    log::debug!("OPFS saved annotations: {dir}/{key}");
+                    // Not `dir`, which can have the Google account's id in it.
+                    log::debug!("OPFS saved annotations: {key}");
                     if let (true, Some(text)) = (to_account, drive_text) {
                         crate::cloud::sync::annotation_saved(&key, &audio_name, text, seq);
                     } else if !to_account {

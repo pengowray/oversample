@@ -22,6 +22,7 @@ use crate::rate_notes::{file_rate_notes, NoteKind};
 use crate::state::store_fields::*;
 use crate::state::{AppState, MetadataView, RightSidebarTab};
 use chimes::{chime_section, start_chime_search, ChimeSearch};
+pub(crate) use dates::date_from_filename;
 use dates::date_section;
 use guano::{guano_action, guano_section};
 use identity::file_identity_section;
