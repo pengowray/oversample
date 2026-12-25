@@ -4437,7 +4437,7 @@ a.open-link-btn {
     color: #999;
     pointer-events: none;
 }
-/* Why there is no line. */
+/* Why the pitch can't be shown. */
 .pitch-strip-text {
     position: absolute;
     inset: 0;
@@ -7824,6 +7824,12 @@ a.open-link-btn {
     font-size: 12px;
     white-space: nowrap;
     cursor: pointer;
+}
+/* All the tabs fit on a phone. */
+@media (max-width: 400px) {
+    .view-kind-tab {
+        padding-inline: 4px;
+    }
 }
 .view-kind-tab:hover {
     color: #ddd;

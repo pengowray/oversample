@@ -397,7 +397,7 @@ views, XForm and the band-pass.
 
 | Key | Values | Notes |
 |---|---|---|
-| `view` | `spectrogram`, `waveform`, `dots`, `flow`, `chromagram`, `resonators` | the main view |
+| `view` | `spectrogram`, `waveform`, `dots`, `abstract`, `flow`, `chromagram`, `resonators` | the main view |
 | `freq_hz` | `[low, high]` or `full` | vertical range |
 | `three_d` | `{enabled, tilt_deg, height_pct}` | tilt 20 to 70 degrees. `height_pct` is how high the loudest sound stands, 5 to 80 % of the spectrogram's height. |
 | `overview` | `spectrogram`, `waveform`, `none` | what the overview strip shows. `none` hides the strip, which the app cannot do yet. |
@@ -405,7 +405,8 @@ views, XForm and the band-pass.
 | `fft` | `dual`, `adaptive_xs`, `adaptive_s`, `adaptive_m`, `adaptive_l`, or a size | the size is in samples, a power of two from 32 to 8192 |
 | `smear` | `plain`, `rose`, `smooth` | only with `fft: dual` |
 | `wave` | `{mode, overlay_lr, same_gain, gain_db, below}` | the waveform, in the Wave view and below the spectrogram. `mode` is `simple`, `band`, `triple` or `stacked`. |
-| `wave.below` | `{enabled, height_pct}` | the waveform below the spectrogram; height 10 to 75 % of the view's height. Spectrogram, Flow and Resonators views. |
+| `wave.below` | `{enabled, height_pct}` | the waveform below the spectrogram; height 10 to 75 % of the view's height. Spectrogram, Abstract, Flow and Resonators views. |
+| `abstract` | `{hidden, top_khz}` | the Abstract view. `hidden` is a list of the parts that are turned off: `rising`, `falling`, `level`, `clicks`, `textures`. `top_khz` is `15`, `150` or `auto` (150 when more than half of the frequencies in view are above 15 kHz). |
 | `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space, line_drawing, typical_call, line_drawing_style, line_drawing_hidden, line_drawing_added}` | the small boxes over the main view (5.1.1). The first five are `true` or `false`. |
 | `annotations` | `all`, `none`, or a tag pick (5.4) | which annotations are drawn |
 | `overlays` | `{<overlay id>: true or false}` | ids: `cue_points`, `detections`, `low_gain`, `voice`, `notch_bands`, `loudest_line`, `bat_book`. Overlays not named keep the value from the level before (rule 1). |
@@ -453,8 +454,8 @@ Example: the spectrogram with the waveform below it and two boxes over it.
 - `line_drawing_added` is a list of the parts that came after v0.5.605 and are
   turned on: `tone_or_noise`, `frequency_colours`. The default is an empty list,
   so an older scene opens without them, as it looked when it was saved.
-- The Latent space box needs BirdNET, and the Line drawing box needs BirdNET+
-  V3.0 (section 7).
+- The Latent space box needs BirdNET. The Line drawing box needs BirdNET+ V3.0
+  (section 7), and so does the Abstract view.
 
 **P** The Source layers overlay is only in development builds, so its keys
 (`show.overlays.source_layers`, `show.source_layers.detail`) are in the

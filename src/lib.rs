@@ -1,4 +1,5 @@
 pub mod a2o;
+pub mod abstract_view;
 pub mod after_mode;
 pub mod annota;
 pub mod annotations;
@@ -32,6 +33,7 @@ pub mod heard_map;
 pub mod heterodyne;
 pub mod kept;
 pub mod license;
+pub mod line_feed;
 pub mod listen;
 pub mod level_pass;
 pub mod low_gain_scan;

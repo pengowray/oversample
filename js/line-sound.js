@@ -124,8 +124,9 @@
       return [Math.ceil(Math.max(this.start, t0 - SCALE_S - 2 * GRID_S - 0.1) / STEP), Math.floor(Math.max(t1, this.start + 1) / STEP) + 1];
     }
     // Measures the frames that a picture at `t` uses, the newest first and at
-    // most 150 a call: a seek needs about 860, 40 ms of work.
-    measure(t) {
+    // most 150 a call: a seek needs about 860, 40 ms of work. Without `clean` not
+    // how much of the sound repeats, for pictures with no use for it.
+    measure(t, clean = true) {
       let left = 150;
       this.part.clear(); this.to = Infinity;
       const half = FFT / 2 / this.rate, [first, last] = this.span(t - 3, t);
@@ -153,7 +154,7 @@
       // And at most 40 of these a call, each as long as 4 frames. They don't wait for
       // the frames: until a tone has its value its line is wrong.
       let more = 40;
-      for (let k = last + (last % 2); k >= Math.max(first, (t - DRAWN_S) / STEP) && more; k -= 2) {
+      for (let k = last + (last % 2); clean && k >= Math.max(first, (t - DRAWN_S) / STEP) && more; k -= 2) {
         const j = (k % FRAMES) / 2, mid = (k + 0.5) * STEP; if (this.cleanOf[j] === k || !this.has(mid - REPEAT_S / 2, mid + REPEAT_S / 2)) continue;
         more--; this.clean[j] = repeats(this, mid); this.cleanOf[j] = k;
       }

@@ -424,6 +424,7 @@ export function fakeWorker(options: WorkerOptions) {
       post({ type: "Live", req: msg.req, ms: 1, top: scores }, payload);
     } else if (msg.cmd === "Steps") {
       log("steps");
+      log(`steps-at-${msg.source_rate}`);
       // The embeddings, then the earlier layers' textures and strokes
       // (oversample-ipc/src/layers.rs): a level line in each step.
       const payload = new Float32Array(9 * 1280 + 9 * 96 + 9 * 5);

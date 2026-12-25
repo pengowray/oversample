@@ -256,6 +256,20 @@ thread_local! {
     static OPENED_CHANNEL_PICK: RefCell<crate::state::ChannelPick> = RefCell::new(Default::default());
 }
 
+thread_local! {
+    /// The `mic-disconnected` subscription while a cpal mic is open. `close_cpal`
+    /// drops it, which unsubscribes.
+    static DISCONNECT_LISTENER: RefCell<Option<crate::tauri_bridge::TauriListener>> = const { RefCell::new(None) };
+    /// Why the recording that is being stopped had to stop.
+    static STOP_REASON: Cell<Option<&'static str>> = const { Cell::new(None) };
+}
+
+/// Why the app stops a recording by itself, as the user was told. What the stop says
+/// of missing sound then comes after it and does not replace it.
+pub fn set_stop_reason(reason: Option<&'static str>) {
+    STOP_REASON.set(reason);
+}
+
 // ── Thread-local state: USB-specific ────────────────────────────────────
 
 thread_local! {
@@ -1321,11 +1335,11 @@ async fn stop_native_recording(state: &AppState, source: RecordingSource) -> Sto
     match result {
         Some(mut r) => {
             if let Some(lost) = r.lost {
-                state.show_error_toast(lost_sound_text(
-                    lost.secs,
-                    lost.mic_stopped,
-                    state.is_mobile_platform,
-                ));
+                let text = lost_sound_text(lost.secs, lost.mic_stopped, state.is_mobile_platform);
+                state.show_error_toast(match STOP_REASON.get() {
+                    Some(reason) => format!("{reason}. {text}"),
+                    None => text,
+                });
             }
             r.to_be_recovered = !finish_shared_entry(shared_uri, &r.saved_path, kept_part).await;
             StopResult::TauriResult(r)
@@ -2194,6 +2208,22 @@ async fn open_cpal(state: &AppState) -> bool {
         channel_pick: (!pick.channels.is_empty()).then(|| pick.channels.clone()),
         channel_pick_averaged: pick.averaged,
     };
+    // Before the mic opens, so that no disconnect is missed.
+    let state_gone = *state;
+    let stops = stop_count();
+    let listener = crate::tauri_bridge::tauri_listen_scoped(
+        "mic-disconnected",
+        Closure::<dyn FnMut(JsValue)>::new(move |_| {
+            // The mic is closing already: Android said first that it is gone, or
+            // another one was chosen.
+            if stop_count() != stops {
+                return;
+            }
+            wasm_bindgen_futures::spawn_local(async move {
+                crate::audio::microphone::handle_mic_disconnected(&state_gone).await;
+            });
+        }),
+    );
     let info =
         match tauri_invoke_typed_args::<_, oversample_ipc::mic::MicInfo>("mic_open", &open_args)
             .await
@@ -2271,6 +2301,7 @@ async fn open_cpal(state: &AppState) -> bool {
         return false;
     }
 
+    DISCONNECT_LISTENER.with(|c| *c.borrow_mut() = listener);
     // Mark open BEFORE starting the pull loop so its first tick sees the mic
     // as open (the loop exits when NATIVE_MIC_OPEN is cleared on close).
     NATIVE_MIC_OPEN.with(|o| *o.borrow_mut() = Some(NativeMode::Cpal));
@@ -2302,6 +2333,10 @@ async fn close_cpal(state: &AppState) {
     if let Err(e) = tauri_invoke_no_args("mic_close").await {
         log::error!("mic_close failed: {}", e);
     }
+    // Unsubscribe from mic-disconnected.
+    DISCONNECT_LISTENER.with(|c| {
+        c.borrow_mut().take();
+    });
 
     cleanup_native_state(state);
     NATIVE_MIC_OPEN.with(|o| *o.borrow_mut() = None);

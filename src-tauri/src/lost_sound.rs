@@ -5,7 +5,7 @@
 //!
 //! - cpal reports an overrun (`ErrorKind::Xrun`) without its length. On Android it
 //!   can't report one: AAudio's count stays at 0 for the kind of stream cpal opens.
-//!   After a disconnect it sends one error and then nothing more.
+//!   A disconnect ends the recording ([`LossMeter::mic_gone`]).
 //! - A USB mic read by the app (`usb_audio.rs`) loses sound without any error when
 //!   the reading thread is late and no transfer is waiting, and while a stalled
 //!   stream is started again.
@@ -38,6 +38,8 @@ pub struct LossMeter {
     last_block: Option<f64>,
     /// The audio system said that it dropped sound.
     overrun: bool,
+    /// The mic was disconnected, which ended the recording.
+    mic_gone: bool,
 }
 
 impl LossMeter {
@@ -62,6 +64,21 @@ impl LossMeter {
         self.clock.end_window();
     }
 
+    /// The mic was disconnected. The recording ends with the last block, so the time
+    /// from then to the stop is not missing from it.
+    pub fn mic_gone(&mut self) {
+        self.mic_gone = true;
+    }
+
+    /// How long before `now` the recording ended, in ms: 0 unless the mic was
+    /// disconnected.
+    pub fn ended_before(&self, now: f64) -> f64 {
+        match self.last_block {
+            Some(last) if self.mic_gone => (now - last).max(0.0),
+            _ => 0.0,
+        }
+    }
+
     /// What a recording that stops at `now` ms lacks. `None` when it lacks nothing,
     /// or too little to tell from late blocks.
     pub fn at_stop(
@@ -70,6 +87,7 @@ impl LossMeter {
         sample_rate: u32,
         now: f64,
     ) -> Option<LostSound> {
+        let now = now - self.ended_before(now);
         let mut clock = self.clock.clone();
         if self.overrun {
             clock.end_window();
@@ -210,6 +228,23 @@ mod tests {
         assert!(lost.mic_stopped);
         assert!((lost.secs - 12.0).abs() < 0.01, "{lost:?}");
         assert_eq!(at_stop(&meter, now + 900.0), None);
+    }
+
+    /// The recording ends when the mic is disconnected, however late the stop is.
+    #[test]
+    fn a_disconnected_mic_ends_the_recording() {
+        let (mut meter, now) = meter(5.0, |_| 0.0);
+        assert_eq!(meter.ended_before(now + 12_000.0), 0.0);
+        meter.mic_gone();
+        assert_eq!(at_stop(&meter, now + 12_000.0), None);
+        assert_eq!(meter.ended_before(now + 12_000.0), 12_000.0);
+        // Sound that was lost before that is still missing.
+        let (mut meter, now) = self::meter(10.0, |i| if i > 200 { 1500.0 } else { 0.0 });
+        meter.mic_gone();
+        let lost = at_stop(&meter, now + 12_000.0).unwrap();
+        assert!((lost.secs - 1.5).abs() < 0.01, "{lost:?}");
+        assert!(!lost.mic_stopped);
+        assert_eq!(LossMeter::default().ended_before(1e9), 0.0);
     }
 
     #[test]

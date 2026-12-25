@@ -3,13 +3,14 @@
 //! vowels: F1 downwards and F2 to the left. A line shows the half second
 //! before. Measured with the Voice tab's settings (`voice.settings`).
 
-use super::{every, Frame, PipFrame};
+use super::{Frame, PipFrame};
 use crate::dsp::voice::{analyze_voice, VoiceFrame};
 use crate::format_time::format_time_display;
 use crate::pip::focus::{visible_range, Focus, SoundId, Why};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::voice::VoiceSettings;
+use crate::web_util::every;
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;

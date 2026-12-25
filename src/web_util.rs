@@ -7,6 +7,7 @@
 //! single seam if we ever want to switch to e.g. `requestAnimationFrame`
 //! or `queueMicrotask`.
 
+use leptos::prelude::*;
 use std::future::{poll_fn, Future};
 use std::pin::pin;
 use std::task::Poll;
@@ -25,6 +26,26 @@ pub async fn sleep_ms(ms: i32) {
         let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
     });
     let _ = JsFuture::from(promise).await;
+}
+
+/// Runs `step` every `tick_ms` until the component that called this is gone.
+/// `step` is not started again before it has finished.
+pub fn every<F, Fut>(tick_ms: i32, mut step: F)
+where
+    F: FnMut() -> Fut + 'static,
+    Fut: std::future::Future<Output = ()> + 'static,
+{
+    let gone = std::rc::Rc::new(std::cell::Cell::new(false));
+    let flag = StoredValue::new_local(gone.clone());
+    on_cleanup(move || {
+        flag.try_with_value(|f| f.set(true));
+    });
+    leptos::task::spawn_local(async move {
+        while !gone.get() {
+            step().await;
+            sleep_ms(tick_ms).await;
+        }
+    });
 }
 
 /// What `work` gives, or `None` when it takes longer than `ms` milliseconds.

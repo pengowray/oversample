@@ -339,6 +339,8 @@ pub fn parse_pactl_default_source(info: &str) -> Option<String> {
 /// One source from `pactl list sources` (run with `LC_ALL=C`).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PulseSource {
+    /// The server's number for the source, which `pactl subscribe` gives too.
+    pub index: Option<u32>,
     pub name: String,
     pub description: String,
     /// The source's own sample format, rate and channels.
@@ -376,8 +378,11 @@ pub fn parse_pactl_sources(text: &str) -> Vec<PulseSource> {
     let mut sources: Vec<PulseSource> = Vec::new();
     let mut in_properties = false;
     for line in text.lines() {
-        if line.starts_with("Source #") {
-            sources.push(PulseSource::default());
+        if let Some(index) = line.strip_prefix("Source #") {
+            sources.push(PulseSource {
+                index: index.trim().parse().ok(),
+                ..Default::default()
+            });
             in_properties = false;
             continue;
         }
@@ -405,6 +410,15 @@ pub fn parse_pactl_sources(text: &str) -> Vec<PulseSource> {
         }
     }
     sources
+}
+
+/// The source that a line of `pactl subscribe` (run with `LC_ALL=C`) says was
+/// removed, such as an unplugged mic.
+pub fn parse_pactl_removed_source(line: &str) -> Option<u32> {
+    line.trim()
+        .strip_prefix("Event 'remove' on source #")?
+        .parse()
+        .ok()
 }
 
 #[cfg(test)]
@@ -703,12 +717,22 @@ Source #65
 ";
 
     #[test]
+    fn pactl_says_which_source_was_removed() {
+        let removed = parse_pactl_removed_source;
+        assert_eq!(removed("Event 'remove' on source #88\n"), Some(88));
+        assert_eq!(removed("Event 'change' on source #88"), None);
+        assert_eq!(removed("Event 'remove' on source-output #88"), None);
+        assert_eq!(removed("Event 'remove' on client #88"), None);
+    }
+
+    #[test]
     fn pactl_sources_give_the_default_sources_card_and_format() {
         let info = "Server Name: PulseAudio (on PipeWire 1.6.8)\nDefault Sample Specification: float32le 2ch 48000Hz\nDefault Sink: alsa_output.usb-Roland_UA-22-00.analog-stereo\nDefault Source: alsa_input.usb-Roland_UA-22-00.analog-stereo\n";
         let default = parse_pactl_default_source(info).unwrap();
         let sources = parse_pactl_sources(PACTL_SOURCES);
         assert_eq!(sources.len(), 2);
         assert!(sources[0].is_monitor());
+        assert!(sources.iter().all(|s| s.index.is_some()));
         let s = sources.iter().find(|s| s.name == default).unwrap();
         assert!(!s.is_monitor());
         assert_eq!(s.description, "DUO-CAPTURE EX Analog Stereo");

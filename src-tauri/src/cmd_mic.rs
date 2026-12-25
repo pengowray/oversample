@@ -3,6 +3,7 @@ use crate::recovery;
 use crate::MicMutex;
 use oversample_ipc::mic::DeviceListResult;
 use std::sync::atomic::Ordering;
+use tauri::Emitter;
 
 /// Get the human-readable cpal audio host name for the current platform.
 /// Returns names like "Oboe", "WASAPI", "ASIO", "CoreAudio", "ALSA", "JACK".
@@ -63,6 +64,7 @@ fn mic_info(m: &recording::MicState) -> MicInfo {
 
 #[tauri::command]
 pub fn mic_open(
+    app: tauri::AppHandle,
     state: tauri::State<MicMutex>,
     max_sample_rate: Option<u32>,
     device_name: Option<String>,
@@ -85,6 +87,9 @@ pub fn mic_open(
         channels.unwrap_or(0),
         channel_pick.as_deref().unwrap_or(&[]),
         channel_pick_averaged.unwrap_or(false),
+        move || {
+            let _ = app.emit("mic-disconnected", ());
+        },
     )?;
     let info = mic_info(&m);
 

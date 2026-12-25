@@ -69,6 +69,10 @@ pub mod keys {
     /// The parts of the line drawings that are turned off
     /// (`crate::pip::LinePartsOff::text`).
     pub const PIP_DRAWING_OFF: &str = "oversample_pip_drawing_off";
+    /// The parts of the Abstract view that are off (`LinePart::key`s with spaces).
+    pub const ABSTRACT_OFF: &str = "oversample_abstract_off";
+    /// Which frequencies the Abstract view shows (`Hears::key`).
+    pub const ABSTRACT_HEARS: &str = "oversample_abstract_hears";
     /// "true" to draw the typical call on top of the pulse in the pulse box.
     pub const PIP_CALL_ON_PULSE: &str = "oversample_pip_call_on_pulse";
     /// JSON map of a box's name to its place and size (`crate::pip::place`).

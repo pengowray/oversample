@@ -1390,7 +1390,9 @@ pub fn on_dblclick(ev: MouseEvent, canvas_ref: &NodeRef<leptos::html::Canvas>, s
         canvas_ref,
         &state,
     ) {
-        if px_x < LABEL_AREA_WIDTH && !state.display.transform().get_untracked() {
+        let transform = state.viewmode.main_view().get_untracked().has_xform()
+            && state.display.transform().get_untracked();
+        if px_x < LABEL_AREA_WIDTH && !transform {
             reset_freq_axis_view(state);
             ev.prevent_default();
             return;

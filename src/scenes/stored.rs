@@ -88,6 +88,14 @@ pub(super) const WRITERS: &[(&str, fn(AppState))] = &[
         let v = s.viewmode.pip_drawing_off().get_untracked();
         settings::set_raw(keys::PIP_DRAWING_OFF, &v.text())
     }),
+    (keys::ABSTRACT_OFF, |s| {
+        let v = s.viewmode.abstract_off().get_untracked();
+        settings::set_raw(keys::ABSTRACT_OFF, &v.text())
+    }),
+    (keys::ABSTRACT_HEARS, |s| {
+        let v = s.viewmode.abstract_hears().get_untracked();
+        settings::set_raw(keys::ABSTRACT_HEARS, v.key())
+    }),
     (keys::PIP_CALL_ON_PULSE, |s| {
         let v = s.viewmode.pip_call_on_pulse().get_untracked();
         settings::set_bool(keys::PIP_CALL_ON_PULSE, v)

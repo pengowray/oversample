@@ -113,8 +113,9 @@ pub fn hit_test_spec_handles(
     // are not drawn on it.
     let in_strip = canvas_width - mouse_x <= HET_HANDLE_STRIP_PX;
     let het = state.playback.mode().get_untracked() == PlaybackMode::Heterodyne
-        && !state.display.transform().get_untracked()
-        && !state.display.xform_enabled().get_untracked();
+        && !(state.viewmode.main_view().get_untracked().has_xform()
+            && (state.display.transform().get_untracked()
+                || state.display.xform_enabled().get_untracked()));
     let comb = untrack(|| crate::components::mode_button::ssb_bands(*state));
     if let Some(bands) = comb.filter(|_| het) {
         if in_strip {
