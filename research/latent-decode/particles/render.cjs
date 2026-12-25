@@ -1,7 +1,8 @@
 // Draws the Line drawing box (js/line-*.js) from what the app gave it for a
 // recording (record.cjs keeps every call), without the app:
 //   node render.cjs still OUT.png JOB.json    |   node render.cjs video OUT.mp4 JOB.json
-// JOB: { cells: [{ clip, style, w, h, name, t, off }], cols, names, scale, t, t0, t1, gain }.
+// JOB: { cells: [{ clip, style, w, h, name, t, off }], cols, names, says, scale, t, t0, t1, gain }.
+// `says` is [[from, text], ...]: a line over the picture that says what is heard.
 // JS is another folder of scripts, such as an older version's, and DATA has rec/ and wav/.
 const { chromium } = require('playwright');
 const fs = require('fs'), os = require('os'), { spawnSync } = require('child_process');
@@ -27,13 +28,14 @@ const shot = (p, cells, t, scale) => p.evaluate(([cells, t, scale]) => cells.map
 }), [cells, t, scale]);
 (async () => {
   const [mode, out, spec] = process.argv.slice(2), job = JSON.parse(fs.readFileSync(spec, 'utf8')), b = await chromium.launch();
-  const cells = job.cells, cols = job.cols, p = await open(b, cells), sheet = await b.newPage(), { w, h } = cells[0], pad = 8, top = job.names ? 26 : 0, k = job.scale || 1;
+  const cells = job.cells, cols = job.cols, p = await open(b, cells), sheet = await b.newPage(), { w, h } = cells[0], pad = 8, top = job.names ? 26 : 0, k = job.scale || 1, head = job.says ? 30 : 0;
   await sheet.setContent('<body style="margin:0"><canvas id="s"></canvas></body>');
-  const W = Math.ceil(cols * (w + pad) + pad), rows = Math.ceil(cells.length / cols), H = Math.ceil(rows * (h + pad + top) + pad), even = (x) => x + (x & 1);
-  const put = async (t) => { const im = await shot(p, cells, t, k); await sheet.evaluate(async ([im, cells, cols, w, h, pad, top, W, H, k]) => {
+  const W = Math.ceil(cols * (w + pad) + pad), rows = Math.ceil(cells.length / cols), H = Math.ceil(rows * (h + pad + top) + pad + head), even = (x) => x + (x & 1);
+  const put = async (t) => { const im = await shot(p, cells, t, k); const said = (job.says || []).filter((x) => x[0] <= t).pop()?.[1] || ''; await sheet.evaluate(async ([im, cells, cols, w, h, pad, top, W, H, k, head, said]) => {
     const c = document.getElementById('s'); if (c.width !== W * k) { c.width = W * k; c.height = H * k; } const g = c.getContext('2d'); g.setTransform(k, 0, 0, k, 0, 0); g.fillStyle = '#2a2d36'; g.fillRect(0, 0, W, H);
-    for (const [i, [u]] of im.entries()) { const e = new Image(); e.src = u; await e.decode(); const x = pad + (i % cols) * (w + pad), y = pad + Math.floor(i / cols) * (h + pad + top); if (top) { g.fillStyle = '#e8e9ee'; g.font = '600 14px sans-serif'; g.fillText(cells[i].name || '', x + 2, y + 17); } g.drawImage(e, x, y + top, w, h); }
-  }, [im, cells, cols, w, h, pad, top, even(W), even(H), k]); return im.map((x) => x[1]); };
+    if (said) { g.fillStyle = '#ffd98a'; g.font = '600 17px sans-serif'; g.textAlign = 'center'; g.fillText(said, W / 2, 24); g.textAlign = 'left'; }
+    for (const [i, [u]] of im.entries()) { const e = new Image(); e.src = u; await e.decode(); const x = pad + (i % cols) * (w + pad), y = pad + head + Math.floor(i / cols) * (h + pad + top); if (top) { g.fillStyle = '#e8e9ee'; g.font = '600 14px sans-serif'; g.fillText(cells[i].name || '', x + 2, y + 17); } g.drawImage(e, x, y + top, w, h); }
+  }, [im, cells, cols, w, h, pad, top, even(W), even(H), k, head, said]); return im.map((x) => x[1]); };
   if (mode === 'still') { console.log((await put(job.t)).map((x) => x.toFixed(0)).join(' '), 'ms'); await sheet.locator('#s').screenshot({ path: out }).catch(() => {}); fs.writeFileSync(out, Buffer.from((await sheet.evaluate(() => document.getElementById('s').toDataURL('image/png'))).split(',')[1], 'base64')); }
   else {
     const dir = out + '.frames'; fs.rmSync(dir, { recursive: true, force: true }); fs.mkdirSync(dir); const fps = 30; let n = 0;

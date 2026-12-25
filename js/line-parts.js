@@ -3,7 +3,7 @@
 (function () {
   const PARTICLE = window.oversampleLineParticles;
   const { MARKS, SHAPES } = window.oversampleLineMarks;
-  const { BINS, FINE, FRAMES, STEP, TAU, clamp, frac, lerp, now } = window.oversampleLineSound;
+  const { LOW, HIGH, BINS, FINE, FRAMES, STEP, TAU, clamp, frac, lerp, now, smooth } = window.oversampleLineSound;
   const { heard } = window.oversampleLineRegions;
   const { NOISE, PULSES, STACK, START, TEX_BANDS, keep, shows, strokesIn, texturesAt,
     texturesDrawn } = window.oversampleLineMoment;
@@ -11,9 +11,6 @@
   // ---- lines ------------------------------------------------------------
   const css = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
   const dash = (g, st, k) => { g.setLineDash(st.dots > 0.25 ? [lerp(14, 0.4, st.dots) * k, lerp(3, 5.5, st.dots) * k] : []); g.lineCap = st.dots > 0.25 ? 'round' : 'butt'; };
-  // Calls `one` with where to draw the figure and how strongly: once in the
-  // middle, or twice and fainter, `x`, `y` to either side of it.
-  const twice = ([x, y], one) => { if (Math.hypot(x, y) < 0.01) one(0, 0, 1); else for (const k of [-1, 1]) one(k * x, k * y, lerp(1, 0.75, clamp(8 * Math.hypot(x, y)))); };
 
   const GROUND = '#101010'; // .pip-box: also in `onGround`
   // Mixed with the ground, not see-through: joined strokes lie over each other.
@@ -197,9 +194,9 @@
   const TALL = 0.62;
 
   // ---- tone and noise ---------------------------------------------------
-  // A clean tone is one smooth line. In noise the line is faint and has dust
-  // around it. Both are drawn in LEVELS strengths, the faintest first: a list with
-  // a path for each strength that is used, and gaps for the others.
+  // Lines that are not equally strong everywhere, and dots, are drawn in LEVELS
+  // strengths, the faintest first: a list with a path for each strength that is
+  // used, and gaps for the others.
   const LEVELS = 6, pathOf = (list, k) => (list[k] ||= new Path2D());
   // A line through points [x, y, how strong]. It is broken where there is `null`.
   function faded(points) {
@@ -217,17 +214,63 @@
   // A grain of dust: a dot at x, y, `long` along x. Below half a level there is none.
   const grain = (paths, much, [x, y], [x1, y1]) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k >= 0) { const p = pathOf(paths, k); p.moveTo(x, y); p.lineTo(x1, y1); } };
   const drawDust = (g, paths, rgb, alpha, width, path) => { g.setLineDash([]); g.lineWidth = width; strokeFaded(g, paths, rgb, alpha, path); };
-  // The values around a circle without their changes that are shorter than `wide` values.
-  function softened(v, wide) {
-    const n = v.length, h = wide >> 1; let a = v;
-    for (let pass = 0; pass < 2; pass++) {
-      const b = new Float32Array(n); let sum = 0; for (let k = -h; k <= h; k++) sum += a[(k + n) % n];
-      for (let i = 0; i < n; i++) { b[i] = sum / (2 * h + 1); sum += a[(i + h + 1) % n] - a[(i - h + n) % n]; }
-      a = b;
+  // ---- the sound's own frequencies --------------------------------------
+  // The colours of the app's frequency flags (`RESISTOR_BANDS` in colors.rs), one for
+  // each digit of the kHz, here light enough for a thin line on the ground.
+  const BAND_RGB = [[118, 118, 118], [186, 112, 56], [255, 62, 56], [255, 160, 20], [255, 238, 40], [48, 196, 76], [72, 124, 255], [190, 88, 255], [168, 168, 168], [255, 255, 255]];
+  // The digit of the frequency in the middle of bin `b`. Below 1 kHz there is no flag: -1.
+  const bandOf = (b) => { const p = (b + 0.5) / BINS, khz = Math.floor((LOW * (HIGH / LOW) ** p) / 1000); return khz < 1 ? -1 : khz % 10; };
+  // Every peak of the spectrum from t0 to t1, joined to the one it goes on as: a held
+  // pitch is one line, a voice has a line for each harmonic, and noise is short pieces,
+  // each at the time and frequency where the sound had it and as long as it lasted.
+  // `place(time, p)` gives x and y. `strength(share, level, time)` is 0 to 1. The result
+  // has paths by flag colour (-1 for all without `flags`) and strength.
+  function heardPaths(S, t0, t1, flags, place, strength) {
+    const out = new Map(), add = (p, much, a, b) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k < 0) return; const d = flags ? bandOf(p * BINS) : -1; if (!out.has(d)) out.set(d, []); const path = pathOf(out.get(d), k); path.moveTo(...a); path.lineTo(...b); };
+    const first = Math.max(0, Math.floor(t0 / STEP) - 1), last = Math.floor(t1 / STEP), came = new Map();
+    for (let k = first; k <= last; k++) {
+      const from = S.peaks(k), to = S.peaks(k + 1), on = S.links(k), next = new Map();
+      from.forEach(([b, , share], i) => {
+        const level = S.level(k, Math.round(b)), p = b / BINS;
+        if (on[i] >= 0) {
+          next.set(on[i], true); const q = to[on[i]], p1 = q[0] / BINS, level1 = S.level(k + 1, Math.round(q[0]));
+          // In pieces of 2 ms, as strong as the sound was then.
+          for (let n = 0; n < 5; n++) {
+            const a = (k + 0.5 + n / 5) * STEP, z = a + STEP / 5; if (a < t0 || z > t1) continue;
+            const f = (n + 0.5) / 5, much = strength(lerp(share, q[2], f), lerp(level, level1, f), (a + z) / 2); if (much > 0.08) add(lerp(p, p1, f), much, place(a, lerp(p, p1, n / 5)), place(z, lerp(p, p1, (n + 1) / 5)));
+          }
+        } else if (!came.has(i)) {
+          // Heard in this frame alone: a dot in its loudest 2 ms.
+          let at = 0, most = -200; for (let n = 0; n < 5; n++) { const v = S.fineAt(Math.round((k * STEP) / FINE) + n); if (v > most) { most = v; at = n; } }
+          const a = k * STEP + at * FINE, z = a + FINE; if (a < t0 || z > t1) return;
+          const much = strength(share, level, a); if (much > 0.08) add(p, much, place(a, p), place(z, p));
+        }
+      });
+      came.clear(); for (const i of next.keys()) came.set(i, true);
     }
-    return a;
+    return out;
   }
-
+  // The flag with most of the sound at time t, and how far it leads the next one, 0 to
+  // 1. It is of the last frames, the newest and loudest most, as `pitch` is. When two
+  // frequencies are equally strong the lead is 0, so a colour that is as strong as
+  // the lead fades out and the next one fades in.
+  function strongest(S, t) {
+    const x = Math.max(0, t / STEP - 0.5), i = Math.floor(x), sum = new Float64Array(11); let first = 10, lead = 0;
+    for (const [k, part] of [[i, 1 - x + i], [i + 1, x - i]]) {
+      const own = new Float64Array(11); let w = 1e-9;
+      for (let a = 0; part > 0 && a < 25 && k >= a && S.done[(k - a) % FRAMES] === k - a; a++) {
+        const q = (S.loud((k - a) % FRAMES) ** 2 + 0.003) * 0.78 ** a; w += q;
+        for (const [b, , share] of S.peaks(k - a)) own[(bandOf(b) + 11) % 11] += q * share * share;
+      }
+      for (let d = 0; d < 11; d++) sum[d] += (part * own[d]) / w;
+    }
+    for (let d = 0; d < 11; d++) if (sum[d] > sum[first]) first = d;
+    lead = sum[first]; for (let d = 0; d < 11; d++) if (d !== first) lead = Math.min(lead, sum[first] - sum[d]);
+    return [first === 10 ? -1 : first, smooth(clamp(lead / 0.6))];
+  }
+  // The stronger a piece is, the more it has of its flag's colour.
+  const flagged = (rgb, d, much) => (d < 0 ? rgb : rgb.map((x, i) => Math.round(lerp(x, BAND_RGB[d][i], much))));
+  const strokeHeard = (g, heard, rgb, alpha) => { for (const [d, paths] of heard) paths.forEach((p, k) => { g.strokeStyle = css(flagged(rgb, d, smooth((k + 1) / LEVELS)), (alpha * (k + 1)) / LEVELS); g.stroke(p); }); };
   // The textures around the ring, in SLOT_T places: each at its own time, over
   // the frequencies by how loud they are then.
   const SLOT_T = 48;
@@ -247,7 +290,7 @@
   // sound over the lowest, as far out as it is higher and as strong as it is.
   const overtones = (D) => D.partials.slice(1).map((p) => ({ up: p.at - D.partials[0].at, much: p.level, path: new Path2D() })).filter((o) => o.much > 0.05);
 
-  window.oversampleLineParts = { css, dash, twice, GROUND, onGround, STROKES, strokeKind, drawStrokes, particlesAt,
+  window.oversampleLineParts = { css, dash, GROUND, onGround, STROKES, strokeKind, drawStrokes, particlesAt,
     gone, drawParticles, ofATime, dropPaths, drawDrops, markPaths, drawMarks, aroundRing,
-    dropsAround, faded, strokeFaded, grain, drawDust, softened, TALL, SLOT_T, texturesAround, overtones };
+    dropsAround, faded, pathOf, LEVELS, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, grain, drawDust, TALL, SLOT_T, texturesAround, overtones };
 })();
