@@ -18,6 +18,7 @@
 //! Drive answers 401.
 
 use super::http::{self, Request};
+use crate::web_util::within;
 use futures_channel::oneshot;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::JsValue;
@@ -28,6 +29,9 @@ const REQUEST_HEADER: &str = "X-Oversample-Request";
 
 /// Ask for a new token this long before the current one expires.
 const RENEW_MARGIN_MS: f64 = 60_000.0;
+
+/// The longest that a renewal may take. Every request to Drive waits for it.
+const RENEWAL_LIMIT_MS: i32 = 30_000;
 
 /// Where sign-in and tokens come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,7 +246,9 @@ fn is_running(number: u64) -> bool {
 async fn renew(number: u64) {
     let result = loop {
         let force = FORCE_RENEW.replace(false);
-        let result = new_token(force).await;
+        let result = within(RENEWAL_LIMIT_MS, new_token(force))
+            .await
+            .unwrap_or(Err(TokenError::Unreachable));
         // Drive refused the old token in the meantime, and the native side can
         // have answered with the same one.
         if result.is_ok() && !force && FORCE_RENEW.get() && is_running(number) {
