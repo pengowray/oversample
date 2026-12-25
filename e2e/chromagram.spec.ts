@@ -179,7 +179,7 @@ test("the rows follow the tuning of the recording", async ({ page }) => {
   await pointAt(page, at(9, 4), octaves);
   await expect(noteName(page)).toHaveText("A4 440\u00a0Hz");
   await expect.poll(contrast).toBeLessThan(matched - 0.1);
-  await menu(page, /^Match recording \(A4 = 450\u00a0Hz\)/);
+  await menu(page, /^Match recording \(A4 = 450\sHz\)/);
   await expect.poll(contrast).toBeCloseTo(matched, 1);
 });
 

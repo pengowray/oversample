@@ -261,7 +261,6 @@ mod tests {
             first_octave: 1,
             cents: 0.0,
             octaves: 2,
-            cents: 0.0,
             floor_db: -40.0,
             gamma: 1.0,
             overtones_db: 0.0,
