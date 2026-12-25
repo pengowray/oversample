@@ -347,7 +347,11 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
             } else if was_recording {
                 toggle_record(state).await;
             }
-            state.show_info_toast(disconnected_text(true, was_recording));
+            // cpal can have said first that this mic is gone, and that the recording
+            // was stopped.
+            if was_recording || !shows_disconnect(state) {
+                state.show_info_toast(disconnected_text(true, was_recording));
+            }
             query_mic_info(state).await;
         }
         other => {
@@ -400,6 +404,16 @@ fn disconnected_text(is_usb: bool, was_recording: bool) -> &'static str {
         (false, true) => "Mic disconnected — recording stopped",
         (false, false) => "Mic disconnected",
     }
+}
+
+/// The message on screen says that a mic was disconnected.
+fn shows_disconnect(state: &AppState) -> bool {
+    let texts = [(true, true), (true, false), (false, true), (false, false)];
+    state.status.message().with_untracked(|shown| {
+        texts
+            .iter()
+            .any(|&(usb, recording)| shown.as_deref() == Some(disconnected_text(usb, recording)))
+    })
 }
 
 // ── Android foreground audio service ─────────────────────────────────────
