@@ -347,6 +347,11 @@ while a file plays or is paused, or the microphone is on:
 | Strokes | The last 3 s with time across and frequency up: the 2nd stage's lines (rising orange, falling blue, level white) and clicks (pink). Textures of the 4th stage are drawn at the sound's own partials, pulses and noise |
 | Scope | The sound against itself a moment earlier |
 
+The Abstract view, a kind of spectrogram in the app's main view, has the same
+strokes and textures as Strokes, on the recording's own time and frequency axes
+(`js/line-strokes.js`). It has no particles, and no part is drawn as older than
+another. For sound above 15 kHz the model gets the recording 10 times slower.
+
 The earlier layers also add to Rings and Traces: a stack of harmonics gives a
 thin line beside the line for each of the sound's partials over the lowest (as
 far from it as the partial is higher, and as strong), pulses break it, noise

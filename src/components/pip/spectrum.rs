@@ -3,11 +3,12 @@
 //! the last 2 s. Drawn by `js/pip-charts.js`. No values are written under it:
 //! they changed ten times a second. The pointer shows them on the chart.
 
-use super::{every, Frame, PipFrame};
+use super::{Frame, PipFrame};
 use crate::dsp::moment_spectrum::{self, MomentSpectrum};
 use crate::format_time::format_time_display;
 use crate::pip::focus::{visible_range, Bands, Focus, SoundKey, Why};
 use crate::state::AppState;
+use crate::web_util::every;
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::collections::VecDeque;

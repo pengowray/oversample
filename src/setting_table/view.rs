@@ -3,6 +3,7 @@
 //! XForm.
 
 use super::{plain, Entry, Governor, Role, Stage, Typed, Unit};
+use crate::abstract_view::Hears;
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::dsp::resonators::{ResonatorAlphaMode, ResonatorHybridMode, ResonatorLayout};
 use crate::pip::{LinePart, LinePartsOff, LineStyle};
@@ -359,6 +360,24 @@ pub(super) fn entries() -> Vec<Entry> {
             ),
         )
         .stored(keys::PIP_DRAWING_OFF),
+        Entry::new(
+            "view.abstract.off",
+            "Abstract view, Show: the parts that are off",
+            Stage::Picture,
+            plain!(
+                viewmode.abstract_off,
+                LinePartsOff::default(),
+                LinePartsOff::from_iter([LinePart::Textures])
+            ),
+        )
+        .stored(keys::ABSTRACT_OFF),
+        Entry::new(
+            "view.abstract.hears",
+            "Abstract view, BirdNET+ hears up to: Auto, 15 kHz, 150 kHz",
+            Stage::Picture,
+            plain!(viewmode.abstract_hears, Hears::Auto, Hears::High),
+        )
+        .stored(keys::ABSTRACT_HEARS),
         Entry::new(
             "view.pip.call_on_pulse",
             "Pulse close-up: typical call on top of the pulse",

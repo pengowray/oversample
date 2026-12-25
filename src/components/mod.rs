@@ -1,4 +1,5 @@
 pub mod a2o_add;
+pub mod abstract_view;
 pub mod analysis_panel;
 pub mod annotation_storage;
 pub mod kept_set;
@@ -37,6 +38,7 @@ pub mod icons;
 pub mod inertia;
 mod khz_row;
 pub mod layer_panel;
+pub mod line_model;
 pub mod listen_button;
 pub mod live_explorer;
 pub mod map_pick;

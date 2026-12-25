@@ -24,7 +24,7 @@ thread_local! {
 pub(super) fn begin_preview(state: &AppState) {
     let (mut ours, n) = PREVIEW.get();
     if !state.display.xform_enabled().get_untracked()
-        && state.viewmode.main_view().get_untracked().is_spectrogram()
+        && state.viewmode.main_view().get_untracked().has_xform()
     {
         crate::components::app::enable_xform(state);
         ours = true;

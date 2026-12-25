@@ -48,6 +48,8 @@ pub enum Off {
     /// XForm in the Dots view. Holds the kind of spectrogram that the View
     /// bar's first button names, as do the two below.
     XformView(MainView),
+    /// XForm in the Abstract view, which is always of the recording's own sound.
+    XformAbstract,
     /// XForm in the Wave view on a timeline, whose clips are drawn as recorded.
     XformTimeline(MainView),
     /// XForm in the Wave view in ZC mode: the zero-crossing chart is of the
@@ -193,6 +195,7 @@ impl Off {
                 "XForm doesn't work in the Dots view. {press} \"{}\".",
                 first.short_label()
             ),
+            Off::XformAbstract => "XForm doesn't work in the Abstract view.".into(),
             Off::XformTimeline(first) => format!(
                 "On a timeline, XForm works only in a spectrogram view. {press} \"{}\".",
                 first.short_label()
@@ -580,8 +583,10 @@ pub fn channel(state: AppState) -> Option<Off> {
 pub fn xform(state: AppState) -> Option<Off> {
     no_recording(state).or_else(|| {
         let view = state.viewmode.main_view().get();
-        let why = if view.is_spectrogram() {
+        let why = if view.has_xform() {
             return None;
+        } else if view == MainView::Abstract {
+            return Some(Off::XformAbstract);
         } else if view != MainView::Waveform {
             Off::XformView
         } else if state.timeline.active().with(|t| t.is_some()) {
@@ -821,6 +826,7 @@ mod tests {
             | Off::MicOff
             | Off::ListenOnly
             | Off::XformView(_)
+            | Off::XformAbstract
             | Off::XformTimeline(_)
             | Off::XformZcChart(_)
             | Off::View3d
@@ -888,6 +894,7 @@ mod tests {
             Off::ListenOnly,
             Off::XformView(MainView::Spectrogram),
             Off::XformView(MainView::Chromagram),
+            Off::XformAbstract,
             Off::XformTimeline(MainView::Spectrogram),
             Off::XformZcChart(MainView::Spectrogram),
             Off::View3d,

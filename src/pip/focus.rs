@@ -67,6 +67,9 @@ pub struct Focus {
     pub view_offset_s: f64,
     /// Samples there are, from the sound's first.
     pub end: u64,
+    /// How many times slower than it is the sound is read ([`Focus::slowed`]):
+    /// 1, except in the Abstract view.
+    pub slow: u32,
     source: Option<Arc<dyn AudioSource>>,
 }
 
@@ -173,11 +176,41 @@ impl Focus {
             at_s,
             view_offset_s: 0.0,
             end: source.total_samples(),
+            slow: 1,
             source: Some(source),
         })
     }
 
-    fn live(state: AppState) -> Option<Self> {
+    /// A moment of file `file`, which is `secs` long and has no samples.
+    #[cfg(test)]
+    pub fn of_test(file: u64, rate: u32, secs: f64) -> Self {
+        Self {
+            why: Why::Rest,
+            key: SoundKey {
+                file: Some(file),
+                session: 0,
+                rate,
+                view: ChannelView::MonoMix,
+            },
+            at_s: 0.0,
+            view_offset_s: 0.0,
+            end: (secs * f64::from(rate)) as u64,
+            slow: 1,
+            source: None,
+        }
+    }
+
+    /// The same samples as a sound `by` times slower: all times are `by` times as
+    /// long and all frequencies `by` times as low.
+    pub fn slowed(mut self, by: u32) -> Self {
+        self.key.rate /= by;
+        self.at_s *= f64::from(by);
+        self.slow *= by;
+        self
+    }
+
+    /// The microphone's sound, with the newest as its moment.
+    pub fn live(state: AppState) -> Option<Self> {
         let rate = state.mic.sample_rate().get_untracked();
         if rate == 0 {
             return None;
@@ -195,6 +228,7 @@ impl Focus {
             at_s: end as f64 / f64::from(rate),
             view_offset_s: 0.0,
             end,
+            slow: 1,
             source: None,
         })
     }

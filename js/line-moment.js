@@ -84,8 +84,9 @@
   // stroke that goes on from this one: the nearest that starts where it ends.
   // Where two windows meet, both can have a column at about the same time (the
   // columns of one window are 42 ms apart): the second one's strokes that are on
-  // the first one's are left out.
-  function strokesIn(v, t0, t1) {
+  // the first one's are left out. Their `level` is against the levels in use, or
+  // with `own` against those of each one's own time.
+  function strokesIn(v, t0, t1, own = false) {
     const out = [], S = v.sound;
     for (let m = Math.floor(t0 * 3) - 1; m <= t1 * 3; m++) {
       const l = v.layers.get(m); if (!l) continue; const before = out.length;
@@ -94,6 +95,7 @@
         if (mid <= t0 || mid > t1) continue;
         const click = b - a < 1e-4, rise = click ? 0 : (q - p) / (b - a), low = Math.min(p, q), high = Math.max(p, q);
         if (mid < m / 3 + 0.06 && out.some((o, n) => n < before && o.click === click && mid - o.mid < 0.03 && low < Math.max(o.p, o.q) + 0.03 && high > Math.min(o.p, o.q) - 0.03)) continue;
+        if (own) S.use(mid);
         out.push({ a, p, b, q, sure, mid, at: (p + q) / 2, rise, click, level: S.done[((k % FRAMES) + FRAMES) % FRAMES] === k ? S.level(k, Math.round(clamp((p + q) / 2) * (BINS - 1))) : 0 });
       }
     }

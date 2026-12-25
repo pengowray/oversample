@@ -1,17 +1,15 @@
-// The five styles of the Line drawing box: Rings + Traces, Rings, Traces,
-// Strokes and Scope. Each draws the moment t of the box `v` in W x H px, and
-// `z` is the size of the box for the widths of lines.
+// The styles of the Line drawing box: Rings + Traces, Rings, Traces and Scope
+// (js/line-strokes.js has Strokes). Each draws the moment t of the box `v` in
+// W x H px, and `z` is the size of the box for the widths of lines.
 (function () {
   const { BINS, FINE, FRAMES, STEP, TAU, clamp, frac, lerp, now, orbit, smooth, wave } = window.oversampleLineSound;
   const { PLAIN } = window.oversampleLineRegions;
-  const { NOISE, PULSES, STACK, START, TEX_BANDS, details, halfOf, keep, moved, past, shows,
+  const { NOISE, PULSES, STACK, START, TEX_BANDS, details, keep, moved, past, shows,
     strokesIn, styleAt, texturesDrawn } = window.oversampleLineMoment;
-  const { isNote, noteBumps, noteLines, swellAt } = window.oversampleLineMusic;
-  const { GROUND, SLOT_T, STROKES, TALL, aroundRing, css, dash, drawDrops, drawMarks,
-    drawParticles, drawStrokes, dropPaths, dropsAround, faded, gone, grain, markPaths, ofATime, onGround,
-    overtones, particlesAt, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, pathOf, LEVELS, strokeKind, texturesAround } = window.oversampleLineParts;
-
-  const offNotes = (v, particles) => particles.filter((m) => !isNote(v, m.born, m.at));
+  const { isNote, noteBumps, noteLines, offNotes, swellAt } = window.oversampleLineMusic;
+  const { GROUND, SLOT_T, TALL, aroundRing, css, dash, drawDrops, drawMarks,
+    drawParticles, drawStrokes, dropPaths, dropsAround, faded, gone, grain, markPaths, ofATime,
+    overtones, particlesAt, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, pathOf, LEVELS, texturesAround } = window.oversampleLineParts;
 
   // The lines of one ring, as paths of radius about 1, its dots and its marks.
   // The textures change the line where they are heard: noise makes it follow the
@@ -295,51 +293,6 @@
     rings(g, W, H, v, t, z, [W / 2, size * 0.47, size], true);
   }
 
-  // Strokes: the last 3 s from left to right, frequency upwards, with only what
-  // the model's first layers make of them. The textures say what is drawn where
-  // the sound is: lines on the partials of a stack of harmonics, upright ticks on
-  // pulses, dots on noise.
-  function strokes(g, W, H, v, t, z) {
-    const S = v.sound, SPAN = 3, pad = 8 * z, X = (at) => W - pad - ((t - at) / SPAN) * (W - 2 * pad), Y = (p) => H - pad - clamp(p) * (H - 2 * pad);
-    const frame = (k) => S.done[((k % FRAMES) + FRAMES) % FRAMES] === k, seen = (at) => at > t - SPAN && at <= t, dot = 1.1 * z;
-    for (let i = Math.floor((t - SPAN) * 6); i <= t * 6; i++) {
-      const h = shows(v, 'textures') && halfOf(v, i), a = i / 6; if (!h || a < 0) continue;
-      const st = past(v, Math.min(t, a + 1 / 12)) || PLAIN, age = clamp((t - a) / SPAN); S.use(t);
-      const first = Math.ceil(a / STEP), last = Math.ceil((a + 1 / 6) / STEP), ticks = [];
-      // A pulse: louder than the 10 ms on both sides.
-      for (let q = Math.ceil(a / FINE); q < (a + 1 / 6) / FINE; q++) {
-        const l = S.fineLoud(q); let top = l > 0.4 && seen(q * FINE);
-        for (let d = 1; d <= 5 && top; d++) top = l >= S.fineLoud(q - d) && l > S.fineLoud(q + d);
-        if (top) ticks.push([X(q * FINE), l]);
-      }
-      for (let b = 0; b < TEX_BANDS; b++) {
-        const b0 = Math.floor((b / TEX_BANDS) * BINS), b1 = Math.floor(((b + 1) / TEX_BANDS) * BINS), much = (kind) => smooth(clamp((h[kind * TEX_BANDS + b] - 0.25) / 0.5));
-        const draw = (kind, width, add) => { const m = much(kind); if (m < 0.05) return; const p = new Path2D(); add(p); g.strokeStyle = g.fillStyle = css(st.rgb, (0.35 + 0.6 * m) * (1 - 0.5 * age)); g.lineWidth = width * z; if (kind === NOISE) g.fill(p); else g.stroke(p); };
-        draw(STACK, 1.1, (p) => {
-          for (let k = first; k < last; k++) if (frame(k) && seen(k * STEP)) for (let n = Math.max(1, b0); n < Math.min(b1, BINS - 1); n++) {
-            const l = S.level(k, n); if (l < 0.3 || l < S.level(k, n - 1) || l <= S.level(k, n + 1)) continue;
-            p.moveTo(X(k * STEP), Y((n + 0.5) / BINS)); p.lineTo(X(Math.min(t, (k + 1) * STEP)), Y((n + 0.5) / BINS));
-          }
-        });
-        draw(PULSES, 1.4, (p) => { let l = 0; for (let k = first; k < last; k++) if (frame(k)) for (let n = b0; n < b1; n++) l = Math.max(l, S.level(k, n)); if (l > 0.3) for (const [x, loud] of ticks) { p.moveTo(x, Y((b + 0.5 - 0.5 * loud) / TEX_BANDS)); p.lineTo(x, Y((b + 0.5 + 0.5 * loud) / TEX_BANDS)); } });
-        draw(NOISE, 1, (p) => { for (let k = first + (first & 1); k < last; k += 2) if (frame(k) && seen(k * STEP)) for (let n = b0; n < b1; n += 2) { const l = S.level(k, n); if (l > 0.35) p.rect(X(k * STEP), Y((n + 0.5) / BINS), dot * (0.6 + l), dot * (0.6 + l)); } });
-      }
-    }
-    S.use(t);
-    // A faint puff of particles close to the newest strokes.
-    drawParticles(g, v, offNotes(v, particlesAt(v, t, 0.35)).filter((m) => shows(v, m.kind) && (m.click || Math.abs(m.off) < 0.05)), (m, age) => {
-      const e = gone(age, 0.35), far = 0.45 + 0.55 * m.sudden;
-      return [X(m.born) + 0.02 * (1 - Math.abs(m.way)) * (W - 2 * pad) * e * far, Y(m.at) - (H - 2 * pad) * e * (0.1 * m.way * far + 0.6 * m.off)];
-    }, z, 0.6, 0.5);
-    // The notes are wide bands under the strokes, which have the colours of their direction.
-    noteLines(g, v, Math.max(0, t - SPAN), t, (at, p) => [clamp(X(at), pad, W - pad), Y(p)], z, 9);
-    // The newest are the thickest, and louder ones thicker.
-    drawStrokes(g, strokesIn(v, t - SPAN, t).filter((s) => shows(v, strokeKind(s))), (at, p) => [clamp(X(at), pad, W - pad), Y(p)], (s) => {
-      const age = clamp((t - s.mid) / SPAN);
-      return { colour: onGround(STROKES[strokeKind(s)], (0.55 + 0.45 * s.sure) * (1 - 0.45 * age)), width: (s.click ? 1.4 : lerp(5.5, 3, age) * (0.55 + 0.45 * s.level)) * z };
-    });
-  }
-
   // Scope: the waveform against itself a quarter wave later, as an
   // oscilloscope in XY mode draws it, bent by the shape and repeated around
   // the middle. Older figures grow and fade, and the figure turns as the
@@ -377,5 +330,5 @@
     g.restore();
   }
 
-  window.oversampleLineStyles = { rings, strokes, both, traces, scope };
+  window.oversampleLineStyles = { rings, both, traces, scope };
 })();

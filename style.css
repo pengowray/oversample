@@ -7783,6 +7783,12 @@ a.open-link-btn {
     white-space: nowrap;
     cursor: pointer;
 }
+/* All the tabs fit on a phone. */
+@media (max-width: 400px) {
+    .view-kind-tab {
+        padding-inline: 4px;
+    }
+}
 .view-kind-tab:hover {
     color: #ddd;
 }

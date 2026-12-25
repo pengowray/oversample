@@ -1,3 +1,4 @@
+use crate::abstract_view;
 use crate::canvas::freq_adjustments::compute_freq_adjustments;
 use crate::canvas::spectrogram_renderer::{
     self, Colormap, ColormapMode, FreqMarkerState, FreqShiftMode, PreRendered, SpectDisplaySettings,
@@ -566,7 +567,12 @@ pub fn Spectrogram() -> impl IntoView {
                 state.spect.gain_db().get(),
             );
             let debug_tiles = state.spect.debug_tiles().get();
-            let line_on = state.spect.loudest_freq_line().get();
+            // The Abstract view is drawn over a grey spectrogram of the recording's
+            // own sound, so XForm and the line are left out.
+            let abstract_on = main_view == MainView::Abstract;
+            state.viewmode.abstract_off().track();
+            state.viewmode.abstract_hears().track();
+            let line_on = state.spect.loudest_freq_line().get() && !abstract_on;
             // Display-affecting checkbox subscriptions
             let display_auto_gain = state.display.auto_gain().get();
             let _display_eq = state.display.eq().get();
@@ -729,7 +735,11 @@ pub fn Spectrogram() -> impl IntoView {
             };
             let scroll = crate::viewport::whole_px_scroll(scroll, zoom / time_res);
             let scroll_col = scroll / time_res;
-            let decim_effective = state.display.decimate_effective().get_untracked();
+            let decim_effective = if abstract_on {
+                0
+            } else {
+                state.display.decimate_effective().get_untracked()
+            };
             let original_sample_rate = primary_file_idx
                 .and_then(|i| files.get(i))
                 .map(|f| f.spectrogram.sample_rate)
@@ -766,7 +776,7 @@ pub fn Spectrogram() -> impl IntoView {
             // --- Normal spectrogram mode ---
 
             // Build colormap
-            let colormap = if flow_on {
+            let colormap = if flow_on || abstract_on {
                 ColormapMode::Uniform(Colormap::Greyscale)
             } else {
                 xform_picture::colours(
@@ -922,7 +932,7 @@ pub fn Spectrogram() -> impl IntoView {
                         &wf_display_settings,
                         colormap,
                         live_data_cols,
-                        !in_3d,
+                        !in_3d && !abstract_on,
                     );
                     if !rendered {
                         // No waterfall data yet — clear to black so the old file's
@@ -932,6 +942,21 @@ pub fn Spectrogram() -> impl IntoView {
                     }
                     rendered
                 }
+            } else if abstract_on && xform_picture::changed(state) {
+                // The tiles are of XForm's sound.
+                base_ctx.set_fill_style_str("#000");
+                base_ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
+                if let Some(tl) = &timeline {
+                    let frame = crate::components::spectrogram_timeline::TimelineFrame {
+                        display_w: display_w as f64,
+                        display_h: display_h as f64,
+                        scroll,
+                        px_per_sec: zoom / time_res,
+                        row_count: tl.row_count,
+                    };
+                    crate::components::spectrogram_timeline::draw_around_clips(&ctx, tl, &frame);
+                }
+                true
             } else {
                 // Pre-compute per-frequency dB adjustments for display EQ / noise filter
                 let tile_height = state.spect.fft_mode().get_untracked().max_fft_size() / 2 + 1;
@@ -969,7 +994,7 @@ pub fn Spectrogram() -> impl IntoView {
                             display_settings: &display_settings,
                             freq_adjustments: freq_adjustments.as_deref(),
                             disposed: &disposed,
-                            cell_edges: !in_3d,
+                            cell_edges: !in_3d && !abstract_on,
                         },
                     )
                 } else if flow_on && total_cols > 0 {
@@ -1067,7 +1092,7 @@ pub fn Spectrogram() -> impl IntoView {
                         preview_duration,
                         tile_source,
                         // In 3D the picture is the surface's heights.
-                        !in_3d,
+                        !in_3d && !abstract_on,
                     );
 
                     // Reassignment: the main-frequency line over the plain
@@ -1180,6 +1205,28 @@ pub fn Spectrogram() -> impl IntoView {
                     false
                 }
             }; // end of waterfall-or-tile if/else
+
+            if abstract_on {
+                let px_per_s = zoom / time_res;
+                let place = abstract_view::Place {
+                    start_x: -scroll * px_per_s,
+                    left: 0.0,
+                    right: display_w as f64,
+                    top: 0.0,
+                    height: display_h as f64,
+                    px_per_s,
+                    min_freq,
+                    max_freq,
+                };
+                abstract_view::begin();
+                if waterfall_active {
+                    abstract_view::draw_live(state, &ctx, place);
+                } else if let Some(tl) = &timeline {
+                    abstract_view::draw_timeline(state, &ctx, tl, &files, place);
+                } else {
+                    abstract_view::draw_file(state, &ctx, file, place);
+                }
+            }
 
             // Tile debug overlay (drawn on top of tiles, under other overlays)
             if debug_tiles {
@@ -1296,8 +1343,9 @@ pub fn Spectrogram() -> impl IntoView {
                 } else {
                     (0.0, 0.0)
                 };
-                let xform_on = state.display.transform().get_untracked()
-                    || state.display.xform_enabled().get_untracked();
+                let xform_on = main_view.has_xform()
+                    && (state.display.transform().get_untracked()
+                        || state.display.xform_enabled().get_untracked());
                 // The current file's heterodyne detector tuning, for the
                 // axis hover labels. Not under XForm, whose display shows
                 // transformed audio, in timeline mode (no current file: `idx`
@@ -2211,6 +2259,9 @@ pub fn Spectrogram() -> impl IntoView {
                 <crate::view_3d::View3dCanvas redraw=canvas_size_tick/>
             })}
             <crate::source_layers::overlay::SourceLayersCanvas size_tick=canvas_size_tick/>
+            {move || (state.viewmode.main_view().get() == MainView::Abstract).then(|| view! {
+                <crate::components::abstract_view::AbstractStage/>
+            })}
             <crate::components::species_panel::SpeciesFloat model=sketch/>
             <crate::components::timeline_rows::TimelineRowLabels/>
             <crate::components::zoom_corner::FullRangeButton/>

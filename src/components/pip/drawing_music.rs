@@ -4,6 +4,7 @@
 use crate::beats::{self, BeatsHeard};
 use crate::classifier::moments;
 use crate::dsp::detected_notes::Detected;
+use crate::line_feed::Feed;
 use crate::measure;
 use crate::pip::focus::{Focus, SoundId};
 use crate::pip::{LinePart, LinePartsOff, LineStyle};
@@ -13,6 +14,7 @@ use crate::web_util::call_js;
 use leptos::prelude::untrack;
 use oversample_ipc::moments::{FIRST_MARK, MARKS};
 use oversample_ipc::sound_models::SoundModel;
+use std::rc::Rc;
 use wasm_bindgen::JsValue;
 
 /// What the pictures use, before and after their moment: the last 3 s, with the
@@ -63,11 +65,6 @@ pub(super) struct Music {
 }
 
 impl Music {
-    /// These are of the sound of `focus`.
-    pub fn is_of(&self, focus: &Focus) -> bool {
-        self.sound == focus.sound()
-    }
-
     /// These are the ones for `focus`.
     pub fn is_for(&self, focus: &Focus, wants: Wants) -> bool {
         self.second == focus.at_s as u32 && self.wants == wants && self.sound == focus.sound()
@@ -131,7 +128,7 @@ impl Music {
     }
 
     /// Gives them to the script.
-    pub fn send(&self, el: &JsValue) {
+    fn send(&self, el: &JsValue) {
         let notes = self.notes.as_ref().map_or(JsValue::NULL, |notes| {
             let numbers: Vec<f32> = (notes.iter())
                 .flat_map(|n| [f32::from(n.midi), n.start_s as f32, n.end_s as f32, n.sure])
@@ -141,6 +138,30 @@ impl Music {
         let beats = (self.beats.as_ref())
             .map_or(JsValue::NULL, |b| js_sys::Float64Array::from(&b[..]).into());
         call_js("oversampleLineDrawing", "music", &[el, &notes, &beats]);
+    }
+}
+
+/// The notes and beats that the script has, and the count of the sounds it had been
+/// told of then: it forgets them at a new one.
+#[derive(Default)]
+pub(super) struct Sent(Option<(u32, Rc<Music>)>);
+
+impl Sent {
+    /// The script has the ones for `focus`.
+    pub fn is_for(&self, feed: &Feed, focus: &Focus, wants: Wants) -> bool {
+        (self.0.as_ref()).is_some_and(|(n, m)| *n == feed.starts() && m.is_for(focus, wants))
+    }
+
+    /// Sends the script `music`, if it is new and of this sound.
+    pub fn send(&mut self, feed: &Feed, focus: &Focus, music: Option<&Rc<Music>>, el: &JsValue) {
+        let Some(new) = music.filter(|n| n.sound == focus.sound()) else {
+            return;
+        };
+        let is_old = |(n, old): &(u32, Rc<Music>)| *n == feed.starts() && Rc::ptr_eq(old, new);
+        if !self.0.as_ref().is_some_and(is_old) {
+            new.send(el);
+            self.0 = Some((feed.starts(), new.clone()));
+        }
     }
 }
 

@@ -8,7 +8,7 @@
 //! of five vowels where they usually are. It goes on where noise hides the
 //! formants. Recordings only.
 
-use super::{every, Frame, PipFrame};
+use super::{Frame, PipFrame};
 use crate::dsp::speech_sounds::{SoundKind, Timed};
 use crate::dsp::voice::{analyze_voice, VoiceFrame};
 use crate::format_time::format_time_display;
@@ -17,6 +17,7 @@ use crate::sound_models::{SpeechHeard, Spoken};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::voice::VoiceSettings;
+use crate::web_util::every;
 use leptos::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;

@@ -89,5 +89,7 @@
   // of a note is not drawn, and has no particles, so that the note can be seen.
   const isNote = (v, s, p) => notesIn(v, s, s).some((n) => Math.abs(placeOf(n.midi) - p) < 0.014);
 
-  window.oversampleLineMusic = { isNote, noteBumps, noteLines, swellAt };
+  const offNotes = (v, particles) => particles.filter((m) => !isNote(v, m.born, m.at));
+
+  window.oversampleLineMusic = { isNote, noteBumps, noteLines, offNotes, swellAt };
 })();

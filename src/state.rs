@@ -1049,6 +1049,8 @@ pub enum MainView {
     Spectrogram,
     Waveform,
     ZcChart,
+    /// Drawn from the first layers of BirdNET+ V3.0 (`crate::abstract_view`).
+    Abstract,
     Flow,
     Chromagram,
     Resonators,
@@ -1060,6 +1062,7 @@ impl MainView {
             Self::Spectrogram => "Spectrogram",
             Self::Waveform => "Waveform",
             Self::ZcChart => "Dot plot",
+            Self::Abstract => "Abstract",
             Self::Flow => "Flow",
             Self::Chromagram => "Chromagram",
             Self::Resonators => "Resonators",
@@ -1071,6 +1074,7 @@ impl MainView {
             Self::Spectrogram => "Spec",
             Self::Waveform => "Wave",
             Self::ZcChart => "Dots",
+            Self::Abstract => "Abstract",
             Self::Flow => "Flow",
             Self::Chromagram => "Chroma",
             Self::Resonators => "Reson",
@@ -1081,8 +1085,18 @@ impl MainView {
     pub fn is_spectrogram(self) -> bool {
         matches!(
             self,
-            Self::Spectrogram | Self::Flow | Self::Chromagram | Self::Resonators
+            Self::Spectrogram
+                | Self::Abstract
+                | Self::Flow
+                | Self::Chromagram
+                | Self::Resonators
         )
+    }
+
+    /// Whether XForm changes the picture, as in the kinds of spectrogram made from
+    /// its tiles. The Abstract view is always of the recording's own sound.
+    pub fn has_xform(self) -> bool {
+        self.is_spectrogram() && self != Self::Abstract
     }
 
     /// Views that make sense for an Anabat .zc file. The recording has no
@@ -1098,6 +1112,7 @@ impl MainView {
         Self::Spectrogram,
         Self::Waveform,
         Self::ZcChart,
+        Self::Abstract,
         Self::Flow,
         Self::Chromagram,
         Self::Resonators,
@@ -1107,6 +1122,7 @@ impl MainView {
     /// View bar shows them as one button, and its menu lists them as tabs.
     pub const SPECTROGRAM_KINDS: &'static [MainView] = &[
         Self::Spectrogram,
+        Self::Abstract,
         Self::Flow,
         Self::Chromagram,
         Self::Resonators,
@@ -3345,6 +3361,10 @@ pub struct ViewModeState {
     pub pip_drawing_style: crate::pip::LineStyle,
     /// The parts of the drawings that are turned off.
     pub pip_drawing_off: crate::pip::LinePartsOff,
+    /// The parts of the Abstract view that are turned off.
+    pub abstract_off: crate::pip::LinePartsOff,
+    /// Which frequencies the Abstract view shows.
+    pub abstract_hears: crate::abstract_view::Hears,
     /// The pulse box draws the Bat book's typical call on top of the pulse,
     /// not beside it.
     pub pip_call_on_pulse: bool,
@@ -4211,6 +4231,12 @@ impl AppState {
                 .unwrap_or_default(),
                 pip_drawing_off: crate::settings::get_raw(crate::settings::keys::PIP_DRAWING_OFF)
                     .map(|v| crate::pip::LinePartsOff::from_text(&v))
+                    .unwrap_or_default(),
+                abstract_off: crate::settings::get_raw(crate::settings::keys::ABSTRACT_OFF)
+                    .map(|v| crate::pip::LinePartsOff::from_text(&v))
+                    .unwrap_or_default(),
+                abstract_hears: crate::settings::get_raw(crate::settings::keys::ABSTRACT_HEARS)
+                    .map(|v| crate::abstract_view::Hears::from_key(&v))
                     .unwrap_or_default(),
                 pip_call_on_pulse: crate::settings::get_bool(crate::settings::keys::PIP_CALL_ON_PULSE, false),
                 pip_places: crate::pip::place::PipPlaces::load(),

@@ -24,7 +24,7 @@ pub const MAX_PCT: f64 = 75.0;
 pub fn offered(state: AppState) -> bool {
     matches!(
         state.viewmode.main_view().get(),
-        MainView::Spectrogram | MainView::Flow | MainView::Resonators
+        MainView::Spectrogram | MainView::Abstract | MainView::Flow | MainView::Resonators
     )
 }
 

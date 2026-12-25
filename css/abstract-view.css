@@ -1,0 +1,69 @@
+/* The Abstract view: src/components/abstract_view.rs. */
+
+/* Over the picture where nothing of it can be drawn yet. */
+.abstract-card {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    z-index: 22;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    max-width: calc(100% - 32px);
+    padding: 14px 18px;
+    transform: translate(-50%, -50%);
+    border: 1px solid #333;
+    border-radius: 6px;
+    background: rgba(20, 20, 20, 0.94);
+    color: #ccc;
+    font-size: 13px;
+    text-align: center;
+}
+/* The fill of the app's primary button, as in .pip-empty. */
+.abstract-card .psd-btn {
+    min-height: 32px;
+    padding: 4px 12px;
+    font: inherit;
+    background: #2b3a6a;
+    border-color: #3d4f8a;
+    color: #e6ecff;
+}
+.abstract-card .psd-btn:hover {
+    background: #354a85;
+    border-color: #4a5fa0;
+}
+/* At the top: the bottom left has "Full range". Presses go to the picture. */
+.abstract-note {
+    position: absolute;
+    top: 8px;
+    left: 50%;
+    z-index: 21;
+    padding: 3px 10px;
+    transform: translateX(-50%);
+    border-radius: 4px;
+    background: rgba(20, 20, 20, 0.85);
+    color: #ccc;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
+}
+.abstract-hears {
+    display: flex;
+    margin: 4px 8px;
+}
+.abstract-hears .psd-btn {
+    flex: 1 1 auto;
+    min-height: 26px;
+    font-size: 11px;
+    white-space: nowrap;
+}
+@media (pointer: coarse) {
+    .abstract-hears .psd-btn {
+        min-height: 40px;
+    }
+}
+.line-model-progress {
+    font-variant-numeric: tabular-nums;
+}

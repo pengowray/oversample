@@ -123,10 +123,20 @@ pub(crate) fn draw_timeline(
     ctx.fill_rect(0.0, 0.0, args.display_w, args.display_h);
 
     let any_drawn = draw_clips(ctx, marks, args, &frame);
-    draw_gaps(marks, args.timeline, &frame);
-    draw_missing(marks, args.timeline, &frame);
-    draw_row_lines(marks, &frame);
+    draw_around_clips(marks, args.timeline, &frame);
     any_drawn
+}
+
+/// Draws what a timeline has besides its clips: gaps, places whose file is not
+/// open, and the lines between rows.
+pub(crate) fn draw_around_clips(
+    ctx: &CanvasRenderingContext2d,
+    tl: &TimelineView,
+    frame: &TimelineFrame,
+) {
+    draw_gaps(ctx, tl, frame);
+    draw_missing(ctx, tl, frame);
+    draw_row_lines(ctx, frame);
 }
 
 /// Draws each visible clip in its row and schedules its missing tiles.
@@ -349,7 +359,7 @@ fn draw_clips(
 }
 
 /// Draws a dashed line in each gap between recordings.
-pub(crate) fn draw_gaps(ctx: &CanvasRenderingContext2d, tl: &TimelineView, frame: &TimelineFrame) {
+fn draw_gaps(ctx: &CanvasRenderingContext2d, tl: &TimelineView, frame: &TimelineFrame) {
     let TimelineFrame {
         display_w,
         display_h,
@@ -392,7 +402,7 @@ pub(crate) fn draw_gaps(ctx: &CanvasRenderingContext2d, tl: &TimelineView, frame
 
 /// Outlines each place where the chosen channel's file is not open and
 /// says which file it is.
-pub(crate) fn draw_missing(
+fn draw_missing(
     ctx: &CanvasRenderingContext2d,
     tl: &TimelineView,
     frame: &TimelineFrame,
@@ -469,7 +479,7 @@ pub(crate) fn draw_missing(
 }
 
 /// Draws a line between rows when the timeline has more than one row.
-pub(crate) fn draw_row_lines(ctx: &CanvasRenderingContext2d, frame: &TimelineFrame) {
+fn draw_row_lines(ctx: &CanvasRenderingContext2d, frame: &TimelineFrame) {
     // A line between rows.
     if frame.row_count > 1 {
         ctx.set_fill_style_str("#555");

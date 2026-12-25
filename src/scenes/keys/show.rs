@@ -2,6 +2,7 @@
 
 use super::parts::{choice, field, float, float32, from_name, name_of, or_auto, set, switch};
 use super::{Control, Field};
+use crate::abstract_view::Hears;
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::dsp::resonators::{ResonatorAlphaMode, ResonatorHybridMode, ResonatorLayout};
 use crate::pip::{LinePart, LinePartsOff, LineStyle};
@@ -80,6 +81,7 @@ fn picture() -> Vec<Field> {
                 (MainView::Spectrogram, "spectrogram"),
                 (MainView::Waveform, "waveform"),
                 (MainView::ZcChart, "dots"),
+                (MainView::Abstract, "abstract"),
                 (MainView::Flow, "flow"),
                 (MainView::Chromagram, "chromagram"),
                 (MainView::Resonators, "resonators"),
@@ -309,6 +311,35 @@ fn line_drawing_added() -> Field {
     )
 }
 
+/// The parts of the Abstract view that are turned off, as a list of words.
+fn abstract_hidden() -> Field {
+    const KEY: &str = "view.abstract.off";
+    const NAMES: &[(LinePart, &str)] = &[
+        (LinePart::Rising, "rising"),
+        (LinePart::Falling, "falling"),
+        (LinePart::Level, "level"),
+        (LinePart::Click, "clicks"),
+        (LinePart::Textures, "textures"),
+    ];
+    field(
+        "show.abstract.hidden",
+        &[KEY],
+        VIEW,
+        |s| {
+            let off = read::<LinePartsOff>(s, KEY);
+            Some(Yaml::Sequence(
+                off.iter().filter_map(|p| name_of(NAMES, &p)).collect(),
+            ))
+        },
+        |y, s| {
+            let list = y.as_sequence().ok_or("not a list")?;
+            let parts = list.iter().take(NAMES.len()).map(|x| from_name(NAMES, x));
+            set(s, KEY, parts.collect::<Result<LinePartsOff, _>>()?);
+            Ok(())
+        },
+    )
+}
+
 /// `[low, high]` in Hz, or `full`. `none` in place of an edge is the
 /// recording's own: 0 Hz, or its highest frequency.
 fn freq_hz() -> Field {
@@ -350,6 +381,32 @@ fn freq_hz() -> Field {
 
 /// Above any recording's highest frequency.
 pub(super) const MAX_HZ: f64 = 100_000_000.0;
+
+/// The highest frequency the model hears in the Abstract view, kHz, or `auto`.
+fn abstract_top() -> Field {
+    const KEY: &str = "view.abstract.hears";
+    const WORDS: &[(Hears, &str)] = &[(Hears::Auto, "auto")];
+    field(
+        "show.abstract.top_khz",
+        &[KEY],
+        VIEW,
+        |s| match read::<Hears>(s, KEY) {
+            Hears::Low => Some(Yaml::from(15)),
+            Hears::High => Some(Yaml::from(150)),
+            Hears::Auto => name_of(WORDS, &Hears::Auto),
+        },
+        |y, s| {
+            let hears = match y.as_u64() {
+                Some(15) => Hears::Low,
+                Some(150) => Hears::High,
+                Some(_) => return Err("not 15 or 150".into()),
+                None => from_name(WORDS, y)?,
+            };
+            set(s, KEY, hears);
+            Ok(())
+        },
+    )
+}
 
 fn fft() -> Field {
     const KEY: &str = "view.fft";
@@ -416,6 +473,8 @@ fn other_views() -> Vec<Field> {
                 (FlowColorScheme::Spectral, "spectral"),
             ],
         ),
+        abstract_hidden(),
+        abstract_top(),
         choice(
             "show.chroma.colors",
             "view.chroma.colors",
