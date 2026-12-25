@@ -267,19 +267,25 @@ the region, and would take the part for a set of the whole recording.
 
 - Parts that touch, or that are so near that a window reaches from one into
   the other, make one set (`parts::sets_of`). So each window is in one set
-  only. The set's step is the finest one used in it. When some of its windows
-  have not been scored at that step, its record has `unfinished`, and the
-  Annotations tab says that Regenerate may find more.
+  only. The set's step is the finest one used in it. A set with all windows of
+  that step has only those: a window between them, scored to name a bird box or
+  at the play position, is left out, because Regenerate would not score it
+  (`parts::finished`). When some windows of the step have not been scored, the
+  set has all there are, its record has `unfinished`, and the panel says beside
+  Keep, and the Annotations tab later, what Regenerate can do with the set.
+- BirdNET+ V3.0 with bird boxes scores a window every 1.5 s to name them. With
+  its whole window, 3 s, as the step, the set's step is then 1.5 s.
 - A part that is kept later can touch the part of a set that is there already.
-  A window or a box over the edge is then left out when the other set has it, in
-  Keep and in Regenerate (`kept/beside.rs`). A merge of two copies of a file
-  does not look for this: two parts that touch, kept on two computers, both have
-  the window over the edge.
+  A window or a box over the edge is then left out when the other set has it
+  and is of the same channels, in Keep and in Regenerate (`kept/beside.rs`). A
+  merge of two copies of a file does not look for this: two parts that touch,
+  kept on two computers, both have the window over the edge.
 - Keep replaces every set of the same program that has some of the new set's
-  sound (`kept::replaced_by`). The panel says so before Keep. A set without
-  `samples` counts as the whole file, also one that an earlier version made
-  after "Analyse this part". A merge of two copies of a file has the same rule
-  (`cloud/rules/merge.rs`).
+  sound (`kept::replaced_by`). The panel says so before Keep, also when some of
+  the annotations to replace are outside the times that have results. A set
+  without `samples` counts as the whole file, also one that an earlier version
+  made after "Analyse this part". A merge of two copies of a file has the same
+  rule (`cloud/rules/merge.rs`).
 - Measured sets do not have this rule: the spectrum of a part is another
   result than the spectrum of the whole file.
 
@@ -338,6 +344,14 @@ part: with the mic on, and in a timeline (`Needs::works_without`).
   one step.
 - When "Analyse this part" was stopped, the panel says so, and the button is
   there again.
+- One line under the settings says how much of the recording a part's run reads
+  (`ClassifierState::run_part`), and after it how much has results:
+  "Results for 6.3 s of the 20 s recording.", or "Results for 6.3 s of this
+  13 s part." when that is only some of the part (`call_detection_panel/coverage.rs`).
+  The length is that of the parts, not of the windows, which reach out of them.
+- Nothing under the progress row moves during a run. A text that changes there
+  keeps the width of its longest value (`progress_text.rs`, `steady_text`), and
+  the bar's share is of all passes of the run or of the step.
 - What the detector found in a part stays in the store while another recording
   is open, or other settings are used, as long as there is room for it.
 

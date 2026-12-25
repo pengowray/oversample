@@ -87,7 +87,8 @@ generated:
   has some of the new set's sound, and a set without `samples` counts as the
   whole recording. A merge of two copies of a file keeps the later one of two
   such sets. The parts of two sets can touch. A window or box over the edge is
-  in the set that was kept first. After a merge it can be in both.
+  in the set that was kept first, if both sets are of the same channels. After a
+  merge it can be in both.
 - `power-peaks-1` is of the peaks of the power spectrum. Its `settings` are `nfft`,
   `peaks_in_hz` (the range the peaks were looked for in), and `eq`, `notch` or
   `noise_reduction` when the spectrum was measured after those filters. A set
@@ -98,7 +99,13 @@ generated:
   BattyBirdNET, `region`. `unfinished: true` is there when some windows of
   that step had no results in the set's part: an Analyse that was stopped, only
   readings of the live view, or a shorter step in some of the part. Regenerate
-  is offered for such a set, and can find more. Its `kept` are `min_confidence`,
+  is offered for such a set, and can find more. A set without `unfinished` has
+  exactly the windows of its `step_s`, which are those that Regenerate scores.
+  BirdNET+ V3.0 with "Find bird boxes" on also scores a window every 1.5 s, to
+  name the boxes. Then `step_s` is 1.5 in place of 3, and with a step of 1 s the
+  windows of the 1.5 s steps are not in the set. This rule came
+  after v0.5.604. Sets kept before then can have those windows with `step_s: 3`
+  or `1`, and Regenerate then gives fewer annotations. A classifier's `kept` are `min_confidence`,
   `merge_neighbours` and, only when on, `mark_unlikely_here: true`. The
   low-gain scan has no `kept` or `settings`.
 - Birds and bats' `kept` is `include_noise`. Its `settings` have one block
@@ -117,7 +124,8 @@ generated:
   - `battybirdnet`: as for the classifier, with `region` and
     `min_confidence` (for naming call trains).
   - `unfinished: true` when a stage had not done all of the set's part: it was
-    still running at Keep, or it was stopped.
+    still running at Keep, or it was stopped, or BirdNET+ V3.0 had no results
+    for some of the windows that name the bird boxes.
 
   In a set of a part, `step_s` is the length of the model's window (3 s, and
   0.5625 s for BattyBirdNET), also when BirdNET+ V3.0 has been run on its own
