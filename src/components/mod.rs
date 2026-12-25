@@ -68,6 +68,7 @@ pub mod score_strips;
 pub mod settings_modal;
 pub mod shift_extend;
 pub mod sound_groups;
+pub mod record_menu;
 pub mod recording_folder;
 pub mod recording_uploads;
 pub mod right_sidebar;

@@ -1,5 +1,6 @@
 /* Recordings and Google Drive (src/components/recording_uploads.rs): the rows in
-   Settings, the Record menu's switch, the Info panel's row and the heading. */
+   Settings, the Info panel's row, the file list's icon and the heading; and the
+   Record menu's options (src/components/record_menu.rs). */
 
 /* The recordings that are not uploaded yet: how many and what holds them up,
    then a line for each, indented under it. */
@@ -36,24 +37,52 @@
     color: #fc8;
 }
 
-/* Record menu: in line with the text of the options over it. */
-.rec-drive-check {
-    padding: 0 10px;
-    min-height: 26px;
-    font-size: 12px;
+/* Record menu. During a recording, the title and the options have a second
+   column: where that recording will be. Signed out, Drive has "Sign in" there. */
+.layer-panel-title.rec-title {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
 }
+.layer-panel-opt.rec-opt {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 16px;
+}
+.rec-opt-note {
+    font-size: 11px;
+    font-weight: 400;
+    color: #999;
+}
+/* Under "To Google Drive", indented as the folder is under "To file". */
 .rec-drive .drive-note {
-    padding: 2px 10px 4px;
+    padding: 0 10px 4px 22px;
     contain: inline-size;
 }
-.rec-drive-buttons {
+.rec-drive-problem {
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 4px 10px;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px 4px 22px;
 }
-.rec-drive-buttons .drive-button {
+.rec-drive-problem .drive-note {
+    padding: 0;
+    flex: 1;
+}
+.rec-drive-buttons {
+    padding: 2px 10px 6px 22px;
+}
+.rec-drive .drive-button {
     font-size: 12px;
+}
+
+/* The cloud among a file's badges. */
+.badge-drive {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    font-size: 13px;
 }
 
 /* Info panel. "Not saved" [Save] fits beside the label at 220 px. A problem is
@@ -103,11 +132,8 @@
 }
 
 @media (pointer: coarse), (max-width: 640px) {
-    .rec-drive-check {
-        min-height: 40px;
-    }
     .drive-settings .drive-button,
-    .rec-drive-buttons .drive-button,
+    .rec-drive .drive-button,
     .drive-copy-buttons .hash-calc-btn {
         min-height: 36px;
         padding: 0 12px;

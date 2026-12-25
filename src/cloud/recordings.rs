@@ -1,8 +1,8 @@
 //! Uploads recordings made in the app to the "recordings" folder of the
 //! user's Google Drive, in the browser and in the apps.
 //!
-//! - [`turn_on`] and [`turn_off`]: the user's choice "Save recordings to Google
-//!   Drive". It is kept with the account it was made for, so that a recording
+//! - [`turn_on`] and [`turn_off`]: the user's choice that new recordings go to
+//!   Google Drive (`crate::record_to`). It is kept with the account it was made for, so that a recording
 //!   made offline, or after the sign-in ended, goes to the right Drive.
 //! - [`saved`] and [`made_in_memory`] put a finished recording in the queue. The
 //!   apps keep the queue of saved files, and go on with it at their next start.
@@ -100,6 +100,8 @@ struct Queue {
     choice: Option<Choice>,
     /// The next sign-in turns the choice on.
     turn_on_at_sign_in: bool,
+    /// How many times the user has signed out.
+    sign_outs: u32,
     /// The signed-in account.
     account: Option<String>,
     /// Drive showed the "Oversample" folder, or there is none yet
@@ -222,6 +224,35 @@ fn chosen_account() -> Option<String> {
     })
 }
 
+/// Whether a recording goes to Drive, and to which account: the choice at the
+/// moment it stopped.
+#[derive(Clone, Debug)]
+pub(crate) struct ForDrive {
+    /// Empty: not known yet which account is signed in.
+    account: Option<String>,
+    sign_outs: u32,
+}
+
+pub(crate) fn choice_now() -> ForDrive {
+    ForDrive {
+        account: chosen_account(),
+        sign_outs: with(|q| q.sign_outs),
+    }
+}
+
+impl ForDrive {
+    /// The account the recording goes to; `None` when it is not uploaded.
+    fn account(&self) -> Option<String> {
+        let chosen = self.account.clone()?;
+        if !chosen.is_empty() {
+            return Some(chosen);
+        }
+        // After a sign-out nobody knows which account it was (`remove_without_account`).
+        let same = with(|q| q.sign_outs) == self.sign_outs;
+        same.then(|| account().unwrap_or_default())
+    }
+}
+
 fn publish_choice() {
     let on = chosen_account().is_some();
     if let Some(state) = with(|q| q.state) {
@@ -243,9 +274,11 @@ pub fn turn_on(state: AppState) {
         return;
     }
     if state.drive.signed_in().get_untracked() {
-        // Drive has not said yet which account it is.
+        // Drive has not said yet which account it is. The choice stays with the
+        // account it was made for.
+        let before = with(|q| q.choice.clone()).filter(|c| !c.signed_out);
         choose(Some(Choice {
-            account: String::new(),
+            account: before.map(|c| c.account).unwrap_or_default(),
             signed_out: false,
         }));
         sync::retry();
@@ -262,7 +295,7 @@ pub fn turn_off() {
 }
 
 /// Waiting for a sign-in that will turn the choice on.
-pub(super) fn forget_turn_on() {
+pub(crate) fn forget_turn_on() {
     with(|q| q.turn_on_at_sign_in = false);
 }
 
@@ -373,6 +406,10 @@ pub(super) struct Queued {
 }
 
 fn copy_state(e: &Queued, account: Option<&str>, signed_in: bool, wifi: bool) -> CopyState {
+    // First: a retry does nothing for it, and this account's Drive can have space.
+    if signed_in && !e.account.is_empty() && account.is_some_and(|a| a != e.account) {
+        return CopyState::OtherAccount;
+    }
     if let Some(why) = e.stopped {
         return CopyState::Stopped(why);
     }
@@ -381,8 +418,6 @@ fn copy_state(e: &Queued, account: Option<&str>, signed_in: bool, wifi: bool) ->
     }
     if !signed_in {
         CopyState::WaitingForSignIn
-    } else if !e.account.is_empty() && account.is_some_and(|a| a != e.account) {
-        CopyState::OtherAccount
     } else if e.folder_missing {
         CopyState::FolderMissing
     } else if wifi {
@@ -506,10 +541,10 @@ pub(super) fn source_of(handle: &FileHandle) -> Option<Source> {
     }
 }
 
-/// The apps: recording `name` is saved in `handle`. Queues it if recordings go
-/// to Drive, and returns its upload, for [`shown_as`].
-pub(crate) fn saved(name: &str, size: u64, handle: &FileHandle) -> Option<String> {
-    let account = chosen_account()?;
+/// The apps: recording `name` is saved in `handle`. Queues it if it goes to
+/// Drive, and returns its upload, for [`shown_as`].
+pub(crate) fn saved(to: &ForDrive, name: &str, size: u64, handle: &FileHandle) -> Option<String> {
+    let account = to.account()?;
     if size <= crate::audio::wav::WRITE_HEADER_LEN as u64 {
         return None;
     }
@@ -545,10 +580,10 @@ pub(super) fn is_same_upload(id: &str, queued: &str) {
     });
 }
 
-/// Recording `file_id` is only in memory; `wav` is its file. Queues it if
-/// recordings go to Drive.
-pub(crate) fn made_in_memory(name: &str, file_id: Option<u64>, wav: &[u8]) {
-    if let (Some(account), Some(file_id)) = (chosen_account(), file_id) {
+/// Recording `file_id` is only in memory; `wav` is its file. Queues it if it goes
+/// to Drive.
+pub(crate) fn made_in_memory(to: &ForDrive, name: &str, file_id: Option<u64>, wav: &[u8]) {
+    if let (Some(account), Some(file_id)) = (to.account(), file_id) {
         add_from_memory(account, name, file_id, wav);
     }
 }
@@ -574,6 +609,45 @@ fn add_from_memory(account: String, name: &str, file_id: u64, wav: &[u8]) {
     });
     publish();
     wake();
+}
+
+/// Recording `file_id`, which was only in memory, is saved in `handle`. If it is
+/// in the queue, it is uploaded from there, also after a restart of the app.
+pub(crate) fn now_in_file(file_id: u64, handle: &FileHandle, size: u64) {
+    let Some(source) = source_of(handle) else {
+        return;
+    };
+    let moved = with(|q| {
+        let (id, _) = q
+            .files
+            .iter()
+            .find(|(id, f)| **f == file_id && q.memory.contains_key(*id))?;
+        let id = id.clone();
+        // Android: the page's upload goes on, as the native side would start anew.
+        if native_uploads::on() && q.current.as_ref().is_some_and(|(c, _)| *c == id) {
+            return None;
+        }
+        let at = q.entries.iter().position(|e| e.id == id)?;
+        let e = &mut q.entries[at];
+        if e.size != size {
+            e.size = size;
+            e.session = None;
+        }
+        e.source = source;
+        q.memory.remove(&id);
+        if native_uploads::on() {
+            let mut entry = q.entries.remove(at);
+            entry.session = None;
+            entry.stopped = None;
+            return Some(entry);
+        }
+        None
+    });
+    match moved {
+        Some(entry) => native_uploads::add(entry),
+        None => store(),
+    }
+    publish();
 }
 
 /// Whether [`save_file`] can upload `file`: a recording that is complete, in a
@@ -605,7 +679,9 @@ pub fn save_file(state: AppState, file_id: u64) {
     else {
         return;
     };
-    let Some(source) = file.file_handle.as_ref().and_then(source_of) else {
+    // `hash_source`: it was made in memory, and saved to a file later.
+    let handle = file.file_handle.as_ref().or(file.hash_source.as_ref());
+    let Some(source) = handle.and_then(source_of) else {
         let wav = crate::audio::wav_encoder::recording_wav_bytes(&file.audio, &file.wav_markers);
         add_from_memory(account, &file.name, file_id, &wav);
         return;
@@ -760,6 +836,9 @@ pub(super) fn signed_in(account: &str) {
             account: account.to_string(),
             signed_out: false,
         }));
+        if let Some(state) = state().filter(|_| turn_on) {
+            crate::record_to::keep_for_drive(state);
+        }
     } else {
         publish_choice();
     }
@@ -812,6 +891,7 @@ pub(super) fn session_ended() {
 /// The user signed out: new recordings are not uploaded until the same account
 /// signs in.
 pub(super) fn signed_out() {
+    with(|q| q.sign_outs += 1);
     if let Some(mut choice) = with(|q| q.choice.clone()) {
         choice.signed_out = true;
         choose(Some(choice).filter(|c| !c.account.is_empty()));
@@ -1038,6 +1118,7 @@ pub(super) fn set_copy(file_id: u64, copy: DriveCopy) {
 /// Drive has all of recording `id`.
 pub(super) fn uploaded(id: &str, copy: DriveCopy) {
     let (state, file_id) = with(|q| (q.state, q.files.get(id).copied()));
+    set_full(false);
     let in_memory = with(|q| q.memory.contains_key(id));
     remove(id);
     let Some(file_id) = file_id else {
@@ -1062,6 +1143,15 @@ pub(super) fn uploaded(id: &str, copy: DriveCopy) {
     }
 }
 
+/// Whether Drive was full at the last upload that ended.
+fn set_full(full: bool) {
+    if let Some(state) = state() {
+        if state.drive.full().get_untracked() != full {
+            state.drive.full().set(full);
+        }
+    }
+}
+
 fn stop(id: &str, name: &str, why: Stopped) {
     // A full Drive takes none of the others either.
     let stopped = with(|q| {
@@ -1082,6 +1172,9 @@ fn stop(id: &str, name: &str, why: Stopped) {
 /// Tell the user why the upload of `name` stopped. `stopped`: how many stopped
 /// because Drive is full.
 pub(super) fn tell_stopped(name: &str, why: Stopped, stopped: usize) {
+    if why == Stopped::Full {
+        set_full(true);
+    }
     toast(match why {
         Stopped::Full if stopped > 1 => {
             format!("Google Drive is full. {stopped} recordings are not uploaded.")

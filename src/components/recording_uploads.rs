@@ -1,22 +1,23 @@
 //! Recordings and Google Drive in the UI (`crate::cloud::recordings`): the
-//! rows in Settings, the switch in the Record menu, the row in the Info panel
-//! and the state in the heading.
+//! rows in Settings, the row in the Info panel, the icon in the file list, and the
+//! state and button in the heading. The Record menu's option is in `record_menu`.
 
 use crate::cloud::recordings::{self, CopyState, Upload};
 use crate::cloud::rules::upload::Stopped;
 use crate::cloud::sync;
 use crate::components::drive_settings::sign_in_note;
+use crate::components::icons::Icon;
 use crate::file_status::FileStatus;
+use crate::record_to::{self, RecordTo};
 use crate::state::store_fields::*;
 use crate::state::{AppState, DriveProblem};
 use leptos::prelude::*;
 
+/// The heading's button.
+pub(super) const SAVE_TO_DRIVE: &str = "Save to Google Drive";
 const SETTING_LABEL: &str = "Save new recordings";
 const MOBILE_DATA_LABEL: &str = "Upload recordings on mobile data";
-const MENU_LABEL: &str = "Save new recordings to Google Drive";
-const MENU_SIGN_IN: &str = "Sign in to save to Google Drive";
-const MENU_CANCEL_SIGN_IN: &str = "Cancel sign-in";
-const POPUP_BLOCKED_SHORT: &str =
+pub(super) const POPUP_BLOCKED_SHORT: &str =
     "Google sign-in pop-up blocked. Allow pop-ups for this site, then try again.";
 
 /// How many recordings Settings lists.
@@ -75,9 +76,14 @@ pub(crate) fn blocked_by(state: AppState) -> Option<&'static str> {
     if state.drive.available().get() && !state.drive.signed_in().get() {
         return problem_text(&CopyState::WaitingForSignIn);
     }
+    let full = state.drive.full().get();
     state.drive.recording_uploads().with(|l| {
+        // Drive has space again when it takes a part of a recording.
+        let goes_on = |u: &Upload| matches!(u.state, CopyState::Uploading(p) if p > 0);
+        let full = full && !l.iter().any(goes_on);
         l.iter()
             .filter(|u| is_for_all(&u.state))
+            .filter(|u| full || u.state != CopyState::Stopped(Stopped::Full))
             .find_map(|u| problem_text(&u.state))
     })
 }
@@ -134,36 +140,29 @@ fn upload_buttons(
     }
 }
 
-/// A checkbox for "recordings go to Google Drive". It shows the stored choice,
-/// also when a press could not change it.
-fn choice_checkbox(state: AppState, class: &'static str) -> impl IntoView {
-    view! {
-        <input
-            type="checkbox"
-            class=class
-            prop:checked=move || state.drive.save_recordings().get()
-            on:change=move |ev| {
-                if event_target_checked(&ev) {
-                    recordings::turn_on(state);
-                } else {
-                    recordings::turn_off();
-                }
-                event_target::<web_sys::HtmlInputElement>(&ev)
-                    .set_checked(state.drive.save_recordings().get_untracked());
-            }
-        />
-    }
-}
-
-/// Settings > Google Drive, signed in: the choice, and mobile data where the
-/// connection is known.
+/// Settings > Google Drive, signed in: the Record menu's "To Google Drive" as a
+/// checkbox, and mobile data where the connection is known.
 #[component]
 pub fn RecordingUploadSettings() -> impl IntoView {
     let state = expect_context::<AppState>();
     view! {
         <label class="setting-row">
             <span class="setting-label">{SETTING_LABEL}</span>
-            {choice_checkbox(state, "setting-checkbox")}
+            // It shows the stored choice, also when a press could not change it.
+            <input
+                type="checkbox"
+                class="setting-checkbox"
+                prop:checked=move || state.drive.save_recordings().get()
+                on:change=move |ev| {
+                    if event_target_checked(&ev) {
+                        record_to::choose(state, RecordTo::Drive);
+                    } else {
+                        recordings::turn_off();
+                    }
+                    event_target::<web_sys::HtmlInputElement>(&ev)
+                        .set_checked(state.drive.save_recordings().get_untracked());
+                }
+            />
         </label>
         {move || state.drive.network_known().get().then(|| view! {
             <label class="setting-row">
@@ -289,58 +288,6 @@ fn upload_row(state: AppState, upload: Upload) -> impl IntoView {
     }
 }
 
-/// The Record menu's switch. Signed out, it opens Google's sign-in, and
-/// recordings go to Drive once that has succeeded.
-#[component]
-pub fn RecordMenuDrive() -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let offered =
-        Memo::new(move |_| state.drive.available().get() || state.drive.save_recordings().get());
-    // Signed out by Google, not by the user: recordings wait for the sign-in.
-    let row = move || {
-        let signed_in = state.drive.signed_in().get();
-        let on = state.drive.save_recordings().get();
-        let signing_in = state.drive.signing_in().get();
-        let sign_in = move |_| recordings::turn_on(state);
-        view! {
-            {(signed_in || on).then(|| view! {
-                <label class="overlay-check rec-drive-check">
-                    {choice_checkbox(state, "")}
-                    <span>{MENU_LABEL}</span>
-                </label>
-            })}
-            {signed_in.then(|| move || blocked_by(state).map(|why| view! {
-                <div class="drive-note drive-warning">{why}</div>
-            }))}
-            {(!signed_in).then(|| view! {
-                <div class="rec-drive-buttons">
-                    <button
-                        class="setting-button drive-button"
-                        disabled=signing_in
-                        on:click=sign_in
-                    >
-                        {if signing_in { "Signing in\u{2026}" } else { MENU_SIGN_IN }}
-                    </button>
-                    // The apps wait up to 5 minutes for Google's page.
-                    {(signing_in && crate::cloud::google_auth::provider().is_native()).then(|| view! {
-                        <button
-                            class="setting-button drive-button"
-                            on:click=move |_| sync::cancel_sign_in()
-                        >{MENU_CANCEL_SIGN_IN}</button>
-                    })}
-                </div>
-            })}
-            {(!signed_in).then(|| sign_in_note(state, POPUP_BLOCKED_SHORT))}
-        }
-    };
-    view! {
-        <Show when=move || offered.get()>
-            <hr />
-            <div class="rec-drive" data-testid="rec-drive">{row}</div>
-        </Show>
-    }
-}
-
 /// The Info panel's "Google Drive" row for a recording made in the app or opened
 /// from Google Drive.
 pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> AnyView {
@@ -362,7 +309,7 @@ pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> AnyV
             None => view! {
                 <button
                     class="hash-calc-btn"
-                    aria-label="Save to Google Drive"
+                    aria-label=SAVE_TO_DRIVE
                     on:click=move |_| recordings::save_file(state, file_id)
                 >"Save"</button>
             }
@@ -394,6 +341,62 @@ pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> AnyV
         })
     };
     view! { {row} }.into_any()
+}
+
+/// The cloud among a file's badges: it is in Google Drive, on its way there, or
+/// has a problem. `only_saved`: only the first.
+pub(crate) fn drive_icon(state: AppState, file_id: u64, only_saved: bool) -> impl IntoView {
+    let shown = Memo::new(move |_| {
+        let copy = recordings::copy_of(state, file_id)?;
+        let (icon, text) = match (&copy, problem_text(&copy)) {
+            (CopyState::Saved(_), _) => (Icon::Cloud, "Saved to Google Drive".to_string()),
+            _ if only_saved => return None,
+            (_, Some(why)) => (Icon::CloudOff, format!("Not in Google Drive: {why}")),
+            _ => (
+                Icon::CloudUp,
+                format!("Google Drive: {}", state_text(&copy)),
+            ),
+        };
+        Some((icon, text))
+    });
+    move || {
+        shown.get().map(|(icon, text)| {
+            view! {
+                <span
+                    class="badge-drive"
+                    class:icon-warning=icon == Icon::CloudOff
+                    role="img"
+                    aria-label=text.clone()
+                    title=text
+                ><Icon kind=icon /></span>
+            }
+        })
+    }
+}
+
+/// The id of the current file, when the heading offers to save it to Google Drive:
+/// also after an upload that failed.
+pub(crate) fn heading_save(state: AppState) -> Option<u64> {
+    if !state.drive.signed_in().get() {
+        return None;
+    }
+    let idx = state.library.current_index().get()?;
+    let file_id = state.library.files().with(|files| {
+        let file = files.get(idx).filter(|f| recordings::can_save(f))?;
+        Some(file.id)
+    })?;
+    recordings::copy_of(state, file_id)
+        .is_none_or(|copy| can_retry(&copy))
+        .then_some(file_id)
+}
+
+/// The heading's "Save to Google Drive".
+pub(crate) fn save_from_heading(state: AppState, file_id: u64) {
+    if recordings::upload_of(state, file_id).is_some() {
+        recordings::retry();
+    } else {
+        recordings::save_file(state, file_id);
+    }
 }
 
 /// What the heading says about the current file's upload.

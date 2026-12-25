@@ -320,9 +320,9 @@ pub fn ComboButton(
                         }
                     }}</span>
                     <span class="layer-btn-value fit-text" data-fit-max="13" data-fit-min="9">
-                        {move || right_value.get()}
+                        <span class="combo-btn-word">{move || right_value.get()}</span>
                         {move || right_icon.and_then(|s| s.get()).map(|kind| view! {
-                            "\u{00A0}"
+                            <span class="combo-btn-word">"\u{00A0}"</span>
                             <Icon kind=kind class=if kind == Icon::CloudOff { "icon-warning" } else { "" } />
                         })}
                     </span>

@@ -25,12 +25,13 @@ use crate::components::layer_panel::{layer_opt_class, menu_opt_class, toggle_pan
 use crate::components::listen_button::ListenButton;
 use crate::components::mic_chooser::system_default_chosen;
 use crate::components::mode_button::ModeBucket;
+use crate::components::record_menu::RecordMenu;
 use crate::off;
 use crate::project::Arrangement;
+use crate::record_to::{self, RecordTo};
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, Bar, ChannelMode, LayerPanel, MicBackend, MicStrategy, PlayStartMode, PlaybackMode,
-    RecordMode,
 };
 use leptos::prelude::*;
 use oversample_core::audio::channel_labels::ChannelLabels;
@@ -237,27 +238,30 @@ pub fn BottomToolbar() -> impl IntoView {
             let start = state.recording_started_ms_untracked().unwrap_or(0.0);
             let now = js_sys::Date::now();
             let secs = (now - start) / 1000.0;
-            format!("Rec {}", crate::format_time::format_duration_compact(secs))
+            let time = crate::format_time::format_duration_compact(secs);
+            // "Rec 12.3s" beside "Drive" is too wide for an upright phone.
+            if state.status.is_mobile().get() && !state.status.sideways().get() {
+                time
+            } else {
+                format!("Rec {time}")
+            }
         } else {
             String::new() // CSS ::before renders the red dot
         }
     });
-    let rec_right_value = Signal::derive(move || match state.playback.record_mode().get() {
-        RecordMode::ToFile => "File".to_string(),
-        RecordMode::ToMemory => "Mem".to_string(),
-        RecordMode::ListenOnly => "Listen".to_string(),
+    let record_to = Memo::new(move |_| record_to::chosen(state));
+    let rec_right_value = Signal::derive(move || match record_to.get() {
+        RecordTo::File => "File".to_string(),
+        RecordTo::Memory => "Mem".to_string(),
+        RecordTo::Drive => "Drive".to_string(),
+        RecordTo::Nowhere => "Listen".to_string(),
     });
-    // Recordings go to Google Drive too, or should but can't now. The menu says why.
-    let rec_right_icon = Signal::derive(move || {
-        let to_drive = state.drive.save_recordings().get()
-            && state.playback.record_mode().get() != RecordMode::ListenOnly;
-        to_drive.then(
-            || match crate::components::recording_uploads::blocked_by(state) {
-                None => Icon::Cloud,
-                Some(_) => Icon::CloudOff,
-            },
-        )
+    // Recordings should go to Google Drive, but can't now. The menu says why.
+    let drive_blocked = Memo::new(move |_| {
+        record_to.get() == RecordTo::Drive
+            && crate::components::recording_uploads::blocked_by(state).is_some()
     });
+    let rec_right_icon = Signal::derive(move || drive_blocked.get().then_some(Icon::CloudOff));
 
     let rec_left_click = Callback::new(move |_: web_sys::MouseEvent| {
         let st = state;
@@ -1068,53 +1072,18 @@ pub fn BottomToolbar() -> impl IntoView {
                     toggle_menu=rec_toggle_menu
                     left_title="Record"
                     left_off=Signal::derive(move || off::record(state))
-                    right_title=Signal::derive(move || match rec_right_icon.get() {
-                        None => "Record settings",
-                        Some(Icon::CloudOff) => "Record settings. New recordings are not saved to Google Drive now.",
-                        Some(_) => "Record settings. New recordings are saved to Google Drive.",
+                    right_title=Signal::derive(move || match record_to.get() {
+                        RecordTo::Drive if drive_blocked.get() => "Record settings. New recordings are not saved to Google Drive now.",
+                        RecordTo::Drive => "Record settings. New recordings are saved to Google Drive.",
+                        _ => "Record settings",
                     })
                     menu_direction="above"
                     panel_style="min-width: 280px;"
                 >
-                // ── Record mode ──
-                <div class="layer-panel-title">"Record mode"</div>
-                <button
-                    class=move || {
-                        let active = state.playback.record_mode().get() == RecordMode::ToFile;
-                        menu_opt_class(active, off::record_to_file(state))
-                    }
-                    aria-disabled=off::aria(off::record_to_file(state))
-                    title=move || off::title(state, "", off::record_to_file(state))
-                    on:click=move |ev| {
-                        if !off::refused(state, &ev, || off::record_to_file(state)) {
-                            state.playback.record_mode().set(RecordMode::ToFile);
-                        }
-                    }
-                >"To file"</button>
-                // Desktop: where "To file" saves (crate::recording_folder).
-                {move || (crate::recording_folder::is_desktop(state)
-                    && state.playback.record_mode().get() == RecordMode::ToFile)
-                    .then(|| view! { <crate::components::recording_folder::RecordMenuFolderLine /> })}
-                <button class=move || layer_opt_class(state.playback.record_mode().get() == RecordMode::ToMemory)
-                    on:click=move |_| {
-                        state.playback.record_mode().set(RecordMode::ToMemory);
-                    }
-                >"To memory"</button>
-                <button class=move || layer_opt_class(state.playback.record_mode().get() == RecordMode::ListenOnly)
-                    on:click=move |_| {
-                        // If currently recording, finish and switch to listening
-                        if state.recording_now_untracked() {
-                            let st = state;
-                            wasm_bindgen_futures::spawn_local(async move {
-                                microphone::stop_recording_and_listen(&st).await;
-                            });
-                        }
-                        state.playback.record_mode().set(RecordMode::ListenOnly);
-                    }
-                >"Listen only"</button>
-                <crate::components::recording_uploads::RecordMenuDrive />
+                <RecordMenu />
                 <hr />
-                <div class="layer-panel-hint" style="padding: 4px 8px; font-size: 11px; opacity: 0.65;">
+                // Wraps, so that it does not widen the menu.
+                <div class="layer-panel-hint" style="padding: 4px 8px; font-size: 11px; opacity: 0.65; contain: inline-size;">
                     "To change the microphone or its format, use the button with the microphone's name."
                 </div>
             </ComboButton>

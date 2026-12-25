@@ -25,7 +25,13 @@ const snap = (page: Page): Promise<Snap> =>
 const heading = (page: Page) => page.locator(".toolbar-badge-row");
 const unsaved = (page: Page) => page.locator(".toolbar .badge-fact.unsaved");
 const infoRow = (page: Page) => page.getByTestId("info-drive-row");
-const driveMenu = (page: Page) => page.getByTestId("rec-drive");
+/** The Record menu's option, and what is under it. */
+const toDrive = (page: Page) => page.getByTestId("rec-to-drive");
+const underToDrive = (page: Page) => page.getByTestId("rec-drive");
+const CHOSEN = /\bsel\b/;
+/** The cloud in the file list's row of recording `name`. */
+const cloud = (page: Page, name: string) =>
+  page.locator(".file-item", { hasText: name }).locator(".badge-drive");
 const uploads = (page: Page) => page.getByTestId("recording-uploads");
 const uploadList = (page: Page) => uploads(page).locator(".recording-upload");
 const recordSettings = (page: Page) => page.getByTitle(/^Record settings/).first();
@@ -83,10 +89,39 @@ async function startRecording(page: Page) {
 async function records(page: Page): Promise<string> {
   await startRecording(page);
   await page.waitForTimeout(RECORDS_MS);
+  return stops(page);
+}
+
+async function stops(page: Page): Promise<string> {
   await page.keyboard.press("r");
   await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(false);
   await expect.poll(async () => (await snap(page)).currentFile, { timeout: 15_000 }).toMatch(/^(batcap_|2)/);
   return (await snap(page)).currentFile!;
+}
+
+/** An option of the Record menu, also with a note about the running recording. */
+const option = (page: Page, name: "To file" | "To memory" | "To Google Drive" | "Listen only") =>
+  page.locator(".layer-panel-opt", { hasText: name });
+
+/** Chooses an option of the Record menu, and closes the menu. */
+async function chooses(page: Page, name: Parameters<typeof option>[1]) {
+  await recordSettings(page).click();
+  await option(page, name).click();
+  await expect(option(page, name)).toHaveClass(CHOSEN);
+  await page.keyboard.press("Escape");
+  await expect(option(page, name)).toHaveCount(0);
+}
+
+/** The menu's second column, by option: where the running recording will be. */
+async function notes(page: Page) {
+  await recordSettings(page).click();
+  await expect(option(page, "Listen only")).toBeVisible();
+  await expect(page.getByText("This recording", { exact: true })).toHaveCount((await snap(page)).recording ? 1 : 0);
+  const found = await page.locator(".rec-opt").evaluateAll((opts) =>
+    opts.map((o) => [o.firstChild!.textContent, o.querySelector(".rec-opt-note")?.textContent ?? ""]));
+  await page.keyboard.press("Escape");
+  await expect(option(page, "Listen only")).toHaveCount(0);
+  return Object.fromEntries(found);
 }
 
 async function openInfo(page: Page) {
@@ -137,15 +172,22 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await page.waitForTimeout(1_000);
     expect(drive.sessions.size).toBe(0);
 
-    // Save, for a recording made before.
-    await infoRow(page).getByRole("button").click();
+    await expect(cloud(page, first)).toHaveCount(0);
+
+    // A recording made before: the button in the heading.
+    const save = heading(page).getByRole("button", { name: "Save to Google Drive" });
+    await save.click();
     await uploaded(drive).toBe(1);
     hasRecording(drive, first);
     await expect(unsaved(page)).toHaveCount(0);
+    await expect(save).toHaveCount(0);
+    await expect(cloud(page, first)).toHaveAttribute("title", "Saved to Google Drive");
 
     await recordSettings(page).click();
-    await expect(driveMenu(page).getByRole("checkbox")).not.toBeChecked();
-    await driveMenu(page).getByRole("checkbox").check();
+    await expect(toDrive(page)).not.toHaveClass(CHOSEN);
+    await toDrive(page).click();
+    await expect(toDrive(page)).toHaveClass(CHOSEN);
+    await expect(page.getByRole("button", { name: "To memory", exact: true })).not.toHaveClass(CHOSEN);
     await page.keyboard.press("Escape");
     await expect(page.getByTitle("Record settings. New recordings are saved to Google Drive.")).toBeVisible();
     const second = await records(page);
@@ -157,12 +199,15 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(infoRow(page).getByRole("link", { name: "View in Drive" })).toHaveAttribute("href", /drive\.google\.com/);
     expect(await page.evaluate((k) => localStorage.getItem(k), CHOICE)).toContain(ACCOUNT_ID);
 
-    // The switch in Settings is the same one.
+    await expect(cloud(page, second)).toHaveAttribute("title", "Saved to Google Drive");
+
+    // The checkbox in Settings is the same choice.
     await openSettings(page);
     const setting = page.locator(".drive-settings").getByLabel("Save new recordings");
     await expect(setting).toBeChecked();
     await setting.uncheck();
     await closeSettings(page);
+    await expect(recordSettings(page)).toHaveAttribute("title", "Record settings");
     await records(page);
     await expect(unsaved(page)).toBeVisible();
     await page.waitForTimeout(1_000);
@@ -272,7 +317,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     // The Record button and its menu say that new recordings don't go up either.
     await expect(recordSettings(page)).toHaveAttribute("title", /New recordings are not saved to Google Drive now/);
     await recordSettings(page).click();
-    await expect(driveMenu(page)).toContainText("Drive is full");
+    await expect(underToDrive(page)).toContainText("Drive is full. Recordings stay in memory.");
     await page.keyboard.press("Escape");
     await openSettings(page);
     await expect(uploadList(page)).toHaveCount(1);
@@ -327,6 +372,91 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(infoRow(page)).toHaveCount(0);
     await page.keyboard.press("r");
     await expect(infoRow(page)).toContainText("Not saved", { timeout: 15_000 });
+  });
+
+  test("the option chosen when a recording stops is used for that recording", async ({ page }) => {
+    const drive = new MockDrive();
+    await mockServer(page, drive);
+    await openApp(page);
+    expect(await notes(page)).toEqual({ "To file": "", "To memory": "", "To Google Drive": "", "Listen only": "" });
+
+    await startRecording(page);
+    expect(await notes(page)).toEqual({
+      "To file": "", "To memory": "Memory only", "To Google Drive": "Drive", "Listen only": "Stops",
+    });
+    await chooses(page, "To Google Drive");
+    await page.waitForTimeout(RECORDS_MS);
+    const first = await stops(page);
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, first);
+    await expect(unsaved(page)).toHaveCount(0);
+
+    // Drive when it starts, memory when it stops.
+    await startRecording(page);
+    await chooses(page, "To memory");
+    await page.waitForTimeout(RECORDS_MS);
+    const second = await stops(page);
+    await expect(unsaved(page)).toBeVisible();
+    await page.waitForTimeout(1_000);
+    expect(drive.recordings().map((f) => f.name)).toEqual([first]);
+    await expect(cloud(page, second)).toHaveCount(0);
+
+    // "Listen only" stops the recording. It was for Drive until then.
+    await chooses(page, "To Google Drive");
+    await startRecording(page);
+    await page.waitForTimeout(RECORDS_MS);
+    await recordSettings(page).click();
+    await option(page, "Listen only").click();
+    await expect.poll(async () => (await snap(page)).recording).toBe(false);
+    await uploaded(drive).toBe(2);
+  });
+
+  test("the file list shows how far each recording is: uploading, saved, not uploaded", async ({ page }) => {
+    await chosenBefore(page);
+    const drive = new MockDrive();
+    drive.keepPerPart = 30_000;
+    drive.putDelay = 400;
+    await mockServer(page, drive);
+    await openApp(page);
+    const first = await records(page);
+    await expect(cloud(page, first)).toHaveAttribute("title", /Uploading/, { timeout: 15_000 });
+    drive.keepPerPart = Infinity;
+    await expect(cloud(page, first)).toHaveAttribute("title", "Saved to Google Drive", { timeout: 45_000 });
+    drive.full = true;
+    const second = await records(page);
+    await expect(cloud(page, second)).toHaveAttribute("title", /Drive is full/, { timeout: 15_000 });
+    await expect(cloud(page, first)).toHaveAttribute("title", "Saved to Google Drive");
+    // The heading's button tries again.
+    drive.full = false;
+    await heading(page).getByRole("button", { name: "Save to Google Drive" }).click();
+    await expect(cloud(page, second)).toHaveAttribute("title", "Saved to Google Drive", { timeout: 45_000 });
+    await expect(heading(page).getByRole("button", { name: "Save to Google Drive" })).toHaveCount(0);
+    expect(drive.recordings()).toHaveLength(2);
+  });
+
+  test("the heading's Save to Google Drive is only there when it works", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.signedIn = false;
+    await mockServer(page, drive);
+    await openApp(page);
+    await records(page);
+    const save = page.locator(".toolbar").getByRole("button", { name: "Save to Google Drive" });
+    await expect(unsaved(page)).toBeVisible();
+    await expect(save).toHaveCount(0);
+    drive.signedIn = true;
+    await openApp(page);
+    await startRecording(page);
+    await expect(save).toHaveCount(0);
+    await page.waitForTimeout(RECORDS_MS);
+    await stops(page);
+    await expect(save).toBeVisible();
+
+    // On a phone it is in the "…" menu.
+    await page.setViewportSize({ width: 375, height: 812 });
+    await expect(save).toBeHidden();
+    await page.locator(".toolbar-overflow-btn").click();
+    await page.locator(".toolbar-overflow-menu").getByRole("button", { name: "Save to Google Drive" }).click();
+    await uploaded(drive).toBe(1);
   });
 
   test("Cancel while the last part is sent leaves no file in Drive", async ({ page }) => {
@@ -418,8 +548,8 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await infoRow(page).getByRole("button", { name: "Save to Google Drive" }).click();
     await expect(infoRow(page)).toContainText("Can't reach Drive");
     await recordSettings(page).click();
-    await driveMenu(page).getByRole("checkbox").check();
-    await expect(driveMenu(page).getByRole("checkbox")).toBeChecked();
+    await toDrive(page).click();
+    await expect(toDrive(page)).toHaveClass(CHOSEN);
     await page.keyboard.press("Escape");
     const second = await records(page);
     await expect(infoRow(page)).toContainText("Can't reach Drive");
@@ -475,12 +605,69 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await page.waitForTimeout(500);
     expect(drive.sessions.size).toBe(0);
     await recordSettings(page).click();
-    await expect(driveMenu(page).getByRole("checkbox")).toHaveCount(0);
-    await expect(driveMenu(page).getByRole("button", { name: "Sign in to save to Google Drive" })).toBeVisible();
+    await expect(toDrive(page)).not.toHaveClass(CHOSEN);
+    await expect(toDrive(page)).toContainText("Sign in");
     drive.signedIn = true;
     await page.reload();
     await openSettings(page);
     await expect(setting).toBeChecked();
+  });
+
+  test("Drive was full: the heading and the Record menu follow the account and the last upload", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.full = true;
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    const save = heading(page).getByRole("button", { name: "Save to Google Drive" });
+    const first = await records(page);
+    await expect(cloud(page, first)).toHaveAttribute("title", /Drive is full/, { timeout: 15_000 });
+    await expect(save).toBeVisible();
+
+    // Space again: the next recording goes up, and the first one waits for Retry.
+    drive.full = false;
+    await records(page);
+    await uploaded(drive).toBe(1);
+    await expect(recordSettings(page)).toHaveAttribute("title", /New recordings are saved to Google Drive/);
+    await expect(cloud(page, first)).toHaveAttribute("title", /Drive is full/);
+
+    // Another account: it is not that account's recording.
+    await page.locator(".file-item", { hasText: first }).click();
+    await expect(save).toBeVisible();
+    await openSettings(page);
+    await page.locator(".drive-settings").getByRole("button", { name: "Sign out" }).click();
+    await closeSettings(page);
+    drive.accountId = "09876543210987654321";
+    await recordSettings(page).click();
+    await toDrive(page).click();
+    drive.signedIn = true;
+    await expect(toDrive(page)).toHaveClass(CHOSEN, { timeout: 15_000 });
+    await expect(underToDrive(page)).toHaveText("");
+    await page.keyboard.press("Escape");
+    await expect(cloud(page, first)).toHaveAttribute("title", /For another account/);
+    await expect(save).toHaveCount(0);
+  });
+
+  test("a sign-in that takes longer than 5 minutes still chooses Google Drive", async ({ page }) => {
+    await page.addInitScript(() => {
+      const w = window as any;
+      const now = Date.now.bind(Date);
+      w.__later = 0;
+      Date.now = () => now() + w.__later;
+    });
+    const drive = new MockDrive();
+    drive.signedIn = false;
+    await mockServer(page, drive);
+    await openApp(page);
+    await recordSettings(page).click();
+    await toDrive(page).click();
+    await expect(toDrive(page)).toContainText("Signing in");
+    await page.evaluate(() => { (window as any).__later = 6 * 60_000; });
+    await expect(toDrive(page)).toContainText("Sign in");
+    await page.waitForTimeout(1_500);
+    drive.signedIn = true;
+    await page.evaluate(() => { window.dispatchEvent(new Event("focus")); });
+    await expect(toDrive(page)).toHaveClass(CHOSEN);
   });
 
   test("on mobile data an upload waits for Wi-Fi", async ({ page }) => {
@@ -538,8 +725,8 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     const drive = new MockDrive();
     await app(page, drive, false);
     await recordSettings(page).click();
-    await driveMenu(page).getByRole("button", { name: "Sign in to save to Google Drive" }).click();
-    await expect(driveMenu(page).getByRole("checkbox")).toBeChecked();
+    await toDrive(page).click();
+    await expect(toDrive(page)).toHaveClass(CHOSEN);
     await page.keyboard.press("Escape");
     await records(page);
     await uploaded(drive).toBe(1);
@@ -551,6 +738,187 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     await expect(page.locator(".drive-settings")).toContainText("Not available on desktop yet");
     // Only the recording and its folders were made.
     expect(drive.files.size).toBe(3);
+  });
+
+  test("a recording that is written to a file stays in it when the option changes", async ({ page }) => {
+    const drive = new MockDrive();
+    await app(page, drive);
+    // File, then Drive: both.
+    await startRecording(page);
+    expect(await notes(page)).toEqual({
+      "To file": "File only", "To memory": "File only", "To Google Drive": "File and Drive", "Listen only": "Stops",
+    });
+    await chooses(page, "To Google Drive");
+    await page.waitForTimeout(RECORDS_MS);
+    await stops(page);
+    await uploaded(drive).toBe(1);
+    await expect(unsaved(page)).toHaveCount(0);
+
+    // Drive, then memory: the file, and no upload.
+    await startRecording(page);
+    await chooses(page, "To memory");
+    expect(await notes(page)).toMatchObject({ "To memory": "File only" });
+    await page.waitForTimeout(RECORDS_MS);
+    await stops(page);
+    await expect(unsaved(page)).toHaveCount(0);
+    await page.waitForTimeout(1_000);
+    expect(drive.recordings()).toHaveLength(1);
+  });
+
+  for (const [from, to, copies] of [["To Google Drive", "To file", 1], ["To file", "To Google Drive", 0]] as const) {
+    test(`"${to}" chosen while a "${from}" recording is saved does not change that recording`, async ({ page }) => {
+      const drive = new MockDrive();
+      await app(page, drive);
+      await chooses(page, from);
+      await startRecording(page);
+      await page.evaluate(() => {
+        const w = window as any;
+        w.__saveEnds = new Promise((r) => { w.__endSave = r; });
+      });
+      await page.waitForTimeout(RECORDS_MS);
+      await page.keyboard.press("r");
+      await expect.poll(async () => (await snap(page)).recording).toBe(false);
+      await chooses(page, to);
+      await page.evaluate(() => (window as any).__endSave());
+      await expect.poll(async () => (await snap(page)).currentFile, { timeout: 15_000 }).toBe("batcap_saved.wav");
+      if (copies) await uploaded(drive).toBe(copies);
+      await page.waitForTimeout(1_500);
+      expect(drive.recordings()).toHaveLength(copies);
+    });
+  }
+
+  test("a recording in memory gets a file and goes to Drive when that is chosen before it stops", async ({ page }) => {
+    const drive = new MockDrive();
+    await app(page, drive);
+    await page.evaluate(() => { (window as any).__toFile = false; });
+    const saved = () => page.evaluate(() => (window as any).__saved as string[]);
+    await chooses(page, "To memory");
+    const first = await records(page);
+    await expect(unsaved(page)).toBeVisible();
+    expect(await saved()).toEqual([]);
+
+    await startRecording(page);
+    expect(await notes(page)).toEqual({
+      "To file": "File only", "To memory": "Memory only", "To Google Drive": "File and Drive", "Listen only": "Stops",
+    });
+    await chooses(page, "To Google Drive");
+    await page.waitForTimeout(RECORDS_MS);
+    const second = await stops(page);
+    await uploaded(drive).toBe(1);
+    onlyRecording(drive, second);
+    expect(second).not.toBe(first);
+    expect(await saved()).toEqual([second]);
+    await expect(unsaved(page)).toHaveCount(0);
+    await expect(cloud(page, second)).toHaveAttribute("title", "Saved to Google Drive");
+
+    // Not uploaded yet when the app closes: the queue has the file.
+    drive.full = true;
+    await chooses(page, "To memory");
+    await startRecording(page);
+    await chooses(page, "To Google Drive");
+    await page.waitForTimeout(RECORDS_MS);
+    const third = await stops(page);
+    await expect.poll(() => queue(page)).toMatchObject([{ name: third, source: { path: `/rec/${third}` } }]);
+  });
+
+  test("a recording in memory gets its file when Listen only or closing it ends the recording", async ({ page }) => {
+    const drive = new MockDrive();
+    await app(page, drive);
+    await page.evaluate(() => { (window as any).__toFile = false; });
+    const saved = () => page.evaluate(() => (window as any).__saved as string[]);
+
+    await chooses(page, "To memory");
+    await startRecording(page);
+    await chooses(page, "To file");
+    await page.waitForTimeout(RECORDS_MS);
+    await recordSettings(page).click();
+    await option(page, "Listen only").click();
+    await expect.poll(saved).toHaveLength(1);
+    await expect(page.locator(".file-item .file-unsaved-asterisk")).toHaveCount(0);
+
+    await option(page, "To memory").click();
+    await page.keyboard.press("Escape");
+    await startRecording(page);
+    await chooses(page, "To Google Drive");
+    await page.waitForTimeout(RECORDS_MS);
+    const running = (await snap(page)).currentFile!;
+    await page.locator(".file-item", { hasText: running }).locator(".file-item-close").click();
+    await expect.poll(saved).toHaveLength(2);
+    await uploaded(drive).toBe(1);
+    onlyRecording(drive, (await saved())[1]);
+    await expect(page.locator(".file-item", { hasText: running })).toHaveCount(0);
+  });
+
+  test("a recording in memory that is saved to a file later is uploaded from the file", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.full = true;
+    await app(page, drive);
+    await page.evaluate(() => { (window as any).__toFile = false; });
+    const save = heading(page).getByRole("button", { name: "Save to Google Drive" });
+    const inFile = (name: string) => ({ name, source: { path: `/rec/${name}` } });
+
+    // Written to a file at the stop, then "Save to Google Drive".
+    await chooses(page, "To memory");
+    await startRecording(page);
+    await chooses(page, "To file");
+    await page.waitForTimeout(RECORDS_MS);
+    const first = await stops(page);
+    await expect(unsaved(page)).toHaveCount(0);
+    await save.click();
+    await expect.poll(() => queue(page)).toMatchObject([inFile(first)]);
+
+    // "Save to Google Drive", then Save.
+    await chooses(page, "To memory");
+    const second = await records(page);
+    await save.click();
+    await expect(cloud(page, second)).toHaveAttribute("title", /Drive is full/, { timeout: 15_000 });
+    expect(await queue(page)).toHaveLength(1);
+    await heading(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => queue(page)).toMatchObject([inFile(first), inFile(second)]);
+    drive.full = false;
+    await save.click();
+    await uploaded(drive).toBe(2);
+    expect(await queue(page)).toEqual([]);
+  });
+
+  test("the recording time fits beside Drive on a phone", async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 780 });
+    await page.addInitScript(() => {
+      const w = window as any;
+      const now = Date.now.bind(Date);
+      w.__later = 0;
+      Date.now = () => now() + w.__later;
+    });
+    await app(page, new MockDrive());
+    await page.locator(".toolbar-sidebar-tab-left").click();
+    await startRecording(page);
+    await chooses(page, "To Google Drive");
+    const time = page.locator(".combo-btn-row", { has: recordSettings(page) }).locator(".combo-btn-left .layer-btn-value");
+    for (const [later, text] of [[0, /^\d\.\ds$/], [75_000, /^[78]\d\.\ds$/]] as const) {
+      await page.evaluate((ms) => { (window as any).__later = ms; }, later);
+      await expect(time).toHaveText(text);
+      await expect.poll(() => time.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+    }
+  });
+
+  test("Listen only chosen while the sign-in is open stays chosen", async ({ page }) => {
+    const drive = new MockDrive();
+    await app(page, drive, false);
+    await page.evaluate(() => {
+      const w = window as any;
+      const invoke = w.__TAURI_INTERNALS__.invoke;
+      const ends = new Promise((r) => { w.__signInEnds = r; });
+      w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any) =>
+        cmd === "google_sign_in" ? ends.then(() => invoke(cmd, args)) : invoke(cmd, args);
+    });
+    await recordSettings(page).click();
+    await toDrive(page).click();
+    await expect(toDrive(page)).toContainText("Signing in");
+    await option(page, "Listen only").click();
+    await page.evaluate(() => (window as any).__signInEnds());
+    await expect(toDrive(page)).not.toContainText("Sign");
+    await expect(option(page, "Listen only")).toHaveClass(CHOSEN);
+    await expect(toDrive(page)).not.toHaveClass(CHOSEN);
   });
 
   test("the queue goes on after the app was closed", async ({ page }) => {
@@ -614,12 +982,12 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     await app(page, drive, false);
     await page.evaluate(() => { (window as any).__signInFails = "failed"; });
     await recordSettings(page).click();
-    await driveMenu(page).getByRole("button", { name: "Sign in to save to Google Drive" }).click();
-    await expect(driveMenu(page)).toContainText("Sign-in failed.");
+    await toDrive(page).click();
+    await expect(underToDrive(page)).toContainText("Sign-in failed.");
     // Android: Google refuses an app whose signing key it does not know.
     await page.evaluate(() => { (window as any).__signInFails = "not_registered"; });
-    await driveMenu(page).getByRole("button", { name: "Sign in to save to Google Drive" }).click();
-    await expect(driveMenu(page)).toContainText("This build of the app is not registered with Google.");
+    await toDrive(page).click();
+    await expect(underToDrive(page)).toContainText("This build of the app is not registered with Google.");
   });
 
   test("a recording whose file can't be read waits for Retry", async ({ page }) => {
@@ -718,6 +1086,30 @@ test.describe("Recordings to Google Drive (Android app)", () => {
     await expect.poll(() => native.done).toEqual([]);
     // The page has uploaded nothing.
     expect(drive.sessions.size).toBe(0);
+  });
+
+  test("a recording in memory that is saved to shared storage goes on in the app's own uploader", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.full = true;
+    const native = new NativeUploads(drive);
+    await page.setViewportSize({ width: 412, height: 915 });
+    await app(page, drive, native, false);
+    await page.evaluate(() => { (window as any).__toFile = false; });
+    await page.locator(".toolbar-sidebar-tab-left").click();
+    await chooses(page, "To memory");
+    const name = await records(page);
+    await page.locator(".toolbar-overflow-btn").click();
+    await page.locator(".toolbar-overflow-menu").getByRole("button", { name: "Save to Google Drive" }).click();
+    await expect(page.getByText(`Google Drive is full. ${name} is not uploaded.`)).toBeVisible({ timeout: 15_000 });
+    expect(native.called("add")).toEqual([]);
+    await heading(page).getByRole("button", { name: "Save", exact: true }).click();
+    await expect.poll(() => native.called("add")).toMatchObject([
+      { name, account: ACCOUNT_ID, source: { kind: "shared", uri: `content://media/export/${name}` } },
+    ]);
+    await hasFolder(native);
+    drive.full = false;
+    native.run();
+    onlyRecording(drive, name);
   });
 
   test("the Info panel follows the native upload and links to the file", async ({ page }) => {
