@@ -7,6 +7,7 @@ use crate::denoise::{check_smooth_frames, Denoiser, TractMask};
 use crate::engine::{sigmoid, top_scores, Backbone, Head, MergedHeads};
 use crate::perch;
 use crate::resample::StreamResampler;
+use crate::sound_models::SoundModels;
 use crate::v3;
 use crate::windows::{Window, Windower};
 use oversample_ipc::classifier::{
@@ -91,6 +92,8 @@ pub struct Session {
     denoising: Option<(u32, Denoiser)>,
     /// The recording it is working through that arrives in pieces.
     streaming: Option<(u32, StreamDenoiser)>,
+    /// The small networks for notes and speech sounds.
+    sound: SoundModels,
 }
 
 impl Session {
@@ -566,6 +569,33 @@ impl Session {
                 };
                 match steps {
                     Ok(steps) => out.send(FromWorker::Steps { req }, Some(&steps)),
+                    Err(e) => out.send(inference_error(req, format!("{e:#}")), None),
+                }
+            }
+            ToWorker::LoadSound { model } => {
+                let t = now_ms();
+                match (self.sound).load(model, att.bytes.as_deref().unwrap_or_default()) {
+                    Ok(()) => out.send(
+                        FromWorker::Loaded {
+                            key: model.file().into(),
+                            ms: now_ms() - t,
+                        },
+                        None,
+                    ),
+                    Err(e) => out.send(load_error(format!("{e:#}")), None),
+                }
+            }
+            ToWorker::Hear {
+                req,
+                model,
+                source_rate,
+                lead,
+                windows,
+            } => {
+                let samples = att.samples.as_deref().unwrap_or_default();
+                let heard = (self.sound).hear(model, samples, source_rate, lead, windows);
+                match heard {
+                    Ok(r) => out.send(FromWorker::Heard { req }, Some(&r)),
                     Err(e) => out.send(inference_error(req, format!("{e:#}")), None),
                 }
             }

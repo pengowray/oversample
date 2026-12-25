@@ -62,6 +62,7 @@ pub mod scope;
 pub mod search_client;
 pub mod setting_table;
 pub mod settings;
+pub mod sound_models;
 pub mod source_layers;
 pub mod source_site;
 pub mod species_check;

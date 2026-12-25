@@ -14,6 +14,7 @@
 //! - [`perch`]: Perch's embedding model in tract and its classifier.
 //! - [`v3`]: BirdNET+ V3.0 in tract, patched to float32 as it loads.
 //! - [`birdbox`]: BirdBox's Just-Bird box detector, which runs beside V3.0.
+//! - [`sound_models`]: two small networks that hear notes and speech sounds.
 //! - [`session`]: the worker's state and message handling, browser-free so the
 //!   native tests run it.
 
@@ -24,6 +25,7 @@ pub mod geomodel;
 pub mod perch;
 pub mod resample;
 pub mod session;
+pub mod sound_models;
 pub mod v3;
 pub mod windows;
 
