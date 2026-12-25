@@ -320,8 +320,10 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
         });
     }
 
-    // BattyBirdNET's bats, and BirdNET+ V3.0's other animals and sounds
-    // (its birds have the boxes, while they apply).
+    // BattyBirdNET's bats, and BirdNET+ V3.0's other animals and sounds. Its
+    // birds have the boxes, while they apply, but those that no box is named
+    // after. Before an Analyse, no box has a name yet.
+    let boxes_named = boxes::scored_for(state, file);
     for method in combined::methods(state, file) {
         let min = classifier::min_confidence(state, method);
         state.classifier.results().with(|m| {
@@ -329,7 +331,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
             let Some(run) = m.get(&key) else {
                 return;
             };
-            let s = summary::summarise_where(run, min, |a, b| listed.takes(a, b));
+            let s = summary::summarise_where(run, min, |cell| listed.cut(cell));
             let order = classifier::kept_order::colour_order(key, run, min);
             let is_bird = boxes::bird_test(&run.labels);
             let by = method.info().name;
@@ -338,10 +340,11 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     continue;
                 };
                 let bird = method == Method::BirdNetV3 && is_bird(sp.class);
-                if bird && boxes_apply {
+                let low = row >= s.species.len();
+                let by_box = bird && boxes_apply;
+                if by_box && (low || !takes_bird(&mut out, &label.common, sp.best)) {
                     continue;
                 }
-                let low = row >= s.species.len();
                 let group = if label.is_sound {
                     Group::Noise
                 } else if method == Method::Bats {
@@ -354,7 +357,11 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 let colour = (group == Group::Bats && !low)
                     .then(|| order.iter().position(|&c| c == sp.class))
                     .flatten();
-                let found = count(sp.windows, "window", "windows");
+                let no_box = by_box && boxes_named;
+                let found = match no_box {
+                    true => NO_BOX.to_string(),
+                    false => count(sp.windows, "window", "windows"),
+                };
                 let name = classifier::strips::display_name(label);
                 let w = &run.windows[sp.best_window];
                 // Where it is heard in the window, if that is known.
@@ -365,14 +372,19 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     (Some(a), Some(b)) => (a.0, b.1),
                     _ => (w.start_s, w.end_s),
                 };
+                let title = match no_box {
+                    true => "No bird box has this name. Go to this bird's highest confidence",
+                    false => "Go to the match with the highest confidence",
+                };
                 out.push(Row {
                     group,
-                    title: "Go to the match with the highest confidence".to_string(),
+                    title: title.to_string(),
                     name,
                     species: !label.is_sound,
                     found,
-                    low: sp.low,
-                    n: sp.windows,
+                    // The rows with boxes come first.
+                    low: if no_box { 0 } else { sp.low },
+                    n: if no_box { 0 } else { sp.windows },
                     best: Some(sp.best),
                     below: low.then_some(min),
                     below_names_box: false,
@@ -401,6 +413,25 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
     }
     out.sort_by(in_order);
     out
+}
+
+/// Under "Found" for a bird without a box.
+const NO_BOX: &str = "no box";
+
+/// True when the list needs a row for the bird `name`, which BirdNET+ V3.0
+/// names in a window with the confidence `best`, at or above the minimum: none
+/// of `rows` is of boxes with that name. A row of a box with less confidence
+/// ([`low_birds`]) goes out for it.
+fn takes_bird(rows: &mut Vec<Row>, name: &str, best: f32) -> bool {
+    let row = (rows.iter()).position(|r| r.group == Group::Birds && r.name == name);
+    let Some(row) = row else {
+        return true;
+    };
+    let is_less = rows[row].below.is_some() && rows[row].best.is_none_or(|b| b < best);
+    if is_less {
+        rows.remove(row);
+    }
+    is_less
 }
 
 /// By group. In each, the rows with the most first, then the low ones, best
@@ -462,7 +493,7 @@ fn low_birds(drawn: &[boxes::DrawnBox], left_out: &[boxes::DrawnBox]) -> Vec<Row
     for r in &mut out {
         (r.found, r.title) = if r.n == 0 {
             let title = "No box, because BirdNET+ V3.0 names another animal here. Go to this bird's highest confidence";
-            ("no box".to_string(), title.to_string())
+            (NO_BOX.to_string(), title.to_string())
         } else {
             let title = "Go to this bird's highest confidence";
             (count(r.n, "box", "boxes"), title.to_string())
@@ -1083,27 +1114,29 @@ pub(super) fn CombinedSection() -> impl IntoView {
             }.into_any());
         }
         view! {
-            <table class="detection-table cd-list">
-                <thead>
-                    <tr>
-                        <th></th>
-                        <th class="detection-col-num" title=move || help.get()>"Found"</th>
-                        <th class="detection-col-num" title="Highest confidence">"Conf."</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {body}
-                    {more.then(|| view! {
+            <div class="cd-found">
+                <table class="detection-table cd-list">
+                    <thead>
                         <tr>
-                            <td class="cd-more" colspan="3">
-                                <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
-                                    {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
-                                </button>
-                            </td>
+                            <th></th>
+                            <th class="detection-col-num" title=move || help.get()>"Found"</th>
+                            <th class="detection-col-num" title="Highest confidence">"Conf."</th>
                         </tr>
-                    })}
-                </tbody>
-            </table>
+                    </thead>
+                    <tbody>
+                        {body}
+                        {more.then(|| view! {
+                            <tr>
+                                <td class="cd-more" colspan="3">
+                                    <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
+                                        {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
+                                    </button>
+                                </td>
+                            </tr>
+                        })}
+                    </tbody>
+                </table>
+            </div>
         }
         .into_any()
     };
@@ -1154,7 +1187,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
             {covered}
             {settings}
             <div class="cd-section cd-recording">
-                {move || section_head(part.get().heading(), head_fact, || "Named species, and matches below the minimum confidence (low)".to_string())}
+                {move || section_head(part.get().heading(), head_fact, || "Named species, and matches whose confidence is too low for a name (low)".to_string())}
                 {list}
                 {move || (!all_rows.get().is_empty()).then(analyse_adds)}
             </div>

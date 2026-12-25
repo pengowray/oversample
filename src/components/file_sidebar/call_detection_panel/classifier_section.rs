@@ -340,12 +340,12 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     let min_conf = move || classifier::min_confidence(state, method);
     let part = listed();
     let summary = Memo::new(move |_| {
-        let takes = part.get();
+        let part = part.get();
         let key = classifier::run_key(state, current_file.get()?, method);
         let min = min_conf();
         state.classifier.results().with(|m| {
             m.get(&key)
-                .map(|r| summary::summarise_where(r, min, |a, b| takes.takes(a, b)))
+                .map(|r| summary::summarise_where(r, min, |cell| part.cut(cell)))
         })
     });
     // Not for each step of a part that moves: the buttons are made again.

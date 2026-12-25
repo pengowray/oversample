@@ -127,15 +127,16 @@ pub struct Summary {
 }
 
 pub fn summarise(run: &ClassifierRun, min_confidence: f32) -> Summary {
-    summarise_where(run, min_confidence, |_, _| true)
+    summarise_where(run, min_confidence, |cell| Some(cell))
 }
 
-/// [`summarise`] for the windows that `takes` is true for, given the start and
-/// end in seconds of each one's cell.
+/// [`summarise`] for a part of the recording. `cut` is given the start and end
+/// in seconds of each window's cell, and gives those of what is in the part:
+/// the times are of that alone. `None` leaves the window out.
 pub fn summarise_where(
     run: &ClassifierRun,
     min_confidence: f32,
-    takes: impl Fn(f64, f64) -> bool,
+    cut: impl Fn((f64, f64)) -> Option<(f64, f64)>,
 ) -> Summary {
     let mut out = Summary {
         overlapping: run.overlapping(),
@@ -144,10 +145,10 @@ pub fn summarise_where(
     let cells = run.cells();
     let mut low: Vec<SpeciesRow> = Vec::new();
     for (i, w) in run.windows.iter().enumerate() {
-        let (start, end) = cells.get(i).copied().unwrap_or((w.start_s, w.start_s));
-        if !takes(start, end) {
+        let cell = cells.get(i).copied().unwrap_or((w.start_s, w.start_s));
+        let Some((start, end)) = cut(cell) else {
             continue;
-        }
+        };
         let secs = end - start;
         match window_kind(run, i, min_confidence) {
             WindowKind::Below => match low_match(run, i, min_confidence) {
@@ -763,6 +764,25 @@ mod tests {
         let s = summarise(&r, 0.5);
         assert!(s.overlapping);
         assert!((s.species_secs - (4.75 + 3.75)).abs() < 1e-9);
+    }
+
+    /// Windows of 5 s from 0, 2.5 and 5 s, and the part from 3 to 6 s.
+    #[test]
+    fn times_in_a_part_are_not_longer_than_it() {
+        let mut r = run(&[(0, 0.9), (0, 0.8), (1, 0.7)]);
+        r.window_secs = 5.0;
+        for (w, start) in r.windows.iter_mut().zip([0.0, 2.5, 5.0]) {
+            (w.start_s, w.end_s) = (start, start + 5.0);
+        }
+        // The cells are 0 to 3.75, 3.75 to 6.25 and 6.25 to 10 s.
+        let cut = |(from, to): (f64, f64)| {
+            let part = (from.max(3.0), to.min(6.0));
+            (part.0 < part.1).then_some(part)
+        };
+        let s = summarise_where(&r, 0.5, cut);
+        assert_eq!((s.species.len(), s.species[0].windows), (1, 2));
+        assert!((s.species[0].secs - 3.0).abs() < 1e-9);
+        assert!((s.species_secs - 3.0).abs() < 1e-9);
     }
 
     #[test]
