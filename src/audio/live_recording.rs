@@ -1820,6 +1820,110 @@ pub(crate) fn finalize_recording(
     wasm_bindgen_futures::spawn_local(finalize_in_memory_recording(params, stopped, name, state));
 }
 
+/// Tells the user why a recording failed.
+pub(crate) fn say_recording_failed(state: &AppState, error: &str) {
+    state.status.message().set(Some(format!(
+        "Recording failed: {}",
+        crate::tauri_bridge::command_error_message(error)
+    )));
+}
+
+/// A "To memory" recording as the native side had it, when its samples could not
+/// be fetched.
+pub(crate) struct NativeSound {
+    pub duration_secs: f64,
+    pub stereo: bool,
+    /// Why they could not be fetched.
+    pub error: String,
+}
+
+/// Finalizes a "To memory" recording whose samples could not be fetched, with
+/// the sound that reached the page while it was recorded
+/// ([`give_received_sound`]). That is a mono mix, and lacks the newest sound and
+/// any pre-roll from before the live view began. `params` has no samples.
+pub(crate) fn finalize_received_sound(
+    native: NativeSound,
+    mut params: FinalizeParams,
+    stopped: StoppedRecording,
+    state: AppState,
+) {
+    let received = match stopped.place(&state) {
+        SavedPlace::Closed => {
+            stopped.end_live(&state);
+            return;
+        }
+        SavedPlace::New => None,
+        SavedPlace::Entry(idx) => state.library.files().with_untracked(|files| {
+            files.get(idx).map(|f| {
+                let samples = f.audio.samples.clone();
+                // The silence before it (`live_view_source`).
+                let starts_at = f
+                    .audio
+                    .source
+                    .total_samples()
+                    .saturating_sub(samples.len() as u64);
+                (samples, starts_at, f.audio.sample_rate)
+            })
+        }),
+    };
+    let origin = stopped.times.as_ref().map(|t| t.origin);
+    if let Some((samples, starts_at, rate)) = received {
+        let (from, cut) = recorded_part(starts_at, rate, origin);
+        params.samples = samples.get(from..).unwrap_or_default().to_vec();
+        params.sample_rate = rate;
+        if let Some(meta) = &mut params.native {
+            meta.preroll_frames = meta.preroll_frames.saturating_sub(cut);
+        }
+        if let Some(times) = &stopped.times {
+            times.starts_later(cut as f64 / f64::from(rate));
+        }
+    }
+    if params.samples.is_empty() {
+        say_recording_failed(&state, &native.error);
+        stopped.end_live(&state);
+        stopped.remove_entry(&state);
+        return;
+    }
+    let kept_secs = params.samples.len() as f64 / f64::from(params.sample_rate);
+    if let Some(text) = missing_sound_text(native.duration_secs - kept_secs, native.stereo) {
+        state.show_error_toast(text);
+    }
+    finalize_recording(params, stopped, state);
+}
+
+/// Where a recording is in the received sound, whose first sample is at
+/// `starts_at` in the live view: the index of the recording's first sample, and
+/// how many samples of the recording's start are not there. `origin`: where the
+/// recording starts, in the live view's seconds. When that is not known, all of
+/// the received sound counts as the recording.
+fn recorded_part(starts_at: u64, sample_rate: u32, origin: Option<f64>) -> (usize, usize) {
+    let Some(origin) = origin else {
+        return (0, 0);
+    };
+    let first = (origin * f64::from(sample_rate)).round() as i64 - starts_at as i64;
+    if first >= 0 {
+        (first as usize, 0)
+    } else {
+        (0, first.unsigned_abs() as usize)
+    }
+}
+
+/// What the user is told about a recording that has only the received sound.
+/// `None` when it lacks less than 0.05 s and was mono anyway.
+fn missing_sound_text(missing_secs: f64, was_stereo: bool) -> Option<String> {
+    let missing = (missing_secs >= 0.05)
+        .then(|| format!("About {missing_secs:.1} s of sound is missing from this recording."));
+    match (missing, was_stereo) {
+        (missing, false) => missing,
+        (None, true) => {
+            Some("This recording is mono: its stereo sound couldn't be loaded.".to_string())
+        }
+        (Some(missing), true) => Some(format!(
+            "{missing} It is mono: its stereo sound couldn't be loaded."
+        )),
+    }
+}
+
 /// The name of the recording's entry, or a new name when it has no entry.
 fn stopped_name(stopped: &StoppedRecording, state: &AppState) -> String {
     let SavedPlace::Entry(idx) = stopped.place(state) else {
@@ -2580,7 +2684,7 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
 
 #[cfg(test)]
 mod tests {
-    use super::live_view_source;
+    use super::{live_view_source, missing_sound_text, recorded_part};
     use crate::audio::source::ChannelView;
     use std::sync::Arc;
 
@@ -2598,6 +2702,38 @@ mod tests {
         assert_eq!(
             later.read_region(ChannelView::MonoMix, 3, 9),
             [0.0, 0.1, 0.2, 0.3]
+        );
+    }
+
+    #[test]
+    fn a_recording_is_found_in_the_received_sound() {
+        // Listened for 2 s, then recorded.
+        assert_eq!(recorded_part(0, 1000, Some(2.0)), (2000, 0));
+        // The live buffer had dropped its first 1.5 s by then.
+        assert_eq!(recorded_part(1500, 1000, Some(2.0)), (500, 0));
+        // It had dropped the recording's first 0.5 s too.
+        assert_eq!(recorded_part(2500, 1000, Some(2.0)), (0, 500));
+        // 3 s of pre-roll from before the live view began.
+        assert_eq!(recorded_part(0, 1000, Some(-3.0)), (0, 3000));
+        assert_eq!(recorded_part(1500, 1000, None), (0, 0));
+    }
+
+    #[test]
+    fn missing_sound_is_told_from_a_twentieth_of_a_second() {
+        assert_eq!(missing_sound_text(0.04, false), None);
+        assert_eq!(missing_sound_text(-0.2, false), None);
+        assert_eq!(
+            missing_sound_text(0.51, false).unwrap(),
+            "About 0.5 s of sound is missing from this recording."
+        );
+        assert_eq!(
+            missing_sound_text(0.0, true).unwrap(),
+            "This recording is mono: its stereo sound couldn't be loaded."
+        );
+        assert_eq!(
+            missing_sound_text(3.0, true).unwrap(),
+            "About 3.0 s of sound is missing from this recording. \
+             It is mono: its stereo sound couldn't be loaded."
         );
     }
 }
