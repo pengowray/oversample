@@ -89,6 +89,7 @@
       this.wide = new Float32Array(FRAMES); // share of the spectrum within 15 dB of it
       this.fine = new Float32Array(FINES).fill(-120);
       this.spec = new Float32Array(FRAMES * BINS);
+      this.tops = new Map(); // the peaks of the frames that were asked for
       // How much of the sound repeats, for every second frame that can be drawn.
       this.clean = new Float32Array(FRAMES / 2);
       this.cleanOf = new Int32Array(FRAMES / 2).fill(-1);
@@ -214,6 +215,38 @@
       for (let a = 0; a < 25 && this.done[(k - a) % FRAMES] === k - a; a++) { const j = (k - a) % FRAMES, q = (this.loud(j) ** 2 + 0.003) * 0.78 ** a; v += q * this.peak[j]; w += q; }
       return w ? v / w : 0.5;
     }
+    // The peaks of frame k's spectrum: [bin, dB, share], where `share` is the part of
+    // the frame's amplitude that is in it. A clean tone is one peak with a share of 1,
+    // hiss is many with a small one. The bins are between two where the top is.
+    peaks(k) {
+      const j = k % FRAMES, old = this.tops.get(j); if (old && old.k === k) return old;
+      const e = (b) => this.spec[j * BINS + b], out = []; out.k = k; let top = -200, all = 1e-12;
+      if (this.done[j] !== k) return out;
+      for (let b = 0; b < BINS; b++) top = Math.max(top, e(b));
+      for (let b = 1, to; b < BINS - 1; b = to + 1) {
+        for (to = b; to < BINS - 2 && e(to + 1) === e(b); to++);
+        if (e(b) < top - 30 || e(b) <= e(b - 1) || e(b) <= e(to + 1)) continue;
+        const l = e(b - 1), r = e(to + 1), bend = l - 2 * e(b) + r;
+        out.push([(b + to) / 2 + (bend < 0 && to === b ? clamp((0.5 * (l - r)) / bend, -0.5, 0.5) : 0), e(b), 0]);
+      }
+      out.sort((p, q) => q[1] - p[1]); out.length = Math.min(16, out.length);
+      for (const p of out) all += 10 ** ((p[1] - top) / 10);
+      for (const p of out) p[2] = Math.sqrt(10 ** ((p[1] - top) / 10) / all);
+      this.tops.set(j, out); return out;
+    }
+    // Which peak of frame k + 1 each peak of frame k goes on as, or -1. The strongest
+    // choose first. A peak that has most of the sound may move further: a fast slide
+    // is up to half an octave in a frame, and nothing else is near it.
+    links(k) {
+      const from = this.peaks(k), to = this.peaks(k + 1); if (from.on && from.to === to) return from.on;
+      const taken = new Set();
+      from.on = from.map(([b, db, share]) => {
+        let best = -1, least = 1;
+        to.forEach((q, i) => { const off = Math.abs(q[0] - b) / (1.6 + 9 * clamp((Math.min(share, q[2]) - 0.6) / 0.4)) + Math.abs(q[1] - db) / 30; if (off < least && !taken.has(i)) { least = off; best = i; } });
+        taken.add(best); return best;
+      });
+      from.to = to; return from.on;
+    }
     // How much of the sound at time t repeats (`repeats`), between the two nearest
     // frames that have it. For the newest sound it can be up to 60 ms old.
     cleanAt(t) {
@@ -256,6 +289,16 @@
     const out = new Float32Array(points * 2); let top = 1e-6;
     for (let i = 0; i < points; i++) { const k = (i / points) * len; out[2 * i] = get(k); out[2 * i + 1] = get(k + per / 4); top = Math.max(top, Math.hypot(out[2 * i], out[2 * i + 1])); }
     for (let i = 0; i < out.length; i++) out[i] /= top;
+    // How near each point comes to the figure one wave before or after it: 1 for a
+    // sound that repeats, less the more it changed, and near 0 for most of a noise.
+    const turn = (points * per) / len; out.again = new Float32Array(points);
+    for (let i = 0; i < points; i++) {
+      let least = 9;
+      for (const way of [-1, 1]) for (let j = Math.round(0.9 * turn); j <= 1.1 * turn; j++) { const q = i + way * j; if (q >= 0 && q < points) least = Math.min(least, Math.hypot(out[2 * q] - out[2 * i], out[2 * q + 1] - out[2 * i + 1])); }
+      out.again[i] = turn > points ? 1 : smooth(clamp(1.3 - least / 0.12));
+    }
+    // One place for each sample of the sound, 120 at most.
+    out.samples = []; for (let q = 0, by = Math.max(1, len / 120); q < len; q += by) out.samples.push(Math.min(points - 1, Math.round((q / len) * points)));
     return out;
   }
 
@@ -358,6 +401,8 @@
     };
     // As much tone as noise (0.5) is a little rough.
     const tidy = ([c, l]) => l * smooth(clamp((c - 0.45) / 0.45)), rough = ([c, l]) => l * smooth(clamp((0.7 - c) / 0.55));
+    // How loud it is there, 0 to 1: 0 where the sound is only quiet.
+    if (time) D.loudAt = look(around((s) => hear(s)[1], 60));
     if (time) [D.tidy, D.rough] = [tidy, rough].map((f) => look(around((s) => f(hear(s)), 60)));
     else {
       // The mean over the span, of its loud parts most.

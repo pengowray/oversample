@@ -217,28 +217,45 @@
   // A grain of dust: a dot at x, y, `long` along x. Below half a level there is none.
   const grain = (paths, much, [x, y], [x1, y1]) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k >= 0) { const p = pathOf(paths, k); p.moveTo(x, y); p.lineTo(x1, y1); } };
   const drawDust = (g, paths, rgb, alpha, width, path) => { g.setLineDash([]); g.lineWidth = width; strokeFaded(g, paths, rgb, alpha, path); };
-  // ---- frequency bands --------------------------------------------------
+  // ---- the sound's own frequencies --------------------------------------
   // The colours of the app's frequency flags (`RESISTOR_BANDS` in colors.rs), one for
   // each digit of the kHz, here light enough for a thin line on the ground.
   const BAND_RGB = [[118, 118, 118], [186, 112, 56], [255, 62, 56], [255, 160, 20], [255, 238, 40], [48, 196, 76], [72, 124, 255], [190, 88, 255], [168, 168, 168], [255, 255, 255]];
   // The digit of a place `p` along the frequencies. Below 1 kHz there is no flag: -1.
   const bandOf = (p) => { const khz = Math.floor((LOW * (HIGH / LOW) ** p) / 1000); return khz < 1 ? -1 : khz % 10; };
-  // The parts of a line through [x, y, how strong, digit] that have a flag's colour:
-  // [digit, paths] for each digit in use.
-  function banded(points) {
-    const of = (d) => points.map((q, i) => (q && q[2] > 0.08 && (q[3] === d || (i && points[i - 1] && points[i - 1][3] === d && points[i - 1][2] > 0.08)) ? q : null));
-    return [...new Set(points.filter((q) => q && q[3] >= 0 && q[2] > 0.08).map((q) => q[3]))].map((d) => [d, faded(of(d))]);
+  // Every peak of the spectrum from t0 to t1, joined to the one it goes on as: a held
+  // pitch is one line, a voice has a line for each harmonic, and noise is short pieces,
+  // each at the time and frequency where the sound had it and as long as it lasted.
+  // `place(time, p)` gives x and y. `strength(share, level, time)` is 0 to 1. The result
+  // has paths by flag colour and strength.
+  function heardPaths(S, t0, t1, place, strength) {
+    const out = new Map(), add = (p, much, a, b) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k < 0) return; const d = bandOf(p); if (!out.has(d)) out.set(d, []); const path = pathOf(out.get(d), k); path.moveTo(...a); path.lineTo(...b); };
+    const first = Math.max(0, Math.floor(t0 / STEP) - 1), last = Math.floor(t1 / STEP) + 1, came = new Map();
+    for (let k = first; k <= last; k++) {
+      const from = S.peaks(k), to = S.peaks(k + 1), on = S.links(k), next = new Map();
+      from.forEach(([b, , share], i) => {
+        const level = S.level(k, Math.round(b)), p = b / BINS;
+        if (on[i] >= 0) {
+          next.set(on[i], true); const q = to[on[i]], p1 = q[0] / BINS, level1 = S.level(k + 1, Math.round(q[0]));
+          // In pieces of 2 ms, as strong as the sound was then.
+          for (let n = 0; n < 5; n++) {
+            const a = (k + 0.5 + n / 5) * STEP, z = a + STEP / 5; if (a < t0 || z > t1) continue;
+            const f = (n + 0.5) / 5, much = strength(lerp(share, q[2], f), lerp(level, level1, f), (a + z) / 2); if (much > 0.08) add(lerp(p, p1, f), much, place(a, lerp(p, p1, n / 5)), place(z, lerp(p, p1, (n + 1) / 5)));
+          }
+        } else if (!came.has(i)) {
+          // Heard in this frame alone: a dot in its loudest 2 ms.
+          let at = 0, most = -200; for (let n = 0; n < 5; n++) { const v = S.fineAt(Math.round((k * STEP) / FINE) + n); if (v > most) { most = v; at = n; } }
+          const a = k * STEP + at * FINE, z = a + FINE; if (a < t0 || z > t1) return;
+          const much = strength(share, level, a); if (much > 0.08) add(p, much, place(a, p), place(z, p));
+        }
+      });
+      came.clear(); for (const i of next.keys()) came.set(i, true);
+    }
+    return out;
   }
-  // A line that is broken up where the sound is noise: `cells` places along it, each
-  // with one dash, shorter the noisier it is there and longer where it is louder than
-  // around it, nearer its louder side. For a place u: null for a gap, or the middle of
-  // its dash and how noisy it is.
-  const dashed = (D, cells) => (u) => {
-    const x = u * cells, i = Math.floor(x), at = (f) => (i + f) / cells, much = D.rough(at(0.5));
-    if (much < 0.1) return [u, 0];
-    const mid = 0.5 + 0.18 * clamp(6 * (D.env(at(0.8)) - D.env(at(0.2))), -1, 1), long = lerp(0.9, 0.22, smooth(clamp(much / 0.7))) * (1 + 0.5 * clamp(5 * D.grain(at(0.5)), -1, 1));
-    return Math.abs(x - i - mid) < long / 2 ? [at(mid), much] : null;
-  };
+  // The stronger a piece is, the more it has of its flag's colour.
+  const flagged = (rgb, d, much) => (d < 0 ? rgb : rgb.map((x, i) => Math.round(lerp(x, BAND_RGB[d][i], much))));
+  const strokeHeard = (g, heard, rgb, alpha) => { for (const [d, paths] of heard) paths.forEach((p, k) => { g.strokeStyle = css(flagged(rgb, d, smooth((k + 1) / LEVELS)), (alpha * (k + 1)) / LEVELS); g.stroke(p); }); };
   // The values around a circle without their changes that are shorter than `wide` values.
   function softened(v, wide) {
     const n = v.length, h = wide >> 1; let a = v;
@@ -271,5 +288,5 @@
 
   window.oversampleLineParts = { css, dash, twice, GROUND, onGround, STROKES, strokeKind, drawStrokes, particlesAt,
     gone, drawParticles, ofATime, dropPaths, drawDrops, markPaths, drawMarks, aroundRing,
-    dropsAround, faded, strokeFaded, BAND_RGB, bandOf, banded, dashed, grain, drawDust, softened, TALL, SLOT_T, texturesAround, overtones };
+    dropsAround, faded, strokeFaded, BAND_RGB, bandOf, heardPaths, strokeHeard, flagged, grain, drawDust, softened, TALL, SLOT_T, texturesAround, overtones };
 })();
