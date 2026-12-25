@@ -1,6 +1,8 @@
 use crate::audio::guano::LostIn;
 use crate::audio::live_recompute::{ColumnKind, Recompute};
 use crate::audio::long_recording::{LongFile, LongSound};
+use crate::audio::long_recovery::{About, Recovered};
+use crate::audio::wav::WavWriteFormat;
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
 use crate::audio::streaming_source::FileHandle;
@@ -1621,16 +1623,7 @@ fn build_recording_meta(
         crate::version::APP_VERSION,
     );
 
-    let wav_markers = if preroll > 0 {
-        vec![crate::types::WavMarker {
-            id: 1,
-            position: preroll as u64,
-            label: Some("Recording start".to_string()),
-            note: None,
-        }]
-    } else {
-        Vec::new()
-    };
+    let wav_markers = crate::audio::wav_encoder::recording_start_marker(preroll);
 
     RecordingMeta { guano, wav_markers }
 }
@@ -1950,8 +1943,8 @@ pub(crate) fn finalize_long_recording(
     state: AppState,
 ) {
     stopped.end_live(&state);
-    // Its pieces go with `sound`.
     if matches!(stopped.place(&state), SavedPlace::Closed) {
+        sound.discard();
         return;
     }
     let name = stopped_name(&stopped, &state);
@@ -1974,7 +1967,7 @@ pub(crate) fn finalize_long_recording(
         file,
         data_end,
         pieces,
-    } = match sound.into_file(&name, &after) {
+    } = match sound.into_file(state, &name, &after) {
         Ok(long) => long,
         Err(e) => {
             log::error!("Long recording: {e}");
@@ -2020,6 +2013,7 @@ pub(crate) fn finalize_long_recording(
                 state.show_error_toast(format!(
                     "The recording can't be shown. It was downloaded. {e}"
                 ));
+                pieces.settle();
                 // The download reads the pieces.
                 crate::opfs_audio::keep_for_download(pieces);
             }
@@ -2142,6 +2136,51 @@ fn stopped_name(stopped: &StoppedRecording, state: &AppState) -> String {
         .files()
         .with_untracked(|files| files.get(idx).map(|f| f.name.clone()))
         .unwrap_or_else(generate_recording_name)
+}
+
+/// What the next page has to know about the long recording that is being made, of which
+/// the live buffers have the first `frames` frames.
+pub(crate) fn about_recording(state: &AppState, fmt: &WavWriteFormat, frames: usize) -> About {
+    let entry = state.live_entry_untracked();
+    let name = state.library.files().with_untracked(|files| {
+        let entry = files.iter().find(|f| Some(f.id) == entry);
+        entry.map(|f| f.name.clone())
+    });
+    let name = name.unwrap_or_else(generate_recording_name);
+    let preroll = state.mic.preroll_samples().get_untracked();
+    let web = WebRecordingMeta {
+        highpass_hz: crate::audio::webusb_mic::highpass_hz(),
+        ..Default::default()
+    };
+    let rate = fmt.sample_rate;
+    let secs = frames as f64 / f64::from(rate);
+    let meta = build_recording_meta(state, rate, secs, &name, preroll, None, Some(&web));
+    About {
+        name,
+        preroll,
+        guano: meta.guano.fields,
+        ..About::of(fmt)
+    }
+}
+
+/// Adds a long recording of a closed tab to the file list. It is not saved, and reads
+/// its sound from `pieces`.
+pub(crate) async fn open_left_recording(
+    state: AppState,
+    recording: Recovered,
+    pieces: Rc<StoredFiles>,
+) -> Result<(), String> {
+    let recording = StreamedRecording {
+        size: recording.file.size() as u64,
+        handle: FileHandle::WebFile(recording.file),
+        name: recording.name,
+        data_end: Some(recording.data_end),
+        sample_rate: recording.sample_rate,
+        preroll: recording.preroll,
+        upload: None,
+        pieces: Some(pieces),
+    };
+    finalize_streamed_recording(recording, &StoppedRecording::recovered(), state).await
 }
 
 /// Adds a recovered recording to the file list. `handle`: the saved file.

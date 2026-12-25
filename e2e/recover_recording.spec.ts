@@ -1,0 +1,306 @@
+import { test, expect, chromium, type BrowserContext, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import {
+  deleteMicFile,
+  downloads,
+  expectAllSound,
+  expectWholeWav,
+  floats,
+  MIC_ARGS,
+  openApp,
+  parseWav,
+  PIECE,
+  RATE,
+  runsOfSound,
+  soundInApp,
+  starts,
+  storedFiles,
+  stops,
+} from "./counting_mic";
+
+/**
+ * A long recording that was not saved when its tab was closed, or when the browser
+ * crashed, is in the file list of the next page (src/audio/long_recovery.rs).
+ */
+
+test.afterAll(deleteMicFile);
+test.use({ launchOptions: { args: MIC_ARGS } });
+
+const CUT = "Recovered 1 unsaved recording. Its last seconds may be missing. Download it to keep it.";
+const WHOLE = "Recovered 1 unsaved recording. Download it to keep it.";
+
+const entries = (page: Page) => page.locator(".file-item");
+const unsaved = (page: Page) => page.locator(".file-item .file-unsaved-asterisk");
+const toast = (page: Page) => page.locator(".status-toast");
+const nameOf = async (page: Page) =>
+  (await page.locator(".file-item .file-item-name-text, .file-item .file-item-name").first().innerText())
+    .replace(/[*\s]/g, "");
+
+/** A new page of the app, in which a recording is brought back. */
+async function nextPage(context: BrowserContext, text: string): Promise<Page> {
+  const page = await context.newPage();
+  await openApp(page);
+  await expect(toast(page)).toContainText(text);
+  await expect(unsaved(page)).toHaveCount(1);
+  await page.waitForFunction(async () => (await (window as any).__oversample_read_samples(0, 1000))?.length === 1000);
+  return page;
+}
+
+/** A new page of the app, in which nothing is brought back. */
+async function emptyPage(context: BrowserContext): Promise<Page> {
+  const page = await context.newPage();
+  await openApp(page);
+  // What closed tabs left is read at the start of the page.
+  await page.waitForTimeout(1_500);
+  await expect(entries(page)).toHaveCount(0);
+  await expect(toast(page)).toHaveCount(0);
+  return page;
+}
+
+/** All files of recordings in the browser's storage. */
+const allFiles = (page: Page) =>
+  page.evaluate(async () => {
+    const names: string[] = [];
+    const walk = async (dir: FileSystemDirectoryHandle) => {
+      // @ts-expect-error: entries() is missing from the DOM types in use.
+      for await (const [name, handle] of dir.entries()) {
+        if (handle.kind === "directory") await walk(handle);
+        else names.push(name);
+      }
+    };
+    try {
+      await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("oversample-audio"));
+    } catch {
+      // Nothing has been stored.
+    }
+    return names;
+  });
+
+const endIsStored = (page: Page) =>
+  expect.poll(async () => (await allFiles(page)).includes("end.json")).toBe(true);
+
+test("a recording is brought back when its tab was closed while it was made", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(5_000);
+  const name = await nameOf(page);
+  const stored = (await storedFiles(page)).length;
+  expect(stored).toBeGreaterThan(5);
+  await page.close();
+
+  const next = await nextPage(context, CUT);
+  expect(await nameOf(next)).toBe(name);
+  const samples = await soundInApp(next);
+  // No more than the sound since the last whole piece is lost.
+  expect(samples.length).toBeGreaterThanOrEqual((stored * PIECE) / 4);
+  expectAllSound(samples, 3);
+
+  const wav = expectWholeWav(await downloads(next, ".unsaved-banner"), 3);
+  expect(wav.data.length / 4).toBe(samples.length);
+  expect(Number(/^Length: ?([\d.]+)/m.exec(wav.guano)?.[1])).toBeCloseTo(samples.length / RATE, 3);
+  expect(wav.guano).toContain(`Original Filename: ${name}`);
+  expect(wav.guano).toContain("Recovered");
+  await expect(unsaved(next)).toHaveCount(0);
+  await next.close();
+  await emptyPage(context);
+});
+
+test("a stopped recording is brought back whole", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_500);
+  await stops(page);
+  const name = await nameOf(page);
+  const before = await soundInApp(page);
+  await endIsStored(page);
+  await page.close();
+
+  const next = await nextPage(context, WHOLE);
+  expect(await nameOf(next)).toBe(name);
+  expect(await soundInApp(next)).toEqual(before);
+  const wav = expectWholeWav(await downloads(next, ".unsaved-banner"), 3);
+  expect(wav.chunks.filter((c) => c !== "JUNK")).toEqual(["fmt ", "data", "guan"]);
+  expect(wav.guano).not.toContain("Recovered");
+  expect(Number(/^Length: ?([\d.]+)/m.exec(wav.guano)?.[1])).toBeCloseTo(before.length / RATE, 3);
+});
+
+test("a recording is brought back when its page was loaded again", async ({ page }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_500);
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.reload();
+  await expect(toast(page)).toContainText(CUT);
+  await expect(unsaved(page)).toHaveCount(1);
+  await page.waitForFunction(() => "__oversample_read_samples" in window);
+  expectAllSound(await soundInApp(page), 2);
+});
+
+test("a recording is brought back when its tab crashed", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_500);
+  const crashed = page.waitForEvent("crash");
+  await page.goto("chrome://crash").catch(() => {});
+  await crashed;
+  const next = await nextPage(context, CUT);
+  expectAllSound(await soundInApp(next), 2);
+});
+
+test("a recording is brought back when the browser was killed", async ({ baseURL }) => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "killed-browser-"));
+  const open = () => chromium.launchPersistentContext(profile, { args: MIC_ARGS, baseURL });
+  try {
+    let context = await open();
+    const page = await context.newPage();
+    await openApp(page);
+    await starts(page);
+    await page.waitForTimeout(4_000);
+    const closed = context.waitForEvent("close");
+    // All processes of this browser: they have its profile in their arguments.
+    execFileSync("pkill", ["-KILL", "-f", "--", `--user-data-dir=${profile}`]);
+    await closed;
+
+    context = await open();
+    const next = await nextPage(context, CUT);
+    expectAllSound(await soundInApp(next), 2);
+    await context.close();
+  } finally {
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5 });
+  }
+});
+
+test("a downloaded recording is not brought back", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(2_500);
+  await stops(page);
+  await endIsStored(page);
+  expectWholeWav(await downloads(page, ".unsaved-banner"), 2);
+  await expect.poll(async () => (await allFiles(page)).includes("recording.json")).toBe(false);
+  await page.close();
+  await emptyPage(context);
+});
+
+test("a recording downloaded right after its stop is not brought back", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(2_500);
+  await page.keyboard.press("r");
+  await expect(unsaved(page).first()).toBeVisible();
+  await page.waitForFunction(async () => (await (window as any).__oversample_read_samples(0, 1000))?.length === 1000);
+  expectWholeWav(await downloads(page, ".unsaved-banner"), 2);
+  await page.waitForTimeout(1_000);
+  expect(await allFiles(page)).not.toContain("recording.json");
+  await page.close();
+  await emptyPage(context);
+});
+
+test("a recording comes back until it is closed", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  await page.close();
+  const second = await nextPage(context, CUT);
+  const samples = await soundInApp(second);
+  await second.close();
+  const third = await nextPage(context, CUT);
+  expect(await soundInApp(third)).toEqual(samples);
+  await entries(third).first().hover();
+  await third.locator(".file-item .file-item-close").first().click();
+  await expect(entries(third)).toHaveCount(0);
+  await expect.poll(() => allFiles(third)).toEqual([]);
+  await third.close();
+  await emptyPage(context);
+});
+
+test("a recording of an open tab is left alone, and only one tab brings it back", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(2_000);
+  const other = await emptyPage(context);
+  await page.bringToFront();
+  await page.waitForTimeout(1_500);
+  await stops(page);
+  const samples = await soundInApp(page);
+  expectAllSound(samples, 3);
+  await endIsStored(page);
+  await other.close();
+  await page.close();
+
+  const pages = [await context.newPage(), await context.newPage()];
+  await Promise.all(pages.map((p) => openApp(p)));
+  const count = async () => (await Promise.all(pages.map((p) => entries(p).count()))).sort();
+  await expect.poll(count).toEqual([0, 1]);
+  // Longer than a new page waits for the locks of other tabs.
+  await pages[0].waitForTimeout(11_000);
+  expect(await count()).toEqual([0, 1]);
+});
+
+/** Changes the files of a closed tab, in a page of the site without the app. */
+async function changeFiles(context: BrowserContext, change: (files: FileSystemFileHandle[]) => Promise<void>) {
+  const page = await context.newPage();
+  await page.route("**/no-app", (route) => route.fulfill({ contentType: "text/html", body: "" }));
+  await page.goto("/no-app");
+  await page.evaluate(`(async () => {
+    const files = [];
+    const walk = async (dir) => {
+      for await (const handle of dir.values()) {
+        if (handle.kind === "directory") await walk(handle);
+        else files.push(handle);
+      }
+    };
+    await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("oversample-audio"));
+    const number = (f) => Number(/recording-(\\d+)/.exec(f.name)?.[1] ?? -1);
+    files.sort((a, b) => number(a) - number(b));
+    await (${change.toString()})(files);
+  })()`);
+  await page.close();
+}
+
+test("a piece that was being written gives its whole frames, and an unfinished end is left out", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  await stops(page);
+  await endIsStored(page);
+  const pieces = (await storedFiles(page)).length;
+  await page.close();
+  await changeFiles(context, async (files) => {
+    const cut = async (file: FileSystemFileHandle, size: number) => {
+      const out = await file.createWritable({ keepExistingData: true });
+      await out.truncate(size);
+      await out.close();
+    };
+    await cut(files.at(-1)!, 4 * 1000 + 3);
+    await cut(files.find((f) => f.name === "end.bin")!, 10);
+  });
+  const next = await nextPage(context, CUT);
+  const samples = await soundInApp(next);
+  expect(samples.length).toBe(((pieces - 1) * PIECE) / 4 + 1000);
+  expectAllSound(samples, 2);
+});
+
+test("silence is in the place of a piece that could not be written", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(4_000);
+  await stops(page);
+  const before = await soundInApp(page);
+  await endIsStored(page);
+  await page.close();
+  await changeFiles(context, async (files) => {
+    // @ts-expect-error: remove() is missing from the DOM types in use.
+    await files.find((f) => f.name === "recording-3.pcm")!.remove();
+  });
+  const next = await nextPage(context, "About 0.3 s of sound is missing.");
+  const after = await soundInApp(next);
+  const [from, to] = [(3 * PIECE) / 4, (4 * PIECE) / 4];
+  const silent = before.map((s, i) => (i >= from && i < to ? 0 : s));
+  expect(after).toEqual(silent);
+  const wav = parseWav(await downloads(next, ".unsaved-banner"));
+  expect(runsOfSound(floats(wav.data)).length).toBeGreaterThan(1);
+});

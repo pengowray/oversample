@@ -79,23 +79,81 @@ function opfs_audio_hold_lock(name) {
     });
 }
 
-// Deletes every folder in `dir` whose lock (`prefix` and the folder's name)
-// is free, which means the tab that made it has closed. Not one with a file
-// that the browser began to download less than `downloadMs` ago: localStorage
-// has the time under the lock's name (note_download in src/opfs_audio.rs).
-async function opfs_audio_sweep(dir, prefix, own, downloadMs) {
-    if (!navigator.locks) return;
+// Takes over the folder `name` in `dir` from its tab. Its lock (`prefix` and the
+// name) is free once the tab has closed. Waits up to `waitMs` for that: a page that
+// is loaded again can start before the old one has let go of its lock.
+//
+// Resolves to
+// - 'in use': the tab is open, or the folder can't be read. It is left alone.
+// - 'recordings': it has recordings that were not saved (a folder with the file
+//   `mark`). This page keeps the lock, and what else was in it is deleted.
+// - 'nothing': it had none, and is deleted.
+//
+// Nothing is deleted while the browser may still read it for a download, which began
+// less than `downloadMs` ago: localStorage has the time under the lock's name
+// (note_download in src/opfs_audio.rs).
+function opfs_audio_take_over(dir, prefix, name, mark, waitMs, downloadMs) {
+    if (!navigator.locks) return Promise.resolve('in use');
+    const late = new AbortController();
+    const timer = waitMs ? setTimeout(() => late.abort(), waitMs) : 0;
+    const how = waitMs ? { signal: late.signal } : { ifAvailable: true };
+    return new Promise((done) => {
+        navigator.locks.request(prefix + name, how, async (lock) => {
+            clearTimeout(timer);
+            if (!lock) return done('in use');
+            const downloading = Date.now() - Number(localStorage.getItem(prefix + name)) < downloadMs;
+            const tab = await dir.getDirectoryHandle(name);
+            const other = [];
+            let recordings = 0;
+            for await (const [entry, handle] of tab.entries()) {
+                if (handle.kind === 'directory' && await opfs_audio_has_file(handle, mark)) recordings++;
+                else other.push(entry);
+            }
+            if (!recordings) {
+                if (!downloading) {
+                    await opfs_audio_remove(dir, name);
+                    localStorage.removeItem(prefix + name);
+                }
+                return done('nothing');
+            }
+            if (!downloading) {
+                for (const entry of other) await opfs_audio_remove(tab, entry);
+            }
+            done('recordings');
+            return new Promise(() => {});
+        }).catch(() => done('in use'));
+    });
+}
+
+async function opfs_audio_names(dir) {
     const names = [];
     for await (const name of dir.keys()) names.push(name);
-    for (const name of names) {
-        if (name === own) continue;
-        await navigator.locks.request(prefix + name, { ifAvailable: true }, async (lock) => {
-            const began = Number(localStorage.getItem(prefix + name));
-            if (!lock || Date.now() - began < downloadMs) return;
-            await dir.removeEntry(name, { recursive: true }).catch(() => {});
-            localStorage.removeItem(prefix + name);
-        });
+    return names;
+}
+
+async function opfs_audio_has_file(dir, name) {
+    try {
+        await dir.getFileHandle(name);
+        return true;
+    } catch (e) {
+        if (e.name === 'NotFoundError') return false;
+        throw e;
     }
+}
+
+// The folders in `tab` that have the file `mark`, as {folder, files}, with a File
+// for each file in them.
+async function opfs_audio_recordings(tab, mark) {
+    const found = [];
+    for await (const [folder, handle] of tab.entries()) {
+        if (handle.kind !== 'directory' || !await opfs_audio_has_file(handle, mark)) continue;
+        const files = [];
+        for await (const file of handle.values()) {
+            if (file.kind === 'file') files.push(await file.getFile());
+        }
+        found.push({ folder, files });
+    }
+    return found;
 }
 
 async function opfs_audio_remove(dir, name) {

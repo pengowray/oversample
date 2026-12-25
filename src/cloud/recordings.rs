@@ -241,6 +241,10 @@ pub(crate) fn choice_now() -> ForDrive {
 }
 
 impl ForDrive {
+    pub(crate) fn is_on(&self) -> bool {
+        self.account.is_some()
+    }
+
     /// The account the recording goes to; `None` when it is not uploaded.
     fn account(&self) -> Option<String> {
         let chosen = self.account.clone()?;
@@ -1146,6 +1150,7 @@ pub(super) fn uploaded(id: &str, copy: DriveCopy) {
     let Some(state) = state.filter(|_| in_memory) else {
         return;
     };
+    crate::opfs_audio::recording_saved(file_id);
     let unsaved = state.library.files().with_untracked(|files| {
         files
             .iter()

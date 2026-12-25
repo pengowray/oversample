@@ -1773,12 +1773,14 @@ fn hand_over_long_recording(state: &AppState) {
         let mut long = l.borrow_mut();
         if long.is_none() && long_recording::is_long((mono + stereo) * 4) {
             let channels = if stereo == mono * 2 { 2 } else { 1 };
-            *long = Some(LongRecording::new(WavWriteFormat::for_f32_samples(
+            let fmt = WavWriteFormat::for_f32_samples(
                 state.mic.sample_rate().get_untracked(),
                 channels,
                 state.mic.bits_per_sample().get_untracked(),
                 state.mic.is_float().get_untracked(),
-            )));
+            );
+            let about = crate::audio::live_recording::about_recording(state, &fmt, mono);
+            *long = Some(LongRecording::new(about));
         }
         if let Some(long) = long.as_mut() {
             MIC_BUFFER.with(|mono| {

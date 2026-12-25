@@ -77,6 +77,17 @@ pub fn encode_wav_cue_chunks(markers: &[WavMarker]) -> Vec<u8> {
     buf
 }
 
+/// The cue marker of a recording that starts with `preroll` frames of pre-roll.
+pub fn recording_start_marker(preroll: usize) -> Vec<WavMarker> {
+    let marker = WavMarker {
+        id: 1,
+        position: preroll as u64,
+        label: Some("Recording start".to_string()),
+        note: None,
+    };
+    (preroll > 0).then_some(marker).into_iter().collect()
+}
+
 /// The chunks after `data_bytes` bytes of samples in a recording's WAV: the pad byte
 /// when the length is odd, the cue markers, then the GUANO metadata.
 pub fn chunks_after_samples(
