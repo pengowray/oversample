@@ -28,13 +28,16 @@ const APART_S: f64 = 0.2;
 pub struct BeatsHeard;
 
 thread_local! {
-    /// aubio could not be loaded.
-    static MISSING: Cell<bool> = const { Cell::new(false) };
+    /// When aubio could not be loaded.
+    static FAILED: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
 }
+
+/// After aubio could not be loaded, this long until the next try.
+const RETRY_MS: f64 = 30_000.0;
 
 /// aubio is there, as far as is known.
 pub fn can_find() -> bool {
-    !MISSING.get()
+    js_sys::Date::now() - FAILED.get() > RETRY_MS
 }
 
 fn method(of: &JsValue, name: &str, arg: Option<&JsValue>) -> Option<JsValue> {
@@ -119,7 +122,7 @@ impl Measure for BeatsHeard {
     async fn piece(_: &(), sound: &PieceSound<'_>, pace: &impl Pace) -> Option<Vec<f64>> {
         pace.rest().await?;
         if !pace.lend(load()).await {
-            MISSING.set(true);
+            FAILED.set(js_sys::Date::now());
             return None;
         }
         // Every `by`th sample, after a low-pass filter: as `filters::decimate`, in

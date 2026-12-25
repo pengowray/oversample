@@ -124,7 +124,7 @@ thread_local! {
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
     static NEXT_REQ: Cell<u32> = const { Cell::new(0) };
     /// When a network last failed, by `Date.now()`.
-    static FAILED: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
+    static FAILED: Cell<[f64; 2]> = const { Cell::new([f64::NEG_INFINITY; 2]) };
 }
 
 /// Stops the worker. Whoever waits for it gets `why`.
@@ -265,15 +265,25 @@ fn set_status(state: AppState, model: SoundModel, to: Status) {
 
 fn failed(state: AppState, model: SoundModel, why: String) {
     state.log_debug("warn", format!("{}: {why}", model.file()));
-    FAILED.set(js_sys::Date::now());
+    let mut at = FAILED.get();
+    at[model as usize] = js_sys::Date::now();
+    FAILED.set(at);
     set_status(state, model, Status::Failed(why));
 }
 
-/// Loads `model` if it has not been. False when it can't be used.
+/// It is too early to load `model` again after it failed.
+fn failed_just_now(model: SoundModel) -> bool {
+    js_sys::Date::now() - FAILED.get()[model as usize] <= RETRY_MS
+}
+
+/// Loads `model` if it has not been. False when it can't be used, also for
+/// [`RETRY_MS`] after it failed.
 pub async fn get_ready(state: AppState, model: SoundModel) -> bool {
     STATE.set(Some(state));
-    if untrack(|| status(state, model)) == Status::Ready {
-        return true;
+    match untrack(|| status(state, model)) {
+        Status::Ready => return true,
+        Status::Failed(_) if failed_just_now(model) => return false,
+        _ => {}
     }
     set_status(state, model, Status::Loading);
     let loaded = load(model).await;
@@ -295,7 +305,7 @@ pub fn ready(state: AppState, model: SoundModel) -> bool {
         Status::Ready => return true,
         Status::Loading => false,
         Status::NotLoaded => true,
-        Status::Failed(_) => js_sys::Date::now() - FAILED.get() > RETRY_MS,
+        Status::Failed(_) => !failed_just_now(model),
     };
     if start {
         spawn_local(async move {
@@ -318,7 +328,9 @@ fn stop_when_idle() {
     let last = NEXT_REQ.get();
     spawn_local(async move {
         crate::web_util::sleep_ms(IDLE_MS).await;
-        let busy = CLIENT.with(|c| c.borrow().as_ref().is_some_and(|c| !c.waiters.is_empty()));
+        let busy = CLIENT.with(|c| {
+            (c.borrow().as_ref()).is_some_and(|c| !c.waiters.is_empty() || !c.loading.is_empty())
+        });
         if NEXT_REQ.get() == last && !busy {
             stop("not used");
         }

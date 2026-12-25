@@ -250,9 +250,10 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
     let still = Rc::new(Cell::new((None::<(SoundKey, u32)>, 0.0)));
     let music: Rc<RefCell<Option<Rc<Music>>>> = Rc::default();
     every(TICK_MS, {
-        let (shown, music) = (shown.clone(), music.clone());
+        let (shown, music, gone) = (shown.clone(), music.clone(), gone.clone());
         move || {
             let (shown, music, still) = (shown.clone(), music.clone(), still.clone());
+            let gone = gone.clone();
             async move {
                 let Some(Moment {
                     mut focus, at_s, ..
@@ -273,9 +274,10 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 }
                 let sound = focus.sound();
                 let wanted = || {
-                    (shown.borrow().as_ref()).is_some_and(|m| {
+                    let near = |m: &Moment| {
                         m.focus.sound() == sound && (m.at_s - focus.at_s).abs() < 3.0
-                    })
+                    };
+                    !gone.get() && shown.borrow().as_ref().is_some_and(near)
                 };
                 if let Some(new) = Music::around(state, &focus, wants, false, &wanted).await {
                     music.replace(Some(Rc::new(new)));

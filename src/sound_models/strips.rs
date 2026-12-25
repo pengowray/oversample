@@ -37,7 +37,9 @@ pub fn notes_strip(state: AppState) -> Memo<Vec<Detected>> {
         })
     });
     Memo::new(move |_| {
-        let rate = sound.with(|s| s.as_ref().map_or(1, |s| s.key.rate));
+        let Some(rate) = sound.with(|s| s.as_ref().map(|s| s.key.rate)) else {
+            return Vec::new();
+        };
         (strip.pieces).with(|p| notes_in(p, rate, SoundModel::Notes.per_second()))
     })
 }

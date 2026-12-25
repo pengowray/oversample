@@ -9,7 +9,7 @@
 
   // The Chromagram's colours of the note names, from C (`note_colour` in
   // oversample-core/src/canvas/note_picture.rs).
-  const NOTE_RGB = [[255, 155, 146], [253, 165, 104], [228, 182, 80], [186, 199, 94], [133, 211, 137], [72, 216, 184], [42, 212, 230], [93, 202, 255], [148, 188, 255], [196, 171, 255], [231, 160, 236], [255, 152, 193]];
+  const NOTE_RGB = [[254, 155, 146], [253, 166, 103], [227, 182, 80], [186, 199, 95], [133, 211, 136], [73, 216, 185], [42, 213, 229], [92, 202, 254], [148, 187, 254], [196, 172, 254], [232, 159, 235], [254, 153, 193]];
 
   // Where a note is on the frequency axis: 0 is LOW and 1 is HIGH.
   const placeOf = (midi) => Math.log((440 * 2 ** ((midi - 69) / 12)) / LOW) / Math.log(HIGH / LOW);
@@ -58,7 +58,7 @@
   // note starts, and goes in 0.15 s when it ends. `strong`: less for an older ring.
   const END_S = 0.15;
   function noteBumps(g, v, t, r, z, strong = 1) {
-    const S = v.sound; g.save(); g.setLineDash([]); g.lineCap = 'round';
+    const S = v.sound; S.use(t); g.save(); g.setLineDash([]); g.lineCap = 'round';
     for (const n of notesIn(v, t - END_S, t)) {
       const last = Math.min(t, n.b), left = 1 - clamp((t - n.b) / END_S), level = levelOf(S, n, Math.floor(last / STEP)) * left, high = 0.4 * level + 0.25 * n.sure * Math.exp(-5 * (t - n.a)) * left;
       const mid = (TAU * (n.midi % 12)) / 12, wide = lerp(0.36, 0.1, clamp((n.midi - 30) / 60)), list = [];

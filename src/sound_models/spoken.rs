@@ -66,6 +66,9 @@ pub fn speech_strip(
         })
     });
     Memo::new(move |_| {
+        if sound.with(Option::is_none) {
+            return Vec::new();
+        }
         speech.pieces.with(|speech| {
             sounds.pieces.with(|p| {
                 timed(p, rate(), SpeechHeard::per_second(), |t| {

@@ -150,7 +150,7 @@
       const k = age / 3;
       const r = R * (1 + grown * k ** 0.8), [dx, dy] = moved(v, end, t);
       ring(c.paths, c.st, r, 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), [dx, dy], true, 0.45 * (1 - k) ** 3);
-      g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); noteBumps(g, v, end, r, z, 0.8 * (1 - k) ** 1.5); g.restore();
+      g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); noteBumps(g, v, end, r, z, 0.8 * (1 - k) ** 1.5); g.restore(); S.use(t);
     }
     const a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
     // The particles go out with their ring: rising ones ahead of it, falling ones

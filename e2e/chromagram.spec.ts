@@ -82,10 +82,10 @@ test("the notes that the model hears are marked, and the Overlays menu turns the
   await expect.poll(white, { timeout: 30_000 }).toBeGreaterThan(300);
   const on = await white();
   await page.locator(".overlays-btn").first().click();
-  const row = page.locator(".overlay-row", { hasText: "Detected notes" });
-  await row.getByRole("button").first().click();
+  const notes = page.getByRole("switch", { name: "Detected notes" });
+  await notes.click();
   await expect.poll(white).toBeLessThan(on / 4);
-  await row.getByRole("button").first().click();
+  await notes.click();
   await expect.poll(white).toBe(on);
   expect(errors).toEqual([]);
 });

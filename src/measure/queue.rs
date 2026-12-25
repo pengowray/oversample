@@ -718,9 +718,10 @@ mod tests {
         poll(&mut tasks, 3);
         assert_eq!(log.borrow().len(), 3);
         answer.send(()).unwrap();
+        // The two only read the kept piece, in the order they came.
         assert_eq!(
             finish(tasks, &log),
-            ["sent", "other", "other", "strip: x", "late: x", "tab: x"]
+            ["sent", "other", "other", "strip: x", "tab: x", "late: x"]
         );
         assert!(LENT.with(|l| l.borrow().is_empty()));
     }

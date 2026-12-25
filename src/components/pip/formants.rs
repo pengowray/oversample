@@ -18,7 +18,7 @@ use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::voice::VoiceSettings;
 use leptos::prelude::*;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::JsValue;
 
@@ -148,8 +148,9 @@ pub(super) type Fact = (Option<&'static str>, String);
 
 /// Shown in place of the values.
 const NO_VOICE: &str = "No voice detected";
-/// The same, with a path through the vowels just heard.
-const NO_FORMANTS_NOW: &str = "No formants at this moment";
+/// The same, with a path through the vowels just heard: nothing, in a line as
+/// high as the others.
+const NOTHING_NOW: &str = "\u{a0}";
 /// The same, with a voice setting that has no formants ("Bird").
 pub(super) const NO_FORMANTS: &str = "Formants are off in the Voice tab";
 
@@ -157,7 +158,7 @@ impl Vowel {
     /// What to say with no [`Self::facts`].
     pub(super) fn why_none(&self) -> &'static str {
         match &self.path {
-            Some(path) if !path.is_empty() => NO_FORMANTS_NOW,
+            Some(path) if !path.is_empty() => NOTHING_NOW,
             _ => NO_VOICE,
         }
     }
@@ -279,15 +280,22 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
     // take time, and the chart goes on without them.
     let spoken = Rc::new(RefCell::new(None::<Rc<Spoken>>));
     let seen = Rc::new(RefCell::new(None::<(SoundKey, u32)>));
+    // What the chart shows, or tries to.
+    let shown = Rc::new(RefCell::new(None::<Focus>));
+    // New speech sounds: the chart is drawn again, also at the same moment.
+    let again = Rc::new(Cell::new(false));
+    let gone = Rc::new(Cell::new(false));
+    let flag = StoredValue::new_local(gone.clone());
     every(TICK_MS, {
-        let (measured, spoken) = (measured.clone(), spoken.clone());
+        let (shown, again, spoken) = (shown.clone(), again.clone(), spoken.clone());
         move || {
-            let (measured, spoken) = (measured.clone(), spoken.clone());
-            let seen = seen.clone();
+            let (shown, again, spoken) = (shown.clone(), again.clone(), spoken.clone());
+            let (seen, gone) = (seen.clone(), gone.clone());
             async move {
                 let formants = |s: VoiceSettings| s.formants_up_to_hz.is_some();
                 let settings = state.voice.settings().try_get_untracked();
-                let focus = Focus::now(state).filter(|_| settings.is_some_and(formants));
+                let focus = shown.borrow().clone();
+                let focus = focus.filter(|_| settings.is_some_and(formants));
                 let Some(focus) = focus.filter(|f| f.why != Why::Live) else {
                     return;
                 };
@@ -301,14 +309,11 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                 if focus.key.file.is_some() && untrack(|| crate::off::sound_is_partial(state)) {
                     return;
                 }
-                let wanted = || {
-                    Focus::now(state)
-                        .is_some_and(|f| f.key == focus.key && (f.at_s - focus.at_s).abs() < 3.0)
-                };
+                let near = |f: &Focus| f.key == focus.key && (f.at_s - focus.at_s).abs() < 3.0;
+                let wanted = || !gone.get() && shown.borrow().as_ref().is_some_and(near);
                 if let Some(new) = Spoken::around(state, &focus, false, &wanted).await {
                     spoken.replace(Some(Rc::new(new)));
-                    // Drawn again, also at the same moment.
-                    measured.borrow_mut().last = None;
+                    again.set(true);
                 }
             }
         }
@@ -317,8 +322,10 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
     every(TICK_MS, move || {
         let measured = measured.clone();
         let spoken = spoken.borrow().clone();
+        let (shown, again) = (shown.clone(), again.clone());
         async move {
-            let Some(focus) = Focus::now(state) else {
+            let Some(mut focus) = Focus::now(state) else {
+                shown.replace(None);
                 return;
             };
             let settings = state.voice.settings().get_untracked();
@@ -331,7 +338,12 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                     .flatten()
                     .zip(visible_range(state))
                     .is_some_and(|(t, (a, b))| (a..=b).contains(&t));
-            if kept || last == Some((focus.key, focus.at_s, settings)) {
+            if let Some((_, at_s, _)) = last.filter(|_| kept) {
+                focus.at_s = at_s;
+            }
+            shown.replace(Some(focus.clone()));
+            let again = again.take();
+            if !again && last == Some((focus.key, focus.at_s, settings)) {
                 return;
             }
             // Out of the cell while awaiting: a step never runs beside
@@ -354,6 +366,7 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
         }
     });
     on_cleanup(move || {
+        flag.try_with_value(|f| f.set(true));
         if let Some(el) = chart_ref.try_get_untracked().flatten() {
             crate::web_util::call_js("oversamplePipCharts", "dispose", &[&JsValue::from(el)]);
         }

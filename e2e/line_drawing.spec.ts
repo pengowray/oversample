@@ -109,7 +109,16 @@ for (const style of STYLES) {
     page.on("pageerror", (e) => errors.push(String(e)));
     await open(page);
     const out = await page.evaluate((style) => {
-      const { Box, lit, unlike } = window as any;
+      const { Box: Plain, lit, unlike } = window as any;
+      // A note of 0.4 s each half second, and a beat with each. Some
+      // are where the sound gets 30 dB louder.
+      const notes = Array.from({ length: 180 }, (_, i) => [45 + ((i * 7) % 40), i / 2, i / 2 + 0.4, 0.8]).flat();
+      class Box extends Plain {
+        constructor(style: string) {
+          super(style);
+          (window as any).oversampleLineDrawing.music(this.el, Float32Array.from(notes), Float64Array.from({ length: 180 }, (_, i) => i / 2));
+        }
+      }
       return [0.05, 0.9, 7.13, 11.4, 89.98].map((t) => {
         const seek = new Box(style).rest(t);
         const played = new Box(style); played.play(Math.max(0, t - 4), t, 0.05);

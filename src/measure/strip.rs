@@ -106,7 +106,13 @@ pub fn ahead<M: Measure>(
         let want = wanted();
         // At once, not when the piece being measured is done: while audio
         // plays that can take seconds, and the view moves on.
-        let missing = want.as_ref().and_then(|w| runner.show(w));
+        let missing = match &want {
+            Some(w) => runner.show(w),
+            None => {
+                runner.show_nothing();
+                None
+            }
+        };
         *runner.newest.borrow_mut() = want;
         runner.version.set(runner.version.get().wrapping_add(1));
         // One piece is measured after the other, so while one in view is
@@ -126,6 +132,16 @@ impl<M: Measure> Runner<M> {
     fn plan(&self, w: &StripWanted<M>) -> Vec<(Span, bool)> {
         let from = w.view.0.saturating_sub(w.before);
         plan::<M>(&w.sound, &w.settings, (from, w.view.1 + w.ahead))
+    }
+
+    fn show_nothing(&self) {
+        let shown = |p: &Vec<_>| !p.is_empty();
+        if self.strip.pieces.try_with_untracked(shown) == Some(true) {
+            self.strip.pieces.set(Vec::new());
+        }
+        if self.strip.measuring.try_get_untracked() == Some(true) {
+            self.strip.measuring.set(false);
+        }
     }
 
     /// Show the pieces in view and before it that there are. Returns the first
@@ -188,8 +204,7 @@ async fn run<M: Measure>(r: Rc<Runner<M>>) {
         }
         let version = r.version.get();
         let Some(want) = r.newest.borrow().clone() else {
-            let _ = r.strip.pieces.try_set(Vec::new());
-            let _ = r.strip.measuring.try_set(false);
+            r.show_nothing();
             if r.version.get() == version {
                 break;
             }
