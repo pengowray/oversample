@@ -56,13 +56,26 @@ impl Wants {
             (moments::around(now).filter_map(|m| moments::details(focus.key, m)))
                 .any(|r| r[REGION].max(r[MARK]) > LEAST_MUSIC)
         };
-        let bars = focus.recording().is_some() && untrack(|| bars::is_stored(state));
-        let beats = has(LinePart::Beats) && (bars || beats::can_find()) && music();
+        let in_music = has(LinePart::Beats) && music();
+        // Until the model is loaded aubio's beats are drawn. A video has loaded it
+        // (`get_ready`).
+        let bars = in_music
+            && focus.recording().is_some()
+            && untrack(|| bars::is_stored(state) && sound_models::ready(state, SoundModel::Beats));
         Self {
             notes: has(LinePart::Played),
-            beats,
-            bars: beats && bars,
+            beats: in_music && (bars || beats::can_find()),
+            bars,
         }
+    }
+}
+
+/// Loads the beat model for a video, if the user has downloaded it and `off` has no
+/// beats in it.
+pub(super) async fn get_ready(state: AppState, style: LineStyle, off: LinePartsOff) {
+    let shown = LinePart::Beats.is_in(style) && !off.has(LinePart::Beats);
+    if shown && untrack(|| bars::is_stored(state)) {
+        sound_models::get_ready(state, SoundModel::Beats).await;
     }
 }
 
@@ -137,13 +150,13 @@ impl Music {
             heard: state.sound_models.heard_live().get_untracked(),
             wants,
             notes: wants.notes.then(|| {
-                let (mut notes, until_s) = live_sounds::notes(from_s, f64::INFINITY);
+                let (mut notes, until_s) = live_sounds::notes(state, from_s, f64::INFINITY);
                 for n in notes.iter_mut().filter(|n| n.end_s > until_s - 0.03) {
                     n.end_s += GOES_ON_S;
                 }
                 notes
             }),
-            beats: wants.beats.then(|| no_bars(live_sounds::beats(from_s))),
+            beats: wants.beats.then(|| no_bars(live_sounds::beats(state, from_s))),
         }
     }
 
@@ -163,14 +176,13 @@ impl Music {
             sound.sample(f64::from(second) + 1.0 + AFTER_S),
         );
         let use_notes = wants.notes && can_use(state, SoundModel::Notes, asked).await?;
-        let use_bars = wants.bars && can_use(state, SoundModel::Beats, asked).await?;
         let s = &sound;
         let notes = if use_notes {
             measured::<NotesHeard>(state, s, span, asked, wanted).await
         } else {
             None
         };
-        let bars = if use_bars {
+        let bars = if wants.bars {
             measured::<BarsHeard>(state, s, span, asked, wanted).await
         } else {
             None

@@ -71,7 +71,7 @@ pub fn speech_strip(
     Memo::new(move |_| {
         if live.get() {
             state.sound_models.heard_live().track();
-            return live_sounds::speech();
+            return live_sounds::speech(state);
         }
         let Some(key) = sound.with(|s| s.as_ref().map(|s| s.key)) else {
             return Vec::new();
@@ -82,6 +82,14 @@ pub fn speech_strip(
                     speech_near(speech, key.rate, t, NEAR_S)
                 });
                 live_sounds::fill_speech(key, p.iter().map(|(span, _)| *span), &mut found);
+                // Those heard live, where the recording has been found to have no speech.
+                let listened = |t: f64| {
+                    let at = (t * f64::from(key.rate)) as u64;
+                    speech.iter().any(|(s, _)| (s.start..s.end).contains(&at))
+                };
+                found.retain(|(t, _)| {
+                    !listened(*t) || speech_near(speech, key.rate, *t, NEAR_S)
+                });
                 found
             })
         })
@@ -114,7 +122,7 @@ impl Spoken {
         Self {
             sound: focus.sound(),
             second: focus.at_s.max(0.0) as u32,
-            sounds: live_sounds::speech(),
+            sounds: live_sounds::speech(state),
         }
     }
 

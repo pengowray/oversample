@@ -469,6 +469,25 @@ pub fn analyze_voice(samples: &[f32], sample_rate: u32, params: &VoiceParams) ->
     analyze(samples, sample_rate, params, 0, usize::MAX, reference)
 }
 
+/// The frames of [`analyze_voice`], with pauses. `None` when `pace` ends it.
+pub async fn voice_frames_in_turns(
+    samples: &[f32],
+    sample_rate: u32,
+    params: &VoiceParams,
+    pace: &impl Pace,
+) -> Option<Vec<VoiceFrame>> {
+    let Some(setup) = Setup::new(samples.len(), sample_rate, params) else {
+        return Some(Vec::new());
+    };
+    let reference = match params.reference_level_db {
+        Some(level) => Reference::Fixed(level),
+        None => Reference::WholeInput,
+    };
+    let sound = Sound::whole(samples, sample_rate);
+    let run = setup.run(&sound, 0, usize::MAX, reference, pace).await?;
+    Some(run.frames)
+}
+
 /// Level of the loudest frame of `samples`, measured as
 /// [`VoiceFrame::level_db`]. `None` when there are no frames.
 pub fn voice_reference_level(

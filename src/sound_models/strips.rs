@@ -38,14 +38,16 @@ pub fn notes_strip(state: AppState) -> Memo<Vec<Detected>> {
             settings: (),
         })
     });
+    let too_long = Memo::new(move |_| view_too_long(state));
     Memo::new(move |_| {
         if live.get() {
             state.sound_models.heard_live().track();
             return view_secs(state).map_or_else(Vec::new, |(from, to)| {
-                live_sounds::notes(from - BEFORE_S, to).0
+                live_sounds::notes(state, from - BEFORE_S, to).0
             });
         }
-        let Some(key) = sound.with(|s| s.as_ref().map(|s| s.key)) else {
+        let key = sound.with(|s| s.as_ref().map(|s| s.key));
+        let Some(key) = key.filter(|_| !too_long.get()) else {
             return Vec::new();
         };
         strip.pieces.with(|p| {

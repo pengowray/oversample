@@ -3,13 +3,13 @@
 Tests made on 2026-12-25 for the Line drawing box: which small models could give it
 more to draw for music and speech than BirdNET+ V3.0 does. The app now has Basic Pitch
 and the first layer of Whisper (`app/`, run by `birdnet-worker/src/sound_models.rs`) and aubio
-(`src/beats.rs`). It does not have Beat This! or mn04.
+(`src/beats.rs`), and offers Beat This! as a download. It does not have mn04.
 
 | Model | File | Licence | Result |
 |---|---|---|---|
 | Basic Pitch (Spotify): notes | 0.23 MB | Apache 2.0 | Works. Separates played notes from overtones much better than the Chromagram. |
 | Whisper tiny, first layer only: speech sounds | 2.5 MB | MIT | Works. Gives the kind of speech sound and the vowel every 20 ms. |
-| Beat This!, small version: beats | 10 MB (8.5 MB as published) | MIT | Works for music with a clear beat, also with only the last 10 s of sound. |
+| Beat This!, small version: beats | 5.8 MB with 16-bit weights | MIT | Works for music with a clear beat, also with only the last 10 s of sound. |
 | EfficientAT mn04: 527 kinds of sound | 4 MB | MIT | Names some instruments well. No better than BirdNET for animals. |
 | charsiu, small Mandarin aligner: speech sounds | 40 MB | MIT | Not needed. Whisper's first layer is better and much smaller. |
 
@@ -103,6 +103,27 @@ F within 70 ms, on the same 24 pieces (`beats.txt`):
 - Animals, rain, wind and talking get almost no beats. Exceptions: a two-spotted cricket, a
   street with sellers and, less often, a saddle bush-cricket.
 
+### In the app
+
+`beat_app.py export` writes `beat-this-small-fp16.onnx` (`BEATS` in
+`oversample-ipc/src/classifier/catalog.rs`). Its answers differ from those of 32-bit weights by
+0.01 at most. The app reads recordings in windows of 10 s and uses the middle 7 s of each, so a
+moment has the same beats wherever the play position came from. Mean F of the 24 pieces
+(`beat-app.txt`):
+
+| Sound around the part that is used | Beats | First beat of the bar |
+|---|---|---|
+| the whole piece at once | 0.90 | 0.86 |
+| 1.5 s, as in the app | 0.86 | 0.80 |
+| 1 to 3 s | 0.83 to 0.86 | 0.80 to 0.82 |
+
+Live sound has aubio's beats also when the model is there: a window takes about 1.2 s, and the
+notes and speech sounds would wait for it.
+
+To offer it on the website, upload the file to `huggingface.co/pengowray/oversample-beats`, put
+the commit in `BEATS.url` and set `BEATS_UPLOADED` to true. Until then the app offers it on
+localhost only. For the tests that need the file, copy it to `dev-models/`.
+
 ### aubio: beats without a model
 
 [aubio](https://github.com/aubio/aubio) (Paul Brossier, GPL-3.0) finds beats with signal
@@ -163,6 +184,7 @@ which is in git. The venv takes PyTorch from `batchi-noisier2noise/venv`.
 | `speech.py run`, `probe > speech.txt`, `real > speech-real.txt`, `places > speech-places.txt`, `draw` | layers of the speech models |
 | `beats.py others`, `beats.py score` (`beats.txt`), `beats.py aubio > beats-aubio.txt` | beats |
 | `node beat_leads.cjs > beat-leads.txt` | aubio in pieces, as the app runs it |
+| `beat_app.py export`, `beat_app.py score > beat-app.txt` | Beat This! as the app downloads and runs it |
 | `instruments.py run`, `score > instruments.txt` | mn04 and BirdNET |
 | `animals_page.py OUT.html` | a page with animal clips beside the instrument each was matched to |
 | `cut.py SECONDS` | the cut-down Whisper |

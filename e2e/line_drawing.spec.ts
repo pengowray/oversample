@@ -116,7 +116,7 @@ for (const style of STYLES) {
       class Box extends Plain {
         constructor(style: string) {
           super(style);
-          (window as any).oversampleLineDrawing.music(this.el, Float32Array.from(notes), Float64Array.from({ length: 180 }, (_, i) => i / 2));
+          (window as any).oversampleLineDrawing.music(this.el, Float32Array.from(notes), Float64Array.from({ length: 360 }, (_, i) => (i % 2 ? Number(i % 8 === 1) : i / 4)));
         }
       }
       return [0.05, 0.9, 7.13, 11.4, 89.98].map((t) => {
@@ -843,7 +843,7 @@ test("the rings swell with the beats only in music", async ({ page }) => {
     const sound = (i: number) => { const t = i / 32_000, u = t % 1; return 0.4 * Math.exp(-8 * u) * Math.sin(2 * Math.PI * 500 * t) + 0.002 * Math.sin(i * i); };
     const changes = (r: number) => {
       const box = new Box("rings", 0, region(r), sound, none);
-      L.music(box.el, null, Float64Array.from({ length: 12 }, (_, i) => i));
+      L.music(box.el, null, Float64Array.from({ length: 24 }, (_, i) => (i % 2 ? 0 : i / 2)));
       return [7.03, 7.8].map((t) => { const on = box.video(t); L.picture(box.el, t, "rings", 1, "beats"); return unlike(on, box.pixels()); });
     };
     return { music: changes(MUSIC), other: changes(0) };
@@ -901,4 +901,37 @@ test("Abstract: it is opaque up to 15 kHz and clear above, at the frequencies of
   for (const off of ["up", "down", "level", "click", "textures"]) {
     expect(differ(all, await abstract(page, 8, 10, [[8, 10]], off)), off).toBeGreaterThan(20);
   }
+});
+
+test("the rings swell most with the first beat of a bar", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Box } = window as any, L = (window as any).oversampleLineDrawing;
+    const music = () => Array.from({ length: 58 }, (_, i) => (i === 1 ? 1 : 0));
+    const none = () => [[], new Array(96).fill(0)];
+    // The same hit each second.
+    const sound = (i: number) => { const t = i / 32_000, u = t % 1; return 0.4 * Math.exp(-8 * u) * Math.sin(2 * Math.PI * 500 * t); };
+    // How far from the middle the newest ring is just after the beat at 7 s, against
+    // the same ring without beats.
+    const size = (box: any, off: string) => {
+      L.picture(box.el, 7.03, "rings", 1, off);
+      const px: Uint8ClampedArray = box.pixels();
+      let [sum, all] = [0, 0];
+      for (let i = 0; i < 240 * 160; i++) {
+        const a = px[4 * i + 3];
+        sum += a * Math.hypot((i % 240) + 0.5 - 120, Math.floor(i / 240) + 0.5 - 80); all += a;
+      }
+      return sum / all;
+    };
+    const swells = (first: number[]) => {
+      const box = new Box("rings", 0, music, sound, none);
+      L.music(box.el, null, Float64Array.from({ length: 24 }, (_, i) => (i % 2 ? Number(first.includes((i - 1) / 2)) : i / 2)));
+      box.video(7.03);
+      return size(box, "older") / size(box, "older beats");
+    };
+    return { first: swells([3, 7, 11]), other: swells([4, 8]), unknown: swells([]) };
+  });
+  expect(out.first).toBeGreaterThan(out.unknown + 0.01);
+  expect(out.unknown).toBeGreaterThan(out.other + 0.01);
+  expect(out.other).toBeGreaterThan(1.02);
 });

@@ -1,7 +1,7 @@
 //! The download of the beat model, under the "Beats" switch in the Show menu.
 
 use crate::classifier::store::text;
-use crate::classifier::DownloadStatus;
+use crate::classifier::{ClassifierError, DownloadStatus};
 use crate::sound_models::bars;
 use crate::source_layers::download_error_detail;
 use crate::state::AppState;
@@ -46,20 +46,27 @@ pub(super) fn BeatModel() -> impl IntoView {
             }
             other => {
                 let error = match &other {
-                    Some(DownloadStatus::Failed(e)) => Some(format!(
-                        "Sorry, the model could not be downloaded: {}. ",
-                        download_error_detail(e).trim_end_matches('.')
-                    )),
+                    Some(DownloadStatus::Failed(e)) => {
+                        let what = match e {
+                            ClassifierError::Storage { .. } => "saved or deleted",
+                            _ => "downloaded",
+                        };
+                        let why = download_error_detail(e);
+                        let why = why.trim_end_matches('.');
+                        Some(format!(
+                            "Sorry, the beat model could not be {what}: {why}. "
+                        ))
+                    }
                     _ => None,
                 };
-                let note = "More accurate in recordings, and strongest on the first beat of a bar. ";
+                let note = "Beat model: more accurate in recordings, and rings swell most on the first beat of a bar. ";
                 view! {
                     <span>{error.unwrap_or_else(|| note.into())}</span>
                     <button
                         class="detection-link-btn"
                         role="menuitem"
                         on:click=move |_| bars::download(state)
-                    >{format!("Download beat model ({size})")}</button>
+                    >{format!("Download ({size})")}</button>
                 }
                 .into_any()
             }

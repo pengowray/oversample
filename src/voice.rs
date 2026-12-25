@@ -243,7 +243,7 @@ pub fn install(state: AppState) {
     let pieces = Signal::derive_local(move || {
         if live.get() {
             state.sound_models.heard_live().track();
-            return live_sounds::voice();
+            return live_sounds::voice(state);
         }
         let mut pieces = measured.pieces.get();
         if let Some(key) = sound.with(|s| s.as_ref().map(|s| s.key)).filter(|_| pitch_shown()) {

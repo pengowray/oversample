@@ -11,11 +11,12 @@
 //! shown where the file is not measured yet, so nothing blinks after Stop.
 
 use crate::audio::mic_backend::live_ring_base;
-use crate::beats::LiveBeats;
+use crate::beats::{self, LiveBeats};
+use crate::canvas::tile_work::now_ms;
 use crate::dsp::detected_notes::{Detected, GrowingNotes, NoteReadings};
 use crate::dsp::speech_sounds::{SpeechReadings, Timed};
 use crate::dsp::voice::{
-    analyze_voice, GrowingSpeech, VoiceFrame, VoiceParams, VoicePiece, REFERENCE_S,
+    voice_frames_in_turns, GrowingSpeech, VoiceFrame, VoiceParams, VoicePiece, REFERENCE_S,
 };
 use crate::pip::focus::SoundKey;
 use crate::region::Sound;
@@ -25,7 +26,7 @@ use crate::state::AppState;
 use crate::voice::{speech_net, LONGEST_VIEW_S};
 use crate::web_util::{sleep_ms, yield_now};
 use leptos::prelude::*;
-use oversample_core::measure::Span;
+use oversample_core::measure::{Pace, Span};
 use oversample_ipc::sound_models::SoundModel;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
@@ -51,6 +52,8 @@ const EVERY_MS: f64 = 250.0;
 const LOOK_MS: f64 = 100.0;
 /// At the start, and after a long pause, this much older sound is heard first.
 const BACK_S: f64 = 10.0;
+/// The speech finder reads up to this much again before what is new.
+const BEHIND_S: f64 = 0.5;
 /// The least new sound that a network is asked about.
 const LEAST_S: f64 = 0.2;
 /// Sound after the last reading that is used: with less, the networks are less often
@@ -113,10 +116,17 @@ async fn run(state: AppState, what: Heard) {
             None => false,
         };
         if new {
-            state.sound_models.heard_live().update(|n| *n = n.wrapping_add(1));
+            state
+                .sound_models
+                .heard_live()
+                .update(|n| *n = n.wrapping_add(1));
         }
         let took = js_sys::Date::now() - began;
-        let pause = if new { (EVERY_MS - took).max(took) } else { LOOK_MS };
+        let pause = if new {
+            (EVERY_MS - took).max(took)
+        } else {
+            LOOK_MS
+        };
         sleep_ms(pause as i32).await;
     }
 }
@@ -140,6 +150,25 @@ async fn step(state: AppState, what: Heard, sound: &Sound) -> Option<bool> {
         Heard::Beats => beats_step(state, sound).await,
         Heard::Speech => speech_step(state, sound).await,
         Heard::Pitch => voice_step(state, sound).await,
+    }
+}
+
+/// Lets the browser draw and play between two turns of work.
+#[derive(Default)]
+pub struct Turns {
+    end_ms: Cell<f64>,
+}
+
+impl Pace for Turns {
+    async fn rest(&self) -> Option<()> {
+        // Not after each part of the work: while the page is drawn, a pause can be
+        // longer than the sound that was heard in it.
+        const TURN_MS: f64 = 6.0;
+        if now_ms() >= self.end_ms.get() {
+            yield_now().await;
+            self.end_ms.set(now_ms() + TURN_MS);
+        }
+        Some(())
     }
 }
 
@@ -220,11 +249,16 @@ async fn notes_step(state: AppState, sound: &Sound) -> Option<bool> {
     }
     let next = with(sound.key, |l| l.notes.next())?;
     let (from, readings) = read_on(state, sound, MODEL, next).await?;
-    with(sound.key, |l| l.notes.add(from, NoteReadings::new(&readings)))?;
+    with(sound.key, |l| {
+        l.notes.add(from, NoteReadings::new(&readings))
+    })?;
     Some(true)
 }
 
 async fn beats_step(state: AppState, sound: &Sound) -> Option<bool> {
+    if !beats::can_find() {
+        return None;
+    }
     let mut beats = with(sound.key, |l| l.beats.take())??;
     let heard = beats.hear(state, sound, start(sound)).await;
     with(sound.key, |l| {
@@ -257,7 +291,10 @@ impl LiveSpeech {
         };
         let until = speech.until_s() - NEAR_S;
         let over = self.open.partition_point(|(t, _)| *t <= until);
-        let over = self.open.drain(..over).filter(|(t, _)| speech.near(*t, NEAR_S));
+        let over = self
+            .open
+            .drain(..over)
+            .filter(|(t, _)| speech.near(*t, NEAR_S));
         self.sounds.extend(over);
         let newest = self.sounds.last().map_or(0.0, |(t, _)| *t);
         let old = (self.sounds).partition_point(|(t, _)| *t < newest - LONGEST_VIEW_S);
@@ -268,9 +305,10 @@ impl LiveSpeech {
     }
 
     fn all(&self) -> Vec<Timed> {
-        let open = self.open.iter().filter(|(t, _)| {
-            (self.speech.as_ref()).is_some_and(|speech| speech.near(*t, NEAR_S))
-        });
+        let open = self
+            .open
+            .iter()
+            .filter(|(t, _)| (self.speech.as_ref()).is_some_and(|speech| speech.near(*t, NEAR_S)));
         self.sounds.iter().chain(open).copied().collect()
     }
 }
@@ -283,8 +321,10 @@ async fn speech_step(state: AppState, sound: &Sound) -> Option<bool> {
         // At most a second at a time: 10 ms of work.
         let from = with(key, |l| {
             let speech = &mut l.speech.speech;
-            if speech.as_ref().is_none_or(|s| s.from() < live_ring_base()) {
-                *speech = Some(GrowingSpeech::new(key.rate, start(sound) as f64 / rate));
+            // Not all that came in while nobody asked: the last seconds, as the others.
+            let from = start(sound);
+            if (speech.as_ref()).is_none_or(|s| s.from() + ((BEHIND_S * rate) as u64) < from) {
+                *speech = Some(GrowingSpeech::new(key.rate, from as f64 / rate));
             }
             speech.as_ref().map(GrowingSpeech::from)
         })??;
@@ -360,7 +400,11 @@ impl LiveVoice {
 
     /// The level of the loudest of the last frames.
     fn loudest(&self) -> Option<f32> {
-        let last = self.done.last().map(|(_, p)| p.frames()).unwrap_or_default();
+        let last = self
+            .done
+            .last()
+            .map(|(_, p)| p.frames())
+            .unwrap_or_default();
         let newest = self.open.last().or(last.last())?.time_s;
         (last.iter().chain(&self.open))
             .filter(|f| f.time_s > newest - REFERENCE_S)
@@ -416,7 +460,12 @@ fn piece_of(frames: Vec<VoiceFrame>, rate: f64) -> Option<(Span, Arc<VoicePiece>
 }
 
 async fn voice_step(state: AppState, sound: &Sound) -> Option<bool> {
-    let params = state.voice.settings().try_get_untracked()?.of_pieces().params;
+    let params = state
+        .voice
+        .settings()
+        .try_get_untracked()?
+        .of_pieces()
+        .params;
     let (key, rate) = (sound.key, sound.rate());
     let hop_s = f64::from(params.hop_s);
     // Frame 0 of a stretch that starts at a frame's own start has its number.
@@ -445,7 +494,8 @@ async fn voice_step(state: AppState, sound: &Sound) -> Option<bool> {
         ..params
     };
     let from_s = from as f64 / rate;
-    let frames: Vec<_> = (analyze_voice(&samples, key.rate, &params).frames.into_iter())
+    let frames = voice_frames_in_turns(&samples, key.rate, &params, &Turns::default()).await?;
+    let frames: Vec<_> = (frames.into_iter())
         .skip(next.saturating_sub(first))
         .map(|mut f| {
             f.time_s += from_s;
@@ -459,14 +509,16 @@ async fn voice_step(state: AppState, sound: &Sound) -> Option<bool> {
     Some(true)
 }
 
-fn live<T>(f: impl FnOnce(&Live) -> T) -> Option<T> {
-    LIVE.with_borrow(|live| live.as_ref().map(f))
+/// The results for the sound that comes in now. Until its first step there are none.
+fn live<T>(state: AppState, f: impl FnOnce(&Live) -> T) -> Option<T> {
+    let session = state.mic.processing_gen().try_get_untracked()?;
+    LIVE.with_borrow(|live| live.as_ref().filter(|l| l.key.session == session).map(f))
 }
 
 /// The notes that begin between `from_s` and `to_s`, and the time up to which notes
 /// have been listened for.
-pub fn notes(from_s: f64, to_s: f64) -> (Vec<Detected>, f64) {
-    live(|l| {
+pub fn notes(state: AppState, from_s: f64, to_s: f64) -> (Vec<Detected>, f64) {
+    live(state, |l| {
         let all = l.notes.notes();
         let at = |s: f64| all.partition_point(|n| n.start_s < s);
         let (from, to) = (at(from_s), at(to_s));
@@ -476,42 +528,46 @@ pub fn notes(from_s: f64, to_s: f64) -> (Vec<Detected>, f64) {
 }
 
 /// The times of the beats after `from_s`.
-pub fn beats(from_s: f64) -> Vec<f64> {
-    live(|l| l.beats_at[l.beats_at.partition_point(|b| *b < from_s)..].to_vec()).unwrap_or_default()
+pub fn beats(state: AppState, from_s: f64) -> Vec<f64> {
+    live(state, |l| {
+        l.beats_at[l.beats_at.partition_point(|b| *b < from_s)..].to_vec()
+    })
+    .unwrap_or_default()
 }
 
 /// The speech sounds, of the last [`LONGEST_VIEW_S`].
-pub fn speech() -> Vec<Timed> {
-    live(|l| l.speech.all()).unwrap_or_default()
+pub fn speech(state: AppState) -> Vec<Timed> {
+    live(state, |l| l.speech.all()).unwrap_or_default()
 }
 
 /// Pitch and formants, of the last [`LONGEST_VIEW_S`].
-pub fn voice() -> Pieces {
-    live(|l| l.voice.pieces(f64::from(l.key.rate))).unwrap_or_default()
+pub fn voice(state: AppState) -> Pieces {
+    live(state, |l| l.voice.pieces(f64::from(l.key.rate))).unwrap_or_default()
 }
 
 /// The entry `file` has the saved sound of the live session `session`. The
-/// recording's first sample is at `origin_s` of the live view.
-pub fn entry_has_sound(file: u64, session: u32, origin_s: f64) {
+/// recording's first sample is at `origin_s` of the live view, and it is `duration_s`
+/// long: more can have been heard until the microphone was off.
+pub fn entry_has_sound(file: u64, session: u32, origin_s: f64, duration_s: f64) {
     let kept = LIVE.with_borrow(|live| {
         let l = live.as_ref().filter(|l| l.key.session == session)?;
         let rate = f64::from(l.key.rate);
         let notes = (l.notes.notes().iter())
             .map(|n| Detected {
                 start_s: (n.start_s - origin_s).max(0.0),
-                end_s: n.end_s - origin_s,
+                end_s: (n.end_s - origin_s).min(duration_s),
                 ..*n
             })
-            .filter(|n| n.end_s > 0.0)
+            .filter(|n| n.end_s > n.start_s)
             .collect();
         let sounds = (l.speech.all().into_iter())
             .map(|(t, s)| (t - origin_s, s))
-            .filter(|(t, _)| *t >= 0.0)
+            .filter(|(t, _)| (0.0..duration_s).contains(t))
             .collect();
         let voice = (l.voice.pieces(rate).iter())
             .filter_map(|(_, p)| {
                 let frames = (p.frames().iter())
-                    .filter(|f| f.time_s >= origin_s)
+                    .filter(|f| (0.0..duration_s).contains(&(f.time_s - origin_s)))
                     .map(|f| VoiceFrame {
                         time_s: f.time_s - origin_s,
                         ..f.clone()
@@ -567,7 +623,11 @@ fn fill<T: Clone>(
     });
 }
 
-pub fn fill_notes(key: SoundKey, spans: impl Iterator<Item = Span> + Clone, to: &mut Vec<Detected>) {
+pub fn fill_notes(
+    key: SoundKey,
+    spans: impl Iterator<Item = Span> + Clone,
+    to: &mut Vec<Detected>,
+) {
     fill(key.file, key.rate, spans, to, |n| n.start_s, |k| &k.notes);
 }
 
@@ -631,7 +691,10 @@ mod tests {
             .flat_map(|(_, p)| p.frames().iter().map(|f| f.time_s))
             .collect();
         assert_eq!(all, (0..end).map(|i| frame(i).time_s).collect::<Vec<_>>());
-        assert_eq!(v.done.len(), end.saturating_sub(AGAIN_FRAMES) / PIECE_FRAMES);
+        assert_eq!(
+            v.done.len(),
+            end.saturating_sub(AGAIN_FRAMES) / PIECE_FRAMES
+        );
         // After a pause it starts a new piece.
         v.add(end + 500, vec![frame(end + 500)], 48_000.0);
         assert_eq!(v.pieces(48_000.0).last().unwrap().1.frames().len(), 1);

@@ -8,7 +8,7 @@
 //! script, and one draws that moment in each of the browser's frames.
 //! A video export draws its own moments with [`ForVideo`].
 
-use super::drawing_music::{Music, Sent as MusicSent, Wants};
+use super::drawing_music::{self, Music, Sent as MusicSent, Wants};
 use super::drawing_parts::PartsMenu;
 use super::{now_ms, Frame, PipFrame};
 use crate::classifier::moments::{self, Status, Stopped};
@@ -561,6 +561,7 @@ impl ForVideo {
         let at_s = focus.at_s;
         while (self.sent.send_sound(state, focus, at_s, &self.el)).await {}
         self.sent.send_readings(focus, at_s, &self.el);
+        drawing_music::get_ready(state, self.style, self.off).await;
         let wants = Wants::of(state, self.style, self.off, focus);
         if !self.music.is_for(&self.sent, focus, wants) {
             let wanted = || !state.export.cancel().get_untracked();

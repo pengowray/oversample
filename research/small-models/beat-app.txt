@@ -31,6 +31,3 @@ whole          beats 0.90  first beats 0.86
 1.5 s          beats 0.86  first beats 0.80
 1 s            beats 0.85  first beats 0.82
 
-real	3m1.006s
-user	7m22.728s
-sys	0m28.496s

@@ -9,6 +9,7 @@
 //! within 70 ms) than one run over the whole piece (0.56): `research/small-models`.
 
 use crate::dsp::filters::Butterworth;
+use crate::live_sounds::Turns;
 use crate::region::Sound;
 use crate::state::AppState;
 use crate::web_util::call_js;
@@ -155,6 +156,7 @@ impl LiveBeats {
                 self.runs.push((piece, from, run));
             }
         }
+        let turns = Turns::default();
         for (piece, next, run) in &mut self.runs {
             let to = sound.total.min(start(*piece + 1));
             let len = run.at_once() as u64;
@@ -164,7 +166,7 @@ impl LiveBeats {
                 let read = sound.read(state, &[sound.key.view], *next, end).await?;
                 run.hear(read.first()?);
                 *next = end;
-                crate::web_util::yield_now().await;
+                turns.rest().await?;
             }
         }
         let over = |(piece, next, _): &(u64, u64, Run)| *next >= start(*piece + 1);
