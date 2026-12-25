@@ -265,6 +265,14 @@ test("the wheel over the pulse box sets its time scale until another file is ope
   // Down: more time in the picture, so a wider outline.
   await turn(4);
   await expect.poll(outline).toBeGreaterThan(2 * first);
+  // The last steps of the wheel may still be on their way.
+  await expect
+    .poll(async () => {
+      const width = await outline();
+      await page.waitForTimeout(200);
+      return (await outline()) - width;
+    })
+    .toBe(0);
   await expect(auto).toBeVisible();
   // The main view has not moved, and neither has Lock.
   const after = (await snap(page)) as any;
