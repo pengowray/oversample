@@ -1197,7 +1197,10 @@ async fn upload_parts(gen: u64, id: &str) -> Result<DriveFile, End> {
                 show_progress(id, rules::percent(n, size));
             }
             PartReply::Done => {
-                let file = drive::uploaded_from(&body).filter(|f| f.size().is_some());
+                // An upload that an older version of the app started is answered with
+                // fewer details.
+                let file = drive::uploaded_from(&body)
+                    .filter(|f| f.size().is_some() && !f.name.is_empty());
                 let file = match file {
                     Some(file) => Some(file),
                     None => drive::uploaded(id).await.map_err(drive_error)?,
