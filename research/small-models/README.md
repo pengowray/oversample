@@ -1,0 +1,116 @@
+# Small models for music and speech
+
+Tests made on 2026-12-25 for the Line drawing box: which small models could give it
+more to draw for music and speech than BirdNET+ V3.0 does. Nothing here is in the app.
+
+| Model | File | Licence | Result |
+|---|---|---|---|
+| Basic Pitch (Spotify): notes | 0.23 MB | Apache 2.0 | Works. Separates played notes from overtones much better than the Chromagram. |
+| Whisper tiny, first layer only: speech sounds | 2.5 MB | MIT | Works. Gives the kind of speech sound and the vowel every 20 ms. |
+| Beat This!, small version: beats | 10 MB (8.5 MB as published) | MIT | Works for music with a clear beat, also with only the last 10 s of sound. |
+| EfficientAT mn04: 527 kinds of sound | 4 MB | MIT | Names some instruments well. No better than BirdNET for animals. |
+| charsiu, small Mandarin aligner: speech sounds | 40 MB | MIT | Not needed. Whisper's first layer is better and much smaller. |
+
+The first four run in tract, the app's engine, and give the same answers as onnxruntime
+(`engine/`; the cut-down Whisper differs by about 1% at most). Time on one thread, native, on a busy
+computer: notes 79 ms for 2 s of sound, speech 31 ms for 2 s, beats 670 ms for 10 s, mn04
+66 ms for 3 s. The browser has not been tested and will be slower.
+
+## Notes: Basic Pitch
+
+24 pieces made from note lists (12 styles, 2 of each), so every played note is known
+(`notes.txt`):
+
+| | Chromagram | Basic Pitch |
+|---|---|---|
+| Moments with a note, best F | 0.50 | 0.79 |
+
+- Basic Pitch is ahead in every piece. The Chromagram also shows overtones, which count as
+  wrong here, but it has to: it shows all the sound.
+- With Spotify's own thresholds 46% of the listed notes have the right pitch and start
+  within 50 ms, and 56% within 200 ms. For piano it is 77 to 93%.
+- Also with 200 ms allowed, it misses about 80% of choir notes and over half of slow string
+  notes, because it needs a clear start. The pitch itself is still there in its other output.
+- In four commercial songs it finds the bass and repeated strikes. Singing is mostly a pitch
+  line without notes.
+- On a bird, a frog and people talking it finds almost no notes.
+
+## Speech: Whisper tiny
+
+espeak-ng spoke 72 sentences in 7 languages and gave the time of each sound. A linear reading
+of each layer was tested on a language that was left out (`speech.txt`):
+
+| Read from | 6 kinds of sound right | Vowel open or closed, R² | Vowel front or back, R² |
+|---|---|---|---|
+| the sound itself (80 mel bands, 90 ms) | 78% | 0.75 | 0.64 |
+| Whisper, after layer 1 | 90% | 0.86 | 0.80 |
+| Whisper, after layer 4 | 78% | 0.80 | 0.78 |
+| charsiu, best layer | 85% | 0.87 | 0.78 |
+
+- The kinds are vowel, hiss, stop, nasal, glide (with l and r) and silence.
+- `cut.py` keeps only the first layer and takes 2 s of sound in place of 30 s. Its values are
+  98% the same (median cosine).
+- The voices were the same in all languages, so the "man or woman" column shows only that the
+  layer knows the voice.
+- **Real people:** in 8 phone recordings of talking, the vowel readings follow the app's own
+  formants, although they were fitted on synthetic speech only: rank correlation 0.86 with
+  F1 and 0.64 with F2 (`speech-real.txt`). The plain sound gives 0.79 and 0.51.
+- It gives an answer for any sound, also for a frog. It needs the app's speech detector
+  (Silero) to turn it off.
+- No recording with known speech sounds and real people was tested.
+
+## Beats: Beat This!
+
+F within 70 ms, on the same 24 pieces (`beats.txt`):
+
+| Sound the model gets | Beats | First beat of the bar |
+|---|---|---|
+| the whole piece | 0.90 | 0.86 |
+| the last 10 s, answer 0.3 s late | 0.82 | 0.75 |
+| the last 5 s, answer 0.3 s late | 0.71 | 0.56 |
+
+- Weak for piano alone (0.59 and 0.73) and for a piano with a changing tempo (0.43 and 0.57).
+- Five real songs get an even beat of 71 to 100 a minute.
+- Animals, rain, wind and talking get almost no beats. Exceptions: a two-spotted cricket, a
+  street with sellers and, less often, a saddle bush-cricket.
+
+## Instruments and animals: mn04
+
+- **Instruments** (42 sounds of a sound font, 15 families): its own class names are right for
+  51% of 3 s windows. Piano, flute, synth, mallets, bowed strings and brass are right in 83 to
+  100%; guitars, saxophone, bass, choir and organ in 6 to 25%. A sound font is not a real
+  instrument, so this may be too low.
+- **Its embedding is no better than BirdNET's:** families 67% against 64%, groups of animals
+  (bird, frog, insect, mammal; 66 recordings) 59% against 62%. The app already has BirdNET's.
+- **Which instrument an animal sounds like:** grasshoppers and bush-crickets are most often a
+  rattle, a tuning fork or a jingle bell, a common toad a didgeridoo, a badger's rustling a
+  maraca. Two windows of a recording get the same one in 35% of cases, against 6% for two
+  recordings. The confidence is very low (median 0.002), so it is a comparison, not a
+  detection.
+
+## The prototype
+
+`prototype.py` draws notes and beats in the style of the Line drawing box and writes an MP4
+with sound. The top of the file says what each part follows. Its beats are found with the
+whole clip, not live.
+
+## Files
+
+Python: `~/.cache/oversample-research/small-models/venv/bin/python`. That folder also has the
+models, the authors' code (beat_this b95c8ab, EfficientAT a425fdc) and the made sounds, none of
+which is in git. The venv takes PyTorch from `batchi-noisier2noise/venv`.
+
+| Command | What it does |
+|---|---|
+| `make_music.py`, `make_music.py instruments`, `make_speech.py` | make the test sounds (FluidSynth with FluidR3, espeak-ng) |
+| `check.py` | a quick look at each model's answers |
+| `notes.py score > notes.txt`, `notes.py draw` | Basic Pitch and the Chromagram |
+| `speech.py run`, `probe > speech.txt`, `real > speech-real.txt`, `draw` | layers of the speech models |
+| `beats.py others`, `beats.py score` (`beats.txt`) | beats |
+| `instruments.py run`, `score > instruments.txt` | mn04 and BirdNET |
+| `cut.py SECONDS` | the cut-down Whisper |
+| `export.py`, then `engine/` | the models in tract |
+| `prototype.py OUT.mp4 FILE@START@SECONDS` | the drawing |
+
+`notes.py` and `speech.py` use the app's own code: first run `cargo build --release -p
+oversample-core --example chroma_dump --example voice_measure`.

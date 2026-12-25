@@ -1,0 +1,62 @@
+MUSIC
+  07 Us and Them (60-90 s).wav                                    1.20 a second  spread 0.02    71 a minute, first beats 9
+  A1 - The Grudge (60-90 s).wav                                   1.57 a second  spread 0.03    95 a minute, first beats 24
+  Radiohead - 05 - Let Down (60-90 s).wav                         1.67 a second  spread 0.02   100 a minute, first beats 13
+  The Beatles - Help! (60-90 s).wav                               1.57 a second  spread 0.15    94 a minute, first beats 12
+  Fall Rain (Antti Luode).mp3                                     1.57 a second  spread 0.02    94 a minute, first beats 12
+ANIMALS
+  XC1028084 - European Badger - Meles meles.wav                   0.00 a second  spread  nan   nan a minute, first beats 0
+  XC1083752 - Pauraque - Nyctidromus albicollis.wav               0.00 a second  spread  nan   nan a minute, first beats 1
+  XC1083971 - American Bullfrog - Aquarana catesbeiana.wav        0.00 a second  spread  nan   nan a minute, first beats 0
+  XC1157166 - Sepia Bush-cricket - Sepiana sepium.wav             0.00 a second  spread  nan   nan a minute, first beats 0
+  XC1158214 - Lily Bush-cricket - Tylopsis lilifolia.wav          0.00 a second  spread  nan   nan a minute, first beats 0
+  XC1161967 - Spanish Saddle Bush-cricket - Ephippigerida areola  0.00 a second  spread  nan   nan a minute, first beats 0
+  XC1174013 - Common Straw Grasshopper - Euchorthippus declivus.  0.00 a second  spread  nan   nan a minute, first beats 0
+  XC1180464 -  - Hexacentrus japonicus.wav                        0.00 a second  spread  nan   nan a minute, first beats 0
+  XC1182094 - Upland Green Bush-cricket - Tettigonia cantans.wav  0.03 a second  spread  nan   nan a minute, first beats 1
+  XC1182137 - Bog Bush-cricket - Metrioptera brachyptera.wav      0.00 a second  spread  nan   nan a minute, first beats 0
+  XC1184660 - Two-spotted Cricket - Gryllus bimaculatus.wav       2.13 a second  spread 0.52   143 a minute, first beats 56
+  XC1186683 - Italian Bow-winged Grasshopper - Chorthippus rubra  0.00 a second  spread  nan   nan a minute, first beats 0
+  XC1186685 - Carlotta's Saddle Bush-cricket - Ephippiger carlot  0.40 a second  spread 0.97   115 a minute, first beats 2
+  XC1186686 - Mediterranean Bush-cricket - Rhacocleis germanica.  0.00 a second  spread  nan   nan a minute, first beats 0
+OTHER SOUNDS
+  1 minute at the alexa mall in berlin.ogg                        0.10 a second  spread  nan   nan a minute, first beats 1
+  Ambient sound street traffic Berlin 2026-05-17.oga              0.10 a second  spread  nan   nan a minute, first beats 1
+  Group discussion 1.ogg                                          0.00 a second  spread  nan   nan a minute, first beats 0
+  Heavy Rain in Summer.ogg                                        0.00 a second  spread  nan   nan a minute, first beats 0
+  Heavy rain in Glenshaw, PA.ogg                                  0.03 a second  spread  nan   nan a minute, first beats 1
+  Howling wind.ogg                                                0.07 a second  spread  nan   nan a minute, first beats 2
+  RAIN-1.ogg                                                      0.03 a second  spread  nan   nan a minute, first beats 1
+  Rain and wind in London 2026 08 28.wav                          0.00 a second  spread  nan   nan a minute, first beats 0
+  Shallow small river with stony riverbed.ogg                     0.00 a second  spread  nan   nan a minute, first beats 0
+  Sounds of Traffic and Sellers.ogg                               1.60 a second  spread 1.52   143 a minute, first beats 33
+  Summer thunderstorm in the woods.ogg                            0.00 a second  spread  nan   nan a minute, first beats 0
+
+F of beats / first beats, within 70 ms. The first 5 s are left out.
+
+piece                          all of it   last 10 s, 0.3 s late    last 5 s, 0.3 s late   last 10 s, 0.1 s late
+brass-march_0                 1.00  0.71              1.00  0.95              0.98  0.84              1.00  0.90
+brass-march_1                 1.00  0.71              1.00  0.95              1.00  0.78              1.00  0.90
+choir_0                       0.85  0.60              0.73  0.68              0.71  0.55              0.63  0.63
+choir_1                       0.90  0.70              0.84  0.68              0.70  0.67              0.75  0.72
+flute-harp_0                  1.00  0.71              0.99  0.32              0.73  0.30              0.97  0.26
+flute-harp_1                  0.86  0.90              0.78  0.40              0.58  0.19              0.80  0.32
+guitar_0                      0.95  0.97              0.83  0.90              0.46  0.38              0.85  0.87
+guitar_1                      0.95  1.00              0.93  0.88              0.51  0.50              0.95  0.88
+jazz_0                        1.00  1.00              1.00  0.62              0.91  0.21              1.00  0.67
+jazz_1                        1.00  0.96              1.00  0.81              0.82  0.47              1.00  0.81
+organ_0                       0.89  0.93              0.72  0.75              0.45  0.34              0.60  0.71
+organ_1                       0.98  0.93              0.88  0.76              0.77  0.65              0.74  0.85
+piano-waltz_0                 1.00  1.00              0.82  1.00              0.82  0.86              0.82  1.00
+piano-waltz_1                 1.00  1.00              0.91  1.00              0.84  0.83              0.93  1.00
+piano_0                       0.59  0.67              0.37  0.13              0.37  0.00              0.31  0.44
+piano_1                       0.73  1.00              0.54  0.57              0.50  0.36              0.59  0.50
+rock_0                        1.00  1.00              1.00  1.00              0.89  0.92              1.00  1.00
+rock_1                        1.00  1.00              1.00  1.00              0.84  0.96              1.00  1.00
+rubato-piano_0                0.43  0.39              0.35  0.33              0.10  0.12              0.31  0.43
+rubato-piano_1                0.57  0.56              0.42  0.50              0.41  0.42              0.43  0.40
+strings_0                     0.99  0.85              0.86  0.82              0.83  0.67              0.76  0.72
+strings_1                     1.00  1.00              0.79  0.90              0.84  0.75              0.76  0.90
+synth_0                       1.00  1.00              1.00  1.00              0.89  0.89              1.00  1.00
+synth_1                       1.00  1.00              1.00  1.00              1.00  0.81              1.00  1.00
+mean                          0.90  0.86              0.82  0.75              0.71  0.56              0.80  0.75
