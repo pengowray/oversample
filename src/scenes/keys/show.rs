@@ -241,12 +241,15 @@ fn line_drawing_hidden() -> Field {
         (LinePart::Shapes, "shapes"),
         (LinePart::Textures, "textures"),
         (LinePart::ToneOrNoise, "tone_or_noise"),
+        (LinePart::FlagColours, "frequency_colours"),
         (LinePart::NoteLines, "note_lines"),
         (LinePart::Particles, "particles"),
         (LinePart::RainDots, "rain_dots"),
-        (LinePart::SplitRings, "split_rings"),
-        // Its name in v0.5.603: read, not written.
-        (LinePart::SplitRings, "double_image"),
+        (LinePart::CallGaps, "call_gaps"),
+        // Until v0.5.605 the calls had two rings, with these names: read, not
+        // written.
+        (LinePart::CallGaps, "split_rings"),
+        (LinePart::CallGaps, "double_image"),
         (LinePart::Beats, "slow_beats"),
     ];
     field(

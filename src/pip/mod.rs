@@ -111,22 +111,25 @@ pub enum LinePart {
     Shapes,
     /// Harmonics, pulses, noise and starts, from the model's 4th stage.
     Textures,
-    /// A smooth line for a clear tone, a faint one in dust for noise.
+    /// The sound's own frequencies or samples: a long line for a tone, loose
+    /// pieces for noise.
     ToneOrNoise,
+    /// The colours of the frequency flags on the strongest frequencies.
+    FlagColours,
     /// The strokes over the traces, from the 2nd stage.
     NoteLines,
     Particles,
     /// A dot for each sudden sound, in the region of rain.
     RainDots,
-    /// The second figure, further from the first the larger the share of the
-    /// region of calls.
-    SplitRings,
+    /// The line fades in the silence between calls, more the larger the share
+    /// of the region of calls.
+    CallGaps,
     /// The rings swell with an even beat of 2 to 8 sounds a second.
     Beats,
 }
 
 impl LinePart {
-    pub const ALL: [LinePart; 13] = [
+    pub const ALL: [LinePart; 14] = [
         Self::Rising,
         Self::Falling,
         Self::Level,
@@ -135,10 +138,11 @@ impl LinePart {
         Self::Shapes,
         Self::Textures,
         Self::ToneOrNoise,
+        Self::FlagColours,
         Self::NoteLines,
         Self::Particles,
         Self::RainDots,
-        Self::SplitRings,
+        Self::CallGaps,
         Self::Beats,
     ];
 
@@ -154,10 +158,11 @@ impl LinePart {
             Self::Shapes => "shapes",
             Self::Textures => "textures",
             Self::ToneOrNoise => "tone",
+            Self::FlagColours => "flags",
             Self::NoteLines => "notes",
             Self::Particles => "particles",
             Self::RainDots => "rain",
-            Self::SplitRings => "split",
+            Self::CallGaps => "gaps",
             Self::Beats => "beats",
         }
     }
@@ -167,11 +172,12 @@ impl LinePart {
         use LineStyle::*;
         match self {
             Self::Rising | Self::Falling | Self::Level | Self::Click => style == Strokes,
-            Self::Older | Self::Shapes | Self::RainDots => style != Strokes,
+            Self::Older | Self::Shapes | Self::RainDots | Self::ToneOrNoise | Self::FlagColours => {
+                style != Strokes
+            }
             Self::Textures | Self::Particles => style != Scope,
-            Self::ToneOrNoise => matches!(style, RingsTraces | Rings | Traces),
             Self::NoteLines => matches!(style, RingsTraces | Traces),
-            Self::SplitRings => matches!(style, RingsTraces | Rings | Scope),
+            Self::CallGaps => matches!(style, RingsTraces | Rings | Scope),
             Self::Beats => matches!(style, RingsTraces | Rings),
         }
     }

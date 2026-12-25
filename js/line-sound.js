@@ -291,11 +291,20 @@
     for (let i = 0; i < out.length; i++) out[i] /= top;
     // How near each point comes to the figure one wave before or after it: 1 for a
     // sound that repeats, less the more it changed, and near 0 for most of a noise.
-    const turn = (points * per) / len; out.again = new Float32Array(points);
-    for (let i = 0; i < points; i++) {
+    // The wave is as long as fits the whole figure best, not as "the loudest
+    // frequency" says: in a fast slide that is a little old. Getting louder or
+    // quieter counts little.
+    const size = (i) => Math.hypot(out[2 * i], out[2 * i + 1]), apart = (i, q) => { const d = (out[2 * q] - out[2 * i]) ** 2 + (out[2 * q + 1] - out[2 * i + 1]) ** 2, louder = size(q) - size(i); return Math.sqrt(Math.max(0, d - 0.8 * louder * louder)); };
+    const turn = (points * per) / len; let wave = 0, best = 9;
+    for (let lag = Math.ceil(0.45 * turn); lag <= Math.min(2.3 * turn, 0.6 * points); lag += Math.max(1, Math.round(turn / 40))) {
+      let sum = 0, n = 0; for (let i = 0; i + lag < points; i += 4) { sum += apart(i, i + lag); n++; }
+      if (sum / n < best - 0.01) { best = sum / n; wave = lag; }
+    }
+    out.again = new Float32Array(points).fill(wave ? 0 : 1);
+    if (wave) for (let i = 0; i < points; i++) {
       let least = 9;
-      for (const way of [-1, 1]) for (let j = Math.round(0.9 * turn); j <= 1.1 * turn; j++) { const q = i + way * j; if (q >= 0 && q < points) least = Math.min(least, Math.hypot(out[2 * q] - out[2 * i], out[2 * q + 1] - out[2 * i + 1])); }
-      out.again[i] = turn > points ? 1 : smooth(clamp(1.3 - least / 0.12));
+      for (const way of [-1, 1]) for (let j = Math.round(0.88 * wave); j <= 1.12 * wave; j++) { const q = i + way * j; if (q >= 0 && q < points) least = Math.min(least, apart(i, q)); }
+      out.again[i] = smooth(clamp(1.3 - least / 0.11));
     }
     // One place for each sample of the sound, 120 at most.
     out.samples = []; for (let q = 0, by = Math.max(1, len / 120); q < len; q += by) out.samples.push(Math.min(points - 1, Math.round((q / len) * points)));
@@ -399,12 +408,12 @@
       const c = S.cleanAt(s);
       return c === null ? [0, 0] : [c, smooth(clamp((l - 0.12) / 0.3))];
     };
-    // As much tone as noise (0.5) is a little rough.
-    const tidy = ([c, l]) => l * smooth(clamp((c - 0.45) / 0.45)), rough = ([c, l]) => l * smooth(clamp((0.7 - c) / 0.55));
     // How loud it is there, 0 to 1: 0 where the sound is only quiet.
-    if (time) D.loudAt = look(around((s) => hear(s)[1], 60));
-    if (time) [D.tidy, D.rough] = [tidy, rough].map((f) => look(around((s) => f(hear(s)), 60)));
+    if (time) { D.loudAt = look(around((s) => hear(s)[1], 60)); D.loudNow = hear(t)[1]; }
     else {
+      // As much tone as noise (0.5) is a little rough.
+      const tidy = ([c, l]) => l * smooth(clamp((c - 0.45) / 0.45)), rough = ([c, l]) => l * smooth(clamp((0.7 - c) / 0.55));
+
       // The mean over the span, of its loud parts most.
       let c = 0, l = 0, w = 1e-6;
       for (let i = 0; i < 12; i++) { const [x, h] = hear(t - (span * (i + 0.5)) / 12); c += h * x; l += h * h; w += h; }

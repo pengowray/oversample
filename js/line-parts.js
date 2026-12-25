@@ -11,9 +11,6 @@
   // ---- lines ------------------------------------------------------------
   const css = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
   const dash = (g, st, k) => { g.setLineDash(st.dots > 0.25 ? [lerp(14, 0.4, st.dots) * k, lerp(3, 5.5, st.dots) * k] : []); g.lineCap = st.dots > 0.25 ? 'round' : 'butt'; };
-  // Calls `one` with where to draw the figure and how strongly: once in the
-  // middle, or twice and fainter, `x`, `y` to either side of it.
-  const twice = ([x, y], one) => { if (Math.hypot(x, y) < 0.01) one(0, 0, 1); else for (const k of [-1, 1]) one(k * x, k * y, lerp(1, 0.75, clamp(8 * Math.hypot(x, y)))); };
 
   const GROUND = '#101010'; // .pip-box: also in `onGround`
   // Mixed with the ground, not see-through: joined strokes lie over each other.
@@ -227,10 +224,10 @@
   // pitch is one line, a voice has a line for each harmonic, and noise is short pieces,
   // each at the time and frequency where the sound had it and as long as it lasted.
   // `place(time, p)` gives x and y. `strength(share, level, time)` is 0 to 1. The result
-  // has paths by flag colour and strength.
-  function heardPaths(S, t0, t1, place, strength) {
-    const out = new Map(), add = (p, much, a, b) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k < 0) return; const d = bandOf(p); if (!out.has(d)) out.set(d, []); const path = pathOf(out.get(d), k); path.moveTo(...a); path.lineTo(...b); };
-    const first = Math.max(0, Math.floor(t0 / STEP) - 1), last = Math.floor(t1 / STEP) + 1, came = new Map();
+  // has paths by flag colour (-1 for all without `flags`) and strength.
+  function heardPaths(S, t0, t1, flags, place, strength) {
+    const out = new Map(), add = (p, much, a, b) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k < 0) return; const d = flags ? bandOf(p) : -1; if (!out.has(d)) out.set(d, []); const path = pathOf(out.get(d), k); path.moveTo(...a); path.lineTo(...b); };
+    const first = Math.max(0, Math.floor(t0 / STEP) - 1), last = Math.floor(t1 / STEP), came = new Map();
     for (let k = first; k <= last; k++) {
       const from = S.peaks(k), to = S.peaks(k + 1), on = S.links(k), next = new Map();
       from.forEach(([b, , share], i) => {
@@ -286,7 +283,7 @@
   // sound over the lowest, as far out as it is higher and as strong as it is.
   const overtones = (D) => D.partials.slice(1).map((p) => ({ up: p.at - D.partials[0].at, much: p.level, path: new Path2D() })).filter((o) => o.much > 0.05);
 
-  window.oversampleLineParts = { css, dash, twice, GROUND, onGround, STROKES, strokeKind, drawStrokes, particlesAt,
+  window.oversampleLineParts = { css, dash, GROUND, onGround, STROKES, strokeKind, drawStrokes, particlesAt,
     gone, drawParticles, ofATime, dropPaths, drawDrops, markPaths, drawMarks, aroundRing,
     dropsAround, faded, strokeFaded, BAND_RGB, bandOf, heardPaths, strokeHeard, flagged, grain, drawDust, softened, TALL, SLOT_T, texturesAround, overtones };
 })();
