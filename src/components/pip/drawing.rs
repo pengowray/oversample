@@ -1,7 +1,7 @@
 //! The Line drawing box: lines that change with the kind of sound, from what
 //! BirdNET+ V3.0 hears in each 1/3 s (`classifier::moments`). The details of
 //! the lines come from the sound itself: its clicks, pitch, partials and
-//! loudness. `js/line-drawing.js` measures and draws them.
+//! loudness. The scripts `js/line-*.js` measure and draw them.
 //!
 //! Two loops: one sends the sound and the readings around the moment shown
 //! to the script, and one draws that moment in each of the browser's frames.
@@ -31,7 +31,7 @@ use web_sys::{HtmlCanvasElement, HtmlElement};
 /// How often sound and readings are sent on.
 const TICK_MS: i32 = 50;
 /// Length of a piece of sound, and how many the script keeps (`PIECE_S`,
-/// `PIECES` in `js/line-drawing.js`).
+/// `PIECES` in `js/line-sound.js`).
 const PIECE_S: f64 = 0.1;
 const PIECES: usize = 160;
 /// Pieces sent before and after the moment shown: what the drawings use, 8.7 s,

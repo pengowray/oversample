@@ -4,25 +4,30 @@
 //! the phone has Google Play services.
 
 use crate::cloud::google_auth::{self, Provider};
+use crate::cloud::recordings::{self, CopyState};
 use crate::cloud::store;
 use crate::cloud::sync;
+use crate::components::recording_uploads::{RecordingUploadList, RecordingUploadSettings};
 use crate::state::store_fields::*;
 use crate::state::{AppState, DeviceOnly, DriveCheck, DriveProblem, DriveSignInProblem};
 use leptos::prelude::*;
 
-const SIGNED_OUT_NOTE: &str = "Sign in to keep copies of your annotations and projects in an \"Oversample\" folder in your Google Drive.";
+const SIGNED_OUT_NOTE: &str = "Sign in to keep copies of your annotations and projects in an \"Oversample\" folder in your Google Drive. You can save new recordings there too.";
+const SIGNED_OUT_NOTE_DESKTOP: &str = "Sign in, then turn on \"Save new recordings\" to keep copies of them in an \"Oversample\" folder in your Google Drive.";
 const SIGNING_IN_NOTE: &str = "Use the Google window to finish signing in.";
 /// Desktop: sign-in happens in the system's web browser.
 const SIGNING_IN_NOTE_DESKTOP: &str = "Google's sign-in page is open in your web browser. Sign in there and allow access to Google Drive.";
 const SIGN_IN_DENIED: &str = "Sign-in cancelled.";
 const SIGN_IN_TIMED_OUT: &str = "Sign-in timed out after 5 minutes.";
 const SIGN_IN_FAILED: &str = "Sign-in failed.";
+/// Desktop, which has no copies of annotations that could be waiting.
+const UNREACHABLE_DESKTOP: &str = "Can't reach Google Drive.";
 const CHECK_RUNNING: &str = "Looking for the Oversample folder in Google Drive\u{2026}";
 const CHECK_FAILED: &str = "Couldn't check Google Drive.";
 
-/// Desktop, while it makes no Drive copies (see `cloud::sync`).
-const DESKTOP_NOT_SAVING: &str = "The desktop app does not save to Google Drive yet.";
-const CHECK_NOT_FOUND: &str = "No Oversample folder is visible to the desktop app.";
+/// Desktop, while it copies recordings only (see `cloud::sync`).
+const NOT_ON_DESKTOP: &str = "Not available on desktop yet";
+const CHECK_NOT_FOUND: &str = "No annotations or projects found in Google Drive.";
 
 fn count(n: usize, one: &str, many: &str) -> String {
     if n == 1 {
@@ -83,9 +88,6 @@ fn problem_text(p: DriveProblem) -> String {
 /// What the Drive copies are of. It labels the state, so the state alone
 /// ("Saved") is not read as recordings being saved to Drive.
 const COPIES_LABEL: &str = "Annotations and projects";
-/// Recordings are not saved to Drive yet: the row is shown disabled.
-const RECORDINGS_LABEL: &str = "Recordings";
-const NOT_YET: &str = "Not available yet";
 
 const MOVE_BUTTON: &str = "Move to Google Drive";
 
@@ -115,6 +117,29 @@ fn status_text(uploading: bool, waiting: usize) -> String {
     }
 }
 
+/// Why the last sign-in did not succeed, shown under a button that opens it.
+/// `popup_blocked`: what to say when the browser blocked Google's window.
+pub(super) fn sign_in_note(
+    state: AppState,
+    popup_blocked: &'static str,
+) -> impl Fn() -> Option<AnyView> + Copy {
+    move || {
+        if state.drive.signing_in().get() {
+            return None;
+        }
+        let (text, class) = if state.drive.popup_blocked().get() {
+            (popup_blocked, "drive-note setting-error")
+        } else {
+            match state.drive.sign_in_problem().get()? {
+                DriveSignInProblem::Denied => (SIGN_IN_DENIED, "drive-note"),
+                DriveSignInProblem::TimedOut => (SIGN_IN_TIMED_OUT, "drive-note drive-warning"),
+                DriveSignInProblem::Failed => (SIGN_IN_FAILED, "drive-note drive-warning"),
+            }
+        };
+        Some(view! { <div class=class>{text}</div> }.into_any())
+    }
+}
+
 #[component]
 pub(crate) fn DriveSettings() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -135,7 +160,12 @@ pub(crate) fn DriveSettings() -> impl IntoView {
         } else if state.drive.session_ended().get() {
             view! { <div class="drive-note">{SESSION_ENDED}</div> }.into_any()
         } else {
-            view! { <div class="drive-note">{SIGNED_OUT_NOTE}</div> }.into_any()
+            let text = if google_auth::provider() == Provider::Desktop {
+                SIGNED_OUT_NOTE_DESKTOP
+            } else {
+                SIGNED_OUT_NOTE
+            };
+            view! { <div class="drive-note">{text}</div> }.into_any()
         };
         view! {
             {note}
@@ -153,17 +183,8 @@ pub(crate) fn DriveSettings() -> impl IntoView {
                     >"Cancel"</button>
                 })}
             </div>
-            {(!signing_in && state.drive.popup_blocked().get()).then(|| view! {
-                <div class="drive-note setting-error">{POPUP_BLOCKED}</div>
-            })}
-            {(!signing_in).then(|| state.drive.sign_in_problem().get()).flatten().map(|p| {
-                let (text, class) = match p {
-                    DriveSignInProblem::Denied => (SIGN_IN_DENIED, "drive-note"),
-                    DriveSignInProblem::TimedOut => (SIGN_IN_TIMED_OUT, "drive-note drive-warning"),
-                    DriveSignInProblem::Failed => (SIGN_IN_FAILED, "drive-note drive-warning"),
-                };
-                view! { <div class=class>{text}</div> }
-            })}
+            {sign_in_note(state, POPUP_BLOCKED)}
+            <RecordingUploadList />
         }
     };
 
@@ -173,16 +194,6 @@ pub(crate) fn DriveSettings() -> impl IntoView {
             {move || match state.drive.problem().get() {
                 Some(p) => view! {
                     <div class="drive-note drive-warning">{problem_text(p)}</div>
-                    <div class="setting-row">
-                        <button
-                            class="setting-button drive-button"
-                            on:click=move |_| sync::retry()
-                        >"Retry"</button>
-                        <button
-                            class="setting-button drive-button"
-                            on:click=move |_| sync::sign_out(state)
-                        >"Sign out"</button>
-                    </div>
                 }.into_any(),
                 None => view! {
                     <div class="setting-row">
@@ -193,17 +204,6 @@ pub(crate) fn DriveSettings() -> impl IntoView {
                                 state.drive.waiting().get(),
                             )}
                         </span>
-                    </div>
-                    <div class="setting-row">
-                        <span class="setting-label">{RECORDINGS_LABEL}</span>
-                        // One line: a narrow column would break the note into three.
-                        <span class="drive-status" style="white-space: nowrap; margin-left: auto;">{NOT_YET}</span>
-                        <input
-                            type="checkbox"
-                            class="setting-checkbox"
-                            disabled=true
-                            aria-label="Save recordings to Google Drive"
-                        />
                     </div>
                     // Made while signed out: still only here until moved.
                     {move || state.drive.device_only().get().filter(|d| !d.is_empty()).map(|d| {
@@ -226,20 +226,31 @@ pub(crate) fn DriveSettings() -> impl IntoView {
                             </div>
                         }
                     })}
-                    <div class="setting-row">
-                        <span></span>
-                        <button
-                            class="setting-button drive-button"
-                            on:click=move |_| sync::sign_out(state)
-                        >"Sign out"</button>
-                    </div>
                 }.into_any(),
             }}
         }
     };
 
+    // Desktop: the list of recordings says so, and has a Retry.
+    let listed_unreachable = Memo::new(move |_| {
+        state.drive.check_only().get()
+            && state
+                .drive
+                .recording_uploads()
+                .with(|l| l.iter().any(|u| u.state == CopyState::Unreachable))
+    });
+
+    // Drive could not be reached, or refused something.
+    let can_retry = move || {
+        !listed_unreachable.get()
+            && (state.drive.problem().get().is_some()
+                || (state.drive.check_only().get()
+                    && state.drive.read_only_check().get() == Some(DriveCheck::Failed)))
+    };
+
     // The account gets a line of its own so a full address fits the narrow
-    // column. Under it, one row per kind of file with its state, then Sign out.
+    // column. Under it: the copies of annotations and projects, the recordings,
+    // then Sign out.
     let signed_in = move || {
         view! {
             <div class="setting-row">
@@ -256,8 +267,16 @@ pub(crate) fn DriveSettings() -> impl IntoView {
             {move || if state.drive.check_only().get() {
                 // No copies here yet: the read-only check's result.
                 let check = state.drive.read_only_check().get();
+                let unreachable = state.drive.problem().get() == Some(DriveProblem::Unreachable);
                 view! {
-                    {check.map(|c| {
+                    <div class="setting-row">
+                        <span class="setting-label">{COPIES_LABEL}</span>
+                        <span class="drive-status">{NOT_ON_DESKTOP}</span>
+                    </div>
+                    {(unreachable && !listed_unreachable.get()).then(|| view! {
+                        <div class="drive-note drive-warning">{UNREACHABLE_DESKTOP}</div>
+                    })}
+                    {check.filter(|_| !unreachable).map(|c| {
                         let class = if c == DriveCheck::Failed {
                             "drive-note drive-warning"
                         } else {
@@ -265,23 +284,31 @@ pub(crate) fn DriveSettings() -> impl IntoView {
                         };
                         view! { <div class=class>{check_text(c)}</div> }
                     })}
-                    <div class="drive-note">{DESKTOP_NOT_SAVING}</div>
-                    <div class="setting-row">
-                        {(check == Some(DriveCheck::Failed)).then(|| view! {
-                            <button
-                                class="setting-button drive-button"
-                                on:click=move |_| sync::retry()
-                            >"Retry"</button>
-                        })}
-                        <button
-                            class="setting-button drive-button"
-                            on:click=move |_| sync::sign_out(state)
-                        >"Sign out"</button>
-                    </div>
                 }.into_any()
             } else {
                 view! { {web_status()} }.into_any()
             }}
+            <RecordingUploadSettings />
+            <RecordingUploadList />
+            <div class="setting-row">
+                {move || if can_retry() {
+                    view! {
+                        <button
+                            class="setting-button drive-button"
+                            on:click=move |_| {
+                                sync::retry();
+                                recordings::retry();
+                            }
+                        >"Retry"</button>
+                    }.into_any()
+                } else {
+                    view! { <span></span> }.into_any()
+                }}
+                <button
+                    class="setting-button drive-button"
+                    on:click=move |_| sync::sign_out(state)
+                >"Sign out"</button>
+            </div>
         }
     };
 

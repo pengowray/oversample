@@ -66,6 +66,7 @@ pub mod settings_modal;
 pub mod shift_extend;
 pub mod sound_groups;
 pub mod recording_folder;
+pub mod recording_uploads;
 pub mod right_sidebar;
 pub mod slider_row;
 pub mod species_panel;

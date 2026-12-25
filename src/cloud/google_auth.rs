@@ -45,6 +45,8 @@ impl Provider {
 
 thread_local! {
     static TOKEN: RefCell<Option<Token>> = const { RefCell::new(None) };
+    /// The account of the running session (see [`expect_account`]).
+    static ACCOUNT: RefCell<Option<String>> = const { RefCell::new(None) };
     static PROVIDER: Cell<Provider> = const { Cell::new(Provider::Web) };
     /// Drive refused the last token: the native side must renew, not
     /// hand back its cached one.
@@ -138,17 +140,22 @@ struct NativeStatus {
     persistent: bool,
 }
 
-/// Whether Google sign-in is offered, and the sign-in state. `None` means
-/// the feature is unavailable: on the web the route is missing, the server
-/// has no Google set-up, or it cannot be reached; on the desktop no client
-/// id is baked in; on Android there is no Google Play services.
+/// [`ask_status`], with "no answer" as `None` too.
 pub async fn status() -> Option<Status> {
+    ask_status().await.ok().flatten()
+}
+
+/// Whether Google sign-in is offered, and the sign-in state. `None` means
+/// the feature is unavailable: on the web the route is missing or the server
+/// has no Google set-up; on the desktop no client id is baked in; on Android
+/// there is no Google Play services. An error: the server did not answer.
+pub async fn ask_status() -> Result<Option<Status>, http::NoResponse> {
     if provider().is_native() {
-        let s: NativeStatus = native(Cmd::Status, no_args()).await.ok()?;
-        return s.available.then_some(Status {
+        let s = native::<NativeStatus>(Cmd::Status, no_args()).await.ok();
+        return Ok(s.filter(|s| s.available).map(|s| Status {
             signed_in: s.signed_in,
             persistent: s.persistent,
-        });
+        }));
     }
     #[derive(serde::Deserialize)]
     struct WebStatus {
@@ -160,15 +167,18 @@ pub async fn status() -> Option<Status> {
     let url = format!("{}/google/status", base());
     let mut req = Request::new("GET", &url);
     req.with_cookies = true;
-    let reply = http::send(req).await.ok()?;
-    if !reply.ok() {
-        return None;
+    let reply = http::send(req).await?;
+    if reply.status >= 500 {
+        return Err(http::NoResponse);
     }
-    let status: WebStatus = serde_json::from_str(&reply.body).ok()?;
-    status.configured.then_some(Status {
-        signed_in: status.signed_in,
+    if !reply.ok() {
+        return Ok(None);
+    }
+    let status = serde_json::from_str::<WebStatus>(&reply.body).ok();
+    Ok(status.filter(|s| s.configured).map(|s| Status {
+        signed_in: s.signed_in,
         persistent: true,
-    })
+    }))
 }
 
 /// Why no access token could be had.
@@ -195,6 +205,10 @@ pub async fn access_token() -> Result<String, TokenError> {
         Provider::Desktop | Provider::Android => native_token().await?,
         Provider::Web => web_token().await?,
     };
+    if provider() == Provider::Web && !is_expected(&token).await? {
+        log::warn!("Another Google account is signed in now");
+        return Err(TokenError::SignedOut);
+    }
     let lifetime_ms = if expires_in > 0.0 {
         expires_in * 1000.0
     } else {
@@ -208,6 +222,24 @@ pub async fn access_token() -> Result<String, TokenError> {
         })
     });
     Ok(token)
+}
+
+/// The session's account (its Drive `permissionId`), or `None` when the session
+/// has ended. On the web the sign-in is shared by all tabs, and another tab can
+/// change its account: a new token for another account then ends the session, so
+/// that nothing goes to the wrong Drive.
+pub(super) fn expect_account(id: Option<&str>) {
+    ACCOUNT.with(|a| *a.borrow_mut() = id.map(str::to_string));
+}
+
+async fn is_expected(token: &str) -> Result<bool, TokenError> {
+    let Some(expected) = ACCOUNT.with(|a| a.borrow().clone()) else {
+        return Ok(true);
+    };
+    let owner = super::drive::owner_of(token)
+        .await
+        .map_err(|_| TokenError::Unreachable)?;
+    Ok(owner == expected)
 }
 
 async fn native_token() -> Result<(String, f64), TokenError> {

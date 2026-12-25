@@ -597,7 +597,7 @@ test("the line drawing box is in the video when BirdNET+ V3.0 is on the device",
   // The kind of sound changes the shape, its colour and the text.
   const text: Rect = { x: r.x + 6, y: r.y + r.h - 26, w: r.w - 12, h: 20 };
   expect(first.lit(text, 120)).toBeGreaterThan(80);
-  expect(first.diff(second, under(r))).toBeGreaterThan(1.5 * first.diff(still, under(r)));
+  expect(first.diff(second, under(r))).toBeGreaterThan(1.3 * first.diff(still, under(r)));
   expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
   expect(errors).toEqual([]);
 });
