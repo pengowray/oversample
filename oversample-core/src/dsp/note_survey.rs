@@ -144,7 +144,7 @@ impl Tuner {
             halvings += 1;
         }
         let rate = sample_rate / 2f64.powi(halvings);
-        let window = hann((TUNING_WINDOW_SECS * rate) as usize);
+        let window = hann(((TUNING_WINDOW_SECS * rate) as usize).max(2));
         let size = (window.len() * 4).next_power_of_two();
         Self {
             halvings: halvings as usize,
@@ -169,6 +169,10 @@ impl Tuner {
         let mut scratch = self.fft.make_scratch_vec();
         let first = ((note_hz(TUNING_FROM) / bin).ceil() as usize).max(1);
         let last = ((note_hz(TUNING_TO) / bin) as usize).min(bins.len() - 2);
+        if last <= first {
+            // The sample rate is too low for these notes.
+            return;
+        }
         let mut earlier: Vec<f64> = Vec::new();
         for part in samples
             .windows(self.window.len())
@@ -480,6 +484,9 @@ mod tests {
         assert_eq!(survey(&vec![0.0; 100_000], RATE).tuning(), 0.0);
         assert_eq!(survey(&vec![0.0; 100_000], RATE).octaves(1..9), None);
         assert_eq!(survey(&[], RATE).octaves(1..9), None);
+        for rate in [1, 10, 100, 300, 1000] {
+            assert_eq!(survey(&noise[..30_000], rate).tuning(), 0.0);
+        }
     }
 
     #[test]

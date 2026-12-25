@@ -1,15 +1,17 @@
 //! What the Chromagram fits itself to in each file: how sharp or flat its
 //! notes are, and the octaves with notes.
 //!
-//! [`look_at`] measures both once for a file ([`crate::dsp::note_survey`]),
+//! [`look_at_current`] measures both once for a file ([`crate::dsp::note_survey`]),
 //! before its first tile is made. A long recording is looked at in a few
-//! places only, so [`hear`] adds the octaves of loud notes in the tiles.
+//! places only, so [`hear`] adds the octaves of loud notes in the tiles. While
+//! a recording is being made it has the octaves of a file without notes.
 
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source;
 use crate::canvas::tile_work::{next_other_slice, now_ms};
 use crate::dsp::note_survey::{self, OctavesHeard, Survey};
 use crate::dsp::notes::octaves_below_nyquist;
+use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use leptos::prelude::*;
@@ -85,11 +87,32 @@ pub fn current(state: AppState) -> Option<Fit> {
         .library
         .files()
         .with(|files| files.get(index).map(FileKey::of))?;
+    if off::sound_is_partial(state) {
+        let octaves = without_notes(key.sample_rate);
+        return Some(Fit {
+            cents: 0.0,
+            octaves: (octaves.start, octaves.len()),
+            grows_from: None,
+        });
+    }
     FITS.with(|f| f.borrow().get(&key).cloned().flatten())
 }
 
-/// Looks at a file, unless that was done or is being done.
-pub fn look_at(state: AppState, file: &LoadedFile) {
+/// Looks at the file on screen, unless that was done or is being done.
+/// Reactive.
+pub fn look_at_current(state: AppState) {
+    let index = state.library.current_index().get();
+    if off::sound_is_partial(state) {
+        return;
+    }
+    state.library.files().with(|files| {
+        if let Some(file) = index.and_then(|i| files.get(i)) {
+            look_at(state, file);
+        }
+    });
+}
+
+fn look_at(state: AppState, file: &LoadedFile) {
     let key = FileKey::of(file);
     let known = FITS.with(|f| {
         let mut f = f.borrow_mut();

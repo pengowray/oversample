@@ -34,14 +34,7 @@ pub fn ChromagramView() -> impl IntoView {
             .files()
             .with(|files| Some(files.get(idx?)?.audio.sample_rate))
     });
-    Effect::new(move || {
-        let idx = state.library.current_index().get();
-        state.library.files().with(|files| {
-            if let Some(file) = idx.and_then(|i| files.get(i)) {
-                note_fit::look_at(state, file);
-            }
-        });
-    });
+    Effect::new(move || note_fit::look_at_current(state));
     let fit = Memo::new(move |_| note_fit::current(state));
     // `None` until the file has been looked at: its rows are not known before.
     let notes = Memo::new(move |_| {
