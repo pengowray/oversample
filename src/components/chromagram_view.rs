@@ -1,10 +1,12 @@
+use crate::canvas::note_fit;
 use crate::canvas::note_keys;
 use crate::canvas::note_tiles::{self, Look};
 use crate::components::gutter::TimeGutter;
 use crate::components::playhead::Playhead;
+use crate::components::spectrogram_events;
 use crate::components::track_size::track_size;
 use crate::state::store_fields::*;
-use crate::state::{AppState, CanvasTool};
+use crate::state::{AppState, CanvasTool, ChromaTuning};
 use crate::viewport;
 use leptos::ev::MouseEvent;
 use leptos::prelude::*;
@@ -33,13 +35,22 @@ pub fn ChromagramView() -> impl IntoView {
             .files()
             .with(|files| Some(files.get(idx?)?.audio.sample_rate))
     });
+    Effect::new(move || note_fit::look_at_current(state));
+    let fit = Memo::new(move |_| note_fit::current(state));
+    // `None` until the file has been looked at: its rows are not known before.
     let notes = Memo::new(move |_| {
-        let (first_octave, octaves) = state.chroma.range().get().octaves(sample_rate.get()?);
+        let fit = fit.get()?;
+        let range = state.chroma.range().get();
+        let (first_octave, octaves) = range.octaves(sample_rate.get()?, fit.octaves);
         Some(NoteLook {
             layout: state.chroma.layout().get(),
             colours: state.chroma.colormap().get(),
             first_octave,
             octaves,
+            cents: match state.chroma.tuning().get() {
+                ChromaTuning::Recording => fit.cents,
+                ChromaTuning::A440 => 0.0,
+            },
             floor_db: state.chroma.floor_db().get().min(-1.0),
             gamma: state.chroma.gamma().get(),
             overtones_db: state.chroma.overtones_db().get().min(0.0),
@@ -49,6 +60,7 @@ pub fn ChromagramView() -> impl IntoView {
     // Main render effect
     Effect::new(move || {
         let _tile_ready = state.viewmode.tile_ready_signal().get();
+        let _ = state.live_view_shown_tracked();
         let scroll = state.view.scroll_offset().get();
         let zoom = state.view.zoom_level().get();
         let gain_db = state.chroma.gain().get();
@@ -82,18 +94,29 @@ pub fn ChromagramView() -> impl IntoView {
         let time_res = state.library.files().with(|files| {
             let file = files.get(idx?)?;
             let time_res = file.spectrogram.time_resolution;
-            let scroll_col = viewport::whole_px_scroll(scroll, zoom / time_res) / time_res;
+            let scroll = viewport::whole_px_scroll(scroll, zoom / time_res);
             let look = Look {
                 notes: notes?,
                 gain_db,
                 adapt,
             };
-            let ready = note_tiles::draw(state, &ctx, canvas, file, scroll_col, zoom, &look);
+            // A recording that is being made has shorter columns than the tiles.
+            let tile_col = note_tiles::BASELINE_HOP as f64 / f64::from(file.audio.sample_rate);
+            let ready = note_tiles::draw(
+                state,
+                &ctx,
+                canvas,
+                file,
+                scroll / tile_col,
+                zoom * (tile_col / time_res),
+                &look,
+            );
             // For the browser tests.
             let _ = canvas.set_attribute("data-ready", if ready { "true" } else { "false" });
             Some(time_res)
         });
         let (Some(time_res), Some(notes)) = (time_res, notes) else {
+            let _ = canvas.set_attribute("data-ready", "false");
             ctx.set_fill_style_str("#000");
             ctx.fill_rect(0.0, 0.0, display_w, display_h);
             return;
@@ -119,45 +142,10 @@ pub fn ChromagramView() -> impl IntoView {
 
     // Auto-scroll to follow playhead (with suspension support)
     Effect::new(move || {
-        crate::components::spectrogram_events::follow_playhead(&state, canvas_ref);
+        spectrogram_events::follow_playhead(&state, canvas_ref);
     });
 
-    let on_wheel = move |ev: web_sys::WheelEvent| {
-        ev.prevent_default();
-        if ev.ctrl_key() {
-            let delta = if ev.delta_y() > 0.0 { 0.9 } else { 1.1 };
-            state
-                .view
-                .zoom_level()
-                .update(|z| *z = (*z * delta).clamp(0.02, 100.0));
-        } else {
-            let raw_delta = ev.delta_y() + ev.delta_x();
-            let files = state.library.files().get_untracked();
-            let idx = state.library.current_index().get_untracked().unwrap_or(0);
-            let (visible_time, duration) = if let Some(file) = files.get(idx) {
-                let zoom = state.view.zoom_level().get_untracked();
-                let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-                (
-                    viewport::visible_time(canvas_w, zoom, file.spectrogram.time_resolution),
-                    file.audio.duration_secs,
-                )
-            } else {
-                return;
-            };
-            let delta =
-                raw_delta.signum() * visible_time * 0.1 * (raw_delta.abs() / 100.0).min(3.0);
-            state.suspend_follow();
-            let here_fraction = state.here_fraction_untracked();
-            state.view.scroll_offset().update(|s| {
-                *s = viewport::clamp_scroll_for_mode(
-                    *s + delta,
-                    duration,
-                    visible_time,
-                    here_fraction,
-                )
-            });
-        }
-    };
+    let on_wheel = move |ev: web_sys::WheelEvent| spectrogram_events::on_time_wheel(&ev, state);
 
     let on_mousedown = move |ev: MouseEvent| {
         if ev.button() != 0 {
@@ -184,34 +172,8 @@ pub fn ChromagramView() -> impl IntoView {
         if state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
             return;
         }
-        let (start_client_x, start_scroll) = hand_drag_start.get_untracked();
-        let dx = ev.client_x() as f64 - start_client_x;
-        let cw = state.viewmode.spectrogram_canvas_width().get_untracked();
-        if cw == 0.0 {
-            return;
-        }
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        let file = idx.and_then(|i| files.get(i));
-        let time_res = file
-            .as_ref()
-            .map(|f| f.spectrogram.time_resolution)
-            .unwrap_or(1.0);
-        let zoom = state.view.zoom_level().get_untracked();
-        let visible_time = viewport::visible_time(cw, zoom, time_res);
-        let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(0.0);
-        let here_fraction = state.here_fraction_untracked();
-        let dt = -(dx / cw) * visible_time;
-        state.suspend_follow();
-        state
-            .view
-            .scroll_offset()
-            .set(viewport::clamp_scroll_for_mode(
-                start_scroll + dt,
-                duration,
-                visible_time,
-                here_fraction,
-            ));
+        let start = hand_drag_start.get_untracked();
+        spectrogram_events::apply_hand_pan(state, f64::from(ev.client_x()), &canvas_ref, start);
     };
 
     let on_mouseup = move |ev: MouseEvent| {
@@ -249,26 +211,20 @@ pub fn ChromagramView() -> impl IntoView {
             ev.prevent_default();
             use crate::components::pinch::{two_finger_geometry, PinchState};
             if let Some((mid_x, dist)) = two_finger_geometry(&touches) {
-                let files = state.library.files().get_untracked();
-                let idx = state.library.current_index().get_untracked();
-                let file = idx.and_then(|i| files.get(i));
-                let time_res = file
-                    .as_ref()
-                    .map(|f| f.spectrogram.time_resolution)
-                    .unwrap_or(1.0);
-                let duration = file
-                    .as_ref()
-                    .map(|f| f.audio.duration_secs)
-                    .unwrap_or(f64::MAX);
-                pinch_state.set(Some(PinchState::horizontal(
-                    dist,
-                    state.view.zoom_level().get_untracked(),
-                    state.view.scroll_offset().get_untracked(),
-                    mid_x,
-                    time_res,
-                    duration,
-                    state.here_fraction_untracked(),
-                )));
+                let (time_res, duration, was_following) =
+                    spectrogram_events::time_pinch_start(state);
+                pinch_state.set(Some(PinchState {
+                    was_following,
+                    ..PinchState::horizontal(
+                        dist,
+                        state.view.zoom_level().get_untracked(),
+                        state.view.scroll_offset().get_untracked(),
+                        mid_x,
+                        time_res,
+                        duration,
+                        state.here_fraction_untracked(),
+                    )
+                }));
             }
             state.interaction.is_dragging().set(false);
             return;
@@ -310,9 +266,7 @@ pub fn ChromagramView() -> impl IntoView {
                     let rect = canvas.get_bounding_client_rect();
                     let cw = canvas.width() as f64;
                     let (new_zoom, new_scroll) = apply_pinch(&ps, dist, mid_x, rect.left(), cw);
-                    state.suspend_follow();
-                    state.view.zoom_level().set(new_zoom);
-                    state.view.scroll_offset().set(new_scroll);
+                    spectrogram_events::apply_time_pinch(state, &ps, new_zoom, new_scroll, cw);
                 }
             }
             return;
@@ -329,34 +283,8 @@ pub fn ChromagramView() -> impl IntoView {
             return;
         }
         ev.prevent_default();
-        let (start_client_x, start_scroll) = hand_drag_start.get_untracked();
-        let dx = touch.client_x() as f64 - start_client_x;
-        let cw = state.viewmode.spectrogram_canvas_width().get_untracked();
-        if cw == 0.0 {
-            return;
-        }
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        let file = idx.and_then(|i| files.get(i));
-        let time_res = file
-            .as_ref()
-            .map(|f| f.spectrogram.time_resolution)
-            .unwrap_or(1.0);
-        let zoom = state.view.zoom_level().get_untracked();
-        let visible_time = viewport::visible_time(cw, zoom, time_res);
-        let duration = file.as_ref().map(|f| f.audio.duration_secs).unwrap_or(0.0);
-        let here_fraction = state.here_fraction_untracked();
-        let dt = -(dx / cw) * visible_time;
-        state.suspend_follow();
-        state
-            .view
-            .scroll_offset()
-            .set(viewport::clamp_scroll_for_mode(
-                start_scroll + dt,
-                duration,
-                visible_time,
-                here_fraction,
-            ));
+        let start = hand_drag_start.get_untracked();
+        spectrogram_events::apply_hand_pan(state, f64::from(touch.client_x()), &canvas_ref, start);
     };
 
     let on_touchend = move |_ev: web_sys::TouchEvent| {

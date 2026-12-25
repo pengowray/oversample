@@ -54,6 +54,9 @@ pub struct NoteLook {
     pub colours: NoteColours,
     pub first_octave: usize,
     pub octaves: usize,
+    /// How far the notes are above those with A4 = 440 Hz. The levels were
+    /// measured for it; the picture does not depend on it.
+    pub cents: f32,
     /// Below 0. A level this far under the loudest is black.
     pub floor_db: f32,
     pub gamma: f32,
@@ -256,6 +259,7 @@ mod tests {
             layout,
             colours: NoteColours::Name,
             first_octave: 1,
+            cents: 0.0,
             octaves: 2,
             floor_db: -40.0,
             gamma: 1.0,

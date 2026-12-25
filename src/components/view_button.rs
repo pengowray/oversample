@@ -10,7 +10,7 @@ use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{
     resonator_bw_to_slider, resonator_slider_to_bw, AppState, ChromaColormap, ChromaLayout,
-    ChromaRange, FftMode, FlowColorScheme, LayerPanel, MainView, ResonatorAlphaMode,
+    ChromaRange, ChromaTuning, FftMode, FlowColorScheme, LayerPanel, MainView, ResonatorAlphaMode,
     ResonatorDensity, ResonatorFftMode, ResonatorHybridMode, ResonatorLayout, SpectrogramDisplay,
     WaveformView, RESONATOR_BW_SLIDER_MAX,
 };
@@ -924,6 +924,7 @@ pub fn MainViewButton() -> impl IntoView {
 
             // Chromagram options (when Chromagram is active)
             {move || (state.viewmode.main_view().get() == MainView::Chromagram).then(|| {
+                let fit = Memo::new(move |_| crate::canvas::note_fit::current(state));
                 view! {
                     <hr />
                     <div class="layer-panel-title">"Layout"</div>
@@ -960,6 +961,28 @@ pub fn MainViewButton() -> impl IntoView {
                                 on:click=move |_| state.chroma.range().set(range)
                             >
                                 {range.label()}
+                                {(range == ChromaRange::Auto).then_some(move || {
+                                    fit.get().map(|f| format!(" ({})", octaves_text(f.octaves)))
+                                })}
+                            </button>
+                        }
+                    }).collect_view()}
+
+                    <hr />
+                    <div class="layer-panel-title">"Tuning"</div>
+                    {ChromaTuning::ALL.iter().map(|&tuning| {
+                        view! {
+                            <button
+                                class=move || layer_opt_class(state.chroma.tuning().get() == tuning)
+                                on:click=move |_| state.chroma.tuning().set(tuning)
+                            >
+                                {tuning.label()}
+                                {(tuning == ChromaTuning::Recording).then_some(move || {
+                                    fit.get().map(|f| {
+                                        let a4 = 440.0 * crate::dsp::notes::tuned(f.cents);
+                                        format!(" (A4 = {a4:.0}\u{a0}Hz)")
+                                    })
+                                })}
                             </button>
                         }
                     }).collect_view()}
@@ -1010,7 +1033,7 @@ pub fn MainViewButton() -> impl IntoView {
                             }}</span>
                         </div>
                         <div class="dsp-custom-slider-row">
-                            <span class="dsp-slider-label">"Adapt"</span>
+                            <span class="dsp-slider-label">"Lift quiet parts"</span>
                             <input
                                 type="range"
                                 class="setting-range"
@@ -1198,4 +1221,16 @@ fn WaveformSettings() -> impl IntoView {
             })}
         </div>
     }
+}
+
+/// The notes from the first to the last of some octaves: "C3–B5", or
+/// "17–134 kHz" above the notes of music.
+fn octaves_text((first, count): (usize, usize)) -> String {
+    use crate::dsp::notes::{note_hz, MUSIC_OCTAVES, NOTES};
+    let last = first + count.max(1) - 1;
+    if first < MUSIC_OCTAVES {
+        return format!("C{first}\u{2013}B{last}");
+    }
+    let hz = |octave: usize| note_hz((octave * NOTES) as f64).round() as i64;
+    crate::format_units::khz_range(hz(first), hz(last + 1), 0)
 }

@@ -9,7 +9,7 @@ use crate::pip::{LinePart, LinePartsOff, LineStyle};
 use crate::settings::keys;
 use crate::state::store_fields::*;
 use crate::state::{
-    AppState, CanvasTool, ChromaColormap, ChromaLayout, ChromaRange, DisplayFilterMode, FftMode,
+    AppState, CanvasTool, ChromaColormap, ChromaLayout, ChromaRange, ChromaTuning, DisplayFilterMode, FftMode,
     MainView, OverviewView, PlayheadPosition, ResonatorFftMode, ShieldStyle, SmearShown,
     SpectrogramDisplay, WaveformView,
 };
@@ -457,6 +457,16 @@ pub(super) fn entries() -> Vec<Entry> {
             plain!(chroma.range, ChromaRange::Auto, ChromaRange::Musical),
         ),
         Entry::new(
+            "view.chroma.tuning",
+            "Chromagram: Tuning",
+            Stage::Picture,
+            plain!(
+                chroma.tuning,
+                ChromaTuning::Recording,
+                ChromaTuning::A440
+            ),
+        ),
+        Entry::new(
             "view.chroma.gain_db",
             "Chromagram: Gain",
             Stage::Picture,
@@ -471,7 +481,7 @@ pub(super) fn entries() -> Vec<Entry> {
         ),
         Entry::new(
             "view.chroma.adapt",
-            "Chromagram: Adapt",
+            "Chromagram: Lift quiet parts",
             Stage::Picture,
             plain!(chroma.adapt, 0.5_f32, 0.0),
         ),

@@ -10,6 +10,7 @@ pub mod freq_adjustments;
 pub mod gutter_renderer;
 pub mod hit_test;
 pub mod live_waterfall;
+pub mod note_fit;
 pub mod note_keys;
 pub mod note_tiles;
 pub mod overlays;

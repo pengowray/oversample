@@ -140,9 +140,15 @@ pub enum Drag {
     None,
     /// Hand tool: the view scrolls. `client_x` and `scroll` are from the
     /// press, or from the end of a pinch.
-    Pan { client_x: f64, scroll: f64 },
+    Pan {
+        client_x: f64,
+        scroll: f64,
+    },
     /// Selection tool: a new selection from this corner.
-    Select { t: f64, f: f64 },
+    Select {
+        t: f64,
+        f: f64,
+    },
     /// Shift+drag in 3D: `tilt` is the tilt at the press.
     Tilt {
         client_x: f64,
@@ -501,6 +507,59 @@ pub fn apply_hand_pan(
         viewport::clamp_scroll_for_mode(start_scroll + dt, duration, visible_time, here_fraction)
     };
     state.view.scroll_offset().set(new_scroll);
+}
+
+/// What a pinch that zooms time starts from: seconds in a column, the duration,
+/// and whether the view follows live sound.
+pub fn time_pinch_start(state: AppState) -> (f64, f64, bool) {
+    if state.live_view_shown() {
+        use crate::canvas::live_waterfall as live;
+        let tr = live::time_resolution();
+        // No pan in the last seconds.
+        let following = state.mic.scroll_user_pan_until().get_untracked() <= js_sys::Date::now();
+        return (tr, live::total_columns() as f64 * tr, following);
+    }
+    let open = state.library.current_index().get_untracked();
+    state.library.files().with_untracked(|files| {
+        open.and_then(|i| files.get(i))
+            .map_or((1.0, f64::MAX, false), |f| {
+                (f.spectrogram.time_resolution, f.audio.duration_secs, false)
+            })
+    })
+}
+
+/// Sets the zoom and scroll that a pinch gives.
+pub fn apply_time_pinch(
+    state: AppState,
+    ps: &crate::components::pinch::PinchState,
+    new_zoom: f64,
+    new_scroll: f64,
+    canvas_w: f64,
+) {
+    if !state.live_view_shown() {
+        state.suspend_follow();
+        state.view.zoom_level().set(new_zoom);
+        state.view.scroll_offset().set(new_scroll);
+        return;
+    }
+    // Live: zoom, but never jump to the start or slip into empty space. If we
+    // were following the live edge, stay butted against it and keep scrolling;
+    // if we were parked in history, anchor-zoom in place. In both cases clamp
+    // inside the retained buffer.
+    state.view.zoom_level().set(new_zoom);
+    let now = crate::canvas::live_waterfall::total_time();
+    let oldest = crate::canvas::live_waterfall::oldest_time();
+    let visible_time = viewport::visible_time(canvas_w, new_zoom, ps.time_res);
+    let edge = (now - visible_time).max(oldest).max(0.0);
+    if ps.was_following {
+        state.mic.recording_target_scroll().set(edge);
+        state.view.scroll_offset().set(edge);
+        state.resume_waterfall_follow();
+    } else {
+        let lo = oldest.min(edge);
+        state.view.scroll_offset().set(new_scroll.clamp(lo, edge));
+        state.suspend_waterfall_follow(2000.0);
+    }
 }
 
 /// Apply annotation resize based on which handle is being dragged.
@@ -1065,7 +1124,8 @@ pub fn on_pointerup(
             }
             state.interaction.spec_drag_handle().set(None);
         }
-        if moved || extended || state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
+        if moved || extended || state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand
+        {
             state.interaction.is_dragging().set(false);
             ix.pending_annotation_hit.set(None);
             ix.pending_band_ff_hit.set(false);
@@ -1481,26 +1541,7 @@ pub fn on_touchstart(
         ev.prevent_default();
         use crate::components::pinch::{two_finger_axes, PinchState};
         if let Some((mid_x, mid_y, dist_x, dist_y)) = two_finger_axes(&touches) {
-            let files = state.library.files().get_untracked();
-            let idx = state.library.current_index().get_untracked();
-            let file = idx.and_then(|i| files.get(i));
-            let wf_active = state.live_view_shown();
-            let (time_res, duration) = if wf_active {
-                let tr = crate::canvas::live_waterfall::time_resolution();
-                (
-                    tr,
-                    crate::canvas::live_waterfall::total_columns() as f64 * tr,
-                )
-            } else {
-                (
-                    file.as_ref()
-                        .map(|f| f.spectrogram.time_resolution)
-                        .unwrap_or(1.0),
-                    file.as_ref()
-                        .map(|f| f.audio.duration_secs)
-                        .unwrap_or(f64::MAX),
-                )
-            };
+            let (time_res, duration, was_following) = time_pinch_start(state);
             let nyquist = file_nyquist(state);
             let initial_min_freq = state.view.min_display_freq().get_untracked().unwrap_or(0.0);
             let initial_max_freq = state
@@ -1508,11 +1549,6 @@ pub fn on_touchstart(
                 .max_display_freq()
                 .get_untracked()
                 .unwrap_or(nyquist);
-            // Was the view following the live edge when the pinch began? (No pan
-            // grace window active.) Drives whether we keep butted to the edge or
-            // anchor-zoom in place.
-            let was_following = wf_active
-                && state.mic.scroll_user_pan_until().get_untracked() <= js_sys::Date::now();
             ix.pinch_state.set(Some(PinchState {
                 initial_dist_x: dist_x.max(1.0),
                 initial_dist_y: dist_y.max(1.0),
@@ -1785,31 +1821,7 @@ pub fn on_touchmove(
                     Some(PinchAxis::Horizontal) => {
                         let (new_zoom, new_scroll) =
                             apply_pinch(&ps, dist_x, mid_x, rect.left(), cw);
-                        if waterfall_active {
-                            // Live: zoom, but never jump to the start or slip into
-                            // empty space. If we were following the live edge,
-                            // stay butted against it and keep scrolling; if we
-                            // were parked in history, anchor-zoom in place — and
-                            // in both cases clamp inside the retained buffer.
-                            state.view.zoom_level().set(new_zoom);
-                            let now = crate::canvas::live_waterfall::total_time();
-                            let oldest = crate::canvas::live_waterfall::oldest_time();
-                            let visible_time = viewport::visible_time(cw, new_zoom, ps.time_res);
-                            let edge = (now - visible_time).max(oldest).max(0.0);
-                            if ps.was_following {
-                                state.mic.recording_target_scroll().set(edge);
-                                state.view.scroll_offset().set(edge);
-                                state.resume_waterfall_follow();
-                            } else {
-                                let lo = oldest.min(edge);
-                                state.view.scroll_offset().set(new_scroll.clamp(lo, edge));
-                                state.suspend_waterfall_follow(2000.0);
-                            }
-                        } else {
-                            state.suspend_follow();
-                            state.view.zoom_level().set(new_zoom);
-                            state.view.scroll_offset().set(new_scroll);
-                        }
+                        apply_time_pinch(state, &ps, new_zoom, new_scroll, cw);
                     }
                     Some(PinchAxis::Vertical) => {
                         // Vertical pinch → frequency zoom (same anchor-zoom +
@@ -1885,7 +1897,12 @@ pub fn on_touchmove(
             let Drag::Pan { client_x, scroll } = ix.drag.get_untracked() else {
                 return;
             };
-            apply_hand_pan(state, touch.client_x() as f64, canvas_ref, (client_x, scroll));
+            apply_hand_pan(
+                state,
+                touch.client_x() as f64,
+                canvas_ref,
+                (client_x, scroll),
+            );
             // Record velocity sample for inertia
             let now = web_sys::window().unwrap().performance().unwrap().now();
             ix.velocity_tracker
@@ -2110,11 +2127,20 @@ pub fn on_wheel(ev: web_sys::WheelEvent, state: AppState) {
 
         state.view.min_display_freq().set(Some(new_min));
         state.view.max_display_freq().set(Some(new_max));
-    } else if ev.ctrl_key() {
-        // Ctrl+wheel: time zoom around the pointer. In the live view, a view
-        // that follows the newest sound keeps following it.
-        crate::view_zoom::wheel_zoom_time(state, &ev);
     } else {
+        on_time_wheel(&ev, state);
+    }
+}
+
+/// The mouse wheel scrolls through time, and with Ctrl it zooms time.
+pub fn on_time_wheel(ev: &web_sys::WheelEvent, state: AppState) {
+    ev.prevent_default();
+    if ev.ctrl_key() {
+        // Around the pointer. In the live view, a view that follows the newest
+        // sound keeps following it.
+        crate::view_zoom::wheel_zoom_time(state, ev);
+    } else {
+        let wf_active = state.live_view_shown();
         let raw_delta = ev.delta_y() + ev.delta_x();
         let files = state.library.files().get_untracked();
         let timeline = state.timeline.active().get_untracked();
