@@ -7,9 +7,12 @@
 // A picture's `axes` has X(time in s) and Y(place on the frequency axis, 0 to 1).
 (function () {
   const { BINS, FINE, FRAMES, HIGH, LOW, STEP, clamp, lerp, smooth } = window.oversampleLineSound;
-  const { PLAIN } = window.oversampleLineRegions;
-  const { NOISE, PULSES, STACK, TEX_BANDS, halfOf, past, shows, strokesIn } = window.oversampleLineMoment;
+  const { NOISE, PULSES, STACK, TEX_BANDS, halfOf, shows, strokesIn } = window.oversampleLineMoment;
   const { STROKES, css, drawParticles, drawStrokes, gone, onGround, particlesAt, strokeKind } = window.oversampleLineParts;
+
+  // Textures are grey, as in the Show menu (`LINE` in drawing_parts.rs): only
+  // strokes have a colour.
+  const TEXTURE = [185, 189, 201];
 
   // The textures from t0 to t1. `use(a)` sets the sound's levels for the 1/6 s from
   // a on, `fade(a)` is how much of its colour is left, and `apart` the least px
@@ -19,7 +22,7 @@
     const S = v.sound, frame = (k) => S.done[((k % FRAMES) + FRAMES) % FRAMES] === k, seen = (at) => at > t0 && at <= t1, dot = 1.1 * z;
     for (let i = Math.floor(t0 * 6); i <= t1 * 6; i++) {
       const h = halfOf(v, i), a = i / 6; if (!h || a < 0) continue;
-      const st = past(v, Math.min(t1, a + 1 / 12)) || PLAIN, left = fade(a); use(a);
+      const left = fade(a); use(a);
       const first = Math.ceil(a / STEP), last = Math.ceil((a + 1 / 6) / STEP), ticks = [];
       // A pulse: louder than the 10 ms on both sides.
       for (let q = Math.ceil(a / FINE); q < (a + 1 / 6) / FINE; q++) {
@@ -29,7 +32,7 @@
       }
       for (let b = 0; b < TEX_BANDS; b++) {
         const b0 = Math.floor((b / TEX_BANDS) * BINS), b1 = Math.floor(((b + 1) / TEX_BANDS) * BINS), much = (kind) => smooth(clamp((h[kind * TEX_BANDS + b] - 0.25) / 0.5));
-        const draw = (kind, width, add) => { const m = much(kind); if (m < 0.05) return; const p = new Path2D(); add(p); g.strokeStyle = g.fillStyle = css(st.rgb, (0.35 + 0.6 * m) * left); g.lineWidth = width * z; if (kind === NOISE) g.fill(p); else g.stroke(p); };
+        const draw = (kind, width, add) => { const m = much(kind); if (m < 0.05) return; const p = new Path2D(); add(p); g.strokeStyle = g.fillStyle = css(TEXTURE, (0.35 + 0.6 * m) * left); g.lineWidth = width * z; if (kind === NOISE) g.fill(p); else g.stroke(p); };
         const y = (n) => Y((n + 0.5) / BINS);
         draw(STACK, 1.1, (p) => {
           for (let k = first; k < last; k++) if (frame(k) && seen(k * STEP)) for (let n = Math.max(1, b0), was = Infinity; n < Math.min(b1, BINS - 1); n++) {
