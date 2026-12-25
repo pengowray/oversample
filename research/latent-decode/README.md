@@ -349,8 +349,10 @@ while a file plays or is paused, or the microphone is on:
 
 The earlier layers also add to Rings and Traces: a stack of harmonics gives a
 thin line beside the line for each of the sound's partials over the lowest (as
-far from it as the partial is higher, and as strong), pulses break it, noise roughens it, and the start of a
-sound is a short line across it. In Traces each is at its own frequency, and the
+far from it as the partial is higher, and as strong), pulses break it, noise
+roughens it, and the start of a sound is a short line across it. With "Tone or
+noise" on, pulses and noise change the ring's line only where the sound is quiet:
+where it is loud, the ring has the sound's own frequencies. In Traces each is at its own frequency, and the
 2nd stage's strokes lie over the tops of the lines. Scope uses none of them.
 
 ### What the details of each shape follow
@@ -367,9 +369,13 @@ come from the sound of the same moment, or from where the reading lies.
 | clicks | spikes | a spike for each click, at its time (Traces: at its frequency). Height: loudness and suddenness; width: frequency; slope behind it: how slowly it fades; a part that points inwards: how many frequencies it has | height of the line between the spikes |
 | motors | cog | a tooth for each throb, as deep as the throb | space between the strands |
 | dawn | 4 ribbons | each ribbon follows one frequency band | drift and height of the ribbons |
-| calls | one line; the figure is drawn twice, side by side, further apart the larger this region's share (Rings and Scope) | the call's pitch curve | roughness; tilt of the pair |
+| calls | one line that fades in the silence between calls, more the larger this region's share, so each call is an arc of its own (Rings). In Scope the figure fades in the silence | the call's pitch curve; the gaps are where the sound is quiet | roughness |
 | crowd | 7 crossing lines | each line follows one frequency band of the voices | how close together the lines are |
 | quiet | a thin line | a small bump where something is heard | |
+
+With "Tone or noise" on, this line is on the rings only where the sound is quiet.
+Where it is loud, the ring has the sound's own frequencies, which follow the large
+bends of the line. Its teeth, spikes and cogs are not seen there.
 
 A region's first trait also turns its colour by up to 11 degrees of hue. Traces
 draws at most 4 of a region's lines, and Scope only the first.
@@ -412,30 +418,43 @@ beat over 0.3 in 15% of the time, music 6%, speech 5%, nightjar and bullfrog
 
 ### Tone or noise
 
-A clear tone has a smooth line. Noise has a faint line with fine dots around it.
-`repeats` in `js/line-sound.js` measures how much of 32 ms of sound repeats: the
-highest peak of its autocorrelation, for pitches of 95 Hz to 4 kHz, with little
-weight under 250 Hz. A tone or a voice of 110 Hz has 0.98 to 1, noise 10 dB under
-a tone 0.92, as much noise as tone 0.54, and white noise and rain 0. Noise in a
-band about 1 kHz wide has 0.7 to 0.8, so it is drawn as a tone, and a tone that
-slides faster than about 100 kHz a second (8 to 3 kHz in 30 ms) has 0.2, so it is
-drawn as noise. The medians of the loud parts of the recordings used for the particles are: canary and otter
-0.87, bullfrog and music 0.57, speech 0.40, nightjar 0.39, typewriter 0.15.
+Rings and Scope draw the sound itself: a tone gives a long line, and noise gives short
+pieces or loose dots. Only Traces alone uses a measure of how noisy the sound is.
 
-The dots come from the sound. Around a ring each is one sample, at its own time.
-How far it is from the line is its change from the sample before, against the
-loudness of its 2 ms, so loud and quiet noise have dots equally far out. In Traces each is one
-frequency of one spectrum in the 1/9 s before the line, as far over or under it
-as that frequency was louder or quieter than its mean, without what the
-frequencies around it do too. Where the sound is quiet the line is as it was.
-In Rings + Traces only the rings have this: a place on a ring is a time, and tone
-or noise is one value for each time. Strokes and Scope are without it: noise is
-dots in Strokes, and in Scope a tone is a circle and noise a knot.
+- **Rings** (`heardPaths` in `js/line-parts.js`): the peaks of each 10 ms spectrum,
+  16 at most, each joined to the peak it goes on as in the next spectrum (`peaks`
+  and `links` in `js/line-sound.js`). The angle is the time. The distance is the
+  frequency over or under the pitch of the last quarter second, so a steady tone is a
+  circle and a rising one goes outwards. A piece is as strong as its peak's part of
+  the sound and the loudness of its 2 ms. A peak that is in one spectrum only is a
+  dot at that spectrum's loudest 2 ms. The region's line is drawn only where the sound
+  is quiet. Where it is loud, the lines of the peaks are drawn instead, and they follow
+  the large bends of the region's line but not its small ones, which are not in the
+  sound.
+- **Scope** (`orbit`): a line where the figure comes near itself one wave before or
+  after, and a dot for each sample of the sound, 120 at most, where it doesn't. The wave is as long as fits
+  the whole figure best.
+- **Traces** alone: a faint line with a grain for each frequency of each spectrum in the
+  1/9 s before it, as far over or under the line as that frequency was louder or
+  quieter than its mean, without what the frequencies around it do too. How faint
+  the line is follows `repeats`: the highest peak of the autocorrelation of 32 ms, for
+  pitches of 95 Hz to 4 kHz. A tone or a voice of 110 Hz has 0.98 to 1, as much noise
+  as tone 0.54, white noise and rain 0. In Rings + Traces only the rings show it.
 
-Three ways to draw it were tested blind, with pictures of a clean and a noisy
-moment of 7 recordings: one line that comes apart into strands (6 of 7 told
-apart), hairs on the line (6 of 7), and this one (7 of 7; 6 of 7 in Traces). A
-picture takes up to 3 ms longer to draw, on top of 4 to 12 ms.
+Strokes is without it: noise is dots there.
+
+### Frequency colours
+
+The strongest frequencies have the colours of the app's frequency flags
+(`RESISTOR_BANDS` in `oversample-core/src/canvas/colors.rs`): red for 2 to 3 kHz,
+orange for 3 to 4, and so on. The colour goes by the last digit of the kHz, so 12 to
+13 kHz is red again. Below 1 kHz there is no flag, and the line keeps the region's
+colour. On a ring the stronger a piece is, the more it has of the colour. Without
+"Tone or noise" the ring's line has the colour of the strongest frequency at each
+time. In Traces only the tip of a clear peak has it. Scope has the colour of the
+strongest frequency of the moment (`strongest`), fainter the nearer another flag's
+share is to it, so it does not switch between two that are equally strong. The colours here are lighter than the flags, for thin lines
+on a dark ground.
 
 ### The Show menu
 
