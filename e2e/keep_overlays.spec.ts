@@ -1511,17 +1511,17 @@ test.describe("a Birds and bats set", () => {
     await goTo(0.03);
     await expect(notes).toHaveText(stopped);
 
-    // BirdNET+ V3.0 alone has the results of both, and says the same.
+    // BirdNET+ V3.0 alone has all of its windows of both parts. What the Stop
+    // left out were the windows that name the bird boxes.
     await pickMethod(page, "BirdNET+ V3.0");
-    await expect(sidebar).toContainText(stopped);
-    await goTo(0.97);
-    await expect(notes).toHaveText(results);
+    for (const share of [0.03, 0.97]) {
+      await goTo(share);
+      await expect(notes).toHaveText(results);
+      await expect(analysePart).toHaveAttribute("title", "This part is already analysed.");
+      await expect(sidebar).not.toContainText(stopped);
+    }
     await goTo(0.5);
     await expect(notes).toHaveText("This part is not analysed.");
-    await goTo(0.03);
-    await done();
-    await expect(sidebar).not.toContainText(stopped);
-    await expect(sidebar).not.toContainText("This part is not analysed.");
   });
 
   test("a part analysed to its end is not called stopped when BirdNET+ V3.0 had the whole recording", async ({ page }) => {
