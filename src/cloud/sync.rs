@@ -28,6 +28,7 @@
 //! await if it changed (sign-out or session end in the meantime).
 
 use super::drive::{self, DriveError, DriveFile};
+use super::drive_library;
 use super::google_auth;
 use super::recordings;
 use super::rules::merge::{self, Conflict, MergeBase, Side};
@@ -36,7 +37,7 @@ use super::store::{self, Store};
 use crate::annotations::AnnotationSet;
 use crate::project::BatProject;
 use crate::state::store_fields::*;
-use crate::state::{AppState, DriveProblem};
+use crate::state::{AppState, DriveProblem, SignInStatus};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -174,8 +175,6 @@ struct Sync {
     state: Option<AppState>,
     generation: u64,
     signed_in: bool,
-    /// The server has not answered whether this browser is signed in.
-    status_unknown: bool,
     /// Folder ids by `osFolder` marker.
     folders: HashMap<&'static str, String>,
     checked: HashSet<String>,
@@ -793,12 +792,12 @@ async fn ask_status(state: AppState) -> bool {
         return true;
     }
     let Ok(status) = google_auth::ask_status().await else {
-        with(|s| s.status_unknown = true);
+        state.drive.sign_in_status().set(SignInStatus::NoAnswer);
         return false;
     };
-    with(|s| s.status_unknown = false);
     let Some(status) = status else {
         state.drive.available().set(false);
+        state.drive.sign_in_status().set(SignInStatus::Known);
         return true;
     };
     offer(state);
@@ -813,11 +812,15 @@ async fn ask_status(state: AppState) -> bool {
 fn offer(state: AppState) {
     with(|s| s.available = copies_enabled());
     state.drive.available().set(true);
+    state.drive.sign_in_status().set(SignInStatus::Known);
 }
 
 /// The connection or the window is back: ask what the server did not answer.
 fn ask_again() {
-    if let Some(state) = app_state().filter(|_| with(|s| s.status_unknown)) {
+    let unanswered =
+        |state: &AppState| state.drive.sign_in_status().get_untracked() == SignInStatus::NoAnswer;
+    if let Some(state) = app_state().filter(unanswered) {
+        state.drive.sign_in_status().set(SignInStatus::Asked);
         wasm_bindgen_futures::spawn_local(async move {
             ask_status(state).await;
         });
@@ -902,6 +905,8 @@ fn native_sign_in(state: AppState) {
     state.drive.sign_in_problem().set(None);
     state.drive.signing_in().set(true);
     wasm_bindgen_futures::spawn_local(async move {
+        // Android: a sign-out that waits for its turn would end the new sign-in.
+        super::native_uploads::earlier_calls().await;
         let result = google_auth::native_sign_in().await;
         state.drive.signing_in().set(false);
         match result {
@@ -913,6 +918,9 @@ fn native_sign_in(state: AppState) {
                 let problem = match end {
                     google_auth::SignInEnd::Cancelled => None,
                     google_auth::SignInEnd::Denied => Some(DriveSignInProblem::Denied),
+                    google_auth::SignInEnd::NotRegistered => {
+                        Some(DriveSignInProblem::NotRegistered)
+                    }
                     google_auth::SignInEnd::TimedOut => Some(DriveSignInProblem::TimedOut),
                     google_auth::SignInEnd::Failed => Some(DriveSignInProblem::Failed),
                 };
@@ -956,8 +964,8 @@ async fn start_session() {
     if !alive(gen) {
         return;
     }
-    google_auth::remember_account(&email);
-    google_auth::expect_account(Some(&account_id));
+    google_auth::remember_account(&email, &account_id);
+    google_auth::expect_account(&account_id);
     recordings::signed_in(&account_id);
     if !copies_enabled() {
         state.drive.email().set(Some(email));
@@ -1353,8 +1361,7 @@ async fn read_only_check(gen: u64) {
 /// Forget everything about the Drive session. Local files and the keys
 /// waiting to upload stay.
 fn clear_session() {
-    google_auth::forget_token();
-    google_auth::expect_account(None);
+    google_auth::end_session();
     with(|s| {
         s.generation += 1;
         s.signed_in = false;
@@ -1384,6 +1391,7 @@ fn clear_session() {
         state.drive.email().set(None);
         state.drive.problem().set(None);
         state.drive.signing_in().set(false);
+        drive_library::session_ended(state);
     }
     publish();
     recordings::session_ended();
@@ -1416,14 +1424,41 @@ pub fn sign_out(state: AppState) {
     state.drive.session_ended().set(false);
     state.drive.device_only().set(None);
     state.drive.move_failed().set(0);
+    // Android's uploader gets what the page has asked of it before.
+    let turn = super::native_uploads::turn();
     wasm_bindgen_futures::spawn_local(async move {
+        let _turn = turn.await;
         google_auth::logout().await;
     });
 }
 
-/// Try again after a failure: compare all files and upload what waits.
+/// Android's uploader gets no access token without the user. Ask for a new one
+/// here: without it the session ends, and the user can sign in again. With it
+/// the uploader is told to go on.
+pub(super) fn check_sign_in() {
+    let gen = generation();
+    google_auth::drop_token();
+    spawn(async move {
+        let answer = drive::account().await;
+        if answer == Err(DriveError::Unreachable) {
+            super::native_uploads::sign_in_unknown();
+        }
+        let (email, account_id) = answer?;
+        if alive(gen) {
+            if recordings::account().is_some_and(|a| a != account_id) {
+                return Err(DriveError::SignedOut);
+            }
+            google_auth::remember_account(&email, &account_id);
+        }
+        Ok(())
+    });
+}
+
+/// Try again after a failure: compare all files and upload what waits. Before
+/// that, ask for the sign-in if the server did not answer.
 pub fn retry() {
     if !with(|s| s.signed_in) {
+        ask_again();
         return;
     }
     set_problem(None);
@@ -1500,10 +1535,7 @@ fn add_window_listeners() {
     });
     let _ = window.add_event_listener_with_callback("focus", on_focus.as_ref().unchecked_ref());
     on_focus.forget();
-    let on_online = Closure::<dyn Fn()>::new(|| {
-        ask_again();
-        retry();
-    });
+    let on_online = Closure::<dyn Fn()>::new(retry);
     let _ = window.add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref());
     on_online.forget();
 }

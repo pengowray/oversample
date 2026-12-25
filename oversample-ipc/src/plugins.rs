@@ -1,5 +1,5 @@
 //! Wire types for the Android Kotlin Tauri plugins (geolocation, usb-audio,
-//! audio-service, media-store).
+//! audio-service, media-store, drive-uploads).
 //!
 //! These are deserialized on the WASM frontend via `serde_wasm_bindgen`, which
 //! is stricter than `Reflect::get`. The Kotlin side often returns *partial*
@@ -393,9 +393,229 @@ pub struct OpenRecordingForReadResult {
     pub fd: i32,
 }
 
+// ── drive-uploads plugin ────────────────────────────────────────────────
+
+/// `plugin:drive-uploads|state`: the recordings that the Android app uploads to
+/// Google Drive by itself, also while the page is closed.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct DriveUploadsState {
+    /// All that are not uploaded yet, oldest first, also those of another
+    /// account.
+    pub entries: Vec<DriveUploadEntry>,
+    /// What is uploaded now.
+    pub current: Option<DriveUploadProgress>,
+    pub hold: DriveUploadsHold,
+    /// The last try got no answer from Drive.
+    pub unreachable: bool,
+    /// Uploads that ended, until `seen`.
+    pub done: Vec<DriveUploadDone>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DriveUploadEntry {
+    pub id: String,
+    pub name: String,
+    /// The Drive account it goes to (`permissionId`). Empty: the one that is
+    /// signed in, whose id is not known yet.
+    pub account: String,
+    #[serde(default)]
+    pub stopped: Option<DriveUploadStop>,
+    /// It stopped, and the user has not been told, until `seen`.
+    #[serde(default)]
+    pub news: bool,
+}
+
+/// Why an upload stopped until `retry`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DriveUploadStop {
+    Full,
+    Refused,
+    Unreadable,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct DriveUploadProgress {
+    pub id: String,
+    /// 0 to 99.
+    pub percent: u8,
+}
+
+/// What all uploads wait for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DriveUploadsHold {
+    #[default]
+    None,
+    /// Google gives no access token without the user, or gave one for another
+    /// account.
+    NeedsSignIn,
+    /// The app has no folder for recordings, or Drive does not know it any more.
+    FolderNeeded,
+    /// The page said that Drive does not show the "Oversample" folder.
+    FolderMissing,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveUploadDone {
+    pub id: String,
+    /// The file's id in Drive.
+    pub drive_id: String,
+    #[serde(default)]
+    pub link: Option<String>,
+}
+
+/// Args for `plugin:drive-uploads|add`.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveUploadAddArgs {
+    pub id: String,
+    pub account: String,
+    pub name: String,
+    pub size: u64,
+    pub source: DriveUploadSource,
+    pub queued_ms: f64,
+    /// Drive can have the file already.
+    pub tried: bool,
+    /// The recording's length and sample rate, as the file's properties in
+    /// Drive have them.
+    pub seconds: Option<String>,
+    pub sample_rate: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum DriveUploadSource {
+    Path {
+        path: String,
+    },
+    /// A `content://` address in shared storage.
+    Shared {
+        uri: String,
+    },
+}
+
+/// `plugin:drive-uploads|add` result.
+#[derive(Clone, Debug, Deserialize)]
+pub struct DriveUploadAddResult {
+    pub result: DriveUploadAdded,
+    /// The entry's id in the app's queue. With `Queued` it can be another one
+    /// than was sent.
+    pub id: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DriveUploadAdded {
+    Added,
+    /// This id or this file is in the queue already.
+    Queued,
+    /// The upload with this id has ended.
+    Done,
+    /// It had no account, and nobody is signed in.
+    Dropped,
+}
+
+/// Args for `plugin:drive-uploads|remove`.
+#[derive(Clone, Debug, Serialize)]
+pub struct DriveUploadRemoveArgs {
+    pub id: String,
+}
+
+/// `plugin:drive-uploads|remove` result.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveUploadRemoveResult {
+    pub may_be_in_drive: bool,
+}
+
+/// Args for `plugin:drive-uploads|moved`: the recording `name` was moved from
+/// the app's own folder to `uri` in shared storage.
+#[derive(Clone, Debug, Serialize)]
+pub struct DriveUploadMovedArgs {
+    pub name: String,
+    pub uri: String,
+}
+
+/// Args for `plugin:drive-uploads|configure`. What is `None` stays as it is.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DriveUploadsConfigureArgs {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mobile_data: Option<bool>,
+    /// The account of `folder_id`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder_missing: Option<bool>,
+}
+
+/// Args for `plugin:drive-uploads|seen`.
+#[derive(Clone, Debug, Serialize)]
+pub struct DriveUploadsSeenArgs {
+    pub ids: Vec<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn drive_uploads_state_reads_the_plugin_s_answer() {
+        let json = r#"{"entries":[
+                {"id":"a","name":"a.wav","account":"1","stopped":null,"news":false},
+                {"id":"b","name":"b.wav","account":"","stopped":"unreadable","news":true}],
+            "current":{"id":"a","percent":42},"hold":"folderNeeded","unreachable":true,
+            "done":[{"id":"c","driveId":"f1","link":null}]}"#;
+        let state: DriveUploadsState = serde_json::from_str(json).unwrap();
+        assert_eq!(state.entries[0].stopped, None);
+        assert_eq!(state.entries[1].stopped, Some(DriveUploadStop::Unreadable));
+        assert_eq!(state.current.unwrap().percent, 42);
+        assert_eq!(state.hold, DriveUploadsHold::FolderNeeded);
+        assert_eq!(state.done[0].drive_id, "f1");
+        let hold = |text: &str| serde_json::from_str::<DriveUploadsHold>(text).unwrap();
+        assert_eq!(hold(r#""none""#), DriveUploadsHold::None);
+        assert_eq!(hold(r#""needsSignIn""#), DriveUploadsHold::NeedsSignIn);
+        assert_eq!(hold(r#""folderMissing""#), DriveUploadsHold::FolderMissing);
+    }
+
+    #[test]
+    fn drive_uploads_args_have_the_plugin_s_names() {
+        let add = DriveUploadAddArgs {
+            id: "a".into(),
+            account: "1".into(),
+            name: "a.wav".into(),
+            size: 5 << 30,
+            source: DriveUploadSource::Shared {
+                uri: "content://media/1".into(),
+            },
+            queued_ms: 1.0,
+            tried: true,
+            seconds: Some("1.500".into()),
+            sample_rate: None,
+        };
+        assert_eq!(
+            serde_json::to_value(add).unwrap(),
+            serde_json::json!({
+                "id": "a", "account": "1", "name": "a.wav", "size": 5_368_709_120u64,
+                "source": { "kind": "shared", "uri": "content://media/1" },
+                "queuedMs": 1.0, "tried": true, "seconds": "1.500", "sampleRate": null,
+            })
+        );
+        let folder = DriveUploadsConfigureArgs {
+            account: Some("1".into()),
+            folder_id: Some("f".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            serde_json::to_value(folder).unwrap(),
+            serde_json::json!({ "account": "1", "folderId": "f" })
+        );
+    }
 
     #[test]
     fn usb_start_stream_payload_nests_camel_case_args() {

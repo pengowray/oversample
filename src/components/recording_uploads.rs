@@ -179,19 +179,22 @@ pub fn RecordingUploadSettings() -> impl IntoView {
     }
 }
 
-/// Settings > Google Drive: the recordings that are not uploaded yet. What
-/// holds them all up is written once, over the list.
+/// The recordings that are not uploaded yet. What holds them all up is written
+/// once, over the list. `in_settings`: the Google Drive group in Settings has
+/// written the problems of all Drive copies over this list already.
 #[component]
-pub fn RecordingUploadList() -> impl IntoView {
+pub fn RecordingUploadList(#[prop(optional)] in_settings: bool) -> impl IntoView {
     let state = expect_context::<AppState>();
     let uploads = state.drive.recording_uploads();
     let count = Memo::new(move |_| uploads.with(|l| l.len()));
     let all = RwSignal::new(false);
-    // Written over this list already: the sign-in, or a problem of all Drive
-    // copies. The desktop app has no others.
+    // The desktop app has no copies but those of recordings.
+    let problems_shown = move || in_settings && !state.drive.check_only().get();
+    // Written beside this list already: the sign-in, or a problem of all Drive
+    // copies.
     let noted = move || {
         !state.drive.signed_in().get()
-            || (!state.drive.check_only().get()
+            || (problems_shown()
                 && matches!(
                     state.drive.problem().get(),
                     Some(
@@ -209,7 +212,7 @@ pub fn RecordingUploadList() -> impl IntoView {
     let retry = Memo::new(move |_| {
         uploads.with(|l| l.iter().any(|u| can_retry(&u.state)))
             && state.drive.signed_in().get()
-            && (state.drive.check_only().get() || state.drive.problem().get().is_none())
+            && (!problems_shown() || state.drive.problem().get().is_none())
     });
     view! {
         <Show when=move || { count.get() > 0 }>
@@ -338,13 +341,11 @@ pub fn RecordMenuDrive() -> impl IntoView {
     }
 }
 
-/// The Info panel's "Google Drive" row for a recording made in the app.
-pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> Option<AnyView> {
+/// The Info panel's "Google Drive" row for a recording made in the app or opened
+/// from Google Drive.
+pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> AnyView {
     let can_save = recordings::can_save(file);
     let (file_id, name) = (file.id, file.name.clone());
-    if !can_save && file.audio.metadata.format != crate::types::AudioFormat::Rec {
-        return None;
-    }
     let copy = Memo::new(move |_| recordings::copy_of(state, file_id));
     let row = move || {
         let copy = copy.get();
@@ -366,12 +367,14 @@ pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> Opti
                 >"Save"</button>
             }
             .into_any(),
-            Some(CopyState::Saved(link)) => link
+            Some(CopyState::Saved(copy)) => copy
+                .link
                 .clone()
                 .map(|link| {
                     view! {
-                        <a class="hash-calc-btn" href=link target="_blank" rel="noopener"
-                            aria-label="Open in Google Drive">"Open"</a>
+                        <a class="hash-calc-btn" href=link target="_blank" rel="noopener">
+                            "View in Drive"
+                        </a>
                     }
                 })
                 .into_any(),
@@ -390,7 +393,7 @@ pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> Opti
             {waits_for_sign_in.then(|| sign_in_note(state, POPUP_BLOCKED_SHORT))}
         })
     };
-    Some(view! { {row} }.into_any())
+    view! { {row} }.into_any()
 }
 
 /// What the heading says about the current file's upload.

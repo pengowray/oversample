@@ -17,6 +17,7 @@ pub mod combo_button;
 pub mod debug_panel;
 pub mod device_drawing;
 pub mod display_filter_button;
+pub mod drive_recordings;
 pub mod drive_settings;
 pub mod factor_row;
 pub mod file_channel_menu;

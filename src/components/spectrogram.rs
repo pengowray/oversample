@@ -2067,7 +2067,7 @@ pub fn Spectrogram() -> impl IntoView {
         use crate::canvas::tile_cache;
 
         // Don't preload while still loading a file
-        if state.library.loading().with_untracked(|v| !v.is_empty()) {
+        if state.is_opening_file() {
             return;
         }
 

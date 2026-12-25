@@ -290,7 +290,10 @@ fn NoProjectView() -> impl IntoView {
             <input
                 node_ref=import_ref
                 type="file"
-                accept=".batproj,.yaml,.yml"
+                accept=super::open_files::accept_text_files(
+                    ".batproj,.yaml,.yml",
+                    crate::tauri_bridge::is_android(),
+                )
                 style="display:none"
                 on:change=on_import_change
             />

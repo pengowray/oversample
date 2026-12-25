@@ -1,4 +1,5 @@
 mod alsa_sources;
+mod android_inputs;
 mod close_warning;
 mod cmd_annotations;
 mod cmd_audio_files;
@@ -64,6 +65,7 @@ pub fn run() {
         .plugin(tauri::plugin::Builder::<_, ()>::new("geolocation").build())
         .plugin(tauri::plugin::Builder::<_, ()>::new("audio-service").build())
         .plugin(tauri::plugin::Builder::<_, ()>::new("google-auth").build())
+        .plugin(tauri::plugin::Builder::<_, ()>::new("drive-uploads").build())
         .manage(Mutex::new(None::<MicState>))
         .manage(Mutex::new(None::<UsbStreamState>))
         .manage(Mutex::new(Vec::<f32>::new()))

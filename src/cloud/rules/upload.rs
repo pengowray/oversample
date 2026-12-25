@@ -14,7 +14,7 @@
 //!    asks how much Drive has.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// Size of a part. Drive takes multiples of 256 KiB only, except for the
 /// last part. It is also the most that one native read gives
@@ -59,6 +59,45 @@ pub enum Stopped {
 
 /// A recording whose file could not be read for this long leaves the queue.
 const UNREADABLE_MAX_MS: f64 = 7.0 * 24.0 * 3600.0 * 1000.0;
+
+/// What Drive's list of recordings shows besides the file's name and size.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sound {
+    pub seconds: f64,
+    /// Hz.
+    pub sample_rate: u32,
+}
+
+impl Sound {
+    /// From the first bytes of a WAV file of `size` bytes.
+    pub fn from_wav(head: &[u8], size: u64) -> Option<Self> {
+        let header =
+            oversample_core::audio::wav::parse_wav_header_with_file_size(head, Some(size)).ok()?;
+        (header.sample_rate > 0 && header.total_frames > 0).then(|| Sound {
+            seconds: header.total_frames as f64 / header.sample_rate as f64,
+            sample_rate: header.sample_rate,
+        })
+    }
+
+    /// The properties of the file in Drive (`appProperties`).
+    pub fn properties(&self) -> [(&'static str, String); 2] {
+        [
+            (SECONDS_PROPERTY, format!("{:.3}", self.seconds)),
+            (RATE_PROPERTY, self.sample_rate.to_string()),
+        ]
+    }
+
+    pub fn from_properties(properties: &BTreeMap<String, String>) -> Option<Self> {
+        let sound = Sound {
+            seconds: properties.get(SECONDS_PROPERTY)?.parse().ok()?,
+            sample_rate: properties.get(RATE_PROPERTY)?.parse().ok()?,
+        };
+        (sound.seconds.is_finite() && sound.seconds > 0.0 && sound.sample_rate > 0).then_some(sound)
+    }
+}
+
+const SECONDS_PROPERTY: &str = "osSeconds";
+const RATE_PROPERTY: &str = "osRate";
 
 /// A recording that is to be uploaded.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -251,6 +290,25 @@ mod tests {
     }
 
     #[test]
+    fn the_length_and_rate_go_to_drive_and_back() {
+        use oversample_core::audio::wav::{header_bytes, WavWriteFormat};
+        let format = WavWriteFormat {
+            sample_rate: 384_000,
+            channels: 2,
+            bits_per_sample: 16,
+            is_float: false,
+        };
+        let data = 384_000 * 4 * 3 / 2;
+        let head = header_bytes(&format, data, 0);
+        let sound = Sound::from_wav(&head, head.len() as u64 + data).unwrap();
+        assert_eq!((sound.seconds, sound.sample_rate), (1.5, 384_000));
+        let properties = sound.properties().map(|(k, v)| (k.to_string(), v)).into();
+        assert_eq!(Sound::from_properties(&properties), Some(sound));
+        assert_eq!(Sound::from_properties(&BTreeMap::new()), None);
+        assert_eq!(Sound::from_wav(b"not a WAV file", 14), None);
+    }
+
+    #[test]
     fn parts_are_multiples_of_256_kib_and_cover_the_file() {
         assert_eq!(PART_BYTES % (256 * 1024), 0);
         let size = 2 * PART_BYTES + 5;
@@ -367,5 +425,84 @@ mod tests {
         let text = serde_json::to_string(&e).unwrap();
         assert_eq!(serde_json::from_str::<Entry>(&text).unwrap(), e);
         assert!(!text.contains("session"));
+    }
+
+    /// Android uploads with rules of its own, in Kotlin (`UploadRules.kt`). Its
+    /// tests read the same cases.
+    #[test]
+    fn the_rules_give_what_the_shared_cases_say() {
+        use serde_json::Value;
+        let all: Value = serde_json::from_str(include_str!("upload_cases.json")).unwrap();
+        let cases = |name: &str| {
+            let list = all[name].as_array().unwrap();
+            assert!(!list.is_empty());
+            list
+        };
+        let number = |v: &Value| v.as_u64().unwrap();
+        let ms = |v: &Value| v.as_f64().unwrap();
+
+        for c in cases("nextPart") {
+            let want = (number(&c["start"]), number(&c["length"]));
+            let got = next_part(number(&c["have"]), number(&c["size"]));
+            assert_eq!(got, want, "{c}");
+        }
+        for c in cases("contentRange") {
+            let (start, length) = (number(&c["start"]), number(&c["length"]));
+            assert_eq!(content_range(start, length, number(&c["size"])), c["text"]);
+        }
+        for c in cases("statusRange") {
+            assert_eq!(status_range(number(&c["size"])), c["text"]);
+        }
+        for c in cases("bytesHeld") {
+            assert_eq!(bytes_held(c["range"].as_str()), c["bytes"].as_u64(), "{c}");
+        }
+        for c in cases("partReply") {
+            let status = number(&c["status"]) as u16;
+            let got = part_reply(status, c["range"].as_str(), c["body"].as_str().unwrap());
+            let want = match c["reply"].as_str().unwrap() {
+                "have" => PartReply::Have(number(&c["bytes"])),
+                "done" => PartReply::Done,
+                "sessionGone" => PartReply::SessionGone,
+                "tryLater" => PartReply::TryLater,
+                "tokenRefused" => PartReply::TokenRefused,
+                "full" => PartReply::Full,
+                "refused" => PartReply::Refused(status),
+                other => panic!("{other}"),
+            };
+            assert_eq!(got, want, "{c}");
+        }
+        for c in cases("percent") {
+            let got = percent(number(&c["have"]), number(&c["size"]));
+            assert_eq!(u64::from(got), number(&c["percent"]), "{c}");
+        }
+        for c in cases("sessionUsable") {
+            let mut e = entry("a", "1", 0.0);
+            e.session = Some(Session {
+                url: "https://example.org/s".into(),
+                started_ms: ms(&c["startedMs"]),
+            });
+            let usable = e.usable_session(ms(&c["nowMs"])).is_some();
+            assert_eq!(usable, c["usable"], "{c}");
+        }
+        for c in cases("givenUp") {
+            let mut e = entry("a", "1", 0.0);
+            e.unreadable_ms = c["unreadableMs"].as_f64();
+            assert_eq!(e.is_gone(ms(&c["nowMs"])), c["givenUp"], "{c}");
+        }
+        for c in cases("nextEntry") {
+            let entries: Vec<Entry> = c["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    let text = |name: &str| e[name].as_str().unwrap();
+                    let mut new = entry(text("id"), text("account"), ms(&e["queuedMs"]));
+                    new.stopped = (e["stopped"] == true).then_some(Stopped::Refused);
+                    new
+                })
+                .collect();
+            let next = next_entry(&entries, c["account"].as_str().unwrap());
+            assert_eq!(next.map(|e| e.id.as_str()), c["next"].as_str(), "{c}");
+        }
     }
 }

@@ -36,8 +36,12 @@ type UploadSession = {
 };
 
 /** What the mock does with the next PUT of an upload: takes it and loses the
- * answer, loses the request, or answers with a status. */
-export type PutFault = "lose answer" | "lose request" | { status: number; body?: string };
+ * answer, loses the request, never answers it, or answers with a status. */
+export type PutFault = "lose answer" | "lose request" | "silent" | { status: number; body?: string };
+
+/** What the mock does with a request for a part of a recording: loses it, never
+ * answers it, sends half of the part, or answers with a status. */
+export type ReadFault = "lose" | "silent" | "half" | { status: number; body?: string };
 
 type Upload = { at: number; method: string; name: string; appProperties: Record<string, string>; content: string };
 
@@ -71,12 +75,42 @@ export class MockDrive {
   offline = false;
   /** Looking for folders fails with 503. */
   failFolderSearch = false;
+  /** Milliseconds that looking for a folder takes. */
+  folderSearchDelay = 0;
+  /** Milliseconds until a new folder is found, as in the real Drive. */
+  folderFoundAfter = 0;
+  /** When the app made each folder, by its id. */
+  foldersMade = new Map<string, number>();
   /** So many requests for the sign-in state get 503. */
   statusFaults = 0;
   /** The account that is signed in. */
   accountId = ACCOUNT_ID;
   /** The access token that Google gives out and takes. */
   token = "test-token";
+  /** So many times the page asked for an access token, and how long that takes. */
+  tokensAsked = 0;
+  tokenDelay = 0;
+  /** So many of these requests, and of those for a list of files, are never answered. */
+  silentTokens = 0;
+  silentLists = 0;
+  /** Drive says whose account it is once this settles. */
+  accountKnown: Promise<void> | null = null;
+  /** The most files in one page of a list. */
+  pageSize = Infinity;
+  /** The lists of files that were asked for: the query. */
+  lists: string[] = [];
+  /** Every request for a part of a recording that had the right token: the file, the
+   * `Range` and the token. */
+  reads: { id: string; range: string; token: string }[] = [];
+  /** Taken from the front, one for each of those requests. */
+  readFaults: ReadFault[] = [];
+  /** Milliseconds that each of them takes. */
+  readDelay = 0;
+  /** They are answered once this settles. */
+  readsHeld: Promise<void> | null = null;
+  /** The answer to the last part of an upload has only the fields that the app asked for
+   * before it had the list of recordings. */
+  oldUploadAnswers = false;
   private n = 0;
 
   /** The recordings in Drive. */
@@ -148,6 +182,34 @@ function parseMultipart(body: string, contentType: string): { meta: Record<strin
   return { meta: JSON.parse(partBody(parts[0])), content: partBody(parts[1]) };
 }
 
+/** The part of a recording that `Range` asks for. */
+async function sendPart(route: Route, drive: MockDrive, file: DriveFile) {
+  const headers = route.request().headers();
+  const range = headers["range"] ?? "";
+  drive.reads.push({ id: file.id, range, token: headers["authorization"].replace("Bearer ", "") });
+  const fault = drive.readFaults.shift();
+  if (drive.readDelay) await new Promise((r) => setTimeout(r, drive.readDelay));
+  await drive.readsHeld;
+  if (fault === "silent") return;
+  if (fault === "lose") return route.abort("connectionreset");
+  if (typeof fault === "object") {
+    return route.fulfill({ status: fault.status, headers: CORS, body: fault.body ?? "" });
+  }
+  const data = file.data!;
+  const part = /^bytes=(\d+)-(\d+)$/.exec(range);
+  if (!part) return route.fulfill({ status: 200, contentType: "audio/wav", headers: CORS, body: data });
+  const [start, end] = part.slice(1).map(Number);
+  if (start >= data.length) return route.fulfill({ status: 416, headers: CORS, body: "" });
+  const bytes = data.subarray(start, fault === "half" ? start + Math.floor((end - start) / 2) : end + 1);
+  const contentRange = `bytes ${start}-${start + bytes.length - 1}/${data.length}`;
+  return route.fulfill({
+    status: 206,
+    contentType: "audio/wav",
+    headers: { ...CORS, "content-range": contentRange },
+    body: bytes,
+  });
+}
+
 /** A PUT of a resumable upload: a part, or the question how much Drive has. */
 async function putPart(route: Route, drive: MockDrive, id: string) {
   const req = route.request();
@@ -155,6 +217,7 @@ async function putPart(route: Route, drive: MockDrive, id: string) {
   drive.puts.push(range);
   if (drive.putDelay) await new Promise((r) => setTimeout(r, drive.putDelay));
   const fault = drive.putFaults.shift();
+  if (fault === "silent") return;
   if (fault === "lose request") return route.abort("connectionreset");
   if (typeof fault === "object") {
     return route.fulfill({ status: fault.status, headers: CORS, body: fault.body ?? "" });
@@ -184,7 +247,10 @@ async function putPart(route: Route, drive: MockDrive, id: string) {
     }
   }
   if (fault === "lose answer") return route.abort("connectionreset");
-  if (session.file) return json(route, 200, drive.meta(session.file));
+  if (session.file) {
+    const { id, size, webViewLink, trashed, ...rest } = drive.meta(session.file);
+    return json(route, 200, { id, size, webViewLink, trashed, ...(drive.oldUploadAnswers ? {} : rest) });
+  }
   const held: Record<string, string> = session.data.length ? { range: `bytes=0-${session.data.length - 1}` } : {};
   return route.fulfill({ status: 308, headers: { ...CORS, ...held }, body: "" });
 }
@@ -197,14 +263,17 @@ export async function mockServer(page: Page, drive: MockDrive) {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path.endsWith("/google/status")) {
-      if (!drive.configured) return route.fulfill({ status: 404, body: "" });
       if (drive.statusFaults > 0) {
         drive.statusFaults--;
         return route.fulfill({ status: 503, body: "" });
       }
+      if (!drive.configured) return route.fulfill({ status: 404, body: "" });
       return json(route, 200, { configured: true, signed_in: drive.signedIn });
     }
     if (path.endsWith("/google/token")) {
+      drive.tokensAsked++;
+      if (drive.silentTokens-- > 0) return;
+      if (drive.tokenDelay) await new Promise((r) => setTimeout(r, drive.tokenDelay));
       if (!drive.signedIn) return route.fulfill({ status: 401, body: "" });
       return json(route, 200, { access_token: drive.token, expires_in: 3600 });
     }
@@ -229,6 +298,7 @@ export async function mockServer(page: Page, drive: MockDrive) {
     const path = url.pathname;
 
     if (path === "/drive/v3/about") {
+      await drive.accountKnown;
       return json(route, 200, { user: { emailAddress: EMAIL, displayName: "Bat Person", permissionId: drive.accountId } });
     }
 
@@ -285,27 +355,37 @@ export async function mockServer(page: Page, drive: MockDrive) {
 
     if (!id && method === "GET") {
       const q = url.searchParams.get("q") ?? "";
+      drive.lists.push(q);
+      if (drive.silentLists-- > 0) return;
       const props = queryProps(q);
       if (props.osKey && drive.onKeyQuery) drive.onKeyQuery(props.osKind, props.osKey);
       const wantFolder = q.includes("mimeType='application/vnd.google-apps.folder'");
       if (wantFolder && drive.failFolderSearch) return json(route, 503, { error: "unavailable" });
+      if (wantFolder && drive.folderSearchDelay) await new Promise((r) => setTimeout(r, drive.folderSearchDelay));
+      const tooNew = (f: DriveFile) => Date.now() - (drive.foldersMade.get(f.id) ?? 0) < drive.folderFoundAfter;
       const files = [...drive.files.values()].filter(
         (f) =>
           !drive.inTrash(f) &&
+          !tooNew(f) &&
           (!wantFolder || f.mimeType === "application/vnd.google-apps.folder") &&
           Object.entries(props).every(([k, v]) => f.appProperties[k] === v),
       );
-      return json(route, 200, { files: files.map((f) => drive.meta(f)) });
+      const from = Number(url.searchParams.get("pageToken") ?? 0);
+      const page = files.slice(from, from + drive.pageSize);
+      const more = from + page.length < files.length && { nextPageToken: String(from + page.length) };
+      return json(route, 200, { files: page.map((f) => drive.meta(f)), ...more });
     }
     if (!id && method === "POST") {
       const meta = JSON.parse(req.postData() ?? "{}");
       const folder = drive.add({ name: meta.name, mimeType: meta.mimeType, parents: meta.parents ?? [], appProperties: meta.appProperties ?? {} });
+      drive.foldersMade.set(folder.id, Date.now());
       return json(route, 200, drive.meta(folder));
     }
     if (id && method === "GET") {
       const file = drive.files.get(id);
       if (!file) return json(route, 404, { error: "not found" });
       if (url.searchParams.get("alt") === "media") {
+        if (file.data) return sendPart(route, drive, file);
         return route.fulfill({ status: 200, contentType: "text/yaml", headers: CORS, body: file.content });
       }
       return json(route, 200, drive.meta(file));
@@ -393,7 +473,8 @@ export async function desktopApp(page: Page, stub: Partial<Stub>) {
 
 /**
  * Adds the Google commands to the app of `stubApp` (native_app.ts), signed in or
- * not, and the size of the saved recording. Call it after `stubApp`.
+ * not, and the size of the saved recording. Call it after `stubApp`. The app's
+ * uploader (`NativeUploads`), if there is one, is told what `google-auth` tells it.
  */
 export async function addGoogleCommands(page: Page, signedIn: boolean) {
   await page.addInitScript((signedIn) => {
@@ -406,7 +487,9 @@ export async function addGoogleCommands(page: Page, signedIn: boolean) {
     };
     const status = () => ({ available: true, signedIn: w.__signedIn, persistent: true });
     const other = w.__TAURI_INTERNALS__.invoke;
-    w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any) => {
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+      const told = /^plugin:google-auth\|(signIn|setAccount|signOut)$/.exec(cmd);
+      if (told && !w.__signInFails) await w.__driveUploads?.(told[1], args);
       switch (cmd) {
         case "google_status":
         case "plugin:google-auth|status":

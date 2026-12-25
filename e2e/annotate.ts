@@ -7,8 +7,15 @@ const snap = (page: Page): Promise<Snap> =>
 
 /** Annotates a region of the current file, from `t0` to `t1` of its shown part (0 to 1). */
 export async function annotate(page: Page, t0: number, t1: number) {
-  await closeSettings(page);
   const before = (await snap(page)).regions.length;
+  await startAnnotation(page, t0, t1);
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => (await snap(page)).regions.length).toBe(before + 1);
+}
+
+/** The same, up to the field for its label, which has the focus. */
+export async function startAnnotation(page: Page, t0: number, t1: number) {
+  await closeSettings(page);
   await page.locator(".tool-combo-btn").click();
   await page.locator(".layer-panel button", { hasText: "Selection" }).click();
   const canvas = page.locator(".main-view .chart-stage > canvas");
@@ -25,6 +32,4 @@ export async function annotate(page: Page, t0: number, t1: number) {
   await page.locator('.canvas-overflow-btn[title="Selection options"]').click();
   await page.locator(".canvas-overflow-item", { hasText: "Annotate Region" }).click();
   await expect(page.locator(".annotation-inline-label-editor")).toBeVisible();
-  await page.keyboard.press("Enter");
-  await expect.poll(async () => (await snap(page)).regions.length).toBe(before + 1);
 }

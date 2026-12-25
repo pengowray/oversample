@@ -1,4 +1,4 @@
-use crate::annotations::{AnnotationId, AnnotationKind};
+use crate::annotations::{AnnotationId, AnnotationKind, Region};
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::components::file_sidebar::settings_panel::{delete_annotation, update_annotation_label};
 use crate::components::overflow_menu::chart_canvas_box;
@@ -7,36 +7,46 @@ use crate::state::AppState;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
 
+/// Region `id` of file `file_id`, and whether the app gave it its label. Reactive.
+fn region_of(state: AppState, file_id: u64, id: &AnnotationId) -> Option<(Region, bool)> {
+    state.annotations.store().with(|store| {
+        let annotations = &store.get(file_id)?.annotations;
+        let ann = annotations.iter().find(|a| a.id == *id)?;
+        match &ann.kind {
+            AnnotationKind::Region(r) => Some((r.clone(), ann.label_default.unwrap_or(false))),
+            _ => None,
+        }
+    })
+}
+
 /// Floating label editor anchored to the selected annotation's top-left corner on the spectrogram.
 /// Shown when `state.annotations.editing()` is true and exactly one annotation is selected.
 #[component]
 pub fn AnnotationLabelEditor() -> impl IntoView {
     let state = expect_context::<AppState>();
 
-    // Position + initial label, reactive.
-    let editor_state = Signal::derive(move || {
+    // The annotation. A new input is made only when this changes: the text typed so far
+    // is in the input, and much else can change while the user types, such as the file
+    // list.
+    let edited = Memo::new(move |_| {
         if !state.annotations.editing().get() {
             return None;
         }
         let ids = state.annotations.selected_ids().get();
-        if ids.len() != 1 {
+        let [id] = ids.as_slice() else {
             return None;
-        }
-        let id = ids[0].clone();
-        let idx = state.library.current_index().get()?;
-        let file_id = state.current_file_id_tracked()?;
-        let store = state.annotations.store().get();
-        let set = store.get(file_id)?;
-        let ann = set.annotations.iter().find(|a| a.id == id)?;
-        let region = match &ann.kind {
-            AnnotationKind::Region(r) => r,
-            _ => return None,
         };
+        let file_id = state.current_file_id_tracked()?;
+        region_of(state, file_id, id).map(|_| (file_id, id.clone()))
+    });
 
-        let files = state.library.files().get();
-        let file = files.get(idx)?;
-        let time_res = file.spectrogram.time_resolution;
-        let file_max_freq = file.spectrogram.max_freq;
+    // Its top left corner, in pixels.
+    let corner = move |file_id: u64, id: &AnnotationId| {
+        let (region, _) = region_of(state, file_id, id)?;
+        let (time_res, file_max_freq) = state.library.files().with(|files| {
+            let file = files.iter().find(|f| f.id == file_id)?;
+            Some((file.spectrogram.time_resolution, file.spectrogram.max_freq))
+        })?;
 
         let scroll = state.view.scroll_offset().get();
         let zoom = state.view.zoom_level().get();
@@ -57,22 +67,19 @@ pub fn AnnotationLabelEditor() -> impl IntoView {
 
         let (x0, y0) = crate::view_3d::floor(state, canvas_w, canvas_h)
             .map_or((x0, y0), |f| f.project(x0, y0));
-
-        let is_default = ann.label_default.unwrap_or(false);
-        let initial = if is_default {
-            String::new()
-        } else {
-            region.label.clone().unwrap_or_default()
-        };
-
-        Some((id, x0 + chart.left, y0 + chart.top, initial))
-    });
+        Some((x0 + chart.left, y0 + chart.top))
+    };
 
     view! {
         {move || {
-            let (id, x, y, initial) = match editor_state.get() {
-                Some(t) => t,
-                None => return None,
+            let (file_id, id) = edited.get()?;
+            let (region, is_default) = untrack(|| region_of(state, file_id, &id))?;
+            let initial = region.label.filter(|_| !is_default).unwrap_or_default();
+            let id_corner = id.clone();
+            let style = move || {
+                corner(file_id, &id_corner).map(|(x, y)| {
+                    format!("position: absolute; left: {:.0}px; top: {:.0}px;", x + 2.0, y + 1.0)
+                })
             };
             let id_enter = id.clone();
             let id_blur = id.clone();
@@ -98,7 +105,7 @@ pub fn AnnotationLabelEditor() -> impl IntoView {
                     placeholder="Label..."
                     node_ref=input_ref
                     prop:value=initial
-                    style=format!("position: absolute; left: {:.0}px; top: {:.0}px;", x + 2.0, y + 1.0)
+                    style=style
                     on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()
                     on:mousedown=|ev: web_sys::MouseEvent| ev.stop_propagation()
                     on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()

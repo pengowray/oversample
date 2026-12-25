@@ -21,6 +21,13 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+// A test build that Android installs beside the app from the Play Store, as
+// "Oversample test" with files and a sign-in of its own:
+//   ORG_GRADLE_PROJECT_testInstall=1 cargo tauri android build --debug --apk --target aarch64
+// Google sign-in works in it only when the Google Cloud project has an Android
+// client for com.oversample.app.test and the key that signs the build.
+val testInstall = providers.gradleProperty("testInstall").isPresent
+
 android {
     compileSdk = 36
     namespace = "com.oversample.app"
@@ -39,6 +46,11 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        if (testInstall) applicationIdSuffix = ".test"
+    }
+    if (testInstall) {
+        // In place of the names in src/main/res.
+        for (type in listOf("debug", "release")) sourceSets.getByName(type).res.srcDir("src/testInstall/res")
     }
     buildTypes {
         getByName("debug") {
@@ -140,6 +152,10 @@ dependencies {
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.lifecycle:lifecycle-process:2.11.0")
     implementation("com.google.android.gms:play-services-auth:22.0.0")
+    // Uploads to Google Drive in the background. OkHttp 5.5 needs compileSdk 37.
+    // drive-upload-tests/build.gradle.kts has the same version of it.
+    implementation("androidx.work:work-runtime:2.12.0")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("org.rustls:rustls-platform-verifier")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

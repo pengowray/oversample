@@ -119,6 +119,7 @@ pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> usize
     // A local file's GUANO can name the species.
     new_file.species_range = crate::species_check::file_finding(&new_file);
     let file_index;
+    let is_shown;
     {
         let mut idx = 0;
         state.library.files().update(|files| {
@@ -131,14 +132,15 @@ pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> usize
         // Set current_index OUTSIDE the files().update() closure — they are
         // siblings in the `library` store; an inner set can't acquire the write
         // guard (files() holds it) and silently no-ops in reactive_stores.
-        state.library.current_index().set(Some(idx));
+        is_shown = state.show_loaded(load_id, idx);
         file_index = idx;
     }
     crate::canvas::display_dc::seed_mono(id, display_dc);
 
     crate::level_pass::start(state, file_index);
 
-    if let Some(check) = silence_check {
+    // The gain is the shown file's.
+    if let Some(check) = silence_check.filter(|_| is_shown) {
         match check {
             SilenceCheck::Silent => {
                 state.gain.auto().set(false);
@@ -919,7 +921,7 @@ pub(crate) async fn build_streaming_overview(
 
         // Defer while playing, loading new files, or if this isn't the current file
         let is_busy = state.playback.is_playing().get_untracked()
-            || state.library.loading().with_untracked(|v| !v.is_empty())
+            || state.is_opening_file()
             || state.library.current_index().get_untracked() != Some(file_index);
         if is_busy {
             // Sleep 500ms and retry
@@ -1413,8 +1415,7 @@ async fn background_m4a_decode(
             return;
         };
 
-        let is_busy = state.playback.is_playing().get_untracked()
-            || state.library.loading().with_untracked(|v| !v.is_empty());
+        let is_busy = state.playback.is_playing().get_untracked() || state.is_opening_file();
         if is_busy {
             sleep_ms(500).await;
             continue;

@@ -2,7 +2,7 @@
 
 Oversample is a bat call analysis tool. Open a recording (WAV, FLAC, OGG or MP3) to see its spectrogram and waveform, and listen to ultrasonic calls slowed down or shifted into the range of human hearing. It can also record from a microphone, including USB ultrasonic microphones.
 
-All decoding and analysis happens on your own device, and recordings are not uploaded. The one exception is optional: if you sign in to Google Drive, Oversample saves copies of your annotations and projects to your own Drive. It also saves the recordings you make in the app there, if you turn that on.
+All decoding and analysis happens on your own device, and recordings are not uploaded. The one exception is optional: if you sign in to Google Drive, Oversample saves copies of your annotations and projects to your own Drive. It also saves the recordings you make in the app there, if you turn that on; the Android app does this in the background too, after you leave it. You can open those recordings in Oversample on your other devices.
 
 ## Use it
 

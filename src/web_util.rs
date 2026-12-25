@@ -7,6 +7,9 @@
 //! single seam if we ever want to switch to e.g. `requestAnimationFrame`
 //! or `queueMicrotask`.
 
+use std::future::{poll_fn, Future};
+use std::pin::pin;
+use std::task::Poll;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
@@ -22,6 +25,18 @@ pub async fn sleep_ms(ms: i32) {
         let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms);
     });
     let _ = JsFuture::from(promise).await;
+}
+
+/// What `work` gives, or `None` when it takes longer than `ms` milliseconds.
+/// `work` is dropped then.
+pub async fn within<T>(ms: i32, work: impl Future<Output = T>) -> Option<T> {
+    let mut work = pin!(work);
+    let mut limit = pin!(sleep_ms(ms));
+    poll_fn(|cx| match work.as_mut().poll(cx) {
+        Poll::Ready(result) => Poll::Ready(Some(result)),
+        Poll::Pending => limit.as_mut().poll(cx).map(|()| None),
+    })
+    .await
 }
 
 /// Yield to the browser so it can paint / run other tasks. Same as

@@ -899,7 +899,7 @@ async fn admin_send(
         }
         let reply = http::send(req).await.map_err(|_| AdminError::Unreachable)?;
         if reply.status == 401 && attempt == 0 {
-            google_auth::forget_token();
+            google_auth::forget_token(&token);
             continue;
         }
         return Ok((reply.status, reply.body));
