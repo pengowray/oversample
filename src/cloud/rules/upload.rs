@@ -426,4 +426,83 @@ mod tests {
         assert_eq!(serde_json::from_str::<Entry>(&text).unwrap(), e);
         assert!(!text.contains("session"));
     }
+
+    /// Android uploads with rules of its own, in Kotlin (`UploadRules.kt`). Its
+    /// tests read the same cases.
+    #[test]
+    fn the_rules_give_what_the_shared_cases_say() {
+        use serde_json::Value;
+        let all: Value = serde_json::from_str(include_str!("upload_cases.json")).unwrap();
+        let cases = |name: &str| {
+            let list = all[name].as_array().unwrap();
+            assert!(!list.is_empty());
+            list
+        };
+        let number = |v: &Value| v.as_u64().unwrap();
+        let ms = |v: &Value| v.as_f64().unwrap();
+
+        for c in cases("nextPart") {
+            let want = (number(&c["start"]), number(&c["length"]));
+            let got = next_part(number(&c["have"]), number(&c["size"]));
+            assert_eq!(got, want, "{c}");
+        }
+        for c in cases("contentRange") {
+            let (start, length) = (number(&c["start"]), number(&c["length"]));
+            assert_eq!(content_range(start, length, number(&c["size"])), c["text"]);
+        }
+        for c in cases("statusRange") {
+            assert_eq!(status_range(number(&c["size"])), c["text"]);
+        }
+        for c in cases("bytesHeld") {
+            assert_eq!(bytes_held(c["range"].as_str()), c["bytes"].as_u64(), "{c}");
+        }
+        for c in cases("partReply") {
+            let status = number(&c["status"]) as u16;
+            let got = part_reply(status, c["range"].as_str(), c["body"].as_str().unwrap());
+            let want = match c["reply"].as_str().unwrap() {
+                "have" => PartReply::Have(number(&c["bytes"])),
+                "done" => PartReply::Done,
+                "sessionGone" => PartReply::SessionGone,
+                "tryLater" => PartReply::TryLater,
+                "tokenRefused" => PartReply::TokenRefused,
+                "full" => PartReply::Full,
+                "refused" => PartReply::Refused(status),
+                other => panic!("{other}"),
+            };
+            assert_eq!(got, want, "{c}");
+        }
+        for c in cases("percent") {
+            let got = percent(number(&c["have"]), number(&c["size"]));
+            assert_eq!(u64::from(got), number(&c["percent"]), "{c}");
+        }
+        for c in cases("sessionUsable") {
+            let mut e = entry("a", "1", 0.0);
+            e.session = Some(Session {
+                url: "https://example.org/s".into(),
+                started_ms: ms(&c["startedMs"]),
+            });
+            let usable = e.usable_session(ms(&c["nowMs"])).is_some();
+            assert_eq!(usable, c["usable"], "{c}");
+        }
+        for c in cases("givenUp") {
+            let mut e = entry("a", "1", 0.0);
+            e.unreadable_ms = c["unreadableMs"].as_f64();
+            assert_eq!(e.is_gone(ms(&c["nowMs"])), c["givenUp"], "{c}");
+        }
+        for c in cases("nextEntry") {
+            let entries: Vec<Entry> = c["entries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|e| {
+                    let text = |name: &str| e[name].as_str().unwrap();
+                    let mut new = entry(text("id"), text("account"), ms(&e["queuedMs"]));
+                    new.stopped = (e["stopped"] == true).then_some(Stopped::Refused);
+                    new
+                })
+                .collect();
+            let next = next_entry(&entries, c["account"].as_str().unwrap());
+            assert_eq!(next.map(|e| e.id.as_str()), c["next"].as_str(), "{c}");
+        }
+    }
 }

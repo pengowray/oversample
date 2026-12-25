@@ -905,6 +905,8 @@ fn native_sign_in(state: AppState) {
     state.drive.sign_in_problem().set(None);
     state.drive.signing_in().set(true);
     wasm_bindgen_futures::spawn_local(async move {
+        // Android: a sign-out that waits for its turn would end the new sign-in.
+        super::native_uploads::earlier_calls().await;
         let result = google_auth::native_sign_in().await;
         state.drive.signing_in().set(false);
         match result {
@@ -959,7 +961,7 @@ async fn start_session() {
     if !alive(gen) {
         return;
     }
-    google_auth::remember_account(&email);
+    google_auth::remember_account(&email, &account_id);
     google_auth::expect_account(&account_id);
     recordings::signed_in(&account_id);
     if !copies_enabled() {
@@ -1419,8 +1421,33 @@ pub fn sign_out(state: AppState) {
     state.drive.session_ended().set(false);
     state.drive.device_only().set(None);
     state.drive.move_failed().set(0);
+    // Android's uploader gets what the page has asked of it before.
+    let turn = super::native_uploads::turn();
     wasm_bindgen_futures::spawn_local(async move {
+        let _turn = turn.await;
         google_auth::logout().await;
+    });
+}
+
+/// Android's uploader gets no access token without the user. Ask for a new one
+/// here: without it the session ends, and the user can sign in again. With it
+/// the uploader is told to go on.
+pub(super) fn check_sign_in() {
+    let gen = generation();
+    google_auth::drop_token();
+    spawn(async move {
+        let answer = drive::account().await;
+        if answer == Err(DriveError::Unreachable) {
+            super::native_uploads::sign_in_unknown();
+        }
+        let (email, account_id) = answer?;
+        if alive(gen) {
+            if recordings::account().is_some_and(|a| a != account_id) {
+                return Err(DriveError::SignedOut);
+            }
+            google_auth::remember_account(&email, &account_id);
+        }
+        Ok(())
     });
 }
 

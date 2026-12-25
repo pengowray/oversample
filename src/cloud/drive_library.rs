@@ -111,6 +111,27 @@ pub(super) fn uploaded(state: AppState, file: DriveFile) {
     });
 }
 
+/// [`uploaded`] for file `id`, when only its id is known: Android's uploader does
+/// not report the other details.
+pub(super) fn uploaded_with_id(state: AppState, id: String) {
+    let listing = state.drive.listing().get_untracked() == DriveListing::Loading;
+    if !listing && state.drive.recordings().with_untracked(Option::is_none) {
+        return;
+    }
+    let gen = sync::generation();
+    spawn_local(async move {
+        let result = drive::recording(&id).await;
+        if !sync::alive(gen) {
+            return;
+        }
+        match result {
+            Ok(file) if !file.trashed => uploaded(state, file),
+            Ok(_) => {}
+            Err(e) => log::warn!("The details of a new recording in Google Drive: {e:?}"),
+        }
+    });
+}
+
 /// The session ended.
 pub(super) fn session_ended(state: AppState) {
     let downloads = DOWNLOADS.with(|d| d.take());

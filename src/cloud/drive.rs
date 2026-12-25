@@ -538,6 +538,16 @@ pub async fn recordings() -> Result<Vec<DriveFile>, DriveError> {
     query_fields(&q, RECORDING_FIELDS).await
 }
 
+/// The details of the recording that is file `id`.
+pub async fn recording(id: &str) -> Result<DriveFile, DriveError> {
+    let url = format!(
+        "{API}/files/{}?fields={}",
+        http::encode(id),
+        http::encode(RECORDING_FIELDS)
+    );
+    parse(&call("GET", &url, None, None).await?)
+}
+
 /// `len` bytes from `start` of file `id`, which has `size` bytes. `signal`
 /// stops the request.
 pub async fn read_range(

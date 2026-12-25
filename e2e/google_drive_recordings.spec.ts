@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
 import { ACCOUNT_ID, MockDrive, addGoogleCommands, mockServer } from "./drive_mock";
 import { annotate } from "./annotate";
-import { stubApp } from "./native_app";
+import { NativeUploads, stubApp } from "./native_app";
 import { closeSettings, openSettings } from "./settings";
 
 /**
@@ -98,9 +98,7 @@ async function openInfo(page: Page) {
 
 /** Drive has one recording, `name`, in Oversample/recordings, and all of it. */
 function hasRecording(drive: MockDrive, name: string) {
-  const files = drive.recordings();
-  expect(files.map((f) => f.name)).toEqual([name]);
-  const [file] = files;
+  const file = onlyRecording(drive, name);
   const wav = file.data!;
   expect(file.mimeType).toBe("audio/wav");
   expect(wav.toString("latin1", 0, 4)).toBe("RIFF");
@@ -113,9 +111,16 @@ function hasRecording(drive: MockDrive, name: string) {
   const seconds = wav.readUInt32LE(wav.indexOf("data") + 4) / bytesPerSecond;
   expect(file.appProperties.osRate).toBe(String(rate));
   expect(Number(file.appProperties.osSeconds)).toBeCloseTo(seconds, 2);
-  const folder = drive.files.get(file.parents[0])!;
+}
+
+/** Drive has one recording, `name`, in Oversample/recordings. Gives its file. */
+function onlyRecording(drive: MockDrive, name: string) {
+  const files = drive.recordings();
+  expect(files.map((f) => f.name)).toEqual([name]);
+  const folder = drive.files.get(files[0].parents[0])!;
   expect([folder.name, folder.appProperties.osFolder]).toEqual(["recordings", "recordings"]);
   expect(drive.files.get(folder.parents[0])!.name).toBe("Oversample");
+  return files[0];
 }
 
 const uploaded = (drive: MockDrive) => expect.poll(() => drive.recordings().length, { timeout: 45_000 });
@@ -618,34 +623,598 @@ test.describe("Recordings to Google Drive (Android app)", () => {
       "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
   });
 
-  test("a recording in shared storage goes to Drive", async ({ page }) => {
-    const drive = new MockDrive();
-    await chosenBefore(page);
+  /** The app with its own uploader, signed in. It saves recordings to shared
+   * storage, and `chosen`: new ones go to Drive. */
+  async function app(page: Page, drive: MockDrive, native: NativeUploads, chosen = true) {
+    if (chosen) await chosenBefore(page);
     await stubApp(page);
     await addGoogleCommands(page, true);
+    await native.connect(page);
     await page.addInitScript(() => {
       (window as any).__toFile = true;
       (window as any).__exactWav = true;
       (window as any).__savedPath = "shared://recording";
     });
     await mockServer(page, drive);
-    await page.setViewportSize({ width: 915, height: 412 });
     await openApp(page);
+  }
+
+  /** A stored queue, as an app from before had it. */
+  async function storedBefore(page: Page, entries: object[]) {
+    await page.addInitScript(
+      ({ key, text }) => {
+        if (sessionStorage.getItem("test_queued")) return;
+        sessionStorage.setItem("test_queued", "1");
+        localStorage.setItem(key, text);
+      },
+      { key: QUEUE, text: JSON.stringify(entries) },
+    );
+  }
+
+  /** An entry of the native queue, from an earlier run of the app. */
+  const earlier = (name: string, change: Partial<NativeUploads["entries"][number]> = {}) => ({
+    id: `id-of-${name}`, account: ACCOUNT_ID, name, size: 96_044,
+    source: { kind: "shared" as const, uri: `content://media/${name}` },
+    queuedMs: 1, tried: false, seconds: null, sampleRate: null, stopped: null, news: false, ...change,
+  });
+
+  const setHidden = (page: Page, hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, "hidden", { value: hidden, configurable: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+
+  /** The native side has been given the Drive folder. */
+  const hasFolder = (native: NativeUploads) => expect.poll(() => native.folder?.account, { timeout: 15_000 }).toBe(ACCOUNT_ID);
+
+  test("the app itself uploads a recording in shared storage, and the page shows how far it is", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await page.setViewportSize({ width: 915, height: 412 });
+    await app(page, drive, native);
+    await hasFolder(native);
+    const name = await records(page);
+    await expect.poll(() => native.entries.length).toBe(1);
+    const bytes: number = await page.evaluate(() => (window as any).__writtenWav().length);
+    const [added] = native.called("add");
+    expect(added).toMatchObject({
+      account: ACCOUNT_ID, name, size: bytes, tried: false, sampleRate: "48000",
+      source: { kind: "shared", uri: "content://media/recording/1" },
+      seconds: ((bytes - 44) / 2 / 48_000).toFixed(3),
+    });
+    await expect.poll(() => queue(page)).toEqual([]);
+    native.begin(name, 42);
+    await expect(heading(page)).toContainText(/Uploading( to Google Drive)? 42%/);
+    native.run();
+    await expect(heading(page)).not.toContainText("Uploading");
+    const file = onlyRecording(drive, name);
+    expect(file.appProperties).toMatchObject({ osSeconds: added.seconds, osRate: "48000", osUpload: added.id });
+    await expect.poll(() => native.done).toEqual([]);
+    // The page has uploaded nothing.
+    expect(drive.sessions.size).toBe(0);
+  });
+
+  test("the Info panel follows the native upload and links to the file", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    const name = await records(page);
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Waiting to upload");
+    native.begin(name, 7);
+    await expect(infoRow(page)).toContainText("Uploading 7%");
+    native.current = null;
+    native.unreachable = true;
+    await expect(infoRow(page)).toContainText("Can't reach Drive");
+    native.unreachable = false;
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+    await expect(infoRow(page).getByRole("link")).toHaveAttribute("href", /drive\.google\.com/);
+  });
+
+  test("a recording that the app uploads while the list is open is added to the list", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    const name = await records(page);
+    await page.getByRole("button", { name: "Recordings in Drive" }).click();
+    const library = page.getByRole("dialog", { name: "Recordings in Google Drive" });
+    await expect(library).toContainText("Waiting to upload");
+    await expect(library).not.toContainText("Loading");
+    await expect(library.getByTestId("drive-recording")).toHaveCount(0);
+    native.run();
+    const row = library.getByTestId("drive-recording");
+    await expect(row).toHaveCount(1);
+    await expect(row).toContainText(name);
+    await expect(row.getByRole("button", { name: "Show" })).toBeVisible();
+    await expect(library).not.toContainText("Waiting to upload");
+  });
+
+  test("a recording that is moved to shared storage at the start is still uploaded", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    native.entries = [earlier("batcap_left.wav", { source: { kind: "path", path: "/rec/batcap_left.wav" } })];
+    await page.addInitScript(() => {
+      (window as any).__recovered = ["batcap_found.wav"];
+      (window as any).__appFolder = ["batcap_left.wav"];
+    });
+    await app(page, drive, native);
+    await hasFolder(native);
+    await expect.poll(() => native.entries.map((e) => [e.name, e.source.kind])).toEqual([
+      ["batcap_left.wav", "shared"],
+      ["batcap_found.wav", "shared"],
+    ]);
+    // The native side knows the new place before the old file is deleted.
+    await expect.poll(() => page.evaluate(() => (window as any).__deleted)).toEqual(["batcap_found.wav", "batcap_left.wav"]);
+    const calls: string[] = await page.evaluate(() =>
+      (window as any).__calls.filter((c: string) => /\|moved$|^delete_app_folder/.test(c)));
+    expect(calls).toEqual([
+      "plugin:drive-uploads|moved", "delete_app_folder_recording",
+      "plugin:drive-uploads|moved", "delete_app_folder_recording",
+    ]);
+    native.run();
+    expect(drive.recordings().map((f) => f.name)).toEqual(["batcap_left.wav", "batcap_found.wav"]);
+  });
+
+  test("the queue of an older version goes to the native side, without a second copy", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    const address = "https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&upload_id=secret";
+    const stored = (id: string) => ({
+      id, account: ACCOUNT_ID, name: `${id}.wav`, size: 96_044, source: { kind: "path", path: `/rec/${id}.wav` },
+      queued_ms: 5, session: { url: address, started_ms: 5 },
+    });
+    await storedBefore(page, [stored("night-1"), stored("night-2")]);
+    // The last answer about the first one never came.
+    drive.add({
+      name: "night-1.wav", mimeType: "audio/wav",
+      appProperties: { osKind: "recording", osUpload: "night-1" }, data: Buffer.alloc(96_044),
+    });
+    await app(page, drive, native);
+    await hasFolder(native);
+    await expect.poll(() => native.entries.map((e) => [e.id, e.tried])).toEqual([["night-1", true], ["night-2", true]]);
+    // Before anything else is asked.
+    expect(native.calls.map((c) => c.command).filter((c) => c !== "setAccount").slice(0, 2)).toEqual(["add", "add"]);
+    expect(await queue(page)).toEqual([]);
+    expect(JSON.stringify(native.calls)).not.toContain("secret");
+    native.run();
+    expect(drive.recordings().map((f) => f.name)).toEqual(["night-1.wav", "night-2.wav"]);
+  });
+
+  for (const fault of ["lose request", "lose answer"] as const) {
+    test(`the page is reloaded before the recording is confirmed (${fault}): one copy`, async ({ page }) => {
+      const drive = new MockDrive();
+      const native = new NativeUploads(drive);
+      await app(page, drive, native);
+      await hasFolder(native);
+      native.faults.set("add", fault);
+      const name = await records(page);
+      await expect.poll(async () => (await queue(page)).map((e) => e.name)).toEqual([name]);
+      await expect.poll(() => native.entries.length).toBe(fault === "lose answer" ? 1 : 0);
+      // Uploaded meanwhile, if the native side has it.
+      native.run();
+      native.faults.clear();
+      await page.reload();
+      await expect.poll(() => queue(page), { timeout: 30_000 }).toEqual([]);
+      native.run();
+      onlyRecording(drive, name);
+      await expect.poll(() => [native.entries, native.done], { timeout: 15_000 }).toEqual([[], []]);
+    });
+  }
+
+  test("the native side does not take a recording: it waits, and is given again", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    native.faults.set("add", "reject");
+    const name = await records(page);
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Waiting to upload");
+    expect((await queue(page)).map((e) => e.name)).toEqual([name]);
+    expect(native.entries).toEqual([]);
+    native.faults.clear();
+    await setHidden(page, true);
+    await setHidden(page, false);
+    await expect.poll(() => native.entries.map((e) => e.name)).toEqual([name]);
+    await expect.poll(() => queue(page)).toEqual([]);
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+    onlyRecording(drive, name);
+  });
+
+  test("what happened while the page was closed is shown once, and stopped uploads are tried again", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    const stopped = { stopped: "full", news: true } as const;
+    native.entries = [earlier("night-1.wav", stopped), earlier("night-2.wav", stopped)];
+    native.done = [{ id: "id-of-night-0.wav", driveId: "f0", link: null }];
+    await app(page, drive, native);
+    const message = page.getByText("Google Drive is full. 2 recordings are not uploaded.");
+    await expect(message).toBeVisible();
+    await expect.poll(() => native.done).toEqual([]);
+    expect(native.called("seen")[0].ids.sort()).toEqual(["id-of-night-0.wav", "id-of-night-1.wav", "id-of-night-2.wav"]);
+    await expect.poll(() => native.called("retry").length).toBe(1);
+    await openSettings(page);
+    await expect(uploads(page)).toContainText("2 recordings to upload");
+    // Stopped again, and seen before the next start.
+    for (const e of native.entries) e.stopped = "full";
+    await expect(uploads(page)).toContainText("Drive is full");
+    await uploads(page).getByRole("button", { name: "Retry" }).click();
+    await expect.poll(() => native.called("retry").length).toBe(2);
+    await expect(uploads(page)).not.toContainText("Drive is full");
+    await page.reload();
+    await expect.poll(() => native.called("retry").length, { timeout: 30_000 }).toBe(3);
+    await expect(message).toHaveCount(0);
+  });
+
+  test("Cancel: the native side forgets the recording, and a copy goes to Drive's trash", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    const name = await records(page);
+    await openInfo(page);
+    await expect.poll(() => native.entries.length).toBe(1);
+    native.begin(name, 99);
+    await expect(infoRow(page)).toContainText("Uploading 99%");
+    const { id } = native.entries[0];
+    await infoRow(page).getByRole("button", { name: /Cancel/ }).click();
+    await expect(infoRow(page)).toContainText("Not saved");
+    await expect.poll(() => native.entries).toEqual([]);
+    expect(await queue(page)).toEqual([]);
+    // Drive had the last part by then.
+    drive.add({
+      name, parents: [native.folder!.id], data: Buffer.alloc(9), appProperties: { osKind: "recording", osUpload: id },
+    });
+    await expect.poll(() => drive.recordings(), { timeout: 10_000 }).toEqual([]);
+    await expect(infoRow(page)).toContainText("Not saved");
+  });
+
+  test("Cancel fails on the native side: the recording is listed again", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    native.entries = [earlier("night-1.wav")];
+    await app(page, drive, native);
+    await openSettings(page);
+    await expect(uploadList(page)).toHaveCount(1);
+    native.faults.set("remove", "reject");
+    await uploadList(page).getByRole("button", { name: /Cancel/ }).click();
+    await expect.poll(() => page.evaluate(() =>
+      (window as any).__calls.includes("plugin:drive-uploads|remove"))).toBe(true);
+    await expect(uploadList(page)).toHaveCount(1);
+    native.faults.clear();
+    await uploadList(page).getByRole("button", { name: /Cancel/ }).click();
+    await expect(uploadList(page)).toHaveCount(0);
+    expect(native.entries).toEqual([]);
+  });
+
+  test("Cancel fails on the native side: the Info panel shows the upload again", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    const name = await records(page);
+    await openInfo(page);
+    await expect.poll(() => native.entries.length).toBe(1);
+    native.faults.set("remove", "reject");
+    await infoRow(page).getByRole("button", { name: /Cancel/ }).click();
+    await expect(page.getByText(`Couldn't cancel the upload of ${name}`)).toBeVisible();
+    await expect(infoRow(page)).toContainText("Waiting to upload");
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+    onlyRecording(drive, name);
+  });
+
+  test("Save for a file that is in the native queue already does not add it twice", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native, false);
+    const name = await records(page);
+    // From an earlier run of the page.
+    native.entries = [earlier(name, { source: { kind: "shared", uri: "content://media/recording/1" } })];
+    await openInfo(page);
+    await infoRow(page).getByRole("button", { name: "Save to Google Drive" }).click();
+    await expect(infoRow(page)).toContainText("Waiting to upload");
+    expect(native.entries.length).toBe(1);
+    // The native side has it under another id than the page gave it.
+    await infoRow(page).getByRole("button", { name: /Cancel/ }).click();
+    await expect.poll(() => native.entries).toEqual([]);
+    await expect(infoRow(page)).toContainText("Not saved");
+    await infoRow(page).getByRole("button", { name: "Save to Google Drive" }).click();
+    await expect.poll(() => native.entries.length).toBe(1);
+    await hasFolder(native);
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+    onlyRecording(drive, name);
+  });
+
+  test("the switch for mobile data goes to the native side", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await page.addInitScript(() => {
+      const connection = Object.assign(new EventTarget(), { type: "cellular" });
+      Object.defineProperty(navigator, "connection", { value: connection, configurable: true });
+    });
+    await app(page, drive, native);
+    await expect.poll(() => native.called("configure")).toContainEqual({ mobileData: false });
+    await records(page);
+    await openSettings(page);
+    await expect(uploads(page)).toContainText("Waiting for Wi-Fi");
+    await page.getByLabel("Upload recordings on mobile data").check();
+    await expect.poll(() => native.mobileData).toBe(true);
+    await expect(uploads(page)).not.toContainText("Waiting for Wi-Fi");
+    await page.reload();
+    await expect.poll(() => native.called("configure").filter((c) => c.mobileData).length, { timeout: 30_000 }).toBe(2);
+  });
+
+  test("signing out keeps the queue for the same account", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    const name = await records(page);
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Waiting to upload");
+    await openSettings(page);
+    await page.locator(".drive-settings").getByRole("button", { name: "Sign out" }).click();
+    await expect.poll(() => native.signedIn).toBe(false);
+    await closeSettings(page);
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Not signed in");
+    native.run();
+    expect(drive.recordings()).toEqual([]);
+
+    // Another account signs in: the recording is not for it.
+    drive.accountId = "09876543210987654321";
+    await infoRow(page).getByRole("button", { name: "Sign in" }).click();
+    await expect(infoRow(page)).toContainText("For another account");
+    native.run();
+    expect(drive.recordings()).toEqual([]);
+    await openSettings(page);
+    await page.locator(".drive-settings").getByRole("button", { name: "Sign out" }).click();
+    await closeSettings(page);
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Not signed in");
+
+    drive.accountId = ACCOUNT_ID;
+    await infoRow(page).getByRole("button", { name: "Sign in" }).click();
+    await hasFolder(native);
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+    onlyRecording(drive, name);
+  });
+
+  test("a sign-in right after Sign out waits until the native side has signed out", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    let answer!: (value?: unknown) => void;
+    native.late.set("add", new Promise((r) => { answer = r; }));
+    const name = await records(page);
+    await expect.poll(() => native.entries.length).toBe(1);
+    await openSettings(page);
+    await page.locator(".drive-settings").getByRole("button", { name: "Sign out" }).click();
+    await closeSettings(page);
+    await openInfo(page);
+    await infoRow(page).getByRole("button", { name: "Sign in" }).click();
+    await page.waitForTimeout(1_000);
+    answer();
+    const signs = () => native.calls.map((c) => c.command).filter((c) => /^sign/.test(c));
+    await expect.poll(signs).toEqual(["signOut", "signIn"]);
+    await hasFolder(native);
+    expect(native.signedIn).toBe(true);
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+    onlyRecording(drive, name);
+  });
+
+  test("the native side needs a new folder: the page makes one, and says nothing", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    const first = native.folder!.id;
+    for (const f of drive.files.values()) if (f.name === "Oversample") f.trashed = true;
+    const name = await records(page);
+    await openInfo(page);
+    await expect.poll(() => native.entries.length).toBe(1);
+    native.run();
+    expect(native.hold).toBe("folderNeeded");
+    await expect(infoRow(page)).toContainText("Waiting to upload");
+    await expect(page.getByText("Can't find the Oversample folder")).toHaveCount(0);
+    await expect.poll(() => native.hold).toBe("none");
+    expect(native.folder!.id).not.toBe(first);
+    await expect(infoRow(page)).toContainText("Waiting to upload");
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+    onlyRecording(drive, name);
+  });
+
+  test("the native side asks for a folder while the page makes it: there is one", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    drive.folderSearchDelay = 1_500;
+    drive.folderFoundAfter = 10_000;
+    await app(page, drive, native, false);
+    const name = await records(page);
+    await openInfo(page);
+    await infoRow(page).getByRole("button", { name: "Save to Google Drive" }).click();
+    await expect.poll(() => native.called("state").length).toBeGreaterThan(1);
+    const asked = native.called("state").length;
+    native.run();
+    expect(native.hold).toBe("folderNeeded");
+    // An answer from before the page has given the folder comes after it is made.
+    let answer!: (value?: unknown) => void;
+    native.late.set("state", new Promise((r) => { answer = r; }));
+    await expect.poll(() => native.called("state").length).toBeGreaterThan(asked);
+    const folders = () => [...drive.foldersMade.keys()].map((id) => drive.files.get(id)!.name);
+    await expect.poll(folders, { timeout: 15_000 }).toEqual(["Oversample", "recordings"]);
+    expect(native.folder).toBeNull();
+    native.late.clear();
+    answer();
+    await hasFolder(native);
+    await expect.poll(() => native.hold).toBe("none");
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+    onlyRecording(drive, name);
+    await page.waitForTimeout(4_000);
+    expect(folders()).toEqual(["Oversample", "recordings"]);
+  });
+
+  test("Drive hides the Oversample folder: the native side is told to wait, and later to go on", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    await records(page);
+    await annotate(page, 0.2, 0.4);
+    await expect.poll(() => drive.uploads.length, { timeout: 20_000 }).toBe(1);
+    const setTrashed = (trashed: boolean) => {
+      for (const f of drive.files.values()) if (f.name === "Oversample") f.trashed = trashed;
+    };
+    const compare = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+    setTrashed(true);
+    await compare();
+    await expect.poll(() => native.hold, { timeout: 15_000 }).toBe("folderMissing");
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Can't find the Oversample folder");
+    const files = drive.files.size;
+    await page.waitForTimeout(2_000);
+    expect(drive.files.size).toBe(files);
+    setTrashed(false);
+    await compare();
+    await expect.poll(() => native.hold, { timeout: 15_000 }).toBe("none");
+    native.run();
+    await expect(infoRow(page)).toContainText("Saved");
+  });
+
+  test("the Oversample folder is back while no recording waits: the next one is uploaded", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    await records(page);
+    await expect.poll(() => native.entries.length).toBe(1);
+    native.run();
+    await annotate(page, 0.2, 0.4);
+    await expect.poll(() => drive.uploads.length, { timeout: 20_000 }).toBe(1);
+    await expect.poll(() => native.done).toEqual([]);
+    const folder = [...drive.files.values()].find((f) => f.name === "Oversample")!;
+    const compare = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+    folder.trashed = true;
+    await compare();
+    await expect.poll(() => native.hold, { timeout: 15_000 }).toBe("folderMissing");
+    folder.trashed = false;
+    await compare();
+    await expect.poll(() => native.hold, { timeout: 15_000 }).toBe("none");
+    drive.offline = true;
+    await records(page);
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Waiting to upload");
+    native.run();
+    expect(drive.recordings().length).toBe(2);
+  });
+
+  test("the native side gets no access: the page asks once, and the session ends without it", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    await records(page);
+    await openInfo(page);
+    const told = native.called("setAccount").length;
+    // Google gives the page a token: the native side is told the account again.
+    native.hold = "needsSignIn";
+    await expect.poll(() => native.hold).toBe("none");
+    expect(native.called("setAccount").length).toBe(told + 1);
+    await expect(infoRow(page)).toContainText("Waiting to upload");
+    native.hold = "needsSignIn";
+    await page.waitForTimeout(2_500);
+    expect(native.called("setAccount").length).toBe(told + 1);
+    // The user has withdrawn the access.
+    await page.evaluate(() => { (window as any).__signedIn = false; });
+    await setHidden(page, true);
+    await setHidden(page, false);
+    await expect(infoRow(page)).toContainText("Not signed in");
+  });
+
+  test("the native side gets no access while Drive can't be reached: the page asks again", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    await records(page);
+    await expect.poll(() => native.entries.length).toBe(1);
+    const told = native.called("setAccount").length;
+    let asked = 0;
+    page.on("request", (r) => { if (r.url().includes("/drive/v3/about")) asked += 1; });
+    drive.offline = true;
+    native.hold = "needsSignIn";
+    await expect.poll(() => asked).toBe(1);
+    // Not every second.
+    await page.waitForTimeout(2_500);
+    expect(asked).toBe(1);
+    drive.offline = false;
+    await page.evaluate(() => {
+      const now = Date.now;
+      Date.now = () => now() + 31_000;
+    });
+    await expect.poll(() => native.hold).toBe("none");
+    expect(native.called("setAccount").length).toBe(told + 1);
+  });
+
+  test("Drive can't be reached at the start: the native side gets its folder later", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    drive.offline = true;
+    native.entries = [earlier("night-1.wav")];
+    await app(page, drive, native);
+    await openSettings(page);
+    await expect(page.locator(".drive-settings")).toContainText("Can't reach Google Drive");
+    expect(native.folder).toBeNull();
+    drive.offline = false;
+    await hasFolder(native);
+    native.run();
+    onlyRecording(drive, "night-1.wav");
+    await expect(uploads(page)).toHaveCount(0);
+  });
+
+  test("the state is asked for only while the page is visible and recordings wait", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await hasFolder(native);
+    const asked = async () => {
+      const before = native.called("state").length;
+      await page.waitForTimeout(3_500);
+      return native.called("state").length - before;
+    };
+    expect(await asked()).toBe(0);
+    await records(page);
+    expect(await asked()).toBeGreaterThanOrEqual(2);
+    await setHidden(page, true);
+    await page.waitForTimeout(1_500);
+    expect(await asked()).toBe(0);
+    native.run();
+    await setHidden(page, false);
+    await expect.poll(() => native.done).toEqual([]);
+    await page.waitForTimeout(1_500);
+    expect(await asked()).toBe(0);
+  });
+
+  test("the page uploads a recording that is only in memory", async ({ page }) => {
+    const drive = new MockDrive();
+    const native = new NativeUploads(drive);
+    await app(page, drive, native);
+    await page.evaluate(() => { (window as any).__toFile = false; });
     const name = await records(page);
     await uploaded(drive).toBe(1);
     hasRecording(drive, name);
-    expect(await queue(page)).toEqual([]);
-  });
-
-  test("recordings recovered at the start go to Drive too", async ({ page }) => {
-    const drive = new MockDrive();
-    await chosenBefore(page);
-    await page.addInitScript(() => { (window as any).__recovered = ["batcap_found.wav"]; });
-    await stubApp(page);
-    await addGoogleCommands(page, true);
-    await mockServer(page, drive);
-    await openApp(page);
-    await uploaded(drive).toBe(1);
-    hasRecording(drive, "batcap_found.wav");
+    expect(drive.sessions.size).toBe(1);
+    expect(native.called("add")).toEqual([]);
   });
 });

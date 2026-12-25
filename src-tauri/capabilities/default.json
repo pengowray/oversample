@@ -40,6 +40,13 @@
     "google-auth:allow-cancelSignIn",
     "google-auth:allow-accessToken",
     "google-auth:allow-setAccount",
-    "google-auth:allow-signOut"
+    "google-auth:allow-signOut",
+    "drive-uploads:allow-state",
+    "drive-uploads:allow-add",
+    "drive-uploads:allow-remove",
+    "drive-uploads:allow-retry",
+    "drive-uploads:allow-moved",
+    "drive-uploads:allow-configure",
+    "drive-uploads:allow-seen"
   ]
 }
