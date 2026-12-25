@@ -19,10 +19,49 @@ function language_autonym(code) {
     catch (e) { return code; }
 }
 
+function opfs_audio_has_storage() {
+    return !!(navigator.storage && navigator.storage.getDirectory);
+}
+
 function opfs_audio_supported() {
     return typeof FileSystemFileHandle !== "undefined"
         && "createWritable" in FileSystemFileHandle.prototype
-        && !!(navigator.storage && navigator.storage.getDirectory);
+        && opfs_audio_has_storage();
+}
+
+// The worker of opfs_audio_write: `null` before the first file, `false` when it
+// can't be used.
+let opfs_writer = null;
+
+// Writes `bytes` to a new file in a worker (`url`: js/opfs-writer.js). `path` has
+// the names of its folders and its own. Resolves to the File.
+function opfs_audio_write(url, path, bytes) {
+    if (opfs_writer === null) {
+        const worker = new Worker(url);
+        const waiting = new Map();
+        const stop = (error) => {
+            opfs_writer = false;
+            worker.terminate();
+            for (const file of waiting.values()) file.reject(error);
+        };
+        worker.onerror = (e) => stop(new Error(e.message || 'the worker did not start'));
+        worker.onmessage = ({ data: { id, file, error } }) => {
+            const asked = waiting.get(id);
+            waiting.delete(id);
+            clearTimeout(asked?.timer);
+            if (file) asked?.resolve(file);
+            else asked?.reject(error);
+        };
+        opfs_writer = { worker, waiting, stop, next: 0 };
+    }
+    if (!opfs_writer) return Promise.reject(new Error('the worker did not start'));
+    const { worker, waiting, stop } = opfs_writer;
+    const id = opfs_writer.next++;
+    return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => stop(new Error('no answer from the worker')), 30_000);
+        waiting.set(id, { resolve, reject, timer });
+        worker.postMessage({ id, path, bytes });
+    });
 }
 
 // Takes the lock `name` and keeps it until the tab closes. Resolves once the
@@ -35,15 +74,20 @@ function opfs_audio_hold_lock(name) {
 }
 
 // Deletes every folder in `dir` whose lock (`prefix` and the folder's name)
-// is free, which means the tab that made it has closed.
-async function opfs_audio_sweep(dir, prefix, own) {
+// is free, which means the tab that made it has closed. Not one with a file
+// that the browser began to download less than `downloadMs` ago: localStorage
+// has the time under the lock's name (note_download in src/opfs_audio.rs).
+async function opfs_audio_sweep(dir, prefix, own, downloadMs) {
     if (!navigator.locks) return;
     const names = [];
     for await (const name of dir.keys()) names.push(name);
     for (const name of names) {
         if (name === own) continue;
         await navigator.locks.request(prefix + name, { ifAvailable: true }, async (lock) => {
-            if (lock) await dir.removeEntry(name, { recursive: true }).catch(() => {});
+            const began = Number(localStorage.getItem(prefix + name));
+            if (!lock || Date.now() - began < downloadMs) return;
+            await dir.removeEntry(name, { recursive: true }).catch(() => {});
+            localStorage.removeItem(prefix + name);
         });
     }
 }

@@ -209,6 +209,25 @@ pub fn push_columns(columns: &[SpectrogramColumn]) {
     });
 }
 
+/// Go on `count` columns without computing them. They and all older columns are
+/// not kept.
+pub fn skip_columns(count: usize) {
+    WATERFALL.with(|w| {
+        if let Some(wf) = w.borrow_mut().as_mut() {
+            wf.ring.skip(count);
+        }
+    });
+}
+
+/// Most columns the waterfall keeps.
+pub fn capacity() -> usize {
+    WATERFALL.with(|w| {
+        w.borrow()
+            .as_ref()
+            .map_or(DEFAULT_CAPACITY, |wf| wf.ring.capacity())
+    })
+}
+
 /// Replace columns `first .. first + columns.len()` (absolute indexes) with
 /// columns computed again at the current FFT size. Columns no longer kept
 /// are skipped. Returns false, and writes nothing, when the layout is not

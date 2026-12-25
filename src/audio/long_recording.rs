@@ -77,7 +77,7 @@ struct Pieces {
 impl Pieces {
     fn add(self: &Rc<Self>, state: AppState, bytes: &[u8]) {
         let part = js_sys::Uint8Array::from(bytes);
-        if !opfs_audio::supported() {
+        if !opfs_audio::has_storage() {
             self.parts.borrow_mut().push(in_memory(part.into()));
             return;
         }
@@ -95,7 +95,8 @@ impl Pieces {
                 break;
             };
             self.next.set(at + 1);
-            let part = match stored(&part, at).await {
+            let name = format!("recording-{at}.pcm");
+            let part = match opfs_audio::write_file(&name, part.unchecked_ref()).await {
                 Ok((file, stored)) => {
                     self.files.add(stored);
                     file.into()
@@ -123,18 +124,6 @@ fn not_stored_text(full: bool) -> &'static str {
     } else {
         "Couldn't write to browser storage. The rest of this recording is kept in memory."
     }
-}
-
-async fn stored(
-    part: &JsValue,
-    number: usize,
-) -> Result<(web_sys::File, opfs_audio::StoredFile), String> {
-    let writer = opfs_audio::Writer::create(&format!("recording-{number}.pcm")).await?;
-    if let Err(e) = writer.write(part.unchecked_ref()).await {
-        writer.discard().await;
-        return Err(e);
-    }
-    writer.finish().await
 }
 
 /// `part` as a `Blob`, which the browser can move out of the page's memory.
@@ -219,7 +208,8 @@ impl LongRecording {
         }
     }
 
-    /// The recording so far as a WAV file. `mono` and `stereo`: the live buffers.
+    /// The recording so far as a WAV file to download. `mono` and `stereo`: the live
+    /// buffers.
     pub(super) fn so_far(
         &self,
         mono: &[f32],
@@ -229,7 +219,9 @@ impl LongRecording {
         let start = self.in_buffers.min(mono.len());
         let tail = encoded(&self.fmt, mono, stereo, start, mono.len());
         let frames = self.in_pieces + (mono.len() - start) as u64;
-        wav_file(&self.fmt, frames, &self.pieces, &tail, &[], name)
+        let file = wav_file(&self.fmt, frames, &self.pieces, &tail, &[], name)?;
+        opfs_audio::keep_for_download(self.pieces.files.clone());
+        Ok(file)
     }
 }
 

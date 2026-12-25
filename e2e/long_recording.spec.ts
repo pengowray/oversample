@@ -64,13 +64,13 @@ const KEPT = 256 * 200;
 
 // ── The app ─────────────────────────────────────────────────────────────
 
-async function openApp(page: Page) {
+async function openApp(page: Page, kept = KEPT) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => "__oversample_set_long_recording" in window);
   await page.evaluate(
     ([from, piece, kept]) => (window as any).__oversample_set_long_recording(from, piece, kept),
-    [LONG_FROM, PIECE, KEPT],
+    [LONG_FROM, PIECE, kept],
   );
 }
 
@@ -240,21 +240,130 @@ test("a long recording is whole, in the app and in the downloaded file", async (
   await expect(page.locator(".file-item .file-unsaved-asterisk")).toHaveCount(0);
 });
 
+const closes = (page: Page) => page.locator(".file-item .file-item-close").first().click();
+
 test("closing a long recording deletes its files", async ({ page }) => {
   await openApp(page);
   await starts(page);
   await page.waitForTimeout(3_000);
   await stops(page);
   expect((await storedFiles(page)).length).toBeGreaterThan(2);
-  await page.locator(".file-item").first().hover();
-  await page.locator(".file-item .file-item-close, .file-item button[title^='Close']").first().click();
-  const confirm = page.locator(".modal-dialog button", { hasText: /Close|Discard|Delete/ }).first();
-  await expect
-    .poll(async () => {
-      if (await confirm.isVisible()) await confirm.click();
-      return (await storedFiles(page)).length;
-    })
-    .toBe(0);
+  await closes(page);
+  await expect.poll(async () => (await storedFiles(page)).length).toBe(0);
+});
+
+test("closing a long recording that is being made stops it and deletes its files", async ({ page }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  expect((await storedFiles(page)).length).toBeGreaterThan(2);
+  await closes(page);
+  await expect(page.locator(".file-item")).toHaveCount(0);
+  expect((await snap(page)).recording).toBe(false);
+  await expect.poll(async () => (await storedFiles(page)).length).toBe(0);
+});
+
+// The browser reads the files of a download after the page has started it.
+test("the files stay for a download, also when the page is loaded again", async ({ page }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  await downloads(page, ".toolbar .badge-btn.unsaved");
+  await closes(page);
+  await expect(page.locator(".file-item")).toHaveCount(0);
+  await page.waitForTimeout(1_000);
+  const stored = (await storedFiles(page)).length;
+  expect(stored).toBeGreaterThan(2);
+
+  await openApp(page);
+  await page.waitForTimeout(1_000);
+  expect((await storedFiles(page)).length).toBe(stored);
+
+  // As if the download began 20 minutes ago.
+  await page.evaluate(() => {
+    for (const key of Object.keys(localStorage).filter((k) => k.startsWith("oversample-audio-")))
+      localStorage.setItem(key, String(Date.now() - 20 * 60_000));
+  });
+  await openApp(page);
+  await expect.poll(async () => (await storedFiles(page)).length).toBe(0);
+  expect(await page.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("oversample-audio-")))).toEqual([]);
+});
+
+test("Download pressed at the stop gives all of the recording", async ({ page }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  // In one step, so that the recording is not ready yet.
+  const file = page.waitForEvent("download", { timeout: 3_000 }).catch(() => null);
+  await page.evaluate(() => {
+    document.querySelector<HTMLElement>('button[title="Record"]')!.click();
+    document.querySelector<HTMLElement>(".unsaved-banner")!.click();
+  });
+  const early = await file;
+  if (early) expectWholeWav(fs.readFileSync(await early.path()), 2.5);
+  else {
+    await expect(page.locator(".file-item .file-unsaved-asterisk")).toHaveCount(1);
+    expectWholeWav(await downloads(page, ".unsaved-banner"), 2.5);
+  }
+});
+
+/** Presses Play during a recording. Gives the first sound that is played: its time
+ * in the recording, and its place in the mic's file. */
+async function plays(page: Page): Promise<{ at: number; place: number }> {
+  // Space would stop the recording.
+  const button = page.locator('button[title="Play / Stop"]').first();
+  await page.evaluate(() => (window as any).__oversample_capture_playback());
+  await button.click();
+  const captured = await page.waitForFunction(() => {
+    const c = (window as any).__oversample_playback_capture();
+    return c && { pos: c.pos as number, samples: Array.from(c.samples as Float32Array) };
+  });
+  const { pos, samples } = (await captured.jsonValue())!;
+  await button.click();
+  await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
+  // Whole sound from its first sample.
+  const found = Array.from({ length: samples.length - 1 }, (_, i) => i).find(
+    (i) => runsOfSound(samples.slice(i, i + 40))[0]?.frames === 40,
+  )!;
+  return { at: pos + found, place: runsOfSound(samples.slice(found, found + 40))[0].from };
+}
+
+/** Chooses where Play starts. */
+async function playFrom(page: Page, option: string) {
+  await page.locator('button[title="Play start position"]').first().click();
+  await page.locator(".layer-panel button", { hasText: option }).click();
+}
+
+test("Play during a long recording plays each sound at its own time", async ({ page }) => {
+  // 9 s, so that the selection is still in memory when it is played.
+  await openApp(page, 256 * 1_550);
+  await starts(page);
+  await page.waitForTimeout(14_000);
+  const base = (await snap(page)).liveRingBase as number;
+  expect(base).toBeGreaterThan(1);
+
+  // All of what is in memory, from the line in the view, and a selection.
+  await playFrom(page, "All — Play from start");
+  const all = await plays(page);
+  expect(all.at / RATE).toBeGreaterThanOrEqual(base - 0.01);
+  await playFrom(page, "From here — Current position");
+  const here = await plays(page);
+  expect(here.at / RATE).toBeGreaterThanOrEqual(base - 0.01);
+  const axis = (await page.locator(".chart-stage > canvas").first().boundingBox())!;
+  const y = axis.y + axis.height + 12;
+  await page.mouse.move(axis.x + axis.width - 120, y);
+  await page.mouse.down();
+  await page.mouse.move(axis.x + axis.width - 40, y, { steps: 5 });
+  await page.mouse.up();
+  const selected = (await snap(page)).selection.timeStart * RATE;
+  expect(selected).toBeGreaterThan(here.at);
+  await playFrom(page, "Auto — Selected / Here / All");
+  const selection = await plays(page);
+  expect(Math.abs(selection.at - selected)).toBeLessThan(3);
+
+  await stops(page);
+  const sound = await soundInApp(page);
+  for (const { at, place } of [all, here, selection]) expect(runsOfSound(sound.slice(at, at + 40))[0].from).toBe(place);
 });
 
 test("a recording that is being made can be downloaded with all of its sound so far", async ({ page }) => {
@@ -268,19 +377,24 @@ test("a recording that is being made can be downloaded with all of its sound so 
   expectAllSound(await soundInApp(page), 4.5);
 });
 
-for (const [name, setup, toast] of [
+/** The browser's storage in each test: what differs in the page, in the worker that
+ * writes files (`null`: it does not start), the message, and how many files are
+ * stored at least and at most. */
+const STORAGE: [string, () => void, string | null, string | null, [number, number]][] = [
   [
     "full",
     () => {
-      const write = FileSystemWritableFileStream.prototype.write;
-      let writes = 0;
-      FileSystemWritableFileStream.prototype.write = function (data) {
-        if (++writes > 3) return Promise.reject(new DOMException("No space", "QuotaExceededError"));
-        return write.call(this, data);
-      };
+      FileSystemWritableFileStream.prototype.write = () => Promise.reject(new DOMException("No space", "QuotaExceededError"));
       navigator.storage.estimate = async () => ({ quota: 1e9, usage: 1e9 - 1000 });
     },
+    `const write = FileSystemSyncAccessHandle.prototype.write;
+     let writes = 0;
+     FileSystemSyncAccessHandle.prototype.write = function (...args) {
+       if (++writes > 3) throw new DOMException("No space", "QuotaExceededError");
+       return write.apply(this, args);
+     };`,
     "Browser storage is full. The rest of this recording is kept in memory.",
+    [3, 3],
   ],
   [
     "not there",
@@ -288,16 +402,45 @@ for (const [name, setup, toast] of [
       // @ts-expect-error: some browsers have no such function.
       delete StorageManager.prototype.getDirectory;
     },
+    "",
     null,
+    [0, 0],
   ],
-] as const) {
+  ["only for the page", () => {}, null, null, [5, 100]],
+  [
+    "only for workers",
+    () => {
+      // @ts-expect-error: Safari had no such function for some years.
+      delete FileSystemFileHandle.prototype.createWritable;
+    },
+    "",
+    null,
+    [5, 100],
+  ],
+];
+
+for (const [name, setup, worker, toast, [least, most]] of STORAGE) {
   test(`a long recording is whole when the browser's storage is ${name}`, async ({ page }) => {
     await page.addInitScript(setup);
+    let asked = 0;
+    await page.route(/opfs-writer\.js/, async (route) => {
+      asked++;
+      if (worker === null) return route.abort();
+      const real = await route.fetch();
+      return route.fulfill({ response: real, body: worker + (await real.text()) });
+    });
     await openApp(page);
     await starts(page);
     await page.waitForTimeout(5_000);
     if (toast) await expect(page.getByText(toast)).toBeVisible();
+    else await expect(page.locator(".status-toast:not(.status-toast-info)")).toHaveCount(0);
     await stops(page);
+    expect(asked).toBe(name === "not there" ? 0 : 1);
+    if (name !== "not there") {
+      const stored = (await storedFiles(page)).length;
+      expect(stored).toBeGreaterThanOrEqual(least);
+      expect(stored).toBeLessThanOrEqual(most);
+    }
     expectAllSound(await soundInApp(page), 4);
     expectWholeWav(await downloads(page, ".unsaved-banner"), 4);
   });

@@ -49,7 +49,7 @@ pub fn download_recording(state: AppState, file_id: u64) {
         return;
     };
     let live = state.live_entry_untracked() == Some(file_id);
-    if !live && state.saved_part_untracked(file_id) == Some(EntryPart::LastSeconds) {
+    if state.saved_part_untracked(file_id) == Some(EntryPart::LastSeconds) {
         state.show_info_toast(crate::off::BEING_SAVED);
         return;
     }

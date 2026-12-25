@@ -26,16 +26,24 @@ use web_sys::{
 const AUDIO_DIR: &str = "oversample-audio";
 /// Start of the name of each tab's Web Lock; the tab's folder name follows.
 const LOCK_PREFIX: &str = "oversample-audio-";
+const WORKER_URL: &str = concat!("opfs-writer.js?v=", env!("OVERSAMPLE_VERSION"));
 
 // Defined in js/app-glue.js.
 #[wasm_bindgen]
 extern "C" {
+    fn opfs_audio_has_storage() -> bool;
     fn opfs_audio_supported() -> bool;
+    fn opfs_audio_write(
+        url: &str,
+        path: &js_sys::Array,
+        bytes: &js_sys::Uint8Array,
+    ) -> js_sys::Promise;
     fn opfs_audio_hold_lock(name: &str) -> js_sys::Promise;
     fn opfs_audio_sweep(
         dir: &FileSystemDirectoryHandle,
         prefix: &str,
         own: &str,
+        download_ms: f64,
     ) -> js_sys::Promise;
     fn opfs_audio_remove(dir: &FileSystemDirectoryHandle, name: &str) -> js_sys::Promise;
     fn opfs_audio_free_bytes() -> js_sys::Promise;
@@ -49,9 +57,15 @@ thread_local! {
     static NEXT_FILE: Cell<u32> = const { Cell::new(0) };
 }
 
-/// True when this browser can write a file a piece at a time.
+/// True when this browser can write a file a piece at a time ([`Writer`]).
 pub fn supported() -> bool {
     opfs_audio_supported()
+}
+
+/// True when this browser has storage for files. All but very old ones that do can
+/// write a whole file ([`write_file`]).
+pub fn has_storage() -> bool {
+    opfs_audio_has_storage()
 }
 
 /// Bytes the site may still store. `None` when the browser does not say.
@@ -73,10 +87,9 @@ fn js_err(what: &str, e: JsValue) -> String {
     format!("{what}: {message}")
 }
 
-/// This tab's folder. The first call takes the tab's lock and deletes the
-/// folders of tabs that have closed.
-async fn tab_dir() -> Result<FileSystemDirectoryHandle, String> {
-    let root = crate::opfs::get_opfs_subdir(AUDIO_DIR).await?;
+/// The name of this tab's folder. The first call takes the tab's lock and deletes
+/// the folders of tabs that have closed.
+async fn tab() -> String {
     // Two calls at the same time use one folder.
     let (tab, ready) = TAB.with(|t| {
         t.borrow_mut()
@@ -86,11 +99,14 @@ async fn tab_dir() -> Result<FileSystemDirectoryHandle, String> {
                     js_sys::Date::now() as u64,
                     (js_sys::Math::random() * 4e9) as u64
                 );
-                let (own, root) = (tab.clone(), root.clone());
+                let own = tab.clone();
                 let ready = wasm_bindgen_futures::future_to_promise(async move {
                     let lock = opfs_audio_hold_lock(&format!("{LOCK_PREFIX}{own}"));
                     let _ = JsFuture::from(lock).await;
-                    let _ = JsFuture::from(opfs_audio_sweep(&root, LOCK_PREFIX, &own)).await;
+                    if let Ok(root) = crate::opfs::get_opfs_subdir(AUDIO_DIR).await {
+                        let sweep = opfs_audio_sweep(&root, LOCK_PREFIX, &own, DOWNLOAD_MS);
+                        let _ = JsFuture::from(sweep).await;
+                    }
                     Ok(JsValue::UNDEFINED)
                 });
                 (tab, ready)
@@ -98,6 +114,13 @@ async fn tab_dir() -> Result<FileSystemDirectoryHandle, String> {
             .clone()
     });
     let _ = JsFuture::from(ready).await;
+    tab
+}
+
+/// This tab's folder.
+async fn tab_dir() -> Result<FileSystemDirectoryHandle, String> {
+    let tab = tab().await;
+    let root = crate::opfs::get_opfs_subdir(AUDIO_DIR).await?;
     let opts = web_sys::FileSystemGetDirectoryOptions::new();
     opts.set_create(true);
     Ok(
@@ -106,6 +129,40 @@ async fn tab_dir() -> Result<FileSystemDirectoryHandle, String> {
             .map_err(|e| js_err("storage folder", e))?
             .unchecked_into(),
     )
+}
+
+/// The name of a new folder in this tab's folder, for one file.
+fn new_folder() -> String {
+    NEXT_FILE.with(|n| {
+        n.set(n.get() + 1);
+        n.get().to_string()
+    })
+}
+
+/// Writes `bytes` to the new file `name`, in a worker where the browser can, so that
+/// it goes on while the page is busy. Returns the file, and where it is stored.
+pub async fn write_file(
+    name: &str,
+    bytes: &js_sys::Uint8Array,
+) -> Result<(web_sys::File, StoredFile), String> {
+    let folder = new_folder();
+    let path = [AUDIO_DIR, &tab().await, &folder, name].map(JsValue::from_str);
+    let path = js_sys::Array::from_iter(path);
+    let e = match JsFuture::from(opfs_audio_write(WORKER_URL, &path, bytes)).await {
+        Ok(file) => return Ok((file.unchecked_into(), StoredFile { folder })),
+        Err(e) => js_err("write", e),
+    };
+    delete(&StoredFile { folder }).await;
+    if !supported() {
+        return Err(e);
+    }
+    log::warn!("File written by the page: {e}");
+    let writer = Writer::create(name).await?;
+    if let Err(e) = writer.write(bytes).await {
+        writer.discard().await;
+        return Err(e);
+    }
+    writer.finish().await
 }
 
 /// Where a written file is, for [`delete`].
@@ -128,10 +185,7 @@ impl Writer {
     /// Starts the file `name`.
     pub async fn create(name: &str) -> Result<Writer, String> {
         let tab = tab_dir().await?;
-        let folder = NEXT_FILE.with(|n| {
-            n.set(n.get() + 1);
-            n.get().to_string()
-        });
+        let folder = new_folder();
         let dir_opts = web_sys::FileSystemGetDirectoryOptions::new();
         dir_opts.set_create(true);
         let dir: FileSystemDirectoryHandle =
@@ -197,7 +251,7 @@ impl Writer {
     }
 }
 
-/// Deletes a file that [`Writer::finish`] returned.
+/// Deletes a file that [`Writer::finish`] or [`write_file`] returned.
 pub async fn delete(file: &StoredFile) {
     if let Ok(tab) = tab_dir().await {
         let _ = JsFuture::from(opfs_audio_remove(&tab, &file.folder)).await;
@@ -262,9 +316,29 @@ pub fn keep_for_entry(file_id: u64, files: Rc<StoredFiles>) {
     });
 }
 
-/// The browser has started to download a file that is made of `files`, which belong
-/// to no entry.
+/// The stored files of entry `file_id`. A task that reads the entry's sound for some
+/// time holds them, so that closing the entry does not delete them under it.
+pub fn files_of(file_id: u64) -> Vec<Rc<StoredFiles>> {
+    OF_ENTRIES.with(|e| {
+        let entries = e.borrow();
+        let of_file = entries.iter().filter(|e| e.file_id == file_id);
+        of_file.map(|e| e.files.clone()).collect()
+    })
+}
+
+/// Tells the next page load that the browser is downloading a file of this tab's
+/// folder, which it goes on with when the tab is closed or loaded again.
+pub fn note_download() {
+    if let Some(tab) = TAB.with(|t| t.borrow().as_ref().map(|(tab, _)| tab.clone())) {
+        let now = js_sys::Date::now().to_string();
+        crate::settings::set_raw(&format!("{LOCK_PREFIX}{tab}"), &now);
+    }
+}
+
+/// The browser has started to download a file that is made of `files`: keeps them
+/// for a while, also when their entry is closed.
 pub fn keep_for_download(files: Rc<StoredFiles>) {
+    note_download();
     wasm_bindgen_futures::spawn_local(async move {
         crate::web_util::sleep_ms(DOWNLOAD_MS as i32).await;
         drop(files);
@@ -273,6 +347,7 @@ pub fn keep_for_download(files: Rc<StoredFiles>) {
 
 /// The browser starts to download the file of entry `file_id`.
 pub fn download_began(file_id: u64) {
+    note_download();
     OF_ENTRIES.with(|e| {
         for entry in e.borrow_mut().iter_mut().filter(|e| e.file_id == file_id) {
             entry.download_began = Some(js_sys::Date::now());
@@ -300,9 +375,9 @@ pub fn entry_closed(file_id: u64) {
 
 /// At page load: deletes what closed tabs left behind, which can be some GB.
 pub fn sweep_at_start() {
-    if supported() {
+    if has_storage() {
         wasm_bindgen_futures::spawn_local(async {
-            let _ = tab_dir().await;
+            tab().await;
         });
     }
 }

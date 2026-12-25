@@ -1727,7 +1727,7 @@ fn process_native_chunk(state_cb: AppState, input_data: Vec<f32>) {
             });
         }
         if state_cb.recording_now_untracked() {
-            state_cb.mic.samples_recorded().update(|n| *n += len);
+            state_cb.mic.samples_recorded().update(|n| *n += len as u64);
         }
     }
 
@@ -1760,7 +1760,7 @@ pub(super) fn process_web_chunk(state: &AppState, interleaved: &[f32], channels:
         hand_over_long_recording(state);
         let before = LONG.with(|l| l.borrow().as_ref().map_or(0, LongRecording::trimmed));
         let frames = MIC_BUFFER.with(|buf| buf.borrow().len());
-        state.mic.samples_recorded().set(before as usize + frames);
+        state.mic.samples_recorded().set(before + frames as u64);
     }
     play_web_chunk(state, interleaved, channels);
 }

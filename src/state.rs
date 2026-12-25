@@ -2905,7 +2905,7 @@ pub struct MicState {
     /// questions in `crate::live_state`, and change it only there.
     pub live: crate::live_state::Live,
     pub sample_rate: u32,
-    pub samples_recorded: usize,
+    pub samples_recorded: u64,
     pub bits_per_sample: u16,
     /// Samples are IEEE float (with `bits_per_sample` 32), not integer PCM.
     pub is_float: bool,

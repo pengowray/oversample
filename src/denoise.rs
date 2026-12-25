@@ -552,6 +552,8 @@ async fn run(state: AppState, generation: u32, strength: DenoiseStrength) -> Res
     let file = state
         .current_file()
         .ok_or_else(|| text::failed("no recording is open"))?;
+    // Not deleted when the recording is closed before the copy is ready.
+    let _stored = crate::opfs_audio::files_of(file.id);
     let sample_rate = file.audio.sample_rate;
     // Read once, here: a selection changed while the copy is made has no effect.
     let range = copy_range(state, &file);

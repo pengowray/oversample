@@ -174,6 +174,13 @@ impl ColumnRing {
         self.total += 1;
     }
 
+    /// Go on `count` columns without values. No column before the new
+    /// `total()` is kept.
+    pub fn skip(&mut self, count: usize) {
+        self.total += count;
+        self.first_kept = self.total;
+    }
+
     /// Replace the kept column with absolute index `col`. Returns false, and
     /// changes nothing, when that column is not kept.
     pub fn replace(&mut self, col: usize, values: &[f32]) -> bool {
@@ -486,6 +493,23 @@ mod tests {
             ring.push(&[0.0; 1025]);
         }
         assert_eq!(ring.oldest(), 80);
+    }
+
+    #[test]
+    fn skipped_columns_are_not_kept() {
+        let mut ring = ColumnRing::new(1, 4);
+        for v in 0..6 {
+            ring.push(&[v as f32]);
+        }
+        ring.skip(3);
+        assert_eq!((ring.oldest(), ring.total()), (9, 9));
+        for v in 9..15 {
+            ring.push(&[v as f32]);
+        }
+        assert_eq!((ring.oldest(), ring.total()), (11, 15));
+        for v in 11..15 {
+            assert_eq!(ring.column(v), [v as f32]);
+        }
     }
 
     #[test]

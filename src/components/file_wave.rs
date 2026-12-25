@@ -260,8 +260,13 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
     };
     let wave_h = f64::from(height);
     let max_freq_khz = file.spectrogram.max_freq / 1000.0;
-    let buf_duration = file.audio.duration_secs;
     let sr = file.audio.sample_rate;
+    // Live, the wave is drawn from the last copy of the live buffer, which has
+    // only the newest sound of a long recording.
+    let live_samples = is_live.then_some(&*file.audio.samples);
+    let buf_duration = live_samples.map_or(file.audio.duration_secs, |s| {
+        s.len() as f64 / f64::from(sr)
+    });
     let cv = file.audio.source.shown_view(cv);
 
     // During live listening, scroll_offset is in waterfall time (grows
@@ -293,7 +298,9 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
     let _rp = web_sys::window().and_then(|w| w.performance());
     let _rt0 = _rp.as_ref().map(|p| p.now());
     let view_buffer = file.audio.source.view_buffer(cv);
-    let whole = whole_buffer(file.audio.source.as_ref(), cv, view_buffer.as_deref());
+    let whole = live_samples.map(Vec::as_slice).or_else(|| {
+        whole_buffer(file.audio.source.as_ref(), cv, view_buffer.as_deref())
+    });
     let waveform_buf: std::borrow::Cow<[f32]> = match whole {
         // Read in slices by canvas::wave_streamed instead.
         _ if streamed => std::borrow::Cow::Borrowed(&[]),

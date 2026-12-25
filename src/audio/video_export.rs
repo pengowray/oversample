@@ -327,6 +327,8 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     // Gather file info
     let file =
         untrack(|| state.current_file()).ok_or_else(|| JsValue::from_str("No file loaded"))?;
+    // Not deleted when the file is closed during the export.
+    let _stored = crate::opfs_audio::files_of(file.id);
     let file_idx = state.library.current_index().get_untracked().unwrap();
     let sample_rate = file.audio.sample_rate;
     let source = &file.audio.source;

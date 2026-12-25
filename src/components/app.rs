@@ -1564,7 +1564,7 @@ pub fn App() -> impl IntoView {
         fn maybe_warn_background_throttle(
             state: &AppState,
             wall_hide: f64,
-            samples_hide: usize,
+            samples_hide: u64,
             het_now: Option<f64>,
             het_hide: f64,
         ) {
@@ -1618,7 +1618,7 @@ pub fn App() -> impl IntoView {
 
         let state_vis = state;
         // (wall_ms_at_hide, recorded_samples_at_hide, het_clock_at_hide)
-        let snapshot: Rc<Cell<Option<(f64, usize, f64)>>> = Rc::new(Cell::new(None));
+        let snapshot: Rc<Cell<Option<(f64, u64, f64)>>> = Rc::new(Cell::new(None));
         let doc_vis = web_sys::window().unwrap().document().unwrap();
         let on_visibility = Closure::<dyn Fn()>::new(move || {
             let Some(doc) = web_sys::window().and_then(|w| w.document()) else {

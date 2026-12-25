@@ -3,7 +3,9 @@ use crate::audio::loader::{
     id3v2_tag_size, is_m4a, is_mp3, is_ogg, parse_flac_header, parse_m4a_chapters,
     parse_mp3_header, parse_ogg_header, parse_wav_header_with_file_size,
 };
-use crate::audio::streaming_source::{FileHandle, StreamingM4aSource, StreamingWavSource};
+use crate::audio::streaming_source::{
+    too_long_to_show, FileHandle, StreamingM4aSource, StreamingWavSource,
+};
 use crate::dsp::fft::compute_preview;
 use crate::file_status::FileStatus;
 use crate::state::store_fields::*;
@@ -393,8 +395,11 @@ pub(super) async fn try_streaming_wav_handle(
         .fft_mode()
         .get_untracked()
         .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
-    let total_len = total_frames as usize;
+    let total_len = audio.source.total_samples() as usize;
     let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
+    if let Some(text) = too_long_to_show(total_frames, sample_rate) {
+        state.show_info_toast(text);
+    }
 
     let spectrogram = SpectrogramData {
         columns: Arc::new(Vec::new()),

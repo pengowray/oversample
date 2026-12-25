@@ -321,6 +321,26 @@ impl std::fmt::Debug for FileHandle {
 unsafe impl Send for FileHandle {}
 unsafe impl Sync for FileHandle {}
 
+/// The most frames of a file that are read. The app's positions in a file are
+/// `usize`, which has 32 bits in a page: later frames would be taken for the
+/// first ones. A part at the end is left out too, so that a position a little
+/// after the last frame still fits.
+const MAX_FRAMES: u64 = (1 << 32) - (1 << 24);
+
+/// Tells the user that the end of a recording of `frames` frames is not shown
+/// ([`MAX_FRAMES`]). `None` for one that is shown whole.
+pub fn too_long_to_show(frames: u64, sample_rate: u32) -> Option<String> {
+    let minutes = MAX_FRAMES / u64::from(sample_rate.max(1)) / 60;
+    (frames > MAX_FRAMES).then(|| {
+        format!(
+            "Only the first {} h {} min of this recording can be shown and played. \
+             Its file has all of it.",
+            minutes / 60,
+            minutes % 60
+        )
+    })
+}
+
 /// Streaming audio source backed by a file handle (browser File or native path).
 ///
 /// The first ~30 seconds are decoded during construction and kept in memory
@@ -331,7 +351,7 @@ pub struct StreamingWavSource {
     handle: FileHandle,
     /// WAV format info for PCM decoding.
     info: WavFormatInfo,
-    /// Total per-channel frames in the file.
+    /// Per-channel frames in the file, [`MAX_FRAMES`] at most.
     total_frames: u64,
     /// Pre-decoded first 30s (mono-mixed). Always available.
     head_mono: Arc<Vec<f32>>,
@@ -388,7 +408,7 @@ impl StreamingWavSource {
                 bytes_per_frame: header.block_align as u32,
                 layout: ChannelLayout::wav(header),
             },
-            total_frames: header.total_frames,
+            total_frames: header.total_frames.min(MAX_FRAMES),
             head_mono,
             head_raw: head_raw.map(Arc::new),
             head_frames,

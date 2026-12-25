@@ -1207,6 +1207,7 @@ pub fn export_selected(state: &AppState) {
     let normalize = state.export.normalize().get_untracked();
     // Everything the export depends on is read here, before the first await,
     // so changing the selection or the file while it runs has no effect.
+    let stored = crate::opfs_audio::files_of(file.id);
     let jobs = export_jobs(&state, &file);
     let to_file = over_memory_limit(&state, &file, ExportFormat::Wav).is_some();
 
@@ -1218,6 +1219,7 @@ pub fn export_selected(state: &AppState) {
         .set(Some("Processing audio...".to_string()));
 
     leptos::task::spawn_local(async move {
+        let _stored = stored;
         if to_file {
             export_to_files(state, &file, &jobs, bits, is_float, normalize).await;
             return;
@@ -1430,6 +1432,9 @@ async fn export_to_files(
     }
     state.export.progress().set(None);
     state.export.status().set(None);
+    if !downloads.is_empty() {
+        crate::opfs_audio::note_download();
+    }
     for (name, out) in &downloads {
         trigger_blob_download(out, name);
     }

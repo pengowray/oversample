@@ -317,7 +317,7 @@ pub(crate) fn give_received_sound(state: &AppState) {
 /// A copy of the live buffer as a source with the times of the live view:
 /// `starts_at` is the place of the first sample there. The sound before it is no
 /// longer in the buffer, and reads as silence.
-fn live_view_source(
+pub(super) fn live_view_source(
     samples: Arc<Vec<f32>>,
     sample_rate: u32,
     starts_at: u64,
@@ -794,13 +794,21 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
         let mut recompute: Option<Recompute> = None;
         // Time spent on it per tick, at most.
         const RECOMPUTE_BUDGET_MS: f64 = 12.0;
+        // Columns computed in one step: 8 MB at most.
+        const COLUMNS_AT_ONCE: usize = 2048;
+        // While the page is seen, a tick starts no other step after this time,
+        // and the next tick comes at once. The rest of the page needs the time
+        // too: writing a long recording to storage waits for it at each step. A
+        // hidden page has a tick each second or minute, so it does all steps.
+        const STEPS_MS: f64 = 100.0;
+        let mut behind = false;
 
         loop {
             let p = js_sys::Promise::new(&mut |resolve, _| {
                 if let Some(w) = web_sys::window() {
                     let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(
                         &resolve,
-                        PROCESS_INTERVAL_MS,
+                        if behind { 0 } else { PROCESS_INTERVAL_MS },
                     );
                 }
             });
@@ -886,318 +894,348 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             }
 
             // Compute new FFT columns from the live buffer
-            let (any_update, peak_normalized) =
-                with_live_samples(is_tauri, |samples| -> (bool, f32) {
-                    let frame = if dual { two_size::LONG } else { fft_size };
-                    if samples.len() < frame {
-                        return (false, 0.0);
-                    }
+            // in steps: a page that had no time for a while (a hidden tab) has many
+            // to compute, and they must not all be in memory at once.
+            let (mut any_update, mut peak_normalized) = (false, 0.0);
+            let now = || perf.as_ref().map_or(0.0, |p| p.now());
+            let steps_from = now();
+            let hidden = web_sys::window()
+                .and_then(|w| w.document())
+                .is_some_and(|d| d.hidden());
+            loop {
+                let (updated, peak, more) =
+                    with_live_samples(is_tauri, |samples| -> (bool, f32, bool) {
+                        let frame = if dual { two_size::LONG } else { fft_size };
+                        if samples.len() < frame {
+                            return (false, 0.0, false);
+                        }
 
-                    let total_possible_cols = if dual {
-                        two_size::settled_columns(samples.len(), hop_size, dual_short)
-                    } else {
-                        (samples.len() - fft_size) / hop_size + 1
-                    };
-                    if total_possible_cols <= last_processed_col {
-                        return (false, 0.0);
-                    }
-
-                    let new_col_count = total_possible_cols - last_processed_col;
-
-                    // Compute new spectral columns using the currently selected view.
-                    // Resonators are stateful: a PERSISTENT streaming bank processes
-                    // each incoming sample exactly once (no per-tick re-create or
-                    // re-warm — the dominant cost at high sample rates). It's rebuilt
-                    // only when the config (bandwidth / layout / viewport / rate)
-                    // changes, warming once from recent buffer history so the first
-                    // columns are converged. The hop-aligned buffer trim below keeps
-                    // the column↔sample mapping exact across trims.
-                    let new_cols = if state.viewmode.main_view().get_untracked()
-                        == MainView::Resonators
-                    {
-                        let bandwidth_hz = state
-                            .resonator_bandwidth_hz_untracked(sample_rate as f64)
-                            .max(1.0);
-                        let alpha_mode = state.resonator.alpha_mode().get_untracked();
-                        let hybrid_mode = state.resonator.hybrid_mode().get_untracked();
-                        // Adaptive defines its own tradeoff via the sharp+fast banks,
-                        // so the sharp bank uses ConstBandwidth regardless of alpha_mode.
-                        let sharp_alpha = if hybrid_mode == ResonatorHybridMode::Adaptive {
-                            ResonatorAlphaMode::ConstBandwidth
+                        let settled_cols = if dual {
+                            two_size::settled_columns(samples.len(), hop_size, dual_short)
                         } else {
-                            alpha_mode
+                            (samples.len() - fft_size) / hop_size + 1
                         };
-                        let q = state.resonator.q().get_untracked();
-                        let layout = state.resonator.layout().get_untracked();
-                        let freq_range = state
-                            .resonator
-                            .viewport_range()
-                            .get_untracked()
-                            .map(|(lo, hi)| (lo as f32, hi as f32));
-                        // Density lever (100/50/25%): fewer resonators, still 513
-                        // rows — what makes Resonators usable at high sample rates.
-                        // The fps governor (auto-quality) may dial density BELOW the
-                        // user's chosen density (treated as a ceiling) under load.
-                        let ceiling = state.resonator.fft_mode().get_untracked().bank_density();
-                        let auto = state.resonator.auto_quality().get_untracked();
-                        let density = if auto {
-                            gov_density.min(ceiling)
-                        } else {
-                            ceiling
-                        };
-                        let key: ResoKey = (
-                            sample_rate,
-                            fft_size,
-                            hop_size,
-                            bandwidth_hz.to_bits(),
-                            sharp_alpha as u8,
-                            q.to_bits(),
-                            layout as u8,
-                            freq_range.map(|(a, b)| (a.to_bits(), b.to_bits())),
-                            density.to_bits(),
-                        );
-                        let need_rebuild = reso.as_ref().map_or(true, |(k, _)| *k != key);
-                        if need_rebuild {
-                            let mut s = StreamingResonators::new(
+                        if settled_cols <= last_processed_col {
+                            return (false, 0.0, false);
+                        }
+                        // Columns that would leave the waterfall again before they
+                        // are drawn are not computed.
+                        let skipped = (settled_cols - last_processed_col)
+                            .saturating_sub(live_waterfall::capacity());
+                        if skipped > 0 {
+                            live_waterfall::skip_columns(skipped);
+                            last_processed_col += skipped;
+                            reso = None;
+                            reso_fast = None;
+                        }
+                        let total_possible_cols =
+                            settled_cols.min(last_processed_col + COLUMNS_AT_ONCE);
+
+                        let new_col_count = total_possible_cols - last_processed_col;
+
+                        // Compute new spectral columns using the currently selected view.
+                        // Resonators are stateful: a PERSISTENT streaming bank processes
+                        // each incoming sample exactly once (no per-tick re-create or
+                        // re-warm — the dominant cost at high sample rates). It's rebuilt
+                        // only when the config (bandwidth / layout / viewport / rate)
+                        // changes, warming once from recent buffer history so the first
+                        // columns are converged. The hop-aligned buffer trim below keeps
+                        // the column↔sample mapping exact across trims.
+                        let new_cols = if state.viewmode.main_view().get_untracked()
+                            == MainView::Resonators
+                        {
+                            let bandwidth_hz = state
+                                .resonator_bandwidth_hz_untracked(sample_rate as f64)
+                                .max(1.0);
+                            let alpha_mode = state.resonator.alpha_mode().get_untracked();
+                            let hybrid_mode = state.resonator.hybrid_mode().get_untracked();
+                            // Adaptive defines its own tradeoff via the sharp+fast banks,
+                            // so the sharp bank uses ConstBandwidth regardless of alpha_mode.
+                            let sharp_alpha = if hybrid_mode == ResonatorHybridMode::Adaptive {
+                                ResonatorAlphaMode::ConstBandwidth
+                            } else {
+                                alpha_mode
+                            };
+                            let q = state.resonator.q().get_untracked();
+                            let layout = state.resonator.layout().get_untracked();
+                            let freq_range = state
+                                .resonator
+                                .viewport_range()
+                                .get_untracked()
+                                .map(|(lo, hi)| (lo as f32, hi as f32));
+                            // Density lever (100/50/25%): fewer resonators, still 513
+                            // rows — what makes Resonators usable at high sample rates.
+                            // The fps governor (auto-quality) may dial density BELOW the
+                            // user's chosen density (treated as a ceiling) under load.
+                            let ceiling = state.resonator.fft_mode().get_untracked().bank_density();
+                            let auto = state.resonator.auto_quality().get_untracked();
+                            let density = if auto {
+                                gov_density.min(ceiling)
+                            } else {
+                                ceiling
+                            };
+                            let key: ResoKey = (
                                 sample_rate,
                                 fft_size,
                                 hop_size,
-                                bandwidth_hz,
-                                sharp_alpha,
-                                q,
-                                layout,
-                                freq_range,
-                                density,
+                                bandwidth_hz.to_bits(),
+                                sharp_alpha as u8,
+                                q.to_bits(),
+                                layout as u8,
+                                freq_range.map(|(a, b)| (a.to_bits(), b.to_bits())),
+                                density.to_bits(),
                             );
-                            // Warm from the most-recent ~5τ of already-consumed audio
-                            // so the rebuilt bank's first emitted columns are settled.
-                            let warm_end = (last_processed_col * hop_size).min(samples.len());
-                            let warm_start =
-                                warm_end.saturating_sub(warmup_samples(sample_rate, bandwidth_hz));
-                            s.warm(&samples[warm_start..warm_end]);
-                            reso = Some((key, s));
-                        }
-                        let s = &mut reso.as_mut().unwrap().1;
-                        let feed_start = last_processed_col * hop_size;
-                        let feed_end = total_possible_cols * hop_size;
-                        let mut cols = if feed_end > feed_start && feed_end <= samples.len() {
-                            // first_col is ABSOLUTE (buffer-relative + col_base) so the
-                            // emitted time_offsets are monotonic across trims. Time the
-                            // compute to feed the fps governor.
-                            let t0 = perf.as_ref().map(|p| p.now());
-                            let c = s.push_hops(
-                                &samples[feed_start..feed_end],
-                                last_processed_col + col_base,
-                            );
-                            if let (Some(p), Some(t0)) = (perf.as_ref(), t0) {
-                                let dt = p.now() - t0;
-                                comp_ema = if comp_ema <= 0.0 {
-                                    dt
-                                } else {
-                                    comp_ema * 0.8 + dt * 0.2
-                                };
+                            let need_rebuild = reso.as_ref().map_or(true, |(k, _)| *k != key);
+                            if need_rebuild {
+                                let mut s = StreamingResonators::new(
+                                    sample_rate,
+                                    fft_size,
+                                    hop_size,
+                                    bandwidth_hz,
+                                    sharp_alpha,
+                                    q,
+                                    layout,
+                                    freq_range,
+                                    density,
+                                );
+                                // Warm from the most-recent ~5τ of already-consumed audio
+                                // so the rebuilt bank's first emitted columns are settled.
+                                let warm_end = (last_processed_col * hop_size).min(samples.len());
+                                let warm_start = warm_end
+                                    .saturating_sub(warmup_samples(sample_rate, bandwidth_hz));
+                                s.warm(&samples[warm_start..warm_end]);
+                                reso = Some((key, s));
                             }
-                            c
-                        } else {
-                            Vec::new()
-                        };
-                        // fps governor (auto mode): hysteresis + cooldown. Step density
-                        // down when the smoothed per-tick compute is heavy, back up
-                        // toward the ceiling when there's headroom. Density is part of
-                        // ResoKey, so a change rebuilds the bank next tick (cheap warm,
-                        // no flash).
-                        if auto {
-                            if gov_cooldown > 0 {
-                                gov_cooldown -= 1;
-                            } else if comp_ema > GOV_DOWN_MS && gov_density > 0.25 {
-                                gov_density = if gov_density > 0.5 { 0.5 } else { 0.25 };
-                                gov_cooldown = GOV_COOLDOWN_TICKS;
-                            } else if comp_ema < GOV_UP_MS && gov_density < ceiling {
-                                gov_density = if gov_density < 0.5 { 0.5 } else { 1.0 };
-                                gov_cooldown = GOV_COOLDOWN_TICKS;
+                            let s = &mut reso.as_mut().unwrap().1;
+                            let feed_start = last_processed_col * hop_size;
+                            let feed_end = total_possible_cols * hop_size;
+                            let mut cols = if feed_end > feed_start && feed_end <= samples.len() {
+                                // first_col is ABSOLUTE (buffer-relative + col_base) so the
+                                // emitted time_offsets are monotonic across trims. Time the
+                                // compute to feed the fps governor.
+                                let t0 = perf.as_ref().map(|p| p.now());
+                                let c = s.push_hops(
+                                    &samples[feed_start..feed_end],
+                                    last_processed_col + col_base,
+                                );
+                                if let (Some(p), Some(t0)) = (perf.as_ref(), t0) {
+                                    let dt = p.now() - t0;
+                                    comp_ema = if comp_ema <= 0.0 {
+                                        dt
+                                    } else {
+                                        comp_ema * 0.8 + dt * 0.2
+                                    };
+                                }
+                                c
+                            } else {
+                                Vec::new()
+                            };
+                            // fps governor (auto mode): hysteresis + cooldown. Step density
+                            // down when the smoothed per-tick compute is heavy, back up
+                            // toward the ceiling when there's headroom. Density is part of
+                            // ResoKey, so a change rebuilds the bank next tick (cheap warm,
+                            // no flash).
+                            if auto {
+                                if gov_cooldown > 0 {
+                                    gov_cooldown -= 1;
+                                } else if comp_ema > GOV_DOWN_MS && gov_density > 0.25 {
+                                    gov_density = if gov_density > 0.5 { 0.5 } else { 0.25 };
+                                    gov_cooldown = GOV_COOLDOWN_TICKS;
+                                } else if comp_ema < GOV_UP_MS && gov_density < ceiling {
+                                    gov_density = if gov_density < 0.5 { 0.5 } else { 1.0 };
+                                    gov_cooldown = GOV_COOLDOWN_TICKS;
+                                }
                             }
-                        }
-                        // FFT-steered hybrid (live): same per-pixel math as the tile
-                        // path, applied to the persistent bank's new columns.
-                        let n_new = total_possible_cols.saturating_sub(last_processed_col);
-                        let valid = n_new > 0 && feed_end > feed_start && feed_end <= samples.len();
-                        match hybrid_mode {
-                            ResonatorHybridMode::Off => fast_fed_last = false,
-                            ResonatorHybridMode::Clean => {
-                                fast_fed_last = false;
-                                if valid {
-                                    let fft = compute_stft_columns(
-                                        samples,
+                            // FFT-steered hybrid (live): same per-pixel math as the tile
+                            // path, applied to the persistent bank's new columns.
+                            let n_new = total_possible_cols.saturating_sub(last_processed_col);
+                            let valid =
+                                n_new > 0 && feed_end > feed_start && feed_end <= samples.len();
+                            match hybrid_mode {
+                                ResonatorHybridMode::Off => fast_fed_last = false,
+                                ResonatorHybridMode::Clean => {
+                                    fast_fed_last = false;
+                                    if valid {
+                                        let fft = compute_stft_columns(
+                                            samples,
+                                            sample_rate,
+                                            fft_size,
+                                            hop_size,
+                                            last_processed_col,
+                                            n_new,
+                                        );
+                                        apply_clean_gate(&mut cols, &fft, fft_size, hop_size);
+                                    }
+                                }
+                                ResonatorHybridMode::Adaptive if valid => {
+                                    let fast_bw = adaptive_fast_bw(bandwidth_hz);
+                                    let fast_key: ResoKey = (
                                         sample_rate,
                                         fft_size,
+                                        hop_size,
+                                        fast_bw.to_bits(),
+                                        ResonatorAlphaMode::ConstBandwidth as u8,
+                                        q.to_bits(),
+                                        layout as u8,
+                                        freq_range.map(|(a, b)| (a.to_bits(), b.to_bits())),
+                                        density.to_bits(),
+                                    );
+                                    // Rebuild on key change OR after a gap (mode toggled).
+                                    if !fast_fed_last
+                                        || reso_fast.as_ref().map_or(true, |(k, _)| *k != fast_key)
+                                    {
+                                        let mut s = StreamingResonators::new(
+                                            sample_rate,
+                                            fft_size,
+                                            hop_size,
+                                            fast_bw,
+                                            ResonatorAlphaMode::ConstBandwidth,
+                                            q,
+                                            layout,
+                                            freq_range,
+                                            density,
+                                        );
+                                        let warm_end =
+                                            (last_processed_col * hop_size).min(samples.len());
+                                        let warm_start = warm_end.saturating_sub(warmup_samples(
+                                            sample_rate,
+                                            fast_bw.max(1.0),
+                                        ));
+                                        s.warm(&samples[warm_start..warm_end]);
+                                        reso_fast = Some((fast_key, s));
+                                    }
+                                    let fast_cols = reso_fast.as_mut().unwrap().1.push_hops(
+                                        &samples[feed_start..feed_end],
+                                        last_processed_col + col_base,
+                                    );
+                                    let tonal_fft = adaptive_tonal_fft(fft_size);
+                                    let tonal = compute_stft_columns(
+                                        samples,
+                                        sample_rate,
+                                        tonal_fft,
                                         hop_size,
                                         last_processed_col,
                                         n_new,
                                     );
-                                    apply_clean_gate(&mut cols, &fft, fft_size, hop_size);
-                                }
-                            }
-                            ResonatorHybridMode::Adaptive if valid => {
-                                let fast_bw = adaptive_fast_bw(bandwidth_hz);
-                                let fast_key: ResoKey = (
-                                    sample_rate,
-                                    fft_size,
-                                    hop_size,
-                                    fast_bw.to_bits(),
-                                    ResonatorAlphaMode::ConstBandwidth as u8,
-                                    q.to_bits(),
-                                    layout as u8,
-                                    freq_range.map(|(a, b)| (a.to_bits(), b.to_bits())),
-                                    density.to_bits(),
-                                );
-                                // Rebuild on key change OR after a gap (mode toggled).
-                                if !fast_fed_last
-                                    || reso_fast.as_ref().map_or(true, |(k, _)| *k != fast_key)
-                                {
-                                    let mut s = StreamingResonators::new(
-                                        sample_rate,
+                                    apply_adaptive_blend(
+                                        &mut cols,
+                                        &fast_cols,
+                                        &tonal,
                                         fft_size,
+                                        tonal_fft,
                                         hop_size,
-                                        fast_bw,
-                                        ResonatorAlphaMode::ConstBandwidth,
-                                        q,
-                                        layout,
-                                        freq_range,
-                                        density,
-                                    );
-                                    let warm_end =
-                                        (last_processed_col * hop_size).min(samples.len());
-                                    let warm_start = warm_end.saturating_sub(warmup_samples(
                                         sample_rate,
-                                        fast_bw.max(1.0),
-                                    ));
-                                    s.warm(&samples[warm_start..warm_end]);
-                                    reso_fast = Some((fast_key, s));
+                                    );
+                                    fast_fed_last = true;
                                 }
-                                let fast_cols = reso_fast.as_mut().unwrap().1.push_hops(
-                                    &samples[feed_start..feed_end],
-                                    last_processed_col + col_base,
-                                );
-                                let tonal_fft = adaptive_tonal_fft(fft_size);
-                                let tonal = compute_stft_columns(
-                                    samples,
-                                    sample_rate,
-                                    tonal_fft,
-                                    hop_size,
-                                    last_processed_col,
-                                    n_new,
-                                );
-                                apply_adaptive_blend(
-                                    &mut cols,
-                                    &fast_cols,
-                                    &tonal,
-                                    fft_size,
-                                    tonal_fft,
-                                    hop_size,
-                                    sample_rate,
-                                );
-                                fast_fed_last = true;
+                                ResonatorHybridMode::Adaptive => fast_fed_last = false,
                             }
-                            ResonatorHybridMode::Adaptive => fast_fed_last = false,
-                        }
-                        cols
-                    } else if dual {
-                        two_size::compute_centred_two_size_columns(
-                            samples,
-                            sample_rate,
-                            hop_size,
-                            dual_short,
-                            last_processed_col,
-                            new_col_count,
-                        )
-                    } else {
-                        compute_centred_stft_columns(
-                            samples,
-                            sample_rate,
-                            fft_size,
-                            hop_size,
-                            last_processed_col,
-                            new_col_count,
-                        )
-                    };
-
-                    if new_cols.is_empty() {
-                        return (false, 0.0);
-                    }
-
-                    // Push to waterfall for direct rendering
-                    live_waterfall::push_columns(&new_cols);
-
-                    // Update file metadata (recording OR listening with a live file)
-                    let has_live_file = state.live_entry_untracked() == live_id;
-                    // A stopped recording keeps the sound it was given at the
-                    // stop (`give_received_sound`), also when listening goes on.
-                    let takes_sound = has_live_file
-                        && live_id.and_then(|id| state.saved_part_untracked(id))
-                            != Some(EntryPart::Received);
-                    if has_live_file {
-                        let duration = samples.len() as f64 / sample_rate as f64;
-                        state.library.files().update(|files| {
-                            if let Some(f) = files.get_mut(file_index) {
-                                f.spectrogram.total_columns = total_possible_cols;
-                                if takes_sound {
-                                    f.audio.duration_secs = duration;
-                                }
-                            }
-                        });
-                    }
-
-                    // Periodically snapshot for waveform rendering.
-                    //
-                    // A fixed ~1s interval is O(N²) in total copy cost and blew the
-                    // Android heap for multi-minute high-SR recordings. Instead we
-                    // scale the interval with the current buffer length so each
-                    // snapshot does at most ~25% new work — amortized O(N) total,
-                    // while still giving frequent updates at the start.
-                    if takes_sound {
-                        let base = (sample_rate as usize).max(44100);
-                        let adaptive = (samples.len() / 4).max(base);
-                        let do_snapshot = last_snapshot_len == 0
-                            || samples.len().saturating_sub(last_snapshot_len) >= adaptive;
-                        if do_snapshot {
-                            let snapshot = Arc::new(samples.to_vec());
-                            // Keep `source` in lock-step with `samples`: during
-                            // capture the source was left as the empty placeholder
-                            // from arm time while `samples` grew, so they diverged.
-                            // Nothing reads the live source today, but the mismatch
-                            // is a latent wrong-read hazard — close it cheaply by
-                            // reusing the snapshot Arc we just allocated.
-                            let new_source = Arc::new(InMemorySource {
-                                samples: snapshot.clone(),
-                                raw_samples: None,
+                            cols
+                        } else if dual {
+                            two_size::compute_centred_two_size_columns(
+                                samples,
                                 sample_rate,
-                                channels: 1,
-                            });
+                                hop_size,
+                                dual_short,
+                                last_processed_col,
+                                new_col_count,
+                            )
+                        } else {
+                            compute_centred_stft_columns(
+                                samples,
+                                sample_rate,
+                                fft_size,
+                                hop_size,
+                                last_processed_col,
+                                new_col_count,
+                            )
+                        };
+
+                        if new_cols.is_empty() {
+                            return (false, 0.0, false);
+                        }
+
+                        // Push to waterfall for direct rendering
+                        live_waterfall::push_columns(&new_cols);
+
+                        // Update file metadata (recording OR listening with a live file)
+                        let has_live_file = state.live_entry_untracked() == live_id;
+                        // A stopped recording keeps the sound it was given at the
+                        // stop (`give_received_sound`), also when listening goes on.
+                        let takes_sound = has_live_file
+                            && live_id.and_then(|id| state.saved_part_untracked(id))
+                                != Some(EntryPart::Received);
+                        if has_live_file {
+                            // In the live view's seconds, with the sound that was
+                            // removed from the start of the buffer.
+                            let duration =
+                                (col_base as u64 * hop_size as u64 + samples.len() as u64) as f64
+                                    / sample_rate as f64;
                             state.library.files().update(|files| {
                                 if let Some(f) = files.get_mut(file_index) {
-                                    f.audio.samples = snapshot;
-                                    f.audio.source = new_source;
+                                    f.spectrogram.total_columns = col_base + total_possible_cols;
+                                    if takes_sound {
+                                        f.audio.duration_secs = duration;
+                                    }
                                 }
                             });
-                            last_snapshot_len = samples.len();
                         }
-                    }
 
-                    // Compute peak of recent samples for VU meter
-                    let vu_start = samples.len().saturating_sub(2048);
-                    let peak = samples[vu_start..]
-                        .iter()
-                        .fold(0.0f32, |max, &s| max.max(s.abs()));
-                    let peak_db = if peak > 0.0 {
-                        20.0 * peak.log10()
-                    } else {
-                        -96.0
-                    };
-                    let normalized = ((peak_db + 60.0) / 60.0).clamp(0.0, 1.0);
+                        // Periodically snapshot for waveform rendering.
+                        //
+                        // A fixed ~1s interval is O(N²) in total copy cost and blew the
+                        // Android heap for multi-minute high-SR recordings. Instead we
+                        // scale the interval with the current buffer length so each
+                        // snapshot does at most ~25% new work — amortized O(N) total,
+                        // while still giving frequent updates at the start.
+                        if takes_sound {
+                            let base = (sample_rate as usize).max(44100);
+                            let adaptive = (samples.len() / 4).max(base);
+                            let do_snapshot = last_snapshot_len == 0
+                                || samples.len().saturating_sub(last_snapshot_len) >= adaptive;
+                            if do_snapshot {
+                                let snapshot = Arc::new(samples.to_vec());
+                                // `source` has the times of the live view, `samples`
+                                // begins with the buffer.
+                                let new_source = live_view_source(
+                                    snapshot.clone(),
+                                    sample_rate,
+                                    col_base as u64 * hop_size as u64,
+                                );
+                                state.library.files().update(|files| {
+                                    if let Some(f) = files.get_mut(file_index) {
+                                        f.audio.samples = snapshot;
+                                        f.audio.source = new_source;
+                                    }
+                                });
+                                last_snapshot_len = samples.len();
+                            }
+                        }
 
-                    last_processed_col = total_possible_cols;
-                    (true, normalized)
-                });
+                        // Compute peak of recent samples for VU meter
+                        let vu_start = samples.len().saturating_sub(2048);
+                        let peak = samples[vu_start..]
+                            .iter()
+                            .fold(0.0f32, |max, &s| max.max(s.abs()));
+                        let peak_db = if peak > 0.0 {
+                            20.0 * peak.log10()
+                        } else {
+                            -96.0
+                        };
+                        let normalized = ((peak_db + 60.0) / 60.0).clamp(0.0, 1.0);
+
+                        last_processed_col = total_possible_cols;
+                        (true, normalized, last_processed_col < settled_cols)
+                    });
+                if updated {
+                    any_update = true;
+                    peak_normalized = peak;
+                }
+                behind = more && !hidden && now() - steps_from > STEPS_MS;
+                if !more || behind {
+                    break;
+                }
+            }
 
             // Trim the WASM-side circular buffer.
             //
@@ -2519,6 +2557,7 @@ async fn finalize_streamed_recording(
 
     let duration_secs = header.total_frames as f64 / header.sample_rate as f64;
     let samples_arc = head_mono;
+    let shown_frames = source.total_samples();
     let audio = AudioData {
         samples: samples_arc,
         source,
@@ -2580,7 +2619,7 @@ async fn finalize_streamed_recording(
         .fft_mode()
         .get_untracked()
         .fft_for_lod(tile_cache::LOD_BASELINE);
-    let total_len = header.total_frames as usize;
+    let total_len = shown_frames as usize;
     let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
 
     // Rename the live entry to match the on-disk filename, wire up the file
@@ -2610,6 +2649,10 @@ async fn finalize_streamed_recording(
     let file_id = state.file_id_at(file_index);
     // Before the reads below, which take seconds for a long recording: until then
     // the heading offers to save it to Drive.
+    let too_long = crate::audio::streaming_source::too_long_to_show;
+    if let Some(text) = too_long(header.total_frames, header.sample_rate) {
+        state.show_info_toast(text);
+    }
     recordings::shown_as(upload.as_deref(), file_id);
     if let (Some(id), Some(pieces)) = (file_id, pieces) {
         keep_for_entry(id, pieces);
