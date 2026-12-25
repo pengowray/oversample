@@ -34,10 +34,11 @@ fn name(part: LinePart) -> &'static str {
         LinePart::Shapes => "Shapes",
         LinePart::Textures => "Textures",
         LinePart::ToneOrNoise => "Tone or noise",
+        LinePart::FlagColours => "Frequency colours",
         LinePart::NoteLines => "Note lines",
         LinePart::Particles => "Particles",
         LinePart::RainDots => "Rain dots",
-        LinePart::SplitRings => "Split rings",
+        LinePart::CallGaps => "Gaps between calls",
         LinePart::Beats => "Slow beats",
     }
 }
@@ -46,15 +47,15 @@ fn name(part: LinePart) -> &'static str {
 fn note(part: LinePart) -> Option<&'static str> {
     Some(match part {
         LinePart::Rising | LinePart::Falling | LinePart::Level | LinePart::Click => return None,
-        // Its note is the colours (`COLOURS`).
-        LinePart::Particles => return None,
+        // Their notes are the colours (`COLOURS`, `FLAGS`).
+        LinePart::Particles | LinePart::FlagColours => return None,
         LinePart::Older => "Fading lines from the moments before",
         LinePart::Shapes => "For sounds such as rustling or music",
         LinePart::Textures => "Harmonics, pulses and noise",
-        LinePart::ToneOrNoise => "Smooth for tones, dotted for noise",
+        LinePart::ToneOrNoise => "Solid for tones, broken up for noise",
         LinePart::NoteLines => "On the traces: rising, falling and level",
         LinePart::RainDots => "For sudden sounds in rain-like sound",
-        LinePart::SplitRings => "Two copies, further apart for calls",
+        LinePart::CallGaps => "The line fades in the silences",
         LinePart::Beats => "Rings swell when sounds repeat evenly",
     })
 }
@@ -65,6 +66,19 @@ const COLOURS: [(&str, &str); 4] = [
     (FALLING, "falling"),
     (LEVEL, "level"),
     (CLICK, "click"),
+];
+
+/// The colours of the frequencies by their kHz, as BAND_RGB in js/line-parts.js.
+const FLAGS: [(&str, &str); 9] = [
+    ("#ba7038", "1"),
+    ("#ff3e38", "2"),
+    ("#ffa014", "3"),
+    ("#ffee28", "4"),
+    ("#30c44c", "5"),
+    ("#487cff", "6"),
+    ("#be58ff", "7"),
+    ("#a8a8a8", "8"),
+    ("#ffffff", "9 kHz"),
 ];
 
 /// The lines of the part's mark in a box of 26 by 16: path, colour, width and
@@ -105,6 +119,13 @@ fn mark(part: LinePart) -> Mark {
                 0.9,
             ),
         ],
+        // The flags of 2, 3, 4 and 5 kHz, as BAND_RGB in js/line-parts.js.
+        LinePart::FlagColours => &[
+            ("M3 12A12 12 0 0 1 7 5.5", "#ff3e38", 2.4, 1.0),
+            ("M7.5 5A12 12 0 0 1 13 3", "#ffa014", 2.4, 1.0),
+            ("M13.5 3A12 12 0 0 1 19 5.2", "#ffee28", 2.4, 1.0),
+            ("M19.5 5.6A12 12 0 0 1 23 12", "#30c44c", 2.4, 1.0),
+        ],
         LinePart::NoteLines => &[
             ("M2 14H24M4 10H22", LINE, 1.0, 0.5),
             ("M5 12C10 12 11 4 21 3", LEVEL, 2.2, 1.0),
@@ -129,9 +150,10 @@ fn mark(part: LinePart) -> Mark {
             ("M5 8h.01M19 9h.01", "#63b4dc", 3.0, 1.0),
             ("M12 4h.01", "#63b4dc", 4.5, 1.0),
         ],
-        LinePart::SplitRings => &[
-            ("M4 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0", LINE, 1.5, 1.0),
-            ("M10 8a6 6 0 1 0 12 0a6 6 0 1 0-12 0", LINE, 1.5, 0.65),
+        LinePart::CallGaps => &[
+            ("M7.6 3.8A6.5 6.5 0 0 1 17 2.8", LINE, 1.8, 1.0),
+            ("M19.4 6.8A6.5 6.5 0 0 1 15.6 13.9", LINE, 1.8, 1.0),
+            ("M9.6 13.5A6.5 6.5 0 0 1 6.5 8.2", LINE, 1.8, 1.0),
         ],
         LinePart::Beats => &[
             ("M9.5 8a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0", LINE, 1.6, 1.0),
@@ -157,9 +179,9 @@ fn picture(part: LinePart) -> impl IntoView {
     }
 }
 
-/// The colours of the particles, for a style whose menu has no switch for each.
-fn colours() -> impl IntoView {
-    COLOURS.map(|(colour, word)| {
+/// A row of colours with their words.
+fn colours<const N: usize>(list: [(&'static str, &'static str); N]) -> impl IntoView {
+    list.map(|(colour, word)| {
         view! {
             <span class="line-part-colour">
                 <span class="line-part-dot" style:background=colour></span>
@@ -189,8 +211,9 @@ pub(super) fn PartsMenu() -> impl IntoView {
     let all_on = move || count.get().0 == count.get().1;
     let row = move |part: LinePart| {
         let on = move || !off.get().has(part);
-        // Its strokes have a switch for each colour.
+        // The strokes have a switch for each colour of the particles.
         let key = part == LinePart::Particles && !LinePart::Rising.is_in(style.get_untracked());
+        let flags = part == LinePart::FlagColours;
         view! {
             <div class="overlay-row line-part" class:on=on data-part=part.key()>
                 <button
@@ -203,7 +226,8 @@ pub(super) fn PartsMenu() -> impl IntoView {
                     <span class="overlay-row-text">
                         <span class="overlay-row-name">{name(part)}</span>
                         {note(part).map(|n| view! { <span class="overlay-row-note">{n}</span> })}
-                        {key.then(|| view! { <span class="overlay-row-note">{colours()}</span> })}
+                        {key.then(|| view! { <span class="overlay-row-note">{colours(COLOURS)}</span> })}
+                        {flags.then(|| view! { <span class="overlay-row-note line-part-flags">{colours(FLAGS)}</span> })}
                     </span>
                     <span class="switch-mark"></span>
                 </button>

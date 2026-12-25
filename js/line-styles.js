@@ -8,32 +8,51 @@
     strokesIn, styleAt, texturesDrawn } = window.oversampleLineMoment;
   const { GROUND, SLOT_T, STROKES, TALL, aroundRing, css, dash, drawDrops, drawMarks,
     drawParticles, drawStrokes, drawDust, dropPaths, dropsAround, faded, gone, grain, markPaths, ofATime, onGround,
-    overtones, particlesAt, softened, strokeFaded, strokeKind, texturesAround, twice } = window.oversampleLineParts;
+    overtones, particlesAt, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, pathOf, LEVELS, strokeKind, texturesAround } = window.oversampleLineParts;
 
   // The lines of one ring, as paths of radius about 1, its dots and its marks.
   // The textures change the line where they are heard: noise makes it follow the
   // sound's own waveform more, pulses break it in the pauses between them, a
   // stack of harmonics adds lines beside it (`overtones`), and a start is a
-  // stroke across it.
+  // stroke across it. With "Tone or noise" the first two are only where it is quiet:
+  // the sound's own frequencies have its noise and its pauses.
   function ringPaths(v, st, t, points) {
     const D = details(v, t, "time"), w = wave(v.sound, t), T = texturesAround(v, t), out = [];
     const over = overtones(D), starts = new Path2D(), xy = (u, r) => { const q = TAU * u + Math.PI / 2; return [Math.cos(q) * r, Math.sin(q) * r]; };
-    // Tone or noise: a smooth line, or a faint one in dust.
-    const lines = shows(v, 'tone') ? [] : null;
+    // With the sound's own frequencies ("Tone or noise") the line is only there where
+    // it is quiet. In separate calls it fades there, so each call is an arc.
+    const S = v.sound, tone = shows(v, 'tone'), flags = shows(v, 'flags'), rest = (u) => 1 - 0.94 * st.apart * (1 - D.loudAt(u)), part = tone || st.apart > 0.01, plain = [];
     for (let s = 0; s < st.strands; s++) {
-      const p = new Path2D(), line = lines && smoothed(st, s, D, T, w, points), list = []; let on = false;
+      const p = new Path2D(), list = []; let on = false; if (flags && !tone) plain.push(list);
       for (let i = 0; i <= points; i++) {
-        const u = i / points, r = line ? line[i % points] : 1 + 0.42 * st.f(u, s, D) + 0.22 * (st.wave + 1.2 * smooth(T(NOISE, u))) * D.loud * w(u);
+        const u = i / points, r = 1 + 0.42 * st.f(u, s, D) + 0.22 * (st.wave + 1.2 * smooth(T(NOISE, u))) * D.loud * w(u);
         const pause = T(PULSES, u) > 0.45 && D.grain(u) < -0.05;
-        if (line) list.push(pause ? null : [...xy(u, r), 1 - 0.7 * D.rough(u)]);
-        else if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](...xy(u, r)); on = true; }
+        if (part || flags) list.push(pause ? null : [...xy(u, r), (tone ? 1 - D.loudAt(u) : 1) * rest(u)]);
+        if (!part) { if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](...xy(u, r)); on = true; } }
         if (s) continue;
         if (T(STACK, u) > 0.35) for (const o of over) { o.path.moveTo(...xy((i - 0.6) / points, r + 0.5 * o.up)); o.path.lineTo(...xy((i + 0.6) / points, r + 0.5 * o.up)); }
       }
-      out.push(line ? faded(list) : p);
-      if (line) lines.push(line);
+      out.push(part ? faded(list.map((q) => (q && q[2] < 0.05 ? null : q))) : p);
     }
-    if (lines) out.dust = dustAround(v, D, lines, t, xy);
+    // The region's shape without its small waves, which are not in the sound.
+    const coarse = []; if (tone) for (let i = 0; i < 60; i++) { let v = 0; for (let n = -7; n <= 7; n++) v += st.f(frac((i + n * 0.9) / 60 + 1), 0, D) * (8 - Math.abs(n)); coarse.push(v / 64); }
+    const shape = (u) => { const x = frac(u) * 60, i = Math.floor(x); return lerp(coarse[i % 60], coarse[(i + 1) % 60], x - i); };
+    // Each frequency is as far out as it is over the pitch of the last quarter
+    // second: a steady tone is a circle, a rising one goes out. Between two frames the
+    // pitch is of the louder one most: a call after a silence starts with its own.
+    const pitch = new Map(), pitchOf = (k) => { if (!pitch.has(k)) pitch.set(k, S.pitch(k)); return pitch.get(k); };
+    const middle = (at) => { const x = Math.max(0, at / STEP - 0.5), k = Math.floor(x), a = (1 - x + k) * (S.loud(k % FRAMES) ** 2 + 0.003), b = (x - k) * (S.loud((k + 1) % FRAMES) ** 2 + 0.003); return (a * pitchOf(k) + b * pitchOf(k + 1)) / (a + b); };
+    if (tone) out.heard = heardPaths(S, t - 1 / 3, t, flags, (at, p) => { const u = frac(3 * at); return xy(u, 1 + 0.42 * shape(u) + OCTAVES * (p - middle(at))); },
+      (share, level, at) => smooth(clamp((share - 0.15) / 0.25)) * level ** 0.5 * D.loudAt(frac(3 * at)) * smooth(clamp(1.6 * S.fineLoud(Math.floor(at / FINE)) - 0.25)) * clamp((1 - 3 * (t - at)) / 0.1) * 1.25);
+    // Without them the region's line has the colours, at each time that of the strongest.
+    else if (flags) {
+      out.heard = new Map(); const colour = Array.from({ length: 48 }, (_, i) => { const u = (i + 0.5) / 48; return D.loudAt(u) > 0.05 ? strongest(S, t - frac(3 * t - u) / 3) : [-1, 0]; });
+      for (const line of plain) for (let i = 1; i <= points; i++) {
+        const u = (i - 0.5) / points, [d, lead] = colour[Math.floor(u * 48)], k = Math.round(lead * D.loudAt(u) * rest(u) * LEVELS) - 1;
+        if (d < 0 || k < 0 || !line[i] || !line[i - 1]) continue;
+        if (!out.heard.has(d)) out.heard.set(d, []); const p = pathOf(out.heard.get(d), k); p.moveTo(line[i - 1][0], line[i - 1][1]); p.lineTo(line[i][0], line[i][1]);
+      }
+    }
     for (let i = 0; i < SLOT_T; i++) { const x = T(START, i / SLOT_T); if (x > 0.5 && x >= T(START, (i - 1) / SLOT_T) && x > T(START, (i + 1) / SLOT_T)) { starts.moveTo(...xy(i / SLOT_T, 1 - 0.16 * x)); starts.lineTo(...xy(i / SLOT_T, 1 + 0.3 * x)); out.starts = starts; } }
     out.overtones = over;
     out.drops = dropPaths(st, D, dropsAround(st));
@@ -41,27 +60,6 @@
     return out;
   }
 
-  // The radius of a ring's line at each of its points. Where the sound is a clean
-  // tone, the bends shorter than SOFT_U of the way around are small.
-  const SOFT_U = 0.09;
-  function smoothed(st, s, D, T, w, points) {
-    const r = Float32Array.from({ length: points }, (_, i) => { const u = i / points; return 1 + 0.42 * st.f(u, s, D) + 0.22 * (st.wave + 1.2 * smooth(T(NOISE, u))) * D.loud * (1 - 0.85 * D.tidy(u)) * w(u); });
-    const soft = softened(r, Math.round(SOFT_U * points));
-    return r.map((x, i) => lerp(x, soft[i], 0.8 * D.tidy(i / points)));
-  }
-  // The dust of a ring where the sound is noise: GRAINS samples of the sound (half
-  // of them in the older rings), each at its own time and as far from the line as
-  // `grainAt` says. A ring of several strands has each grain once.
-  const GRAINS = 1440, SPREAD = 0.14;
-  function dustAround(v, D, lines, t, xy) {
-    const out = [], points = lines[0].length;
-    for (let i = 0; i < GRAINS; i += points < 600 ? 2 : 1) {
-      const u = i / GRAINS, much = D.rough(u), back = frac(3 * t - u); if (much < 0.05) continue;
-      const far = v.sound.grainAt(t - back / 3), r = lines[(i >> 1) % lines.length][Math.floor(u * points)] + (SPREAD * lerp(0.5, 1, much) * far) / (1 + 0.25 * Math.abs(far));
-      grain(out, much * clamp((1 - back) / 0.1), xy(u, r), xy(u + 0.0034, r));
-    }
-    return out;
-  }
   // The dust of a line of Traces: a grain for each frequency of each spectrum in
   // the 1/9 s before it, over the line where the sound was louder than its mean in
   // that time, and under it where it was quieter. What the frequencies around it do
@@ -90,6 +88,8 @@
     return out;
   }
 
+  // How much further out than the ring the highest frequency is than the lowest.
+  const OCTAVES = 0.9;
   const SWELL = 0.1;
   // Rings: the newest third of a second in the middle, the 3 s before it
   // around it. A ring lies to the side by how far the reading has moved since.
@@ -103,16 +103,16 @@
     // and what lies on them.
     const S = v.sound, swell = shows(v, 'beats') ? slowBeat(S, t) : 0; S.use(t);
     const R = least * part * (1 + SWELL * swell), m0 = Math.floor(t * 3), KEEP = shows(v, 'older') ? 9 : 0;
-    const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => twice(st.split, (sx, sy, faint) => {
-      g.save(); g.translate(X + (dx * 0.9 + sx) * R, Y - (dy * 0.9 + sy) * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
-      paths.forEach((p, s) => { const a = faint * alpha * (s ? 0.75 : 1); if (Array.isArray(p)) strokeFaded(g, p, st.rgb, a); else { g.strokeStyle = css(st.rgb, a); g.stroke(p); } });
-      if (dots && paths.dust) drawDust(g, paths.dust, st.rgb, faint * alpha, (0.6 + 0.5 * z) / r);
-      if (dots) for (const o of paths.overtones) { g.lineWidth = z / r; g.strokeStyle = css(st.rgb, (0.25 + 0.6 * o.much) * faint * alpha); g.stroke(o.path); }
-      if (dots && paths.starts) { g.lineWidth = (1.6 * z) / r; g.strokeStyle = css(st.light, faint * alpha); g.stroke(paths.starts); }
-      if (dots) drawDrops(g, st, paths.drops, faint * alpha, z / r);
-      if (marks) drawMarks(g, st, paths.marks, faint * marks, z / r);
+    const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => {
+      g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
+      paths.forEach((p, s) => { const a = alpha * (s ? 0.75 : 1); if (Array.isArray(p)) strokeFaded(g, p, st.rgb, a); else { g.strokeStyle = css(st.rgb, a); g.stroke(p); } });
+      if (dots && paths.heard) { g.save(); g.setLineDash([]); g.lineCap = 'round'; g.lineWidth = (clamp(width, 2.3, 3.2) * z) / r; strokeHeard(g, paths.heard, st.rgb, alpha); g.restore(); }
+      if (dots) for (const o of paths.overtones) { g.lineWidth = z / r; g.strokeStyle = css(st.rgb, (0.25 + 0.6 * o.much) * alpha); g.stroke(o.path); }
+      if (dots && paths.starts) { g.lineWidth = (1.6 * z) / r; g.strokeStyle = css(st.light, alpha); g.stroke(paths.starts); }
+      if (dots) drawDrops(g, st, paths.drops, alpha, z / r);
+      if (marks) drawMarks(g, st, paths.marks, marks, z / r);
       g.restore();
-    });
+    };
     // The older rings lie where the marks are: they are fainter under a strong mark.
     const st = styleAt(v, t) || PLAIN, under = 1 - 0.6 * Math.max(0, ...st.marks.map((m) => m[1]));
     for (let j = KEEP; j >= 1; j--) {
@@ -125,26 +125,23 @@
     }
     const a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
     // The particles go out with their ring: rising ones ahead of it, falling ones
-    // behind it, level ones along it, clicks straight out. Where separate calls
-    // have two rings, those of the left half go with the left one.
+    // behind it, level ones along it, clicks straight out.
     const ringOf = new Map(), withRing = (m) => {
       const i = Math.floor(3 * m.born), end = (i + 1) / 3 - 0.001; let o = ringOf.get(i); if (o) return o;
-      o = { shift: end < t ? moved(v, end, t) : [0, 0], split: ((end < t && styleAt(v, end)) || st).split }; ringOf.set(i, o); return o;
+      o = end < t ? moved(v, end, t) : [0, 0]; ringOf.set(i, o); return o;
     };
     drawParticles(g, v, particlesAt(v, t).filter((m) => !shared || ofATime(m)), (m, age) => {
-      const { shift, split } = withRing(m), e = gone(age, 0.45), far = 0.5 + 0.5 * m.sudden, along = m.click ? 0 : 1 - Math.abs(m.way);
-      const q0 = TAU * frac(3 * m.born) + Math.PI / 2, q = q0 + TAU * 0.1 * e * along * far, side = Math.cos(q0) * split[0] - Math.sin(q0) * split[1] < 0 ? -1 : 1;
+      const shift = withRing(m), e = gone(age, 0.45), far = 0.5 + 0.5 * m.sudden, along = m.click ? 0 : 1 - Math.abs(m.way);
+      const q0 = TAU * frac(3 * m.born) + Math.PI / 2, q = q0 + TAU * 0.1 * e * along * far;
       const out = R * (1 + grown * (age / 3) ** 0.8 + e * ((m.click ? 0.45 : 0.42 * m.way) * far + 0.8 * m.off));
-      return [X + (0.9 * shift[0] + side * split[0]) * R + Math.cos(q) * out, Y - (0.9 * shift[1] + side * split[1]) * R + Math.sin(q) * out];
+      return [X + 0.9 * shift[0] * R + Math.cos(q) * out, Y - 0.9 * shift[1] * R + Math.sin(q) * out];
     }, z, 1.1, 0.75);
     g.globalCompositeOperation = 'lighter'; ring(paths, st, r, 0.1 + 0.14 * a.loud, st.width * 4 + 3, [0, 0], false); g.globalCompositeOperation = 'source-over';
     ring(paths, st, r, 1, st.width + 0.4, [0, 0], true, 1);
   }
 
   // Traces: the spectrum nine times a second, the newest in front, bent by
-  // the shape. Older lines lie to the side as in Rings. Separate calls give no
-  // second line here: a place along the line is a frequency, so it would show
-  // a call that is not there.
+  // the shape. Older lines lie to the side as in Rings.
   // The textures change the line at their own frequencies as they do in Rings.
   // The strokes join the tops of the lines: a level note runs straight back, a
   // sliding one across.
@@ -165,7 +162,7 @@
         // In `both` the rings show tone or noise.
         const clean = !plain && shows(v, 'tone'), calm = clean ? 1 - 0.85 * D.tidy(0) : 1;
         // Pulses break the line, into shorter pieces the faster they are.
-        const cuts = clamp(3 * D.throb.humps, 24, 90), over = [];
+        const cuts = clamp(3 * D.throb.humps, 24, 90), over = [], first = [];
         for (let s = 0; s < (plain ? 1 : Math.min(st.strands, 4)); s++) {
           const p = new Path2D(), fill = s ? null : new Path2D(), list = []; let on = false;
           for (let i = 0; i <= points; i++) {
@@ -174,7 +171,7 @@
             const pause = sp > 0.25 && T(PULSES, u) > 0.45 && frac(u * cuts) < 0.4;
             if (clean) list.push(pause ? null : [u, y, 1 - 0.7 * D.rough(0) * smooth(clamp((sp - 0.15) / 0.3))]);
             if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](u, y); on = true; }
-            if (!s) { fill.lineTo(u, y); if (sp > 0.25 && T(STACK, u) > 0.4) over.push([u, y]); }
+            if (!s) { first.push([u, y]); fill.lineTo(u, y); if (sp > 0.25 && T(STACK, u) > 0.4) over.push([u, y]); }
           }
           if (fill) { fill.lineTo(1, 1); fill.lineTo(0, 1); }
           lines.push({ p: clean ? faded(list) : p, fill });
@@ -190,6 +187,19 @@
         lines.drops = plain ? null : dropPaths(st, D, (d) => [d.pitch, -0.3 - (0.4 + 0.5 * st.rain.spread) * d.size]);
         const flat = (0.8 * tall) / (across - 2 * pad);
         lines.marks = plain ? [] : markPaths(st, D, (u, h) => [u, -0.12 - 0.8 * h], flat);
+        // The tip of each clear peak, in the colour of its frequency: the clearer the
+        // peak is over the rest of the sound, the stronger the colour.
+        lines.tips = [];
+        if (shows(v, 'flags')) for (const [b, , share] of S.peaks(row).slice(0, 4)) {
+          const much = smooth(clamp((share - 0.3) / 0.4)), d = bandOf(b), at = Math.round((b / (BINS - 1)) * points), y = (i) => (first[i] ? first[i][1] : 0), p = new Path2D();
+          if (much < 0.1 || d < 0) continue;
+          let top = at; for (let i = at - 3; i <= at + 3; i++) if (y(i) < y(top)) top = i;
+          let a = top, z = top; const reach = Math.ceil(0.014 * points); while (a > top - reach && y(a - 1) < 0.6 * y(top)) a--; while (z < top + reach && y(z + 1) < 0.6 * y(top)) z++;
+          // From where the line comes over 0.6 of the peak to where it goes under it.
+          const cut = (i, way) => { const n = i + way, x = Math.abs(i - top) < reach && y(n) > 0.6 * y(top) ? clamp((0.6 * y(top) - y(i)) / (y(n) - y(i))) : 0; return [(i + way * x) / points, lerp(y(i), y(n), x)]; };
+          p.moveTo(...cut(a, -1)); for (let i = a; i <= z; i++) p.lineTo(i / points, y(i)); p.lineTo(...cut(z, 1));
+          lines.tips.push({ p, d, much });
+        }
         c = { st, lines, row }; if (!live) keep(v, `t${k}`, tk, c);
       }
       const depth = back / KEEP, squeeze = 1 - 0.3 * depth, x0 = left + across / 2 - (across / 2 - pad) * squeeze + (live || plain ? 0 : moved(v, tk, t)[0] * across * 0.07), wide = (across - 2 * pad) * squeeze, y0 = front - back * step, high = tall * (1 - 0.35 * depth);
@@ -205,6 +215,7 @@
         if (Array.isArray(line.p)) strokeFaded(g, line.p, c.st.rgb, a, place); else { g.strokeStyle = css(c.st.rgb, a); g.stroke(place(line.p)); }
       });
       if (c.lines.dust && back < 14) drawDust(g, c.lines.dust, c.st.rgb, clamp((14 - back) / 5) * (1 - depth) ** 1.2, 0.6 + 0.5 * z, place);
+      if (c.lines.tips.length) { g.save(); g.setLineDash([]); g.lineCap = 'round'; g.lineWidth = Math.max(1.8 * z, g.lineWidth * 1.2); for (const o of c.lines.tips) { g.strokeStyle = css(BAND_RGB[o.d], o.much * (1 - depth) ** 0.9); g.stroke(place(o.p)); } g.restore(); }
       if (back < 10) {
         g.setLineDash([]);
         g.lineWidth = 0.9 * z;
@@ -240,7 +251,7 @@
   // any shape (the user's choice), and drawn last: the ground under a trace would
   // cut a piece out of them.
   function both(g, W, H, v, t, z) {
-    const size = Math.min(W, H * 0.72);
+    const size = Math.min(W, H * 0.9);
     traces(g, W, H, v, t, z, true, [0, W, H * 0.955, H * 0.36, H * 0.15]);
     rings(g, W, H, v, t, z, [W / 2, size * 0.47, size], true);
   }
@@ -300,25 +311,27 @@
       let c = j ? v.kept.get(`s${k}`) : null;
       if (!c) {
         const st = j ? past(v, tk) : styleAt(v, t) || PLAIN; if (!st) continue;
-        const D = details(v, tk, "time"), o = orbit(S, tk, points), p = new Path2D();
+        const D = details(v, tk, "time"), o = orbit(S, tk, points), p = new Path2D(), list = [], solid = [], tone = shows(v, 'tone');
         for (let i = 0; i < points; i++) {
           const x = o[2 * i], y = o[2 * i + 1], q = 1 + 0.45 * st.f(Math.atan2(y, x) / TAU + 0.5, 0, D);
-          p.lineTo(x * q, y * q);
+          p.lineTo(x * q, y * q); list.push([x * q, y * q, o.again[i]]); solid.push(o.again[i] > 0.1 ? list[i] : null);
         }
-        c = { st, p, size: lerp(0.35, 1, D.loud), spot: D.spot, drops: j ? null : dropPaths(st, D, dropsAround(st)), marks: j ? [] : markPaths(st, D, aroundRing(0.42), 0.42 / TAU) }; if (j) keep(v, `s${k}`, tk, c);
+        // Tone or noise: the samples of the sound, joined where the sound repeats.
+        // A tone is a line, and in a noise the samples are loose.
+        const dots = []; if (tone) for (const i of o.samples) grain(dots, 0.9 * (1 - o.again[i]), list[i], [list[i][0] + 1e-4, list[i][1]]);
+        const [flag, lead] = shows(v, 'flags') ? strongest(S, tk) : [-1, 0], rgb = flagged(st.rgb, flag, lead * D.loudNow);
+        c = { st, p, line: tone ? faded(solid) : null, dots, rgb, rest: 1 - 0.9 * st.apart * (1 - D.loudNow), size: lerp(0.35, 1, D.loud), spot: D.spot, drops: j ? null : dropPaths(st, D, dropsAround(st)), marks: j ? [] : markPaths(st, D, aroundRing(0.42), 0.42 / TAU) }; if (j) keep(v, `s${k}`, tk, c);
       }
-      const { st } = c, age = j ? (t - tk) / (KEEP * GAP) : 0, fade = j ? 0.5 * Math.max(0, 1 - age) ** 1.7 : 1, r = R * c.size * (1 + 0.35 * age);
-      twice(st.split, (sx, sy, faint) => {
-        g.save(); g.translate(0.8 * sx * r, -0.8 * sy * r);
-        g.strokeStyle = css(st.rgb, (faint * fade) / st.copies ** 0.35);
-        for (let n = 0; n < st.copies; n++) {
-          g.save(); g.rotate((TAU * n) / st.copies + 0.35 * c.spot[0]);
-          let q = r; if (st.copies > 1) { g.translate(r * 0.28, 0); q *= 0.78; }
-          g.scale(q, q); dash(g, st, z / q); g.lineWidth = (Math.min(4, st.width) * (j ? 0.7 : 1) * z) / q; g.stroke(c.p); g.restore();
-        }
-        if (c.drops) { g.scale(r, r); drawDrops(g, st, c.drops, faint * fade, z / r); drawMarks(g, st, c.marks, faint * fade, z / r); }
+      const { st } = c, age = j ? (t - tk) / (KEEP * GAP) : 0, fade = c.rest * (j ? 0.5 * Math.max(0, 1 - age) ** 1.7 : 1), r = R * c.size * (1 + 0.35 * age);
+      const much = fade / st.copies ** 0.35; g.strokeStyle = css(c.rgb, much);
+      for (let n = 0; n < st.copies; n++) {
+        g.save(); g.rotate((TAU * n) / st.copies + 0.35 * c.spot[0]);
+        let q = r; if (st.copies > 1) { g.translate(r * 0.28, 0); q *= 0.78; }
+        g.scale(q, q); dash(g, st, z / q); g.lineWidth = (Math.min(4, st.width) * (j ? 0.7 : 1) * z) / q;
+        if (c.line) { strokeFaded(g, c.line, c.rgb, much); g.setLineDash([]); g.lineCap = 'round'; g.lineWidth = Math.max(g.lineWidth, ((j ? 1.8 : 3) * z) / q); strokeFaded(g, c.dots, c.rgb, much); } else g.stroke(c.p);
         g.restore();
-      });
+      }
+      if (c.drops) { g.save(); g.scale(r, r); drawDrops(g, st, c.drops, fade, z / r); drawMarks(g, st, c.marks, fade, z / r); g.restore(); }
     }
     g.restore();
   }

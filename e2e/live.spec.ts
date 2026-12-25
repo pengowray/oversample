@@ -278,14 +278,25 @@ test("a diagram drag ends when live listening stops", async ({ page }) => {
   });
   await page.mouse.move(x, y);
   await page.mouse.down();
-  for (let i = 1; i <= 6; i++) await page.mouse.move(x, y + 5 * i);
-  await expect.poll(() => page.evaluate(() => (window as any).__pointerY)).toBeCloseTo(y + 30, 0);
+  // A short way, so that the division is not yet at its highest (32): then it
+  // would stay the same if the drag went on.
+  for (let i = 1; i <= 6; i++) await page.mouse.move(x, y + i);
+  await expect.poll(() => page.evaluate(() => (window as any).__pointerY)).toBeCloseTo(y + 6, 0);
   await expect(division).not.toHaveValue("8");
-  const during = await division.inputValue();
+  // The value follows the pointer a little later.
+  let during = "";
+  await expect
+    .poll(async () => {
+      const before = during;
+      during = await division.inputValue();
+      return during === before;
+    }, { intervals: [300] })
+    .toBe(true);
+  expect(Number(during)).toBeLessThan(32);
   // Stop listening with its key, then keep moving: the drag has ended.
   await page.keyboard.press("l");
   await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
-  for (let i = 7; i <= 14; i++) await page.mouse.move(x, y + 5 * i);
+  for (let i = 7; i <= 60; i++) await page.mouse.move(x, y + i);
   await page.mouse.up();
   await page.waitForTimeout(500);
   await expect(division).toHaveValue(during);

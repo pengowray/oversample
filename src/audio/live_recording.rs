@@ -2153,6 +2153,14 @@ async fn finalize_in_memory_recording(
     let file_id = state.file_id_at(file_index);
 
     let save_shifted = stopped.entry_has_sound(&state, duration_secs);
+    // In the same task step: the entry's columns are longer than the live
+    // view's, so at the old zoom a frame would show the sound at half its width.
+    fit_view_to_recording(
+        &state,
+        file_index,
+        512.0 / sample_rate as f64,
+        duration_secs,
+    );
 
     // Wire up the file handle to the on-disk file so identity hashing (and any
     // later re-open) read from disk. A real path → TauriPath; an Android shared
@@ -2203,17 +2211,10 @@ async fn finalize_in_memory_recording(
         save_shifted_annotations(state, file_id);
     }
 
-    // ── Phase 5: Zoom + spectrogram ─────────────────────────────────────
+    // ── Phase 5: Spectrogram ────────────────────────────────────────────
     let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) else {
         return;
     };
-    fit_view_to_recording(
-        &state,
-        file_index,
-        512.0 / sample_rate as f64,
-        duration_secs,
-    );
-
     spawn_spectrogram_computation(audio_for_stft, file_index, state);
 }
 

@@ -53,11 +53,11 @@ pub fn format_defaults() -> Snapshot {
     d.is("view.pip.formants", false);
     d.is("view.pip.drawing", false);
     d.is("view.pip.drawing_style", LineStyle::Rings);
-    // Tone or noise is newer than the key (v0.5.603): scenes without the key were
-    // saved when the drawings did not have it.
+    // Tone or noise and Frequency colours came after v0.5.605: older scenes were
+    // saved when the drawings did not have them (`line_drawing_added`).
     d.is(
         "view.pip.drawing_off",
-        LinePartsOff::from_iter([LinePart::ToneOrNoise]),
+        LinePartsOff::from_iter([LinePart::ToneOrNoise, LinePart::FlagColours]),
     );
     d.is("view.pip.call_on_pulse", false);
     d.is("view.wave.gain_db", 0.0_f64);

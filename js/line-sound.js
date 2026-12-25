@@ -89,6 +89,7 @@
       this.wide = new Float32Array(FRAMES); // share of the spectrum within 15 dB of it
       this.fine = new Float32Array(FINES).fill(-120);
       this.spec = new Float32Array(FRAMES * BINS);
+      this.tops = new Map(); // the peaks of the frames that were asked for
       // How much of the sound repeats, for every second frame that can be drawn.
       this.clean = new Float32Array(FRAMES / 2);
       this.cleanOf = new Int32Array(FRAMES / 2).fill(-1);
@@ -202,10 +203,6 @@
     loud(j) { const c = this.scale; return clamp((this.db[j] - c.low) / (c.top - c.low)); }
     fineAt(i) { const p = Math.floor(i / FINE_IN_PIECE); return i >= 0 && this.have[p % PIECES] === p ? this.fine[i % FINES] : -120; }
     fineLoud(i) { const c = this.scale; return clamp((this.fineAt(i) - c.el) / (c.et - c.el)); }
-    // The sample at time t against the loudness of its 2 ms, about -2 to 2 in noise.
-    // Like `fine`, it is of the change from sample to sample. The small numbers keep
-    // a time between two samples, or two pieces of 2 ms, on the same side.
-    grainAt(t) { const i = Math.floor(t * this.rate + 0.501), db = this.fineAt(Math.floor(t / FINE + 1e-6)); return db > -115 ? (this.at(i) - 0.95 * this.at(i - 1)) / 10 ** (db / 20) : 0; }
     level(k, b) { const c = this.scale; return clamp((this.spec[(k % FRAMES) * BINS + b] - c.sl) / (c.st - c.sl)); }
     // Pitch at frame k: it follows the loud parts and holds still in the quiet
     // ones after them.
@@ -213,6 +210,40 @@
       let v = 0, w = 0;
       for (let a = 0; a < 25 && this.done[(k - a) % FRAMES] === k - a; a++) { const j = (k - a) % FRAMES, q = (this.loud(j) ** 2 + 0.003) * 0.78 ** a; v += q * this.peak[j]; w += q; }
       return w ? v / w : 0.5;
+    }
+    // The peaks of frame k's spectrum, 16 at most: [bin, dB, share]. `share` is the
+    // square root of the peak's part of the power of these peaks: 1 for a clean tone,
+    // 0.7 for each of two equal ones, 0.2 to 0.3 for those of hiss. The bin is not a
+    // whole number: it is where the top is between two bins.
+    peaks(k) {
+      const j = k % FRAMES, old = this.tops.get(j); if (old && old.k === k) return old;
+      const e = (b) => this.spec[j * BINS + b], out = []; out.k = k; let top = -200, all = 1e-12;
+      if (this.done[j] !== k) return out;
+      for (let b = 0; b < BINS; b++) top = Math.max(top, e(b));
+      // The first and the last bin can be a peak too: a hum of 50 Hz is in the first.
+      for (let b = 0, to; b < BINS; b = to + 1) {
+        for (to = b; to < BINS - 1 && e(to + 1) === e(b); to++);
+        const l = b ? e(b - 1) : -200, r = to < BINS - 1 ? e(to + 1) : -200, bend = l - 2 * e(b) + r;
+        if (to - b === BINS - 1 || e(b) < top - 30 || e(b) <= l || e(b) <= r) continue;
+        out.push([(b + to) / 2 + (bend < 0 && to === b && b && b < BINS - 1 ? clamp((0.5 * (l - r)) / bend, -0.5, 0.5) : 0), e(b), 0]);
+      }
+      out.sort((p, q) => q[1] - p[1]); out.length = Math.min(16, out.length);
+      for (const p of out) all += 10 ** ((p[1] - top) / 10);
+      for (const p of out) p[2] = Math.sqrt(10 ** ((p[1] - top) / 10) / all);
+      this.tops.set(j, out); return out;
+    }
+    // Which peak of frame k + 1 each peak of frame k goes on as, or -1. The strongest
+    // choose first. A peak that has most of the sound may move further: a fast slide
+    // is up to half an octave in a frame, and nothing else is near it.
+    links(k) {
+      const from = this.peaks(k), to = this.peaks(k + 1); if (from.on && from.to === to) return from.on;
+      const taken = new Set();
+      from.on = from.map(([b, db, share]) => {
+        let best = -1, least = 1;
+        to.forEach((q, i) => { const off = Math.abs(q[0] - b) / (1.6 + 9 * clamp((Math.min(share, q[2]) - 0.6) / 0.4)) + Math.abs(q[1] - db) / 30; if (off < least && !taken.has(i)) { least = off; best = i; } });
+        taken.add(best); return best;
+      });
+      from.to = to; return from.on;
     }
     // How much of the sound at time t repeats (`repeats`), between the two nearest
     // frames that have it. For the newest sound it can be up to 60 ms old.
@@ -256,6 +287,25 @@
     const out = new Float32Array(points * 2); let top = 1e-6;
     for (let i = 0; i < points; i++) { const k = (i / points) * len; out[2 * i] = get(k); out[2 * i + 1] = get(k + per / 4); top = Math.max(top, Math.hypot(out[2 * i], out[2 * i + 1])); }
     for (let i = 0; i < out.length; i++) out[i] /= top;
+    // How near each point comes to the figure one wave before or after it: 1 for a
+    // sound that repeats, less the more it changed, and near 0 for most of a noise.
+    // The wave is as long as fits the whole figure best, not as "the loudest
+    // frequency" says: in a fast slide that is a little old. Getting louder or
+    // quieter counts little.
+    const size = (i) => Math.hypot(out[2 * i], out[2 * i + 1]), apart = (i, q) => { const d = (out[2 * q] - out[2 * i]) ** 2 + (out[2 * q + 1] - out[2 * i + 1]) ** 2, louder = size(q) - size(i); return Math.sqrt(Math.max(0, d - 0.8 * louder * louder)); };
+    const turn = (points * per) / len; let wave = 0, best = 9;
+    for (let lag = Math.ceil(0.45 * turn); lag <= Math.min(2.3 * turn, 0.6 * points); lag += Math.max(1, Math.round(turn / 40))) {
+      let sum = 0, n = 0; for (let i = 0; i + lag < points; i += 4) { sum += apart(i, i + lag); n++; }
+      if (sum / n < best - 0.01) { best = sum / n; wave = lag; }
+    }
+    out.again = new Float32Array(points).fill(wave ? 0 : 1);
+    if (wave) for (let i = 0; i < points; i++) {
+      let least = 9;
+      for (const way of [-1, 1]) for (let j = Math.round(0.88 * wave); j <= 1.12 * wave; j++) { const q = i + way * j; if (q >= 0 && q < points) least = Math.min(least, apart(i, q)); }
+      out.again[i] = smooth(clamp(1.3 - least / 0.11));
+    }
+    // One place for each sample of the sound, 120 at most.
+    out.samples = []; for (let q = 0, by = Math.max(1, len / 120); q < len; q += by) out.samples.push(Math.min(points - 1, Math.round((q / len) * points)));
     return out;
   }
 
@@ -272,9 +322,10 @@
   //   lows        share of each of the 4 octaves from 100 Hz
   //   throb       { depth, humps } of the regular beat in the loudness, 9 to 100 Hz
   //   teeth       12 to 60, by pitch
-  //   tidy(u), rough(u)  how clearly the sound there is a clean tone, and how
-  //               clearly noise, each 0 to 1. Both are 0 where it is quiet.
-  //               Along "frequency" each is one value for the whole line
+  //   tidy(), rough()  along "frequency" only: how clearly the 1/9 s is a clean
+  //               tone, and how clearly noise, each 0 to 1, and 0 where it is quiet
+  //   loudAt(u), loudNow  along "time" only: how loud it is there and at t, 0 to 1,
+  //               and 0 for sound that is only quiet or before the recording
   //   drops()     { at, pitch, size } of each sudden sound in one frequency
   //               band: many at once, where `clicks` has one
   const SLOTS = 160, BANDS = 12;
@@ -356,10 +407,12 @@
       const c = S.cleanAt(s);
       return c === null ? [0, 0] : [c, smooth(clamp((l - 0.12) / 0.3))];
     };
-    // As much tone as noise (0.5) is a little rough.
-    const tidy = ([c, l]) => l * smooth(clamp((c - 0.45) / 0.45)), rough = ([c, l]) => l * smooth(clamp((0.7 - c) / 0.55));
-    if (time) [D.tidy, D.rough] = [tidy, rough].map((f) => look(around((s) => f(hear(s)), 60)));
+    // How loud it is there, 0 to 1: 0 where the sound is only quiet.
+    if (time) { D.loudAt = look(around((s) => (s < 0 ? 0 : hear(s)[1]), 60)); D.loudNow = hear(t)[1]; }
     else {
+      // As much tone as noise (0.5) is a little rough.
+      const tidy = ([c, l]) => l * smooth(clamp((c - 0.45) / 0.45)), rough = ([c, l]) => l * smooth(clamp((0.7 - c) / 0.55));
+
       // The mean over the span, of its loud parts most.
       let c = 0, l = 0, w = 1e-6;
       for (let i = 0; i < 12; i++) { const [x, h] = hear(t - (span * (i + 0.5)) / 12); c += h * x; l += h * h; w += h; }
@@ -478,6 +531,6 @@
     return smooth(clamp((again - 0.7) / 0.5)) * smooth(clamp((9.5 - hz) / 1.2)) * clamp((size - 0.03) / 0.09) * clamp(here / (1.5 * size), -1, 1);
   }
 
-  window.oversampleLineSound = { TAU, clamp, lerp, smooth, frac, sin, BINS, STEP, FRAMES, FINE, Sound, now, wave,
+  window.oversampleLineSound = { LOW, HIGH, TAU, clamp, lerp, smooth, frac, sin, BINS, STEP, FRAMES, FINE, Sound, now, wave,
     orbit, detail, slowBeat };
 })();
