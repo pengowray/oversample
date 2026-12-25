@@ -284,6 +284,9 @@ impl StoppedTimes {
             return;
         };
         if state.file_idx_for_id(p.entry).is_some() {
+            if let TimesIn::LiveView { origin } = p.times {
+                crate::canvas::note_tiles::entry_has_sound(p.entry, p.gen, origin);
+            }
             shift_entry(state, p.entry, p.times.at_saved_sound(duration), &p.earlier);
         }
     }
