@@ -14,9 +14,9 @@ pub fn keys_width(layout: NoteLayout) -> f64 {
     }
 }
 
-/// The white keys of a piano roll have their names when they are at least this
-/// high (px).
-const NAMED_FROM_PX: f64 = 11.0;
+/// The white keys of a piano roll have their names when the rows are at least
+/// this high (px). The capitals of a 10 px font are 7 px high.
+const NAMED_FROM_PX: f64 = 8.5;
 
 /// Octaves from this one up (4.2 kHz) are above a piano's range: their lines
 /// have the frequency beside the name.
