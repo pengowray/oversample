@@ -42,6 +42,9 @@ const QUIETEST_DB: f32 = 40.0;
 /// A tile's picture is stretched to the view's pixels up to this width.
 const STRETCH_MAX_PX: f64 = 4096.0;
 
+/// Samples in a column of the baseline level.
+pub const BASELINE_HOP: usize = LOD_CONFIGS[LOD_BASELINE as usize].hop_size;
+
 /// A tile's level and its place in the recording.
 type Key = (u8, usize);
 
@@ -401,7 +404,7 @@ pub fn draw(
     ctx.fill_rect(0.0, 0.0, cw, ch);
     let total = file.audio.source.total_samples() as usize;
     let hop = |lod: u8| LOD_CONFIGS[lod as usize].hop_size;
-    let total_cols = display_column_count(total, hop(LOD_BASELINE));
+    let total_cols = display_column_count(total, BASELINE_HOP);
     let Some(mut vg) = ViewportGeometry::new(cw, ch, total_cols, scroll_col, zoom, 0.0, 1.0) else {
         return true;
     };
