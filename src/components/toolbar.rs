@@ -7,6 +7,9 @@ use crate::components::file_sidebar::file_groups;
 use crate::components::icons::Icon;
 use crate::components::modal::Modal;
 use crate::components::off_button::OffButton;
+use crate::components::recording_uploads::{
+    heading_save, heading_upload, save_from_heading, SAVE_TO_DRIVE,
+};
 use crate::file_status::FileStatus;
 use crate::license::{license_dialog_title, license_label, license_name_row, parse_cc_license};
 use crate::off::Off;
@@ -158,8 +161,10 @@ pub fn Toolbar() -> impl IntoView {
         })
     });
 
-    let heading_upload =
-        Memo::new(move |_| crate::components::recording_uploads::heading_upload(state));
+    let heading_upload = Memo::new(move |_| heading_upload(state));
+
+    // Derived: the current file can be saved to Google Drive, and is not there.
+    let save_to_drive = Memo::new(move |_| heading_save(state));
 
     // Derived: the current file is the live sound, which has nothing to export yet.
     let is_live = Memo::new(move |_| {
@@ -213,6 +218,7 @@ pub fn Toolbar() -> impl IntoView {
             corrected_rate: file_badges::corrected_rate_badge(f),
             is_synth: f.site().is_some_and(|s| s.is_synth()),
             file_index: idx,
+            file_id: f.id,
         })
     });
 
@@ -225,6 +231,7 @@ pub fn Toolbar() -> impl IntoView {
         license_badge.track();
         is_unsaved.track();
         heading_upload.track();
+        save_to_drive.track();
         if let Some(el) = toolbar_ref.get() {
             request_animation_frame(move || fit_licence_label(&el));
         }
@@ -637,6 +644,16 @@ pub fn Toolbar() -> impl IntoView {
                                 }
                             })}
 
+                            // Grey also for an unsaved recording: Download, beside
+                            // it, is the amber one. On a phone it is in the "…" menu,
+                            // as Export is (style.css).
+                            {move || save_to_drive.get().map(|file_id| view! {
+                                <button
+                                    class="badge-btn toolbar-drive-btn"
+                                    on:click=move |_| save_from_heading(state, file_id)
+                                ><Icon kind=Icon::CloudUp />" "{SAVE_TO_DRIVE}</button>
+                            })}
+
                             // Licence button: opens the licence dialog. It is a
                             // box (badge-btn) like every other control in the
                             // badge row, because on 2026-11-14 the user chose
@@ -810,10 +827,19 @@ pub fn Toolbar() -> impl IntoView {
                                 <span class="toolbar-overflow-icon"><Icon kind=Icon::ArrowRight /></span>
                                 "Forward"
                             </button>
-                            // Phones only (style.css): the gear button beside
-                            // this menu and Export under the file name are hidden
-                            // there.
+                            // Phones only (style.css): Export and "Save to Google
+                            // Drive" under the file name are hidden there, and the
+                            // gear button when the phone is held sideways.
                             <div class="toolbar-overflow-separator toolbar-overflow-phone-only"></div>
+                            {move || save_to_drive.get().map(|file_id| view! {
+                                <button
+                                    class="toolbar-overflow-item toolbar-overflow-phone-only"
+                                    on:click=move |_| save_from_heading(state, file_id)
+                                >
+                                    <span class="toolbar-overflow-icon"><Icon kind=Icon::CloudUp /></span>
+                                    {SAVE_TO_DRIVE}
+                                </button>
+                            })}
                             {file_name.get().is_some().then(|| view! {
                                 <button
                                     class="toolbar-overflow-item toolbar-overflow-phone-only"
@@ -824,7 +850,7 @@ pub fn Toolbar() -> impl IntoView {
                                 </button>
                             })}
                             <button
-                                class="toolbar-overflow-item toolbar-overflow-phone-only"
+                                class="toolbar-overflow-item toolbar-overflow-settings"
                                 on:click=move |_| state.dialogs.settings_open().set(true)
                             >
                                 <span class="toolbar-overflow-icon"><Icon kind=Icon::Settings /></span>
@@ -835,8 +861,8 @@ pub fn Toolbar() -> impl IntoView {
                 </div>
                 // Opens the Settings window. In the toolbar, not the file
                 // sidebar, so it is there when the sidebar is hidden. On a
-                // phone it is the "Settings" item of the menu above instead
-                // (style.css), which leaves the file name its width.
+                // phone it is left of the "…" button, and on a phone held
+                // sideways the "Settings" item of the menu above (style.css).
                 <button
                     class="toolbar-settings-btn"
                     on:click=move |ev: web_sys::MouseEvent| {

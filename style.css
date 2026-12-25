@@ -7034,6 +7034,20 @@ a.open-link-btn {
     flex: 0 0 auto;
 }
 
+/* The crossed cloud beside "Drive" took the width of the Record dot: it is above
+   the word. */
+.bottom-toolbar.mobile .combo-btn-right:has(.icon-warning) .combo-btn-text {
+    position: relative;
+}
+.bottom-toolbar.mobile .combo-btn-word:has(+ .icon-warning) {
+    display: none;
+}
+.bottom-toolbar.mobile .combo-btn-right .icon-warning {
+    position: absolute;
+    top: -2px;
+    right: 0;
+}
+
 /* Each grid cell has a fixed width here, so the lock-grow width lock
    (index.html) has nothing to hold still. Its inline min-widths, taken from
    the widest label each half has shown, added up to more than a cell: after
@@ -8447,7 +8461,7 @@ button.toolbar-settings-btn {
     background: #1a1a1a;
     border: 1px solid #2a2a2a;
     border-radius: 4px;
-    color: #555;
+    color: #aaa;
     font-size: 14px;
     cursor: pointer;
     display: flex;
@@ -8466,19 +8480,29 @@ button.toolbar-settings-btn {
 
 /* The gear that opens Settings, beside the "…" button and the same size. */
 button.toolbar-settings-btn {
-    color: #aaa;
     font-size: 15px;
     letter-spacing: 0;
 }
-/* Phones: no gear button, so the file name and its badges keep their width
-   (e2e/badges.spec.ts). Settings is the last item of the "…" menu there,
-   with its name, which a phone has no tooltip to show. */
-.toolbar-overflow-menu .toolbar-overflow-phone-only {
+/* Upright phones: the gear is left of the "…" button. It was the last item of
+   the "…" menu, where the user could not find it (2026-12-25). On a phone held
+   sideways, whose column has no room for it, it still is. */
+.toolbar-overflow-menu :is(.toolbar-overflow-phone-only, .toolbar-overflow-settings) {
     display: none;
 }
 @media (max-width: 480px) {
-    button.toolbar-settings-btn,
-    .toolbar-badge-row button.toolbar-export-btn {
+    button.toolbar-settings-btn {
+        order: -1;
+    }
+    /* With the gear beside it, the name of a recording still shows its time
+       (375 px). */
+    .toolbar-title-filename {
+        font-size: 12px;
+    }
+    /* A licence still shares the line of a heterodyne badge (e2e/badges.spec.ts). */
+    .toolbar-cc-badge {
+        flex-basis: 4em;
+    }
+    .toolbar-badge-row button:is(.toolbar-export-btn, .toolbar-drive-btn) {
         display: none;
     }
     button.toolbar-overflow-item.toolbar-overflow-phone-only {
@@ -16127,7 +16151,7 @@ svg.pip-pulse-mark-3d {
     right: auto;
     left: 0;
 }
-.app.sideways button.toolbar-overflow-item.toolbar-overflow-phone-only {
+.app.sideways button.toolbar-overflow-item:is(.toolbar-overflow-phone-only, .toolbar-overflow-settings) {
     display: flex;
 }
 .app.sideways div.toolbar-overflow-separator.toolbar-overflow-phone-only {

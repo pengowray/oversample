@@ -344,19 +344,23 @@ test.describe("Settings gear", () => {
 
   test.describe("at phone width", () => {
     test.use({ viewport: { width: 375, height: 812 } });
-    test("Settings is in the More actions menu, and there is no gear button", async ({ page }) => {
-      await page.goto("/");
-      await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-      await expect(settingsGear(page)).toBeHidden();
-      await moreActions(page).click();
-      const item = page.locator(".toolbar-overflow-menu").getByRole("button", { name: "Settings", exact: true });
-      const box = (await item.boundingBox())!;
-      expect(box.height).toBeGreaterThanOrEqual(24);
-      expect(box.x + box.width).toBeLessThanOrEqual(375);
-      await item.click();
-      await expect(settingsWindow(page)).toBeVisible();
-      await expect(page.locator(".toolbar-overflow-menu")).toHaveCount(0);
-    });
+    for (const width of [375, 320]) {
+      test(`is left of More actions, all of it on the screen (${width} px)`, async ({ page }) => {
+        await page.setViewportSize({ width, height: 812 });
+        await page.goto("/");
+        await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+        const gear = (await settingsGear(page).boundingBox())!;
+        const more = (await moreActions(page).boundingBox())!;
+        const info = (await page.locator(".toolbar-sidebar-tab-right").boundingBox())!;
+        expect(gear.x + gear.width).toBeLessThanOrEqual(more.x);
+        expect(more.x + more.width).toBeLessThanOrEqual(info.x);
+        expect(info.x + info.width).toBeLessThanOrEqual(width);
+        expect(gear.width).toBeGreaterThanOrEqual(24);
+        expect(gear.height).toBeGreaterThanOrEqual(24);
+        await settingsGear(page).click();
+        await expect(settingsWindow(page)).toBeVisible();
+      });
+    }
   });
 });
 

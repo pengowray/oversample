@@ -49,8 +49,12 @@ use wasm_bindgen::JsCast;
 const UPLOAD_DELAY_MS: i32 = 5_000;
 /// Check the sign-in window this often.
 const SIGN_IN_POLL_MS: i32 = 1_000;
-/// Stop waiting for the sign-in window after this long.
+/// Stop asking whether the sign-in has finished after this long.
 const SIGN_IN_TIMEOUT_MS: f64 = 5.0 * 60_000.0;
+/// The server accepts the sign-in window for 10 minutes (`STATE_TTL_SECS` in
+/// batchi-backend/src/google.rs). Until then, one that finishes late is found when
+/// this window gets the focus.
+const SIGN_IN_ACCEPTED_MS: f64 = 11.0 * 60_000.0;
 /// After the sign-in window closes, ask once or twice more before giving up.
 const AFTER_CLOSE_MS: f64 = 3_000.0;
 
@@ -888,8 +892,15 @@ pub fn sign_in(state: AppState) {
                 break;
             }
         }
-        if with(|s| s.sign_in_attempt == attempt) {
-            state.drive.signing_in().set(false);
+        if with(|s| s.sign_in_attempt != attempt) {
+            return;
+        }
+        state.drive.signing_in().set(false);
+        let left = SIGN_IN_ACCEPTED_MS - (js_sys::Date::now() - started);
+        crate::web_util::sleep_ms(left.max(0.0) as i32).await;
+        // A later sign-in, in another tab, is not for this choice.
+        if with(|s| s.sign_in_attempt == attempt && !s.signed_in) {
+            recordings::forget_turn_on();
         }
     });
 }

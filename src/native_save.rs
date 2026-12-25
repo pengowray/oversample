@@ -136,23 +136,30 @@ impl OpenSave {
 
     /// Android: start `filename` in the shared folder `relative_path` (e.g.
     /// `Recordings/Oversample/exports`). The MIME type picks the MediaStore
-    /// collection. `Ok(None)` when Android just asked for the storage
-    /// permission, so the user has to try again.
+    /// collection. `Ok(None)` when Android asked for the storage permission and
+    /// did not get it, so the user has to try again.
     pub async fn in_shared_storage(
         filename: &str,
         relative_path: &str,
         mime_type: &str,
     ) -> Result<Option<OpenSave>, String> {
-        let entry: CreateExportEntryResult = tauri_invoke_typed_args(
-            "plugin:media-store|createExportEntry",
-            &CreateExportEntryArgs {
-                filename: filename.to_string(),
-                mime_type: mime_type.to_string(),
-                relative_path: relative_path.to_string(),
-            },
-        )
-        .await?;
-        let Some(fd) = entry.fd else {
+        let args = CreateExportEntryArgs {
+            filename: filename.to_string(),
+            mime_type: mime_type.to_string(),
+            relative_path: relative_path.to_string(),
+        };
+        let mut made = None;
+        // Android 8 and 9: the first answer can be that the user has just allowed
+        // storage access, with no entry made.
+        for _ in 0..2 {
+            let entry: CreateExportEntryResult =
+                tauri_invoke_typed_args("plugin:media-store|createExportEntry", &args).await?;
+            if let Some(fd) = entry.fd {
+                made = Some((entry, fd));
+                break;
+            }
+        }
+        let Some((entry, fd)) = made else {
             return Ok(None);
         };
         let entry_args = ExportEntryArgs {

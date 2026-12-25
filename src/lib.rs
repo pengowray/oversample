@@ -56,6 +56,7 @@ pub mod power_spectrum;
 pub mod project;
 pub mod project_store;
 pub mod rate_notes;
+pub mod record_to;
 pub mod recording_folder;
 pub mod recording_place;
 pub mod recovered;
