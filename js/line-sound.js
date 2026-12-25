@@ -17,6 +17,7 @@
   const FRAMES = KEEP_S / STEP, PIECES = KEEP_S / PIECE_S;
   // Loudness every 2 ms, for single clicks: of the change from sample to
   // sample, so that a hum does not hide them.
+  const PULSE_DB = 3;
   const FINE = 0.002, FINES = KEEP_S / FINE, FINE_IN_PIECE = PIECE_S / FINE;
   // A Fourier transform of n values: `run(get)` leaves that of get(0) to get(n - 1) in
   // `re` and `im`.
@@ -254,6 +255,32 @@
       return null;
     }
     measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return this.done[k % FRAMES] === k; }
+    // The pulses in the loudness from t0 to t1, each with the time of its loudest 2 ms,
+    // its size, how many dB it is over the higher of the lowest places on both sides,
+    // and where it begins and ends: where a fifth of its rise and of its fall is left.
+    // Changes under PULSE_DB, and all that is as quiet as the background, are none. The
+    // newest one is there from its loudest place on, and its size grows as it falls.
+    pulses(t0, t1) {
+      const out = [], floor = this.scale.el, end = Math.floor(t1 / FINE), at = (i) => Math.max(floor, this.fineAt(i));
+      const add = (low, high, after) => {
+        const most = high[1], size = most - Math.max(low[1], after[1]); if (size <= 0) return;
+        const left = low[1] + (most - low[1]) / 5, right = after[1] + (most - after[1]) / 5; let a = high[0], b = high[0];
+        while (a > low[0] && at(a) > left) a--; while (b < after[0] && at(b) > right) b++;
+        out.push({ a: (a + 0.5) * FINE, at: (high[0] + 0.5) * FINE, b: (b + 0.5) * FINE, size });
+      };
+      // From a little earlier, so that the first ones don't depend on t0.
+      let i = Math.max(0, Math.floor(t0 / FINE) - 60), up = true, best = [i, at(i)], low = best, high = null, v = best[1];
+      for (; i <= end; i++) {
+        v = at(i);
+        if (up ? v > best[1] : v < best[1]) best = [i, v];
+        else if (Math.abs(v - best[1]) >= PULSE_DB) {
+          if (up) high = best; else { if (high) add(low, high, best); low = best; }
+          up = !up; best = [i, v];
+        }
+      }
+      if (!up) add(low, high, best); else if (best[1] - low[1] >= PULSE_DB) add(low, best, [end, v]);
+      return out.filter((p) => p.b > t0);
+    }
   }
 
   // Loudness and pitch at t, 0 to 1. Sets the levels to those of t.
@@ -322,8 +349,6 @@
   //   lows        share of each of the 4 octaves from 100 Hz
   //   throb       { depth, humps } of the regular beat in the loudness, 9 to 100 Hz
   //   teeth       12 to 60, by pitch
-  //   tidy(), rough()  along "frequency" only: how clearly the 1/9 s is a clean
-  //               tone, and how clearly noise, each 0 to 1, and 0 where it is quiet
   //   loudAt(u), loudNow  along "time" only: how loud it is there and at t, 0 to 1,
   //               and 0 for sound that is only quiet or before the recording
   //   drops()     { at, pitch, size } of each sudden sound in one frequency
@@ -401,22 +426,13 @@
       D.tone = look(v);
     }
 
-    // How much of the sound at s repeats, and how loud it is.
-    const hear = (s) => {
-      const x = Math.max(0, s / STEP - 0.5), k = Math.floor(x), h = ok(k) ? S.loud(k % FRAMES) : 0, l = ok(k + 1) ? lerp(h, S.loud((k + 1) % FRAMES), x - k) : h;
-      const c = S.cleanAt(s);
-      return c === null ? [0, 0] : [c, smooth(clamp((l - 0.12) / 0.3))];
-    };
     // How loud it is there, 0 to 1: 0 where the sound is only quiet.
-    if (time) { D.loudAt = look(around((s) => (s < 0 ? 0 : hear(s)[1]), 60)); D.loudNow = hear(t)[1]; }
-    else {
-      // As much tone as noise (0.5) is a little rough.
-      const tidy = ([c, l]) => l * smooth(clamp((c - 0.45) / 0.45)), rough = ([c, l]) => l * smooth(clamp((0.7 - c) / 0.55));
-
-      // The mean over the span, of its loud parts most.
-      let c = 0, l = 0, w = 1e-6;
-      for (let i = 0; i < 12; i++) { const [x, h] = hear(t - (span * (i + 0.5)) / 12); c += h * x; l += h * h; w += h; }
-      [D.tidy, D.rough] = [tidy, rough].map((f) => { const x = f([c / w, l / w]); return () => x; });
+    if (time) {
+      const hear = (s) => {
+        const x = Math.max(0, s / STEP - 0.5), k = Math.floor(x), h = ok(k) ? S.loud(k % FRAMES) : 0, l = ok(k + 1) ? lerp(h, S.loud((k + 1) % FRAMES), x - k) : h;
+        return s < 0 ? 0 : smooth(clamp((l - 0.12) / 0.3));
+      };
+      D.loudAt = look(around(hear, 60)); D.loudNow = hear(t);
     }
 
     // Clicks: 8 dB or more over the 16 ms before, and the highest for 8 ms on

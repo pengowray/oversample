@@ -558,24 +558,34 @@ test("in Scope the samples of a tone are joined and those of noise are loose", a
   expect(out.noise).toBeLessThan(0.5);
 });
 
-/** Puts `Picture` in the page: a style of a sound at a time, with the quiet region's grey line, without the
- * older lines, and measures of what is lit in it. */
+/** Puts `Picture` in the page: a style of a sound at a time, with the line of a region (the grey one of the
+ * quiet region), without the older lines, and measures of what is lit in it. */
 async function pictures(page: Page) {
   await open(page);
   await page.evaluate((VALUES) => {
-    const w = window as any, quiet = () => { const v = new Array(VALUES).fill(0); v[9] = 1; return v; }, none = () => [[], new Array(96).fill(0)];
+    const w = window as any, only = (region: number) => () => { const v = new Array(VALUES).fill(0); v[region] = 1; return v; }, none = () => [[], new Array(96).fill(0)];
     w.swell = (i: number) => 0.02 + 0.28 * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 64_000));
     w.tone = (hz: number) => (i: number) => w.swell(i) * Math.sin((2 * Math.PI * hz * i) / 32_000);
     w.hiss = (seed: number) => (i: number) => { let x = Math.imul(i + 1, 0x9e3779b1) ^ Math.imul(seed, 0x85ebca6b); x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d); x = Math.imul(x ^ (x >>> 12), 0x297a2d39); return w.swell(i) * (((x ^ (x >>> 15)) >>> 0) / 2 ** 31 - 1); };
     w.Picture = class {
       a: Uint8ClampedArray;
-      constructor(style: string, sound: (i: number) => number, t = 7, off = "") {
-        const box = new w.Box(style, 0, quiet, sound, none); box.video(t);
+      constructor(style: string, sound: (i: number) => number, t = 7, off = "", region = 9) {
+        const box = new w.Box(style, 0, only(region), sound, none); box.video(t);
         w.oversampleLineDrawing.picture(box.el, t, style, 1, `older ${off}`); this.a = box.pixels();
       }
       lit() { const out: [number, number][] = []; for (let i = 0; i < this.a.length; i += 4) if (this.a[i + 3] > 60) out.push([(i / 4) % 240, Math.floor(i / 960)]); return out; }
       /** How many px apart the 10th and the 90th hundredth of the lit pixels are, by their distance from the middle. */
       wide() { const r = this.lit().map(([x, y]) => Math.hypot(x - 120, y - 80)).sort((a, b) => a - b); return r[Math.floor(0.9 * r.length)] - r[Math.floor(0.1 * r.length)]; }
+      /** Where the outer side of the ring stands out by 2 px or more, as places around it from 0 to 1. */
+      teeth() {
+        const N = 120, far = new Array(N).fill(0), out: number[] = [];
+        for (const [x, y] of this.lit()) { const i = Math.floor(((((Math.atan2(y + 0.5 - 80, x + 0.5 - 120) / (2 * Math.PI) - 0.25) % 1) + 1) % 1) * N); far[i] = Math.max(far[i], Math.hypot(x + 0.5 - 120, y + 0.5 - 80)); }
+        let up = true, best = [0, far[0]];
+        for (let i = 1; i < N; i++) { if (up ? far[i] > best[1] : far[i] < best[1]) best = [i, far[i]]; else if (Math.abs(far[i] - best[1]) >= 2) { if (up) out.push((best[0] + 0.5) / N); up = !up; best = [i, far[i]]; } }
+        return out;
+      }
+      /** How many pixels are clearly brighter than the ground, from column x0 to x1. */
+      bright(x0 = 0, x1 = 240) { let n = 0; for (let i = 0; i < this.a.length; i += 4) { const x = (i / 4) % 240; if (x >= x0 && x < x1 && Math.max(this.a[i], this.a[i + 1], this.a[i + 2]) * this.a[i + 3] > 45 * 255) n++; } return n; }
       /** The separate things of 12 px or less. */
       dots() {
         const on = new Set(this.lit().map(([x, y]) => y * 240 + x)); let n = 0;
@@ -590,7 +600,7 @@ async function pictures(page: Page) {
   }, VALUES);
 }
 
-test("noise is drawn as pieces at many frequencies on the ring, and as dots in Scope and on the traces", async ({ page }) => {
+test("noise is drawn as pieces at many frequencies on the ring, and as dots in Scope", async ({ page }) => {
   await pictures(page);
   const out = await page.evaluate(() => {
     const { Picture, tone, hiss, unlike } = window as any, of = (style: string, sound: any, off = "") => new Picture(style, sound, 7, off);
@@ -598,14 +608,98 @@ test("noise is drawn as pieces at many frequencies on the ring, and as dots in S
       tone: of("rings", tone(3000)).wide(), noise: of("rings", hiss(1)).wide(), pieces: of("rings", hiss(1)).dots(),
       others: unlike(of("rings", hiss(1)).a, of("rings", hiss(2)).a),
       scope: [of("scope", hiss(1)).dots(), of("scope", hiss(1), "tone").dots(), of("scope", tone(3000)).dots()],
-      traces: [of("traces", hiss(1)).dots(), of("traces", hiss(1), "tone").dots(), of("traces", tone(3000)).dots()],
     };
   });
   expect(out.tone).toBeLessThan(6);
   expect(out.noise).toBeGreaterThan(out.tone + 6);
   expect(out.pieces).toBeGreaterThan(10);
   expect(out.others).toBeGreaterThan(3000);
-  for (const [noise, off, tone] of [out.scope, out.traces]) { expect(noise).toBeGreaterThan(2 * off + 15); expect(tone).toBeLessThan(3); }
+  const [noise, off, clean] = out.scope;
+  expect(noise).toBeGreaterThan(2 * off + 15);
+  expect(clean).toBeLessThan(3);
+});
+
+test("on the traces a tone is one line and the noise beside it is loose pieces", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    // 1.5 kHz, at 0.54 of the width, and noise around 8 kHz, at 0.87.
+    const { Picture, tone, hiss, unlike } = window as any, a = tone(1500);
+    const sound = (seed: number) => { const h = hiss(seed); return (i: number) => { let v = 0; for (let k = 0; k < 10; k++) v += h(i - k); return 0.4 * a(i) + (v / 4) * Math.sin((2 * Math.PI * 8000 * i) / 32_000); }; };
+    const [on, off] = ["", "tone"].map((part) => [1, 2, 3, 4].map((seed) => new Picture("traces", sound(seed), 7, part)));
+    const bright = (list: any[], x0: number, x1: number) => list.reduce((n, p) => n + p.bright(x0, x1), 0);
+    return { tone: bright(on, 122, 137) / bright(off, 122, 137), noise: bright(on, 188, 215) / bright(off, 188, 215), others: unlike(on[0].a, on[1].a) };
+  });
+  expect(out.tone).toBeGreaterThan(0.8);
+  expect(out.tone).toBeLessThan(1.15);
+  expect(out.noise).toBeGreaterThan(1.35);
+  // As noisy as each other, and different pictures.
+  expect(out.others).toBeGreaterThan(300);
+});
+
+test("the ring has a tooth for each pulse of an insect or a motor, and a spike for each click, at their times", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, tone, hiss } = window as any, a = tone(3000), h = hiss(1), low = hiss(2), only = "shapes beats particles";
+    // 30 pulses a second, the loudest at 1/60 s, 3/60 s and so on: at 0.05, 0.15 and so on of the ring.
+    const beat = (i: number) => a(i) * 10 ** (-(15 * (0.5 + 0.5 * Math.cos((2 * Math.PI * 30 * i) / 32_000))) / 20);
+    // A click every 1/15 s.
+    const clicks = (i: number) => { const u = i % (32_000 / 15); return u < 400 ? h(i) * Math.exp(-u / 60) : 0.01 * low(i); };
+    const teeth = (sound: any, region: number) => new Picture("rings", sound, 7, only, region).teeth();
+    const [INSECTS, CLICKS, MOTORS, QUIET] = [0, 4, 5, 9];
+    return { insect: teeth(beat, INSECTS), motor: teeth(beat, MOTORS), quiet: teeth(beat, QUIET), steady: [INSECTS, MOTORS].map((r) => teeth(a, r)), clicks: teeth(clicks, CLICKS) };
+  });
+  // The ring's first tooth can be cut by its start.
+  for (const list of [out.insect, out.motor]) {
+    expect(list.length).toBeGreaterThan(7);
+    expect(list.length).toBeLessThan(11);
+    for (const u of list) expect(Math.abs(((10 * u) % 1) - 0.5)).toBeLessThan(0.3);
+  }
+  // No pulses, no teeth.
+  expect(out.quiet).toEqual([]);
+  expect(out.steady).toEqual([[], []]);
+  for (const at of [0.2, 0.4, 0.6, 0.8]) expect(out.clicks.some((u: number) => Math.abs(u - at) < 0.03), `${at}: ${out.clicks}`).toBe(true);
+});
+
+test("a pulse is there from its loudest moment on, grows as it fades, and is as short as its sound", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Sound } = (window as any).oversampleLineSound, RATE = 32_000, tone = (i: number) => 0.02 * Math.sin((2 * Math.PI * 1000 * i) / RATE);
+    // A click at 2.5 s that fades by 60 dB in `fall` seconds, over a steady tone.
+    const at = (fall: number) => {
+      const S = new Sound(RATE, 0), n = RATE / 10, sound = (i: number) => { const u = i / RATE - 2.5; return tone(i) + (u >= 0 ? 0.5 * 10 ** ((-3 * u) / fall) * Math.sin((2 * Math.PI * 4000 * i) / RATE) : 0); };
+      const list: any[] = [];
+      for (let q = 0; q < 40; q++) S.add(q, Float32Array.from({ length: n }, (_, i) => sound(q * n + i)));
+      for (let t = 2.52; t < 2.8; t += 1 / 60) { while (!S.measure(t)); S.use(t); list.push(S.pulses(t - 1 / 3, t).filter((p: any) => Math.abs(p.at - 2.5) < 0.004)); }
+      return list;
+    };
+    return { slow: at(0.4), short: at(0.01) };
+  });
+  for (const list of [out.slow, out.short]) for (const p of list) expect(p.length).toBe(1);
+  const sizes = out.slow.map((p: any[]) => p[0].size);
+  for (let i = 1; i < sizes.length; i++) expect(sizes[i]).toBeGreaterThan(sizes[i - 1] - 0.5);
+  expect(sizes[sizes.length - 1]).toBeGreaterThan(sizes[0] + 5);
+  // It begins and ends at the click, not where the sound before or after it was quietest.
+  for (const [p] of out.short) { expect(p.b - p.a).toBeLessThan(0.02); expect(p.size).toBeGreaterThan(15); }
+});
+
+test("on the traces a note is solid from its start, and a quiet hum does not flicker", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, hiss } = window as any, h = hiss(1), RATE = 32_000, START = 6.8, sin = (cycles: number) => Math.sin(2 * Math.PI * cycles);
+    // A note from 6.8 s that glides up from 2 kHz by 60 kHz a second, as a bird's do, over quiet
+    // hiss. The peak of a glide is wide, so its sides show how solid the line is.
+    const note = (i: number) => { const u = i / RATE - START; return 0.02 * h(i) + (u >= 0 && u < 0.2 ? 0.3 * sin(2000 * u + 30_000 * u * u) : 0); };
+    // A hum of 1 kHz all the time, with a loud call of 0.15 s every second.
+    const hum = (i: number) => 0.01 * sin((1000 * i) / RATE) + 0.002 * h(i) + (i % RATE < 4800 ? 0.3 * sin((4000 * i) / RATE) : 0);
+    // How bright the picture is from x0 to x1.
+    const bright = (sound: any, t: number, x0 = 0, x1 = 240) => { const p = new Picture("traces", sound, t, "flags"); let sum = 0; for (let i = 0; i < p.a.length; i += 4) { const x = (i / 4) % 240; if (x >= x0 && x < x1) sum += Math.max(p.a[i] - 16, 0); } return sum; };
+    return {
+      young: [0.012, 0.016, 0.02].map((d) => bright(note, START + d)), old: bright(note, START + 0.04),
+      hum: Array.from({ length: 8 }, (_, i) => bright(hum, 6.5 + i / 60, 104, 120)),
+    };
+  });
+  expect(Math.min(...out.young)).toBeGreaterThan(out.old);
+  expect(Math.min(...out.hum)).toBeGreaterThan(0.85 * Math.max(...out.hum));
 });
 
 test("on the traces only the tip of a clear peak has the colour of its frequency", async ({ page }) => {

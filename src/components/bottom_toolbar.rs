@@ -23,6 +23,7 @@ use crate::components::file_channel_menu::{file_channels, FileChannelMenu};
 use crate::components::icons::Icon;
 use crate::components::layer_panel::{layer_opt_class, menu_opt_class, toggle_panel};
 use crate::components::listen_button::ListenButton;
+use crate::components::mic_chooser::system_default_chosen;
 use crate::components::mode_button::ModeBucket;
 use crate::off;
 use crate::project::Arrangement;
@@ -780,14 +781,17 @@ pub fn BottomToolbar() -> impl IntoView {
                     // Listening/recording state is conveyed by the LED dot
                     // (next to the mic icon), which animates on its own.
                     //
-                    // "Browser default" counts as a chosen mic (the user
-                    // explicitly picked Browser strategy), so it gets the
-                    // low-key capsule rather than the amber "empty" nudge.
+                    // "Browser default" and "System default" count as a chosen
+                    // mic (the user picked them), so they get the low-key
+                    // capsule rather than the amber "empty" nudge.
                     let mic_left_class = Signal::derive(move || {
                         let strat = state.mic.strategy().get();
                         if strat == MicStrategy::None {
                             "layer-btn combo-btn-left mic-select-btn mic-off"
-                        } else if state.mic.device_info().get().is_some() || strat == MicStrategy::Browser {
+                        } else if state.mic.device_info().get().is_some()
+                            || strat == MicStrategy::Browser
+                            || system_default_chosen(&state)
+                        {
                             "layer-btn combo-btn-left mic-select-btn mic-chosen"
                         } else {
                             "layer-btn combo-btn-left mic-select-btn mic-empty"
@@ -811,6 +815,8 @@ pub fn BottomToolbar() -> impl IntoView {
                             _ => {
                                 if let Some(info) = state.mic.device_info().get() {
                                     info.name.clone()
+                                } else if system_default_chosen(&state) {
+                                    "System default".to_string()
                                 } else {
                                     "No mic selected".to_string()
                                 }
@@ -824,6 +830,8 @@ pub fn BottomToolbar() -> impl IntoView {
                             let rate = info.supported_rates.iter().max().copied().unwrap_or(0);
                             let rate_str = if rate >= 1000 { format!(" \u{2014} up to {} kHz", rate / 1000) } else { String::new() };
                             format!("Microphone: {}{}", info.name, rate_str)
+                        } else if system_default_chosen(&state) {
+                            "Microphone: System default".to_string()
                         } else {
                             "Choose a microphone and capture settings.".to_string()
                         }
@@ -958,6 +966,9 @@ pub fn BottomToolbar() -> impl IntoView {
                                                             </div>
                                                         }.into_any()
                                                     }
+                                                    None if system_default_chosen(&state) => view! {
+                                                        <div style="font-size: 11px; color: #fff; margin-bottom: 4px;">"System default"</div>
+                                                    }.into_any(),
                                                     None => view! {
                                                         <div style="font-size: 11px; color: #888; margin-bottom: 4px;">"No mic selected"</div>
                                                     }.into_any()

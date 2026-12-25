@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { stubApp } from "./native_app";
+import { stubApp, systemDefault } from "./native_app";
 
 /**
  * The desktop and Android apps say when sound is missing from a recording
@@ -33,7 +33,7 @@ async function records(page: Page, lost: Lost | null, toFile = false) {
     await page.keyboard.press("Escape");
   }
   await page.keyboard.press("r");
-  await page.getByText("System default", { exact: true }).click();
+  await systemDefault(page).click();
   await page.locator('button:text-is("Record")').click();
   await expect.poll(() => isRecording(page), { timeout: 15_000 }).toBe(true);
   await page.waitForTimeout(500);

@@ -1,0 +1,62 @@
+MUSIC
+  07 Us and Them (60-90 s).wav                                    2.23 a second  spread 0.07   145 a minute  confidence 0.13
+  A1 - The Grudge (60-90 s).wav                                   2.07 a second  spread 0.16   132 a minute  confidence 0.10
+  Radiohead - 05 - Let Down (60-90 s).wav                         1.67 a second  spread 0.24   103 a minute  confidence 0.11
+  The Beatles - Help! (60-90 s).wav                               1.70 a second  spread 0.20    96 a minute  confidence 0.12
+  Fall Rain (Antti Luode).mp3                                     1.83 a second  spread 0.27    95 a minute  confidence 0.14
+ANIMALS
+  XC1028084 - European Badger - Meles meles.wav                   2.13 a second  spread 0.15   128 a minute  confidence 0.10
+  XC1083752 - Pauraque - Nyctidromus albicollis.wav               2.03 a second  spread 0.17   131 a minute  confidence 0.10
+  XC1083971 - American Bullfrog - Aquarana catesbeiana.wav        2.10 a second  spread 0.13   130 a minute  confidence 0.10
+  XC1157166 - Sepia Bush-cricket - Sepiana sepium.wav             2.20 a second  spread 0.24   188 a minute  confidence 0.03
+  XC1158214 - Lily Bush-cricket - Tylopsis lilifolia.wav          1.78 a second  spread 0.35   131 a minute  confidence 0.00
+  XC1161967 - Spanish Saddle Bush-cricket - Ephippigerida areola  1.40 a second  spread 0.12   117 a minute  confidence 0.00
+  XC1174013 - Common Straw Grasshopper - Euchorthippus declivus.  1.93 a second  spread 0.22   134 a minute  confidence 0.10
+  XC1180464 -  - Hexacentrus japonicus.wav                        1.57 a second  spread 0.29    93 a minute  confidence 0.13
+  XC1182094 - Upland Green Bush-cricket - Tettigonia cantans.wav  2.67 a second  spread 0.35   186 a minute  confidence 0.10
+  XC1182137 - Bog Bush-cricket - Metrioptera brachyptera.wav      2.04 a second  spread 0.12   126 a minute  confidence 0.17
+  XC1184660 - Two-spotted Cricket - Gryllus bimaculatus.wav       2.27 a second  spread 0.05   145 a minute  confidence 0.25
+  XC1186683 - Italian Bow-winged Grasshopper - Chorthippus rubra  2.03 a second  spread 0.40   138 a minute  confidence 0.10
+  XC1186685 - Carlotta's Saddle Bush-cricket - Ephippiger carlot  2.03 a second  spread 0.21   139 a minute  confidence 0.15
+  XC1186686 - Mediterranean Bush-cricket - Rhacocleis germanica.  2.03 a second  spread 0.26   141 a minute  confidence 0.10
+OTHER SOUNDS
+  1 minute at the alexa mall in berlin.ogg                        2.03 a second  spread 0.20   132 a minute  confidence 0.10
+  Ambient sound street traffic Berlin 2026-05-17.oga              2.27 a second  spread 0.10   137 a minute  confidence 0.10
+  Group discussion 1.ogg                                          1.99 a second  spread 0.17   127 a minute  confidence 0.10
+  Heavy Rain in Summer.ogg                                        1.96 a second  spread 0.17   129 a minute  confidence 0.10
+  Heavy rain in Glenshaw, PA.ogg                                  2.03 a second  spread 0.15   128 a minute  confidence 0.10
+  Howling wind.ogg                                                2.03 a second  spread 0.12   131 a minute  confidence 0.10
+  RAIN-1.ogg                                                      2.00 a second  spread 0.06   126 a minute  confidence 0.10
+  Rain and wind in London 2026 08 28.wav                          2.03 a second  spread 0.06   126 a minute  confidence 0.10
+  Shallow small river with stony riverbed.ogg                     1.96 a second  spread 0.06   127 a minute  confidence 0.10
+  Sounds of Traffic and Sellers.ogg                               1.93 a second  spread 0.07   120 a minute  confidence 0.10
+  Summer thunderstorm in the woods.ogg                            2.03 a second  spread 0.17   125 a minute  confidence 0.01
+
+aubio, in the order of the sound. F within 70 ms, after the first 5 s; the best single shift of all
+beats of a piece in brackets (a steady delay); half: F when half or double the tempo also counts.
+
+brass-march_0     1.00 (1.00 at +0.00 s)  half 1.00    114 a minute, true  112   told +0.01 s after
+brass-march_1     1.00 (1.00 at +0.00 s)  half 1.00    114 a minute, true  112   told +0.01 s after
+choir_0           0.23 (0.23 at +0.00 s)  half 0.32    127 a minute, true   60   told +0.01 s after
+choir_1           0.19 (0.24 at +0.07 s)  half 0.30    134 a minute, true   60   told +0.01 s after
+flute-harp_0      0.72 (0.72 at +0.00 s)  half 0.72    110 a minute, true  108   told +0.01 s after
+flute-harp_1      0.00 (0.00 at +0.00 s)  half 0.65    110 a minute, true  108   told +0.01 s after
+guitar_0          0.64 (0.64 at +0.00 s)  half 0.92    172 a minute, true   84   told +0.01 s after
+guitar_1          0.59 (0.59 at +0.00 s)  half 0.87    172 a minute, true   84   told +0.01 s after
+jazz_0            0.74 (0.74 at +0.00 s)  half 0.74    140 a minute, true  138   told +0.00 s after
+jazz_1            0.74 (0.74 at +0.00 s)  half 0.74    140 a minute, true  138   told +0.00 s after
+organ_0           0.24 (0.24 at +0.00 s)  half 0.34    127 a minute, true   72   told +0.01 s after
+organ_1           0.23 (0.28 at -0.10 s)  half 0.35    129 a minute, true   72   told +0.01 s after
+piano-waltz_0     0.59 (0.59 at +0.00 s)  half 0.66    153 a minute, true  150   told +0.01 s after
+piano-waltz_1     1.00 (1.00 at +0.00 s)  half 1.00    153 a minute, true  150   told +0.01 s after
+piano_0           0.14 (0.14 at +0.00 s)  half 0.65     97 a minute, true   96   told +0.01 s after
+piano_1           0.94 (0.94 at +0.00 s)  half 0.94     97 a minute, true   96   told +0.01 s after
+rock_0            0.72 (0.72 at +0.00 s)  half 0.72    126 a minute, true  124   told +0.00 s after
+rock_1            0.66 (0.66 at +0.00 s)  half 0.67    126 a minute, true  124   told +0.00 s after
+rubato-piano_0    0.18 (0.35 at -0.14 s)  half 0.31    154 a minute, true   95   told +0.00 s after
+rubato-piano_1    0.33 (0.36 at +0.01 s)  half 0.41    140 a minute, true   91   told +0.01 s after
+strings_0         0.28 (0.28 at +0.00 s)  half 0.38    135 a minute, true   66   told +0.01 s after
+strings_1         0.16 (0.29 at -0.15 s)  half 0.24    129 a minute, true   66   told +0.01 s after
+synth_0           1.00 (1.00 at +0.00 s)  half 1.00    130 a minute, true  128   told +0.01 s after
+synth_1           1.00 (1.00 at +0.00 s)  half 1.00    130 a minute, true  128   told +0.01 s after
+mean              0.56 (0.57)           half 0.66
