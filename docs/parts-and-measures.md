@@ -370,8 +370,9 @@ part: with the mic on, and in a timeline (`Needs::works_without`).
   (`classifier/sound_boxes.rs`). They are measured on the main thread, from up to
   30 s of samples for each stretch of windows with the same class. Which
   stretches there are changes with each window that is scored, and a stretch is
-  measured again only when its windows or the times heard in it have changed. It
-  could become a `Measure` with the stretch as its part.
+  measured again only when its windows, or the times or frequency bands it is
+  heard in, have changed. It could become a `Measure` with the stretch as its
+  part.
 - The clusters of windows (`components/sound_groups.rs`). They are made from the
   embeddings, not from the sound, and belong to a run. The levels that say which
   windows are quiet are a scan.
