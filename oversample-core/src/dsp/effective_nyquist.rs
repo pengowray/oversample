@@ -72,7 +72,7 @@ pub fn rounding_noise_db(bits: u16, sample_rate: u32) -> f64 {
 /// upsampled-signal test), just above 24-bit rounding noise, while even a
 /// quiet 24-bit converter's noise (-125 dBFS, about -178 dB/Hz) is well above
 /// 22-bit rounding noise.
-fn precision_bits(bits_per_sample: u16, is_float: bool) -> u16 {
+pub(crate) fn precision_bits(bits_per_sample: u16, is_float: bool) -> u16 {
     if is_float {
         22
     } else if bits_per_sample == 0 {
