@@ -3,7 +3,7 @@
 //! time and frequency range, tagged `#auto=birds-and-bats` so the next Keep
 //! replaces them (`crate::kept::current::keep_combined`).
 
-use super::listed::{keep_note, Listed};
+use super::listed::{keep_note, unfinished_note, Listed};
 use super::parts::Fold;
 use super::{count, event_target_checked};
 use crate::kept::current::{combined_to_keep, keep_combined};
@@ -56,6 +56,7 @@ pub(super) fn annotate_fold(
                 0 => "Keep as annotations".to_string(),
                 n => format!("Keep as {}", count(n, "annotation", "annotations")),
             }}</button>
+            {unfinished_note(to_keep)}
         }
     };
     move || {

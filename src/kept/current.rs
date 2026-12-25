@@ -4,8 +4,8 @@
 
 use super::beside::Beside;
 use super::makers::{
-    BoxPer, BoxSettings, CallKeep, ClassifierKeep, ClassifierSettings, CombinedKeep,
-    CombinedSettings, NoiseScanKept, BIRDS_AND_BATS_ID, LOW_GAIN_ID,
+    maker_of, BoxPer, BoxSettings, CallKeep, ClassifierKeep, ClassifierSettings, CombinedKeep,
+    CombinedSettings, Maker, NoiseScanKept, BIRDS_AND_BATS_ID, LOW_GAIN_ID,
 };
 use super::record::{to_file_value, ChannelsRead, KeptRecord};
 use super::{keep, options, Kept};
@@ -15,7 +15,7 @@ use crate::call_scan::Search;
 use crate::canvas::box_class::BoxClass;
 use crate::channel_choice::MeasuredChannels;
 use crate::classifier::combined::{found_boxes, found_boxes_in, scans, FoundBox};
-use crate::classifier::parts::{leaves_out, sets_of, Length, SetOf};
+use crate::classifier::parts::{has_windows, leaves_out, sets_of, Length, SetOf};
 use crate::classifier::{self, location, summary, ClassifierRun, Method, ModelChoice};
 use crate::dsp::call_detect::DETECTOR_ID;
 use crate::off::Off;
@@ -158,6 +158,11 @@ pub struct ToKeep {
     /// one starts, in seconds.
     first_end: f64,
     last_start: f64,
+    /// The times (seconds) that a set of the whole recording has results for,
+    /// when that is not all of it.
+    read: Option<Vec<(f64, f64)>>,
+    /// How many of the sets are of an analysis that is not complete.
+    unfinished: usize,
 }
 
 impl ToKeep {
@@ -188,7 +193,39 @@ impl ToKeep {
         if self.count == 0 {
             return None;
         }
-        super::replaces_note(state, &super::existing_sets(state, &self.ids))
+        let existing = super::existing_sets(state, &self.ids, self.read.as_deref());
+        super::replaces_note(state, &existing)
+    }
+
+    /// The note beside the Keep button when the analysis is not complete:
+    /// what Regenerate can do with the set
+    /// (`super::regenerate::availability`).
+    pub fn unfinished_note(&self) -> Option<&'static str> {
+        if self.count == 0 || self.unfinished == 0 {
+            return None;
+        }
+        let combined = (self.ids.first()).is_some_and(|id| maker_of(id) == Maker::BirdsAndBats);
+        Some(match (combined, self.ids.len()) {
+            (false, _) => "The analysis is not complete. Regenerate may find more.",
+            (true, 1) => "The analysis is not complete, so this set can't be regenerated.",
+            (true, _) if self.unfinished == self.ids.len() => {
+                "The analysis is not complete, so these sets can't be regenerated."
+            }
+            (true, _) => {
+                "The analysis of some parts is not complete, so their sets can't be regenerated."
+            }
+        })
+    }
+
+    /// All notes on it, for a button without room for them.
+    fn notes(&self, state: AppState) -> Option<String> {
+        let unfinished = self.unfinished_note().map(str::to_string);
+        let notes: Vec<_> = self
+            .replaces_note(state)
+            .into_iter()
+            .chain(unfinished)
+            .collect();
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 }
 
@@ -234,18 +271,26 @@ fn with_classifier_sets<T>(
             && state.call_detection.mark_unexpected().get(),
     };
     let length = Length::of(state, file)?;
+    let key = classifier::run_key(state, file, method);
+    let (_, read) = channels_of(state, key.0)?;
     state.classifier.results().with(|m| {
-        let run = m.get(&classifier::run_key(state, file, method))?;
+        let run = m.get(&key)?;
         let sets = sets_of(run, length);
         let ids: Vec<String> = sets.iter().map(SetOf::id).collect();
         Some(f(ToSet {
             run,
-            beside: Beside::sets(state, file, &ids),
+            beside: Beside::sets(state, file, &ids, &read),
             sets,
             length,
             keep,
         }))
     })
+}
+
+/// The times that `run` has results for, when that is not the whole recording
+/// ([`ToKeep::read`]).
+fn times_read(run: &ClassifierRun) -> Option<Vec<(f64, f64)>> {
+    (!run.whole_file).then(|| run.cells())
 }
 
 /// The stretches that Keep makes annotations of from `run`, the results that
@@ -289,11 +334,15 @@ pub fn classifier_to_keep(state: AppState, method: Method) -> ToKeep {
         let spans: Vec<summary::Span> = (to.sets.iter())
             .flat_map(|s| classifier_spans(&s.run, &to.beside, &to.keep))
             .collect();
-        ToKeep::new(
-            to.sets.iter().map(SetOf::id).collect(),
-            leaves_out(to.run, &to.sets, to.length, to.keep.min_confidence),
-            spans.iter().map(|s| (s.start_s, s.end_s)),
-        )
+        ToKeep {
+            read: times_read(to.run),
+            unfinished: to.sets.iter().filter(|s| s.unfinished).count(),
+            ..ToKeep::new(
+                to.sets.iter().map(SetOf::id).collect(),
+                leaves_out(to.run, &to.sets, to.length, to.keep.min_confidence),
+                spans.iter().map(|s| (s.start_s, s.end_s)),
+            )
+        }
     })
     .unwrap_or_default()
 }
@@ -374,7 +423,11 @@ fn beside_combined(state: AppState, file: u64, sets: &[PartOf]) -> (Beside, Vec<
     let ids: Vec<String> = (sets.iter())
         .map(|s| part_of::set_id(BIRDS_AND_BATS_ID, *s))
         .collect();
-    (Beside::sets(state, file, &ids), ids)
+    let channels = crate::channel_choice::measured(state, file);
+    let beside = channels_of(state, channels)
+        .map(|(_, read)| Beside::sets(state, file, &ids, &read))
+        .unwrap_or_default();
+    (beside, ids)
 }
 
 /// What Keep makes from Birds and bats' results on the current file.
@@ -403,6 +456,14 @@ pub fn combined_to_keep(state: AppState) -> ToKeep {
     let kept = found.iter().filter(|b| keeps_box(b) && !beside.has_box(b));
     let mut out = ToKeep::new(ids, leaves_out, kept.map(|b| (b.t0, b.t1)));
     out.only_noise = !found.is_empty() && !found.iter().any(keeps_box);
+    let settings = |set: &&PartOf| combined_settings(state, file, **set);
+    out.unfinished = sets.iter().filter(|set| settings(set).unfinished).count();
+    // An Analyse of the whole recording that was stopped, or runs.
+    if sets.contains(&None) && classifier::combined::asked(state, file) {
+        let key = classifier::run_key(state, file, Method::BirdNetV3);
+        out.read = (state.classifier.results())
+            .with(|m| m.get(&key).map_or_else(|| Some(Vec::new()), times_read));
+    }
     out
 }
 
@@ -434,6 +495,23 @@ pub(super) fn combined_annotations(id: &str, boxes: &[FoundBox], now: &str) -> V
             unknown: Default::default(),
         })
         .collect()
+}
+
+/// BirdNET+ V3.0's results under `key` have all windows that name the bird
+/// boxes of the whole recording, as far as its length is known.
+fn names_done(state: AppState, key: classifier::RunKey) -> bool {
+    let Some(length) = Length::of(state, key.0.file) else {
+        return false;
+    };
+    let guessed = state.library.files().with(|files| {
+        (files.iter().find(|f| f.id == key.0.file))
+            .is_some_and(|f| f.audio.source.length_is_estimated())
+    });
+    guessed
+        || state.classifier.results().with(|m| {
+            m.get(&key)
+                .is_some_and(|r| has_windows(r, length, None, r.step_secs, true))
+        })
 }
 
 /// What each stage of Birds and bats used on `set`, one of [`combined_sets`]
@@ -488,6 +566,9 @@ fn combined_settings(state: AppState, file: u64, set: PartOf) -> CombinedSetting
             false => s,
         });
         unfinished |= run.is_some() && !complete && !by_parts;
+        // BirdNET+ V3.0 alone, without "Find bird boxes", has scored only some
+        // of the windows that name the boxes. Regenerate scores them all.
+        unfinished |= run.is_some() && stage.boxes && !by_parts && !names_done(state, key);
         match stage.choice {
             ModelChoice::BirdNetV3 => {
                 if run.is_some() {
@@ -652,8 +733,8 @@ pub fn detections_maker(state: AppState) -> Option<DetectionsMaker> {
     })
 }
 
-/// How many annotations Keep makes for `maker`, and the note about those it
-/// replaces. Reactive.
+/// How many annotations Keep makes for `maker`, and the notes on them: those it
+/// replaces, and that the analysis is not complete. Reactive.
 pub fn count_and_note(state: AppState, maker: DetectionsMaker) -> (usize, Option<String>) {
     let to_keep = match maker {
         DetectionsMaker::Calls => {
@@ -663,7 +744,7 @@ pub fn count_and_note(state: AppState, maker: DetectionsMaker) -> (usize, Option
         DetectionsMaker::Classifier(m) => classifier_to_keep(state, m),
         DetectionsMaker::Combined => combined_to_keep(state),
     };
-    (to_keep.count, to_keep.replaces_note(state))
+    (to_keep.count, to_keep.notes(state))
 }
 
 /// Why Keep has nothing to keep from `maker`'s results. Reactive.
@@ -681,5 +762,35 @@ pub fn keep_maker(state: AppState, maker: DetectionsMaker) -> Option<Kept> {
         DetectionsMaker::Calls => keep_calls(state),
         DetectionsMaker::Classifier(m) => keep_classifier(state, m),
         DetectionsMaker::Combined => keep_combined(state),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As Regenerate has it: a set of Birds and bats from an analysis that was
+    /// not complete can't be made again, one of a classifier can.
+    #[test]
+    fn the_note_beside_keep_says_what_regenerate_can_do() {
+        let note = |ids: &[&str], unfinished: usize, count: usize| {
+            let to_keep = ToKeep {
+                count,
+                ids: ids.iter().map(|id| id.to_string()).collect(),
+                unfinished,
+                ..Default::default()
+            };
+            to_keep.unfinished_note()
+        };
+        let one = note(&["birds-and-bats"], 1, 3).unwrap();
+        assert!(one.contains("this set can't be regenerated"));
+        let parts = ["birds-and-bats@0-10", "birds-and-bats@50-60"];
+        assert!(note(&parts, 1, 3).unwrap().contains("some parts"));
+        assert!(note(&parts, 2, 3).unwrap().contains("these sets"));
+        let single = note(&["birdnet-v3@0-10"], 1, 3).unwrap();
+        assert!(single.ends_with("Regenerate may find more."));
+        assert_eq!(note(&["birdnet-v3"], 0, 3), None);
+        // Nothing to keep.
+        assert_eq!(note(&["birdnet-v3"], 1, 0), None);
     }
 }

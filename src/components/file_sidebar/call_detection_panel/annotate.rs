@@ -2,6 +2,7 @@
 //! annotations.
 
 use super::count;
+use super::listed::unfinished_note;
 use crate::classifier::Method;
 use crate::kept::current::ToKeep;
 use crate::state::AppState;
@@ -56,5 +57,6 @@ pub(super) fn annotate_body(
             0 => "Keep as annotations".to_string(),
             n => format!("Keep as {}", count(n, "annotation", "annotations")),
         }}</button>
+        {unfinished_note(to_keep)}
     }
 }

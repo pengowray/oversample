@@ -33,6 +33,15 @@ impl Listed {
         }
     }
 
+    /// What the part has of the time from `start_s` to `end_s`. `None`: nothing.
+    pub(super) fn cut(self, (start_s, end_s): (f64, f64)) -> Option<(f64, f64)> {
+        let (from, to) = match self {
+            Self::Part(from, to) => (from, to),
+            _ => (f64::NEG_INFINITY, f64::INFINITY),
+        };
+        (self.takes(start_s, end_s)).then(|| (start_s.max(from), end_s.min(to)))
+    }
+
     pub(super) fn is_whole(self) -> bool {
         self == Self::WholeRecording
     }
@@ -144,6 +153,12 @@ pub(super) fn keep_note(listed: ReadSignal<Listed>, to_keep: Memo<ToKeep>) -> im
     })
 }
 
+/// Under Keep, while the analysis is not complete: what Regenerate can do with
+/// the set. Under it, so that Keep stays in its place when the analysis ends.
+pub(super) fn unfinished_note(to_keep: Memo<ToKeep>) -> impl IntoView {
+    note_row(move || to_keep.with(ToKeep::unfinished_note))
+}
+
 fn note_row(text: impl Fn() -> Option<&'static str> + Send + Sync + 'static) -> impl IntoView {
     let text = Memo::new(move |_| text());
     move || {
@@ -165,5 +180,9 @@ mod tests {
         assert!(!part.takes(1.0, 2.0) && !part.takes(3.0, 4.0));
         assert!(Listed::WholeRecording.takes(1.0, 2.0));
         assert!(!Listed::Nothing.takes(1.0, 2.0));
+        assert_eq!(part.cut((1.5, 2.5)), Some((2.0, 2.5)));
+        assert_eq!(part.cut((3.0, 4.0)), None);
+        assert_eq!(Listed::WholeRecording.cut((1.0, 2.0)), Some((1.0, 2.0)));
+        assert_eq!(Listed::Nothing.cut((1.0, 2.0)), None);
     }
 }

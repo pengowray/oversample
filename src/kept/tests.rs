@@ -1,6 +1,6 @@
 use super::makers::{self, call_parts, CallKeep};
 use super::record::{to_file_value, ChannelMix, ChannelsRead, GeneratedEntry, KeptRecord};
-use crate::annotations::{Annotation, AnnotationSet};
+use crate::annotations::{Annotation, AnnotationKind, AnnotationSet};
 use crate::audio::source::ChannelView;
 use crate::call_annotations::AnnotateWhat;
 use crate::dsp::call_detect::{CallScanParams, DETECTOR_ID};
@@ -518,6 +518,33 @@ fn keep_replaces_the_sets_that_share_sound_with_the_new_ones() {
     assert!(!replaced(&inner, "birdnet-v3@480000-1440000"));
     assert!(!replaced(&inner, "calls-4"));
     assert!(!super::one_set_per_sound("power-peaks-1@0-9"));
+}
+
+/// A set of the whole recording from the window at the play position alone, or
+/// from an Analyse that was stopped at 9 s.
+#[test]
+fn annotations_outside_the_times_read_are_known() {
+    let kept = |start: f64, end: f64| {
+        let mut a = tagged("a", &auto("birdnet"), T1);
+        let AnnotationKind::Region(r) = &mut a.kind else {
+            panic!("not a region")
+        };
+        (r.time_start, r.time_end) = (start, end);
+        a
+    };
+    let window = [(0.0, 3.0)];
+    let stopped = [(0.0, 3.0), (3.0, 6.0), (6.0, 9.0)];
+    for (start, end, in_window, in_stopped) in [
+        (0.0, 3.0, true, true),
+        (1.5, 6.0, false, true),
+        (0.0, 18.0, false, false),
+        (100.0, 103.0, false, false),
+    ] {
+        let a = kept(start, end);
+        assert_eq!(super::covered(&a, &window), in_window, "{start} to {end}");
+        assert_eq!(super::covered(&a, &stopped), in_stopped, "{start} to {end}");
+    }
+    assert!(!super::covered(&kept(0.0, 3.0), &[]));
 }
 
 #[test]

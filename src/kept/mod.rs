@@ -25,7 +25,7 @@ mod tests;
 
 pub use record::{ChannelsRead, GeneratedEntry, KeptRecord, KeptRecords};
 
-use crate::annotations::{Annotation, AnnotationId, AnnotationSet};
+use crate::annotations::{Annotation, AnnotationId, AnnotationKind, AnnotationSet};
 use crate::call_annotations::{remove_annotations_where, AnnotateWhat};
 use crate::classifier::Method;
 use crate::part_of::{self, PartOf};
@@ -294,14 +294,16 @@ pub fn existing(state: AppState, picks: impl Fn(&Annotation) -> bool) -> Existin
 }
 
 /// The annotations in the current file that a Keep of the sets `ids`
-/// replaces ([`replaced_by`]). Reactive.
-pub fn existing_sets(state: AppState, ids: &[String]) -> Existing {
+/// replaces ([`replaced_by`]). `read`: the times (seconds, in order and apart)
+/// that a set of the whole recording has results for, when that is not all of
+/// it. Reactive.
+pub fn existing_sets(state: AppState, ids: &[String], read: Option<&[(f64, f64)]>) -> Existing {
     let parts: Vec<PartOf> = ids.iter().map(|id| part_of::split_id(id).1).collect();
     let mut out = existing(state, replaced_by(ids));
     let beyond = |a: &Annotation| {
         let old = record::auto_value(a).and_then(|v| part_of::split_id(&v).1);
         !parts.iter().any(|new| match (new, old) {
-            (None, _) => true,
+            (None, _) => read.is_none_or(|read| covered(a, read)),
             (Some(new), Some(old)) => new.0 <= old.0 && old.1 <= new.1,
             (Some(_), None) => false,
         })
@@ -311,6 +313,19 @@ pub fn existing_sets(state: AppState, ids: &[String]) -> Existing {
         out.wider_than = ids.len();
     }
     out
+}
+
+/// All of the time of `a` is in `times`, which are in order and apart.
+fn covered(a: &Annotation, times: &[(f64, f64)]) -> bool {
+    let AnnotationKind::Region(r) = &a.kind else {
+        return true;
+    };
+    let first = times.partition_point(|t| t.1 <= r.time_start);
+    let shared: f64 = (times[first..].iter())
+        .take_while(|t| t.0 < r.time_end)
+        .map(|t| t.1.min(r.time_end) - t.0.max(r.time_start))
+        .sum();
+    shared >= r.time_end - r.time_start - 0.01
 }
 
 /// The note before a Keep that replaces annotations: "Replaces the 8

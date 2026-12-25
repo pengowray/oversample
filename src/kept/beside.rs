@@ -5,15 +5,17 @@
 //! (`crate::part_of::Parts`), but a part that is kept next to a set from
 //! before (the file was closed in between, or the set came from Google Drive)
 //! has the window over their edge a second time. Keep and Regenerate leave
-//! out of a set what a neighbouring set of the same program has.
+//! out of a set what a neighbouring set of the same program has, when both read
+//! the same channels of the recording.
 
-use super::{record, same_sound};
+use super::{record, same_sound, ChannelsRead, GeneratedEntry, KeptRecords};
 use crate::annotations::{Annotation, AnnotationKind};
 use crate::classifier::combined::FoundBox;
 use crate::part_of;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
+use std::collections::HashMap;
 
 struct Area {
     time: (f64, f64),
@@ -28,25 +30,47 @@ pub struct Beside(Vec<Area>);
 
 impl Beside {
     /// Those of file `file` beside the sets `ids`, which are of one program
-    /// with [`super::one_set_per_sound`]. Reactive.
-    pub fn sets(state: AppState, file: u64, ids: &[String]) -> Self {
+    /// with [`super::one_set_per_sound`] and of the channels `read`. Reactive.
+    pub fn sets(state: AppState, file: u64, ids: &[String], read: &ChannelsRead) -> Self {
         state.annotations.store().with(|s| {
             s.get(file)
-                .map(|set| Self::among(&set.annotations, ids))
+                .map(|set| Self::among(&set.annotations, &set.generated, ids, read))
                 .unwrap_or_default()
         })
     }
 
-    fn among(annotations: &[Annotation], ids: &[String]) -> Self {
+    fn among(
+        annotations: &[Annotation],
+        generated: &KeptRecords,
+        ids: &[String],
+        read: &ChannelsRead,
+    ) -> Self {
         // Nothing is beside the whole recording.
         let programs: Vec<_> = ids.iter().map(|id| part_of::split_id(id)).collect();
         if programs.iter().any(|(_, part)| part.is_none()) {
             return Self::default();
         }
+        // A set whose record does not say which channels it is of counts.
+        let other_channels = |id: &str| match generated.record_for(id, annotations) {
+            Some(GeneratedEntry::Record(r)) => r.channels_read().is_some_and(|c| c != *read),
+            _ => false,
+        };
         let beside = |id: &str| {
             let (program, _) = part_of::split_id(id);
             programs.iter().any(|(p, _)| *p == program)
                 && !ids.iter().any(|new| same_sound(new, id))
+                && !other_channels(id)
+        };
+        let mut seen: HashMap<String, bool> = HashMap::new();
+        let mut is_beside = |a: &Annotation| {
+            record::auto_value(a).is_some_and(|id| match seen.get(&id) {
+                Some(is) => *is,
+                None => {
+                    let is = beside(&id);
+                    seen.insert(id, is);
+                    is
+                }
+            })
         };
         let area = |a: &Annotation| match &a.kind {
             AnnotationKind::Region(r) => Some(Area {
@@ -59,7 +83,7 @@ impl Beside {
         Beside(
             annotations
                 .iter()
-                .filter(|a| record::auto_value(a).is_some_and(|id| beside(&id)))
+                .filter(|a| is_beside(a))
                 .filter_map(area)
                 .collect(),
         )
@@ -109,12 +133,25 @@ mod tests {
         .unwrap()
     }
 
+    fn channel(number: u32) -> ChannelsRead {
+        ChannelsRead {
+            channels: vec![number],
+            mix: None,
+        }
+    }
+
+    /// What is beside the set `id` of channel 6, with only `first` kept.
+    fn beside(first: &Annotation, generated: &KeptRecords, id: &str) -> Beside {
+        let ids = [id.to_string()];
+        Beside::among(std::slice::from_ref(first), generated, &ids, &channel(6))
+    }
+
     /// At 1000 samples a second: 0 to 10 s was kept, with the window from 9
     /// to 12 s.
     #[test]
     fn the_window_over_an_edge_is_in_the_set_that_was_first() {
         let first = kept("birdnet@0-10000", (9.0, 12.0), None, "Song thrush 0.91");
-        let beside = |id: &str| Beside::among(std::slice::from_ref(&first), &[id.to_string()]);
+        let beside = |id: &str| beside(&first, &KeptRecords::default(), id);
         let next = beside("birdnet@10000-20000");
         assert!(next.has_time(10.5) && !next.has_time(12.0) && !next.has_time(13.5));
         for other in [
@@ -129,6 +166,25 @@ mod tests {
         }
     }
 
+    /// The set that was first is of channel 5 or of channel 6.
+    #[test]
+    fn a_set_of_other_channels_is_not_beside() {
+        let first = kept("birdnet@0-10000", (9.0, 12.0), None, "Song thrush 0.91");
+        for number in [5, 6] {
+            let mut generated = KeptRecords::default();
+            generated.put(super::super::KeptRecord::new(
+                ("birdnet", Some((0, 10_000))),
+                &first.created_at,
+                1000,
+                &channel(number),
+                Default::default(),
+                Default::default(),
+            ));
+            let next = beside(&first, &generated, "birdnet@10000-20000");
+            assert_eq!(next.has_time(10.5), number == 6, "channel {number}");
+        }
+    }
+
     #[test]
     fn a_box_over_an_edge_is_known_by_its_name_and_place() {
         let first = kept(
@@ -137,8 +193,8 @@ mod tests {
             Some((2000.0, 6000.0)),
             "European Robin 0.60",
         );
-        let ids = ["birds-and-bats@10000-20000".to_string()];
-        let beside = Beside::among(std::slice::from_ref(&first), &ids);
+        let none = KeptRecords::default();
+        let beside = beside(&first, &none, "birds-and-bats@10000-20000");
         let found = |t0: f64, t1: f64, f0: f64, label: &str| {
             beside.has_box(&FoundBox {
                 t0,
