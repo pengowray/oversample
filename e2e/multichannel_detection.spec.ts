@@ -46,7 +46,8 @@ test.beforeAll(() => {
   dir = fs.mkdtempSync(path.join(os.tmpdir(), "oversample-channel-calls-"));
   fs.writeFileSync(at("six.wav"), wav([null, null, null, null, LEFT, RIGHT], 0x3f));
   fs.writeFileSync(at("two.wav"), wav([LEFT, RIGHT], 0x3));
-  // Long enough for a search to be going on while other channels are chosen.
+  // Long enough, on a slow computer, for a search to be going on while other
+  // channels are chosen.
   fs.writeFileSync(at("long.wav"), wav([null, null, null, null, LEFT, RIGHT], 0x3f, 20));
 });
 test.afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -175,7 +176,10 @@ test("other channels chosen during a search start a search of their own", async 
   await choose(page, "Centre");
   await expect(found(page)).toHaveText("Nothing detected", { timeout: 60_000 });
   // Choose each in turn, the next one while the search of the last goes on. A
-  // search that was stopped leaves no result, so each choice starts one.
+  // search that was stopped leaves no result, so each choice starts one. At
+  // full speed a search ends in 0.1 s.
+  const slow = await page.context().newCDPSession(page);
+  await slow.send("Emulation.setCPUThrottlingRate", { rate: 10 });
   const searching = await page.evaluate(async () => {
     const frame = () => new Promise((r) => requestAnimationFrame(r));
     let n = 0;
@@ -189,7 +193,7 @@ test("other channels chosen during a search start a search of their own", async 
         await frame();
         const done = document.querySelector<HTMLElement>(".detection-progress-fill")?.style.width;
         if (done && done !== "0%") {
-          n++;
+          n += done === "100%" ? 0 : 1;
           break;
         }
       }
@@ -197,6 +201,7 @@ test("other channels chosen during a search start a search of their own", async 
     return n;
   });
   expect(searching).toBe(4);
+  await slow.send("Emulation.setCPUThrottlingRate", { rate: 1 });
   await expectListed(page, "right");
   await expect(found(page)).toContainText(/^\d+ bat calls/);
   const right = await found(page).textContent();
@@ -297,7 +302,8 @@ test("a classifier reads the channels chosen and keeps each choice's results", a
 
 test("other channels chosen during a classifier run stop it", async ({ page }) => {
   test.setTimeout(120_000);
-  const asked = await openV3(page, at("six.wav"), true, 3000);
+  // Of more than one piece.
+  const asked = await openV3(page, at("long.wav"), true, 2000);
   await choose(page, "Surround left");
   await openTab(page, "Call detection");
   // The first piece's windows are in, and the run waits for the worker.
