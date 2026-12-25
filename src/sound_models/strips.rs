@@ -2,6 +2,7 @@
 
 use super::{ready, trouble, NotesHeard};
 use crate::dsp::detected_notes::{notes_in, Detected};
+use crate::live_sounds::{self, Heard};
 use crate::measure::{ahead, StripWanted};
 use crate::region::Sound;
 use crate::state::store_fields::*;
@@ -21,6 +22,7 @@ fn view_too_long(state: AppState) -> bool {
 /// The notes in the recording's part that is in view, for the Chromagram. Call
 /// once, in its component. Empty while the overlay is off.
 pub fn notes_strip(state: AppState) -> Memo<Vec<Detected>> {
+    let live = while_live(state, Heard::Notes, move || state.chroma.notes().get());
     let sound = Memo::new(move |_| -> Option<Sound> {
         let on = state.chroma.notes().get();
         open_recording(state, state.viewmode.channel_view().get()).filter(|_| on)
@@ -37,11 +39,37 @@ pub fn notes_strip(state: AppState) -> Memo<Vec<Detected>> {
         })
     });
     Memo::new(move |_| {
-        let Some(rate) = sound.with(|s| s.as_ref().map(|s| s.key.rate)) else {
+        if live.get() {
+            state.sound_models.heard_live().track();
+            return view_secs(state).map_or_else(Vec::new, |(from, to)| {
+                live_sounds::notes(from - BEFORE_S, to).0
+            });
+        }
+        let Some(key) = sound.with(|s| s.as_ref().map(|s| s.key)) else {
             return Vec::new();
         };
-        (strip.pieces).with(|p| notes_in(p, rate, SoundModel::Notes.per_second()))
+        strip.pieces.with(|p| {
+            let mut notes = notes_in(p, key.rate, SoundModel::Notes.per_second());
+            live_sounds::fill_notes(key, p.iter().map(|(span, _)| *span), &mut notes);
+            notes
+        })
     })
+}
+
+/// True while the views show live sound and `on`, which is tracked. `what` is
+/// listened for then. Call once, in the component that shows it.
+pub fn while_live(
+    state: AppState,
+    what: Heard,
+    on: impl Fn() -> bool + Send + Sync + 'static,
+) -> Memo<bool> {
+    let live = Memo::new(move |_| on() && state.live_view_shown_tracked());
+    crate::web_util::every(500, move || async move {
+        if live.try_get_untracked() == Some(true) {
+            live_sounds::want(state, what);
+        }
+    });
+    live
 }
 
 /// What the overlay's row says under its name: why there are no notes. Tracked.
@@ -49,7 +77,7 @@ pub fn notes_note(state: AppState) -> Option<String> {
     if !state.chroma.notes().get() {
         return None;
     }
-    if view_too_long(state) {
+    if !state.live_view_shown_tracked() && view_too_long(state) {
         return Some("Zoom in to see the notes".into());
     }
     trouble(state, SoundModel::Notes).map(|why| format!("Couldn't load: {why}"))

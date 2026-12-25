@@ -556,7 +556,7 @@ pub fn Spectrogram() -> impl IntoView {
             let annotate_preview = state.call_detection.preview().get();
             // The formant dots, and the Voice tab's result for their labels.
             let voice_marks = (voice_strip.shows.get() == crate::voice::StripShows::Pitch)
-                .then(|| (voice_strip.measured.pieces.get(), state.voice.result().get()));
+                .then(|| (voice_strip.pieces.get(), state.voice.result().get()));
             let voice_hop_s = f64::from(state.voice.settings().get().params().hop_s);
             let main_view = state.viewmode.main_view().get();
             // Intensity is always a spectrogram setting (shared by the XForm view) —
@@ -1578,9 +1578,7 @@ pub fn Spectrogram() -> impl IntoView {
 
                 // The formant dots. They are off for XForm and decimated
                 // sound (`voice::StripShows`).
-                if let Some((pieces, counted)) =
-                    voice_marks.as_ref().filter(|_| !waterfall_active)
-                {
+                if let Some((pieces, counted)) = voice_marks.as_ref() {
                     crate::canvas::voice_marks::draw_voice_marks(
                         &ctx,
                         pieces,

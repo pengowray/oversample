@@ -218,6 +218,15 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                     return;
                 };
                 let wants = Wants::of(style, state.viewmode.pip_drawing_off().get_untracked(), &focus);
+                if focus.why == Why::Live {
+                    let old = music.borrow().clone();
+                    // Asks for more, also when there is nothing new.
+                    let new = Music::live(state, &focus, wants);
+                    if !old.is_some_and(|m| m.is_for(&focus, wants) && m.is_newest(state, wants)) {
+                        music.replace(Some(Rc::new(new)));
+                    }
+                    return;
+                }
                 if (music.borrow().as_ref()).is_some_and(|m| m.is_for(&focus, wants)) {
                     return;
                 }

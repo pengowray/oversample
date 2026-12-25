@@ -1,17 +1,18 @@
 //! The notes and beats that the Line drawing box draws, for the sound around a
-//! moment of a recording. Live sound has none yet.
+//! moment.
 
 use crate::beats::{self, BeatsHeard};
 use crate::classifier::moments;
 use crate::dsp::detected_notes::Detected;
 use crate::line_feed::Feed;
+use crate::live_sounds::{self, Heard};
 use crate::measure;
 use crate::pip::focus::{Focus, SoundId};
 use crate::pip::{LinePart, LinePartsOff, LineStyle};
-use crate::sound_models::{self, NotesHeard};
+use crate::sound_models::{self, NotesHeard, SoundModelsStateStoreFields};
 use crate::state::AppState;
 use crate::web_util::call_js;
-use leptos::prelude::untrack;
+use leptos::prelude::*;
 use oversample_ipc::moments::{FIRST_MARK, MARKS};
 use oversample_ipc::sound_models::SoundModel;
 use std::rc::Rc;
@@ -21,6 +22,8 @@ use wasm_bindgen::JsValue;
 /// start of a note that is held since before them.
 const BEFORE_S: f64 = 10.0;
 const AFTER_S: f64 = 3.0;
+/// Longer than until the next notes of live sound.
+const GOES_ON_S: f64 = 1.0;
 /// The region of music, and the mark of that name: `MUSIC` and `MARK_NAMES` in
 /// `drawing.rs`.
 const REGION: usize = super::drawing::MUSIC;
@@ -58,6 +61,8 @@ impl Wants {
 pub(super) struct Music {
     sound: SoundId,
     second: u32,
+    /// Counts the results of live sound. 0 for a recording.
+    heard: u32,
     wants: Wants,
     /// `None`: not wanted, or the network can't be used.
     notes: Option<Vec<Detected>>,
@@ -68,6 +73,38 @@ impl Music {
     /// These are the ones for `focus`.
     pub fn is_for(&self, focus: &Focus, wants: Wants) -> bool {
         self.second == focus.at_s as u32 && self.wants == wants && self.sound == focus.sound()
+    }
+
+    /// These are the last ones heard in live sound.
+    pub fn is_newest(&self, state: AppState, wants: Wants) -> bool {
+        self.wants == wants
+            && state.sound_models.heard_live().try_get_untracked() == Some(self.heard)
+    }
+
+    /// What has been heard of the microphone's sound, up to half a second behind it.
+    /// A note that goes on at the end is taken to go on until more is heard: how loud
+    /// it is drawn comes from the sound itself.
+    pub fn live(state: AppState, focus: &Focus, wants: Wants) -> Self {
+        for (wanted, what) in [(wants.notes, Heard::Notes), (wants.beats, Heard::Beats)] {
+            if wanted {
+                live_sounds::want(state, what);
+            }
+        }
+        let from_s = focus.at_s - BEFORE_S;
+        Self {
+            sound: focus.sound(),
+            second: focus.at_s as u32,
+            heard: state.sound_models.heard_live().get_untracked(),
+            wants,
+            notes: wants.notes.then(|| {
+                let (mut notes, until_s) = live_sounds::notes(from_s, f64::INFINITY);
+                for n in notes.iter_mut().filter(|n| n.end_s > until_s - 0.03) {
+                    n.end_s += GOES_ON_S;
+                }
+                notes
+            }),
+            beats: wants.beats.then(|| live_sounds::beats(from_s)),
+        }
     }
 
     /// Measures them, or reads them from the pieces kept. `None` when `wanted`
@@ -121,6 +158,7 @@ impl Music {
         wanted().then(|| Self {
             sound: focus.sound(),
             second,
+            heard: 0,
             wants,
             notes,
             beats,

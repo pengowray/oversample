@@ -1,9 +1,9 @@
 //! The pitch strip: a short strip between the spectrogram and its time axis
 //! with the pitch line, on the spectrogram's time scale.
 //!
-//! It is there while "Pitch and formants" is on and a recording is open
-//! (`voice::StripShows`), also where the sound has no pitch, so it does not
-//! come and go with the sound. There it is empty: the user found a message
+//! It is there while "Pitch and formants" is on and a recording is open or the
+//! microphone is on (`voice::StripShows`), also where the sound has no pitch, so it
+//! does not come and go with the sound. There it is empty: the user found a message
 //! about it unnecessary (2026-12-25). The spectrogram gives up the strip's
 //! height, so nothing below it moves.
 //!
@@ -11,7 +11,8 @@
 //! tab's settings, so it stays the same while the picture moves.
 //!
 //! The line is drawn from the measured pieces in view, which are measured
-//! ahead of the view (`voice::install`). Along the bottom edge, below the
+//! ahead of the view (`voice::install`), or a little behind live sound
+//! (`crate::live_sounds`). Along the bottom edge, below the
 //! lowest pitch, are the syllables and pauses that the Voice tab counted in
 //! its part: a tick at each syllable's loudest moment and a bar as long as
 //! each pause. The tab's table has the same two marks beside "Syllables" and
@@ -28,14 +29,12 @@
 use crate::canvas::voice_marks::{PAUSE_COLOR, PITCH_COLOR, SYLLABLE_COLOR};
 use crate::components::playhead::Playhead;
 use crate::dsp::speech_sounds::{stretches, SoundKind, Stretch};
-use crate::dsp::voice::{VoiceFrame, VoicePiece};
+use crate::dsp::voice::VoiceFrame;
 use crate::sound_models::SpeechHeard;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::voice::{StripShows, VoiceResult, VoiceStrip};
 use leptos::prelude::*;
-use oversample_core::measure::Span;
-use std::sync::Arc;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
@@ -182,7 +181,7 @@ fn syllables_fit(result: &VoiceResult, sec_per_px: f64) -> bool {
     }
 }
 
-type Measured = Vec<(Span, Arc<VoicePiece>)>;
+type Measured = crate::voice::VoicePieces;
 
 /// The frame nearest to `t`, when one is within a frame's distance.
 fn frame_at(pieces: &Measured, t: f64, hop_s: f64) -> Option<&VoiceFrame> {
@@ -254,8 +253,8 @@ fn strip_text(strip: VoiceStrip) -> Option<String> {
         StripShows::TooLong => says("Zoom in to see the pitch"),
         StripShows::OtherSound => says("Pitch is not shown while XForm is on"),
         StripShows::Pitch => {
-            let waiting = strip.measured.measuring.get()
-                && strip.measured.pieces.with(|pieces| pieces.is_empty());
+            let waiting = strip.measuring.get()
+                && strip.pieces.with(|pieces| pieces.is_empty());
             waiting.then(|| "Measuring\u{2026}".to_string())
         }
     }
@@ -301,7 +300,7 @@ pub fn PitchStrip() -> impl IntoView {
         let selection = state.interaction.selection().get();
         let axis = time_axis();
         let (counted, scale, hop_s) = (counted(), scale.get(), hop_s());
-        strip.measured.pieces.track();
+        strip.pieces.track();
         sounds.track();
         let Some((sec_per_px, scroll)) = axis.filter(|_| on.get()) else {
             return;
@@ -333,7 +332,7 @@ pub fn PitchStrip() -> impl IntoView {
             return;
         };
         let _ = ctx.set_transform(dpr, 0.0, 0.0, dpr, 0.0, 0.0);
-        strip.measured.pieces.with(|pieces| {
+        strip.pieces.with(|pieces| {
             Drawing {
                 ctx: &ctx,
                 scale: &scale,
@@ -381,7 +380,7 @@ pub fn PitchStrip() -> impl IntoView {
     // it goes when the picture moves or is measured again.
     Effect::new(move |_| {
         time_axis();
-        strip.measured.pieces.track();
+        strip.pieces.track();
         sounds.track();
         state.voice.result().track();
         if hover.with_untracked(Option::is_some) {
@@ -403,7 +402,7 @@ pub fn PitchStrip() -> impl IntoView {
             let (sec_per_px, scroll) = untrack(time_axis)?;
             let t = scroll + x * sec_per_px;
             let (counted, hop_s) = untrack(|| (counted(), hop_s()));
-            let text = strip.measured.pieces.with_untracked(|pieces| {
+            let text = strip.pieces.with_untracked(|pieces| {
                 let sounds = sounds.read_untracked();
                 readout_at(
                     pieces,

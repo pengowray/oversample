@@ -2,9 +2,10 @@
 //! name to any sound, so the Voice tab's speech network (Silero VAD) says first
 //! where speech is, and the sounds are measured only if there is some.
 
-use super::{get_ready, ready, SpeechHeard};
+use super::{get_ready, ready, while_live, SpeechHeard};
 use crate::dsp::speech_sounds::{timed, Timed};
 use crate::dsp::voice::{speech_near, SpeechOfPart};
+use crate::live_sounds::{self, Heard};
 use crate::measure::{self, ahead, StripWanted};
 use crate::pip::focus::{Focus, SoundId};
 use crate::region::Sound;
@@ -16,14 +17,16 @@ use oversample_ipc::sound_models::SoundModel;
 
 /// The speech network misses the first and last tenth of a second of a word that
 /// begins or ends with a quiet sound (s, f, t).
-const NEAR_S: f64 = 0.1;
+pub const NEAR_S: f64 = 0.1;
 
-/// The speech sounds of `sound` in the main view. Call once, in the component
-/// that has the main view.
+/// The speech sounds of `sound` in the main view, or of the microphone's sound while
+/// `live`. Call once, in the component that has the main view.
 pub fn speech_strip(
     state: AppState,
     sound: impl Fn() -> Option<Sound> + Copy + Send + Sync + 'static,
+    live: impl Fn() -> bool + Copy + Send + Sync + 'static,
 ) -> Memo<Vec<Timed>> {
+    let live = while_live(state, Heard::Speech, live);
     let sound = Memo::new(move |_| sound());
     let view = move |sound: &Sound| {
         let (from, to) = view_secs(state)?;
@@ -66,20 +69,26 @@ pub fn speech_strip(
         })
     });
     Memo::new(move |_| {
-        if sound.with(Option::is_none) {
-            return Vec::new();
+        if live.get() {
+            state.sound_models.heard_live().track();
+            return live_sounds::speech();
         }
+        let Some(key) = sound.with(|s| s.as_ref().map(|s| s.key)) else {
+            return Vec::new();
+        };
         speech.pieces.with(|speech| {
             sounds.pieces.with(|p| {
-                timed(p, rate(), SpeechHeard::per_second(), |t| {
-                    speech_near(speech, rate(), t, NEAR_S)
-                })
+                let mut found = timed(p, key.rate, SpeechHeard::per_second(), |t| {
+                    speech_near(speech, key.rate, t, NEAR_S)
+                });
+                live_sounds::fill_speech(key, p.iter().map(|(span, _)| *span), &mut found);
+                found
             })
         })
     })
 }
 
-/// The speech sounds around a second of a recording, for the Formants box.
+/// The speech sounds around a second of a sound, for the Formants box.
 pub struct Spoken {
     sound: SoundId,
     second: u32,
@@ -97,6 +106,16 @@ impl Spoken {
     pub fn has_speech(&self, focus: &Focus, from_s: f64) -> bool {
         self.sound == focus.sound()
             && (self.sounds.iter()).any(|(t, _)| (from_s..=focus.at_s).contains(t))
+    }
+
+    /// Those of the microphone's sound so far.
+    pub fn live(state: AppState, focus: &Focus) -> Self {
+        live_sounds::want(state, Heard::Speech);
+        Self {
+            sound: focus.sound(),
+            second: focus.at_s.max(0.0) as u32,
+            sounds: live_sounds::speech(),
+        }
     }
 
     /// Measures them, or reads them from the pieces kept. `None` when `wanted`

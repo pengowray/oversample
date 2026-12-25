@@ -17,6 +17,7 @@ mod worker;
 
 pub use notes::NotesHeard;
 pub use speech::SpeechHeard;
-pub use spoken::{speech_strip, Spoken};
-pub use strips::{notes_note, notes_strip};
+pub use spoken::{speech_strip, Spoken, NEAR_S};
+pub use strips::{notes_note, notes_strip, while_live};
+pub(crate) use worker::hear_live;
 pub use worker::{get_ready, ready, trouble, SoundModelsState, SoundModelsStateStoreFields};

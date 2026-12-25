@@ -73,6 +73,21 @@ of each layer was tested on a language that was left out (`speech.txt`):
   (Silero) to turn it off.
 - No recording with known speech sounds and real people was tested.
 
+## Live sound: how near to the newest sound the networks can be read
+
+A window that ends at the newest sound has less sound after its last readings than one in a
+recording. The same made music, and the speech that the readings were fitted on, with 0.35 s of
+new readings from each window (`late.py`, `late.txt`):
+
+| Sound after a reading | Notes, F | Kind of speech sound right |
+|---|---|---|
+| none | 0.59 | 95% |
+| 40 to 46 ms | 0.60 | 97% |
+| as in the app for recordings (166 ms, 500 ms) | 0.61 | 97% |
+
+The app uses 45 ms (`src/live_sounds.rs`), so live results are behind by that and by the time
+from one question to the next, 0.25 s.
+
 ## Beats: Beat This!
 
 F within 70 ms, on the same 24 pieces (`beats.txt`):

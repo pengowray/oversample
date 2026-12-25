@@ -131,10 +131,10 @@ impl Overlay {
             Overlay::CuePoints => cue_count(state) > 0,
             Overlay::Detections => detections_available(state),
             Overlay::LowGain => !crate::classifier::noise_scan::low_gain_boxes(state).is_empty(),
-            Overlay::Voice => crate::voice::open_sound(state).is_some(),
+            Overlay::Voice => crate::voice::has_sound(state),
             Overlay::Notes => {
                 state.viewmode.main_view().get() == MainView::Chromagram
-                    && crate::voice::open_sound(state).is_some()
+                    && crate::voice::has_sound(state)
             }
             Overlay::NotchBands => state.notch.bands().with(|b| !b.is_empty()),
             Overlay::LoudestLine => {

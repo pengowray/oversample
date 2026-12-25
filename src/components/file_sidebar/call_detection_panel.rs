@@ -223,6 +223,7 @@ pub(crate) fn sound_changed(state: AppState, file_id: u64) {
     crate::components::sound_groups::forget_file(file_id);
     crate::low_gain_scan::forget_file(file_id);
     crate::measure::forget_file(file_id);
+    crate::live_sounds::sound_changed(file_id);
     classifier_section::sound_changed(file_id);
     combined::sound_changed(file_id);
 }

@@ -13,14 +13,17 @@ use crate::audio::source::ChannelView;
 use crate::dsp::speech_sounds::Timed;
 use crate::dsp::voice::{
     summarize_voice, voice_rhythm, Speech, SpeechModel, SpeechNet, SpeechOfPart, VoiceCycles,
-    VoiceOfPart, VoiceRhythm, VoiceSummary, VoiceTrack,
+    VoiceOfPart, VoicePiece, VoiceRhythm, VoiceSummary, VoiceTrack,
 };
-use crate::measure::{ahead, Shown, Strip, StripWanted};
+use crate::live_sounds::{self, Heard};
+use crate::measure::{ahead, Shown, StripWanted};
 use crate::region::{tabs, Part, Sound};
 use crate::settings::{get_raw, keys, set_raw};
+use crate::sound_models::{speech_strip, while_live};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
 use leptos::prelude::*;
+use oversample_core::measure::Span;
 use std::cell::RefCell;
 use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
@@ -120,6 +123,11 @@ pub fn open_sound(state: AppState) -> Option<Sound> {
     open_recording(state, tabs::needs(RightSidebarTab::Voice)?.view(state))
 }
 
+/// There is sound to measure: a recording, or what the microphone gives. Tracked.
+pub fn has_sound(state: AppState) -> bool {
+    state.live_view_shown_tracked() || open_sound(state).is_some()
+}
+
 /// The open recording with the channels `view`. Tracked. `None` for a
 /// timeline, live input, and a recording that is still being made or saved.
 pub fn open_recording(state: AppState, view: ChannelView) -> Option<Sound> {
@@ -143,11 +151,17 @@ pub const LONGEST_VIEW_S: f64 = 300.0;
 /// time of playback.
 pub const AHEAD_S: f64 = 30.0;
 
+pub type VoicePieces = Vec<(Span, Arc<VoicePiece>)>;
+
 /// What the pitch strip and the formant dots show. In the context of the
 /// main view.
 #[derive(Clone, Copy)]
 pub struct VoiceStrip {
-    pub measured: Strip<VoiceOfPart>,
+    /// The pieces in view that there are, in time order. Of live sound, up to about
+    /// a third of a second behind the newest.
+    pub pieces: Signal<VoicePieces, LocalStorage>,
+    /// Pieces in view are still missing.
+    pub measuring: Signal<bool>,
     /// The kinds of speech sound, where there is speech.
     pub sounds: Memo<Vec<Timed>>,
     pub shows: Memo<StripShows>,
@@ -188,8 +202,10 @@ pub fn install(state: AppState) {
         now
     });
 
+    let live = Memo::new(move |_| state.live_view_shown_tracked());
     let shows = Memo::new(move |_| {
-        if !state.voice.show_on_spectrogram().get() || sound.with(Option::is_none) {
+        let any = live.get() || sound.with(Option::is_some);
+        if !state.voice.show_on_spectrogram().get() || !any {
             return StripShows::Nothing;
         }
         if state.display.xform_enabled().get() {
@@ -217,11 +233,28 @@ pub fn install(state: AppState) {
             ahead,
         })
     });
-    let sounds = crate::sound_models::speech_strip(state, move || {
-        (shows.get() == StripShows::Pitch).then(|| sound.get())?
+    let pitch_shown = move || shows.get() == StripShows::Pitch;
+    let sounds = speech_strip(
+        state,
+        move || pitch_shown().then(|| sound.get())?,
+        pitch_shown,
+    );
+    let live = while_live(state, Heard::Pitch, pitch_shown);
+    let pieces = Signal::derive_local(move || {
+        if live.get() {
+            state.sound_models.heard_live().track();
+            return live_sounds::voice();
+        }
+        let mut pieces = measured.pieces.get();
+        if let Some(key) = sound.with(|s| s.as_ref().map(|s| s.key)).filter(|_| pitch_shown()) {
+            let spans: Vec<Span> = pieces.iter().map(|(span, _)| *span).collect();
+            live_sounds::fill_voice(key, spans.into_iter(), &mut pieces);
+        }
+        pieces
     });
     provide_context(VoiceStrip {
-        measured,
+        pieces,
+        measuring: measured.measuring.into(),
         sounds,
         shows,
     });

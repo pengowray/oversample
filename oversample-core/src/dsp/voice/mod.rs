@@ -297,7 +297,7 @@ pub struct Formant {
 }
 
 /// Measurements for one frame.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VoiceFrame {
     /// Frame centre, seconds from the start of the samples given.
     pub time_s: f64,

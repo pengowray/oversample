@@ -6,7 +6,7 @@
 //! Where there is speech, a second line is the last second's path through the
 //! vowels as a small network hears them (`sound_models::Spoken`), with the names
 //! of five vowels where they usually are. It goes on where noise hides the
-//! formants. Recordings only.
+//! formants. In live sound its end is up to half a second behind.
 
 use super::{Frame, PipFrame};
 use crate::dsp::speech_sounds::{SoundKind, Timed};
@@ -296,10 +296,13 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                 let formants = |s: VoiceSettings| s.formants_up_to_hz.is_some();
                 let settings = state.voice.settings().try_get_untracked();
                 let focus = shown.borrow().clone();
-                let focus = focus.filter(|_| settings.is_some_and(formants));
-                let Some(focus) = focus.filter(|f| f.why != Why::Live) else {
+                let Some(focus) = focus.filter(|_| settings.is_some_and(formants)) else {
                     return;
                 };
+                if focus.why == Why::Live {
+                    spoken.replace(Some(Rc::new(Spoken::live(state, &focus))));
+                    return;
+                }
                 let want = Some((focus.key, focus.at_s.max(0.0) as u32));
                 let is_new = seen.replace(want) != want;
                 let has = (spoken.borrow().as_ref()).is_some_and(|s| s.is_for(&focus));
