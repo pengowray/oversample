@@ -1932,6 +1932,7 @@ pub fn App() -> impl IntoView {
                 <crate::components::find_recordings::FindRecordings />
             })}
             <crate::components::surface_3d::Surface3dDialog />
+            <crate::components::synth_options::SynthPageDialog />
             <crate::components::hfr_tour::HfrTour />
             <crate::components::off_bubble::OffBubble />
             {cfg!(debug_assertions).then(|| view! {
@@ -2042,6 +2043,10 @@ fn MainArea() -> impl IntoView {
                                     let idx = state.library.current_index().get()?;
                                     let file = files.get(idx)?;
                                     if file.status != FileStatus::Unsaved { return None; }
+                                    // The heading shows its upload to Google Drive.
+                                    if crate::components::recording_uploads::heading_upload(state).is_some() {
+                                        return None;
+                                    }
                                     let file_id = file.id;
                                     Some(view! {
                                         <div

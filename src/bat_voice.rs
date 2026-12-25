@@ -6,7 +6,7 @@
 //!   default sound of a species, for the Recordings library's preview and Load
 //!   (`components/find_recordings/synth.rs`);
 //! - `synths/batsune/` is the synthesizer's own page, with every setting,
-//!   shown in the library's Options dialog (`find_recordings/synth_options.rs`).
+//!   shown in the library's Options dialog (`components/synth_options.rs`).
 
 use crate::synth_render::{Render, Sound};
 use js_sys::{Object, Reflect, Uint8Array};

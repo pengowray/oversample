@@ -16,7 +16,7 @@ use wasm_bindgen::JsCast;
 /// same as in style.css (`.pip-style-list`).
 const NARROW: f64 = 235.0;
 
-// As STROKES in js/line-drawing.js.
+// As STROKES in js/line-parts.js.
 const RISING: &str = "#ffb347";
 const FALLING: &str = "#5cc8ff";
 const LEVEL: &str = "#ececf0";
@@ -33,6 +33,7 @@ fn name(part: LinePart) -> &'static str {
         LinePart::Older => "Older lines",
         LinePart::Shapes => "Shapes",
         LinePart::Textures => "Textures",
+        LinePart::ToneOrNoise => "Tone or noise",
         LinePart::NoteLines => "Note lines",
         LinePart::Particles => "Particles",
         LinePart::RainDots => "Rain dots",
@@ -50,6 +51,7 @@ fn note(part: LinePart) -> Option<&'static str> {
         LinePart::Older => "Fading lines from the moments before",
         LinePart::Shapes => "For sounds such as rustling or music",
         LinePart::Textures => "Harmonics, pulses and noise",
+        LinePart::ToneOrNoise => "Smooth for tones, dotted for noise",
         LinePart::NoteLines => "On the traces: rising, falling and level",
         LinePart::RainDots => "For sudden sounds in rain-like sound",
         LinePart::SplitRings => "Two copies, further apart for calls",
@@ -93,6 +95,15 @@ fn mark(part: LinePart) -> Mark {
             ("M2 4H24", LINE, 1.0, 0.7),
             ("M2 8H24", LINE, 1.0, 0.7),
             ("M3 13H6M9 13H12M15 13H18M21 13H24", LINE, 2.0, 1.0),
+        ],
+        LinePart::ToneOrNoise => &[
+            ("M2 10C5 4 9 4 13 9", LINE, 1.8, 1.0),
+            (
+                "M15 8h.01M16.5 11h.01M18 7.5h.01M19 10.5h.01M20.5 6h.01M21.5 9h.01M23 5h.01M24 7.5h.01M17.5 13h.01M22.5 12h.01",
+                LINE,
+                1.5,
+                0.9,
+            ),
         ],
         LinePart::NoteLines => &[
             ("M2 14H24M4 10H22", LINE, 1.0, 0.5),

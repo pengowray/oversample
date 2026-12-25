@@ -432,6 +432,7 @@ pub fn listings() -> Vec<Listing> {
             wiki_browser_open => OPEN,
             find_recordings_open => OPEN,
             surface_3d => OPEN,
+            synth_page => OPEN,
             hfr_tour_step => OPEN,
             hfr_nudge => OPEN,
             hfr_nudge_shown => NotSetting("a hint was shown this session"),

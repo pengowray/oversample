@@ -15,7 +15,7 @@ use crate::dsp::filters::BandMode;
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::dsp::resonators::{ResonatorAlphaMode, ResonatorHybridMode, ResonatorLayout};
 use crate::focus_stack::FocusRange;
-use crate::pip::{LinePartsOff, LineStyle};
+use crate::pip::{LinePart, LinePartsOff, LineStyle};
 use crate::setting_table::{SettingValue, Snapshot, Value};
 use crate::state::*;
 use crate::types::FlowColorScheme;
@@ -53,7 +53,12 @@ pub fn format_defaults() -> Snapshot {
     d.is("view.pip.formants", false);
     d.is("view.pip.drawing", false);
     d.is("view.pip.drawing_style", LineStyle::Rings);
-    d.is("view.pip.drawing_off", LinePartsOff::default());
+    // Tone or noise is newer than the key (v0.5.603): scenes without the key were
+    // saved when the drawings did not have it.
+    d.is(
+        "view.pip.drawing_off",
+        LinePartsOff::from_iter([LinePart::ToneOrNoise]),
+    );
     d.is("view.pip.call_on_pulse", false);
     d.is("view.wave.gain_db", 0.0_f64);
     d.is("view.wave.gain_auto", false);

@@ -6,7 +6,7 @@
 //! - `worker.js`: makes a species' song, for the Recordings library's preview
 //!   and Load (`components/find_recordings/synth.rs`);
 //! - `index.html`: the page with every setting, shown in the library's Options
-//!   dialog (`find_recordings/synth_options.rs`).
+//!   dialog (`components/synth_options.rs`).
 
 use crate::synth_render::{Render, Sound};
 use js_sys::{Object, Reflect, Uint8Array};

@@ -28,7 +28,7 @@
 //! - `random.rs`: Random species and Random recording.
 //! - `load.rs`: Load, for result rows and pasted links.
 //! - `synth.rs`: the synthesizers of a species, listed above its recordings;
-//!   `synth_options.rs`: the dialog with a synthesizer's own page.
+//!   their Options are in `components/synth_options.rs`.
 //! - `obs_link.rs`: pasted iNaturalist, observation.org and GBIF links, whose
 //!   recordings the right pane lists.
 //! - `favourites.rs`: favourite species and countries and saved searches, kept in
@@ -50,7 +50,6 @@ mod random;
 mod saved_view;
 mod species_pane;
 mod synth;
-mod synth_options;
 mod text;
 mod votes;
 /// The "Try again in ..." sentence, for the Xeno-canto browser's errors too.
@@ -741,7 +740,12 @@ pub fn FindRecordings() -> impl IntoView {
                 </div>
 
                 {player::player_bar(f)}
-                {move || f.synth_options.get().map(|line| synth_options::synth_options(f, line))}
+                {move || f.synth_options.get().map(|page| crate::components::synth_options::synth_options(
+                    f.state,
+                    page,
+                    Callback::new(move |()| f.synth_options.set(None)),
+                    Callback::new(move |()| f.close()),
+                ))}
                 // The unavailable notice shows the same two buttons, so the footer hides then.
                 {move || (availability.get() != Availability::Unavailable).then(|| view! {
                     <div class="find-footer">

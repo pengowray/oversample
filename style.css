@@ -2381,6 +2381,7 @@ details.da-row > summary:focus-visible {
 }
 
 .setting-button {
+    font-family: inherit;
     font-size: 11px;
     padding: 2px 8px;
     background: #333;

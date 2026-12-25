@@ -246,6 +246,17 @@ pub fn BottomToolbar() -> impl IntoView {
         RecordMode::ToMemory => "Mem".to_string(),
         RecordMode::ListenOnly => "Listen".to_string(),
     });
+    // Recordings go to Google Drive too, or should but can't now. The menu says why.
+    let rec_right_icon = Signal::derive(move || {
+        let to_drive = state.drive.save_recordings().get()
+            && state.playback.record_mode().get() != RecordMode::ListenOnly;
+        to_drive.then(
+            || match crate::components::recording_uploads::blocked_by(state) {
+                None => Icon::Cloud,
+                Some(_) => Icon::CloudOff,
+            },
+        )
+    });
 
     let rec_left_click = Callback::new(move |_: web_sys::MouseEvent| {
         let st = state;
@@ -1040,12 +1051,17 @@ pub fn BottomToolbar() -> impl IntoView {
                     left_long_press=rec_long_press
                     left_class=rec_left_class
                     right_value=rec_right_value
+                    right_icon=rec_right_icon
                     right_class=rec_right_class
                     is_open=rec_is_open
                     toggle_menu=rec_toggle_menu
                     left_title="Record"
                     left_off=Signal::derive(move || off::record(state))
-                    right_title="Record settings"
+                    right_title=Signal::derive(move || match rec_right_icon.get() {
+                        None => "Record settings",
+                        Some(Icon::CloudOff) => "Record settings. New recordings are not saved to Google Drive now.",
+                        Some(_) => "Record settings. New recordings are saved to Google Drive.",
+                    })
                     menu_direction="above"
                     panel_style="min-width: 280px;"
                 >
@@ -1073,13 +1089,6 @@ pub fn BottomToolbar() -> impl IntoView {
                         state.playback.record_mode().set(RecordMode::ToMemory);
                     }
                 >"To memory"</button>
-                // Recordings are not saved to Google Drive yet (same option as
-                // "Save recordings" in the Google Drive settings group).
-                {move || state.drive.available().get().then(|| view! {
-                    <button class="layer-panel-opt disabled" disabled=true>
-                        "To Google Drive (not available yet)"
-                    </button>
-                })}
                 <button class=move || layer_opt_class(state.playback.record_mode().get() == RecordMode::ListenOnly)
                     on:click=move |_| {
                         // If currently recording, finish and switch to listening
@@ -1092,6 +1101,7 @@ pub fn BottomToolbar() -> impl IntoView {
                         state.playback.record_mode().set(RecordMode::ListenOnly);
                     }
                 >"Listen only"</button>
+                <crate::components::recording_uploads::RecordMenuDrive />
                 <hr />
                 <div class="layer-panel-hint" style="padding: 4px 8px; font-size: 11px; opacity: 0.65;">
                     "To change the microphone or its format, use the button with the microphone's name."

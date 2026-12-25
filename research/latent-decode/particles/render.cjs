@@ -9,7 +9,8 @@ const JS = process.env.JS || __dirname + '/../../../js', DATA = process.env.DATA
 async function open(b, cells) {
   const p = await b.newPage({ viewport: { width: 1600, height: 1000 } }); p.on('pageerror', e => console.log('ERR', String(e.stack).slice(0, 600)));
   await p.setContent(`<body style="margin:0;background:#101010;font-family:sans-serif">${cells.map((c, i) => `<div id="c${i}" style="width:${c.w}px;height:${c.h}px;background:#101010"></div>`).join('')}</body>`);
-  for (const f of ['line-marks', 'line-particles', 'line-drawing']) if (fs.existsSync(`${JS}/${f}.js`)) await p.addScriptTag({ path: `${JS}/${f}.js` });
+  // In the order of index.html. An older version has fewer files.
+  for (const [, f] of fs.readFileSync(__dirname + '/../../../index.html', 'utf8').matchAll(/src="js\/(line-[a-z]+\.js)"/g)) if (fs.existsSync(`${JS}/${f}`)) await p.addScriptTag({ path: `${JS}/${f}` });
   for (const [i, c] of cells.entries()) {
     const d = fs.readFileSync(`${DATA}/rec/${c.clip}.json`, 'utf8');
     await p.evaluate(([i, d]) => {

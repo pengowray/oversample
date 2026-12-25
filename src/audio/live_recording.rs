@@ -1,6 +1,8 @@
 use crate::audio::live_recompute::{ColumnKind, Recompute};
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
+use crate::audio::streaming_source::FileHandle;
+use crate::cloud::recordings;
 use crate::dsp::fft::{
     compute_centred_stft_columns, compute_preview, compute_spectrogram_partial,
     compute_stft_columns,
@@ -1388,6 +1390,8 @@ pub(crate) struct FinalizeParams {
     pub saved_path: String,
     /// Actual file size from native backend (overrides WASM-side estimate).
     pub file_size: Option<u64>,
+    /// See [`TauriRecordingResult::to_be_recovered`](crate::audio::mic_backend::TauriRecordingResult::to_be_recovered).
+    pub to_be_recovered: bool,
     /// The native side's mic fields and pre-roll, for the GUANO metadata.
     /// `None` for a browser recording.
     pub native: Option<NativeRecordingMeta>,
@@ -1751,8 +1755,6 @@ pub(crate) fn finalize_recording(
     stopped: StoppedRecording,
     state: AppState,
 ) {
-    use crate::audio::streaming_source::FileHandle;
-
     stopped.end_live(&state);
 
     // Streaming-to-disk mode: Tauri wrote the file during recording and
@@ -1783,13 +1785,19 @@ pub(crate) fn finalize_recording(
             let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_string();
             (FileHandle::TauriPath(path), name)
         };
+        // Also when the recording can't be opened, or its entry was closed.
+        // One that is recovered at the next start is uploaded then.
+        let upload = (!params.to_be_recovered)
+            .then(|| recordings::saved(&name, params.file_size.unwrap_or(0), &handle))
+            .flatten();
         wasm_bindgen_futures::spawn_local(async move {
-            if let Err(e) =
-                finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await
-            {
-                log::error!("Streaming finalize failed: {}", e);
-                stopped.remove_entry(&state);
-                state.show_error_toast(format!("Recording saved but load failed: {}", e));
+            match finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await {
+                Ok(file_id) => recordings::shown_as(upload.as_deref(), file_id),
+                Err(e) => {
+                    log::error!("Streaming finalize failed: {}", e);
+                    stopped.remove_entry(&state);
+                    state.show_error_toast(format!("Recording saved but load failed: {}", e));
+                }
             }
         });
         return;
@@ -1810,6 +1818,110 @@ pub(crate) fn finalize_recording(
     // Read now: the entry can be closed before the task runs.
     let name = stopped_name(&stopped, &state);
     wasm_bindgen_futures::spawn_local(finalize_in_memory_recording(params, stopped, name, state));
+}
+
+/// Tells the user why a recording failed.
+pub(crate) fn say_recording_failed(state: &AppState, error: &str) {
+    state.status.message().set(Some(format!(
+        "Recording failed: {}",
+        crate::tauri_bridge::command_error_message(error)
+    )));
+}
+
+/// A "To memory" recording as the native side had it, when its samples could not
+/// be fetched.
+pub(crate) struct NativeSound {
+    pub duration_secs: f64,
+    pub stereo: bool,
+    /// Why they could not be fetched.
+    pub error: String,
+}
+
+/// Finalizes a "To memory" recording whose samples could not be fetched, with
+/// the sound that reached the page while it was recorded
+/// ([`give_received_sound`]). That is a mono mix, and lacks the newest sound and
+/// any pre-roll from before the live view began. `params` has no samples.
+pub(crate) fn finalize_received_sound(
+    native: NativeSound,
+    mut params: FinalizeParams,
+    stopped: StoppedRecording,
+    state: AppState,
+) {
+    let received = match stopped.place(&state) {
+        SavedPlace::Closed => {
+            stopped.end_live(&state);
+            return;
+        }
+        SavedPlace::New => None,
+        SavedPlace::Entry(idx) => state.library.files().with_untracked(|files| {
+            files.get(idx).map(|f| {
+                let samples = f.audio.samples.clone();
+                // The silence before it (`live_view_source`).
+                let starts_at = f
+                    .audio
+                    .source
+                    .total_samples()
+                    .saturating_sub(samples.len() as u64);
+                (samples, starts_at, f.audio.sample_rate)
+            })
+        }),
+    };
+    let origin = stopped.times.as_ref().map(|t| t.origin);
+    if let Some((samples, starts_at, rate)) = received {
+        let (from, cut) = recorded_part(starts_at, rate, origin);
+        params.samples = samples.get(from..).unwrap_or_default().to_vec();
+        params.sample_rate = rate;
+        if let Some(meta) = &mut params.native {
+            meta.preroll_frames = meta.preroll_frames.saturating_sub(cut);
+        }
+        if let Some(times) = &stopped.times {
+            times.starts_later(cut as f64 / f64::from(rate));
+        }
+    }
+    if params.samples.is_empty() {
+        say_recording_failed(&state, &native.error);
+        stopped.end_live(&state);
+        stopped.remove_entry(&state);
+        return;
+    }
+    let kept_secs = params.samples.len() as f64 / f64::from(params.sample_rate);
+    if let Some(text) = missing_sound_text(native.duration_secs - kept_secs, native.stereo) {
+        state.show_error_toast(text);
+    }
+    finalize_recording(params, stopped, state);
+}
+
+/// Where a recording is in the received sound, whose first sample is at
+/// `starts_at` in the live view: the index of the recording's first sample, and
+/// how many samples of the recording's start are not there. `origin`: where the
+/// recording starts, in the live view's seconds. When that is not known, all of
+/// the received sound counts as the recording.
+fn recorded_part(starts_at: u64, sample_rate: u32, origin: Option<f64>) -> (usize, usize) {
+    let Some(origin) = origin else {
+        return (0, 0);
+    };
+    let first = (origin * f64::from(sample_rate)).round() as i64 - starts_at as i64;
+    if first >= 0 {
+        (first as usize, 0)
+    } else {
+        (0, first.unsigned_abs() as usize)
+    }
+}
+
+/// What the user is told about a recording that has only the received sound.
+/// `None` when it lacks less than 0.05 s and was mono anyway.
+fn missing_sound_text(missing_secs: f64, was_stereo: bool) -> Option<String> {
+    let missing = (missing_secs >= 0.05)
+        .then(|| format!("About {missing_secs:.1} s of sound is missing from this recording."));
+    match (missing, was_stereo) {
+        (missing, false) => missing,
+        (None, true) => {
+            Some("This recording is mono: its stereo sound couldn't be loaded.".to_string())
+        }
+        (Some(missing), true) => Some(format!(
+            "{missing} It is mono: its stereo sound couldn't be loaded."
+        )),
+    }
 }
 
 /// The name of the recording's entry, or a new name when it has no entry.
@@ -1839,12 +1951,17 @@ pub(crate) async fn open_recovered(
         is_float: false,
         saved_path: recording.path.clone(),
         file_size: Some(recording.file_size_bytes),
+        to_be_recovered: false,
         native: None,
         web: None,
     };
     let name = recording.filename.clone();
     let stopped = StoppedRecording::recovered();
-    finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await
+    let upload = recordings::saved(&name, recording.file_size_bytes, &handle);
+    let file_id =
+        finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await?;
+    recordings::shown_as(upload.as_deref(), file_id);
+    Ok(())
 }
 
 /// The handle of a recording in Android's shared storage.
@@ -1913,6 +2030,7 @@ async fn finalize_in_memory_recording(
         is_float,
         saved_path,
         file_size,
+        to_be_recovered,
         native,
         web,
     } = params;
@@ -1938,6 +2056,14 @@ async fn finalize_in_memory_recording(
     let shared_saved = saved_path.starts_with("shared://");
     let native_saved = !saved_path.is_empty();
     let has_disk_file = native_saved || shared_saved;
+    let saved_in = if shared_saved {
+        stopped.shared_uri.clone().map(shared_handle)
+    } else {
+        native_saved.then(|| FileHandle::TauriPath(saved_path.clone()))
+    };
+    let upload = saved_in
+        .filter(|_| !to_be_recovered)
+        .and_then(|handle| recordings::saved(&recording_name, file_size.unwrap_or(0), &handle));
     if matches!(stopped.place(&state), SavedPlace::Closed) {
         return;
     }
@@ -2058,6 +2184,11 @@ async fn finalize_in_memory_recording(
         });
     }
 
+    match &wav_bytes {
+        Some(wav) => recordings::made_in_memory(&name, file_id, wav),
+        None => recordings::shown_as(upload.as_deref(), file_id),
+    }
+
     // ── Phase 4: Hash computation ───────────────────────────────────────
     crate::web_util::yield_now().await;
     identify(
@@ -2091,14 +2222,14 @@ async fn finalize_in_memory_recording(
 /// + first ~30 s via range reads, build a `StreamingWavSource`, and update
 /// the live file entry so the rest of the recording is streamed on demand
 /// via `read_file_range`. Peak memory = head window (~30 s of f32), not the
-/// full recording.
+/// full recording. Returns the entry's id, or `None` when it was closed.
 async fn finalize_streaming_tauri_recording(
     handle: crate::audio::streaming_source::FileHandle,
     name: String,
     params: &FinalizeParams,
     stopped: &StoppedRecording,
     state: AppState,
-) -> Result<(), String> {
+) -> Result<Option<u64>, String> {
     use crate::audio::loader::parse_wav_header_with_file_size;
     use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
     use crate::audio::streaming_source::StreamingWavSource;
@@ -2196,7 +2327,7 @@ async fn finalize_streaming_tauri_recording(
     let live_idx = match stopped.place(&state) {
         SavedPlace::Entry(idx) => Some(idx),
         SavedPlace::New => None,
-        SavedPlace::Closed => return Ok(()),
+        SavedPlace::Closed => return Ok(None),
     };
     let (file_index, name_check) = update_or_create_file(
         state,
@@ -2306,7 +2437,7 @@ async fn finalize_streaming_tauri_recording(
         }
     }
     let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) else {
-        return Ok(());
+        return Ok(None);
     };
     tile_cache::schedule_visible_tiles_from_store(state, file_index, total_cols);
     state
@@ -2335,7 +2466,7 @@ async fn finalize_streaming_tauri_recording(
         save_shifted_annotations(state, file_id);
     }
 
-    Ok(())
+    Ok(file_id)
 }
 
 /// Saves the annotations of a recording's entry, made while it showed the live
@@ -2553,7 +2684,7 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
 
 #[cfg(test)]
 mod tests {
-    use super::live_view_source;
+    use super::{live_view_source, missing_sound_text, recorded_part};
     use crate::audio::source::ChannelView;
     use std::sync::Arc;
 
@@ -2571,6 +2702,38 @@ mod tests {
         assert_eq!(
             later.read_region(ChannelView::MonoMix, 3, 9),
             [0.0, 0.1, 0.2, 0.3]
+        );
+    }
+
+    #[test]
+    fn a_recording_is_found_in_the_received_sound() {
+        // Listened for 2 s, then recorded.
+        assert_eq!(recorded_part(0, 1000, Some(2.0)), (2000, 0));
+        // The live buffer had dropped its first 1.5 s by then.
+        assert_eq!(recorded_part(1500, 1000, Some(2.0)), (500, 0));
+        // It had dropped the recording's first 0.5 s too.
+        assert_eq!(recorded_part(2500, 1000, Some(2.0)), (0, 500));
+        // 3 s of pre-roll from before the live view began.
+        assert_eq!(recorded_part(0, 1000, Some(-3.0)), (0, 3000));
+        assert_eq!(recorded_part(1500, 1000, None), (0, 0));
+    }
+
+    #[test]
+    fn missing_sound_is_told_from_a_twentieth_of_a_second() {
+        assert_eq!(missing_sound_text(0.04, false), None);
+        assert_eq!(missing_sound_text(-0.2, false), None);
+        assert_eq!(
+            missing_sound_text(0.51, false).unwrap(),
+            "About 0.5 s of sound is missing from this recording."
+        );
+        assert_eq!(
+            missing_sound_text(0.0, true).unwrap(),
+            "This recording is mono: its stereo sound couldn't be loaded."
+        );
+        assert_eq!(
+            missing_sound_text(3.0, true).unwrap(),
+            "About 3.0 s of sound is missing from this recording. \
+             It is mono: its stereo sound couldn't be loaded."
         );
     }
 }

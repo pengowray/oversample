@@ -39,6 +39,9 @@ pub fn ComboButton(
     /// Label on the right button (e.g. "Spec", "PS", "\u{2014}")
     #[prop(into)]
     right_value: Signal<String>,
+    /// Optional icon drawn after `right_value`.
+    #[prop(optional, into)]
+    right_icon: Option<Signal<Option<Icon>>>,
     /// CSS class for the right button
     #[prop(into)]
     right_class: Signal<&'static str>,
@@ -316,7 +319,13 @@ pub fn ComboButton(
                             None => "\u{00A0}".to_string(),
                         }
                     }}</span>
-                    <span class="layer-btn-value fit-text" data-fit-max="13" data-fit-min="9">{move || right_value.get()}</span>
+                    <span class="layer-btn-value fit-text" data-fit-max="13" data-fit-min="9">
+                        {move || right_value.get()}
+                        {move || right_icon.and_then(|s| s.get()).map(|kind| view! {
+                            "\u{00A0}"
+                            <Icon kind=kind class=if kind == Icon::CloudOff { "icon-warning" } else { "" } />
+                        })}
+                    </span>
                 </span>
                 <span class="combo-btn-arrow">{"\u{25E2}"}</span>
             </button>

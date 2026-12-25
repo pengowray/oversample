@@ -29,6 +29,7 @@
 
 use super::drive::{self, DriveError, DriveFile};
 use super::google_auth;
+use super::recordings;
 use super::rules::merge::{self, Conflict, MergeBase, Side};
 use super::rules::{self, Action, DriveSide, FileCopy, Kind};
 use super::store::{self, Store};
@@ -173,6 +174,8 @@ struct Sync {
     state: Option<AppState>,
     generation: u64,
     signed_in: bool,
+    /// The server has not answered whether this browser is signed in.
+    status_unknown: bool,
     /// Folder ids by `osFolder` marker.
     folders: HashMap<&'static str, String>,
     checked: HashSet<String>,
@@ -247,12 +250,12 @@ fn copies_enabled() -> bool {
     )
 }
 
-fn generation() -> u64 {
+pub(super) fn generation() -> u64 {
     with(|s| s.generation)
 }
 
 /// Whether the session that started at `gen` is still the current one.
-fn alive(gen: u64) -> bool {
+pub(super) fn alive(gen: u64) -> bool {
     with(|s| s.signed_in && s.generation == gen)
 }
 
@@ -695,7 +698,7 @@ fn publish() {
 /// Whether uploads wait: Drive no longer shows the "Oversample" folder
 /// (`reconcile_inner`), and an upload would make a new one. Nothing is
 /// created on Drive until a comparison of all files passes again.
-fn uploads_held() -> bool {
+pub(super) fn uploads_held() -> bool {
     app_state().is_some_and(|state| {
         matches!(
             state.drive.problem().get_untracked(),
@@ -734,14 +737,17 @@ fn clear_or_set_problem(problem: Option<DriveProblem>) {
     }
 }
 
-fn on_error(gen: u64, e: DriveError) {
+pub(super) fn on_error(gen: u64, e: DriveError) {
     if with(|s| s.generation != gen) {
         return;
     }
     log::warn!("Google Drive: {e:?}");
     match e {
         DriveError::SignedOut => end_session(),
-        DriveError::Unreachable => set_problem(Some(DriveProblem::Unreachable)),
+        DriveError::Unreachable => {
+            set_problem(Some(DriveProblem::Unreachable));
+            recordings::unreachable();
+        }
         DriveError::Full => set_problem(Some(DriveProblem::Full)),
         DriveError::Refused(_) => set_problem(Some(DriveProblem::Refused)),
     }
@@ -767,26 +773,62 @@ pub fn init(state: AppState) {
         s.state = Some(state);
         s.version = Some(ArcRwSignal::new(0));
     });
+    recordings::init(state);
     add_window_listeners();
     wasm_bindgen_futures::spawn_local(async move {
-        match google_auth::status().await {
-            None => state.drive.available().set(false),
-            Some(status) => {
-                with(|s| s.available = copies_enabled());
-                state.drive.available().set(true);
-                state.drive.persistent().set(status.persistent);
-                if status.signed_in {
-                    start_session().await;
-                }
-            }
+        let mut tries = 0;
+        // Recordings that wait for the sign-in have it asked for again. Without
+        // them, the connection or the window coming back does (`ask_again`).
+        while !ask_status(state).await && recordings::wanted() {
+            tries += 1;
+            crate::web_util::sleep_ms(rules::upload::retry_delay_ms(tries)).await;
         }
     });
+}
+
+/// Ask whether sign-in is offered and whether this device is signed in, and
+/// start the session if it is. Returns false when the server did not answer.
+async fn ask_status(state: AppState) -> bool {
+    if with(|s| s.signed_in) {
+        return true;
+    }
+    let Ok(status) = google_auth::ask_status().await else {
+        with(|s| s.status_unknown = true);
+        return false;
+    };
+    with(|s| s.status_unknown = false);
+    let Some(status) = status else {
+        state.drive.available().set(false);
+        return true;
+    };
+    offer(state);
+    state.drive.persistent().set(status.persistent);
+    if status.signed_in && !with(|s| s.signed_in) {
+        start_session().await;
+    }
+    true
+}
+
+/// Google sign-in is available here.
+fn offer(state: AppState) {
+    with(|s| s.available = copies_enabled());
+    state.drive.available().set(true);
+}
+
+/// The connection or the window is back: ask what the server did not answer.
+fn ask_again() {
+    if let Some(state) = app_state().filter(|_| with(|s| s.status_unknown)) {
+        wasm_bindgen_futures::spawn_local(async move {
+            ask_status(state).await;
+        });
+    }
 }
 
 /// Open the Google sign-in window (web: a pop-up; desktop: the system
 /// browser; Android: Play services' screen). Call from a click handler
 /// (browsers block pop-up windows opened later).
 pub fn sign_in(state: AppState) {
+    recordings::forget_turn_on();
     if google_auth::provider().is_native() {
         native_sign_in(state);
         return;
@@ -882,6 +924,7 @@ fn native_sign_in(state: AppState) {
 
 /// Desktop and Android: stop a sign-in that is still waiting.
 pub fn cancel_sign_in() {
+    recordings::forget_turn_on();
     google_auth::native_cancel_sign_in();
 }
 
@@ -899,6 +942,8 @@ async fn start_session() {
     }) else {
         return;
     };
+    // A sign-in from the Record menu can come before the server said so.
+    offer(state);
     state.drive.signed_in().set(true);
     state.drive.session_ended().set(false);
     let (email, account_id) = match drive::account().await {
@@ -912,8 +957,11 @@ async fn start_session() {
         return;
     }
     google_auth::remember_account(&email);
+    google_auth::expect_account(Some(&account_id));
+    recordings::signed_in(&account_id);
     if !copies_enabled() {
         state.drive.email().set(Some(email));
+        recordings::folder_checked();
         read_only_check(gen).await;
         return;
     }
@@ -1306,6 +1354,7 @@ async fn read_only_check(gen: u64) {
 /// waiting to upload stay.
 fn clear_session() {
     google_auth::forget_token();
+    google_auth::expect_account(None);
     with(|s| {
         s.generation += 1;
         s.signed_in = false;
@@ -1337,6 +1386,7 @@ fn clear_session() {
         state.drive.signing_in().set(false);
     }
     publish();
+    recordings::session_ended();
 }
 
 /// The server says the sign-in is no longer valid.
@@ -1354,6 +1404,7 @@ fn end_session() {
 /// account's cache as the active store, so open files keep their sets and
 /// edits are kept for the next sign-in.
 pub fn sign_out(state: AppState) {
+    recordings::signed_out();
     clear_session();
     let account = with(|s| s.account.take());
     store::set_active(Store::Device);
@@ -1375,15 +1426,16 @@ pub fn retry() {
     if !with(|s| s.signed_in) {
         return;
     }
-    if !copies_enabled() {
-        let gen = generation();
-        wasm_bindgen_futures::spawn_local(read_only_check(gen));
-        return;
-    }
     set_problem(None);
     let needs_account = app_state().is_some_and(|s| s.drive.email().get_untracked().is_none());
     if needs_account {
         wasm_bindgen_futures::spawn_local(start_session());
+        return;
+    }
+    if !copies_enabled() {
+        recordings::wake();
+        let gen = generation();
+        wasm_bindgen_futures::spawn_local(read_only_check(gen));
         return;
     }
     restart_waiting_uploads();
@@ -1432,6 +1484,7 @@ fn add_window_listeners() {
         let Some(state) = app_state() else {
             return;
         };
+        ask_again();
         if with(|s| s.signed_in) || !state.drive.available().get_untracked() {
             return;
         }
@@ -1447,7 +1500,10 @@ fn add_window_listeners() {
     });
     let _ = window.add_event_listener_with_callback("focus", on_focus.as_ref().unchecked_ref());
     on_focus.forget();
-    let on_online = Closure::<dyn Fn()>::new(retry);
+    let on_online = Closure::<dyn Fn()>::new(|| {
+        ask_again();
+        retry();
+    });
     let _ = window.add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref());
     on_online.forget();
 }
@@ -1682,25 +1738,48 @@ fn flush_now() {
 
 /// The Drive folder for files of `kind`, found or created once per session.
 async fn folder_for(kind: &str) -> Result<String, DriveError> {
-    let (marker, name): (&'static str, &str) = if kind == BATPROJ {
-        ("projects", "projects")
+    folder_named(if kind == BATPROJ {
+        "projects"
     } else {
-        ("annotations", "annotations")
-    };
+        "annotations"
+    })
+    .await
+}
+
+/// The Drive folder for recordings, found or created once per session.
+pub(super) async fn recordings_folder() -> Result<String, DriveError> {
+    let id = folder_named("recordings").await?;
+    // The desktop app's check at the start found no "Oversample" folder.
+    if let Some(state) = app_state() {
+        if state.drive.read_only_check().get_untracked() == Some(crate::state::DriveCheck::NotFound)
+        {
+            state.drive.read_only_check().set(None);
+        }
+    }
+    Ok(id)
+}
+
+/// Look the folders up again: Drive does not know one of them any more.
+pub(super) fn forget_folders() {
+    with(|s| s.folders.clear());
+}
+
+/// The folder `name` in the "Oversample" folder. Its marker is its name.
+async fn folder_named(name: &'static str) -> Result<String, DriveError> {
     // One lookup at a time: parallel uploads would each create the folders.
     while with(|s| s.folder_busy) {
         crate::web_util::sleep_ms(50).await;
     }
-    if let Some(id) = with(|s| s.folders.get(marker).cloned()) {
+    if let Some(id) = with(|s| s.folders.get(name).cloned()) {
         return Ok(id);
     }
     with(|s| s.folder_busy = true);
-    let result = find_folders(marker, name).await;
+    let result = find_folders(name).await;
     with(|s| s.folder_busy = false);
     result
 }
 
-async fn find_folders(marker: &'static str, name: &str) -> Result<String, DriveError> {
+async fn find_folders(name: &'static str) -> Result<String, DriveError> {
     let root = match with(|s| s.folders.get("root").cloned()) {
         Some(id) => id,
         None => {
@@ -1709,8 +1788,8 @@ async fn find_folders(marker: &'static str, name: &str) -> Result<String, DriveE
             id
         }
     };
-    let id = drive::folder(marker, name, Some(&root)).await?;
-    with(|s| s.folders.insert(marker, id.clone()));
+    let id = drive::folder(name, name, Some(&root)).await?;
+    with(|s| s.folders.insert(name, id.clone()));
     Ok(id)
 }
 
@@ -2711,8 +2790,10 @@ async fn reconcile_inner(gen: u64) -> Result<(), DriveError> {
             s.folders.clear();
         });
         set_problem(Some(DriveProblem::FolderMissing));
+        recordings::folder_missing();
         return Ok(());
     }
+    recordings::folder_checked();
     trash_deleted_projects(gen).await?;
 
     // Annotation sets.
@@ -2828,6 +2909,7 @@ async fn reconcile_inner(gen: u64) -> Result<(), DriveError> {
         if !rules::removals_allowed(folder_visible, synced_before, gone.len()) {
             clear_or_set_problem(Some(DriveProblem::FilesMissing(gone.len())));
             // Other files still go up.
+            recordings::wake();
             restart_waiting_uploads();
             publish();
             return Ok(());
@@ -2840,6 +2922,8 @@ async fn reconcile_inner(gen: u64) -> Result<(), DriveError> {
         }
     }
     clear_problem();
+    // They wait while the folder is missing (`uploads_held`).
+    recordings::wake();
     restart_waiting_uploads();
     publish();
     Ok(())
