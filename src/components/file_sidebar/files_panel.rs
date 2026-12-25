@@ -253,7 +253,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
             <input
                 node_ref=file_input_ref
                 type="file"
-                accept=accept_list()
+                accept=accept_list(crate::tauri_bridge::is_android())
                 multiple=true
                 style="display:none"
                 on:change=on_file_input_change
