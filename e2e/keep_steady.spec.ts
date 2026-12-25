@@ -1,13 +1,14 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { LEFT, V3_BYTES, V3_CLASSES, V3_FILE, status, storeModels, wav, type StoredFile } from "./fake_classifier";
+import { LEFT, V3_BYTES, V3_CLASSES, V3_FILE, openWithModels, status, storeModels, wav, type StoredFile } from "./fake_classifier";
 import { openIn } from "./streamed_util";
 
 /**
  * The kept sets in the Annotations tab: the part of the recording that a set is
- * of is in its heading, and nothing moves while a set is being regenerated.
+ * of is in its heading, nothing moves while a set is being regenerated, and the
+ * buttons of an annotation can be seen and have names.
  */
 
 test.use({ viewport: { width: 1280, height: 800 } });
@@ -174,4 +175,52 @@ test("the headings tell three sets apart, and nothing moves while one is being r
   await expect(regenerate).toBeVisible();
   await page.waitForTimeout(500);
   expect(unique((await frames(page)).map((f) => f.places))).toEqual(unique(during.map((f) => f.places)));
+});
+
+/** The highest contrast ratio between a dot of the element's picture and the
+ * colour that most of it has. */
+async function contrast(page: Page, what: Locator): Promise<number> {
+  const png = (await what.screenshot()).toString("base64");
+  return page.evaluate(async (data) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${data}`;
+    await img.decode();
+    const canvas = Object.assign(document.createElement("canvas"), { width: img.width, height: img.height });
+    const ctx = canvas.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    const px = ctx.getImageData(0, 0, img.width, img.height).data;
+    const channel = (v: number) => (v / 255 <= 0.04045 ? v / 255 / 12.92 : ((v / 255 + 0.055) / 1.055) ** 2.4);
+    const light: number[] = [];
+    for (let i = 0; i < px.length; i += 4) light.push(0.2126 * channel(px[i]) + 0.7152 * channel(px[i + 1]) + 0.0722 * channel(px[i + 2]));
+    const count = new Map<number, number>();
+    for (const l of light) count.set(l, (count.get(l) ?? 0) + 1);
+    const back = [...count].sort((a, b) => b[1] - a[1])[0][0];
+    return Math.max(...light.map((l) => (Math.max(l, back) + 0.05) / (Math.min(l, back) + 0.05)));
+  }, png);
+}
+
+test("an annotation's row has its whole name in a tooltip, and buttons that can be seen", async ({ page }) => {
+  test.setTimeout(120_000);
+  await openWithModels(page, file(), worker(0), [FILES[0]]);
+  await openTab(page, "Call detection");
+  await expect.poll(async () => (await status(page)).results.some((r) => r.complete), { timeout: 60_000 }).toBe(true);
+  const fold = page.locator('.cd-fold[data-fold="annotate"]');
+  if (!(await page.locator(".cd-add-btn").isVisible())) await fold.locator(".cd-fold-head").click();
+  await page.locator(".cd-add-btn").click();
+  await openTab(page, "Annotations");
+  const row = page.locator(".annotation-tree-item").first();
+  const label = row.locator(".annotation-label");
+  // Cut off in the narrow sidebar.
+  expect(await label.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
+  await expect(label).toHaveAttribute("title", /^\D+ [01]\.\d\d$/);
+  const remove = row.getByRole("button", { name: "Delete" });
+  await expect(remove).toHaveAttribute("title", "Delete");
+  // Nothing under the pointer.
+  await page.mouse.move(600, 5);
+  for (const name of [".annotation-edit", ".annotation-lock.unlocked", ".annotation-delete"]) {
+    expect(await contrast(page, row.locator(name)), name).toBeGreaterThan(3);
+  }
+  const n = await page.locator(".annotation-tree-item").count();
+  await remove.click();
+  await expect(page.locator(".annotation-tree-item")).toHaveCount(n - 1);
 });

@@ -2068,7 +2068,7 @@ details.da-row > summary:focus-visible {
 .annotation-delete {
     background: none;
     border: none;
-    color: #666;
+    color: #999;
     font-size: 14px;
     cursor: pointer;
     padding: 0 4px;
@@ -2080,7 +2080,7 @@ details.da-row > summary:focus-visible {
 .annotation-edit {
     background: none;
     border: none;
-    color: #666;
+    color: #999;
     font-size: 12px;
     cursor: pointer;
     padding: 0 2px;
@@ -2096,20 +2096,19 @@ details.da-row > summary:focus-visible {
     font-size: 13px;
     padding: 0 2px;
     line-height: 1;
-    transition: opacity 0.15s;
 }
 .annotation-lock.locked {
     color: #e88;
-    opacity: 1.0;
     filter: saturate(2) brightness(1.2);
 }
 .annotation-lock.unlocked {
-    color: #888;
-    opacity: 0.45;
+    color: #ccc;
+    /* As bright as the two icons beside it. */
+    opacity: 0.7;
     filter: grayscale(1);
 }
 .annotation-lock.unlocked:hover {
-    opacity: 0.7;
+    opacity: 1;
 }
 .annotation-lock.locked:hover {
     filter: saturate(2) brightness(1.4);

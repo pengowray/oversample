@@ -901,7 +901,7 @@ fn render_tree_nodes(nodes: Vec<AnnotationNode>, state: AppState) -> impl IntoVi
                         let tags_pills = tags_display.clone();
                         let label_class = if label_is_default { "annotation-label default" } else { "annotation-label" };
                         view! {
-                            <span class=label_class>
+                            <span class=label_class title=display.clone()>
                                 {display.clone()}
                                 {if !tags_pills.is_empty() {
                                     view! {
@@ -965,6 +965,8 @@ fn render_tree_nodes(nodes: Vec<AnnotationNode>, state: AppState) -> impl IntoVi
                     view! { <span></span> }.into_any()
                 }}
                 <button class="annotation-delete"
+                    title="Delete"
+                    aria-label="Delete"
                     on:click=move |e| {
                         e.stop_propagation();
                         delete_annotation(state, &id_delete);
