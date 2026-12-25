@@ -397,7 +397,7 @@ test.describe("Recordings in Google Drive: opening", () => {
   test("a recording in three parts: each is asked for once, and the file is the same", async ({ page }) => {
     const drive = new MockDrive();
     const { id } = addRecording(drive, NAME, LONG);
-    drive.readDelay = 400;
+    drive.readDelay = 2_000;
     // Keeps the files that the app makes.
     await page.addInitScript(() => {
       const made: File[] = [];
@@ -657,7 +657,7 @@ test.describe("Recordings in Google Drive: opening", () => {
   test("Cancel ends the download, and Open works after that", async ({ page }) => {
     const drive = new MockDrive();
     addRecording(drive, NAME, LONG);
-    drive.readDelay = 1_000;
+    drive.readDelay = 2_000;
     await openLibrary(page, drive);
     await button(page, NAME, "Open").click();
     await expect(loading(page)).toContainText("Downloading");
