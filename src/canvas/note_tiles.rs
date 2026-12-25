@@ -24,7 +24,7 @@ use crate::dsp::column_pool::{columns_to_join, pool_db_columns};
 use crate::dsp::fft::display_column_count;
 use crate::dsp::notes::{NotePlan, ROWS_PER_OCTAVE, SILENT_DB};
 use crate::state::store_fields::*;
-use crate::state::{AppState, LoadedFile};
+use crate::state::{AppState, ChromaRange, LoadedFile};
 use leptos::prelude::*;
 use oversample_core::canvas::note_picture::{note_picture, NoteLayout, NoteLook};
 use std::cell::RefCell;
@@ -82,6 +82,11 @@ struct NoteTile {
     cols: usize,
     /// The columns that are measured, in order. The others are silent.
     done: Vec<Range<usize>>,
+    /// The next column to measure. This is before the end of `done` when the
+    /// tile is measured again.
+    next: usize,
+    /// Goes up when columns are measured.
+    version: usize,
     /// One row after another, the highest note first.
     levels: Vec<f32>,
     /// The highest level of each octave in each column, one octave after
@@ -95,6 +100,8 @@ impl NoteTile {
         let mut tile = Self {
             cols,
             done: Vec::new(),
+            next: 0,
+            version: 0,
             levels,
             loudest: vec![SILENT_DB; octaves * cols],
         };
@@ -106,12 +113,14 @@ impl NoteTile {
         Self {
             cols,
             done: Vec::new(),
+            next: 0,
+            version: 0,
             levels: vec![SILENT_DB; rows * cols],
             loudest: vec![SILENT_DB; rows / ROWS_PER_OCTAVE * cols],
         }
     }
 
-    /// Puts in the levels of some columns, which come after those it has.
+    /// Puts in the levels of some columns.
     fn put(&mut self, at: Range<usize>, levels: &[f32]) {
         let rows = self.levels.chunks_exact_mut(self.cols);
         for (row, new) in rows.zip(levels.chunks_exact(at.len())) {
@@ -125,14 +134,16 @@ impl NoteTile {
         for (row, line) in self.levels.chunks_exact(self.cols).enumerate() {
             let octave = octaves - 1 - row / ROWS_PER_OCTAVE;
             let most = &mut self.loudest[octave * self.cols..][at.clone()];
+            if row % ROWS_PER_OCTAVE == 0 {
+                most.fill(SILENT_DB);
+            }
             for (most, level) in most.iter_mut().zip(&line[at.clone()]) {
                 *most = most.max(*level);
             }
         }
-        match self.done.last_mut() {
-            Some(last) if last.end == at.start => last.end = at.end,
-            _ => self.done.push(at),
-        }
+        self.next = at.end;
+        self.version += 1;
+        add_range(&mut self.done, at);
     }
 
     /// The column after the last one that is measured.
@@ -153,6 +164,19 @@ impl NoteTile {
     }
 }
 
+/// Adds a range to ranges that are in order and don't touch.
+fn add_range(to: &mut Vec<Range<usize>>, mut new: Range<usize>) {
+    to.retain(|r| {
+        let apart = r.end < new.start || new.end < r.start;
+        if !apart {
+            new = r.start.min(new.start)..r.end.max(new.end);
+        }
+        apart
+    });
+    let at = to.partition_point(|r| r.end < new.start);
+    to.insert(at, new);
+}
+
 /// Everything that a tile's picture depends on but its levels.
 #[derive(Clone, Copy, PartialEq)]
 struct PictureOf {
@@ -161,10 +185,10 @@ struct PictureOf {
     width: u32,
     /// The highest level in the notes shown, of all tiles made so far.
     loudest: f32,
-    /// Its own measured columns.
-    done: usize,
-    /// The level of the tiles that its brightness depends on, and how much of
-    /// them is measured.
+    /// Of its own levels.
+    version: usize,
+    /// The level of the tiles that its brightness depends on, and their
+    /// versions.
     beside: (u8, [usize; 3]),
 }
 
@@ -216,27 +240,41 @@ impl Tiles {
     }
 
     fn use_recording(&mut self, recording: Recording, heard: Range<usize>, first_octave: usize) {
-        if self.recording.as_ref() != Some(&recording) {
+        let same_sound = self.recording.as_ref().is_some_and(|r| {
+            let tuned = Recording {
+                cents: r.cents,
+                ..recording.clone()
+            };
+            *r == tuned
+        });
+        let retuned = self.recording.as_ref().map(|r| r.cents) != Some(recording.cents);
+        let is_live = matches!(recording.sound, Sound::Live { .. });
+        if !same_sound || (retuned && !is_live) {
             self.clear();
             self.first_octave = first_octave;
-            self.recording = Some(recording);
-        } else if first_octave < self.first_octave {
-            // Lower octaves are shown now. The tiles are kept when their
-            // sound is gone.
-            if heard.start == 0 && !heard.is_empty() {
-                let recording = self.recording.take();
-                self.clear();
-                self.recording = recording;
-            }
-            self.plans.clear();
-            self.first_octave = first_octave;
+        } else if retuned || first_octave < self.first_octave {
+            self.measure_again();
+            self.first_octave = first_octave.min(self.first_octave);
         }
+        self.recording = Some(recording);
         // The mic's buffer is emptied when a recording stops.
         self.heard = if heard.is_empty() {
             self.heard.end..self.heard.end
         } else {
             heard
         };
+    }
+
+    /// Measures all tiles of live sound again, for another tuning or more
+    /// octaves. They are drawn as they were until then, and stay so where the
+    /// sound is gone.
+    fn measure_again(&mut self) {
+        // What is being measured now is thrown away.
+        self.generation = self.generation.wrapping_add(1);
+        self.plans.clear();
+        for (tile, _) in self.tiles.values_mut() {
+            Rc::make_mut(tile).next = 0;
+        }
     }
 
     fn is_live(&self) -> bool {
@@ -273,13 +311,13 @@ impl Tiles {
     /// The columns of a tile to measure next. `None` when it has all that
     /// there are.
     fn lacks(&mut self, (lod, tile): Key) -> Option<Range<usize>> {
-        let end = self.tiles.get(&(lod, tile)).map(|(t, _)| t.end());
-        if end.is_some() && !self.is_live() {
+        let next = self.tiles.get(&(lod, tile)).map(|(t, _)| t.next);
+        if next.is_some() && !self.is_live() {
             return None;
         }
         let all = self.columns(lod);
         let first = tile * TILE_COLS;
-        let from = all.start.max(first + end.unwrap_or(0)) - first;
+        let from = all.start.max(first + next.unwrap_or(0)) - first;
         let to = all.end.saturating_sub(first).min(TILE_COLS);
         (from < to).then_some(from..to)
     }
@@ -429,7 +467,7 @@ impl Tiles {
         let next = (!self.is_live()).then_some(at + 1);
         let beside = [at.checked_sub(1), Some(at), next].map(|t| {
             t.and_then(|t| self.tiles.get(&(from, t)))
-                .map_or(0, |(t, _)| t.end())
+                .map_or(0, |(t, _)| t.version)
         });
         let notes = &look.notes;
         let loudest = self
@@ -449,7 +487,7 @@ impl Tiles {
             },
             // In steps, so that most new tiles leave the others as they are.
             loudest: loudest.ceil(),
-            done: tile.end(),
+            version: tile.version,
             beside: (from, beside),
         };
         self.clock += 1;
@@ -473,7 +511,10 @@ impl Tiles {
                 .collect();
             cols = cols.div_ceil(join);
         }
-        let rgba = note_picture(levels, cols, &full, notes);
+        let col_secs = self.recording.as_ref().map_or(0.0, |r| {
+            (hop_of(key.0) * join) as f64 / f64::from(r.sample_rate)
+        });
+        let rgba = note_picture(levels, cols, col_secs, &full, notes);
         let (canvas, ctx) = new_canvas(cols as u32, notes.rows() as u32)?;
         let image = ImageData::new_with_u8_clamped_array(Clamped(&rgba), cols as u32).ok()?;
         ctx.put_image_data(&image, 0.0, 0.0).ok()?;
@@ -611,6 +652,18 @@ pub fn draw(
     ctx.fill_rect(0.0, 0.0, cw, ch);
     let (sound, heard) = sound_of(state, file);
     let live = matches!(sound, Sound::Live { .. });
+    let first_octave = match sound {
+        Sound::File { .. } => 0,
+        Sound::Live { session } => {
+            note_fit::listen(state, file, session, heard.clone());
+            // The Auto range can get lower octaves later. Their sound could be
+            // gone then.
+            match state.chroma.range().get_untracked() {
+                ChromaRange::Auto => note_fit::searched(file.audio.sample_rate).start,
+                _ => look.notes.first_octave,
+            }
+        }
+    };
     let recording = Recording {
         file_id: file.id,
         sound,
@@ -620,7 +673,6 @@ pub fn draw(
 
     let (ready, start_work) = TILES.with(|t| {
         let mut t = t.borrow_mut();
-        let first_octave = if live { look.notes.first_octave } else { 0 };
         t.use_recording(recording, heard, first_octave);
         let total_cols = display_column_count(t.heard.end, BASELINE_HOP);
         let vg = ViewportGeometry::new(cw, ch, total_cols, scroll_col, zoom, 0.0, 1.0);
@@ -797,11 +849,93 @@ async fn make(state: AppState, key: Key, cols: Range<usize>, generation: u32) ->
 }
 
 /// Samples of the live sound, silent where the mic's buffer does not have them.
-fn live_samples(state: AppState, read: Range<usize>) -> Vec<f32> {
+pub fn live_samples(state: AppState, read: Range<usize>) -> Vec<f32> {
     let base = live_ring_base() as usize;
     with_live_samples(state.is_tauri, |ring| {
         read.map(|i| i.checked_sub(base).and_then(|i| ring.get(i)))
             .map(|s| s.copied().unwrap_or(0.0))
             .collect()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranges_that_touch_are_joined() {
+        let mut done = Vec::new();
+        for (new, all) in [
+            (16..32, vec![16..32]),
+            (32..48, vec![16..48]),
+            (64..80, vec![16..48, 64..80]),
+            (0..8, vec![0..8, 16..48, 64..80]),
+            // Measured again.
+            (24..40, vec![0..8, 16..48, 64..80]),
+            (40..72, vec![0..8, 16..80]),
+            (0..256, vec![0..256]),
+        ] {
+            add_range(&mut done, new);
+            assert_eq!(done, all);
+        }
+    }
+
+    fn live(cents: f32) -> Recording {
+        Recording {
+            file_id: 1,
+            sound: Sound::Live { session: 1 },
+            sample_rate: 48_000,
+            cents,
+        }
+    }
+
+    #[test]
+    fn live_tiles_are_kept_until_they_are_measured_again() {
+        const KEY: Key = (LOD_BASELINE, 0);
+        let secs = |s: usize| s * 48_000;
+        let mut t = Tiles::default();
+        t.use_recording(live(0.0), 0..secs(10), 1);
+        assert_eq!(t.lacks(KEY), Some(0..TILE_COLS));
+        let rows = 10 * ROWS_PER_OCTAVE;
+        t.put(KEY, 0..TILE_COLS, vec![-20.0; rows * TILE_COLS]);
+        assert_eq!(t.lacks(KEY), None);
+        // A higher first octave changes nothing.
+        t.use_recording(live(0.0), 0..secs(10), 3);
+        assert_eq!((t.lacks(KEY), t.first_octave), (None, 1));
+
+        // Another tuning. The sound of the first second is gone.
+        let before = t.generation;
+        t.use_recording(live(30.0), secs(1)..secs(11), 1);
+        assert_ne!(t.generation, before);
+        assert_eq!(t.parts(KEY), [(0.0, TILE_COLS as f64)]);
+        let again = t.lacks(KEY).unwrap();
+        assert!(again.start > 48_000 / BASELINE_HOP && again.end == TILE_COLS);
+        t.put(KEY, again.clone(), vec![-40.0; rows * again.len()]);
+        let tile = t.tile(KEY).unwrap();
+        assert_eq!(tile.loudest_at(0, 0, 10), -20.0);
+        assert_eq!(tile.loudest_at(again.start, 0, 10), -40.0);
+        assert_eq!(
+            (tile.done.clone(), t.lacks(KEY)),
+            (vec![0..TILE_COLS], None)
+        );
+
+        // The buffer is empty after the recording: the tiles stay.
+        t.use_recording(live(20.0), 0..0, 1);
+        assert_eq!(t.lacks(KEY), None);
+        assert_eq!(t.parts(KEY).len(), 1);
+    }
+
+    #[test]
+    fn the_tiles_of_another_session_are_thrown_away() {
+        let mut t = Tiles::default();
+        t.use_recording(live(0.0), 0..480_000, 1);
+        let levels = vec![-20.0; ROWS_PER_OCTAVE * TILE_COLS];
+        t.put((LOD_BASELINE, 0), 0..TILE_COLS, levels);
+        let next = Recording {
+            sound: Sound::Live { session: 2 },
+            ..live(0.0)
+        };
+        t.use_recording(next, 0..480_000, 1);
+        assert!(t.tiles.is_empty());
+    }
 }

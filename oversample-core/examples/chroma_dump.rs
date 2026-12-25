@@ -73,7 +73,13 @@ fn main() {
         overtones_db: -12.0,
     };
     let loudest = levels.iter().copied().fold(SILENT_DB, f32::max);
-    let picture = note_picture(&levels, cols, &vec![loudest; cols], &look);
+    let picture = note_picture(
+        &levels,
+        cols,
+        HOP as f64 / f64::from(audio.sample_rate),
+        &vec![loudest; cols],
+        &look,
+    );
     let mut out = std::fs::File::create(&args[2]).expect("the picture can't be written");
     write!(out, "P6 {cols} {} 255\n", look.rows()).unwrap();
     let rgb: Vec<u8> = picture.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();

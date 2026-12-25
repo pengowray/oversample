@@ -3,14 +3,17 @@
 //!
 //! [`look_at_current`] measures both once for a file ([`crate::dsp::note_survey`]),
 //! before its first tile is made. A long recording is looked at in a few
-//! places only, so [`hear`] adds the octaves of loud notes in the tiles. While
-//! a recording is being made it has the octaves of a file without notes.
+//! places only, so [`hear`] adds the octaves of loud notes in the tiles.
+//!
+//! Live sound is measured as it comes in ([`listen`]).
 
 use crate::audio::source::{AudioSource, ChannelView};
 use crate::audio::streaming_source;
+use crate::canvas::note_tiles;
 use crate::canvas::tile_work::{next_other_slice, now_ms};
-use crate::dsp::note_survey::{self, OctavesHeard, Survey};
+use crate::dsp::note_survey::{self, LivePart, LiveSurvey, OctavesHeard, Survey};
 use crate::dsp::notes::octaves_below_nyquist;
+use crate::dsp::notes::NoteRun;
 use crate::off;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
@@ -58,11 +61,48 @@ pub struct Fit {
 thread_local! {
     /// `None` while a file is being looked at. File ids are never used twice.
     static FITS: RefCell<HashMap<FileKey, Option<Fit>>> = RefCell::new(HashMap::new());
+    static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
+}
+
+/// What was heard since the microphone was opened.
+struct Live {
+    session: u32,
+    sample_rate: u32,
+    fit: Fit,
+    /// `None` while a part of the sound is being measured.
+    survey: Option<LiveSurvey>,
+}
+
+impl Live {
+    fn new(session: u32, sample_rate: u32) -> Self {
+        let survey = LiveSurvey::new(
+            sample_rate,
+            searched(sample_rate),
+            sample_rate <= MUSIC_MAX_RATE,
+        );
+        Self {
+            session,
+            sample_rate,
+            fit: live_fit(&survey, sample_rate),
+            survey: Some(survey),
+        }
+    }
+}
+
+fn live_fit(survey: &LiveSurvey, sample_rate: u32) -> Fit {
+    let octaves = survey
+        .octaves()
+        .unwrap_or_else(|| without_notes(sample_rate));
+    Fit {
+        cents: survey.tuning(),
+        octaves: (octaves.start, octaves.len()),
+        grows_from: None,
+    }
 }
 
 /// The octaves that are looked at: from C1 (33 Hz) up, or in ultrasonic
 /// recordings from C8 (4.2 kHz) up.
-fn searched(sample_rate: u32) -> Range<usize> {
+pub fn searched(sample_rate: u32) -> Range<usize> {
     let there = octaves_below_nyquist(sample_rate);
     let first = if sample_rate > MUSIC_MAX_RATE { 8 } else { 1 };
     first.min(there - 1)..there
@@ -88,12 +128,13 @@ pub fn current(state: AppState) -> Option<Fit> {
         .files()
         .with(|files| files.get(index).map(FileKey::of))?;
     if off::sound_is_partial(state) {
-        let octaves = without_notes(key.sample_rate);
-        return Some(Fit {
-            cents: 0.0,
-            octaves: (octaves.start, octaves.len()),
-            grows_from: None,
+        let session = state.mic.processing_gen().get();
+        let heard = LIVE.with(|l| {
+            let l = l.borrow();
+            let l = l.as_ref()?;
+            (l.session == session && l.sample_rate == key.sample_rate).then(|| l.fit.clone())
         });
+        return Some(heard.unwrap_or_else(|| Live::new(session, key.sample_rate).fit));
     }
     FITS.with(|f| f.borrow().get(&key).cloned().flatten())
 }
@@ -161,16 +202,8 @@ async fn measure(source: &dyn AudioSource, key: FileKey) -> Fit {
             survey.add_pitches(&samples);
         }
         let start = place.start * note_survey::HOP - read.start;
-        let mut run = plan.run(samples, start, place.len());
-        'work: loop {
-            let end = next_other_slice().await + now_ms();
-            while now_ms() < end {
-                if !run.step() {
-                    break 'work;
-                }
-            }
-        }
-        survey.add_levels(&run.into_picture(), place.len());
+        let levels = levels_of(plan.run(samples, start, place.len())).await;
+        survey.add_levels(&levels, place.len());
     }
     let octaves = survey
         .octaves(searched(rate))
@@ -179,6 +212,60 @@ async fn measure(source: &dyn AudioSource, key: FileKey) -> Fit {
         cents: survey.tuning(),
         octaves: (octaves.start, octaves.len()),
         grows_from: (!whole).then(|| survey.loudest(searched(rate))),
+    }
+}
+
+/// Does all of a run, a little in each frame.
+async fn levels_of(mut run: NoteRun<'_>) -> Vec<f32> {
+    loop {
+        let end = next_other_slice().await + now_ms();
+        while now_ms() < end {
+            if !run.step() {
+                return run.into_picture();
+            }
+        }
+    }
+}
+
+/// Measures the live sound that came in since the last time, when it is about
+/// a second. `there` are the samples in the mic's buffer, counted from the
+/// start of the session. Reads no signals reactively.
+pub fn listen(state: AppState, file: &LoadedFile, session: u32, there: Range<usize>) {
+    let sample_rate = file.audio.sample_rate;
+    let next = LIVE.with(|l| {
+        let mut l = l.borrow_mut();
+        let live = match l.take() {
+            Some(live) if live.session == session && live.sample_rate == sample_rate => live,
+            _ => Live::new(session, sample_rate),
+        };
+        let live = l.insert(live);
+        let part = live.survey.as_ref()?.next_part(there)?;
+        Some((live.survey.take()?, part))
+    });
+    if let Some((survey, part)) = next {
+        spawn_local(listen_to(state, session, survey, part));
+    }
+}
+
+async fn listen_to(state: AppState, session: u32, mut survey: LiveSurvey, part: LivePart) {
+    let samples = note_tiles::live_samples(state, part.read.clone());
+    survey.hear_pitches(&part, &samples);
+    let plan = survey.plan();
+    let levels = levels_of(plan.run(samples, part.start(), part.cols.len())).await;
+    survey.hear_levels(&part, &levels);
+    let moved = LIVE.with(|l| {
+        let mut l = l.borrow_mut();
+        let Some(live) = l.as_mut().filter(|l| l.session == session) else {
+            return false;
+        };
+        let fit = live_fit(&survey, live.sample_rate);
+        live.survey = Some(survey);
+        let moved = live.fit != fit;
+        live.fit = fit;
+        moved
+    });
+    if moved {
+        redraw(state);
     }
 }
 
