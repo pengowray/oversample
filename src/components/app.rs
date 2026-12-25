@@ -1932,6 +1932,7 @@ pub fn App() -> impl IntoView {
                 <crate::components::find_recordings::FindRecordings />
             })}
             <crate::components::surface_3d::Surface3dDialog />
+            <crate::components::synth_options::SynthPageDialog />
             <crate::components::hfr_tour::HfrTour />
             <crate::components::off_bubble::OffBubble />
             {cfg!(debug_assertions).then(|| view! {

@@ -1,6 +1,7 @@
 /* The synthesizers in the Recordings library:
    src/components/find_recordings/synth.rs (their rows in a species' table) and
-   synth_options.rs (the dialog with a synthesizer's own page). */
+   src/components/synth_options.rs (the dialog with a synthesizer's own page, opened from
+   those rows and from the Info panel of a synthesizer's file). */
 
 /* A row of the recordings table (.find-rec-row in style.css). Its three buttons take the
    place of Quality and Source, which a synthetic sound has none of. */
@@ -56,6 +57,25 @@
     width: 100%;
     height: 100%;
     border: none;
+}
+/* Another version of the synthesizer made the file. */
+.synth-options-changed {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 16px;
+    background: #2a2a3a;
+    color: #ddd;
+    font-size: 12px;
+}
+.synth-options-changed .xc-error-dismiss {
+    color: inherit;
+}
+/* In line with the rows above it. */
+.synth-open-btn {
+    min-height: 26px;
+    margin: 8px 16px 0;
 }
 /* Covers the page while it loads. The page is not hidden: a hidden one can't be
    given the focus when it is ready. */

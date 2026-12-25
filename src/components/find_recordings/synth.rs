@@ -1,6 +1,6 @@
 //! The synthesizers in the library: Batsune (`crate::bat_voice`) and BirdNET dream
 //! (`crate::birdnet_dream`). A species that one of them can make has a row for it
-//! before its recordings in the table, with Play synth, Options (`synth_options.rs`)
+//! before its recordings in the table, with Play synth, Options (`components/synth_options.rs`)
 //! and Load.
 //!
 //! Preview and Load make the synthesizer's default sound of the species. To the
@@ -20,13 +20,11 @@ use leptos::task::spawn_local;
 
 use crate::bat_voice;
 use crate::birdnet_dream::{self, Names, Song};
-use crate::components::file_sidebar::load_named_bytes_id;
 use crate::components::icons::Icon;
+use crate::components::synth_options::{options_label, SynthPage};
 use crate::search_client::{RecordingItem, SpeciesHit, AUDIO_VIA_SYNTH};
 use crate::source_site::SourceSite;
-use crate::state::store_fields::*;
-use crate::state::AppState;
-use crate::synth_file::{self, SYNTHETIC};
+use crate::synth_file::SYNTHETIC;
 use crate::synth_render::{Render, RenderError, Sound};
 
 use super::load::load_button;
@@ -127,17 +125,21 @@ impl SynthLine {
     fn dream(song: Song, hit: &SpeciesHit) -> Self {
         let percent = song.percent.to_string();
         let percent = [("percent", percent.as_str())];
-        let weak = song.percent < WEAK_PERCENT;
-        let confidence = if weak {
-            DREAM_LOW_CONFIDENCE
-        } else {
-            DREAM_CONFIDENCE
-        };
         SynthLine {
-            note: fill(confidence, &percent),
+            note: fill(DREAM_MATCH, &percent),
             tip: Some(fill(DREAM_TIP, &percent)),
-            weak,
+            weak: song.percent < WEAK_PERCENT,
             ..SynthLine::new(DefaultSound::Dream(song.row), hit)
+        }
+    }
+
+    /// The synthesizer's page, for Options.
+    fn page(&self) -> SynthPage {
+        match self.sound {
+            DefaultSound::Batsune(species) => SynthPage::batsune(&species.id),
+            DefaultSound::Dream(row) => {
+                SynthPage::dream(row, &self.item.scientific(), &self.item.en)
+            }
         }
     }
 
@@ -237,7 +239,7 @@ fn synth_row(
     with_dist: impl Fn() -> bool + Copy + Send + Sync + 'static,
 ) -> impl IntoView {
     let name = line.synth().to_string();
-    let options_label = fill(OPTIONS_LABEL, &[("synth", &name)]);
+    let options_label = options_label(&name);
     let item = line.item.clone();
     let rate = row_rate_text(&item).unwrap_or_default();
     let (weak, tip, note) = (line.weak, line.tip.clone(), line.note.clone());
@@ -264,7 +266,7 @@ fn synth_row(
                     on:click=move |_| {
                         f.stop_main_player();
                         f.stop_preview();
-                        f.synth_options.set(Some(line.clone()));
+                        f.synth_options.set(Some(line.page()));
                     }
                 >
                     {OPTIONS}
@@ -328,46 +330,6 @@ pub(super) async fn render_for_load(
     render.wait().await
 }
 
-/// Opens a WAV file of the synthesizer `site` as the current file. A synthesizer gives the
-/// same name only to the same sound, so a file of that name that is open already is
-/// selected. The species comes from the file's metadata (`crate::synth_file`).
-pub(super) async fn open_sound(
-    state: AppState,
-    site: SourceSite,
-    name: String,
-    wav: &[u8],
-) -> Result<(), String> {
-    let open = state
-        .library
-        .files()
-        .with_untracked(|files| files.iter().position(|f| f.name == name));
-    if open.is_some() {
-        state.library.current_index().set(open);
-        return Ok(());
-    }
-    let guano = oversample_core::audio::guano::parse_guano(wav);
-    let site_metadata =
-        synth_file::site_metadata(guano.as_ref()).unwrap_or_else(|| synth_file::rows(site, None));
-    let load_id = state.loading_start(&name);
-    let result = load_named_bytes_id(
-        name,
-        wav,
-        Some(site_metadata),
-        None,
-        None,
-        state,
-        load_id,
-        false,
-    )
-    .await;
-    state.loading_done(load_id);
-    let index = state.file_idx_for_id(result?);
-    if index.is_some() {
-        state.library.current_index().set(index);
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -427,7 +389,7 @@ mod tests {
     fn weak_dreams_say_so() {
         let merle = hit("Turdus", "merula", "Eurasian Blackbird");
         let strong = SynthLine::dream(song(97), &merle);
-        assert_eq!(strong.note, "97% confidence");
+        assert_eq!(strong.note, "97% match");
         assert!(!strong.weak);
         assert_eq!(
             strong.tip.as_deref(),
@@ -437,6 +399,6 @@ mod tests {
         assert!(!SynthLine::dream(song(50), &merle).weak);
         let weak = SynthLine::dream(song(38), &merle);
         assert!(weak.weak);
-        assert_eq!(weak.note, "low confidence (38%)");
+        assert_eq!(weak.note, "38% match");
     }
 }
