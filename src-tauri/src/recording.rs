@@ -652,6 +652,8 @@ pub struct MicState {
     /// Crash-recovery writer + shared state. Active between
     /// `mic_start_recording` and `stop_recording`.
     pub recovery: crate::recovery::RecoveryHandle,
+    /// Tells when the sound server's source is unplugged (Linux).
+    _watch: Option<crate::alsa_sources::SourceWatch>,
 }
 
 // `MicInfo`, `RecordingResult`, `MicStatus`, `SampleRateRange`, and `DeviceInfo`
@@ -786,6 +788,8 @@ struct AlsaCaps {
     /// default setting only, or a PCM whose settings are not known.
     rates_real: bool,
     identity: Option<crate::alsa_sources::SourceIdentity>,
+    /// The sound server's number for the source that the PCM records from.
+    server_source: Option<u32>,
 }
 
 /// The cpal settings that match one of `real`: the same channel count, with
@@ -882,6 +886,7 @@ fn alsa_caps(
         real_bits: None,
         rates_real: false,
         identity,
+        server_source: None,
     };
     let openable_only = |configs: &[cpal::SupportedStreamConfigRange]| {
         configs
@@ -897,13 +902,17 @@ fn alsa_caps(
             };
             let real = match_real(configs, std::slice::from_ref(&source.format));
             if real.is_empty() {
-                return fallback(source.identity);
+                return AlsaCaps {
+                    server_source: source.index,
+                    ..fallback(source.identity)
+                };
             }
             AlsaCaps {
                 configs: real,
                 real_bits: Some((source.format.bits, source.format.is_float)),
                 rates_real: true,
                 identity: source.identity,
+                server_source: source.index,
             }
         }
         PcmKind::Card { alias, card, dev } => {
@@ -915,6 +924,7 @@ fn alsa_caps(
                     real_bits: None,
                     rates_real: true,
                     identity,
+                    server_source: None,
                 };
             }
             let formats = number
@@ -933,6 +943,7 @@ fn alsa_caps(
                 real_bits,
                 rates_real: true,
                 identity,
+                server_source: None,
             }
         }
         _ => AlsaCaps {
@@ -940,6 +951,7 @@ fn alsa_caps(
             real_bits: None,
             rates_real: false,
             identity: None,
+            server_source: None,
         },
     }
 }
@@ -1246,6 +1258,7 @@ pub fn open_mic(
     requested_channels: u16,
     pick: &[u32],
     pick_averaged: bool,
+    on_disconnect: impl Fn() + Send + Sync + 'static,
 ) -> Result<MicState, String> {
     let host = cpal::default_host();
     let alsa = is_alsa(&host);
@@ -1311,6 +1324,7 @@ pub fn open_mic(
     // The system default is named after the device behind it (such as
     // "DUO-CAPTURE EX") when the sound server says which one it is.
     let source = caps.as_ref().and_then(|c| c.identity.clone());
+    let server_source = caps.as_ref().and_then(|c| c.server_source);
     let pcm_id = device
         .id()
         .map(|id| id.id().to_string())
@@ -1522,15 +1536,35 @@ pub fn open_mic(
     let rec = is_recording.clone();
     let strm = is_streaming.clone();
 
+    let mic_gone = {
+        let (buffer, closed) = (buffer.clone(), emitter_stop.clone());
+        let (recording, streaming) = (is_recording.clone(), is_streaming.clone());
+        let told = AtomicBool::new(false);
+        Arc::new(move || {
+            if closed.load(Ordering::Relaxed) || told.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            eprintln!("The mic was disconnected");
+            end_with_mic(&recording, &streaming, &buffer);
+            on_disconnect();
+        })
+    };
+    let watch = server_source.and_then(|index| {
+        let mic_gone = mic_gone.clone();
+        crate::alsa_sources::SourceWatch::new(index, move || mic_gone())
+    });
+
     let failing = buffer.clone();
     let err_callback = move |err: cpal::Error| {
         eprintln!("Audio stream error: {}", err);
-        // The other errors lose sound only if less of it arrives, which
-        // `LossMeter` measures.
-        if err.kind() == cpal::ErrorKind::Xrun {
-            if let Ok(mut buf) = failing.lock() {
-                buf.loss.overrun();
+        match stream_error(err.kind()) {
+            StreamError::Disconnected => mic_gone(),
+            StreamError::Overrun => {
+                if let Ok(mut buf) = failing.lock() {
+                    buf.loss.overrun();
+                }
             }
+            StreamError::Other => {}
         }
     };
 
@@ -1628,7 +1662,44 @@ pub fn open_mic(
         is_usb,
         supported_sample_rates: supported_rates,
         recovery: crate::recovery::RecoveryHandle::default(),
+        _watch: watch,
     })
+}
+
+/// What an error of an open cpal stream means for the recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StreamError {
+    /// The mic is gone, and the stream gives no more sound.
+    Disconnected,
+    /// The audio system dropped sound.
+    Overrun,
+    /// The recording goes on. Sound that doesn't arrive is measured by `LossMeter`.
+    Other,
+}
+
+fn stream_error(kind: cpal::ErrorKind) -> StreamError {
+    match kind {
+        cpal::ErrorKind::DeviceNotAvailable => StreamError::Disconnected,
+        cpal::ErrorKind::Xrun => StreamError::Overrun,
+        // `StreamInvalidated` and `DeviceChanged` also come when another mic becomes
+        // the system's default while this one still records.
+        _ => StreamError::Other,
+    }
+}
+
+/// Ends the recording and listening of a mic that was disconnected. The recording
+/// stays in `buffer` and its `.part` file until the app stops it. The sound server
+/// can send another mic's sound from now on, which is not kept.
+pub fn end_with_mic(
+    is_recording: &AtomicBool,
+    is_streaming: &AtomicBool,
+    buffer: &Mutex<RecordingBuffer>,
+) {
+    is_recording.store(false, Ordering::Relaxed);
+    is_streaming.store(false, Ordering::Relaxed);
+    if let Ok(mut buffer) = buffer.lock() {
+        buffer.loss.mic_gone();
+    }
 }
 
 /// The whole recording as a WAV file (no GUANO), in `write_format`.
@@ -1988,7 +2059,7 @@ mod tests {
     #[ignore]
     fn stalled_capture_is_reported() {
         let name = std::env::var("OVERSAMPLE_TEST_MIC").ok();
-        let m = open_mic(0, name.as_deref(), 0, 1, &[], false).expect("open the mic");
+        let m = open_mic(0, name.as_deref(), 0, 1, &[], false, || {}).expect("open the mic");
         let secs = |s: f64| std::thread::sleep(std::time::Duration::from_secs_f64(s));
         let stall = std::env::var("OVERSAMPLE_TEST_STALL").map_or(2.0, |s| s.parse().unwrap());
         secs(1.0);
@@ -2013,6 +2084,60 @@ mod tests {
         assert!((reported - missing).abs() < 0.3);
     }
 
+    #[test]
+    fn only_a_disconnect_ends_the_recording() {
+        use cpal::ErrorKind as Kind;
+        for kind in [
+            Kind::Xrun,
+            Kind::StreamInvalidated,
+            Kind::DeviceChanged,
+            Kind::DeviceBusy,
+            Kind::BackendError,
+            Kind::RealtimeDenied,
+        ] {
+            assert_ne!(stream_error(kind), StreamError::Disconnected, "{kind:?}");
+        }
+        assert_eq!(
+            stream_error(Kind::DeviceNotAvailable),
+            StreamError::Disconnected
+        );
+        assert_eq!(stream_error(Kind::Xrun), StreamError::Overrun);
+    }
+
+    /// Records from the real microphone until it is unplugged, for up to 20 s, and
+    /// checks that the recording ends then. No sound is kept. It only runs when
+    /// asked for:
+    /// `cargo test -p oversample-desktop unplugged_mic -- --ignored --nocapture`
+    #[test]
+    #[ignore]
+    fn unplugged_mic() {
+        let name = std::env::var("OVERSAMPLE_TEST_MIC").ok();
+        let (tell, told) = std::sync::mpsc::channel();
+        let m = open_mic(0, name.as_deref(), 0, 1, &[], false, move || {
+            tell.send(now_ms()).unwrap();
+        })
+        .expect("open the mic");
+        let start = now_ms();
+        m.is_recording.store(true, Ordering::Relaxed);
+        let secs = std::time::Duration::from_secs;
+        let unplugged = told.recv_timeout(secs(20)).expect("not unplugged");
+        // The sound server goes on with another mic, which is not recorded.
+        std::thread::sleep(secs(2));
+        let buf = m.buffer.lock().unwrap();
+        let recorded = buf.total_samples as f64 / f64::from(buf.sample_rate);
+        let lost = buf
+            .loss
+            .at_stop(RecordingSource::Cpal, buf.sample_rate, now_ms());
+        let until = (unplugged - start) / 1000.0;
+        println!(
+            "{}: unplugged at {until:.2} s, {recorded:.2} s recorded, {lost:?}",
+            m.device_name
+        );
+        assert!((until - recorded).abs() < 0.3);
+        assert_eq!(lost, None);
+        assert!(told.try_recv().is_err(), "told twice");
+    }
+
     /// Opens "System default" with every setting on Auto and Channels on Mono
     /// (as the app does), records about one second, prints what was opened and
     /// what each sound card's capture device is running at, then closes it.
@@ -2023,7 +2148,7 @@ mod tests {
     fn capture_system_default() {
         // OVERSAMPLE_TEST_MIC=<row name> opens that row instead.
         let name = std::env::var("OVERSAMPLE_TEST_MIC").ok();
-        let m = open_mic(0, name.as_deref(), 0, 1, &[], false).expect("open the mic");
+        let m = open_mic(0, name.as_deref(), 0, 1, &[], false, || {}).expect("open the mic");
         println!(
             "opened: name={:?} sr={} fmt={:?} channels stored={} device_channels={} supported_rates={:?}",
             m.device_name, m.sample_rate, m.format, m.channels, m.device_channels,
@@ -2088,7 +2213,7 @@ mod tests {
     #[ignore]
     fn to_memory_capture() {
         let name = std::env::var("OVERSAMPLE_TEST_MIC").ok();
-        let m = open_mic(0, name.as_deref(), 0, 2, &[], false).expect("open the mic");
+        let m = open_mic(0, name.as_deref(), 0, 2, &[], false, || {}).expect("open the mic");
         start_emitter(m.buffer.clone(), m.emitter_stop.clone(), m.recovery.clone());
         std::thread::sleep(std::time::Duration::from_millis(300));
         {
@@ -2182,6 +2307,7 @@ mod tests {
             real_bits: Some((24, false)),
             rates_real: true,
             identity: None,
+            server_source: None,
         };
         assert_eq!(
             lowest_real_config(Some(&caps), &rank).map(|c| c.sample_rate()),
