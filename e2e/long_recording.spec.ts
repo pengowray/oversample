@@ -495,9 +495,10 @@ for (const [name, setup, worker, toast, [least, most]] of STORAGE) {
     await stops(page);
     expect(await page.evaluate(() => (window as any).__writers ?? 0)).toBe(name === "not there" ? 0 : 1);
     if (name !== "not there") {
-      const stored = (await storedFiles(page)).length;
-      expect(stored).toBeGreaterThanOrEqual(least);
-      expect(stored).toBeLessThanOrEqual(most);
+      // A file that can't be written is there for a moment, until it is deleted.
+      const count = async () => (await storedFiles(page)).length;
+      await expect.poll(count).toBeLessThanOrEqual(most);
+      expect(await count()).toBeGreaterThanOrEqual(least);
     }
     expectAllSound(await soundInApp(page), 4);
     expectWholeWav(await downloads(page, ".unsaved-banner"), 4);
