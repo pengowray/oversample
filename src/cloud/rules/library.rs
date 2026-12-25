@@ -1,11 +1,12 @@
 //! Rules for the list of recordings in Google Drive (`cloud::drive_library`):
-//! when a recording was made, the order of the list and what its rows say. No
+//! the date of a recording, the order of the list and what its rows say. No
 //! network and no browser here, so the tests run on the host.
 
 use super::upload::Sound;
 use crate::components::file_sidebar::{date_from_filename, mb};
 use crate::format_time::format_duration_compact;
 use crate::format_units::sample_rate_khz;
+use crate::kept::{local_date_time, makers::date_text};
 
 /// How long to wait before a part of a recording is asked for again, after each
 /// try that got no answer.
@@ -18,30 +19,60 @@ pub struct Recording {
     pub id: String,
     pub name: String,
     pub size: Option<u64>,
-    /// When it was made ([`recorded_at`]).
-    pub recorded: String,
-    /// The same as a time stamp, for the order of the list.
-    pub recorded_ms: f64,
+    pub date: Date,
+    /// [`Date::iso`] as a time stamp, for the order of the list.
+    pub date_ms: f64,
     /// Not known for recordings that older versions of the app uploaded.
     pub sound: Option<Sound>,
     /// Its page in Google Drive.
     pub link: Option<String>,
 }
 
-/// When recording `name` was made, as ISO 8601: the time in its name, which is
-/// the local time of the device that recorded it and has no zone, or else the
-/// time Drive got the file, in UTC.
-pub fn recorded_at(name: &str, created_time: &str) -> String {
-    date_from_filename(name)
-        .filter(|date| date.contains('T'))
-        .unwrap_or_else(|| created_time.to_string())
+/// What is known of when a recording was made, as ISO 8601.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Date {
+    /// From the name: the local time of the device that recorded it, without a
+    /// zone.
+    Time(String),
+    /// The name has only the day.
+    Day(String),
+    /// The name has no date. This is when Drive got the file, in UTC.
+    Uploaded(String),
+}
+
+impl Date {
+    pub fn of(name: &str, created_time: &str) -> Date {
+        match date_from_filename(name) {
+            Some(date) if date.contains('T') => Date::Time(date),
+            Some(date) => Date::Day(date),
+            None => Date::Uploaded(created_time.to_string()),
+        }
+    }
+
+    /// The date and time, for the browser: local time when it has no zone. A day
+    /// counts from its start.
+    pub fn iso(&self) -> String {
+        match self {
+            Date::Time(date) | Date::Uploaded(date) => date.clone(),
+            Date::Day(day) => format!("{day}T00:00:00"),
+        }
+    }
+
+    fn text(&self) -> Option<String> {
+        match self {
+            Date::Time(date) => Some(local_date_time(date, ", ")),
+            Date::Day(day) => Some(date_text(day)),
+            Date::Uploaded(date) if date.is_empty() => None,
+            Date::Uploaded(date) => Some(format!("Uploaded {}", local_date_time(date, ", "))),
+        }
+    }
 }
 
 /// Newest first.
 pub fn sort(list: &mut [Recording]) {
     list.sort_by(|a, b| {
-        b.recorded_ms
-            .total_cmp(&a.recorded_ms)
+        b.date_ms
+            .total_cmp(&a.date_ms)
             .then_with(|| b.name.cmp(&a.name))
     });
 }
@@ -56,10 +87,7 @@ pub fn put(list: &mut Vec<Recording>, recording: Recording) {
 /// What the row says under the name: "9 Dec 2026, 14:32 · 2.0s · 256 kHz ·
 /// 1.0 MB", without what is not known. A line breaks only at a dot.
 pub fn facts(r: &Recording) -> String {
-    let mut facts = Vec::new();
-    if !r.recorded.is_empty() {
-        facts.push(crate::kept::local_date_time(&r.recorded, ", "));
-    }
+    let mut facts: Vec<String> = r.date.text().into_iter().collect();
     if let Some(sound) = r.sound {
         facts.push(format_duration_compact(sound.seconds));
         facts.push(sample_rate_khz(sound.sample_rate));
@@ -72,12 +100,15 @@ pub fn facts(r: &Recording) -> String {
         .join("\u{a0}\u{b7} ")
 }
 
-/// The modification time that the WAV has where it was recorded: when the
-/// recording ended.
+/// The modification time for the opened file: when the recording ended, as where
+/// it was recorded, or else when Drive got it.
 pub fn file_time_ms(r: &Recording) -> f64 {
-    let length_ms = r.sound.map_or(0.0, |s| s.seconds * 1000.0);
+    let length_ms = match (&r.date, r.sound) {
+        (Date::Time(_) | Date::Day(_), Some(sound)) => sound.seconds * 1000.0,
+        _ => 0.0,
+    };
     // Not a number: the time is not known.
-    (r.recorded_ms + length_ms).max(0.0)
+    (r.date_ms + length_ms).max(0.0)
 }
 
 /// Where file `name` would be in `folder`. `None` for a name that leads to
@@ -96,13 +127,15 @@ mod tests {
     use super::*;
     use crate::cloud::rules::upload::{next_part, percent, PART_BYTES};
 
-    fn recording(id: &str, name: &str, recorded_ms: f64) -> Recording {
+    const CREATED: &str = "2026-12-10T08:15:00.000Z";
+
+    fn recording(id: &str, name: &str, date_ms: f64) -> Recording {
         Recording {
             id: id.into(),
             name: name.into(),
             size: Some(1_048_620),
-            recorded: recorded_at(name, "2026-12-10T08:15:00.000Z"),
-            recorded_ms,
+            date: Date::of(name, CREATED),
+            date_ms,
             sound: Some(Sound {
                 seconds: 2.048,
                 sample_rate: 256_000,
@@ -112,16 +145,20 @@ mod tests {
     }
 
     #[test]
-    fn the_time_is_the_one_in_the_name() {
-        let created = "2026-12-10T08:15:00.000Z";
-        let at = |name| recorded_at(name, created);
-        assert_eq!(at("batcap_20261209_143205.wav"), "2026-12-09T14:32:05");
-        assert_eq!(at("batcap_20261209_143205-2.wav"), "2026-12-09T14:32:05");
-        // No time of day, no real date, or no date.
-        assert_eq!(at("walk_20261209.wav"), created);
-        assert_eq!(at("batcap_20261399_143205.wav"), created);
-        assert_eq!(at("batcap_20261209_256199.wav"), created);
-        assert_eq!(at("Garden, Ōkami.wav"), created);
+    fn the_date_is_the_one_in_the_name() {
+        let of = |name| Date::of(name, CREATED);
+        let time = Date::Time("2026-12-09T14:32:05".into());
+        assert_eq!(of("batcap_20261209_143205.wav"), time);
+        assert_eq!(of("batcap_20261209_143205-2.wav"), time);
+        // No time of day, or none that exists.
+        let day = Date::Day("2026-12-09".into());
+        assert_eq!(of("walk_20261209.wav"), day);
+        assert_eq!(of("batcap_20261209_256199.wav"), day);
+        assert_eq!(day.iso(), "2026-12-09T00:00:00");
+        // No date.
+        let uploaded = Date::Uploaded(CREATED.into());
+        assert_eq!(of("batcap_20261399_143205.wav"), uploaded);
+        assert_eq!(of("Garden, Ōkami.wav"), uploaded);
     }
 
     #[test]
@@ -159,13 +196,22 @@ mod tests {
         assert_eq!(text(&r), "9 Dec 2026, 14:32 · 1.0 MB");
         r.size = None;
         assert_eq!(text(&r), "9 Dec 2026, 14:32");
+        r.date = Date::Day("2026-11-02".into());
+        assert_eq!(text(&r), "2 Nov 2026");
+        r.date = Date::Uploaded(CREATED.into());
+        assert_eq!(text(&r), "Uploaded 10 Dec 2026, 08:15");
+        r.date = Date::Uploaded(String::new());
+        assert_eq!(text(&r), "");
     }
 
     #[test]
     fn the_file_ends_when_the_recording_ended() {
-        let mut r = recording("1", "a.wav", 1_000.0);
+        let r = recording("1", "batcap_20261209_143205.wav", 1_000.0);
         assert_eq!(file_time_ms(&r), 3_048.0);
-        r.recorded_ms = f64::NAN;
+        // The upload was after the end.
+        let mut r = recording("1", "a.wav", 9_000.0);
+        assert_eq!(file_time_ms(&r), 9_000.0);
+        r.date_ms = f64::NAN;
         assert_eq!(file_time_ms(&r), 0.0);
     }
 

@@ -1972,6 +1972,8 @@ pub struct LoadingEntry {
     pub id: u64,
     pub name: String,
     pub stage: LoadingStage,
+    /// The user has gone on to something else ([`AppState::show_loaded`]).
+    pub in_background: bool,
 }
 
 // ── Reactive-store groups ────────────────────────────────────────────────────
@@ -2503,6 +2505,12 @@ pub enum DriveOpening {
     Opening,
     /// Why it could not be opened. It can be tried again.
     Failed(String),
+}
+
+impl DriveOpening {
+    pub fn is_busy(&self) -> bool {
+        matches!(self, DriveOpening::Downloading(_) | DriveOpening::Opening)
+    }
 }
 
 /// Annotation sets and projects in the device store (see `DriveState`).
@@ -5019,9 +5027,34 @@ impl AppState {
                 id,
                 name: name.to_string(),
                 stage: LoadingStage::Decoding,
+                in_background: false,
             });
         });
         id
+    }
+
+    /// The user has gone on to something else while file `id` loads.
+    pub fn loading_in_background(&self, id: u64) {
+        self.library.loading().update(|v| {
+            if let Some(entry) = v.iter_mut().find(|e| e.id == id) {
+                entry.in_background = true;
+            }
+        });
+    }
+
+    /// Show the file at `idx` of the file list, which load `load_id` has just
+    /// added. A file that was loaded in the background is shown only when nothing
+    /// is open. Returns whether it is shown.
+    pub fn show_loaded(&self, load_id: u64, idx: usize) -> bool {
+        let in_background = self
+            .library
+            .loading()
+            .with_untracked(|v| v.iter().any(|e| e.id == load_id && e.in_background));
+        let show = !in_background || untrack(|| self.no_recording_open());
+        if show {
+            self.library.current_index().set(Some(idx));
+        }
+        show
     }
 
     /// Whether a file is being opened, which takes much of the processor's time.

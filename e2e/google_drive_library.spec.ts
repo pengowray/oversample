@@ -2,7 +2,7 @@ import { test as base, expect, type Page } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { ACCOUNT_ID, EMAIL, MockDrive, addGoogleCommands, mockServer } from "./drive_mock";
-import { annotate } from "./annotate";
+import { annotate, startAnnotation } from "./annotate";
 import { stubApp } from "./native_app";
 import { closeSettings, openSettings } from "./settings";
 
@@ -21,6 +21,11 @@ type Snap = {
   sampleRate: number;
   duration: number;
   regions: unknown[];
+  recording: boolean;
+  isPlaying: boolean;
+  gainMode: string;
+  gainDb: number;
+  timelineFiles?: string[];
 };
 const snap = (page: Page): Promise<Snap> =>
   page.evaluate(() => (window as unknown as { __oversample_test: () => Snap }).__oversample_test());
@@ -128,6 +133,56 @@ const readsOf = (drive: MockDrive, id: string) =>
 const isOpen = (page: Page, name: string) =>
   expect.poll(async () => (await snap(page)).currentFile, { timeout: 30_000 }).toBe(name);
 
+/** Opens WAV files from this device. */
+async function openHere(page: Page, wavs: Record<string, Buffer>) {
+  const picked = Object.entries(wavs).map(([name, buffer]) => ({ name, mimeType: "audio/wav", buffer }));
+  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(picked);
+  await expect(files(page)).toHaveCount(picked.length, { timeout: 30_000 });
+  await expect(page.locator(".main-view .chart-stage > canvas").first()).toBeVisible();
+}
+
+/** Holds the parts of recordings back until the result is called. */
+function holdReads(drive: MockDrive): () => void {
+  let release = () => {};
+  drive.readsHeld = new Promise((r) => (release = r));
+  return release;
+}
+
+/** Records for about a second. Gives the recording's name. */
+async function record(page: Page): Promise<string> {
+  await page.keyboard.press("r");
+  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+  const recording = async () => {
+    if (await confirm.isVisible()) await confirm.click();
+    return (await snap(page)).recording;
+  };
+  await expect.poll(recording, { timeout: 25_000 }).toBe(true);
+  await page.waitForTimeout(1_200);
+  await page.keyboard.press("r");
+  await expect.poll(recording, { timeout: 15_000 }).toBe(false);
+  return (await snap(page)).currentFile!;
+}
+
+/** New recordings are saved to Drive. */
+const saveRecordings = (page: Page) =>
+  page.addInitScript(
+    (account) => localStorage.setItem("oversample_drive_recordings", JSON.stringify({ account })),
+    ACCOUNT_ID,
+  );
+
+/** The app has compared the annotations with Drive, so that the next list is the dialog's. */
+async function compared(page: Page, drive: MockDrive) {
+  await expect(entryButton(page)).toBeVisible();
+  await expect.poll(() => drive.lists.length).toBeGreaterThan(1);
+  await page.waitForTimeout(500);
+}
+
+const closeDialog = async (page: Page) => {
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+};
+const focused = (page: Page) => page.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+
 const NAME = "batcap_20261209_143205.wav";
 const OTHER = "batcap_20261208_220000.wav";
 
@@ -138,18 +193,20 @@ test.describe("Recordings in Google Drive: the list", () => {
     addRecording(drive, OTHER);
     addRecording(drive, "Garden.wav", SHORT, { old: true, createdTime: "2026-12-10T03:00:00.000Z" });
     addRecording(drive, "batcap_20251231_235959.wav", noiseWav(44_100, 3));
+    addRecording(drive, "cut_20261102.wav");
     addRecording(drive, NAME, LONG);
     drive.add({ name: "deleted.wav", trashed: true, data: SHORT, appProperties: { osKind: "recording" } });
     drive.add({ name: "a.wav.batm", appProperties: { osKind: "batm", osKey: "k" } });
     await openLibrary(page, drive);
-    await expect(rows(page)).toHaveCount(4);
-    expect(await names(page)).toEqual(["Garden.wav", NAME, OTHER, "batcap_20251231_235959.wav"]);
+    await expect(rows(page)).toHaveCount(5);
+    expect(await names(page)).toEqual(["Garden.wav", NAME, OTHER, "cut_20261102.wav", "batcap_20251231_235959.wav"]);
     // The time in the name is shown as it is, whatever the browser's zone.
     expect(await facts(page, NAME)).toContain("9 Dec 2026, 14:32 · 24.0s · 384 kHz · 18 MB");
     expect(await facts(page, "batcap_2025")).toContain("31 Dec 2025, 23:59 · 3.0s · 44.1 kHz · 0.3 MB");
-    expect(await facts(page, "Garden.wav")).toMatch(/^\d+ Dec 2026, \d\d:\d\d · 0\.4 MB/);
+    expect(await facts(page, "Garden.wav")).toMatch(/^Uploaded \d+ Dec 2026, \d\d:\d\d · 0\.4 MB/);
+    expect(await facts(page, "cut_20261102.wav")).toBe("2 Nov 2026 · 2.0s · 96 kHz · 0.4 MB");
     await expect(row(page, NAME).getByRole("link")).toHaveAttribute("href", /drive\.google\.com/);
-    expect(drive.lists.filter((q) => q.includes("'recording'"))).toHaveLength(2);
+    expect(drive.lists.filter((q) => q.includes("'recording'"))).toHaveLength(3);
     // Nothing is made in Drive for it.
     expect([...drive.files.values()].filter((f) => f.appProperties.osFolder === "recordings")).toEqual([]);
   });
@@ -202,10 +259,7 @@ test.describe("Recordings in Google Drive: the list", () => {
     addRecording(drive, NAME);
     await mockServer(page, drive);
     await openApp(page);
-    await expect(entryButton(page)).toBeVisible();
-    // The app has compared the annotations.
-    await expect.poll(() => drive.lists.length).toBeGreaterThan(1);
-    await page.waitForTimeout(500);
+    await compared(page, drive);
     drive.offline = true;
     await entryButton(page).click();
     await expect(dialog(page)).toContainText("Can't reach Google Drive.");
@@ -227,6 +281,41 @@ test.describe("Recordings in Google Drive: the list", () => {
     await expect(rows(page)).toContainText("Pipistrelle.wav");
   });
 
+  test("a list without an answer: Can't reach Google Drive, then Retry", async ({ page }) => {
+    const drive = new MockDrive();
+    addRecording(drive, NAME);
+    await mockServer(page, drive);
+    await openApp(page);
+    await compared(page, drive);
+    await page.clock.install();
+    const asked = drive.lists.length;
+    drive.silentLists = 1;
+    await entryButton(page).click();
+    await expect.poll(() => drive.lists.length).toBe(asked + 1);
+    await page.clock.fastForward(25_000);
+    await expect(dialog(page)).toContainText("Loading recordings…");
+    await page.clock.fastForward(6_000);
+    await expect(dialog(page)).toContainText("Can't reach Google Drive.");
+    await dialog(page).getByRole("button", { name: "Retry" }).click();
+    await expect(rows(page)).toHaveCount(1);
+  });
+
+  test("Google sign-in is not offered: no button, also when recordings are to go to Drive", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.configured = false;
+    drive.statusFaults = 1;
+    await saveRecordings(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    // The server has not answered yet. It is asked again after some seconds.
+    await entryButton(page).click();
+    await expect(dialog(page)).toContainText("Google sign-in is not available.", { timeout: 20_000 });
+    await expect(dialog(page).getByRole("button", { name: "Sign in with Google" })).toHaveCount(0);
+    await closeDialog(page);
+    await expect(page.getByRole("button", { name: "Recordings library" })).toBeVisible();
+    await expect(entryButton(page)).toHaveCount(0);
+  });
+
   test("the account is not known yet: the list comes when it is", async ({ page }) => {
     const drive = new MockDrive();
     addRecording(drive, NAME);
@@ -244,10 +333,7 @@ test.describe("Recordings in Google Drive: the list", () => {
     drive.statusFaults = 1;
     drive.offline = true;
     // With recordings to upload the app asks again by itself.
-    await page.addInitScript(
-      (account) => localStorage.setItem("oversample_drive_recordings", JSON.stringify({ account })),
-      ACCOUNT_ID,
-    );
+    await saveRecordings(page);
     await openLibrary(page, drive);
     await expect(dialog(page)).toContainText("Can't reach Google Drive.");
     await dialog(page).getByRole("button", { name: "Retry" }).click();
@@ -262,26 +348,11 @@ test.describe("Recordings in Google Drive: the list", () => {
   test("a recording made here appears when its upload ends, and Show selects it", async ({ page }) => {
     const drive = new MockDrive();
     addRecording(drive, OTHER);
-    await page.addInitScript(
-      (account) => localStorage.setItem("oversample_drive_recordings", JSON.stringify({ account })),
-      ACCOUNT_ID,
-    );
+    await saveRecordings(page);
     drive.putDelay = 3_000;
     await mockServer(page, drive);
     await openApp(page);
-    await page.keyboard.press("r");
-    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
-    const recording = () =>
-      page.evaluate(() => (window as unknown as { __oversample_test: () => { recording: boolean } }).__oversample_test().recording);
-    await expect
-      .poll(async () => {
-        if (await confirm.isVisible()) await confirm.click();
-        return recording();
-      }, { timeout: 25_000 })
-      .toBe(true);
-    await page.waitForTimeout(1_200);
-    await page.keyboard.press("r");
-    await expect.poll(recording, { timeout: 15_000 }).toBe(false);
+    await record(page);
     await expect.poll(() => drive.puts.length, { timeout: 15_000 }).toBe(1);
     await entryButton(page).click();
     await expect(dialog(page).getByTestId("recording-uploads")).toContainText("1 recording to upload");
@@ -302,6 +373,21 @@ test.describe("Recordings in Google Drive: the list", () => {
     await isOpen(page, made);
     expect(drive.reads).toHaveLength(1);
     await expect(files(page)).toHaveCount(2);
+  });
+
+  test("an upload that the version before started: its row has the name and the length", async ({ page }) => {
+    const drive = new MockDrive();
+    addRecording(drive, OTHER);
+    drive.oldUploadAnswers = true;
+    drive.putDelay = 2_000;
+    await saveRecordings(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    const made = await record(page);
+    await entryButton(page).click();
+    await expect(rows(page)).toHaveCount(2, { timeout: 15_000 });
+    expect(await names(page)).toEqual([made, OTHER]);
+    expect(await facts(page, made)).toMatch(/ · \d+\.\ds · [\d.]+ kHz · /);
   });
 });
 
@@ -453,6 +539,118 @@ test.describe("Recordings in Google Drive: opening", () => {
     await isOpen(page, NAME);
   });
 
+  test("a download that fails while the dialog is closed: the row says why", async ({ page }) => {
+    const drive = new MockDrive();
+    addRecording(drive, NAME);
+    drive.readFaults = [{ status: 403, body: "{}" }];
+    const release = holdReads(drive);
+    await openLibrary(page, drive);
+    await button(page, NAME, "Open").click();
+    await closeDialog(page);
+    release();
+    await expect(page.getByText(`Couldn't open ${NAME}: Google Drive refused the request`)).toBeVisible();
+    await entryButton(page).click();
+    await expect(row(page, NAME)).toContainText("Couldn't open it: Google Drive refused the request");
+    // It has been shown now.
+    await closeDialog(page);
+    await entryButton(page).click();
+    await expect(button(page, NAME, "Open")).toBeVisible();
+    await expect(row(page, NAME)).not.toContainText("Couldn't");
+  });
+
+  test("a part that gets no answer is asked for again", async ({ page }) => {
+    const drive = new MockDrive();
+    const { id } = addRecording(drive, NAME, LONG);
+    await openLibrary(page, drive);
+    await expect(rows(page)).toHaveCount(1);
+    await page.clock.install();
+    drive.readFaults = ["silent"];
+    await button(page, NAME, "Open").click();
+    await expect.poll(() => drive.reads.length).toBe(1);
+    await page.clock.fastForward(31_000);
+    await isOpen(page, NAME);
+    expect(readsOf(drive, id)).toEqual([0, 0, PART, 2 * PART]);
+  });
+
+  test("a part that stops in the middle is asked for again", async ({ page }) => {
+    const drive = new MockDrive();
+    const { id } = addRecording(drive, NAME, LONG);
+    // The first half of the first part arrives, and then nothing more.
+    await page.addInitScript(() => {
+      const w = window as unknown as { __stopped: AbortSignal[] };
+      w.__stopped = [];
+      const real = window.fetch;
+      window.fetch = async (...args) => {
+        const answer = await real(...args);
+        if (!String(args[0]).includes("alt=media") || w.__stopped.length) return answer;
+        w.__stopped.push(args[1]!.signal!);
+        const all = new Uint8Array(await answer.arrayBuffer());
+        const body = new ReadableStream({ start: (c) => c.enqueue(all.slice(0, all.length / 2)) });
+        return new Response(body, { status: answer.status });
+      };
+    });
+    await openLibrary(page, drive);
+    await expect(rows(page)).toHaveCount(1);
+    await page.clock.install();
+    await button(page, NAME, "Open").click();
+    const requests = () => page.evaluate(() => (window as unknown as { __stopped: AbortSignal[] }).__stopped.map((s) => s.aborted));
+    await expect.poll(requests).toEqual([false]);
+    await page.waitForTimeout(500);
+    await page.clock.fastForward(31_000);
+    await isOpen(page, NAME);
+    expect(await requests()).toEqual([true]);
+    expect(readsOf(drive, id)).toEqual([0, 0, PART, 2 * PART]);
+    expect((await snap(page)).duration).toBe(24);
+  });
+
+  test("a token request without an answer does not hold up the next one", async ({ page }) => {
+    const drive = new MockDrive();
+    for (const name of [NAME, OTHER]) addRecording(drive, name);
+    await openLibrary(page, drive);
+    await expect(rows(page)).toHaveCount(2);
+    await page.waitForTimeout(500);
+    await page.clock.install();
+    const asked = drive.tokensAsked;
+    drive.token = "second-token";
+    drive.silentTokens = 1;
+    await button(page, NAME, "Open").click();
+    await button(page, OTHER, "Open").click();
+    await expect.poll(() => drive.tokensAsked).toBe(asked + 1);
+    await page.waitForTimeout(500);
+    expect(drive.tokensAsked).toBe(asked + 1);
+    await page.clock.fastForward(31_000);
+    await expect(files(page)).toHaveCount(2, { timeout: 30_000 });
+    expect(drive.tokensAsked).toBe(asked + 2);
+    expect(drive.reads.map((r) => r.token)).toEqual(["second-token", "second-token"]);
+  });
+
+  test("the keyboard focus stays in the row", async ({ page }) => {
+    const drive = new MockDrive();
+    addRecording(drive, NAME, LONG);
+    addRecording(drive, OTHER);
+    const release = holdReads(drive);
+    // The first is for the download that is cancelled.
+    drive.readFaults = Array(2).fill({ status: 403, body: "{}" });
+    await openLibrary(page, drive);
+    await button(page, NAME, "Open").focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => focused(page)).toBe(`Downloading ${NAME}`);
+    // A second press does nothing.
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Shift+Tab");
+    expect(await focused(page)).toBe(`Cancel the download of ${NAME}`);
+    await page.keyboard.press("Enter");
+    await expect.poll(() => focused(page)).toBe(`Open ${NAME}`);
+    // Cancel goes when the download ends.
+    await page.keyboard.press("Enter");
+    await expect.poll(() => focused(page)).toBe(`Downloading ${NAME}`);
+    await page.keyboard.press("Shift+Tab");
+    await expect.poll(() => drive.reads.length).toBe(2);
+    release();
+    await expect(row(page, NAME)).toContainText("Couldn't open it: Google Drive refused the request");
+    expect(await focused(page)).toBe(`Open ${NAME}`);
+  });
+
   test("Cancel ends the download, and Open works after that", async ({ page }) => {
     const drive = new MockDrive();
     addRecording(drive, NAME, LONG);
@@ -587,6 +785,101 @@ test.describe("Recordings in Google Drive: opening", () => {
     expect(drive.reads.map((r) => r.token)).toEqual(Array(3).fill("second-token"));
     await entryButton(page).click();
     await expect(rows(page)).toHaveCount(3);
+  });
+});
+
+test.describe("Recordings in Google Drive: a download that ends while the user does something else", () => {
+  /** The app with `here` open, and the dialog closed while `NAME` is downloaded. */
+  async function downloading(page: Page, drive: MockDrive, here: Record<string, Buffer>, data = SHORT) {
+    addRecording(drive, NAME, data);
+    const release = holdReads(drive);
+    await mockServer(page, drive);
+    await openApp(page);
+    await openHere(page, here);
+    await entryButton(page).click();
+    await button(page, NAME, "Open").click();
+    await expect.poll(() => drive.reads.length).toBe(1);
+    await closeDialog(page);
+    return release;
+  }
+  const isInList = async (page: Page, count: number) => {
+    await expect(files(page)).toHaveCount(count, { timeout: 30_000 });
+    await expect(loading(page)).toHaveCount(0);
+    await expect(page.getByText(`Opened ${NAME}`)).toBeVisible();
+  };
+
+  test("a label that is being typed stays", async ({ page }) => {
+    const drive = new MockDrive();
+    const release = await downloading(page, drive, { "a.wav": noiseWav(96_000, 8, 7) });
+    await startAnnotation(page, 0.2, 0.4);
+    await page.keyboard.type("Rustling ");
+    release();
+    await isInList(page, 2);
+    await page.keyboard.type("near the roost");
+    await page.keyboard.press("Enter");
+    expect((await snap(page)).currentFile).toBe("a.wav");
+    expect((await snap(page)).regions).toHaveLength(1);
+    // Its annotations are copied to Drive.
+    await expect
+      .poll(() => drive.uploads.some((u) => u.content.includes("Rustling near the roost")), { timeout: 30_000 })
+      .toBe(true);
+
+    // The file opens with a click, and its row in the dialog says Show.
+    await files(page).filter({ hasText: NAME }).click();
+    await isOpen(page, NAME);
+    await entryButton(page).click();
+    await expect(button(page, NAME, "Show")).toBeVisible();
+  });
+
+  test("a timeline stays open", async ({ page }) => {
+    const drive = new MockDrive();
+    const here = { "a.wav": noiseWav(96_000, 2, 7), "b.wav": noiseWav(96_000, 2, 8) };
+    const release = await downloading(page, drive, here);
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    for (const name of Object.keys(here)) await files(page).filter({ hasText: name }).click();
+    await page.getByRole("button", { name: "Create Timeline" }).click();
+    const timeline = async () => (await snap(page)).timelineFiles;
+    await expect.poll(timeline).toEqual(["a.wav", "b.wav"]);
+    release();
+    await isInList(page, 3);
+    expect(await timeline()).toEqual(["a.wav", "b.wav"]);
+    expect((await snap(page)).currentFile).toBeNull();
+  });
+
+  test("playback goes on, and a silent recording leaves the gain as it is", async ({ page }) => {
+    const drive = new MockDrive();
+    const silent = Buffer.concat([SHORT.subarray(0, 44), Buffer.alloc(SHORT.length - 44)]);
+    const release = await downloading(page, drive, { "a.wav": noiseWav(96_000, 60, 7) }, silent);
+    const gain = async () => {
+      const { gainMode, gainDb } = await snap(page);
+      return { gainMode, gainDb };
+    };
+    const before = await gain();
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+    release();
+    await isInList(page, 2);
+    await page.waitForTimeout(500);
+    expect((await snap(page)).isPlaying).toBe(true);
+    expect((await snap(page)).currentFile).toBe("a.wav");
+    expect(await gain()).toEqual(before);
+  });
+
+  test("the dialog that is open again stays open", async ({ page }) => {
+    const drive = new MockDrive();
+    addRecording(drive, OTHER, noiseWav(48_000, 3));
+    const release = await downloading(page, drive, { "a.wav": SHORT });
+    await entryButton(page).click();
+    await expect(button(page, NAME, /Cancel/)).toBeVisible();
+    release();
+    await expect(button(page, NAME, "Show")).toBeVisible();
+    await page.waitForTimeout(1_000);
+    await expect(rows(page)).toHaveCount(2);
+    expect((await snap(page)).currentFile).toBe("a.wav");
+    // What is opened from it now closes it.
+    await button(page, OTHER, "Open").click();
+    await isOpen(page, OTHER);
+    await expect(dialog(page)).toHaveCount(0);
   });
 });
 

@@ -11,6 +11,7 @@ use crate::components::modal::Modal;
 use crate::components::recording_uploads::RecordingUploadList;
 use crate::state::store_fields::*;
 use crate::state::{AppState, DriveListing, DriveOpening, DriveProblem, SignInStatus};
+use leptos::html;
 use leptos::prelude::*;
 
 const TITLE: &str = "Recordings in Google Drive";
@@ -18,6 +19,7 @@ const SIGN_IN: &str = "Sign in to see the recordings that Oversample saved to yo
 const LOADING: &str = "Loading recordings\u{2026}";
 const NONE: &str = "No recordings saved by Oversample in this Google account.";
 const ONLY_OWN: &str = "Oversample can't see other files in your Drive.";
+const NOT_AVAILABLE: &str = "Google sign-in is not available.";
 const UNREACHABLE: &str = "Can't reach Google Drive.";
 const REFUSED: &str = "Google Drive refused the request.";
 
@@ -28,10 +30,24 @@ const ROWS: usize = 100;
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shown {
     SignIn,
+    NotAvailable,
     Loading,
     /// Why there is no list.
     Problem(&'static str),
     List,
+}
+
+/// Google sign-in is known not to be offered here (`cloud::sync::init`).
+fn is_not_available(state: AppState) -> bool {
+    state.drive.sign_in_status().get() == SignInStatus::Known && !state.drive.available().get()
+}
+
+/// Whether the Files panel has a button for this dialog. Reactive.
+pub fn is_offered(state: AppState) -> bool {
+    let wanted = state.drive.signed_in().get()
+        || state.drive.save_recordings().get()
+        || state.drive.session_ended().get();
+    wanted && !is_not_available(state)
 }
 
 fn shown(state: AppState) -> Shown {
@@ -39,6 +55,7 @@ fn shown(state: AppState) -> Shown {
         return match state.drive.sign_in_status().get() {
             SignInStatus::Asked => Shown::Loading,
             SignInStatus::NoAnswer => Shown::Problem(UNREACHABLE),
+            SignInStatus::Known if is_not_available(state) => Shown::NotAvailable,
             SignInStatus::Known => Shown::SignIn,
         };
     }
@@ -90,9 +107,13 @@ pub fn DriveRecordings() -> impl IntoView {
             drive_library::load(state);
         }
     });
+    on_cleanup(move || drive_library::dialog_closed(state));
     let shown = Memo::new(move |_| shown(state));
     let content = move || match shown.get() {
         Shown::SignIn => sign_in_block(state, SIGN_IN).into_any(),
+        Shown::NotAvailable => {
+            view! { <div class="drive-recordings-none">{NOT_AVAILABLE}</div> }.into_any()
+        }
         Shown::Loading => view! {
             <div class="drive-recordings-loading" role="status">
                 <span class="find-spinner" aria-hidden="true"></span>
@@ -180,58 +201,55 @@ fn row(state: AppState, recording: Recording) -> impl IntoView {
             </a>
         }
     });
-    let buttons = {
-        let name = name.clone();
+    let open_button = NodeRef::<html::Button>::new();
+    let cancel_button = NodeRef::<html::Button>::new();
+    let is_downloading =
+        Memo::new(move |_| matches!(opening.get(), Some(DriveOpening::Downloading(_))));
+    let cancel = {
+        let (id, name) = (recording.id.clone(), name.clone());
         move || {
-            // The busy button has the place of Open, so that a second press on Open
-            // does not cancel.
-            let busy = |content: AnyView| {
-                view! {
-                    <button class="xc-btn xc-btn-small find-rec-load busy" disabled=true>
-                        {content}
-                    </button>
-                }
-            };
-            match opening.get() {
-                Some(DriveOpening::Downloading(percent)) => {
-                    let id = recording.id.clone();
-                    // Nothing is known before the end of the first part, which can
-                    // be the whole recording.
-                    let progress = if percent == 0 {
-                        view! { <span class="find-spinner" role="img" aria-label="Downloading"></span> }
-                            .into_any()
-                    } else {
-                        format!("{percent}%").into_any()
-                    };
-                    view! {
-                        <button
-                            class="xc-btn xc-btn-small"
-                            aria-label=format!("Cancel the download of {name}")
-                            on:click=move |_| drive_library::cancel(&id)
-                        >"Cancel"</button>
-                        {busy(progress)}
-                    }
-                    .into_any()
-                }
-                Some(DriveOpening::Opening) => busy("Opening\u{2026}".into_any()).into_any(),
-                Some(DriveOpening::Failed(_)) | None => {
-                    let recording = recording.clone();
-                    let (text, class) = if is_open.get() {
-                        ("Show", "xc-btn xc-btn-small find-rec-load secondary")
-                    } else {
-                        ("Open", "xc-btn xc-btn-small find-rec-load")
-                    };
-                    view! {
-                        <button
-                            class=class
-                            aria-label=format!("{text} {name}")
-                            on:click=move |_| drive_library::open(state, recording.clone())
-                        >{text}</button>
-                    }
-                    .into_any()
-                }
+            let shown = is_downloading.get();
+            // It goes when it is pressed and when the download ends. The keyboard
+            // focus stays in the row.
+            if !shown && has_focus(cancel_button) {
+                focus(open_button);
             }
+            shown.then(|| {
+                let id = id.clone();
+                view! {
+                    <button
+                        node_ref=cancel_button
+                        class="xc-btn xc-btn-small"
+                        aria-label=format!("Cancel the download of {name}")
+                        on:click=move |_| drive_library::cancel(&id)
+                    >"Cancel"</button>
+                }
+            })
         }
+    };
+    // Open turns into the progress and stays in its place: it keeps the keyboard
+    // focus, and a second press on it does not cancel.
+    let is_busy = Memo::new(move |_| opening.get().is_some_and(|o| o.is_busy()));
+    let label = {
+        let name = name.clone();
+        move || match opening.get() {
+            Some(DriveOpening::Downloading(0)) => format!("Downloading {name}"),
+            Some(DriveOpening::Downloading(percent)) => format!("Downloading {name}: {percent}%"),
+            Some(DriveOpening::Opening) => format!("Opening {name}"),
+            _ if is_open.get() => format!("Show {name}"),
+            _ => format!("Open {name}"),
+        }
+    };
+    let text = move || match opening.get() {
+        // Nothing is known before the end of the first part, which can be the
+        // whole recording.
+        Some(DriveOpening::Downloading(0)) => {
+            view! { <span class="find-spinner" aria-hidden="true"></span> }.into_any()
+        }
+        Some(DriveOpening::Downloading(percent)) => format!("{percent}%").into_any(),
+        Some(DriveOpening::Opening) => "Opening\u{2026}".into_any(),
+        _ if is_open.get() => "Show".into_any(),
+        _ => "Open".into_any(),
     };
     view! {
         <li class="drive-recording" data-testid="drive-recording">
@@ -241,7 +259,30 @@ fn row(state: AppState, recording: Recording) -> impl IntoView {
             {move || failure().map(|text| view! {
                 <span class="drive-recording-error">{text}</span>
             })}
-            <div class="drive-recording-buttons">{buttons}</div>
+            <div class="drive-recording-buttons">
+                {cancel}
+                <button
+                    node_ref=open_button
+                    class="xc-btn xc-btn-small find-rec-load"
+                    class:busy=move || is_busy.get()
+                    class:secondary=move || is_open.get()
+                    aria-disabled=move || is_busy.get().then_some("true")
+                    aria-label=label
+                    on:click=move |_| drive_library::open(state, recording.clone())
+                >{text}</button>
+            </div>
         </li>
+    }
+}
+
+fn has_focus(button: NodeRef<html::Button>) -> bool {
+    let active = document().active_element();
+    let button = button.get_untracked();
+    button.is_some_and(|b| b.is_same_node(active.as_deref()))
+}
+
+fn focus(button: NodeRef<html::Button>) {
+    if let Some(button) = button.get_untracked() {
+        let _ = button.focus();
     }
 }

@@ -39,9 +39,9 @@ type UploadSession = {
  * answer, loses the request, or answers with a status. */
 export type PutFault = "lose answer" | "lose request" | { status: number; body?: string };
 
-/** What the mock does with a request for a part of a recording: loses it, sends half
- * of the part, or answers with a status. */
-export type ReadFault = "lose" | "half" | { status: number; body?: string };
+/** What the mock does with a request for a part of a recording: loses it, never
+ * answers it, sends half of the part, or answers with a status. */
+export type ReadFault = "lose" | "silent" | "half" | { status: number; body?: string };
 
 type Upload = { at: number; method: string; name: string; appProperties: Record<string, string>; content: string };
 
@@ -84,6 +84,9 @@ export class MockDrive {
   /** So many times the page asked for an access token, and how long that takes. */
   tokensAsked = 0;
   tokenDelay = 0;
+  /** So many of these requests, and of those for a list of files, are never answered. */
+  silentTokens = 0;
+  silentLists = 0;
   /** Drive says whose account it is once this settles. */
   accountKnown: Promise<void> | null = null;
   /** The most files in one page of a list. */
@@ -97,6 +100,11 @@ export class MockDrive {
   readFaults: ReadFault[] = [];
   /** Milliseconds that each of them takes. */
   readDelay = 0;
+  /** They are answered once this settles. */
+  readsHeld: Promise<void> | null = null;
+  /** The answer to the last part of an upload has only the fields that the app asked for
+   * before it had the list of recordings. */
+  oldUploadAnswers = false;
   private n = 0;
 
   /** The recordings in Drive. */
@@ -175,6 +183,8 @@ async function sendPart(route: Route, drive: MockDrive, file: DriveFile) {
   drive.reads.push({ id: file.id, range, token: headers["authorization"].replace("Bearer ", "") });
   const fault = drive.readFaults.shift();
   if (drive.readDelay) await new Promise((r) => setTimeout(r, drive.readDelay));
+  await drive.readsHeld;
+  if (fault === "silent") return;
   if (fault === "lose") return route.abort("connectionreset");
   if (typeof fault === "object") {
     return route.fulfill({ status: fault.status, headers: CORS, body: fault.body ?? "" });
@@ -230,7 +240,10 @@ async function putPart(route: Route, drive: MockDrive, id: string) {
     }
   }
   if (fault === "lose answer") return route.abort("connectionreset");
-  if (session.file) return json(route, 200, drive.meta(session.file));
+  if (session.file) {
+    const { id, size, webViewLink, trashed, ...rest } = drive.meta(session.file);
+    return json(route, 200, { id, size, webViewLink, trashed, ...(drive.oldUploadAnswers ? {} : rest) });
+  }
   const held: Record<string, string> = session.data.length ? { range: `bytes=0-${session.data.length - 1}` } : {};
   return route.fulfill({ status: 308, headers: { ...CORS, ...held }, body: "" });
 }
@@ -243,15 +256,16 @@ export async function mockServer(page: Page, drive: MockDrive) {
     const url = new URL(route.request().url());
     const path = url.pathname;
     if (path.endsWith("/google/status")) {
-      if (!drive.configured) return route.fulfill({ status: 404, body: "" });
       if (drive.statusFaults > 0) {
         drive.statusFaults--;
         return route.fulfill({ status: 503, body: "" });
       }
+      if (!drive.configured) return route.fulfill({ status: 404, body: "" });
       return json(route, 200, { configured: true, signed_in: drive.signedIn });
     }
     if (path.endsWith("/google/token")) {
       drive.tokensAsked++;
+      if (drive.silentTokens-- > 0) return;
       if (drive.tokenDelay) await new Promise((r) => setTimeout(r, drive.tokenDelay));
       if (!drive.signedIn) return route.fulfill({ status: 401, body: "" });
       return json(route, 200, { access_token: drive.token, expires_in: 3600 });
@@ -335,6 +349,7 @@ export async function mockServer(page: Page, drive: MockDrive) {
     if (!id && method === "GET") {
       const q = url.searchParams.get("q") ?? "";
       drive.lists.push(q);
+      if (drive.silentLists-- > 0) return;
       const props = queryProps(q);
       if (props.osKey && drive.onKeyQuery) drive.onKeyQuery(props.osKind, props.osKey);
       const wantFolder = q.includes("mimeType='application/vnd.google-apps.folder'");

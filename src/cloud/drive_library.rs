@@ -44,15 +44,17 @@ thread_local! {
     static UPLOADED: RefCell<Vec<Recording>> = const { RefCell::new(Vec::new()) };
     /// Settles when the last recording in the queue of [`turn`] is open.
     static LAST_TURN: RefCell<Option<oneshot::Receiver<()>>> = const { RefCell::new(None) };
+    /// The rows in the file list ([`AppState::loading_start`]) of what the user has
+    /// opened since the dialog was opened.
+    static FROM_DIALOG: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
 }
 
 impl From<DriveFile> for Recording {
     fn from(file: DriveFile) -> Self {
-        let recorded = rules::recorded_at(&file.name, &file.created_time);
+        let date = rules::Date::of(&file.name, &file.created_time);
         Recording {
-            // Without a zone, the browser takes it as local time.
-            recorded_ms: js_sys::Date::parse(&recorded),
-            recorded,
+            date_ms: js_sys::Date::parse(&date.iso()),
+            date,
             size: file.size(),
             sound: Sound::from_properties(&file.app_properties),
             id: file.id,
@@ -70,7 +72,6 @@ pub fn load(state: AppState) {
         return;
     }
     state.drive.listing().set(DriveListing::Loading);
-    forget_failures(state);
     UPLOADED.with(|u| u.borrow_mut().clear());
     let gen = sync::generation();
     spawn_local(async move {
@@ -136,19 +137,22 @@ pub fn open_file(state: AppState, id: &str) -> Option<u64> {
         .with(|files| files.iter().map(|f| f.id).find(|id| entries.contains(id)))
 }
 
+/// The user closed the dialog and goes on with something else. What is still
+/// being opened does not take the place of that when it is ready.
+pub fn dialog_closed(state: AppState) {
+    for load_id in FROM_DIALOG.with(|f| f.take()) {
+        state.loading_in_background(load_id);
+    }
+    // The dialog has shown them.
+    forget_failures(state);
+}
+
 /// Select entry `file_id` of the file list.
 fn select(state: AppState, file_id: u64) {
     if let Some(idx) = state.file_idx_for_id(file_id) {
         crate::timeline::close(&state);
         state.library.current_index().set(Some(idx));
     }
-}
-
-fn is_busy(opening: Option<&DriveOpening>) -> bool {
-    matches!(
-        opening,
-        Some(DriveOpening::Downloading(_) | DriveOpening::Opening)
-    )
 }
 
 fn set_opening(state: AppState, id: &str, opening: Option<DriveOpening>) {
@@ -164,7 +168,7 @@ fn forget_failures(state: AppState) {
     state
         .drive
         .openings()
-        .update(|openings| openings.retain(|_, o| is_busy(Some(o))));
+        .update(|openings| openings.retain(|_, o| o.is_busy()));
 }
 
 /// Select `recording` if it is in the file list already, otherwise download and
@@ -176,7 +180,7 @@ pub fn open(state: AppState, recording: Recording) {
         return;
     }
     let openings = state.drive.openings();
-    if openings.with_untracked(|o| is_busy(o.get(&recording.id))) {
+    if openings.with_untracked(|o| o.get(&recording.id).is_some_and(DriveOpening::is_busy)) {
         return;
     }
     let Ok(abort) = AbortController::new() else {
@@ -184,6 +188,7 @@ pub fn open(state: AppState, recording: Recording) {
     };
     let signal = abort.signal();
     let load_id = state.loading_start(&recording.name);
+    FROM_DIALOG.with(|f| f.borrow_mut().push(load_id));
     show_progress(state, &recording.id, load_id, 0);
     let download = Download {
         state,
@@ -289,10 +294,18 @@ async fn run(state: AppState, gen: u64, recording: Recording, signal: AbortSigna
             );
             state.loading_done(load_id);
             set_opening(state, &recording.id, None);
-            select(state, file_id);
-            let openings = state.drive.openings();
-            if !openings.with_untracked(|o| o.values().any(|o| is_busy(Some(o)))) {
-                state.dialogs.drive_recordings_open().set(false);
+            let from_dialog = FROM_DIALOG.with(|f| f.borrow().clone());
+            if from_dialog.contains(&load_id) {
+                select(state, file_id);
+                let is_last = state
+                    .library
+                    .loading()
+                    .with_untracked(|v| !v.iter().any(|e| from_dialog.contains(&e.id)));
+                if is_last {
+                    state.dialogs.drive_recordings_open().set(false);
+                }
+            } else if state.current_file_id() != Some(file_id) {
+                state.show_info_toast(format!("Opened {}", recording.name));
             }
         }
         // The user closed it while it was opening.

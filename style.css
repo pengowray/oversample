@@ -10992,16 +10992,17 @@ button.find-fav-toggle:hover {
     color: #e6ecff;
 }
 
-.find-rec-load:not(.secondary):hover:not(:disabled) {
+.find-rec-load:not(.secondary):hover:not(:disabled):not(.busy) {
     background: #354a85;
     border-color: #4a5fa0;
     color: #fff;
 }
 
-/* The loading row's button: disabled like the others, but at full strength with a
-   lighter edge, so it reads as busy rather than unavailable. */
-.find-rec-load.busy:disabled {
+/* The loading row's button: does nothing, like the others, but at full strength with
+   a lighter edge, so it reads as busy rather than unavailable. */
+.find-rec-load.busy {
     opacity: 1;
+    cursor: default;
     color: #e6ecff;
     border-color: #7088d0;
 }

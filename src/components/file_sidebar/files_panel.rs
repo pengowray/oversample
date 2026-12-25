@@ -726,10 +726,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     <Icon kind=Icon::Search/>
                                     <span>"Recordings library"</span>
                                 </button>
-                                {(state.drive.signed_in().get()
-                                    || state.drive.save_recordings().get()
-                                    || state.drive.session_ended().get())
-                                .then(|| view! {
+                                {crate::components::drive_recordings::is_offered(state).then(|| view! {
                                     <button
                                         class="upload-btn add-files-btn"
                                         on:click=move |_| state.dialogs.drive_recordings_open().set(true)
