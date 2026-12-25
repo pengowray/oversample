@@ -458,6 +458,13 @@ impl DigitalScanner {
         }
     }
 
+    /// The scan looks at one block of this many samples after another. A scan
+    /// of a part of a recording that starts on a multiple of it finds what a
+    /// scan of the whole one finds there.
+    pub fn block_samples(&self) -> u64 {
+        self.block_len as u64
+    }
+
     /// Keep a text trace of every candidate and its measures, for tuning.
     #[doc(hidden)]
     pub fn set_trace(&mut self, on: bool) {
@@ -850,6 +857,13 @@ impl DigitalScanner {
             }
         }
     }
+}
+
+/// The events of scans of parts of a recording at `sample_rate`, in time
+/// order, with a signal that goes on from one part into the next as one.
+pub fn join_parts(mut events: Vec<DigitalEvent>, sample_rate: u32) -> Vec<DigitalEvent> {
+    events.sort_erased_by(|a, b| a.start_s.total_cmp(&b.start_s));
+    join_overlapping(events, DigitalScanner::new(sample_rate).bin_hz)
 }
 
 /// Joins events of one kind that overlap in time and share most of a band

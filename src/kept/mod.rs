@@ -4,6 +4,7 @@
 //! - [`record`]: the record saved in the `.batm` file (`generated`).
 //! - [`makers`]: what each program records, and its text.
 //! - [`current`]: Keep for each program, from the results it has now.
+//! - [`beside`]: what the sets next to a new one already have.
 //! - [`regenerate`]: the program run again with a record's settings.
 //! - [`measured`]: all of this for the results of a `Measure`. A new kind of
 //!   result starts there.
@@ -13,6 +14,7 @@
 //! record in. The record is part of the annotation set, so undo and redo
 //! take it back and forth with the annotations.
 
+pub mod beside;
 pub mod current;
 pub mod makers;
 pub mod measured;
@@ -23,12 +25,14 @@ mod tests;
 
 pub use record::{ChannelsRead, GeneratedEntry, KeptRecord, KeptRecords};
 
-use crate::annotations::{Annotation, AnnotationId, AnnotationSet};
+use crate::annotations::{Annotation, AnnotationId, AnnotationKind, AnnotationSet};
 use crate::call_annotations::{remove_annotations_where, AnnotateWhat};
 use crate::classifier::Method;
+use crate::part_of::{self, PartOf};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
+use oversample_core::annotation_tags::AUTO;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -139,15 +143,38 @@ pub(crate) fn new_set(state: AppState, file_id: u64) -> Option<AnnotationSet> {
     })
 }
 
+/// True for a program that keeps the results of any one sound once: a
+/// classifier, and Birds and bats. A Keep of theirs replaces every set of the
+/// same program whose part shares some sound with the new one
+/// ([`same_sound`]). A measured set is a result of its own part, so two that
+/// overlap stay.
+pub fn one_set_per_sound(id: &str) -> bool {
+    use makers::Maker::*;
+    matches!(makers::maker_of(id), Classifier(_) | BirdsAndBats)
+}
+
+/// True when the sets `a` and `b` (`auto` values) are of one program and
+/// share some of the recording.
+pub fn same_sound(a: &str, b: &str) -> bool {
+    let ((program_a, a), (program_b, b)) = (part_of::split_id(a), part_of::split_id(b));
+    program_a == program_b && part_of::overlap(a, b)
+}
+
+/// The annotations that a Keep of the sets `ids` replaces, for a program with
+/// [`one_set_per_sound`].
+pub fn replaced_by(ids: &[String]) -> impl Fn(&Annotation) -> bool + '_ {
+    move |a| record::auto_value(a).is_some_and(|v| ids.iter().any(|id| same_sound(id, &v)))
+}
+
 /// Keep `annotations` in file `file_id`, which must be the current file, in
-/// place of the annotations `replaces` picks, with `record` (`None`: no
-/// record, as for a program that has none). Undo takes it all back.
+/// place of the annotations `replaces` picks, with a record for each of their
+/// sets (none for a program that has none). Undo takes it all back.
 pub fn keep(
     state: AppState,
     file_id: u64,
     annotations: Vec<Annotation>,
     replaces: impl Fn(&Annotation) -> bool,
-    record: Option<KeptRecord>,
+    records: impl IntoIterator<Item = KeptRecord>,
 ) -> Option<Kept> {
     if annotations.is_empty() || state.current_file_id() != Some(file_id) {
         return None;
@@ -161,7 +188,7 @@ pub fn keep(
         let set = store.entry_or_insert_with(file_id, || new_set);
         removed = remove_annotations_where(&mut set.annotations, &replaces);
         set.annotations.extend(annotations);
-        if let Some(r) = record {
+        for r in records {
             set.generated.put(r);
         }
         set.generated.prune(&set.annotations);
@@ -219,54 +246,120 @@ pub fn remove_set(state: AppState, id: &str) {
     ));
 }
 
-/// The number of annotations in the current file that `picks` picks, and
-/// the date of their record when they have one. Reactive.
-pub fn existing(state: AppState, picks: impl Fn(&Annotation) -> bool) -> (usize, Option<String>) {
+/// Annotations that a Keep would replace.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Existing {
+    pub count: usize,
+    /// The `auto` values of their sets.
+    pub ids: Vec<String>,
+    /// When they were kept, for those with a record: each time once.
+    pub made_at: Vec<String>,
+    /// Some have no record.
+    pub no_record: bool,
+    /// How many new sets there are, when some of these are of sound that no
+    /// new set is of. Otherwise 0.
+    pub wider_than: usize,
+}
+
+/// The annotations in the current file that `picks` picks. Reactive.
+pub fn existing(state: AppState, picks: impl Fn(&Annotation) -> bool) -> Existing {
+    let mut out = Existing::default();
     let Some(file) = state.current_file_id_tracked() else {
-        return (0, None);
+        return out;
     };
     state.annotations.store().with(|s| {
         let Some(set) = s.get(file) else {
-            return (0, None);
+            return;
         };
-        let picked: Vec<&Annotation> = set.annotations.iter().filter(|a| picks(a)).collect();
-        let made = picked.iter().find_map(|a| {
-            let id = record::auto_value(a)?;
-            set.generated
-                .record_for(&id, &set.annotations)
-                .and_then(|e| e.made_at())
-                .map(str::to_string)
-        });
-        (picked.len(), made)
-    })
+        for a in set.annotations.iter().filter(|a| picks(a)) {
+            out.count += 1;
+            match record::auto_value(a) {
+                Some(id) if !out.ids.contains(&id) => out.ids.push(id),
+                _ => {}
+            }
+        }
+        for id in &out.ids {
+            let made = set
+                .generated
+                .record_for(id, &set.annotations)
+                .and_then(|e| e.made_at());
+            match made {
+                Some(t) if !out.made_at.iter().any(|m| m == t) => out.made_at.push(t.to_string()),
+                Some(_) => {}
+                None => out.no_record = true,
+            }
+        }
+    });
+    out
+}
+
+/// The annotations in the current file that a Keep of the sets `ids`
+/// replaces ([`replaced_by`]). `read`: the times (seconds, in order and apart)
+/// that a set of the whole recording has results for, when that is not all of
+/// it. Reactive.
+pub fn existing_sets(state: AppState, ids: &[String], read: Option<&[(f64, f64)]>) -> Existing {
+    let parts: Vec<PartOf> = ids.iter().map(|id| part_of::split_id(id).1).collect();
+    let mut out = existing(state, replaced_by(ids));
+    let beyond = |a: &Annotation| {
+        let old = record::auto_value(a).and_then(|v| part_of::split_id(&v).1);
+        !parts.iter().any(|new| match (new, old) {
+            (None, _) => read.is_none_or(|read| covered(a, read)),
+            (Some(new), Some(old)) => new.0 <= old.0 && old.1 <= new.1,
+            (Some(_), None) => false,
+        })
+    };
+    let picks = replaced_by(ids);
+    if existing(state, |a| picks(a) && beyond(a)).count > 0 {
+        out.wider_than = ids.len();
+    }
+    out
+}
+
+/// All of the time of `a` is in `times`, which are in order and apart.
+fn covered(a: &Annotation, times: &[(f64, f64)]) -> bool {
+    let AnnotationKind::Region(r) = &a.kind else {
+        return true;
+    };
+    let first = times.partition_point(|t| t.1 <= r.time_start);
+    let shared: f64 = (times[first..].iter())
+        .take_while(|t| t.0 < r.time_end)
+        .map(|t| t.1.min(r.time_end) - t.0.max(r.time_start))
+        .sum();
+    shared >= r.time_end - r.time_start - 0.01
 }
 
 /// The note before a Keep that replaces annotations: "Replaces the 8
 /// annotations kept on 9 Dec 2026 at 14:32, including any you edited. Undo
-/// with Ctrl+Z." ([`undo_hint`]). `tag` names them when they have no record.
-/// `None` when there are none.
-pub fn replaces_note(
-    state: AppState,
-    existing: usize,
-    made_at: Option<&str>,
-    tag: &str,
-) -> Option<String> {
-    if existing == 0 {
-        return None;
-    }
-    let what = if existing == 1 {
-        "the annotation".to_string()
-    } else {
-        format!("the {existing} annotations")
+/// with Ctrl+Z." ([`undo_hint`]). Those without a record are named by their
+/// tags. `None` when there are none.
+pub fn replaces_note(state: AppState, existing: &Existing) -> Option<String> {
+    replaces_text(existing).map(|text| format!("{text} {}", undo_hint(state)))
+}
+
+fn replaces_text(existing: &Existing) -> Option<String> {
+    let what = match existing.count {
+        0 => return None,
+        1 => "the annotation".to_string(),
+        n => format!("the {n} annotations"),
     };
-    let which = match made_at {
-        Some(t) => format!("kept on {}", local_date_time(t, " at ")),
-        None => format!("tagged {tag}"),
+    let which = match existing.made_at.as_slice() {
+        [] => {
+            let tags: Vec<String> = existing
+                .ids
+                .iter()
+                .map(|id| format!("#{AUTO}={id}"))
+                .collect();
+            format!("tagged {}", tags.join(" or "))
+        }
+        [t] if !existing.no_record => format!("kept on {}", local_date_time(t, " at ")),
+        _ => "kept earlier".to_string(),
     };
-    Some(format!(
-        "Replaces {what} {which}, including any you edited. {}",
-        undo_hint(state)
-    ))
+    let including = match existing.wider_than {
+        0 => "any you edited",
+        1 => "those outside the analysed part and any you edited",
+        _ => "those outside the analysed parts and any you edited",
+    };
+    Some(format!("Replaces {what} {which}, including {including}."))
 }
 
 /// A record's date and time in the browser's time zone, 24-hour, with

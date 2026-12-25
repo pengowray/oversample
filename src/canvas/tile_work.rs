@@ -142,6 +142,9 @@ thread_local! {
     static LAST_PAN_MS: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     static PAN_DIR: Cell<i8> = const { Cell::new(0) };
     static PLAYING: Cell<bool> = const { Cell::new(false) };
+    /// How late the frames that [`after_frame`] waited for began, added up
+    /// since a scan last left one free.
+    static LATE_MS: Cell<f64> = const { Cell::new(0.0) };
     /// When the last slice of [`next_other_slice`] began.
     static LAST_OTHER_MS: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     /// Read only while the view scrolls. [`note_view`] clears it when a new
@@ -558,10 +561,7 @@ pub(crate) async fn next_other_slice() -> f64 {
         after_frame().await;
         frames += 1;
     }
-    if web_sys::window()
-        .and_then(|w| w.document())
-        .is_some_and(|d| d.hidden())
-    {
+    if page_hidden() {
         return OTHER_HIDDEN_MS;
     }
     let now = now_ms();
@@ -569,6 +569,57 @@ pub(crate) async fn next_other_slice() -> f64 {
     let since_frame = now - FRAME_START_MS.with(|f| f.get());
     let frame = since_last / f64::from(frames);
     other_slice_ms(since_frame, frame, BUSY.with(|b| b.get()))
+}
+
+/// Milliseconds of work on a whole recording between two yields while the
+/// view is still, and the most after each drawn frame while it moves.
+const SCAN_MS: f64 = 12.0;
+/// The least after a drawn frame, however long the frame took. Less would
+/// make minutes of what takes seconds on a slow device.
+const SCAN_LEAST_MS: f64 = 4.0;
+/// When frames have begun this much too late, added up, a scan leaves the
+/// next one free. One step of a scan can take longer than a frame leaves:
+/// decoding a chunk of an MP3 file takes 15 ms on a fast computer.
+const SCAN_LATE_MS: f64 = 20.0;
+
+/// Waits until a scan of a whole recording can go on, and returns how long
+/// its next slice may last (ms). While the view moves it takes the time that
+/// each frame leaves, else nearly all the time. With `wait_ms`, for a scan
+/// whose result is not on screen, other work gets at least that much between
+/// two slices while the view is still.
+#[cfg_attr(test, allow(dead_code))]
+pub(crate) async fn next_scan_slice(wait_ms: Option<i32>) -> f64 {
+    if !moving() || page_hidden() {
+        if let Some(ms) = wait_ms {
+            crate::web_util::sleep_ms(ms).await;
+            return SCAN_LEAST_MS;
+        }
+        yield_task().await;
+        return SCAN_MS;
+    }
+    after_frame().await;
+    if LATE_MS.with(|l| l.get()) >= SCAN_LATE_MS {
+        after_frame().await;
+        LATE_MS.with(|l| l.set(0.0));
+    }
+    let since_frame = now_ms() - FRAME_START_MS.with(|f| f.get());
+    scan_slice_ms(since_frame, BUSY.with(|b| b.get()))
+}
+
+/// How long a slice of a scan may last that begins `since_frame` ms after the
+/// frame began, while the view moves.
+fn scan_slice_ms(since_frame: f64, beside_tiles: bool) -> f64 {
+    if beside_tiles {
+        SCAN_LEAST_MS
+    } else {
+        (FRAME_WORK_END_MS - since_frame).clamp(SCAN_LEAST_MS, SCAN_MS)
+    }
+}
+
+fn page_hidden() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .is_some_and(|d| d.hidden())
 }
 
 /// How long a slice of other work may last that begins `since_frame` ms after
@@ -598,7 +649,11 @@ async fn after_frame() {
         // The frame callback runs before the browser draws; a zero timer set
         // from it runs after.
         let on_frame = Closure::once_into_js(move |frame_start: f64| {
-            FRAME_START_MS.with(|f| f.set(frame_start));
+            let before = FRAME_START_MS.with(|f| f.replace(frame_start));
+            if before < frame_start {
+                let late = (now_ms() - frame_start).max(0.0);
+                LATE_MS.with(|l| l.set(l.get() + late));
+            }
             let _ = w.set_timeout_with_callback_and_timeout_and_arguments_0(&r, 0);
         });
         let _ = window.request_animation_frame(on_frame.unchecked_ref());
@@ -778,6 +833,14 @@ mod tests {
         assert_eq!(other_slice_ms(3.0, 16.7, true), OTHER_LEAST_MS);
         // Work that has just begun.
         assert_eq!(other_slice_ms(3.0, 5000.0, true), OTHER_LEAST_MS);
+    }
+
+    #[test]
+    fn a_scan_takes_the_time_a_frame_leaves() {
+        assert_eq!(scan_slice_ms(0.5, false), SCAN_MS);
+        assert_eq!(scan_slice_ms(5.0, false), FRAME_WORK_END_MS - 5.0);
+        assert_eq!(scan_slice_ms(40.0, false), SCAN_LEAST_MS);
+        assert_eq!(scan_slice_ms(0.5, true), SCAN_LEAST_MS);
     }
 
     #[test]

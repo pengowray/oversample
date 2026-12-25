@@ -3,13 +3,16 @@
 //! the lines come from the sound itself: its clicks, pitch, partials and
 //! loudness. The scripts `js/line-*.js` measure and draw them.
 //!
-//! Two loops: one sends the sound and the readings around the moment shown
-//! to the script, and one draws that moment in each of the browser's frames.
+//! Three loops: one looks for the notes and beats around the moment shown
+//! (`super::drawing_music`), one sends them, the sound and the readings to the
+//! script, and one draws that moment in each of the browser's frames.
 //! A video export draws its own moments with [`ForVideo`].
 
+use super::drawing_music::{Music, Sent as MusicSent, Wants};
 use super::drawing_parts::PartsMenu;
 use super::{now_ms, Frame, PipFrame};
-use crate::classifier::moments::{self, Status, Stopped};
+use crate::classifier::moments::{self, Status};
+use crate::components::line_model::VideoModel;
 use crate::format_time::format_time_display;
 use crate::line_feed::{every_nth, is_partial, late, Feed, PIECE_S, TICK_MS};
 use crate::live_embedding::ULTRASONIC_RATE;
@@ -48,7 +51,7 @@ const NAMES: [&str; REGIONS] = [
     "faint outdoor noise",
 ];
 const INSECTS: usize = 0;
-const MUSIC: usize = 1;
+pub(super) const MUSIC: usize = 1;
 const RUMBLE: usize = 3;
 const CLICKS: usize = 4;
 const MOTORS: usize = 5;
@@ -149,14 +152,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             let mut focus = m.focus;
             focus.at_s = m.at_s;
             let window = moments::wanted(&focus)?;
-            let want = Some((focus.key, moments::moment_at(focus.at_s)));
-            let (seen, since) = still.get();
-            if seen != want {
-                still.set((want, now_ms()));
-            }
-            let moving = seen != want || now_ms() - since < STILL_MS;
-            let waits = matches!(focus.why, Why::Pointer | Why::Rest) && moving;
-            (!waits).then_some((focus, window))
+            (!is_moving(&focus, &still)).then_some((focus, window))
         }
     });
     // The frames.
@@ -200,21 +196,63 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         }
     });
 
-    // Sound and readings to the script.
-    let sent = Rc::new(RefCell::new(Feed::default()));
+    // Notes and beats.
+    let still = Rc::new(Cell::new((None::<(SoundKey, u32)>, 0.0)));
+    let music: Rc<RefCell<Option<Rc<Music>>>> = Rc::default();
+    every(TICK_MS, {
+        let (shown, music, gone) = (shown.clone(), music.clone(), gone.clone());
+        move || {
+            let (shown, music, still) = (shown.clone(), music.clone(), still.clone());
+            let gone = gone.clone();
+            async move {
+                let Some(Moment {
+                    mut focus, at_s, ..
+                }) = shown.borrow().clone()
+                else {
+                    return;
+                };
+                focus.at_s = at_s;
+                if is_partial(state, &focus) || is_moving(&focus, &still) {
+                    return;
+                }
+                let Some(style) = state.viewmode.pip_drawing_style().try_get_untracked() else {
+                    return;
+                };
+                let wants = Wants::of(style, state.viewmode.pip_drawing_off().get_untracked(), &focus);
+                if (music.borrow().as_ref()).is_some_and(|m| m.is_for(&focus, wants)) {
+                    return;
+                }
+                let sound = focus.sound();
+                let wanted = || {
+                    let near = |m: &Moment| {
+                        m.focus.sound() == sound && (m.at_s - focus.at_s).abs() < 3.0
+                    };
+                    !gone.get() && shown.borrow().as_ref().is_some_and(near)
+                };
+                if let Some(new) = Music::around(state, &focus, wants, false, &wanted).await {
+                    music.replace(Some(Rc::new(new)));
+                }
+            }
+        }
+    });
+
+    // Sound, readings, notes and beats to the script.
+    let sent = Rc::new(RefCell::new((Feed::default(), MusicSent::default())));
     every(TICK_MS, {
         let shown = shown.clone();
         move || {
             let (sent, moment) = (sent.clone(), shown.borrow().clone());
+            let music = music.clone();
             async move {
                 let (Some(m), Some(el)) = (moment, host.try_get_untracked().flatten()) else {
                     return;
                 };
                 let el = JsValue::from(el);
-                let mut s = sent.take();
-                s.send_sound(state, &m.focus, m.at_s, &el).await;
-                s.send_readings(&m.focus, m.at_s, &el);
-                sent.replace(s);
+                let (mut feed, mut heard) = sent.take();
+                feed.send_sound(state, &m.focus, m.at_s, &el).await;
+                feed.send_readings(&m.focus, m.at_s, &el);
+                heard.send(&feed, &m.focus, music.borrow().as_ref(), &el);
+                sent.replace((feed, heard));
                 let new = Said::now(state, &m);
                 if said.try_get_untracked().is_some_and(|old| old != new) {
                     said.set(new);
@@ -223,11 +261,13 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         }
     });
 
-    let instead = move || crate::components::line_model::missing(
-        state,
-        status,
-        "Needs an AI model. It uses sound up to 15\u{a0}kHz; most bat calls are higher.",
-    );
+    let instead = move || {
+        crate::components::line_model::missing(
+            state,
+            status,
+            "Needs an AI model. It uses sound up to 15\u{a0}kHz; most bat calls are higher.",
+        )
+    };
     let facts = move || match (status.get(), said.get()) {
         (Status::NeedsDownload | Status::Failed(_), _) => String::new(),
         (_, Said::Heard(w, rate)) => sounds_like(&w, rate),
@@ -292,6 +332,18 @@ pub(super) const STYLE_NAME: &str = "Line drawing style";
 pub(super) fn choose_style(state: AppState, s: LineStyle) {
     state.viewmode.pip_drawing_style().set(s);
     settings::set_raw(keys::PIP_DRAWING_STYLE, s.key());
+}
+
+/// The pointer or view has moved to another moment in the last [`STILL_MS`].
+/// `still` has the last moment seen, and since when.
+fn is_moving(focus: &Focus, still: &Cell<(Option<(SoundKey, u32)>, f64)>) -> bool {
+    let want = Some((focus.key, moments::moment_at(focus.at_s)));
+    let (seen, since) = still.get();
+    if seen != want {
+        still.set((want, now_ms()));
+    }
+    let moving = seen != want || now_ms() - since < STILL_MS;
+    matches!(focus.why, Why::Pointer | Why::Rest) && moving
 }
 
 /// The reading at `at_s` seconds.
@@ -390,7 +442,7 @@ fn live_behind(block_s: f64, rate: u32) -> f64 {
 /// `before`.
 fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<Moment> {
     let focus = Focus::now(state)?;
-    let before = before.filter(|b| b.focus.key == focus.key);
+    let before = before.filter(|b| b.focus.sound() == focus.sound());
     let rate = f64::from(focus.key.rate);
     // At most 1 s: more is a page that was in the background.
     let block_s = before.map_or(0.0, |b| {
@@ -436,33 +488,14 @@ pub(super) struct ForVideo {
     style: LineStyle,
     off: LinePartsOff,
     sent: Feed,
+    music: MusicSent,
     at_s: f64,
     /// The text under the picture.
     facts: Option<String>,
-    /// The model has been started again after an error.
-    restarted: bool,
-    /// Why the model stopped, and when in the video, ms.
-    failed: Option<(String, f64)>,
-    _in_use: moments::InUse,
+    model: VideoModel,
 }
 
 impl ForVideo {
-    /// Waits until the model takes requests. An error says why it does not.
-    /// Never downloads anything.
-    pub(super) async fn ready(state: AppState) -> Result<(), String> {
-        let name = "BirdNET+ V3.0";
-        state
-            .export
-            .status()
-            .set(Some(format!("Loading {name}\u{2026}")));
-        match moments::start(state).await {
-            Status::Ready => Ok(()),
-            Status::NeedsDownload => Err(format!("{name} is not downloaded")),
-            Status::Failed(e) => Err(format!("{name} stopped ({e})")),
-            Status::Loading => Err(format!("{name} is not running")),
-        }
-    }
-
     /// `el` is in the page and out of sight.
     pub(super) fn new(state: AppState, el: HtmlElement) -> Self {
         Self {
@@ -470,37 +503,30 @@ impl ForVideo {
             style: state.viewmode.pip_drawing_style().get_untracked(),
             off: state.viewmode.pip_drawing_off().get_untracked(),
             sent: Feed::default(),
+            music: MusicSent::default(),
             at_s: 0.0,
             facts: None,
-            restarted: false,
-            failed: None,
-            _in_use: moments::InUse::new(),
+            model: VideoModel::new(),
         }
     }
 
     /// Gives the script all that the picture at `focus` uses, `now` ms into the
     /// video. With the model stopped, only the readings there are.
     pub(super) async fn step(&mut self, state: AppState, focus: &Focus, now: f64) {
-        while let Some(window) =
-            moments::wanted_for_picture(focus).filter(|_| self.failed.is_none())
-        {
-            match moments::read(state, focus, window).await {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(_) if !self.restarted => {
-                    self.restarted = true;
-                    moments::start(state).await;
-                }
-                Err(Stopped::Failed(e)) => self.failed = Some((format!(" ({e})"), now)),
-                Err(Stopped::Superseded) => self.failed = Some((String::new(), now)),
-            }
-            if state.export.cancel().get_untracked() {
-                return;
-            }
+        let wanted = || moments::wanted_for_picture(focus);
+        self.model.read(state, focus, now, wanted).await;
+        if state.export.cancel().get_untracked() {
+            return;
         }
         let at_s = focus.at_s;
         while (self.sent.send_sound(state, focus, at_s, &self.el)).await {}
         self.sent.send_readings(focus, at_s, &self.el);
+        let wants = Wants::of(self.style, self.off, focus);
+        if !self.music.is_for(&self.sent, focus, wants) {
+            let wanted = || !state.export.cancel().get_untracked();
+            let music = Music::around(state, focus, wants, true, &wanted).await;
+            self.music.send(&self.sent, focus, music.map(Rc::new).as_ref(), &self.el);
+        }
         self.at_s = at_s;
         self.facts =
             reading_of_second(focus.key, at_s, false).map(|r| sounds_like(&r, focus.key.rate));
@@ -508,7 +534,7 @@ impl ForVideo {
 
     /// What to tell the user about the video once it is made.
     pub(super) fn note(&self) -> Option<String> {
-        let (why, at_ms) = self.failed.as_ref()?;
+        let (why, at_ms) = self.model.stopped()?;
         let part = match at_ms / 1000.0 {
             0.0..1.0 => "in the whole video".to_string(),
             at_s => format!("after {} in the video", format_time_display(at_s, 0)),

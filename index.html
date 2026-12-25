@@ -84,6 +84,12 @@
          made by research/silero-vad/export.py, and its licence (MIT). -->
     <link data-trunk rel="copy-file" href="research/silero-vad/silero-vad-6.3-16k.bin"/>
     <link data-trunk rel="copy-file" href="research/silero-vad/silero-vad-6.3.LICENSE"/>
+    <!-- The networks for detected notes and speech sounds (src/sound_models/),
+         0.2 and 2.5 MB, from research/small-models/app_models.py, and the
+         licences of the models they are made from (Apache-2.0 and MIT). -->
+    <link data-trunk rel="copy-file" href="research/small-models/app/notes.onnx"/>
+    <link data-trunk rel="copy-file" href="research/small-models/app/speech.onnx"/>
+    <link data-trunk rel="copy-file" href="research/small-models/app/sound-models.LICENSE"/>
     <link data-trunk rel="copy-file" href="vendor/echarts.min.js"/>
     <!-- umap-js (MIT), which live-explorer.js loads only when UMAP is asked for. -->
     <link data-trunk rel="copy-file" href="vendor/umap-js-1.4.0.min.js"/>
@@ -100,8 +106,13 @@
     <script data-trunk defer src="js/line-regions.js"></script>
     <script data-trunk defer src="js/line-moment.js"></script>
     <script data-trunk defer src="js/line-parts.js"></script>
+    <script data-trunk defer src="js/line-music.js"></script>
     <script data-trunk defer src="js/line-strokes.js"></script>
     <script data-trunk defer src="js/line-styles.js"></script>
+    <!-- Beats (src/beats.rs): aubio, which beat-finder.js loads when it is needed. -->
+    <script data-trunk defer src="js/beat-finder.js"></script>
+    <link data-trunk rel="copy-file" href="vendor/aubiojs-0.2.1.js"/>
+    <link data-trunk rel="copy-file" href="vendor/aubiojs-0.2.1.LICENSE"/>
     <script data-trunk defer src="js/line-drawing.js"></script>
     <script data-trunk defer src="mp4-muxer.js"></script>
     <link data-trunk rel="copy-file" href="js/plotly-gl3d-4.1.2.min.js"/>

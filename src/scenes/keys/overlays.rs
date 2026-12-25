@@ -57,6 +57,7 @@ pub(super) fn fields() -> Vec<Field> {
         detections(),
         switch("show.overlays.low_gain", "overlays.low_gain", OVERLAYS),
         switch("show.overlays.voice", "overlays.voice", OVERLAYS),
+        switch("show.overlays.notes", "overlays.notes", OVERLAYS),
         switch(
             "show.overlays.notch_bands",
             "overlays.notch_bands",

@@ -168,6 +168,14 @@ pub(super) fn LiveView(
         LiveStatus::Ready { .. } if current_file.get().is_some() => None,
         LiveStatus::Ready { .. } => Some("Play a file or listen with the microphone.".to_string()),
     };
+    // A reading is there or on its way, so it has its room.
+    let coming = Memo::new(move |_| {
+        let on_way = matches!(
+            state.classifier.live().get(),
+            LiveStatus::Loading | LiveStatus::Ready { .. }
+        );
+        on_way && (current_file.get().is_some() || state.sound_in())
+    });
     // The heading's right side: the part of the file a paused reading is of,
     // or where the playhead is.
     // While the next paused reading is on its way there is no range: the
@@ -316,22 +324,22 @@ pub(super) fn LiveView(
 
     view! {
         <div class="live-emb cd-section">
-            {section_head(head, where_, where_title)}
-            {move || status().map(|s| view! { <div class="detection-status-note cd-live-note">{s}</div> })}
-            <div class="cd-live-readout" class:playing=sound_on>{rows}</div>
-            // Hidden until the model is loaded: before that it would show
-            // an empty frame. Hidden, not removed, so the element registered
-            // with live_embedding stays the same.
+            {section_head(head, move || {
+                // The time range can be on a line of its own.
+                let text = where_();
+                if text.is_empty() && coming.get() { "\u{a0}".to_string() } else { text }
+            }, where_title)}
+            <div class="cd-live-readout" class:playing=sound_on class:coming=move || coming.get()>
+                {move || status().map(|s| view! { <div class="detection-status-note cd-live-note">{s}</div> })}
+                {rows}
+            </div>
+            // Without height until the model is loaded: before that it would
+            // show an empty frame. Not removed, so the element registered with
+            // live_embedding stays the same, and what is under it doesn't move.
             <div
                 class="live-emb-chart"
+                class:waiting=move || !matches!(state.classifier.live().get(), LiveStatus::Ready { .. })
                 node_ref=chart_ref
-                style:display=move || {
-                    if matches!(state.classifier.live().get(), LiveStatus::Ready { .. }) {
-                        ""
-                    } else {
-                        "none"
-                    }
-                }
             ></div>
             <Fold name="map" title="Map and components".to_string() tag="Experimental" keep=true on_toggle=on_fold>
                 <div class="live-emb-maphost" node_ref=map_ref></div>

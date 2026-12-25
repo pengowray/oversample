@@ -1,14 +1,21 @@
-//! The pieces of all measures, kept until their memory is needed.
+//! The pieces of all measures, kept until their memory is needed, and the
+//! results of scans ([`scans`]).
+
+mod scans;
+
+pub use scans::{finished, going, look, result_changed, Going, Looked};
+pub(super) use scans::{look_untracked, Asked};
 
 use crate::pip::focus::SoundId;
+use leptos::prelude::*;
 use oversample_core::measure::{Measure, Span};
 use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The most memory pieces take together. A whole hour's power spectrum is
-/// 8 MB.
+/// The most memory that pieces take together, and the results that can be
+/// dropped. A whole hour's power spectrum is 8 MB.
 const MAX_BYTES: usize = 96 << 20;
 
 /// Bytes counted for each piece besides what it says itself.
@@ -30,15 +37,24 @@ struct Group<M: Measure> {
 /// The pieces of one measure.
 struct Shelf<M: Measure>(Vec<Group<M>>);
 
-/// A [`Shelf`] of any measure.
+/// The shelf of any measure or scan.
 trait AnyShelf {
     fn as_any(&mut self) -> &mut dyn Any;
-    /// When the piece used longest ago was used.
+    /// When the piece used longest ago was used. `None`: there is nothing to
+    /// drop.
     fn oldest(&self) -> Option<u64>;
     /// Drop that piece. Returns its bytes.
     fn drop_oldest(&mut self) -> usize;
     /// Drop what `file` has. Returns the bytes.
     fn forget_file(&mut self, file: u64) -> usize;
+    /// What is on it stays until its file is closed.
+    fn stays(&self) -> bool {
+        false
+    }
+    /// Notified when a result comes or goes.
+    fn changed(&self) -> Option<ArcRwSignal<u32>> {
+        None
+    }
 }
 
 impl<M: Measure> AnyShelf for Shelf<M> {
@@ -88,19 +104,26 @@ impl<M: Measure> AnyShelf for Shelf<M> {
 #[derive(Default)]
 struct Store {
     shelves: HashMap<TypeId, Box<dyn AnyShelf>>,
+    /// Of what can be dropped.
     bytes: usize,
+    /// Of what stays until its file is closed.
+    staying: usize,
     /// Counts uses, for finding the piece used longest ago.
     clock: u64,
 }
 
 impl Store {
     fn shelf<M: Measure>(&mut self) -> &mut Shelf<M> {
+        self.any_shelf(|| Shelf(Vec::new()))
+    }
+
+    fn any_shelf<T: AnyShelf + 'static>(&mut self, new: fn() -> T) -> &mut T {
         self.shelves
-            .entry(TypeId::of::<M>())
-            .or_insert_with(|| Box::new(Shelf::<M>(Vec::new())))
+            .entry(TypeId::of::<T>())
+            .or_insert_with(|| Box::new(new()))
             .as_any()
             .downcast_mut()
-            .expect("a shelf is kept under the type of its measure")
+            .expect("a shelf is kept under its type")
     }
 
     fn make_room(&mut self) {
@@ -176,22 +199,33 @@ pub(super) fn put<M: Measure>(
     });
 }
 
-/// Drop every piece of file `file`: it was closed, or it has another sound.
+/// Drop every piece and result of file `file`: it was closed, or it has
+/// another sound.
 pub fn forget_file(file: u64) {
-    STORE.with(|store| {
-        let mut store = store.borrow_mut();
-        let freed: usize = store
-            .shelves
-            .values_mut()
-            .map(|s| s.forget_file(file))
-            .sum();
-        store.bytes = store.bytes.saturating_sub(freed);
+    let changed: Vec<_> = STORE.with(|store| {
+        let store = &mut *store.borrow_mut();
+        let mut changed = Vec::new();
+        for shelf in store.shelves.values_mut() {
+            let freed = shelf.forget_file(file);
+            let of = match shelf.stays() {
+                true => &mut store.staying,
+                false => &mut store.bytes,
+            };
+            *of = of.saturating_sub(freed);
+            if freed > 0 {
+                changed.extend(shelf.changed());
+            }
+        }
+        changed
     });
+    for signal in changed {
+        signal.update(|n| *n = n.wrapping_add(1));
+    }
 }
 
-/// Bytes that all pieces take. For the end-to-end tests.
+/// Bytes that all pieces and results take. For the end-to-end tests.
 pub fn size() -> usize {
-    STORE.with(|s| s.borrow().bytes)
+    STORE.with(|s| s.borrow().bytes + s.borrow().staying)
 }
 
 #[cfg(test)]

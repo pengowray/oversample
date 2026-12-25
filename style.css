@@ -554,6 +554,13 @@ details.da-row > summary:focus-visible {
     font-variant-numeric: tabular-nums;
     overflow-wrap: anywhere;
 }
+/* The results make the tab long enough to scroll. The scrollbar has its room
+   from the start, so nothing is arranged again for it: the File tiles, and the
+   texts and lists of Call detection. */
+.sidebar-panel.cd-panel,
+.sidebar-panel.data-analysis {
+    scrollbar-gutter: stable;
+}
 .data-analysis .bit-grid,
 .data-analysis .bit-sign-header {
     padding-left: 0;
@@ -1575,6 +1582,24 @@ details.da-row > summary:focus-visible {
     font-variant-numeric: tabular-nums;
 }
 
+/* Text that changes, over the longest text that can be in its place, which is
+   hidden. So there is room for each of them at any width, and the lists under
+   it stay in their place. */
+.cd-steady {
+    display: grid;
+}
+.cd-steady::before {
+    content: attr(data-longest);
+    visibility: hidden;
+}
+.cd-steady::before,
+.cd-steady > span {
+    grid-area: 1 / 1;
+}
+.detection-busy-row .cd-steady > span {
+    align-self: center;
+}
+
 .detection-stop-btn {
     min-height: 24px;
     padding: 4px 8px;
@@ -2050,7 +2075,7 @@ details.da-row > summary:focus-visible {
 .annotation-delete {
     background: none;
     border: none;
-    color: #666;
+    color: #999;
     font-size: 14px;
     cursor: pointer;
     padding: 0 4px;
@@ -2062,7 +2087,7 @@ details.da-row > summary:focus-visible {
 .annotation-edit {
     background: none;
     border: none;
-    color: #666;
+    color: #999;
     font-size: 12px;
     cursor: pointer;
     padding: 0 2px;
@@ -2078,20 +2103,19 @@ details.da-row > summary:focus-visible {
     font-size: 13px;
     padding: 0 2px;
     line-height: 1;
-    transition: opacity 0.15s;
 }
 .annotation-lock.locked {
     color: #e88;
-    opacity: 1.0;
     filter: saturate(2) brightness(1.2);
 }
 .annotation-lock.unlocked {
-    color: #888;
-    opacity: 0.45;
+    color: #ccc;
+    /* As bright as the two icons beside it. */
+    opacity: 0.7;
     filter: grayscale(1);
 }
 .annotation-lock.unlocked:hover {
-    opacity: 0.7;
+    opacity: 1;
 }
 .annotation-lock.locked:hover {
     filter: saturate(2) brightness(1.4);
@@ -4366,7 +4390,7 @@ a.open-link-btn {
    on the same time scale. Its height comes out of the chart row above, so
    the time axis does not move when it appears. */
 .pitch-strip-row {
-    flex: 0 0 76px;
+    flex: 0 0 88px;
     min-height: 0;
     overflow: hidden;
     flex-direction: row;
@@ -4374,7 +4398,7 @@ a.open-link-btn {
     border-top: 1px solid #333;
 }
 .app.mobile .pitch-strip-row {
-    flex-basis: 56px;
+    flex-basis: 68px;
 }
 /* The scale sits in the column of the spectrogram's frequency numbers. */
 .pitch-strip-scale {
@@ -4404,9 +4428,20 @@ a.open-link-btn {
     display: block;
     cursor: crosshair;
 }
+/* The name of the row of speech sounds, SOUNDS_H (12px) high in
+   pitch_strip.rs. */
+.pitch-strip-sounds {
+    position: absolute;
+    top: 0;
+    right: 5px;
+    font-size: 10px;
+    line-height: 12px;
+    color: #999;
+    pointer-events: none;
+}
 .pitch-strip-caption {
     position: absolute;
-    top: 2px;
+    top: 14px;
     left: 4px;
     font-size: 10px;
     line-height: 12px;
@@ -4428,7 +4463,7 @@ a.open-link-btn {
 }
 /* The hover readout: the score strips' tip, at the top of this strip. */
 .pitch-strip-tip {
-    top: 2px;
+    top: 14px;
     white-space: nowrap;
 }
 
@@ -6247,17 +6282,42 @@ a.open-link-btn {
     padding: 2px 6px;
     font-size: 10.5px;
 }
+/* While the set is being regenerated, its progress is in the place of the
+   "Made" line and the settings, and Cancel in that of the buttons. The set
+   keeps its height, so the list under it does not move. */
+.kept-set-facts,
+.kept-set-buttons {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+.kept-set-made,
+.kept-set-waiting {
+    grid-area: 1 / 1;
+}
+.kept-set-summary {
+    grid-area: 2 / 1;
+}
+.kept-set-progress {
+    grid-area: 1 / 1 / 3;
+    font-variant-numeric: tabular-nums;
+}
+.kept-set-buttons > * {
+    grid-area: 1 / 1;
+    /* The buttons can take two rows. Cancel has the height of one. */
+    align-self: start;
+}
+.kept-set.regenerating .kept-set-made,
+.kept-set.regenerating .kept-set-summary,
+.kept-set.regenerating .kept-set-choice,
+.kept-set.regenerating .kept-set-buttons > :first-child,
+.kept-set.waiting .kept-set-made {
+    visibility: hidden;
+}
 /* Regenerate with this set's settings, then with the tab's, one above the
    other: in the order of the two lines above them. */
 .kept-set-choice {
     flex-direction: column;
     align-items: flex-start;
-}
-.kept-set-progress {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    margin: 4px 0 2px;
 }
 /* One row per setting, on one line: a value too long for the row (a model's
    file name) ends in "…", and its tooltip has all of it. */
@@ -6313,6 +6373,10 @@ a.open-link-btn {
     font-size: 11px;
     font-weight: 600;
     color: #aaa;
+}
+/* The times of a set's part stay on one line. */
+.kept-set-part {
+    display: inline-block;
 }
 .annotation-group-actions {
     justify-content: flex-end;
@@ -13797,6 +13861,10 @@ body.hfr-nudge-on .hfr-switch {
 .live-emb-chart {
     margin: 0 16px;
 }
+.live-emb-chart.waiting {
+    height: 0;
+    overflow: hidden;
+}
 .live-emb > .cd-fold {
     padding: 2px 8px 0;
 }
@@ -14496,6 +14564,50 @@ body.hfr-nudge-on .hfr-switch {
     color: #8cf;
     border-color: #4a6a8a;
 }
+/* While a model runs, its progress, Stop and what it is doing are over the
+   action and the settings in force, which are hidden. The block has the height
+   of the higher one all the time, so nothing under it moves. */
+.cd-run {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+}
+.cd-idle,
+.cd-busy {
+    grid-area: 1 / 1;
+}
+.cd-run:not(.running) > .cd-busy,
+.cd-run.running > .cd-idle {
+    visibility: hidden;
+}
+/* The settings button stays in reach. */
+.cd-run.running .cd-gear {
+    visibility: visible;
+    position: relative;
+    z-index: 1;
+}
+/* The action row, with the gear's place left free. */
+.cd-busy-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 52px 0 16px;
+}
+.cd-busy-bar .detection-progress {
+    flex: 1;
+    height: 4px;
+    margin-top: 0;
+}
+.cd-busy-bar .detection-stop-btn {
+    min-height: 28px;
+    padding: 4px 10px;
+    font-size: 12px;
+}
+.cd-busy-text {
+    padding: 4px 16px;
+    font-size: 12px;
+    line-height: 16px;
+    color: #ccc;
+}
 /* The settings in force: facts with a middle dot between them, each on one
    line, so the line wraps between facts. Pressing it opens the settings. */
 .cd-in-force {
@@ -14513,6 +14625,10 @@ body.hfr-nudge-on .hfr-switch {
     line-height: 16px;
     text-align: left;
     cursor: pointer;
+}
+/* No recording is open. */
+.cd-in-force:empty {
+    display: none;
 }
 .cd-in-force:hover,
 .cd-in-force[aria-expanded="true"] {
@@ -14536,9 +14652,6 @@ body.hfr-nudge-on .hfr-switch {
 .cd-show-results {
     min-height: 24px;
     font-size: 11px;
-}
-.cd-fact {
-    white-space: nowrap;
 }
 /* The dot ends a fact, so a wrapped line starts with a fact, not a dot. */
 .cd-fact:not(:last-child)::after {
@@ -14739,6 +14852,10 @@ body.hfr-nudge-on .hfr-switch {
 .cd-recording .strip-search {
     padding: 4px 16px 2px;
 }
+/* Until the model's names are there. */
+.strip-search.coming {
+    visibility: hidden;
+}
 .cd-live-note {
     padding: 0 16px 2px;
 }
@@ -14791,6 +14908,23 @@ body.hfr-nudge-on .hfr-switch {
 .detection-table.cd-list td.detection-col-kind {
     width: 100%;
 }
+/* The lists of what was found: "12 windows" or "2 min 30 s" beside a name can
+   be wider than a narrow sidebar. There the words wrap, so the confidences and
+   pins stay in the list. */
+.cd-found {
+    container-type: inline-size;
+}
+.cd-found .cd-name-line > span {
+    overflow-wrap: anywhere;
+}
+@container (max-width: 250px) {
+    .cd-found td.detection-col-num:not(:last-child) {
+        white-space: normal;
+    }
+    .cd-found .detection-table.cd-list td.detection-col-kind {
+        width: auto;
+    }
+}
 /* "Windows" is wider than the counts under it. It reaches to the left over the
    empty heading of the names, so the names get that width. */
 .cd-list th.detection-col-flag + th.detection-col-num {
@@ -14816,12 +14950,10 @@ body.hfr-nudge-on .hfr-switch {
    three rows, the most it shows. Otherwise the map under it moves up and
    down with every click, as the number of rows changes and as the rows go
    away while the next reading is on its way. */
-.cd-live-readout {
+/* Also while the model loads and starts, but not while it says why there is no
+   reading (no model yet). */
+.cd-live-readout.coming {
     min-height: 96px;
-}
-/* Not while a line above says why there is no reading (no model yet). */
-.live-emb > .cd-live-note + .cd-live-readout {
-    min-height: 0;
 }
 /* For the same reason each name stays on one line; the whole name is in the
    row's hover text. */

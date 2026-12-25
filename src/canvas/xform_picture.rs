@@ -4,7 +4,7 @@
 use crate::canvas::spectrogram_renderer::{Colormap, ColormapMode};
 use crate::dsp::filters::decimated_rate;
 use crate::state::store_fields::*;
-use crate::state::AppState;
+use crate::state::{AppState, MainView};
 use leptos::prelude::*;
 
 /// The frequency at the top of a file's tiles, in Hz. `file_top` is the top
@@ -17,17 +17,82 @@ pub fn tiles_top(file_top: f64, sample_rate: u32, resample: u32) -> f64 {
     }
 }
 
-/// Whether XForm is on or the sound is resampled, so that a frequency of the
-/// picture can be another one of the recording. Not tracked.
-pub fn changed(state: AppState) -> bool {
-    state.display.transform().get_untracked()
-        || state.display.xform_enabled().get_untracked()
-        || state.display.decimate_effective().get_untracked() > 0
+/// What XForm does to a picture of the sound's frequencies. All code that needs
+/// to know asks here, because it depends on the view as well as on XForm's
+/// switch. What XForm does to a waveform is in `wave_xform`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PictureXform {
+    /// XForm is on for the picture, so that a frequency of the picture can be
+    /// another one of the recording.
+    pub on: bool,
+    /// The picture is of the sound after the playback mode.
+    pub mode: bool,
+    /// The rate the sound is resampled to, 0 for none.
+    pub resample: u32,
+}
+
+/// Whether the spectrogram's tiles are of the recording itself, also while XForm
+/// is on: the Abstract view draws over them. Tracked.
+pub fn tiles_are_plain(state: AppState) -> bool {
+    state.viewmode.main_view().get() == MainView::Abstract
+}
+
+impl PictureXform {
+    /// Of the spectrogram's tiles. In a view without tiles this is as for the spectrogram, so that
+    /// the tiles are there when the user goes back to it, and for an MP4
+    /// export, which has the spectrogram in every view. Tracked.
+    pub fn of_tiles(state: AppState) -> Self {
+        let (on, mode, resample) = (
+            state.display.xform_enabled().get(),
+            state.display.transform().get(),
+            state.display.decimate_effective().get(),
+        );
+        if tiles_are_plain(state) {
+            Self::default()
+        } else {
+            Self { on, mode, resample }
+        }
+    }
+
+    /// Of the main view: nothing in a view that XForm doesn't change
+    /// (`MainView::has_xform`). Tracked.
+    pub fn of_view(state: AppState) -> Self {
+        let tiles = Self::of_tiles(state);
+        if state.viewmode.main_view().get().has_xform() {
+            tiles
+        } else {
+            Self::default()
+        }
+    }
+
+    /// [`PictureXform::of_tiles`], not tracked.
+    pub fn of_tiles_now(state: AppState) -> Self {
+        untrack(|| Self::of_tiles(state))
+    }
+
+    /// [`PictureXform::of_view`], not tracked.
+    pub fn of_view_now(state: AppState) -> Self {
+        untrack(|| Self::of_view(state))
+    }
+}
+
+/// XForm's gain for the picture in dB, and whether the picture is scaled by the
+/// level of the file. Tracked.
+pub fn gain(state: AppState) -> (f32, bool) {
+    let gain = (
+        state.display.gain_boost().get(),
+        state.display.auto_gain().get(),
+    );
+    if tiles_are_plain(state) {
+        (0.0, false)
+    } else {
+        gain
+    }
 }
 
 /// The colours of the spectrogram: `normal`, or with HFR on the colours and
 /// the band (Hz) of `hfr`. Outside the band the picture is grey, except when
-/// XForm has `changed` it. `top` is from [`tiles_top`].
+/// XForm has `changed` it ([`PictureXform::on`]). `top` is from [`tiles_top`].
 pub fn colours(
     normal: Colormap,
     hfr: Option<(Colormap, (f64, f64))>,

@@ -47,6 +47,9 @@
 //!   unrelated to a step fit it at about 1/sqrt(N), near 0.02 for a 10 ms
 //!   window at 192 kHz, so these are rare, but a real switch lasts far longer.
 
+use super::{FloatGridResult, FloatGridVerdict};
+use crate::audio::source::ChannelView;
+use crate::measure::{finish, Block, Next, NoPause, Pace, Reading, Scan};
 use std::ops::Range;
 
 /// Length of a window in seconds.
@@ -415,7 +418,12 @@ impl StepSampler {
     }
 
     /// `detect` on the kept samples, as 32-bit float.
-    pub fn detect(mut self) -> super::FloatGridResult {
+    pub fn detect(self) -> FloatGridResult {
+        finish(self.detect_with(&NoPause)).expect("NoPause never stops")
+    }
+
+    /// [`StepSampler::detect`] with pauses. `None` when `pace` ends it.
+    pub async fn detect_with(mut self, pace: &impl Pace) -> Option<FloatGridResult> {
         if !self.block.is_empty() {
             let block = std::mem::take(&mut self.block);
             self.spread.extend_from_slice(&block);
@@ -423,12 +431,12 @@ impl StepSampler {
         for (_, block) in std::mem::take(&mut self.loud) {
             self.spread.extend_from_slice(&block);
         }
-        let mut grid = super::detect(&self.spread, 32, true);
+        let mut grid = super::detect_with(&self.spread, 32, true, pace).await?;
         if matches!(
             grid.verdict,
-            super::FloatGridVerdict::TooFewSamples | super::FloatGridVerdict::NotApplicable
+            FloatGridVerdict::TooFewSamples | FloatGridVerdict::NotApplicable
         ) {
-            return grid;
+            return Some(grid);
         }
         // From every sample, in place of the kept samples' figures.
         let floor = self.peak as f64 * (1.0 - super::CEILING_TOLERANCE);
@@ -446,7 +454,157 @@ impl StepSampler {
             .flat_ceiling
             .and_then(|c| super::path_bits_from_ceiling(c.value, grid.coarse.or(grid.fine)?.step));
         grid.negative_zeros = self.negative_zeros;
-        grid
+        Some(grid)
+    }
+}
+
+/// Every channel's steps and low-gain stretches, over a whole file. The first
+/// reading measures the steps, and the second finds the stretches in the
+/// channels that can have them. There is no second one in most files.
+pub struct LowGainScan {
+    rate: u32,
+    channels: u32,
+    total: u64,
+    /// The first reading, a sampler for each channel.
+    samplers: Vec<StepSampler>,
+    grids: Vec<FloatGridResult>,
+    /// The second reading, with the number of the channel.
+    scanners: Vec<(usize, LowGainScanner)>,
+    began: bool,
+}
+
+/// Samples of a channel taken in between two pauses.
+const RUN: usize = 1 << 14;
+
+impl LowGainScan {
+    pub fn new(rate: u32, channels: u32, total: u64) -> Self {
+        Self {
+            rate,
+            channels,
+            total,
+            samplers: (0..channels).map(|_| StepSampler::new(total)).collect(),
+            grids: Vec::new(),
+            scanners: Vec::new(),
+            began: false,
+        }
+    }
+
+    fn view(&self, channel: usize) -> ChannelView {
+        match self.channels {
+            1 => ChannelView::MonoMix,
+            _ => ChannelView::Channel(channel as u32),
+        }
+    }
+
+    fn reading(&self, channels: impl Iterator<Item = usize>, share: (f64, f64)) -> Next {
+        let views = channels.map(|c| self.view(c)).collect();
+        Next::Read(Reading {
+            share,
+            ..Reading::whole(views, self.total)
+        })
+    }
+
+    /// The channels with two steps, and those with one step that is a
+    /// two-step channel's smaller step, using that channel's steps. The first
+    /// reading kept only part of each channel, so a channel whose low-gain
+    /// stretches were too short to show a second step there is still checked
+    /// in full.
+    fn to_check(&self) -> Vec<(usize, LowGainScanner)> {
+        let two_steps = self
+            .grids
+            .iter()
+            .find_map(|g| match (g.verdict, g.fine, g.coarse) {
+                (FloatGridVerdict::TwoSteps, Some(fine), Some(coarse)) => {
+                    Some((fine.step, coarse.step))
+                }
+                _ => None,
+            });
+        self.grids
+            .iter()
+            .enumerate()
+            .filter_map(|(c, g)| {
+                let (fine, coarse) = match (g.verdict, g.fine, g.coarse) {
+                    (FloatGridVerdict::TwoSteps, Some(fine), Some(coarse)) => {
+                        (fine.step, coarse.step)
+                    }
+                    (FloatGridVerdict::OneStep, Some(fine), _) => {
+                        let (f, coarse) = two_steps?;
+                        if (fine.step / f - 1.0).abs() >= 1e-3 {
+                            return None;
+                        }
+                        (fine.step, coarse)
+                    }
+                    _ => return None,
+                };
+                Some((c, LowGainScanner::new(self.rate, fine, coarse)))
+            })
+            .collect()
+    }
+}
+
+impl Scan for LowGainScan {
+    const NAME: &'static str = "low-gain ADC";
+    const STAYS: bool = true;
+    type Settings = ();
+    /// For each channel.
+    type Out = Vec<LowGainChannel>;
+
+    async fn next(&mut self, pace: &impl Pace) -> Option<Next> {
+        if !std::mem::replace(&mut self.began, true) {
+            return Some(self.reading(0..self.samplers.len(), (0.0, 0.5)));
+        }
+        if self.samplers.is_empty() {
+            return Some(Next::Done);
+        }
+        // One channel at a time, so only one copy of the kept samples is made.
+        for sampler in std::mem::take(&mut self.samplers) {
+            self.grids.push(sampler.detect_with(pace).await?);
+        }
+        self.scanners = self.to_check();
+        Some(match self.scanners.is_empty() {
+            true => Next::Done,
+            false => self.reading(self.scanners.iter().map(|(c, _)| *c), (0.5, 1.0)),
+        })
+    }
+
+    async fn block(&mut self, block: &Block<'_>, pace: &impl Pace) -> Option<()> {
+        for (i, sampler) in self.samplers.iter_mut().enumerate() {
+            let (samples, missing) = block.view(i);
+            for run in samples.chunks(RUN) {
+                sampler.push(run);
+                pace.rest().await?;
+            }
+            sampler.gap(missing);
+        }
+        for (i, (_, scanner)) in self.scanners.iter_mut().enumerate() {
+            let (samples, missing) = block.view(i);
+            for run in samples.chunks(RUN) {
+                scanner.push(run);
+                pace.rest().await?;
+            }
+            scanner.gap(missing);
+        }
+        Some(())
+    }
+
+    fn finish(self) -> Vec<LowGainChannel> {
+        let secs = |n: u64| n as f64 / f64::from(self.rate);
+        let mut out: Vec<LowGainChannel> = (self.grids.into_iter())
+            .map(|grid| LowGainChannel {
+                grid,
+                stretches: None,
+            })
+            .collect();
+        for (c, scanner) in self.scanners {
+            let found = scanner.finish().into_iter();
+            out[c].stretches = Some(found.map(|r| (secs(r.start), secs(r.end))).collect());
+        }
+        out
+    }
+
+    fn bytes(out: &Vec<LowGainChannel>) -> usize {
+        let stretches = out.iter().flat_map(|c| &c.stretches).map(Vec::len);
+        std::mem::size_of_val(&out[..]) + stretches.sum::<usize>() * 16
     }
 }
 
@@ -727,5 +885,49 @@ mod tests {
         assert_eq!(found.len(), 2);
         assert_eq!(found[0].end, half as u64);
         assert_eq!(found[1].start, half as u64 + RATE as u64);
+    }
+
+    /// Left has two steps and stretches, right the smaller step alone.
+    #[test]
+    fn a_scan_gives_the_same_for_blocks_of_any_size() {
+        let (secs, step) = (6.0, coarse(8.0));
+        let loud = recording(secs, &[(2.0, 3.0)], 0.9, step);
+        let quiet = recording(secs, &[], 0.9, step);
+        let total = loud.len() as u64;
+        let view = |v| match v {
+            ChannelView::Channel(0) => loud.clone(),
+            ChannelView::Channel(1) => quiet.clone(),
+            v => panic!("{v:?} is not read"),
+        };
+        let gap = [(total / 4, total / 4 + 1)];
+        for missing in [&[][..], &gap[..]] {
+            let scan = |len| {
+                let scan = LowGainScan::new(RATE, 2, total);
+                crate::measure::testing::scan_in_blocks(scan, view, len, missing)
+            };
+            let whole = scan(4096);
+            assert_eq!(whole[0].grid.verdict, FloatGridVerdict::TwoSteps);
+            assert_eq!(whole[0].stretches.as_ref().map(Vec::len), Some(1));
+            assert_eq!(whole[1].stretches, Some(Vec::new()));
+            if missing.is_empty() {
+                for len in [1, 777, 1 << 19] {
+                    assert_eq!(scan(len), whole, "blocks of {len}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_file_with_one_channel_is_read_as_the_mono_mix() {
+        let samples = recording(4.0, &[(1.0, 2.0)], 0.9, coarse(8.0));
+        let total = samples.len() as u64;
+        let view = |v| {
+            assert_eq!(v, ChannelView::MonoMix);
+            samples.clone()
+        };
+        let scan = LowGainScan::new(RATE, 1, total);
+        let found = crate::measure::testing::scan_in_blocks(scan, view, 1 << 15, &[]);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].stretches.as_ref().map(Vec::len), Some(1));
     }
 }

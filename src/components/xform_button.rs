@@ -214,11 +214,6 @@ pub fn XformButton() -> impl IntoView {
             };
             text = format!("{text} {axes}");
         }
-        let wave_below =
-            state.viewmode.wave_below().get() && crate::components::wave_below::offered(state);
-        if wave_below && state.timeline.active().with(|t| t.is_some()) {
-            text.push_str(" On a timeline, the waveform stays as recorded.");
-        }
         text
     });
 
@@ -240,7 +235,12 @@ pub fn XformButton() -> impl IntoView {
             panel_style="width: min(340px, calc(100vw - 16px));"
         >
             <div class="xform-blurb">{move || blurb.get()}</div>
-            <div class="layer-panel-title">"Show in the spectrogram and waveform"</div>
+            <div class="layer-panel-title">
+                {move || match state.viewmode.main_view().get() {
+                    MainView::Abstract => "Show in the waveform below",
+                    _ => "Show in the spectrogram and waveform",
+                }}
+            </div>
             <DspFilterHeader />
             <DspFilterRow label="PASS filter" signal=state.display.filter_eq() heard=pass_heard custom_available=false auto_available=false />
             <DspFilterRow label="Notch filter" signal=state.display.filter_notch() heard=notch_heard custom_available=false auto_available=false />

@@ -20,6 +20,7 @@
 //! (`crate::after_mode`). The picture is then of the audio before the time
 //! expansion, and the labels are scaled by that.
 
+use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::state::store_fields::*;
 use crate::state::{AppState, MainView, PlaybackMode};
@@ -87,7 +88,11 @@ impl HeardAxis {
         };
         let time_scale = 1.0 / te_speed_ratio(applied);
         let slowed = (time_scale - 1.0).abs() > 1e-9;
-        let offset_hz = if offset_hz.abs() >= 1.0 { offset_hz } else { 0.0 };
+        let offset_hz = if offset_hz.abs() >= 1.0 {
+            offset_hz
+        } else {
+            0.0
+        };
         let (picture, labelled) = match mode {
             PlaybackMode::Normal => return None,
             PlaybackMode::Heterodyne | PlaybackMode::ZeroCrossing => (Picture::ModeOutput, slowed),
@@ -351,27 +356,21 @@ fn mode_axis(state: &AppState, track: Track) -> Option<HeardAxis> {
 fn heard_axis_inner(state: &AppState, tracked: bool) -> Option<HeardAxis> {
     // Everything is read before the early return, so a tracked caller is
     // subscribed to every signal on each run.
-    let (view, transform) = if tracked {
-        (
-            state.viewmode.main_view().get(),
-            state.display.transform().get(),
-        )
+    let shown = if tracked {
+        PictureXform::of_view(*state)
     } else {
-        (
-            state.viewmode.main_view().get_untracked(),
-            state.display.transform().get_untracked(),
-        )
+        PictureXform::of_view_now(*state)
     };
     let track = if tracked {
         Track::SettingsAndFiles
     } else {
         Track::No
     };
-    let axis = mode_axis(state, track).filter(|_| transform)?;
+    let axis = mode_axis(state, track).filter(|_| shown.mode)?;
     // XForm does nothing on the Dots view or on the live waterfall, and the
     // Wave view has only a time axis (`heard_time_axis`).
     let live = state.live_view_shown();
-    (view.has_xform() && !live).then_some(axis)
+    (!live).then_some(axis)
 }
 
 /// The scale of the axis labels when they give heard values, or `None` when
@@ -610,11 +609,7 @@ mod tests {
         let slowed = |mode, pitch, offset| {
             HeardAxis::new(mode, (pitch, offset), 2.0, Some(256_000)).unwrap()
         };
-        let ps = slowed(
-            PlaybackMode::PitchShift,
-            PitchFactor::down(10.0),
-            2_000.0,
-        );
+        let ps = slowed(PlaybackMode::PitchShift, PitchFactor::down(10.0), 2_000.0);
         assert_eq!(ps.picture, Picture::Shifted);
         assert!((ps.picture_hz(50_000.0) - 7_000.0).abs() < 1e-6);
         assert_eq!(ps.label_scale(), 0.5);

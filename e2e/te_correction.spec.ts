@@ -363,8 +363,11 @@ test.describe("x10 correction on a probably time-expanded file", () => {
   test("the button corrects the rate and the second button undoes it", async ({ page }) => {
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
+    let readings = 0;
+    page.on("console", (m) => (readings += /levels of file \d+: read in/.test(m.text()) ? 1 : 0));
     await openCase(page, CASE_T);
     await showInfo(page);
+    await expect.poll(() => readings).toBe(1);
 
     // Zoom in on time (Ctrl+wheel) and frequency (Shift+wheel), and scroll.
     await expect(page.locator(".main-view .chart-stage > canvas")).toBeVisible();
@@ -475,6 +478,8 @@ test.describe("x10 correction on a probably time-expanded file", () => {
     await expect(row(page, "Duration")).toHaveText(durationBefore!);
     expect(durationAfter).not.toBe(durationBefore);
     await expect(page.locator(TE_NOTE)).toHaveCount(0);
+    // One reading at each rate: the levels at the file's own rate were kept.
+    expect(readings).toBe(2);
     await expect(page.locator(`${SPECIES_NOTE} ${CORRECT}`)).toBeVisible();
     const undone = await snap(page);
     expect(undone.sampleRate).toBe(25_600);

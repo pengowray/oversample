@@ -17,7 +17,7 @@ use super::{ClassifierError, RunKey};
 use crate::state::{AppState, ClassifierStateStoreFields};
 use futures_channel::oneshot;
 use leptos::prelude::*;
-use oversample_ipc::classifier::boxes::RawBox;
+use oversample_ipc::classifier::boxes::{RawBox, CLIP_HOP_S};
 use oversample_ipc::classifier::{
     attach, BatHeadPart, FromWorker, ModelFamily, ModelSlot, Score, ToWorker, WindowFilter,
 };
@@ -65,6 +65,10 @@ pub enum Reply {
 
 pub type Waiter = oneshot::Receiver<Result<Reply, ClassifierError>>;
 
+/// One window of the bird box detector: its number ([`super::boxes::BoxRun::
+/// done`]) and its boxes, at their times in the recording.
+pub type BoxWindow = (u32, Vec<RawBox>);
+
 /// One window from the worker, not yet in the store: start, end, scores.
 pub type Pending = (f64, f64, Vec<Score>);
 
@@ -88,12 +92,22 @@ struct Active {
     windows: Vec<Pending>,
     /// The pending windows' embeddings, back to back.
     embeddings: Vec<f32>,
-    /// Bird boxes not yet in the store, the box windows they complete, and
-    /// the 32 kHz samples once the box detector is done.
-    boxes: Vec<RawBox>,
-    box_windows: u32,
+    /// The box detector's windows not yet in the store, by their number in
+    /// the recording, and the recording's 32 kHz samples once the box detector
+    /// has read its end.
+    boxes: Vec<BoxWindow>,
     boxes_done: Option<u64>,
+    /// The audio sent ends where the recording does.
+    to_end: bool,
     last_flush: f64,
+}
+
+impl Active {
+    /// The number of the box detector's window that the audio sent starts
+    /// with.
+    fn first_box_window(&self) -> u32 {
+        (self.origin_s / CLIP_HOP_S).round() as u32
+    }
 }
 
 struct Client {
@@ -260,7 +274,7 @@ impl Client {
             return None;
         }
         let a = self.active.as_mut()?;
-        if a.windows.is_empty() && a.box_windows == 0 && a.boxes_done.is_none() {
+        if a.windows.is_empty() && a.boxes.is_empty() && a.boxes_done.is_none() {
             return None;
         }
         a.last_flush = now_ms();
@@ -269,7 +283,6 @@ impl Client {
             windows: std::mem::take(&mut a.windows),
             embeddings: std::mem::take(&mut a.embeddings),
             boxes: std::mem::take(&mut a.boxes),
-            box_windows: std::mem::take(&mut a.box_windows),
             boxes_done: a.boxes_done.take(),
         })
     }
@@ -279,8 +292,7 @@ struct Flush {
     key: RunKey,
     windows: Vec<Pending>,
     embeddings: Vec<f32>,
-    boxes: Vec<RawBox>,
-    box_windows: u32,
+    boxes: Vec<BoxWindow>,
     boxes_done: Option<u64>,
 }
 
@@ -293,17 +305,17 @@ fn flush_into_state(state: AppState, flush: Option<Flush>) {
         windows,
         embeddings,
         boxes,
-        box_windows,
         boxes_done,
     }) = flush
     else {
         return;
     };
-    if box_windows > 0 || boxes_done.is_some() {
+    if !boxes.is_empty() || boxes_done.is_some() {
         state.classifier.boxes().update(|m| {
             if let Some(b) = m.get_mut(&key.0) {
-                b.raw.extend(boxes);
-                b.windows += box_windows;
+                for (index, found) in boxes {
+                    b.add(index, found);
+                }
                 if boxes_done.is_some() {
                     b.samples = boxes_done;
                 }
@@ -384,18 +396,28 @@ fn on_message(lane: Lane, ev: MessageEvent) {
                     }
                 }
             }
-            FromWorker::Boxes { run, boxes, .. } => {
+            FromWorker::Boxes {
+                run,
+                index,
+                mut boxes,
+            } => {
                 if let Some(a) = client.active.as_mut().filter(|a| a.run == run) {
-                    a.boxes.extend(boxes);
-                    a.box_windows += 1;
+                    for b in &mut boxes {
+                        b.clip_start += a.origin_s;
+                        b.t0 += a.origin_s;
+                        b.t1 += a.origin_s;
+                    }
+                    a.boxes.push((index + a.first_box_window(), boxes));
                     if now_ms() - a.last_flush >= FLUSH_MS {
                         flush = client.take_flush();
                     }
                 }
             }
             FromWorker::BoxesDone { run, samples, .. } => {
-                if let Some(a) = client.active.as_mut().filter(|a| a.run == run) {
-                    a.boxes_done = Some(samples as u64);
+                let active = client.active.as_mut().filter(|a| a.run == run && a.to_end);
+                if let Some(a) = active {
+                    let before = a.origin_s * super::boxes::RATE;
+                    a.boxes_done = Some(before.round() as u64 + samples as u64);
                 }
             }
             FromWorker::ChunkDone { run, seq } => {
@@ -428,6 +450,8 @@ fn on_message(lane: Lane, ev: MessageEvent) {
             | FromWorker::DenoisedPiece { .. } => {}
             // The live view's answers go to its own worker (`crate::live_embedding`).
             FromWorker::Live { .. } => {}
+            // The small networks have a worker of their own (`crate::sound_models`).
+            FromWorker::Heard { .. } => {}
             FromWorker::Error { run, error } => {
                 flush = client.take_flush();
                 // Fail every waiter the error concerns: the run's, or (for a
@@ -662,7 +686,12 @@ pub enum BoxPass {
     /// No bird boxes.
     None,
     /// Bird boxes only: BirdNET+ V3.0 is not run, and need not be loaded.
-    Only,
+    /// The filter and the starts to leave out are then of the box detector's
+    /// windows.
+    Only {
+        /// The audio sent ends where the recording does.
+        to_end: bool,
+    },
 }
 
 /// What one pass of a run scores.
@@ -682,7 +711,7 @@ pub struct PassSpec {
 }
 
 impl PassSpec {
-    /// Every window at `offsets` in the whole recording.
+    /// Every window at `offsets`.
     pub fn all(offsets: Vec<u32>) -> Self {
         Self {
             offsets,
@@ -722,8 +751,8 @@ pub fn start_in(
             windows: Vec::new(),
             embeddings: Vec::new(),
             boxes: Vec::new(),
-            box_windows: 0,
             boxes_done: None,
+            to_end: boxes == BoxPass::Only { to_end: true },
             last_flush: now_ms(),
         });
         client.post(
@@ -733,7 +762,7 @@ pub fn start_in(
                 source_rate,
                 offsets: pass.offsets,
                 boxes: boxes != BoxPass::None,
-                boxes_only: boxes == BoxPass::Only,
+                boxes_only: matches!(boxes, BoxPass::Only { .. }),
                 filter: pass.filter,
                 skip: pass.skip,
             },
@@ -900,18 +929,15 @@ pub fn take_windows(lane: Lane) -> (Vec<Pending>, Vec<f32>) {
     })
 }
 
-/// The bird boxes `lane`'s box pass has sent since the last call, and the
-/// 32 kHz samples it covered once it is done. For [`Lane::Apart`], whose
-/// boxes never go into the store.
-pub fn take_boxes(lane: Lane) -> (Vec<RawBox>, Option<u64>) {
+/// The windows `lane`'s box pass has sent since the last call, and the
+/// recording's 32 kHz samples once the pass has read its end. For
+/// [`Lane::Apart`], whose boxes never go into the store.
+pub fn take_boxes(lane: Lane) -> (Vec<BoxWindow>, Option<u64>) {
     slot(lane).with(|c| {
         c.borrow_mut()
             .as_mut()
             .and_then(|cl| cl.active.as_mut())
-            .map(|a| {
-                a.box_windows = 0;
-                (std::mem::take(&mut a.boxes), a.boxes_done.take())
-            })
+            .map(|a| (std::mem::take(&mut a.boxes), a.boxes_done.take()))
             .unwrap_or_default()
     })
 }

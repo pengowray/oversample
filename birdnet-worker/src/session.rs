@@ -7,8 +7,10 @@ use crate::denoise::{check_smooth_frames, Denoiser, TractMask};
 use crate::engine::{sigmoid, top_scores, Backbone, Head, MergedHeads};
 use crate::perch;
 use crate::resample::StreamResampler;
+use crate::sound_models::SoundModels;
 use crate::v3;
 use crate::windows::{Window, Windower};
+use oversample_ipc::classifier::boxes::{CLIP_HOP_S, CLIP_S};
 use oversample_ipc::classifier::{
     ClassifierError, FromWorker, Method, ModelPart, ModelSlot, ToWorker, WindowFilter,
     V3_EMBEDDING_LEN, V3_STEPS,
@@ -91,6 +93,8 @@ pub struct Session {
     denoising: Option<(u32, Denoiser)>,
     /// The recording it is working through that arrives in pieces.
     streaming: Option<(u32, StreamDenoiser)>,
+    /// The small networks for notes and speech sounds.
+    sound: SoundModels,
 }
 
 impl Session {
@@ -569,6 +573,33 @@ impl Session {
                     Err(e) => out.send(inference_error(req, format!("{e:#}")), None),
                 }
             }
+            ToWorker::LoadSound { model } => {
+                let t = now_ms();
+                match (self.sound).load(model, att.bytes.as_deref().unwrap_or_default()) {
+                    Ok(()) => out.send(
+                        FromWorker::Loaded {
+                            key: model.file().into(),
+                            ms: now_ms() - t,
+                        },
+                        None,
+                    ),
+                    Err(e) => out.send(load_error(format!("{e:#}")), None),
+                }
+            }
+            ToWorker::Hear {
+                req,
+                model,
+                source_rate,
+                lead,
+                windows,
+            } => {
+                let samples = att.samples.as_deref().unwrap_or_default();
+                let heard = (self.sound).hear(model, samples, source_rate, lead, windows);
+                match heard {
+                    Ok(r) => out.send(FromWorker::Heard { req }, Some(&r)),
+                    Err(e) => out.send(inference_error(req, format!("{e:#}")), None),
+                }
+            }
             ToWorker::Occurrence {
                 req,
                 lat,
@@ -600,6 +631,14 @@ impl Session {
         let mut clips = stream.push(&audio);
         if finish {
             clips.extend(stream.finish());
+        }
+        if !r.score {
+            // The run is of boxes only, and so are its filter and its starts
+            // to leave out.
+            clips.retain(|c| {
+                let start = c.index as f64 * CLIP_HOP_S;
+                wanted(start, r.filter.as_ref(), &r.skip, CLIP_S)
+            });
         }
         let Some((_, net)) = self.boxer.as_ref() else {
             self.run = None;
@@ -733,17 +772,20 @@ pub fn filtered(
     skip: &[f64],
     window_secs: f64,
 ) -> Vec<Window> {
+    windows
+        .into_iter()
+        .filter(|w| wanted(w.start_s, filter, skip, window_secs))
+        .collect()
+}
+
+/// [`filtered`] for one window that starts at `start_s`.
+fn wanted(start_s: f64, filter: Option<&WindowFilter>, skip: &[f64], window_secs: f64) -> bool {
     /// Half the shortest distance between two starts a run can have is far
     /// longer than this.
     const SAME_START_S: f64 = 0.001;
-    windows
-        .into_iter()
-        .filter(|w| filter.is_none_or(|f| f.keeps(w.start_s, w.start_s + window_secs)))
-        .filter(|w| {
-            let at = skip.partition_point(|&s| s < w.start_s - SAME_START_S);
-            skip.get(at).is_none_or(|&s| s > w.start_s + SAME_START_S)
-        })
-        .collect()
+    let at = skip.partition_point(|&s| s < start_s - SAME_START_S);
+    filter.is_none_or(|f| f.keeps(start_s, start_s + window_secs))
+        && skip.get(at).is_none_or(|&s| s > start_s + SAME_START_S)
 }
 
 /// BirdNET+ V3.0's scores and embedding for one window. A window of digital

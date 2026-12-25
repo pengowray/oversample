@@ -1108,6 +1108,68 @@ test.describe("a save that takes minutes, in the apps", () => {
     starts.forEach((t, i) => expect(t).toBeCloseTo(want[i][0], 6));
   });
 
+  test("the picture-in-picture boxes start again when the recording is saved", async ({ page }) => {
+    await opensApp(page);
+    // The mic hears long low whistles, and from the recording's start on short
+    // high clicks. The entry has both until the recording is saved.
+    await page.evaluate(() => {
+      (window as any).__sound = (t: number) => {
+        const [every, length, hz] = t < 0 ? [0.5, 0.2, 3000] : [0.25, 0.008, 18_000];
+        const at = (((t % every) + every) % every) - 0.05;
+        const noise = 0.002 * Math.sin(t * 91_234.567) * Math.cos(t * 43_758.545);
+        if (at < 0 || at >= length) return noise;
+        return noise + 0.5 * Math.min(1, at / 0.001, (length - at) / 0.001) * Math.sin(2 * Math.PI * hz * t);
+      };
+    });
+    const names = ["pulse", "spectrum", "formants"];
+    const box = (name: string) => page.locator(`.pip-box[data-pip="${name}"]`);
+    const switchBoxes = async () => {
+      await page.locator(".overlays-btn").click();
+      for (const name of names) await page.locator(`[data-pip-row="${name}"] [role="switch"]`).click();
+      await page.keyboard.press("Escape");
+      // Nothing is pointed at in the spectrogram.
+      await page.mouse.move(700, 5);
+    };
+    /** The time that each box shows, and the picture of the pulse, once they
+     * stay the same. */
+    const shown = async () => {
+      const read = async () => ({
+        times: await Promise.all(names.map((name) => box(name).locator(".pip-detail").innerText())),
+        pulse: await box("pulse").locator("canvas").evaluate((c) => (c as HTMLCanvasElement).toDataURL()),
+      });
+      let now = await read();
+      await expect
+        .poll(async () => {
+          const before = now;
+          await page.waitForTimeout(800);
+          now = await read();
+          return now.times.every(Boolean) && JSON.stringify(now) === JSON.stringify(before);
+        })
+        .toBe(true);
+      return now;
+    };
+    await recordsFromListening(page, 4, "To file");
+    await switchBoxes();
+    await recordsNow(page);
+    // Long enough for the moment shown during the save to be in view after it.
+    await page.waitForTimeout(6000);
+    await stops(page);
+    const during = await shown();
+    await shot(page, "boxes-during");
+    await saveEnds(page);
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(false);
+    const after = await shown();
+    await shot(page, "boxes-after");
+    expect(after.pulse).not.toBe(during.pulse);
+    // They show what boxes that are opened now show.
+    await switchBoxes();
+    await expect(page.locator(".pip-box")).toHaveCount(0);
+    await switchBoxes();
+    const opened = await shown();
+    expect(after.times).toEqual(opened.times);
+    expect(after.pulse === opened.pulse).toBe(true);
+  });
+
   test("annotations made before the recording started are removed, and the message says how many", async ({ page }) => {
     await opensApp(page);
     await recordsFromListening(page, 4, "To memory");

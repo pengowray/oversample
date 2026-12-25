@@ -40,6 +40,8 @@
 //! beside them (`CellsState::wide`), for zooming out again.
 
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use leptos::prelude::*;
@@ -984,15 +986,23 @@ impl<'a> Sets<'a> {
     }
 }
 
-/// Whose cells are used: the picture on screen's, or a video export's. Each
-/// has cells of its own, so an export leaves the ones on screen alone.
+/// A clip of a timeline: the file's place in the list, and the bits of the time
+/// in seconds that the clip starts at.
+pub type ClipId = (usize, u64);
+
+/// Whose cells are used: those of the picture on screen, of one clip of the
+/// timeline on screen, or of a video export. Each has cells of its own, so an
+/// export leaves the ones on screen alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Owner {
     Screen,
+    Clip(ClipId),
     Export,
 }
 
 thread_local! {
+    static CLIPS: RefCell<HashMap<ClipId, Rc<RefCell<CellsState>>>> = RefCell::default();
+    static CLIPS_MADE: Cell<u64> = const { Cell::new(0) };
     static SCREEN: RefCell<CellsState> = RefCell::new(CellsState::default());
     static EXPORT: RefCell<CellsState> = RefCell::new(CellsState::default());
     static OWNER: Cell<Owner> = const { Cell::new(Owner::Screen) };
@@ -1007,17 +1017,48 @@ impl Owner {
         match self {
             Owner::Screen => SCREEN.with(f),
             Owner::Export => EXPORT.with(f),
+            Owner::Clip(id) => {
+                let cells =
+                    CLIPS.with_borrow_mut(|all| all.entry(id).or_insert_with(new_clip).clone());
+                f(&cells)
+            }
         }
+    }
+
+    /// Runs `draw` with these cells. `draw` can't wait, so nothing else is
+    /// drawn meanwhile.
+    fn during<R>(self, draw: impl FnOnce() -> R) -> R {
+        let before = OWNER.replace(self);
+        let out = draw();
+        OWNER.set(before);
+        out
     }
 }
 
-/// Runs `draw` with the export's cells in place of the screen's. `draw` can't
-/// wait, so nothing on screen is drawn meanwhile.
+/// The cells of a clip that has none yet. No other clip's cells ever have the
+/// same `gen`: a task that ran for the clip when it was last in view must not
+/// go on with these.
+fn new_clip() -> Rc<RefCell<CellsState>> {
+    CLIPS_MADE.set(CLIPS_MADE.get() + 1);
+    Rc::new(RefCell::new(CellsState {
+        gen: CLIPS_MADE.get() << 32,
+        ..CellsState::default()
+    }))
+}
+
+/// Runs `draw` with the cells of a timeline's clip.
+pub fn for_clip<R>(clip: ClipId, draw: impl FnOnce() -> R) -> R {
+    Owner::Clip(clip).during(draw)
+}
+
+/// Drops the cells of all clips but those in `shown`.
+pub fn keep_clips(shown: &[ClipId]) {
+    CLIPS.with_borrow_mut(|all| all.retain(|id, _| shown.contains(id)));
+}
+
+/// Runs `draw` with the export's cells in place of the screen's.
 pub fn for_export<R>(draw: impl FnOnce() -> R) -> R {
-    OWNER.with(|o| o.set(Owner::Export));
-    let out = draw();
-    OWNER.with(|o| o.set(Owner::Screen));
-    out
+    Owner::Export.during(draw)
 }
 
 /// Whether an export is drawing.

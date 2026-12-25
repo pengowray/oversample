@@ -21,8 +21,10 @@
 //! Sets made by a program are handled as a whole: annotations tagged
 //! `auto=<id>` (call detection, classifiers) and annotations imported from
 //! Xeno-canto (`xc:set=<id>`). A new run makes new ids, so when both sides
-//! added annotations of the same tag, only the later run's are kept.
-//! Reported.
+//! added annotations of the same tag, only the later run's are kept. The
+//! same goes for a classifier's or Birds and bats' sets of two parts of the
+//! recording that share some of it (`birdnet@0-900`, `birdnet@600-1500`):
+//! Keep never leaves two of those side by side either. Reported.
 //!
 //! An annotation whose group was deleted on the other side keeps its
 //! `parent_id`; the app shows an annotation whose group is missing at the
@@ -149,8 +151,9 @@ pub enum Conflict {
         label: String,
         deleted_on: Side,
     },
-    /// Both sides made a new run of a program (`tag`, e.g. `auto=calls-2`);
-    /// only `kept` side's run was kept (`dropped` annotations of the other).
+    /// Both sides made a new run of a program on the same sound; only `kept`
+    /// side's was kept. `tag` (e.g. `auto=calls-2`) is of the other one, which
+    /// had `dropped` annotations.
     GeneratedTwice {
         tag: String,
         kept: Side,
@@ -255,36 +258,27 @@ pub fn merge3(
     };
     let (ma, mb) = (by_id(a), by_id(b));
 
-    // Program-made runs added on both sides: the later run only.
+    // Program-made runs added on both sides: of two that are results of the
+    // same sound (`same_results`), the later run only.
     let mut skip: BTreeSet<String> = BTreeSet::new();
-    let (runs_a, runs_b) = (added_runs(base, &ma), added_runs(base, &mb));
-    for (tag, ra) in &runs_a {
-        let Some(rb) = runs_b.get(tag) else {
+    let mut runs: Vec<Run> = [(Side::A, &ma), (Side::B, &mb)]
+        .into_iter()
+        .flat_map(|(side, m)| added_runs(base, m, side))
+        .collect();
+    runs.sort_erased_by(|x, y| y.newest.cmp(&x.newest));
+    let mut kept: Vec<Run> = Vec::new();
+    for run in runs {
+        let later = kept
+            .iter()
+            .find(|k| k.side != run.side && k.ids != run.ids && same_results(&k.tag, &run.tag));
+        let Some(later) = later else {
+            kept.push(run);
             continue;
         };
-        let ids_a: BTreeSet<&str> = ra.iter().map(|x| x.id.as_str()).collect();
-        let ids_b: BTreeSet<&str> = rb.iter().map(|x| x.id.as_str()).collect();
-        if ids_a == ids_b {
-            continue;
-        }
-        let newest = |r: &[&Annotation]| {
-            r.iter()
-                .map(|x| (norm_time(&x.created_at), x.id.as_str().to_string()))
-                .max()
-        };
-        let kept = if newest(ra) >= newest(rb) {
-            Side::A
-        } else {
-            Side::B
-        };
-        let (keep, drop) = match kept {
-            Side::A => (&ids_a, &ids_b),
-            Side::B => (&ids_b, &ids_a),
-        };
-        let dropped: Vec<&str> = drop.difference(keep).copied().collect();
+        let dropped: Vec<&str> = run.ids.difference(&later.ids).copied().collect();
         report.conflicts.push(Conflict::GeneratedTwice {
-            tag: tag.clone(),
-            kept,
+            tag: run.tag.clone(),
+            kept: later.side,
             dropped: dropped.len(),
         });
         skip.extend(dropped.into_iter().map(str::to_string));
@@ -530,11 +524,21 @@ fn conflict_order(c: &Conflict) -> (u8, String) {
     }
 }
 
+/// The annotations with one program's tag that one side added since the base.
+struct Run<'m> {
+    side: Side,
+    tag: String,
+    ids: BTreeSet<&'m str>,
+    /// When the last of them was made, and its id for a tie.
+    newest: (String, &'m str),
+}
+
 /// Annotations not in the base that a program made, by their tag.
 fn added_runs<'m>(
     base: &MergeBase,
     m: &'m HashMap<String, Annotation>,
-) -> BTreeMap<String, Vec<&'m Annotation>> {
+    side: Side,
+) -> Vec<Run<'m>> {
     let mut runs: BTreeMap<String, Vec<&Annotation>> = BTreeMap::new();
     for x in m.values() {
         if base.annotations.contains_key(x.id.as_str()) {
@@ -544,7 +548,35 @@ fn added_runs<'m>(
             runs.entry(g).or_default().push(x);
         }
     }
-    runs
+    runs.into_iter()
+        .map(|(tag, run)| Run {
+            side,
+            tag,
+            ids: run.iter().map(|x| x.id.as_str()).collect(),
+            newest: run
+                .iter()
+                .map(|x| (norm_time(&x.created_at), x.id.as_str()))
+                .max()
+                .unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// True when the sets with these tags ([`generated_key`]) are results for the
+/// same sound: the same tag, or two parts of the recording that share some
+/// of it, of a program whose sets never do ([`crate::kept::one_set_per_sound`]).
+fn same_results(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let id = |tag: &str| {
+        let (key, id) = tag.split_once('=')?;
+        (key == AUTO).then(|| id.to_string())
+    };
+    let (Some(a), Some(b)) = (id(a), id(b)) else {
+        return false;
+    };
+    crate::kept::one_set_per_sound(&a) && crate::kept::same_sound(&a, &b)
 }
 
 /// One annotation present on both sides. Returns the result, whether each
@@ -756,11 +788,6 @@ fn generated_key(a: &Annotation) -> Option<String> {
         return Some(format!("{AUTO}={v}"));
     }
     tags::value_of(&a.tags, Some(XC_NS), XC_SET).map(|v| format!("{XC_NS}:{XC_SET}={v}"))
-}
-
-/// The annotation as JSON, for hashing and for ties.
-fn canonical(a: &Annotation) -> String {
-    serde_json::to_string(a).unwrap_or_default()
 }
 
 fn short_hash(text: &str) -> String {
@@ -1096,6 +1123,62 @@ mod tests {
             kept: Side::B,
             dropped: 2
         }));
+    }
+
+    #[test]
+    fn sets_of_parts_that_overlap_are_one_run() {
+        let (b, base) = base_of(vec![region("mine", 2.0, "mine", T0)]);
+        let with = |tags: &[(&str, &str, &str)]| {
+            let mut s = b.clone();
+            for (id, tag, at) in tags {
+                s.annotations.push(tagged(id, tag, at));
+            }
+            s
+        };
+        let merged = |a: &AnnotationSet, c: &AnnotationSet| {
+            let (m, r) = merge3(&base, a, c);
+            let (other_way, _) = merge3(&base, c, a);
+            let sorted = |s: &AnnotationSet| {
+                let mut ids: Vec<String> = ids(s).into_iter().map(String::from).collect();
+                ids.sort_erased();
+                ids
+            };
+            let got = sorted(&m);
+            assert_eq!(got, sorted(&other_way));
+            (got, r.conflicts)
+        };
+        // 0 to 900 and 600 to 1500: the later one stays.
+        let a = with(&[
+            ("a1", "auto=birdnet@0-900", T1),
+            ("a2", "auto=birdnet@0-900", T1),
+        ]);
+        let c = with(&[("b1", "auto=birdnet@600-1500", T2)]);
+        let (got, conflicts) = merged(&a, &c);
+        assert_eq!(got, ["b1", "mine"]);
+        assert_eq!(
+            conflicts,
+            [Conflict::GeneratedTwice {
+                tag: "auto=birdnet@0-900".into(),
+                kept: Side::B,
+                dropped: 2
+            }]
+        );
+        // The whole recording overlaps every part.
+        let whole = with(&[("b1", "auto=birds-and-bats", T2)]);
+        let part = with(&[("a1", "auto=birds-and-bats@0-900", T1)]);
+        assert_eq!(merged(&part, &whole).0, ["b1", "mine"]);
+        // Parts that only touch, another classifier, and measured sets, whose
+        // parts are results of their own, all stay.
+        for (x, y) in [
+            ("auto=birdnet@0-900", "auto=birdnet@900-1500"),
+            ("auto=birdnet@0-900", "auto=birdnet-v3@0-900"),
+            ("auto=power-peaks-1@0-900", "auto=power-peaks-1@600-1500"),
+            ("auto=power-peaks-1", "auto=power-peaks-1@600-1500"),
+        ] {
+            let (got, conflicts) = merged(&with(&[("a1", x, T1)]), &with(&[("b1", y, T2)]));
+            assert_eq!(got, ["a1", "b1", "mine"], "{x} {y}");
+            assert!(conflicts.is_empty());
+        }
     }
 
     /// A kept set's record, made at `made_at`, with threshold `db`.

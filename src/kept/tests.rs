@@ -1,6 +1,6 @@
 use super::makers::{self, call_parts, CallKeep};
 use super::record::{to_file_value, ChannelMix, ChannelsRead, GeneratedEntry, KeptRecord};
-use crate::annotations::{Annotation, AnnotationSet};
+use crate::annotations::{Annotation, AnnotationKind, AnnotationSet};
 use crate::audio::source::ChannelView;
 use crate::call_annotations::AnnotateWhat;
 use crate::dsp::call_detect::{CallScanParams, DETECTOR_ID};
@@ -34,7 +34,7 @@ fn call_record(made_at: &str) -> KeptRecord {
         ..CallScanParams::default()
     };
     KeptRecord::new(
-        DETECTOR_ID,
+        (DETECTOR_ID, None),
         made_at,
         384_000,
         &ChannelsRead {
@@ -213,8 +213,9 @@ fn a_classifier_is_written_with_the_name_of_its_tag() {
 }
 
 fn classifier_record(id: &str, settings: &str, kept: &str) -> KeptRecord {
+    let (program, part) = crate::part_of::split_id(id);
     let mut r = KeptRecord::new(
-        id,
+        (&program, part),
         T1,
         48_000,
         &ChannelsRead {
@@ -434,6 +435,149 @@ fn the_channels_text_names_what_was_read() {
         text(vec![1, 2], Some(ChannelMix::Separate)).as_deref(),
         Some("Channels 1 and 2 separately")
     );
+}
+
+#[test]
+fn a_set_of_a_part_has_its_samples_in_the_record_and_in_the_tag() {
+    let id = "birdnet@480000-1113600";
+    let r = classifier_record(
+        id,
+        "{method: birdnet, step_s: 3.0, unfinished: true}",
+        "{min_confidence: 0.25}",
+    );
+    assert_eq!((r.id.as_str(), r.samples), (id, Some((480_000, 1_113_600))));
+    assert!(makers::classifier_parts(&r).unwrap().1.unfinished);
+    // Its times are in the heading (`kept_set::part_of_title`).
+    assert_eq!(
+        makers::summary(&r).unwrap(),
+        "Minimum confidence 0.25 \u{b7} Step 3\u{a0}s"
+    );
+    // With the model file that this version uses.
+    let url = crate::classifier::catalog::BACKBONE.url;
+    let mut stopped = r.clone();
+    stopped.settings["model_urls"] = vec![url].into();
+    assert_eq!(
+        super::regenerate::may_differ(&stopped).unwrap(),
+        "Kept before the analysis was complete. Regenerate may find more."
+    );
+    let mut set = set_yaml("", &[tagged("a", &auto(id), T1)]);
+    set.generated.put(r.clone());
+    let text = yaml_serde::to_string(&set).unwrap();
+    assert!(text.contains(&format!("- id: {id}\n")), "{text}");
+    let back: AnnotationSet = yaml_serde::from_str(&text).unwrap();
+    let Some(GeneratedEntry::Record(read)) = back.generated.record_for(id, &back.annotations)
+    else {
+        panic!("no record");
+    };
+    assert_eq!(read, &r);
+    // Nothing is written for the whole recording and a finished Analyse.
+    let whole = classifier_record("birdnet", "{step_s: 3.0}", "{min_confidence: 0.25}");
+    let settings: makers::ClassifierSettings = makers::read(&whole.settings).unwrap();
+    let text = yaml_serde::to_string(&whole).unwrap()
+        + &yaml_serde::to_string(&to_file_value(&settings)).unwrap();
+    assert!(!text.contains("samples") && !text.contains("unfinished"));
+}
+
+#[test]
+fn every_program_is_found_by_the_id_of_a_part() {
+    use crate::classifier::Method;
+    use makers::{maker_of, Maker};
+    assert_eq!(
+        maker_of("birdnet-v3@0-9"),
+        Maker::Classifier(Method::BirdNetV3)
+    );
+    let bats = crate::part_of::set_id("battybirdnet-uk", Some((0, 9)));
+    assert_eq!(maker_of(&bats), Maker::Classifier(Method::Bats));
+    // The versions before sets of parts, which take an id that starts like
+    // this for a set of the whole recording.
+    assert!(!bats.starts_with("battybirdnet-"));
+    assert_eq!(maker_of("birds-and-bats@0-9"), Maker::BirdsAndBats);
+    // These are always of the whole recording.
+    assert_eq!(maker_of("calls-4@0-9"), Maker::Other);
+    assert_eq!(maker_of("low-gain-1@0-9"), Maker::Other);
+}
+
+/// Parts of 48 kHz: 10 to 30 s was kept, then 15 to 20 s.
+#[test]
+fn keep_replaces_the_sets_that_share_sound_with_the_new_ones() {
+    let inner = ["birdnet@720000-960000".to_string()];
+    let replaced = |new: &[String], old: &str| {
+        super::one_set_per_sound(old) && super::replaced_by(new)(&tagged("a", &auto(old), T1))
+    };
+    assert!(replaced(&inner, "birdnet@480000-1440000"));
+    assert!(replaced(&inner, "birdnet@720000-960000"));
+    // A set without a part is of the whole recording, both ways.
+    assert!(replaced(&inner, "birdnet"));
+    assert!(replaced(&["birdnet".to_string()], "birdnet@480000-1440000"));
+    // The next part, and another program.
+    assert!(!replaced(&inner, "birdnet@960000-1440000"));
+    assert!(!replaced(&inner, "birdnet-v3@480000-1440000"));
+    assert!(!replaced(&inner, "calls-4"));
+    assert!(!super::one_set_per_sound("power-peaks-1@0-9"));
+}
+
+/// A set of the whole recording from the window at the play position alone, or
+/// from an Analyse that was stopped at 9 s.
+#[test]
+fn annotations_outside_the_times_read_are_known() {
+    let kept = |start: f64, end: f64| {
+        let mut a = tagged("a", &auto("birdnet"), T1);
+        let AnnotationKind::Region(r) = &mut a.kind else {
+            panic!("not a region")
+        };
+        (r.time_start, r.time_end) = (start, end);
+        a
+    };
+    let window = [(0.0, 3.0)];
+    let stopped = [(0.0, 3.0), (3.0, 6.0), (6.0, 9.0)];
+    for (start, end, in_window, in_stopped) in [
+        (0.0, 3.0, true, true),
+        (1.5, 6.0, false, true),
+        (0.0, 18.0, false, false),
+        (100.0, 103.0, false, false),
+    ] {
+        let a = kept(start, end);
+        assert_eq!(super::covered(&a, &window), in_window, "{start} to {end}");
+        assert_eq!(super::covered(&a, &stopped), in_stopped, "{start} to {end}");
+    }
+    assert!(!super::covered(&kept(0.0, 3.0), &[]));
+}
+
+#[test]
+fn the_note_before_keep_says_what_goes() {
+    use super::{replaces_text, Existing};
+    let mut old = Existing {
+        count: 8,
+        ids: vec!["birdnet".into()],
+        made_at: vec![T1.into()],
+        ..Default::default()
+    };
+    let text = |old: &Existing| replaces_text(old).unwrap();
+    assert_eq!(
+        text(&old),
+        "Replaces the 8 annotations kept on 9 Dec 2026 at 08:10, including any you edited."
+    );
+    old.wider_than = 1;
+    assert_eq!(
+        text(&old),
+        "Replaces the 8 annotations kept on 9 Dec 2026 at 08:10, including those outside the analysed part and any you edited."
+    );
+    let earlier = "Replaces the 8 annotations kept earlier, including";
+    // Some of them have no record, so the time is not of all of them.
+    old.no_record = true;
+    assert!(text(&old).starts_with(earlier));
+    old.no_record = false;
+    old.made_at.push(T2.into());
+    assert!(text(&old).starts_with(earlier));
+    // None has one: the tags are those of the annotations, not of the new
+    // set.
+    old.made_at.clear();
+    old.ids.push("birdnet@0-900".into());
+    assert!(text(&old).starts_with(
+        "Replaces the 8 annotations tagged #auto=birdnet or #auto=birdnet@0-900, including"
+    ));
+    old.count = 0;
+    assert_eq!(replaces_text(&old), None);
 }
 
 #[test]

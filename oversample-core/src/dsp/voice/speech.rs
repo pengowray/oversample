@@ -37,7 +37,7 @@ const BINS: usize = WINDOW / 2 + 1;
 const CELLS: usize = 128;
 
 /// Results over this are speech.
-const SPEECH: f32 = 0.5;
+pub(super) const SPEECH: f32 = 0.5;
 /// Less speech than this in the voiced frames, as a share, and the recording
 /// is not speech. The lowest of 528 speech recordings, most of them with noise
 /// 10 or 20 dB below the voice, had 0.58. Of 7 animal voices, 5 had
@@ -410,6 +410,20 @@ impl Speech {
             })
             .filter(|(a, b)| b > a)
             .collect()
+    }
+
+    /// Whether there is speech anywhere.
+    pub fn any(&self) -> bool {
+        self.results.iter().any(|r| *r > SPEECH)
+    }
+
+    /// Whether there is speech at most `near_s` from `t`, in seconds from the
+    /// stretch's start.
+    pub fn near(&self, t: f64, near_s: f64) -> bool {
+        let step = |t: f64| ((t - self.offset_s).max(0.0) / STEP_S) as usize;
+        let to = (step(t + near_s) + 1).min(self.results.len());
+        let from = step(t - near_s).min(to);
+        self.results[from..to].iter().any(|r| *r > SPEECH)
     }
 
     /// Whether the voice in `track` is a person speaking: the network was

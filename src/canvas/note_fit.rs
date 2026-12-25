@@ -75,6 +75,11 @@ thread_local! {
     static LIVE: RefCell<Option<Live>> = const { RefCell::new(None) };
 }
 
+/// The file `file` was closed. Another sound of a file has another key.
+pub fn forget_file(file: u64) {
+    FITS.with_borrow_mut(|fits| fits.retain(|key, _| key.file_id != file));
+}
+
 /// What was heard since the microphone was opened.
 struct Live {
     session: u32,

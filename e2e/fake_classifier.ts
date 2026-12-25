@@ -135,22 +135,31 @@ export type WorkerOptions = {
    * default), 1024 for BirdNET V2.4. */
   embedding?: number;
   /** Answer the bird box passes (`boxes_only`): a box round each tone in
-   * each 3 s clip, one clip every 1.5 s, as BirdBox's Just-Bird sends them. */
+   * each 3 s clip, one clip every 1.5 s, as BirdBox's Just-Bird sends them,
+   * without the clips the app asks to leave out. Each clip is logged as
+   * "clip". */
   boxes?: boolean;
   /** The class BirdNET+ V3.0 gives every second window with a tone (3 to
    * 6 s, 9 to 12 s and so on) in place of the tone's, at `extraConfidence`
-   * (0.9). */
+   * (0.9). With `passes`, a window with a tone has it when its loudest sample
+   * is in an odd half second: the worker is not told where in the recording a
+   * pass starts, and the same window must get the same class again. */
   extra?: number;
   extraConfidence?: number;
+  /** The class BirdNET+ V3.0 gives a window with the left tone alone (0). */
+  leftClass?: number;
+  /** "Find bird boxes" is on, as it is until the user turns it off. */
+  findBoxes?: boolean;
   /** The reading of each 1/3 s (`Steps`) with the left tone, with the right
    * tone and with neither: see `readingOf`. */
   steps?: { left: number[]; right: number[]; neither: number[] };
   /** Answer every pass of a run with the windows the real worker gives, also
    * those of a shorter step and the padded last one, without those the app
    * asks to leave out (`filter`, `skip`). Each window scored is logged as
-   * "window". Every answer has 10 classes, the last at 0.3, and a window of
-   * digital silence has none. The model loaded last answers: `classes` and
-   * `embedding` are not used. */
+   * "window", or as "bat-window" for BattyBirdNET. After a change of its
+   * region, the windows scored before it have class 1 at 0.8. Every answer has 10 classes, the last at 0.3, and a window of
+   * digital silence has none. A reading at the play position is of the model
+   * loaded last: `classes` and `embedding` are not used. */
   passes?: boolean;
 };
 
@@ -208,6 +217,7 @@ export function fakeWorker(options: WorkerOptions) {
     method?: string;
     at?: number;
     boxes_only?: boolean;
+    windows?: number;
   };
   const scope = globalThis as unknown as {
     onmessage: (e: { data: { msg: Msg; samples?: Float32Array } }) => void;
@@ -228,8 +238,13 @@ export function fakeWorker(options: WorkerOptions) {
     const [left, right] = options.tones.map((hz) => level(x, rate, hz) > 0.002);
     if (options.passes) {
       if (x.every((v) => v === 0)) return [];
+      let loudest = 0;
+      for (let i = 0; i < x.length; i++) if (Math.abs(x[i]) > Math.abs(x[loudest])) loudest = i;
+      if (v3 && options.extra !== undefined && (left || right) && Math.floor((2 * loudest) / rate) % 2 === 1) {
+        return [{ class: options.extra, confidence: options.extraConfidence ?? 0.9 }];
+      }
       const others = Array.from({ length: 10 }, (_, i) => ({ class: 100 + i, confidence: 0.39 - i * 0.01 }));
-      const found = left || right ? [{ class: left && right ? 2 : right ? 1 : 0, confidence: 0.9 }] : [];
+      const found = left || right ? [{ class: left && right ? 2 : right ? 1 : (options.leftClass ?? 0), confidence: 0.9 }] : [];
       return [...found, ...others].slice(0, 10);
     }
     return left || right ? [{ class: left && right ? 2 : right ? 1 : 0, confidence: 0.9 }] : [];
@@ -251,6 +266,11 @@ export function fakeWorker(options: WorkerOptions) {
   // What the pass scores, and the window looked at next.
   let pass: Msg = { cmd: "" };
   let next = 0;
+  /** Whether the app asks for the `secs` seconds from `start` (`filter`, `skip`). */
+  const asked = (start: number, secs = 3) => {
+    const inside = pass.filter?.spans.some(([a, b]) => start < b && start + secs > a);
+    return (!pass.filter || inside === pass.filter.inside) && !pass.skip?.some((s) => Math.abs(s - start) < 0.001);
+  };
   const sendPass = (r: number, done: boolean) => {
     const audio = new Float32Array(heardLen);
     let at = 0;
@@ -258,24 +278,32 @@ export function fakeWorker(options: WorkerOptions) {
       audio.set(h, at);
       at += h.length;
     }
-    const offsets = pass.offsets?.length ? pass.offsets.map((o) => o / model.rate) : [0];
+    const bats = pass.method === "Bats";
+    // The window in seconds, the model's sample rate and its embedding.
+    const [win, modelRate, embedding] = (
+      {
+        BirdNet: [3, 48_000, 1024],
+        Bats: [0.5625, 256_000, 1024],
+        Perch: [5, 32_000, 1536],
+        BirdNetV3: [3, 32_000, 1280],
+      } as Record<string, number[]>
+    )[pass.method!];
+    const offsets = pass.offsets?.length ? pass.offsets.map((o) => o / modelRate) : [0];
     const secs = heardLen / rate;
     for (; ; next++) {
-      const start = Math.floor(next / offsets.length) * 3 + offsets[next % offsets.length];
+      const start = Math.floor(next / offsets.length) * win + offsets[next % offsets.length];
       const left = secs - start;
-      const tail = done && !endToEnd ? left + 0.01 >= 3 : done && left > 0 && (left >= 1 || next === 0);
-      if (left < 3 && !tail) break;
+      const tail = done && !endToEnd ? left + 0.01 >= win : done && left > 0 && (left >= win / 3 || next === 0);
+      if (left < win && !tail) break;
       const from = Math.round(start * rate);
-      const part = pass.filter?.spans.some(([a, b]) => start < b && start + 3 > a);
-      if (pass.filter && part !== pass.filter.inside) continue;
-      if (pass.skip?.some((s) => Math.abs(s - start) < 0.001)) continue;
-      const clip = new Float32Array(3 * rate);
+      if (!asked(start, win)) continue;
+      const clip = new Float32Array(Math.round(win * rate));
       clip.set(audio.subarray(from, Math.min(from + clip.length, heardLen)));
-      log("window");
-      const end = Math.min(start + 3, secs);
+      log(bats ? "bat-window" : "window");
+      const end = Math.min(start + win, secs);
       post(
         { type: "Window", run: r, index, start_s: start, end_s: end, top: top(clip, rate) },
-        new Float32Array(model.embedding).fill(0.1),
+        new Float32Array(embedding).fill(0.1),
       );
       index++;
     }
@@ -291,7 +319,10 @@ export function fakeWorker(options: WorkerOptions) {
     for (; ; clips++) {
       const start = Math.round(clips * 1.5 * rate);
       const end = start + 3 * rate;
-      if (all ? start >= heardLen : end > heardLen) break;
+      // The last clip is the first one that reaches the end.
+      if (all ? clips > 0 && end - 1.5 * rate >= heardLen : end > heardLen) break;
+      if (!asked(clips * 1.5)) continue;
+      log("clip");
       const clip = audio.subarray(start, Math.min(end, heardLen));
       const boxes = options.tones
         .filter((hz) => level(clip, rate, hz) > 0.002)
@@ -302,6 +333,7 @@ export function fakeWorker(options: WorkerOptions) {
   scope.onmessage = ({ data: { msg, samples } }) => {
     if (msg.cmd === "Load") {
       if (msg.key!.includes("birdnet-v2.4")) model = { rate: 48_000, embedding: 1024, classes: 6522 };
+      else if (msg.key!.startsWith("perch")) model = { rate: 32_000, embedding: 1536, classes: 14_795 };
       else model = { rate: 32_000, embedding: 1280, classes: 11_725 };
       const loaded = () => post({ type: "Loaded", key: msg.key, ms: 1 });
       if (options.loadMs) setTimeout(loaded, options.loadMs);
@@ -368,9 +400,16 @@ export function fakeWorker(options: WorkerOptions) {
       }
       if (options.passes && options.analyse && !boxesOnly) sendPass(msg.run!, true);
       post({ type: "Done", run: msg.run, windows: index });
+    } else if (msg.cmd === "Rescore") {
+      // Another BattyBirdNET region for windows already scored.
+      log("rescore");
+      post({ type: "Rescored", run: msg.run, top: Array.from({ length: msg.windows! }, () => [{ class: 1, confidence: 0.8 }]) });
     } else if (msg.cmd === "Cancel") {
       log("cancel");
       run = -1;
+    } else if (msg.cmd === "LoadSound") {
+      // Notes and speech sounds: the app goes on without them.
+      post({ type: "Error", error: { ModelLoad: { message: "not in the stand-in worker" } } });
     } else if (msg.cmd === "Live") {
       log("live");
       // The window starts `at` samples of the model's into the audio, which
@@ -441,7 +480,7 @@ export async function storeModels(page: Page, options: WorkerOptions, files: Sto
     asked.push(route.request().url().split("/").pop()!);
     return route.fulfill({ body: "" });
   });
-  await page.addInitScript(() => localStorage.setItem("oversample_bird_boxes", "false"));
+  await page.addInitScript((on) => localStorage.setItem("oversample_bird_boxes", String(on)), !!options.findBoxes);
   await page.goto("/");
   // Only the size of a stored model is checked when it is read.
   await page.evaluate(async (files) => {

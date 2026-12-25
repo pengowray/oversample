@@ -18,8 +18,8 @@ use super::makers::{read, Row};
 use super::record::{to_file_value, ChannelsRead, KeptRecord};
 use super::{current, keep, Kept};
 use crate::annotations::{now_iso8601, Annotation, AnnotationId, AnnotationKind, Group, Region};
-use crate::format_time::format_time_range;
 use crate::measure::{self, Shown};
+use crate::part_of;
 use crate::region::Sound;
 use crate::state::AppState;
 use oversample_core::annotation_tags::AUTO;
@@ -125,16 +125,6 @@ impl NewSet {
     }
 }
 
-/// The `auto` value of `program`'s set for samples `part` of a recording
-/// with `total` samples.
-fn set_id(program: &str, (start, end): (u64, u64), total: u64) -> String {
-    if start == 0 && end >= total {
-        program.to_string()
-    } else {
-        format!("{program}@{start}-{end}")
-    }
-}
-
 /// The annotations and the record of `out`. `None`: nothing was found.
 fn make<M: KeptMeasure>(
     sound: &Sound,
@@ -142,7 +132,8 @@ fn make<M: KeptMeasure>(
     (settings, join): (&M::Settings, &M::Join),
     out: &M::Out,
 ) -> Option<(Vec<Annotation>, KeptRecord)> {
-    let id = set_id(M::ID, part, sound.total);
+    let samples = part_of::part_of(part, sound.total);
+    let id = part_of::set_id(M::ID, samples);
     let now = now_iso8601();
     let rate = sound.rate();
     let mut set = NewSet::new(&id, &now, (part.0 as f64 / rate, part.1 as f64 / rate));
@@ -151,15 +142,14 @@ fn make<M: KeptMeasure>(
         return None;
     }
     let layout = sound.source.as_ref().and_then(|s| s.channel_layout());
-    let mut record = KeptRecord::new(
-        &id,
+    let record = KeptRecord::new(
+        (M::ID, samples),
         &now,
         sound.key.rate,
         &ChannelsRead::of_shown(sound.key.view, sound.channels, layout.as_ref()),
         yaml_serde::Value::Null,
         to_file_value(&M::save(settings, join)),
     );
-    record.samples = (id != M::ID).then_some(part);
     Some((set.list, record))
 }
 
@@ -190,9 +180,10 @@ pub fn keep_shown<M: KeptMeasure>(state: AppState, shown: &Shown<M>) {
 /// Reactive.
 pub fn replaces_note<M: KeptMeasure>(state: AppState, shown: &Shown<M>) -> Option<String> {
     let part = &shown.part;
-    let id = set_id(M::ID, (part.start, part.end), part.sound.total);
-    let (count, made_at) = super::existing(state, current::tagged(&id));
-    super::replaces_note(state, count, made_at.as_deref(), &format!("#{AUTO}={id}"))
+    let samples = part_of::part_of((part.start, part.end), part.sound.total);
+    let id = part_of::set_id(M::ID, samples);
+    let existing = super::existing(state, current::tagged(&id));
+    super::replaces_note(state, &existing)
 }
 
 /// What a Regenerate gives a program.
@@ -265,30 +256,17 @@ impl Program {
 
     /// The program that made the set with the `auto` value `id`.
     pub fn of_set(id: &str) -> Option<&'static Self> {
-        let program = id.split_once('@').map_or(id, |(program, _)| program);
-        PROGRAMS.iter().find(|p| p.id == program)
+        let (program, _) = part_of::split_id(id);
+        PROGRAMS.iter().find(|p| *p.id == *program)
     }
 
-    /// The part measured and the settings, on one line: "1.250–2.900s · NFFT
-    /// 2048".
+    /// The first two settings on one line.
     pub fn summary(&self, record: &KeptRecord) -> Option<String> {
-        let part = record
-            .samples
-            .zip(record.sample_rate_hz)
-            .map(|((a, b), rate)| {
-                let rate = f64::from(rate.max(1));
-                format_time_range(a as f64 / rate, b as f64 / rate, 3)
-            });
         let settings = (self.rows)(record)?
             .into_iter()
+            .take(2)
             .map(|(name, value)| format!("{name} {value}"));
-        Some(
-            part.or(Some("Whole file".to_string()))
-                .into_iter()
-                .chain(settings.take(2))
-                .collect::<Vec<_>>()
-                .join(" \u{b7} "),
-        )
+        Some(settings.collect::<Vec<_>>().join(" \u{b7} "))
     }
 }
 
@@ -312,10 +290,8 @@ mod tests {
 
     #[test]
     fn each_part_has_a_set_of_its_own() {
-        assert_eq!(set_id("x-1", (0, 900), 900), "x-1");
-        assert_eq!(set_id("x-1", (100, 900), 900), "x-1@100-900");
         for p in &PROGRAMS {
-            for id in [p.id.to_string(), set_id(p.id, (5, 80), 900)] {
+            for id in [p.id.to_string(), part_of::set_id(p.id, Some((5, 80)))] {
                 assert_eq!(Program::of_set(&id), Some(p));
                 // The value can be written as a tag and read back.
                 let tag = oversample_core::annotation_tags::Tag::from_stored(&format!("auto={id}"));

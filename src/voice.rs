@@ -9,6 +9,9 @@
 //! while "Pitch and formants" is on, also while another tab is shown and
 //! while the recording plays: see [`VoiceStrip`].
 
+use crate::audio::source::ChannelView;
+use crate::canvas::xform_picture::PictureXform;
+use crate::dsp::speech_sounds::Timed;
 use crate::dsp::voice::{
     summarize_voice, voice_rhythm, Speech, SpeechModel, SpeechNet, SpeechOfPart, VoiceCycles,
     VoiceOfPart, VoiceRhythm, VoiceSummary, VoiceTrack,
@@ -113,10 +116,14 @@ pub fn choose_settings(state: AppState, settings: VoiceSettings) {
     }
 }
 
-/// The open recording with the channels the Voice tab measures. Tracked.
-/// `None` for a timeline, live input, and a recording that is still being
-/// made or saved.
+/// [`open_recording`] with the channels the Voice tab measures.
 pub fn open_sound(state: AppState) -> Option<Sound> {
+    open_recording(state, tabs::needs(RightSidebarTab::Voice)?.view(state))
+}
+
+/// The open recording with the channels `view`. Tracked. `None` for a
+/// timeline, live input, and a recording that is still being made or saved.
+pub fn open_recording(state: AppState, view: ChannelView) -> Option<Sound> {
     if state.timeline.active().get().is_some() || crate::off::sound_is_partial(state) {
         return None;
     }
@@ -126,23 +133,24 @@ pub fn open_sound(state: AppState) -> Option<Sound> {
             .files()
             .with(|files| files.get(i).is_none_or(|f| f.status.is_mic_only()))
     });
-    let needs = tabs::needs(RightSidebarTab::Voice)?;
-    (!live).then(|| Sound::open(state, needs.view(state)))?
+    (!live).then(|| Sound::open(state, view))?
 }
 
 /// The longest view whose pitch is measured. A minute of a 256 kHz recording
 /// of a bat takes 12 s.
-const LONGEST_VIEW_S: f64 = 300.0;
+pub const LONGEST_VIEW_S: f64 = 300.0;
 /// Sound after the view that is measured too: as long as the view, and at
 /// least this. It is measured last, and on a slow device it lasts for some
 /// time of playback.
-const AHEAD_S: f64 = 30.0;
+pub const AHEAD_S: f64 = 30.0;
 
 /// What the pitch strip and the formant dots show. In the context of the
 /// main view.
 #[derive(Clone, Copy)]
 pub struct VoiceStrip {
     pub measured: Strip<VoiceOfPart>,
+    /// The kinds of speech sound, where there is speech.
+    pub sounds: Memo<Vec<Timed>>,
     pub shows: Memo<StripShows>,
 }
 
@@ -185,7 +193,7 @@ pub fn install(state: AppState) {
         if !state.voice.show_on_spectrogram().get() || sound.with(Option::is_none) {
             return StripShows::Nothing;
         }
-        if state.display.xform_enabled().get() {
+        if PictureXform::of_tiles(state).on {
             return StripShows::OtherSound;
         }
         match view_secs(state) {
@@ -206,10 +214,18 @@ pub fn install(state: AppState) {
             sound,
             settings,
             view,
+            before: 0,
             ahead,
         })
     });
-    provide_context(VoiceStrip { measured, shows });
+    let sounds = crate::sound_models::speech_strip(state, move || {
+        (shows.get() == StripShows::Pitch).then(|| sound.get())?
+    });
+    provide_context(VoiceStrip {
+        measured,
+        sounds,
+        shows,
+    });
 }
 
 /// The Voice tab was opened. The first time in a session, this turns on
@@ -252,6 +268,19 @@ thread_local! {
     /// When the last fetch began and, once it failed, when it did
     /// (`Date.now()`).
     static FETCH: RefCell<Option<(f64, Option<f64>)>> = const { RefCell::new(None) };
+}
+
+/// The speech network once its weights are there. `None` when they can't be
+/// loaded, or take too long.
+pub async fn speech_net(state: AppState) -> Option<SpeechNet> {
+    load_speech_file(state);
+    loop {
+        match state.voice.speech_file().try_get_untracked()? {
+            SpeechFile::Loaded(net) => return Some(net),
+            SpeechFile::Expected => crate::web_util::sleep_ms(50).await,
+            SpeechFile::NotLoaded | SpeechFile::Missing => return None,
+        }
+    }
 }
 
 /// Fetch the network's weights, unless they are there or on their way, or

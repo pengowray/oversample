@@ -19,24 +19,25 @@
 //! until playback stops (`ClassifierState::live_filling`).
 //!
 //! Quiet windows (`crate::classifier::quiet`) are left out of the grouping.
-//! Their check needs the file's frame levels, measured once per file, channels
-//! read and method by reading the whole file in pieces (streamed files too)
-//! after the run has stopped, and cached. During a run the quiet check is used
-//! only if the levels are already cached (a rerun); otherwise every window is
-//! grouped until the run stops.
+//! Their check needs the file's frame levels ([`LevelScan`]), which
+//! `crate::measure` reads and keeps. The file is read for them after the run
+//! has stopped. During a run the quiet check is used only if the levels are
+//! there already (a rerun); otherwise every window is grouped until the run
+//! stops.
 //!
 //! The group hints ("mostly Gentoo Penguin") are not cached: a BattyBirdNET
 //! rescore changes the top classes but not the embeddings.
 
-use crate::classifier::quiet::{self, FrameLevels, LevelMeter, FRAMES_PER_WINDOW};
+use crate::classifier::quiet::{self, FrameLevels, LevelScan};
 use crate::classifier::sound_groups::{
     self as sg, GroupTop, Grouping, Reduced, GROUP_CHOICES, GROUP_COLOURS,
 };
 use crate::classifier::strips::{display_name, ScoreRow, ScoreRowKind};
 use crate::classifier::summary::time_amount;
 use crate::classifier::{run_key, ClassifierRun, Method, RunKey, RunStatus};
+use crate::measure::{self, Ask};
 use crate::state::store_fields::*;
-use crate::state::{AppState, ClassifierStateStoreFields};
+use crate::state::{AppState, ClassifierStateStoreFields, RightSidebarTab};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use std::cell::{Cell, RefCell};
@@ -63,29 +64,20 @@ struct Entry {
     done_at: f64,
 }
 
-/// The frame levels of a file's channels for one method, and the file length
-/// they cover.
-struct Levels {
-    total_samples: u64,
-    /// `None` when the file could not be found.
-    levels: Option<Rc<FrameLevels>>,
-}
-
 thread_local! {
     static CACHE: RefCell<HashMap<RunKey, Entry>> = RefCell::new(HashMap::new());
-    static LEVELS: RefCell<HashMap<RunKey, Levels>> = RefCell::new(HashMap::new());
     /// Notified when a grouping is added to the cache.
     static UPDATED: ArcTrigger = ArcTrigger::new();
-    /// A reduction or grouping is being worked out.
-    static BUSY: Cell<bool> = const { Cell::new(false) };
+    /// Runs whose grouping is being worked out. More than one when the file
+    /// of another waits for its turn to be read.
+    static BUSY: RefCell<Vec<RunKey>> = const { RefCell::new(Vec::new()) };
     /// The run a delayed reduction is waiting for (while it goes on).
     static WAITING: Cell<Option<RunKey>> = const { Cell::new(None) };
 }
 
-/// Forget file `file`'s clusters and levels.
+/// Forget file `file`'s clusters.
 pub fn forget_file(file: u64) {
     CACHE.with(|c| c.borrow_mut().retain(|(c, _), _| c.file != file));
-    LEVELS.with(|l| l.borrow_mut().retain(|(c, _), _| c.file != file));
 }
 
 /// Shortest gap between reductions while a run is going, in ms.
@@ -238,118 +230,51 @@ pub fn row(
     ))
 }
 
-/// The band the quiet check measures in, in Hz: the part of the spectrum
-/// the model looks at, less rumble under 250 Hz. BirdNET looks at 0 to
-/// 15 kHz of its 48 kHz input, and BirdNET+ V3.0's mel bands also stop near
-/// 15 kHz; BattyBirdNET is BirdNET on audio slowed from
-/// 256 kHz, so its band is 256 / 48 times higher.
-fn band(method: Method) -> (f32, f32) {
-    crate::classifier::quiet::model_band(method)
-}
-
-/// Samples read per piece when measuring levels.
-const LEVEL_PIECE: u64 = 1 << 20;
-
-/// What [`measure`] found.
-enum Measured {
-    Levels(Option<Rc<FrameLevels>>),
-    /// The file was left, or other channels chosen, before the measuring
-    /// finished.
-    Abandoned,
-}
-
-/// The frame levels for `key`, from the cache or by reading the
-/// whole file in pieces with the page drawing in between. A piece that
-/// cannot be read counts as silence, as it does in the run.
-async fn measure(state: AppState, key: RunKey) -> Measured {
+/// The frame levels for `key`, from the store or by reading the whole file.
+/// `Err`: the file was left, or other channels chosen, before the reading
+/// ended. `Ok(None)`: the file is closed.
+async fn measure(state: AppState, key: RunKey) -> Result<Option<Rc<FrameLevels>>, ()> {
     let (channels, method) = key;
-    let found = state.library.files().with_untracked(|files| {
-        files
-            .iter()
-            .find(|f| f.id == channels.file)
-            .map(|f| (f.audio.source.clone(), f.audio.sample_rate))
-    });
-    let Some((source, rate)) = found else {
-        return Measured::Levels(None);
+    let Some(sound) = untrack(|| channels.sound(state)) else {
+        return Ok(None);
     };
-    let total = source.total_samples();
-    let cached = LEVELS.with(|l| {
-        l.borrow()
-            .get(&key)
-            .filter(|l| l.total_samples == total)
-            .map(|l| l.levels.clone())
-    });
-    if let Some(levels) = cached {
-        return Measured::Levels(levels);
-    }
-    let mut meter = LevelMeter::new(
-        rate,
-        method.window_secs() / FRAMES_PER_WINDOW as f64,
-        band(method),
-    );
-    let mut at = 0u64;
-    while at < total {
-        let len = LEVEL_PIECE.min(total - at) as usize;
-        let read = crate::audio::streaming_source::read_region_ready(
-            &*source,
-            channels.view,
-            at,
-            len,
-        )
-        .await;
-        if !crate::channel_choice::is_current(state, channels) {
-            return Measured::Abandoned;
-        }
-        let samples = read.unwrap_or_else(|| vec![0.0; len]);
-        meter.push(&samples);
-        if samples.len() < len {
-            if source.length_is_estimated() {
-                break;
-            }
-            meter.push(&vec![0.0; len - samples.len()]);
-        }
-        at += len as u64;
-        crate::web_util::yield_now().await;
-    }
-    let levels = Some(Rc::new(meter.finish()));
-    LEVELS.with(|l| {
-        l.borrow_mut().insert(
-            key,
-            Levels {
-                total_samples: total,
-                levels: levels.clone(),
-            },
-        )
-    });
-    Measured::Levels(levels)
+    let wanted = || crate::channel_choice::is_current(state, channels);
+    let new = || LevelScan::new(&sound, method);
+    let priority = measure::of_tab(state, RightSidebarTab::CallDetection);
+    Ask::new(sound.clone(), method, |_| ())
+        .scan(state, priority, &wanted, new)
+        .await
+        .map(Some)
+        .ok_or(())
 }
 
-/// The cached levels for `key`, if measured: `Some(None)` when the file
-/// could not be found.
-fn cached_levels(key: RunKey) -> Option<Option<Rc<FrameLevels>>> {
-    LEVELS.with(|l| l.borrow().get(&key).map(|l| l.levels.clone()))
+/// The levels for `key` when the file has been read for them.
+fn known_levels(state: AppState, key: RunKey) -> Option<Rc<FrameLevels>> {
+    untrack(|| {
+        let sound = key.0.sound(state)?;
+        measure::look::<LevelScan>(&sound.id(), &key.1).finished()
+    })
 }
 
 /// Work out the quiet windows, the reduction for `key` and its grouping into
 /// `k` groups, one round at a time with the page drawing in between. With
-/// `measure_levels`, the file's levels are measured if not cached; without,
-/// cached levels are used if there are any. The cache entry is replaced only
+/// `measure_levels`, the file is read for its levels if they are not there;
+/// without, they are used if they are. The cache entry is replaced only
 /// once all is ready, so the row keeps showing the last grouping until then.
 fn compute(state: AppState, key: RunKey, k: usize, measure_levels: bool, done: ArcTrigger) {
-    BUSY.with(|b| b.set(true));
+    BUSY.with(|b| b.borrow_mut().push(key));
+    let ended = move || BUSY.with(|b| b.borrow_mut().retain(|k| *k != key));
     spawn_local(async move {
         crate::web_util::yield_now().await;
         let levels = if measure_levels {
-            match measure(state, key).await {
-                Measured::Levels(l) => Some(l),
-                Measured::Abandoned => {
-                    BUSY.with(|b| b.set(false));
-                    done.notify();
-                    return;
-                }
-            }
+            let Ok(levels) = measure(state, key).await else {
+                ended();
+                done.notify();
+                return;
+            };
+            Some(levels)
         } else {
-            cached_levels(key)
+            known_levels(state, key).map(Some)
         };
         let quiet_checked = levels.is_some();
         // Each window's own start and end (overlapping windows each get
@@ -404,7 +329,7 @@ fn compute(state: AppState, key: RunKey, k: usize, measure_levels: bool, done: A
             group_now(&mut entry, k);
             CACHE.with(|c| c.borrow_mut().insert(key, entry));
         }
-        BUSY.with(|b| b.set(false));
+        ended();
         UPDATED.with(|t| t.notify());
         done.notify();
     });
@@ -428,7 +353,8 @@ pub fn drive(state: AppState) {
         };
         let key = run_key(state, file, method);
         let (windows, first) = embedded(state, key);
-        if windows == 0 || BUSY.with(Cell::get) || WAITING.with(|w| w.get() == Some(key)) {
+        let busy = BUSY.with(|b| b.borrow().contains(&key));
+        if windows == 0 || busy || WAITING.with(|w| w.get() == Some(key)) {
             return;
         }
         // An Analyse going, or the live view adding readings while the file

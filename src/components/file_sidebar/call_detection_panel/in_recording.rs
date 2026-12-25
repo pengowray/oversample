@@ -91,15 +91,22 @@ pub(super) fn in_recording_section(
     results_info: Memo<Option<RunInfo>>,
     has_results: Memo<bool>,
     part_unread: Memo<bool>,
+    runs: Memo<bool>,
     bat_scope: Memo<classifier::BatScope>,
     step_pick: RwSignal<summary::StepPick>,
     listed: ReadSignal<Listed>,
 ) -> impl IntoView {
     let min_conf = move || classifier::min_confidence(state, method);
     let to_analyse = move || !has_results.get() || part_unread.get();
-    // "2 species, 1 sound, 16 windows", or "No species".
+    // Also with a run of another method, which has Stop in place of Analyse.
+    let busy = move || (current_file.get()).is_some_and(|f| super::combined::run_on(state, f));
+    // "2 species, 1 sound, 16 windows", or "No species", which is not known
+    // while an Analyse is going.
     let head_fact = move || {
         let s = summary.get().filter(|_| !part_unread.get())?;
+        if s.species.is_empty() && runs.get() {
+            return None;
+        }
         if s.species.is_empty() {
             return Some(if s.low.is_empty() {
                 "No species".to_string()
@@ -144,8 +151,14 @@ pub(super) fn in_recording_section(
         if let Some(region) = r.region.filter(|g| *g != bat_scope.get()) {
             return Some(format!("Results for {}", region.label()));
         }
-        if method == Method::BirdNetV3 {
-            if let Some(note) = bird_boxes::analyse_again_note(state, current_file.get()) {
+        // An analysis of the whole recording adds the boxes, and has Stop in
+        // place of that button.
+        let adds_boxes = runs.get() && state.classifier.run_part().get().is_none();
+        if method == Method::BirdNetV3 && !adds_boxes {
+            let file = current_file.get();
+            if let Some(note) =
+                bird_boxes::analyse_again_note(state, file, listed.get(), r.whole_file)
+            {
                 return Some(note.to_string());
             }
         }
@@ -409,44 +422,46 @@ pub(super) fn in_recording_section(
         <div class="cd-section cd-recording">
             {move || section_head(listed.get().heading(), move || head_fact(), head_title)}
             {move || results_notes().map(|t| view! { <div class="cd-notes"><div class="detection-status-note">{t}</div></div> })}
-            {move || to_analyse().then(|| view! {
+            {move || (to_analyse() && !busy()).then(|| view! {
                 <div class="cd-notes"><div class="detection-status-note">{move || listed.get().analyse_text()}</div></div>
             })}
             // Hidden, not removed, before there are results: a row above the
             // spectrogram needs a run, so there is nothing to pin yet.
-            <table class="detection-table cd-list" style:display=move || if to_analyse() { "none" } else { "" }>
-                <thead>
-                    <tr>
-                        <th></th>
-                        {flag_header(method)}
-                        <th class="detection-col-num">{move || if overlapping() { "Time" } else { "Windows" }}</th>
-                        <th class="detection-col-num" title="Highest confidence">"Conf."</th>
-                        <th class="cd-col-pin" title="Shown above the spectrogram">
-                            <span class="cd-pin-head" aria-label="Shown above the spectrogram"><Icon kind=Icon::Pin /></span>
-                        </th>
-                    </tr>
-                </thead>
-                <tbody>
-                    {(method == Method::BirdNetV3).then(|| bird_boxes::list_row(state, current_file, cols))}
-                    <For each=move || species_rows.with(|r| r.1.clone()) key=SpeciesListRow::key children=species_row />
-                    {move || {
-                        let (all, few) = species_rows.with(|r| (r.2, r.3));
-                        (few < all).then(|| view! {
-                            <tr>
-                                <td class="cd-more" colspan=(cols + 1).to_string()>
-                                    <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
-                                        {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
-                                    </button>
-                                </td>
-                            </tr>
-                        })
-                    }}
-                    <For each=move || missing_rows.get() key=|r: &MissingRow| (r.scientific.clone(), r.in_model) children=missing_row />
-                    {crate::components::sound_groups::list_rows(state, method, current_file, save_strips, cols, clusters_pin)}
-                    {component_rows}
-                </tbody>
-            </table>
-            {strip_search(state, method, current_file)}
+            <div class="cd-found">
+                <table class="detection-table cd-list" style:display=move || if to_analyse() { "none" } else { "" }>
+                    <thead>
+                        <tr>
+                            <th></th>
+                            {flag_header(method)}
+                            <th class="detection-col-num">{move || if overlapping() { "Time" } else { "Windows" }}</th>
+                            <th class="detection-col-num" title="Highest confidence">"Conf."</th>
+                            <th class="cd-col-pin" title="Shown above the spectrogram">
+                                <span class="cd-pin-head" aria-label="Shown above the spectrogram"><Icon kind=Icon::Pin /></span>
+                            </th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {(method == Method::BirdNetV3).then(|| bird_boxes::list_row(state, current_file, cols))}
+                        <For each=move || species_rows.with(|r| r.1.clone()) key=SpeciesListRow::key children=species_row />
+                        {move || {
+                            let (all, few) = species_rows.with(|r| (r.2, r.3));
+                            (few < all).then(|| view! {
+                                <tr>
+                                    <td class="cd-more" colspan=(cols + 1).to_string()>
+                                        <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
+                                            {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
+                                        </button>
+                                    </td>
+                                </tr>
+                            })
+                        }}
+                        <For each=move || missing_rows.get() key=|r: &MissingRow| (r.scientific.clone(), r.in_model) children=missing_row />
+                        {crate::components::sound_groups::list_rows(state, method, current_file, save_strips, cols, clusters_pin)}
+                        {component_rows}
+                    </tbody>
+                </table>
+            </div>
+            {strip_search(state, method, current_file, runs)}
             {top_three(state, method, current_file)}
             {notes}
         </div>

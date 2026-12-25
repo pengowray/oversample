@@ -109,7 +109,16 @@ for (const style of STYLES) {
     page.on("pageerror", (e) => errors.push(String(e)));
     await open(page);
     const out = await page.evaluate((style) => {
-      const { Box, lit, unlike } = window as any;
+      const { Box: Plain, lit, unlike } = window as any;
+      // A note of 0.4 s each half second, and a beat with each. Some
+      // are where the sound gets 30 dB louder.
+      const notes = Array.from({ length: 180 }, (_, i) => [45 + ((i * 7) % 40), i / 2, i / 2 + 0.4, 0.8]).flat();
+      class Box extends Plain {
+        constructor(style: string) {
+          super(style);
+          (window as any).oversampleLineDrawing.music(this.el, Float32Array.from(notes), Float64Array.from({ length: 180 }, (_, i) => i / 2));
+        }
+      }
       return [0.05, 0.9, 7.13, 11.4, 89.98].map((t) => {
         const seek = new Box(style).rest(t);
         const played = new Box(style); played.play(Math.max(0, t - 4), t, 0.05);
@@ -806,6 +815,45 @@ test("the last picture stays while the next one's sound is on its way", async ({
   expect(out).toEqual({ lit: true, same: 0, width: 0 });
 });
 
+test("notes are drawn in the colour of their name, and can be turned off", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate((styles) => {
+    const { Box, unlike } = window as any, L = (window as any).oversampleLineDrawing;
+    const none = () => [[], new Array(96).fill(0)], plain = () => [1, ...new Array(57).fill(0)];
+    // A4 from 6 s to 8 s.
+    const sound = (i: number) => { const t = i / 32_000; return (t > 6 && t < 8 ? 0.3 * Math.sin(2 * Math.PI * 440 * t) : 0) + 0.001 * Math.sin(i * i); };
+    return styles.map((style) => {
+      const box = new Box(style, 0, plain, sound, none), before = box.video(7.5);
+      L.music(box.el, Float32Array.from([69, 6, 8, 0.9]), null);
+      const on = box.video(7.5); L.picture(box.el, 7.5, style, 1, "played");
+      const off = box.pixels();
+      return { style, drawn: unlike(on, before) > 200, off: unlike(off, before) };
+    });
+  }, ["rings-traces", "rings", "traces", "strokes"]);
+  expect(out).toEqual(["rings-traces", "rings", "traces", "strokes"].map((style) => ({ style, drawn: true, off: 0 })));
+});
+
+test("the rings swell with the beats only in music", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate((MUSIC) => {
+    const { Box, unlike } = window as any, L = (window as any).oversampleLineDrawing;
+    const none = () => [[], new Array(96).fill(0)];
+    const region = (r: number) => () => Array.from({ length: 58 }, (_, i) => (i === r ? 1 : 0));
+    // A hit each second, which is too seldom for the swelling with even repeats.
+    const sound = (i: number) => { const t = i / 32_000, u = t % 1; return 0.4 * Math.exp(-8 * u) * Math.sin(2 * Math.PI * 500 * t) + 0.002 * Math.sin(i * i); };
+    const changes = (r: number) => {
+      const box = new Box("rings", 0, region(r), sound, none);
+      L.music(box.el, null, Float64Array.from({ length: 12 }, (_, i) => i));
+      return [7.03, 7.8].map((t) => { const on = box.video(t); L.picture(box.el, t, "rings", 1, "beats"); return unlike(on, box.pixels()); });
+    };
+    return { music: changes(MUSIC), other: changes(0) };
+  }, 1);
+  // Much just after the beat, less long after it.
+  expect(out.music[0]).toBeGreaterThan(1000);
+  expect(out.music[1]).toBeLessThan(out.music[0]);
+  expect(out.other).toEqual([0, 0]);
+});
+
 /** The Abstract view's picture of `spans`, each [from, to] in s, in a canvas of 256 x 300 px
  * that goes from `t0` to `t1` (js/line-strokes.js), made in the order given. */
 async function abstract(page: Page, t0: number, t1: number, spans: [number, number][], off = "", hz = [0, 24_000]) {
@@ -853,4 +901,12 @@ test("Abstract: it is opaque up to 15 kHz and clear above, at the frequencies of
   for (const off of ["up", "down", "level", "click", "textures"]) {
     expect(differ(all, await abstract(page, 8, 10, [[8, 10]], off)), off).toBeGreaterThan(20);
   }
+});
+
+test("textures are grey, as in the menu", async ({ page }) => {
+  await open(page);
+  const only = await abstract(page, 8, 10, [[8, 10]], "up down level click");
+  const px = Array.from({ length: only.length / 4 }, (_, i) => only.slice(4 * i, 4 * i + 3));
+  expect(px.filter((c) => Math.max(...c) > 90).length).toBeGreaterThan(200);
+  expect(px.filter((c) => Math.max(...c) - Math.min(...c) > 25).length).toBe(0);
 });

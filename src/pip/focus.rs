@@ -22,8 +22,9 @@ pub enum Why {
     Rest,
 }
 
-/// Which sound is read. Two focuses with the same key read the same samples
-/// for the same times.
+/// Which file or live session is read, and how. A recording's file has the same
+/// key and another sound once it is saved: to tell whether something is still of
+/// the sound that is open, compare [`SoundId`]s.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SoundKey {
     /// `None`: the live buffer.
@@ -73,20 +74,46 @@ pub struct Focus {
     source: Option<Arc<dyn AudioSource>>,
 }
 
-/// Which sound a [`Focus`] reads. A recording's file has the same key and
-/// another sound once it is saved. Does not keep the sound in memory.
+/// Which sound a [`Focus`] reads. What a picture-in-picture box remembers of a
+/// sound has this with it, so that the box starts again with another sound. Two
+/// focuses with the same id read the same samples for the same times. Does not
+/// keep the sound in memory.
 #[derive(Clone)]
 pub struct SoundId {
     key: SoundKey,
-    source: Option<Weak<dyn AudioSource>>,
+    samples: Samples,
+}
+
+/// Whose samples a sound has.
+#[derive(Clone)]
+enum Samples {
+    /// The live buffer.
+    Live,
+    /// A file whose rate can be corrected. It gets a new source then, with
+    /// the same samples, and again when the correction is removed: what was
+    /// found at that rate is found again.
+    Shared(Weak<Vec<f32>>),
+    Of(Weak<dyn AudioSource>),
+}
+
+impl PartialEq for Samples {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Live, Self::Live) => true,
+            (Self::Shared(a), Self::Shared(b)) => Weak::ptr_eq(a, b),
+            (Self::Of(a), Self::Of(b)) => Weak::ptr_eq(a, b),
+            _ => false,
+        }
+    }
 }
 
 impl SoundId {
     pub fn new(key: SoundKey, source: Option<&Arc<dyn AudioSource>>) -> Self {
-        Self {
-            key,
-            source: source.map(Arc::downgrade),
-        }
+        let samples = source.map_or(Samples::Live, |source| match source.shared_samples() {
+            Some(samples) => Samples::Shared(Arc::downgrade(samples)),
+            None => Samples::Of(Arc::downgrade(source)),
+        });
+        Self { key, samples }
     }
 
     /// The file, or `None` for sound from the microphone.
@@ -94,12 +121,41 @@ impl SoundId {
         self.key.file
     }
 
+    pub fn rate(&self) -> u32 {
+        self.key.rate
+    }
+
+    pub fn view(&self) -> ChannelView {
+        self.key.view
+    }
+
+    /// The sound is still the one of its file or live session: a recording's
+    /// file gets another one when it is saved, and the file's rate can be
+    /// corrected. Not tracked.
+    pub fn is_open(&self, state: AppState) -> bool {
+        self.is_open_slowed(state, 1)
+    }
+
+    /// The same for a sound that is read `slow` times slower
+    /// ([`Focus::slowed`]).
+    fn is_open_slowed(&self, state: AppState, slow: u32) -> bool {
+        let Some(id) = self.key.file else {
+            return self.key.session == state.mic.processing_gen().get_untracked();
+        };
+        state.library.files().with_untracked(|files| {
+            files.iter().find(|f| f.id == id).is_some_and(|f| {
+                let rate = f.audio.sample_rate / slow;
+                *self == Self::new(SoundKey { rate, ..self.key }, Some(&f.audio.source))
+            })
+        })
+    }
+
     /// The same recording at the same rate, whichever channels are read.
     pub fn same_recording(&self, other: &Self) -> bool {
         let view = self.key.view;
         let other = Self {
             key: SoundKey { view, ..other.key },
-            source: other.source.clone(),
+            samples: other.samples.clone(),
         };
         *self == other
     }
@@ -113,12 +169,7 @@ impl std::fmt::Debug for SoundId {
 
 impl PartialEq for SoundId {
     fn eq(&self, other: &Self) -> bool {
-        self.key == other.key
-            && match (&self.source, &other.source) {
-                (Some(a), Some(b)) => Weak::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
+        self.key == other.key && self.samples == other.samples
     }
 }
 
@@ -245,10 +296,7 @@ impl Focus {
     }
 
     pub fn sound(&self) -> SoundId {
-        SoundId {
-            key: self.key,
-            source: self.source.as_ref().map(Arc::downgrade),
-        }
+        SoundId::new(self.key, self.source.as_ref())
     }
 
     /// The first sample that can be read: the live buffer drops its oldest.
@@ -259,13 +307,9 @@ impl Focus {
         }
     }
 
-    /// The sound is still the one of its file or live session: a recording's
-    /// file gets another one when it is saved.
+    /// See [`SoundId::is_open`].
     pub fn is_open(&self, state: AppState) -> bool {
-        match (&self.source, self.key.file) {
-            (Some(source), Some(file)) => state.file_has_source(file, source),
-            _ => self.key.session == state.mic.processing_gen().get_untracked(),
-        }
+        self.sound().is_open_slowed(state, self.slow)
     }
 
     /// The sample at `s` seconds, within the sound.

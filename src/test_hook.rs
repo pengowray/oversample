@@ -23,7 +23,11 @@
 //! table and put the values back, so they change what the app shows and
 //! plays while they run. Nothing in the app calls it. And it installs
 //! `window.__oversample_scenes` ([`install_scenes`]), which returns every
-//! setting as text and can set them all.
+//! setting as text and can set them all. And it installs
+//! `window.__oversample_results` ([`results`]), which gives what was measured
+//! over the whole open file.
+
+mod results;
 
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -55,6 +59,7 @@ pub fn install(state: AppState) {
     install_streaming_hooks(state, &window);
     install_setting_table(state, &window);
     install_scenes(state, &window);
+    results::install(state, &window);
 
     let cb = Closure::wrap(Box::new(move || -> JsValue {
         use crate::canvas::live_waterfall as wf;
@@ -527,16 +532,20 @@ pub fn install(state: AppState) {
         );
         // The current file's whole-file reading (`level_pass`): null before it
         // starts.
-        let current_key = state.library.current_index().get_untracked().and_then(|i| {
-            state
-                .library
-                .files()
-                .with_untracked(|files| files.get(i).map(|f| (i, f.id, f.audio.sample_rate)))
+        let current = state.library.current_index().get_untracked().and_then(|i| {
+            state.library.files().with_untracked(|files| {
+                let audio = |f: &crate::state::LoadedFile| (f.audio.sample_rate, f.audio.source.clone());
+                files.get(i).map(|f| (i, f.id, audio(f)))
+            })
+        });
+        let current_key = current.as_ref().map(|(i, id, (rate, _))| (*i, *id, *rate));
+        let levels = current.and_then(|(_, id, (rate, source))| {
+            crate::level_pass::levels(id, rate, &source)
         });
         set(
             &o,
             "levelPass",
-            match current_key.and_then(|(_, id, rate)| crate::level_pass::levels(id, rate)) {
+            match levels {
                 Some(l) => {
                     let lo = js_sys::Object::new();
                     set(&lo, "framesRead", JsValue::from_f64(l.frames_read as f64));
@@ -565,7 +574,7 @@ pub fn install(state: AppState) {
             &o,
             "selectionPeak",
             match (current_key, state.interaction.selection().get_untracked()) {
-                (Some((idx, _, rate)), Some(sel)) => {
+                (Some((idx, id, rate)), Some(sel)) => {
                     let view = state.viewmode.channel_view().get_untracked();
                     let view = state.library.files().with_untracked(|files| {
                         files
@@ -573,7 +582,7 @@ pub fn install(state: AppState) {
                             .map_or(view, |f| f.audio.source.measured_view(view))
                     });
                     let key = (
-                        idx,
+                        id,
                         (sel.time_start * rate as f64) as u64,
                         (sel.time_end * rate as f64) as u64,
                         view,

@@ -8,21 +8,29 @@
 //! - A strip under the spectrogram calls [`ahead`], which measures what is in
 //!   view and the seconds after it.
 //! - [`get`] is for a single answer, such as the next pulse.
+//! - [`Ask`] is for a calculation that reads a recording from start to end
+//!   (`oversample_core::measure::Scan`): for a tab or a button, or for every
+//!   recording that is opened. [`look`] gives what there is of its result, and
+//!   [`going`] how far it is.
 //!
 //! One piece is measured at a time ([`queue`]), between the frames the main
 //! view draws. Pieces are kept in one [`store`] for all measures.
 //! [`forget_file`] drops those of a file that was closed, or whose sound
-//! changed. Pieces of another sound, rate, channel choice or setting have
+//! changed, with the results of its scans. Pieces of another sound, rate, channel choice or setting have
 //! another key, so an old result is never shown for new sound.
 
+mod clock;
 mod follow;
 mod queue;
+mod scan;
 mod store;
 mod strip;
 
+pub(crate) use clock::now_ms;
 pub use follow::{follow, work_in_bar, Following, Shown, Wanted};
-use queue::Priority;
-pub use store::{forget_file, size};
+pub use queue::Priority;
+pub use scan::{of_tab, Ask};
+pub use store::{finished, forget_file, going, look, result_changed, size, Going, Looked};
 pub use strip::{ahead, Strip, StripWanted};
 
 use crate::pip::focus::SoundId;
@@ -158,6 +166,19 @@ pub async fn get<M: Measure>(
     get_with_progress::<M>(state, sound, settings, how, span, wanted, &|_| ()).await
 }
 
+/// [`get`] for a picture on screen: it waits for what the user asked for.
+pub async fn get_in_view<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    span: (u64, u64),
+    wanted: &dyn Fn() -> bool,
+) -> Option<M::Out> {
+    let priority = Priority::InView;
+    joined::<M>(state, sound, settings, how, span, priority, wanted, &|_| ()).await
+}
+
 /// [`get`], with `done` called with the share measured, 0 to 1.
 pub async fn get_with_progress<M: Measure>(
     state: AppState,
@@ -168,7 +189,21 @@ pub async fn get_with_progress<M: Measure>(
     wanted: &dyn Fn() -> bool,
     done: &dyn Fn(f64),
 ) -> Option<M::Out> {
-    let slices = Slices::new(Urgency::new(Priority::Asked), wanted);
+    joined::<M>(state, sound, settings, how, span, Priority::Asked, wanted, done).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn joined<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    span: (u64, u64),
+    priority: Priority,
+    wanted: &dyn Fn() -> bool,
+    done: &dyn Fn(f64),
+) -> Option<M::Out> {
+    let slices = Slices::new(Urgency::new(priority), wanted);
     let mut pieces = Vec::new();
     let plan = plan::<M>(sound, settings, span);
     let count = plan.len() as f64;

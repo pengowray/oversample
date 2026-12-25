@@ -32,6 +32,7 @@
 //!   11,725 confidences that have already been through a sigmoid. Windows that
 //!   are digital silence are not scored: the model gives them false birds.
 
+use crate::sound_models::SoundModel;
 use serde::{Deserialize, Serialize};
 
 mod bat_merge;
@@ -800,6 +801,8 @@ pub enum ToWorker {
     /// are scored and sent ([`WindowFilter`]); `Done` counts every window
     /// cut. A window that starts at one of `skip` (seconds into the audio
     /// sent, in order) is not scored or sent either: the app has its result.
+    /// With `boxes_only`, both are of the bird box detector's windows, one
+    /// every 1.5 s, and `Boxes` comes only for those left.
     Start {
         run: u32,
         method: Method,
@@ -910,6 +913,19 @@ pub enum ToWorker {
     /// recording as for `Live`: the model must be in the audio slot. Answered
     /// by `Steps`. It leaves any run alone.
     Steps { req: u32, source_rate: u32, at: u32 },
+    /// Build one of the small networks from [`attach::BYTES`]. It has a place of
+    /// its own. Answered by `Loaded`, with [`SoundModel::file`] as the key.
+    LoadSound { model: SoundModel },
+    /// Read `windows` windows side by side ([`SoundModel::step`]) in the sound of
+    /// [`attach::SAMPLES`]. The first one's own part starts at sample `lead`.
+    /// Answered by `Heard`. It leaves any run alone.
+    Hear {
+        req: u32,
+        model: SoundModel,
+        source_rate: u32,
+        lead: u32,
+        windows: u32,
+    },
 }
 
 /// Worker to app.
@@ -933,8 +949,8 @@ pub enum FromWorker {
     /// `Chunk` number `seq` has been used.
     ChunkDone { run: u32, seq: u32 },
     /// The bird box detector's boxes in its window `index` (3 s from
-    /// `index * 1.5` s), at [`boxes::KEEP_CONF`] or above, after NMS. Sent
-    /// for every window, with no boxes too, so the app can tell how far it
+    /// `index * 1.5` s into the audio sent), at [`boxes::KEEP_CONF`] or
+    /// above, after NMS. Sent for every window it runs on, with no boxes too, so the app can tell how far it
     /// has got.
     Boxes {
         run: u32,
@@ -942,7 +958,7 @@ pub enum FromWorker {
         boxes: Vec<boxes::RawBox>,
     },
     /// The bird box detector has done its last window: `windows` windows
-    /// over `samples` samples of 32 kHz audio (a float, as a 64-bit integer
+    /// were cut from the audio sent, `samples` samples at 32 kHz (a float, as a 64-bit integer
     /// does not cross to JavaScript as a number).
     BoxesDone {
         run: u32,
@@ -988,6 +1004,11 @@ pub enum FromWorker {
     /// they mean. After them comes what the model's earlier layers have of the
     /// window, as `crate::layers` writes it.
     Steps { req: u32 },
+    /// The answer to `Hear`: [`attach::EMBEDDING`] has the readings of all the
+    /// windows in time order, [`SoundModel::frames`] of
+    /// [`SoundModel::values`] numbers for each. All zeros for a window of digital
+    /// silence.
+    Heard { req: u32 },
     /// Something failed. `run` is `None` for model loading.
     Error {
         run: Option<u32>,

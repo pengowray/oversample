@@ -11,16 +11,18 @@
 //! V3.0 also finds the bird boxes, returned with the results.
 
 use super::boxes::BoxRun;
+use super::parts::Length;
 pub use super::worker::Stopped;
 use super::worker::{self, Lane};
 use super::{
-    birdnet_v3_labels, catalog, labels, load_bat_heads_in, model_files, passes_for, step_for,
-    store, stream_in, ClassifierError, ClassifierRun, ModelChoice, WINDOWS_PER_PIECE,
+    birdnet_v3_labels, catalog, labels, load_bat_heads_in, model_files, part_for, passes_for,
+    step_for, store, stream_in, ClassifierError, ClassifierRun, ModelChoice, WINDOWS_PER_PIECE,
 };
 use crate::channel_choice::MeasuredChannels;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
+use oversample_ipc::classifier::WindowFilter;
 use std::cell::Cell;
 
 thread_local! {
@@ -48,18 +50,27 @@ pub fn stop() {
     worker::terminate_in(Lane::Apart);
 }
 
-/// Run `choice` over `channels` of their file, with `step_secs` between
-/// window starts ([`step_for`]), and return the results. `progress` gets the
-/// share done, 0 to 1; the run stops once `alive` is false.
+/// What [`run`] scores.
+#[derive(Clone, Copy, Debug)]
+pub struct What {
+    pub channels: MeasuredChannels,
+    pub choice: ModelChoice,
+    /// The step between window starts ([`step_for`]).
+    pub step_secs: f64,
+    /// Only the windows that overlap this part, in seconds, as
+    /// `super::analyse_range`.
+    pub part: Option<(f64, f64)>,
+}
+
+/// Run `what.choice` and return the results. `progress` gets the share done,
+/// 0 to 1; the run stops once `alive` is false.
 pub async fn run(
     state: AppState,
-    channels: MeasuredChannels,
-    choice: ModelChoice,
-    step_secs: f64,
+    what: What,
     progress: impl Fn(f64),
     alive: impl Fn() -> bool + Copy,
 ) -> Result<ClassifierRun, Stopped> {
-    run_with_boxes(state, channels, choice, step_secs, false, progress, alive)
+    run_with_boxes(state, what, false, progress, alive)
         .await
         .map(|(run, _)| run)
 }
@@ -70,13 +81,17 @@ pub async fn run(
 /// the 1.5 s grid that name the boxes added.
 pub async fn run_with_boxes(
     state: AppState,
-    channels: MeasuredChannels,
-    choice: ModelChoice,
-    step_secs: f64,
+    what: What,
     boxes: bool,
     progress: impl Fn(f64),
     alive: impl Fn() -> bool + Copy,
 ) -> Result<(ClassifierRun, Option<BoxRun>), Stopped> {
+    let What {
+        channels,
+        choice,
+        step_secs,
+        ..
+    } = what;
     let boxes = boxes && choice == ModelChoice::BirdNetV3;
     let method = choice.method();
     let mut needed = choice.files();
@@ -125,15 +140,37 @@ pub async fn run_with_boxes(
     // The box pass counts as one more pass for the progress.
     let n = (passes.len() + usize::from(boxes)).max(1) as f64;
     let found = if boxes {
-        Some(box_pass(&*source, channels, rate, |done| progress(done / n), alive).await?)
+        let progress = |done| progress(done / n);
+        Some(box_pass(&*source, channels, rate, what.part, progress, alive).await?)
     } else {
         None
     };
+    let filter = what.part.map(|span| WindowFilter {
+        // The windows that name a box reach out of the part with it.
+        spans: found
+            .as_ref()
+            .map_or_else(Vec::new, |b| b.spans_over(span))
+            .into_iter()
+            .chain([span])
+            .collect(),
+        inside: true,
+    });
     let first = usize::from(boxes);
     let mut run = ClassifierRun::empty(method, region, backbone, head, rate, labels, step_secs);
     let mut embeddings = Vec::new();
     for (i, pass) in passes.iter().enumerate() {
         let naming = naming_pass && i == 1;
+        let Some(part) = part_for(
+            method,
+            rate,
+            source.total_samples(),
+            source.length_is_estimated(),
+            &pass.offsets,
+            filter.as_ref(),
+            |_| false,
+        ) else {
+            continue;
+        };
         let run_id = next_run_id();
         let piece_secs = WINDOWS_PER_PIECE * method.window_secs() / pass.offsets.len() as f64;
         let piece = ((piece_secs * rate as f64) as u64).max(4096);
@@ -142,7 +179,7 @@ pub async fn run_with_boxes(
             run_id,
             key,
             rate,
-            worker::PassSpec::all(pass.offsets.clone()),
+            part.pass,
             worker::BoxPass::None,
         )?;
         stream_in(
@@ -151,7 +188,7 @@ pub async fn run_with_boxes(
             channels.view,
             run_id,
             piece,
-            (0, source.total_samples()),
+            (part.from, part.to),
             |done| progress(((first + i) as f64 + done) / n),
             alive,
         )
@@ -162,7 +199,7 @@ pub async fn run_with_boxes(
             let e = sent.get(j * len..(j + 1) * len).unwrap_or(&[]);
             run.insert_reading(&mut embeddings, start_s, end_s, top, e);
         }
-        run.whole_file = true;
+        run.whole_file = what.part.is_none();
         // The pass for the bird boxes does not change the spacing.
         if !naming {
             run.spacing_secs = pass.spacing as f64 / model_rate;
@@ -172,11 +209,13 @@ pub async fn run_with_boxes(
     Ok((run, found))
 }
 
-/// The bird boxes of `channels` from Just-Bird alone, as the Call detection
-/// tab finds them before an Analyse (`super::find_boxes`).
+/// The bird boxes of `channels` in `part` (seconds; `None` is the whole
+/// recording) from Just-Bird alone, as the Call detection tab finds them
+/// before an Analyse (`super::find_boxes`).
 pub async fn find_boxes(
     state: AppState,
     channels: MeasuredChannels,
+    part: Option<(f64, f64)>,
     progress: impl Fn(f64),
     alive: impl Fn() -> bool + Copy,
 ) -> Result<BoxRun, Stopped> {
@@ -187,7 +226,7 @@ pub async fn find_boxes(
     if !alive() {
         return Err(Stopped::Superseded);
     }
-    box_pass(&*source, channels, rate, progress, alive).await
+    box_pass(&*source, channels, rate, part, progress, alive).await
 }
 
 /// The file of `channels` and its sample rate, once `needed` are all on
@@ -233,17 +272,26 @@ async fn prepare(
     Ok((source, rate, stop))
 }
 
-/// Just-Bird over the whole of `channels` of `source` (at sample rate
-/// `rate`), as the tab's box pass (`super::box_pass`). Just-Bird must be
-/// loaded in the apart worker.
+/// Just-Bird over `part` (seconds; `None` is the whole recording) of
+/// `channels` of `source` (at sample rate `rate`), as the tab's box pass
+/// (`super::box_pass`). Just-Bird must be loaded in the apart worker.
 async fn box_pass(
     source: &dyn oversample_core::audio::source::AudioSource,
     channels: MeasuredChannels,
     rate: u32,
+    part: Option<(f64, f64)>,
     progress: impl Fn(f64),
     alive: impl Fn() -> bool + Copy,
 ) -> Result<BoxRun, Stopped> {
     let method = super::Method::BirdNetV3;
+    let mut b = BoxRun::new(rate);
+    let length = Length {
+        rate,
+        total: source.total_samples(),
+    };
+    let Some(missing) = b.missing(part, length, source.length_is_estimated()) else {
+        return Ok(b);
+    };
     let run_id = next_run_id();
     let piece_secs = WINDOWS_PER_PIECE * method.window_secs();
     let piece = ((piece_secs * rate as f64) as u64).max(4096);
@@ -252,8 +300,10 @@ async fn box_pass(
         run_id,
         (channels, method),
         rate,
-        worker::PassSpec::all(vec![0]),
-        worker::BoxPass::Only,
+        missing.pass,
+        worker::BoxPass::Only {
+            to_end: missing.to == length.total,
+        },
     )?;
     stream_in(
         Lane::Apart,
@@ -261,15 +311,16 @@ async fn box_pass(
         channels.view,
         run_id,
         piece,
-        (0, source.total_samples()),
+        (missing.from, missing.to),
         progress,
         alive,
     )
     .await?;
     // `BoxesDone` comes before the pass's `Done`, which `stream_in` waits for.
-    let (raw, samples) = worker::take_boxes(Lane::Apart);
-    let mut b = BoxRun::new(rate);
-    b.raw = raw;
+    let (windows, samples) = worker::take_boxes(Lane::Apart);
+    for (index, boxes) in windows {
+        b.add(index, boxes);
+    }
     b.samples = samples;
     Ok(b)
 }

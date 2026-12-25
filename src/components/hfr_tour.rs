@@ -399,16 +399,16 @@ pub(crate) fn playing_ultrasound_at_1_1(state: AppState) -> bool {
 /// reading only.
 fn current_file_has_ultrasound(state: AppState) -> Option<bool> {
     let index = state.library.current_index().get_untracked()?;
-    let (id, rate, is_zc) = state.library.files().with_untracked(|files| {
+    let (id, rate, source, is_zc) = state.library.files().with_untracked(|files| {
         let f = files.get(index)?;
         let is_zc = f.audio.metadata.zc_data.is_some();
-        Some((f.id, f.audio.sample_rate, is_zc))
+        Some((f.id, f.audio.sample_rate, f.audio.source.clone(), is_zc))
     })?;
     if is_zc {
         // A bat detector's zero-crossing file has no waveform to look at.
         return Some(true);
     }
-    crate::level_pass::has_ultrasound(id, rate)
+    crate::level_pass::has_ultrasound(id, rate, &source)
 }
 
 /// True when the recording now playing has a sample rate that can hold sound
