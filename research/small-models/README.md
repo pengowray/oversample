@@ -98,6 +98,11 @@ same score (`beats-aubio.txt`):
   not tell them apart. It must be on only while something else hears music. BirdNET's regions,
   which the Line drawing box already has, can do that.
 - It gives no first beat of the bar.
+- The app runs it on pieces of 10 s, each after 6 s of the sound before it, so a moment has the
+  same beats after a jump in the recording. On the same pieces this is a little better than one
+  run over the whole file (`beat_leads.cjs`, `beat-leads.txt`): 0.66 against 0.56, or 0.72
+  against 0.67 with half and double the tempo counted as right. With 3 to 8 s before a piece it
+  is 0.59 to 0.66.
 - The browser build is the npm package `aubiojs` (0.4 MB). aubio is GPL, so it can be used in
   the app but not in `oversample-core`, `xc-lib` or other MIT/Apache crates.
 
@@ -134,6 +139,7 @@ which is in git. The venv takes PyTorch from `batchi-noisier2noise/venv`.
 | `notes.py score > notes.txt`, `notes.py draw` | Basic Pitch and the Chromagram |
 | `speech.py run`, `probe > speech.txt`, `real > speech-real.txt`, `draw` | layers of the speech models |
 | `beats.py others`, `beats.py score` (`beats.txt`), `beats.py aubio > beats-aubio.txt` | beats |
+| `node beat_leads.cjs > beat-leads.txt` | aubio in pieces, as the app runs it |
 | `instruments.py run`, `score > instruments.txt` | mn04 and BirdNET |
 | `animals_page.py OUT.html` | a page with animal clips beside the instrument each was matched to |
 | `cut.py SECONDS` | the cut-down Whisper |

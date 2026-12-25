@@ -537,7 +537,11 @@ fn a_scene_from_before_newer_line_drawing_parts_is_without_them() {
         assert!(problems.is_empty(), "{problems:?}");
         get::<LinePartsOff>(&s, "view.pip.drawing_off")
     };
-    let only = LinePartsOff::from_iter([LinePart::ToneOrNoise, LinePart::FlagColours]);
+    let only = LinePartsOff::from_iter([
+        LinePart::ToneOrNoise,
+        LinePart::FlagColours,
+        LinePart::Played,
+    ]);
     assert_eq!(off("picture_in_picture: { line_drawing: true }"), only);
     // Also when the scene has a list of hidden parts, which can't name them.
     let older = off("picture_in_picture: { line_drawing_hidden: [older_lines] }");

@@ -7,10 +7,10 @@
 use crate::state::AppState;
 use futures_channel::oneshot;
 use leptos::prelude::*;
-use reactive_stores::Store;
 use oversample_core::measure::{Cut, Edges, Pace, PieceSound};
 use oversample_ipc::classifier::{attach, FromWorker, ToWorker};
 use oversample_ipc::sound_models::SoundModel;
+use reactive_stores::Store;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
@@ -183,7 +183,8 @@ fn on_message(ev: MessageEvent) {
 }
 
 async fn answer(rx: oneshot::Receiver<Answer>) -> Answer {
-    rx.await.unwrap_or_else(|_| Err("the worker stopped".into()))
+    rx.await
+        .unwrap_or_else(|_| Err("the worker stopped".into()))
 }
 
 /// Starts the worker and gives it `model`, unless it has it.
@@ -193,7 +194,11 @@ async fn load(model: SoundModel) -> Result<(), String> {
         if c.is_none() {
             *c = Some(Client::new()?);
         }
-        Ok::<_, String>(c.as_mut().filter(|c| !c.started).map(|c| c.wait(Wait::Started)))
+        Ok::<_, String>(
+            c.as_mut()
+                .filter(|c| !c.started)
+                .map(|c| c.wait(Wait::Started)),
+        )
     })?;
     if let Some(rx) = started {
         answer(rx).await?;

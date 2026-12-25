@@ -211,6 +211,12 @@ pub(super) fn entries() -> Vec<Entry> {
             plain!(notch.shown, true, false),
         ),
         Entry::new(
+            "overlays.notes",
+            "Detected notes",
+            Stage::Overlays,
+            plain!(chroma.notes, true, false),
+        ),
+        Entry::new(
             "overlays.loudest_line",
             "Loudest-frequency line",
             Stage::Overlays,

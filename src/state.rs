@@ -2040,6 +2040,8 @@ pub struct ChromaState {
     pub overtones_db: f32,
     /// A level this far below the loudest is black (dB, below 0).
     pub floor_db: f32,
+    /// The overlay "Detected notes".
+    pub notes: bool,
 }
 
 /// Resonator (per-bin EMA) view settings.
@@ -3942,6 +3944,7 @@ impl AppState {
                 adapt: 0.5,
                 overtones_db: -12.0,
                 floor_db: -35.0,
+                notes: true,
             }),
             resonator: Store::new(ResonatorState {
                 bandwidth_hz: 20.0,

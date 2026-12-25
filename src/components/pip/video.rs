@@ -7,6 +7,7 @@
 
 use super::drawing::ForVideo;
 use super::formants::{self, Vowel};
+use crate::sound_models::Spoken;
 use super::pulse::{self, Found, Look, Search, Shot};
 use super::spectrum;
 use super::{name, COMPACT_UNDER};
@@ -301,6 +302,7 @@ struct SpectrumBody {
 
 struct FormantsBody {
     measured: formants::Measured,
+    spoken: Option<Spoken>,
     settings: VoiceSettings,
     /// The voice drawn last, and when it is.
     vowel: Option<(Vowel, f64)>,
@@ -402,6 +404,7 @@ impl VideoBox {
             })),
             PipBox::Formants => Body::Formants(Box::new(FormantsBody {
                 measured: Default::default(),
+                spoken: None,
                 settings: state.voice.settings().get_untracked(),
                 vowel: None,
                 chart: ChartHost::new("formants")?,
@@ -469,7 +472,15 @@ impl VideoBox {
             }
             Body::Formants(f) => {
                 let made = match due(&mut f.next_ms) {
-                    true => f.measured.step(state, focus, f.settings).await,
+                    true => {
+                        let has = (f.spoken.as_ref()).is_some_and(|s| s.is_for(focus));
+                        if !has && f.settings.formants_up_to_hz.is_some() {
+                            let wanted = || !state.export.cancel().get_untracked();
+                            f.spoken = Spoken::around(state, focus, true, &wanted).await;
+                        }
+                        let spoken = f.spoken.as_ref();
+                        f.measured.step(state, focus, f.settings, spoken).await
+                    }
                     false => None,
                 };
                 made.map(|made| {
@@ -603,7 +614,7 @@ impl VideoBox {
                 if facts.is_empty() {
                     return vec![Item {
                         dot: None,
-                        text: formants::NO_VOICE.to_string(),
+                        text: v.why_none().to_string(),
                         colour: MUTED,
                     }];
                 }

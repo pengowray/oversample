@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import * as fs from "node:fs";
 import { xformSwitch } from "./xform_util";
 
 /**
@@ -458,6 +459,28 @@ test("voice: the pitch strip has the pitch of what comes next, on a scale that s
     expect(await scale()).toEqual(before);
     await page.waitForTimeout(250);
   }
+});
+
+test("voice: the pitch strip names the speech sounds, only where there is speech", async ({ page }) => {
+  // 2 s of a piano, then 2 s of speech.
+  await openVoice(page, fs.readFileSync("research/small-models/app/test.wav"));
+  await expect(page.locator(".pitch-strip-sounds")).toHaveText("Speech", { timeout: 30_000 });
+  const stage = (await page.locator(".pitch-strip-stage").boundingBox())!;
+  const snap = () => page.evaluate(() => (window as any).__oversample_test());
+  const { visibleTime, scrollOffset } = await snap();
+  const readouts = async (from: number, to: number) => {
+    const out: string[] = [];
+    for (let t = from; t < to; t += 0.05) {
+      await page.mouse.move(stage.x + ((t - scrollOffset) / visibleTime) * stage.width, stage.y + 30);
+      out.push((await page.locator(".pitch-strip-tip").textContent({ timeout: 2000 }).catch(() => "")) ?? "");
+    }
+    return out;
+  };
+  const kind = /^(Vowel|Hiss \(s, sh, f\)|Stop \(p, t, k\)|Nasal \(m, n, ng\)|Glide \(l, r, w, y\)): (\d+\u00a0Hz|unvoiced) at/;
+  const speech = (await readouts(2.3, 3.7)).filter((t) => !t.startsWith("Syllable") && !t.startsWith("Pause"));
+  expect(speech.filter((t) => kind.test(t)).length, speech.join(" | ")).toBeGreaterThan(speech.length / 2);
+  const piano = await readouts(0.2, 1.7);
+  expect(piano.filter((t) => kind.test(t)), piano.join(" | ")).toEqual([]);
 });
 
 test("voice: the part can be the whole file, and the strip stays with another tab open", async ({ page }) => {

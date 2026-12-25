@@ -238,6 +238,7 @@ const DRAWING_OFF: &str = "view.pip.drawing_off";
 const ADDED: &[(LinePart, &str)] = &[
     (LinePart::ToneOrNoise, "tone_or_noise"),
     (LinePart::FlagColours, "frequency_colours"),
+    (LinePart::Played, "notes"),
 ];
 
 /// The parts of the line drawings that are turned off, as a list of words,

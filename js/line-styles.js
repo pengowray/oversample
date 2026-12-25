@@ -2,13 +2,16 @@
 // Strokes and Scope. Each draws the moment t of the box `v` in W x H px, and
 // `z` is the size of the box for the widths of lines.
 (function () {
-  const { BINS, FINE, FRAMES, STEP, TAU, clamp, frac, lerp, now, orbit, slowBeat, smooth, wave } = window.oversampleLineSound;
+  const { BINS, FINE, FRAMES, STEP, TAU, clamp, frac, lerp, now, orbit, smooth, wave } = window.oversampleLineSound;
   const { PLAIN } = window.oversampleLineRegions;
   const { NOISE, PULSES, STACK, START, TEX_BANDS, details, halfOf, keep, moved, past, shows,
     strokesIn, styleAt, texturesDrawn } = window.oversampleLineMoment;
+  const { isNote, noteBumps, noteLines, swellAt } = window.oversampleLineMusic;
   const { GROUND, SLOT_T, STROKES, TALL, aroundRing, css, dash, drawDrops, drawMarks,
     drawParticles, drawStrokes, dropPaths, dropsAround, faded, gone, grain, markPaths, ofATime, onGround,
     overtones, particlesAt, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, pathOf, LEVELS, strokeKind, texturesAround } = window.oversampleLineParts;
+
+  const offNotes = (v, particles) => particles.filter((m) => !isNote(v, m.born, m.at));
 
   // The lines of one ring, as paths of radius about 1, its dots and its marks.
   // The textures change the line where they are heard: noise makes it follow the
@@ -123,9 +126,9 @@
     // In a small box the newest ring is larger, and the older ones grow less, so
     // that the outermost has the same size.
     const [X, Y, least] = at, part = lerp(0.25, 0.165, clamp((least - 60) / 140)), grown = 0.404 / part - 1;
-    // A slow beat makes the whole figure larger and smaller: all rings at once,
+    // The beat makes the whole figure larger and smaller: all rings at once,
     // and what lies on them.
-    const S = v.sound, swell = shows(v, 'beats') ? slowBeat(S, t) : 0; S.use(t);
+    const S = v.sound, st = styleAt(v, t) || PLAIN, swell = swellAt(v, st, t); S.use(t);
     const R = least * part * (1 + SWELL * swell), m0 = Math.floor(t * 3), KEEP = shows(v, 'older') ? 9 : 0;
     const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => {
       g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
@@ -138,14 +141,16 @@
       g.restore();
     };
     // The older rings lie where the marks are: they are fainter under a strong mark.
-    const st = styleAt(v, t) || PLAIN, under = 1 - 0.6 * Math.max(0, ...st.marks.map((m) => m[1]));
+    const under = 1 - 0.6 * Math.max(0, ...st.marks.map((m) => m[1]));
     for (let j = KEEP; j >= 1; j--) {
       const m = m0 - j, end = (m + 1) / 3 - 0.001, age = t - end;
       if (m < 0 || age > 3) continue;
       let c = v.kept.get(`r${m}`);
       if (!c) { const st = past(v, end); if (!st) continue; c = { st, paths: ringPaths(v, st, end, 360) }; keep(v, `r${m}`, end, c); }
       const k = age / 3;
-      ring(c.paths, c.st, R * (1 + grown * k ** 0.8), 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), moved(v, end, t), true, 0.45 * (1 - k) ** 3);
+      const r = R * (1 + grown * k ** 0.8), [dx, dy] = moved(v, end, t);
+      ring(c.paths, c.st, r, 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), [dx, dy], true, 0.45 * (1 - k) ** 3);
+      g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); noteBumps(g, v, end, r, z, 0.8 * (1 - k) ** 1.5); g.restore();
     }
     const a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
     // The particles go out with their ring: rising ones ahead of it, falling ones
@@ -154,7 +159,7 @@
       const i = Math.floor(3 * m.born), end = (i + 1) / 3 - 0.001; let o = ringOf.get(i); if (o) return o;
       o = end < t ? moved(v, end, t) : [0, 0]; ringOf.set(i, o); return o;
     };
-    drawParticles(g, v, particlesAt(v, t).filter((m) => !shared || ofATime(m)), (m, age) => {
+    drawParticles(g, v, offNotes(v, particlesAt(v, t)).filter((m) => !shared || ofATime(m)), (m, age) => {
       const shift = withRing(m), e = gone(age, 0.45), far = 0.5 + 0.5 * m.sudden, along = m.click ? 0 : 1 - Math.abs(m.way);
       const q0 = TAU * frac(3 * m.born) + Math.PI / 2, q = q0 + TAU * 0.1 * e * along * far;
       const out = R * (1 + grown * (age / 3) ** 0.8 + e * ((m.click ? 0.45 : 0.42 * m.way) * far + 0.8 * m.off));
@@ -162,6 +167,7 @@
     }, z, 1.1, 0.75);
     g.globalCompositeOperation = 'lighter'; ring(paths, st, r, 0.1 + 0.14 * a.loud, st.width * 4 + 3, [0, 0], false); g.globalCompositeOperation = 'source-over';
     ring(paths, st, r, 1, st.width + 0.4, [0, 0], true, 1);
+    g.save(); g.translate(X, Y); noteBumps(g, v, t, r, z); g.restore();
   }
 
   // Traces: the spectrum nine times a second, the newest in front, bent by
@@ -257,7 +263,7 @@
     // Over them the strokes, on the tops of the lines: each at its time and
     // frequency, as high as the lines are there and as far to the side.
     S.use(t);
-    const light = (styleAt(v, t) || PLAIN).light, list = shows(v, 'notes') ? strokesIn(v, t - KEEP / RATE, t).filter((s) => !s.click) : [];
+    const light = (styleAt(v, t) || PLAIN).light, list = shows(v, 'notes') ? strokesIn(v, t - KEEP / RATE, t).filter((s) => !s.click && !isNote(v, s.mid, s.at)) : [];
     for (const s of list) { s.high = 0.9 * lerp(0.35, 1, now(S, s.mid).loud) * s.level ** 1.6; s.aside = plain ? 0 : moved(v, s.mid, t)[0] * across * 0.07 * smooth(clamp((t - s.mid) * RATE)); }
     S.use(t);
     drawStrokes(g, list, (at, p, s) => {
@@ -266,10 +272,15 @@
     }, (s) => { const age = clamp((t - s.mid) * RATE / KEEP); return { colour: css(light, (0.35 + 0.65 * s.sure) * (0.35 + 0.65 * s.level) * (1 - age) ** 1.1), width: 2.4 * (1 - 0.6 * age) * z }; });
     // The particles go back with their line and up off it, at their own frequency:
     // rising ones to the right, where the higher frequencies are, falling ones to the left.
-    drawParticles(g, v, particlesAt(v, t).filter((m) => !plain || !ofATime(m)), (m, age) => {
+    drawParticles(g, v, offNotes(v, particlesAt(v, t)).filter((m) => !plain || !ofATime(m)), (m, age) => {
       const back = clamp(age * RATE, 0, KEEP), depth = back / KEEP, e = gone(age, 0.6), u = m.at + e * (0.05 * m.way + 0.5 * m.off) - 0.5, aside = plain ? 0 : moved(v, m.born, t)[0] * across * 0.07 * smooth(clamp(back));
       return [left + across / 2 + (across - 2 * pad) * u * (1 - 0.3 * depth) + aside, front - back * step - tall * (1 - 0.35 * depth) * (0.9 * lerp(0.35, 1, m.loud) * m.level ** 1.6 + e * (0.25 + 0.5 * m.sudden))];
     }, z, 0.95, 0.75);
+    // The notes go back as the strokes do, over all the rest.
+    noteLines(g, v, Math.max(0, t - KEEP / RATE), t, (at, p, high) => {
+      const back = clamp((t - at) * RATE, 0, KEEP), depth = back / KEEP, aside = plain ? 0 : moved(v, at, t)[0] * across * 0.07 * smooth(clamp(back));
+      return [left + across / 2 + (across - 2 * pad) * (p - 0.5) * (1 - 0.3 * depth) + aside, front - back * step - tall * (1 - 0.35 * depth) * 0.9 * high];
+    }, z, 4.5);
   }
 
   // Rings over Traces. The traces show the sound itself, as the model's first
@@ -316,10 +327,12 @@
     }
     S.use(t);
     // A faint puff of particles close to the newest strokes.
-    drawParticles(g, v, particlesAt(v, t, 0.35).filter((m) => shows(v, m.kind) && (m.click || Math.abs(m.off) < 0.05)), (m, age) => {
+    drawParticles(g, v, offNotes(v, particlesAt(v, t, 0.35)).filter((m) => shows(v, m.kind) && (m.click || Math.abs(m.off) < 0.05)), (m, age) => {
       const e = gone(age, 0.35), far = 0.45 + 0.55 * m.sudden;
       return [X(m.born) + 0.02 * (1 - Math.abs(m.way)) * (W - 2 * pad) * e * far, Y(m.at) - (H - 2 * pad) * e * (0.1 * m.way * far + 0.6 * m.off)];
     }, z, 0.6, 0.5);
+    // The notes are wide bands under the strokes, which have the colours of their direction.
+    noteLines(g, v, Math.max(0, t - SPAN), t, (at, p) => [clamp(X(at), pad, W - pad), Y(p)], z, 9);
     // The newest are the thickest, and louder ones thicker.
     drawStrokes(g, strokesIn(v, t - SPAN, t).filter((s) => shows(v, strokeKind(s))), (at, p) => [clamp(X(at), pad, W - pad), Y(p)], (s) => {
       const age = clamp((t - s.mid) / SPAN);

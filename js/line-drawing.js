@@ -11,6 +11,7 @@
 //   line-moment.js     what is known about a moment: its line, movement, strokes
 //                      and textures
 //   line-parts.js      strokes, particles, drops, marks and textures, drawn
+//   line-music.js      notes and beats
 //   line-styles.js     the five styles
 //   line-drawing.js    the box
 //
@@ -29,6 +30,10 @@
 //                                                   what the model's earlier layers have of
 //                                                   the 1/3 s number m: STROKE numbers for each
 //                                                   stroke, and TEX for each half
+//   oversampleLineDrawing.music(el, notes, beats)   the notes around the moment, 4 numbers
+//                                                   each: MIDI number, start and end in s, how
+//                                                   sure; and the times of the beats. null: not
+//                                                   known
 //   oversampleLineDrawing.frame(el, t, style, off)  draw the moment t, in seconds, without
 //                                                   the parts named in `off` (`shows`)
 //   oversampleLineDrawing.picture(el, t, style, scale, off)
@@ -77,7 +82,7 @@
       views.set(el, v);
     }
     v.canvas.width = 0;
-    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), layers: new Map(), kept: new Map(), late, t: -1, style: '', off: NONE, offText: '', drawnAt: 0, dirty: true });
+    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), layers: new Map(), notes: null, beats: null, kept: new Map(), late, t: -1, style: '', off: NONE, offText: '', drawnAt: 0, dirty: true });
   }
 
   function sound(el, piece, samples) {
@@ -109,6 +114,14 @@
     for (const [k, c] of v.kept) if (m > 3 * c.t - 3 && m < 3 * c.t + 2) v.kept.delete(k);
     for (const m of v.layers.keys()) { if (v.layers.size <= 200) break; v.layers.delete(m); }
     v.dirty = true;
+  }
+
+  // Only the newest lines have them, which are not kept.
+  function music(el, notes, beats) {
+    const v = views.get(el);
+    if (!v) return;
+    v.notes = notes && Array.from({ length: notes.length / 4 }, (_, i) => { const [midi, a, b, sure] = notes.subarray(4 * i, 4 * i + 4); return { midi, a, b, sure }; });
+    v.beats = beats; v.dirty = true;
   }
 
   function frame(el, t, style, off = '') {
@@ -159,5 +172,5 @@
     if (v) { v.seen.disconnect(); v.canvas.remove(); views.delete(el); }
   }
 
-  window.oversampleLineDrawing = { start, sound, readings, layers, frame, picture, dispose };
+  window.oversampleLineDrawing = { start, sound, readings, layers, music, frame, picture, dispose };
 })();

@@ -1,0 +1,12 @@
+whole              F 0.56  half or double too 0.67  same as one run 1.00
+10 s after 3 s     F 0.63  half or double too 0.71  same as one run 0.65
+10 s after 4 s     F 0.66  half or double too 0.72  same as one run 0.63
+10 s after 5 s     F 0.61  half or double too 0.69  same as one run 0.65
+10 s after 6 s     F 0.66  half or double too 0.72  same as one run 0.61
+10 s after 7 s     F 0.59  half or double too 0.69  same as one run 0.67
+10 s after 8 s     F 0.65  half or double too 0.72  same as one run 0.62
+5 s after 5 s      F 0.63  half or double too 0.70  same as one run 0.64
+5 s after 6 s      F 0.63  half or double too 0.71  same as one run 0.64
+5 s after 7 s      F 0.59  half or double too 0.70  same as one run 0.64
+20 s after 6 s     F 0.65  half or double too 0.71  same as one run 0.72
+3 s after 6 s      F 0.65  half or double too 0.72  same as one run 0.63

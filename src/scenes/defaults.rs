@@ -53,11 +53,15 @@ pub fn format_defaults() -> Snapshot {
     d.is("view.pip.formants", false);
     d.is("view.pip.drawing", false);
     d.is("view.pip.drawing_style", LineStyle::Rings);
-    // Tone or noise and Frequency colours came after v0.5.605: older scenes were
+    // These parts came after v0.5.605: older scenes were
     // saved when the drawings did not have them (`line_drawing_added`).
     d.is(
         "view.pip.drawing_off",
-        LinePartsOff::from_iter([LinePart::ToneOrNoise, LinePart::FlagColours]),
+        LinePartsOff::from_iter([
+            LinePart::ToneOrNoise,
+            LinePart::FlagColours,
+            LinePart::Played,
+        ]),
     );
     d.is("view.pip.call_on_pulse", false);
     d.is("view.wave.gain_db", 0.0_f64);
@@ -115,6 +119,8 @@ pub fn format_defaults() -> Snapshot {
     d.is("overlays.voice.pitch_hz", (60.0_f32, 600.0_f32));
     d.is("overlays.voice.min_pause_s", 0.3_f32);
     d.is("overlays.notch_bands", true);
+    // Scenes from before this key had no notes over the Chromagram.
+    d.is("overlays.notes", false);
     d.is("overlays.loudest_line", false);
     d.is("overlays.bat_book", false);
     d.is(

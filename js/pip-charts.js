@@ -10,7 +10,9 @@
 //   names: [of recent, of now], khz: [lowest, highest],
 //   db: [lowest, highest] }
 // `json` for the formants: { now: [F1, F2] or null, trail: [[F1, F2]...]
-//   oldest first, f1: highest F1 shown, f2: highest F2 shown }, all in Hz.
+//   oldest first, path: [[[F1, F2]...]...] or null (the vowels of the last
+//   second, oldest first), names: [[vowel, F1, F2]...] or null, f1: highest F1
+//   shown, f2: highest F2 shown }, all in Hz.
 (function () {
   const C = () => window.oversampleCharts;
 
@@ -132,6 +134,19 @@
     };
   };
 
+  const VOWEL = '#f0b429';
+  const tens = (hz) => Math.round(hz / 10) * 10;
+
+  // The lines with a gap between each two. The older a place is, the fainter.
+  function pathThrough(lines, at) {
+    const n = lines.reduce((sum, l) => sum + l.length, 0);
+    let i = 0;
+    return lines.flatMap((line) => [
+      ...line.map((p) => ({ value: at(p), itemStyle: { opacity: 0.25 + (0.75 * ++i) / n } })),
+      ['-', '-'],
+    ]);
+  }
+
   // As vowels are charted: F1 downwards and F2 to the left.
   const formantsBase = (compact) => {
     const { HIT, axisText } = C();
@@ -150,13 +165,26 @@
       tooltip: {
         ...tooltip(compact),
         trigger: 'item',
-        formatter: (p) => `F1 ${Math.round(p.value[1])} Hz<br>F2 ${Math.round(p.value[0])} Hz`,
+        formatter: (p) =>
+          p.seriesId === 'path'
+            ? `Vowel heard by the speech model<br>F1 about ${tens(p.value[1])} Hz<br>F2 about ${tens(p.value[0])} Hz`
+            : `F1 ${Math.round(p.value[1])} Hz<br>F2 ${Math.round(p.value[0])} Hz`,
       },
       xAxis: { ...axis(compact ? 'F2, Hz' : 'F2 (Hz)', compact), ...x, inverse: true, min: 0 },
       yAxis: { ...axis(compact ? 'F1, Hz' : 'F1 (Hz)', compact), ...y, inverse: true, min: 0, splitNumber: compact ? 2 : 5 },
       series: [
-        { type: 'line', symbolSize: 3, itemStyle: { color: '#7d7d7d' }, lineStyle: { color: '#7d7d7d', width: 1 } },
-        { type: 'scatter', symbolSize: 13, itemStyle: { color: HIT, borderColor: '#fff', borderWidth: 2 }, z: 3 },
+        {
+          id: 'names',
+          type: 'scatter',
+          symbolSize: 0,
+          silent: true,
+          z: 1,
+          label: { show: true, position: 'inside', formatter: (p) => p.value[2], color: '#9a9a9a', fontSize: compact ? 9 : 11 },
+        },
+        // The colour of vowels in the pitch strip.
+        { id: 'path', type: 'line', symbol: 'circle', symbolSize: 4, itemStyle: { color: VOWEL }, lineStyle: { color: VOWEL, width: 2 }, z: 2 },
+        { id: 'trail', type: 'line', symbolSize: 3, itemStyle: { color: '#7d7d7d' }, lineStyle: { color: '#7d7d7d', width: 1 } },
+        { id: 'now', type: 'scatter', symbolSize: 13, itemStyle: { color: HIT, borderColor: '#fff', borderWidth: 2 }, z: 3 },
       ],
     };
   };
@@ -165,10 +193,16 @@
     formants(el, json) {
       const d = JSON.parse(json);
       const at = ([f1, f2]) => [f2, f1];
-      return show(el, formantsBase, () => ({
+      return show(el, formantsBase, (compact) => ({
         xAxis: { max: d.f2 },
         yAxis: { max: d.f1 },
-        series: [{ data: d.trail.map(at) }, { data: d.now ? [at(d.now)] : [] }],
+        series: [
+          // A low chart has no room for eh and aw below ee and oo.
+          { id: 'names', data: (d.names || []).filter(([name]) => !compact || !/eh|aw/.test(name)).map(([name, ...hz]) => [...at(hz), name]) },
+          { id: 'path', data: pathThrough(d.path || [], at) },
+          { id: 'trail', data: d.trail.map(at) },
+          { id: 'now', data: d.now ? [at(d.now)] : [] },
+        ],
       }));
     },
     spectrum(el, json) {
