@@ -2,6 +2,8 @@
 
   beats.py score     made/music: beats and first beats, with all the music around
                      them and with only the last seconds, as in live listening
+  beats.py aubio     the same pieces and sounds with aubio's beat tracker, which
+                     needs no model (see README.md)
   beats.py others    recordings of animals, weather and talking: how much of the
                      time it hears a beat there
 """
@@ -68,9 +70,50 @@ def score():
     print(f"{'mean':16}" + "".join(f"{np.mean([a for a, _ in g]):18.2f} {np.mean([b for _, b in g]):5.2f}" for g in got.values()))
 
 
-def others():
+AUBIO = f"{lib.CACHE}/target/release/aubio-bench"
+
+
+def aubio(path, dur=None):
+    """aubio's beats, tempos, confidences, and when it said so (it hears the sound
+    in order, as in live listening). Settings of loop-pup: complex, 1024, 512."""
+    import subprocess
+
+    x = lib.read(path, 44100, 0, dur)
+    r = subprocess.run([AUBIO, "44100"], input=x.tobytes(), capture_output=True, check=True).stdout.decode()
+    return np.array([[float(v) for v in l.split()] for l in r.splitlines()]).reshape(-1, 4), len(x) / 44100
+
+
+def score_aubio():
+    print("aubio, in the order of the sound. F within 70 ms, after the first 5 s; the best single shift of all")
+    print("beats of a piece in brackets (a steady delay); half: F when half or double the tempo also counts.\n")
+    rows = []
+    for f in sorted(f[:-5] for f in glob.glob(f"{lib.MADE}/music/*.json")):
+        t = json.load(open(f + ".json"))
+        b, _ = aubio(f + ".wav")
+        end = t["beats"][-1] + 0.3
+        true = np.array([v for v in t["beats"] if 5 < v < end])
+        got = np.array([v for v in b[:, 0] if 5 < v < end])
+        shifts = np.arange(-0.15, 0.151, 0.01)
+        best = max((f_score(got + s, true), -abs(s), s) for s in shifts)
+        twice = np.sort(np.concatenate([true, (true[1:] + true[:-1]) / 2]))
+        half = max(f_score(got, true), f_score(got, twice), f_score(got, true[::2]), f_score(got, true[1::2]))
+        late = np.median(b[:, 3] - b[:, 0]) if len(b) else np.nan
+        rows.append((f_score(got, true), best[0], half))
+        print(f"{os.path.basename(f):16} {rows[-1][0]:5.2f} ({best[0]:4.2f} at {best[2]:+.2f} s)  half {half:4.2f}   {np.median(b[:, 1]):4.0f} a minute, true {60 / np.median(np.diff(t['beats'])):4.0f}   told {late:+.2f} s after")
+    print(f"{'mean':16} {np.mean([r[0] for r in rows]):5.2f} ({np.mean([r[1] for r in rows]):4.2f})           half {np.mean([r[2] for r in rows]):4.2f}")
+
+
+def show_aubio(files):
+    for f in files:
+        b, dur = aubio(f, 30)
+        g = np.diff(b[:, 0]) if len(b) > 4 else np.array([np.nan])
+        print(f"  {os.path.basename(f)[:62]:62} {len(b) / dur:5.2f} a second  spread {np.std(g) / np.median(g):4.2f}  {60 / np.median(g):4.0f} a minute  confidence {np.median(b[:, 2]) if len(b) else np.nan:4.2f}")
+
+
+def others(show=None):
     """Beats per second it marks, and how even they are (spread of the gaps over
     their median: 0 is a clock)."""
+    show = show or globals()["show"]
     X = lib.EXTRAS
     files = sorted(glob.glob(f"{X}/no-bats-collection-proprietary/music/*.wav")) + [f"{X}/sound-event-sounds/sounds/Fall Rain (Antti Luode).mp3"]
     print("MUSIC")
@@ -97,4 +140,9 @@ def show(files):
 
 
 if __name__ == "__main__":
-    {"score": score, "others": others}[sys.argv[1]]()
+    if sys.argv[1] == "aubio":
+        others(show_aubio)
+        print()
+        score_aubio()
+    else:
+        {"score": score, "others": others}[sys.argv[1]]()

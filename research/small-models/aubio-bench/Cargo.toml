@@ -1,0 +1,7 @@
+[package]
+name = "aubio-bench"
+version = "0.0.0"
+edition = "2021"
+[workspace]
+[dependencies]
+aubio = { version = "0.2.1", features = ["builtin"] }

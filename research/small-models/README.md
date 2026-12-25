@@ -74,6 +74,27 @@ F within 70 ms, on the same 24 pieces (`beats.txt`):
 - Animals, rain, wind and talking get almost no beats. Exceptions: a two-spotted cricket, a
   street with sellers and, less often, a saddle bush-cricket.
 
+### aubio: beats without a model
+
+[aubio](https://github.com/aubio/aubio) (Paul Brossier, GPL-3.0) finds beats with signal
+processing only, in the order of the sound. The user's `loop-pup` project uses it. Same pieces,
+same score (`beats-aubio.txt`):
+
+| | Beats | Also right at half or double the tempo |
+|---|---|---|
+| aubio, the settings of loop-pup | 0.56 | 0.66 |
+| aubio, its 7 onset modes | 0.54 to 0.63 | 0.61 to 0.69 |
+| Beat This!, last 10 s, 0.3 s late | 0.82 | not measured |
+
+- It is perfect for the marches, the synth pieces and one waltz, and poor for slow held notes
+  (choir, organ, strings: 0.16 to 0.28).
+- It gives about 2 beats a second for any sound, also rain and animals, and its confidence does
+  not tell them apart. It must be on only while something else hears music. BirdNET's regions,
+  which the Line drawing box already has, can do that.
+- It gives no first beat of the bar.
+- The browser build is the npm package `aubiojs` (0.4 MB). aubio is GPL, so it can be used in
+  the app but not in `oversample-core`, `xc-lib` or other MIT/Apache crates.
+
 ## Instruments and animals: mn04
 
 - **Instruments** (42 sounds of a sound font, 15 families): its own class names are right for
@@ -106,7 +127,7 @@ which is in git. The venv takes PyTorch from `batchi-noisier2noise/venv`.
 | `check.py` | a quick look at each model's answers |
 | `notes.py score > notes.txt`, `notes.py draw` | Basic Pitch and the Chromagram |
 | `speech.py run`, `probe > speech.txt`, `real > speech-real.txt`, `draw` | layers of the speech models |
-| `beats.py others`, `beats.py score` (`beats.txt`) | beats |
+| `beats.py others`, `beats.py score` (`beats.txt`), `beats.py aubio > beats-aubio.txt` | beats |
 | `instruments.py run`, `score > instruments.txt` | mn04 and BirdNET |
 | `cut.py SECONDS` | the cut-down Whisper |
 | `export.py`, then `engine/` | the models in tract |
