@@ -397,7 +397,44 @@ test("the live view keeps running when a recording stops while listening", async
   await expect.poll(async () => (await snapshot(page)).currentFile).toContain("batcap_");
 });
 
-test("the Chromagram of a recording that is being made is at the right times", async ({ page }) => {
+// ── Chromagram ──────────────────────────────────────────────────────────
+
+async function openChromagram(page: Page) {
+  await page.locator(".view-radio-group .mode-radio-btn").first().click();
+  await page.getByRole("tab", { name: "Chromagram" }).click();
+  await page.keyboard.press("Escape");
+}
+
+/** The times in seconds of the first and the last column with a note, and the
+ * newest time there is. */
+function notesSeen(page: Page) {
+  return page.evaluate(() => {
+    const canvas = document.querySelector(".main-view .chart-stage canvas") as HTMLCanvasElement;
+    const { width, height } = canvas;
+    const px = canvas.getContext("2d")!.getImageData(0, 0, width, height).data;
+    const lit = (x: number) => {
+      for (let y = 0; y < height; y += 2) {
+        const i = 4 * (y * width + x);
+        if (px[i] + px[i + 1] + px[i + 2] > 200) return true;
+      }
+      return false;
+    };
+    let [first, last] = [60, width - 1];
+    while (first < last && !lit(first)) first++;
+    while (last > first && !lit(last)) last--;
+    const s = (window as any).__oversample_test();
+    const at = (x: number) => s.scrollOffset + (x * s.timeRes) / s.zoom;
+    return { first: at(first), last: at(last), now: s.liveTotalTime as number };
+  });
+}
+
+/** How far the newest note in the picture is behind the newest sound (s). */
+async function behind(page: Page) {
+  const seen = await notesSeen(page);
+  return seen.now - seen.last;
+}
+
+test("the Chromagram shows a recording's notes as they come in, at the right times", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
@@ -410,31 +447,44 @@ test("the Chromagram of a recording that is being made is at the right times", a
       return (await snapshot(page)).recording;
     })
     .toBe(true);
-  await page.locator(".view-radio-group .mode-radio-btn").first().click();
-  await page.getByRole("tab", { name: "Chromagram" }).click();
-  await page.keyboard.press("Escape");
-  await expect.poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 25_000 }).toBeGreaterThan(6);
+  await openChromagram(page);
+  for (const time of [4, 7]) {
+    await expect
+      .poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 25_000 })
+      .toBeGreaterThan(time);
+    // The notes need 0.4 s of sound. The rest is for a slow computer.
+    await expect.poll(() => behind(page)).toBeLessThan(0.9);
+    expect(await behind(page)).toBeGreaterThan(-0.2);
+  }
+  expect((await notesSeen(page)).first).toBeLessThan(1.5);
 
-  // The entry gets the new sound when it is a quarter longer, so the picture
-  // ends at 0.8 of the recording or later.
-  const part = () =>
-    page.evaluate(() => {
-      const canvas = document.querySelector(".main-view .chart-stage canvas") as HTMLCanvasElement;
-      const { width, height } = canvas;
-      const px = canvas.getContext("2d")!.getImageData(0, 0, width, height).data;
-      const lit = (x: number) => {
-        for (let y = 0; y < height; y += 2) {
-          const i = 4 * (y * width + x);
-          if (px[i] + px[i + 1] + px[i + 2] > 200) return true;
-        }
-        return false;
-      };
-      let last = width - 1;
-      while (last > 60 && !lit(last)) last--;
-      const s = (window as any).__oversample_test();
-      return (s.scrollOffset + (last * s.timeRes) / s.zoom) / s.liveTotalTime;
-    });
-  await expect.poll(part, { timeout: 10_000 }).toBeGreaterThan(0.75);
-  expect(await part()).toBeLessThan(1.05);
+  // The finished recording has all of it.
   await record.click();
+  await expect.poll(async () => (await snapshot(page)).recording).toBe(false);
+  const canvas = page.locator(".main-view .chart-stage canvas").first();
+  await expect(canvas).toHaveAttribute("data-ready", "true", { timeout: 20_000 });
+});
+
+test("the Chromagram keeps the notes heard while listening", async ({ page }) => {
+  test.setTimeout(90_000);
+  await startListening(page);
+  await openChromagram(page);
+  // The mic's buffer has the last 12 s at most.
+  await expect
+    .poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 60_000 })
+    .toBeGreaterThan(20);
+  await expect.poll(() => behind(page)).toBeLessThan(0.9);
+
+  // Back to the start, by dragging. The view stays there for 2 s.
+  const box = (await page.locator(".main-view .chart-stage canvas").first().boundingBox())!;
+  const y = box.y + box.height / 2;
+  for (let i = 0; i < 4; i++) {
+    await page.mouse.move(box.x + 80, y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 20, y, { steps: 4 });
+    await page.mouse.up();
+  }
+  expect((await snapshot(page)).scrollOffset).toBeLessThan(0.5);
+  expect((await notesSeen(page)).first).toBeLessThan(2.5);
+  await expect.poll(() => behind(page), { timeout: 15_000 }).toBeLessThan(0.9);
 });

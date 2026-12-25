@@ -121,18 +121,30 @@ struct Octave {
 pub struct NotePlan {
     hop: usize,
     octaves: Vec<Octave>,
+    /// The octaves below this one are not measured.
+    first: usize,
     halve: Vec<f32>,
     pad: usize,
+    /// See [`Self::reach`].
+    reach: usize,
 }
 
 impl NotePlan {
     /// `cents` is how far the notes are above those with A4 = 440 Hz.
     pub fn new(sample_rate: u32, hop: usize, cents: f32) -> Self {
+        Self::from_octave(sample_rate, hop, cents, 0)
+    }
+
+    /// Leaves out the octaves below `first`: their levels are [`SILENT_DB`].
+    /// The lowest octaves take most of the time at a high sample rate, and
+    /// need the most sound before and after a column.
+    pub fn from_octave(sample_rate: u32, hop: usize, cents: f32, first: usize) -> Self {
+        let first = first.min(octaves_below_nyquist(sample_rate) - 1);
         let rate = f64::from(sample_rate);
         let row_hz = |row: f64| row_hz(row) * tuned(cents);
         let mut planner = RealFftPlanner::<f32>::new();
         let least = MIN_COLUMNS * hop as f64 / rate;
-        let mut pad = 0;
+        let (mut pad, mut reach) = (0, 0);
         let octaves = (0..octaves_below_nyquist(sample_rate))
             .map(|index| {
                 let first_row = index * ROWS_PER_OCTAVE;
@@ -162,7 +174,14 @@ impl NotePlan {
                     .iter()
                     .map(|secs| {
                         let len = ((secs * own_rate).round() as usize).max(8);
-                        pad = pad.max(((len / 2 + 2 * HALVE_REACH) << halvings) + stride * hop);
+                        if index >= first {
+                            let next = stride * hop;
+                            pad = pad.max(((len / 2 + 2 * HALVE_REACH) << halvings) + next);
+                            // The ends of the window and of the filters count
+                            // for almost nothing.
+                            let filters = HALVE_REACH / 2 * ((1 << halvings) - 1);
+                            reach = reach.max((len * 3 / 8 << halvings) + filters + next + hop / 2);
+                        }
                         let size = (len + len / 4).next_power_of_two().max(256);
                         let bin = own_rate / size as f64;
                         Window {
@@ -190,8 +209,10 @@ impl NotePlan {
         Self {
             hop,
             octaves,
+            first,
             halve: half_band_filter(),
             pad,
+            reach,
         }
     }
 
@@ -204,9 +225,45 @@ impl NotePlan {
     /// count as silence.
     pub fn samples_for(&self, first: usize, cols: usize, total: usize) -> Range<usize> {
         // Every tile halves the rate from the same samples of the recording.
-        let halvings = self.octaves.iter().map(|o| o.halvings).max().unwrap_or(0);
+        let halvings = self.measured().map(|o| o.halvings).max().unwrap_or(0);
         let from = (first * self.hop).saturating_sub(self.pad) >> halvings << halvings;
         from..((first + cols) * self.hop + self.pad).min(total).max(from)
+    }
+
+    fn measured(&self) -> impl Iterator<Item = &Octave> {
+        self.octaves[self.first..].iter()
+    }
+
+    /// Samples after the start of a column, or before it, that its levels
+    /// depend on.
+    pub fn reach(&self) -> usize {
+        self.reach
+    }
+
+    /// Of a sound with `total` samples so far, how many columns from the first
+    /// stay as they are when more sound comes. A later run can start at the
+    /// column after them.
+    pub fn settled(&self, total: usize) -> usize {
+        self.whole_strides(total.saturating_sub(self.reach) / self.hop)
+    }
+
+    /// The first column that can be measured of a sound without the samples
+    /// before `from`.
+    pub fn first_after(&self, from: usize) -> usize {
+        if from == 0 {
+            return 0;
+        }
+        let stride = self.stride();
+        (from + self.reach).div_ceil(self.hop * stride) * stride
+    }
+
+    fn whole_strides(&self, cols: usize) -> usize {
+        cols / self.stride() * self.stride()
+    }
+
+    /// Columns from one that is measured in all octaves to the next.
+    fn stride(&self) -> usize {
+        self.measured().map(|o| o.stride).max().unwrap_or(1)
     }
 
     /// The levels of `cols` columns, the first of which starts at
@@ -256,13 +313,13 @@ pub struct NoteRun<'a> {
 impl NoteRun<'_> {
     /// Does the next part of the work. False when there is none left.
     pub fn step(&mut self) -> bool {
-        if self.left == 0 {
+        if self.left == self.plan.first {
             let to = (self.sharpened + STEP_COLUMNS).min(self.cols);
             let rows = self.plan.rows();
+            let octaves = &self.plan.octaves[self.plan.first..];
             for column in self.levels[self.sharpened * rows..to * rows].chunks_exact_mut(rows) {
-                sharpen(column, |row| {
-                    self.plan.octaves[row / ROWS_PER_OCTAVE].narrow
-                });
+                let measured = &mut column[self.plan.first * ROWS_PER_OCTAVE..];
+                sharpen(measured, |row| octaves[row / ROWS_PER_OCTAVE].narrow);
             }
             self.sharpened = to;
             return to < self.cols;
@@ -631,6 +688,61 @@ mod tests {
                 .fold(SILENT_DB, f32::max);
             assert!(most > -50.0, "at {start}: {most} dB");
         }
+    }
+
+    #[test]
+    fn live_columns_are_those_of_the_whole_sound() {
+        let sound = tones(RATE, 0.8, &[&[40.0, 57.0], &[45.0, 61.0], &[33.0, 72.0]]);
+        for hop in [2048, HOP, 128] {
+            let plan = NotePlan::from_octave(RATE, hop, 0.0, 1);
+            let rows = plan.rows();
+            let run = |sound: &[f32], from: usize, to: usize| {
+                let read = plan.samples_for(from, to - from, sound.len());
+                let start = from * hop - read.start;
+                plan.run(sound[read].to_vec(), start, to - from)
+                    .into_picture()
+            };
+            let end = plan.settled(sound.len());
+            let whole = run(&sound, 0, end);
+            // The sound comes 0.07 s at a time.
+            let mut done = 0;
+            for heard in (0..=sound.len()).step_by(3360) {
+                let to = plan.settled(heard);
+                if to == done {
+                    continue;
+                }
+                let part = run(&sound[..heard], done, to);
+                for row in 0..rows {
+                    for col in done..to {
+                        let a = part[row * (to - done) + col - done];
+                        let b = whole[row * end + col];
+                        // Only the levels that can be seen.
+                        if a.max(b) > -45.0 {
+                            assert!((a - b).abs() < 1.0, "hop {hop} {row} {col}: {a} {b}");
+                        }
+                    }
+                }
+                done = to;
+            }
+            assert!(done > 0 && end * hop > sound.len() - 24_000);
+        }
+    }
+
+    #[test]
+    fn octaves_left_out_are_silent_and_the_others_nearly_the_same() {
+        let sound = tones(RATE, 1.0, &[&[40.0, 57.0]]);
+        let cols = sound.len() / HOP;
+        let run = |first| {
+            NotePlan::from_octave(RATE, HOP, 0.0, first)
+                .run(sound.clone(), 0, cols)
+                .into_picture()
+        };
+        let (all, some) = (run(0), run(4));
+        let rows = all.len() / cols;
+        let at = |of: &[f32], note: usize| of[(rows - 2 - note * ROWS_PER_NOTE) * cols + cols / 2];
+        assert!((at(&all, 57) - at(&some, 57)).abs() < 0.5);
+        assert!(at(&all, 40) > -20.0);
+        assert_eq!(at(&some, 40), SILENT_DB);
     }
 
     #[test]
