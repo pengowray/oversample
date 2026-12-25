@@ -366,7 +366,8 @@ pub(crate) fn info_row(state: AppState, file: &crate::state::LoadedFile) -> Opti
                 >"Save"</button>
             }
             .into_any(),
-            Some(CopyState::Saved(link)) => link
+            Some(CopyState::Saved(copy)) => copy
+                .link
                 .clone()
                 .map(|link| {
                     view! {

@@ -61,8 +61,25 @@ pub enum CopyState {
     Unreachable,
     /// Until the user presses Retry.
     Stopped(Stopped),
-    /// The link opens it in Google Drive.
-    Saved(Option<String>),
+    Saved(DriveCopy),
+}
+
+/// A recording's file in Google Drive.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DriveCopy {
+    /// Its id in Drive.
+    pub id: String,
+    /// Opens it in Google Drive.
+    pub link: Option<String>,
+}
+
+impl From<Uploaded> for DriveCopy {
+    fn from(file: Uploaded) -> Self {
+        DriveCopy {
+            id: file.id,
+            link: file.web_view_link,
+        }
+    }
 }
 
 /// A recording in the queue, for the UI.
@@ -100,8 +117,9 @@ struct Queue {
     memory: HashMap<String, web_sys::File>,
     /// Ids in the file list, by entry.
     files: HashMap<String, u64>,
-    /// The links of uploads that ended before their entry was in the file list.
-    early: HashMap<String, Option<String>>,
+    /// The Drive files of uploads that ended before their entry was in the file
+    /// list.
+    early: HashMap<String, DriveCopy>,
     /// What is uploaded now, and the percentage.
     current: Option<(String, u8)>,
     /// Stops the part that is being sent.
@@ -373,8 +391,8 @@ pub fn copy_of(state: AppState, file_id: u64) -> Option<CopyState> {
     queued.or_else(|| {
         state
             .drive
-            .recording_links()
-            .with(|links| links.get(&file_id).cloned())
+            .recording_copies()
+            .with(|copies| copies.get(&file_id).cloned())
             .map(CopyState::Saved)
     })
 }
@@ -442,8 +460,8 @@ pub(crate) fn shown_as(upload: Option<&str>, file_id: Option<u64>) {
     let (Some(upload), Some(file_id)) = (upload, file_id) else {
         return;
     };
-    if let Some(link) = with(|q| q.early.remove(upload)) {
-        show_link(file_id, link);
+    if let Some(copy) = with(|q| q.early.remove(upload)) {
+        set_copy(file_id, copy);
         return;
     }
     if with(|q| !q.entries.iter().any(|e| e.id == upload)) {
@@ -920,10 +938,11 @@ fn toast(text: String) {
     }
 }
 
-fn show_link(file_id: u64, link: Option<String>) {
+/// `copy` is the file in Drive of entry `file_id` in the file list.
+fn set_copy(file_id: u64, copy: DriveCopy) {
     if let Some(state) = with(|q| q.state) {
-        state.drive.recording_links().update(|links| {
-            links.insert(file_id, link);
+        state.drive.recording_copies().update(|copies| {
+            copies.insert(file_id, copy);
         });
     }
 }
@@ -934,10 +953,10 @@ fn uploaded(id: &str, file: Uploaded) {
     let in_memory = with(|q| q.memory.contains_key(id));
     remove(id);
     let Some(file_id) = file_id else {
-        with(|q| q.early.insert(id.to_string(), file.web_view_link));
+        with(|q| q.early.insert(id.to_string(), file.into()));
         return;
     };
-    show_link(file_id, file.web_view_link);
+    set_copy(file_id, file.into());
     let Some(state) = state.filter(|_| in_memory) else {
         return;
     };
@@ -1078,9 +1097,10 @@ async fn upload_parts(gen: u64, id: &str) -> Result<Uploaded, End> {
                 stuck += 1;
                 continue;
             }
+            let sound = sound_of(&entry).await;
             // Looked up again after the waits: the size can have changed.
             let size = current_entry(gen, id)?.size;
-            match drive::start_upload(id, &folder, &entry.name, size).await {
+            match drive::start_upload(id, &folder, &entry.name, size, sound).await {
                 Ok(url) if current_entry(gen, id)?.size == size => {
                     set_session(
                         id,
@@ -1255,15 +1275,27 @@ async fn check_file(entry: &Entry) -> Result<(), End> {
     }
 }
 
-async fn read(entry: &Entry, start: u64, len: u64) -> Result<js_sys::Uint8Array, End> {
-    let handle = match &entry.source {
+/// The file of `entry`; `None` when it is not in the queue any more.
+fn handle_of(entry: &Entry) -> Option<FileHandle> {
+    Some(match &entry.source {
         Source::Path { path } => FileHandle::TauriPath(path.clone()),
         Source::Shared { uri } => FileHandle::MediaStoreUri(uri.clone()),
-        Source::Memory => {
-            let file = with(|q| q.memory.get(&entry.id).cloned()).ok_or(End::Cancelled)?;
-            FileHandle::WebFile(file)
-        }
-    };
+        Source::Memory => FileHandle::WebFile(with(|q| q.memory.get(&entry.id).cloned())?),
+    })
+}
+
+/// The length and rate of `entry`, from its file.
+async fn sound_of(entry: &Entry) -> Option<rules::Sound> {
+    const HEAD_BYTES: u64 = 64 * 1024;
+    let head = handle_of(entry)?
+        .read_range(0, HEAD_BYTES.min(entry.size))
+        .await
+        .ok()?;
+    rules::Sound::from_wav(&head, entry.size)
+}
+
+async fn read(entry: &Entry, start: u64, len: u64) -> Result<js_sys::Uint8Array, End> {
+    let handle = handle_of(entry).ok_or(End::Cancelled)?;
     match handle.read_range(start, len).await {
         Ok(bytes) if bytes.len() as u64 == len => {
             readable(&entry.id);

@@ -2442,9 +2442,9 @@ pub struct DriveState {
     pub save_recordings: bool,
     /// Recordings that are uploaded now, wait, or have stopped.
     pub recording_uploads: Vec<crate::cloud::recordings::Upload>,
-    /// The recordings uploaded since the app started, by their id in the file
-    /// list, with the link that opens each in Google Drive.
-    pub recording_links: std::collections::HashMap<u64, Option<String>>,
+    /// The files in the file list that are recordings in Google Drive, by their
+    /// id in the list.
+    pub recording_copies: std::collections::HashMap<u64, crate::cloud::recordings::DriveCopy>,
     /// The system says whether the connection is Wi-Fi or mobile data (Android).
     pub network_known: bool,
 }

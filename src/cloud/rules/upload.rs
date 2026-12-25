@@ -14,7 +14,7 @@
 //!    asks how much Drive has.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// Size of a part. Drive takes multiples of 256 KiB only, except for the
 /// last part. It is also the most that one native read gives
@@ -59,6 +59,45 @@ pub enum Stopped {
 
 /// A recording whose file could not be read for this long leaves the queue.
 const UNREADABLE_MAX_MS: f64 = 7.0 * 24.0 * 3600.0 * 1000.0;
+
+/// What Drive's list of recordings shows besides the file's name and size.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Sound {
+    pub seconds: f64,
+    /// Hz.
+    pub sample_rate: u32,
+}
+
+impl Sound {
+    /// From the first bytes of a WAV file of `size` bytes.
+    pub fn from_wav(head: &[u8], size: u64) -> Option<Self> {
+        let header =
+            oversample_core::audio::wav::parse_wav_header_with_file_size(head, Some(size)).ok()?;
+        (header.sample_rate > 0 && header.total_frames > 0).then(|| Sound {
+            seconds: header.total_frames as f64 / header.sample_rate as f64,
+            sample_rate: header.sample_rate,
+        })
+    }
+
+    /// The properties of the file in Drive (`appProperties`).
+    pub fn properties(&self) -> [(&'static str, String); 2] {
+        [
+            (SECONDS_PROPERTY, format!("{:.3}", self.seconds)),
+            (RATE_PROPERTY, self.sample_rate.to_string()),
+        ]
+    }
+
+    pub fn from_properties(properties: &BTreeMap<String, String>) -> Option<Self> {
+        let sound = Sound {
+            seconds: properties.get(SECONDS_PROPERTY)?.parse().ok()?,
+            sample_rate: properties.get(RATE_PROPERTY)?.parse().ok()?,
+        };
+        (sound.seconds.is_finite() && sound.seconds > 0.0 && sound.sample_rate > 0).then_some(sound)
+    }
+}
+
+const SECONDS_PROPERTY: &str = "osSeconds";
+const RATE_PROPERTY: &str = "osRate";
 
 /// A recording that is to be uploaded.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -248,6 +287,25 @@ mod tests {
         e.unreadable_ms = Some(DAY_MS);
         assert!(!e.is_gone(7.0 * DAY_MS));
         assert!(e.is_gone(8.5 * DAY_MS));
+    }
+
+    #[test]
+    fn the_length_and_rate_go_to_drive_and_back() {
+        use oversample_core::audio::wav::{header_bytes, WavWriteFormat};
+        let format = WavWriteFormat {
+            sample_rate: 384_000,
+            channels: 2,
+            bits_per_sample: 16,
+            is_float: false,
+        };
+        let data = 384_000 * 4 * 3 / 2;
+        let head = header_bytes(&format, data, 0);
+        let sound = Sound::from_wav(&head, head.len() as u64 + data).unwrap();
+        assert_eq!((sound.seconds, sound.sample_rate), (1.5, 384_000));
+        let properties = sound.properties().map(|(k, v)| (k.to_string(), v)).into();
+        assert_eq!(Sound::from_properties(&properties), Some(sound));
+        assert_eq!(Sound::from_properties(&BTreeMap::new()), None);
+        assert_eq!(Sound::from_wav(b"not a WAV file", 14), None);
     }
 
     #[test]

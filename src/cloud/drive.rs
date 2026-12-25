@@ -466,13 +466,17 @@ pub async fn start_upload(
     parent: &str,
     name: &str,
     size: u64,
+    sound: Option<upload::Sound>,
 ) -> Result<String, DriveError> {
-    let meta = serde_json::json!({
+    let mut meta = serde_json::json!({
         "name": name,
         "mimeType": WAV_MIME,
         "parents": [parent],
         "appProperties": { KIND_PROPERTY: RECORDING_KIND, UPLOAD_PROPERTY: upload_id },
     });
+    for (key, value) in sound.iter().flat_map(|s| s.properties()) {
+        meta["appProperties"][key] = value.into();
+    }
     let url = format!(
         "{UPLOAD_API}/files?uploadType=resumable&fields={}",
         http::encode(UPLOADED_FIELDS)
