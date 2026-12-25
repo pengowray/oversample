@@ -956,6 +956,7 @@ fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) 
         is_float: rec.is_float,
         saved_path: rec.saved_path,
         file_size: rec.file_size_bytes,
+        to_be_recovered: rec.to_be_recovered,
         native: rec
             .mic
             .map(|mic| crate::audio::live_recording::NativeRecordingMeta {
@@ -1025,8 +1026,10 @@ fn recording_off(state: &AppState) -> Stopping {
     let times = origin
         .zip(state.live_entry_untracked())
         .map(|(origin, entry)| crate::live_times::StoppedTimes::new(entry, gen, origin));
-    let web = mic_backend::stopped_web_sound();
     let marks = crate::live_state::start_save(state, length);
+    // Before the browser's live buffer is emptied.
+    crate::audio::live_recording::give_received_sound(state);
+    let web = mic_backend::stopped_web_sound();
     crate::live_state::recording_off(state);
     state.mic.samples_recorded().set(0);
     Stopping {
@@ -1058,6 +1061,7 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
                     is_float,
                     saved_path: String::new(),
                     file_size: None,
+                    to_be_recovered: false,
                     native: None,
                     web: Some(meta),
                 },
@@ -1065,19 +1069,25 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
                 *state,
             );
         }
-        StopResult::TauriResult(rec) => {
-            finalize_recording(tauri_result_to_params(rec), stopped, *state);
-        }
+        StopResult::TauriResult(mut rec) => match rec.fetch_error.take() {
+            None => finalize_recording(tauri_result_to_params(rec), stopped, *state),
+            Some(error) => {
+                log::error!("The recording's samples could not be fetched: {error}");
+                let native = NativeSound {
+                    duration_secs: rec.duration_secs,
+                    stereo: rec.channels == 2,
+                    error,
+                };
+                finalize_received_sound(native, tauri_result_to_params(rec), stopped, *state);
+            }
+        },
         StopResult::Empty => {
             log::warn!("No samples recorded");
             cleanup_failed_recording(state, stopped);
         }
         StopResult::Error(e) => {
             log::error!("stop_recording failed: {}", e);
-            state.status.message().set(Some(format!(
-                "Recording failed: {}",
-                crate::tauri_bridge::command_error_message(&e)
-            )));
+            say_recording_failed(state, &e);
             cleanup_failed_recording(state, stopped);
         }
     }
@@ -1712,9 +1722,9 @@ pub async fn set_strategy(state: &AppState, strategy: MicStrategy) {
 // Re-export from split modules
 pub(crate) use crate::audio::live_recording::{
     cleanup_failed_recording, cleanup_listen_file, convert_listen_to_armed,
-    convert_listen_to_recording, finalize_recording, is_reusable_live_doc,
+    convert_listen_to_recording, finalize_received_sound, finalize_recording, is_reusable_live_doc,
     promote_armed_to_listening, promote_armed_to_recording, prune_empty_live_placeholders,
-    rename_listen_to_recording, revert_recording_to_armed, set_live_recording_zoom,
-    spawn_live_processing_loop, spawn_smooth_scroll_animation, start_live_armed,
-    start_live_listening, start_live_recording, StoppedRecording,
+    rename_listen_to_recording, revert_recording_to_armed, say_recording_failed,
+    set_live_recording_zoom, spawn_live_processing_loop, spawn_smooth_scroll_animation,
+    start_live_armed, start_live_listening, start_live_recording, NativeSound, StoppedRecording,
 };

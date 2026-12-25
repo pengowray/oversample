@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { test, expect, Page, Route, FrameLocator, Locator } from "@playwright/test";
 
 /**
@@ -22,7 +23,11 @@ const SPECIES = {
   none: { gen: "Genus", sp: "nullus", grp: "bats", en: "Test Bat", n: 2 },
 };
 
-const BATSUNE_FILE = "pipistrellus-pipistrellus_search-flight_1m_synthetic.wav";
+/** A recording's row. A synth's row has .find-synth too. */
+const RECORDING = ".find-rec-row:not(.find-synth)";
+const BATSUNE_FILE = "common-pipistrelle_search-flight_1m_synthetic.wav";
+/** The start of a line in the Info panel, and what follows in grey. */
+const SYNTHETIC = "Synthetic sound (not a recording)";
 
 function json(route: Route, body: unknown) {
   return route.fulfill({
@@ -55,6 +60,16 @@ function noiseWav(rate: number, seconds: number): Buffer {
     b.writeInt16LE(Math.round((seed / 0xffffffff - 0.5) * 8000), 44 + i * 2);
   }
   return b;
+}
+
+/** The fields of a WAV file's GUANO metadata. */
+function guanoOf(wav: Buffer): Record<string, string> {
+  const at = wav.lastIndexOf("guan");
+  const text = wav.toString("utf8", at + 8, at + 8 + wav.readUInt32LE(at + 4));
+  const lines = text.split("\n").filter((l) => l.includes(":"));
+  return Object.fromEntries(
+    lines.map((l) => [l.slice(0, l.indexOf(":")).trim(), l.slice(l.indexOf(":") + 1).trim()]),
+  );
 }
 
 /** Serves the species, and two recordings for each that has some. Returns the
@@ -103,6 +118,7 @@ async function stubSearch(page: Page): Promise<string[]> {
       place: `Pond ${i}`,
       smp: 384000,
       len_s: 10,
+      file_type: "wav",
       audio_url: "",
       audio_via: "xc",
     }));
@@ -172,28 +188,38 @@ test.beforeEach(async ({ page }) => {
 
 test("species have the synthesizers that can make them", async ({ page }) => {
   // The lists of many species have none.
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(RECORDING)).toHaveCount(2);
   await expect(page.locator(".find-synth")).toHaveCount(0);
   await page.locator(".find-fixed-row", { hasText: "Soundscapes" }).click();
   await expect(page.locator(".find-synth")).toHaveCount(0);
 
   await openSpecies(page, "Common Pipistrelle");
-  await expect(line(page, "Batsune")).toContainText("Synth: Batsune");
+  await expect(line(page, "Batsune").locator(".find-rec-type")).toHaveAttribute(
+    "aria-label",
+    "Synthetic sound",
+  );
+  // Words, not the Play sign of a recording.
+  await expect(line(page, "Batsune").locator(".find-rec-preview")).toHaveText("Play synth");
+  await expect(page.locator(`${RECORDING} .find-rec-type`).first()).toHaveText(
+    "WAV",
+  );
   await expect(line(page, "Batsune")).toContainText("Physics-based model of the bat\u2019s voice");
   // Load looks like Options: only a recording's Load is filled.
   const fill = (el: Locator) => el.evaluate((e) => getComputedStyle(e).backgroundColor);
   const load = await fill(line(page, "Batsune").locator(".find-rec-load"));
   expect(load).toBe(await fill(line(page, "Batsune").locator(".find-synth-options")));
-  expect(load).not.toBe(await fill(page.locator(".find-rec-row .find-rec-load").first()));
+  expect(load).not.toBe(await fill(page.locator(`${RECORDING} .find-rec-load`).first()));
 
   // The other name, and no recordings.
   await openSpecies(page, "Common Serotine");
   await expect(line(page, "Batsune")).toBeVisible();
-  await expect(page.locator(".find-rec-row")).toHaveCount(0);
+  await expect(page.locator(RECORDING)).toHaveCount(0);
 
   await openSpecies(page, "Common Blackbird");
   const dream = line(page, "BirdNET dream");
-  await expect(dream).toContainText(/Made to be recognised by BirdNET \u00B7 (\d+% confidence|low confidence \(\d+%\))/);
+  await expect(dream.locator(".find-synth-note")).toHaveText(
+    /^\d+% match$/,
+  );
   await expect(dream.locator(".find-synth-note")).toHaveAttribute(
     "title",
     /^BirdNET\+ V3\.0\u2019s confidence that it hears this species: \d+%$/,
@@ -201,7 +227,7 @@ test("species have the synthesizers that can make them", async ({ page }) => {
   await expect(line(page, "Batsune")).toHaveCount(0);
 
   await openSpecies(page, "Test Bat");
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(RECORDING)).toHaveCount(2);
   await expect(page.locator(".find-synth")).toHaveCount(0);
 });
 
@@ -219,7 +245,7 @@ test("a species with a weak dream still has its line, in grey", async ({ page })
   bin.writeUInt8(38, 14);
   await page.route("**/names.bin?**", (route) => route.fulfill({ body: bin }));
   await openSpecies(page, "Common Blackbird");
-  await expect(line(page, "BirdNET dream")).toContainText("low confidence (38%)");
+  await expect(line(page, "BirdNET dream")).toContainText("38% match");
   await expect(line(page, "BirdNET dream")).toHaveClass(/weak/);
 });
 
@@ -316,12 +342,41 @@ test("a dream loads as a synthetic sound, not a recording", async ({ page }) => 
   await expect(player).not.toContainText("Making the sound", { timeout: 30_000 });
   await line(page, "BirdNET dream").locator(".find-rec-load").click();
   await expect(page.locator(".find-modal")).toBeHidden({ timeout: 30_000 });
-  const file = files(page, "Common Blackbird (Turdus merula) BirdNET dream.wav");
+  const file = files(page, /Common Blackbird, BirdNET dream \d+ \(synthetic\)\.wav/);
   await expect(file).toHaveCount(1);
   await expect(file.locator(".file-item-info .badge-fact").last()).toHaveText("Synth");
   const info = page.locator(".right-sidebar");
-  await expect(info).toContainText("Synthetic sound, not a recording");
-  await expect(info).toContainText("Turdus merula");
+  await expect(info).toContainText(SYNTHETIC);
+  await expect(info).toContainText("Common Blackbird (Turdus merula)");
+  await expect(info).not.toContainText("Scientific name");
+
+  // An export says what the sound is, and has the scientific name in the synth's own
+  // fields only.
+  await page.locator(".toolbar").getByRole("button", { name: "Export\u2026" }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent("download"),
+    page.getByRole("button", { name: /Export whole file/ }).click(),
+  ]);
+  const wav = readFileSync(await download.path());
+  const fields = guanoOf(wav);
+  expect(fields.Note).toBe("Synthetic sound (not a recording).");
+  expect(fields["Oversample|Synth|Name"]).toBe("BirdNET dream");
+  expect(fields["Oversample|Synth|Imitates"]).toBe("Common Blackbird (Turdus merula)");
+  const settings = JSON.parse(fields["Oversample|Synth|Settings"]);
+  expect(settings.synth).toBe("birdnet-dream");
+  expect(settings.settings).toHaveLength(80);
+  expect(settings.oversample_version).toBe(fields["Oversample|App|Version"]);
+  expect(download.suggestedFilename()).toContain("(synthetic)");
+  for (const [key, value] of [...Object.entries(fields), ["name", download.suggestedFilename()]]) {
+    if (!key.startsWith("Oversample|Synth|")) expect(`${key}: ${value}`).not.toContain("merula");
+  }
+
+  // Opened from disk, it is still a synth.
+  await page
+    .locator('input[type="file"]')
+    .first()
+    .setInputFiles({ name: "from-disk.wav", mimeType: "audio/wav", buffer: wav });
+  await expect(files(page, "from-disk.wav").locator(".file-item-info")).toContainText("Synth");
 });
 
 test("Synths in the Source filter", async ({ page }) => {
@@ -352,7 +407,7 @@ test("Synths in the Source filter", async ({ page }) => {
   await openLibrary(page);
   await expect(button).toHaveText(/2 of 3 sources/);
   await openSpecies(page, "Common Pipistrelle");
-  await expect(page.locator(".find-rec-row")).toHaveCount(2);
+  await expect(page.locator(RECORDING)).toHaveCount(2);
   await expect(page.locator(".find-synth")).toHaveCount(0);
   expect(asked.filter((u) => /synth|sources=/.test(u))).toEqual([]);
 });
@@ -369,7 +424,7 @@ test("the Sample rate filter leaves out synths below it", async ({ page }) => {
 
 for (const [species, synth, file] of [
   ["Common Pipistrelle", "Batsune", BATSUNE_FILE],
-  ["Common Blackbird", "BirdNET dream", "BirdNET dream.wav"],
+  ["Common Blackbird", "BirdNET dream", /BirdNET dream \d+ \(synthetic\)\.wav/],
 ]) {
   test(`${synth} options: the page's Load opens a file, Escape closes the dialog`, async ({ page }) => {
     await openSpecies(page, species);
@@ -403,7 +458,7 @@ test("an unchanged dream is one file from the line and from Options, under the l
   await openSpecies(page, SPECIES.robin.en);
   await line(page, "BirdNET dream").locator(".find-rec-load").click();
   await expect(page.locator(".find-modal")).toBeHidden({ timeout: 60_000 });
-  await expect(files(page, "Robin the testone (Erithacus rubecula) BirdNET dream.wav")).toHaveCount(1);
+  await expect(files(page, /Robin the testone, BirdNET dream \d+ \(synthetic\)\.wav/)).toHaveCount(1);
 
   await openLibrary(page);
   await openSpecies(page, SPECIES.robin.en);
@@ -419,8 +474,8 @@ test("two species with one English name each have their dream", async ({ page })
     await openScientific(page, name);
     await line(page, "BirdNET dream").locator(".find-rec-load").click();
     await expect(page.locator(".find-modal")).toBeHidden({ timeout: 60_000 });
-    await expect(files(page, `Common Tree Frog (${name}) BirdNET dream.wav`)).toHaveClass(/active/);
-    await expect(page.locator(".right-sidebar")).toContainText(name);
+    await expect(files(page, /Common Tree Frog, BirdNET dream \d+/).last()).toHaveClass(/active/);
+    await expect(page.locator(".right-sidebar")).toContainText(`Common Tree Frog (${name})`);
     await openLibrary(page);
   }
   await expect(page.locator(".file-item")).toHaveCount(2);
@@ -432,43 +487,39 @@ test("an unchanged dream from Options has the library's names of the species", a
   await frame.getByRole("button", { name: "Load", exact: true }).click();
   await expect(page.locator(".find-modal")).toBeHidden({ timeout: 60_000 });
   await expect(
-    files(page, "Eurasian Wren (Troglodytes troglodytes) BirdNET dream.wav"),
+    files(page, /Eurasian Wren, BirdNET dream \d+ \(synthetic\)\.wav/),
   ).toHaveCount(1);
   const info = page.locator(".right-sidebar");
-  await expect(info).toContainText("Synthetic sound, not a recording");
-  await expect(info).toContainText("Troglodytes troglodytes");
+  await expect(info).toContainText(SYNTHETIC);
+  await expect(info).toContainText("Eurasian Wren (Troglodytes troglodytes)");
 });
 
-test("a dream made in another species' Options gets its species from its own line", async ({
-  page,
-}) => {
-  // A dream's page can give the sound of any species, here the blackbird's from the robin's.
-  const name = "Common Blackbird (Turdus merula) BirdNET dream.wav";
-  await fakePage(
-    page,
-    `tell({ type: "ready" });
-     document.querySelector("button").onclick = () =>
-       tell({ type: "load", name: "${name}", wav: Uint8Array.from(atob("${noiseWav(32000, 1).toString("base64")}"), (c) => c.charCodeAt(0)).buffer });`,
-  );
-  await openSpecies(page, SPECIES.robin.en);
-  const frame = await openOptions(page, "BirdNET dream");
-  await frame.getByRole("button").click();
-  await expect(page.locator(".find-modal")).toBeHidden({ timeout: 30_000 });
-  await expect(files(page, name)).toHaveCount(1);
-  const info = page.locator(".right-sidebar");
-  await expect(info).toContainText("Synthetic sound, not a recording");
-  await expect(info).not.toContainText("Scientific name");
-
-  await openLibrary(page);
+test("Options go back to the species they were opened for", async ({ page }) => {
   await openSpecies(page, SPECIES.bird.en);
-  await line(page, "BirdNET dream").locator(".find-rec-load").click();
-  await expect(page.locator(".find-modal")).toBeHidden({ timeout: 60_000 });
-  await expect(page.locator(".file-item")).toHaveCount(1);
-  await expect(info).toContainText("Scientific name");
+  const dream = await openOptions(page, "BirdNET dream");
+  const back = dream.getByRole("button", { name: "Back to Common Blackbird" });
+  await expect(dream.locator("#start")).toHaveValue("Common Blackbird");
+  await expect(back).toBeHidden();
+  await dream.locator("#dice").click();
+  await expect(dream.locator("#start")).not.toHaveValue("Common Blackbird");
+  await back.click();
+  await expect(dream.locator("#start")).toHaveValue("Common Blackbird");
+  await expect(back).toBeHidden();
+  await page.locator(".synth-options .modal-close").click();
+
+  await openSpecies(page, SPECIES.bat.en);
+  const bat = await openOptions(page, "Batsune");
+  const toBat = bat.getByRole("button", { name: "Back to Common pipistrelle" });
+  await expect(toBat).toBeHidden();
+  const first = await bat.locator("#species").inputValue();
+  await bat.locator("#species").selectOption({ index: 3 });
+  await toBat.click();
+  await expect(bat.locator("#species")).toHaveValue(first);
+  await expect(toBat).toBeHidden();
 });
 
 test("a changed dream has a name of its own and no species", async ({ page }) => {
-  // The page names a changed song with a code after "BirdNET dream".
+  // The page names a changed song with a code.
   await fakePage(
     page,
     `tell({ type: "ready" });
@@ -481,16 +532,16 @@ test("a changed dream has a name of its own and no species", async ({ page }) =>
        b.setUint16(32, 2, true); b.setUint16(34, 16, true);
        text(36, "data"); b.setUint32(40, 64000, true);
        for (let i = 0; i < 32000; i++) b.setInt16(44 + i * 2, 8000 * Math.sin(i / 3), true);
-       tell({ type: "load", name: "Common Blackbird BirdNET dream 3f2a1.wav", wav: b.buffer });
+       tell({ type: "load", name: "Common Blackbird, BirdNET dream changed 3f2a1 (synthetic).wav", wav: b.buffer });
      };`,
   );
   await openSpecies(page, "Common Blackbird");
   const frame = await openOptions(page, "BirdNET dream");
   await frame.getByRole("button").click();
   await expect(page.locator(".find-modal")).toBeHidden({ timeout: 30_000 });
-  await expect(files(page, "Common Blackbird BirdNET dream 3f2a1.wav")).toHaveCount(1);
+  await expect(files(page, "Common Blackbird, BirdNET dream changed 3f2a1 (synthetic).wav")).toHaveCount(1);
   const info = page.locator(".right-sidebar");
-  await expect(info).toContainText("Synthetic sound, not a recording");
+  await expect(info).toContainText(SYNTHETIC);
   await expect(info).not.toContainText("Turdus merula");
 });
 
@@ -500,7 +551,7 @@ test("a sound that was made but does not open says so", async ({ page }) => {
       onmessage: ((e: unknown) => void) | null = null;
       onerror = null;
       postMessage() {
-        setTimeout(() => this.onmessage?.({ data: { wav: new ArrayBuffer(8) } }), 0);
+        setTimeout(() => this.onmessage?.({ data: { wav: new ArrayBuffer(8), fileName: "a.wav" } }), 0);
       }
       terminate() {}
     };
@@ -670,4 +721,175 @@ test("options: a file that does not open is an error in the dialog", async ({ pa
   );
   await expect(page.locator(".find-modal")).toBeVisible();
   await expect(page.locator(".file-item")).toHaveCount(0);
+});
+
+/** The settings in a WAV file's metadata. */
+const settingsOf = (wav: Buffer) => JSON.parse(guanoOf(wav)["Oversample|Synth|Settings"]);
+
+/** The file that the page in Options sends to the app with its next Load. */
+async function loadedFile(page: Page, press: () => Promise<void>): Promise<Buffer> {
+  await page.evaluate(() => {
+    (window as any).__wav = new Promise<string>((done) =>
+      addEventListener("message", (e) => {
+        if (e.data?.type !== "load") return;
+        const bytes = new Uint8Array(e.data.wav);
+        let text = "";
+        for (let i = 0; i < bytes.length; i += 8192) {
+          text += String.fromCharCode(...bytes.subarray(i, i + 8192));
+        }
+        done(text);
+      }),
+    );
+  });
+  await press();
+  return Buffer.from(await page.evaluate(() => (window as any).__wav), "latin1");
+}
+
+/** The file with `change` made to its settings, as another program or version would write it. */
+function withSettings(wav: Buffer, change: (settings: any) => void): Buffer {
+  const at = wav.lastIndexOf("guan");
+  const settings = settingsOf(wav);
+  change(settings);
+  const text = wav
+    .toString("utf8", at + 8, at + 8 + wav.readUInt32LE(at + 4))
+    .replace(/(\nOversample\|Synth\|Settings:).*/, (_, key) => key + JSON.stringify(settings));
+  const guano = Buffer.from(text);
+  const out = Buffer.concat([
+    wav.subarray(0, at + 8),
+    guano,
+    Buffer.alloc(guano.length & 1),
+  ]);
+  out.writeUInt32LE(guano.length, at + 4);
+  out.writeUInt32LE(out.length - 8, 4);
+  return out;
+}
+
+async function openFromDisk(page: Page, name: string, buffer: Buffer) {
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".find-modal")).toHaveCount(0);
+  await page.locator('input[type="file"]').first().setInputFiles({
+    name,
+    mimeType: "audio/wav",
+    buffer,
+  });
+  await expect(files(page, name)).toBeVisible({ timeout: 30_000 });
+  await files(page, name).click();
+}
+
+async function pressOpenIn(page: Page, synth: string) {
+  const button = page.getByRole("button", { name: `Open in ${synth}` });
+  if (!(await page.locator(".right-sidebar").isVisible())) {
+    await page.locator(".toolbar").getByRole("button", { name: "Info", exact: true }).click();
+  }
+  await button.click();
+}
+
+/** Opens the synthesizer from the Info panel of the current file. */
+async function openFromInfo(page: Page, synth: string): Promise<FrameLocator> {
+  await pressOpenIn(page, synth);
+  await expect(page.locator(".synth-options-note")).toHaveCount(0, { timeout: 30_000 });
+  return page.frameLocator(".synth-options iframe");
+}
+
+test("a changed Batsune file opens Batsune with its settings", async ({ page }) => {
+  await openSpecies(page, "Common Pipistrelle");
+  const options = await openOptions(page, "Batsune");
+  await options.locator("#phrase").selectOption({ index: 1 });
+  await options.locator("#rate").selectOption("384000");
+  const phrase = await options.locator("#phrase").inputValue();
+  const wav = await loadedFile(page, () => options.locator("#download").click());
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  const saved = settingsOf(wav);
+  expect(saved.sequence).toBe(phrase);
+
+  // The page's own saved choices are others by now.
+  const again = await openFromInfo(page, "Batsune");
+  await expect(again.locator("#species")).toHaveValue(saved.species.id);
+  await expect(again.locator("#phrase")).toHaveValue(phrase);
+  await expect(again.locator("#rate")).toHaveValue("384000");
+  await expect(page.locator(".synth-options-changed")).toHaveCount(0);
+  // Unchanged settings are the same sound, which is open already.
+  await again.locator("#download").click();
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator(".file-item")).toHaveCount(1);
+});
+
+test("a file's settings do not replace the ones Batsune has saved", async ({ page }) => {
+  await openSpecies(page, "Common Pipistrelle");
+  const options = await openOptions(page, "Batsune");
+  const wav = await loadedFile(page, () => options.locator("#download").click());
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  await openLibrary(page);
+  await openSpecies(page, "Common Pipistrelle");
+  const stored = () => page.evaluate(() => localStorage.getItem("bat-voice-synth.v1"));
+  const before = await stored();
+  const other = withSettings(wav, (s) => {
+    s.listener.distance = 7;
+    s.species.calls["Search call"].pressureKpa *= 1.1;
+    s.synth_build = "older";
+  });
+  await openFromDisk(page, "other.wav", other);
+  const again = await openFromInfo(page, "Batsune");
+  await expect(page.locator(".synth-options-changed")).toHaveText(
+    /^Batsune has changed since this file was made\. The sound may differ\./,
+  );
+  const now = await loadedFile(page, () => again.locator("#download").click());
+  expect(settingsOf(now).listener.distance).toBe(7);
+  expect(settingsOf(now).species).toEqual(settingsOf(other).species);
+  expect(await stored()).toBe(before);
+});
+
+test("a changed BirdNET dream file opens the page with its settings", async ({ page }) => {
+  await openSpecies(page, "Common Blackbird");
+  const options = await openOptions(page, "BirdNET dream");
+  const plain = await loadedFile(page, () => options.locator("#save").click());
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+
+  // The unchanged song: the same file, under the library's name of the species.
+  let again = await openFromInfo(page, "BirdNET dream");
+  await expect(again.locator("#start")).toHaveValue(/blackbird/i);
+  await again.locator("#save").click();
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  await expect(page.locator(".file-item")).toHaveCount(1);
+
+  const changed = withSettings(plain, (s) => {
+    s.settings[74] += 0.5;
+    s.changed_from = "Blue Jay with 50% Snowy Owl";
+    delete s.song;
+  });
+  await openLibrary(page);
+  await openFromDisk(page, "changed.wav", changed);
+  again = await openFromInfo(page, "BirdNET dream");
+  await expect(again.locator("#start")).toHaveValue("Blue Jay");
+  await expect(again.locator("#sure")).toContainText("Changed from Blue Jay with 50% Snowy Owl");
+  await expect(again.locator("#reset")).toBeVisible();
+  const now = await loadedFile(page, () => again.locator("#save").click());
+  expect(settingsOf(now).settings).toEqual(settingsOf(changed).settings);
+  expect(settingsOf(now).changed_from).toBe("Blue Jay with 50% Snowy Owl");
+});
+
+test("text of a file is not markup in the page, and bad settings are refused", async ({ page }) => {
+  await openSpecies(page, "Common Blackbird");
+  const options = await openOptions(page, "BirdNET dream");
+  const plain = await loadedFile(page, () => options.locator("#save").click());
+  await expect(page.locator(".synth-options")).toHaveCount(0, { timeout: 30_000 });
+  await openLibrary(page);
+  const hostile = withSettings(plain, (s) => {
+    s.settings[74] += 0.5;
+    s.changed_from = '<img src=x onerror="parent.hacked=1">';
+  });
+  await openFromDisk(page, "hostile.wav", hostile);
+  const again = await openFromInfo(page, "BirdNET dream");
+  await expect(again.locator("#sure")).toContainText("Changed from an unknown song");
+  await expect(again.locator("#sure img")).toHaveCount(0);
+  await again.locator("body").press("Escape");
+  await expect(page.locator(".synth-options")).toHaveCount(0);
+
+  await openLibrary(page);
+  await openFromDisk(page, "short.wav", withSettings(plain, (s) => s.settings.pop()));
+  await pressOpenIn(page, "BirdNET dream");
+  await expect(page.locator(".synth-options-note")).toHaveText(
+    "Could not use the settings in this file (not the settings of a BirdNET dream).",
+    { timeout: 30_000 },
+  );
 });

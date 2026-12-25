@@ -254,7 +254,7 @@ async fn fetch(
     on_progress: &mut dyn FnMut(Progress) -> bool,
 ) -> Result<Fetched, Failure> {
     if item.is_synth() {
-        let sound = super::synth::render_for_preview(&item.id).await?;
+        let sound = super::synth::render_for_preview(item).await?;
         return Ok(Fetched::Synth(sound));
     }
     if item.audio_via == "xc" {

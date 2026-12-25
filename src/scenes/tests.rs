@@ -531,6 +531,26 @@ fn every_voice_preset_comes_back_from_a_scene() {
 }
 
 #[test]
+fn a_scene_from_before_tone_or_noise_is_without_it() {
+    let off = |show: &str| {
+        let (s, problems) = read_scene(show, "{}");
+        assert!(problems.is_empty(), "{problems:?}");
+        get::<LinePartsOff>(&s, "view.pip.drawing_off")
+    };
+    let only = LinePartsOff::from_iter([LinePart::ToneOrNoise]);
+    assert_eq!(off("picture_in_picture: { line_drawing: true }"), only);
+    // A scene with every part says so.
+    let mut s = super::defaults::format_defaults();
+    s.insert(
+        "view.pip.drawing_off",
+        Setting::new(LinePartsOff::default()),
+    );
+    let show = text(&written(&s).0);
+    assert!(show.contains("line_drawing_hidden: []"), "{show}");
+    assert_eq!(off(&show), LinePartsOff::default());
+}
+
+#[test]
 fn the_first_word_for_split_rings_is_still_read() {
     let show = "picture_in_picture: { line_drawing_hidden: [older_lines, double_image] }";
     let (s, problems) = read_scene(show, "{}");
@@ -538,5 +558,8 @@ fn the_first_word_for_split_rings_is_still_read() {
     let off = get::<LinePartsOff>(&s, "view.pip.drawing_off");
     assert!(off.has(LinePart::SplitRings) && off.has(LinePart::Older));
     let show = text(&written(&s).0);
-    assert!(show.contains("split_rings") && !show.contains("double_image"), "{show}");
+    assert!(
+        show.contains("split_rings") && !show.contains("double_image"),
+        "{show}"
+    );
 }

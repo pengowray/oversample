@@ -6,7 +6,7 @@
 //!   default sound of a species, for the Recordings library's preview and Load
 //!   (`components/find_recordings/synth.rs`);
 //! - `synths/batsune/` is the synthesizer's own page, with every setting,
-//!   shown in the library's Options dialog (`find_recordings/synth_options.rs`).
+//!   shown in the library's Options dialog (`components/synth_options.rs`).
 
 use crate::synth_render::{Render, Sound};
 use js_sys::{Object, Reflect, Uint8Array};
@@ -82,14 +82,7 @@ fn read(data: &JsValue) -> Option<Result<Sound, String>> {
         kind if kind == MAKE_JOB.1 => {
             let [wav, file_name] = MADE_READ.map(|k| get(data, k));
             let wav = Uint8Array::new(&wav).to_vec();
-            Some(if wav.is_empty() {
-                Err("the synthesizer gave an empty file".to_string())
-            } else {
-                Ok(Sound {
-                    wav,
-                    file_name: file_name.as_string(),
-                })
-            })
+            Some(Sound::new(wav, file_name.as_string()))
         }
         kind => Some(Err(format!("the synthesizer answered with \"{kind}\""))),
     }

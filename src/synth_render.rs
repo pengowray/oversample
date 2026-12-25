@@ -16,8 +16,19 @@ use web_sys::{MessageEvent, Worker};
 pub struct Sound {
     /// A WAV file.
     pub wav: Vec<u8>,
-    /// The file name, from a synthesizer that gives one.
-    pub file_name: Option<String>,
+    /// The file name. A synthesizer gives one name to one sound only.
+    pub file_name: String,
+}
+
+impl Sound {
+    /// A worker's answer as a sound, or why it is none.
+    pub fn new(wav: Vec<u8>, file_name: Option<String>) -> Result<Sound, String> {
+        if wav.is_empty() {
+            return Err("the synthesizer gave an empty file".to_string());
+        }
+        let file_name = file_name.ok_or("the synthesizer gave no file name")?;
+        Ok(Sound { wav, file_name })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

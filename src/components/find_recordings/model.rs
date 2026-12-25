@@ -614,7 +614,7 @@ pub(super) struct Find {
     /// The species that have a BirdNET dream, once their list has arrived.
     pub dream_names: RwSignal<Option<std::sync::Arc<crate::birdnet_dream::Names>>>,
     /// The synthesizer whose Options dialog is open over the library.
-    pub synth_options: RwSignal<Option<super::synth::SynthLine>>,
+    pub synth_options: RwSignal<Option<crate::components::synth_options::SynthPage>>,
     /// Favourite species and countries and saved searches, as in localStorage.
     pub saved: RwSignal<super::favourites::Saved>,
     /// Recordings of each favourite species under the filters, for the Favourite

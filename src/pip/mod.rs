@@ -41,7 +41,7 @@ pub enum PipBox {
     Drawing,
 }
 
-/// The drawings of the Line drawing box (`js/line-drawing.js`).
+/// The drawings of the Line drawing box (`js/line-styles.js`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LineStyle {
     /// Rings for what the model takes the sound for, and Traces for the sound
@@ -111,7 +111,9 @@ pub enum LinePart {
     Shapes,
     /// Harmonics, pulses, noise and starts, from the model's 4th stage.
     Textures,
-    /// The strokes over the traces, from its 2nd stage.
+    /// A smooth line for a clear tone, a faint one in dust for noise.
+    ToneOrNoise,
+    /// The strokes over the traces, from the 2nd stage.
     NoteLines,
     Particles,
     /// A dot for each sudden sound, in the region of rain.
@@ -124,7 +126,7 @@ pub enum LinePart {
 }
 
 impl LinePart {
-    pub const ALL: [LinePart; 12] = [
+    pub const ALL: [LinePart; 13] = [
         Self::Rising,
         Self::Falling,
         Self::Level,
@@ -132,6 +134,7 @@ impl LinePart {
         Self::Older,
         Self::Shapes,
         Self::Textures,
+        Self::ToneOrNoise,
         Self::NoteLines,
         Self::Particles,
         Self::RainDots,
@@ -139,7 +142,7 @@ impl LinePart {
         Self::Beats,
     ];
 
-    /// The part's name in js/line-drawing.js, in the stored setting and in
+    /// The part's name in js/line-*.js, in the stored setting and in
     /// scenes.
     pub const fn key(self) -> &'static str {
         match self {
@@ -150,6 +153,7 @@ impl LinePart {
             Self::Older => "older",
             Self::Shapes => "shapes",
             Self::Textures => "textures",
+            Self::ToneOrNoise => "tone",
             Self::NoteLines => "notes",
             Self::Particles => "particles",
             Self::RainDots => "rain",
@@ -165,6 +169,7 @@ impl LinePart {
             Self::Rising | Self::Falling | Self::Level | Self::Click => style == Strokes,
             Self::Older | Self::Shapes | Self::RainDots => style != Strokes,
             Self::Textures | Self::Particles => style != Scope,
+            Self::ToneOrNoise => matches!(style, RingsTraces | Rings | Traces),
             Self::NoteLines => matches!(style, RingsTraces | Traces),
             Self::SplitRings => matches!(style, RingsTraces | Rings | Scope),
             Self::Beats => matches!(style, RingsTraces | Rings),
@@ -210,7 +215,9 @@ impl LinePartsOff {
 
 impl FromIterator<LinePart> for LinePartsOff {
     fn from_iter<I: IntoIterator<Item = LinePart>>(parts: I) -> Self {
-        parts.into_iter().fold(Self::default(), |off, p| off.with(p, true))
+        parts
+            .into_iter()
+            .fold(Self::default(), |off, p| off.with(p, true))
     }
 }
 

@@ -475,7 +475,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                         class="sidebar-btn detection-primary-btn"
                         on:click=download
                     >{format!("Download model ({})", mb(total_size))}</button>
-                    <div class="detection-status-note">"Runs on this device. Recordings are not uploaded."</div>
+                    <div class="detection-status-note">"Runs on this device, not on a server."</div>
                 }
                 .into_any();
             }

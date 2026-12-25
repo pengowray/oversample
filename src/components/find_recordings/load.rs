@@ -131,7 +131,7 @@ impl Failure {
             ),
             Failure::Synth(reason) => fill(SYNTH_FAILED, &[("name", name), ("reason", reason)]),
             Failure::SynthOpen(reason) => {
-                fill(SYNTH_OPEN_FAILED, &[("name", name), ("reason", reason)])
+                crate::components::synth_options::open_failed(name, reason)
             }
             Failure::Other(reason) => fill(LOAD_FAILED, &[("name", name), ("reason", reason)]),
         }
@@ -199,15 +199,10 @@ async fn load_synth(
             crate::web_util::sleep_ms(50).await;
             sound
         }
-        _ => super::synth::render_for_load(&item.id, running).await?,
+        _ => super::synth::render_for_load(&item, running).await?,
     };
-    let name = sound
-        .file_name
-        .unwrap_or_else(|| super::synth::file_name(&item));
     let site = SourceSite::from_search_key(&item.source);
-    let species = Some((item.en.as_str(), item.scientific()));
-    let species = species.as_ref().map(|(en, sci)| (*en, sci.as_str()));
-    super::synth::open_sound(state, site, name, &sound.wav, species)
+    crate::components::synth_options::open_sound(state, site, sound.file_name, &sound.wav)
         .await
         .map_err(Failure::SynthOpen)
 }

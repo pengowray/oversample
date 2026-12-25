@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { ACCOUNT_ID, EMAIL, MockDrive, mockServer } from "./drive_mock";
+import { annotate } from "./annotate";
 import { closeSettings, openSettings } from "./settings";
 
 /**
@@ -62,29 +63,6 @@ async function open(page: Page, name: string, wav: Buffer) {
   await expect(files).toHaveCount(1, { timeout: 30_000 });
   await expect.poll(async () => (await snap(page)).currentFile).toBe(name);
   await expect(page.locator(".chart-stage canvas").first()).toBeVisible({ timeout: 30_000 });
-}
-
-async function annotate(page: Page, t0: number, t1: number) {
-  await closeSettings(page);
-  const before = (await snap(page)).regions.length;
-  await page.locator(".tool-combo-btn").click();
-  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
-  const canvas = page.locator(".main-view .chart-stage > canvas");
-  const box = (await canvas.boundingBox())!;
-  const s = await snap(page);
-  const visible = (box.width / s.zoom) * (512 / s.sampleRate);
-  const shown = Math.min(visible, s.duration - s.scrollOffset);
-  const x = (f: number) => box.x + (box.width * f * shown) / visible;
-  const y = (f: number) => box.y + box.height * f;
-  await page.mouse.move(x(t0), y(0.3));
-  await page.mouse.down();
-  await page.mouse.move(x(t1), y(0.6), { steps: 5 });
-  await page.mouse.up();
-  await page.locator('.canvas-overflow-btn[title="Selection options"]').click();
-  await page.locator(".canvas-overflow-item", { hasText: "Annotate Region" }).click();
-  await expect(page.locator(".annotation-inline-label-editor")).toBeVisible();
-  await page.keyboard.press("Enter");
-  await expect.poll(async () => (await snap(page)).regions.length).toBe(before + 1);
 }
 
 /** Every saved annotation file in every store, by path from the storage root. */

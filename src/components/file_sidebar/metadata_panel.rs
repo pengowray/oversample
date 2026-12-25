@@ -207,12 +207,13 @@ pub(crate) fn MetadataPanel() -> impl IntoView {
                                 }
                                 {inline_row("Bit depth".into(), bit_depth_text(meta), None)}
                                 {inline_row(size_label, size_str, None)}
+                                {crate::components::recording_uploads::info_row(state, f)}
                                 {structure_warnings}
                             </div>
                             {date_section(f, view_mode)}
                             {chime_section(chime_search.get(), f, view_mode)}
                             {zc_header_section(f, view_mode)}
-                            {site_section(f, view_mode, &mut pictures)}
+                            {site_section(state, f, view_mode, &mut pictures)}
                             {guano_section(&guano_fields, meta.format, view_mode, &mut pictures)}
                             {recorder_section(recorder_block, &[], view_mode, &mut pictures)}
                             {recorder_section(wamd, &guano_fields, view_mode, &mut pictures)}

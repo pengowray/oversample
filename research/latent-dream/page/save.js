@@ -2,19 +2,20 @@
 // save WAV files. The app's worker (app/worker.js) uses this file too.
 (function (root) {
   const text = s => new TextEncoder().encode(s);
-  // 16-bit WAV with the loudest sample at -1 dB, and a comment that a player or an
-  // editor can show.
-  function wav(x, rate, comment) {
+  // 16-bit WAV with the loudest sample at -1 dB, a comment that a player or an editor can
+  // show, and GUANO metadata.
+  function wav(x, rate, comment, guano) {
     let peak = 1e-9;
     for (const v of x) peak = Math.max(peak, Math.abs(v));
-    const c = text(comment), pad = c.length + 1 + ((c.length + 1) & 1), info = 20 + pad, n = x.length * 2, b = new Uint8Array(44 + n + info), d = new DataView(b.buffer);
-    const put = (p, s) => b.set(text(s), p), g = 0.89 * 32767 / peak;
+    const c = text(comment), g = text(guano), pad = c.length + 1 + ((c.length + 1) & 1), info = 20 + pad, n = x.length * 2, b = new Uint8Array(44 + n + info + 8 + g.length + (g.length & 1)), d = new DataView(b.buffer);
+    const put = (p, s) => b.set(text(s), p), gain = 0.89 * 32767 / peak;
     put(0, 'RIFF'); d.setUint32(4, b.length - 8, true); put(8, 'WAVEfmt '); d.setUint32(16, 16, true);
     d.setUint16(20, 1, true); d.setUint16(22, 1, true); d.setUint32(24, rate, true); d.setUint32(28, rate * 2, true);
     d.setUint16(32, 2, true); d.setUint16(34, 16, true); put(36, 'data'); d.setUint32(40, n, true);
-    for (let i = 0; i < x.length; i++) d.setInt16(44 + i * 2, Math.round(x[i] * g), true);
-    const at = 44 + n;
+    for (let i = 0; i < x.length; i++) d.setInt16(44 + i * 2, Math.round(x[i] * gain), true);
+    const at = 44 + n, end = at + info;
     put(at, 'LIST'); d.setUint32(at + 4, info - 8, true); put(at + 8, 'INFOICMT'); d.setUint32(at + 16, c.length + 1, true); b.set(c, at + 20);
+    put(end, 'guan'); d.setUint32(end + 4, g.length, true); b.set(g, end + 8);
     return b;
   }
   // A zip with one file, which is not compressed.
@@ -42,14 +43,32 @@
     x.set(tail.subarray(0, n), wave.length);
     return x;
   }
-  // The comments in the app's files. about: the unchanged song of a species; `latin` is the
-  // scientific name and `sure` the score of BirdNET+ V3.0 in percent, both left out if there
-  // is none. other: a song made for no species. changed: a changed or blended song.
-  const START = 'Synthetic sound from Oversample, not a recording. ';
-  const about = (name, latin, sure) => START + 'Made by a computer search to be recognised by BirdNET as ' + name + (latin && latin !== name ? ` (${latin})` : '') + '.' + (sure === undefined ? '' : ` BirdNET+ V3.0 is ${sure ? sure + '%' : 'less than 1%'} sure that it hears this species.`);
-  const other = name => `${START}Made by a computer, for no species: ${name}.`;
-  const changed = from => `${START}Made by changing or mixing songs that a computer made: ${from}.`;
+  // build_app.py puts a hash of the synthesizer (synth.js and its noise) here.
+  const BUILD = null;
+  // The file of a song: {file, data}. z: its settings. What else is known about it:
+  //   an unchanged song of a species: row, name, latin, and sure, the score of BirdNET+ V3.0 in percent
+  //   a place in the latent space: place, its name
+  //   a changed or blended song: from ("Blue Jay with 50% Snowy Owl"), and called, the names in it
+  // The species is only in Oversample|Synth|Imitates, and in the settings of a changed song. It is
+  // not in a Species field, the comment or the note, and a scientific name is not in the file name
+  // either: a program that collects recordings by species must not take this sound for one.
+  function song(wave, tail, { z, row, name, latin, sure, place, from, called }) {
+    const x = whole(wave, tail), v = new URLSearchParams(root.location ? root.location.search : '').get('v') || undefined;
+    const settings = { synth: 'birdnet-dream', synth_version: Synth.VERSION, synth_build: BUILD || undefined, oversample_version: v, song: row, birdnet_v3_percent: sure, latent_place: place, changed_from: from, settings: z };
+    const guano = [
+      'GUANO|Version:1.0', `Samplerate:${Synth.RATE}`, `Length:${(x.length / Synth.RATE).toFixed(6)}`,
+      'Note:Synthetic sound (not a recording).',
+      'Oversample|Synth|Name:BirdNET dream',
+      ...(row === undefined ? [] : [`Oversample|Synth|Imitates:${latin && latin !== name ? `${name} (${latin})` : name}`]),
+      `Oversample|Synth|Settings:${JSON.stringify(settings)}`,
+    ].join('\n');
+    // Two different songs never have the same name: the app selects an open file of that name.
+    const code = () => hash(text(z.map(k => k.toFixed(3)).join())).toString(36).slice(-5);
+    const what = place ? [`${place} (latent place)`, ''] : row === undefined ? [called, ` changed ${code()}`] : [latin && latin !== name ? name : '', ` ${row}`];
+    const file = `${what[0] ? what[0] + ', ' : ''}BirdNET dream${what[1]} (synthetic)`.replace(/[\\/:*?"<>|]/g, '') + '.wav';
+    return { file, data: wav(x, Synth.RATE, 'Synthetic sound (not a recording), made by BirdNET dream.', guano) };
+  }
   // FNV-1a, 32 bit, of bytes.
   const hash = b => { let h = 0x811c9dc5; for (const v of b) h = Math.imul(h ^ v, 0x01000193); return h >>> 0; };
-  root.Save = { wav, zip, whole, about, other, changed, hash };
+  root.Save = { zip, song, hash, BUILD };
 })(typeof module === 'object' ? module.exports : globalThis);

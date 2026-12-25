@@ -1,7 +1,7 @@
 //! The synthesizers in the library: Batsune (`crate::bat_voice`) and BirdNET dream
-//! (`crate::birdnet_dream`). A species that one of them can make has a line for it
-//! between the species' heading and its recordings, with preview, Options
-//! (`synth_options.rs`) and Load.
+//! (`crate::birdnet_dream`). A species that one of them can make has a row for it
+//! before its recordings in the table, with Play synth, Options (`components/synth_options.rs`)
+//! and Load.
 //!
 //! Preview and Load make the synthesizer's default sound of the species. To the
 //! player and to Load, a line is a [`RecordingItem`] whose `audio_via` is
@@ -20,12 +20,11 @@ use leptos::task::spawn_local;
 
 use crate::bat_voice;
 use crate::birdnet_dream::{self, Names, Song};
-use crate::components::file_sidebar::load_named_bytes_id;
 use crate::components::icons::Icon;
+use crate::components::synth_options::{options_label, SynthPage};
 use crate::search_client::{RecordingItem, SpeciesHit, AUDIO_VIA_SYNTH};
-use crate::source_site::{SiteMetadata, SourceSite, SYNTHETIC};
-use crate::state::store_fields::*;
-use crate::state::{AppState, LoadedFile};
+use crate::source_site::SourceSite;
+use crate::synth_file::SYNTHETIC;
 use crate::synth_render::{Render, RenderError, Sound};
 
 use super::load::load_button;
@@ -82,15 +81,16 @@ impl DefaultSound {
         }
     }
 
-    fn start(self) -> Result<Render, String> {
+    /// Starts making the sound. `item` is its line's.
+    fn start(self, item: &RecordingItem) -> Result<Render, String> {
         match self {
             DefaultSound::Batsune(species) => bat_voice::make_default(species),
-            DefaultSound::Dream(row) => birdnet_dream::make(row),
+            DefaultSound::Dream(row) => birdnet_dream::make(row, &item.en, &item.scientific()),
         }
     }
 }
 
-/// A synthesizer's line under a species' heading.
+/// A synthesizer's row in a species' table.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SynthLine {
     pub sound: DefaultSound,
@@ -125,37 +125,27 @@ impl SynthLine {
     fn dream(song: Song, hit: &SpeciesHit) -> Self {
         let percent = song.percent.to_string();
         let percent = [("percent", percent.as_str())];
-        let weak = song.percent < WEAK_PERCENT;
-        let confidence = if weak {
-            DREAM_LOW_CONFIDENCE
-        } else {
-            DREAM_CONFIDENCE
-        };
         SynthLine {
-            note: fill(DREAM_NOTE, &[("confidence", &fill(confidence, &percent))]),
+            note: fill(DREAM_MATCH, &percent),
             tip: Some(fill(DREAM_TIP, &percent)),
-            weak,
+            weak: song.percent < WEAK_PERCENT,
             ..SynthLine::new(DefaultSound::Dream(song.row), hit)
+        }
+    }
+
+    /// The synthesizer's page, for Options.
+    fn page(&self) -> SynthPage {
+        match self.sound {
+            DefaultSound::Batsune(species) => SynthPage::batsune(&species.id),
+            DefaultSound::Dream(row) => {
+                SynthPage::dream(row, &self.item.scientific(), &self.item.en)
+            }
         }
     }
 
     /// "Batsune".
     pub fn synth(&self) -> &str {
         crate::search_client::source_label(&self.item.source)
-    }
-
-    /// The species of a WAV file that the synthesizer's page named `name`, for its
-    /// metadata (common name, scientific name). None when it is not this line's species:
-    /// in the page the user can choose another one, or mix several.
-    pub fn species_of(&self, name: &str, wav: &[u8]) -> Option<(&str, String)> {
-        let ours = match self.sound {
-            // The text in the file has the name in Batsune's list, which can be another
-            // one than the server's.
-            DefaultSound::Batsune(s) => wav.windows(s.latin.len()).any(|w| w == s.latin.as_bytes()),
-            // Only the line's unchanged song has this name.
-            DefaultSound::Dream(_) => name == file_name(&self.item),
-        };
-        ours.then(|| (self.item.en.as_str(), self.item.scientific()))
     }
 }
 
@@ -213,40 +203,58 @@ impl Find {
     }
 }
 
-/// The lines under the heading of the species `hit`, or nothing when it has none or
-/// Synths is unticked in the Source filter.
-pub(super) fn synth_lines(f: Find, hit: SpeciesHit) -> impl IntoView {
-    let shown = Memo::new(move |_| {
+/// The synthesizers' rows of the species `hit`: none when it has none, or Synths is
+/// unticked in the Source filter.
+pub(super) fn synth_lines(f: Find, hit: SpeciesHit) -> Memo<Vec<SynthLine>> {
+    Memo::new(move |_| {
         if !f.synths_on.get() {
             return Vec::new();
         }
         let min_smp = f.min_smp.get();
         f.dream_names
             .with(|names: &Option<Arc<Names>>| lines(&hit, min_smp, names.as_deref()))
-    });
+    })
+}
+
+/// `lines` as rows of the recordings table. `with_dist`: the table has a Distance column.
+pub(super) fn synth_rows(
+    f: Find,
+    lines: Memo<Vec<SynthLine>>,
+    with_dist: impl Fn() -> bool + Copy + Send + Sync + 'static,
+) -> impl IntoView {
     move || {
-        let lines = shown.get();
-        (!lines.is_empty()).then(|| {
-            view! {
-                <div class="find-synths" role="group" aria-label=SYNTH_LINES_LABEL>
-                    {lines.into_iter().map(|line| synth_line(f, line)).collect::<Vec<_>>()}
-                </div>
-            }
-        })
+        lines
+            .get()
+            .into_iter()
+            .map(|line| synth_row(f, line, with_dist))
+            .collect::<Vec<_>>()
     }
 }
 
-fn synth_line(f: Find, line: SynthLine) -> impl IntoView {
-    let synth = [("synth", line.synth())];
-    let name = fill(SYNTH_NAME, &synth);
-    let options_label = fill(OPTIONS_LABEL, &synth);
+/// A row like a recording's (`detail_pane.rs`), with a piano for its type and the
+/// synthesizer's name for its place. The empty cells keep the sample rate in its column.
+fn synth_row(
+    f: Find,
+    line: SynthLine,
+    with_dist: impl Fn() -> bool + Copy + Send + Sync + 'static,
+) -> impl IntoView {
+    let name = line.synth().to_string();
+    let options_label = options_label(&name);
     let item = line.item.clone();
+    let rate = row_rate_text(&item).unwrap_or_default();
     let (weak, tip, note) = (line.weak, line.tip.clone(), line.note.clone());
     view! {
-        <div class="find-synth" class:weak=weak>
-            <Icon kind=Icon::Sliders />
-            <span class="find-synth-name">{name}</span>
-            <span class="find-synth-note" title=tip>{note}</span>
+        <div class="find-rec-row find-synth" class:weak=weak class:with-dist=with_dist>
+            <span class="find-rec-type" title=SYNTHETIC role="img" aria-label=SYNTHETIC>
+                <Icon kind=Icon::Piano />
+            </span>
+            <span class="find-rec-place-cell">
+                {move || with_dist().then(|| view! { <span class="find-rec-dist"></span> })}
+                <span class="find-rec-place">{name}</span>
+            </span>
+            <span class="find-rec-date"></span>
+            <span class="find-rec-num"></span>
+            <span class="find-rec-num find-rec-rate">{rate}</span>
             <span class="find-rec-actions">
                 // No group: the sample rate says whether it plays as a bat's call or 1:1.
                 {f.preview_button(&item, None)}
@@ -258,12 +266,15 @@ fn synth_line(f: Find, line: SynthLine) -> impl IntoView {
                     on:click=move |_| {
                         f.stop_main_player();
                         f.stop_preview();
-                        f.synth_options.set(Some(line.clone()));
+                        f.synth_options.set(Some(line.page()));
                     }
                 >
                     {OPTIONS}
                 </button>
                 {load_button(f, item)}
+            </span>
+            <span class="find-rec-detail">
+                <span class="find-synth-note" title=tip>{note}</span>
             </span>
         </div>
     }
@@ -287,18 +298,18 @@ pub(super) fn take_preview_render(id: &str) -> Option<Render> {
         .map(|(_, render)| render)
 }
 
-fn start(id: &str) -> Result<Render, RenderError> {
-    DefaultSound::from_id(id)
-        .ok_or_else(|| format!("unexpected id {id}"))
-        .and_then(DefaultSound::start)
+fn start(item: &RecordingItem) -> Result<Render, RenderError> {
+    DefaultSound::from_id(&item.id)
+        .ok_or_else(|| format!("unexpected id {}", item.id))
+        .and_then(|sound| sound.start(item))
         .map_err(RenderError::Failed)
 }
 
-/// Makes the sound `id` for the preview.
-pub(super) async fn render_for_preview(id: &str) -> Result<Sound, RenderError> {
-    let render = start(id)?;
+/// Makes the sound of `item` for the preview.
+pub(super) async fn render_for_preview(item: &RecordingItem) -> Result<Sound, RenderError> {
+    let render = start(item)?;
     let sound = render.wait();
-    PREVIEW_RENDER.with(|p| *p.borrow_mut() = Some((id.to_string(), render)));
+    PREVIEW_RENDER.with(|p| *p.borrow_mut() = Some((item.id.clone(), render)));
     let sound = sound.await;
     // A stopped render is out of the slot already, and a newer one may be in it.
     if !matches!(sound, Err(RenderError::Stopped)) {
@@ -307,108 +318,16 @@ pub(super) async fn render_for_preview(id: &str) -> Result<Sound, RenderError> {
     sound
 }
 
-/// Makes the sound `id` for Load, or waits for `running`, the preview's render of it.
+/// Makes the sound of `item` for Load, or waits for `running`, the preview's render of it.
 pub(super) async fn render_for_load(
-    id: &str,
+    item: &RecordingItem,
     running: Option<Render>,
 ) -> Result<Sound, RenderError> {
     let render = match running {
         Some(render) => render,
-        None => start(id)?,
+        None => start(item)?,
     };
     render.wait().await
-}
-
-/// The species in the name of a sound: "Common Blackbird (Turdus merula)", or the
-/// scientific name alone. Both names, because some species have the same English name.
-pub(super) fn species_name(item: &RecordingItem) -> String {
-    let scientific = item.scientific();
-    match item.common_name() {
-        Some(name) => format!("{name} ({scientific})"),
-        None => scientific,
-    }
-}
-
-/// "Common Blackbird (Turdus merula) BirdNET dream.wav": the name of a sound whose
-/// synthesizer gave none. BirdNET dream's own page gives the unchanged sound the same name.
-pub(super) fn file_name(item: &RecordingItem) -> String {
-    let species = species_name(item);
-    let synth = crate::search_client::source_label(&item.source);
-    let name =
-        format!("{species} {synth}").replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "");
-    format!("{name}.wav")
-}
-
-/// The Info panel's row for the scientific name, as in the other sources' metadata.
-const SCIENTIFIC_NAME: &str = "Scientific name";
-
-/// The rows the Info panel shows for a synthetic sound, of a species or of an unknown
-/// one (common name, scientific name). Nothing here is a place, a date or a person:
-/// the sound is not a recording.
-fn metadata(site: SourceSite, species: Option<(&str, &str)>) -> SiteMetadata {
-    let mut fields = vec![("Type".to_string(), SYNTHETIC.to_string())];
-    if let Some((common, scientific)) = species {
-        if !common.is_empty() {
-            fields.push(("Species".to_string(), common.to_string()));
-        }
-        fields.push((SCIENTIFIC_NAME.to_string(), scientific.to_string()));
-    }
-    SiteMetadata::new(site, fields)
-}
-
-/// Opens a synthesizer's WAV file as the current file. A synthesizer gives the same name
-/// only to the same sound, so a file of that name that is open already is selected. It
-/// has no species when it came from another species' Options, and gets `species` here.
-pub(super) async fn open_sound(
-    state: AppState,
-    site: SourceSite,
-    name: String,
-    wav: &[u8],
-    species: Option<(&str, &str)>,
-) -> Result<(), String> {
-    let open = state
-        .library
-        .files()
-        .with_untracked(|files| files.iter().position(|f| f.name == name));
-    if let Some(i) = open {
-        let without_species = |f: &LoadedFile| {
-            f.site_metadata
-                .as_ref()
-                .is_none_or(|m| !m.fields.iter().any(|(key, _)| key == SCIENTIFIC_NAME))
-        };
-        if species.is_some()
-            && state
-                .library
-                .files()
-                .with_untracked(|files| files.get(i).is_some_and(without_species))
-        {
-            state.library.files().update(|files| {
-                if let Some(file) = files.get_mut(i) {
-                    file.site_metadata = Some(metadata(site, species));
-                }
-            });
-        }
-        state.library.current_index().set(open);
-        return Ok(());
-    }
-    let load_id = state.loading_start(&name);
-    let result = load_named_bytes_id(
-        name,
-        wav,
-        Some(metadata(site, species)),
-        None,
-        None,
-        state,
-        load_id,
-        false,
-    )
-    .await;
-    state.loading_done(load_id);
-    let index = state.file_idx_for_id(result?);
-    if index.is_some() {
-        state.library.current_index().set(index);
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -467,103 +386,19 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_another_species_gets_no_names() {
-        let hit = hit("Cnephaeus", "serotinus", "Serotine");
-        let names = Some(("Serotine", "Cnephaeus serotinus".to_string()));
-        let bat = &lines(&hit, None, None)[0];
-        let file = "eptesicus-serotinus_search-flight_1m_synthetic.wav";
-        assert_eq!(
-            bat.species_of(file, b"Note:... Eptesicus serotinus, call"),
-            names
-        );
-        assert_eq!(
-            bat.species_of(file, b"Note:... Nyctalus noctula, call"),
-            None
-        );
-
-        // A dream goes by its file name. The text has BirdNET's name for the species.
-        let dream = SynthLine::dream(song(97), &hit);
-        let text = b"as Serotine (Eptesicus serotinus)";
-        let is = |name: &str| dream.species_of(name, text);
-        assert_eq!(
-            is("Serotine (Cnephaeus serotinus) BirdNET dream.wav"),
-            names
-        );
-        for other in [
-            // Changed.
-            "Serotine (Cnephaeus serotinus) BirdNET dream 3f2a.wav",
-            "Serotine (Eptesicus serotinus) BirdNET dream.wav",
-            "Serotine BirdNET dream.wav",
-        ] {
-            assert_eq!(is(other), None, "{other}");
-        }
-    }
-
-    #[test]
-    fn a_species_without_an_english_name() {
-        let cricket = SynthLine::dream(song(80), &hit("Anaxipha", "latipennis", ""));
-        assert_eq!(
-            file_name(&cricket.item),
-            "Anaxipha latipennis BirdNET dream.wav"
-        );
-        assert_eq!(
-            cricket.species_of("Anaxipha latipennis BirdNET dream.wav", b""),
-            Some(("", "Anaxipha latipennis".to_string()))
-        );
-        // A changed song names the species it came from in its text.
-        let text = b"changing or mixing songs that a computer made: Anaxipha latipennis.";
-        assert_eq!(
-            cricket.species_of("Anaxipha latipennis BirdNET dream 3f2a.wav", text),
-            None
-        );
-    }
-
-    #[test]
-    fn species_with_one_english_name_have_files_of_their_own() {
-        let name = |gen, sp| {
-            let hit = hit(gen, sp, "Common Tree Frog");
-            file_name(&SynthLine::dream(song(80), &hit).item)
-        };
-        assert_eq!(
-            name("Hyla", "arborea"),
-            "Common Tree Frog (Hyla arborea) BirdNET dream.wav"
-        );
-        assert_ne!(name("Hyla", "arborea"), name("Polypedates", "leucomystax"));
-    }
-
-    #[test]
     fn weak_dreams_say_so() {
         let merle = hit("Turdus", "merula", "Eurasian Blackbird");
         let strong = SynthLine::dream(song(97), &merle);
-        assert_eq!(
-            strong.note,
-            "Made to be recognised by BirdNET \u{b7} 97% confidence"
-        );
+        assert_eq!(strong.note, "97% match");
         assert!(!strong.weak);
         assert_eq!(
             strong.tip.as_deref(),
             Some("BirdNET+ V3.0\u{2019}s confidence that it hears this species: 97%")
         );
         assert_eq!(row_name(&strong.item), "BirdNET dream, Eurasian Blackbird");
-        assert_eq!(
-            file_name(&strong.item),
-            "Eurasian Blackbird (Turdus merula) BirdNET dream.wav"
-        );
         assert!(!SynthLine::dream(song(50), &merle).weak);
         let weak = SynthLine::dream(song(38), &merle);
         assert!(weak.weak);
-        assert_eq!(
-            weak.note,
-            "Made to be recognised by BirdNET \u{b7} low confidence (38%)"
-        );
-    }
-
-    #[test]
-    fn a_synth_has_no_place_date_or_person() {
-        let meta = metadata(SourceSite::Batsune, Some(("", "Myotis daubentonii")));
-        let keys: Vec<&str> = meta.fields.iter().map(|(k, _)| k.as_str()).collect();
-        assert_eq!(keys, ["Type", "Scientific name"]);
-        assert_eq!(meta.credited_person(), None);
-        assert_eq!(metadata(SourceSite::BirdnetDream, None).fields.len(), 1);
+        assert_eq!(weak.note, "38% match");
     }
 }

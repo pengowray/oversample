@@ -20,6 +20,10 @@ use crate::state::{
 pub(crate) fn open_export_panel(state: AppState) {
     state.panels.right_tab().set(RightSidebarTab::Export);
     state.panels.right_collapsed().set(false);
+    // On a phone one panel covers the other.
+    if state.status.is_mobile().get_untracked() {
+        state.panels.left_collapsed().set(true);
+    }
 }
 
 /// The Export tab of the info panel: WAV or MP4 export of the selected

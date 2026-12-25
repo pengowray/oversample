@@ -310,7 +310,8 @@ pub struct LoadedFile {
 }
 
 impl LoadedFile {
-    /// A file with a new id, before anything else is known about it. The caller
+    /// A file with a new id, before anything else is known about it but its metadata,
+    /// which says when the file is a synthetic sound. The caller
     /// sets `add_order` when it adds the file to the list.
     pub fn new(
         name: String,
@@ -318,6 +319,7 @@ impl LoadedFile {
         spectrogram: SpectrogramData,
         status: FileStatus,
     ) -> Self {
+        let site_metadata = crate::synth_file::site_metadata(audio.metadata.guano.as_ref());
         Self {
             id: next_file_id(),
             name,
@@ -325,7 +327,7 @@ impl LoadedFile {
             spectrogram,
             preview: None,
             overview_image: None,
-            site_metadata: None,
+            site_metadata,
             heterodyne_hint: None,
             species_range: None,
             xc_hashes: None,
@@ -2429,6 +2431,16 @@ pub struct DriveState {
     /// quality tags in Find recordings. Off, the dialog looks as it does for
     /// everyone else and sends no admin request. Kept in localStorage.
     pub admin_tools_on: bool,
+    /// Recordings are uploaded when they are finished
+    /// (`cloud::recordings::turn_on`).
+    pub save_recordings: bool,
+    /// Recordings that are uploaded now, wait, or have stopped.
+    pub recording_uploads: Vec<crate::cloud::recordings::Upload>,
+    /// The recordings uploaded since the app started, by their id in the file
+    /// list, with the link that opens each in Google Drive.
+    pub recording_links: std::collections::HashMap<u64, Option<String>>,
+    /// The system says whether the connection is Wi-Fi or mobile data (Android).
+    pub network_known: bool,
 }
 
 impl DriveState {
@@ -3108,6 +3120,9 @@ pub struct DialogsState {
     pub find_recordings_open: bool,
     /// Region shown in the 3D spectrogram dialog; `None` when it is closed.
     pub surface_3d: Option<Selection>,
+    /// A synthesizer's Options with a file's settings; `None` when they are closed.
+    /// Set by `components::synth_options::open_page`.
+    pub synth_page: Option<crate::components::synth_options::SynthPage>,
     /// The HFR tutorial step on screen; `None` when the tutorial is closed.
     pub hfr_tour_step: Option<crate::components::hfr_tour::TourStep>,
     /// The "play without HFR" card above the Play button is showing.
@@ -3819,6 +3834,7 @@ impl AppState {
                 wiki_browser_open: false,
                 find_recordings_open: false,
                 surface_3d: None,
+                synth_page: None,
                 hfr_tour_step: None,
                 hfr_nudge: false,
                 hfr_nudge_shown: false,

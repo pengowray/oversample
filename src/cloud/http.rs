@@ -3,12 +3,22 @@
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 
+/// What a request sends.
+pub enum Body {
+    Text(String),
+    Bytes(js_sys::Uint8Array),
+}
+
 /// A request to send.
 pub struct Request<'a> {
     pub method: &'a str,
     pub url: &'a str,
     pub headers: Vec<(&'a str, String)>,
-    pub body: Option<String>,
+    pub body: Option<Body>,
+    /// Names of the response headers the caller reads ([`Reply::header`]).
+    pub read_headers: &'a [&'a str],
+    /// Stops the request. It then ends as [`NoResponse`].
+    pub signal: Option<&'a web_sys::AbortSignal>,
     /// Send the browser's cookies for the URL's site (the Oversample API's
     /// sign-in session).
     pub with_cookies: bool,
@@ -25,6 +35,8 @@ impl<'a> Request<'a> {
             url,
             headers: Vec::new(),
             body: None,
+            read_headers: &[],
+            signal: None,
             with_cookies: false,
             keepalive: false,
         }
@@ -36,7 +48,7 @@ impl<'a> Request<'a> {
     }
 
     pub fn body(mut self, body: String) -> Self {
-        self.body = Some(body);
+        self.body = Some(Body::Text(body));
         self
     }
 }
@@ -45,9 +57,20 @@ impl<'a> Request<'a> {
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    /// Those of [`Request::read_headers`] the response has and the browser lets
+    /// the page read.
+    headers: Vec<(String, String)>,
 }
 
 impl Reply {
+    /// A response header, by the name given in [`Request::read_headers`].
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+
     pub fn ok(&self) -> bool {
         (200..300).contains(&self.status)
     }
@@ -74,21 +97,30 @@ pub async fn send(req: Request<'_>) -> Result<Reply, NoResponse> {
     if req.with_cookies {
         init.set_credentials(web_sys::RequestCredentials::Include);
     }
-    let small = req
-        .body
-        .as_ref()
-        .is_none_or(|b| b.len() < KEEPALIVE_MAX_BYTES);
+    let small = match &req.body {
+        None => true,
+        Some(Body::Text(t)) => t.len() < KEEPALIVE_MAX_BYTES,
+        Some(Body::Bytes(_)) => false,
+    };
     if req.keepalive && small {
         let _ = js_sys::Reflect::set(&init, &"keepalive".into(), &JsValue::TRUE);
     }
-    if let Some(body) = &req.body {
-        init.set_body(&JsValue::from_str(body));
+    init.set_signal(req.signal);
+    match &req.body {
+        None => {}
+        Some(Body::Text(text)) => init.set_body(&JsValue::from_str(text)),
+        Some(Body::Bytes(bytes)) => init.set_body(bytes),
     }
     let resp: web_sys::Response = JsFuture::from(window.fetch_with_str_and_init(req.url, &init))
         .await
         .map_err(|_| NoResponse)?
         .dyn_into()
         .map_err(|_| NoResponse)?;
+    let headers = req
+        .read_headers
+        .iter()
+        .filter_map(|&n| Some((n.to_string(), resp.headers().get(n).ok()??)))
+        .collect();
     let body = match resp.text() {
         Ok(p) => JsFuture::from(p)
             .await
@@ -100,6 +132,7 @@ pub async fn send(req: Request<'_>) -> Result<Reply, NoResponse> {
     Ok(Reply {
         status: resp.status(),
         body,
+        headers,
     })
 }
 

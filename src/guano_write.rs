@@ -433,7 +433,7 @@ async fn undo_on_disk(
     undo: &[SavedSplice],
     original: &FileHashes,
 ) -> Result<FileHashes, String> {
-    crate::tauri_bridge::tauri_invoke_typed_args(
+    let restored: FileHashes = crate::tauri_bridge::tauri_invoke_typed_args(
         "file_edit_undo",
         &UndoArgs {
             path,
@@ -441,7 +441,9 @@ async fn undo_on_disk(
             original,
         },
     )
-    .await
+    .await?;
+    crate::cloud::recordings::file_changed(path, restored.file_size);
+    Ok(restored)
 }
 
 /// What a change to the file on disk came to.
@@ -471,6 +473,7 @@ pub async fn write_in_place(state: AppState, file_id: u64, factor: f64) -> Resul
         },
     )
     .await?;
+    crate::cloud::recordings::file_changed(&file.path, outcome.changed.file_size);
     let mut set = file.set.clone();
     // The desktop command hashed the file it read. A BLAKE3 the app worked
     // out earlier is used only if the command gave none.

@@ -37,6 +37,10 @@ pub enum Icon {
     Trash,
     /// Arrow into a tray (save / download).
     Download,
+    /// Cloud (Google Drive).
+    Cloud,
+    /// Cloud with a line through it: Google Drive gets nothing now.
+    CloudOff,
     /// Three horizontal lines.
     Menu,
     /// Grid (spectrogram overview).
@@ -101,6 +105,8 @@ pub enum Icon {
     Headphones,
     /// Three sliders side by side (a synthesizer's sound).
     Sliders,
+    /// Three keys of a piano: a synthesizer's sound.
+    Piano,
 }
 
 const STAR: &str =
@@ -169,6 +175,12 @@ impl Icon {
             Icon::Download => {
                 r#"<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="M7 10l5 5 5-5"/><path d="M12 15V3"/>"#
             }
+            Icon::Cloud => {
+                r#"<path d="M7 19a5 5 0 0 1-.6-9.96A6.5 6.5 0 0 1 19 10.7 4.2 4.2 0 0 1 17.8 19z"/>"#
+            }
+            Icon::CloudOff => {
+                r#"<path d="M7 19a5 5 0 0 1-.6-9.96A6.5 6.5 0 0 1 19 10.7 4.2 4.2 0 0 1 17.8 19z"/><path d="M3 3l18 18"/>"#
+            }
             Icon::Menu => r#"<path d="M4 6h16"/><path d="M4 12h16"/><path d="M4 18h16"/>"#,
             Icon::Grid => {
                 r#"<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M3 15h18"/><path d="M9 3v18"/><path d="M15 3v18"/>"#
@@ -208,6 +220,9 @@ impl Icon {
             Icon::Search => r#"<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5L21 21"/>"#,
             Icon::Sliders => {
                 r#"<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>"#
+            }
+            Icon::Piano => {
+                r#"<rect x="2.5" y="5" width="19" height="14" rx="1.5"/><path d="M8.8 13v6M15.2 13v6"/><path d="M7 5h3.6v8H7zM13.4 5H17v8h-3.6z" fill="currentColor" stroke="none"/>"#
             }
             Icon::Headphones => {
                 r#"<path d="M4 15v-3a8 8 0 0 1 16 0v3"/><rect x="3" y="14" width="5" height="7" rx="1.5"/><rect x="16" y="14" width="5" height="7" rx="1.5"/>"#

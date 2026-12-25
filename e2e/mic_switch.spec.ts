@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
+import { RATE, stubApp } from "./native_app";
 import { starts, storeModels, V3_BYTES, V3_CLASSES, V3_FILE } from "./fake_classifier";
 
 /**
@@ -11,8 +12,6 @@ import { starts, storeModels, V3_BYTES, V3_CLASSES, V3_FILE } from "./fake_class
  * whatever is open, and only an open mic gives audio. The web tests record the
  * streams that the page got from `getUserMedia`.
  */
-
-const RATE = 48_000;
 
 type Snap = {
   recording: boolean;
@@ -157,239 +156,7 @@ test.use({
 });
 
 async function appWithMics(page: Page) {
-  await page.addInitScript((rate) => {
-    const w = window as any;
-    w.__calls = [] as string[];
-    // The app's handlers of native events, by event name.
-    w.__callbacks = [] as any[];
-    w.__listeners = {} as Record<string, (event: any) => void>;
-    w.__closeDelay = 0;
-    w.__saveDelay = 0;
-    w.__listenDelay = 0;
-    // A promise that a save waits for, in place of `__saveDelay`.
-    w.__saveEnds = null;
-    const saved = () => w.__saveEnds ?? new Promise((r) => setTimeout(r, w.__saveDelay));
-    // "To file": the WAV that the native side has written, 1 s at `rate`.
-    w.__toFile = false;
-    w.__savedPath = "/rec/batcap_saved.wav";
-    // Whether Android makes a saved recording visible in shared storage.
-    w.__entryFinished = true;
-    // The native side's own copies that the app has said it no longer needs.
-    w.__copiesDeleted = [] as string[];
-    // Shared storage: the entries made, those made visible and those deleted.
-    w.__entries = { made: 0, finished: [] as string[], cancelled: [] as string[] };
-    // A promise that reading a saved file waits for.
-    w.__readEnds = null;
-    // Whether Android shows the app's notifications.
-    w.__notifications = true;
-    // The mics ("cpal", "usb") whose recording was stopped.
-    w.__stopped = [] as string[];
-    // A 16-bit mono WAV of a 4 kHz tone, `frames` long.
-    const wavOf = (frames: number) => {
-      const out = new Uint8Array(44 + frames * 2);
-      const v = new DataView(out.buffer);
-      const text = (at: number, s: string) => [...s].forEach((c, i) => v.setUint8(at + i, c.charCodeAt(0)));
-      text(0, "RIFF"); v.setUint32(4, 36 + frames * 2, true); text(8, "WAVEfmt ");
-      v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
-      v.setUint32(24, rate, true); v.setUint32(28, rate * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true);
-      text(36, "data"); v.setUint32(40, frames * 2, true);
-      for (let i = 0; i < frames; i++) v.setInt16(44 + i * 2, 8000 * Math.sin((2 * Math.PI * 4000 * i) / rate), true);
-      return out;
-    };
-    let written = wavOf(rate);
-    // Frames queued for the page since each mic opened, as the native side
-    // counts them. A cpal mic queues frames while it listens or records, a USB
-    // mic always. The pre-roll ring holds the frames queued since Listen while
-    // nothing was recorded.
-    w.__served = { cpal: 0, usb: 0 };
-    w.__ring = { cpal: 0, usb: 0 };
-    w.__recording = { cpal: false, usb: false };
-    w.__streaming = false;
-    // The place of the last recording's first frame, which the start answers.
-    // `__noFirstFrame`: the answer leaves it out, as an older native side does.
-    w.__firstFrame = null;
-    w.__noFirstFrame = false;
-    // The saved recording is as long as what was recorded, not 1 s.
-    w.__exactWav = false;
-    // The annotation sets written: central ones by key, and every write.
-    w.__central = {} as Record<string, string>;
-    w.__annotationWrites = [] as { key: string; yaml: string }[];
-    const startsRecording = (source: "cpal" | "usb", preroll: number | null) => {
-      const seeded = Math.min(preroll ?? 0, w.__ring[source]);
-      w.__ring[source] = 0;
-      w.__recording[source] = true;
-      w.__firstFrame = w.__served[source] - seeded;
-      return w.__noFirstFrame ? null : { first_frame: w.__firstFrame };
-    };
-    // What is open on the native side. A page before this one can have left mics
-    // open.
-    w.__open ??= { usb: false, cpal: false };
-    // Recordings that were not saved, which start-up brings back, and the names of
-    // the files in the app's own folder before that.
-    w.__recovered ??= [] as string[];
-    w.__appFolder ??= [] as string[];
-    // The names that can't be copied to shared storage.
-    w.__copyFails ??= [] as string[];
-    // Android 10 uses another folder. "asks": Android 8 and 9 without the storage
-    // permission, which the user then allows ("once") or denies ("no").
-    w.__folder ??= "Recordings/Oversample";
-    w.__asks ??= null;
-    // Files of the app's own folder: copied to shared storage, and deleted.
-    w.__copied = [] as string[];
-    w.__deleted = [] as string[];
-    let phase = 0;
-    const tone = (frames: number) => {
-      const out = new Float32Array(frames);
-      for (let i = 0; i < frames; i++) {
-        out[i] = Math.sin(phase) * 0.25;
-        phase += (2 * Math.PI * 4000) / rate;
-      }
-      return out.buffer;
-    };
-    const later = (f: () => void) => new Promise((r) => setTimeout(() => { f(); r(null); }, w.__closeDelay));
-    const answers: Record<string, (args: any) => any> = {
-      google_status: () => ({ available: false, signedIn: false, persistent: true }),
-      mic_recover_recordings: async () => {
-        await w.__recoverEnds;
-        return w.__recovered.map((filename: string) => ({
-          filename, path: `/rec/${filename}`, had_sidecar: true, sample_count: rate, sample_rate: rate,
-          duration_secs: 1, file_size_bytes: written.length,
-        }));
-      },
-      app_folder_recordings: () => [...w.__appFolder],
-      copy_to_shared_storage: ({ name }) => {
-        if (w.__copyFails.includes(name)) return Promise.reject("No space left on device");
-        w.__copied.push(name);
-        return null;
-      },
-      delete_app_folder_recording: ({ name }) => { w.__deleted.push(name); return null; },
-      list_central_annotations: () => [],
-      read_folder_settings: () => ({ annotations_beside: false }),
-      mic_list_devices: () => ({
-        devices: [{
-          name: "Built-in mic", is_default: true, is_usb: false, manufacturer: null, source_name: null,
-          sample_rate_ranges: [{ min: rate, max: rate, channels: 1, format: "I16" }],
-        }],
-        host_name: "ALSA",
-      }),
-      mic_open: () => {
-        w.__open.cpal = true;
-        w.__served.cpal = 0;
-        w.__ring.cpal = 0;
-        w.__streaming = false;
-        return {
-          device_name: "Built-in mic", sample_rate: rate, bits_per_sample: 16, is_float: false, format: "I16",
-          supported_sample_rates: [rate], host_name: "ALSA", channels: 1, device_channels: 1, is_usb: false,
-          manufacturer: null,
-        };
-      },
-      mic_close: () => later(() => { w.__open.cpal = false; }),
-      "plugin:usb-audio|listUsbDevices": () => ({
-        devices: [{
-          deviceName: "/dev/usb/1", vendorId: 1, productId: 2, productName: "Bat USB mic", manufacturerName: "Test",
-          deviceClass: 0, hasPermission: true, isAudioDevice: true,
-        }],
-      }),
-      "plugin:usb-audio|openUsbDevice": () => ({
-        fd: 3, endpointAddress: 129, maxPacketSize: 1000, sampleRate: rate, numChannels: 1, bitResolution: 16,
-        subslotSize: 2, isFloat: false, interfaceNumber: 1, alternateSetting: 1, deviceName: "/dev/usb/1",
-        productName: "Bat USB mic", uacVersion: 1, isEmt2: false,
-      }),
-      usb_start_stream: () => {
-        w.__open.usb = true;
-        w.__served.usb = 0;
-        w.__ring.usb = 0;
-        return null;
-      },
-      // Answers after `__listenDelay` ms, as the native side can.
-      mic_set_listening: ({ listening }) => {
-        w.__streaming = listening;
-        if (listening) w.__ring.cpal = 0;
-        return w.__listenDelay ? new Promise((r) => setTimeout(() => r(null), w.__listenDelay)) : null;
-      },
-      write_central_annotations: ({ fileKey, yaml }) => {
-        w.__central[fileKey] = yaml;
-        w.__annotationWrites.push({ key: fileKey, yaml });
-        return null;
-      },
-      read_central_annotations: ({ fileKey }) => w.__central[fileKey] ?? null,
-      write_sidecar: ({ path, yaml }) => {
-        w.__annotationWrites.push({ key: path, yaml });
-        return null;
-      },
-      usb_stop_stream: () => later(() => { w.__open.usb = false; }),
-      "plugin:usb-audio|closeUsbDevice": () => { w.__open.usb = false; return null; },
-      "plugin:usb-audio|requestAudioPermission": () => ({ granted: true }),
-      "plugin:audio-service|isNotificationPermissionGranted": () => ({ granted: true, runtimeRequired: true }),
-      "plugin:audio-service|areCaptureNotificationsShown": () => ({ shown: w.__notifications }),
-      "plugin:media-store|createRecordingEntry": () => {
-        if (w.__asks === "no") return Promise.reject({ message: "Storage permission denied" });
-        if (w.__asks === "once") {
-          w.__asks = null;
-          return { permissionGranted: true, retry: true };
-        }
-        return { fd: 7, uri: `content://media/recording/${++w.__entries.made}`, folder: w.__folder };
-      },
-      "plugin:media-store|finalizeRecordingEntry": ({ uri }) => {
-        w.__entries.finished.push(uri);
-        return { ok: w.__entryFinished };
-      },
-      "plugin:media-store|cancelRecordingEntry": ({ uri }) => { w.__entries.cancelled.push(uri); return null; },
-      models_sizes: () => Object.entries(w.__models ?? {}),
-      models_read: ({ file }) => new ArrayBuffer(w.__models[file]),
-      "plugin:media-store|openRecordingForRead": () => ({ fd: 9 }),
-      shared_copy_is_visible: ({ part }) => { w.__copiesDeleted.push(part); return null; },
-      read_fd_range: ({ offset, length }) => written.slice(offset, offset + length).buffer,
-      mic_pull_audio: ({ source }) => {
-        const queues = source === "usb" || w.__streaming || w.__recording[source];
-        if (!w.__open[source] || !queues) return new ArrayBuffer(0);
-        const frames = rate / 10;
-        w.__served[source] += frames;
-        if (!w.__recording[source]) w.__ring[source] += frames;
-        return tone(frames);
-      },
-      // The recording is 1 s long, unless `__exactWav`, and saving it takes
-      // `__saveDelay` ms.
-      mic_start_recording: ({ prerollSamples }) => startsRecording("cpal", prerollSamples),
-      usb_start_recording: ({ prerollSamples }) => startsRecording("usb", prerollSamples),
-      stop_recording: ({ args }) => {
-        w.__stopped.push(args.source);
-        w.__recording[args.source] = false;
-        if (!w.__open[args.source]) {
-          return Promise.reject(args.source === "usb" ? "USB stream not open" : "Microphone not open");
-        }
-        const frames = w.__exactWav ? w.__served[args.source] - w.__firstFrame : rate;
-        w.__wavFrames = frames;
-        written = wavOf(frames);
-        const result = {
-          filename: "", saved_path: "", sample_rate: rate, bits_per_sample: 16, is_float: false,
-          duration_secs: frames / rate, num_samples: frames, channels: 1, has_memory_samples: true,
-          file_size_bytes: 0, mic: null, preroll_frames: 0,
-        };
-        if (!w.__toFile) return result;
-        Object.assign(result, {
-          filename: "batcap_saved.wav", saved_path: w.__savedPath, has_memory_samples: false,
-          file_size_bytes: written.length,
-          kept_part: w.__savedPath.startsWith("shared:") ? "batcap_saved.wav.part" : null,
-        });
-        return saved().then(() => result);
-      },
-      read_file_range: async ({ offset, length }) => {
-        await w.__readEnds;
-        return written.slice(offset, offset + length).buffer;
-      },
-      mic_take_recorded_samples: () => saved().then(() => tone(w.__wavFrames ?? rate)),
-    };
-    w.__TAURI_INTERNALS__ = {
-      transformCallback: (f: any) => w.__callbacks.push(f) - 1,
-      metadata: { currentWindow: { label: "main" }, currentWebview: { label: "main" } },
-      invoke: (cmd: string, args: any) => {
-        w.__calls.push(cmd);
-        if (cmd === "plugin:event|listen") w.__listeners[args.event] = w.__callbacks[args.handler];
-        return Promise.resolve(answers[cmd]?.(args) ?? null);
-      },
-    };
-  }, RATE);
+  await stubApp(page);
   await ready(page);
 }
 
@@ -567,7 +334,7 @@ test.describe("a save that takes minutes, in the apps", () => {
   async function stops(page: Page) {
     await page.evaluate(() => {
       const w = window as any;
-      w.__saveEnds = new Promise((r) => { w.__endSave = r; });
+      w.__saveEnds = new Promise((r, fail) => { w.__endSave = r; w.__failSave = fail; });
     });
     await page.keyboard.press("r");
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
@@ -790,13 +557,13 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
   });
 
-  test("Analyse is off while a recording runs and until it is saved", async ({ page }) => {
+  for (const to of ["To memory", "To file"] as const) test(`Analyse is off while a recording runs and until it is saved (${to})`, async ({ page }) => {
     await opensApp(page);
     await page.locator(".toolbar-sidebar-tab-right").click();
     const tabs = page.locator(".sidebar-tab-dropdown").last();
     await tabs.click();
     await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
-    await records(page, "To file");
+    await records(page, to);
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText("Birds and bats", { exact: true }).click();
     const run = page.locator(".detection-primary-btn");
@@ -809,8 +576,8 @@ test.describe("a save that takes minutes, in the apps", () => {
     await stops(page);
     await isOff("This recording is still being saved.");
     await saveEnds(page);
-    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
-    await expect(run).not.toHaveAttribute("aria-disabled", "true");
+    await expect(run).not.toHaveAttribute("aria-disabled", "true", { timeout: 10_000 });
+    expect((await snap(page)).duration).toBeCloseTo(1, 2);
   });
 
   test("a classifier that runs by itself waits until the recording is saved", async ({ page }) => {
@@ -888,7 +655,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect(tab).not.toContainText("Emerald-chinned");
   });
 
-  test("a \"To memory\" recording is analysed again when the app has all of its sound", async ({ page }) => {
+  test("a \"To memory\" recording is analysed once, when the app has all of its sound", async ({ page }) => {
     const asked = await storeModels(page, { analyse: true, waitMs: 0, tones: [4000, 9000], classes: V3_CLASSES }, []);
     await page.addInitScript((models) => { (window as any).__models = models; }, { [V3_FILE]: V3_BYTES });
     await opensApp(page);
@@ -898,35 +665,37 @@ test.describe("a save that takes minutes, in the apps", () => {
     await records(page, "To memory");
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
-    // Over 3 s, so that the part has a window with results.
+    // Over 3 s, so that the part would have a window with results.
     await page.waitForTimeout(6000);
     await stops(page);
-    // Until the app has fetched the samples, the entry has those of the live view,
-    // and the classifier does not run by itself.
+    // Until the app has fetched the samples, the entry has those that reached the
+    // page during the recording. The classifier does not run on them, by itself
+    // or with a click.
+    const run = page.locator(".detection-primary-btn");
+    await expect(run).toHaveAttribute("title", "This recording is still being saved.");
+    await run.click({ force: true });
     await page.waitForTimeout(1000);
     expect(starts(asked)).toBe(0);
-    const run = page.locator(".detection-primary-btn");
-    await run.click();
-    await expect(page.locator(".cd-again-btn")).toBeVisible();
-    const ofPart = starts(asked);
     await saveEnds(page);
-    await expect(run).toBeVisible();
-    await expect.poll(() => starts(asked), { timeout: 15_000 }).toBeGreaterThan(ofPart);
+    await expect.poll(() => starts(asked), { timeout: 15_000 }).toBe(1);
+    await page.waitForTimeout(1000);
+    expect(starts(asked)).toBe(1);
+    expect(asked).not.toContain("cancel");
   });
 
-  test("Export is off until the recording is saved", async ({ page }) => {
+  for (const to of ["To memory", "To file"] as const) test(`Export is off until the recording is saved (${to})`, async ({ page }) => {
     await opensApp(page);
     await page.locator(".toolbar-sidebar-tab-right").click();
     await page.locator(".sidebar-tab-dropdown").last().click();
     await page.locator(".sidebar-tab-option", { hasText: /^Export$/ }).dispatchEvent("mousedown");
-    await records(page, "To file");
+    await records(page, to);
     const run = page.locator(".export-panel button", { hasText: /^Export .*\(\./ }).first();
     await expect(run).toHaveAttribute("title", "Stop recording first.");
     await stops(page);
     await expect(run).toHaveAttribute("title", "This recording is still being saved.");
     await saveEnds(page);
-    await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
-    await expect(run).not.toHaveAttribute("aria-disabled", "true");
+    await expect(run).not.toHaveAttribute("aria-disabled", "true", { timeout: 10_000 });
+    expect((await snap(page)).duration).toBeCloseTo(1, 2);
   });
 
   test("a new live recording says that nothing is recorded yet", async ({ page }) => {
@@ -975,6 +744,180 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect(page.locator(".off-bubble.shown")).toHaveCount(0);
     await saveEnds(page);
     await expect(unsaved(page)).toHaveCount(1);
+  });
+
+  type Played = { playing: boolean; buffering: boolean; head: number; file: string | null; end: number | null };
+
+  /** Notes on every animation frame what playback does, until `playbackNoted`. */
+  const notesPlayback = (page: Page) =>
+    page.evaluate(() => {
+      const w = window as any;
+      w.__played = [] as Played[];
+      w.__noting = true;
+      const tick = () => {
+        if (!w.__noting) return;
+        const s = w.__oversample_test();
+        w.__played.push({
+          playing: s.isPlaying,
+          buffering: s.isBuffering,
+          head: s.playheadTime,
+          file: s.streamFile,
+          end: s.lastStream?.endSecs ?? null,
+        });
+        requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  const playbackNoted = (page: Page): Promise<Played[]> =>
+    page.evaluate(() => {
+      const w = window as any;
+      w.__noting = false;
+      return w.__played;
+    });
+  const buffering = async (page: Page) => ((await snap(page)) as Snap & { isBuffering: boolean }).isBuffering;
+  /** The recorded length, by the native side's count, in seconds. */
+  const recordedLength = (page: Page) => page.evaluate((rate) => (window as any).__wavFrames / rate, RATE);
+
+  /** Records `seconds` of sound "To memory", stops, and waits until the app
+   * asks for the samples, which it gets when `saveEnds`. On a busy computer
+   * the mock mic takes longer than `seconds` to give that much sound. */
+  async function stopsUnfetched(page: Page, seconds: number) {
+    await page.evaluate(() => { (window as any).__exactWav = true; });
+    await records(page, "To memory");
+    await expect.poll(() => page.evaluate((rate) => {
+      const w = window as any;
+      const source = Object.keys(w.__recording).find((s) => w.__recording[s]);
+      return source ? (w.__served[source] - w.__firstFrame) / rate : 0;
+    }, RATE), { timeout: 30_000 }).toBeGreaterThanOrEqual(seconds);
+    await stops(page);
+    await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
+  }
+
+  for (const [when, late] of [["while it plays", false], ["after it has played what the app had", true]] as const) {
+    test(`a "To memory" recording plays to its end when the app fetches it ${when}`, async ({ page }) => {
+      await opensApp(page);
+      await stopsUnfetched(page, 5);
+      const length = await recordedLength(page);
+      await notesPlayback(page);
+      await page.keyboard.press("Space");
+      await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+      if (late) {
+        // It waits at the end of the sound that the app has.
+        await expect.poll(() => buffering(page), { timeout: 15_000 }).toBe(true);
+        await page.waitForTimeout(1000);
+        expect(await buffering(page)).toBe(true);
+      } else {
+        await page.waitForTimeout(1500);
+      }
+      expect((await snap(page)).isPlaying).toBe(true);
+      await saveEnds(page);
+      await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 20_000 }).toBe(false);
+      const played = (await playbackNoted(page)).filter((p) => p.playing);
+      const heads = played.map((p) => p.head);
+      expect(Math.max(...heads)).toBeGreaterThan(length - 0.3);
+      expect(played.at(-1)!.end).toBeCloseTo(length, 3);
+      // It played once, from the start: the position never moved back.
+      expect(heads[0]).toBeLessThan(0.5);
+      heads.forEach((h, i) => expect(h).toBeGreaterThanOrEqual(heads[Math.max(i - 1, 0)]));
+      expect((await snap(page)).duration).toBeCloseTo(length, 3);
+      expect(await buffering(page)).toBe(false);
+      await expect(unsaved(page)).toHaveCount(1);
+    });
+  }
+
+  test("playback that waits for the rest of a recording ends when the app can't fetch it", async ({ page }) => {
+    await opensApp(page);
+    await stopsUnfetched(page, 1);
+    await page.keyboard.press("Space");
+    await expect.poll(() => buffering(page), { timeout: 15_000 }).toBe(true);
+    // HFR on or off starts the sound again, and there is none left to play.
+    await page.keyboard.press("h");
+    await page.waitForTimeout(500);
+    expect((await snap(page)).isPlaying).toBe(true);
+    await page.evaluate(() => { (window as any).__failSave("No answer"); });
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
+    expect(await buffering(page)).toBe(false);
+  });
+
+  /** What a recording is once the app could not fetch its samples: it has the
+   * sound that reached the page, which lacks the last 0.5 s. */
+  async function isKept(page: Page) {
+    await expect(page.locator(".status-toast")).toHaveText(/^About 0\.[56] s of sound is missing from this recording\.$/);
+    await expect(files(page)).toHaveCount(1);
+    await expect(unsaved(page)).toHaveCount(1);
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(false);
+    const length = await recordedLength(page);
+    const kept = (await snap(page)).duration;
+    expect(kept).toBeGreaterThan(length - 0.65);
+    expect(kept).toBeLessThan(length - 0.45);
+    // Play plays all of it.
+    await page.getByTitle("Play start position").first().click();
+    await page.getByRole("button", { name: /^All . Play from start$/ }).click();
+    await notesPlayback(page);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+    await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 20_000 }).toBe(false);
+    const heads = (await playbackNoted(page)).filter((p) => p.playing).map((p) => p.head);
+    expect(Math.max(...heads)).toBeGreaterThan(kept - 0.3);
+    expect(Math.max(...heads)).toBeLessThan(kept + 0.1);
+  }
+  const lacksTheEnd = (page: Page) =>
+    page.evaluate((rate) => { (window as any).__unpulled = rate / 2; }, RATE);
+
+  test("a recording that the app can't fetch is kept with the sound that the page has", async ({ page }) => {
+    await opensApp(page);
+    await lacksTheEnd(page);
+    await stopsUnfetched(page, 2);
+    await page.evaluate(() => { (window as any).__failSave("No answer"); });
+    await isKept(page);
+  });
+
+  test("a recording made while listening, and not fetched, is kept from where it began", async ({ page }) => {
+    await opensApp(page);
+    await lacksTheEnd(page);
+    await recordsFromListening(page, 3, "To memory");
+    await recordsNow(page);
+    await page.waitForTimeout(3000);
+    const during = await annotates(page, 0.8, 0.9);
+    await stops(page);
+    await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
+    // The native side answers, with no sound in the answer.
+    await page.evaluate(() => { (window as any).__noSamples = true; });
+    await saveEnds(page);
+    await isKept(page);
+    const { origin, length } = await savedPlace(page);
+    expect(origin).toBeGreaterThan(1);
+    sameTimes(await regionsOf(page), [[inFile(during.timeStart, origin, length), inFile(during.timeEnd, origin, length)]]);
+  });
+
+  test("a recording made after long listening plays from its own start before the app has fetched it", async ({ page }) => {
+    test.setTimeout(90_000);
+    await opensApp(page);
+    await recordsFromListening(page, 14, "To memory");
+    // The live buffer has dropped its oldest sound. On a busy computer that
+    // takes longer than the 14 s.
+    await expect.poll(async () => (await liveSnap(page)).liveRingBase, { timeout: 30_000 }).toBeGreaterThan(0);
+    await recordsNow(page);
+    await page.waitForTimeout(3000);
+    await stops(page);
+    await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
+    const { origin, length } = await savedPlace(page);
+    expect(origin).toBeGreaterThan(1);
+    await page.getByTitle("Play start position").first().click();
+    await page.getByRole("button", { name: /^All . Play from start$/ }).click();
+    await notesPlayback(page);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+    await page.waitForTimeout(1000);
+    const before = await page.evaluate(() => (window as any).__played.filter((p: Played) => p.playing));
+    await saveEnds(page);
+    await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 20_000 }).toBe(false);
+    // Until the save ends, times are those of the live view.
+    expect(before[0].head).toBeGreaterThanOrEqual(origin - 0.01);
+    expect(before[0].head).toBeLessThan(origin + 0.5);
+    const after = (await playbackNoted(page)).filter((p) => p.playing).slice(before.length);
+    const inRecording = after.filter((p) => p.head <= length).map((p) => p.head);
+    expect(Math.max(...inRecording)).toBeGreaterThan(length - 0.3);
   });
 
   test("a recording that can't be saved says why, and the next one records", async ({ page }) => {
@@ -1303,7 +1246,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     sameTimes(await regionsOf(page), [[earlier.timeStart, earlier.timeEnd]]);
   });
 
-  test("a recording played while it is saved stops when the save ends, and the view is fitted to it", async ({ page }) => {
+  test("a recording played while it is saved goes on when the save ends, and the view is fitted to it", async ({ page }) => {
     await opensApp(page);
     await page.evaluate(() => { (window as any).__exactWav = true; });
     await page.getByTitle("Record settings").first().click();
@@ -1325,18 +1268,25 @@ test.describe("a save that takes minutes, in the apps", () => {
     expect(kept.liveViewShown).toBe(true);
     const origin = await page.evaluate((rate) => (window as any).__firstFrame / rate, RATE);
     expect(kept.scrollOffset).toBeGreaterThan(origin + 0.5);
+    await notesPlayback(page);
     await page.keyboard.press("Space");
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
     await saveEnds(page);
     await expect(unsaved(page)).toHaveCount(1, { timeout: 10_000 });
-    await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
-    const fitted = await liveSnap(page);
-    expect(fitted.liveViewShown).toBe(false);
-    expect(fitted.scrollOffset).toBe(0);
-    // Longer than what was left to play.
-    await page.waitForTimeout(4000);
+    const { length } = await savedPlace(page);
+    await expect.poll(async () => (await liveSnap(page)).visibleTime).toBeCloseTo(length, 1);
+    expect((await liveSnap(page)).liveViewShown).toBe(false);
+    // The same sound plays on, to the end of the recording. The view follows it,
+    // and shows the whole recording again at the end.
+    expect((await snap(page)).isPlaying).toBe(true);
+    await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 20_000 }).toBe(false);
+    const heads = (await playbackNoted(page)).filter((p) => p.playing).map((p) => p.head);
+    expect(heads.at(-1)!).toBeGreaterThan(length - 0.3);
+    expect(heads.at(-1)!).toBeLessThanOrEqual(length);
+    const moved = heads.findIndex((h, i) => i > 0 && h < heads[i - 1]);
+    expect(heads[moved - 1] - heads[moved]).toBeGreaterThan(origin - 0.5);
+    expect(heads[moved - 1] - heads[moved]).toBeLessThan(origin + 0.1);
     expect((await liveSnap(page)).scrollOffset).toBe(0);
-    expect((await snap(page)).isPlaying).toBe(false);
   });
 });
 

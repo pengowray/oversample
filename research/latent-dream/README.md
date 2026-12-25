@@ -308,8 +308,11 @@ pitch of the key. It always plays at least one whole note.
   own MIDI input, not with a real keyboard.
 
 Save WAV saves the 3 s and the echo after them, 16 bit at 32 kHz (`page/save.js`). The
-file's comment says that it is a synthetic song. claude.ai lets a page save zip files but
-not WAV files, so there the WAV is inside a zip.
+file's GUANO metadata says that it is a synthetic sound, and has the synthesizer's version
+and all 80 settings as JSON (`Oversample|Synth|Settings`), which give the same sound again.
+The scientific name is only in `Oversample|Synth|Imitates`. It is not in GUANO's own species
+fields or in the file name, so that the songs don't get into training data by mistake.
+claude.ai lets a page save zip files but not WAV files, so there the WAV is inside a zip.
 
 ## In the app
 
@@ -317,15 +320,19 @@ The app's Recordings library has these songs as "BirdNET dream". Its files are i
 `synths/dream/` at the root of the repository, and are in git. `build_app.py` makes them
 from the data of the slider page:
 
-- `worker.js` makes the song of one species as a WAV file, for the library's preview and
-  Load.
+- `worker.js` makes the song of one species as a WAV file, for Play synth and Load in the
+  library.
 - `index.html` is the slider page. With `embed=1` in the address it has the app's colours
   and no title, and Load in place of Save WAV sends the sound to the app. The messages are
   `loading` (the page shows how much of its data has arrived), `ready`, `load` and `close`.
   The app selects an open file of the same name, so two different sounds never have the same
-  name: an unchanged song has the name that the app gives in `name=`, or the English and
-  scientific name of its label, or its name and "(latent place)". A changed song has a code
-  made from its settings. Change `page/explore.html`, not this copy, then run
+  name: an unchanged song has the English name of its species and the number of its label
+  ("Common Blackbird, BirdNET dream 11172 (synthetic).wav"), and a changed song has a code
+  made from its settings in place of the number. `name=` in the address is the app's
+  English name for the species. With `from=file` in the address the app answers `ready` with
+  `open` and the settings of a file, and the page answers `opened` or `refused`
+  (`src/components/synth_options.rs`). A name in the file that is not in this version's list
+  is not shown. Change `page/explore.html`, not this copy, then run
   `build_app.py`.
 - `names.bin` lists which species have a song. The library has some species under another
   name than BirdNET+ V3.0. `app-names.tsv` has 3,936 such names, each with the rule that

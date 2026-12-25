@@ -6,7 +6,7 @@
 //! - `worker.js`: makes a species' song, for the Recordings library's preview
 //!   and Load (`components/find_recordings/synth.rs`);
 //! - `index.html`: the page with every setting, shown in the library's Options
-//!   dialog (`find_recordings/synth_options.rs`).
+//!   dialog (`components/synth_options.rs`).
 
 use crate::synth_render::{Render, Sound};
 use js_sys::{Object, Reflect, Uint8Array};
@@ -116,20 +116,21 @@ fn read(data: &JsValue) -> Option<Result<Sound, String>> {
         return None;
     }
     let wav = Uint8Array::new(&wav).to_vec();
-    Some(if wav.is_empty() {
-        Err("the synthesizer gave an empty file".to_string())
-    } else {
-        Ok(Sound {
-            wav,
-            file_name: None,
-        })
-    })
+    Some(Sound::new(wav, get("fileName").as_string()))
 }
 
-/// Starts making the song in `row`.
-pub fn make(row: u16) -> Result<Render, String> {
+/// Starts making the song in `row`. `name` and `latin` are the library's names of the
+/// species, for the file's name and metadata; `name` is empty when it has no English one.
+pub fn make(row: u16, name: &str, latin: &str) -> Result<Render, String> {
     let job = Object::new();
-    let _ = Reflect::set(&job, &"row".into(), &row.into());
+    let fields: [(&str, JsValue); 3] = [
+        ("row", row.into()),
+        ("name", name.into()),
+        ("latin", latin.into()),
+    ];
+    for (key, value) in fields {
+        let _ = Reflect::set(&job, &key.into(), &value);
+    }
     Render::start(WORKER_URL, &job, read)
 }
 

@@ -30,11 +30,17 @@ const server = http.createServer((q, a) => {
 });
 const base = () => `http://127.0.0.1:${server.address().port}`;
 
-// { rate, seconds, peak, bits, comment, samples } of a WAV file.
+// { rate, seconds, peak, bits, comment, samples, guano, settings } of a WAV file.
 function wavOf(bytes) {
   const b = Buffer.from(bytes), n = b.readUInt32LE(40), at = 44 + n, x = Array.from({ length: n / 2 }, (_, i) => b.readInt16LE(44 + i * 2));
-  return { good: b.toString('latin1', 0, 4) === 'RIFF' && b.readUInt32LE(4) === b.length - 8 && b.readUInt16LE(20) === 1 && b.readUInt16LE(22) === 1, rate: b.readUInt32LE(24), bits: b.readUInt16LE(34), samples: x, seconds: n / 2 / b.readUInt32LE(24), peak: 20 * Math.log10(x.reduce((m, v) => Math.max(m, Math.abs(v)), 0) / 32768), comment: b.toString('utf8', at + 20, at + 19 + b.readUInt32LE(at + 16)) };
+  const g = at + 8 + b.readUInt32LE(at + 4), text = b.toString('latin1', g, g + 4) === 'guan' ? b.toString('utf8', g + 8, g + 8 + b.readUInt32LE(g + 4)) : '';
+  const guano = Object.fromEntries(text.split('\n').map(l => [l.slice(0, l.indexOf(':')), l.slice(l.indexOf(':') + 1)])), settings = JSON.parse(guano['Oversample|Synth|Settings'] || 'null');
+  return { guano, settings, good: b.toString('latin1', 0, 4) === 'RIFF' && b.readUInt32LE(4) === b.length - 8 && b.readUInt16LE(20) === 1 && b.readUInt16LE(22) === 1, rate: b.readUInt32LE(24), bits: b.readUInt16LE(34), samples: x, seconds: n / 2 / b.readUInt32LE(24), peak: 20 * Math.log10(x.reduce((m, v) => Math.max(m, Math.abs(v)), 0) / 32768), comment: b.toString('utf8', at + 20, at + 19 + b.readUInt32LE(at + 16)) };
 }
+const NOTE = 'Synthetic sound (not a recording).', IMITATES = 'Oversample|Synth|Imitates';
+// Everywhere but in Imitates and Settings, a file must say that it is synthetic, and must
+// not have the scientific name.
+const marked = (w, name, latin) => w.guano.Note === NOTE && w.comment === 'Synthetic sound (not a recording), made by BirdNET dream.' && w.guano['Oversample|Synth|Name'] === 'BirdNET dream' && w.settings.synth === 'birdnet-dream' && w.settings.settings.length === 80 && / \(synthetic\)\.wav$/.test(name) && !Object.keys(w.guano).some(k => /^species/i.test(k)) && (!latin || ![name, w.comment, w.guano.Note].some(t => t.includes(latin)));
 
 // The app's data against the data files of the public page.
 async function data() {
@@ -65,16 +71,24 @@ async function worker(browser) {
   const run = row => p.evaluate(row => new Promise((done, bad) => {
     const t = performance.now(), w = new Worker('synths/dream/worker.js?v=1');
     w.onerror = e => bad(Error(e.message));
-    w.onmessage = e => { w.terminate(); done({ ms: performance.now() - t, error: e.data.error, wav: e.data.wav && Array.from(new Uint8Array(e.data.wav)) }); };
+    w.onmessage = e => { w.terminate(); done({ ms: performance.now() - t, error: e.data.error, name: e.data.fileName, wav: e.data.wav && Array.from(new Uint8Array(e.data.wav)) }); };
     w.postMessage({ row });
   }), row);
-  const rows = [...pick(v => v >= 50), ...pick(v => v < 50)], files = new Map(), ms = [];
-  for (const i of rows) { const r = await run(i); ms.push(r.ms); files.set(i, r.wav); }
+  const rows = [...pick(v => v >= 50), ...pick(v => v < 50)], files = new Map(), names = new Map(), ms = [];
+  for (const i of rows) { const r = await run(i); ms.push(r.ms); files.set(i, r.wav); names.set(i, r.name); }
   const all = [...files.values()].map(wavOf), long = all.map(w => w.seconds);
   ok('20 songs are 32 kHz, 16 bit, mono, 3 to 6 s', all.every(w => w.good && w.rate === 32000 && w.bits === 16 && w.seconds >= 3 && w.seconds <= 6), `${Math.min(...long).toFixed(2)} to ${Math.max(...long).toFixed(2)} s`);
   ok('their peak is -1 dB', all.every(w => Math.abs(w.peak + 1.01) < 0.02), `${Math.min(...all.map(w => w.peak)).toFixed(2)} to ${Math.max(...all.map(w => w.peak)).toFixed(2)} dB`);
   ok('the echo dies away before the file ends', all.every(w => w.seconds === 3 || w.seconds === 6 || w.samples.slice(-320).every(v => Math.abs(v) < 330)), `${long.filter(v => v > 3).length} are longer than 3 s`);
-  ok('they say what they are', all.every(w => /^Synthetic sound from Oversample, not a recording\. Made by a computer search to be recognised by BirdNET as .+\. BirdNET\+ V3\.0 is (\d+%|less than 1%) sure/.test(w.comment)), all[0].comment);
+  const labels = fs.readFileSync(LABELS, 'utf8').trimEnd().split('\n').map(l => l.split('\t'));
+  ok('they say what they are', all.every((w, k) => { const i = rows[k], [, latin, name] = labels[i]; return marked(w, names.get(i), latin) && w.guano[IMITATES] === (latin === name ? name : `${name} (${latin})`) && w.settings.song === i && w.settings.birdnet_v3_percent === v3[i] && w.settings.oversample_version === '1' && /^[0-9a-f]{8}$/.test(w.settings.synth_build); }), `${names.get(rows[0])}; ${all[0].guano[IMITATES]}`);
+  const again = await p.evaluate(async z => {
+    for (const f of ['synth', 'noise']) await new Promise(r => { const s = document.createElement('script'); s.src = `synths/dream/${f}.js`; s.onload = r; document.head.append(s); });
+    const x = (0, eval)('Synth(Synth.unpack(NOISE))').play(z, new Float32Array(Synth.WIN)), peak = x.reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+    return Array.from(x, v => v / peak);
+  }, all[0].settings.settings);
+  const top = all[0].samples.slice(0, again.length).reduce((m, v) => Math.max(m, Math.abs(v)), 0);
+  ok('the settings in the file give the same sound', again.every((v, i) => Math.abs(v * top - all[0].samples[i]) <= 1));
   const warm = ms.slice(1).sort((a, b) => a - b);
   console.log(`     worker: first ${ms[0].toFixed(0)} ms, then ${warm[0].toFixed(0)} to ${warm[18].toFixed(0)} ms, median ${warm[9].toFixed(0)} ms`);
   ok('a wrong row gives an error', (await run(60000)).error === 'no song in row 60000');
@@ -82,8 +96,8 @@ async function worker(browser) {
   await p.goto(`${base()}/host.html?row=${rows[0]}`);
   const page = await frameOf(p), other = [];
   for (const i of rows) {
-    const w = await page.evaluate(async i => { explorer.startFrom(i); const { data } = await explorer.wavFile(); return Array.from(data); }, i);
-    if (Buffer.compare(Buffer.from(w), Buffer.from(files.get(i)))) other.push(i);
+    const w = await page.evaluate(async i => { explorer.startFrom(i); const { data, file } = await explorer.wavFile(); return { file, data: Array.from(data) }; }, i);
+    if (w.file !== names.get(i) || Buffer.compare(Buffer.from(w.data), Buffer.from(files.get(i)))) other.push(i);
   }
   ok('the worker and the page make the same files', !other.length, other.join());
   gone = 'synths/dream/songs.bin';
@@ -139,38 +153,49 @@ async function embed(browser) {
   const plain = asked.filter(u => /dream\/|labels/.test(u) && !/\?.*v=/.test(u));
   ok('every file has a version in its address', !plain.length, plain.join());
   let m = await p.load(), w = wavOf(m.wav);
-  ok('Load sends an unchanged song', m.type === 'load' && m.name === 'Common Blackbird (Turdus merula) BirdNET dream.wav' && w.good && w.comment.includes('Made by a computer search to be recognised by BirdNET as Common Blackbird (Turdus merula). BirdNET+ V3.0 is'), `${m.name}, ${w.seconds.toFixed(2)} s; ${w.comment}`);
+  ok('Load sends an unchanged song', m.type === 'load' && /^Common Blackbird, BirdNET dream \d+ \(synthetic\)\.wav$/.test(m.name) && w.good && marked(w, m.name, 'Turdus merula') && w.guano[IMITATES] === 'Common Blackbird (Turdus merula)', `${m.name}, ${w.seconds.toFixed(2)} s`);
+  const song = m.name, way = async () => [await p.inside.isVisible('#reset'), await p.inside.isVisible('#first')].join();
+  ok('no way back is shown for the first song', await way() === 'false,false');
   ok('Load can be pressed again', (await p.load()).name === m.name);
   await drag(p, '[data-knob="7"]', 0.9);
   m = await p.load(); w = wavOf(m.wav);
   const one = m.name;
-  ok('a changed song has a code in its name', /^Common Blackbird BirdNET dream [0-9a-z]{5}\.wav$/.test(one) && w.comment.includes('changing or mixing songs'), `${one}; ${w.comment}`);
+  ok('a changed song has a code in its name', /^Common Blackbird, BirdNET dream changed [0-9a-z]{5} \(synthetic\)\.wav$/.test(one) && marked(w, one, 'Turdus merula') && !w.guano[IMITATES] && w.settings.changed_from === 'Common Blackbird', `${one}; changed from ${w.settings.changed_from}`);
+  ok('a changed song has Reset song', await way() === 'true,false');
   await drag(p, '[data-knob="7"]', 0.2);
   m = await p.load();
-  ok('another change has another code', m.name !== one && /[0-9a-z]{5}\.wav$/.test(m.name), m.name);
+  ok('another change has another code', m.name !== one && / changed [0-9a-z]{5} \(synthetic\)\.wav$/.test(m.name), m.name);
   await p.inside.click('#back');
   await p.waitForTimeout(300);
   ok('Undo brings back the name too', (await p.load()).name === one);
+  await p.inside.click('#reset');
+  await p.waitForTimeout(300);
+  ok('Reset song gives the unchanged song', (await p.load()).name === song && await way() === 'false,false');
   await p.pick('#start', 'blue jay');
   await p.pick('#with', 'snowy owl');
   m = await p.load(); w = wavOf(m.wav);
-  ok('a blend has both names', /^Blue Jay with Snowy Owl BirdNET dream [0-9a-z]{5}\.wav$/.test(m.name) && w.comment.includes('Blue Jay with 50% Snowy Owl'), `${m.name}; ${w.comment}`);
+  ok('a blend has both names', /^Blue Jay with Snowy Owl, BirdNET dream changed [0-9a-z]{5} \(synthetic\)\.wav$/.test(m.name) && w.settings.changed_from === 'Blue Jay with 50% Snowy Owl', `${m.name}; changed from ${w.settings.changed_from}`);
+  ok('a blend has both ways back', await way() === 'true,true');
   await p.inside.click('#unblend');
   await p.waitForTimeout(300);
-  ok('without the blend it is the unchanged song', (await p.load()).name === 'Blue Jay (Cyanocitta cristata) BirdNET dream.wav');
+  ok('without the blend it is the unchanged song', /^Blue Jay, BirdNET dream \d+ \(synthetic\)\.wav$/.test((await p.load()).name));
   await p.inside.click('[data-tile="4"]');
   await p.waitForTimeout(300);
   m = await p.load();
-  ok('a variation has a code', /^Blue Jay BirdNET dream [0-9a-z]{5}\.wav$/.test(m.name), m.name);
+  ok('a variation has a code', /^Blue Jay, BirdNET dream changed [0-9a-z]{5} \(synthetic\)\.wav$/.test(m.name), m.name);
   await drag(p, '[data-axis="1"]', 0.9);
   m = await p.load();
-  ok('a slider of the latent space picks another song', !m.name.startsWith('Blue Jay'), `${m.name}; ${wavOf(m.wav).comment}`);
+  ok('a slider of the latent space picks another song', !m.name.startsWith('Blue Jay'), m.name);
   await p.pick('#start', 'far from every recording');
   m = await p.load();
-  ok('a latent place says so', / \(latent place\) BirdNET dream\.wav$/.test(m.name) && wavOf(m.wav).comment.includes('Made by a computer, for no species: ' + await p.name() + '.'), `${m.name}; ${wavOf(m.wav).comment}`);
+  ok('a latent place says so', / \(latent place\), BirdNET dream \(synthetic\)\.wav$/.test(m.name) && wavOf(m.wav).settings.latent_place === await p.name() && !wavOf(m.wav).guano[IMITATES], m.name);
   await p.inside.click('#dice');
   await p.waitForTimeout(300);
   ok('Random picks a species', !!await p.name(), await p.name());
+  const back = await p.inside.innerText('#first');
+  await p.inside.click('#first');
+  await p.waitForTimeout(300);
+  ok('one press goes back to the species of the address', back === 'Back to Common Blackbird' && (await p.load()).name === song && await way() === 'false,false', back);
 
   // Escape goes to the dialog only if nothing in the page is open.
   const closes = async () => (await p.log()).filter(m => m.type === 'close').length;
@@ -197,15 +222,15 @@ async function embed(browser) {
     await q.context().close();
   }
 
-  const e = await open(browser, 'species=Fringilla%20coelebs&name=Chaffinch%20(Fringilla%20coelebs)');
+  const e = await open(browser, 'species=Fringilla%20coelebs&name=Chaffinch');
   const own = (await e.load()).name;
   await e.pick('#start', 'blue jay');
-  ok("the app's name for the species is in the file name", own === 'Chaffinch (Fringilla coelebs) BirdNET dream.wav' && (await e.load()).name === 'Blue Jay (Cyanocitta cristata) BirdNET dream.wav', own);
+  ok("the app's name for the species is in the file name", /^Chaffinch, BirdNET dream \d+ \(synthetic\)\.wav$/.test(own) && /^Blue Jay, /.test((await e.load()).name), own);
   await e.context().close();
 
   // The library's English name for one species can be the label's for another, and a label
   // and a latent place can have one name.
-  const t = await open(browser, 'species=Anaxyrus%20debilis&name=Green%20Toad%20(Anaxyrus%20debilis)'), names = [(await t.load()).name];
+  const t = await open(browser, 'species=Anaxyrus%20debilis&name=Green%20Toad'), names = [(await t.load()).name];
   for (const i of await t.inside.evaluate(() => ['Green Toad', 'Music'].flatMap(n => Array.from({ length: explorer.ALL }, (_, i) => i).filter(i => explorer.nameOf(i) === n)))) {
     await t.inside.evaluate(i => explorer.startFrom(i), i);
     names.push((await t.load()).name);
