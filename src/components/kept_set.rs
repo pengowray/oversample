@@ -11,6 +11,10 @@
 //!
 //! A set kept before records were written shows "Settings not recorded" and
 //! only Remove.
+//!
+//! Nothing moves while a set is being regenerated: its progress and Cancel
+//! are laid over lines and buttons that keep their places, hidden, and so is
+//! the line that the other sets show.
 
 use crate::classifier::method_info::MethodFacts;
 use crate::format_time::{format_time_range, format_time_range_short};
@@ -128,8 +132,8 @@ fn made_line(entry: &GeneratedEntry, file_channels: u32) -> Option<String> {
 /// regenerated.
 const OTHER_RUNNING: &str = "Another set is being regenerated. Wait for it to finish, or cancel it.";
 
-/// The line over the disabled Regenerate button while another set is being
-/// regenerated.
+/// The line in place of the "Made" line, over a disabled Regenerate button,
+/// while another set is being regenerated.
 const OTHER_RUNNING_LINE: &str = "Another set is being regenerated.";
 
 /// The labels on the settings line, whose old values it already shows.
@@ -183,6 +187,12 @@ fn differences(state: AppState, record: &KeptRecord) -> Vec<(&'static str, Strin
         return Vec::new();
     };
     makers::call_differences(&recorded, &state.call_detection_params())
+}
+
+/// False for the second click of a double click. Cancel is in Regenerate's
+/// place, so that click would undo what the first one did.
+fn first_click(ev: &web_sys::MouseEvent) -> bool {
+    ev.detail() < 2
 }
 
 /// Sets whose settings list is open, by `auto` value. Kept outside the
@@ -418,23 +428,13 @@ pub fn KeptSet(id: String) -> impl IntoView {
 
     let actions = {
         let id = id.clone();
-        let (differences, can_regenerate, running, other_running, regenerate_title) = (
+        let (differences, can_regenerate, other_running, regenerate_title) = (
             differences.clone(),
             can_regenerate.clone(),
-            running.clone(),
             other_running.clone(),
             regenerate_title.clone(),
         );
         move || {
-            if let Some(r) = running() {
-                return view! {
-                    <div class="kept-set-progress">
-                        <span>{r.line()}</span>
-                        <button class="psd-btn" on:click=move |_| regenerate::cancel()>"Cancel"</button>
-                    </div>
-                }
-                .into_any();
-            }
             let has_rows = rows().is_some_and(|g| g.iter().any(|(_, rows)| !rows.is_empty()));
             let (regen_id, toggle_id, remove_id) = (id.clone(), id.clone(), id.clone());
             let open = is_shown();
@@ -455,7 +455,9 @@ pub fn KeptSet(id: String) -> impl IntoView {
                             class:psd-btn-disabled=busy
                             title=title
                             disabled=busy
-                            on:click=move |_| regenerate::regenerate(state, regen_id.to_string(), Using::Saved)
+                            on:click=move |ev| if first_click(&ev) {
+                                regenerate::regenerate(state, regen_id.to_string(), Using::Saved)
+                            }
                         >"Regenerate"</button>
                     })}
                     {has_rows.then(|| view! {
@@ -477,7 +479,6 @@ pub fn KeptSet(id: String) -> impl IntoView {
                     >"Remove"</button>
                 </div>
             }
-            .into_any()
         }
     };
 
@@ -493,7 +494,7 @@ pub fn KeptSet(id: String) -> impl IntoView {
         );
         move || {
             let d = differences();
-            if d.is_empty() || !can_regenerate() || running().is_some() {
+            if d.is_empty() || !can_regenerate() {
                 return None;
             }
             let (saved_label, tab_label) = regenerate_labels(&d);
@@ -511,37 +512,65 @@ pub fn KeptSet(id: String) -> impl IntoView {
                         class:psd-btn-disabled=busy
                         title=saved_title
                         disabled=busy
-                        on:click=move |_| regenerate::regenerate(state, saved_id.to_string(), Using::Saved)
+                        on:click=move |ev| if first_click(&ev) {
+                            regenerate::regenerate(state, saved_id.to_string(), Using::Saved)
+                        }
                     >{saved_label}</button>
                     <button
                         class="psd-btn kept-set-regenerate-tab"
                         class:psd-btn-disabled=busy
                         title=tab_title
                         disabled=busy
-                        on:click=move |_| regenerate::regenerate(state, tab_id.to_string(), Using::Tab)
+                        on:click=move |ev| if first_click(&ev) {
+                            regenerate::regenerate(state, tab_id.to_string(), Using::Tab)
+                        }
                     >{tab_label}</button>
                 </div>
             })
         }
     };
 
+    let is_running = {
+        let running = running.clone();
+        move || running().is_some()
+    };
+    let waiting = move || other_running() && can_regenerate();
     let data_kept = id.to_string();
     move || {
         facts().is_some().then(|| {
             view! {
-                <div class="kept-set" data-kept=data_kept.clone()>
+                <div
+                    class="kept-set"
+                    class:regenerating=is_running.clone()
+                    class:waiting=waiting.clone()
+                    data-kept=data_kept.clone()
+                >
                     <div class="kept-set-line kept-set-count">{count_line.clone()}</div>
-                    <div class="kept-set-line kept-set-made">{made.clone()}</div>
-                    {let summary = summary.clone(); move || summary().map(|s| view! { <div class="kept-set-line kept-set-summary">{s}</div> })}
+                    <div class="kept-set-facts">
+                        <div class="kept-set-line kept-set-made">{made.clone()}</div>
+                        {let summary = summary.clone(); move || summary().map(|s| view! { <div class="kept-set-line kept-set-summary">{s}</div> })}
+                        {let running = running.clone(); move || running().map(|r| view! {
+                            <div class="kept-set-line kept-set-progress">{r.line()}</div>
+                        })}
+                        {let waiting = waiting.clone(); move || waiting().then(|| view! {
+                            <div class="kept-set-line kept-set-waiting">{OTHER_RUNNING_LINE}</div>
+                        })}
+                    </div>
                     {let differs = differs.clone(); move || differs().map(|s| view! { <div class="kept-set-line kept-set-differs">{s}</div> })}
                     {choice.clone()}
                     {let older = older.clone(); move || older().map(|s| view! { <div class="kept-set-line">{s}</div> })}
                     {let cannot = cannot.clone(); move || cannot().map(|s| view! { <div class="kept-set-line kept-set-cannot">{s}</div> })}
-                    {let (other_running, can_regenerate) = (other_running.clone(), can_regenerate.clone());
-                        move || (other_running() && can_regenerate()).then(|| view! {
-                            <div class="kept-set-line kept-set-waiting">{OTHER_RUNNING_LINE}</div>
+                    <div class="kept-set-buttons">
+                        {actions.clone()}
+                        {let is_running = is_running.clone(); move || is_running().then(|| view! {
+                            <div class="kept-set-actions">
+                                <button
+                                    class="psd-btn kept-set-cancel"
+                                    on:click=move |ev| if first_click(&ev) { regenerate::cancel() }
+                                >"Cancel"</button>
+                            </div>
                         })}
-                    {actions.clone()}
+                    </div>
                     {settings_table.clone()}
                 </div>
             }

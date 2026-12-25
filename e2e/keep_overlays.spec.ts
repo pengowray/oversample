@@ -973,7 +973,7 @@ test.describe("a classifier set", () => {
     const asked = await keepLeft(page, BOTH_RUN_MS);
     const kept = await setAnnotations(page, "birdnet-v3");
     const set = await regenerateWhileTabRuns(page, asked);
-    await set.locator(".kept-set-progress").getByRole("button", { name: "Cancel" }).click();
+    await set.getByRole("button", { name: "Cancel" }).click();
     await expect(set.locator(".kept-set-progress")).toHaveCount(0);
     await expect.poll(() => chosenComplete(page), { timeout: 90_000 }).toEqual([true]);
     expect(await setAnnotations(page, "birdnet-v3")).toEqual(kept);
@@ -1014,7 +1014,7 @@ test.describe("a classifier set", () => {
     const progress = set.locator(".kept-set-progress");
     await expect(progress).toContainText("Regenerating");
     await expect.poll(() => starts(asked)).toBe(n + 1);
-    await progress.getByRole("button", { name: "Cancel" }).click();
+    await set.getByRole("button", { name: "Cancel" }).click();
     await expect(progress).toHaveCount(0);
     await expect(set.locator(".kept-set-regenerate")).toBeVisible();
     await page.waitForTimeout(4000);
@@ -1549,7 +1549,7 @@ test.describe("a Birds and bats set", () => {
     await expect(progress).toContainText(/step \d of \d, BirdNET\+ V3\.0/, { timeout: 60_000 });
     await page.locator(".right-sidebar").screenshot({ path: path.join(SHOTS, "birds-and-bats-progress.png") });
     await expect.poll(() => starts(asked)).toBe(n + 1);
-    await progress.getByRole("button", { name: "Cancel" }).click();
+    await set.getByRole("button", { name: "Cancel" }).click();
     await expect(progress).toHaveCount(0);
     await expect(set.locator(".kept-set-regenerate")).toBeVisible();
     await page.waitForTimeout(4000);
@@ -1772,8 +1772,8 @@ test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again"
   await set.locator(".kept-set-regenerate").click();
   const progress = set.locator(".kept-set-progress");
   await expect(progress).toContainText(/Regenerating… [1-9]\d?%/, { timeout: 120_000 });
-  log(`cancelled at: ${await progress.locator("span").textContent()}`);
-  await progress.getByRole("button", { name: "Cancel" }).click();
+  log(`cancelled at: ${await progress.textContent()}`);
+  await set.getByRole("button", { name: "Cancel" }).click();
   await expect(progress).toHaveCount(0);
   await page.waitForTimeout(3000);
   expect(await savedRegions(page, name, "birdnet-v3")).toEqual(kept);
