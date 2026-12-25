@@ -476,7 +476,7 @@ pub fn build_annotations(
         .enumerate()
         .map(|(order, s)| {
             let label = run.labels.get(s.class as usize);
-            let common = label.map_or("Unknown", |l| l.common.as_str());
+            let common = run.name_of(s.class);
             let mut tags = vec![tag.clone()];
             if label.is_some_and(&unlikely) {
                 tags.push(unlikely_tag.clone());

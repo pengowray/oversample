@@ -302,6 +302,15 @@ for (const method of [BOTH, V3]) {
     await expect(button(page, "Stop")).toHaveCount(0);
     await expect.poll(() => focused(page)).toMatch(new RegExp(`^(${name}|Analyse again)$`));
 
+    // Stop has the focus from the keyboard, and is clicked with the mouse.
+    await page.keyboard.press("Enter");
+    await expect.poll(() => focused(page)).toBe("Stop");
+    await button(page, "Stop").click();
+    await expect(button(page, "Stop")).toHaveCount(0);
+    await page.waitForTimeout(300);
+    expect(await focused(page)).not.toMatch(/^Analyse/);
+    await first.focus();
+
     // Held down longer than the time until a key repeats: Enter does not press
     // Stop too. The analysis ends by itself, while the user reads further down.
     await page.setViewportSize({ width: 1280, height: 420 });
@@ -371,14 +380,44 @@ test("the tab can be closed right after a key has started an analysis", async ({
 test("the note about bird boxes goes while they are being found", async ({ page }) => {
   await open(page, V3, 640, { waitMs: 150 });
   await expect(button(page, "Analyse")).toBeVisible();
+  // Near the end, because BirdBox reads the recording from its start, and the
+  // note goes when it has read the part.
+  await goTo(page, 0.9);
   await choosePart(page, "In view");
   await analyse(page, "Analyse this part");
   const list = page.locator(".cd-recording");
   await expect(list).toContainText("Analyse whole file to add bird sound boxes.");
   await button(page, "Analyse whole file").click();
   await runs(page);
-  await expect(list).not.toContainText("to add bird sound boxes");
+  await expect(list).not.toContainText("to add bird sound boxes", { timeout: 3_000 });
   await button(page, "Stop").click();
+});
+
+test("a Stop while the file of names downloads is final", async ({ page }) => {
+  await open(page, V3, 24, { waitMs: 400 }, [...V3_FILES, V24_MODEL]);
+  await ended(page);
+  let answer = () => {};
+  const held = new Promise<void>((done) => (answer = done));
+  let asked = 0;
+  await page.route("**/BirdNET-v2.4/**/labels.txt", async (route) => {
+    asked++;
+    await held;
+    await route.abort();
+  });
+  // It starts by itself.
+  await pickMethod(page, "BirdNET V2.4");
+  await expect.poll(() => asked).toBe(1);
+  await button(page, "Stop").click();
+  await expect(button(page, "Stop")).toHaveCount(0);
+  // Another analysis goes on when the answer comes.
+  await pickMethod(page, V3);
+  await pickStep(page, "1 s");
+  await button(page, "Analyse again").click();
+  await runs(page);
+  answer();
+  await expect.poll(() => runIs(page), { timeout: 60_000, intervals: [50] }).not.toMatch(/^(Running|LoadingModel)/);
+  expect(await runIs(page)).toMatch(/^Done .*BirdNetV3$/);
+  await expect(page.locator(".detection-error")).toHaveCount(0);
 });
 
 test("BirdNET V2.4: nothing moves when an analysis starts or ends", async ({ page }) => {
@@ -445,4 +484,6 @@ test("with a timeline open the tab says that it needs one of its recordings", as
     await expect(page.locator(".cd-action")).toHaveText(text);
     await expect(page.locator(".cd-recording")).toBeHidden();
   }
+  await pickMethod(page, "In-built bat call detection");
+  await expect(page.locator(".cd-inbuilt")).toHaveText("Not available for a timeline. Open one of its recordings.");
 });

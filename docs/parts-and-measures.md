@@ -282,7 +282,11 @@ the region, and would take the part for a set of the whole recording.
   A window or a box over the edge is then left out when the other set has it
   and is of the same channels, in Keep and in Regenerate (`kept/beside.rs`). It
   must be the same window: it reaches into the other set's part, is of its
-  step, and has an annotation there. A box is left out when the other set's box
+  step, and has an annotation there. An unfinished set can lack windows of its
+  step, so its annotation must have the window's name too. A set from before a
+  time expansion correction does not count. Known limit: when the other set is
+  replaced, removed or made again later, the window or box that was only there
+  is in neither set, until this one is regenerated. A box is left out when the other set's box
   has all of its time but half a second. A longer one is kept whole, so the two
   overlap. A box that the set has already stays in it at a Regenerate. A merge
   of two copies of a file does not look for this: two parts that touch, kept on

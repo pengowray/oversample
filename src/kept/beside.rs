@@ -21,6 +21,7 @@ use super::makers::{self, ClassifierSettings};
 use super::{record, same_sound, ChannelsRead, GeneratedEntry, KeptRecords};
 use crate::annotations::{Annotation, AnnotationKind};
 use crate::classifier::combined::FoundBox;
+use crate::classifier::types::SAME_WINDOW_S;
 use crate::classifier::{parts, Method};
 use crate::part_of;
 use crate::state::store_fields::*;
@@ -50,15 +51,23 @@ struct Near {
 }
 
 impl Near {
-    /// It has the window of `method` that starts at `start`.
-    fn has_window(&self, method: Method, start: f64) -> bool {
-        let end = start + method.window_secs();
+    /// It has the window of `method` at the time `window` (seconds, up to the
+    /// end of the recording), whose annotation is named `label`.
+    fn has_window(&self, method: Method, window: (f64, f64), label: &str) -> bool {
+        let (start, end) = window;
         // Each window's annotation has the window's middle, also at the edges.
-        let middle = (start + end) / 2.0;
+        // One that goes past the end of the recording can have less than half
+        // of its sound: its annotation goes to the end.
+        let inside = (start + method.window_secs() / 2.0).min(end - SAME_WINDOW_S);
+        // Without a step, an annotation there can be another window's. The same
+        // window has the same name.
+        let may_be = |a: &Area| match self.step_s {
+            Some(step) => parts::on_step(method, step, start),
+            None => a.label.as_deref().map(name) == Some(label),
+        };
         start < self.part.1
             && end > self.part.0
-            && (self.step_s).is_none_or(|step| parts::on_step(method, step, start))
-            && (self.areas.iter()).any(|a| a.time.0 <= middle && middle < a.time.1)
+            && (self.areas.iter()).any(|a| a.time.0 <= inside && inside < a.time.1 && may_be(a))
     }
 }
 
@@ -133,6 +142,11 @@ impl Beside {
             if channels.is_some_and(|c| c != *read) {
                 return None;
             }
+            // Its windows had another length before a time expansion correction.
+            let then = record.and_then(|r| r.sample_rate_hz);
+            if then.is_some_and(|then| then != rate) {
+                return None;
+            }
             let settings = record.and_then(|r| makers::read::<ClassifierSettings>(&r.settings));
             Some(Near {
                 part: part_of::secs(part?, rate),
@@ -156,9 +170,10 @@ impl Beside {
         }
     }
 
-    /// One of them has the window of `method` that starts at `start` (seconds).
-    pub fn has_window(&self, method: Method, start: f64) -> bool {
-        self.sets.iter().any(|set| set.has_window(method, start))
+    /// One of them has the window of `method` at the time `window` (seconds, up
+    /// to the end of the recording), whose annotation is named `label`.
+    pub fn has_window(&self, method: Method, window: (f64, f64), label: &str) -> bool {
+        (self.sets.iter()).any(|set| set.has_window(method, window, label))
     }
 
     /// One of them has the box `b`, and the set itself did not have it: the
@@ -249,6 +264,11 @@ mod tests {
         )
     }
 
+    /// It has the window of BirdNET V2.4 that starts at `start`.
+    fn has(beside: &Beside, start: f64, label: &str) -> bool {
+        beside.has_window(Method::BirdNet, (start, start + 3.0), label)
+    }
+
     /// What is beside the set `id` of channel 6, with only `first` kept.
     fn beside(first: &Annotation, generated: &KeptRecords, id: &str) -> Beside {
         let ids = [id.to_string()];
@@ -262,7 +282,8 @@ mod tests {
     fn the_window_over_an_edge_is_in_the_set_that_was_first() {
         let first = kept("birdnet@0-10000", (9.0, 12.0), None, "Song thrush 0.91");
         let has = |id: &str, start: f64| {
-            beside(&first, &KeptRecords::default(), id).has_window(Method::BirdNet, start)
+            let beside = beside(&first, &KeptRecords::default(), id);
+            has(&beside, start, "Song thrush")
         };
         assert!(has("birdnet@10000-20000", 9.0));
         assert!(!has("birdnet@10000-20000", 12.0));
@@ -295,8 +316,8 @@ mod tests {
         for records in [&records, &KeptRecords::default()] {
             // Keep of one, with the other there.
             let keep = |id: &str, there: &Annotation| beside(there, records, id);
-            assert!(!keep(first, &next).has_window(Method::BirdNet, 10.0));
-            assert!(!keep(second, &last(13.0)).has_window(Method::BirdNet, 12.0));
+            assert!(!has(&keep(first, &next), 10.0, "Song thrush"));
+            assert!(!has(&keep(second, &last(13.0)), 12.0, "Wren"));
             // Regenerate, also after an edit, and after the annotation was
             // deleted.
             for set in [
@@ -305,7 +326,7 @@ mod tests {
                 vec![next.clone()],
             ] {
                 let again = Beside::among_kept(&set, records, first, (read, 1000));
-                assert!(!again.has_window(Method::BirdNet, 10.0));
+                assert!(!has(&again, 10.0, "Song thrush"));
             }
         }
     }
@@ -319,10 +340,64 @@ mod tests {
             let mut records = KeptRecords::default();
             let part = (0, 10_000);
             records.put(record_of("birdnet", Method::BirdNet, part, step_s, 6));
-            beside(&first, &records, "birdnet@10000-20000").has_window(Method::BirdNet, start)
+            let beside = beside(&first, &records, "birdnet@10000-20000");
+            has(&beside, start, "Song thrush")
         };
         assert!(has(3.0, 9.0));
         assert!(!has(3.0, 8.0) && has(1.0, 8.0));
+    }
+
+    /// The analysis of 0 to 10 s was stopped, so the set's step does not say
+    /// which windows it has. Its annotation is over the middle of the window
+    /// from 8 to 11 s too.
+    #[test]
+    fn a_window_that_an_unfinished_set_does_not_have() {
+        let first = kept("birdnet@0-10000", (9.0, 12.0), None, "Song thrush 0.91");
+        let settings = ClassifierSettings {
+            method: Some(Method::BirdNet),
+            step_s: 1.0,
+            unfinished: true,
+            ..Default::default()
+        };
+        let mut records = KeptRecords::default();
+        records.put(super::super::KeptRecord::new(
+            ("birdnet", Some((0, 10_000))),
+            "",
+            1000,
+            &channel(6),
+            Default::default(),
+            record::to_file_value(&settings),
+        ));
+        for records in [&records, &KeptRecords::default()] {
+            let beside = beside(&first, records, "birdnet@10000-20000");
+            assert!(has(&beside, 9.0, "Song thrush"));
+            assert!(!has(&beside, 8.0, "Wren"));
+        }
+    }
+
+    /// The recording is 22.2 s long, so the window from 21 s has 1.2 s of
+    /// sound: less than half of its length.
+    #[test]
+    fn the_last_window_goes_past_the_end_of_the_recording() {
+        let first = kept("birdnet@0-21500", (21.0, 22.2), None, "Song thrush 0.91");
+        let mut records = KeptRecords::default();
+        records.put(record_of("birdnet", Method::BirdNet, (0, 21_500), 3.0, 6));
+        let beside = beside(&first, &records, "birdnet@21550-22200");
+        assert!(beside.has_window(Method::BirdNet, (21.0, 22.2), "Song thrush"));
+    }
+
+    /// The set that was first is from before a time expansion correction.
+    #[test]
+    fn a_set_of_another_sample_rate_is_not_beside() {
+        let first = kept("birdnet@0-10000", (9.0, 12.0), None, "Song thrush 0.91");
+        let mut records = KeptRecords::default();
+        records.put(record_of("birdnet", Method::BirdNet, (0, 10_000), 3.0, 6));
+        let ids = ["birdnet@10000-20000".to_string()];
+        for (rate, is) in [(1000, true), (10_000, false)] {
+            let first = std::slice::from_ref(&first);
+            let beside = Beside::among(first, &records, &ids, (&channel(6), rate));
+            assert_eq!(!beside.sets.is_empty(), is, "{rate}");
+        }
     }
 
     fn found((t0, t1): (f64, f64), f0: f64, label: &str) -> FoundBox {
@@ -359,7 +434,7 @@ mod tests {
             let part = (0, 10_000);
             generated.put(record_of("birdnet", Method::BirdNet, part, 3.0, number));
             let next = beside(&first, &generated, "birdnet@10000-20000");
-            let has = next.has_window(Method::BirdNet, 9.0);
+            let has = has(&next, 9.0, "Song thrush");
             assert_eq!(has, number == 6, "channel {number}");
         }
     }

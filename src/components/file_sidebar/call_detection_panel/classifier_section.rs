@@ -171,8 +171,9 @@ pub(super) fn starts_soon(state: AppState, key: classifier::RunKey) -> bool {
 /// Download what `choice` still needs (a region's classifier is about 0.1 MB,
 /// all 11 are 1.1 MB),
 /// then analyse the current file, or only `part` of it (from and to, in
-/// seconds), with `step_secs` between window starts. If other channels are
-/// chosen during the download, nothing is analysed.
+/// seconds), with `step_secs` between window starts. Nothing is analysed after
+/// a Stop during the download, or when other channels are chosen or another
+/// analysis is started.
 fn analyse(
     state: AppState,
     file_id: u64,
@@ -198,9 +199,13 @@ fn analyse(
     let method = choice.method();
     let channels = measured_untracked(state, file_id);
     classifier::show_start(state, channels, method, part);
+    // Stop and a new analysis raise it.
+    let generation = state.classifier.generation().get_untracked();
     spawn_local(async move {
         let downloaded = classifier::ensure_files(state, files).await;
-        if measured_untracked(state, file_id) != channels {
+        if state.classifier.generation().get_untracked() != generation
+            || measured_untracked(state, file_id) != channels
+        {
             return;
         }
         match downloaded {

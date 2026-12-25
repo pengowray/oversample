@@ -223,6 +223,7 @@ fn keep_focus(
     // A run starts at once. A later one was not started by that key.
     const STARTS_WITHIN_MS: f64 = 1000.0;
     let key_ms = StoredValue::new(f64::NEG_INFINITY);
+    let mouse_ms = StoredValue::new(f64::NEG_INFINITY);
     let pressed = StoredValue::new(0);
     let buttons = |action: &web_sys::HtmlDivElement| {
         let all = action.query_selector_all("button").ok();
@@ -239,6 +240,8 @@ fn keep_focus(
         }
         let by_key = match runs {
             true => now_ms() - key_ms.get_value() < STARTS_WITHIN_MS,
+            // Stop, clicked with the mouse while it had the focus.
+            false if now_ms() - mouse_ms.get_value() < STARTS_WITHIN_MS => false,
             false => focused().is_some_and(|e| {
                 // No button is `:focus-visible` in a tab that is not in front.
                 (stop.get_untracked()).is_some_and(|stop| e.is_same_node(Some(&stop)))
@@ -279,10 +282,12 @@ fn keep_focus(
         runs
     });
     move |ev| {
-        key_ms.set_value(match ev.detail() {
-            0 => now_ms(),
-            _ => f64::NEG_INFINITY,
-        });
+        let (key, mouse) = match ev.detail() {
+            0 => (now_ms(), f64::NEG_INFINITY),
+            _ => (f64::NEG_INFINITY, now_ms()),
+        };
+        key_ms.set_value(key);
+        mouse_ms.set_value(mouse);
         let on = ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
         if let Some((action, on)) = action.get_untracked().zip(on) {
             let place = buttons(&action).iter().position(|b| b.contains(Some(&on)));

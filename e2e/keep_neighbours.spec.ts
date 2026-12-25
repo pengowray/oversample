@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import fs from "fs";
 import os from "os";
 import path from "path";
-import { V3_BYTES, V3_CLASSES, V3_CRICKET, V3_FILE, status, storeModels, type WorkerOptions } from "./fake_classifier";
+import { HEARS, V3_BYTES, V3_CLASSES, V3_CRICKET, V3_FILE, status, storeModels, type WorkerOptions } from "./fake_classifier";
 import { openIn } from "./streamed_util";
 
 /**
@@ -138,25 +138,45 @@ async function keep(page: Page) {
   await add.click();
 }
 
+/** Analyse with BirdNET+ V3.0 each of `parts` ([from, to, step] in seconds). */
+async function analyseV3(page: Page, ...parts: [number, number, number][]) {
+  for (const part of parts) {
+    await page.evaluate(([from, to, step]) => {
+      type Hook = { analyseRange: (c: string, a: number, b: number) => boolean };
+      const hook = (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier;
+      hook.analyseRange(`birdnet-v3@${step}`, from, to);
+    }, part);
+    await expect.poll(() => runIs(page), { timeout: 60_000 }).toMatch(/^Done /);
+  }
+  await pickMethod(page, V3);
+  await ended(page);
+}
+
+test("BirdNET+ V3.0: a set with two steps does not hide a window that it lacks", async ({ page }) => {
+  await storeModels(page, OPTIONS, FILES);
+  // The window from 8 s has both tones. The first set has the one from 9 s, with
+  // the other tone alone.
+  const file = recording("steps.wav", 21, [[0.2, 8.9, LEFT_HZ], [8.9, 21, RIGHT_HZ]]);
+  await session(page, file);
+  await analyseV3(page, [0.5, 10, 3], [2.2, 4.4, 1]);
+  await keep(page);
+  const first = await kept(page);
+  expect(first.at(-1)).toMatchObject({ from: 9, to: 12 });
+  await session(page, file);
+  await analyseV3(page, [10.2, 21, 1]);
+  await keep(page);
+  const second = (await kept(page)).filter((a) => a.set !== first[0].set);
+  expect(second[0].label).toContain(HEARS.both);
+  expect(second[0].from).toBe(8);
+});
+
 test.describe("BirdNET+ V3.0 with a 1 s step, parts 3.8 s apart", () => {
   const FIRST = [1, 10.4] as const;
   const SECOND = [14.2, 21] as const;
   const file = () => recording("gap.wav", 21, [[0.2, 13, LEFT_HZ], [13, 21, RIGHT_HZ]]);
 
-  async function analyse(page: Page, ...parts: (readonly [number, number])[]) {
-    for (const [from, to] of parts) {
-      await page.evaluate(
-        ([a, b]) => {
-          type Hook = { analyseRange: (c: string, a: number, b: number) => boolean };
-          (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.analyseRange("birdnet-v3@1", a, b);
-        },
-        [from, to] as const,
-      );
-      await expect.poll(() => runIs(page), { timeout: 60_000 }).toMatch(/^Done /);
-    }
-    await pickMethod(page, V3);
-    await ended(page);
-  }
+  const analyse = (page: Page, ...parts: (readonly [number, number])[]) =>
+    analyseV3(page, ...parts.map(([from, to]): [number, number, number] => [from, to, 1]));
   /** Of the first part. Its last window is from 10 to 13 s. */
   const ofFirst = async (page: Page) => (await kept(page)).filter((a) => a.to <= 13 && a.from < 12);
 
@@ -207,8 +227,12 @@ test("Birds and bats: a cricket over the edge of two parts kept one after the ot
     await expect.poll(() => runIs(page)).toBe("Idle");
     await analysePart(page, from, to);
     await keep(page);
+    // Saved, before the page is loaded again.
+    await kept(page);
   }
-  const crickets = (await kept(page)).filter((a) => a.label.startsWith("House Cricket"));
+  const all = await kept(page);
+  expect(new Set(all.map((a) => a.set)).size).toBe(2);
+  const crickets = all.filter((a) => a.label.startsWith("House Cricket"));
   let end = 9;
   for (const a of crickets) {
     expect(a.from).toBeLessThanOrEqual(end + 0.01);

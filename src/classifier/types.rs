@@ -526,6 +526,11 @@ impl ClassifierRun {
             })
     }
 
+    /// The name of `class` in annotations.
+    pub fn name_of(&self, class: u16) -> &str {
+        (self.labels.get(class as usize)).map_or("Unknown", |l| l.common.as_str())
+    }
+
     /// Each window's cell: the part of the timeline it is drawn on
     /// ([`cells`]).
     pub fn cells(&self) -> Vec<(f64, f64)> {

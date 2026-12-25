@@ -300,7 +300,8 @@ fn classifier_spans(
     keep: &ClassifierKeep,
 ) -> Vec<summary::Span> {
     summary::spans_where(run, keep.min_confidence, keep.merge_neighbours, |w| {
-        !beside.has_window(run.method, w.start_s)
+        let label = (w.top.first()).map_or("", |top| run.name_of(top.class));
+        !beside.has_window(run.method, (w.start_s, w.end_s), label)
     })
 }
 
