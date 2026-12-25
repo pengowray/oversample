@@ -136,8 +136,8 @@ pub fn MainViewButton() -> impl IntoView {
         state.viewmode.main_view().set(new_view);
     };
 
-    // The View bar has three buttons: the spectrogram kinds (Spectrogram,
-    // Flow, Chromagram, Resonators) share the first one, then Wave and Dots.
+    // The View bar has three buttons: the spectrogram kinds
+    // (`MainView::SPECTROGRAM_KINDS`) share the first one, then Wave and Dots.
     // `spec_kind` is the kind the first button names and switches to: the
     // current view when it is a spectrogram kind, otherwise the kind shown
     // most recently.
@@ -280,6 +280,9 @@ pub fn MainViewButton() -> impl IntoView {
                     <crate::source_layers::menu::SourceLayersOption/>
                 }
             })}
+
+            {move || (state.viewmode.main_view().get() == MainView::Abstract)
+                .then(|| view! { <crate::components::abstract_view::AbstractSettings/> })}
 
             // Resonator quick controls (shown only when Resonators view is active)
             {move || (state.viewmode.main_view().get() == MainView::Resonators).then(|| {
@@ -601,8 +604,8 @@ pub fn MainViewButton() -> impl IntoView {
                 }
             })}
 
-            // Frequency range selector (for spectrogram/flow/resonator views)
-            {move || matches!(state.viewmode.main_view().get(), MainView::Spectrogram | MainView::Flow | MainView::Resonators).then(|| {
+            // Frequency range selector (for the views with the main frequency axis)
+            {move || matches!(state.viewmode.main_view().get(), MainView::Spectrogram | MainView::Abstract | MainView::Flow | MainView::Resonators).then(|| {
                 let file_max = move || {
                     let files = state.library.files().get();
                     let idx = state.library.current_index().get();

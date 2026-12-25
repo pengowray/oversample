@@ -949,11 +949,9 @@ pub fn ZcDotChart() -> impl IntoView {
         if layout.is_timeline {
             state.timeline.active().with_untracked(|tl| {
                 if let Some(tl) = tl.as_ref() {
-                    spectrogram_timeline::draw_gaps(&ctx, tl, &frame);
-                    spectrogram_timeline::draw_missing(&ctx, tl, &frame);
+                    spectrogram_timeline::draw_around_clips(&ctx, tl, &frame);
                 }
             });
-            spectrogram_timeline::draw_row_lines(&ctx, &frame);
         }
 
         // Draw "play here" marker when not playing

@@ -14,7 +14,7 @@
 //! it made the picture lower. The outline on the spectrogram is round what the
 //! picture shows.
 
-use super::{every, now_ms, Frame, PipFrame};
+use super::{now_ms, Frame, PipFrame};
 use crate::bat_book::call_sketch::{self, Form};
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::components::species_panel::{
@@ -33,6 +33,7 @@ use crate::region::{Part, Sound};
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::AppState;
+use crate::web_util::every;
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;

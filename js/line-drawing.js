@@ -168,12 +168,16 @@
     for (const k of v.kept.keys()) { if (v.kept.size <= 100) break; v.kept.delete(k); }
   }
 
+  // Draws a part of the Abstract view. False while the sound for it is not all
+  // measured: each call measures a slice (js/line-sound.js), and the last one
+  // draws.
   function abstract(el, g, t0, t1, place, off = '') {
     const v = views.get(el);
-    if (!v) return;
+    if (!v) return false;
     choose(v, 'abstract', off);
-    for (let i = 0; i < 20 && !v.sound.measure(t1 + MARGIN_S, false); i++);
+    if (!v.sound.measure(t1 + MARGIN_S, false)) return false;
     drawAbstract(g, v, t0, t1, place);
+    return true;
   }
 
   function dispose(el) {

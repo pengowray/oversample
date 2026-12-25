@@ -805,3 +805,52 @@ test("the last picture stays while the next one's sound is on its way", async ({
   });
   expect(out).toEqual({ lit: true, same: 0, width: 0 });
 });
+
+/** The Abstract view's picture of `spans`, each [from, to] in s, in a canvas of 256 x 300 px
+ * that goes from `t0` to `t1` (js/line-strokes.js), made in the order given. */
+async function abstract(page: Page, t0: number, t1: number, spans: [number, number][], off = "", hz = [0, 24_000]) {
+  return page.evaluate(({ t0, t1, spans, off, hz }) => {
+    const canvas = Object.assign(document.createElement("canvas"), { width: 256, height: 300 });
+    const g = canvas.getContext("2d")!;
+    const box = new (window as any).Box("strokes");
+    for (const [from, to] of spans) {
+      while (box.send(to));
+      const x = (s: number) => ((s - t0) / (t1 - t0)) * 256;
+      const place = { x: x(from), wide: x(to) - x(from), high: 300, lo: hz[0], hi: hz[1], z: 1 };
+      while (!(window as any).oversampleLineDrawing.abstract(box.el, g, from, to, place, off));
+    }
+    return [...g.getImageData(0, 0, 256, 300).data];
+  }, { t0, t1, spans, off, hz });
+}
+/** How many px of `a` and `b` differ by more than rounding. */
+const differ = (a: number[], b: number[]) => a.filter((v, i) => Math.abs(v - b[i]) > 2).length;
+
+test("Abstract: a part has the same picture in one piece, in parts and in any order", async ({ page }) => {
+  await open(page);
+  for (const t of [0, 8, 40]) {
+    const whole = await abstract(page, t, t + 2, [[t, t + 2]]);
+    expect(whole.filter((v, i) => i % 4 < 3 && v > 90).length, `${t} s has lines`).toBeGreaterThan(500);
+    const halves: [number, number][] = [[t, t + 1], [t + 1, t + 2]];
+    // At the edge between two parts the browser rounds some px of a curve another way:
+    // up to 60 of the 307,200 values. Lines that end there give many more.
+    expect(differ(whole, await abstract(page, t, t + 2, halves)), `${t} s in halves`).toBeLessThan(100);
+    expect(differ(whole, await abstract(page, t, t + 2, [halves[1], halves[0]])), `${t} s backwards`).toBeLessThan(100);
+    const after = await abstract(page, t, t + 2, [[t + 20, t + 22], [t, t + 2]]);
+    expect(differ(whole, after), `${t} s after a later part`).toBe(0);
+  }
+});
+
+test("Abstract: it is opaque up to 15 kHz and clear above, at the frequencies of the view", async ({ page }) => {
+  await open(page);
+  // The row where 15 kHz is, from 0 to 24 kHz and from 10 to 20 kHz.
+  for (const [hz, row] of [[[0, 24_000], 112.5], [[10_000, 20_000], 150]] as const) {
+    const a = await abstract(page, 8, 10, [[8, 10]], "up down level click textures", [...hz]);
+    const alpha = (y: number) => a[(Math.floor(y) * 256 + 100) * 4 + 3];
+    expect([alpha(row - 3), alpha(row + 3), alpha(299)]).toEqual([0, 255, 255]);
+  }
+  // A 220 Hz to 7 kHz sound: each part adds something.
+  const all = await abstract(page, 8, 10, [[8, 10]]);
+  for (const off of ["up", "down", "level", "click", "textures"]) {
+    expect(differ(all, await abstract(page, 8, 10, [[8, 10]], off)), off).toBeGreaterThan(20);
+  }
+});

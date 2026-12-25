@@ -301,7 +301,8 @@ pub fn App() -> impl IntoView {
     Effect::new(move |before: Option<()>| {
         state.view.scroll_offset().track();
         state.view.zoom_level().track();
-        let has_tiles = state.viewmode.main_view().get_untracked() == MainView::Spectrogram
+        let view = state.viewmode.main_view().get_untracked();
+        let has_tiles = matches!(view, MainView::Spectrogram | MainView::Abstract)
             && state.timeline.active().with_untracked(Option::is_none);
         if before.is_some() && !has_tiles {
             crate::canvas::tile_work::note_other_view_moved();
@@ -2004,7 +2005,7 @@ fn MainArea() -> impl IntoView {
                         <div class="main-view">
                             // Show the selected main view
                             {move || match state.viewmode.main_view().get() {
-                                MainView::Spectrogram | MainView::Flow | MainView::Resonators => view! { <Spectrogram /> }.into_any(),
+                                MainView::Spectrogram | MainView::Abstract | MainView::Flow | MainView::Resonators => view! { <Spectrogram /> }.into_any(),
                                 MainView::Waveform => view! {
                                     <div class="main-waveform-full">
                                         <Waveform />

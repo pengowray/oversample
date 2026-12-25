@@ -1,6 +1,7 @@
 //! The Show menu of the Line drawing box: a switch for each part of the
 //! drawing, with the part's mark in the drawing and what it shows. It is also
-//! the key of the drawing's colours.
+//! the key of the drawing's colours. The Abstract view has some of the same
+//! switches in its View menu ([`part_row`]).
 
 use crate::components::menu_button::MenuButton;
 use crate::components::popup::{Align, Side};
@@ -193,6 +194,38 @@ fn colours<const N: usize>(list: [(&'static str, &'static str); N]) -> impl Into
     })
 }
 
+/// The switch of a part, with its mark. `off` has the parts that are off, and `set`
+/// changes them. With `key` it has the colours of the strokes.
+pub(crate) fn part_row(
+    part: LinePart,
+    role: &'static str,
+    key: bool,
+    off: Signal<LinePartsOff>,
+    set: impl Fn(LinePartsOff) + 'static,
+) -> impl IntoView {
+    let on = move || !off.get().has(part);
+    let flags = part == LinePart::FlagColours;
+    view! {
+        <div class="overlay-row line-part" class:on=on data-part=part.key()>
+            <button
+                class="overlay-row-switch"
+                role=role
+                aria-checked=move || on().to_string()
+                on:click=move |_| set(off.get_untracked().with(part, untrack(on)))
+            >
+                {picture(part)}
+                <span class="overlay-row-text">
+                    <span class="overlay-row-name">{name(part)}</span>
+                    {note(part).map(|n| view! { <span class="overlay-row-note">{n}</span> })}
+                    {key.then(|| view! { <span class="overlay-row-note">{colours(COLOURS)}</span> })}
+                    {flags.then(|| view! { <span class="overlay-row-note line-part-flags">{colours(FLAGS)}</span> })}
+                </span>
+                <span class="switch-mark"></span>
+            </button>
+        </div>
+    }
+}
+
 #[component]
 pub(super) fn PartsMenu() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -210,29 +243,9 @@ pub(super) fn PartsMenu() -> impl IntoView {
     });
     let all_on = move || count.get().0 == count.get().1;
     let row = move |part: LinePart| {
-        let on = move || !off.get().has(part);
         // The strokes have a switch for each colour of the particles.
         let key = part == LinePart::Particles && !LinePart::Rising.is_in(style.get_untracked());
-        let flags = part == LinePart::FlagColours;
-        view! {
-            <div class="overlay-row line-part" class:on=on data-part=part.key()>
-                <button
-                    class="overlay-row-switch"
-                    role="menuitemcheckbox"
-                    aria-checked=move || on().to_string()
-                    on:click=move |_| set(off.get_untracked().with(part, untrack(on)))
-                >
-                    {picture(part)}
-                    <span class="overlay-row-text">
-                        <span class="overlay-row-name">{name(part)}</span>
-                        {note(part).map(|n| view! { <span class="overlay-row-note">{n}</span> })}
-                        {key.then(|| view! { <span class="overlay-row-note">{colours(COLOURS)}</span> })}
-                        {flags.then(|| view! { <span class="overlay-row-note line-part-flags">{colours(FLAGS)}</span> })}
-                    </span>
-                    <span class="switch-mark"></span>
-                </button>
-            </div>
-        }
+        part_row(part, "menuitemcheckbox", key, off.into(), set)
     };
     let label = move || {
         let off = move || Some(count.get()).filter(|(on, of)| on < of);

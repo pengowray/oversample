@@ -69,12 +69,14 @@
   const MARGIN_S = 0.2;
   function abstract(g, v, t0, t1, { x, wide, high, lo, hi, z }) {
     const S = v.sound, from = t0 - MARGIN_S, to = t1 + MARGIN_S;
-    const axes = { X: (at) => x + ((at - t0) / (t1 - t0)) * wide, Y: (p) => high * (1 - (LOW * (HIGH / LOW) ** p - lo) / (hi - lo)) };
+    const axes = { X: (at) => x + ((at - t0) / (t1 - t0)) * wide, Y: (p) => high * (1 - (LOW * (HIGH / LOW) ** clamp(p) - lo) / (hi - lo)) };
     g.save(); g.beginPath(); g.rect(x, 0, wide, high); g.clip();
     // The ground is opaque where the model hears.
     const top = Math.max(0, axes.Y(1)); g.clearRect(x, 0, wide, high); g.fillStyle = onGround([0, 0, 0], 0); g.fillRect(x, top, wide, high - top);
     drawTextures(g, v, from, to, axes, z, { use: (a) => S.use(a + 1 / 6), fade: () => 0.8, apart: 2.2 * z });
-    drawStrokes(g, strokesIn(v, from, to, true).filter((s) => shows(v, strokeKind(s))), (at, p) => [axes.X(at), axes.Y(p)], (s) => (
+    // Clicks first: a bat's call has both, and its sweep must stay visible.
+    const list = strokesIn(v, from, to, true).filter((s) => shows(v, strokeKind(s))).sort((a, b) => b.click - a.click);
+    drawStrokes(g, list, (at, p) => [axes.X(at), axes.Y(p)], (s) => (
       { colour: onGround(STROKES[strokeKind(s)], 0.5 + 0.5 * s.sure), width: (s.click ? 1.4 : 4.4 * (0.45 + 0.55 * s.level)) * z }));
     g.restore();
   }

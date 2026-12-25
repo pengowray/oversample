@@ -7,6 +7,7 @@
 //! scene. A setting added later gets the value here that keeps the picture
 //! and sound of older scenes (rule 9).
 
+use crate::abstract_view::Hears;
 use crate::audio::source::ChannelView;
 use crate::bat_book::call_sketch::{FormKey, FormKind};
 use crate::canvas::spectrogram_renderer::Colormap;
@@ -60,6 +61,8 @@ pub fn format_defaults() -> Snapshot {
         LinePartsOff::from_iter([LinePart::ToneOrNoise, LinePart::FlagColours]),
     );
     d.is("view.pip.call_on_pulse", false);
+    d.is("view.abstract.off", LinePartsOff::default());
+    d.is("view.abstract.hears", Hears::Auto);
     d.is("view.wave.gain_db", 0.0_f64);
     d.is("view.wave.gain_auto", false);
     d.is("view.flow.algorithm", SpectrogramDisplay::FlowOptical);

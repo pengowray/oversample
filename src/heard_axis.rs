@@ -371,7 +371,7 @@ fn heard_axis_inner(state: &AppState, tracked: bool) -> Option<HeardAxis> {
     // XForm does nothing on the Dots view or on the live waterfall, and the
     // Wave view has only a time axis (`heard_time_axis`).
     let live = state.live_view_shown();
-    (view.is_spectrogram() && !live).then_some(axis)
+    (view.has_xform() && !live).then_some(axis)
 }
 
 /// The scale of the axis labels when they give heard values, or `None` when

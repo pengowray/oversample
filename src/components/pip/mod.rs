@@ -3,7 +3,7 @@
 //! resize by), and their rows in the Overlays menu.
 
 mod drawing;
-mod drawing_parts;
+pub(crate) mod drawing_parts;
 mod formants;
 mod map;
 mod pulse;
@@ -334,26 +334,6 @@ pub fn PipMenu() -> impl IntoView {
         <div class="layer-panel-title pip-menu-title">"Picture in picture"</div>
         <div class="overlay-list">{rows.collect_view()}</div>
     }
-}
-
-/// Runs `step` every `tick_ms` until the component that called this is gone.
-/// `step` is not started again before it has finished.
-fn every<F, Fut>(tick_ms: i32, mut step: F)
-where
-    F: FnMut() -> Fut + 'static,
-    Fut: std::future::Future<Output = ()> + 'static,
-{
-    let gone = std::rc::Rc::new(std::cell::Cell::new(false));
-    let flag = StoredValue::new_local(gone.clone());
-    on_cleanup(move || {
-        flag.try_with_value(|f| f.set(true));
-    });
-    leptos::task::spawn_local(async move {
-        while !gone.get() {
-            step().await;
-            crate::web_util::sleep_ms(tick_ms).await;
-        }
-    });
 }
 
 fn now_ms() -> f64 {

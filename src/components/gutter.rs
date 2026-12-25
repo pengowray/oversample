@@ -71,8 +71,8 @@ pub(crate) fn strip_whole_top(state: AppState) -> f64 {
         })
         .or_else(|| state.library.current_index().get());
     // The Wave view has no picture of the frequencies, and the band is set on
-    // the recording's.
-    let decim = if state.viewmode.main_view().get().is_spectrogram() {
+    // the recording's. The Abstract view has the recording's, too.
+    let decim = if state.viewmode.main_view().get().has_xform() {
         state.display.decimate_effective().get()
     } else {
         0
