@@ -908,14 +908,18 @@ test.describe("a corrected rate in a phone's heading", () => {
     await expect(page.locator(`.toolbar-badge-row ${MARK}`)).toBeVisible({ timeout: 30_000 });
   }
 
-  test("a 32-bit float file has the whole licence on a line of its own", async ({ page }) => {
-    // "384kHz · 32 bit float · 3.0s" and the badge leave no room for even the
-    // licence icon.
+  test("a 32-bit float file has the licence icon beside the badge", async ({ page }) => {
+    // "384kHz · 32 bit float · 0.3s" takes a line, and the badge is on the next.
+    // The icon fits beside it, the whole label does not.
     await openLicensedDemo(page, "float");
-    const label = page.locator(".toolbar-cc-badge .toolbar-cc-label");
-    await expect(label).toBeVisible();
-    expect(await label.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(false);
+    await expect(page.locator(".toolbar-cc-badge .toolbar-cc-icon")).toBeVisible();
+    await expect(page.locator(".toolbar-cc-badge .toolbar-cc-label")).toBeHidden();
     expect(await badgeLines(page, ".toolbar-badge-row")).toBe(2);
+    const middle = async (selector: string) => {
+      const b = (await page.locator(`.toolbar-badge-row ${selector}`).boundingBox())!;
+      return b.y + b.height / 2;
+    };
+    expect(Math.abs((await middle(".toolbar-cc-badge")) - (await middle(MARK)))).toBeLessThan(6);
   });
 });
 
