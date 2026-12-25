@@ -1,11 +1,12 @@
-use oversample_core::erased_sort::SortErased;
 use crate::annotations::{AnnotationId, AnnotationKind, AnnotationSet};
 use crate::canvas::overlays::{comb_band_px, comb_label_min_px, COMB_MIN_BAND_PX};
 use crate::canvas::spectrogram_renderer;
+use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::heterodyne::CombBands;
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, ResizeHandlePosition, SpectrogramHandle};
 use leptos::prelude::*;
+use oversample_core::erased_sort::SortErased;
 
 /// Half-width of the BandFF handle interaction zone (pixels from center).
 pub const FF_HANDLE_HALF_WIDTH: f64 = 50.0;
@@ -113,9 +114,7 @@ pub fn hit_test_spec_handles(
     // are not drawn on it.
     let in_strip = canvas_width - mouse_x <= HET_HANDLE_STRIP_PX;
     let het = state.playback.mode().get_untracked() == PlaybackMode::Heterodyne
-        && !(state.viewmode.main_view().get_untracked().has_xform()
-            && (state.display.transform().get_untracked()
-                || state.display.xform_enabled().get_untracked()));
+        && !PictureXform::of_view_now(*state).on;
     let comb = untrack(|| crate::components::mode_button::ssb_bands(*state));
     if let Some(bands) = comb.filter(|_| het) {
         if in_strip {

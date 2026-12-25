@@ -7,12 +7,13 @@
 // time axis labels that previously sat inside the main canvas.
 
 use crate::canvas::gutter_renderer;
+use crate::canvas::xform_picture::{tiles_top, PictureXform};
 use crate::components::axis_drag::{
     apply_axis_drag, finalize_axis_drag, finish_axis_drag, freq_snap, select_all_frequencies,
     select_all_time,
 };
-use crate::components::shift_extend::{self, SelectionExtend};
 use crate::components::pinch::{apply_freq_pinch, two_finger_y_geometry, FreqPinchState};
+use crate::components::shift_extend::{self, SelectionExtend};
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, Selection};
 use js_sys;
@@ -71,16 +72,12 @@ pub(crate) fn strip_whole_top(state: AppState) -> f64 {
         })
         .or_else(|| state.library.current_index().get());
     // The Wave view has no picture of the frequencies, and the band is set on
-    // the recording's. The Abstract view has the recording's, too.
-    let decim = if state.viewmode.main_view().get().has_xform() {
-        state.display.decimate_effective().get()
-    } else {
-        0
-    };
+    // the recording's.
+    let decim = PictureXform::of_view(state).resample;
     idx.and_then(|i| files.get(i))
         .map(|f| {
             let rate = f.audio.sample_rate;
-            crate::canvas::xform_picture::tiles_top(rate as f64 / 2.0, rate, decim)
+            tiles_top(rate as f64 / 2.0, rate, decim)
         })
         .unwrap_or(0.0)
 }

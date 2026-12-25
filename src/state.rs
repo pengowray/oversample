@@ -5440,14 +5440,27 @@ impl AppState {
         self.sync_focus_outputs();
     }
 
+    /// Takes the band of `source` off the focus stack
+    /// (`FocusStack::pop_override`). Without one the stack is not written:
+    /// each change of any annotation comes here, and a write runs all Effects
+    /// of the HFR band again.
+    fn pop_ff_layer(
+        &self,
+        source: crate::focus_stack::FocusSource,
+    ) -> Option<crate::focus_stack::FocusRange> {
+        let stack = self.viewmode.focus_stack();
+        if !stack.with_untracked(|s| s.has_override(source)) {
+            return None;
+        }
+        let mut restore = None;
+        stack.update(|s| restore = s.pop_override(source));
+        restore
+    }
+
     /// Pop the bat book BandFF override. Restores previous state if not adopted.
     pub fn pop_bat_book_ff(&self) {
-        use crate::focus_stack::{FocusRange, FocusSource};
-        let mut restore: Option<FocusRange> = None;
-        self.viewmode.focus_stack().update(|s| {
-            restore = s.pop_override(FocusSource::BatBook);
-        });
-        if let Some(range) = restore {
+        use crate::focus_stack::FocusSource;
+        if let Some(range) = self.pop_ff_layer(FocusSource::BatBook) {
             if !range.is_active() {
                 // No active focus to restore — turn off HFR
                 self.turn_off_layers_hfr();
@@ -5477,12 +5490,8 @@ impl AppState {
 
     /// Pop the annotation BandFF override.
     pub fn pop_annotation_ff(&self) {
-        use crate::focus_stack::{FocusRange, FocusSource};
-        let mut restore: Option<FocusRange> = None;
-        self.viewmode.focus_stack().update(|s| {
-            restore = s.pop_override(FocusSource::Annotation);
-        });
-        if let Some(range) = restore {
+        use crate::focus_stack::FocusSource;
+        if let Some(range) = self.pop_ff_layer(FocusSource::Annotation) {
             if !range.is_active()
                 && !self
                     .viewmode

@@ -395,8 +395,12 @@ test("the kHz strip keeps the recording's range in the Wave view when XForm resa
   expect(await top()).toBeGreaterThanOrEqual(80);
 });
 
-test("on a timeline XForm is off in the Wave view, and the menu says the pane is as recorded", async ({ page }) => {
-  test.setTimeout(120_000);
+test("on a timeline XForm changes the waveform of each clip, in the Wave view and below the spectrogram", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
   const files = ["one.wav", "two.wav"].map((name, i) => {
     const file = path.join(dir, name);
     const wav = twoToneWav();
@@ -416,15 +420,40 @@ test("on a timeline XForm is off in the Wave view, and the menu says the pane is
   await item("one.wav").click();
   await item("two.wav").click({ modifiers: ["Control"] });
   await page.getByRole("button", { name: "Create Timeline" }).click();
+  await passOn(page);
   await paneOn(page);
+
+  /** For each tenth of the canvas's width, the mean share of its height that the wave covers. */
+  const heights = (canvas: string) =>
+    page.locator(canvas).first().evaluate((c: HTMLCanvasElement) => {
+      const { width, height } = c;
+      const px = c.getContext("2d")!.getImageData(0, 0, width, height).data;
+      const out = new Array<number>(10).fill(0);
+      for (let x = 0; x < width; x++) {
+        let n = 0;
+        for (let y = 0; y < height; y++) {
+          const i = (y * width + x) * 4;
+          if (Math.max(px[i], px[i + 1], px[i + 2]) > 90) n++;
+        }
+        out[Math.min(9, Math.floor((x / width) * 10))] += n / height / (width / 10);
+      }
+      return out;
+    });
+  /** How much the seconds differ: 1 when some have no wave. */
+  const unlike = async (canvas: string) => {
+    const h = await heights(canvas);
+    return 1 - Math.min(...h) / Math.max(...h);
+  };
+  const [pane, wave] = [".wave-below-stage > canvas", ".waveform-container .chart-stage canvas"];
+  // Both tones are equally loud.
+  await expect.poll(() => unlike(pane), { timeout: 60_000 }).toBeLessThan(0.3);
   await xformSwitch(page).click();
-  await page.getByTitle("XForm settings").click();
-  await expect(page.locator(".xform-blurb")).toContainText("On a timeline, the waveform stays as recorded.");
-  await page.keyboard.press("Escape");
+  await setRows(page, only("PASS filter"));
+  await expect.poll(() => unlike(pane), { timeout: 60_000 }).toBeGreaterThan(0.6);
   await waveView(page);
-  await expect(xformSwitch(page)).toHaveAttribute("aria-disabled", "true");
-  await expect(xformSwitch(page)).toHaveAttribute(
-    "title",
-    /\nOn a timeline, XForm works only in a spectrogram view\. Click "Spec"\.$/,
-  );
+  await expect(xformSwitch(page)).not.toHaveAttribute("aria-disabled", "true");
+  await expect.poll(() => unlike(wave), { timeout: 60_000 }).toBeGreaterThan(0.6);
+  await xformSwitch(page).click();
+  await expect.poll(() => unlike(wave), { timeout: 60_000 }).toBeLessThan(0.3);
+  expect(errors).toEqual([]);
 });

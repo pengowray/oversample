@@ -46,12 +46,11 @@ pub enum Off {
     /// The Record menu is set to "Listen only".
     ListenOnly,
     /// XForm in the Dots view. Holds the kind of spectrogram that the View
-    /// bar's first button names, as do the two below.
+    /// bar's first button names, as does the one in ZC mode.
     XformView(MainView),
-    /// XForm in the Abstract view, which is always of the recording's own sound.
+    /// XForm in the Abstract view, which is always of the recording's own sound,
+    /// without the waveform under it.
     XformAbstract,
-    /// XForm in the Wave view on a timeline, whose clips are drawn as recorded.
-    XformTimeline(MainView),
     /// XForm in the Wave view in ZC mode: the zero-crossing chart is of the
     /// recording.
     XformZcChart(MainView),
@@ -195,11 +194,9 @@ impl Off {
                 "XForm doesn't work in the Dots view. {press} \"{}\".",
                 first.short_label()
             ),
-            Off::XformAbstract => "XForm doesn't work in the Abstract view.".into(),
-            Off::XformTimeline(first) => format!(
-                "On a timeline, XForm works only in a spectrogram view. {press} \"{}\".",
-                first.short_label()
-            ),
+            Off::XformAbstract => {
+                "XForm doesn't change the Abstract view, only \"Waveform below\".".into()
+            }
             Off::XformZcChart(first) => format!(
                 "In ZC mode, XForm works only in a spectrogram view. {press} \"{}\".",
                 first.short_label()
@@ -586,11 +583,10 @@ pub fn xform(state: AppState) -> Option<Off> {
         let why = if view.has_xform() {
             return None;
         } else if view == MainView::Abstract {
-            return Some(Off::XformAbstract);
+            // XForm still changes the waveform under it.
+            return (!state.viewmode.wave_below().get()).then_some(Off::XformAbstract);
         } else if view != MainView::Waveform {
             Off::XformView
-        } else if state.timeline.active().with(|t| t.is_some()) {
-            Off::XformTimeline
         } else if state.playback.mode().get() == PlaybackMode::ZeroCrossing {
             Off::XformZcChart
         } else {
@@ -827,7 +823,6 @@ mod tests {
             | Off::ListenOnly
             | Off::XformView(_)
             | Off::XformAbstract
-            | Off::XformTimeline(_)
             | Off::XformZcChart(_)
             | Off::View3d
             | Off::View3dRows
@@ -895,7 +890,6 @@ mod tests {
             Off::XformView(MainView::Spectrogram),
             Off::XformView(MainView::Chromagram),
             Off::XformAbstract,
-            Off::XformTimeline(MainView::Spectrogram),
             Off::XformZcChart(MainView::Spectrogram),
             Off::View3d,
             Off::View3dRows,

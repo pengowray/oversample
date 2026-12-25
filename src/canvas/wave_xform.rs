@@ -271,6 +271,17 @@ impl XformGain {
             auto: state.display.auto_gain().get(),
         }
     }
+
+    /// Waveform Gain, `gain_db`, with this added. `auto_gain` is whether
+    /// `gain_db` is from its Auto setting: when both are from the level of the
+    /// file, the file is raised once.
+    pub fn over(self, gain_db: f64, auto_gain: bool) -> f64 {
+        if auto_gain && self.auto {
+            self.db
+        } else {
+            gain_db + self.db
+        }
+    }
 }
 
 /// Subscribes to everything `snapshot_dsp_params` reads.

@@ -1,5 +1,6 @@
 use crate::canvas::spectrogram_renderer::FlowAlgo;
 use crate::canvas::tile_cache::TILE_COLS;
+use crate::canvas::xform_picture::PictureXform;
 use crate::canvas::{spectral_store, tile_cache, tile_work};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -519,8 +520,13 @@ pub fn setup_cache_clearing_effects(state: AppState) {
     {
         let prev_xform = RwSignal::new(false);
         let prev_decim = RwSignal::new(0u32);
+        let xform = Memo::new(move |_| PictureXform::of_tiles(state));
         Effect::new(move || {
-            let xform_on = state.display.transform().get();
+            let PictureXform {
+                mode: xform_on,
+                resample: decim,
+                ..
+            } = xform.get();
             let mode = state.playback.mode().get();
             let _het = state.transform.het_frequency().get();
             let _het_cut = state.transform.het_cutoff().get();
@@ -540,7 +546,6 @@ pub fn setup_cache_clearing_effects(state: AppState) {
             let _zc = state.transform.zc_factor().get();
             // ZC division filters from just below the lowest bat frequency.
             let _lowest = lowest_bat_hz.get();
-            let decim = state.display.decimate_effective().get();
             let decim_changed = decim != prev_decim.get_untracked();
             if xform_on || prev_xform.get_untracked() || decim_changed {
                 crate::canvas::tile_cache::clear_all_tiles();
@@ -575,7 +580,7 @@ pub fn setup_cache_clearing_effects(state: AppState) {
                 return;
             }
             drawn_band.set_value(band);
-            let het_display = state.display.transform().get_untracked()
+            let het_display = PictureXform::of_tiles_now(state).mode
                 && state.playback.mode().get_untracked() == crate::state::PlaybackMode::Heterodyne;
             if het_display {
                 crate::canvas::tile_cache::clear_all_tiles();

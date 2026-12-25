@@ -252,12 +252,7 @@ pub fn draw_file_wave(ctx: &CanvasRenderingContext2d, w: &FileWave) -> WaveDrawn
     // gain magnifies all lanes from there; Auto gain adds nothing.
     let lane_gain =
         if auto_gain { 0.0 } else { gain_db } + if xform_gain.auto { 0.0 } else { xform_gain.db };
-    let gain_db = if auto_gain && xform_gain.auto {
-        // Both are from the level of the file, which is raised once.
-        xform_gain.db
-    } else {
-        gain_db + xform_gain.db
-    };
+    let gain_db = xform_gain.over(gain_db, auto_gain);
     let wave_h = f64::from(height);
     let max_freq_khz = file.spectrogram.max_freq / 1000.0;
     let buf_duration = file.audio.duration_secs;

@@ -4,10 +4,9 @@
 //! file is not open, and a line between rows.
 
 use crate::canvas::spectrogram_renderer::{self, ColormapMode, SpectDisplaySettings};
-use crate::state::store_fields::*;
+use crate::canvas::xform_picture::PictureXform;
 use crate::state::{AppState, LoadedFile, MainView};
 use crate::timeline::TimelineView;
-use leptos::prelude::*;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use wasm_bindgen::JsValue;
@@ -254,7 +253,7 @@ fn draw_clips(
         } else {
             spectrogram_renderer::TileSource::Normal
         };
-        let xform_on = state.display.transform().get_untracked();
+        let xform_on = PictureXform::of_view_now(state).mode;
         let preview_ref = if xform_on || decim_effective > 0 || resonators_on {
             None
         } else {
@@ -402,11 +401,7 @@ fn draw_gaps(ctx: &CanvasRenderingContext2d, tl: &TimelineView, frame: &Timeline
 
 /// Outlines each place where the chosen channel's file is not open and
 /// says which file it is.
-fn draw_missing(
-    ctx: &CanvasRenderingContext2d,
-    tl: &TimelineView,
-    frame: &TimelineFrame,
-) {
+fn draw_missing(ctx: &CanvasRenderingContext2d, tl: &TimelineView, frame: &TimelineFrame) {
     let TimelineFrame {
         display_w,
         display_h,

@@ -902,3 +902,11 @@ test("Abstract: it is opaque up to 15 kHz and clear above, at the frequencies of
     expect(differ(all, await abstract(page, 8, 10, [[8, 10]], off)), off).toBeGreaterThan(20);
   }
 });
+
+test("textures are grey, as in the menu", async ({ page }) => {
+  await open(page);
+  const only = await abstract(page, 8, 10, [[8, 10]], "up down level click");
+  const px = Array.from({ length: only.length / 4 }, (_, i) => only.slice(4 * i, 4 * i + 3));
+  expect(px.filter((c) => Math.max(...c) > 90).length).toBeGreaterThan(200);
+  expect(px.filter((c) => Math.max(...c) - Math.min(...c) > 25).length).toBe(0);
+});

@@ -10,6 +10,7 @@
 //! while the recording plays: see [`VoiceStrip`].
 
 use crate::audio::source::ChannelView;
+use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::speech_sounds::Timed;
 use crate::dsp::voice::{
     summarize_voice, voice_rhythm, Speech, SpeechModel, SpeechNet, SpeechOfPart, VoiceCycles,
@@ -192,7 +193,7 @@ pub fn install(state: AppState) {
         if !state.voice.show_on_spectrogram().get() || sound.with(Option::is_none) {
             return StripShows::Nothing;
         }
-        if state.display.xform_enabled().get() {
+        if PictureXform::of_tiles(state).on {
             return StripShows::OtherSound;
         }
         match view_secs(state) {

@@ -51,6 +51,7 @@ pub mod overlay;
 mod worker;
 
 use crate::audio::source::ChannelView;
+use crate::canvas::xform_picture::PictureXform;
 use crate::classifier::DownloadStatus;
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -270,13 +271,12 @@ pub fn target(state: AppState) -> Option<Target> {
     file_target(state)
 }
 
-/// [`target`] without the spectrogram view: an MP4 export always draws the
-/// spectrogram, whichever view is on screen. Tracks the signals it reads.
+/// [`target`] for an MP4 export, which has the spectrogram in every view but
+/// Abstract. Tracks the signals it reads.
 pub fn file_target(state: AppState) -> Option<Target> {
-    if state.timeline.active().with(|t| t.is_some())
-        || state.display.transform().get()
-        || state.display.xform_enabled().get()
-        || state.display.decimate_effective().get() > 0
+    if crate::audio::video_export::is_abstract(state)
+        || state.timeline.active().with(|t| t.is_some())
+        || PictureXform::of_tiles(state).on
         || state.sound_in()
         || crate::off::sound_is_partial(state)
     {
@@ -335,10 +335,7 @@ pub fn blocked_note(state: AppState) -> Option<&'static str> {
         Some("Source layers are off while recording or listening")
     } else if state.timeline.active().with_untracked(|t| t.is_some()) {
         Some("Source layers are off in a timeline")
-    } else if state.display.transform().get_untracked()
-        || state.display.xform_enabled().get_untracked()
-        || state.display.decimate_effective().get_untracked() > 0
-    {
+    } else if PictureXform::of_tiles_now(state).on {
         Some("Source layers are off while XForm is on")
     } else if state.viewmode.main_view().get_untracked() != crate::state::MainView::Spectrogram {
         Some("Source layers show in the Spec view only")
