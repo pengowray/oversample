@@ -33,7 +33,8 @@
   // as thick as the note is loud. `xy(at, place, height)` gives the x and y of a time
   // and a frequency, and `height` is how high the line of Traces is there.
   function noteLines(g, v, t0, t, xy, z, wide) {
-    const S = v.sound; g.save(); g.setLineDash([]); g.lineCap = 'round';
+    // The ends of the pieces are flat: round ones overlap, and look like dots.
+    const S = v.sound; g.save(); g.setLineDash([]); g.lineCap = 'butt';
     for (const n of notesIn(v, t0, t)) {
       const p = placeOf(n.midi), rgb = NOTE_RGB[n.midi % 12]; if (p < 0 || p > 1) continue;
       const a = Math.max(n.a, t0), b = Math.min(n.b, t), steps = Math.max(1, Math.ceil((b - a) / 0.04)), at = [];

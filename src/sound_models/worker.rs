@@ -5,6 +5,7 @@
 //! question starts it again.
 
 use crate::state::AppState;
+use crate::web_util::within;
 use futures_channel::oneshot;
 use leptos::prelude::*;
 use oversample_core::measure::{Cut, Edges, Pace, PieceSound};
@@ -21,6 +22,11 @@ use web_sys::{MessageEvent, Worker};
 const WORKER_URL: &str = "birdnet-worker_loader.js";
 /// The worker stops when it has had no question for this long.
 const IDLE_MS: i32 = 60_000;
+/// The worker has read a network's file in less than this. One from an older version
+/// of the app, which the browser may have kept, does not know the message and never
+/// answers.
+const LOAD_MS: i32 = 20_000;
+const NO_ANSWER: &str = "no answer from the worker";
 /// After a failure, no new try before this long.
 const RETRY_MS: f64 = 30_000.0;
 
@@ -225,7 +231,7 @@ async fn load(model: SoundModel) -> Result<(), String> {
         Next::Wait(rx) => rx,
         Next::Fetch => {
             let bytes = crate::components::file_sidebar::fetch_bytes(model.file()).await;
-            CLIENT.with(|c| {
+            let rx = CLIENT.with(|c| {
                 let mut c = c.borrow_mut();
                 let client = c.as_mut().ok_or("the worker stopped")?;
                 match bytes {
@@ -243,7 +249,12 @@ async fn load(model: SoundModel) -> Result<(), String> {
                         Err(e)
                     }
                 }
-            })?
+            })?;
+            let Some(answer) = within(LOAD_MS, answer(rx)).await else {
+                stop(NO_ANSWER);
+                return Err(NO_ANSWER.into());
+            };
+            return answer.map(|_| ());
         }
     };
     answer(rx).await.map(|_| ())

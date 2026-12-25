@@ -852,6 +852,8 @@ test("the rings swell with the beats only in music", async ({ page }) => {
   expect(out.music[0]).toBeGreaterThan(1000);
   expect(out.music[1]).toBeLessThan(out.music[0]);
   expect(out.other).toEqual([0, 0]);
+});
+
 /** The Abstract view's picture of `spans`, each [from, to] in s, in a canvas of 256 x 300 px
  * that goes from `t0` to `t1` (js/line-strokes.js), made in the order given. */
 async function abstract(page: Page, t0: number, t1: number, spans: [number, number][], off = "", hz = [0, 24_000]) {

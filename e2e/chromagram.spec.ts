@@ -90,6 +90,18 @@ test("the notes that the model hears are marked, and the Overlays menu turns the
   expect(errors).toEqual([]);
 });
 
+test("a worker that doesn't know the notes network: the Overlays menu says so after 20 s", async ({ page }) => {
+  // As the script of an older version of the app that the browser has kept.
+  await page.route("**/birdnet-worker_loader.js", (r) =>
+    r.fulfill({ contentType: "text/javascript", body: 'postMessage({ msg: { type: "Ready" } });' }));
+  const buffer = fs.readFileSync("research/small-models/app/test.wav");
+  const errors = await open(page, { name: "piano.wav", mimeType: "audio/wav", buffer });
+  await page.locator(".overlays-btn").first().click();
+  const row = page.locator(".overlay-row", { hasText: "Detected notes" });
+  await expect(row).toContainText("Couldn't load: no answer from the worker", { timeout: 40_000 });
+  expect(errors).toEqual([]);
+});
+
 test("the note at the pointer is named, and Auto shows the octaves with notes", async ({ page }) => {
   await open(page, tonesWav("notes.wav", 3, [{ from: 0.5, to: 2, hz: 440 }]));
   // An octave alone would have very high rows, so the next one is there too.
