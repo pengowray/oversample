@@ -7,7 +7,7 @@
 // otherwise. research/device-drawings/README.md says how to add one.
 (function () {
   const { poly, rect, circle, sector, mirrored, slab, box, lathe, cyl, knob, gripKnob, tube, sheet, Mesh } = window.oversampleDeviceKit;
-  const { BLACK, DEEP, GREY, PALE, SILVER, STEEL, WHITE, RED, GOLD, PRINT, hole, speaker, slots, display, pad, key, onLeft, onRight, onTop, backOf, stroke, ring } = window.oversampleDeviceParts;
+  const { BLACK, DEEP, GREY, PALE, SILVER, STEEL, WHITE, RED, GOLD, PRINT, hole, speaker, slots, display, pad, key, onLeft, onRight, onTop, onBottom, backOf, stroke, ring } = window.oversampleDeviceParts;
   const D = window.oversampleDeviceModels;
 
   // ---- Kinds of device, where files name many makes ----
@@ -226,7 +226,6 @@
   D["miniature-mic-xlr-pair"] = miniature(2, "xlr");
   D["miniature-mic-mini-xlr"] = miniature(1, "mini-xlr");
   D["miniature-mic-mini-xlr-pair"] = miniature(2, "mini-xlr");
-  // A slim condenser microphone, its grille towards the viewer.
   // The kinds of microphone built into recorders. The first is about 10 mm wide, with
   // the leads it is soldered by, and the second is a 5 mm chip on a small board.
   D["electret-capsule"] = { view: { yaw: 28, pitch: 34 }, build(d) {
@@ -242,6 +241,36 @@
     onTop(d, 0.42, () => { for (const x of [-3.6, 3.6]) for (const y of [-2, 0, 2]) d.ink(sheet(circle(0.45, x, y, 16)), GOLD, "metal"); });
   } };
 
+  // Two parts that recorders have, from photos of them. They are built ten times too
+  // large and shrunk, so that the mesh pattern is fine enough.
+  const tenths = (d, build) => d.in((m) => m.scale(0.1), () => build());
+  // Knowles SPU0410LR5H, with the side that is soldered down towards the viewer: the
+  // sound goes in there, through a hole in the recorder's circuit board.
+  D["knowles-spu0410"] = { size: [3, 3.76, 1.1], view: { yaw: 32, pitch: -26 }, build(d) {
+    tenths(d, () => {
+      const GILT = "#d8bd7a";
+      d.add(slab(rect(30, 37.6, 0.8, 0, 18.8), 2.6, 0).at(0, 0, 4.2), "#4c6b4a");
+      d.add(slab(rect(28.4, 36, 3, 0, 18.8), 1.6, 0.4).at(0, 0, 2.2), SILVER, { mat: "metal" });
+      d.add(slab(rect(26.4, 34, 4, 0, 18.8), 7.4, { f: 0, b: 2.4 }).at(0, 0, -1.8), GILT, { mat: "metal" });
+      const pad = (r, x, y, c = GOLD, up = 0) => d.ink(sheet(circle(r, x, y, 40)).at(0, 0, 5.52 + up), c, "metal");
+      for (const [r, x, y] of [[4.1, -10.1, 32.4], [3.3, 0, 32.7], [4.1, 9.9, 32.9], [3.1, 10.9, 6.1], [3.1, -10.5, 5.3]]) pad(r, x, y);
+      pad(7, 0.3, 12.9); pad(2.8, 0.3, 12.9, "#8a5a34", 0.1);
+      d.ink(sheet(circle(1.5, 0.3, 12.9, 28)).at(0, 0, 5.72), "#0d0e10");
+    });
+  } };
+  // Knowles FG series: a can of two parts, with the sound hole on top and three solder
+  // pads underneath.
+  D["knowles-fg"] = { size: [2.57, 2.57, 2.57], view: { yaw: 28, pitch: 36 }, build(d) {
+    tenths(d, () => {
+      d.add(lathe([[12.2, 0], [12.2, 1.4]], 56), "#6b6a35");
+      d.add(lathe([[12.1, 1], [12.5, 1.4], [12.5, 12.6]], 56), SILVER, { mat: "metal" });
+      d.add(lathe([[12.6, 12.2], [12.85, 12.5], [12.85, 23.4], [12.4, 24.7], [11.4, 25.5], [10.6, 25.7]], 56), STEEL, { mat: "metal" });
+      onTop(d, 25.76, () => { d.ink(sheet(circle(4.1, 0, 0, 40)), "#24262a"); d.ink(sheet(circle(3.8, 0, 0, 40)).at(0, 0, 0.1), "#7d8288", "mesh"); });
+      onBottom(d, -0.06, () => { for (const [x, y] of [[-6, 3], [0, -5], [6, 3]]) d.ink(sheet(rect(4.6, 7, 2.2, x, y)), SILVER, "metal"); });
+    });
+  } };
+
+  // A slim condenser microphone, its grille towards the viewer.
   D["condenser-mic"] = { view: { yaw: 0, pitch: 34, roll: 122 }, build(d) {
     const r = 10.5;
     d.add(lathe([[8, -14], [9.4, -13], [9.4, 0], [r, 1], [r, 112], [r - 0.6, 113]], 48), BLACK); d.ink(lathe([[r + 0.05, 106], [r + 0.05, 107.6]], 48), PALE, "metal");

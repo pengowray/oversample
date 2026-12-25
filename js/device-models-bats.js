@@ -58,7 +58,7 @@
   } };
 
   // The black USB stick with its horn clipped on. Lettering reads across, so it lies on its side.
-  D["ultramic-384k-evo"] = { size: [117, 30, 18], view: { yaw: 24, pitch: 24 }, build(d) {
+  D["ultramic-384k-evo"] = { size: [117, 30, 18], view: { yaw: 24, pitch: 24 }, mic: [22, 0, 0, 14], build(d) {
     d.in((m) => m.at(-18, 0, 0), () => {
       d.add(slab(rect(67, 30, 2.5), 16, 1), BLACK);
       d.add(slab(rect(12, 26, 1), 14, 0.6).at(31, 0, 0), "#33363b");
@@ -76,7 +76,7 @@
     d.in((m) => m.rz(-90).at(25, 0, 0), () => d.add(lathe([[4.2, 0], [4.4, 3], [10.5, 33], [10.5, 35], [9.3, 35], [3, 6]], 36), DEEP));
   } };
 
-  D["ultramic-384k"] = { size: [25.4, 160, 25.4], view: { yaw: 0, pitch: 34, roll: 122 }, build(d) {
+  D["ultramic-384k"] = { size: [25.4, 160, 25.4], view: { yaw: 0, pitch: 34, roll: 122 }, mic: [0, 160, 0, 11], build(d) {
     // The microphone end is at the top, turned towards the viewer.
     const r = 12.7;
     d.add(lathe([[r - 0.4, 16], [r - 0.4, 144]], 48), SILVER, { mat: "metal" });
@@ -253,7 +253,7 @@
       onTop(d, 25.66, () => d.ink(sheet(circle(3.6, 0, 0)), PALE, "mesh"));
     });
   } };
-  D["batlogger-m2"] = { size: [70, 220, 46], view: { yaw: 24, pitch: 12 }, build(d) {
+  D["batlogger-m2"] = { size: [70, 220, 46], view: { yaw: 24, pitch: 12 }, mic: [0, 214, -21, 14], build(d) {
     backOf(d, 13, 40, 0, 0, 150);
     const o = mirrored([[33.5, 220, 9], [34, 116, 14], [21.5, 84, 26], [20.5, 40, 60], [22, 2, 9]]);
     d.add(slab(o, 26, { f: [3, 2.5], b: [5, 5] }), "#4d5157");

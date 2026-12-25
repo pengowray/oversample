@@ -167,7 +167,7 @@ test.describe("Info panel device pictures", () => {
     expect((await picture(canvas)).url).not.toBe(rest.url);
   });
 
-  test("a click on either picture opens a dialog with both devices", async ({ page }) => {
+  test("a click on either picture opens a dialog with both devices and the microphone inside", async ({ page }) => {
     await open(page, "phone.wav", guanoWav(PHONE_AND_MIC));
     await expect(small(page)).toHaveCount(2);
     await expect(small(page).nth(0)).toHaveAttribute("data-device", "phone");
@@ -175,15 +175,17 @@ test.describe("Info panel device pictures", () => {
 
     for (const n of [0, 1]) {
       await small(page).nth(n).click();
-      await expect(large(page)).toHaveCount(2);
+      await expect(large(page)).toHaveCount(3);
       await expect(large(page).nth(0).locator("figcaption > div")).toHaveText(["Samsung Galaxy A52s", "Typical smartphone"]);
       await expect(large(page).nth(1).locator(".device-name")).toHaveText("Dodotronic Ultramic 384K EVO");
+      await expect(large(page).nth(2).locator("figcaption > div")).toHaveText(["Built-in microphone", "Typical MEMS microphone"]);
+      await expect(large(page).nth(1).locator(".device-mic-ring")).toHaveCount(1);
       await page.keyboard.press("Escape");
       await expect(dialog(page)).toHaveCount(0);
       await expect(small(page).nth(n)).toBeFocused();
     }
     await page.keyboard.press("Enter");
-    await expect(large(page)).toHaveCount(2);
+    await expect(large(page)).toHaveCount(3);
 
     // Beside each other on a wide screen, and one above the other on a phone.
     const places = async () => [(await large(page).nth(0).boundingBox())!, (await large(page).nth(1).boundingBox())!];
@@ -192,10 +194,26 @@ test.describe("Info panel device pictures", () => {
     await page.setViewportSize({ width: 375, height: 667 });
     [a, b] = await places();
     expect(b.y).toBeGreaterThanOrEqual(a.y + a.height);
+    b = (await large(page).nth(2).boundingBox())!;
     const window = (await dialog(page).boundingBox())!;
     expect(b.y + b.height).toBeLessThanOrEqual(window.y + window.height);
     await page.mouse.click(5, 5);
     await expect(dialog(page)).toHaveCount(0);
+  });
+
+  test("a file straight from an AudioMoth shows the microphone inside it", async ({ page }) => {
+    await open(page, "moth.wav", guanoWav([["Make", "Open Acoustic Devices"], ["Model", "AudioMoth"]]));
+    await expect(small(page)).toHaveCount(1);
+    await small(page).click();
+    await expect(large(page)).toHaveCount(2);
+    await expect(large(page).nth(0).locator(".device-mic-label")).toHaveText("Microphone");
+    await expect(large(page).nth(1)).toHaveAttribute("data-device", "knowles-spu0410");
+    await expect(large(page).nth(1).locator("figcaption > div")).toHaveText([
+      "Built-in microphone",
+      "Knowles SPU0410LR5H (MEMS)",
+      "Used in AudioMoth 1.2.0",
+      "3 × 3.8 × 1.1\u{a0}mm (W × H × D)",
+    ]);
   });
 
   test("a device keeps its size while it turns in the dialog", async ({ page }) => {

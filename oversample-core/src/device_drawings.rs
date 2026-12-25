@@ -465,18 +465,137 @@ const fn capsule(
     capsule
 }
 
-/// Drawings of the microphone inside a recorder, by what the text calls it.
+/// The same, for a drawing of one part and not of a kind of microphone.
+const fn part(
+    id: &'static str,
+    name: &'static str,
+    aliases: &'static [&'static str],
+    [w, h, d]: [f32; 3],
+) -> DrawnOnly {
+    let mut part = capsule(id, name, aliases).size(w, h, d);
+    part.drawing.typical = false;
+    part
+}
+
+/// Drawings of the microphone inside a recorder, by what the text calls it. The
+/// parts are before the kinds, because a text may have both: "Knowles FG electret".
 const CAPSULES: &[DrawnOnly] = &[
-    // The SPU0410 is the one on the AudioMoth and many home-made detectors.
-    capsule("mems-chip", "MEMS microphone", &["mems", "spu0410"]),
-    // Knowles' FG series are electret microphones.
+    // https://www.digikey.co.uk/en/products/detail/syntiant/SPU0410LR5H-QB/2420983
+    // Its height is the datasheet's 1.1 mm. DigiKey has the most it can be, 1.2.
+    part(
+        "knowles-spu0410",
+        "Knowles SPU0410LR5H (MEMS)",
+        &["spu0410"],
+        [3.0, 3.76, 1.1],
+    ),
+    // The FG-23629-P16: https://www.digikey.hk/en/products/detail/knowles/FG-23629-P16/697725
+    // Those with other endings in their names look the same, but some are 3.2 mm long.
+    part(
+        "knowles-fg",
+        "Knowles FG (electret)",
+        &["knowlesfg", "fg23"],
+        [2.57, 2.57, 2.57],
+    )
+    .whole(&["fg"]),
+    capsule("mems-chip", "MEMS microphone", &["mems"]),
     capsule(
         "electret-capsule",
         "electret microphone",
-        &["electret", "elektret", "knowlesfg", "fg23"],
-    )
-    .whole(&["fg"]),
+        &["electret", "elektret"],
+    ),
 ];
+
+/// The microphone that a recorder is made with.
+struct BuiltIn {
+    /// The recorder's drawing.
+    recorder: &'static str,
+    /// The text must have one of these. Models that share a drawing can have
+    /// different microphones. Empty for any text.
+    words: &'static [&'static str],
+    /// The microphone's drawing, in [`CAPSULES`].
+    mic: &'static str,
+    /// The version that has this microphone, when the text does not say which
+    /// version it is.
+    version: Option<&'static str>,
+}
+
+const fn built_in(
+    recorder: &'static str,
+    words: &'static [&'static str],
+    mic: &'static str,
+) -> BuiltIn {
+    BuiltIn {
+        recorder,
+        words,
+        mic,
+        version: None,
+    }
+}
+
+/// Recorders whose maker says what microphone is in them. The first that fits
+/// counts. The Pettersson D500X is left out: the first one has an electret
+/// microphone inside, and the Mk II has none. So are the Song Meters and the Echo
+/// Meter Touch 2, because Wildlife Acoustics does not say, and the Magenta Bat 5,
+/// because the maker's pages disagree.
+const BUILT_IN_MICS: &[BuiltIn] = &[
+    // https://bioacoustics.stackexchange.com, "What is the AudioMoth absolute
+    // sensitivity in V/Pa?". That 1.0.0 and 1.1.0 have the SPM0408LE5H was seen only in
+    // a search result, from the maker's support pages.
+    built_in("audiomoth", &["100", "110"], "mems-chip"),
+    built_in("audiomoth", &["120"], "knowles-spu0410"),
+    BuiltIn {
+        version: Some("AudioMoth 1.2.0"),
+        ..built_in("audiomoth", &[], "knowles-spu0410")
+    },
+    // https://www.batlogger.com/en/products/batlogger_m/ ("FG black/green")
+    built_in("batlogger-m", &["batloggerm"], "knowles-fg"),
+    // https://www.batlogger.com/en/accessories/mic_m2_sisonic/
+    built_in("batlogger-m2", &[], "mems-chip"),
+    // https://batsound.com/?p=9
+    built_in("pettersson-d240x", &[], "electret-capsule"),
+    // https://batsound.com/product/m500-384-usb-ultrasound-microphone/ and .../m500-...
+    built_in("pettersson-m500-384", &[], "electret-capsule"),
+    // https://batsound.com/product/u384-usb-ultrasound-microphone/ and .../u256-...
+    built_in("pettersson-u384", &[], "mems-chip"),
+    // The parts lists for both have an "analogue MEMS" microphone:
+    // https://docs.google.com/presentation/d/1EOspr2wLLszOsEDd4SiU39Nzjzlm8I_I/htmlpresent
+    built_in("pippyg", &[], "mems-chip"),
+    built_in("pipistrelle", &[], "mems-chip"),
+    // The user manual, and a shop's diagram of the parts.
+    built_in("anabat-walkabout", &[], "knowles-fg"),
+    // https://www.dodotronic.com/product/ultramic-um250k/ compares them.
+    built_in("ultramic-384k", &["384"], "knowles-fg"),
+    built_in("ultramic-384k", &["192", "200", "250"], "mems-chip"),
+    // https://www.dodotronic.com/microphone-comparison/ ("Double MEMS")
+    built_in("ultramic-384k-evo", &[], "mems-chip"),
+];
+
+/// A drawing of the microphone inside a recorder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Capsule {
+    pub drawing: Drawing,
+    /// "AudioMoth 1.2.0", when other versions of the recorder have another
+    /// microphone and the text does not say which version it is.
+    pub version: Option<&'static str>,
+}
+
+/// The microphone inside the recorder that a file's device text names, when its
+/// maker says what it is. `None` when the text says it had an external one.
+fn built_in_mic(recorder: &str) -> Option<Capsule> {
+    let id = drawing_for(recorder)?.0.id;
+    let text = reduce(recorder);
+    if text.contains("extern") {
+        return None;
+    }
+    let found = BUILT_IN_MICS.iter().find(|b| {
+        b.recorder == id && (b.words.is_empty() || b.words.iter().any(|w| text.contains(w)))
+    })?;
+    let drawing = CAPSULES.iter().find(|c| c.drawing.id == found.mic)?.drawing;
+    Some(Capsule {
+        drawing,
+        version: found.version,
+    })
+}
 
 /// Words that say a microphone is part of the recorder, in English, French,
 /// German and Dutch: "built-in", "internal omni", "interne".
@@ -548,19 +667,43 @@ pub fn drawing_for(text: &str) -> Option<(Drawing, bool)> {
         .map(|k| (k.drawing, false))
 }
 
+/// Whether a recorder is used with its own microphone, as a bat detector is. A field
+/// recorder may have any microphone plugged in.
+fn records_with_its_own(id: &str) -> bool {
+    devices::DEVICES
+        .iter()
+        .find(|d| d.id == id)
+        .is_some_and(|d| d.kind != devices::DeviceKind::FieldRecorder)
+}
+
+/// The recorder's own microphone, for a file that says nothing about the
+/// microphone. `recorder` is the file's device text.
+pub fn unnamed_mic(recorder: &str) -> Option<OwnMic> {
+    let id = drawing_for(recorder)?.0.id;
+    let capsule = built_in_mic(recorder);
+    let own = records_with_its_own(id) && !reduce(recorder).contains("extern");
+    (own || capsule.is_some()).then_some(OwnMic {
+        in_recorder: true,
+        capsule,
+    })
+}
+
 /// What a microphone text says about a microphone that has no picture of its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OwnMic {
     /// It is part of the recorder.
     pub in_recorder: bool,
-    /// A drawing of the kind of microphone it is, when the text says.
-    pub capsule: Option<Drawing>,
+    /// A drawing of it, or of its kind, when the text says what it is or the
+    /// recorder's maker does.
+    pub capsule: Option<Capsule>,
 }
 
 /// Reads a file's microphone text, such as "built-in", "MEMS" or "Advanced
-/// electret", with the drawing of its recorder. `None` when the text names
+/// electret", with the text that names its recorder. `None` when the text names
 /// another microphone, or says nothing that can be shown.
-pub fn own_mic(text: &str, recorder: Option<&Drawing>) -> Option<OwnMic> {
+pub fn own_mic(text: &str, recorder: Option<&str>) -> Option<OwnMic> {
+    let built_in = recorder.and_then(built_in_mic);
+    let recorder = recorder.and_then(drawing_for).map(|(d, _)| d);
     let reduced = reduce(text);
     let has = |words: &[&str]| words.iter().any(|w| reduced.contains(w));
     if has(&["extern"]) {
@@ -573,17 +716,23 @@ pub fn own_mic(text: &str, recorder: Option<&Drawing>) -> Option<OwnMic> {
     let capsule = CAPSULES
         .iter()
         .find(|c| has(c.aliases) || c.whole.contains(&reduced.as_str()))
-        .map(|c| c.drawing);
-    // A bat detector is used with its own microphone, so "MEMS" is that one. A
-    // field recorder may have any microphone plugged in. A drawing of a kind of
-    // recorder can't show where the microphone is on this one.
+        .map(|c| Capsule {
+            drawing: c.drawing,
+            version: None,
+        });
+    // A drawing of a kind of recorder can't show where the microphone is on this
+    // one.
     let in_recorder = recorder.filter(|r| !r.typical).is_some_and(|r| {
-        let plugged_in = devices::DEVICES
-            .iter()
-            .find(|d| d.id == r.id)
-            .is_none_or(|d| d.kind == devices::DeviceKind::FieldRecorder);
-        named.is_some() || has(BUILT_IN) || (capsule.is_some() && !plugged_in)
+        named.is_some() || has(BUILT_IN) || (capsule.is_some() && records_with_its_own(r.id))
     });
+    // The text may say only "MEMS" when the maker names the part.
+    let electret = |c: Capsule| c.drawing.name.contains("electret");
+    let capsule = match (capsule, built_in.filter(|_| in_recorder)) {
+        (Some(said), Some(made)) if said.drawing.typical && electret(said) == electret(made) => {
+            Some(made)
+        }
+        (said, made) => said.or(made),
+    };
     (in_recorder || capsule.is_some()).then_some(OwnMic {
         in_recorder,
         capsule,
@@ -648,7 +797,10 @@ mod tests {
             Some(size.split(", ").map(|v| v.parse().unwrap()).collect())
         };
         let table = devices::DEVICES.iter().map(|d| (d.id, d.size_mm));
-        let here = MODELS.iter().map(|m| (m.drawing.id, m.drawing.size_mm));
+        let here = MODELS
+            .iter()
+            .chain(CAPSULES)
+            .map(|m| (m.drawing.id, m.drawing.size_mm));
         for (id, size) in table.chain(here) {
             // Nothing is shown for a device whose maker gives no size.
             let Some(size) = size else { continue };
@@ -810,16 +962,21 @@ mod tests {
     #[test]
     fn reads_the_text_for_a_microphone_that_is_part_of_the_recorder() {
         let read = |device: &str, mic: &str| {
-            let recorder = drawing_for(device).map(|(d, _)| d);
-            own_mic(mic, recorder.as_ref()).map(|m| (m.in_recorder, m.capsule.map_or("", |c| c.id)))
+            own_mic(mic, Some(device))
+                .map(|m| (m.in_recorder, m.capsule.map_or("", |c| c.drawing.id)))
         };
         const MEMS: &str = "mems-chip";
         const ELECTRET: &str = "electret-capsule";
+        const SPU0410: &str = "knowles-spu0410";
+        const FG: &str = "knowles-fg";
         for (device, mic, want) in [
-            ("Audio Moth 1.2.0", "MEMS", Some((true, MEMS))),
-            ("AudioMoth 192 kHz", "AudioMoth MEMS", Some((true, MEMS))),
-            ("AudioMoth", "Analog MEMS microphone", Some((true, MEMS))),
-            ("AudioMoth 1.2.0", "internal", Some((true, ""))),
+            ("Audio Moth 1.2.0", "MEMS", Some((true, SPU0410))),
+            ("AudioMoth 1.1.0", "MEMS", Some((true, MEMS))),
+            ("AudioMoth 192 kHz", "AudioMoth MEMS", Some((true, SPU0410))),
+            ("AudioMoth", "Analog MEMS microphone", Some((true, SPU0410))),
+            // Not what the maker says, so the text counts.
+            ("AudioMoth", "electret", Some((true, ELECTRET))),
+            ("AudioMoth 1.2.0", "internal", Some((true, SPU0410))),
             (
                 "Pettersson D500x",
                 "Advanced electret",
@@ -829,7 +986,7 @@ mod tests {
             (
                 "Titley Walkabout",
                 "omnidirectional Knowles FG",
-                Some((true, ELECTRET)),
+                Some((true, FG)),
             ),
             (
                 "Song Meter Mini Bat 2",
@@ -841,10 +998,10 @@ mod tests {
                 "Wildlife Acoustics Song Meter Mini Bat 2 AA built in microphone",
                 Some((true, "")),
             ),
-            ("Apodemus Pippyg 2", "interne", Some((true, ""))),
+            ("Apodemus Pippyg 2", "interne", Some((true, MEMS))),
             ("Tascam DR-100 mk3", "internal omni", Some((true, ""))),
             // A field recorder with another microphone plugged in.
-            ("Tascam DR100 mk3", "FG23652", Some((false, ELECTRET))),
+            ("Tascam DR100 mk3", "FG23652", Some((false, FG))),
             ("SM4 wildlife sound 384kHz", "external electret", None),
             // Its place on a phone of any make is not known.
             ("iPhone 16", "internal", None),
@@ -852,7 +1009,7 @@ mod tests {
             (
                 "Teensy bat detector",
                 "Knowles SPU0410LR5H-QB",
-                Some((false, MEMS)),
+                Some((false, SPU0410)),
             ),
             ("", "electret", Some((false, ELECTRET))),
             // These have a picture of their own, or say nothing to show.
@@ -862,6 +1019,36 @@ mod tests {
             ("Pettersson D500x", "good", None),
         ] {
             assert_eq!(read(device, mic), want, "{device} / {mic}");
+        }
+    }
+
+    #[test]
+    fn knows_the_microphone_inside_a_recorder() {
+        let read = |text: &str| built_in_mic(text).map(|c| (c.drawing.id, c.version));
+        let version = Some("AudioMoth 1.2.0");
+        for (text, want) in [
+            ("AudioMoth", Some(("knowles-spu0410", version))),
+            ("AudioMoth 1.2.0", Some(("knowles-spu0410", None))),
+            ("AudioMoth 1.0.0", Some(("mems-chip", None))),
+            ("AudioMoth, external microphone", None),
+            ("UltraMic384K_EVO 16bit r0", Some(("mems-chip", None))),
+            ("Ultramic 384K BLE", Some(("knowles-fg", None))),
+            ("Dodotronic Ultramic 250K", Some(("mems-chip", None))),
+            ("Dodotronic Ultramic", None),
+            ("Pettersson u256", Some(("mems-chip", None))),
+            ("Pettersson M500", Some(("electret-capsule", None))),
+            ("Pettersson D500X", None),
+            ("Batlogger M", Some(("knowles-fg", None))),
+            ("Batlogger M2", Some(("mems-chip", None))),
+            ("Batlogger", None),
+            ("Song Meter Mini Bat 2", None),
+            ("iPhone 16", None),
+        ] {
+            assert_eq!(read(text), want, "{text}");
+        }
+        for b in BUILT_IN_MICS {
+            assert!(DRAWINGS.contains(&format!("D[\"{}\"] =", b.recorder)));
+            assert!(CAPSULES.iter().any(|c| c.drawing.id == b.mic));
         }
     }
 

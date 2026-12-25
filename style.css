@@ -3110,8 +3110,7 @@ a.open-link-btn {
 .device-dialog .marks-mic {
     --label-room: 20px;
 }
-/* The kind of microphone inside the recorder: smaller, as it is a few mm wide and
-   not a picture of the one in this recorder. */
+/* The microphone inside the recorder: smaller, as it is a few mm wide. */
 .device-dialog .device-capsule {
     --picture-width: 170px;
 }
@@ -3153,8 +3152,10 @@ a.open-link-btn {
     color: #ddd;
     overflow-wrap: anywhere;
 }
-.device-typical {
+.device-detail {
     color: #888;
+}
+.device-typical {
     font-style: italic;
 }
 .device-size {
