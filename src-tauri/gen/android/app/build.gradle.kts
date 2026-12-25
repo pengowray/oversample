@@ -140,6 +140,10 @@ dependencies {
     implementation("com.google.android.material:material:1.14.0")
     implementation("androidx.lifecycle:lifecycle-process:2.11.0")
     implementation("com.google.android.gms:play-services-auth:22.0.0")
+    // Uploads to Google Drive in the background. OkHttp 5.5 needs compileSdk 37.
+    // drive-upload-tests/build.gradle.kts has the same version of it.
+    implementation("androidx.work:work-runtime:2.12.0")
+    implementation("com.squareup.okhttp3:okhttp:5.4.0")
     implementation("org.rustls:rustls-platform-verifier")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")

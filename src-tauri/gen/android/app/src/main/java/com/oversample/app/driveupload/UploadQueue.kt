@@ -216,24 +216,27 @@ class UploadQueue(
     /** Null: as it was. */
     fun configure(mobileData: Boolean?, folder: Folder?, folderMissing: Boolean?) {
         var cancel: (() -> Unit)? = null
-        command {
-            val before = state
-            var next = before
-            if (mobileData != null) next = next.copy(mobileData = mobileData)
-            if (folder != null) {
-                val solved = next.hold == Hold.FOLDER_NEEDED || next.hold == Hold.FOLDER_MISSING
-                next = next.copy(folder = folder, hold = if (solved) Hold.NONE else next.hold)
+        try {
+            command {
+                val before = state
+                var next = before
+                if (mobileData != null) next = next.copy(mobileData = mobileData)
+                if (folder != null) {
+                    val solved = next.hold == Hold.FOLDER_NEEDED || next.hold == Hold.FOLDER_MISSING
+                    next = next.copy(folder = folder, hold = if (solved) Hold.NONE else next.hold)
+                }
+                if (folderMissing == true) {
+                    next = next.copy(hold = Hold.FOLDER_MISSING)
+                } else if (folderMissing == false && next.hold == Hold.FOLDER_MISSING) {
+                    next = next.copy(hold = Hold.NONE)
+                }
+                save(next)
+                // The worker has to wait for another kind of network now.
+                if (next.mobileData != before.mobileData) cancel = halt(run)
             }
-            if (folderMissing == true) {
-                next = next.copy(hold = Hold.FOLDER_MISSING)
-            } else if (folderMissing == false && next.hold == Hold.FOLDER_MISSING) {
-                next = next.copy(hold = Hold.NONE)
-            }
-            save(next)
-            // The worker has to wait for another kind of network now.
-            if (next.mobileData != before.mobileData) cancel = halt(run)
+        } finally {
+            cancel?.invoke()
         }
-        cancel?.invoke()
     }
 
     /** The page has shown the results of [ids]. */
@@ -303,17 +306,20 @@ class UploadQueue(
             accounts.signOut()
             halt(run)
         }?.invoke()
-        synchronized(scheduling) { schedule.cancel() }
-        lock.withLock {
-            store.deleteSetAside()
-            save(
-                state.copy(
-                    entries = withAccount().map { it.copy(session = null, have = 0) },
-                    folder = null,
-                    hold = Hold.NONE,
-                    unreachable = false,
+        try {
+            lock.withLock {
+                store.deleteSetAside()
+                save(
+                    state.copy(
+                        entries = withAccount().map { it.copy(session = null, have = 0) },
+                        folder = null,
+                        hold = Hold.NONE,
+                        unreachable = false,
+                    )
                 )
-            )
+            }
+        } finally {
+            synchronized(scheduling) { schedule.cancel() }
         }
     }
 
