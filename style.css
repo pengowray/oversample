@@ -13820,6 +13820,10 @@ body.hfr-nudge-on .hfr-switch {
 .live-emb-chart {
     margin: 0 16px;
 }
+.live-emb-chart.waiting {
+    height: 0;
+    overflow: hidden;
+}
 .live-emb > .cd-fold {
     padding: 2px 8px 0;
 }

@@ -333,19 +333,13 @@ pub(super) fn LiveView(
                 {move || status().map(|s| view! { <div class="detection-status-note cd-live-note">{s}</div> })}
                 {rows}
             </div>
-            // Hidden until the model is loaded: before that it would show
-            // an empty frame. Hidden, not removed, so the element registered
-            // with live_embedding stays the same.
+            // Without height until the model is loaded: before that it would
+            // show an empty frame. Not removed, so the element registered with
+            // live_embedding stays the same, and what is under it doesn't move.
             <div
                 class="live-emb-chart"
+                class:waiting=move || !matches!(state.classifier.live().get(), LiveStatus::Ready { .. })
                 node_ref=chart_ref
-                style:display=move || {
-                    if matches!(state.classifier.live().get(), LiveStatus::Ready { .. }) {
-                        ""
-                    } else {
-                        "none"
-                    }
-                }
             ></div>
             <Fold name="map" title="Map and components".to_string() tag="Experimental" keep=true on_toggle=on_fold>
                 <div class="live-emb-maphost" node_ref=map_ref></div>

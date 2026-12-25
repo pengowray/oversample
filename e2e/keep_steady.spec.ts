@@ -212,7 +212,7 @@ test("an annotation's row has its whole name in a tooltip, and buttons that can 
   const label = row.locator(".annotation-label");
   // Cut off in the narrow sidebar.
   expect(await label.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(true);
-  await expect(label).toHaveAttribute("title", /^\D+ [01]\.\d\d$/);
+  await expect(label).toHaveAttribute("title", /^\D+ [01]\.\d\d\n#auto=birdnet-v3$/);
   const remove = row.getByRole("button", { name: "Delete" });
   await expect(remove).toHaveAttribute("title", "Delete");
   // Nothing under the pointer.

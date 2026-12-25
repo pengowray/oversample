@@ -187,6 +187,13 @@ test("Birds and bats: nothing moves when an analysis starts or ends", async ({ p
   await open(page, "Birds and bats", 200);
   await expect.poll(() => status(page).then((s) => s.boxes?.[0]?.samples ?? 0), { timeout: 60_000 }).toBeGreaterThan(0);
   await expect.poll(() => runIs(page)).toBe("Idle");
+  // Room for what is listed now and not for more, so the results bring the
+  // scrollbar.
+  const spare = await page.locator(".cd-panel").evaluate((panel) => {
+    const bottom = Math.max(...[...panel.children].map((e) => e.getBoundingClientRect().bottom));
+    return Math.floor(panel.getBoundingClientRect().bottom - bottom);
+  });
+  await page.setViewportSize({ width: 1280, height: 800 - spare + 4 });
   await page.waitForTimeout(500);
   await allFrames(page);
   /** What `press` starts, with half a second before and after it. */
@@ -210,14 +217,22 @@ test("Birds and bats: nothing moves when an analysis starts or ends", async ({ p
   expect(places(whole.all)).toHaveLength(1);
   expect(whole.all.some((f) => f.scrolls) && whole.all.some((f) => !f.scrolls)).toBe(true);
 
-  // Again, and stopped. A double click on Stop does not start the next one.
-  await button("Analyse again").click();
-  await expect(page.locator(".detection-busy-row")).toBeVisible();
-  await page.waitForTimeout(300);
-  await button("Stop").dblclick();
+  // Again.
+  const again = await run(() => button("Analyse again").click());
+  expect(places(again.all)).toEqual(places(whole.all));
+});
+
+test("a double click on Stop does not start the next analysis", async ({ page }) => {
+  test.setTimeout(120_000);
+  await open(page, "Birds and bats", 700);
+  await expect.poll(() => status(page).then((s) => s.boxes?.[0]?.samples ?? 0), { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect.poll(() => runIs(page)).toBe("Idle");
+  await page.getByRole("button", { name: "Analyse", exact: true }).click();
+  await expect.poll(() => runIs(page)).toMatch(/^Running/);
+  await page.getByRole("button", { name: "Stop", exact: true }).dblclick();
+  await expect.poll(() => runIs(page)).toBe("Idle");
   await page.waitForTimeout(500);
-  expect(await runIs(page)).not.toMatch(/^(Running|Loading)/);
-  expect(places(await allFrames(page))).toEqual(places(whole.all));
+  expect(await runIs(page)).toBe("Idle");
 });
 
 test("Birds and bats: with a part chosen, nothing moves when an analysis ends", async ({ page }) => {

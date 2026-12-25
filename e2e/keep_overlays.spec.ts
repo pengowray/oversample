@@ -1494,6 +1494,7 @@ test.describe("a Birds and bats set", () => {
     await expect(notes).toHaveText(results);
     await expect(sidebar).not.toContainText(stopped);
     const fold = page.locator('.cd-fold[data-fold="combined-annotate"]');
+    await fold.locator(".cd-fold-head").click();
     await expect(fold).toContainText("The analysis of some parts is not complete, so annotations kept from them now can't be regenerated.");
     // The recording has one that was.
     await choosePart(page, "Whole file");
@@ -1504,7 +1505,8 @@ test.describe("a Birds and bats set", () => {
     // Between the two, nothing is analysed.
     await goTo(0.5);
     await expect(notes).toHaveText("This part is not analysed.");
-    await expect(sidebar).toContainText("Analyse to list the species found in this part.");
+    // BirdBox found sounds there when the tab opened. No model has named them.
+    await expect(page.locator(".cd-found")).toContainText("Not named yet");
     await expect(analysePart).not.toHaveAttribute("aria-disabled", "true");
     await goTo(0.03);
     await expect(notes).toHaveText(stopped);

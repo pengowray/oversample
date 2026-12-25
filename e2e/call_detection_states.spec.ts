@@ -195,8 +195,9 @@ for (const [step, gap] of [
 
 test("the note about a longer step is not shown for a part that has the shorter one", async ({ page }) => {
   await open(page, BOTH, 21, { findBoxes: false });
-  await analyseRange(page, "birdnet-v3@1", 0, 9);
-  await analyseRange(page, "birdnet-v3@1", 11.5, 21);
+  // All windows end to end are there, and not all with 1 s between them.
+  await analyseRange(page, "birdnet-v3@1", 0, 10.4);
+  await analyseRange(page, "birdnet-v3@1", 14.2, 21);
   await pickMethod(page, V3);
   await pickStep(page, "1 s");
   await ended(page);
@@ -207,7 +208,7 @@ test("the note about a longer step is not shown for a part that has the shorter 
     const t = (window as unknown as { __oversample_test: () => { partStart: number; partEnd: number } }).__oversample_test();
     return [t.partStart, t.partEnd];
   });
-  expect(part[1]).toBeLessThan(9);
+  expect(part[1]).toBeLessThan(10.4);
   await expect(panel(page)).not.toContainText(note);
 });
 
@@ -273,34 +274,39 @@ test("a part beside one that was stopped before it had results is not analysed",
 
 for (const method of [BOTH, V3]) {
   test(`${method}: the keyboard focus goes to Stop and back, and a mouse click leaves it alone`, async ({ page }) => {
-    await open(page, method, 24, { waitMs: 500 });
+    await open(page, method, 24, { waitMs: 1000 });
+    // BirdNET+ V3.0 starts by itself.
     if (method === BOTH) await boxesFound(page);
-    await ended(page);
+    else {
+      await runs(page);
+      await button(page, "Stop").click();
+    }
     await expect(button(page, "Stop")).toHaveCount(0);
     const first = page.locator(".cd-action button").first();
     const name = (await first.textContent())!;
-    await first.focus();
-    await page.keyboard.press("Enter");
-    await expect.poll(() => focused(page)).toBe("Stop");
-    await page.keyboard.press("Enter");
-    await expect(button(page, "Stop")).toHaveCount(0);
-    await expect.poll(() => focused(page)).toBe(name);
-
-    // The analysis ends by itself.
-    await page.keyboard.press("Enter");
-    await expect.poll(() => focused(page)).toBe("Stop");
-    await ended(page);
-    await expect.poll(() => focused(page)).toBe("Analyse again");
 
     // The space bar plays the recording after a click.
-    await button(page, "Analyse again").click();
+    await first.click();
     await expect(button(page, "Stop")).toBeVisible();
     await page.waitForTimeout(300);
     expect(await focused(page)).not.toBe("Stop");
     await button(page, "Stop").click();
     await expect(button(page, "Stop")).toHaveCount(0);
     await page.waitForTimeout(300);
-    expect(await focused(page)).not.toBe("Analyse again");
+    expect(await focused(page)).not.toMatch(/^Analyse/);
+
+    await first.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => focused(page)).toBe("Stop");
+    await page.keyboard.press("Enter");
+    await expect(button(page, "Stop")).toHaveCount(0);
+    await expect.poll(() => focused(page)).toMatch(new RegExp(`^(${name}|Analyse again)$`));
+
+    // The analysis ends by itself.
+    await page.keyboard.press("Enter");
+    await expect.poll(() => focused(page)).toBe("Stop");
+    await ended(page);
+    await expect.poll(() => focused(page)).toBe("Analyse again");
   });
 }
 
@@ -328,7 +334,7 @@ test("BirdNET V2.4: nothing moves when an analysis starts or ends", async ({ pag
 test("BirdNET+ V3.0: the list fits the sidebar in a recording of 2 min 30 s", async ({ page }) => {
   await open(page, V3, 150);
   await expect.poll(() => runIs(page), { timeout: 90_000 }).toMatch(/^Done .*BirdNetV3$/);
-  await expect(page.locator(".cd-list")).toContainText("2 min 30 s");
+  await expect(page.locator(".cd-recording .cd-list")).toContainText("2 min 30 s");
   const size = await panel(page).evaluate((e) => [e.scrollWidth, e.clientWidth]);
   expect(size[0]).toBe(size[1]);
 });
