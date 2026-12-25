@@ -12,16 +12,21 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
+use crate::abstract_view;
 use crate::audio::export::{
     build_export_params, export_output_rate, get_selected_regions, not_loaded_text,
     save_export_bytes, show_export_failed, video_file_name, RegionError, RegionProcessor,
 };
 use crate::audio::webcodecs_bindings as wc;
 use crate::canvas::freq_adjustments::compute_freq_adjustments;
-use crate::canvas::spectrogram_renderer::{self, ColormapMode, SpectDisplaySettings, TileSource};
+use crate::canvas::spectrogram_renderer::{
+    self, Colormap, ColormapMode, SpectDisplaySettings, TileSource,
+};
 use crate::canvas::xform_picture;
 use crate::components::pip::video as pip_video;
-use crate::state::{AppState, AudioCodecOption, VideoCodec, VideoFreqRange, VideoViewMode};
+use crate::state::{
+    AppState, AudioCodecOption, MainView, VideoCodec, VideoFreqRange, VideoViewMode,
+};
 use crate::web_util::yield_now;
 
 /// Video bitrate (bits per second) of a flat picture at 30 fps.
@@ -40,14 +45,17 @@ fn video_bitrate(fps: f64, in_3d: bool) -> u32 {
     rate as u32
 }
 
+/// An MP4 export has the Abstract view when the main view is that. In the other
+/// views it has the spectrogram. Tracked.
+pub fn is_abstract(state: AppState) -> bool {
+    state.viewmode.main_view().get() == MainView::Abstract
+}
+
 /// Whether an MP4 export is in 3D: the user's own tick of "3D", else what
 /// the main view shows. Tracked.
 pub fn in_3d(state: AppState) -> bool {
-    state
-        .export
-        .video_3d()
-        .get()
-        .unwrap_or_else(|| crate::view_3d::shown(state))
+    let own = state.export.video_3d().get();
+    !is_abstract(state) && own.unwrap_or_else(|| crate::view_3d::shown(state))
 }
 
 /// The 3D picture of a video and how it is set.
@@ -99,6 +107,33 @@ struct RenderParams {
     /// The source layers to draw, computed for the whole video. `None`
     /// draws none.
     layers: Option<crate::source_layers::export::ExportLayers>,
+    /// The Abstract view's pictures, over a grey spectrogram.
+    strokes: Option<abstract_view::ForVideo>,
+}
+
+impl RenderParams {
+    /// Where the Abstract view draws a frame that starts at `scroll` s.
+    fn abstract_place(&self, scroll: f64, zoom: f64) -> abstract_view::Place {
+        let px_per_s = zoom / self.time_res;
+        abstract_view::Place {
+            start_x: -scroll * px_per_s,
+            left: 0.0,
+            right: f64::from(self.canvas_w),
+            top: 0.0,
+            height: f64::from(self.canvas_h),
+            px_per_s,
+            min_freq: self.min_freq,
+            max_freq: self.max_freq,
+        }
+    }
+
+    /// Makes the Abstract view's pictures for a frame.
+    async fn make_strokes(&mut self, scroll: f64, zoom: f64, analysed: impl Fn(f64)) {
+        let place = self.abstract_place(scroll, zoom);
+        if let Some(strokes) = &mut self.strokes {
+            strokes.step(place, analysed).await;
+        }
+    }
 }
 
 /// What an MP4 export covers, chosen the way the export chooses it: the
@@ -516,6 +551,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         shield_style: state.viewmode.shield_style().get_untracked(),
         annotations,
         layers: None,
+        strokes: None,
     };
 
     // ── Audio settings ───────────────────────────────────────────────────────
@@ -677,6 +713,26 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             }
         }
         None => None,
+    };
+
+    if untrack(|| is_abstract(*state)) {
+        let place = render.abstract_place(start_time, zoom);
+        match abstract_view::ForVideo::new(*state, &file, place, view_mode).await {
+            Ok(strokes) => render.strokes = Some(strokes),
+            Err(why) => add_note(
+                &mut note,
+                format!("The Abstract view is not in the video: {why}."),
+            ),
+        }
+        if state.export.cancel().get_untracked() {
+            return Ok(None);
+        }
+    }
+    let analysed_status = |done: f64| {
+        state.export.status().set(Some(format!(
+            "Analysing the sound\u{2026} {}%",
+            (done * 100.0) as u32
+        )));
     };
 
     let wave_status = |done: f64| {
@@ -927,6 +983,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             let bg_ctx: CanvasRenderingContext2d =
                 bg_canvas.get_context("2d")?.unwrap().dyn_into()?;
             ensure_tiles(state, &render, scroll_col, zoom).await;
+            render.make_strokes(scroll, zoom, analysed_status).await;
             if let Some(pane) = &render.pane {
                 pane.draw(scroll, zoom, wave_status).await;
             }
@@ -943,8 +1000,11 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 None => render_frame(&bg_ctx, &render, scroll_col, zoom, visible_time, scroll),
             }
             // Drawn into the background once: free the layers' tiles and
-            // canvases while the frames are encoded.
+            // canvases, and the model, while the frames are encoded.
             render.layers = None;
+            if let Some(text) = render.strokes.take().and_then(|s| s.note()) {
+                add_note(&mut note, text);
+            }
             let keyframe_interval = ((KEYFRAME_SECS * fps) as u32).max(1);
 
             log::info!("Video export: static playhead mode, {total_frames} frames");
@@ -1023,10 +1083,16 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 let playhead_shown = playhead_x >= 0.0 && playhead_x <= vid_w as f64;
 
                 ensure_tiles(state, &render, scroll_col, zoom).await;
+                // Later frames need little more of the readings and the
+                // waveform, and the status has the share of the frames then.
+                let first = frame_idx == 0;
+                let analysed = |done| {
+                    if first {
+                        analysed_status(done);
+                    }
+                };
+                render.make_strokes(scroll, zoom, analysed).await;
                 if let Some(pane) = &render.pane {
-                    // Later frames need little more of the waveform, and the
-                    // status has the share of the frames then.
-                    let first = frame_idx == 0;
                     pane.draw(scroll, zoom, |done| {
                         if first {
                             wave_status(done);
@@ -1106,7 +1172,9 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     let filename = video_file_name(&file, &views, &audio_params);
 
     save_export_bytes(state, mp4_bytes, filename, true);
-    if let Some(text) = boxes.as_ref().and_then(|b| b.note()) {
+    let of_strokes = render.strokes.as_ref().and_then(|s| s.note());
+    let of_boxes = boxes.as_ref().and_then(|b| b.note());
+    for text in [of_strokes, of_boxes].into_iter().flatten() {
         add_note(&mut note, text);
     }
     Ok(note)
@@ -1189,7 +1257,10 @@ fn render_frame(
     draw_spectrogram(
         ctx,
         r,
-        r.colormap,
+        match r.strokes {
+            Some(_) => ColormapMode::Uniform(Colormap::Greyscale),
+            None => r.colormap,
+        },
         r.layers.is_some(),
         scroll_col,
         zoom,
@@ -1197,6 +1268,9 @@ fn render_frame(
         scroll_offset,
     );
     // Over the spectrogram, under the axes and annotations.
+    if let Some(strokes) = &r.strokes {
+        strokes.draw(ctx);
+    }
     if let Some(layers) = &r.layers {
         layers.draw(ctx, scroll_offset, visible_time);
     }
@@ -1229,7 +1303,6 @@ fn render_frame_3d(
     scroll_offset: f64,
     playhead_x: f64,
 ) {
-    use crate::canvas::spectrogram_renderer::Colormap;
     let (w, h) = (r.canvas_w as f64, r.canvas_h as f64);
     // Grey and not dimmed: the brightness is the height. The surface takes
     // its colours from `r.colormap` and is dimmed under the source layers.

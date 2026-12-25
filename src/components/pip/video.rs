@@ -11,6 +11,7 @@ use super::pulse::{self, Found, Look, Search, Shot};
 use super::spectrum;
 use super::{name, COMPACT_UNDER};
 use crate::classifier::moments::InUse;
+use crate::components::line_model::VideoModel;
 use crate::format_time::format_time_display;
 use crate::live_embedding::{self, Grade, VideoReadings};
 use crate::pip::focus::{Bands, Focus};
@@ -164,7 +165,7 @@ impl VideoBoxes {
                 PipBox::Map => live_embedding::ready_for_video(state, &file, range, speed)
                     .await
                     .map(|keep| _model = Some(keep)),
-                PipBox::Drawing => ForVideo::ready(state).await,
+                PipBox::Drawing => VideoModel::ready(state).await,
                 PipBox::Pulse | PipBox::Spectrum | PipBox::Formants => Ok(()),
             };
             if let Err(why) = ready {

@@ -1,12 +1,13 @@
 //! BirdNET+ V3.0 for the views drawn from its earlier layers (the Line drawing
 //! box and the Abstract view): runs it while such a view is open, and says so in
-//! the view when it can't run.
+//! the view when it can't run. [`VideoModel`] runs it for an MP4 export.
 
 use crate::classifier::moments::{self, Status, Stopped};
 use crate::classifier::{self, DownloadStatus, ModelChoice};
 use crate::line_feed::{is_partial, TICK_MS};
 use crate::pip::focus::Focus;
-use crate::state::{AppState, ClassifierStateStoreFields};
+use crate::state::store_fields::*;
+use crate::state::AppState;
 use crate::web_util::every;
 use leptos::prelude::*;
 use oversample_ipc::classifier::catalog::BIRDNET_V3;
@@ -83,6 +84,73 @@ pub fn run(
         }
     });
     status
+}
+
+/// The model for an MP4 export, which waits for the readings of each frame.
+pub struct VideoModel {
+    /// It has been started again after an error.
+    restarted: bool,
+    /// Why it stopped, and when in the video, ms.
+    stopped: Option<(String, f64)>,
+    _in_use: moments::InUse,
+}
+
+impl VideoModel {
+    pub fn new() -> Self {
+        Self {
+            restarted: false,
+            stopped: None,
+            _in_use: moments::InUse::new(),
+        }
+    }
+
+    /// Waits until the model takes requests. An error says why it does not.
+    /// Never downloads anything. There must be an [`moments::InUse`] meanwhile.
+    pub async fn ready(state: AppState) -> Result<(), String> {
+        let name = "BirdNET+ V3.0";
+        state
+            .export
+            .status()
+            .set(Some(format!("Loading {name}\u{2026}")));
+        match moments::start(state).await {
+            Status::Ready => Ok(()),
+            Status::NeedsDownload => Err(format!("{name} is not downloaded")),
+            Status::Failed(e) => Err(format!("{name} stopped ({e})")),
+            Status::Loading => Err(format!("{name} is not running")),
+        }
+    }
+
+    /// Reads windows of `focus`'s sound until `wanted` gives none, `now` ms into
+    /// the video. Reads nothing once the model has stopped.
+    pub async fn read(
+        &mut self,
+        state: AppState,
+        focus: &Focus,
+        now: f64,
+        wanted: impl Fn() -> Option<u32>,
+    ) {
+        while let Some(window) = wanted().filter(|_| self.stopped.is_none()) {
+            match moments::read(state, focus, window).await {
+                Ok(true) => {}
+                Ok(false) => break,
+                Err(_) if !self.restarted => {
+                    self.restarted = true;
+                    moments::start(state).await;
+                }
+                Err(Stopped::Failed(e)) => self.stopped = Some((format!(" ({e})"), now)),
+                Err(Stopped::Superseded) => self.stopped = Some((String::new(), now)),
+            }
+            if state.export.cancel().get_untracked() {
+                break;
+            }
+        }
+    }
+
+    /// Why the model stopped, as " (the error)" or nothing, and when in the
+    /// video, ms.
+    pub fn stopped(&self) -> Option<(&str, f64)> {
+        (self.stopped.as_ref()).map(|(why, at_ms)| (why.as_str(), *at_ms))
+    }
 }
 
 /// What to show in place of the drawing while the model can't run: `why` with a

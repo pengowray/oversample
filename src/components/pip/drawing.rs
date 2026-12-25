@@ -9,7 +9,8 @@
 
 use super::drawing_parts::PartsMenu;
 use super::{now_ms, Frame, PipFrame};
-use crate::classifier::moments::{self, Status, Stopped};
+use crate::classifier::moments::{self, Status};
+use crate::components::line_model::VideoModel;
 use crate::format_time::format_time_display;
 use crate::line_feed::{every_nth, is_partial, late, Feed, PIECE_S, TICK_MS};
 use crate::live_embedding::ULTRASONIC_RATE;
@@ -223,11 +224,13 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         }
     });
 
-    let instead = move || crate::components::line_model::missing(
-        state,
-        status,
-        "Needs an AI model. It uses sound up to 15\u{a0}kHz; most bat calls are higher.",
-    );
+    let instead = move || {
+        crate::components::line_model::missing(
+            state,
+            status,
+            "Needs an AI model. It uses sound up to 15\u{a0}kHz; most bat calls are higher.",
+        )
+    };
     let facts = move || match (status.get(), said.get()) {
         (Status::NeedsDownload | Status::Failed(_), _) => String::new(),
         (_, Said::Heard(w, rate)) => sounds_like(&w, rate),
@@ -439,30 +442,10 @@ pub(super) struct ForVideo {
     at_s: f64,
     /// The text under the picture.
     facts: Option<String>,
-    /// The model has been started again after an error.
-    restarted: bool,
-    /// Why the model stopped, and when in the video, ms.
-    failed: Option<(String, f64)>,
-    _in_use: moments::InUse,
+    model: VideoModel,
 }
 
 impl ForVideo {
-    /// Waits until the model takes requests. An error says why it does not.
-    /// Never downloads anything.
-    pub(super) async fn ready(state: AppState) -> Result<(), String> {
-        let name = "BirdNET+ V3.0";
-        state
-            .export
-            .status()
-            .set(Some(format!("Loading {name}\u{2026}")));
-        match moments::start(state).await {
-            Status::Ready => Ok(()),
-            Status::NeedsDownload => Err(format!("{name} is not downloaded")),
-            Status::Failed(e) => Err(format!("{name} stopped ({e})")),
-            Status::Loading => Err(format!("{name} is not running")),
-        }
-    }
-
     /// `el` is in the page and out of sight.
     pub(super) fn new(state: AppState, el: HtmlElement) -> Self {
         Self {
@@ -472,31 +455,17 @@ impl ForVideo {
             sent: Feed::default(),
             at_s: 0.0,
             facts: None,
-            restarted: false,
-            failed: None,
-            _in_use: moments::InUse::new(),
+            model: VideoModel::new(),
         }
     }
 
     /// Gives the script all that the picture at `focus` uses, `now` ms into the
     /// video. With the model stopped, only the readings there are.
     pub(super) async fn step(&mut self, state: AppState, focus: &Focus, now: f64) {
-        while let Some(window) =
-            moments::wanted_for_picture(focus).filter(|_| self.failed.is_none())
-        {
-            match moments::read(state, focus, window).await {
-                Ok(true) => {}
-                Ok(false) => break,
-                Err(_) if !self.restarted => {
-                    self.restarted = true;
-                    moments::start(state).await;
-                }
-                Err(Stopped::Failed(e)) => self.failed = Some((format!(" ({e})"), now)),
-                Err(Stopped::Superseded) => self.failed = Some((String::new(), now)),
-            }
-            if state.export.cancel().get_untracked() {
-                return;
-            }
+        let wanted = || moments::wanted_for_picture(focus);
+        self.model.read(state, focus, now, wanted).await;
+        if state.export.cancel().get_untracked() {
+            return;
         }
         let at_s = focus.at_s;
         while (self.sent.send_sound(state, focus, at_s, &self.el)).await {}
@@ -508,7 +477,7 @@ impl ForVideo {
 
     /// What to tell the user about the video once it is made.
     pub(super) fn note(&self) -> Option<String> {
-        let (why, at_ms) = self.failed.as_ref()?;
+        let (why, at_ms) = self.model.stopped()?;
         let part = match at_ms / 1000.0 {
             0.0..1.0 => "in the whole video".to_string(),
             at_s => format!("after {} in the video", format_time_display(at_s, 0)),

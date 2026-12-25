@@ -271,10 +271,11 @@ pub fn target(state: AppState) -> Option<Target> {
     file_target(state)
 }
 
-/// [`target`] without the spectrogram view: an MP4 export always draws the
-/// spectrogram, whichever view is on screen. Tracks the signals it reads.
+/// [`target`] for an MP4 export, which has the spectrogram in every view but
+/// Abstract. Tracks the signals it reads.
 pub fn file_target(state: AppState) -> Option<Target> {
-    if state.timeline.active().with(|t| t.is_some())
+    if crate::audio::video_export::is_abstract(state)
+        || state.timeline.active().with(|t| t.is_some())
         || PictureXform::of_tiles(state).on
         || state.sound_in()
         || crate::off::sound_is_partial(state)
