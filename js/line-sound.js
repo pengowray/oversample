@@ -478,6 +478,6 @@
     return smooth(clamp((again - 0.7) / 0.5)) * smooth(clamp((9.5 - hz) / 1.2)) * clamp((size - 0.03) / 0.09) * clamp(here / (1.5 * size), -1, 1);
   }
 
-  window.oversampleLineSound = { TAU, clamp, lerp, smooth, frac, sin, BINS, STEP, FRAMES, FINE, Sound, now, wave,
+  window.oversampleLineSound = { LOW, HIGH, TAU, clamp, lerp, smooth, frac, sin, BINS, STEP, FRAMES, FINE, Sound, now, wave,
     orbit, detail, slowBeat };
 })();

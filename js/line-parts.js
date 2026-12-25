@@ -3,7 +3,7 @@
 (function () {
   const PARTICLE = window.oversampleLineParticles;
   const { MARKS, SHAPES } = window.oversampleLineMarks;
-  const { BINS, FINE, FRAMES, STEP, TAU, clamp, frac, lerp, now } = window.oversampleLineSound;
+  const { LOW, HIGH, BINS, FINE, FRAMES, STEP, TAU, clamp, frac, lerp, now, smooth } = window.oversampleLineSound;
   const { heard } = window.oversampleLineRegions;
   const { NOISE, PULSES, STACK, START, TEX_BANDS, keep, shows, strokesIn, texturesAt,
     texturesDrawn } = window.oversampleLineMoment;
@@ -217,6 +217,28 @@
   // A grain of dust: a dot at x, y, `long` along x. Below half a level there is none.
   const grain = (paths, much, [x, y], [x1, y1]) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k >= 0) { const p = pathOf(paths, k); p.moveTo(x, y); p.lineTo(x1, y1); } };
   const drawDust = (g, paths, rgb, alpha, width, path) => { g.setLineDash([]); g.lineWidth = width; strokeFaded(g, paths, rgb, alpha, path); };
+  // ---- frequency bands --------------------------------------------------
+  // The colours of the app's frequency flags (`RESISTOR_BANDS` in colors.rs), one for
+  // each digit of the kHz, here light enough for a thin line on the ground.
+  const BAND_RGB = [[118, 118, 118], [186, 112, 56], [255, 62, 56], [255, 160, 20], [255, 238, 40], [48, 196, 76], [72, 124, 255], [190, 88, 255], [168, 168, 168], [255, 255, 255]];
+  // The digit of a place `p` along the frequencies. Below 1 kHz there is no flag: -1.
+  const bandOf = (p) => { const khz = Math.floor((LOW * (HIGH / LOW) ** p) / 1000); return khz < 1 ? -1 : khz % 10; };
+  // The parts of a line through [x, y, how strong, digit] that have a flag's colour:
+  // [digit, paths] for each digit in use.
+  function banded(points) {
+    const of = (d) => points.map((q, i) => (q && q[2] > 0.08 && (q[3] === d || (i && points[i - 1] && points[i - 1][3] === d && points[i - 1][2] > 0.08)) ? q : null));
+    return [...new Set(points.filter((q) => q && q[3] >= 0 && q[2] > 0.08).map((q) => q[3]))].map((d) => [d, faded(of(d))]);
+  }
+  // A line that is broken up where the sound is noise: `cells` places along it, each
+  // with one dash, shorter the noisier it is there and longer where it is louder than
+  // around it, nearer its louder side. For a place u: null for a gap, or the middle of
+  // its dash and how noisy it is.
+  const dashed = (D, cells) => (u) => {
+    const x = u * cells, i = Math.floor(x), at = (f) => (i + f) / cells, much = D.rough(at(0.5));
+    if (much < 0.1) return [u, 0];
+    const mid = 0.5 + 0.18 * clamp(6 * (D.env(at(0.8)) - D.env(at(0.2))), -1, 1), long = lerp(0.9, 0.22, smooth(clamp(much / 0.7))) * (1 + 0.5 * clamp(5 * D.grain(at(0.5)), -1, 1));
+    return Math.abs(x - i - mid) < long / 2 ? [at(mid), much] : null;
+  };
   // The values around a circle without their changes that are shorter than `wide` values.
   function softened(v, wide) {
     const n = v.length, h = wide >> 1; let a = v;
@@ -249,5 +271,5 @@
 
   window.oversampleLineParts = { css, dash, twice, GROUND, onGround, STROKES, strokeKind, drawStrokes, particlesAt,
     gone, drawParticles, ofATime, dropPaths, drawDrops, markPaths, drawMarks, aroundRing,
-    dropsAround, faded, strokeFaded, grain, drawDust, softened, TALL, SLOT_T, texturesAround, overtones };
+    dropsAround, faded, strokeFaded, BAND_RGB, bandOf, banded, dashed, grain, drawDust, softened, TALL, SLOT_T, texturesAround, overtones };
 })();
