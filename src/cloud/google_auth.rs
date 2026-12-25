@@ -347,14 +347,18 @@ pub async fn native_sign_in() -> Result<Status, SignInEnd> {
 /// Android: tell Play services which Google account signed in (the email
 /// Drive reports), so that token renewal and sign-out ask that account on a
 /// phone with several. Google's own reply does not name the account when
-/// only `drive.file` is asked for. Does nothing elsewhere.
-pub fn remember_account(email: &str) {
+/// only `drive.file` is asked for. The uploads of recordings start with
+/// `account_id`, its Drive `permissionId`. Does nothing elsewhere.
+pub fn remember_account(email: &str, account_id: &str) {
     if provider() != Provider::Android {
         return;
     }
     let args = js_sys::Object::new();
     let _ = js_sys::Reflect::set(&args, &"email".into(), &JsValue::from_str(email));
+    let _ = js_sys::Reflect::set(&args, &"accountId".into(), &JsValue::from_str(account_id));
+    let turn = super::native_uploads::turn();
     wasm_bindgen_futures::spawn_local(async move {
+        let _turn = turn.await;
         let _ = crate::tauri_bridge::tauri_invoke_js("plugin:google-auth|setAccount", &args.into())
             .await;
     });

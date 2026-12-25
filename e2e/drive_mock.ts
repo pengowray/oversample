@@ -393,7 +393,8 @@ export async function desktopApp(page: Page, stub: Partial<Stub>) {
 
 /**
  * Adds the Google commands to the app of `stubApp` (native_app.ts), signed in or
- * not, and the size of the saved recording. Call it after `stubApp`.
+ * not, and the size of the saved recording. Call it after `stubApp`. The app's
+ * uploader (`NativeUploads`), if there is one, is told what `google-auth` tells it.
  */
 export async function addGoogleCommands(page: Page, signedIn: boolean) {
   await page.addInitScript((signedIn) => {
@@ -406,7 +407,9 @@ export async function addGoogleCommands(page: Page, signedIn: boolean) {
     };
     const status = () => ({ available: true, signedIn: w.__signedIn, persistent: true });
     const other = w.__TAURI_INTERNALS__.invoke;
-    w.__TAURI_INTERNALS__.invoke = (cmd: string, args: any) => {
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: any) => {
+      const told = /^plugin:google-auth\|(signIn|setAccount|signOut)$/.exec(cmd);
+      if (told && !w.__signInFails) await w.__driveUploads?.(told[1], args);
       switch (cmd) {
         case "google_status":
         case "plugin:google-auth|status":
