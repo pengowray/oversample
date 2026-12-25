@@ -11,8 +11,16 @@
 //   line-moment.js     what is known about a moment: its line, movement, strokes
 //                      and textures
 //   line-parts.js      strokes, particles, drops, marks and textures, drawn
-//   line-styles.js     the five styles
+//   line-strokes.js    strokes and textures over time and frequency: the Strokes
+//                      style, and the picture of the Abstract view
+//   line-styles.js     the other four styles
 //   line-drawing.js    the box
+//
+// The Abstract view (src/abstract_view) is a main view, not a box. It sends sound
+// and readings the same way, with an object of its own as `el`, and calls:
+//   oversampleLineDrawing.abstract(el, g, t0, t1, place, off)
+//                                                   draw t0 to t1, 2.5 s at most, with `g`
+//                                                   (`abstract` in js/line-strokes.js)
 //
 // The box calls, each with its element:
 //   oversampleLineDrawing.start(el, key, rate, first, late)
@@ -50,7 +58,8 @@
 (function () {
   const { Sound, clamp } = window.oversampleLineSound;
   const { VALUES } = window.oversampleLineRegions;
-  const { both, rings, scope, strokes, traces } = window.oversampleLineStyles;
+  const { both, rings, scope, traces } = window.oversampleLineStyles;
+  const { strokes, abstract: drawAbstract, MARGIN_S } = window.oversampleLineStrokes;
 
   // ---- the box ----------------------------------------------------------
   const DRAW = { 'rings-traces': both, rings, traces, strokes, scope };
@@ -69,14 +78,8 @@
   function start(el, key, rate, first = 0, late = 6) {
     let v = views.get(el);
     if (v && v.key === key) return;
-    if (!v) {
-      const canvas = document.createElement('canvas');
-      el.append(canvas);
-      v = { canvas, seen: new ResizeObserver(() => { v.dirty = true; }) };
-      v.seen.observe(el);
-      views.set(el, v);
-    }
-    v.canvas.width = 0;
+    if (!v) views.set(el, (v = {}));
+    if (v.canvas) v.canvas.width = 0;
     Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), layers: new Map(), kept: new Map(), late, t: -1, style: '', off: NONE, offText: '', drawnAt: 0, dirty: true });
   }
 
@@ -111,9 +114,19 @@
     v.dirty = true;
   }
 
+  // The box's own canvas, from its first picture on.
+  function addCanvas(el, v) {
+    if (v.canvas) return;
+    v.canvas = document.createElement('canvas');
+    el.append(v.canvas);
+    v.seen = new ResizeObserver(() => { v.dirty = true; });
+    v.seen.observe(el);
+  }
+
   function frame(el, t, style, off = '') {
     const v = views.get(el);
     if (!v) return;
+    addCanvas(el, v);
     choose(v, style, off);
     const dpr = Math.min(2, devicePixelRatio || 1), clock = performance.now();
     if (dpr !== v.dpr) { v.dpr = dpr; v.dirty = true; }
@@ -131,6 +144,7 @@
   function picture(el, t, style, scale, off = '') {
     const v = views.get(el);
     if (!v || !el.clientWidth || !el.clientHeight) return null;
+    addCanvas(el, v);
     choose(v, style, off);
     for (let i = 0; i < 20 && !v.sound.measure(t); i++);
     // Drawn by the CPU: every picture is read back for the video, and a browser
@@ -154,10 +168,19 @@
     for (const k of v.kept.keys()) { if (v.kept.size <= 100) break; v.kept.delete(k); }
   }
 
-  function dispose(el) {
+  function abstract(el, g, t0, t1, place, off = '') {
     const v = views.get(el);
-    if (v) { v.seen.disconnect(); v.canvas.remove(); views.delete(el); }
+    if (!v) return;
+    choose(v, 'abstract', off);
+    for (let i = 0; i < 20 && !v.sound.measure(t1 + MARGIN_S, false); i++);
+    drawAbstract(g, v, t0, t1, place);
   }
 
-  window.oversampleLineDrawing = { start, sound, readings, layers, frame, picture, dispose };
+  function dispose(el) {
+    const v = views.get(el);
+    if (v?.canvas) { v.seen.disconnect(); v.canvas.remove(); }
+    views.delete(el);
+  }
+
+  window.oversampleLineDrawing = { start, sound, readings, layers, frame, picture, abstract, dispose };
 })();
