@@ -173,6 +173,39 @@ class DriveUploaderTest : UploadTestCase() {
     }
 
     @Test
+    fun `a session that takes no parts is given up after five tries, and the next recording has its turn`() {
+        queue.add(phone.recording("a", 9 * MIB))
+        queue.add(phone.recording("b"))
+        // Drive still says how much it has.
+        drive.before = { step -> if (step == "part") MockDrive.refusal(503) else null }
+        repeat(5) {
+            assertTrue(phone.work())
+            phone.restart()
+        }
+        val steps = drive.stepsOnce()
+        assertEquals(1, steps.count { it == "start" })
+        assertEquals(4, steps.count { it == "status" })
+
+        drive.before = { null }
+        assertFalse(phone.work())
+        assertEquals(2, drive.stepsOnce().count { it == "start" })
+        assertUploaded("a")
+        assertUploaded("b")
+    }
+
+    @Test
+    fun `a session that gets further is kept, however often Drive says later`() {
+        queue.add(phone.recording("a", 56 * MIB))
+        var parts = 0
+        // The second part of each run.
+        drive.before = { step -> if (step == "part" && ++parts % 2 == 0) MockDrive.refusal(503) else null }
+        repeat(6) { assertTrue(phone.work()) }
+        assertFalse(phone.work())
+        assertEquals(1, drive.stepsOnce().count { it == "start" })
+        assertUploaded("a")
+    }
+
+    @Test
     fun `too many requests are tried again later`() {
         queue.add(phone.recording("a"))
         for (step in listOf("about", "folder", "start", "part")) {
@@ -575,6 +608,37 @@ class DriveUploaderTest : UploadTestCase() {
         assertTrue(phone.state().isNull("current"))
         assertTrue(phone.work())
         assertEquals(emptyList<String>(), drive.stepsOnce())
+    }
+
+    @Test
+    fun `mobile data is off at once, also when the file can't be written`() {
+        queue.configure(true, null, null)
+        phone.onMobileData = true
+        queue.add(phone.recording("a", 9 * MIB))
+        drive.before = { step ->
+            if (step == "part") {
+                phone.beforeWrite = { throw java.io.IOException("disk full") }
+                assertTrue(runCatching { queue.configure(false, null, null) }.isFailure)
+            }
+            null
+        }
+        phone.work()
+        assertEquals(1, drive.stepsOnce().count { it == "part" })
+        assertEquals(false, phone.enqueued)
+
+        // There is space again.
+        drive.before = { null }
+        phone.beforeWrite = {}
+        assertTrue(phone.work())
+        assertEquals(emptyList<String>(), drive.stepsOnce())
+        // The page sends its choice at each start.
+        queue.configure(false, null, null)
+        phone.restart()
+        queue.retry()
+        assertEquals(false, phone.enqueued)
+        phone.onMobileData = false
+        assertFalse(phone.work())
+        assertUploaded("a")
     }
 
     // ── Cancel, sign-out and the end of the worker ──────────────────────

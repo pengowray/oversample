@@ -25,6 +25,7 @@ class TwoThreadsTest : UploadTestCase() {
         val failures: MutableList<Throwable> = Collections.synchronizedList(mutableListOf())
 
         override fun enqueue(mobileData: Boolean) = replace(UploadQueue.Run())
+        override fun enqueueNext(mobileData: Boolean) = error("not used")
         override fun cancel() = replace(null)
 
         private fun replace(next: UploadQueue.Run?) {

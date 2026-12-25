@@ -43,6 +43,9 @@ interface Schedule {
     /** Has the worker run as soon as there is a network it may use, in place of the one now. */
     fun enqueue(mobileData: Boolean)
 
+    /** Has new work begin some time after the run that calls this. */
+    fun enqueueNext(mobileData: Boolean)
+
     fun cancel()
 }
 
@@ -50,7 +53,8 @@ interface Schedule {
  * The recordings to upload, the settings for it, and which run of the worker is
  * uploading. There is one object in the app's process. The page changes it
  * through the plugin while a run uploads, so everything here is under one lock,
- * and every change is on disk before the call returns.
+ * and every change is on disk before the call returns. A change that can't be
+ * written is not made, except one that forbids mobile data ([configure]).
  *
  * A command that leaves something to upload enqueues the worker, unless a run is
  * at work that will find the entry. For that, a run that finds nothing left ends
@@ -119,6 +123,9 @@ class UploadQueue(
     private val scheduling = Any()
 
     private var loaded: State? = null
+
+    /** The file does not have [loaded], because it could not be written. */
+    private var unsaved = false
     private var run: Run? = null
 
     private val state: State
@@ -136,9 +143,10 @@ class UploadQueue(
     }
 
     private fun save(next: State) {
-        if (next == state) return
+        if (next == state && !unsaved) return
         store.write(json(next).toString())
         loaded = next
+        unsaved = false
     }
 
     private fun saveEntries(change: (Entry) -> Entry) =
@@ -216,6 +224,7 @@ class UploadQueue(
     /** Null: as it was. */
     fun configure(mobileData: Boolean?, folder: Folder?, folderMissing: Boolean?) {
         var cancel: (() -> Unit)? = null
+        var notWritten: Exception? = null
         try {
             command {
                 val before = state
@@ -230,13 +239,23 @@ class UploadQueue(
                 } else if (folderMissing == false && next.hold == Hold.FOLDER_MISSING) {
                     next = next.copy(hold = Hold.NONE)
                 }
-                save(next)
+                try {
+                    save(next)
+                } catch (e: Exception) {
+                    if (mobileData != false) throw e
+                    // Mobile data can cost the user money, so its use ends in any
+                    // case. The next change that can be written has this one too.
+                    loaded = before.copy(mobileData = false)
+                    unsaved = true
+                    notWritten = e
+                }
                 // The worker has to wait for another kind of network now.
-                if (next.mobileData != before.mobileData) cancel = halt(run)
+                if (state.mobileData != before.mobileData) cancel = halt(run)
             }
         } finally {
             cancel?.invoke()
         }
+        notWritten?.let { throw it }
     }
 
     /** The page has shown the results of [ids]. */
@@ -341,6 +360,11 @@ class UploadQueue(
     /** Has [run] end soon: Android stops the worker. */
     fun stop(run: Run) {
         lock.withLock { halt(run) }?.invoke()
+    }
+
+    /** Goes on with new work after the one that is running, and not with a retry of it. */
+    fun goOnLater() = synchronized(scheduling) {
+        schedule.enqueueNext(lock.withLock { state.mobileData })
     }
 
     /** Returns what ends the request of [run], to be called outside the lock. */

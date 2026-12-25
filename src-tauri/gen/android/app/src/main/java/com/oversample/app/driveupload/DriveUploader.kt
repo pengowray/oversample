@@ -184,14 +184,17 @@ class DriveUploader(
             }
             when (val meaning = reply.meaning) {
                 is PartReply.Have -> {
-                    if (meaning.bytes > entry.have) stuck = 0 else if (part != null) stuck += 1
+                    val further = meaning.bytes > entry.have
+                    if (further) stuck = 0 else if (part != null) stuck += 1
                     if (meaning.bytes >= entry.size) {
                         // All of it, but Drive has not said that it is complete.
                         stuck += 1
                         queue.pause(run, pauseMs)
                     }
                     have = meaning.bytes
-                    change(id) { it.copy(have = meaning.bytes, session = session.copy(failed = 0)) }
+                    // Drive can say how much it has in a session that takes no more parts.
+                    val failed = if (further) 0 else session.failed
+                    change(id) { it.copy(have = meaning.bytes, session = session.copy(failed = failed)) }
                 }
                 PartReply.Done -> {
                     val made = uploadedFrom(reply.body) ?: findUploaded(id)
@@ -445,8 +448,8 @@ class DriveUploader(
         private const val STUCK_MAX = 3
 
         /**
-         * After this many tries in a row that Drive answered with "later", the
-         * upload starts from its beginning, in a new session.
+         * After this many tries without progress that Drive answered with "later",
+         * the upload starts from its beginning, in a new session.
          */
         private const val SESSION_TRIES = 5
 

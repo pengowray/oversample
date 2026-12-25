@@ -34,11 +34,15 @@ import java.nio.channels.FileChannel
 import java.util.concurrent.Executor
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 private const val TAG = "DriveUpload"
 private const val WORK_NAME = "drive-uploads"
+
+/** The wait before the first retry. Each later one is this much longer. */
 private const val RETRY_S = 30L
+
+/** After so many retries of the same work, new work goes on. */
+private const val MOST_RETRIES = 30
 
 /**
  * Uploads recordings to Google Drive while the app is not open too. WorkManager
@@ -64,7 +68,16 @@ class DriveUploadWorker(context: Context, params: WorkerParameters) : Worker(con
             log = { Log.i(TAG, it) },
         )
         return try {
-            if (uploader.upload()) Result.retry() else Result.success()
+            if (!uploader.upload()) {
+                Result.success()
+            } else if (isStopped || runAttemptCount < MOST_RETRIES) {
+                Result.retry()
+            } else {
+                // WorkManager's waits grow to 5 hours, also when Drive can be reached
+                // again meanwhile. New work begins with the short ones.
+                DriveUploads.queue(context).goOnLater()
+                Result.success()
+            }
         } finally {
             http.connectionPool.evictAll()
         }
@@ -135,20 +148,37 @@ private class QueueFile(folder: File) : QueueStore {
 
 private class UploadWork(private val context: Context) : Schedule {
 
-    override fun enqueue(mobileData: Boolean) {
-        val request = OneTimeWorkRequest.Builder(DriveUploadWorker::class.java)
+    override fun enqueue(mobileData: Boolean) =
+        enqueue(ExistingWorkPolicy.REPLACE, request(mobileData))
+
+    // Appended: in place of the work now, it could also take the place of what
+    // the page has enqueued meanwhile.
+    override fun enqueueNext(mobileData: Boolean) = enqueue(
+        ExistingWorkPolicy.APPEND_OR_REPLACE,
+        request(mobileData).setInitialDelay(MOST_RETRIES * RETRY_S, TimeUnit.SECONDS),
+    )
+
+    private fun request(mobileData: Boolean) =
+        OneTimeWorkRequest.Builder(DriveUploadWorker::class.java)
             .setConstraints(networkFor(mobileData))
             // A run that Android ends after its 10 minutes counts as failed, and
             // exponential waits would soon be hours.
             .setBackoffCriteria(BackoffPolicy.LINEAR, RETRY_S, TimeUnit.SECONDS)
-            .build()
-        val enqueued = WorkManager.getInstance(context)
-            .enqueueUniqueWork(WORK_NAME, ExistingWorkPolicy.REPLACE, request)
-        try {
-            enqueued.result.get(10, TimeUnit.SECONDS)
-        } catch (e: TimeoutException) {
-            Log.w(TAG, "WorkManager is slow to store the work")
-        }
+
+    /**
+     * Does not wait until WorkManager has stored the work: the page's next
+     * command, which can be a sign-out, would wait too.
+     */
+    private fun enqueue(policy: ExistingWorkPolicy, request: OneTimeWorkRequest.Builder) {
+        val stored = WorkManager.getInstance(context)
+            .enqueueUniqueWork(WORK_NAME, policy, request.build()).result
+        stored.addListener({
+            try {
+                stored.get()
+            } catch (e: Exception) {
+                Log.w(TAG, "work not stored: ${(e.cause ?: e).javaClass.simpleName}")
+            }
+        }, { it.run() })
     }
 
     override fun cancel() {

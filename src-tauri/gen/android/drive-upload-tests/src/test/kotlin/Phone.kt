@@ -84,6 +84,7 @@ class Phone(val drive: MockDrive) {
 
     var schedule: Schedule = object : Schedule {
         override fun enqueue(mobileData: Boolean) { enqueued = mobileData }
+        override fun enqueueNext(mobileData: Boolean) = enqueue(mobileData)
         override fun cancel() { enqueued = null }
     }
 
@@ -103,6 +104,7 @@ class Phone(val drive: MockDrive) {
         accounts,
         object : Schedule {
             override fun enqueue(mobileData: Boolean) = schedule.enqueue(mobileData)
+            override fun enqueueNext(mobileData: Boolean) = schedule.enqueueNext(mobileData)
             override fun cancel() = schedule.cancel()
         },
         { log += it },
