@@ -151,7 +151,10 @@ pub(super) fn in_recording_section(
         if let Some(region) = r.region.filter(|g| *g != bat_scope.get()) {
             return Some(format!("Results for {}", region.label()));
         }
-        if method == Method::BirdNetV3 {
+        // An analysis of the whole recording adds the boxes, and has Stop in
+        // place of that button.
+        let adds_boxes = runs.get() && state.classifier.run_part().get().is_none();
+        if method == Method::BirdNetV3 && !adds_boxes {
             let file = current_file.get();
             if let Some(note) =
                 bird_boxes::analyse_again_note(state, file, listed.get(), r.whole_file)

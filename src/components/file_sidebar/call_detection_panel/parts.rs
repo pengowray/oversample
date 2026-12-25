@@ -5,6 +5,7 @@
 
 use crate::components::icons::Icon;
 use crate::measure::now_ms;
+use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::{html, prelude::*};
 use wasm_bindgen::JsCast;
@@ -179,9 +180,14 @@ fn progress_bar(done: Option<f64>) -> impl IntoView {
     }
 }
 
-/// In place of the action.
-pub(super) fn no_recording() -> impl IntoView {
-    view! { <div class="detection-status-note">{crate::region::Why::NoRecording.text()}</div> }
+/// In place of the action, with no recording open. Reactive.
+pub(super) fn no_recording(state: AppState) -> impl IntoView {
+    use crate::region::Why;
+    let why = match state.timeline.active().with(Option::is_some) {
+        true => Why::Timeline,
+        false => Why::NoRecording,
+    };
+    view! { <div class="detection-status-note">{why.text()}</div> }
 }
 
 /// In place of the action while its models are downloaded.
@@ -205,9 +211,10 @@ pub(super) fn busy_row(state: AppState, busy: Busy) -> impl IntoView {
 }
 
 /// Keeps the keyboard focus on the button that takes the place of the one it
-/// was on: Stop (`stop`) when a run starts, and the first button of `action`
-/// when it ends. Only for the keyboard: after a mouse click the space bar must
-/// still play the recording. Returns what to call with each click on `action`.
+/// was on: Stop (`stop`) when a run starts, and when it ends the button of
+/// `action` in the place of the one that was pressed. Only for the keyboard:
+/// after a mouse click the space bar must still play the recording. Returns
+/// what to call with each click on `action` or Stop.
 fn keep_focus(
     runs: Memo<bool>,
     action: NodeRef<html::Div>,
@@ -216,6 +223,14 @@ fn keep_focus(
     // A run starts at once. A later one was not started by that key.
     const STARTS_WITHIN_MS: f64 = 1000.0;
     let key_ms = StoredValue::new(f64::NEG_INFINITY);
+    let pressed = StoredValue::new(0);
+    let buttons = |action: &web_sys::HtmlDivElement| {
+        let all = action.query_selector_all("button").ok();
+        let all = all
+            .into_iter()
+            .flat_map(|l| (0..l.length()).map(move |i| l.item(i)));
+        all.flatten().collect::<Vec<web_sys::Node>>()
+    };
     let focused = || document().active_element();
     Effect::new(move |before: Option<bool>| {
         let runs = runs.get();
@@ -225,13 +240,17 @@ fn keep_focus(
         let by_key = match runs {
             true => now_ms() - key_ms.get_value() < STARTS_WITHIN_MS,
             false => focused().is_some_and(|e| {
+                // No button is `:focus-visible` in a tab that is not in front.
                 (stop.get_untracked()).is_some_and(|stop| e.is_same_node(Some(&stop)))
-                    && e.matches(":focus-visible").unwrap_or(false)
+                    && (e.matches(":focus-visible").unwrap_or(false)
+                        || key_ms.get_value().is_finite())
             }),
         };
         if by_key {
             request_animation_frame(move || {
-                let (Some(action), Some(stop)) = (action.get_untracked(), stop.get_untracked())
+                // The tab can be closed before this frame.
+                let (Some(Some(action)), Some(Some(stop))) =
+                    (action.try_get_untracked(), stop.try_get_untracked())
                 else {
                     return;
                 };
@@ -241,12 +260,19 @@ fn keep_focus(
                         || action.contains(Some(&e))
                 });
                 let to = match runs {
-                    true => Some(stop.unchecked_into()),
-                    false => action.query_selector("button").ok().flatten(),
+                    true => Some(stop.unchecked_into::<web_sys::Node>()),
+                    false => {
+                        let all = buttons(&action);
+                        let place = pressed.try_get_value().unwrap_or(0);
+                        all.get(place).or(all.first()).cloned()
+                    }
                 };
                 let to = to.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
                 if let Some(to) = to.filter(|_| is_free) {
-                    let _ = to.focus();
+                    // The user can have scrolled down to the results.
+                    let options = web_sys::FocusOptions::new();
+                    options.set_prevent_scroll(true);
+                    let _ = to.focus_with_options(&options);
                 }
             });
         }
@@ -256,7 +282,22 @@ fn keep_focus(
         key_ms.set_value(match ev.detail() {
             0 => now_ms(),
             _ => f64::NEG_INFINITY,
-        })
+        });
+        let on = ev.target().and_then(|t| t.dyn_into::<web_sys::Node>().ok());
+        if let Some((action, on)) = action.get_untracked().zip(on) {
+            let place = buttons(&action).iter().position(|b| b.contains(Some(&on)));
+            if let Some(place) = place {
+                pressed.set_value(place);
+            }
+        }
+    }
+}
+
+/// A key that is held down presses a button once. Stop gets the focus from
+/// Analyse, so the next press would stop what the first one started.
+fn no_key_repeat(ev: web_sys::KeyboardEvent) {
+    if ev.repeat() && ev.key() == "Enter" {
+        ev.prevent_default();
     }
 }
 
@@ -282,15 +323,19 @@ pub(super) fn action_block(
     };
     let (action_ref, stop_ref) = (NodeRef::new(), NodeRef::new());
     let clicked = keep_focus(runs, action_ref, stop_ref);
+    // The second click of a double click on Stop is on the action.
     let before_click = move |ev: web_sys::MouseEvent| {
-        clicked(&ev);
-        // The same for a double click on Stop.
         if !first_click(&ev) {
             ev.stop_propagation();
         }
     };
     view! {
-        <div class="cd-run" class:running=move || runs.get()>
+        <div
+            class="cd-run"
+            class:running=move || runs.get()
+            on:click:capture=move |ev: web_sys::MouseEvent| clicked(&ev)
+            on:keydown=no_key_repeat
+        >
             <div class="cd-idle">
                 <div class="cd-action-row">
                     <div class="cd-action" node_ref=action_ref on:click:capture=before_click>{action}</div>

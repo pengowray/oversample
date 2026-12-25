@@ -302,13 +302,83 @@ for (const method of [BOTH, V3]) {
     await expect(button(page, "Stop")).toHaveCount(0);
     await expect.poll(() => focused(page)).toMatch(new RegExp(`^(${name}|Analyse again)$`));
 
-    // The analysis ends by itself.
-    await page.keyboard.press("Enter");
+    // Held down longer than the time until a key repeats: Enter does not press
+    // Stop too. The analysis ends by itself, while the user reads further down.
+    await page.setViewportSize({ width: 1280, height: 420 });
+    for (let i = 0; i < 8; i++) {
+      await page.keyboard.down("Enter");
+      await page.waitForTimeout(i === 0 ? 400 : 40);
+    }
+    await page.keyboard.up("Enter");
+    await runs(page);
     await expect.poll(() => focused(page)).toBe("Stop");
+    const scrolled = () => panel(page).evaluate((e) => e.scrollTop);
+    await panel(page).evaluate((e) => (e.scrollTop = 80));
+    expect(await scrolled()).toBe(80);
     await ended(page);
     await expect.poll(() => focused(page)).toBe("Analyse again");
+    expect(await scrolled()).toBe(80);
   });
 }
+
+test("the keyboard focus comes back to the button for the part", async ({ page }) => {
+  await open(page, BOTH, 60, { waitMs: 500 });
+  await boxesFound(page);
+  await choosePart(page, "In view");
+  const part = button(page, "Analyse this part");
+  for (const stop of [true, false]) {
+    await part.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => focused(page)).toBe("Stop");
+    if (stop) await page.keyboard.press("Enter");
+    await ended(page);
+    await expect(button(page, "Stop")).toHaveCount(0);
+    await expect.poll(() => focused(page)).toBe("Analyse this part");
+  }
+  // It is analysed now.
+  await page.keyboard.press("Enter");
+  await page.waitForTimeout(500);
+  expect(await runIs(page)).toBe("Idle");
+});
+
+test("the tab can be closed right after a key has started an analysis", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => m.text().includes("panicked") && errors.push(m.text()));
+  await open(page, BOTH, 24, { waitMs: 500 });
+  await boxesFound(page);
+  await page.locator(".cd-method-btn").click();
+  await page.evaluate(async () => {
+    const later = () => new Promise((r) => setTimeout(r, 0));
+    // The next frame comes after the method is changed.
+    const frames: FrameRequestCallback[] = [];
+    const frame = window.requestAnimationFrame;
+    window.requestAnimationFrame = (f) => frames.push(f);
+    document.querySelector<HTMLElement>(".cd-action button")!.click();
+    for (let i = 0; i < 20; i++) await later();
+    const other = [...document.querySelectorAll<HTMLElement>(".cd-method-opt .preset-main")];
+    other.find((e) => e.textContent!.includes("BirdNET V2.4"))!.click();
+    for (let i = 0; i < 20; i++) await later();
+    window.requestAnimationFrame = frame;
+    for (const f of frames) f(performance.now());
+  });
+  await expect(page.locator(".cd-method-name")).toHaveText("BirdNET V2.4");
+  await page.waitForTimeout(500);
+  expect(errors).toEqual([]);
+});
+
+test("the note about bird boxes goes while they are being found", async ({ page }) => {
+  await open(page, V3, 640, { waitMs: 150 });
+  await expect(button(page, "Analyse")).toBeVisible();
+  await choosePart(page, "In view");
+  await analyse(page, "Analyse this part");
+  const list = page.locator(".cd-recording");
+  await expect(list).toContainText("Analyse whole file to add bird sound boxes.");
+  await button(page, "Analyse whole file").click();
+  await runs(page);
+  await expect(list).not.toContainText("to add bird sound boxes");
+  await button(page, "Stop").click();
+});
 
 test("BirdNET V2.4: nothing moves when an analysis starts or ends", async ({ page }) => {
   const options = { waitMs: 300, findBoxes: false, embedding: 1024 };
@@ -356,4 +426,22 @@ test("without a recording the tab says so, and does not ask for an Analyse", asy
   }
   await openIn(page, recording(24), null);
   await expect(panel(page)).toContainText("Results hidden");
+});
+
+test("with a timeline open the tab says that it needs one of its recordings", async ({ page }) => {
+  await open(page, BOTH, 24);
+  await openIn(page, recording(20), null);
+  await page.getByRole("button", { name: /^Project/ }).first().click();
+  await page.getByRole("button", { name: "Create project" }).click();
+  const row = (name: string) => page.locator(".project-file-item", { hasText: name });
+  await expect(row("20s.wav")).toBeVisible({ timeout: 30_000 });
+  await row("24s.wav").click();
+  await row("20s.wav").click({ modifiers: ["Control"] });
+  await page.getByRole("button", { name: "Create Timeline" }).click();
+  for (const method of [BOTH, V3, "BirdNET V2.4"]) {
+    await pickMethod(page, method);
+    const text = "Not available for a timeline. Open one of its recordings.";
+    await expect(page.locator(".cd-action")).toHaveText(text);
+    await expect(panel(page)).not.toContainText("In this recording");
+  }
 });

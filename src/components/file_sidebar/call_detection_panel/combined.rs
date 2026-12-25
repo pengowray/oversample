@@ -954,7 +954,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
     });
     let primary = move || {
         let Some(file) = current_file.get() else {
-            return no_recording().into_any();
+            return no_recording(state).into_any();
         };
         let missing: u64 = state.classifier.downloads().with(|m| {
             files
@@ -1302,7 +1302,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
             {error}
             {covered}
             {settings}
-            <div class="cd-section cd-recording">
+            <div class="cd-section cd-recording" style:display=move || current_file.get().is_none().then_some("none")>
                 {move || section_head(part.get().heading(), head_fact, || "Named species, and matches whose confidence is too low for a name (low)".to_string())}
                 {list}
                 {move || (!all_rows.get().is_empty()).then(analyse_adds)}

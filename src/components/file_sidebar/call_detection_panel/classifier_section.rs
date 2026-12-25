@@ -538,7 +538,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // Download or Analyse.
     let primary = move || {
         let Some(file_id) = current_file.get() else {
-            return no_recording().into_any();
+            return no_recording(state).into_any();
         };
         // What a download fetches: the files the run needs that are not on
         // this device (with bird boxes on, BirdBox's model too).
