@@ -760,27 +760,55 @@ pub fn run(state: AppState, file_id: u64, choice: ModelChoice, step_secs: f64) {
     let channels = measured_untracked(state, file_id);
     let wanted = finds_boxes(state, file_id, choice);
     let boxes = BirdBoxes::for_channels(state, channels, None, wanted);
-    start_run(state, file_id, choice.method(), move |generation| {
+    start_run(state, channels, choice.method(), None, move |generation| {
         run_task(state, generation, channels, choice, step_secs, boxes)
     });
 }
 
-/// Cancel any other run and do `task`, which gets this run's number, showing
-/// how it goes in `run()`.
+/// Show that a run with `method` starts on `part` (seconds) of `channels`,
+/// `None` for the whole recording.
+pub fn show_start(
+    state: AppState,
+    channels: MeasuredChannels,
+    method: Method,
+    part: Option<(f64, f64)>,
+) {
+    let file_id = channels.file;
+    let of_part = part.filter(|&p| {
+        let Some(length) = untrack(|| parts::Length::of(state, file_id)) else {
+            return true;
+        };
+        let mut asked = state.classifier.results().with_untracked(|m| {
+            m.get(&(channels, method))
+                .map(|r| r.asked.clone())
+                .unwrap_or_default()
+        });
+        asked.add(Some(length.span(p)), length, method);
+        asked.joined(length.total) != [None]
+    });
+    state.classifier.run_part().set(of_part);
+    state
+        .classifier
+        .run()
+        .set(RunStatus::LoadingModel { file_id, method });
+}
+
+/// Cancel any other run and do `task` on `part` (seconds) of `channels`,
+/// `None` for the whole recording. `task` gets this run's number, and `run()`
+/// shows how it goes.
 fn start_run<F>(
     state: AppState,
-    file_id: u64,
+    channels: MeasuredChannels,
     method: Method,
+    part: Option<(f64, f64)>,
     task: impl FnOnce(u32) -> F + 'static,
 ) where
     F: std::future::Future<Output = Result<(), Stopped>> + 'static,
 {
     cancel(state);
     let generation = next_generation(state);
-    state
-        .classifier
-        .run()
-        .set(RunStatus::LoadingModel { file_id, method });
+    show_start(state, channels, method, part);
+    let file_id = channels.file;
     spawn_local(async move {
         let res = task(generation).await;
         if !is_latest(state, generation) {
@@ -820,13 +848,14 @@ pub fn analyse_range(
     end_s: f64,
     step_secs: f64,
 ) {
-    start_run(state, channels.file, choice.method(), move |generation| {
+    let part = (start_s, end_s);
+    start_run(state, channels, choice.method(), Some(part), move |generation| {
         range_task(
             state,
             generation,
             channels,
             choice,
-            (start_s, end_s),
+            part,
             step_secs,
             BirdBoxes::None,
         )
@@ -888,11 +917,23 @@ async fn range_task(
             of_part: true,
         })
     };
+    let (passes, _) = passes_for(method, step_secs, names);
     let mut spans = vec![span];
+    // The share of the run's windows that are BirdBox's.
+    let mut boxes_share = 0.0;
     if finds {
-        let progress = |fraction| running(fraction, true);
-        progress(0.0);
         let part = Some(span);
+        let filter = WindowFilter {
+            spans: spans.clone(),
+            inside: true,
+        };
+        let clips = clips_left(state, channels, length, part);
+        let windows = (passes.iter())
+            .map(|p| windows_left(state, key, length, &p.offsets, Some(&filter)))
+            .sum::<usize>();
+        boxes_share = clips as f64 / (clips + windows).max(1) as f64;
+        let progress = |fraction| running(boxes_share * fraction, true);
+        progress(0.0);
         box_pass(state, generation, channels, &*source, rate, part, progress).await?;
     }
     if names {
@@ -903,16 +944,17 @@ async fn range_task(
             }
         });
     }
-    let (passes, _) = passes_for(method, step_secs, names);
     let filter = WindowFilter {
         spans,
         inside: true,
     };
-    let n = passes.len() as f64;
-    for (i, pass) in passes.iter().enumerate() {
+    let left: Vec<usize> = (passes.iter())
+        .map(|p| windows_left(state, key, length, &p.offsets, Some(&filter)))
+        .collect();
+    for (pass, (from, to)) in passes.iter().zip(shares(boxes_share, &left)) {
         let part = missing_part(state, key, &*source, rate, &pass.offsets, Some(&filter));
         if let Some(part) = part {
-            let progress = |fraction| running((i as f64 + fraction) / n, false);
+            let progress = |fraction| running(from + (to - from) * fraction, false);
             progress(0.0);
             score_part(state, generation, key, &*source, rate, part, progress).await?;
         }
@@ -1059,32 +1101,37 @@ async fn run_task(
     // Bird boxes are named first: Just-Bird finds them if the file does not
     // have them yet, then the windows round them are scored before the rest.
     let mut spans = Vec::new();
+    // The share of the run's windows that are BirdBox's.
+    let mut boxes_share = 0.0;
     if names {
         if finds {
-            let progress = |fraction| running(fraction, None, false, true);
+            let clips = clips_left(state, channels, length, None);
+            let windows = (passes.iter())
+                .map(|p| windows_left(state, key, length, &p.offsets, None))
+                .sum::<usize>();
+            boxes_share = clips as f64 / (clips + windows).max(1) as f64;
+            let progress = |fraction| running(boxes_share * fraction, None, false, true);
             progress(0.0);
             box_pass(state, generation, channels, &*source, rate, None, progress).await?;
         }
         spans = boxes::box_spans(state, channels);
     }
-    for step in plan_steps(&passes, naming_pass, &spans, model_rate) {
+    let steps = plan_steps(&passes, naming_pass, &spans, model_rate);
+    let left: Vec<usize> = (steps.iter())
+        .map(|s| windows_left(state, key, length, &s.offsets, s.filter.as_ref()))
+        .collect();
+    for (step, (from, to)) in steps.into_iter().zip(shares(boxes_share, &left)) {
         let Step {
             offsets,
             filter,
             refining,
             naming_boxes,
-            share: (i, n),
             done,
         } = step;
         let part = missing_part(state, key, &*source, rate, &offsets, filter.as_ref());
         if let Some(part) = part {
             let progress = |fraction| {
-                running(
-                    (i as f64 + fraction) / n as f64,
-                    refining,
-                    naming_boxes,
-                    false,
-                )
+                running(from + (to - from) * fraction, refining, naming_boxes, false)
             };
             progress(0.0);
             score_part(state, generation, key, &*source, rate, part, progress).await?;
@@ -1294,6 +1341,70 @@ struct Part {
     pass: worker::PassSpec,
 }
 
+/// The window starts (in model samples) that the results under `key` have.
+fn stored_starts(state: AppState, key: RunKey, rate: u32) -> std::collections::HashSet<u64> {
+    state.classifier.results().with_untracked(|m| {
+        m.get(&key)
+            .filter(|r| r.source_rate == rate)
+            .map(|r| {
+                r.windows
+                    .iter()
+                    .filter_map(|w| model_sample(key.1, w.start_s))
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// How many windows [`missing_part`] has the worker score.
+fn windows_left(
+    state: AppState,
+    key: RunKey,
+    length: parts::Length,
+    offsets: &[u32],
+    filter: Option<&WindowFilter>,
+) -> usize {
+    let method = key.1;
+    let stored = stored_starts(state, key, length.rate);
+    let secs = |s: u64| s as f64 / method.model_rate() as f64;
+    oversample_ipc::classifier::pass_starts(method, length.rate, length.total, offsets)
+        .into_iter()
+        .filter(|s| !stored.contains(s))
+        .filter(|&s| filter.is_none_or(|f| f.keeps(secs(s), secs(s) + method.window_secs())))
+        .count()
+}
+
+/// How many of BirdBox's windows in `part` (seconds) of `channels` are not
+/// done.
+fn clips_left(
+    state: AppState,
+    channels: MeasuredChannels,
+    length: parts::Length,
+    part: Option<(f64, f64)>,
+) -> usize {
+    state.classifier.boxes().with_untracked(|m| {
+        let new = boxes::BoxRun::new(length.rate);
+        (m.get(&channels).filter(|b| b.source_rate == length.rate))
+            .unwrap_or(&new)
+            .clips_left(part, length)
+    })
+}
+
+/// Where the progress is at the start and at the end of each stream of a run,
+/// by the windows it scores (`left`). Together they go from `from` to 1.
+fn shares(from: f64, left: &[usize]) -> Vec<(f64, f64)> {
+    let all = left.iter().sum::<usize>().max(1) as f64;
+    let mut done = 0;
+    let at = |done: usize| from + (1.0 - from) * done as f64 / all;
+    (left.iter())
+        .map(|n| {
+            let start = at(done);
+            done += n;
+            (start, at(done))
+        })
+        .collect()
+}
+
 /// The part to stream for the windows at `offsets` that `filter` keeps and
 /// that the results under `key` do not have. `None` when they have them all.
 fn missing_part(
@@ -1304,17 +1415,7 @@ fn missing_part(
     offsets: &[u32],
     filter: Option<&WindowFilter>,
 ) -> Option<Part> {
-    let stored: std::collections::HashSet<u64> = state.classifier.results().with_untracked(|m| {
-        m.get(&key)
-            .filter(|r| r.source_rate == rate)
-            .map(|r| {
-                r.windows
-                    .iter()
-                    .filter_map(|w| model_sample(key.1, w.start_s))
-                    .collect()
-            })
-            .unwrap_or_default()
-    });
+    let stored = stored_starts(state, key, rate);
     part_for(
         key.1,
         rate,
@@ -1420,9 +1521,6 @@ struct Step {
     /// For [`RunStatus::Running`].
     refining: Option<f64>,
     naming_boxes: bool,
-    /// Its place among the steps that share one progress line, and how many
-    /// share it.
-    share: (u32, u32),
     /// `Some` when it completes a pass over the whole recording, with the
     /// spacing the results then have between window starts, in model
     /// samples (`None` leaves the spacing as it was).
@@ -1432,9 +1530,8 @@ struct Step {
 /// The steps of an Analyse with `passes` (`refine_passes`, with the 1.5 s
 /// grid's pass second when `naming_pass` added it). With bird box `spans`,
 /// the windows end to end and the 1.5 s grid's (the first two passes) that
-/// overlap a box are scored first, under one progress line, and then the
-/// rest of each. The windows scored are the same as without spans, each
-/// once.
+/// overlap a box are scored first, and then the rest of each. The windows
+/// scored are the same as without spans, each once.
 fn plan_steps(
     passes: &[oversample_ipc::classifier::Pass],
     naming_pass: bool,
@@ -1461,7 +1558,6 @@ fn plan_steps(
                     filter: filter(true),
                     refining: None,
                     naming_boxes: true,
-                    share: (p as u32, 2),
                     done: None,
                 },
             );
@@ -1473,7 +1569,6 @@ fn plan_steps(
                 filter: filter(false),
                 refining,
                 naming_boxes: false,
-                share: (0, 1),
                 done,
             });
         } else {
@@ -1482,7 +1577,6 @@ fn plan_steps(
                 filter: None,
                 refining,
                 naming_boxes: naming,
-                share: (0, 1),
                 done,
             });
         }
@@ -1814,7 +1908,7 @@ async fn rescore_task(
 
 #[cfg(test)]
 mod tests {
-    use super::{on_pass, part_for, passes_for, plan_steps, Method, Step, WindowFilter};
+    use super::{on_pass, part_for, passes_for, plan_steps, shares, Method, Step, WindowFilter};
     use oversample_ipc::classifier::Pass;
 
     const RATE: f64 = 32_000.0;
@@ -1827,14 +1921,13 @@ mod tests {
         passes_for(Method::BirdNetV3, step as f64 / RATE, true)
     }
 
-    type Brief = (Vec<u32>, Option<bool>, bool, (u32, u32), Option<Option<u32>>);
+    type Brief = (Vec<u32>, Option<bool>, bool, Option<Option<u32>>);
 
     fn brief(s: &Step) -> Brief {
         (
             s.offsets.clone(),
             s.filter.as_ref().map(|f| f.inside),
             s.naming_boxes,
-            s.share,
             s.done,
         )
     }
@@ -1847,8 +1940,8 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                (vec![0], None, false, (0, 1), Some(Some(WINDOW))),
-                (vec![GRID], None, true, (0, 1), Some(None)),
+                (vec![0], None, false, Some(Some(WINDOW))),
+                (vec![GRID], None, true, Some(None)),
             ]
         );
         assert_eq!(steps[0].refining, None);
@@ -1864,10 +1957,10 @@ mod tests {
         assert_eq!(
             got,
             vec![
-                (vec![0], Some(true), true, (0, 2), None),
-                (vec![GRID], Some(true), true, (1, 2), None),
-                (vec![0], Some(false), false, (0, 1), Some(Some(WINDOW))),
-                (vec![GRID], Some(false), false, (0, 1), Some(None)),
+                (vec![0], Some(true), true, None),
+                (vec![GRID], Some(true), true, None),
+                (vec![0], Some(false), false, Some(Some(WINDOW))),
+                (vec![GRID], Some(false), false, Some(None)),
             ]
         );
         // The step stays 3 s, so neither is "refining".
@@ -1879,16 +1972,29 @@ mod tests {
         let steps = plan_steps(&p, naming, &spans, RATE);
         let got: Vec<_> = steps.iter().map(brief).collect();
         assert_eq!(got.len(), 5);
-        assert_eq!(got[0], (vec![0], Some(true), true, (0, 2), None));
-        assert_eq!(got[1], (vec![GRID], Some(true), true, (1, 2), None));
+        assert_eq!(got[0], (vec![0], Some(true), true, None));
+        assert_eq!(got[1], (vec![GRID], Some(true), true, None));
         assert_eq!(
             got[3],
-            (vec![GRID], Some(false), false, (0, 1), Some(Some(GRID)))
+            (vec![GRID], Some(false), false, Some(Some(GRID)))
         );
         assert_eq!(steps[3].refining, Some(1.5));
         assert_eq!(steps[4].filter, None);
         assert_eq!(steps[4].done, Some(Some(16_000)));
         assert_eq!(steps[4].offsets, p[2].offsets);
+    }
+
+    /// BirdBox had 20 of 80 windows. The bar goes from there to the end once.
+    #[test]
+    fn the_progress_of_a_run_goes_from_0_to_1_once() {
+        let got = shares(0.25, &[10, 0, 40, 10]);
+        let want = [(0.25, 0.375), (0.375, 0.375), (0.375, 0.875), (0.875, 1.0)];
+        assert_eq!(got.len(), want.len());
+        for (g, w) in got.iter().zip(want) {
+            assert!((g.0 - w.0).abs() < 1e-9 && (g.1 - w.1).abs() < 1e-9, "{got:?}");
+        }
+        // Nothing left to score.
+        assert_eq!(shares(0.0, &[0, 0]), [(0.0, 0.0), (0.0, 0.0)]);
     }
 
     /// The window starts (s) that `part` has the worker score.

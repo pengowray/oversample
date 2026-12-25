@@ -55,10 +55,10 @@ impl Running {
     /// The progress line: "Regenerating… 45%", or for Birds and bats
     /// "Regenerating step 2 of 4, BirdNET+ V3.0: 45%".
     pub fn line(&self) -> String {
-        let pct = (self.done * 100.0).floor();
+        let done = crate::progress_text::percent(self.done);
         match self.stage {
-            Some((i, n, name)) => format!("Regenerating step {} of {n}, {name}: {pct:.0}%", i + 1),
-            None => format!("Regenerating\u{2026} {pct:.0}%"),
+            Some((i, n, name)) => format!("Regenerating step {} of {n}, {name}: {done}", i + 1),
+            None => format!("Regenerating\u{2026} {done}"),
         }
     }
 }

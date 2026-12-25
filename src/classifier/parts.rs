@@ -98,6 +98,29 @@ pub fn sets_of(run: &ClassifierRun, length: Length) -> Vec<SetOf<'_>> {
         .collect()
 }
 
+/// The times (seconds) that `run`, the results for a recording of `length`,
+/// is of: the parts that are done, and what there are results for of the
+/// others.
+pub fn times_done(run: &ClassifierRun, length: Length) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for set in sets_of(run, length) {
+        let (from, to) = part_of::secs(set.part.unwrap_or((0, length.total)), length.rate);
+        let cells = match set.unfinished {
+            true => set.run.cells(),
+            false => vec![(from, to)],
+        };
+        for (start, end) in cells {
+            let (start, end) = (start.max(from), end.min(to));
+            match out.last_mut() {
+                Some(last) if start - last.1 < 1e-6 => last.1 = last.1.max(end),
+                _ if end > start => out.push((start, end)),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// The set of `part`, whose results are `run`, from its step and whether all
 /// windows of that step are done. When they are, the set has those alone, so
 /// that Regenerate gives the same annotations: each window has a part of the
@@ -391,6 +414,20 @@ mod tests {
 
     /// Stop after the windows end to end, with some of those that name bird
     /// boxes: a set with 3 s between its windows that is not missing any.
+    #[test]
+    fn the_times_done_are_the_parts_and_what_the_others_have() {
+        let (m, l) = (Method::BirdNetV3, length(60));
+        // Its windows start at 6 s and end at 15 s.
+        let mut r = analysed(m, 60, &[((6.5, 12.25), 3.0)]);
+        assert_eq!(times_done(&r, l), [(6.5, 12.25)]);
+        // Stopped after its first window.
+        r.asked.add(Some(l.span((30.0, 40.0))), l, m);
+        add(&mut r, &[30.0], false);
+        // Not of a part.
+        add(&mut r, &[50.0], true);
+        assert_eq!(times_done(&r, l), [(6.5, 12.25), (30.0, 33.0)]);
+    }
+
     #[test]
     fn some_windows_that_name_boxes_do_not_make_a_step() {
         let method = Method::BirdNetV3;

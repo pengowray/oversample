@@ -1575,6 +1575,24 @@ details.da-row > summary:focus-visible {
     font-variant-numeric: tabular-nums;
 }
 
+/* Text that changes, over the longest text that can be in its place, which is
+   hidden. So there is room for each of them at any width, and the lists under
+   it stay in their place. */
+.cd-steady {
+    display: grid;
+}
+.cd-steady::before {
+    content: attr(data-longest);
+    visibility: hidden;
+}
+.cd-steady::before,
+.cd-steady > span {
+    grid-area: 1 / 1;
+}
+.detection-busy-row .cd-steady > span {
+    align-self: center;
+}
+
 .detection-stop-btn {
     min-height: 24px;
     padding: 4px 8px;
@@ -6255,6 +6273,7 @@ a.open-link-btn {
 }
 .kept-set-progress {
     display: flex;
+    font-variant-numeric: tabular-nums;
     align-items: center;
     gap: 8px;
     margin: 4px 0 2px;
@@ -14506,9 +14525,6 @@ body.hfr-nudge-on .hfr-switch {
     min-height: 24px;
     font-size: 11px;
 }
-.cd-fact {
-    white-space: nowrap;
-}
 /* The dot ends a fact, so a wrapped line starts with a fact, not a dot. */
 .cd-fact:not(:last-child)::after {
     content: "\00b7";
@@ -14759,6 +14775,22 @@ body.hfr-nudge-on .hfr-switch {
 /* The name takes the free width, so it wraps only when it has to. */
 .detection-table.cd-list td.detection-col-kind {
     width: 100%;
+}
+/* The list of Birds and bats: "12 windows" beside a name can be wider than a
+   narrow sidebar. There the words wrap, so the confidences stay in the list. */
+.cd-found {
+    container-type: inline-size;
+}
+.cd-found .cd-name-line > span {
+    overflow-wrap: anywhere;
+}
+@container (max-width: 250px) {
+    .cd-found td.detection-col-num:not(:last-child) {
+        white-space: normal;
+    }
+    .cd-found .detection-table.cd-list td.detection-col-kind {
+        width: auto;
+    }
 }
 /* "Windows" is wider than the counts under it. It reaches to the left over the
    empty heading of the names, so the names get that width. */

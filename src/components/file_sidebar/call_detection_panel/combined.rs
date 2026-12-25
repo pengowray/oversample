@@ -9,10 +9,11 @@
 //! confidence come last in each group, grey and marked "low".
 
 use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_MAX_SECS};
+use super::coverage::{self, Coverage};
 use super::in_recording::LOW_ROWS;
 use super::listed::{listed, Listed};
 use super::model_line::model_line;
-use super::parts::{busy_row, in_force_line, section_head, settings_button};
+use super::parts::{busy_row, in_force_line, longer, section_head, settings_button, Busy};
 use super::rows::{low_before, low_for, no_swatch, species_swatch};
 use super::{count, search_when_open};
 use crate::call_annotations::kind_label;
@@ -24,6 +25,7 @@ use crate::classifier::{
 use crate::components::off_button::OffButton;
 use crate::dsp::call_detect::CallKind;
 use crate::off::{self, Off};
+use crate::progress_text::{as_wide_as, percent};
 use oversample_core::dsp::digital_signals::DigitalKind;
 use oversample_core::dsp::noise_events::NoiseKind;
 use crate::state::store_fields::*;
@@ -579,36 +581,47 @@ pub(super) fn run_on(state: AppState, file: u64) -> bool {
     state.classifier.run().with(|r| r.busy_file() == Some(file))
 }
 
-/// The progress line of the run going on ([`run_on`]), and its share done
-/// in percent. `downloading` is the share of Birds and bats' models
-/// downloaded and their total size, while they download. Used in its own
-/// section and, for a run started under another method, in every other
-/// section, which shows its own runs in its own words. Reactive.
-pub(super) fn run_progress(
-    state: AppState,
-    downloading: Option<(f64, u64)>,
-) -> (String, Option<f64>) {
+/// The progress line of the run going on ([`run_on`]). `downloading` is the
+/// share of Birds and bats' models downloaded and their total size, while they
+/// download. Used in its own section and, for a run started under another
+/// method, in every other section, which shows its own runs in its own words.
+/// Reactive.
+pub(super) fn run_progress(state: AppState, downloading: Option<(f64, u64)>) -> Busy {
     let stage = state.classifier.combined_stage().get();
     let run = state.classifier.run().get();
-    let pct = |f: f64| (f * 100.0).floor();
-    match (downloading, &run, stage) {
+    let longest = match (stage, &run) {
+        (Some((file, _, n)), _) => combined::stages(state, file)
+            .into_iter()
+            .map(|s| match s.boxes {
+                true => format!("Step {n} of {n}, {FINDING_BOXES}: {}", percent(1.0)),
+                false => format!("Step {n} of {n}, loading {}\u{2026}", s.choice.method().info().name),
+            })
+            .fold(String::new(), longer),
+        (None, RunStatus::FindingBoxes { .. }) => {
+            format!("Finding sounds with BirdBox: {}", percent(1.0))
+        }
+        (None, RunStatus::Running { method, .. } | RunStatus::LoadingModel { method, .. }) => {
+            format!("Analysing with {}: {}", method.info().name, percent(1.0))
+        }
+        _ => String::new(),
+    };
+    let (text, done) = match (downloading, &run, stage) {
         // Just-Bird on its own, started by opening the tab.
         (None, RunStatus::FindingBoxes { fraction, .. }, _) => match fraction {
             Some(f) => (
-                format!("Finding sounds with BirdBox: {:.0}%", pct(*f)),
-                Some(f * 100.0),
+                format!("Finding sounds with BirdBox: {}", percent(*f)),
+                Some(*f),
             ),
-            // While the model loads: as short as the line with a
-            // percentage, so the row keeps its height.
+            // While the model loads.
             None => ("Finding sounds with BirdBox\u{2026}".to_string(), None),
         },
         (Some((fr, total)), _, _) => (
             format!(
-                "Downloading models: {:.0} of {}",
-                fr * total as f64 / 1e6,
+                "Downloading models: {} of {}",
+                as_wide_as(&format!("{:.0}", fr * total as f64 / 1e6), &format!("{:.0}", total as f64 / 1e6)),
                 mb(total)
             ),
-            Some(fr * 100.0),
+            Some(fr),
         ),
         (
             None,
@@ -622,15 +635,15 @@ pub(super) fn run_progress(
             Some((_, i, n)),
         ) => {
             let what = if *finding_boxes {
-                "finding sounds with BirdBox".to_string()
+                FINDING_BOXES.to_string()
             } else if *naming_boxes {
                 "naming the sounds".to_string()
             } else {
                 method.info().name.to_string()
             };
             (
-                format!("Step {} of {n}, {what}: {:.0}%", i + 1, pct(*fraction)),
-                Some(fraction * 100.0),
+                format!("Step {} of {n}, {what}: {}", i + 1, percent(*fraction)),
+                Some(*fraction),
             )
         }
         (None, RunStatus::LoadingModel { method, .. }, Some((_, i, n))) => (
@@ -643,12 +656,8 @@ pub(super) fn run_progress(
         ),
         // A method's own Analyse, seen from another method's section.
         (None, RunStatus::Running { method, fraction, .. }, None) => (
-            format!(
-                "Analysing with {}: {:.0}%",
-                method.info().name,
-                pct(*fraction)
-            ),
-            Some(fraction * 100.0),
+            format!("Analysing with {}: {}", method.info().name, percent(*fraction)),
+            Some(*fraction),
         ),
         (None, RunStatus::LoadingModel { method, .. }, None) => {
             (format!("Loading {}\u{2026}", method.info().name), None)
@@ -657,42 +666,68 @@ pub(super) fn run_progress(
             (format!("Relabelling for {}\u{2026}", scope.label()), None)
         }
         _ => ("Loading\u{2026}".to_string(), None),
+    };
+    Busy {
+        longest: longer(longest, text.clone()),
+        text,
+        done,
     }
 }
+
+const FINDING_BOXES: &str = "finding sounds with BirdBox";
 
 /// [`run_progress`] for another method's section: a run of Birds and bats
 /// (its scan, or the sounds found when the tab opens) says so first, since
 /// the method drop-down shows another method. Reactive.
-pub(super) fn other_run_progress(state: AppState) -> (String, Option<f64>) {
-    let (text, pct) = run_progress(state, None);
+pub(super) fn other_run_progress(state: AppState) -> Busy {
+    let busy = run_progress(state, None);
     let ours = state.classifier.combined_stage().with(|s| s.is_some())
         || state
             .classifier
             .run()
             .with(|r| matches!(r, RunStatus::FindingBoxes { .. }));
     if !ours {
-        return (text, pct);
+        return busy;
     }
-    let mut chars = text.chars();
-    let rest: String = chars
-        .next()
-        .map(|c| c.to_lowercase().chain(chars).collect())
-        .unwrap_or_default();
-    let name = super::method_name(crate::state::DetectionMethod::Combined);
-    (format!("{name}, {rest}"), pct)
+    let named = |text: String| {
+        let mut chars = text.chars();
+        let rest: String = chars
+            .next()
+            .map(|c| c.to_lowercase().chain(chars).collect())
+            .unwrap_or_default();
+        let name = super::method_name(crate::state::DetectionMethod::Combined);
+        format!("{name}, {rest}")
+    };
+    Busy {
+        text: named(busy.text),
+        longest: named(busy.longest),
+        done: busy.done,
+    }
 }
 
-/// The minimum confidence in force, below which a match is low: BirdNET+
-/// V3.0's, and BattyBirdNET's where it runs.
+/// The confidences in force, below which a match is low: BirdNET+ V3.0's, the
+/// one that names a bird box, and BattyBirdNET's, the last two where they
+/// apply.
 fn min_confidences(state: AppState, file: u64) -> String {
     let min = |m| classifier::min_confidence(state, m);
-    let v3 = min(Method::BirdNetV3);
-    if combined::methods(state, file).contains(&Method::Bats) {
-        format!("Min confidence {v3:.2}, bats {:.2}", min(Method::Bats))
-    } else {
-        format!("Min confidence {v3:.2}")
+    let mut out = format!("Min confidence {:.2}", min(Method::BirdNetV3)).replace(' ', NBSP);
+    let mut add = |of: &str, min: f32| {
+        out.push_str(", ");
+        out.push_str(&format!("{of} {min:.2}").replace(' ', NBSP));
+    };
+    for stage in combined::stages(state, file) {
+        if stage.boxes {
+            add("bird boxes", boxes::NAME_FROM);
+        }
+        if stage.choice.method() == Method::Bats {
+            add("bats", min(Method::Bats));
+        }
     }
+    out
 }
+
+/// The line can break after a comma only.
+const NBSP: &str = "\u{a0}";
 
 /// What the numbers under "Found" count, with the length of each model's windows.
 fn found_help(state: AppState, file: u64) -> String {
@@ -750,19 +785,6 @@ fn read_of(state: AppState, file: u64, listed: Listed) -> Read {
         }
         _ => Read::Some,
     }
-}
-
-/// "Results for 10 s of the 60 s recording.", when only parts of file `file`
-/// are analysed. Reactive.
-fn results_for(state: AppState, file: u64) -> Option<String> {
-    let length = classifier::parts::Length::of(state, file)?;
-    let scans = combined::scans(state, file);
-    let done = (scans.sets().iter()).filter(|set| combined::models_done(state, file, **set));
-    let sets: Option<Vec<_>> = done.copied().collect();
-    let samples: u64 = sets?.iter().map(|(from, to)| to - from).sum();
-    let amount = |n: u64| summary::time_amount(n as f64 / f64::from(length.rate));
-    let (some, all) = (amount(samples), amount(length.total));
-    (samples > 0 && some != all).then(|| format!("Results for {some} of the {all} recording."))
 }
 
 #[component]
@@ -836,6 +858,13 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .get()
             .is_some_and(|f| combined::models_done(state, f, None))
     });
+    let duration = Memo::new(move |_| {
+        let file = current_file.get()?;
+        let of = |fs: &Vec<crate::state::LoadedFile>| {
+            (fs.iter().find(|f| f.id == file)).map(|f| f.audio.duration_secs)
+        };
+        state.library.files().with(of)
+    });
     let primary = move || {
         let Some(file) = current_file.get() else {
             // The bar above says that no recording is open.
@@ -848,8 +877,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                 }
                 _ => None,
             };
-            let (text, pct) = run_progress(state, downloading);
-            return busy_row(state, text, pct).into_any();
+            return busy_row(state, run_progress(state, downloading)).into_any();
         }
         let missing: u64 = state.classifier.downloads().with(|m| {
             files
@@ -933,23 +961,32 @@ pub(super) fn CombinedSection() -> impl IntoView {
         }
     };
 
-    // After "Analyse this part", how much of the recording has results. After
-    // a Stop, that they are not all of them.
-    let covered = move || {
-        let file = current_file.get()?;
-        if busy() {
-            return None;
-        }
+    // How much of the recording is being analysed, or has results. After a
+    // Stop, that they are not all of them.
+    let coverage_notes = Memo::new(move |_| {
+        let (file, length) = (current_file.get()?, duration.get()?);
+        // Not a model on its own that Birds and bats does not use.
+        let runs = (state.classifier.run().with(RunStatus::analysing))
+            .is_some_and(|(f, m)| f == file && combined::methods(state, file).contains(&m));
         let failed = state
             .classifier
             .run()
             .with(|r| matches!(r, RunStatus::Failed { file_id, .. } if *file_id == file));
-        let stopped = !failed && combined::part_way(state, file);
-        let stopped = stopped.then(|| "The analysis was stopped before it was complete.".to_string());
-        let notes: Vec<_> = (results_for(state, file).into_iter().chain(stopped))
-            .map(|text| view! { <div class="detection-status-note">{text}</div> })
-            .collect();
-        (!notes.is_empty()).then(|| view! { <div class="cd-notes">{notes}</div> })
+        let notes = if runs {
+            vec![coverage::analysing(state.classifier.run_part().get(), length)]
+        } else {
+            let stopped = !failed && combined::part_way(state, file);
+            vec![
+                coverage::results(&combined::times_done(state, file), length, part.get()),
+                stopped.then(|| "The analysis was stopped before it was complete.".to_string().into()),
+            ]
+        };
+        Some(notes.into_iter().flatten().collect::<Vec<_>>())
+    });
+    let covered = move || {
+        let notes = coverage_notes.get().filter(|n| !n.is_empty())?;
+        let notes: Vec<_> = notes.into_iter().map(Coverage::view).collect();
+        Some(view! { <div class="cd-notes">{notes}</div> })
     };
 
     // The models it uses on this file: the call detector from 96 kHz.
@@ -1248,6 +1285,27 @@ mod tests {
             names,
             ["three", "one", "low 0", "low 1", "low 2", "low 3", "low 4", "bat", "low bat"]
         );
+    }
+
+    /// BirdNET+ V3.0 names a bird in a window from the minimum confidence, 0.25,
+    /// and a box from 0.35.
+    #[test]
+    fn a_bird_that_no_box_is_named_after_is_listed() {
+        let mut rows = vec![
+            row(Group::Birds, "Robin", 2, 0.6, None),
+            row(Group::Birds, "Wren", 1, 0.3, Some(boxes::NAME_FROM)),
+            row(Group::Birds, "Raven", 1, 0.1, Some(boxes::NAME_FROM)),
+        ];
+        // Named by a box, and with more confidence in a window without one.
+        assert!(!takes_bird(&mut rows, "Robin", 0.8));
+        // The box's own window.
+        assert!(!takes_bird(&mut rows, "Wren", 0.3));
+        assert_eq!(rows.len(), 3);
+        assert!(takes_bird(&mut rows, "Dunnock", 0.3));
+        // Heard elsewhere than in the box.
+        assert!(takes_bird(&mut rows, "Raven", 0.7));
+        let left: Vec<_> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(left, ["Robin", "Wren"]);
     }
 
     #[test]

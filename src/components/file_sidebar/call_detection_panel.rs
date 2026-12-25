@@ -15,6 +15,7 @@ mod bird_boxes;
 mod classifier_section;
 mod combined;
 mod combined_annotate;
+mod coverage;
 mod every_window;
 mod in_recording;
 mod listed;
@@ -34,6 +35,7 @@ use crate::channel_choice::{measured, measured_untracked};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
 use crate::dsp::call_detect::{group_trains, CallKind, CallScanParams, DetectedCall, TrainParams};
 use crate::part_of::PartOf;
+use crate::progress_text::percent;
 use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, MethodKind, RightSidebarTab};
 use classifier_section::ClassifierSection;
@@ -538,25 +540,26 @@ fn InbuiltDetection() -> impl IntoView {
         // A model another method started on this file (Birds and bats finds
         // sounds when the tab opens): its progress, and Stop.
         if combined::run_on(state, file) {
-            let (text, pct) = combined::other_run_progress(state);
+            let busy = combined::other_run_progress(state);
             // In an action row, so it looks as in the other methods.
             return Some(
                 view! {
                     <div class="cd-action-row">
-                        <div class="cd-action">{parts::busy_row(state, text, pct)}</div>
+                        <div class="cd-action">{parts::busy_row(state, busy)}</div>
                     </div>
                 }
                 .into_any(),
             );
         }
         if state.call_detection.scanning().with(|s| s.is_some()) {
-            let pct = (state.call_detection.progress().get() * 100.0).round();
+            let done = state.call_detection.progress().get();
+            let text = format!("Searching for bat calls\u{2026} {} done", percent(done));
             return Some(
                 view! {
                     <div class="cd-notes">
-                        <div class="cd-progress-text">{format!("Searching for bat calls\u{2026} {pct:.0}% done")}</div>
+                        <div class="cd-progress-text">{text}</div>
                         <div class="detection-progress">
-                            <div class="detection-progress-fill" style=format!("width:{pct:.0}%")></div>
+                            <div class="detection-progress-fill" style=format!("width:{:.0}%", done * 100.0)></div>
                         </div>
                     </div>
                 }

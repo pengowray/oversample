@@ -26,8 +26,8 @@ pub(super) fn settings_button(open: RwSignal<bool>) -> impl IntoView {
     }
 }
 
-/// The line listing the settings in force: facts separated by middle dots,
-/// each kept on one line so the line wraps between facts. A press on it
+/// The line listing the settings in force: facts separated by middle dots. It
+/// wraps between facts, and in a fact that is longer than a line. A press on it
 /// opens or closes the settings, like the gear. Under it, while the "Call
 /// detection results" overlay is switched off: a note that says so, with the
 /// button that switches it on.
@@ -109,17 +109,41 @@ pub(super) fn pin_button(
     }
 }
 
+/// Text that always has room for `longest`, so what is under it does not move
+/// when the text changes.
+pub(super) fn steady_text(text: String, longest: String) -> impl IntoView {
+    view! { <span class="cd-steady" data-longest=longest><span>{text}</span></span> }
+}
+
+/// What a run is doing.
+pub(super) struct Busy {
+    pub(super) text: String,
+    /// The longest text the run can have. The row is always high enough for it.
+    pub(super) longest: String,
+    /// The share done, 0 to 1.
+    pub(super) done: Option<f64>,
+}
+
+/// The longer of two texts.
+pub(super) fn longer(a: String, b: String) -> String {
+    if b.chars().count() > a.chars().count() {
+        b
+    } else {
+        a
+    }
+}
+
 /// The action row while a model runs: what it is doing, Stop, and a
 /// progress bar (empty while there is no share to show).
-pub(super) fn busy_row(state: AppState, text: String, pct: Option<f64>) -> impl IntoView {
+pub(super) fn busy_row(state: AppState, busy: Busy) -> impl IntoView {
     view! {
         <div class="detection-busy-row">
-            <span>{text}</span>
+            {steady_text(busy.text, busy.longest)}
             <button class="psd-btn detection-stop-btn" on:click=move |_| crate::classifier::cancel(state)>"Stop"</button>
         </div>
         <div class="detection-progress">
-            {pct.map(|p| view! {
-                <div class="detection-progress-fill" style=format!("width:{p:.1}%")></div>
+            {busy.done.map(|share| view! {
+                <div class="detection-progress-fill" style=format!("width:{:.1}%", share * 100.0)></div>
             })}
         </div>
     }

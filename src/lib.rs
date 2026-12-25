@@ -52,6 +52,7 @@ pub mod part_of;
 pub mod pca;
 pub mod pip;
 pub mod power_spectrum;
+pub mod progress_text;
 pub mod project;
 pub mod project_store;
 pub mod rate_notes;

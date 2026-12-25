@@ -2304,6 +2304,10 @@ pub struct ClassifierState {
     pub downloads: std::collections::HashMap<&'static str, crate::classifier::DownloadStatus>,
     /// What the classifier is doing.
     pub run: crate::classifier::RunStatus,
+    /// The part (seconds) that Analyse was pressed for in the run that `run`
+    /// is of. `None`: the whole recording, or a part that makes the parts
+    /// analysed all of it. Set together with `run` when a run starts.
+    pub run_part: Option<(f64, f64)>,
     /// Results per file, channels read and method
     /// (`crate::classifier::run_key`). Read with `.with(..)`: runs are large.
     pub results:

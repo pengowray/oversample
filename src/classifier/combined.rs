@@ -199,6 +199,20 @@ pub fn models_done(state: AppState, file_id: u64, set: PartOf) -> bool {
     })
 }
 
+/// The times (seconds) of file `file_id` that the models have scored all of,
+/// when Analyse was pressed for parts of it. None for the whole of it.
+/// Reactive.
+pub fn times_done(state: AppState, file_id: u64) -> Vec<(f64, f64)> {
+    let Some(length) = Length::of(state, file_id) else {
+        return Vec::new();
+    };
+    let scans = scans(state, file_id);
+    (scans.sets().iter())
+        .filter(|set| models_done(state, file_id, **set))
+        .filter_map(|set| Some(part_of::secs((*set)?, length.rate)))
+        .collect()
+}
+
 /// True when the models have not scored all that Analyse was pressed for this
 /// session with the channels now chosen of file `file_id`: the run is going,
 /// was stopped or failed. Reactive.
@@ -232,10 +246,12 @@ pub fn run(state: AppState, file_id: u64, part: Option<(f64, f64)>) {
         return;
     };
     let mut asked = untrack(|| with_asked(state, channels, Asked::clone));
+    let pressed = part;
     let part = asked
         // BirdNET+ V3.0's and BirdBox's windows are the longest, 3 s.
         .add(part.map(|p| length.span(p)), length, Method::BirdNetV3)
         .map(|span| part_of::secs(span, length.rate));
+    let all = asked.joined(length.total) == [None];
     state.call_detection.combined_asked().update(|all| {
         all.insert(channels, asked);
     });
@@ -248,6 +264,7 @@ pub fn run(state: AppState, file_id: u64, part: Option<(f64, f64)>) {
     };
     let n = stages.len();
     state.classifier.combined_stage().set(Some((file_id, 0, n)));
+    state.classifier.run_part().set(pressed.filter(|_| !all));
     state.classifier.run().set(RunStatus::LoadingModel {
         file_id,
         method: first.choice.method(),

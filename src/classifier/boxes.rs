@@ -182,6 +182,14 @@ impl BoxRun {
         self.has(windows_for(part, last_window(samples)))
     }
 
+    /// How many of the windows that find the boxes in `part` are not done.
+    pub fn clips_left(&self, part: Option<(f64, f64)>, length: Length) -> usize {
+        let samples = self.samples.unwrap_or_else(|| samples_of(length));
+        windows_for(part, last_window(samples))
+            .filter(|k| !self.done.contains(k))
+            .count()
+    }
+
     /// The boxes that a pass over `part` alone finds.
     pub fn within(&self, part: (f64, f64)) -> BoxRun {
         let windows = windows_for(Some(part), u32::MAX);
