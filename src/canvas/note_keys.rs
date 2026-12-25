@@ -1,7 +1,7 @@
 //! The piano keys at the left edge of the Chromagram, the line at each C, and
 //! which note is at a height in the view.
 
-use crate::dsp::notes::{note_hz, NOTES, NOTE_NAMES};
+use crate::dsp::notes::{note_hz, tuned, NOTES, NOTE_NAMES};
 use crate::format_units;
 use oversample_core::canvas::note_picture::{NoteLayout, NoteLook};
 use web_sys::CanvasRenderingContext2d;
@@ -48,7 +48,7 @@ pub fn note_at(y: f64, height: f64, look: &NoteLook) -> Option<NoteAt> {
         NoteLayout::TwelveNotes => None,
         NoteLayout::PianoRoll => {
             let note = look.first_octave * NOTES + row;
-            let hz = note_hz(note as f64).round() as i64;
+            let hz = (note_hz(note as f64) * tuned(look.cents)).round() as i64;
             let hz = if hz < 1000 {
                 format!("{hz}\u{a0}Hz")
             } else {
@@ -126,8 +126,8 @@ pub fn draw(ctx: &CanvasRenderingContext2d, width: f64, height: f64, look: &Note
             }
             let mut name = format!("C{octave}");
             if octave >= FIRST_OCTAVE_IN_KHZ {
-                let hz = note_hz((octave * NOTES) as f64).round() as i64;
-                name = format!("{name} {}", format_units::khz(hz, 1));
+                let hz = note_hz((octave * NOTES) as f64) * tuned(look.cents);
+                name = format!("{name} {}", format_units::khz(hz.round() as i64, 1));
             }
             ctx.set_font("11px sans-serif");
             ctx.set_text_align("left");
@@ -153,6 +153,7 @@ mod tests {
             colours: NoteColours::Name,
             first_octave: 1,
             octaves: 7,
+            cents: 0.0,
             floor_db: -35.0,
             gamma: 1.0,
             overtones_db: 0.0,
@@ -168,6 +169,12 @@ mod tests {
         assert_eq!(text(840.0 - 10.0 * 45.5).as_deref(), Some("A4 440\u{a0}Hz"));
         assert_eq!(text(0.0).as_deref(), Some("B7 3.95\u{a0}kHz"));
         assert_eq!((text(840.0), text(-1.0)), (None, None));
+        let sharp = NoteLook {
+            cents: 30.0,
+            ..roll
+        };
+        let a4 = note_at(840.0 - 10.0 * 45.5, 840.0, &sharp).unwrap();
+        assert_eq!(a4.text.as_deref(), Some("A4 448\u{a0}Hz"));
         let twelve = note_at(839.0, 840.0, &look(NoteLayout::TwelveNotes)).unwrap();
         assert_eq!((twelve.text, twelve.height), (None, 70.0));
     }

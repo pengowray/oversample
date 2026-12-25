@@ -1,10 +1,11 @@
+use crate::canvas::note_fit;
 use crate::canvas::note_keys;
 use crate::canvas::note_tiles::{self, Look};
 use crate::components::gutter::TimeGutter;
 use crate::components::playhead::Playhead;
 use crate::components::track_size::track_size;
 use crate::state::store_fields::*;
-use crate::state::{AppState, CanvasTool};
+use crate::state::{AppState, CanvasTool, ChromaTuning};
 use crate::viewport;
 use leptos::ev::MouseEvent;
 use leptos::prelude::*;
@@ -33,13 +34,29 @@ pub fn ChromagramView() -> impl IntoView {
             .files()
             .with(|files| Some(files.get(idx?)?.audio.sample_rate))
     });
+    Effect::new(move || {
+        let idx = state.library.current_index().get();
+        state.library.files().with(|files| {
+            if let Some(file) = idx.and_then(|i| files.get(i)) {
+                note_fit::look_at(state, file);
+            }
+        });
+    });
+    let fit = Memo::new(move |_| note_fit::current(state));
+    // `None` until the file has been looked at: its rows are not known before.
     let notes = Memo::new(move |_| {
-        let (first_octave, octaves) = state.chroma.range().get().octaves(sample_rate.get()?);
+        let fit = fit.get()?;
+        let range = state.chroma.range().get();
+        let (first_octave, octaves) = range.octaves(sample_rate.get()?, fit.octaves);
         Some(NoteLook {
             layout: state.chroma.layout().get(),
             colours: state.chroma.colormap().get(),
             first_octave,
             octaves,
+            cents: match state.chroma.tuning().get() {
+                ChromaTuning::Recording => fit.cents,
+                ChromaTuning::A440 => 0.0,
+            },
             floor_db: state.chroma.floor_db().get().min(-1.0),
             gamma: state.chroma.gamma().get(),
             overtones_db: state.chroma.overtones_db().get().min(0.0),
@@ -94,6 +111,7 @@ pub fn ChromagramView() -> impl IntoView {
             Some(time_res)
         });
         let (Some(time_res), Some(notes)) = (time_res, notes) else {
+            let _ = canvas.set_attribute("data-ready", "false");
             ctx.set_fill_style_str("#000");
             ctx.fill_rect(0.0, 0.0, display_w, display_h);
             return;

@@ -9,6 +9,7 @@
 use crate::audio::source::ChannelView;
 use crate::audio::streaming_source;
 use crate::canvas::display_dc::{self, DcTarget};
+use crate::canvas::note_fit::{self, FileKey};
 use crate::canvas::spectrogram_renderer::{fit_columns, new_canvas};
 use crate::canvas::tile_blit::{compute_tile_blit_coords, ViewportGeometry};
 use crate::canvas::tile_cache::{lod_ratio, tiles_over, LOD_BASELINE, LOD_CONFIGS, TILE_COLS};
@@ -23,7 +24,6 @@ use oversample_core::canvas::note_picture::{note_picture, NoteLayout, NoteLook};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::Arc;
 use wasm_bindgen::Clamped;
 use wasm_bindgen_futures::spawn_local;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement, ImageData};
@@ -49,10 +49,12 @@ type Key = (u8, usize);
 #[derive(Clone, PartialEq)]
 struct Recording {
     file_id: u64,
-    source: *const (),
+    key: FileKey,
     sample_rate: u32,
     total: usize,
     channels: ChannelView,
+    /// The tuning that the rows are for.
+    cents: f32,
 }
 
 struct NoteTile {
@@ -412,10 +414,11 @@ pub fn draw(
         let mut t = t.borrow_mut();
         t.use_recording(Recording {
             file_id: file.id,
-            source: Arc::as_ptr(&file.audio.source).cast(),
+            key: FileKey::of(file),
             sample_rate: file.audio.sample_rate,
             total,
             channels: state.viewmode.channel_view().get_untracked(),
+            cents: look.notes.cents,
         });
         t.wanted = wanted(&vg, |lod| {
             display_column_count(total, hop(lod)).div_ceil(TILE_COLS)
@@ -528,7 +531,7 @@ async fn make(state: AppState, key: Key, generation: u32) -> Option<NoteTile> {
         t.borrow_mut()
             .plans
             .entry(lod)
-            .or_insert_with(|| Rc::new(NotePlan::new(recording.sample_rate, hop)))
+            .or_insert_with(|| Rc::new(NotePlan::new(recording.sample_rate, hop, recording.cents)))
             .clone()
     });
     let first = tile * TILE_COLS;
@@ -556,7 +559,11 @@ async fn make(state: AppState, key: Key, generation: u32) -> Option<NoteTile> {
         let end = now_ms() + slice;
         while now_ms() < end {
             if !run.step() {
-                return Some(NoteTile::new(cols, run.into_picture()));
+                let levels = run.into_picture();
+                if lod <= LOD_BASELINE {
+                    note_fit::hear(recording.key, &levels, cols, hop);
+                }
+                return Some(NoteTile::new(cols, levels));
             }
         }
     }

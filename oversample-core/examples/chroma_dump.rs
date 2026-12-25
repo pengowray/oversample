@@ -67,6 +67,7 @@ fn main() {
         colours: NoteColours::Name,
         first_octave,
         octaves: number(4, octaves.len()).min(there - first_octave),
+        cents,
         floor_db: -35.0,
         gamma: 1.0,
         overtones_db: -12.0,

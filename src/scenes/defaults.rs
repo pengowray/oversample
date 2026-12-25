@@ -67,6 +67,7 @@ pub fn format_defaults() -> Snapshot {
     // Scenes from before this key had the notes of one name together.
     d.is("view.chroma.layout", ChromaLayout::TwelveNotes);
     d.is("view.chroma.range", ChromaRange::Full);
+    d.is("view.chroma.tuning", ChromaTuning::A440);
     d.is("view.chroma.gain_db", 0.0_f32);
     d.is("view.chroma.contrast", 1.0_f32);
     d.is("view.chroma.adapt", 0.0_f32);

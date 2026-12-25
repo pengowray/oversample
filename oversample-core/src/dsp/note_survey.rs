@@ -47,10 +47,12 @@ const QUIET_DB: f32 = 25.0;
 /// Peaks at up to this many times the frequency of a louder note are its
 /// overtones.
 const OVERTONES: usize = 24;
-/// An octave is shown when it has notes in this part of the time, or the
-/// loudest note in [`LEAST_LOUDEST`] columns.
+/// An octave is shown when it has notes in this part of the time, or once the
+/// loudest note, so that a short note on its own is not left out.
 const LEAST_PART: f32 = 0.03;
-const LEAST_LOUDEST: usize = 3;
+/// In shorter columns than [`HOP`], a note must be the loudest for this many
+/// samples: 43 ms at 48 kHz, 5 ms at 384 kHz. A click is shorter.
+const LEAST_SAMPLES: usize = 2048;
 /// With fewer octaves than this, the rows are higher than they need to be.
 const FEWEST_OCTAVES: usize = 2;
 
@@ -110,6 +112,11 @@ impl Survey {
     /// `None` when there is no sound.
     pub fn octaves(&self, within: Range<usize>) -> Option<Range<usize>> {
         self.octaves.range(within)
+    }
+
+    /// The level of the loudest note in these octaves (dB).
+    pub fn loudest(&self, within: Range<usize>) -> f32 {
+        self.octaves.loudest(&within)
     }
 }
 
@@ -299,13 +306,40 @@ impl OctavesHeard {
         }
     }
 
+    fn loudest(&self, within: &Range<usize>) -> f32 {
+        self.columns
+            .iter()
+            .map(|c| top(c, within))
+            .fold(SILENT_DB, f32::max)
+    }
+
+    /// The octaves from the lowest to the highest that have the loudest note
+    /// for [`LEAST_SAMPLES`]. A column has `hop` samples, and `loudest` is the
+    /// level of the recording's loudest note.
+    pub fn loud_octaves(
+        &self,
+        within: Range<usize>,
+        loudest: f32,
+        hop: usize,
+    ) -> Option<Range<usize>> {
+        let within = within.start..within.end.min(MAX_OCTAVES);
+        let mut samples = [0usize; MAX_OCTAVES];
+        for column in &self.columns {
+            let most = top(column, &within);
+            for octave in within.clone() {
+                if most >= loudest - QUIET_DB && column[octave] >= most {
+                    samples[octave] += hop;
+                }
+            }
+        }
+        let loud = |o: &usize| samples[*o] >= LEAST_SAMPLES;
+        Some(within.clone().find(loud)?..within.clone().rev().find(loud)? + 1)
+    }
+
     /// The octaves from the lowest to the highest with notes, among `within`.
     pub fn range(&self, within: Range<usize>) -> Option<Range<usize>> {
         let within = within.start..within.end.min(MAX_OCTAVES);
-        let top = |c: &[f32; MAX_OCTAVES]| -> f32 {
-            c[within.clone()].iter().copied().fold(SILENT_DB, f32::max)
-        };
-        let loudest = self.columns.iter().map(top).fold(SILENT_DB, f32::max);
+        let loudest = self.loudest(&within);
         if within.is_empty() || loudest <= SILENT_DB {
             return None;
         }
@@ -313,7 +347,7 @@ impl OctavesHeard {
         let mut with_notes = [0usize; MAX_OCTAVES];
         let mut with_loudest = [0usize; MAX_OCTAVES];
         for column in &self.columns {
-            let most = top(column);
+            let most = top(column, &within);
             if most < loudest - QUIET_DB {
                 continue;
             }
@@ -323,9 +357,8 @@ impl OctavesHeard {
                 with_loudest[octave] += usize::from(column[octave] >= most);
             }
         }
-        let shown = |o: &usize| {
-            with_notes[*o] as f32 >= LEAST_PART * heard as f32 || with_loudest[*o] >= LEAST_LOUDEST
-        };
+        let shown =
+            |o: &usize| with_notes[*o] as f32 >= LEAST_PART * heard as f32 || with_loudest[*o] > 0;
         let first = within.clone().find(shown)?;
         let last = within.clone().rev().find(shown)?;
         let mut range = first..last + 1;
@@ -338,6 +371,15 @@ impl OctavesHeard {
         }
         Some(range)
     }
+}
+
+/// The highest level of a column in these octaves.
+fn top(column: &[f32; MAX_OCTAVES], within: &Range<usize>) -> f32 {
+    let end = within.end.min(MAX_OCTAVES);
+    column[within.start.min(end)..end]
+        .iter()
+        .copied()
+        .fold(SILENT_DB, f32::max)
 }
 
 #[cfg(test)]
@@ -454,6 +496,24 @@ mod tests {
         // Then A6 alone for 1 s.
         sound.extend(chords(RATE, 1.0, &[&[81.0]]));
         assert_eq!(survey(&sound, RATE).octaves(1..10), Some(2..7));
+    }
+
+    #[test]
+    fn loud_notes_of_a_part_are_found() {
+        // A5, 50 ms of A6 and a click, in columns of 512 samples.
+        let mut sound = chords(RATE, 0.5, &[&[69.0]]);
+        sound.extend(chords(RATE, 0.05, &[&[81.0]]));
+        sound.extend(vec![0.0; 10_000]);
+        sound.push(0.5);
+        sound.extend(vec![0.0; 10_000]);
+        let cols = sound.len() / 512;
+        let levels = NotePlan::new(RATE, 512, 0.0)
+            .run(sound, 0, cols)
+            .into_picture();
+        let mut heard = OctavesHeard::default();
+        heard.add(&levels, cols);
+        assert_eq!(heard.loud_octaves(1..10, -20.0, 512), Some(5..7));
+        assert_eq!(heard.loud_octaves(1..10, 10.0, 512), None);
     }
 
     #[test]
