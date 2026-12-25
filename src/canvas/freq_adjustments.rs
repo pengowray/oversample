@@ -1,4 +1,5 @@
 use crate::canvas::display_dc::{self, DcTarget};
+use crate::canvas::xform_picture::tiles_are_plain;
 use crate::dsp::dc_offset::floor_without_offset;
 use crate::dsp::filters::harmonics_band_bounds;
 use crate::state::store_fields::*;
@@ -103,7 +104,8 @@ fn freq_adj_fingerprint(state: &AppState, file_max_freq: f64, tile_height: usize
 }
 
 /// Compute per-row dB adjustments for display EQ and noise filtering.
-/// Returns None if no adjustments are needed (both checkboxes off).
+/// Returns None if no adjustments are needed (both checkboxes off), and in the
+/// Abstract view.
 /// Row 0 = highest frequency, row (tile_height-1) = 0 Hz.
 /// Results are cached and only recomputed when filter settings change.
 pub fn compute_freq_adjustments(
@@ -111,6 +113,9 @@ pub fn compute_freq_adjustments(
     file_max_freq: f64,
     tile_height: usize,
 ) -> Option<Vec<f32>> {
+    if untrack(|| tiles_are_plain(*state)) {
+        return None;
+    }
     let fp = freq_adj_fingerprint(state, file_max_freq, tile_height);
     let cached = FREQ_ADJ_CACHE.with(|c| {
         let cache = c.borrow();

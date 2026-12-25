@@ -397,11 +397,9 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
 
     // Snapshot rendering parameters from current state
     let time_res = file.spectrogram.time_resolution;
-    let file_max_freq = xform_picture::tiles_top(
-        file.spectrogram.max_freq,
-        sample_rate,
-        state.display.decimate_effective().get_untracked(),
-    );
+    let xform = xform_picture::PictureXform::of_tiles_now(*state);
+    let file_max_freq =
+        xform_picture::tiles_top(file.spectrogram.max_freq, sample_rate, xform.resample);
     let max_display_freq = state.view.max_display_freq().get_untracked();
     let min_display_freq = state.view.min_display_freq().get_untracked();
     let view_freqs = (
@@ -430,7 +428,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         colormap_pref,
         hfr_enabled.then_some((hfr_colormap_pref, (band_ff_lo, band_ff_hi))),
         file_max_freq,
-        xform_picture::changed(*state),
+        xform.on,
     );
 
     let (spect_floor, spect_range) = untrack(|| state.spect_floor_range());
@@ -439,7 +437,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
 
     // Reference level, the same way the spectrogram component does it: tiles
     // are drawn in dBFS, so 0 dB unless display auto-gain is on.
-    let display_auto_gain = state.display.auto_gain().get_untracked();
+    let (display_boost, display_auto_gain) = untrack(|| xform_picture::gain(*state));
     let total_cols = {
         let tc = file.spectrogram.total_columns;
         if tc > 0 {
@@ -453,7 +451,6 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     } else {
         0.0
     };
-    let display_boost = state.display.gain_boost().get_untracked();
 
     let display_settings = SpectDisplaySettings {
         floor_db: spect_floor,

@@ -1,6 +1,7 @@
 use crate::audio::source::ChannelView;
 use crate::audio::streaming_source::is_streaming;
-use crate::canvas::wave_streamed::OnCanvas;
+use crate::canvas::wave_cells;
+use crate::canvas::wave_streamed::{self, OnCanvas, Streamed};
 use crate::canvas::wave_xform::{self, WaveXform, XformGain};
 use crate::canvas::waveform_renderer;
 use crate::components::file_wave::{
@@ -21,6 +22,10 @@ use wasm_bindgen::JsCast;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 const ZC_BIN_DURATION: f64 = crate::canvas::wave_cells::ZC_BIN_SECS;
+
+/// What XForm does to the clips of each sample rate. A rate that it changes
+/// nothing of is left out.
+type ClipXforms = Vec<(u32, Arc<WaveXform>)>;
 
 /// Length of the Stacked bands animation between per-lane and shared scale,
 /// in ms: long enough to follow a lane changing size, short enough that the
@@ -294,6 +299,33 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             && state.viewmode.wave_overlay_lr().get();
         wave_xform::current(state, sample_rate, het_band.get(), left_right)
     });
+    // The same for the clips of a timeline, for each of their sample rates.
+    let clip_rates = Memo::new(move |_| {
+        let mut rates: Vec<u32> = state.timeline.active().with(|tl| {
+            state.library.files().with(|files| {
+                let clips = tl.iter().flat_map(|tl| &tl.segments);
+                clips
+                    .filter_map(|s| Some(files.get(s.file_index)?.audio.sample_rate))
+                    .collect()
+            })
+        });
+        rates.sort_unstable();
+        rates.dedup();
+        rates
+    });
+    let clip_xforms = Memo::new(move |before: Option<&ClipXforms>| {
+        let rates = clip_rates.get();
+        if let Some(before) = before.filter(|_| state.filter.band_ff_dragging().get()) {
+            return before.clone();
+        }
+        rates
+            .into_iter()
+            .filter_map(|rate| {
+                let xform = wave_xform::current(state, rate, het_band.get(), false)?;
+                Some((rate, xform))
+            })
+            .collect()
+    });
     // The file, scroll and zoom of the picture on the canvas.
     let picture: StoredValue<Option<(u64, (f64, f64))>> = StoredValue::new(None);
 
@@ -385,7 +417,10 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             cells_tick.track();
         }
         if !uses_cells || timeline_on || live {
-            crate::canvas::wave_cells::clear();
+            wave_cells::clear();
+        }
+        if !timeline_on {
+            wave_cells::keep_clips(&[]);
         }
         // Read only in Stacked bands, so the scale animation redraws nothing
         // in other modes.
@@ -493,8 +528,12 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             .unwrap();
 
         let timeline = state.timeline.active().get_untracked();
+        // The clips drawn after XForm, whose cells are kept.
+        let mut clips_shown: Vec<wave_cells::ClipId> = Vec::new();
 
         if let Some(ref tl) = timeline {
+            let xforms = (!zc_chart).then(|| clip_xforms.get()).unwrap_or_default();
+            let gain_db = xform_gain.over(gain_db, wave_auto);
             // ── Timeline mode: render waveform for each visible segment ──
             let primary_file = tl.primary_segment().and_then(|s| files.get(s.file_index));
             let time_res = primary_file
@@ -532,6 +571,62 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                 let file_scroll = (scroll - seg.timeline_offset_secs).max(0.0);
                 let vis_start_time = file_scroll;
                 let vis_end_time = (file_scroll + visible_time).min(seg.duration_secs);
+
+                // The selection is in the timeline's seconds.
+                let sel_in_clip = sel_time
+                    .map(|(a, b)| (a - seg.timeline_offset_secs, b - seg.timeline_offset_secs));
+
+                if let Some((_, xform)) = xforms.iter().find(|(rate, _)| *rate == sr) {
+                    let clip: wave_cells::ClipId =
+                        (seg.file_index, seg.timeline_offset_secs.to_bits());
+                    clips_shown.push(clip);
+                    let (row_top, row_h) = crate::timeline::row_rect(seg.row, tl.row_count, wave_h);
+                    let width = clip_right - clip_left;
+                    let streamed = Streamed {
+                        state,
+                        source: &seg_file.audio.source,
+                        file_id: seg_file.id,
+                        sample_rate: sr,
+                        vis: (
+                            (vis_start_time * sr as f64) as u64,
+                            (vis_end_time * sr as f64).ceil() as u64,
+                        ),
+                        spp: sr as f64 / px_per_sec,
+                        beside: true,
+                        tick: cells_tick,
+                        xform: Some(xform.clone()),
+                        on_canvas: OnCanvas::Nothing,
+                    };
+                    let view = wave_cells::WaveView {
+                        sample_rate: sr,
+                        scroll: file_scroll,
+                        zoom,
+                        time_resolution: time_res,
+                        width,
+                        height: row_h,
+                        selection: sel_in_clip,
+                        gain_db,
+                        total_duration: seg.duration_secs,
+                        streamed_file: Some(seg_file.id),
+                    };
+                    ctx.save();
+                    ctx.begin_path();
+                    ctx.rect(clip_left, row_top, width, row_h);
+                    ctx.clip();
+                    ctx.translate(clip_left, row_top).unwrap_or(());
+                    let cv = seg_file.audio.source.shown_view(cv);
+                    wave_cells::for_clip(clip, || {
+                        wave_streamed::draw_wave(
+                            &ctx,
+                            &streamed,
+                            &view,
+                            cv,
+                            waveform_renderer::WAVEFORM_GREEN,
+                        )
+                    });
+                    ctx.restore();
+                    continue;
+                }
 
                 let margin_samples = 64usize;
                 let region_start =
@@ -623,9 +718,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                     time_res,
                     clip_right - clip_left,
                     wave_h,
-                    // The selection is in the timeline's seconds.
-                    sel_time
-                        .map(|(a, b)| (a - seg.timeline_offset_secs, b - seg.timeline_offset_secs)),
+                    sel_in_clip,
                     gain_db,
                     seg.duration_secs,
                     region_start,
@@ -635,6 +728,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                 ctx.restore();
             }
 
+            wave_cells::keep_clips(&clips_shown);
             // Time labels moved to the sibling <TimeGutter/> strip.
         } else if let Some(file) = idx.and_then(|i| files.get(i)) {
             // `live_view_shown_tracked` also keeps this Effect on the signals

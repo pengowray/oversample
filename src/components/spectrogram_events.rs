@@ -5,6 +5,7 @@ use crate::canvas::hit_test::{
     hit_test_spec_handles, is_in_band_ff_drag_zone,
 };
 use crate::canvas::spectrogram_renderer;
+use crate::canvas::xform_picture::PictureXform;
 use crate::components::shift_extend::{self, SelectionExtend};
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, CanvasTool, Selection, SpectrogramHandle, UndoEntry};
@@ -1390,9 +1391,7 @@ pub fn on_dblclick(ev: MouseEvent, canvas_ref: &NodeRef<leptos::html::Canvas>, s
         canvas_ref,
         &state,
     ) {
-        let transform = state.viewmode.main_view().get_untracked().has_xform()
-            && state.display.transform().get_untracked();
-        if px_x < LABEL_AREA_WIDTH && !transform {
+        if px_x < LABEL_AREA_WIDTH && !PictureXform::of_view_now(state).mode {
             reset_freq_axis_view(state);
             ev.prevent_default();
             return;

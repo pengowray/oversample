@@ -3,7 +3,7 @@ use crate::canvas::freq_adjustments::compute_freq_adjustments;
 use crate::canvas::spectrogram_renderer::{
     self, Colormap, ColormapMode, FreqMarkerState, FreqShiftMode, PreRendered, SpectDisplaySettings,
 };
-use crate::canvas::xform_picture;
+use crate::canvas::xform_picture::{self, PictureXform};
 use crate::components::gutter::{BandGutter, TimeGutter};
 use crate::components::playhead::Playhead;
 use crate::components::spectrogram_events::{self, SpectInteraction, LABEL_AREA_WIDTH};
@@ -200,9 +200,7 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
     if method == crate::state::DetectionMethod::Combined {
         let mut rows = Vec::new();
         let mut windows = Vec::new();
-        if let Some((spans, w, _)) =
-            strip_row(state, file, Method::Bats, true, &|_, _| true)
-        {
+        if let Some((spans, w, _)) = strip_row(state, file, Method::Bats, true, &|_, _| true) {
             if !spans.is_empty() {
                 rows.push(spans);
                 windows = w;
@@ -216,9 +214,7 @@ fn species_strip(state: AppState, method: crate::state::DetectionMethod) -> Opti
         let not_birds = |run: &crate::classifier::ClassifierRun, class: u16| {
             !boxes || !crate::classifier::boxes::bird_test(&run.labels)(class)
         };
-        if let Some((spans, _, _)) =
-            strip_row(state, file, Method::BirdNetV3, false, &not_birds)
-        {
+        if let Some((spans, _, _)) = strip_row(state, file, Method::BirdNetV3, false, &not_birds) {
             if !spans.is_empty() {
                 rows.push(spans);
             }
@@ -555,8 +551,13 @@ pub fn Spectrogram() -> impl IntoView {
             let detection_file = state.detected_on();
             let annotate_preview = state.call_detection.preview().get();
             // The formant dots, and the Voice tab's result for their labels.
-            let voice_marks = (voice_strip.shows.get() == crate::voice::StripShows::Pitch)
-                .then(|| (voice_strip.measured.pieces.get(), state.voice.result().get()));
+            let voice_marks =
+                (voice_strip.shows.get() == crate::voice::StripShows::Pitch).then(|| {
+                    (
+                        voice_strip.measured.pieces.get(),
+                        state.voice.result().get(),
+                    )
+                });
             let voice_hop_s = f64::from(state.voice.settings().get().params().hop_s);
             let main_view = state.viewmode.main_view().get();
             // Intensity is always a spectrogram setting (shared by the XForm view) —
@@ -574,7 +575,8 @@ pub fn Spectrogram() -> impl IntoView {
             state.viewmode.abstract_hears().track();
             let line_on = state.spect.loudest_freq_line().get() && !abstract_on;
             // Display-affecting checkbox subscriptions
-            let display_auto_gain = state.display.auto_gain().get();
+            // XForm's gain (computed in an Effect of app.rs).
+            let (display_boost, display_auto_gain) = xform_picture::gain(state);
             let _display_eq = state.display.eq().get();
             let _display_noise_filter = state.display.noise_filter().get();
             let _f_freq_lo = state.filter.freq_low().get();
@@ -735,11 +737,8 @@ pub fn Spectrogram() -> impl IntoView {
             };
             let scroll = crate::viewport::whole_px_scroll(scroll, zoom / time_res);
             let scroll_col = scroll / time_res;
-            let decim_effective = if abstract_on {
-                0
-            } else {
-                state.display.decimate_effective().get_untracked()
-            };
+            let xform = PictureXform::of_view_now(state);
+            let decim_effective = xform.resample;
             let original_sample_rate = primary_file_idx
                 .and_then(|i| files.get(i))
                 .map(|f| f.spectrogram.sample_rate)
@@ -783,7 +782,7 @@ pub fn Spectrogram() -> impl IntoView {
                     colormap_pref,
                     hfr_enabled.then_some((hfr_colormap_pref, (band_ff_lo, band_ff_hi))),
                     file_max_freq,
-                    xform_picture::changed(state),
+                    xform.on,
                 )
             };
             let colormap_3d = colormap;
@@ -870,9 +869,6 @@ pub fn Spectrogram() -> impl IntoView {
                 0.0
             };
 
-            // Extra dB boost from Auto/Same gain modes (computed in app.rs Effect)
-            let display_boost = state.display.gain_boost().get();
-
             let display_settings = SpectDisplaySettings {
                 floor_db: spect_floor,
                 range_db: spect_range,
@@ -942,21 +938,6 @@ pub fn Spectrogram() -> impl IntoView {
                     }
                     rendered
                 }
-            } else if abstract_on && xform_picture::changed(state) {
-                // The tiles are of XForm's sound.
-                base_ctx.set_fill_style_str("#000");
-                base_ctx.fill_rect(0.0, 0.0, display_w as f64, display_h as f64);
-                if let Some(tl) = &timeline {
-                    let frame = crate::components::spectrogram_timeline::TimelineFrame {
-                        display_w: display_w as f64,
-                        display_h: display_h as f64,
-                        scroll,
-                        px_per_sec: zoom / time_res,
-                        row_count: tl.row_count,
-                    };
-                    crate::components::spectrogram_timeline::draw_around_clips(&ctx, tl, &frame);
-                }
-                true
             } else {
                 // Pre-compute per-frequency dB adjustments for display EQ / noise filter
                 let tile_height = state.spect.fft_mode().get_untracked().max_fft_size() / 2 + 1;
@@ -1059,7 +1040,7 @@ pub fn Spectrogram() -> impl IntoView {
                     };
                     // Skip preview fallback when xform/decimation/resonators is active
                     // (preview shows the original untransformed FFT).
-                    let xform_on = state.display.transform().get_untracked();
+                    let xform_on = xform.mode;
                     let preview_ref = if xform_on || decim_effective > 0 || resonators_on {
                         None
                     } else {
@@ -1343,14 +1324,11 @@ pub fn Spectrogram() -> impl IntoView {
                 } else {
                     (0.0, 0.0)
                 };
-                let xform_on = main_view.has_xform()
-                    && (state.display.transform().get_untracked()
-                        || state.display.xform_enabled().get_untracked());
                 // The current file's heterodyne detector tuning, for the
                 // axis hover labels. Not under XForm, whose display shows
                 // transformed audio, in timeline mode (no current file: `idx`
                 // is None) or over the live waterfall.
-                let tuned_hz = if xform_on || waterfall_active {
+                let tuned_hz = if xform.on || waterfall_active {
                     None
                 } else {
                     idx.and_then(|i| files.get(i))
@@ -1374,7 +1352,7 @@ pub fn Spectrogram() -> impl IntoView {
                 };
 
                 // When xform/decim is on, adjust marker state: right-side labels, hide focus handles
-                let marker_state = if xform_on || decim_effective > 0 {
+                let marker_state = if xform.on || decim_effective > 0 {
                     FreqMarkerState {
                         mouse_in_label_area: mouse_freq.is_some()
                             && mouse_cx > (display_w as f64 - LABEL_AREA_WIDTH),
@@ -1403,14 +1381,13 @@ pub fn Spectrogram() -> impl IntoView {
                     let hi = max_display_freq.unwrap_or(nyq);
                     lo > 1.0 || (nyq - hi).abs() > 1.0
                 };
-                let show_freq_axis = xform_on || decim_effective > 0;
+                let show_freq_axis = xform.on || decim_effective > 0;
                 // Zoomed, the hover readout stays: with the pointer over the
                 // picture's left edge (`LABEL_AREA_WIDTH`) the labels fade in
                 // with their unit, the HET/TE/PS conversions ("50 kHz → 5 kHz")
                 // and, for a tuned heterodyne recording, the call frequencies
                 // ("10 → 21.9 or 41.9 kHz"). They sit at the strip's heights.
-                let hover_freq_axis =
-                    !show_freq_axis && vertically_zoomed && label_opacity > 0.001;
+                let hover_freq_axis = !show_freq_axis && vertically_zoomed && label_opacity > 0.001;
                 // Under XForm with TE the picture is the recording's own and
                 // the axis gives the frequencies heard: every frequency handed
                 // to the axis is scaled, so its steps are round heard values.
@@ -1439,288 +1416,283 @@ pub fn Spectrogram() -> impl IntoView {
                         .collect()
                 };
                 for &(row_top, row_height) in &overlay_rows {
-                ctx.save();
-                ctx.begin_path();
-                ctx.rect(0.0, row_top, display_w as f64, row_height);
-                ctx.clip();
-                let _ = ctx.translate(0.0, row_top);
-                // Inside the loop `display_h` is the row's height.
-                let display_h = row_height;
-                if show_freq_axis || hover_freq_axis {
-                    if hover_freq_axis {
-                        ctx.set_global_alpha(label_opacity.clamp(0.0, 1.0));
-                    }
-                    spectrogram_renderer::draw_freq_markers(
-                        &ctx,
-                        min_freq * axis_scale,
-                        max_freq * axis_scale,
-                        display_h as f64,
-                        display_w as f64,
-                        if xform_on {
-                            FreqShiftMode::None
-                        } else {
-                            shift_mode
-                        },
-                        &marker_state,
-                        het_cutoff,
-                        xform_on,
-                    );
-                    ctx.set_global_alpha(1.0);
-                }
-
-                // Time scale moved out of the canvas — it now lives in the
-                // <TimeGutter/> strip below, which keeps the bottom rows of
-                // the spectrogram readable for low frequencies.
-
-                let box_view = crate::canvas::overlays::BoxView {
-                    min_freq,
-                    max_freq,
-                    scroll_offset: scroll,
-                    time_resolution: time_res,
-                    zoom,
-                    canvas_width: display_w as f64,
-                    canvas_height: display_h as f64,
-                };
-                // One label placer for every kind of box in this frame, so
-                // their labels keep clear of each other. Labels stay under
-                // the species strip, and under the train line along the top.
-                let mut box_labels = crate::canvas::overlays::BoxLabels::new(
-                    species_strip.as_ref().map_or(0.0, SpeciesStrip::height).max(4.0),
-                    display_w as f64,
-                );
-                // Call detection overlay, for the file and channels the calls
-                // came from.
-                // Also under the classifiers with `MethodInfo::call_boxes`
-                // (BattyBirdNET), so each call box sits under the species
-                // label of its window; BirdNET and Perch (mostly not bats)
-                // hide them.
-                // The call hovered in the list is drawn also with the boxes
-                // switched off.
-                if (detection_overlay || hovered_detection.is_some())
-                    && match detection_method.kind() {
-                        crate::state::MethodKind::Off => false,
-                        crate::state::MethodKind::Inbuilt
-                        | crate::state::MethodKind::Combined => true,
-                        crate::state::MethodKind::Classifier(m) => {
-                            use crate::classifier::MethodFacts;
-                            m.info().call_boxes
+                    ctx.save();
+                    ctx.begin_path();
+                    ctx.rect(0.0, row_top, display_w as f64, row_height);
+                    ctx.clip();
+                    let _ = ctx.translate(0.0, row_top);
+                    // Inside the loop `display_h` is the row's height.
+                    let display_h = row_height;
+                    if show_freq_axis || hover_freq_axis {
+                        if hover_freq_axis {
+                            ctx.set_global_alpha(label_opacity.clamp(0.0, 1.0));
                         }
+                        spectrogram_renderer::draw_freq_markers(
+                            &ctx,
+                            min_freq * axis_scale,
+                            max_freq * axis_scale,
+                            display_h as f64,
+                            display_w as f64,
+                            if xform.on {
+                                FreqShiftMode::None
+                            } else {
+                                shift_mode
+                            },
+                            &marker_state,
+                            het_cutoff,
+                            xform.on,
+                        );
+                        ctx.set_global_alpha(1.0);
                     }
-                    && detection_file.is_some()
-                    && detection_file == state.current_file_id()
-                {
-                    state.call_detection.detected().with_untracked(|calls| {
-                        state.call_detection.trains().with_untracked(|trains| {
-                            spectrogram_renderer::draw_calls(
+
+                    // Time scale moved out of the canvas — it now lives in the
+                    // <TimeGutter/> strip below, which keeps the bottom rows of
+                    // the spectrogram readable for low frequencies.
+
+                    let box_view = crate::canvas::overlays::BoxView {
+                        min_freq,
+                        max_freq,
+                        scroll_offset: scroll,
+                        time_resolution: time_res,
+                        zoom,
+                        canvas_width: display_w as f64,
+                        canvas_height: display_h as f64,
+                    };
+                    // One label placer for every kind of box in this frame, so
+                    // their labels keep clear of each other. Labels stay under
+                    // the species strip, and under the train line along the top.
+                    let mut box_labels = crate::canvas::overlays::BoxLabels::new(
+                        species_strip
+                            .as_ref()
+                            .map_or(0.0, SpeciesStrip::height)
+                            .max(4.0),
+                        display_w as f64,
+                    );
+                    // Call detection overlay, for the file and channels the calls
+                    // came from.
+                    // Also under the classifiers with `MethodInfo::call_boxes`
+                    // (BattyBirdNET), so each call box sits under the species
+                    // label of its window; BirdNET and Perch (mostly not bats)
+                    // hide them.
+                    // The call hovered in the list is drawn also with the boxes
+                    // switched off.
+                    if (detection_overlay || hovered_detection.is_some())
+                        && match detection_method.kind() {
+                            crate::state::MethodKind::Off => false,
+                            crate::state::MethodKind::Inbuilt
+                            | crate::state::MethodKind::Combined => true,
+                            crate::state::MethodKind::Classifier(m) => {
+                                use crate::classifier::MethodFacts;
+                                m.info().call_boxes
+                            }
+                        }
+                        && detection_file.is_some()
+                        && detection_file == state.current_file_id()
+                    {
+                        state.call_detection.detected().with_untracked(|calls| {
+                            state.call_detection.trains().with_untracked(|trains| {
+                                spectrogram_renderer::draw_calls(
+                                    &ctx,
+                                    calls,
+                                    trains,
+                                    species_strip.as_ref().and_then(|s| s.windows.as_deref()),
+                                    selected_detection,
+                                    hovered_detection,
+                                    !detection_overlay,
+                                    detection_method == crate::state::DetectionMethod::Combined,
+                                    &calls_as_noise.read_untracked(),
+                                    box_groups.read_untracked().as_deref(),
+                                    &box_view,
+                                    &mut box_labels,
+                                );
+                            })
+                        });
+                    }
+                    if detection_overlay {
+                        bird_boxes.with_untracked(|boxes| {
+                            use crate::classifier::boxes as bb;
+                            spectrogram_renderer::draw_bird_boxes(
                                 &ctx,
-                                calls,
-                                trains,
-                                species_strip.as_ref().and_then(|s| s.windows.as_deref()),
-                                selected_detection,
-                                hovered_detection,
-                                !detection_overlay,
-                                detection_method == crate::state::DetectionMethod::Combined,
-                                &calls_as_noise.read_untracked(),
-                                box_groups.read_untracked().as_deref(),
+                                boxes,
+                                bird_box_focus,
+                                &bb::card_first,
                                 &box_view,
                                 &mut box_labels,
                             );
-                        })
-                    });
-                }
-                if detection_overlay {
-                    bird_boxes.with_untracked(|boxes| {
-                        use crate::classifier::boxes as bb;
-                        spectrogram_renderer::draw_bird_boxes(
-                            &ctx,
-                            boxes,
-                            bird_box_focus,
-                            &bb::card_first,
-                            &box_view,
-                            &mut box_labels,
-                        );
-                    });
-                    labelled_boxes.with_untracked(|boxes| {
-                        spectrogram_renderer::draw_labelled_boxes(
-                            &ctx,
-                            boxes,
-                            &box_view,
-                            &mut box_labels,
-                        );
-                    });
-                    if let Some(strip) = &species_strip {
-                        for (row, spans) in strip.rows.iter().enumerate() {
-                            spectrogram_renderer::draw_species_strip(
+                        });
+                        labelled_boxes.with_untracked(|boxes| {
+                            spectrogram_renderer::draw_labelled_boxes(
                                 &ctx,
-                                spans,
-                                strip.selected,
-                                row as f64 * spectrogram_renderer::SPECIES_STRIP_H,
-                                scroll,
-                                time_res,
-                                zoom,
-                                display_w as f64,
-                                display_h as f64,
+                                boxes,
+                                &box_view,
+                                &mut box_labels,
+                            );
+                        });
+                        if let Some(strip) = &species_strip {
+                            for (row, spans) in strip.rows.iter().enumerate() {
+                                spectrogram_renderer::draw_species_strip(
+                                    &ctx,
+                                    spans,
+                                    strip.selected,
+                                    row as f64 * spectrogram_renderer::SPECIES_STRIP_H,
+                                    scroll,
+                                    time_res,
+                                    zoom,
+                                    display_w as f64,
+                                    display_h as f64,
+                                );
+                            }
+                        }
+                    }
+
+                    if low_gain_shown {
+                        low_gain_boxes.with_untracked(|boxes| {
+                            spectrogram_renderer::draw_labelled_boxes(
+                                &ctx,
+                                boxes,
+                                &box_view,
+                                &mut box_labels,
+                            );
+                        });
+                    }
+
+                    // The formant dots. They are off for XForm and decimated
+                    // sound (`voice::StripShows`).
+                    if let Some((pieces, counted)) =
+                        voice_marks.as_ref().filter(|_| !waterfall_active)
+                    {
+                        crate::canvas::voice_marks::draw_voice_marks(
+                            &ctx,
+                            pieces,
+                            voice_hop_s,
+                            counted.as_deref(),
+                            &crate::canvas::voice_marks::MarksView {
+                                scroll_s: scroll,
+                                px_per_sec: zoom / time_res,
+                                min_freq,
+                                max_freq,
+                                width: display_w as f64,
+                                height: display_h as f64,
+                                axis_width: if show_freq_axis {
+                                    LABEL_AREA_WIDTH
+                                } else {
+                                    0.0
+                                },
+                            },
+                        );
+                    }
+
+                    // Notch filter band markers
+                    if notch_shown && !notch_bands.is_empty() {
+                        spectrogram_renderer::draw_notch_bands(
+                            &ctx,
+                            min_freq,
+                            max_freq,
+                            display_h as f64,
+                            display_w as f64,
+                            &notch_bands,
+                            notch_enabled,
+                            notch_hovering,
+                        );
+                    }
+
+                    // BandFF overlay (dim outside focus range) — skip in xform view
+                    // During axis drag with HFR off, show the overlay using the drag range
+                    // so the user gets visual feedback of their selection
+                    let (overlay_lo, overlay_hi) = if band_ff_hi > band_ff_lo {
+                        (band_ff_lo, band_ff_hi)
+                    } else if let (Some(a), Some(b)) = (axis_drag_start, axis_drag_current) {
+                        let lo = a.min(b);
+                        let hi = a.max(b);
+                        if hi - lo > 500.0 {
+                            (lo, hi)
+                        } else {
+                            (0.0, 0.0)
+                        }
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    if overlay_hi > overlay_lo && !xform.on {
+                        spectrogram_renderer::draw_band_ff_overlay(
+                            &ctx,
+                            overlay_lo,
+                            overlay_hi,
+                            min_freq,
+                            max_freq,
+                            display_h as f64,
+                            display_w as f64,
+                            spec_hover,
+                            spec_drag,
+                            state.status.is_mobile().get_untracked(),
+                            active_focus == Some(crate::state::ActiveFocus::FrequencyFocus),
+                            pointer_down,
+                            mouse_freq,
+                        );
+                        if let Some(mark) = band_ff_mark {
+                            spectrogram_renderer::draw_band_mark(
+                                &ctx,
+                                mark,
+                                (overlay_lo, overlay_hi),
+                                (min_freq, max_freq),
+                                (display_w as f64, display_h as f64),
                             );
                         }
                     }
-                }
 
-                if low_gain_shown {
-                    low_gain_boxes.with_untracked(|boxes| {
-                        spectrogram_renderer::draw_labelled_boxes(
-                            &ctx,
-                            boxes,
-                            &box_view,
-                            &mut box_labels,
-                        );
-                    });
-                }
-
-                // The formant dots. They are off for XForm and decimated
-                // sound (`voice::StripShows`).
-                if let Some((pieces, counted)) =
-                    voice_marks.as_ref().filter(|_| !waterfall_active)
-                {
-                    crate::canvas::voice_marks::draw_voice_marks(
-                        &ctx,
-                        pieces,
-                        voice_hop_s,
-                        counted.as_deref(),
-                        &crate::canvas::voice_marks::MarksView {
-                            scroll_s: scroll,
-                            px_per_sec: zoom / time_res,
-                            min_freq,
-                            max_freq,
-                            width: display_w as f64,
-                            height: display_h as f64,
-                            axis_width: if show_freq_axis { LABEL_AREA_WIDTH } else { 0.0 },
-                        },
-                    );
-                }
-
-                // Notch filter band markers
-                if notch_shown && !notch_bands.is_empty() {
-                    spectrogram_renderer::draw_notch_bands(
-                        &ctx,
-                        min_freq,
-                        max_freq,
-                        display_h as f64,
-                        display_w as f64,
-                        &notch_bands,
-                        notch_enabled,
-                        notch_hovering,
-                    );
-                }
-
-                // BandFF overlay (dim outside focus range) — skip in xform view
-                // During axis drag with HFR off, show the overlay using the drag range
-                // so the user gets visual feedback of their selection
-                let (overlay_lo, overlay_hi) = if band_ff_hi > band_ff_lo {
-                    (band_ff_lo, band_ff_hi)
-                } else if let (Some(a), Some(b)) = (axis_drag_start, axis_drag_current) {
-                    let lo = a.min(b);
-                    let hi = a.max(b);
-                    if hi - lo > 500.0 {
-                        (lo, hi)
-                    } else {
-                        (0.0, 0.0)
-                    }
-                } else {
-                    (0.0, 0.0)
-                };
-                if overlay_hi > overlay_lo && !xform_on {
-                    spectrogram_renderer::draw_band_ff_overlay(
-                        &ctx,
-                        overlay_lo,
-                        overlay_hi,
-                        min_freq,
-                        max_freq,
-                        display_h as f64,
-                        display_w as f64,
-                        spec_hover,
-                        spec_drag,
-                        state.status.is_mobile().get_untracked(),
-                        active_focus == Some(crate::state::ActiveFocus::FrequencyFocus),
-                        pointer_down,
-                        mouse_freq,
-                    );
-                    if let Some(mark) = band_ff_mark {
-                        spectrogram_renderer::draw_band_mark(
-                            &ctx,
-                            mark,
-                            (overlay_lo, overlay_hi),
-                            (min_freq, max_freq),
-                            (display_w as f64, display_h as f64),
-                        );
-                    }
-                }
-
-                // Output frequency highlight (from HFR panel hover)
-                if let Some((hl_lo, hl_hi)) = output_freq_hl {
-                    if hl_hi > hl_lo && !xform_on {
-                        let ch = display_h as f64;
-                        let freq_range = max_freq - min_freq;
-                        if freq_range > 0.0 {
-                            let y_top = ch * (1.0 - (hl_hi - min_freq) / freq_range);
-                            let y_bot = ch * (1.0 - (hl_lo - min_freq) / freq_range);
-                            // Semi-transparent blue band
-                            ctx.set_fill_style_str("rgba(100, 180, 255, 0.15)");
-                            ctx.fill_rect(0.0, y_top, display_w as f64, y_bot - y_top);
-                            // Edge lines
-                            ctx.set_stroke_style_str("rgba(100, 180, 255, 0.5)");
-                            ctx.set_line_width(1.0);
-                            ctx.begin_path();
-                            ctx.move_to(0.0, y_top);
-                            ctx.line_to(display_w as f64, y_top);
-                            ctx.move_to(0.0, y_bot);
-                            ctx.line_to(display_w as f64, y_bot);
-                            ctx.stroke();
+                    // Output frequency highlight (from HFR panel hover)
+                    if let Some((hl_lo, hl_hi)) = output_freq_hl {
+                        if hl_hi > hl_lo && !xform.on {
+                            let ch = display_h as f64;
+                            let freq_range = max_freq - min_freq;
+                            if freq_range > 0.0 {
+                                let y_top = ch * (1.0 - (hl_hi - min_freq) / freq_range);
+                                let y_bot = ch * (1.0 - (hl_lo - min_freq) / freq_range);
+                                // Semi-transparent blue band
+                                ctx.set_fill_style_str("rgba(100, 180, 255, 0.15)");
+                                ctx.fill_rect(0.0, y_top, display_w as f64, y_bot - y_top);
+                                // Edge lines
+                                ctx.set_stroke_style_str("rgba(100, 180, 255, 0.5)");
+                                ctx.set_line_width(1.0);
+                                ctx.begin_path();
+                                ctx.move_to(0.0, y_top);
+                                ctx.line_to(display_w as f64, y_top);
+                                ctx.move_to(0.0, y_bot);
+                                ctx.line_to(display_w as f64, y_bot);
+                                ctx.stroke();
+                            }
                         }
                     }
-                }
 
-                // HET overlay (cyan lines on top, no dimming) — skip in xform view
-                if let (true, false, Some(bands)) = (show_het, xform_on, ssb_bands) {
-                    spectrogram_renderer::draw_het_comb_overlay(
-                        &ctx,
-                        bands,
-                        (min_freq, max_freq),
-                        (display_w as f64, display_h as f64),
-                        spec_drag.or(spec_hover),
-                    );
-                } else if show_het && !xform_on {
-                    let by_hand = !het_freq_auto || !het_cutoff_auto;
-                    spectrogram_renderer::draw_het_overlay(
-                        &ctx,
-                        het_freq,
-                        het_cutoff,
-                        het_comb_count,
-                        het_comb_spacing,
-                        min_freq,
-                        max_freq,
-                        display_h as f64,
-                        display_w as f64,
-                        spec_hover,
-                        spec_drag,
-                        by_hand,
-                    );
-                }
+                    // HET overlay (cyan lines on top, no dimming) — skip in xform view
+                    if let (true, false, Some(bands)) = (show_het, xform.on, ssb_bands) {
+                        spectrogram_renderer::draw_het_comb_overlay(
+                            &ctx,
+                            bands,
+                            (min_freq, max_freq),
+                            (display_w as f64, display_h as f64),
+                            spec_drag.or(spec_hover),
+                        );
+                    } else if show_het && !xform.on {
+                        let by_hand = !het_freq_auto || !het_cutoff_auto;
+                        spectrogram_renderer::draw_het_overlay(
+                            &ctx,
+                            het_freq,
+                            het_cutoff,
+                            het_comb_count,
+                            het_comb_spacing,
+                            min_freq,
+                            max_freq,
+                            display_h as f64,
+                            display_w as f64,
+                            spec_hover,
+                            spec_drag,
+                            by_hand,
+                        );
+                    }
 
-                // Draw selection overlay
-                if let Some(sel) = selection {
-                    spectrogram_renderer::draw_selection(
-                        &ctx,
-                        &sel,
-                        min_freq,
-                        max_freq,
-                        scroll,
-                        time_res,
-                        zoom,
-                        display_w as f64,
-                        display_h as f64,
-                    );
-                    if dragging {
-                        spectrogram_renderer::draw_harmonic_shadows(
+                    // Draw selection overlay
+                    if let Some(sel) = selection {
+                        spectrogram_renderer::draw_selection(
                             &ctx,
                             &sel,
                             min_freq,
@@ -1731,23 +1703,10 @@ pub fn Spectrogram() -> impl IntoView {
                             display_w as f64,
                             display_h as f64,
                         );
-                    }
-                }
-
-                // Draw saved annotation selections (skip in xform view or when hidden via toolbar toggle)
-                if !xform_on && annotations_visible {
-                    if let Some(file_idx_val) = idx {
-                        if let Some(set) = state
-                            .file_id_at(file_idx_val)
-                            .and_then(|id| annotation_store.get(id))
-                        {
-                            let hover_ref =
-                                annotation_hover_handle.as_ref().map(|(id, pos)| (id, *pos));
-                            spectrogram_renderer::draw_annotations(
+                        if dragging {
+                            spectrogram_renderer::draw_harmonic_shadows(
                                 &ctx,
-                                set,
-                                &selected_annotation_ids,
-                                hover_ref,
+                                &sel,
                                 min_freq,
                                 max_freq,
                                 scroll,
@@ -1755,154 +1714,179 @@ pub fn Spectrogram() -> impl IntoView {
                                 zoom,
                                 display_w as f64,
                                 display_h as f64,
-                                state.status.is_mobile().get_untracked(),
-                                active_focus == Some(crate::state::ActiveFocus::Annotations),
-                                species_strip
-                                    .as_ref()
-                                    .filter(|_| detection_overlay)
-                                    .map_or(0.0, SpeciesStrip::height),
                             );
                         }
                     }
-                }
 
-                // The regions an "Annotate Calls and Trains" choice would add,
-                // while the pointer or keyboard focus is on that choice.
-                if let Some(p) = annotate_preview.filter(|_| {
-                    !xform_on
-                        && detection_file.is_some()
-                        && detection_file == state.current_file_id()
-                }) {
-                    let regions = state.call_detection.detected().with_untracked(|calls| {
-                        state.call_detection.trains().with_untracked(|trains| {
-                            crate::call_annotations::plan_call_regions(
-                                calls,
-                                trains,
-                                p.what,
-                                p.bat_calls_only,
-                            )
-                        })
-                    });
-                    crate::canvas::overlays::draw_annotate_preview(
-                        &ctx,
-                        &regions,
-                        min_freq,
-                        max_freq,
-                        scroll,
-                        time_res,
-                        zoom,
-                        display_w as f64,
-                        display_h as f64,
-                    );
-                }
-
-                // File-embedded time markers (WAV cue points, M4A chapters).
-                // Rendered on top of annotations so a label on the line is visible.
-                if !xform_on && cues_shown {
-                    if let Some(file_idx_val) = idx {
-                        if let Some(file) = files.get(file_idx_val) {
-                            if !file.wav_markers.is_empty() {
-                                let sr = file.audio.sample_rate as f64;
-                                let markers: Vec<(f64, Option<String>)> = file
-                                    .wav_markers
-                                    .iter()
-                                    .map(|m| (m.position as f64 / sr, m.label.clone()))
-                                    .collect();
-                                spectrogram_renderer::draw_time_marker_lines(
+                    // Draw saved annotation selections (skip in xform view or when hidden via toolbar toggle)
+                    if !xform.on && annotations_visible {
+                        if let Some(file_idx_val) = idx {
+                            if let Some(set) = state
+                                .file_id_at(file_idx_val)
+                                .and_then(|id| annotation_store.get(id))
+                            {
+                                let hover_ref =
+                                    annotation_hover_handle.as_ref().map(|(id, pos)| (id, *pos));
+                                spectrogram_renderer::draw_annotations(
                                     &ctx,
-                                    &markers,
-                                    spectrogram_renderer::TimeMarkerStyle::FileEmbedded,
+                                    set,
+                                    &selected_annotation_ids,
+                                    hover_ref,
+                                    min_freq,
+                                    max_freq,
                                     scroll,
                                     time_res,
                                     zoom,
                                     display_w as f64,
                                     display_h as f64,
+                                    state.status.is_mobile().get_untracked(),
+                                    active_focus == Some(crate::state::ActiveFocus::Annotations),
+                                    species_strip
+                                        .as_ref()
+                                        .filter(|_| detection_overlay)
+                                        .map_or(0.0, SpeciesStrip::height),
                                 );
                             }
                         }
                     }
-                }
-                if !xform_on && annotations_visible {
-                    if let Some(file_idx_val) = idx {
-                        // User annotation markers (AnnotationKind::Marker).
-                        if let Some(set) = state
-                            .file_id_at(file_idx_val)
-                            .and_then(|id| annotation_store.get(id))
-                        {
-                            let ann_markers: Vec<(f64, Option<String>)> = set
-                                .annotations
-                                .iter()
-                                .filter_map(|a| match &a.kind {
-                                    crate::annotations::AnnotationKind::Marker(m) => {
-                                        Some((m.time, m.label.clone()))
-                                    }
-                                    _ => None,
-                                })
-                                .collect();
-                            if !ann_markers.is_empty() {
-                                spectrogram_renderer::draw_time_marker_lines(
-                                    &ctx,
-                                    &ann_markers,
-                                    spectrogram_renderer::TimeMarkerStyle::Annotation,
-                                    scroll,
-                                    time_res,
-                                    zoom,
-                                    display_w as f64,
-                                    display_h as f64,
-                                );
-                            }
-                        }
-                    }
-                }
 
-                // Draw filter band overlay when hovering a slider
-                if filter_enabled {
-                    if let Some(band) = filter_hovering {
-                        spectrogram_renderer::draw_filter_overlay(
+                    // The regions an "Annotate Calls and Trains" choice would add,
+                    // while the pointer or keyboard focus is on that choice.
+                    if let Some(p) = annotate_preview.filter(|_| {
+                        !xform.on
+                            && detection_file.is_some()
+                            && detection_file == state.current_file_id()
+                    }) {
+                        let regions = state.call_detection.detected().with_untracked(|calls| {
+                            state.call_detection.trains().with_untracked(|trains| {
+                                crate::call_annotations::plan_call_regions(
+                                    calls,
+                                    trains,
+                                    p.what,
+                                    p.bat_calls_only,
+                                )
+                            })
+                        });
+                        crate::canvas::overlays::draw_annotate_preview(
                             &ctx,
-                            band,
-                            state.filter.freq_low().get_untracked(),
-                            state.filter.freq_high().get_untracked(),
-                            state.filter.band_mode().get_untracked(),
+                            &regions,
                             min_freq,
                             max_freq,
+                            scroll,
+                            time_res,
+                            zoom,
                             display_w as f64,
                             display_h as f64,
                         );
                     }
-                }
 
-                // Draw PSD hover frequency overlays
-                {
-                    let psd_hovers = state.psd.hover_freqs().get();
-                    if !psd_hovers.is_empty() && max_freq > min_freq {
-                        let dh = display_h as f64;
-                        let dw = display_w as f64;
-                        for (freq, label, color) in &psd_hovers {
-                            if *freq < min_freq || *freq > max_freq {
-                                continue;
+                    // File-embedded time markers (WAV cue points, M4A chapters).
+                    // Rendered on top of annotations so a label on the line is visible.
+                    if !xform.on && cues_shown {
+                        if let Some(file_idx_val) = idx {
+                            if let Some(file) = files.get(file_idx_val) {
+                                if !file.wav_markers.is_empty() {
+                                    let sr = file.audio.sample_rate as f64;
+                                    let markers: Vec<(f64, Option<String>)> = file
+                                        .wav_markers
+                                        .iter()
+                                        .map(|m| (m.position as f64 / sr, m.label.clone()))
+                                        .collect();
+                                    spectrogram_renderer::draw_time_marker_lines(
+                                        &ctx,
+                                        &markers,
+                                        spectrogram_renderer::TimeMarkerStyle::FileEmbedded,
+                                        scroll,
+                                        time_res,
+                                        zoom,
+                                        display_w as f64,
+                                        display_h as f64,
+                                    );
+                                }
                             }
-                            let y = dh * (1.0 - (freq - min_freq) / (max_freq - min_freq));
-                            // Horizontal line
-                            ctx.set_stroke_style_str(color);
-                            ctx.set_line_width(1.5);
-                            let _ = ctx.set_line_dash(&js_sys::Array::of2(
-                                &JsValue::from(4.0),
-                                &JsValue::from(3.0),
-                            ));
-                            ctx.begin_path();
-                            ctx.move_to(0.0, y);
-                            ctx.line_to(dw, y);
-                            ctx.stroke();
-                            let _ = ctx.set_line_dash(&js_sys::Array::new());
-                            // Label
-                            ctx.set_fill_style_str(color);
-                            ctx.set_font("10px monospace");
-                            crate::view_3d::fill_text(&ctx, label, 4.0, y - 3.0);
                         }
                     }
-                }
-                ctx.restore();
+                    if !xform.on && annotations_visible {
+                        if let Some(file_idx_val) = idx {
+                            // User annotation markers (AnnotationKind::Marker).
+                            if let Some(set) = state
+                                .file_id_at(file_idx_val)
+                                .and_then(|id| annotation_store.get(id))
+                            {
+                                let ann_markers: Vec<(f64, Option<String>)> = set
+                                    .annotations
+                                    .iter()
+                                    .filter_map(|a| match &a.kind {
+                                        crate::annotations::AnnotationKind::Marker(m) => {
+                                            Some((m.time, m.label.clone()))
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect();
+                                if !ann_markers.is_empty() {
+                                    spectrogram_renderer::draw_time_marker_lines(
+                                        &ctx,
+                                        &ann_markers,
+                                        spectrogram_renderer::TimeMarkerStyle::Annotation,
+                                        scroll,
+                                        time_res,
+                                        zoom,
+                                        display_w as f64,
+                                        display_h as f64,
+                                    );
+                                }
+                            }
+                        }
+                    }
+
+                    // Draw filter band overlay when hovering a slider
+                    if filter_enabled {
+                        if let Some(band) = filter_hovering {
+                            spectrogram_renderer::draw_filter_overlay(
+                                &ctx,
+                                band,
+                                state.filter.freq_low().get_untracked(),
+                                state.filter.freq_high().get_untracked(),
+                                state.filter.band_mode().get_untracked(),
+                                min_freq,
+                                max_freq,
+                                display_w as f64,
+                                display_h as f64,
+                            );
+                        }
+                    }
+
+                    // Draw PSD hover frequency overlays
+                    {
+                        let psd_hovers = state.psd.hover_freqs().get();
+                        if !psd_hovers.is_empty() && max_freq > min_freq {
+                            let dh = display_h as f64;
+                            let dw = display_w as f64;
+                            for (freq, label, color) in &psd_hovers {
+                                if *freq < min_freq || *freq > max_freq {
+                                    continue;
+                                }
+                                let y = dh * (1.0 - (freq - min_freq) / (max_freq - min_freq));
+                                // Horizontal line
+                                ctx.set_stroke_style_str(color);
+                                ctx.set_line_width(1.5);
+                                let _ = ctx.set_line_dash(&js_sys::Array::of2(
+                                    &JsValue::from(4.0),
+                                    &JsValue::from(3.0),
+                                ));
+                                ctx.begin_path();
+                                ctx.move_to(0.0, y);
+                                ctx.line_to(dw, y);
+                                ctx.stroke();
+                                let _ = ctx.set_line_dash(&js_sys::Array::new());
+                                // Label
+                                ctx.set_fill_style_str(color);
+                                ctx.set_font("10px monospace");
+                                crate::view_3d::fill_text(&ctx, label, 4.0, y - 3.0);
+                            }
+                        }
+                    }
+                    ctx.restore();
                 }
 
                 if visible_time <= 0.0 {
@@ -2298,7 +2282,11 @@ fn container_cursor_style(state: AppState, ix: SpectInteraction) -> String {
     if state.interaction.axis_drag_start_freq().get().is_some() {
         return format!("cursor: cell; touch-action: {ta};");
     }
-    if state.interaction.spec_drag_handle().get().is_some() || matches!(ix.drag.get(), crate::components::spectrogram_events::Drag::Tilt { .. })
+    if state.interaction.spec_drag_handle().get().is_some()
+        || matches!(
+            ix.drag.get(),
+            crate::components::spectrogram_events::Drag::Tilt { .. }
+        )
     {
         return format!("cursor: ns-resize; touch-action: {ta};");
     }
