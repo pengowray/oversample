@@ -41,7 +41,7 @@ pub(crate) use loading::{
     load_native_file, load_native_wav, load_single_demo, read_and_load_file, read_file_bytes,
     SourceFactor,
 };
-pub(crate) use metadata_panel::MetadataPanel;
+pub(crate) use metadata_panel::{date_from_filename, MetadataPanel};
 use project_panel::ProjectPanel;
 pub(crate) use psd_panel::PsdPanel;
 pub(crate) use stereo_image_panel::StereoImagePanel;

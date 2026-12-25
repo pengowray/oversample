@@ -15,10 +15,10 @@
 //! The queue does not depend on the choice: turning it off keeps new recordings
 //! out, and those in the queue still go up.
 
-use super::drive::{self, DriveError, Uploaded};
+use super::drive::{self, DriveError, DriveFile};
 use super::http::{Body, NoResponse};
 use super::rules::upload::{self as rules, Entry, PartReply, Session, Source, Stopped};
-use super::{google_auth, sync};
+use super::{drive_library, google_auth, sync};
 use crate::audio::streaming_source::FileHandle;
 use crate::file_status::FileStatus;
 use crate::settings::{self, keys};
@@ -73,8 +73,8 @@ pub struct DriveCopy {
     pub link: Option<String>,
 }
 
-impl From<Uploaded> for DriveCopy {
-    fn from(file: Uploaded) -> Self {
+impl From<DriveFile> for DriveCopy {
+    fn from(file: DriveFile) -> Self {
         DriveCopy {
             id: file.id,
             link: file.web_view_link,
@@ -809,7 +809,7 @@ async fn wait_for_next_try() {
 
 /// How one try of an upload ended.
 enum End {
-    Saved(Uploaded),
+    Saved(DriveFile),
     Stopped(Stopped),
     /// The file can't be read.
     Unreadable,
@@ -939,7 +939,7 @@ fn toast(text: String) {
 }
 
 /// `copy` is the file in Drive of entry `file_id` in the file list.
-fn set_copy(file_id: u64, copy: DriveCopy) {
+pub(super) fn set_copy(file_id: u64, copy: DriveCopy) {
     if let Some(state) = with(|q| q.state) {
         state.drive.recording_copies().update(|copies| {
             copies.insert(file_id, copy);
@@ -948,8 +948,11 @@ fn set_copy(file_id: u64, copy: DriveCopy) {
 }
 
 /// Drive has all of recording `id`.
-fn uploaded(id: &str, file: Uploaded) {
+fn uploaded(id: &str, file: DriveFile) {
     let (state, file_id) = with(|q| (q.state, q.files.get(id).copied()));
+    if let Some(state) = state {
+        drive_library::uploaded(state, file.clone());
+    }
     let in_memory = with(|q| q.memory.contains_key(id));
     remove(id);
     let Some(file_id) = file_id else {
@@ -1058,7 +1061,7 @@ const STUCK_MAX: u32 = 3;
 /// beginning, in a new session.
 const SESSION_TRIES: u32 = 5;
 
-async fn upload_parts(gen: u64, id: &str) -> Result<Uploaded, End> {
+async fn upload_parts(gen: u64, id: &str) -> Result<DriveFile, End> {
     let drive_error = |e: DriveError| {
         if e == DriveError::SignedOut {
             sync::on_error(gen, e);
@@ -1245,7 +1248,7 @@ async fn upload_parts(gen: u64, id: &str) -> Result<Uploaded, End> {
 
 /// The file that an earlier try of `entry` made in Drive. One of another size
 /// (the recording was changed since) goes to the trash.
-async fn already_uploaded(entry: &Entry) -> Result<Option<Uploaded>, DriveError> {
+async fn already_uploaded(entry: &Entry) -> Result<Option<DriveFile>, DriveError> {
     let Some(file) = drive::uploaded(&entry.id).await? else {
         return Ok(None);
     };

@@ -8,6 +8,8 @@
 //!   or `projects`.
 //! - Files: `osKind` = `batm` or `batproj`, and `osKey` = the local key
 //!   (see `rules::drive_key`).
+//! - Recordings: `osKind` = `recording`, with the length and the sample rate
+//!   (`rules::upload::Sound`).
 
 use super::google_auth::{self, TokenError};
 use super::http::{self, Body, Reply, Request};
@@ -20,6 +22,8 @@ const API: &str = "https://www.googleapis.com/drive/v3";
 const UPLOAD_API: &str = "https://www.googleapis.com/upload/drive/v3";
 const FILE_FIELDS: &str =
     "id,name,createdTime,modifiedTime,headRevisionId,appProperties,webViewLink";
+/// The fields of a recording.
+const RECORDING_FIELDS: &str = "id,name,size,createdTime,appProperties,webViewLink,trashed";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 /// Type given to uploaded files, so Drive shows them as text.
 const FILE_MIME: &str = "text/yaml";
@@ -42,8 +46,12 @@ pub struct DriveFile {
     pub head_revision_id: Option<String>,
     #[serde(default)]
     pub app_properties: BTreeMap<String, String>,
+    /// The file or its folder is in the trash.
     #[serde(default)]
     pub trashed: bool,
+    /// Asked for with recordings only. Drive gives it as text.
+    #[serde(default)]
+    size: String,
     /// The file's page in Google Drive.
     #[serde(default)]
     pub web_view_link: Option<String>,
@@ -52,6 +60,10 @@ pub struct DriveFile {
 impl DriveFile {
     pub fn property(&self, name: &str) -> Option<&str> {
         self.app_properties.get(name).map(String::as_str)
+    }
+
+    pub fn size(&self) -> Option<u64> {
+        self.size.parse().ok()
     }
 }
 
@@ -213,6 +225,11 @@ fn has_property(name: &str, value: &str) -> String {
 
 /// Every file matching the query `q`, page by page.
 async fn query(q: &str) -> Result<Vec<DriveFile>, DriveError> {
+    query_fields(q, FILE_FIELDS).await
+}
+
+/// [`query`], asking for the fields `file_fields` of each file.
+async fn query_fields(q: &str, file_fields: &str) -> Result<Vec<DriveFile>, DriveError> {
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Page {
@@ -221,7 +238,7 @@ async fn query(q: &str) -> Result<Vec<DriveFile>, DriveError> {
         #[serde(default)]
         next_page_token: Option<String>,
     }
-    let fields = format!("nextPageToken,files({FILE_FIELDS})");
+    let fields = format!("nextPageToken,files({file_fields})");
     let mut out = Vec::new();
     let mut page_token: Option<String> = None;
     loop {
@@ -431,48 +448,15 @@ const WAV_MIME: &str = "audio/wav";
 /// so that the app finds a file whose upload ended without an answer.
 const UPLOAD_PROPERTY: &str = "osUpload";
 const RECORDING_KIND: &str = "recording";
-const UPLOADED_FIELDS: &str = "id,size,webViewLink,trashed";
-
-/// An uploaded recording as Drive has it.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Uploaded {
-    #[serde(default)]
-    pub id: String,
-    /// Drive gives the size as text.
-    #[serde(default)]
-    size: String,
-    #[serde(default)]
-    pub web_view_link: Option<String>,
-    /// Its folder went to the trash during the upload.
-    #[serde(default)]
-    pub trashed: bool,
-}
-
-impl Uploaded {
-    pub fn size(&self) -> Option<u64> {
-        self.size.parse().ok()
-    }
-}
 
 /// The recording that queue entry `upload_id` made in Drive, if it is there.
-pub async fn uploaded(upload_id: &str) -> Result<Option<Uploaded>, DriveError> {
-    #[derive(Deserialize)]
-    struct Page {
-        #[serde(default)]
-        files: Vec<Uploaded>,
-    }
+pub async fn uploaded(upload_id: &str) -> Result<Option<DriveFile>, DriveError> {
     let q = format!(
         "{} and trashed=false",
         has_property(UPLOAD_PROPERTY, upload_id)
     );
-    let url = format!(
-        "{API}/files?spaces=drive&q={}&fields={}",
-        http::encode(&q),
-        http::encode(&format!("files({UPLOADED_FIELDS})"))
-    );
-    let page: Page = parse(&call("GET", &url, None, None).await?)?;
-    Ok(page.files.into_iter().next())
+    let found = query_fields(&q, RECORDING_FIELDS).await?;
+    Ok(found.into_iter().next())
 }
 
 /// Start the upload of queue entry `upload_id`: a WAV of `size` bytes, as the
@@ -495,7 +479,7 @@ pub async fn start_upload(
     }
     let url = format!(
         "{UPLOAD_API}/files?uploadType=resumable&fields={}",
-        http::encode(UPLOADED_FIELDS)
+        http::encode(RECORDING_FIELDS)
     );
     let headers = [
         (
@@ -540,8 +524,47 @@ pub async fn send_part(
 }
 
 /// The details in the answer to an upload's last part.
-pub fn uploaded_from(body: &str) -> Option<Uploaded> {
+pub fn uploaded_from(body: &str) -> Option<DriveFile> {
     serde_json::from_str(body).ok()
+}
+
+/// The recordings that the app saved to Drive, not in the trash. They are found
+/// by what they are, not by their folder: the user can move them.
+pub async fn recordings() -> Result<Vec<DriveFile>, DriveError> {
+    let q = format!(
+        "{} and trashed=false",
+        has_property(KIND_PROPERTY, RECORDING_KIND)
+    );
+    query_fields(&q, RECORDING_FIELDS).await
+}
+
+/// `len` bytes from `start` of file `id`, which has `size` bytes. `signal`
+/// stops the request.
+pub async fn read_range(
+    id: &str,
+    start: u64,
+    len: u64,
+    size: u64,
+    signal: &web_sys::AbortSignal,
+) -> Result<web_sys::Blob, DriveError> {
+    let url = format!("{API}/files/{}?alt=media", http::encode(id));
+    // 200 is the whole file, from a server that did not look at `Range`.
+    let blob_for: &[u16] = if len == size { &[206, 200] } else { &[206] };
+    let reply = send_signed_in(|| {
+        let mut req =
+            Request::new("GET", &url).header("Range", format!("bytes={start}-{}", start + len - 1));
+        req.blob_for = blob_for;
+        req.signal = Some(signal);
+        req
+    })
+    .await?;
+    // The page can't read `Content-Range`, so only the length can be checked.
+    let blob = reply.blob.ok_or(DriveError::Refused(reply.status))?;
+    if blob.size() == len as f64 {
+        Ok(blob)
+    } else {
+        Err(DriveError::Unreachable)
+    }
 }
 
 /// Move file `id` to the Drive trash.

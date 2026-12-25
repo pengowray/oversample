@@ -1958,6 +1958,8 @@ pub struct GpsLocation {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum LoadingStage {
+    /// From Google Drive. 0–99 %
+    Downloading(u8),
     Decoding,
     Preview,
     Spectrogram(u16), // 0–100 %
@@ -2390,6 +2392,8 @@ pub struct ProjectState {
 pub struct DriveState {
     /// The server offers Google sign-in. False hides the settings block.
     pub available: bool,
+    /// Whether it is known if sign-in is offered and if the user is signed in.
+    pub sign_in_status: SignInStatus,
     pub signed_in: bool,
     /// A sign-in window is open and the app is waiting for it to finish.
     pub signing_in: bool,
@@ -2445,6 +2449,14 @@ pub struct DriveState {
     /// The files in the file list that are recordings in Google Drive, by their
     /// id in the list.
     pub recording_copies: std::collections::HashMap<u64, crate::cloud::recordings::DriveCopy>,
+    /// The recordings in the account's Drive, newest first
+    /// (`cloud::drive_library`). `None` until Drive has listed them.
+    pub recordings: Option<Vec<crate::cloud::rules::library::Recording>>,
+    /// Whether they are being listed.
+    pub listing: DriveListing,
+    /// Recordings from Drive that are being opened, or that could not be, by
+    /// their id in Drive.
+    pub openings: std::collections::BTreeMap<String, DriveOpening>,
     /// The system says whether the connection is Wi-Fi or mobile data (Android).
     pub network_known: bool,
 }
@@ -2460,6 +2472,37 @@ impl DriveState {
             ..Self::default()
         }
     }
+}
+
+/// The answer to "is Google sign-in offered here, and is the user signed in?".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SignInStatus {
+    /// Asked, no answer yet.
+    #[default]
+    Asked,
+    /// The server could not be reached.
+    NoAnswer,
+    Known,
+}
+
+/// The request for the list of recordings in Google Drive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DriveListing {
+    #[default]
+    Done,
+    Loading,
+    Failed(crate::cloud::drive::DriveError),
+}
+
+/// How far the opening of a recording from Google Drive is.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DriveOpening {
+    /// Percent.
+    Downloading(u8),
+    /// All of it is here.
+    Opening,
+    /// Why it could not be opened. It can be tried again.
+    Failed(String),
 }
 
 /// Annotation sets and projects in the device store (see `DriveState`).
@@ -3124,6 +3167,8 @@ pub struct DialogsState {
     pub wiki_browser_open: bool,
     /// The "Find recordings" dialog (combined species search).
     pub find_recordings_open: bool,
+    /// The recordings in the user's Google Drive.
+    pub drive_recordings_open: bool,
     /// Region shown in the 3D spectrogram dialog; `None` when it is closed.
     pub surface_3d: Option<Selection>,
     /// A synthesizer's Options with a file's settings; `None` when they are closed.
@@ -3839,6 +3884,7 @@ impl AppState {
                 xc_browser_open: false,
                 wiki_browser_open: false,
                 find_recordings_open: false,
+                drive_recordings_open: false,
                 surface_3d: None,
                 synth_page: None,
                 hfr_tour_step: None,
@@ -4976,6 +5022,15 @@ impl AppState {
             });
         });
         id
+    }
+
+    /// Whether a file is being opened, which takes much of the processor's time.
+    /// A download from Google Drive does not, and can take many minutes.
+    pub fn is_opening_file(&self) -> bool {
+        self.library.loading().with_untracked(|v| {
+            v.iter()
+                .any(|e| !matches!(e.stage, LoadingStage::Downloading(_)))
+        })
     }
 
     /// Update the stage for a loading file by ID.

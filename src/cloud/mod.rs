@@ -8,8 +8,10 @@
 //! - `sync`: when to compare, upload and download, and the state the settings
 //!   block shows.
 //! - `recordings`: the uploads of recordings made in the app.
+//! - `drive_library`: the list of the recordings in Drive, and opening them.
 
 pub mod drive;
+pub mod drive_library;
 pub mod google_auth;
 pub mod http;
 pub mod recordings;

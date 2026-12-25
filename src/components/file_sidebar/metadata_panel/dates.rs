@@ -109,7 +109,7 @@ fn parse_ymd_run(run: &str) -> Option<String> {
 /// recorder patterns `YYYYMMDD`, `YYYYMMDDHHMMSS`, and `YYYYMMDD[_-T ]HHMMSS`
 /// (e.g. "PREFIX_20210630_223015.wav", "20240115.WAV"). Field bounds reject
 /// most non-date digit runs. Returns the first plausible match.
-fn date_from_filename(name: &str) -> Option<String> {
+pub(crate) fn date_from_filename(name: &str) -> Option<String> {
     let chars: Vec<char> = name.chars().collect();
     let n = chars.len();
     let is_d = |c: char| c.is_ascii_digit();

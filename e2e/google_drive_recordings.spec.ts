@@ -106,6 +106,13 @@ function hasRecording(drive: MockDrive, name: string) {
   expect(wav.toString("latin1", 0, 4)).toBe("RIFF");
   expect(wav.readUInt32LE(4) + 8).toBe(wav.length);
   expect(wav.length).toBeGreaterThan(40_000);
+  // The length and the rate, for the list of the recordings in Drive.
+  const format = wav.indexOf("fmt ") + 8;
+  const rate = wav.readUInt32LE(format + 4);
+  const bytesPerSecond = wav.readUInt32LE(format + 8);
+  const seconds = wav.readUInt32LE(wav.indexOf("data") + 4) / bytesPerSecond;
+  expect(file.appProperties.osRate).toBe(String(rate));
+  expect(Number(file.appProperties.osSeconds)).toBeCloseTo(seconds, 2);
   const folder = drive.files.get(file.parents[0])!;
   expect([folder.name, folder.appProperties.osFolder]).toEqual(["recordings", "recordings"]);
   expect(drive.files.get(folder.parents[0])!.name).toBe("Oversample");

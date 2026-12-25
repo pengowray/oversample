@@ -28,6 +28,7 @@
 //! await if it changed (sign-out or session end in the meantime).
 
 use super::drive::{self, DriveError, DriveFile};
+use super::drive_library;
 use super::google_auth;
 use super::recordings;
 use super::rules::merge::{self, Conflict, MergeBase, Side};
@@ -36,7 +37,7 @@ use super::store::{self, Store};
 use crate::annotations::AnnotationSet;
 use crate::project::BatProject;
 use crate::state::store_fields::*;
-use crate::state::{AppState, DriveProblem};
+use crate::state::{AppState, DriveProblem, SignInStatus};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -174,8 +175,6 @@ struct Sync {
     state: Option<AppState>,
     generation: u64,
     signed_in: bool,
-    /// The server has not answered whether this browser is signed in.
-    status_unknown: bool,
     /// Folder ids by `osFolder` marker.
     folders: HashMap<&'static str, String>,
     checked: HashSet<String>,
@@ -793,12 +792,12 @@ async fn ask_status(state: AppState) -> bool {
         return true;
     }
     let Ok(status) = google_auth::ask_status().await else {
-        with(|s| s.status_unknown = true);
+        state.drive.sign_in_status().set(SignInStatus::NoAnswer);
         return false;
     };
-    with(|s| s.status_unknown = false);
     let Some(status) = status else {
         state.drive.available().set(false);
+        state.drive.sign_in_status().set(SignInStatus::Known);
         return true;
     };
     offer(state);
@@ -813,11 +812,15 @@ async fn ask_status(state: AppState) -> bool {
 fn offer(state: AppState) {
     with(|s| s.available = copies_enabled());
     state.drive.available().set(true);
+    state.drive.sign_in_status().set(SignInStatus::Known);
 }
 
 /// The connection or the window is back: ask what the server did not answer.
 fn ask_again() {
-    if let Some(state) = app_state().filter(|_| with(|s| s.status_unknown)) {
+    let unanswered =
+        |state: &AppState| state.drive.sign_in_status().get_untracked() == SignInStatus::NoAnswer;
+    if let Some(state) = app_state().filter(unanswered) {
+        state.drive.sign_in_status().set(SignInStatus::Asked);
         wasm_bindgen_futures::spawn_local(async move {
             ask_status(state).await;
         });
@@ -1383,6 +1386,7 @@ fn clear_session() {
         state.drive.email().set(None);
         state.drive.problem().set(None);
         state.drive.signing_in().set(false);
+        drive_library::session_ended(state);
     }
     publish();
     recordings::session_ended();
@@ -1420,9 +1424,11 @@ pub fn sign_out(state: AppState) {
     });
 }
 
-/// Try again after a failure: compare all files and upload what waits.
+/// Try again after a failure: compare all files and upload what waits. Before
+/// that, ask for the sign-in if the server did not answer.
 pub fn retry() {
     if !with(|s| s.signed_in) {
+        ask_again();
         return;
     }
     set_problem(None);
@@ -1499,10 +1505,7 @@ fn add_window_listeners() {
     });
     let _ = window.add_event_listener_with_callback("focus", on_focus.as_ref().unchecked_ref());
     on_focus.forget();
-    let on_online = Closure::<dyn Fn()>::new(|| {
-        ask_again();
-        retry();
-    });
+    let on_online = Closure::<dyn Fn()>::new(retry);
     let _ = window.add_event_listener_with_callback("online", on_online.as_ref().unchecked_ref());
     on_online.forget();
 }

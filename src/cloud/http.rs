@@ -17,6 +17,9 @@ pub struct Request<'a> {
     pub body: Option<Body>,
     /// Names of the response headers the caller reads ([`Reply::header`]).
     pub read_headers: &'a [&'a str],
+    /// The caller wants the body of a reply with one of these statuses as a
+    /// file ([`Reply::blob`]). The body of any other success is not read then.
+    pub blob_for: &'a [u16],
     /// Stops the request. It then ends as [`NoResponse`].
     pub signal: Option<&'a web_sys::AbortSignal>,
     /// Send the browser's cookies for the URL's site (the Oversample API's
@@ -36,6 +39,7 @@ impl<'a> Request<'a> {
             headers: Vec::new(),
             body: None,
             read_headers: &[],
+            blob_for: &[],
             signal: None,
             with_cookies: false,
             keepalive: false,
@@ -57,6 +61,8 @@ impl<'a> Request<'a> {
 pub struct Reply {
     pub status: u16,
     pub body: String,
+    /// The body, for the statuses of [`Request::blob_for`].
+    pub blob: Option<web_sys::Blob>,
     /// Those of [`Request::read_headers`] the response has and the browser lets
     /// the page read.
     headers: Vec<(String, String)>,
@@ -80,7 +86,8 @@ impl Reply {
 const KEEPALIVE_MAX_BYTES: usize = 60_000;
 
 /// No response at all: offline, the server could not be reached, or the
-/// browser blocked the response.
+/// browser blocked the response. Also when a body that is wanted as a file
+/// breaks off.
 #[derive(Clone, Copy, Debug)]
 pub struct NoResponse;
 
@@ -121,17 +128,31 @@ pub async fn send(req: Request<'_>) -> Result<Reply, NoResponse> {
         .iter()
         .filter_map(|&n| Some((n.to_string(), resp.headers().get(n).ok()??)))
         .collect();
-    let body = match resp.text() {
-        Ok(p) => JsFuture::from(p)
+    let status = resp.status();
+    let mut blob = None;
+    let mut body = String::new();
+    if req.blob_for.contains(&status) {
+        let read = JsFuture::from(resp.blob().map_err(|_| NoResponse)?).await;
+        blob = Some(
+            read.map_err(|_| NoResponse)?
+                .dyn_into()
+                .map_err(|_| NoResponse)?,
+        );
+    } else if resp.ok() && !req.blob_for.is_empty() {
+        if let Some(unwanted) = resp.body() {
+            let _ = unwanted.cancel();
+        }
+    } else if let Ok(text) = resp.text() {
+        body = JsFuture::from(text)
             .await
             .ok()
             .and_then(|v| v.as_string())
-            .unwrap_or_default(),
-        Err(_) => String::new(),
-    };
+            .unwrap_or_default();
+    }
     Ok(Reply {
-        status: resp.status(),
+        status,
         body,
+        blob,
         headers,
     })
 }

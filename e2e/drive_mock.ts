@@ -39,6 +39,10 @@ type UploadSession = {
  * answer, loses the request, or answers with a status. */
 export type PutFault = "lose answer" | "lose request" | { status: number; body?: string };
 
+/** What the mock does with a request for a part of a recording: loses it, sends half
+ * of the part, or answers with a status. */
+export type ReadFault = "lose" | "half" | { status: number; body?: string };
+
 type Upload = { at: number; method: string; name: string; appProperties: Record<string, string>; content: string };
 
 export class MockDrive {
@@ -77,6 +81,22 @@ export class MockDrive {
   accountId = ACCOUNT_ID;
   /** The access token that Google gives out and takes. */
   token = "test-token";
+  /** So many times the page asked for an access token, and how long that takes. */
+  tokensAsked = 0;
+  tokenDelay = 0;
+  /** Drive says whose account it is once this settles. */
+  accountKnown: Promise<void> | null = null;
+  /** The most files in one page of a list. */
+  pageSize = Infinity;
+  /** The lists of files that were asked for: the query. */
+  lists: string[] = [];
+  /** Every request for a part of a recording that had the right token: the file, the
+   * `Range` and the token. */
+  reads: { id: string; range: string; token: string }[] = [];
+  /** Taken from the front, one for each of those requests. */
+  readFaults: ReadFault[] = [];
+  /** Milliseconds that each of them takes. */
+  readDelay = 0;
   private n = 0;
 
   /** The recordings in Drive. */
@@ -148,6 +168,32 @@ function parseMultipart(body: string, contentType: string): { meta: Record<strin
   return { meta: JSON.parse(partBody(parts[0])), content: partBody(parts[1]) };
 }
 
+/** The part of a recording that `Range` asks for. */
+async function sendPart(route: Route, drive: MockDrive, file: DriveFile) {
+  const headers = route.request().headers();
+  const range = headers["range"] ?? "";
+  drive.reads.push({ id: file.id, range, token: headers["authorization"].replace("Bearer ", "") });
+  const fault = drive.readFaults.shift();
+  if (drive.readDelay) await new Promise((r) => setTimeout(r, drive.readDelay));
+  if (fault === "lose") return route.abort("connectionreset");
+  if (typeof fault === "object") {
+    return route.fulfill({ status: fault.status, headers: CORS, body: fault.body ?? "" });
+  }
+  const data = file.data!;
+  const part = /^bytes=(\d+)-(\d+)$/.exec(range);
+  if (!part) return route.fulfill({ status: 200, contentType: "audio/wav", headers: CORS, body: data });
+  const [start, end] = part.slice(1).map(Number);
+  if (start >= data.length) return route.fulfill({ status: 416, headers: CORS, body: "" });
+  const bytes = data.subarray(start, fault === "half" ? start + Math.floor((end - start) / 2) : end + 1);
+  const contentRange = `bytes ${start}-${start + bytes.length - 1}/${data.length}`;
+  return route.fulfill({
+    status: 206,
+    contentType: "audio/wav",
+    headers: { ...CORS, "content-range": contentRange },
+    body: bytes,
+  });
+}
+
 /** A PUT of a resumable upload: a part, or the question how much Drive has. */
 async function putPart(route: Route, drive: MockDrive, id: string) {
   const req = route.request();
@@ -205,6 +251,8 @@ export async function mockServer(page: Page, drive: MockDrive) {
       return json(route, 200, { configured: true, signed_in: drive.signedIn });
     }
     if (path.endsWith("/google/token")) {
+      drive.tokensAsked++;
+      if (drive.tokenDelay) await new Promise((r) => setTimeout(r, drive.tokenDelay));
       if (!drive.signedIn) return route.fulfill({ status: 401, body: "" });
       return json(route, 200, { access_token: drive.token, expires_in: 3600 });
     }
@@ -229,6 +277,7 @@ export async function mockServer(page: Page, drive: MockDrive) {
     const path = url.pathname;
 
     if (path === "/drive/v3/about") {
+      await drive.accountKnown;
       return json(route, 200, { user: { emailAddress: EMAIL, displayName: "Bat Person", permissionId: drive.accountId } });
     }
 
@@ -285,6 +334,7 @@ export async function mockServer(page: Page, drive: MockDrive) {
 
     if (!id && method === "GET") {
       const q = url.searchParams.get("q") ?? "";
+      drive.lists.push(q);
       const props = queryProps(q);
       if (props.osKey && drive.onKeyQuery) drive.onKeyQuery(props.osKind, props.osKey);
       const wantFolder = q.includes("mimeType='application/vnd.google-apps.folder'");
@@ -295,7 +345,10 @@ export async function mockServer(page: Page, drive: MockDrive) {
           (!wantFolder || f.mimeType === "application/vnd.google-apps.folder") &&
           Object.entries(props).every(([k, v]) => f.appProperties[k] === v),
       );
-      return json(route, 200, { files: files.map((f) => drive.meta(f)) });
+      const from = Number(url.searchParams.get("pageToken") ?? 0);
+      const page = files.slice(from, from + drive.pageSize);
+      const more = from + page.length < files.length && { nextPageToken: String(from + page.length) };
+      return json(route, 200, { files: page.map((f) => drive.meta(f)), ...more });
     }
     if (!id && method === "POST") {
       const meta = JSON.parse(req.postData() ?? "{}");
@@ -306,6 +359,7 @@ export async function mockServer(page: Page, drive: MockDrive) {
       const file = drive.files.get(id);
       if (!file) return json(route, 404, { error: "not found" });
       if (url.searchParams.get("alt") === "media") {
+        if (file.data) return sendPart(route, drive, file);
         return route.fulfill({ status: 200, contentType: "text/yaml", headers: CORS, body: file.content });
       }
       return json(route, 200, drive.meta(file));

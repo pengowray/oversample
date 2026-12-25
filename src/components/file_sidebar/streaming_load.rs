@@ -919,7 +919,7 @@ pub(crate) async fn build_streaming_overview(
 
         // Defer while playing, loading new files, or if this isn't the current file
         let is_busy = state.playback.is_playing().get_untracked()
-            || state.library.loading().with_untracked(|v| !v.is_empty())
+            || state.is_opening_file()
             || state.library.current_index().get_untracked() != Some(file_index);
         if is_busy {
             // Sleep 500ms and retry
@@ -1413,8 +1413,7 @@ async fn background_m4a_decode(
             return;
         };
 
-        let is_busy = state.playback.is_playing().get_untracked()
-            || state.library.loading().with_untracked(|v| !v.is_empty());
+        let is_busy = state.playback.is_playing().get_untracked() || state.is_opening_file();
         if is_busy {
             sleep_ms(500).await;
             continue;

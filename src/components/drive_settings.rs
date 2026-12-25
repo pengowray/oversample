@@ -140,35 +140,21 @@ pub(super) fn sign_in_note(
     }
 }
 
-#[component]
-pub(crate) fn DriveSettings() -> impl IntoView {
-    let state = expect_context::<AppState>();
-
-    // The note says what signing in does, so it comes before the button.
-    let signed_out = move || {
+/// Signed out: the sign-in button. `note` says what signing in does, so it comes
+/// before the button. While Google's window is open, a line about that window
+/// replaces it.
+pub(super) fn sign_in_block(state: AppState, note: &'static str) -> impl IntoView {
+    let native = google_auth::provider().is_native();
+    // Android: Google's screen opens over the app, like the web pop-up.
+    let signing_in_note = if google_auth::provider() == Provider::Desktop {
+        SIGNING_IN_NOTE_DESKTOP
+    } else {
+        SIGNING_IN_NOTE
+    };
+    let buttons = move || {
         let signing_in = state.drive.signing_in().get();
-        // While the Google window is open, its line replaces the description.
-        let native = google_auth::provider().is_native();
-        let note = if signing_in {
-            // Android: Google's screen opens over the app, like the web pop-up.
-            let text = if google_auth::provider() == Provider::Desktop {
-                SIGNING_IN_NOTE_DESKTOP
-            } else {
-                SIGNING_IN_NOTE
-            };
-            view! { <div class="drive-note">{text}</div> }.into_any()
-        } else if state.drive.session_ended().get() {
-            view! { <div class="drive-note">{SESSION_ENDED}</div> }.into_any()
-        } else {
-            let text = if google_auth::provider() == Provider::Desktop {
-                SIGNED_OUT_NOTE_DESKTOP
-            } else {
-                SIGNED_OUT_NOTE
-            };
-            view! { <div class="drive-note">{text}</div> }.into_any()
-        };
         view! {
-            {note}
+            <div class="drive-note">{if signing_in { signing_in_note } else { note }}</div>
             <div class="setting-row">
                 <button
                     class="setting-button drive-button"
@@ -183,8 +169,29 @@ pub(crate) fn DriveSettings() -> impl IntoView {
                     >"Cancel"</button>
                 })}
             </div>
-            {sign_in_note(state, POPUP_BLOCKED)}
-            <RecordingUploadList />
+        }
+    };
+    view! {
+        {buttons}
+        {sign_in_note(state, POPUP_BLOCKED)}
+    }
+}
+
+#[component]
+pub(crate) fn DriveSettings() -> impl IntoView {
+    let state = expect_context::<AppState>();
+
+    let signed_out = move || {
+        let note = if state.drive.session_ended().get() {
+            SESSION_ENDED
+        } else if google_auth::provider() == Provider::Desktop {
+            SIGNED_OUT_NOTE_DESKTOP
+        } else {
+            SIGNED_OUT_NOTE
+        };
+        view! {
+            {sign_in_block(state, note)}
+            <RecordingUploadList in_settings=true />
         }
     };
 
@@ -289,7 +296,7 @@ pub(crate) fn DriveSettings() -> impl IntoView {
                 view! { {web_status()} }.into_any()
             }}
             <RecordingUploadSettings />
-            <RecordingUploadList />
+            <RecordingUploadList in_settings=true />
             <div class="setting-row">
                 {move || if can_retry() {
                     view! {
