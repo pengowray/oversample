@@ -1856,7 +1856,7 @@ test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again"
   await page.locator(".cd-again-btn").click();
   const busy = page.locator(".detection-busy-row");
   await expect(busy).toContainText(/Refining/, { timeout: 120_000 });
-  await busy.getByRole("button", { name: "Stop" }).click();
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(busy).toHaveCount(0);
   expect((await status(page)).run).toBe("Idle");
 

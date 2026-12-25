@@ -863,7 +863,7 @@ mod tests {
         }
     }
 
-    fn file(channels: u32) -> Arc<dyn AudioSource> {
+    fn file(channels: u32, rate: u32) -> Arc<dyn AudioSource> {
         let mut x = 0x2545_f491_u32;
         let raw: Vec<f32> = (0..FRAMES * channels as usize)
             .map(|i| {
@@ -879,7 +879,7 @@ mod tests {
             .collect();
         let (mono, raw) = (Arc::new(mono), Arc::new(raw));
         Arc::new(Streamed(MultichannelSource::new(
-            mono, raw, 48_000, channels, None,
+            mono, raw, rate, channels, None,
         )))
     }
 
@@ -891,7 +891,7 @@ mod tests {
             bits_per_sample: 16,
             is_float: false,
         };
-        let scan = Levels::new(source.clone(), 48_000, target, drawn);
+        let scan = Levels::new(source.clone(), source.sample_rate(), target, drawn);
         let view = |view| source.read_region(view, 0, FRAMES);
         let out = scan_in_blocks(scan, view, len, missing);
         assert!(out.levels.done && Levels::bytes(&out) > 1000);
@@ -907,12 +907,14 @@ mod tests {
 
     #[test]
     fn the_figures_do_not_depend_on_the_blocks_to_the_last_bit() {
-        for channels in [1, 2, 5] {
-            let source = file(channels);
+        // At 192 kHz the noise in it reaches above hearing range.
+        for (channels, rate) in [(1, 48_000), (2, 48_000), (5, 48_000), (1, 192_000)] {
+            let source = file(channels, rate);
             let whole = read(&source, 1 << 19, &[]);
+            assert!(whole.contains(&format!("ultrasound: {}", rate > 48_000)));
             for len in [1, 777, 4096] {
                 let same = read(&source, len, &[]) == whole;
-                assert!(same, "{channels} channels, blocks of {len}");
+                assert!(same, "{channels} channels at {rate} Hz, blocks of {len}");
             }
             // With frames that could not be read.
             let lost = [(4096, 5120)];
@@ -920,7 +922,10 @@ mod tests {
             assert!(gap.contains("missing: 1024") && gap != whole);
             for len in [1, 512] {
                 let same = read(&source, len, &lost) == gap;
-                assert!(same, "{channels} channels, blocks of {len}, some lost");
+                assert!(
+                    same,
+                    "{channels} channels at {rate} Hz, blocks of {len}, some lost"
+                );
             }
         }
     }

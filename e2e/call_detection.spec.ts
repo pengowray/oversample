@@ -541,7 +541,7 @@ test("a file analysed without bird boxes asks for another Analyse", async ({ pag
     V3_SEED,
   );
   expect(seedErr).toBe("");
-  await expect(page.locator(".cd-recording")).toContainText("Analyse again to add bird sound boxes to this file.");
+  await expect(page.locator(".cd-recording")).toContainText("Analyse again to add bird sound boxes.");
   // No boxes found: the row says so and has no best confidence.
   const err = await page.evaluate(
     () => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seedBoxes('{"raw":[],"samples":384000}'),
@@ -983,7 +983,9 @@ test("Stop stays in reach under another method while Birds and bats runs", async
   await expect(busy.getByRole("button", { name: "Stop" })).toBeVisible();
   await pickMethod(page, "BirdNET V2.4");
   await expect(busy).toContainText("Birds and bats, step 1 of 1, loading BirdNET+ V3.0");
-  await busy.getByRole("button", { name: "Stop" }).click();
+  // The button is not here while a run goes, so the list does not name it.
+  await expect(page.locator(".cd-recording")).not.toContainText("Analyse to list the species");
+  await page.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(busy).toHaveCount(0);
   expect(await runStatus(page)).toBe("Idle");
   await expect(page.locator(".detection-primary-btn")).toBeVisible();

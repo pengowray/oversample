@@ -11,6 +11,7 @@ use leptos::prelude::*;
 /// The file `file` was closed.
 pub fn closed(state: AppState, file: u64) {
     crate::live_state::forget_entry(&state, file);
+    crate::canvas::note_fit::forget_file(file);
     new_sound(state, file);
 }
 

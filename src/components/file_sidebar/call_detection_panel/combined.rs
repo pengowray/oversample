@@ -8,12 +8,14 @@
 //! the spectrogram, every window, annotations). The species below the minimum
 //! confidence come last in each group, grey and marked "low".
 
-use super::classifier_section::{combined_status, mb, model_files, AUTO_ANALYSE_MAX_SECS};
+use super::classifier_section::{
+    combined_status, downloading_text, mb, model_files, AUTO_ANALYSE_MAX_SECS,
+};
 use super::coverage::{self, Coverage};
 use super::in_recording::LOW_ROWS;
 use super::listed::{listed, Listed};
 use super::model_line::model_line;
-use super::parts::{action_block, longer, section_head, Busy};
+use super::parts::{action_block, download_progress, longer, no_recording, section_head, Busy};
 use super::rows::{low_before, low_for, no_swatch, species_swatch};
 use super::{count, search_when_open};
 use crate::call_annotations::kind_label;
@@ -25,7 +27,7 @@ use crate::classifier::{
 use crate::components::off_button::OffButton;
 use crate::dsp::call_detect::CallKind;
 use crate::off::{self, Off};
-use crate::progress_text::{as_wide_as, percent};
+use crate::progress_text::percent;
 use oversample_core::dsp::digital_signals::DigitalKind;
 use oversample_core::dsp::noise_events::NoiseKind;
 use crate::state::store_fields::*;
@@ -671,14 +673,7 @@ pub(super) fn run_progress(state: AppState, downloading: Option<(f64, u64)>) -> 
             // While the model loads.
             None => ("Finding sounds with BirdBox\u{2026}".to_string(), None),
         },
-        (Some((fr, total)), _, _) => (
-            format!(
-                "Downloading models: {} of {}",
-                as_wide_as(&format!("{:.0}", fr * total as f64 / 1e6), &format!("{:.0}", total as f64 / 1e6)),
-                mb(total)
-            ),
-            Some(fr),
-        ),
+        (Some((fr, total)), _, _) => (downloading_text("models", fr, total), Some(fr)),
         (
             None,
             RunStatus::Running {
@@ -848,10 +843,12 @@ fn read_of(state: AppState, file: u64, listed: Listed) -> Read {
     let done = (scans.sets().iter()).any(|set| combined::models_done(state, file, *set));
     let length = classifier::parts::Length::of(state, file);
     match (listed, length) {
-        _ if !done => Read::Nothing,
-        (Listed::Part(from, to), Some(length)) if !scans.has_some_of(length.span((from, to))) => {
+        (Listed::Part(from, to), Some(length))
+            if !scans.sets().is_empty() && !scans.has_some_of(length.span((from, to))) =>
+        {
             Read::Elsewhere
         }
+        _ if !done => Read::Nothing,
         _ => Read::Some,
     }
 }
@@ -957,8 +954,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
     });
     let primary = move || {
         let Some(file) = current_file.get() else {
-            // The bar above says that no recording is open.
-            return ().into_any();
+            return no_recording().into_any();
         };
         let missing: u64 = state.classifier.downloads().with(|m| {
             files
@@ -980,7 +976,12 @@ pub(super) fn CombinedSection() -> impl IntoView {
                 <div class="detection-status-note">"Runs on this device, not on a server."</div>
             }
             .into_any(),
-            _ => {
+            // Also after a Stop: the download goes on.
+            DownloadStatus::Downloading { fraction } => {
+                let total: u64 = files.get().iter().map(|f| f.size).sum();
+                download_progress(downloading_text("models", fraction, total), fraction).into_any()
+            }
+            DownloadStatus::Downloaded => {
                 let first = !analysed.get();
                 // A recording that is analysed to its end has no part left.
                 let part_left = part_chosen.get() && !whole_done.get() && !runs_whole.get();
@@ -1022,11 +1023,12 @@ pub(super) fn CombinedSection() -> impl IntoView {
             return None;
         }
         match state.classifier.run().get() {
+            // Not of a model on its own that Birds and bats does not use.
             RunStatus::Failed {
                 file_id,
                 method,
                 error,
-            } if file_id == file => Some(view! {
+            } if file_id == file && combined::methods(state, file).contains(&method) => Some(view! {
                 <div class="cd-notes">
                     <div class="detection-error">{format!("{}: {error}", method.info().name)}</div>
                 </div>
@@ -1052,12 +1054,11 @@ pub(super) fn CombinedSection() -> impl IntoView {
     let coverage_notes = Memo::new(move |_| {
         let (file, length) = (current_file.get()?, duration.get()?);
         // Not a model on its own that Birds and bats does not use.
-        let runs = (state.classifier.run().with(RunStatus::analysing))
-            .is_some_and(|(f, m)| f == file && combined::methods(state, file).contains(&m));
-        let failed = state
-            .classifier
-            .run()
-            .with(|r| matches!(r, RunStatus::Failed { file_id, .. } if *file_id == file));
+        let is_own = |f, m| f == file && combined::methods(state, file).contains(&m);
+        let (runs, failed) = state.classifier.run().with(|r| {
+            let failed = matches!(r, RunStatus::Failed { file_id, method, .. } if is_own(*file_id, *method));
+            (r.analysing().is_some_and(|(f, m)| is_own(f, m)), failed)
+        });
         if runs {
             let part = state.classifier.run_part().get();
             return Some(coverage::analysing(part, length).into_iter().collect());
@@ -1166,7 +1167,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
         let rows = all_rows.get();
         if rows.is_empty() {
             // While a model runs, the busy row above says what is coming.
-            if busy() {
+            if busy() || current_file.get().is_none() {
                 return ().into_any();
             }
             return view! {

@@ -4,8 +4,10 @@
 //! spectrogram, the folds, and the section headings.
 
 use crate::components::icons::Icon;
+use crate::measure::now_ms;
 use crate::state::AppState;
-use leptos::prelude::*;
+use leptos::{html, prelude::*};
+use wasm_bindgen::JsCast;
 
 /// The gear button beside the method's main action. It opens the settings
 /// inline, under the line that lists them, so they are never cut off at the
@@ -49,11 +51,11 @@ fn facts_line(
     }
 }
 
-/// While the "Call detection results" overlay is switched off: a note that
-/// says so, with the button that switches it on.
+/// While the "Call detection results" overlay is switched off and a recording
+/// is open: a note that says so, with the button that switches it on.
 fn hidden_note(state: AppState) -> impl IntoView {
     move || {
-        (!state.boxes_on()).then(|| {
+        (!state.boxes_on() && state.current_file_id_tracked().is_some()).then(|| {
             view! {
                 <div class="cd-hidden-note">
                     <span>"Results hidden"</span>
@@ -156,9 +158,10 @@ fn first_click(ev: &web_sys::MouseEvent) -> bool {
     ev.detail() < 2
 }
 
-fn stop_button(state: AppState) -> impl IntoView {
+fn stop_button(state: AppState, button: NodeRef<html::Button>) -> impl IntoView {
     view! {
         <button
+            node_ref=button
             class="psd-btn detection-stop-btn"
             on:click=move |ev| if first_click(&ev) { crate::classifier::cancel(state) }
         >"Stop"</button>
@@ -176,15 +179,84 @@ fn progress_bar(done: Option<f64>) -> impl IntoView {
     }
 }
 
+/// In place of the action.
+pub(super) fn no_recording() -> impl IntoView {
+    view! { <div class="detection-status-note">{crate::region::Why::NoRecording.text()}</div> }
+}
+
+/// In place of the action while its models are downloaded.
+pub(super) fn download_progress(text: String, share: f64) -> impl IntoView {
+    view! {
+        <div class="cd-progress-text">{text}</div>
+        {progress_bar(Some(share))}
+    }
+}
+
 /// A run that another method started, in a method that starts none
 /// ([`action_block`]): what it is doing, Stop, and a progress bar.
 pub(super) fn busy_row(state: AppState, busy: Busy) -> impl IntoView {
     view! {
         <div class="detection-busy-row">
             {steady_text(busy.text, busy.longest)}
-            {stop_button(state)}
+            {stop_button(state, NodeRef::new())}
         </div>
         {progress_bar(busy.done)}
+    }
+}
+
+/// Keeps the keyboard focus on the button that takes the place of the one it
+/// was on: Stop (`stop`) when a run starts, and the first button of `action`
+/// when it ends. Only for the keyboard: after a mouse click the space bar must
+/// still play the recording. Returns what to call with each click on `action`.
+fn keep_focus(
+    runs: Memo<bool>,
+    action: NodeRef<html::Div>,
+    stop: NodeRef<html::Button>,
+) -> impl Fn(&web_sys::MouseEvent) + Copy {
+    // A run starts at once. A later one was not started by that key.
+    const STARTS_WITHIN_MS: f64 = 1000.0;
+    let key_ms = StoredValue::new(f64::NEG_INFINITY);
+    let focused = || document().active_element();
+    Effect::new(move |before: Option<bool>| {
+        let runs = runs.get();
+        if before.is_none_or(|b| b == runs) {
+            return runs;
+        }
+        let by_key = match runs {
+            true => now_ms() - key_ms.get_value() < STARTS_WITHIN_MS,
+            false => focused().is_some_and(|e| {
+                (stop.get_untracked()).is_some_and(|stop| e.is_same_node(Some(&stop)))
+                    && e.matches(":focus-visible").unwrap_or(false)
+            }),
+        };
+        if by_key {
+            request_animation_frame(move || {
+                let (Some(action), Some(stop)) = (action.get_untracked(), stop.get_untracked())
+                else {
+                    return;
+                };
+                let is_free = focused().is_none_or(|e| {
+                    e.tag_name() == "BODY"
+                        || e.is_same_node(Some(&stop))
+                        || action.contains(Some(&e))
+                });
+                let to = match runs {
+                    true => Some(stop.unchecked_into()),
+                    false => action.query_selector("button").ok().flatten(),
+                };
+                let to = to.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok());
+                if let Some(to) = to.filter(|_| is_free) {
+                    let _ = to.focus();
+                }
+            });
+        }
+        runs
+    });
+    move |ev| {
+        key_ms.set_value(match ev.detail() {
+            0 => now_ms(),
+            _ => f64::NEG_INFINITY,
+        })
     }
 }
 
@@ -208,8 +280,11 @@ pub(super) fn action_block(
         let of_run = busy.with(|b| b.as_ref().map(|b| b.longest.clone()));
         longer(longest.get(), of_run.unwrap_or_default())
     };
-    // The same for a double click on Stop.
-    let not_second = move |ev: web_sys::MouseEvent| {
+    let (action_ref, stop_ref) = (NodeRef::new(), NodeRef::new());
+    let clicked = keep_focus(runs, action_ref, stop_ref);
+    let before_click = move |ev: web_sys::MouseEvent| {
+        clicked(&ev);
+        // The same for a double click on Stop.
         if !first_click(&ev) {
             ev.stop_propagation();
         }
@@ -218,17 +293,15 @@ pub(super) fn action_block(
         <div class="cd-run" class:running=move || runs.get()>
             <div class="cd-idle">
                 <div class="cd-action-row">
-                    <div class="cd-action" on:click:capture=not_second>{action}</div>
+                    <div class="cd-action" node_ref=action_ref on:click:capture=before_click>{action}</div>
                     {settings_button(settings_open)}
                 </div>
                 {facts_line(settings_open, facts)}
             </div>
             <div class="cd-busy">
                 <div class="cd-busy-bar">
-                    {move || runs.get().then(|| view! {
-                        {move || progress_bar(busy.with(|b| b.as_ref().and_then(|b| b.done)))}
-                        {stop_button(state)}
-                    })}
+                    {move || progress_bar(busy.with(|b| b.as_ref().and_then(|b| b.done)))}
+                    {stop_button(state, stop_ref)}
                 </div>
                 <div class="cd-busy-text cd-steady" data-longest=room>
                     {move || text().map(|t| view! { <span class="detection-busy-row">{t}</span> })}

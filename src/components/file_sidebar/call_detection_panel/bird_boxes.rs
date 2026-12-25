@@ -7,6 +7,7 @@
 use super::event_target_checked;
 use super::event_target_value;
 use super::listed::{listed, Listed};
+use crate::channel_choice::MeasuredChannels;
 use crate::classifier::{self, boxes, catalog, DownloadStatus};
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
@@ -142,8 +143,13 @@ fn found(state: AppState, file: Option<u64>, listed: Listed) -> Option<Found> {
     let all = boxes::drawn(state);
     let drawn = || all.iter().filter(|b| listed.takes(b.t0, b.t1));
     let best = drawn().max_by(|a, b| a.confidence.total_cmp(&b.confidence));
+    let count = drawn().count();
+    // "Analyse this part" makes no boxes: without a search there are not 0.
+    if count == 0 && !searched(state, channels, listed) {
+        return None;
+    }
     Some(Found {
-        count: drawn().count(),
+        count,
         best: best.map_or(0.0, |b| b.confidence),
         best_box: best.map(|b| (b.t0, b.t1, b.f0)),
     })
@@ -188,15 +194,35 @@ pub(super) fn list_row(
     }
 }
 
-/// The note when boxes are on but the file's last Analyse found none:
-/// analysed without them.
-pub(super) fn analyse_again_note(state: AppState, file: Option<u64>) -> Option<&'static str> {
+/// BirdBox has read all of the part listed. For the whole recording also when
+/// it was stopped, which the panel says in another line.
+fn searched(state: AppState, channels: MeasuredChannels, listed: Listed) -> bool {
+    match listed {
+        Listed::Part(from, to) => boxes::complete_for(state, channels, Some((from, to))),
+        _ => state.classifier.boxes().with(|m| m.contains_key(&channels)),
+    }
+}
+
+/// The note when boxes are on but what is listed was analysed without them.
+/// `whole_file`: all of the recording is analysed, so its button is called
+/// "Analyse again" also while a part is listed.
+pub(super) fn analyse_again_note(
+    state: AppState,
+    file: Option<u64>,
+    listed: Listed,
+    whole_file: bool,
+) -> Option<&'static str> {
     if !state.call_detection.bird_boxes().get() || file_excluded(state, file) {
         return None;
     }
     let channels = crate::channel_choice::measured(state, file?);
-    let has = state.classifier.boxes().with(|m| m.contains_key(&channels));
-    (!has).then_some("Analyse again to add bird sound boxes to this file.")
+    if searched(state, channels, listed) {
+        return None;
+    }
+    Some(match listed {
+        Listed::Part(..) if !whole_file => "Analyse whole file to add bird sound boxes.",
+        _ => "Analyse again to add bird sound boxes.",
+    })
 }
 
 /// The bird box model's download, while it is going: "Downloading the bird

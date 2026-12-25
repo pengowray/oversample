@@ -31,7 +31,7 @@ use super::in_recording::in_recording_section;
 use super::listed::{keep_note, listed, Listed};
 use super::live_view::LiveView;
 use super::model_line::model_line;
-use super::parts::{action_block, longer, Busy, Fold};
+use super::parts::{action_block, download_progress, longer, no_recording, Busy, Fold};
 use super::settings::{place_fact, place_rows, step_row};
 use super::species_map::SpeciesMapDialog;
 use crate::channel_choice::measured_untracked;
@@ -59,6 +59,13 @@ pub(crate) fn mb(bytes: u64) -> String {
     } else {
         format!("{:.1}\u{a0}MB", m.max(0.1))
     }
+}
+
+/// `Downloading model: 5 of 72 MB`. `what` is "model" or "models".
+pub(super) fn downloading_text(what: &str, share: f64, bytes: u64) -> String {
+    let whole_mb = |bytes: f64| format!("{:.0}", bytes / MB);
+    let done = as_wide_as(&whole_mb(share * bytes as f64), &whole_mb(bytes as f64));
+    format!("Downloading {what}: {done} of {}", mb(bytes))
 }
 
 /// `1,200`
@@ -449,8 +456,10 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         format!("Analysing {len} windows: {n} of {total}")
     };
     const FINDING_BOXES: &str = "Finding bird sound boxes: ";
-    let longest =
-        Memo::new(move |_| longer(counted(None), format!("{FINDING_BOXES}{}", percent(1.0))));
+    let longest = Memo::new(move |_| match current_file.get() {
+        Some(_) => longer(counted(None), format!("{FINDING_BOXES}{}", percent(1.0))),
+        None => String::new(),
+    });
     let progress = Memo::new(move |_| {
         let file_id = current_file.get()?;
         if !busy_here() {
@@ -529,8 +538,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // Download or Analyse.
     let primary = move || {
         let Some(file_id) = current_file.get() else {
-            // The bar above says that no recording is open.
-            return ().into_any();
+            return no_recording().into_any();
         };
         // What a download fetches: the files the run needs that are not on
         // this device (with bird boxes on, BirdBox's model too).
@@ -567,19 +575,8 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 .into_any();
             }
             DownloadStatus::Downloading { fraction } => {
-                let size = format!("{:.0}", shown_size as f64 / MB);
-                let done = format!("{:.0}", fraction * shown_size as f64 / MB);
-                let pct = fraction * 100.0;
-                return view! {
-                    <div class="cd-progress-text">{format!(
-                        "Downloading model: {} of {size} MB",
-                        as_wide_as(&done, &size)
-                    )}</div>
-                    <div class="detection-progress">
-                        <div class="detection-progress-fill" style=format!("width:{pct:.1}%")></div>
-                    </div>
-                }
-                .into_any();
+                let text = downloading_text("model", fraction, shown_size);
+                return download_progress(text, fraction).into_any();
             }
             DownloadStatus::Failed(e) => {
                 return view! {
@@ -701,6 +698,36 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             })
         })
     });
+    // The results have the longest windows end to end over all of the recording.
+    // While a run scores those round the bird boxes first, before
+    // `ClassifierRun::whole_file` says so.
+    let end_to_end = Memo::new(move |_| {
+        let Some((file, length)) =
+            (current_file.get()).and_then(|f| Some((f, Length::of(state, f)?)))
+        else {
+            return false;
+        };
+        let key = classifier::run_key(state, file, method);
+        (state.classifier.results()).with(|m| {
+            (m.get(&key)).is_some_and(|r| {
+                r.whole_file || parts::has_windows(r, length, None, method.window_secs(), false)
+            })
+        })
+    });
+    // Analyse was pressed for other parts only. The readings at the play
+    // position can be of this one.
+    let part_not_asked = Memo::new(move |_| {
+        let (Listed::Part(..), Some(file)) = (part.get(), current_file.get()) else {
+            return false;
+        };
+        let key = classifier::run_key(state, file, method);
+        !state.classifier.results().with(|m| {
+            m.get(&key).is_some_and(|r| {
+                let mut analysed = r.windows.iter().filter(|w| !w.live);
+                analysed.any(|w| part.get().takes(w.start_s, w.end_s))
+            })
+        })
+    });
     // How much of the recording is being analysed, or has results. After a
     // Stop, that some of what is listed has none.
     let coverage_notes = Memo::new(move |_| {
@@ -715,15 +742,25 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         let Some(r) = results_info.get().filter(|r| !r.complete && r.windows > 0) else {
             return Vec::new();
         };
-        if r.whole_file {
+        if r.analysed > 0 && end_to_end.get() {
             // Only some of the recording has windows with a shorter step.
-            let note = (r.step_secs < r.spacing_secs)
+            let part_has_step = || match (part.get(), current_file.get()) {
+                (Listed::Part(from, to), Some(file)) => {
+                    let (channels, _) = classifier::run_key(state, file, method);
+                    classifier::range_is_scored(state, channels, method, (from, to), r.step_secs)
+                }
+                _ => false,
+            };
+            let note = (r.step_secs < r.spacing_secs && !part_has_step())
                 .then(|| summary::step_note(r.spacing_secs, r.step_secs).into());
             return note.into_iter().collect::<Vec<Coverage>>();
         }
         let done = times_done.get().unwrap_or_default();
         let facts = coverage::Facts {
-            unread: part_unread.get(),
+            unread: match r.analysed {
+                0 => part_unread.get(),
+                _ => part_not_asked.get(),
+            },
             stopped: stopped.get(),
             // No Analyse has run on this file (`classifier::played`).
             played: r.analysed == 0,
@@ -737,7 +774,10 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 file_id: f,
                 method: m,
                 error,
-            } if f == file_id && m == method => Some(error),
+            } if f == file_id && m == method => {
+                // The action says it when it was the download.
+                (!matches!(action_status.get(), DownloadStatus::Failed(_))).then_some(error)
+            }
             _ => None,
         };
         let covered = coverage_notes.get();

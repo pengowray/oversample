@@ -53,7 +53,7 @@ pub(super) const NOT_ANALYSED: &str = "This part is not analysed.";
 /// What [`results`] says about the results besides how much there is.
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Facts {
-    /// None of the part listed has results.
+    /// Analyse was pressed for other parts, and has read none of the one listed.
     pub(super) unread: bool,
     /// Analyse was pressed for some of what is listed, and was stopped before
     /// it had that.
@@ -79,6 +79,10 @@ pub(super) fn results(
 fn amount(done: &[(f64, f64)], length: f64, listed: Listed, facts: Facts) -> Option<Coverage> {
     let total = cells_secs(done.iter());
     let (some, all) = (time_amount(total), time_amount(length));
+    if total <= 0.0 && facts.unread && matches!(listed, Listed::Part(..)) {
+        // Another part was asked for, and was stopped before it had anything.
+        return Some(NOT_ANALYSED.to_string().into());
+    }
     if total <= 0.0 || some == all {
         return None;
     }
@@ -164,8 +168,10 @@ mod tests {
         assert_eq!(lines[0].text, "This part is not analysed.");
         let longest = "Results for 6.3 s of the 20 s recording.";
         assert_eq!((lines.len(), lines[0].longest.as_str()), (1, longest));
+        // Also when the only other part was stopped before it had results.
+        assert_eq!(texts(&[], elsewhere, unread), [NOT_ANALYSED]);
         // Before any analysis, the list says what Analyse does.
-        assert!(texts(&[], elsewhere, unread).is_empty());
+        assert!(texts(&[], elsewhere, Facts::default()).is_empty());
     }
 
     #[test]

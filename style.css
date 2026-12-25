@@ -14545,7 +14545,6 @@ body.hfr-nudge-on .hfr-switch {
     display: flex;
     align-items: center;
     gap: 8px;
-    min-height: 30px;
     padding: 8px 52px 0 16px;
 }
 .cd-busy-bar .detection-progress {
@@ -14864,8 +14863,9 @@ body.hfr-nudge-on .hfr-switch {
 .detection-table.cd-list td.detection-col-kind {
     width: 100%;
 }
-/* The list of Birds and bats: "12 windows" beside a name can be wider than a
-   narrow sidebar. There the words wrap, so the confidences stay in the list. */
+/* The lists of what was found: "12 windows" or "2 min 30 s" beside a name can
+   be wider than a narrow sidebar. There the words wrap, so the confidences and
+   pins stay in the list. */
 .cd-found {
     container-type: inline-size;
 }
