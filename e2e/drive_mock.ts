@@ -71,6 +71,12 @@ export class MockDrive {
   offline = false;
   /** Looking for folders fails with 503. */
   failFolderSearch = false;
+  /** Milliseconds that looking for a folder takes. */
+  folderSearchDelay = 0;
+  /** Milliseconds until a new folder is found, as in the real Drive. */
+  folderFoundAfter = 0;
+  /** When the app made each folder, by its id. */
+  foldersMade = new Map<string, number>();
   /** So many requests for the sign-in state get 503. */
   statusFaults = 0;
   /** The account that is signed in. */
@@ -289,9 +295,12 @@ export async function mockServer(page: Page, drive: MockDrive) {
       if (props.osKey && drive.onKeyQuery) drive.onKeyQuery(props.osKind, props.osKey);
       const wantFolder = q.includes("mimeType='application/vnd.google-apps.folder'");
       if (wantFolder && drive.failFolderSearch) return json(route, 503, { error: "unavailable" });
+      if (wantFolder && drive.folderSearchDelay) await new Promise((r) => setTimeout(r, drive.folderSearchDelay));
+      const tooNew = (f: DriveFile) => Date.now() - (drive.foldersMade.get(f.id) ?? 0) < drive.folderFoundAfter;
       const files = [...drive.files.values()].filter(
         (f) =>
           !drive.inTrash(f) &&
+          !tooNew(f) &&
           (!wantFolder || f.mimeType === "application/vnd.google-apps.folder") &&
           Object.entries(props).every(([k, v]) => f.appProperties[k] === v),
       );
@@ -300,6 +309,7 @@ export async function mockServer(page: Page, drive: MockDrive) {
     if (!id && method === "POST") {
       const meta = JSON.parse(req.postData() ?? "{}");
       const folder = drive.add({ name: meta.name, mimeType: meta.mimeType, parents: meta.parents ?? [], appProperties: meta.appProperties ?? {} });
+      drive.foldersMade.set(folder.id, Date.now());
       return json(route, 200, drive.meta(folder));
     }
     if (id && method === "GET") {

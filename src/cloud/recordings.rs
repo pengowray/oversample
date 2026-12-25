@@ -626,7 +626,8 @@ pub fn save_file(state: AppState, file_id: u64) {
 /// The user's "Cancel": take `id` out of the queue. A copy that is complete in
 /// Drive by then goes to the trash there.
 pub fn cancel(id: &str) {
-    let id = id.to_string();
+    // The button can be older than the native side's answer to `add`.
+    let id = native_uploads::id_of(id);
     if native_uploads::has(&id) {
         native_uploads::cancel(id);
         return;
@@ -830,6 +831,9 @@ fn remove_without_account() {
 
 /// Go on with the queue now, for example because the connection is back.
 pub(crate) fn wake() {
+    // It could not be given while uploads were held (`sync::uploads_held`). Also
+    // without recordings: the next one can be made without a connection.
+    native_uploads::give_folder();
     if !has_uploads() {
         return;
     }
@@ -1077,6 +1081,11 @@ pub(super) fn tell_stopped(name: &str, why: Stopped, stopped: usize) {
         Stopped::Refused => format!("Google Drive did not accept {name}"),
         Stopped::Unreadable => format!("Couldn't upload {name}: can't read the file"),
     });
+}
+
+/// The user pressed Cancel for `name`, and the native side could not do it.
+pub(super) fn tell_not_cancelled(name: &str) {
+    toast(format!("Couldn't cancel the upload of {name}"));
 }
 
 /// The entry `id` as it is now, if its upload may go on.

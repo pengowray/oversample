@@ -31,9 +31,9 @@ use wasm_bindgen_futures::spawn_local;
 
 /// Ask for the state this often.
 const POLL_MS: i32 = 1_000;
-/// The native side does not know the folder that it was given: look for another
-/// one at most this often.
-const FOLDER_AGAIN_MS: f64 = 30_000.0;
+/// Drive is asked for another folder, or again for the account, at most this
+/// often.
+const ASK_AGAIN_MS: f64 = 30_000.0;
 
 #[derive(Default)]
 struct Native {
@@ -55,8 +55,16 @@ struct Native {
     folder_asked: bool,
     /// When it was looked up because the native side needs another one.
     folder_again_ms: f64,
-    /// [`sync::check_sign_in`] was called since the page became visible.
+    /// The session in which the folder is being looked up now, or the native side
+    /// is being told.
+    giving_folder: Option<u64>,
+    /// The native side was given the folder that `sync` remembers.
+    folder_given: bool,
+    /// [`sync::check_sign_in`] was called since the page became visible, and Drive
+    /// could be reached.
     sign_in_checked: bool,
+    /// When it was called.
+    sign_in_asked_ms: f64,
 }
 
 thread_local! {
@@ -95,6 +103,13 @@ pub(super) fn turn() -> impl Future<Output = Turn> + 'static {
     }
 }
 
+/// Android: wait until the calls made so far have been answered.
+pub(super) async fn earlier_calls() {
+    if on() {
+        drop(turn().await);
+    }
+}
+
 /// Call `command`, in the turn that the caller holds.
 async fn call<R: DeserializeOwned>(command: &str, args: &impl Serialize) -> Result<R, String> {
     let serializer = serde_wasm_bindgen::Serializer::new().serialize_missing_as_null(true);
@@ -129,7 +144,10 @@ pub(super) fn start(mut stored: Vec<Entry>) {
     with(|n| n.unconfirmed = stored);
     recordings::store();
     when_visible(|| {
-        with(|n| n.sign_in_checked = false);
+        with(|n| {
+            n.sign_in_checked = false;
+            n.sign_in_asked_ms = 0.0;
+        });
         spawn_local(async {
             hand_over().await;
             refresh().await;
@@ -390,20 +408,29 @@ pub(crate) async fn moved(name: &str, uri: &str) {
 
 /// Take `id` out of the queue. A copy that Drive has by then goes to its trash.
 pub(super) fn cancel(id: String) {
+    let name = queued().into_iter().find(|q| q.id == id).map(|q| q.name);
     with(|n| n.cancelled.insert(id.clone()));
-    recordings::remove(&id);
+    forget(&id);
+    recordings::store();
     recordings::publish();
     spawn_local(async move {
         let turn = turn().await;
+        // The answer to its `add` can have given it another id.
         let args = DriveUploadRemoveArgs { id: id_of(&id) };
         let answer = call::<DriveUploadRemoveResult>("remove", &args).await;
         drop(turn);
         with(|n| n.cancelled.remove(&id));
         match answer {
-            Ok(answer) if answer.may_be_in_drive => recordings::discard(args.id),
-            Ok(_) => {}
+            Ok(answer) => {
+                recordings::remove(&args.id);
+                recordings::publish();
+                if answer.may_be_in_drive {
+                    recordings::discard(args.id);
+                }
+            }
             Err(e) => {
                 log::warn!("An upload to Google Drive could not be cancelled: {e}");
+                recordings::tell_not_cancelled(&name.unwrap_or_default());
                 // It is still in the queue: show it again.
                 refresh().await;
                 poll();
@@ -466,6 +493,7 @@ pub(super) fn session_ended() {
     with(|n| {
         n.state.current = None;
         n.folder_asked = false;
+        n.folder_given = false;
     });
 }
 
@@ -497,10 +525,14 @@ pub(super) fn give_folder() {
         return;
     };
     let now = js_sys::Date::now();
+    let gen = sync::generation();
     let needed = with(|n| n.state.hold == DriveUploadsHold::FolderNeeded);
     let look = with(|n| {
-        if needed {
-            now - n.folder_again_ms > FOLDER_AGAIN_MS
+        if n.giving_folder == Some(gen) {
+            // The native side said that it needs one before it got this one.
+            false
+        } else if needed {
+            now - n.folder_again_ms > ASK_AGAIN_MS
         } else {
             !n.folder_asked
         }
@@ -508,32 +540,62 @@ pub(super) fn give_folder() {
     if !look {
         return;
     }
-    with(|n| n.folder_asked = true);
-    if needed {
-        with(|n| n.folder_again_ms = now);
-        // Drive does not know the one that the page remembers.
-        sync::forget_folders();
-    }
-    let gen = sync::generation();
-    spawn_local(async move {
-        let folder = match sync::recordings_folder().await {
-            Ok(folder) => folder,
-            Err(e) => {
-                if e == DriveError::Unreachable && sync::alive(gen) {
-                    recordings::folder_unreachable();
-                }
-                sync::on_error(gen, e);
-                return;
-            }
-        };
-        if sync::alive(gen) && !sync::uploads_held() {
-            configure(DriveUploadsConfigureArgs {
-                account: Some(account),
-                folder_id: Some(folder),
-                ..Default::default()
-            });
+    with(|n| {
+        n.folder_asked = true;
+        n.giving_folder = Some(gen);
+        if needed {
+            n.folder_again_ms = now;
         }
     });
+    // Drive does not have the one that the native side was given. One that it was
+    // not given can be too new for Drive's search, which would make a second one.
+    if needed && with(|n| std::mem::take(&mut n.folder_given)) {
+        sync::forget_folders();
+    }
+    spawn_local(async move {
+        let given = look_up_folder(gen, account).await;
+        with(|n| {
+            if n.giving_folder != Some(gen) {
+                return;
+            }
+            n.giving_folder = None;
+            if given {
+                n.folder_given = true;
+                // As the native side did.
+                if n.state.hold != DriveUploadsHold::NeedsSignIn {
+                    n.state.hold = DriveUploadsHold::None;
+                }
+            }
+        });
+    });
+}
+
+/// Returns whether the native side has been given the folder.
+async fn look_up_folder(gen: u64, account: String) -> bool {
+    let folder = match sync::recordings_folder().await {
+        Ok(folder) => folder,
+        Err(e) => {
+            if e == DriveError::Unreachable && sync::alive(gen) {
+                recordings::folder_unreachable();
+            }
+            sync::on_error(gen, e);
+            return false;
+        }
+    };
+    if !sync::alive(gen) || sync::uploads_held() {
+        return false;
+    }
+    let args = DriveUploadsConfigureArgs {
+        account: Some(account),
+        folder_id: Some(folder),
+        ..Default::default()
+    };
+    tell("configure", &args).await
+}
+
+/// Drive could not be reached for [`sync::check_sign_in`].
+pub(super) fn sign_in_unknown() {
+    with(|n| n.sign_in_checked = false);
 }
 
 // ── The state ───────────────────────────────────────────────────────────
@@ -604,12 +666,16 @@ fn take(mut new: DriveUploadsState) {
     }
 
     give_folder();
-    let has_session = recordings::account().is_some();
-    if hold == DriveUploadsHold::NeedsSignIn
-        && has_session
-        && !with(|n| std::mem::replace(&mut n.sign_in_checked, true))
-    {
-        sync::check_sign_in();
+    if hold == DriveUploadsHold::NeedsSignIn && recordings::account().is_some() {
+        let now = js_sys::Date::now();
+        let ask = with(|n| !n.sign_in_checked && now - n.sign_in_asked_ms > ASK_AGAIN_MS);
+        if ask {
+            with(|n| {
+                n.sign_in_checked = true;
+                n.sign_in_asked_ms = now;
+            });
+            sync::check_sign_in();
+        }
     }
 }
 

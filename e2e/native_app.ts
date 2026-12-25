@@ -291,18 +291,22 @@ export class NativeUploads {
   /** What happens to a command: it is rejected, it does not arrive, or its
    * answer does not. */
   faults = new Map<string, "reject" | "lose request" | "lose answer">();
+  /** A command that comes now is done at once, but its answer waits for this. */
+  late = new Map<string, Promise<unknown>>();
 
   constructor(private readonly drive: MockDrive) {}
 
   /** Call it before the page is opened. */
   async connect(page: Page) {
-    await page.exposeBinding("__driveUploads", (_source, command: string, args: any) => {
+    await page.exposeBinding("__driveUploads", async (_source, command: string, args: any) => {
       const fault = this.faults.get(command);
+      const late = this.late.get(command);
       if (fault === "reject") throw new Error("The queue can't be written");
       const never = new Promise(() => {});
       if (fault === "lose request") return never;
       this.calls.push({ command, args });
-      const answer = this.answer(command, args);
+      const answer = structuredClone(this.answer(command, args));
+      await late;
       return fault === "lose answer" ? never : answer;
     });
   }

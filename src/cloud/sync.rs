@@ -902,6 +902,8 @@ fn native_sign_in(state: AppState) {
     state.drive.sign_in_problem().set(None);
     state.drive.signing_in().set(true);
     wasm_bindgen_futures::spawn_local(async move {
+        // Android: a sign-out that waits for its turn would end the new sign-in.
+        super::native_uploads::earlier_calls().await;
         let result = google_auth::native_sign_in().await;
         state.drive.signing_in().set(false);
         match result {
@@ -1431,7 +1433,11 @@ pub(super) fn check_sign_in() {
     let gen = generation();
     google_auth::forget_token();
     spawn(async move {
-        let (email, account_id) = drive::account().await?;
+        let answer = drive::account().await;
+        if answer == Err(DriveError::Unreachable) {
+            super::native_uploads::sign_in_unknown();
+        }
+        let (email, account_id) = answer?;
         if alive(gen) {
             if recordings::account().is_some_and(|a| a != account_id) {
                 return Err(DriveError::SignedOut);
