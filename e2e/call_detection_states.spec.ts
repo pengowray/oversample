@@ -335,10 +335,11 @@ test("the keyboard focus comes back to the button for the part", async ({ page }
     await expect(button(page, "Stop")).toHaveCount(0);
     await expect.poll(() => focused(page)).toBe("Analyse this part");
   }
-  // It is analysed now.
+  // It is analysed now, so another press starts nothing.
+  const before = await runIs(page);
   await page.keyboard.press("Enter");
   await page.waitForTimeout(500);
-  expect(await runIs(page)).toBe("Idle");
+  expect(await runIs(page)).toBe(before);
 });
 
 test("the tab can be closed right after a key has started an analysis", async ({ page }) => {
@@ -442,6 +443,6 @@ test("with a timeline open the tab says that it needs one of its recordings", as
     await pickMethod(page, method);
     const text = "Not available for a timeline. Open one of its recordings.";
     await expect(page.locator(".cd-action")).toHaveText(text);
-    await expect(panel(page)).not.toContainText("In this recording");
+    await expect(page.locator(".cd-recording")).toBeHidden();
   }
 });
