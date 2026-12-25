@@ -1,5 +1,5 @@
-//! Two small networks that run in the BirdNET worker: one hears musical notes,
-//! the other speech sounds. Both read windows of the sound that lie side by
+//! Small networks that run in the BirdNET worker: one hears musical notes, one
+//! speech sounds and one, a download, beats. They read windows of the sound that lie side by
 //! side, with some sound around each, so a moment's reading does not depend on
 //! which part of a recording was asked for.
 //!
@@ -19,6 +19,10 @@ pub enum SoundModel {
     /// how far back a vowel is, 0 to 2. It knows nothing about what is not
     /// speech, and gives such sounds a kind too.
     Speech,
+    /// Beat This! in its small version. For each 20 ms: a logit of a beat, then of
+    /// the first beat of a bar. Its file is not part of the app:
+    /// `classifier::catalog::BEATS`.
+    Beats,
 }
 
 /// The lowest note of [`SoundModel::Notes`], as a MIDI number: A0.
@@ -29,20 +33,23 @@ pub const NOTES: usize = 88;
 pub const SPEECH_KINDS: usize = 6;
 
 impl SoundModel {
-    pub const ALL: [Self; 2] = [Self::Notes, Self::Speech];
+    pub const ALL: [Self; 3] = [Self::Notes, Self::Speech, Self::Beats];
+    /// Those whose file comes with the app.
+    pub const IN_APP: [Self; 2] = [Self::Notes, Self::Speech];
 
-    /// The file, beside the app's own.
+    /// The file: beside the app's own, or its id in the catalogue.
     pub fn file(self) -> &'static str {
         match self {
             Self::Notes => "notes.onnx",
             Self::Speech => "speech.onnx",
+            Self::Beats => crate::classifier::catalog::BEATS.id,
         }
     }
 
     /// The rate of the sound it reads.
     pub fn rate(self) -> u32 {
         match self {
-            Self::Notes => 22_050,
+            Self::Notes | Self::Beats => 22_050,
             Self::Speech => 16_000,
         }
     }
@@ -52,6 +59,7 @@ impl SoundModel {
         match self {
             Self::Notes => 43_844,
             Self::Speech => 32_000,
+            Self::Beats => 500 * 441,
         }
     }
 
@@ -60,6 +68,7 @@ impl SoundModel {
         match self {
             Self::Notes => 15 * 256,
             Self::Speech => 8_000,
+            Self::Beats => 75 * 441,
         }
     }
 
@@ -68,6 +77,7 @@ impl SoundModel {
         match self {
             Self::Notes => 142,
             Self::Speech => 50,
+            Self::Beats => 350,
         }
     }
 
@@ -76,6 +86,7 @@ impl SoundModel {
         match self {
             Self::Notes => 172,
             Self::Speech => 100,
+            Self::Beats => 500,
         }
     }
 
@@ -90,6 +101,7 @@ impl SoundModel {
         match self {
             Self::Notes => 256,
             Self::Speech => 320,
+            Self::Beats => 441,
         }
     }
 
@@ -98,6 +110,7 @@ impl SoundModel {
         match self {
             Self::Notes => 2 * NOTES,
             Self::Speech => SPEECH_KINDS + 2,
+            Self::Beats => 2,
         }
     }
 
@@ -138,5 +151,7 @@ mod tests {
         assert!((SoundModel::Notes.step_s() - 1.649).abs() < 1e-3);
         assert_eq!(SoundModel::Speech.step_s(), 1.0);
         assert_eq!(SoundModel::Speech.per_second(), 50.0);
+        assert_eq!(SoundModel::Beats.step_s(), 7.0);
+        assert_eq!(SoundModel::Beats.latest(), 75);
     }
 }

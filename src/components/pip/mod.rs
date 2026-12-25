@@ -2,6 +2,7 @@
 //! they move in, the frame each has (title bar, close button, corners to
 //! resize by), and their rows in the Overlays menu.
 
+mod beat_model;
 mod drawing;
 mod drawing_music;
 pub(crate) mod drawing_parts;

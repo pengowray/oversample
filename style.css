@@ -15666,6 +15666,13 @@ body.hfr-nudge-on .hfr-switch {
 .line-part:not(.on) .line-part-mark {
     opacity: 0.4;
 }
+/* Under the text of the "Beats" row, after its mark. */
+.line-beat-model {
+    padding: 0 8px 6px 44px;
+    font-size: 11px;
+    line-height: 1.4;
+    color: #999;
+}
 .line-parts-all,
 .line-parts-styles .layer-panel-opt:not(.sel) {
     color: #ccc;

@@ -1,7 +1,8 @@
-// Notes and beats in the Line drawing box: what the app's note network hears
-// (src/sound_models/) and the beats that aubio finds (src/beats.rs). `v.notes`
-// has { midi, a, b, sure } for each note, from a to b s, and `v.beats` the times
-// of the beats. Either is null while the app has not sent it.
+// Notes and beats in the Line drawing box: the notes that a network hears, and
+// the beats of another network, if the user has downloaded it, or of aubio
+// (src/sound_models/, src/beats.rs). `v.notes` has { midi, a, b, sure } for each
+// note, from a to b s, and `v.beats` { at, size }: the first beat of a bar is
+// larger than the others. Either is null while the app has not sent it.
 (function () {
   const { BINS, FINE, FRAMES, LOW, HIGH, STEP, TAU, clamp, lerp, now, slowBeat, smooth } = window.oversampleLineSound;
   const { css, faded, strokeFaded } = window.oversampleLineParts;
@@ -70,18 +71,18 @@
     g.restore();
   }
 
-  // How much larger the rings are at t, -1 to 1.6. In music they follow the beat: each
+  // How much larger the rings are at t, -1 to 2. In music they follow the beat: each
   // one is as strong as the sound gets louder at it. In other sound they follow
   // sounds that repeat evenly (`slowBeat`). `st.tune` is how surely this is music.
   function swellAt(v, st, t) {
     const S = v.sound; if (!shows(v, 'beats')) return 0;
     const tune = v.beats ? st.tune : 0, other = tune < 1 ? slowBeat(S, t) : 0; if (!tune) return other;
     S.use(t); let beat = 0;
-    for (const b of v.beats) {
+    for (const { at: b, size } of v.beats) {
       const since = t - b; if (since < -0.04) break; if (since > 1) continue;
       const k = Math.floor(b / FINE), loudest = (from, to) => { let most = 0; for (let i = from; i < to; i += 2) most = Math.max(most, (S.fineLoud(k + i) + S.fineLoud(k + i + 1)) / 2); return most; };
       const hit = clamp((loudest(-10, 40) - loudest(-70, -20)) / 0.3);
-      beat = Math.max(beat, (0.35 + 1.25 * hit) * (since < 0 ? smooth(1 + since / 0.04) : Math.exp(-5 * since)));
+      beat = Math.max(beat, size * (0.35 + 1.25 * hit) * (since < 0 ? smooth(1 + since / 0.04) : Math.exp(-5 * since)));
     }
     return lerp(other, beat, tune);
   }

@@ -9,10 +9,13 @@ use crate::live_sounds::{self, Heard};
 use crate::measure;
 use crate::pip::focus::{Focus, SoundId};
 use crate::pip::{LinePart, LinePartsOff, LineStyle};
-use crate::sound_models::{self, NotesHeard, SoundModelsStateStoreFields};
+use crate::sound_models::bars::{self, Beat};
+use crate::sound_models::{self, BarsHeard, NotesHeard, SoundModelsStateStoreFields};
+use crate::region::Sound;
 use crate::state::AppState;
 use crate::web_util::call_js;
 use leptos::prelude::*;
+use oversample_core::measure::Measure;
 use oversample_ipc::moments::{FIRST_MARK, MARKS};
 use oversample_ipc::sound_models::SoundModel;
 use std::rc::Rc;
@@ -38,23 +41,60 @@ const LEAST_MUSIC: f32 = 0.15;
 pub(super) struct Wants {
     notes: bool,
     beats: bool,
+    /// The beats of the model that also finds bars: only for a recording, and when
+    /// the user has downloaded it.
+    bars: bool,
 }
 
 impl Wants {
     /// What a drawing uses at the moment of `focus`: the beats only where the
     /// model has heard music.
-    pub fn of(style: LineStyle, off: LinePartsOff, focus: &Focus) -> Self {
+    pub fn of(state: AppState, style: LineStyle, off: LinePartsOff, focus: &Focus) -> Self {
         let has = |part: LinePart| part.is_in(style) && !off.has(part);
         let now = moments::moment_at(focus.at_s);
         let music = || {
             (moments::around(now).filter_map(|m| moments::details(focus.key, m)))
                 .any(|r| r[REGION].max(r[MARK]) > LEAST_MUSIC)
         };
+        let bars = focus.recording().is_some() && untrack(|| bars::is_stored(state));
+        let beats = has(LinePart::Beats) && (bars || beats::can_find()) && music();
         Self {
             notes: has(LinePart::Played),
-            beats: has(LinePart::Beats) && beats::can_find() && music(),
+            beats,
+            bars: beats && bars,
         }
     }
+}
+
+/// Whether `model` can be used. `None` while it loads: again at the next tick. A
+/// video waits for it (`asked`).
+async fn can_use(state: AppState, model: SoundModel, asked: bool) -> Option<bool> {
+    if asked {
+        return Some(sound_models::get_ready(state, model).await);
+    }
+    let can = untrack(|| sound_models::ready(state, model));
+    let failed = || untrack(|| sound_models::trouble(state, model)).is_some();
+    (can || failed()).then_some(can)
+}
+
+async fn measured<M: Measure<Settings = (), Join = ()>>(
+    state: AppState,
+    sound: &Sound,
+    span: (u64, u64),
+    asked: bool,
+    wanted: &dyn Fn() -> bool,
+) -> Option<M::Out> {
+    if asked {
+        measure::get::<M>(state, sound, &(), &(), span, wanted).await
+    } else {
+        measure::get_in_view::<M>(state, sound, &(), &(), span, wanted).await
+    }
+}
+
+/// aubio's beats: which of them start a bar is not known.
+fn no_bars(beats: Vec<f64>) -> Vec<Beat> {
+    let beat = |at_s| Beat { at_s, first: false };
+    beats.into_iter().map(beat).collect()
 }
 
 /// The notes and beats around a second of a sound.
@@ -66,7 +106,7 @@ pub(super) struct Music {
     wants: Wants,
     /// `None`: not wanted, or the network can't be used.
     notes: Option<Vec<Detected>>,
-    beats: Option<Vec<f64>>,
+    beats: Option<Vec<Beat>>,
 }
 
 impl Music {
@@ -103,7 +143,7 @@ impl Music {
                 }
                 notes
             }),
-            beats: wants.beats.then(|| live_sounds::beats(from_s)),
+            beats: wants.beats.then(|| no_bars(live_sounds::beats(from_s))),
         }
     }
 
@@ -122,38 +162,24 @@ impl Music {
             sound.sample(f64::from(second) - BEFORE_S),
             sound.sample(f64::from(second) + 1.0 + AFTER_S),
         );
-        let use_notes = wants.notes
-            && if asked {
-                sound_models::get_ready(state, SoundModel::Notes).await
-            } else {
-                untrack(|| sound_models::ready(state, SoundModel::Notes))
-            };
-        // Loading: again at the next tick.
-        if wants.notes && !use_notes && !asked {
-            let failed = untrack(|| sound_models::trouble(state, SoundModel::Notes)).is_some();
-            if !failed {
-                return None;
-            }
-        }
+        let use_notes = wants.notes && can_use(state, SoundModel::Notes, asked).await?;
+        let use_bars = wants.bars && can_use(state, SoundModel::Beats, asked).await?;
+        let s = &sound;
         let notes = if use_notes {
-            let s = &sound;
-            if asked {
-                measure::get::<NotesHeard>(state, s, &(), &(), span, wanted).await
-            } else {
-                measure::get_in_view::<NotesHeard>(state, s, &(), &(), span, wanted).await
-            }
+            measured::<NotesHeard>(state, s, span, asked, wanted).await
         } else {
             None
         };
-        let beats = if wants.beats {
-            let s = &sound;
-            if asked {
-                measure::get::<BeatsHeard>(state, s, &(), &(), span, wanted).await
-            } else {
-                measure::get_in_view::<BeatsHeard>(state, s, &(), &(), span, wanted).await
-            }
+        let bars = if use_bars {
+            measured::<BarsHeard>(state, s, span, asked, wanted).await
         } else {
             None
+        };
+        // Without the model, and when it stops with an error.
+        let beats = if wants.beats && bars.is_none() && wanted() {
+            measured::<BeatsHeard>(state, s, span, asked, wanted).await.map(no_bars)
+        } else {
+            bars
         };
         wanted().then(|| Self {
             sound: focus.sound(),
@@ -173,8 +199,13 @@ impl Music {
                 .collect();
             js_sys::Float32Array::from(&numbers[..]).into()
         });
-        let beats = (self.beats.as_ref())
-            .map_or(JsValue::NULL, |b| js_sys::Float64Array::from(&b[..]).into());
+        // Two numbers for each beat: when, and 1 for the first of a bar.
+        let beats = self.beats.as_ref().map_or(JsValue::NULL, |beats| {
+            let numbers: Vec<f64> = (beats.iter())
+                .flat_map(|b| [b.at_s, f64::from(u8::from(b.first))])
+                .collect();
+            js_sys::Float64Array::from(&numbers[..]).into()
+        });
         call_js("oversampleLineDrawing", "music", &[el, &notes, &beats]);
     }
 }

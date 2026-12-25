@@ -587,7 +587,7 @@ mod tests {
 
     #[test]
     fn a_window_ends_with_the_newest_sound_and_each_reading_is_used_once() {
-        for model in SoundModel::ALL {
+        for model in SoundModel::IN_APP {
             let per_s = model.per_second();
             let (mut next, mut total_s) = (0, 0.0);
             for i in 0..200 {

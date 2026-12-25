@@ -1,20 +1,24 @@
-//! Notes and speech sounds, heard by two small networks
+//! Notes, speech sounds and beats, heard by small networks
 //! (`oversample_ipc::sound_models`). They run in a BirdNET worker of their own,
 //! and each is a [`Measure`](oversample_core::measure::Measure), so
 //! `crate::measure` runs it, keeps its pieces and drops them with the file:
 //!
 //! - [`NotesHeard`]: the notes, for the Chromagram and the Line drawing.
 //! - [`SpeechHeard`]: the speech sounds, for the pitch strip and the Formants box.
+//! - [`BarsHeard`]: beats and the first beat of each bar, for the Line drawing. Its
+//!   network is a download ([`bars`]). Without it, aubio finds beats (`crate::beats`).
 //!
 //! Ask for one only while [`ready`] is true: a measurement without its network
 //! has no result.
 
+pub mod bars;
 mod notes;
 mod speech;
 mod spoken;
 mod strips;
 mod worker;
 
+pub use bars::BarsHeard;
 pub use notes::NotesHeard;
 pub use speech::SpeechHeard;
 pub use spoken::{speech_strip, Spoken, NEAR_S};

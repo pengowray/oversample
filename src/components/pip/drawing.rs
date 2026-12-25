@@ -217,7 +217,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 let Some(style) = state.viewmode.pip_drawing_style().try_get_untracked() else {
                     return;
                 };
-                let wants = Wants::of(style, state.viewmode.pip_drawing_off().get_untracked(), &focus);
+                let wants = Wants::of(state, style, state.viewmode.pip_drawing_off().get_untracked(), &focus);
                 if focus.why == Why::Live {
                     let old = music.borrow().clone();
                     // Asks for more, also when there is nothing new.
@@ -561,7 +561,7 @@ impl ForVideo {
         let at_s = focus.at_s;
         while (self.sent.send_sound(state, focus, at_s, &self.el)).await {}
         self.sent.send_readings(focus, at_s, &self.el);
-        let wants = Wants::of(self.style, self.off, focus);
+        let wants = Wants::of(state, self.style, self.off, focus);
         if !self.music.is_for(&self.sent, focus, wants) {
             let wanted = || !state.export.cancel().get_untracked();
             let music = Music::around(state, focus, wants, true, &wanted).await;
