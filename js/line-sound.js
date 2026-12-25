@@ -203,10 +203,6 @@
     loud(j) { const c = this.scale; return clamp((this.db[j] - c.low) / (c.top - c.low)); }
     fineAt(i) { const p = Math.floor(i / FINE_IN_PIECE); return i >= 0 && this.have[p % PIECES] === p ? this.fine[i % FINES] : -120; }
     fineLoud(i) { const c = this.scale; return clamp((this.fineAt(i) - c.el) / (c.et - c.el)); }
-    // The sample at time t against the loudness of its 2 ms, about -2 to 2 in noise.
-    // Like `fine`, it is of the change from sample to sample. The small numbers keep
-    // a time between two samples, or two pieces of 2 ms, on the same side.
-    grainAt(t) { const i = Math.floor(t * this.rate + 0.501), db = this.fineAt(Math.floor(t / FINE + 1e-6)); return db > -115 ? (this.at(i) - 0.95 * this.at(i - 1)) / 10 ** (db / 20) : 0; }
     level(k, b) { const c = this.scale; return clamp((this.spec[(k % FRAMES) * BINS + b] - c.sl) / (c.st - c.sl)); }
     // Pitch at frame k: it follows the loud parts and holds still in the quiet
     // ones after them.
@@ -215,19 +211,21 @@
       for (let a = 0; a < 25 && this.done[(k - a) % FRAMES] === k - a; a++) { const j = (k - a) % FRAMES, q = (this.loud(j) ** 2 + 0.003) * 0.78 ** a; v += q * this.peak[j]; w += q; }
       return w ? v / w : 0.5;
     }
-    // The peaks of frame k's spectrum: [bin, dB, share], where `share` is the part of
-    // the frame's amplitude that is in it. A clean tone is one peak with a share of 1,
-    // hiss is many with a small one. The bins are between two where the top is.
+    // The peaks of frame k's spectrum, 16 at most: [bin, dB, share]. `share` is the
+    // square root of the peak's part of the power of these peaks: 1 for a clean tone,
+    // 0.7 for each of two equal ones, 0.2 to 0.3 for those of hiss. The bin is not a
+    // whole number: it is where the top is between two bins.
     peaks(k) {
       const j = k % FRAMES, old = this.tops.get(j); if (old && old.k === k) return old;
       const e = (b) => this.spec[j * BINS + b], out = []; out.k = k; let top = -200, all = 1e-12;
       if (this.done[j] !== k) return out;
       for (let b = 0; b < BINS; b++) top = Math.max(top, e(b));
-      for (let b = 1, to; b < BINS - 1; b = to + 1) {
-        for (to = b; to < BINS - 2 && e(to + 1) === e(b); to++);
-        if (e(b) < top - 30 || e(b) <= e(b - 1) || e(b) <= e(to + 1)) continue;
-        const l = e(b - 1), r = e(to + 1), bend = l - 2 * e(b) + r;
-        out.push([(b + to) / 2 + (bend < 0 && to === b ? clamp((0.5 * (l - r)) / bend, -0.5, 0.5) : 0), e(b), 0]);
+      // The first and the last bin can be a peak too: a hum of 50 Hz is in the first.
+      for (let b = 0, to; b < BINS; b = to + 1) {
+        for (to = b; to < BINS - 1 && e(to + 1) === e(b); to++);
+        const l = b ? e(b - 1) : -200, r = to < BINS - 1 ? e(to + 1) : -200, bend = l - 2 * e(b) + r;
+        if (to - b === BINS - 1 || e(b) < top - 30 || e(b) <= l || e(b) <= r) continue;
+        out.push([(b + to) / 2 + (bend < 0 && to === b && b && b < BINS - 1 ? clamp((0.5 * (l - r)) / bend, -0.5, 0.5) : 0), e(b), 0]);
       }
       out.sort((p, q) => q[1] - p[1]); out.length = Math.min(16, out.length);
       for (const p of out) all += 10 ** ((p[1] - top) / 10);
@@ -324,9 +322,10 @@
   //   lows        share of each of the 4 octaves from 100 Hz
   //   throb       { depth, humps } of the regular beat in the loudness, 9 to 100 Hz
   //   teeth       12 to 60, by pitch
-  //   tidy(u), rough(u)  how clearly the sound there is a clean tone, and how
-  //               clearly noise, each 0 to 1. Both are 0 where it is quiet.
-  //               Along "frequency" each is one value for the whole line
+  //   tidy(), rough()  along "frequency" only: how clearly the 1/9 s is a clean
+  //               tone, and how clearly noise, each 0 to 1, and 0 where it is quiet
+  //   loudAt(u), loudNow  along "time" only: how loud it is there and at t, 0 to 1,
+  //               and 0 for sound that is only quiet or before the recording
   //   drops()     { at, pitch, size } of each sudden sound in one frequency
   //               band: many at once, where `clicks` has one
   const SLOTS = 160, BANDS = 12;
@@ -409,7 +408,7 @@
       return c === null ? [0, 0] : [c, smooth(clamp((l - 0.12) / 0.3))];
     };
     // How loud it is there, 0 to 1: 0 where the sound is only quiet.
-    if (time) { D.loudAt = look(around((s) => hear(s)[1], 60)); D.loudNow = hear(t)[1]; }
+    if (time) { D.loudAt = look(around((s) => (s < 0 ? 0 : hear(s)[1]), 60)); D.loudNow = hear(t)[1]; }
     else {
       // As much tone as noise (0.5) is a little rough.
       const tidy = ([c, l]) => l * smooth(clamp((c - 0.45) / 0.45)), rough = ([c, l]) => l * smooth(clamp((0.7 - c) / 0.55));

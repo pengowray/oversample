@@ -558,6 +558,125 @@ test("in Scope the samples of a tone are joined and those of noise are loose", a
   expect(out.noise).toBeLessThan(0.5);
 });
 
+/** Puts `Picture` in the page: a style of a sound at a time, with the quiet region's grey line, without the
+ * older lines, and measures of what is lit in it. */
+async function pictures(page: Page) {
+  await open(page);
+  await page.evaluate((VALUES) => {
+    const w = window as any, quiet = () => { const v = new Array(VALUES).fill(0); v[9] = 1; return v; }, none = () => [[], new Array(96).fill(0)];
+    w.swell = (i: number) => 0.02 + 0.28 * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 64_000));
+    w.tone = (hz: number) => (i: number) => w.swell(i) * Math.sin((2 * Math.PI * hz * i) / 32_000);
+    w.hiss = (seed: number) => (i: number) => { let x = Math.imul(i + 1, 0x9e3779b1) ^ Math.imul(seed, 0x85ebca6b); x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d); x = Math.imul(x ^ (x >>> 12), 0x297a2d39); return w.swell(i) * (((x ^ (x >>> 15)) >>> 0) / 2 ** 31 - 1); };
+    w.Picture = class {
+      a: Uint8ClampedArray;
+      constructor(style: string, sound: (i: number) => number, t = 7, off = "") {
+        const box = new w.Box(style, 0, quiet, sound, none); box.video(t);
+        w.oversampleLineDrawing.picture(box.el, t, style, 1, `older ${off}`); this.a = box.pixels();
+      }
+      lit() { const out: [number, number][] = []; for (let i = 0; i < this.a.length; i += 4) if (this.a[i + 3] > 60) out.push([(i / 4) % 240, Math.floor(i / 960)]); return out; }
+      /** How many px apart the 10th and the 90th hundredth of the lit pixels are, by their distance from the middle. */
+      wide() { const r = this.lit().map(([x, y]) => Math.hypot(x - 120, y - 80)).sort((a, b) => a - b); return r[Math.floor(0.9 * r.length)] - r[Math.floor(0.1 * r.length)]; }
+      /** The separate things of 12 px or less. */
+      dots() {
+        const on = new Set(this.lit().map(([x, y]) => y * 240 + x)); let n = 0;
+        for (const first of [...on]) { if (!on.delete(first)) continue; const todo = [first]; let size = 0; while (todo.length) { const k = todo.pop()!; size++; for (const d of [-241, -240, -239, -1, 1, 239, 240, 241]) if (on.delete(k + d)) todo.push(k + d); } if (size <= 12) n++; }
+        return n;
+      }
+      /** The places of the pixels with a clear colour, from left to right. */
+      colours() { return this.lit().filter(([x, y]) => { const c = this.a.slice(4 * (y * 240 + x), 4 * (y * 240 + x) + 3); return Math.max(...c) - Math.min(...c) > 90; }).map(([x]) => x).sort((a, b) => a - b); }
+      /** The mean colour of the bright pixels. */
+      mean() { const m = [0, 0, 0]; let n = 0; for (const [x, y] of this.lit()) { const i = 4 * (y * 240 + x); if (Math.max(this.a[i], this.a[i + 1], this.a[i + 2]) < 90) continue; n++; for (const c of [0, 1, 2]) m[c] += this.a[i + c]; } return m.map((v) => v / (n || 1)); }
+    };
+  }, VALUES);
+}
+
+test("noise is drawn as pieces at many frequencies on the ring, and as dots in Scope and on the traces", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, tone, hiss, unlike } = window as any, of = (style: string, sound: any, off = "") => new Picture(style, sound, 7, off);
+    return {
+      tone: of("rings", tone(3000)).wide(), noise: of("rings", hiss(1)).wide(), pieces: of("rings", hiss(1)).dots(),
+      others: unlike(of("rings", hiss(1)).a, of("rings", hiss(2)).a),
+      scope: [of("scope", hiss(1)).dots(), of("scope", hiss(1), "tone").dots(), of("scope", tone(3000)).dots()],
+      traces: [of("traces", hiss(1)).dots(), of("traces", hiss(1), "tone").dots(), of("traces", tone(3000)).dots()],
+    };
+  });
+  expect(out.tone).toBeLessThan(6);
+  expect(out.noise).toBeGreaterThan(out.tone + 6);
+  expect(out.pieces).toBeGreaterThan(10);
+  expect(out.others).toBeGreaterThan(3000);
+  for (const [noise, off, tone] of [out.scope, out.traces]) { expect(noise).toBeGreaterThan(2 * off + 15); expect(tone).toBeLessThan(3); }
+});
+
+test("on the traces only the tip of a clear peak has the colour of its frequency", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, tone, hiss } = window as any, a = tone(3300), b = hiss(1);
+    return { noise: new Picture("traces", b).colours().length, both: new Picture("traces", (i: number) => a(i) + 0.15 * b(i)).colours() };
+  });
+  expect(out.noise).toBeLessThan(4);
+  expect(out.both.length).toBeGreaterThan(5);
+  // The peak of 3.3 kHz is at 0.70 of the width, and its tip is narrow.
+  expect(out.both[out.both.length - 1] - out.both[0]).toBeLessThan(14);
+  expect(out.both[0]).toBeGreaterThan(140);
+});
+
+test("a ring keeps what it has of a time when the pitch changes after it", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    // 2.5 kHz until 6.99 s, then 4 kHz.
+    const { Picture, tone } = window as any, a = tone(2500), b = tone(4000), sound = (i: number) => (i < 223_680 ? a(i) : b(i));
+    const [before, after] = [6.975, 7.025].map((t) => new Picture("rings", sound, t, "beats"));
+    // The part of the ring from 6.72 to 6.95 s, by its angle.
+    const lit = (p: any) => new Set(p.lit().filter(([x, y]: number[]) => { const u = (((Math.atan2(y - 80, x - 120) / (2 * Math.PI) - 0.25) % 1) + 1) % 1; return u > 0.16 && u < 0.85; }).map(([x, y]: number[]) => y * 240 + x));
+    const p = lit(before), q = lit(after); let same = 0; for (const k of p) if (q.has(k)) same++;
+    return { size: p.size, same: same / Math.max(p.size, q.size) };
+  });
+  expect(out.size).toBeGreaterThan(200);
+  expect(out.same).toBeGreaterThan(0.85);
+});
+
+test("there is a ring for the lowest and highest sounds and at the start of a recording", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, tone } = window as any, a = tone(2500);
+    return {
+      ...Object.fromEntries([50, 60, 100, 14_800].map((hz) => [`${hz} Hz`, new Picture("rings", tone(hz)).lit().length])),
+      start: new Picture("rings", (i: number) => a(i + 32_000), 0.01).lit().length,
+    };
+  });
+  for (const [name, lit] of Object.entries(out)) expect(lit, name).toBeGreaterThan(250);
+});
+
+test("a frequency just over a whole kHz has the colour of that kHz", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => [2030, 3040, 5050, 7070].map((hz) => {
+    const { Sound } = (window as any).oversampleLineSound, { bandOf } = (window as any).oversampleLineParts, S = new Sound(32_000, 0);
+    for (let p = 0; p < 30; p++) S.add(p, Float32Array.from({ length: 3200 }, (_, i) => 0.3 * Math.sin((2 * Math.PI * hz * (p * 3200 + i)) / 32_000)));
+    while (!S.measure(2)); return bandOf(S.peaks(200)[0][0]);
+  }));
+  expect(out).toEqual([2, 3, 5, 7]);
+});
+
+test("Scope's colour goes slowly from one frequency to the next", async ({ page }) => {
+  await pictures(page);
+  const out = await page.evaluate(() => {
+    const { Picture, tone, hiss } = window as any, [a, b, n] = [tone(2500), tone(5500), hiss(1)];
+    const run = (sound: any, from: number, to: number) => {
+      let step = 0, was: number[] | null = null; const all: number[][] = [];
+      for (let t = from; t < to; t += 1 / 30) { const m = new Picture("scope", sound, t).mean(); if (was) step = Math.max(step, ...m.map((v, i) => Math.abs(v - was![i]))); was = m; all.push(m); }
+      return { step, first: all[0], last: all[all.length - 1] };
+    };
+    // From the one to the other between 6.5 and 7.5 s; and both equally loud.
+    const x = (i: number) => Math.min(1, Math.max(0, i / 32_000 - 6.5));
+    return { fade: run((i: number) => (1 - x(i)) * a(i) + x(i) * b(i), 6.6, 7.4), equal: run((i: number) => 0.5 * a(i) + 0.5 * b(i) + 0.03 * n(i), 6.8, 7.2) };
+  });
+  expect(out.fade.first[0] - out.fade.first[1]).toBeGreaterThan(60);
+  expect(out.fade.last[1] - out.fade.last[0]).toBeGreaterThan(60);
+  expect(out.fade.step).toBeLessThan(60);
+  expect(out.equal.step).toBeLessThan(60);
+});
+
 test("digital silence is a plain grey line", async ({ page }) => {
   await open(page);
   const out = await page.evaluate((VALUES) => {

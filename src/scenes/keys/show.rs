@@ -220,6 +220,7 @@ fn picture() -> Vec<Field> {
             ],
         ),
         line_drawing_hidden(),
+        line_drawing_added(),
         choice(
             "show.picture_in_picture.typical_call",
             "view.pip.call_on_pulse",
@@ -229,9 +230,19 @@ fn picture() -> Vec<Field> {
     ]
 }
 
-/// The parts of the line drawings that are turned off, as a list of words.
+const DRAWING_OFF: &str = "view.pip.drawing_off";
+
+/// The parts of the line drawings that came after v0.5.605. Scenes from before
+/// them can have a list in `line_drawing_hidden`, which can't name them, so they
+/// are in a list of their own: the ones that are turned on.
+const ADDED: &[(LinePart, &str)] = &[
+    (LinePart::ToneOrNoise, "tone_or_noise"),
+    (LinePart::FlagColours, "frequency_colours"),
+];
+
+/// The parts of the line drawings that are turned off, as a list of words,
+/// without the ones in `ADDED`.
 fn line_drawing_hidden() -> Field {
-    const KEY: &str = "view.pip.drawing_off";
     const NAMES: &[(LinePart, &str)] = &[
         (LinePart::Rising, "rising"),
         (LinePart::Falling, "falling"),
@@ -240,24 +251,22 @@ fn line_drawing_hidden() -> Field {
         (LinePart::Older, "older_lines"),
         (LinePart::Shapes, "shapes"),
         (LinePart::Textures, "textures"),
-        (LinePart::ToneOrNoise, "tone_or_noise"),
-        (LinePart::FlagColours, "frequency_colours"),
         (LinePart::NoteLines, "note_lines"),
         (LinePart::Particles, "particles"),
         (LinePart::RainDots, "rain_dots"),
         (LinePart::CallGaps, "call_gaps"),
-        // Until v0.5.605 the calls had two rings, with these names: read, not
-        // written.
+        // Up to and including v0.5.605 separate calls had two rings, with these
+        // names: read, not written.
         (LinePart::CallGaps, "split_rings"),
         (LinePart::CallGaps, "double_image"),
         (LinePart::Beats, "slow_beats"),
     ];
     field(
         "show.picture_in_picture.line_drawing_hidden",
-        &[KEY],
+        &[DRAWING_OFF],
         OVERLAYS,
         |s| {
-            let off = read::<LinePartsOff>(s, KEY);
+            let off = read::<LinePartsOff>(s, DRAWING_OFF);
             Some(Yaml::Sequence(
                 off.iter().filter_map(|p| name_of(NAMES, &p)).collect(),
             ))
@@ -265,7 +274,35 @@ fn line_drawing_hidden() -> Field {
         |y, s| {
             let list = y.as_sequence().ok_or("not a list")?;
             let parts = list.iter().take(NAMES.len()).map(|x| from_name(NAMES, x));
-            set(s, KEY, parts.collect::<Result<LinePartsOff, _>>()?);
+            let off = parts.collect::<Result<LinePartsOff, _>>()?;
+            let now = read::<LinePartsOff>(s, DRAWING_OFF);
+            let keep = |off: LinePartsOff, (p, _): &(LinePart, _)| off.with(*p, now.has(*p));
+            set(s, DRAWING_OFF, ADDED.iter().fold(off, keep));
+            Ok(())
+        },
+    )
+}
+
+/// The parts in `ADDED` that are turned on, as a list of words.
+fn line_drawing_added() -> Field {
+    field(
+        "show.picture_in_picture.line_drawing_added",
+        &[DRAWING_OFF],
+        OVERLAYS,
+        |s| {
+            let off = read::<LinePartsOff>(s, DRAWING_OFF);
+            let on = ADDED.iter().filter(|(p, _)| !off.has(*p));
+            Some(Yaml::Sequence(
+                on.map(|(_, word)| Yaml::from(*word)).collect(),
+            ))
+        },
+        |y, s| {
+            let list = y.as_sequence().ok_or("not a list")?;
+            let parts = list.iter().take(ADDED.len()).map(|x| from_name(ADDED, x));
+            let on = parts.collect::<Result<Vec<_>, _>>()?;
+            let off = read::<LinePartsOff>(s, DRAWING_OFF);
+            let put = |off: LinePartsOff, (p, _): &(LinePart, _)| off.with(*p, !on.contains(p));
+            set(s, DRAWING_OFF, ADDED.iter().fold(off, put));
             Ok(())
         },
     )

@@ -539,15 +539,23 @@ fn a_scene_from_before_newer_line_drawing_parts_is_without_them() {
     };
     let only = LinePartsOff::from_iter([LinePart::ToneOrNoise, LinePart::FlagColours]);
     assert_eq!(off("picture_in_picture: { line_drawing: true }"), only);
-    // A scene with every part says so.
+    // Also when the scene has a list of hidden parts, which can't name them.
+    let older = off("picture_in_picture: { line_drawing_hidden: [older_lines] }");
+    assert_eq!(older, only.with(LinePart::Older, true));
+    // A scene with every part says that it has the newer ones.
     let mut s = super::defaults::format_defaults();
     s.insert(
         "view.pip.drawing_off",
         Setting::new(LinePartsOff::default()),
     );
     let show = text(&written(&s).0);
-    assert!(show.contains("line_drawing_hidden: []"), "{show}");
+    assert!(show.contains("line_drawing_added:"), "{show}");
+    assert!(!show.contains("line_drawing_hidden"), "{show}");
     assert_eq!(off(&show), LinePartsOff::default());
+    // One newer part on, one older part off.
+    let mixed = LinePartsOff::from_iter([LinePart::FlagColours, LinePart::Beats]);
+    s.insert("view.pip.drawing_off", Setting::new(mixed));
+    assert_eq!(off(&text(&written(&s).0)), mixed);
 }
 
 #[test]

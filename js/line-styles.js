@@ -8,39 +8,51 @@
     strokesIn, styleAt, texturesDrawn } = window.oversampleLineMoment;
   const { GROUND, SLOT_T, STROKES, TALL, aroundRing, css, dash, drawDrops, drawMarks,
     drawParticles, drawStrokes, drawDust, dropPaths, dropsAround, faded, gone, grain, markPaths, ofATime, onGround,
-    overtones, particlesAt, strokeFaded, BAND_RGB, bandOf, heardPaths, strokeHeard, flagged, strokeKind, texturesAround } = window.oversampleLineParts;
+    overtones, particlesAt, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, pathOf, LEVELS, strokeKind, texturesAround } = window.oversampleLineParts;
 
   // The lines of one ring, as paths of radius about 1, its dots and its marks.
   // The textures change the line where they are heard: noise makes it follow the
   // sound's own waveform more, pulses break it in the pauses between them, a
   // stack of harmonics adds lines beside it (`overtones`), and a start is a
-  // stroke across it.
+  // stroke across it. With "Tone or noise" the first two are only where it is quiet:
+  // the sound's own frequencies have its noise and its pauses.
   function ringPaths(v, st, t, points) {
     const D = details(v, t, "time"), w = wave(v.sound, t), T = texturesAround(v, t), out = [];
     const over = overtones(D), starts = new Path2D(), xy = (u, r) => { const q = TAU * u + Math.PI / 2; return [Math.cos(q) * r, Math.sin(q) * r]; };
     // With the sound's own frequencies ("Tone or noise") the line is only there where
     // it is quiet. In separate calls it fades there, so each call is an arc.
-    const S = v.sound, tone = shows(v, 'tone'), flags = shows(v, 'flags'), rest = (u) => 1 - 0.94 * st.apart * (1 - D.loudAt(u)), part = tone || st.apart > 0.01;
+    const S = v.sound, tone = shows(v, 'tone'), flags = shows(v, 'flags'), rest = (u) => 1 - 0.94 * st.apart * (1 - D.loudAt(u)), part = tone || st.apart > 0.01, plain = [];
     for (let s = 0; s < st.strands; s++) {
-      const p = new Path2D(), list = []; let on = false;
+      const p = new Path2D(), list = []; let on = false; if (flags && !tone) plain.push(list);
       for (let i = 0; i <= points; i++) {
         const u = i / points, r = 1 + 0.42 * st.f(u, s, D) + 0.22 * (st.wave + 1.2 * smooth(T(NOISE, u))) * D.loud * w(u);
         const pause = T(PULSES, u) > 0.45 && D.grain(u) < -0.05;
-        if (part) list.push(pause ? null : [...xy(u, r), (tone ? 1 - D.loudAt(u) : 1) * rest(u)]);
-        else if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](...xy(u, r)); on = true; }
+        if (part || flags) list.push(pause ? null : [...xy(u, r), (tone ? 1 - D.loudAt(u) : 1) * rest(u)]);
+        if (!part) { if (pause) on = false; else { p[on ? "lineTo" : "moveTo"](...xy(u, r)); on = true; } }
         if (s) continue;
         if (T(STACK, u) > 0.35) for (const o of over) { o.path.moveTo(...xy((i - 0.6) / points, r + 0.5 * o.up)); o.path.lineTo(...xy((i + 0.6) / points, r + 0.5 * o.up)); }
       }
       out.push(part ? faded(list.map((q) => (q && q[2] < 0.05 ? null : q))) : p);
     }
-    // Each frequency is as far out as it is over the pitch of the last quarter
-    // second: a steady tone is a circle, a rising one goes out.
-    // The region's own shape without its small waves: those are not in the sound.
+    // The region's shape without its small waves, which are not in the sound.
     const coarse = []; if (tone) for (let i = 0; i < 60; i++) { let v = 0; for (let n = -7; n <= 7; n++) v += st.f(frac((i + n * 0.9) / 60 + 1), 0, D) * (8 - Math.abs(n)); coarse.push(v / 64); }
     const shape = (u) => { const x = frac(u) * 60, i = Math.floor(x); return lerp(coarse[i % 60], coarse[(i + 1) % 60], x - i); };
-    const pitch = new Map(), middle = (at) => { const k = Math.floor(at / STEP); if (!pitch.has(k)) pitch.set(k, S.pitch(k)); return pitch.get(k); };
+    // Each frequency is as far out as it is over the pitch of the last quarter
+    // second: a steady tone is a circle, a rising one goes out. Between two frames the
+    // pitch is of the louder one most: a call after a silence starts with its own.
+    const pitch = new Map(), pitchOf = (k) => { if (!pitch.has(k)) pitch.set(k, S.pitch(k)); return pitch.get(k); };
+    const middle = (at) => { const x = Math.max(0, at / STEP - 0.5), k = Math.floor(x), a = (1 - x + k) * (S.loud(k % FRAMES) ** 2 + 0.003), b = (x - k) * (S.loud((k + 1) % FRAMES) ** 2 + 0.003); return (a * pitchOf(k) + b * pitchOf(k + 1)) / (a + b); };
     if (tone) out.heard = heardPaths(S, t - 1 / 3, t, flags, (at, p) => { const u = frac(3 * at); return xy(u, 1 + 0.42 * shape(u) + OCTAVES * (p - middle(at))); },
       (share, level, at) => smooth(clamp((share - 0.15) / 0.25)) * level ** 0.5 * D.loudAt(frac(3 * at)) * smooth(clamp(1.6 * S.fineLoud(Math.floor(at / FINE)) - 0.25)) * clamp((1 - 3 * (t - at)) / 0.1) * 1.25);
+    // Without them the region's line has the colours, at each time that of the strongest.
+    else if (flags) {
+      out.heard = new Map(); const colour = Array.from({ length: 48 }, (_, i) => { const u = (i + 0.5) / 48; return D.loudAt(u) > 0.05 ? strongest(S, t - frac(3 * t - u) / 3) : [-1, 0]; });
+      for (const line of plain) for (let i = 1; i <= points; i++) {
+        const u = (i - 0.5) / points, [d, lead] = colour[Math.floor(u * 48)], k = Math.round(lead * D.loudAt(u) * rest(u) * LEVELS) - 1;
+        if (d < 0 || k < 0 || !line[i] || !line[i - 1]) continue;
+        if (!out.heard.has(d)) out.heard.set(d, []); const p = pathOf(out.heard.get(d), k); p.moveTo(line[i - 1][0], line[i - 1][1]); p.lineTo(line[i][0], line[i][1]);
+      }
+    }
     for (let i = 0; i < SLOT_T; i++) { const x = T(START, i / SLOT_T); if (x > 0.5 && x >= T(START, (i - 1) / SLOT_T) && x > T(START, (i + 1) / SLOT_T)) { starts.moveTo(...xy(i / SLOT_T, 1 - 0.16 * x)); starts.lineTo(...xy(i / SLOT_T, 1 + 0.3 * x)); out.starts = starts; } }
     out.overtones = over;
     out.drops = dropPaths(st, D, dropsAround(st));
@@ -179,7 +191,7 @@
         // peak is over the rest of the sound, the stronger the colour.
         lines.tips = [];
         if (shows(v, 'flags')) for (const [b, , share] of S.peaks(row).slice(0, 4)) {
-          const much = smooth(clamp((share - 0.3) / 0.4)), d = bandOf(b / BINS), at = Math.round((b / (BINS - 1)) * points), y = (i) => (first[i] ? first[i][1] : 0), p = new Path2D();
+          const much = smooth(clamp((share - 0.3) / 0.4)), d = bandOf(b), at = Math.round((b / (BINS - 1)) * points), y = (i) => (first[i] ? first[i][1] : 0), p = new Path2D();
           if (much < 0.1 || d < 0) continue;
           let top = at; for (let i = at - 3; i <= at + 3; i++) if (y(i) < y(top)) top = i;
           let a = top, z = top; const reach = Math.ceil(0.014 * points); while (a > top - reach && y(a - 1) < 0.6 * y(top)) a--; while (z < top + reach && y(z + 1) < 0.6 * y(top)) z++;
@@ -306,8 +318,8 @@
         }
         // Tone or noise: the samples of the sound, joined where the sound repeats.
         // A tone is a line, and in a noise the samples are loose.
-        const dots = []; if (tone) for (const i of o.samples) grain(dots, 0.9 * (1 - o.again[i]), list[i], list[i]);
-        const top = shows(v, 'flags') && S.peaks(Math.floor(tk / STEP))[0], rgb = top ? flagged(st.rgb, bandOf(top[0] / BINS), smooth(clamp((top[2] - 0.2) / 0.5)) * D.loudNow) : st.rgb;
+        const dots = []; if (tone) for (const i of o.samples) grain(dots, 0.9 * (1 - o.again[i]), list[i], [list[i][0] + 1e-4, list[i][1]]);
+        const [flag, lead] = shows(v, 'flags') ? strongest(S, tk) : [-1, 0], rgb = flagged(st.rgb, flag, lead * D.loudNow);
         c = { st, p, line: tone ? faded(solid) : null, dots, rgb, rest: 1 - 0.9 * st.apart * (1 - D.loudNow), size: lerp(0.35, 1, D.loud), spot: D.spot, drops: j ? null : dropPaths(st, D, dropsAround(st)), marks: j ? [] : markPaths(st, D, aroundRing(0.42), 0.42 / TAU) }; if (j) keep(v, `s${k}`, tk, c);
       }
       const { st } = c, age = j ? (t - tk) / (KEEP * GAP) : 0, fade = c.rest * (j ? 0.5 * Math.max(0, 1 - age) ** 1.7 : 1), r = R * c.size * (1 + 0.35 * age);
