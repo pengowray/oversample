@@ -141,7 +141,9 @@ export type WorkerOptions = {
   boxes?: boolean;
   /** The class BirdNET+ V3.0 gives every second window with a tone (3 to
    * 6 s, 9 to 12 s and so on) in place of the tone's, at `extraConfidence`
-   * (0.9). */
+   * (0.9). With `passes`, a window with a tone has it when its loudest sample
+   * is in an odd half second: the worker is not told where in the recording a
+   * pass starts, and the same window must get the same class again. */
   extra?: number;
   extraConfidence?: number;
   /** "Find bird boxes" is on, as it is until the user turns it off. */
@@ -230,11 +232,13 @@ export function fakeWorker(options: WorkerOptions) {
     }
     return (2 * Math.hypot(re, im)) / x.length;
   };
-  const top = (x: Float32Array, rate: number, start = 0) => {
+  const top = (x: Float32Array, rate: number) => {
     const [left, right] = options.tones.map((hz) => level(x, rate, hz) > 0.002);
     if (options.passes) {
       if (x.every((v) => v === 0)) return [];
-      if (v3 && options.extra !== undefined && (left || right) && Math.floor(start / 3) % 2 === 1) {
+      let loudest = 0;
+      for (let i = 0; i < x.length; i++) if (Math.abs(x[i]) > Math.abs(x[loudest])) loudest = i;
+      if (v3 && options.extra !== undefined && (left || right) && Math.floor((2 * loudest) / rate) % 2 === 1) {
         return [{ class: options.extra, confidence: options.extraConfidence ?? 0.9 }];
       }
       const others = Array.from({ length: 10 }, (_, i) => ({ class: 100 + i, confidence: 0.39 - i * 0.01 }));
@@ -296,7 +300,7 @@ export function fakeWorker(options: WorkerOptions) {
       log(bats ? "bat-window" : "window");
       const end = Math.min(start + win, secs);
       post(
-        { type: "Window", run: r, index, start_s: start, end_s: end, top: top(clip, rate, start) },
+        { type: "Window", run: r, index, start_s: start, end_s: end, top: top(clip, rate) },
         new Float32Array(embedding).fill(0.1),
       );
       index++;

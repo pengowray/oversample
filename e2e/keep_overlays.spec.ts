@@ -4,6 +4,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import {
+  fakeWorker,
   LEFT,
   RIGHT,
   V3_BYTES,
@@ -724,7 +725,7 @@ test.describe("a classifier set", () => {
     await analyseRange(6, 12);
     await openTab(page, "Call detection");
     await scored(3);
-    await expect(page.locator(".right-sidebar")).toContainText("Results for 9 s of the 30 s recording.");
+    await expect(page.locator(".right-sidebar")).toContainText("Results for 6 s of the 30 s recording.");
     await page.locator('.cd-fold[data-fold="annotate"] .cd-fold-head').click();
     await expect(page.locator(".right-sidebar")).toContainText("Keeps only the results of the analysed part.");
     await page.locator(".cd-add-btn").click();
@@ -791,8 +792,51 @@ test.describe("a classifier set", () => {
     expect(await windows()).toBeLessThan(PART_SECS / 3);
     await openTab(page, "Call detection");
     await page.locator('.cd-fold[data-fold="annotate"] .cd-fold-head').click();
+    // Regenerate is offered for it, and scores all of the part.
+    await expect(page.locator('.cd-fold[data-fold="annotate"]')).toContainText("The analysis is not complete. Regenerate may find more.");
     await page.locator(".cd-add-btn").click();
     await expect.poll(() => savedIds(page, "part.wav")).toEqual([id(2, 28)]);
+    await openTab(page, "Annotations");
+    await expect(keptSet(page, id(2, 28)).locator(".kept-set-regenerate")).toBeVisible();
+  });
+
+  test("Keep with only the reading at the play position says that it replaces the whole recording's set", async ({ page }) => {
+    test.setTimeout(120_000);
+    const file = path.join(classifierDir, "part.wav");
+    await openWithModels(
+      page,
+      file,
+      { analyse: true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, passes: true },
+      [{ name: V3_FILE, bytes: V3_BYTES }],
+    );
+    // Analyse starts by itself.
+    await openTab(page, "Call detection");
+    await expect.poll(() => chosenComplete(page), { timeout: 60_000 }).toEqual([true]);
+    const fold = page.locator('.cd-fold[data-fold="annotate"]');
+    await fold.locator(".cd-fold-head").click();
+    await expect(fold).not.toContainText("not complete");
+    await page.locator(".cd-add-btn").click();
+    await expect.poll(() => savedIds(page, "part.wav")).toEqual(["birdnet-v3"]);
+    const kept = (await setAnnotations(page, "birdnet-v3")).length;
+    expect(kept).toBeGreaterThan(1);
+    // The same results: nothing is outside them.
+    await expect(fold).toContainText(new RegExp(`Replaces the ${kept} annotations kept on [^.]*, including any you edited\\.`));
+
+    // Opened again. The analysis does not get as far as a first window, so only
+    // the one at the play position is scored.
+    const stuck = { analyse: false, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, passes: true };
+    await page.route("**/birdnet-worker_loader.js", (route) =>
+      route.fulfill({ contentType: "text/javascript", body: `(${fakeWorker.toString()})(${JSON.stringify(stuck)});` }),
+    );
+    await page.goto("/");
+    await openIn(page, file, null);
+    await openTab(page, "Call detection");
+    await expect(page.locator(".cd-recording")).toContainText("1 species, 1 window", { timeout: 30_000 });
+    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await expect.poll(async () => (await status(page)).run).toBe("Idle");
+    await expect(page.locator(".cd-add-btn")).toHaveText("Keep as 1 annotation");
+    await expect(fold).toContainText("including those outside the analysed part and any you edited.");
+    await expect(fold).toContainText("The analysis is not complete. Regenerate may find more.");
   });
 
   test("a part kept beside an earlier one leaves out the window that the earlier one has", async ({ page }) => {
@@ -1049,7 +1093,7 @@ test.describe("a Birds and bats set", () => {
     const asked = await openWithModels(
       page,
       six(),
-      { analyse: true, waitMs, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, boxes: true, extra: V3_CRICKET },
+      { analyse: true, waitMs, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES, boxes: true, extra: V3_CRICKET, passes: true },
       COMBINED_FILES,
     );
     await choose(page, "Surround left");
@@ -1385,6 +1429,8 @@ test.describe("a Birds and bats set", () => {
     await expect(page.getByRole("button", { name: "Analyse whole file" })).toBeVisible();
     await expect(analysePart).not.toHaveAttribute("aria-disabled", "true");
     await settledCount(page);
+    const fold = page.locator('.cd-fold[data-fold="combined-annotate"]');
+    await expect(fold).toContainText("The analysis is not complete, so this set can't be regenerated.");
     await page.screenshot({ path: path.join(SHOTS, "birds-and-bats-stopped.png") });
     await page.locator(".cd-add-btn").click();
     await expect.poll(() => savedIds(page, "slow.wav").then((s) => s.length)).toBe(1);
@@ -1399,6 +1445,7 @@ test.describe("a Birds and bats set", () => {
     await analysePart.click();
     await expect(analysePart).toHaveAttribute("title", "This part is already analysed.", { timeout: 60_000 });
     await expect(sidebar).not.toContainText(stopped);
+    await expect(fold).not.toContainText("not complete");
     await expect(page.getByRole("button", { name: "Analyse whole file" })).toBeVisible();
   });
 
