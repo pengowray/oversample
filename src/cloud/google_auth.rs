@@ -18,6 +18,7 @@
 //! Drive answers 401.
 
 use super::http::{self, Request};
+use futures_channel::oneshot;
 use std::cell::{Cell, RefCell};
 use wasm_bindgen::JsValue;
 
@@ -48,9 +49,18 @@ thread_local! {
     /// The account of the running session (see [`expect_account`]).
     static ACCOUNT: RefCell<Option<String>> = const { RefCell::new(None) };
     static PROVIDER: Cell<Provider> = const { Cell::new(Provider::Web) };
-    /// Drive refused the last token: the native side must renew, not
-    /// hand back its cached one.
+    /// Drive refused the last token: the next renewal must get a new one from
+    /// the native side, not its cached one.
     static FORCE_RENEW: Cell<bool> = const { Cell::new(false) };
+    /// The renewal that is running.
+    static RENEWAL: RefCell<Option<Renewal>> = const { RefCell::new(None) };
+    static RENEWALS: Cell<u64> = const { Cell::new(0) };
+}
+
+struct Renewal {
+    number: u64,
+    /// Everyone who asked for a token since it began.
+    waiting: Vec<oneshot::Sender<Result<String, TokenError>>>,
 }
 
 /// Choose the provider (once, at start).
@@ -190,7 +200,8 @@ pub enum TokenError {
     Unreachable,
 }
 
-/// A Drive access token: the cached one, or a new one.
+/// A Drive access token: the cached one, or a new one. Several requests can
+/// need a new one at the same time. They all wait for one renewal.
 pub async fn access_token() -> Result<String, TokenError> {
     let cached = TOKEN.with(|t| {
         t.borrow()
@@ -201,11 +212,64 @@ pub async fn access_token() -> Result<String, TokenError> {
     if let Some(token) = cached {
         return Ok(token);
     }
-    let (token, expires_in) = match provider() {
-        Provider::Desktop | Provider::Android => native_token().await?,
+    let (tx, rx) = oneshot::channel();
+    let started = RENEWAL.with(|r| {
+        let mut running = r.borrow_mut();
+        if let Some(running) = running.as_mut() {
+            running.waiting.push(tx);
+            return None;
+        }
+        let number = RENEWALS.get() + 1;
+        RENEWALS.set(number);
+        *running = Some(Renewal {
+            number,
+            waiting: vec![tx],
+        });
+        Some(number)
+    });
+    if let Some(number) = started {
+        // A task of its own, so that it ends also when nobody waits any more.
+        wasm_bindgen_futures::spawn_local(renew(number));
+    }
+    // No answer: the session ended (`end_session`).
+    rx.await.unwrap_or(Err(TokenError::SignedOut))
+}
+
+fn is_running(number: u64) -> bool {
+    RENEWAL.with(|r| r.borrow().as_ref().is_some_and(|r| r.number == number))
+}
+
+async fn renew(number: u64) {
+    let result = loop {
+        let force = FORCE_RENEW.replace(false);
+        let result = new_token(force).await;
+        // Drive refused the old token in the meantime, and the native side can
+        // have answered with the same one.
+        if result.is_ok() && !force && FORCE_RENEW.get() && is_running(number) {
+            continue;
+        }
+        break result;
+    };
+    // A token of a session that has ended is not kept for the next one.
+    let Some(ended) = RENEWAL.with(|r| r.borrow_mut().take_if(|r| r.number == number)) else {
+        return;
+    };
+    let answer = result.map(|token| {
+        let value = token.value.clone();
+        TOKEN.with(|t| *t.borrow_mut() = Some(token));
+        value
+    });
+    for caller in ended.waiting {
+        let _ = caller.send(answer.clone());
+    }
+}
+
+async fn new_token(force: bool) -> Result<Token, TokenError> {
+    let (value, expires_in) = match provider() {
+        Provider::Desktop | Provider::Android => native_token(force).await?,
         Provider::Web => web_token().await?,
     };
-    if provider() == Provider::Web && !is_expected(&token).await? {
+    if provider() == Provider::Web && !is_expected(&value).await? {
         log::warn!("Another Google account is signed in now");
         return Err(TokenError::SignedOut);
     }
@@ -215,21 +279,18 @@ pub async fn access_token() -> Result<String, TokenError> {
         // No lifetime given: assume Google's usual hour.
         3_600_000.0
     };
-    TOKEN.with(|t| {
-        *t.borrow_mut() = Some(Token {
-            value: token.clone(),
-            expires_at_ms: now_ms() + lifetime_ms,
-        })
-    });
-    Ok(token)
+    Ok(Token {
+        value,
+        expires_at_ms: now_ms() + lifetime_ms,
+    })
 }
 
-/// The session's account (its Drive `permissionId`), or `None` when the session
-/// has ended. On the web the sign-in is shared by all tabs, and another tab can
-/// change its account: a new token for another account then ends the session, so
-/// that nothing goes to the wrong Drive.
-pub(super) fn expect_account(id: Option<&str>) {
-    ACCOUNT.with(|a| *a.borrow_mut() = id.map(str::to_string));
+/// The session's account (its Drive `permissionId`). On the web the sign-in is
+/// shared by all tabs, and another tab can change its account: a new token for
+/// another account then ends the session, so that nothing goes to the wrong
+/// Drive.
+pub(super) fn expect_account(id: &str) {
+    ACCOUNT.with(|a| *a.borrow_mut() = Some(id.to_string()));
 }
 
 async fn is_expected(token: &str) -> Result<bool, TokenError> {
@@ -242,7 +303,7 @@ async fn is_expected(token: &str) -> Result<bool, TokenError> {
     Ok(owner == expected)
 }
 
-async fn native_token() -> Result<(String, f64), TokenError> {
+async fn native_token(force: bool) -> Result<(String, f64), TokenError> {
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Reply {
@@ -250,7 +311,6 @@ async fn native_token() -> Result<(String, f64), TokenError> {
         expires_in: f64,
     }
     let args = js_sys::Object::new();
-    let force = FORCE_RENEW.with(|c| c.replace(false));
     let _ = js_sys::Reflect::set(&args, &"force".into(), &JsValue::from_bool(force));
     match native::<Reply>(Cmd::AccessToken, args.into()).await {
         Ok(r) => Ok((r.access_token, r.expires_in)),
@@ -271,7 +331,7 @@ async fn web_token() -> Result<(String, f64), TokenError> {
     req.with_cookies = true;
     let reply = http::send(req).await.map_err(|_| TokenError::Unreachable)?;
     if reply.status == 401 {
-        forget_token();
+        drop_token();
         return Err(TokenError::SignedOut);
     }
     if !reply.ok() {
@@ -281,11 +341,27 @@ async fn web_token() -> Result<(String, f64), TokenError> {
     Ok((parsed.access_token, parsed.expires_in))
 }
 
-/// Drop the cached token (after Drive answered 401, or at sign-out). On the
-/// desktop and Android the next request also renews the native side's token.
-pub fn forget_token() {
+/// Drive refused the token `refused`: the next request gets a new one, also from
+/// the native side. Nothing happens when a newer token is cached already, because
+/// another request that was refused at the same time had it renewed.
+pub fn forget_token(refused: &str) {
+    let current = TOKEN.with(|t| t.borrow().as_ref().is_some_and(|t| t.value == refused));
+    if current {
+        drop_token();
+    }
+}
+
+/// [`forget_token`] for any token, when it is not known which one was refused.
+pub(super) fn drop_token() {
     TOKEN.with(|t| *t.borrow_mut() = None);
     FORCE_RENEW.with(|c| c.set(true));
+}
+
+/// The session ended. Whoever waits for a token gets [`TokenError::SignedOut`].
+pub(super) fn end_session() {
+    drop_token();
+    ACCOUNT.with(|a| *a.borrow_mut() = None);
+    RENEWAL.with(|r| r.borrow_mut().take());
 }
 
 /// End the sign-in: on the web the server forgets it; on the desktop the

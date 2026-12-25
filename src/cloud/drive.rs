@@ -12,6 +12,7 @@
 use super::google_auth::{self, TokenError};
 use super::http::{self, Body, Reply, Request};
 use super::rules::upload::{self, PartReply};
+use super::sync;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -91,12 +92,8 @@ async fn call_with(
     body: Option<&str>,
     read_headers: &[&str],
 ) -> Result<Reply, DriveError> {
-    for attempt in 0..2 {
-        let token = google_auth::access_token().await.map_err(|e| match e {
-            TokenError::SignedOut => DriveError::SignedOut,
-            TokenError::Unreachable => DriveError::Unreachable,
-        })?;
-        let mut req = Request::new(method, url).header("Authorization", format!("Bearer {token}"));
+    send_signed_in(|| {
+        let mut req = Request::new(method, url);
         for (name, value) in headers {
             req = req.header(name, value.clone());
         }
@@ -105,9 +102,28 @@ async fn call_with(
         }
         req.read_headers = read_headers;
         req.keepalive = method != "GET";
+        req
+    })
+    .await
+}
+
+/// Send the request that `request` makes, with the access token. On 401 the
+/// token is renewed and the request sent once more. When the session ends in
+/// the meantime, nothing more is sent: the next token can be another account's.
+async fn send_signed_in<'a>(request: impl Fn() -> Request<'a>) -> Result<Reply, DriveError> {
+    let session = sync::generation();
+    for attempt in 0..2 {
+        let token = google_auth::access_token().await.map_err(|e| match e {
+            TokenError::SignedOut => DriveError::SignedOut,
+            TokenError::Unreachable => DriveError::Unreachable,
+        })?;
+        if sync::generation() != session {
+            return Err(DriveError::SignedOut);
+        }
+        let req = request().header("Authorization", format!("Bearer {token}"));
         let reply = http::send(req).await.map_err(|_| DriveError::Unreachable)?;
         if reply.status == 401 {
-            google_auth::forget_token();
+            google_auth::forget_token(&token);
             if attempt == 0 {
                 continue;
             }

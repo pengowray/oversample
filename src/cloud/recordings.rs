@@ -1222,7 +1222,7 @@ async fn upload_parts(gen: u64, id: &str) -> Result<Uploaded, End> {
                 sessions_lost += 1;
             }
             PartReply::TokenRefused => {
-                google_auth::forget_token();
+                google_auth::drop_token();
                 set_session(id, None);
                 have = None;
                 sessions_lost += 1;

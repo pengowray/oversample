@@ -957,7 +957,7 @@ async fn start_session() {
         return;
     }
     google_auth::remember_account(&email);
-    google_auth::expect_account(Some(&account_id));
+    google_auth::expect_account(&account_id);
     recordings::signed_in(&account_id);
     if !copies_enabled() {
         state.drive.email().set(Some(email));
@@ -1353,8 +1353,7 @@ async fn read_only_check(gen: u64) {
 /// Forget everything about the Drive session. Local files and the keys
 /// waiting to upload stay.
 fn clear_session() {
-    google_auth::forget_token();
-    google_auth::expect_account(None);
+    google_auth::end_session();
     with(|s| {
         s.generation += 1;
         s.signed_in = false;
