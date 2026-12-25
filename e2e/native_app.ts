@@ -36,6 +36,10 @@ export async function stubApp(page: Page) {
     w.__readEnds = null;
     // Whether Android shows the app's notifications.
     w.__notifications = true;
+    // What the native side says of the recording's mic, and of sound that is
+    // missing from it (`RecordingResult::mic` and `lost`).
+    w.__mic = null;
+    w.__lost = null;
     // The mics ("cpal", "usb") whose recording was stopped.
     w.__stopped = [] as string[];
     // A 16-bit mono WAV of a 4 kHz tone, `frames` long.
@@ -221,7 +225,7 @@ export async function stubApp(page: Page) {
         const result = {
           filename: "", saved_path: "", sample_rate: rate, bits_per_sample: 16, is_float: false,
           duration_secs: frames / rate, num_samples: frames, channels: 1, has_memory_samples: true,
-          file_size_bytes: 0, mic: null, preroll_frames: 0,
+          file_size_bytes: 0, mic: w.__mic, preroll_frames: 0, lost: w.__lost,
         };
         if (!w.__toFile) return result;
         Object.assign(result, {

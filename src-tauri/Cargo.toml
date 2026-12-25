@@ -35,8 +35,10 @@ oauth2 = { version = "5", default-features = false }
 open = "5"
 keyring = { version = "3.6", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 
-[target.'cfg(target_os = "android")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "android")'.dependencies]
 # TLS certificate checks through Android's trust store (see src/tls.rs).
 jni = "0.22"
 ndk-context = "0.1"

@@ -119,9 +119,29 @@ pub struct RecordingGuanoExtra {
     /// Seconds of sound lost on the way from the mic and replaced by silence.
     /// None or 0.0 = none lost.
     pub lost_secs: Option<f64>,
-    /// About how many seconds of sound the browser lost. They are cut out: the
-    /// recording is shorter by this much. None = none known.
-    pub lost_in_browser_secs: Option<f64>,
+    /// Where sound was lost, and about how many seconds of it. They are cut out:
+    /// the recording is shorter by this much. None = none known.
+    pub cut_out: Option<(LostIn, f64)>,
+}
+
+/// Where sound was lost before the app got it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LostIn {
+    Browser,
+    /// The computer's or phone's own: ALSA, PipeWire, WASAPI, AAudio, ...
+    AudioSystem,
+    /// Between a USB mic and the app, which reads the mic itself.
+    Usb,
+}
+
+impl LostIn {
+    fn guano_key(self) -> &'static str {
+        match self {
+            Self::Browser => "Oversample|Audio|Lost in browser",
+            Self::AudioSystem => "Oversample|Audio|Lost in audio system",
+            Self::Usb => "Oversample|Audio|Lost over USB",
+        }
+    }
 }
 
 /// Build GUANO metadata for a recording.
@@ -254,8 +274,8 @@ pub fn build_recording_guano(
             g.add("Oversample|Audio|Lost over USB", &format!("{:.3}", lost));
         }
     }
-    if let Some(lost) = extra.lost_in_browser_secs {
-        g.add("Oversample|Audio|Lost in browser", &format!("{:.1}", lost));
+    if let Some((place, lost)) = extra.cut_out {
+        g.add(place.guano_key(), &format!("{:.1}", lost));
     }
 
     g
@@ -332,6 +352,28 @@ mod tests {
         );
         assert!(!g.fields.iter().any(|(k, _)| k.contains("Filter")));
         assert!(!g.fields.iter().any(|(k, _)| k.contains("Lost")));
+    }
+
+    #[test]
+    fn sound_that_is_cut_out_is_written_under_where_it_was_lost() {
+        for (place, key) in [
+            (LostIn::Browser, "Oversample|Audio|Lost in browser"),
+            (LostIn::AudioSystem, "Oversample|Audio|Lost in audio system"),
+            (LostIn::Usb, "Oversample|Audio|Lost over USB"),
+        ] {
+            let extra = RecordingGuanoExtra {
+                cut_out: Some((place, 1.52)),
+                ..Default::default()
+            };
+            let g = build_recording_guano(48_000, 1.0, "a.wav", true, false, &extra, "t", "1");
+            let lost: Vec<_> = g
+                .fields
+                .iter()
+                .filter(|(k, _)| k.contains("Lost"))
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            assert_eq!(lost, [(key, "1.5")]);
+        }
     }
 
     #[test]

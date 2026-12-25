@@ -149,6 +149,17 @@ pub struct RecordingMic {
     pub make: Option<String>,
 }
 
+/// Sound that is missing from a recording because it never reached the app.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LostSound {
+    /// The kind of mic it was lost from.
+    pub source: RecordingSource,
+    /// About how many seconds are missing. They are cut out of the recording.
+    pub secs: f64,
+    /// The mic had stopped sending sound before the recording was stopped.
+    pub mic_stopped: bool,
+}
+
 /// Result of `stop_recording` (metadata only).
 ///
 /// A "To memory" recording is not written to disk: `saved_path` and
@@ -189,6 +200,8 @@ pub struct RecordingResult {
     /// side's own copy, for `shared_copy_is_visible`.
     #[serde(default)]
     pub kept_part: Option<String>,
+    #[serde(default)]
+    pub lost: Option<LostSound>,
 }
 
 /// Result of `mic_get_status`.

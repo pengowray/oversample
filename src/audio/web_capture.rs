@@ -12,6 +12,7 @@
 //! The browser itself loses sound when the computer is too busy to run the audio
 //! thread. [`Clock`] measures how much.
 
+use oversample_core::audio::loss_clock::LossClock;
 use std::cell::{Cell, RefCell};
 use std::future::Future;
 use std::rc::Rc;
@@ -41,52 +42,23 @@ const REST_QUIET_CHECKS: u32 = 2;
 /// behind the computer's by the time that was lost.
 #[derive(Default)]
 struct Clock {
-    /// How far the context's clock was behind in the latest whole window (ms,
-    /// from an unknown start).
-    latest: Option<f64>,
-    /// The sum of the changes in it of [`LEAST_STEP_MS`] or more.
-    lost_ms: f64,
-    /// Start of the current window on the computer's clock (ms), and the least
-    /// the context's clock was behind in it. The least, because a block can also
-    /// be late and lose nothing.
-    window: Option<(f64, f64)>,
+    clock: LossClock,
     frames: f64,
 }
-
-const CLOCK_WINDOW_MS: f64 = 2000.0;
-/// A smaller change from one window to the next is two clocks that run at slightly
-/// different rates (0.05% apart is 1 ms), and nothing is lost.
-const LEAST_STEP_MS: f64 = 10.0;
-/// Less than this is not reported, because blocks are late by different amounts:
-/// this many seconds, and this part of the recording's length.
-const LEAST_LOSS_SECS: f64 = 0.15;
-const LEAST_LOSS_PART: f64 = 200e-6;
 
 impl Clock {
     /// A block ended at frame `end` of the context, at `at` ms.
     fn block(&mut self, frames: usize, end: f64, at: f64, rate: f64) {
         self.frames += frames as f64;
-        let behind = at - end / rate * 1000.0;
-        match &mut self.window {
-            Some((start, least)) if at - *start < CLOCK_WINDOW_MS => *least = least.min(behind),
-            window => {
-                if let Some((_, least)) = window.replace((at, behind)) {
-                    let step = least - self.latest.replace(least).unwrap_or(least);
-                    if step.abs() >= LEAST_STEP_MS {
-                        self.lost_ms += step;
-                    }
-                }
-            }
-        }
+        self.clock.block(end / rate * 1000.0, at);
     }
 
     /// `moved_ms`: how far the computer's clock was set forward meanwhile. A
     /// negative one is ignored: a clock set back in the last window is not in
-    /// `lost_ms`, and would count as lost sound.
+    /// the measured loss, and would count as lost sound.
     fn lost_secs(&self, rate: f64, moved_ms: f64) -> Option<f64> {
-        let lost = (self.lost_ms - moved_ms.max(0.0)) / 1000.0;
-        let least = LEAST_LOSS_SECS + self.frames / rate * LEAST_LOSS_PART;
-        (lost > least).then_some(lost)
+        let lost = (self.clock.lost_ms() - moved_ms.max(0.0)) / 1000.0;
+        (lost > LossClock::least_loss_secs(self.frames / rate)).then_some(lost)
     }
 }
 

@@ -170,6 +170,27 @@ fn decode_frames<T: MixSample>(
     }
 }
 
+/// One packet of a finished USB transfer (URB).
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[derive(Clone, Copy)]
+pub(crate) struct UsbPacket {
+    /// The room it had in the transfer's buffer.
+    pub length: usize,
+    /// The bytes that arrived.
+    pub actual_length: usize,
+    /// 0, or an error number from the kernel: a bus error, or a packet that the
+    /// phone did not ask for in time.
+    pub status: i32,
+}
+
+/// The packets that arrived without an error since the stream opened, for the
+/// number of frames that one has on average.
+#[derive(Default)]
+struct WholePackets {
+    packets: u64,
+    frames: u64,
+}
+
 /// Turns the packets of one USB stream into samples in its own format, without
 /// losing resolution. 3-byte samples go in the top 24 bits of an i32, as cpal
 /// gives 24-bit audio, so they are written as 24-bit WAV and shown at the right
@@ -186,6 +207,10 @@ pub(crate) struct UsbDecoder {
     i16s: Vec<i16>,
     i32s: Vec<i32>,
     f32s: Vec<f32>,
+    whole: WholePackets,
+    /// Frames that failed packets lack, since samples were last pushed. When all
+    /// packets of a transfer fail, the next one brings them.
+    failed_frames: f64,
 }
 
 #[cfg_attr(not(target_os = "android"), allow(dead_code))]
@@ -217,6 +242,8 @@ impl UsbDecoder {
             i16s: Vec::new(),
             i32s: Vec::new(),
             f32s: Vec::new(),
+            whole: WholePackets::default(),
+            failed_frames: 0.0,
         }
     }
 
@@ -253,6 +280,36 @@ impl UsbDecoder {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.i16s.is_empty() && self.i32s.is_empty() && self.f32s.is_empty()
+    }
+
+    /// Decodes the packets of a transfer, whose data is in `buffer`, and works out
+    /// how many frames the failed ones lack.
+    pub(crate) fn decode_packets(
+        &mut self,
+        buffer: &[u8],
+        packets: impl Iterator<Item = UsbPacket>,
+    ) {
+        let sample_bytes = usize::from(self.format.bits_per_sample() / 8);
+        let mut start = 0;
+        for packet in packets {
+            let bytes = buffer
+                .get(start..start + packet.actual_length)
+                .unwrap_or_default();
+            self.decode(bytes);
+            start += packet.length;
+
+            let frames = (bytes.len() / (sample_bytes * self.channels)) as u64;
+            if packet.status == 0 {
+                // A mic can send empty packets before its first sound.
+                if frames > 0 || self.whole.frames > 0 {
+                    self.whole.packets += 1;
+                    self.whole.frames += frames;
+                }
+            } else if self.whole.packets > 0 {
+                let usual = self.whole.frames as f64 / self.whole.packets as f64;
+                self.failed_frames += (usual - frames as f64).max(0.0);
+            }
+        }
     }
 
     /// Decode one packet (little-endian samples, channels interleaved).
@@ -311,7 +368,11 @@ impl UsbDecoder {
 
     /// Hand the decoded samples to the recording (or the pre-roll ring) and the
     /// live display.
-    pub(crate) fn push_to(&self, buf: &mut RecordingBuffer, recording: bool) {
+    pub(crate) fn push_to(&mut self, buf: &mut RecordingBuffer, recording: bool) {
+        let failed_frames = std::mem::take(&mut self.failed_frames);
+        if recording {
+            buf.loss.failed(failed_frames);
+        }
         if self.mixes_i16() {
             buf.note_i32_bits(&self.i32s);
             buf.push_i32(&self.i32s, recording);
@@ -462,7 +523,7 @@ pub fn start_usb_stream(
 
 #[cfg(target_os = "android")]
 mod isochronous {
-    use super::{RecordingBuffer, UsbDecoder};
+    use super::{RecordingBuffer, UsbDecoder, UsbPacket};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -816,23 +877,22 @@ mod isochronous {
                 let urb_with_packets = unsafe { &*(reaped.usercontext as *const UrbWithPackets) };
 
                 decoder.clear();
-
-                let mut src_byte_offset: usize = 0;
-                for packet in &urb_with_packets.packet_desc {
-                    let actual_bytes = packet.actual_length as usize;
-
-                    if actual_bytes > 0 {
-                        let src = unsafe {
-                            std::slice::from_raw_parts(
-                                (reaped.buffer as *const u8).add(src_byte_offset),
-                                actual_bytes,
-                            )
-                        };
-                        decoder.decode(src);
-                    }
-
-                    src_byte_offset += packet.length as usize;
-                }
+                // SAFETY: the kernel has given the URB back, and its buffer
+                // (`audio_buffers`) lives until the end of this function.
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(
+                        reaped.buffer as *const u8,
+                        reaped.buffer_length as usize,
+                    )
+                };
+                decoder.decode_packets(
+                    bytes,
+                    urb_with_packets.packet_desc.iter().map(|p| UsbPacket {
+                        length: p.length as usize,
+                        actual_length: p.actual_length as usize,
+                        status: p.status as i32,
+                    }),
+                );
 
                 if !decoder.is_empty() {
                     // Signal startup success on first URB with actual audio data
@@ -1080,6 +1140,90 @@ mod tests {
         decoder.clear();
         assert!(decoder.is_empty());
     }
+
+    /// Sends transfers of 24-bit stereo at 48 kHz, 48 frames in each packet, and
+    /// gives the recording. `status`: of each packet of each transfer. A failed
+    /// packet brings 12 frames.
+    fn transfers(status: &[[i32; 4]]) -> RecordingBuffer {
+        const FRAME: usize = 6;
+        const ROOM: usize = 60 * FRAME;
+        let mut decoder = UsbDecoder::new(NativeSampleFormat::I24, 2, &[], true);
+        let mut buf = RecordingBuffer::new(NativeSampleFormat::I24, 48_000, 2);
+        let data = vec![1u8; 4 * ROOM];
+        for packets in status {
+            decoder.clear();
+            let packets = packets.iter().map(|&status| UsbPacket {
+                length: ROOM,
+                actual_length: if status == 0 { 48 * FRAME } else { 12 * FRAME },
+                status,
+            });
+            decoder.decode_packets(&data, packets);
+            decoder.push_to(&mut buf, true);
+        }
+        buf
+    }
+
+    fn missing(buf: &RecordingBuffer) -> Option<f64> {
+        use oversample_ipc::mic::RecordingSource;
+        // Just after the last transfer.
+        let now = crate::lost_sound::now_ms();
+        buf.loss
+            .at_stop(RecordingSource::Usb, buf.sample_rate, now)
+            .map(|lost| lost.secs)
+    }
+
+    #[test]
+    fn failed_packets_are_missing_from_the_recording() {
+        const EPROTO: i32 = -71;
+        let whole = transfers(&[[0; 4]; 100]);
+        assert_eq!(whole.total_samples, 100 * 4 * 48);
+        assert_eq!(missing(&whole), None);
+
+        // One packet in four fails, 100 times: 36 frames are missing each time.
+        let part = transfers(&[[0, EPROTO, 0, 0]; 100]);
+        assert_eq!(part.total_samples, 100 * (3 * 48 + 12));
+        let secs = missing(&part).unwrap();
+        assert!((secs - 0.075).abs() < 0.001, "{secs}");
+    }
+
+    /// The transfer brings no sound, so the next one that does counts it.
+    #[test]
+    fn a_transfer_that_fails_whole_is_missing_too() {
+        let mut decoder = UsbDecoder::new(NativeSampleFormat::I16, 1, &[], false);
+        let mut buf = RecordingBuffer::new(NativeSampleFormat::I16, 48_000, 1);
+        let data = [0u8; 96];
+        let packet = |actual_length, status| UsbPacket {
+            length: 96,
+            actual_length,
+            status,
+        };
+        decoder.decode_packets(&data, [packet(96, 0)].into_iter());
+        decoder.push_to(&mut buf, true);
+        for _ in 0..100 {
+            decoder.clear();
+            decoder.decode_packets(&data, [packet(0, -18)].into_iter());
+            assert!(decoder.is_empty());
+        }
+        assert_eq!(missing(&buf), None);
+        decoder.decode_packets(&data, [packet(96, 0)].into_iter());
+        decoder.push_to(&mut buf, true);
+        assert_eq!(buf.total_samples, 96);
+        assert!((missing(&buf).unwrap() - 0.1).abs() < 0.001);
+    }
+
+    #[test]
+    fn empty_packets_before_the_first_sound_do_not_count() {
+        let mut decoder = UsbDecoder::new(NativeSampleFormat::I16, 1, &[], false);
+        let packet = |actual_length, status| UsbPacket {
+            length: 96,
+            actual_length,
+            status,
+        };
+        let packets = [packet(0, 0), packet(0, -18), packet(96, 0), packet(0, -18)];
+        decoder.decode_packets(&[0u8; 4 * 96], packets.into_iter());
+        assert_eq!(decoder.failed_frames, 48.0);
+    }
+
     /// One frame per entry: 8 channels whose samples are `base + channel`.
     fn eight_channel_frames(bases: &[i32]) -> Vec<i32> {
         bases

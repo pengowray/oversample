@@ -962,6 +962,7 @@ fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) 
             .map(|mic| crate::audio::live_recording::NativeRecordingMeta {
                 mic,
                 preroll_frames: rec.preroll_frames,
+                lost: rec.lost,
             }),
         web: None,
     }

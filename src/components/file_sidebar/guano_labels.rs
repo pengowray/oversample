@@ -37,10 +37,17 @@ pub(super) const OVERSAMPLE_FIELDS: &[(&str, &str)] = &[
     ("Oversample|Mic|Filter", "Mic filter"),
     // Seconds of audio from before Record was pressed.
     ("Oversample|Audio|Preroll", "Pre-roll (s)"),
-    // Sound lost between a USB mic and the app. Those parts are silent.
+    // Sound lost between a USB mic and the app. Those parts are silent in a
+    // recording made in the browser, and cut out in one made in the app.
     ("Oversample|Audio|Lost over USB", "Sound lost over USB (s)"),
     // About how much sound the browser lost. Those parts are cut out.
     ("Oversample|Audio|Lost in browser", "Sound lost in browser (s)"),
+    // The same for the sound system of the computer or phone (desktop and
+    // Android apps).
+    (
+        "Oversample|Audio|Lost in audio system",
+        "Sound lost in audio system (s)",
+    ),
 ];
 
 /// Labels for another vendor's fields whose own name does not say enough.
@@ -234,7 +241,7 @@ fn categorize_guano_key(key: &str) -> (Option<String>, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oversample_core::audio::guano::{build_recording_guano, RecordingGuanoExtra};
+    use oversample_core::audio::guano::{build_recording_guano, LostIn, RecordingGuanoExtra};
 
     fn fields(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs
@@ -289,7 +296,7 @@ mod tests {
             preroll_secs: Some(1.5),
             mic_highpass_hz: Some(10_000),
             lost_secs: Some(0.16),
-            lost_in_browser_secs: Some(0.4),
+            cut_out: Some((LostIn::Browser, 0.4)),
         };
         for (tauri, mobile) in [(true, true), (true, false), (false, false)] {
             let g = build_recording_guano(
