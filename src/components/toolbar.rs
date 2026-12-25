@@ -158,6 +158,9 @@ pub fn Toolbar() -> impl IntoView {
         })
     });
 
+    let heading_upload =
+        Memo::new(move |_| crate::components::recording_uploads::heading_upload(state));
+
     // Derived: the current file is the live sound, which has nothing to export yet.
     let is_live = Memo::new(move |_| {
         let live = state.live_index();
@@ -221,6 +224,7 @@ pub fn Toolbar() -> impl IntoView {
         current_badge_data.track();
         license_badge.track();
         is_unsaved.track();
+        heading_upload.track();
         if let Some(el) = toolbar_ref.get() {
             request_animation_frame(move || fit_licence_label(&el));
         }
@@ -607,6 +611,8 @@ pub fn Toolbar() -> impl IntoView {
                                 }
                             })}
 
+                            {move || heading_upload.get().map(|u| u.badge())}
+
                             // "* File unsaved" (a fact, amber text) and the
                             // Download or Save button (a control, amber box).
                             {unsaved.then(|| {
@@ -616,9 +622,13 @@ pub fn Toolbar() -> impl IntoView {
                                     ("Download", "Download WAV")
                                 };
                                 view! {
-                                    <span class="badge-fact unsaved">"* File unsaved"</span>
+                                    // "Uploading to Google Drive" is in its place below.
+                                    {move || heading_upload.get().is_none().then(|| view! {
+                                        <span class="badge-fact unsaved">"* File unsaved"</span>
+                                    })}
                                     <button
-                                        class="badge-btn unsaved"
+                                        class="badge-btn"
+                                        class:unsaved=move || heading_upload.get().is_none()
                                         title=btn_title
                                         disabled=move || is_saving.get()
                                         aria-busy=move || is_saving.get().then_some("true")

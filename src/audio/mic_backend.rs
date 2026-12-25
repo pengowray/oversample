@@ -381,6 +381,10 @@ pub struct TauriRecordingResult {
     pub mic: Option<oversample_ipc::mic::RecordingMic>,
     /// Frames of pre-roll the native side put at the start of the recording.
     pub preroll_frames: usize,
+    /// Android: the copy in shared storage could not be made visible. The next
+    /// start of the app deletes it, and recovers the recording from the native
+    /// side's own copy.
+    pub to_be_recovered: bool,
 }
 
 impl TauriRecordingResult {
@@ -418,6 +422,7 @@ impl TauriRecordingResult {
             file_size_bytes: (r.file_size_bytes > 0).then_some(r.file_size_bytes),
             mic: r.mic,
             preroll_frames: r.preroll_frames,
+            to_be_recovered: false,
         })
     }
 }
@@ -1298,8 +1303,8 @@ async fn stop_native_recording(state: &AppState, source: RecordingSource) -> Sto
         }
     };
     match result {
-        Some(r) => {
-            finish_shared_entry(shared_uri, &r.saved_path, kept_part).await;
+        Some(mut r) => {
+            r.to_be_recovered = !finish_shared_entry(shared_uri, &r.saved_path, kept_part).await;
             StopResult::TauriResult(r)
         }
         None => {
@@ -1412,13 +1417,18 @@ pub(crate) async fn create_shared_entry(filename: String) -> Result<SharedEntry,
 /// After a stop: make the recording's MediaStore entry `uri` visible when the
 /// recording was written to it, and delete the entry when it was not. `kept_part`:
 /// the native side's own copy, which it keeps for recovery until the entry is
-/// visible.
-async fn finish_shared_entry(uri: Option<String>, saved_path: &str, kept_part: Option<String>) {
+/// visible. Returns false when that copy will be recovered.
+async fn finish_shared_entry(
+    uri: Option<String>,
+    saved_path: &str,
+    kept_part: Option<String>,
+) -> bool {
     if !saved_path.starts_with("shared://") {
         cancel_shared_entry(uri).await;
-        return;
+        return true;
     }
     let visible = finalize_shared_entry(uri.unwrap_or_default()).await;
+    let done = visible || kept_part.is_none();
     if let Some(part) = kept_part.filter(|_| visible) {
         #[derive(serde::Serialize)]
         struct Args {
@@ -1429,6 +1439,7 @@ async fn finish_shared_entry(uri: Option<String>, saved_path: &str, kept_part: O
             log::warn!("shared_copy_is_visible failed: {e}");
         }
     }
+    done
 }
 
 /// Tell the MediaStore plugin to finalize (set IS_PENDING=0) the recording entry.

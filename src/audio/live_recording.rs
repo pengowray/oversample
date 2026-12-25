@@ -1,6 +1,8 @@
 use crate::audio::live_recompute::{ColumnKind, Recompute};
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
+use crate::audio::streaming_source::FileHandle;
+use crate::cloud::recordings;
 use crate::dsp::fft::{
     compute_centred_stft_columns, compute_preview, compute_spectrogram_partial,
     compute_stft_columns,
@@ -1388,6 +1390,8 @@ pub(crate) struct FinalizeParams {
     pub saved_path: String,
     /// Actual file size from native backend (overrides WASM-side estimate).
     pub file_size: Option<u64>,
+    /// See [`TauriRecordingResult::to_be_recovered`](crate::audio::mic_backend::TauriRecordingResult::to_be_recovered).
+    pub to_be_recovered: bool,
     /// The native side's mic fields and pre-roll, for the GUANO metadata.
     /// `None` for a browser recording.
     pub native: Option<NativeRecordingMeta>,
@@ -1751,8 +1755,6 @@ pub(crate) fn finalize_recording(
     stopped: StoppedRecording,
     state: AppState,
 ) {
-    use crate::audio::streaming_source::FileHandle;
-
     stopped.end_live(&state);
 
     // Streaming-to-disk mode: Tauri wrote the file during recording and
@@ -1783,13 +1785,19 @@ pub(crate) fn finalize_recording(
             let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_string();
             (FileHandle::TauriPath(path), name)
         };
+        // Also when the recording can't be opened, or its entry was closed.
+        // One that is recovered at the next start is uploaded then.
+        let upload = (!params.to_be_recovered)
+            .then(|| recordings::saved(&name, params.file_size.unwrap_or(0), &handle))
+            .flatten();
         wasm_bindgen_futures::spawn_local(async move {
-            if let Err(e) =
-                finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await
-            {
-                log::error!("Streaming finalize failed: {}", e);
-                stopped.remove_entry(&state);
-                state.show_error_toast(format!("Recording saved but load failed: {}", e));
+            match finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await {
+                Ok(file_id) => recordings::shown_as(upload.as_deref(), file_id),
+                Err(e) => {
+                    log::error!("Streaming finalize failed: {}", e);
+                    stopped.remove_entry(&state);
+                    state.show_error_toast(format!("Recording saved but load failed: {}", e));
+                }
             }
         });
         return;
@@ -1839,12 +1847,17 @@ pub(crate) async fn open_recovered(
         is_float: false,
         saved_path: recording.path.clone(),
         file_size: Some(recording.file_size_bytes),
+        to_be_recovered: false,
         native: None,
         web: None,
     };
     let name = recording.filename.clone();
     let stopped = StoppedRecording::recovered();
-    finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await
+    let upload = recordings::saved(&name, recording.file_size_bytes, &handle);
+    let file_id =
+        finalize_streaming_tauri_recording(handle, name, &params, &stopped, state).await?;
+    recordings::shown_as(upload.as_deref(), file_id);
+    Ok(())
 }
 
 /// The handle of a recording in Android's shared storage.
@@ -1913,6 +1926,7 @@ async fn finalize_in_memory_recording(
         is_float,
         saved_path,
         file_size,
+        to_be_recovered,
         native,
         web,
     } = params;
@@ -1938,6 +1952,14 @@ async fn finalize_in_memory_recording(
     let shared_saved = saved_path.starts_with("shared://");
     let native_saved = !saved_path.is_empty();
     let has_disk_file = native_saved || shared_saved;
+    let saved_in = if shared_saved {
+        stopped.shared_uri.clone().map(shared_handle)
+    } else {
+        native_saved.then(|| FileHandle::TauriPath(saved_path.clone()))
+    };
+    let upload = saved_in
+        .filter(|_| !to_be_recovered)
+        .and_then(|handle| recordings::saved(&recording_name, file_size.unwrap_or(0), &handle));
     if matches!(stopped.place(&state), SavedPlace::Closed) {
         return;
     }
@@ -2058,6 +2080,11 @@ async fn finalize_in_memory_recording(
         });
     }
 
+    match &wav_bytes {
+        Some(wav) => recordings::made_in_memory(&name, file_id, wav),
+        None => recordings::shown_as(upload.as_deref(), file_id),
+    }
+
     // ── Phase 4: Hash computation ───────────────────────────────────────
     crate::web_util::yield_now().await;
     identify(
@@ -2091,14 +2118,14 @@ async fn finalize_in_memory_recording(
 /// + first ~30 s via range reads, build a `StreamingWavSource`, and update
 /// the live file entry so the rest of the recording is streamed on demand
 /// via `read_file_range`. Peak memory = head window (~30 s of f32), not the
-/// full recording.
+/// full recording. Returns the entry's id, or `None` when it was closed.
 async fn finalize_streaming_tauri_recording(
     handle: crate::audio::streaming_source::FileHandle,
     name: String,
     params: &FinalizeParams,
     stopped: &StoppedRecording,
     state: AppState,
-) -> Result<(), String> {
+) -> Result<Option<u64>, String> {
     use crate::audio::loader::parse_wav_header_with_file_size;
     use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
     use crate::audio::streaming_source::StreamingWavSource;
@@ -2196,7 +2223,7 @@ async fn finalize_streaming_tauri_recording(
     let live_idx = match stopped.place(&state) {
         SavedPlace::Entry(idx) => Some(idx),
         SavedPlace::New => None,
-        SavedPlace::Closed => return Ok(()),
+        SavedPlace::Closed => return Ok(None),
     };
     let (file_index, name_check) = update_or_create_file(
         state,
@@ -2306,7 +2333,7 @@ async fn finalize_streaming_tauri_recording(
         }
     }
     let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) else {
-        return Ok(());
+        return Ok(None);
     };
     tile_cache::schedule_visible_tiles_from_store(state, file_index, total_cols);
     state
@@ -2335,7 +2362,7 @@ async fn finalize_streaming_tauri_recording(
         save_shifted_annotations(state, file_id);
     }
 
-    Ok(())
+    Ok(file_id)
 }
 
 /// Saves the annotations of a recording's entry, made while it showed the live

@@ -10,7 +10,8 @@
 //!   (see `rules::drive_key`).
 
 use super::google_auth::{self, TokenError};
-use super::http::{self, Reply, Request};
+use super::http::{self, Body, Reply, Request};
+use super::rules::upload::{self, PartReply};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -75,18 +76,34 @@ async fn call(
     content_type: Option<&str>,
     body: Option<&str>,
 ) -> Result<Reply, DriveError> {
+    let headers: Vec<(&str, String)> = content_type
+        .map(|ct| ("Content-Type", ct.to_string()))
+        .into_iter()
+        .collect();
+    call_with(method, url, &headers, body, &[]).await
+}
+
+/// [`call`] with any headers, and the names of the reply's headers to keep.
+async fn call_with(
+    method: &str,
+    url: &str,
+    headers: &[(&str, String)],
+    body: Option<&str>,
+    read_headers: &[&str],
+) -> Result<Reply, DriveError> {
     for attempt in 0..2 {
         let token = google_auth::access_token().await.map_err(|e| match e {
             TokenError::SignedOut => DriveError::SignedOut,
             TokenError::Unreachable => DriveError::Unreachable,
         })?;
         let mut req = Request::new(method, url).header("Authorization", format!("Bearer {token}"));
-        if let Some(ct) = content_type {
-            req = req.header("Content-Type", ct);
+        for (name, value) in headers {
+            req = req.header(name, value.clone());
         }
         if let Some(b) = body {
             req = req.body(b.to_string());
         }
+        req.read_headers = read_headers;
         req.keepalive = method != "GET";
         let reply = http::send(req).await.map_err(|_| DriveError::Unreachable)?;
         if reply.status == 401 {
@@ -105,7 +122,7 @@ fn classify(reply: Reply) -> Result<Reply, DriveError> {
     match reply.status {
         s if (200..300).contains(&s) => Ok(reply),
         403 if reply.body.contains("storageQuotaExceeded") => Err(DriveError::Full),
-        403 if reply.body.contains("rateLimitExceeded") => Err(DriveError::Unreachable),
+        403 if upload::is_rate_limit(&reply.body) => Err(DriveError::Unreachable),
         429 | 500..=599 => Err(DriveError::Unreachable),
         s => Err(DriveError::Refused(s)),
     }
@@ -145,6 +162,24 @@ pub async fn account() -> Result<(String, String), DriveError> {
     let reply = call("GET", &url, None, None).await?;
     let about: About = parse(&reply)?;
     Ok((about.user.email_address, about.user.permission_id))
+}
+
+/// The `permissionId` of the account that access token `token` is for.
+pub(super) async fn owner_of(token: &str) -> Result<String, http::NoResponse> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct User {
+        permission_id: String,
+    }
+    #[derive(Deserialize)]
+    struct About {
+        user: User,
+    }
+    let url = format!("{API}/about?fields={}", http::encode("user(permissionId)"));
+    let req = Request::new("GET", &url).header("Authorization", format!("Bearer {token}"));
+    let reply = http::send(req).await?;
+    let about: About = serde_json::from_str(&reply.body).map_err(|_| http::NoResponse)?;
+    Ok(about.user.permission_id)
 }
 
 /// A Drive query string literal: in single quotes, with `\` and `'` escaped.
@@ -370,6 +405,123 @@ pub async fn update(
         content,
     )
     .await
+}
+
+// ── Recordings: uploads in parts (see `rules::upload`) ──────────────────
+
+const WAV_MIME: &str = "audio/wav";
+
+/// Property of an uploaded recording that names its entry in the upload queue,
+/// so that the app finds a file whose upload ended without an answer.
+const UPLOAD_PROPERTY: &str = "osUpload";
+const RECORDING_KIND: &str = "recording";
+const UPLOADED_FIELDS: &str = "id,size,webViewLink,trashed";
+
+/// An uploaded recording as Drive has it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Uploaded {
+    #[serde(default)]
+    pub id: String,
+    /// Drive gives the size as text.
+    #[serde(default)]
+    size: String,
+    #[serde(default)]
+    pub web_view_link: Option<String>,
+    /// Its folder went to the trash during the upload.
+    #[serde(default)]
+    pub trashed: bool,
+}
+
+impl Uploaded {
+    pub fn size(&self) -> Option<u64> {
+        self.size.parse().ok()
+    }
+}
+
+/// The recording that queue entry `upload_id` made in Drive, if it is there.
+pub async fn uploaded(upload_id: &str) -> Result<Option<Uploaded>, DriveError> {
+    #[derive(Deserialize)]
+    struct Page {
+        #[serde(default)]
+        files: Vec<Uploaded>,
+    }
+    let q = format!(
+        "{} and trashed=false",
+        has_property(UPLOAD_PROPERTY, upload_id)
+    );
+    let url = format!(
+        "{API}/files?spaces=drive&q={}&fields={}",
+        http::encode(&q),
+        http::encode(&format!("files({UPLOADED_FIELDS})"))
+    );
+    let page: Page = parse(&call("GET", &url, None, None).await?)?;
+    Ok(page.files.into_iter().next())
+}
+
+/// Start the upload of queue entry `upload_id`: a WAV of `size` bytes, as the
+/// new file `name` in folder `parent`. Returns the address for its parts.
+pub async fn start_upload(
+    upload_id: &str,
+    parent: &str,
+    name: &str,
+    size: u64,
+) -> Result<String, DriveError> {
+    let meta = serde_json::json!({
+        "name": name,
+        "mimeType": WAV_MIME,
+        "parents": [parent],
+        "appProperties": { KIND_PROPERTY: RECORDING_KIND, UPLOAD_PROPERTY: upload_id },
+    });
+    let url = format!(
+        "{UPLOAD_API}/files?uploadType=resumable&fields={}",
+        http::encode(UPLOADED_FIELDS)
+    );
+    let headers = [
+        (
+            "Content-Type",
+            "application/json; charset=UTF-8".to_string(),
+        ),
+        ("X-Upload-Content-Type", WAV_MIME.to_string()),
+        ("X-Upload-Content-Length", size.to_string()),
+    ];
+    let reply = call_with(
+        "POST",
+        &url,
+        &headers,
+        Some(&meta.to_string()),
+        &["Location"],
+    )
+    .await?;
+    reply.header("Location").map(str::to_string).ok_or_else(|| {
+        log::warn!("Google Drive: an upload was started, but its address can't be read");
+        DriveError::Refused(reply.status)
+    })
+}
+
+/// Send one part to the upload's address, or with no `part` ask how much
+/// Drive has. `range` is the request's `Content-Range`. The address alone
+/// gives the right to upload, so no access token is sent. The text is the
+/// file's details once it is complete (see [`uploaded_from`]). `signal` stops
+/// the request; Drive can have all of the part even then.
+pub async fn send_part(
+    session_url: &str,
+    range: String,
+    part: Option<Body>,
+    signal: Option<&web_sys::AbortSignal>,
+) -> Result<(PartReply, String), http::NoResponse> {
+    let mut req = Request::new("PUT", session_url).header("Content-Range", range);
+    req.body = part;
+    req.signal = signal;
+    req.read_headers = &["Range"];
+    let reply = http::send(req).await?;
+    let meaning = upload::part_reply(reply.status, reply.header("Range"), &reply.body);
+    Ok((meaning, reply.body))
+}
+
+/// The details in the answer to an upload's last part.
+pub fn uploaded_from(body: &str) -> Option<Uploaded> {
+    serde_json::from_str(body).ok()
 }
 
 /// Move file `id` to the Drive trash.
