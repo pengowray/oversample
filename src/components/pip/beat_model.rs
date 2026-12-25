@@ -59,7 +59,7 @@ pub(super) fn BeatModel() -> impl IntoView {
                     }
                     _ => None,
                 };
-                let note = "Beat model: more accurate in recordings, and rings swell most on the first beat of a bar. ";
+                let note = "More accurate beats in recordings, and the first beat of each bar. ";
                 view! {
                     <span>{error.unwrap_or_else(|| note.into())}</span>
                     <button

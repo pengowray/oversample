@@ -120,9 +120,8 @@ moment has the same beats wherever the play position came from. Mean F of the 24
 Live sound has aubio's beats also when the model is there: a window takes about 1.2 s, and the
 notes and speech sounds would wait for it.
 
-To offer it on the website, upload the file to `huggingface.co/pengowray/oversample-beats`, put
-the commit in `BEATS.url` and set `BEATS_UPLOADED` to true. Until then the app offers it on
-localhost only. For the tests that need the file, copy it to `dev-models/`.
+The app downloads the file from `huggingface.co/pengowray/oversample-beats`, at the commit in
+`BEATS.url`. For the tests that need the file, copy it to `dev-models/`.
 
 ### aubio: beats without a model
 
