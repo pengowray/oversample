@@ -2,11 +2,12 @@
 //! notes are, and which octaves have notes.
 
 use crate::dsp::notes::{
-    half_band_filter, halve_rate, hann, note_hz, note_of_hz, NotePlan, MAX_OCTAVES, MUSIC_OCTAVES,
-    NOTES, ROWS_PER_OCTAVE, SILENT_DB,
+    half_band_filter, halve_rate, hann, note_hz, note_of_hz, NotePlan, MAX_OCTAVES, MAX_STRIDE,
+    MUSIC_OCTAVES, NOTES, ROWS_PER_OCTAVE, SILENT_DB,
 };
 use realfft::{num_complex::Complex, RealFftPlanner, RealToComplex};
 use std::ops::Range;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Samples in each column of the levels that [`Survey::add_levels`] takes.
@@ -60,6 +61,26 @@ const EDGE_DB: f32 = 6.0;
 /// With fewer octaves than this, the rows are higher than they need to be.
 const FEWEST_OCTAVES: usize = 2;
 
+/// In live sound, the octaves are chosen when this many columns are not quiet:
+/// 2.7 s at 48 kHz, 0.3 s at 384 kHz.
+const LIVE_COLUMNS: usize = 16;
+/// The columns of live sound that are kept: 12 minutes at 48 kHz, 87 s at
+/// 384 kHz.
+const LIVE_COLUMNS_KEPT: usize = 4096;
+/// Live sound under this level has no notes (dB).
+const LIVE_FLOOR_DB: f32 = -75.0;
+/// When live sound gets this much louder (dB), the octaves are chosen again:
+/// those before can be of the noise before the music.
+const LOUDER_DB: f32 = 10.0;
+/// A tuning this near the one in use is the same one (cents). A row of the
+/// Chromagram is 33 cents.
+const SAME_TUNING_CENTS: f32 = 8.0;
+/// Another tuning of live sound is used when it was found this many times in a
+/// row, about once a second.
+const TUNING_TIMES: usize = 3;
+/// What was heard this long ago counts half for the tuning of live sound.
+const TUNING_HALF_LIFE_SECS: f64 = 45.0;
+
 /// The columns to look at in a recording with `total` samples, a few at a time.
 pub fn places(total: usize) -> Vec<Range<usize>> {
     let cols = total.div_ceil(HOP);
@@ -109,7 +130,7 @@ impl Survey {
     /// How sharp (above 0) or flat the notes are (cents, −50 to 50), from
     /// those with A4 = 440 Hz. 0 when they are near it or no tuning is found.
     pub fn tuning(&self) -> f32 {
-        self.tuner.cents()
+        self.tuner.cents().unwrap_or(0.0)
     }
 
     /// The octaves from the lowest to the highest with notes, among `within`.
@@ -121,6 +142,167 @@ impl Survey {
     /// The level of the loudest note in these octaves (dB).
     pub fn loudest(&self, within: Range<usize>) -> f32 {
         self.octaves.loudest(&within)
+    }
+}
+
+/// Follows live sound: the tuning and the octaves with notes of what was heard
+/// so far.
+///
+/// The rows of the view move when these change, so that must be rare. Octaves
+/// are only added, until the sound gets much louder. The tuning changes when
+/// the same other one was found a few times in a row.
+pub struct LiveSurvey {
+    survey: Survey,
+    plan: Rc<NotePlan>,
+    sample_rate: u32,
+    /// The octaves that are looked at.
+    within: Range<usize>,
+    has_tuning: bool,
+    /// The next column to look at.
+    next: usize,
+    octaves: Option<Range<usize>>,
+    /// How loud the sound was when the octaves were chosen (dB).
+    chosen_at: f32,
+    cents: f32,
+    /// Another tuning, and how many times in a row it was found.
+    other: (f32, usize),
+}
+
+/// A part of live sound for [`LiveSurvey`]. Samples and columns are counted
+/// from the start of the sound.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LivePart {
+    /// The samples to read.
+    pub read: Range<usize>,
+    pub cols: Range<usize>,
+    /// Where the tuning is measured. The start is in the part before.
+    pitches: Range<usize>,
+}
+
+impl LivePart {
+    /// The first column's place in the samples that were read.
+    pub fn start(&self) -> usize {
+        self.cols.start * HOP - self.read.start
+    }
+}
+
+impl LiveSurvey {
+    /// Looks at the octaves `within`, and at the tuning if `has_tuning`.
+    pub fn new(sample_rate: u32, within: Range<usize>, has_tuning: bool) -> Self {
+        Self {
+            survey: Survey::new(sample_rate),
+            plan: Rc::new(NotePlan::from_octave(sample_rate, HOP, 0.0, within.start)),
+            sample_rate,
+            within,
+            has_tuning,
+            next: 0,
+            octaves: None,
+            chosen_at: SILENT_DB,
+            cents: 0.0,
+            other: (0.0, 0),
+        }
+    }
+
+    /// The plan for the levels that [`Self::hear`] takes.
+    pub fn plan(&self) -> Rc<NotePlan> {
+        self.plan.clone()
+    }
+
+    /// The next part to look at, about 1 s, when the samples `there` can be
+    /// read. `None` until there is enough new sound. Of a long sound only the
+    /// end is looked at.
+    pub fn next_part(&self, there: Range<usize>) -> Option<LivePart> {
+        let second = (self.sample_rate as usize).div_ceil(HOP);
+        let end = self.plan.settled(there.end);
+        let from = self
+            .next
+            .max(self.plan.first_after(there.start))
+            .max(end.saturating_sub(MOST_COLUMNS) / MAX_STRIDE * MAX_STRIDE);
+        let end = end.min(from + second.next_multiple_of(MAX_STRIDE));
+        if end < from + second {
+            return None;
+        }
+        let cols = from..end;
+        // Pitches count from the second window on.
+        let window = (TUNING_WINDOW_SECS * f64::from(self.sample_rate)) as usize;
+        let pitches = (from * HOP).saturating_sub(window).max(there.start)..end * HOP;
+        let read = self.plan.samples_for(from, cols.len(), there.end);
+        Some(LivePart {
+            read: read.start.min(pitches.start) / HOP * HOP..read.end,
+            cols,
+            pitches,
+        })
+    }
+
+    /// Takes the pitches in a part.
+    pub fn hear_pitches(&mut self, part: &LivePart, samples: &[f32]) {
+        if !self.has_tuning {
+            return;
+        }
+        let secs = part.cols.len() as f64 * HOP as f64 / f64::from(self.sample_rate);
+        self.survey
+            .tuner
+            .fade(0.5f64.powf(secs / TUNING_HALF_LIFE_SECS) as f32);
+        let at = part.pitches.start - part.read.start..part.pitches.end - part.read.start;
+        self.survey.add_pitches(&samples[at]);
+        let Some(cents) = self.survey.tuner.cents() else {
+            self.other.1 = 0;
+            return;
+        };
+        // 50 cents up is the same as 50 cents down.
+        let apart = |a: f32, b: f32| ((a - b + 50.0).rem_euclid(100.0) - 50.0).abs();
+        self.other = if apart(cents, self.cents) <= SAME_TUNING_CENTS {
+            (cents, 0)
+        } else if apart(cents, self.other.0) <= SAME_TUNING_CENTS {
+            (cents, self.other.1 + 1)
+        } else {
+            (cents, 1)
+        };
+        if self.other.1 >= TUNING_TIMES {
+            self.cents = cents;
+            self.other.1 = 0;
+        }
+    }
+
+    /// Takes the levels of a part, as `NoteRun::into_picture` returns them.
+    pub fn hear_levels(&mut self, part: &LivePart, levels: &[f32]) {
+        self.next = part.cols.end;
+        let heard = &mut self.survey.octaves;
+        heard.add(levels, part.cols.len());
+        if heard.columns.len() > LIVE_COLUMNS_KEPT {
+            heard.columns.drain(..LIVE_COLUMNS_KEPT / 2);
+        }
+        // Not the loudest: that can be a knock on the microphone.
+        let Some(loud) = heard.nth_loudest(&self.within, LIVE_COLUMNS) else {
+            return;
+        };
+        if loud < LIVE_FLOOR_DB {
+            return;
+        }
+        let Some(now) = heard.range_under(self.within.clone(), loud) else {
+            return;
+        };
+        self.octaves = match self.octaves.take() {
+            Some(old) if loud < self.chosen_at + LOUDER_DB => {
+                self.chosen_at = self.chosen_at.min(loud);
+                Some(old.start.min(now.start)..old.end.max(now.end))
+            }
+            _ => {
+                self.chosen_at = loud;
+                Some(now)
+            }
+        };
+    }
+
+    /// As [`Survey::tuning`].
+    pub fn tuning(&self) -> f32 {
+        self.cents
+    }
+
+    /// The octaves from the lowest to the highest with notes. `None` until
+    /// there were notes for a while.
+    pub fn octaves(&self) -> Option<Range<usize>> {
+        self.octaves.clone()
     }
 }
 
@@ -214,10 +396,18 @@ impl Tuner {
         }
     }
 
-    fn cents(&self) -> f32 {
+    /// Makes what was heard so far count less.
+    fn fade(&mut self, by: f32) {
+        for peaks in self.cents.iter_mut().flatten() {
+            *peaks *= by;
+        }
+    }
+
+    /// As [`Survey::tuning`], `None` when no tuning is found.
+    fn cents(&self) -> Option<f32> {
         let all: f32 = self.cents.iter().flatten().sum();
         if all <= 0.0 {
-            return 0.0;
+            return None;
         }
         let at = |c: i32| -> f32 {
             let c = c.rem_euclid(100) as usize;
@@ -235,16 +425,16 @@ impl Tuner {
             .unwrap_or(0);
         let weight: f32 = near().map(|d| at(most + d)).sum();
         if weight < LEAST_NEAR * all || self.names_near(most) < LEAST_NAMES {
-            return 0.0;
+            return None;
         }
         let mean = near().map(|d| at(most + d) * d as f32).sum::<f32>() / weight;
         let cents = most as f32 + 0.5 + mean;
         let cents = if cents > 50.0 { cents - 100.0 } else { cents };
-        if cents.abs() < IN_TUNE_CENTS {
+        Some(if cents.abs() < IN_TUNE_CENTS {
             0.0
         } else {
             cents.round()
-        }
+        })
     }
 
     /// How many note names have a good part of the peaks near `cents`.
@@ -321,6 +511,16 @@ impl OctavesHeard {
             .fold(SILENT_DB, f32::max)
     }
 
+    /// The level of the loudest note in the `n`th loudest column.
+    fn nth_loudest(&self, within: &Range<usize>, n: usize) -> Option<f32> {
+        let mut tops: Vec<f32> = self.columns.iter().map(|c| top(c, within)).collect();
+        if tops.len() < n {
+            return None;
+        }
+        let (_, nth, _) = tops.select_nth_unstable_by(n - 1, |a, b| b.total_cmp(a));
+        Some(*nth)
+    }
+
     /// The octaves from the lowest to the highest that have the loudest note
     /// for [`LEAST_SAMPLES`]. A column has `hop` samples, and `loudest` is the
     /// level of the recording's loudest note.
@@ -361,8 +561,13 @@ impl OctavesHeard {
 
     /// The octaves from the lowest to the highest with notes, among `within`.
     pub fn range(&self, within: Range<usize>) -> Option<Range<usize>> {
-        let within = within.start..within.end.min(MAX_OCTAVES);
         let loudest = self.loudest(&within);
+        self.range_under(within, loudest)
+    }
+
+    /// As [`Self::range`], when `loudest` is the level of the loudest note.
+    fn range_under(&self, within: Range<usize>, loudest: f32) -> Option<Range<usize>> {
+        let within = within.start..within.end.min(MAX_OCTAVES);
         if within.is_empty() || loudest <= SILENT_DB {
             return None;
         }
@@ -551,6 +756,102 @@ mod tests {
         let mut heard = OctavesHeard::default();
         heard.add(&levels, cols);
         assert_eq!(heard.loud_octaves(1..10, -20.0, 512), Some(3..4));
+    }
+
+    /// What a live survey finds after each step of 0.1 s, when the last
+    /// `kept` samples can be read.
+    fn live(samples: &[f32], rate: u32, within: Range<usize>, kept: usize) -> LiveSurvey {
+        let mut survey = LiveSurvey::new(rate, within, rate < 100_000);
+        hear_live(&mut survey, samples, rate, kept, 0);
+        survey
+    }
+
+    fn hear_live(survey: &mut LiveSurvey, all: &[f32], rate: u32, kept: usize, from: usize) {
+        let step = rate as usize / 10;
+        for end in (from + step..=all.len()).step_by(step) {
+            while let Some(part) = survey.next_part(end.saturating_sub(kept)..end) {
+                assert!(part.read.end <= end);
+                let samples = all[part.read.clone()].to_vec();
+                survey.hear_pitches(&part, &samples);
+                let levels = survey
+                    .plan()
+                    .run(samples, part.start(), part.cols.len())
+                    .into_picture();
+                survey.hear_levels(&part, &levels);
+            }
+        }
+    }
+
+    #[test]
+    fn live_music_gets_its_own_octaves_and_tuning() {
+        let all = 1..11;
+        let kept = 12 * RATE as usize;
+        // Not at once: 3 s are too few.
+        let sharp = music(0.3);
+        assert_eq!(
+            live(&sharp[..120_000], RATE, all.clone(), kept).octaves(),
+            None
+        );
+        let twice = [sharp.clone(), sharp].concat();
+        let survey = live(&twice, RATE, all.clone(), kept);
+        assert_eq!(survey.octaves(), Some(4..6));
+        assert!((survey.tuning() - 30.0).abs() <= 2.0, "{}", survey.tuning());
+
+        // Silence changes nothing. A short high note adds its octave, and it
+        // stays.
+        let mut sound = [twice, vec![0.0; 480_000]].concat();
+        let mut survey = live(&sound, RATE, all, kept);
+        assert_eq!((survey.octaves(), survey.tuning()), (Some(4..6), 30.0));
+        let from = sound.len();
+        sound.extend(chords(RATE, 0.6, &[&[90.0]]));
+        sound.extend(music(0.3));
+        sound.extend(music(0.3));
+        hear_live(&mut survey, &sound, RATE, kept, from);
+        assert_eq!((survey.octaves(), survey.tuning()), (Some(4..8), 30.0));
+    }
+
+    #[test]
+    fn the_octaves_of_quiet_noise_are_forgotten_when_music_begins() {
+        // A hum at 40 Hz, then music 30 dB louder.
+        let mut sound: Vec<f32> = chords(RATE, 6.0, &[&[note_of_hz(40.0)]])
+            .iter()
+            .map(|s| s * 0.03)
+            .collect();
+        assert_eq!(live(&sound, RATE, 1..11, 1 << 20).octaves(), Some(1..3));
+        sound.extend(music(0.0));
+        assert_eq!(live(&sound, RATE, 1..11, 1 << 20).octaves(), Some(4..6));
+        // Sound under the floor has no octaves.
+        let quiet: Vec<f32> = music(0.0).iter().map(|s| s * 1e-4).collect();
+        assert_eq!(live(&quiet, RATE, 1..11, 1 << 20).octaves(), None);
+    }
+
+    #[test]
+    fn live_bat_calls_get_their_octaves() {
+        let rate = 384_000;
+        let call = chords(rate, 0.005, &[&[note_of_hz(45_000.0)]]);
+        let mut bat = vec![0f32; rate as usize * 4];
+        for at in (10_000..bat.len() - call.len()).step_by(38_400) {
+            bat[at..at + call.len()].copy_from_slice(&call);
+        }
+        let survey = live(&bat, rate, 8..14, 1 << 22);
+        assert_eq!((survey.octaves(), survey.tuning()), (Some(11..13), 0.0));
+    }
+
+    #[test]
+    fn of_a_long_live_sound_the_end_is_looked_at() {
+        let survey = LiveSurvey::new(RATE, 1..11, true);
+        let part = survey.next_part(0..RATE as usize * 3600).unwrap();
+        let first = 3600 * RATE as usize / HOP - part.cols.start;
+        assert!(
+            (MOST_COLUMNS..MOST_COLUMNS + 2 * MAX_STRIDE).contains(&first),
+            "{first}"
+        );
+        assert_eq!(part.cols.len(), MAX_STRIDE);
+        // The oldest sound is gone.
+        let there = 1_000_000..1_400_000;
+        let part = survey.next_part(there.clone()).unwrap();
+        assert!(part.cols.start * HOP > there.start && part.read.end <= there.end);
+        assert_eq!(survey.next_part(0..40_000), None);
     }
 
     #[test]

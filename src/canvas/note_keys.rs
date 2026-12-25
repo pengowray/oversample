@@ -14,6 +14,10 @@ pub fn keys_width(layout: NoteLayout) -> f64 {
     }
 }
 
+/// The white keys of a piano roll have their names when the rows are at least
+/// this high (px). The capitals of a 10 px font are 7 px high.
+const NAMED_FROM_PX: f64 = 8.5;
+
 /// Octaves from this one up (4.2 kHz) are above a piano's range: their lines
 /// have the frequency beside the name.
 const FIRST_OCTAVE_IN_KHZ: usize = 8;
@@ -71,6 +75,35 @@ fn semitones(look: &NoteLook) -> usize {
     }
 }
 
+/// The name on a white key, with the octave's number for a C. `None` for black
+/// keys and when there is no room.
+fn name_on_key(row: usize, each: f64, look: &NoteLook) -> Option<String> {
+    let name = row % NOTES;
+    if look.layout != NoteLayout::PianoRoll || each < NAMED_FROM_PX || is_black(name) {
+        return None;
+    }
+    let name = NOTE_NAMES[name];
+    Some(if row.is_multiple_of(NOTES) {
+        format!("{name}{}", look.first_octave + row / NOTES)
+    } else {
+        name.to_string()
+    })
+}
+
+/// The text beside the key of a C: its name, unless that is on the key, and
+/// the frequency where that says more than the name.
+fn text_beside(octave: usize, named: bool, cents: f32) -> Option<String> {
+    let name = (!named).then(|| format!("C{octave}"));
+    let hz = (octave >= FIRST_OCTAVE_IN_KHZ).then(|| {
+        let hz = note_hz((octave * NOTES) as f64) * tuned(cents);
+        format_units::khz(hz.round() as i64, 1)
+    });
+    match (name, hz) {
+        (Some(name), Some(hz)) => Some(format!("{name} {hz}")),
+        (name, hz) => name.or(hz),
+    }
+}
+
 /// Draws the keys and lines over the picture.
 pub fn draw(ctx: &CanvasRenderingContext2d, width: f64, height: f64, look: &NoteLook) {
     let rows = semitones(look);
@@ -115,6 +148,12 @@ pub fn draw(ctx: &CanvasRenderingContext2d, width: f64, height: f64, look: &Note
             ctx.set_fill_style_str(if is_black(name) { "#ddd" } else { "#111" });
             let _ = ctx.fill_text(NOTE_NAMES[name], keys / 2.0, (top + bottom) / 2.0);
         }
+        if let Some(name) = name_on_key(row, each, look) {
+            ctx.set_font("10px sans-serif");
+            ctx.set_text_align("right");
+            ctx.set_fill_style_str("#111");
+            let _ = ctx.fill_text(&name, keys - 2.0, (top + bottom) / 2.0);
+        }
     }
     if look.layout == NoteLayout::PianoRoll {
         for row in (0..rows).step_by(NOTES) {
@@ -124,19 +163,17 @@ pub fn draw(ctx: &CanvasRenderingContext2d, width: f64, height: f64, look: &Note
                 ctx.set_fill_style_str("rgba(255, 255, 255, 0.16)");
                 ctx.fill_rect(keys, bottom - 1.0, width, 1.0);
             }
-            let mut name = format!("C{octave}");
-            if octave >= FIRST_OCTAVE_IN_KHZ {
-                let hz = note_hz((octave * NOTES) as f64) * tuned(look.cents);
-                name = format!("{name} {}", format_units::khz(hz.round() as i64, 1));
-            }
+            let Some(text) = text_beside(octave, each >= NAMED_FROM_PX, look.cents) else {
+                continue;
+            };
             ctx.set_font("11px sans-serif");
             ctx.set_text_align("left");
             // A dark edge, because notes are drawn under the name.
             ctx.set_line_width(3.0);
             ctx.set_stroke_style_str("rgba(0, 0, 0, 0.8)");
-            let _ = ctx.stroke_text(&name, keys + 5.0, bottom - 8.0);
+            let _ = ctx.stroke_text(&text, keys + 5.0, bottom - 8.0);
             ctx.set_fill_style_str("rgba(255, 255, 255, 0.75)");
-            let _ = ctx.fill_text(&name, keys + 5.0, bottom - 8.0);
+            let _ = ctx.fill_text(&text, keys + 5.0, bottom - 8.0);
         }
     }
     ctx.set_text_align("start");
@@ -158,6 +195,25 @@ mod tests {
             gamma: 1.0,
             overtones_db: 0.0,
         }
+    }
+
+    #[test]
+    fn white_keys_have_names_when_there_is_room() {
+        let roll = look(NoteLayout::PianoRoll);
+        let names = |each| {
+            (0..24)
+                .filter_map(|row| name_on_key(row, each, &roll))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(names(12.0), "C1 D E F G A B C2 D E F G A B");
+        assert_eq!(names(7.0), "");
+        assert_eq!(name_on_key(0, 40.0, &look(NoteLayout::TwelveNotes)), None);
+        assert_eq!(text_beside(4, false, 0.0).as_deref(), Some("C4"));
+        assert_eq!(text_beside(4, true, 0.0), None);
+        let ultrasonic = |named| text_beside(11, named, 0.0).unwrap();
+        assert_eq!(ultrasonic(false), "C11 33.5\u{a0}kHz");
+        assert_eq!(ultrasonic(true), "33.5\u{a0}kHz");
     }
 
     #[test]

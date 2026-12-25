@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { RATE, at, canvas, hz, rowsAt, snapshot, tonesWav, type Octaves, type Tone } from "./chroma_util";
 
 /**
  * The Chromagram: notes over time as a piano roll (src/canvas/note_tiles.rs,
@@ -6,47 +7,7 @@ import { test, expect, type Page } from "@playwright/test";
  * file, and at least two (src/canvas/note_fit.rs).
  */
 
-const RATE = 48_000;
 const KEYS_PX = 32;
-
-/** The first octave in view and how many there are. */
-type Octaves = { first: number; count: number };
-type Tone = { from: number; to: number; hz: number; loud?: number };
-
-/** 16-bit WAV with sine tones, each with 5 ms of fade at its ends. */
-function tonesWav(name: string, seconds: number, tones: Tone[]) {
-  const n = RATE * seconds;
-  const x = new Float64Array(n);
-  for (const { from, to, hz, loud = 0.2 } of tones) {
-    const a = Math.round(from * RATE);
-    const b = Math.round(to * RATE);
-    for (let i = a; i < b; i++) {
-      const fade = Math.min(1, (i - a) / 240, (b - i) / 240);
-      x[i] += loud * fade * Math.sin((2 * Math.PI * hz * i) / RATE);
-    }
-  }
-  const b = Buffer.alloc(44 + n * 2);
-  b.write("RIFF", 0);
-  b.writeUInt32LE(36 + n * 2, 4);
-  b.write("WAVEfmt ", 8);
-  b.writeUInt32LE(16, 16);
-  b.writeUInt16LE(1, 20);
-  b.writeUInt16LE(1, 22);
-  b.writeUInt32LE(RATE, 24);
-  b.writeUInt32LE(RATE * 2, 28);
-  b.writeUInt16LE(2, 32);
-  b.writeUInt16LE(16, 34);
-  b.write("data", 36);
-  b.writeUInt32LE(n * 2, 40);
-  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(x[i] * 32767), 44 + i * 2);
-  return { name, mimeType: "audio/wav", buffer: b };
-}
-
-type Snapshot = { currentFile: string | null; scrollOffset: number; zoom: number };
-const snapshot = (page: Page) =>
-  page.evaluate(() => (window as unknown as { __oversample_test: () => Snapshot }).__oversample_test());
-
-const canvas = (page: Page) => page.locator(".main-view .chart-stage canvas").first();
 
 /** Opens a file in the Chromagram. Gives the errors of the page. */
 async function open(page: Page, file: ReturnType<typeof tonesWav>) {
@@ -74,36 +35,6 @@ async function zoomTo(page: Page, wheel: number, done: (zoom: number) => boolean
   }
   await expect(canvas(page)).toHaveAttribute("data-ready", "true", { timeout: 30_000 });
 }
-
-/** The brightness (0 to 1) of each note's row at a time, the lowest note first. */
-function rowsAt(page: Page, octaves: Octaves, time: number, pxWide = 1) {
-  return page.evaluate(
-    ([time, pxWide, rows]) => {
-      const w = window as unknown as { __oversample_test: () => Snapshot };
-      const c = document.querySelector<HTMLCanvasElement>(".main-view .chart-stage canvas")!;
-      const { scrollOffset, zoom } = w.__oversample_test();
-      const x = Math.round(((time - scrollOffset) * zoom * 48_000) / 512);
-      const data = c.getContext("2d")!.getImageData(x - Math.floor(pxWide / 2), 0, pxWide, c.height);
-      const out: number[] = [];
-      for (let row = 0; row < rows; row++) {
-        // The middle of the row.
-        const y = Math.floor(c.height - (row + 0.5) * (c.height / rows));
-        let most = 0;
-        for (let i = 0; i < pxWide; i++) {
-          const at = (y * pxWide + i) * 4;
-          most = Math.max(most, (data.data[at] + data.data[at + 1] + data.data[at + 2]) / 765);
-        }
-        out.push(most);
-      }
-      return out;
-    },
-    [time, pxWide, octaves.count * 12] as const,
-  );
-}
-
-/** Semitones above C0. */
-const at = (note: number, octave: number) => octave * 12 + note;
-const hz = (n: number) => 440 * 2 ** ((n - at(9, 4)) / 12);
 
 /** Moves the pointer to the middle of a note's row. */
 async function pointAt(page: Page, note: number, { first, count }: Octaves) {
