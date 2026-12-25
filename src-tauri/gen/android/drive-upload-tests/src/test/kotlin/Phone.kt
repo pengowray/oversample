@@ -2,7 +2,12 @@ import com.oversample.app.driveupload.*
 import com.oversample.app.driveupload.UploadQueue.Folder
 import org.json.JSONObject
 import java.io.FileNotFoundException
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.Socket
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicLong
+import javax.net.SocketFactory
 import kotlin.random.Random
 
 /**
@@ -10,15 +15,14 @@ import kotlin.random.Random
  * recordings, and a clock. What is here is still there after [restart].
  */
 class Phone(val drive: MockDrive) {
-    /** The queue's file, and every text it had. */
+    /** The queue's file. */
     @Volatile
     var file: String? = null
-    val texts: MutableList<String> = Collections.synchronizedList(mutableListOf())
     var setAside: String? = null
 
-    /** Called before the file is written. An exception stands for a full disk. */
+    /** Called before the file gets this text. An exception stands for a full disk. */
     @Volatile
-    var beforeWrite: () -> Unit = {}
+    var beforeWrite: (String) -> Unit = {}
 
     val log: MutableList<String> = Collections.synchronizedList(mutableListOf())
     var clock = 1_000_000L
@@ -90,9 +94,8 @@ class Phone(val drive: MockDrive) {
         object : QueueStore {
             override fun read() = file
             override fun write(text: String) {
-                beforeWrite()
+                beforeWrite(text)
                 file = text
-                texts += text
             }
             override fun setAside() { setAside = file; file = null }
             override fun deleteSetAside() { setAside = null }
@@ -109,7 +112,33 @@ class Phone(val drive: MockDrive) {
     /** The app's process ended and starts again. */
     fun restart() { queue = newQueue() }
 
-    private val http = DriveUploader.client().build()
+    /** When (`System.nanoTime`) the app last began to send bytes that did go out. */
+    val lastSent = AtomicLong()
+
+    private val http = DriveUploader.client().socketFactory(object : SocketFactory() {
+        override fun createSocket() = object : Socket() {
+            override fun getOutputStream(): OutputStream {
+                val out = super.getOutputStream()
+                return object : OutputStream() {
+                    override fun write(byte: Int) = write(byteArrayOf(byte.toByte()), 0, 1)
+                    override fun write(bytes: ByteArray, from: Int, count: Int) {
+                        val start = System.nanoTime()
+                        out.write(bytes, from, count)
+                        lastSent.accumulateAndGet(start, ::maxOf)
+                    }
+                    override fun flush() = out.flush()
+                    override fun close() = out.close()
+                }
+            }
+        }
+        override fun createSocket(host: String, port: Int) = error("not used")
+        override fun createSocket(host: String, port: Int, local: InetAddress, localPort: Int) = error("not used")
+        override fun createSocket(host: InetAddress, port: Int) = error("not used")
+        override fun createSocket(host: InetAddress, port: Int, local: InetAddress, localPort: Int) = error("not used")
+    }).build()
+
+    /** Without this, OkHttp keeps the connections, and with them this object, for minutes. */
+    fun close() = http.connectionPool.evictAll()
 
     fun uploader(run: UploadQueue.Run) = DriveUploader(
         queue, run, tokens,
@@ -139,7 +168,8 @@ class Phone(val drive: MockDrive) {
     /** One run of the worker on this thread. Returns whether it is to run again later. */
     fun work(run: UploadQueue.Run = UploadQueue.Run()): Boolean {
         enqueued = null
-        return uploader(run).upload()
+        // The queue can end a request before the command that did it has returned.
+        return uploader(run).upload().also { drive.waitForAnswers() }
     }
 
     // ── Recordings ──────────────────────────────────────────────────────
@@ -166,8 +196,16 @@ class Phone(val drive: MockDrive) {
 
     // ── What the page sees ──────────────────────────────────────────────
 
-    fun state(): JSONObject = queue.answer().also { answers += it.toString() }
-    val answers: MutableList<String> = Collections.synchronizedList(mutableListOf())
+    fun state(): JSONObject = queue.answer().also {
+        check(it.length() == 5)
+        // The page gets the id and the link of a finished upload, and nothing else.
+        val rest = JSONObject(it, "entries", "current", "hold", "unreachable").toString()
+        if (MockDrive.SECRET in rest || "session" in rest) answerWithSecret = rest
+    }
+
+    /** An answer of [state] that had what it must not have. */
+    @Volatile
+    var answerWithSecret: String? = null
 
     fun entry(name: String): JSONObject? =
         state().getJSONArray("entries").map { it as JSONObject }.find { it.getString("id") == "id-$name" }

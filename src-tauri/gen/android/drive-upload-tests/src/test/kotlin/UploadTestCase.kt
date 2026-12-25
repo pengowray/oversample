@@ -2,6 +2,7 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 
 /** A phone on which "ann" is signed in, and her Drive. */
 abstract class UploadTestCase {
@@ -24,16 +25,12 @@ abstract class UploadTestCase {
 
     @After
     fun `no secret is in the log or in an answer to the page`() {
+        phone.close()
         drive.close()
         phone.state()
         phone.log.toList().forEach { line ->
             assertFalse(line, secretsIn(line) || "http" in line || "@" in line || "id-" in line || ".wav" in line)
         }
-        // The page gets the id and the link of a finished upload, and nothing else.
-        phone.answers.toList().forEach { text ->
-            val answer = org.json.JSONObject(text)
-            answer.remove("done")
-            assertFalse(answer.toString(), secretsIn(answer.toString()) || "session" in answer.toString())
-        }
+        assertNull(phone.answerWithSecret)
     }
 }

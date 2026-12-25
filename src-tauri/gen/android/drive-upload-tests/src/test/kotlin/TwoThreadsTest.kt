@@ -53,11 +53,10 @@ class TwoThreadsTest : UploadTestCase() {
     private fun withWorker(test: () -> Unit) {
         val worker = Worker()
         phone.schedule = worker
-        try {
-            test()
-        } finally {
-            worker.close()
-        }
+        val failed = runCatching(test).exceptionOrNull()
+        val alsoFailed = runCatching(worker::close).exceptionOrNull()
+        failed?.let { throw it.apply { alsoFailed?.let(::addSuppressed) } }
+        alsoFailed?.let { throw it }
     }
 
     private fun waitFor(what: String, done: () -> Boolean) {
@@ -101,6 +100,7 @@ class TwoThreadsTest : UploadTestCase() {
             moment(random, 100)
             queue.configure(null, folder, null)
             waitFor("a$n") { "id-a$n" in phone.done() }
+            queue.seen(setOf("id-a$n"))
         }
         assertEquals(rounds, drive.files.size)
     }
@@ -118,6 +118,7 @@ class TwoThreadsTest : UploadTestCase() {
             assertFalse("id-a$n" in phone.done())
             val inDrive = drive.live().any { it.properties.getString("osUpload") == "id-a$n" }
             assertTrue("round $n", mayBeInDrive || !inDrive)
+            queue.seen(setOf("id-b$n"))
         }
     }
 
@@ -129,16 +130,15 @@ class TwoThreadsTest : UploadTestCase() {
             queue.add(phone.recording("b$n"))
             moment(random, 3000)
             queue.signedOut()
+            val signedOut = System.nanoTime()
             assertFalse(secretsIn(phone.file?.substringBefore("\"done\"")))
-            // A request that was under way can still arrive.
             Thread.sleep(5)
-            drive.stepsOnce()
-            Thread.sleep(5)
-            assertEquals(emptyList<String>(), drive.stepsOnce())
+            assertTrue("sent after the sign-out", phone.lastSent.get() < signedOut)
             assertFalse(secretsIn(org.json.JSONObject(phone.file!!).getJSONArray("entries").toString()))
             phone.signIn("ann")
             waitFor("round $n") { phone.done().containsAll(listOf("id-a$n", "id-b$n")) }
             for (name in listOf("a$n", "b$n")) assertUploaded(name)
+            queue.seen(setOf("id-a$n", "id-b$n"))
         }
         assertEquals(2 * rounds, drive.files.size)
     }
@@ -155,7 +155,12 @@ class TwoThreadsTest : UploadTestCase() {
             thread { repeat(rounds) { phone.state(); moment(random, 3000) } },
         )
         threads.forEach { it.join() }
-        waitFor("all") { phone.done().size == rounds }
+        val done = mutableListOf<String>()
+        for (name in names) waitFor(name) {
+            phone.done().let { done += it; queue.seen(it.toSet()) }
+            "id-$name" in done
+        }
+        assertEquals(rounds, done.toSet().size)
         names.forEach(::assertUploaded)
         assertEquals(rounds, drive.files.size)
     }

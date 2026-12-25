@@ -10,6 +10,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import javax.net.ServerSocketFactory
 
 /**
@@ -52,6 +53,9 @@ class MockDrive {
     @Volatile
     var keepOfPart: Int = Int.MAX_VALUE
 
+    /** How many requests are between [before] and the end of [after]. */
+    private val answering = AtomicInteger()
+
     private val sessions = mutableMapOf<String, Upload>()
     private var count = 0
 
@@ -66,13 +70,27 @@ class MockDrive {
             override fun createServerSocket(port: Int, backlog: Int, address: InetAddress?) = error("not used")
         }
         dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = answer(request)
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                // The server keeps each request with its body until it is taken.
+                this@apply.takeRequest()
+                answering.incrementAndGet()
+                try {
+                    return answer(request)
+                } finally {
+                    answering.decrementAndGet()
+                }
+            }
         }
         start()
     }
     val url = server.url("/")
 
     fun close() = server.close()
+
+    /** Waits for the commands that a test gives in [before] and [after]. */
+    fun waitForAnswers() {
+        while (answering.get() > 0) Thread.sleep(1)
+    }
 
     @Synchronized
     fun stepsOnce(): List<String> = steps.toList().also { steps.clear() }

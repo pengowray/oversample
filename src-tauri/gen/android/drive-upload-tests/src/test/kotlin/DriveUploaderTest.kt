@@ -264,7 +264,7 @@ class DriveUploaderTest : UploadTestCase() {
         assertEquals(emptyList<String>(), phone.done())
     }
 
-    @Test
+    @Test(timeout = 20_000)
     fun `an upload that gets no further stops`() {
         queue.add(phone.recording("a", 9 * MIB))
         drive.keepOfPart = 0
@@ -720,9 +720,10 @@ class DriveUploaderTest : UploadTestCase() {
     fun `whenever the process ends, the next runs make one file`() {
         // Each text that the file had stands for an end just after it was written.
         // One moment more: Drive has got the next request, too.
+        val texts = mutableListOf<String>()
+        phone.beforeWrite = { texts += it }
         queue.add(phone.recording("a", 9 * MIB))
         phone.work()
-        val texts = phone.texts.dropWhile { "id-a" !in it }
         assertTrue("${texts.size} texts", texts.size >= 4)
         for (last in texts.indices) {
             drive.files.clear()

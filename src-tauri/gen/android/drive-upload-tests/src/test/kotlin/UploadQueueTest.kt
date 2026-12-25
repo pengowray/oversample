@@ -2,6 +2,7 @@ import com.oversample.app.driveupload.*
 import com.oversample.app.driveupload.UploadQueue.Added
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -66,7 +67,7 @@ class UploadQueueTest : UploadTestCase() {
     @Test
     fun `the queue is the same after a restart`() {
         queue.configure(true, null, null)
-        queue.add(phone.recording("a", 20 shl 20).copy(size = 5_000_000_000, queuedMs = 1_766_620_000_000))
+        queue.add(phone.recording("a").copy(size = 5_000_000_000, queuedMs = 1_766_620_000_000))
         queue.add(phone.recording("b", kind = Source.Kind.SHARED).copy(seconds = null))
         drive.before = { if (it == "part") MockDrive.refusal(403, "storageQuotaExceeded") else null }
         phone.recordings.clear()
@@ -150,6 +151,23 @@ class UploadQueueTest : UploadTestCase() {
             assertEquals("folderNeeded", phone.hold())
             assertTrue(enqueuedBy { queue.configure(null, folder, null) })
         }
+    }
+
+    @Test
+    fun `an upload that ends after a cancel or a sign-out has no result`() {
+        for (end in listOf<() -> Unit>({ queue.remove("id-a") }, { queue.signedOut() })) {
+            phone.signIn("ann")
+            queue.add(phone.recording("a"))
+            val run = UploadQueue.Run()
+            queue.uploading(run) {
+                queue.nextOrEnd(run)
+                end()
+                queue.finish(run, "id-a", "file", null)
+            }
+            assertEquals(emptyList<String>(), phone.done())
+        }
+        // After the sign-out it is still there, for the next sign-in.
+        assertNotNull(phone.entry("a"))
     }
 
     @Test
