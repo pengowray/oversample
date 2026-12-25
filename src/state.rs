@@ -2067,7 +2067,7 @@ pub struct ChromaState {
     pub overtones_db: f32,
     /// A level this far below the loudest is black (dB, below 0).
     pub floor_db: f32,
-    /// The overlay "Detected notes".
+    /// The overlay "Music notes".
     pub notes: bool,
 }
 

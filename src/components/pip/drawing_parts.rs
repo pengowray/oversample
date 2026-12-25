@@ -36,7 +36,7 @@ fn name(part: LinePart) -> &'static str {
         LinePart::Textures => "Textures",
         LinePart::ToneOrNoise => "Tone or noise",
         LinePart::FlagColours => "Frequency colours",
-        LinePart::NoteLines => "Note lines",
+        LinePart::NoteLines => "Pitch lines",
         LinePart::Particles => "Particles",
         LinePart::RainDots => "Rain dots",
         LinePart::CallGaps => "Gaps between calls",

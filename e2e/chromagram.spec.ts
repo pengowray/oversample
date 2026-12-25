@@ -82,7 +82,7 @@ test("the notes that the model hears are marked, and the Overlays menu turns the
   await expect.poll(white, { timeout: 30_000 }).toBeGreaterThan(300);
   const on = await white();
   await page.locator(".overlays-btn").first().click();
-  const notes = page.getByRole("switch", { name: "Detected notes" });
+  const notes = page.getByRole("switch", { name: "Music notes" });
   await notes.click();
   await expect.poll(white).toBeLessThan(on / 4);
   await notes.click();
@@ -97,7 +97,7 @@ test("a worker that doesn't know the notes network: the Overlays menu says so af
   const buffer = fs.readFileSync("research/small-models/app/test.wav");
   const errors = await open(page, { name: "piano.wav", mimeType: "audio/wav", buffer });
   await page.locator(".overlays-btn").first().click();
-  const row = page.locator(".overlay-row", { hasText: "Detected notes" });
+  const row = page.locator(".overlay-row", { hasText: "Music notes" });
   await expect(row).toContainText("Couldn't load: no answer from the worker", { timeout: 40_000 });
   expect(errors).toEqual([]);
 });

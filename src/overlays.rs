@@ -115,7 +115,7 @@ impl Overlay {
             Overlay::Detections => "Call detection results",
             Overlay::LowGain => "Low-gain ADC",
             Overlay::Voice => "Pitch and formants",
-            Overlay::Notes => "Detected notes",
+            Overlay::Notes => "Music notes",
             Overlay::NotchBands => "Notch filter bands",
             Overlay::LoudestLine => "Loudest-frequency line",
             Overlay::SourceLayers => "Source layers (beta)",

@@ -52,8 +52,9 @@ impl SoundModels {
         model: SoundModel,
         samples: &[f32],
         source_rate: u32,
-        lead: u32,
+        lead: i32,
         windows: u32,
+        late: u32,
     ) -> TractResult<Vec<f32>> {
         if source_rate == 0 {
             bail!("no sample rate");
@@ -63,7 +64,8 @@ impl SoundModels {
         resampler.push(samples, &mut sound);
         resampler.finish(&mut sound);
         let origin = f64::from(lead) * f64::from(model.rate()) / f64::from(source_rate);
-        let first = origin.round() as isize - model.before() as isize;
+        let late = (late as usize).min(model.latest());
+        let first = origin.round() as isize - (model.before() + late * model.hop()) as isize;
         let mut out = Vec::new();
         for w in 0..windows as usize {
             let at = first + (w * model.step()) as isize;
@@ -71,17 +73,17 @@ impl SoundModels {
                 .map(|i| usize::try_from(i).ok().and_then(|i| sound.get(i)))
                 .map(|x| x.copied().unwrap_or(0.0))
                 .collect();
-            out.extend(self.window(model, &window)?);
+            out.extend(self.window(model, &window, late)?);
         }
         Ok(out)
     }
 
-    /// The readings of one window that are used.
-    fn window(&mut self, model: SoundModel, x: &[f32]) -> TractResult<Vec<f32>> {
+    /// The readings of one window that are used, or those `late` later.
+    fn window(&mut self, model: SoundModel, x: &[f32], late: usize) -> TractResult<Vec<f32>> {
         if x.iter().all(|x| *x == 0.0) {
             return Ok(vec![0.0; model.frames() * model.values()]);
         }
-        let skip = model.before() / model.hop();
+        let skip = model.before() / model.hop() + late;
         let used = skip..skip + model.frames();
         match model {
             SoundModel::Notes => {
@@ -223,8 +225,8 @@ mod tests {
         let (mut m, x) = (models(), sound());
         // The reference reads the first 43844 samples, so its reading 15 is this
         // one's first when the part starts 15 readings into the sound.
-        let lead = (15.0 * 256.0 * f64::from(RATE) / 22_050.0) as u32;
-        let r = m.hear(SoundModel::Notes, &x[..2 * RATE as usize], RATE, lead, 1).unwrap();
+        let lead = (15.0 * 256.0 * f64::from(RATE) / 22_050.0) as i32;
+        let r = m.hear(SoundModel::Notes, &x[..2 * RATE as usize], RATE, lead, 1, 0).unwrap();
         let rows: Vec<&[f32]> = r.chunks_exact(NOTES).collect();
         let ours = |odd: usize| rows.iter().skip(odd).step_by(2).copied().collect::<Vec<_>>().concat();
         let used = 15 * NOTES..157 * NOTES;
@@ -245,22 +247,49 @@ mod tests {
         at_16k.resize(32_000, 0.0);
         let ours = LogMel::new().of(&at_16k);
         assert!(mean_difference(&ours, &mel) < 0.01, "{}", mean_difference(&ours, &mel));
-        let r = m.hear(SoundModel::Speech, x, RATE, RATE / 2, 1).unwrap();
+        let r = m.hear(SoundModel::Speech, x, RATE, RATE as i32 / 2, 1, 0).unwrap();
         let used = &sounds[25 * 8..75 * 8];
         let kind = |r: &[f32]| (0..6).max_by(|a, b| r[*a].total_cmp(&r[*b])).unwrap();
         let same = (r.chunks_exact(8).zip(used.chunks_exact(8))).filter(|(a, b)| kind(a) == kind(b));
         assert!(same.count() >= 48);
     }
 
+    /// Live sound: the readings up to the newest sound, from a window that ends
+    /// there. They are about the same as with sound after them.
+    #[test]
+    fn late_readings_are_of_the_same_moments() {
+        let (mut m, x) = (models(), sound());
+        for (model, end_s, least) in [(SoundModel::Notes, 1.9, 0.97), (SoundModel::Speech, 3.6, 0.8)] {
+            let own = (end_s - model.step_s()) * f64::from(RATE);
+            let usual = m.hear(model, &x, RATE, own as i32, 1, 0).unwrap();
+            let late = model.latest() as u32;
+            // Nothing after the last reading.
+            let known = &x[..(end_s * f64::from(RATE)) as usize];
+            let live = m.hear(model, known, RATE, own as i32, 1, late).unwrap();
+            assert_eq!(live.len(), usual.len());
+            let n = model.values();
+            let same = |(a, b): &(&[f32], &[f32])| match model {
+                SoundModel::Notes => mean_difference(a, b) < 0.03,
+                SoundModel::Speech => {
+                    let kind = |r: &[f32]| (0..6).max_by(|a, b| r[*a].total_cmp(&r[*b]));
+                    kind(a) == kind(b)
+                }
+            };
+            let share = usual.chunks_exact(n).zip(live.chunks_exact(n)).filter(same).count();
+            let share = share as f64 / model.frames() as f64;
+            assert!(share >= least, "{model:?}: {share}");
+        }
+    }
+
     #[test]
     fn silence_and_missing_sound_give_zeros() {
         let mut m = models();
         for model in SoundModel::ALL {
-            let r = m.hear(model, &vec![0.0; 30_000], 48_000, 0, 2).unwrap();
+            let r = m.hear(model, &vec![0.0; 30_000], 48_000, 0, 2, 0).unwrap();
             assert_eq!(r.len(), 2 * model.frames() * model.values());
             assert!(r.iter().all(|v| *v == 0.0));
         }
-        assert!(SoundModels::default().hear(SoundModel::Notes, &[0.1; 9000], 48_000, 0, 1).is_err());
+        assert!(SoundModels::default().hear(SoundModel::Notes, &[0.1; 9000], 48_000, 0, 1, 0).is_err());
     }
 
     #[test]
@@ -269,8 +298,8 @@ mod tests {
         for model in SoundModel::ALL {
             let step = (model.step_s() * f64::from(RATE)).round() as usize;
             let around = (model.around_s() * f64::from(RATE)) as usize;
-            let both = m.hear(model, &x, RATE, 0, 2).unwrap();
-            let second = m.hear(model, &x[step - around..], RATE, around as u32, 1).unwrap();
+            let both = m.hear(model, &x, RATE, 0, 2, 0).unwrap();
+            let second = m.hear(model, &x[step - around..], RATE, around as i32, 1, 0).unwrap();
             let d = mean_difference(&both[both.len() / 2..], &second);
             assert!(d < 0.02, "{model:?}: {d}");
         }

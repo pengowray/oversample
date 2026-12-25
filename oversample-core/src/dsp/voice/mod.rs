@@ -120,7 +120,7 @@ pub use part::{
     speech_near, SpeechNet, SpeechOfPart, VoiceOfPart, VoicePart, VoicePiece, VoicePieceSettings,
 };
 pub use rhythm::{voice_rhythm, PausesBy, VoiceRhythm, MIN_SYLLABLES_FOR_RATE};
-pub use speech::{Speech, SpeechModel, SPEECH_MODEL_BYTES};
+pub use speech::{GrowingSpeech, Speech, SpeechModel, SPEECH_MODEL_BYTES};
 pub use summary::summarize_voice;
 pub use trials::{VoiceTrial, VoiceTrials};
 pub use variation::{voice_variation, VoiceVariation, MIN_PITCH_MOVE_ST};

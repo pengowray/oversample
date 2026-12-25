@@ -71,6 +71,20 @@ impl SoundModel {
         }
     }
 
+    /// Readings in a whole window.
+    pub fn all_frames(self) -> usize {
+        match self {
+            Self::Notes => 172,
+            Self::Speech => 100,
+        }
+    }
+
+    /// How many later than usual the readings of a window can be taken: up to its
+    /// last one, which has no sound after it.
+    pub fn latest(self) -> usize {
+        self.all_frames() - self.before() / self.hop() - self.frames()
+    }
+
     /// Samples from one reading to the next.
     pub fn hop(self) -> usize {
         match self {

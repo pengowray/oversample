@@ -16,7 +16,7 @@
 //!
 //! [`VoiceRhythm::pauses_by`]: super::VoiceRhythm::pauses_by
 
-use super::signal::{Sound, DECIM_BLOCK};
+use super::signal::{decimation_lead, Sound, DECIM_BLOCK};
 use super::VoiceTrack;
 use std::f64::consts::{PI, TAU};
 
@@ -366,6 +366,89 @@ impl SpeechMeter {
     /// The results so far, from step `first` on.
     pub(super) fn results(self) -> Vec<f32> {
         self.results
+    }
+
+    /// Gives the results so far and goes on without them and without the samples
+    /// that the next steps don't read.
+    fn hand_over(&mut self) -> Vec<f32> {
+        let done = std::mem::take(&mut self.results);
+        self.first += done.len();
+        let reach = SINC_HALF * self.ratio.max(1.0) / SINC_CUT;
+        let from = (((self.first * STEP) as f64 * self.ratio - reach).max(0.0)) as usize;
+        let old = from.saturating_sub(self.kept_from).min(self.kept.len());
+        self.kept.drain(..old);
+        self.kept_from += old;
+        done
+    }
+}
+
+/// Whether there is speech in sound that goes on coming in, from the microphone.
+/// The network runs once over it. The first [`WARM_UP_S`] are less sure.
+pub struct GrowingSpeech {
+    meter: SpeechMeter,
+    rate: u32,
+    /// How likely each step is speech, from step `first` on.
+    results: Vec<f32>,
+    first: usize,
+}
+
+impl GrowingSpeech {
+    /// Results kept: 5 minutes.
+    const KEPT: usize = (300.0 / STEP_S) as usize;
+
+    /// For sound at `rate`, from about `from_s` on.
+    pub fn new(rate: u32, from_s: f64) -> Self {
+        // What is read before the first step.
+        let before_s = reach_s(rate) + decimation_lead(kept_every(rate)) as f64 / f64::from(rate);
+        let from_s = if from_s > 0.0 { from_s + before_s } else { 0.0 };
+        let first = (from_s / STEP_S).ceil() as usize;
+        Self {
+            meter: SpeechMeter::new(rate, first),
+            rate,
+            results: Vec::new(),
+            first,
+        }
+    }
+
+    /// The first sample that [`Self::hear`] still reads.
+    pub fn from(&self) -> u64 {
+        let kept = self.meter.kept_from + self.meter.kept.len();
+        ((kept * self.meter.factor) as u64)
+            .saturating_sub(decimation_lead(self.meter.factor) as u64)
+    }
+
+    /// The time up to which there are results, s.
+    pub fn until_s(&self) -> f64 {
+        (self.first + self.results.len()) as f64 * STEP_S
+    }
+
+    /// Goes on with the sound, whose samples from [`Self::from`] to the newest are
+    /// `samples`.
+    pub fn hear(&mut self, model: &SpeechModel, samples: &[f32]) {
+        let from = self.from();
+        let total = from + samples.len() as u64;
+        // Whole steps, with what the resampling reads after them.
+        let end_s = total as f64 / f64::from(self.rate) - reach_s(self.rate);
+        let end = (end_s.max(0.0) / STEP_S) as usize;
+        let sound = Sound::part(samples, from, total, self.rate);
+        while self.meter.first + self.meter.results.len() < end
+            && self.meter.step(model, &sound, end)
+        {}
+        self.results.extend(self.meter.hand_over());
+        let extra = self.results.len().saturating_sub(Self::KEPT);
+        if extra > Self::KEPT / 10 {
+            self.results.drain(..extra);
+            self.first += extra;
+        }
+    }
+
+    /// Whether there is speech at most `near_s` from the time `t`.
+    pub fn near(&self, t: f64, near_s: f64) -> bool {
+        let step = |t: f64| (t.max(0.0) / STEP_S) as usize;
+        let end = (step(t + near_s) + 1).saturating_sub(self.first);
+        let hi = end.min(self.results.len());
+        let lo = step(t - near_s).saturating_sub(self.first).min(hi);
+        self.results[lo..hi].iter().any(|r| *r > SPEECH)
     }
 }
 

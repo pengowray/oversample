@@ -376,8 +376,9 @@ pub(super) async fn hear(
         req,
         model,
         source_rate: sound.rate,
-        lead: (sound.span.start - sound.span.from) as u32,
+        lead: (sound.span.start - sound.span.from) as i32,
         windows,
+        late: 0,
     };
     let heard = pace.lend(async {
         load(model).await?;
