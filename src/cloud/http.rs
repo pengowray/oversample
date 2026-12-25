@@ -92,8 +92,13 @@ const KEEPALIVE_MAX_BYTES: usize = 60_000;
 /// device sleeps or changes its network can give no error at all.
 const SILENCE_MS: i32 = 30_000;
 
+/// The same until the server answers a request that has a body, which has to be
+/// sent first. The largest body is a part of a recording (8 MiB): at less than
+/// 14 kB/s it takes longer, and the upload goes on from what Drive has by then.
+const SILENCE_AFTER_BODY_MS: i32 = 600_000;
+
 /// No response: offline, the server could not be reached or was silent for
-/// [`SILENCE_MS`], the browser blocked the response, or its body broke off.
+/// too long, the browser blocked the response, or its body broke off.
 #[derive(Clone, Copy, Debug)]
 pub struct NoResponse;
 
@@ -150,12 +155,13 @@ pub async fn send(req: Request<'_>) -> Result<Reply, NoResponse> {
         Some(Body::Bytes(bytes)) => init.set_body(bytes),
     }
     let answer = JsFuture::from(window.fetch_with_str_and_init(req.url, &init));
-    let answer = match req.body {
-        None => within(SILENCE_MS, answer).await.ok_or(NoResponse)?,
-        // How long the server is silent depends on the size of the body.
-        Some(_) => answer.await,
+    let limit = match req.body {
+        None => SILENCE_MS,
+        Some(_) => SILENCE_AFTER_BODY_MS,
     };
-    let resp: Response = answer
+    let resp: Response = within(limit, answer)
+        .await
+        .ok_or(NoResponse)?
         .map_err(|_| NoResponse)?
         .dyn_into()
         .map_err(|_| NoResponse)?;

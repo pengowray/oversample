@@ -237,6 +237,28 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(unsaved(page)).toHaveCount(0);
   });
 
+  test("a part that is never answered is sent again after a time limit", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.offline = true;
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    const name = await records(page);
+    await page.clock.install();
+    drive.putFaults = ["silent"];
+    drive.offline = false;
+    await expect.poll(() => drive.puts.length, { timeout: 45_000 }).toBe(1);
+    await page.clock.fastForward(590_000);
+    await page.waitForTimeout(1_000);
+    expect(drive.puts.length).toBe(1);
+    await page.clock.fastForward(11_000);
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, name);
+    expect(drive.puts[1]).toMatch(/^bytes \*\//);
+    expect(drive.sessions.size).toBe(1);
+    await expect(unsaved(page)).toHaveCount(0);
+  });
+
   test("a full Drive: the recording is unsaved, and Retry uploads it", async ({ page }) => {
     const drive = new MockDrive();
     drive.full = true;

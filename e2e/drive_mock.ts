@@ -36,8 +36,8 @@ type UploadSession = {
 };
 
 /** What the mock does with the next PUT of an upload: takes it and loses the
- * answer, loses the request, or answers with a status. */
-export type PutFault = "lose answer" | "lose request" | { status: number; body?: string };
+ * answer, loses the request, never answers it, or answers with a status. */
+export type PutFault = "lose answer" | "lose request" | "silent" | { status: number; body?: string };
 
 /** What the mock does with a request for a part of a recording: loses it, never
  * answers it, sends half of the part, or answers with a status. */
@@ -217,6 +217,7 @@ async function putPart(route: Route, drive: MockDrive, id: string) {
   drive.puts.push(range);
   if (drive.putDelay) await new Promise((r) => setTimeout(r, drive.putDelay));
   const fault = drive.putFaults.shift();
+  if (fault === "silent") return;
   if (fault === "lose request") return route.abort("connectionreset");
   if (typeof fault === "object") {
     return route.fulfill({ status: fault.status, headers: CORS, body: fault.body ?? "" });
