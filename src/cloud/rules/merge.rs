@@ -790,11 +790,6 @@ fn generated_key(a: &Annotation) -> Option<String> {
     tags::value_of(&a.tags, Some(XC_NS), XC_SET).map(|v| format!("{XC_NS}:{XC_SET}={v}"))
 }
 
-/// The annotation as JSON, for hashing and for ties.
-fn canonical(a: &Annotation) -> String {
-    serde_json::to_string(a).unwrap_or_default()
-}
-
 fn short_hash(text: &str) -> String {
     blake3::hash(text.as_bytes()).to_hex()[..16].to_string()
 }
