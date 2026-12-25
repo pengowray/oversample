@@ -6,13 +6,18 @@
 //! one ([`crate::part_of::Parts`]), so no window is in two sets. A part whose
 //! windows have a shorter step in some of it is one set too, with that step:
 //! by itself, the inner part would have the windows round it a second time.
+//!
+//! A finished set has the windows of its step and no others, because those are
+//! what Regenerate scores ([`finished`]). The results can have more: the
+//! windows on the 1.5 s grid that name bird boxes, and the readings at the play
+//! position.
 
-use super::{on_pass, passes_for, summary, types::ClassifierRun, Method};
+use super::{on_pass, passes_for, summary, types::ClassifierRun, types::WindowScores, Method};
 use crate::part_of::{self, PartOf, Span};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
-use oversample_ipc::classifier::pass_starts;
+use oversample_ipc::classifier::{boxes::CLIP_HOP_S, pass_starts};
 use std::borrow::Cow;
 
 /// How long a recording is.
@@ -68,11 +73,13 @@ impl SetOf<'_> {
 /// stopped), when it has windows end to end all over it, and when nothing was
 /// asked for (the live view's readings).
 pub fn sets_of(run: &ClassifierRun, length: Length) -> Vec<SetOf<'_>> {
-    let whole = || SetOf {
-        part: None,
-        run: Cow::Borrowed(run),
-        step_secs: run.step_secs,
-        unfinished: !run.complete,
+    let whole = || {
+        let step_secs = run.step_secs;
+        // One that was stopped can have them all: the windows that name bird
+        // boxes are scored last.
+        let done =
+            run.complete || run.asked.whole() && has_windows(run, length, None, step_secs, false);
+        finished(Cow::Borrowed(run), length, None, (step_secs, done))
     };
     if run.whole_file || run.asked.whole() || run.asked.is_empty() {
         return vec![whole()];
@@ -83,20 +90,52 @@ pub fn sets_of(run: &ClassifierRun, length: Length) -> Vec<SetOf<'_>> {
         .map(|part| match part {
             None => whole(),
             Some(span) => {
-                let (step_secs, unfinished) = step_in(run, length, span);
-                SetOf {
-                    part,
-                    run: Cow::Owned(run.within(part_of::secs(span, length.rate))),
-                    step_secs,
-                    unfinished,
-                }
+                let step = step_in(run, length, span);
+                let run = run.within(part_of::secs(span, length.rate));
+                finished(Cow::Owned(run), length, part, step)
             }
         })
         .collect()
 }
 
-/// The shortest step that an Analyse of `span` used in it, and whether any
-/// window it has there is missing.
+/// The set of `part`, whose results are `run`, from its step and whether all
+/// windows of that step are done. When they are, the set has those alone, so
+/// that Regenerate gives the same annotations: each window has a part of the
+/// time (`types::cells`) that depends on the windows next to it.
+///
+/// An Analyse with 3 s windows end to end that also names bird boxes scores
+/// all windows with 1.5 s between them. Then that is the set's step.
+fn finished<'r>(
+    run: Cow<'r, ClassifierRun>,
+    length: Length,
+    part: PartOf,
+    (mut step_secs, done): (f64, bool),
+) -> SetOf<'r> {
+    if !done {
+        return SetOf {
+            part,
+            run,
+            step_secs,
+            unfinished: true,
+        };
+    }
+    let method = run.method;
+    if step_secs == method.window_secs()
+        && method == Method::BirdNetV3
+        && has_windows(&run, length, part, CLIP_HOP_S, false)
+    {
+        step_secs = CLIP_HOP_S;
+    }
+    SetOf {
+        part,
+        run: keep_step(run, step_secs, false),
+        step_secs,
+        unfinished: false,
+    }
+}
+
+/// The shortest step that an Analyse of `span` used in it, and whether all
+/// windows it has there are done.
 fn step_in(run: &ClassifierRun, length: Length, span: Span) -> (f64, bool) {
     let method = run.method;
     let window = method.window_secs();
@@ -129,7 +168,7 @@ fn step_in(run: &ClassifierRun, length: Length, span: Span) -> (f64, bool) {
         }
         coarser.extend(new);
     }
-    (step, !has_windows(run, length, Some(span), step, false))
+    (step, has_windows(run, length, Some(span), step, false))
 }
 
 /// `run` has every window that overlaps `part` with `step_secs` between
@@ -152,27 +191,41 @@ pub fn has_windows(
     })
 }
 
-/// `run`'s results in `part` as Birds and bats makes them: its windows of
-/// `step_secs`, those that name bird boxes with `names`, and the readings at
-/// the play position. An earlier Analyse of the part with a shorter step has
-/// more.
+/// `run`'s results in `part` as Birds and bats and its Regenerate make them:
+/// the windows of `step_secs`, and with `names` those that name bird boxes. An
+/// earlier Analyse of the part with a shorter step has more, and so do the
+/// readings at the play position.
 pub fn only_step(
     run: &ClassifierRun,
     length: Length,
-    part: Span,
+    part: PartOf,
     step_secs: f64,
     names: bool,
 ) -> ClassifierRun {
-    let mut out = run.within(part_of::secs(part, length.rate));
-    let (passes, _) = passes_for(run.method, step_secs, names);
-    out.windows.retain(|w| {
-        w.live
-            || passes
-                .iter()
-                .any(|p| on_pass(run.method, &p.offsets, w.start_s))
-    });
+    let run = match part {
+        Some(span) => Cow::Owned(run.within(part_of::secs(span, length.rate))),
+        None => Cow::Borrowed(run),
+    };
+    let mut out = keep_step(run, step_secs, names).into_owned();
     out.step_secs = step_secs;
     out
+}
+
+/// `run` without the windows that an Analyse with `step_secs` does not score,
+/// with `names` one that also names bird boxes.
+fn keep_step(run: Cow<ClassifierRun>, step_secs: f64, names: bool) -> Cow<ClassifierRun> {
+    let method = run.method;
+    let (passes, _) = passes_for(method, step_secs, names);
+    let of_step = |w: &WindowScores| {
+        let mut passes = passes.iter();
+        passes.any(|p| on_pass(method, &p.offsets, w.start_s))
+    };
+    if run.windows.iter().all(of_step) {
+        return run;
+    }
+    let mut run = run.into_owned();
+    run.windows.retain(of_step);
+    Cow::Owned(run)
 }
 
 /// True when results at or above `min_confidence` are in none of the sets of
@@ -255,6 +308,108 @@ mod tests {
 
     fn s(secs: f64) -> u64 {
         (secs * f64::from(RATE)) as u64
+    }
+
+    /// The windows with `step` that overlap `part` (seconds), with `names`
+    /// those that name bird boxes too.
+    fn scored(method: Method, l: Length, part: (f64, f64), step: f64, names: bool) -> Vec<f64> {
+        let mut out: Vec<f64> = (passes_for(method, step, names).0.iter())
+            .flat_map(|p| pass_starts(method, l.rate, l.total, &p.offsets))
+            .map(|s| s as f64 / f64::from(method.model_rate()))
+            .filter(|s| *s < part.1 && s + method.window_secs() > part.0)
+            .collect();
+        out.sort_by(f64::total_cmp);
+        out
+    }
+
+    fn add(run: &mut ClassifierRun, starts: &[f64], live: bool) {
+        for &start in starts {
+            let end = start + run.window_secs;
+            let top = vec![Score::new(0, 0.9)];
+            if let Some(at) = run.insert_reading(&mut Vec::new(), start, end, top, &[]) {
+                run.windows[at].live = live;
+            }
+        }
+    }
+
+    /// Every method and every step the app has, with and without bird boxes,
+    /// for the whole recording and a part, also with readings at the play
+    /// position from before: the set has the windows that Regenerate scores,
+    /// so its annotations are the same.
+    #[test]
+    fn a_finished_set_has_the_windows_that_regenerate_scores() {
+        let l = length(20);
+        let v3 = Method::BirdNetV3;
+        for method in [Method::BirdNet, v3, Method::Perch, Method::Bats] {
+            let mut steps: Vec<f64> = summary::step_choices(method).iter().map(|s| s.1).collect();
+            if steps.is_empty() {
+                steps.push(method.window_secs());
+            }
+            for (step, names, part, live) in steps.iter().flat_map(|&step| {
+                [false, true].into_iter().flat_map(move |names| {
+                    [None, Some((s(4.0), s(13.0)))]
+                        .into_iter()
+                        .flat_map(move |part| {
+                            [false, true].map(move |live| (step, names, part, live))
+                        })
+                })
+            }) {
+                if names && method != v3 {
+                    continue;
+                }
+                let secs = part_of::secs(part.unwrap_or((0, l.total)), l.rate);
+                let mut run = analysed(method, 20, &[]);
+                if live {
+                    add(&mut run, &[4.25, 5.0, 6.75, 7.0], true);
+                }
+                // A box over the end of a part has windows outside it.
+                let boxes = (secs.0, secs.1 + 2.0);
+                let analyse = scored(method, l, if names { boxes } else { secs }, step, names);
+                add(&mut run, &analyse, false);
+                run.pass_done(|start| analyse.contains(&start));
+                run.asked.add(part, l, method);
+                run.step_secs = step;
+                run.complete = part.is_none();
+
+                let sets = sets_of(&run, l);
+                let what = format!("{method:?}, step {step}, names {names}, {part:?}, live {live}");
+                let [set] = &sets[..] else {
+                    panic!("{what}: {} sets", sets.len())
+                };
+                assert_eq!((set.part, set.unfinished), (part, false), "{what}");
+                let kept_step = if names && step == 3.0 { 1.5 } else { step };
+                assert_eq!(set.step_secs, kept_step, "{what}");
+                let again = super::super::step_for(method, set.step_secs);
+                assert_eq!(
+                    starts(&set.run),
+                    scored(method, l, secs, again, false),
+                    "{what}"
+                );
+            }
+        }
+    }
+
+    /// Stop after the windows end to end, with some of those that name bird
+    /// boxes: a set with 3 s between its windows that is not missing any.
+    #[test]
+    fn some_windows_that_name_boxes_do_not_make_a_step() {
+        let method = Method::BirdNetV3;
+        let l = length(20);
+        for part in [None, Some((s(3.0), s(12.0)))] {
+            let secs = part_of::secs(part.unwrap_or((0, l.total)), l.rate);
+            let mut run = analysed(method, 20, &[]);
+            add(&mut run, &scored(method, l, secs, 3.0, false), false);
+            add(&mut run, &[4.5, 7.5], false);
+            run.asked.add(part, l, method);
+            let sets = sets_of(&run, l);
+            assert_eq!((sets[0].step_secs, sets[0].unfinished), (3.0, false));
+            assert_eq!(starts(&sets[0].run), scored(method, l, secs, 3.0, false));
+            // Without all of those, it keeps what there is.
+            run.windows.remove(0);
+            let sets = sets_of(&run, l);
+            assert!(sets[0].unfinished);
+            assert_eq!(starts(&sets[0].run), starts(&run));
+        }
     }
 
     #[test]
@@ -410,7 +565,7 @@ mod tests {
         }
         assert!(has_windows(&run, l, Some(part), 3.0, true));
         assert!(!has_windows(&run, l, None, 3.0, true));
-        let kept = only_step(&run, l, part, 3.0, true);
+        let kept = only_step(&run, l, Some(part), 3.0, true);
         assert_eq!(kept.step_secs, 3.0);
         assert_eq!(
             starts(&kept),

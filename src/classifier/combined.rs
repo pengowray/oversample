@@ -520,7 +520,7 @@ pub fn found_boxes_in(state: AppState, file: u64, set: PartOf) -> Vec<FoundBox> 
     let bats = state.classifier.results().with(|m| {
         m.get(&(channels, Method::Bats))
             .filter(|_| runs)
-            .map(|r| only_step(r, length, span, Method::Bats.window_secs(), false))
+            .map(|r| only_step(r, length, Some(span), Method::Bats.window_secs(), false))
     });
     let min = super::min_confidence(state, Method::Bats);
     let found = found_boxes_of(FoundInputs {

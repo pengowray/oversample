@@ -104,15 +104,18 @@ fn stretches(state: AppState, file: u64, part: PartOf) -> Vec<Stretch> {
     let Some(length) = Length::of(state, file) else {
         return Vec::new();
     };
-    let step = method.window_secs();
-    let from = (run_key.0, part);
-    state.classifier.results().with(|m| match m.get(&run_key) {
-        Some(run) if part.is_none() && run.complete => stretches_of(run, min, from),
-        Some(run) if has_windows(run, length, part, step, false) => {
-            let span = part.unwrap_or((0, length.total));
-            stretches_of(&only_step(run, length, span, step, true), min, from)
-        }
-        _ => Vec::new(),
+    let window = method.window_secs();
+    state.classifier.results().with(|m| {
+        let Some(run) = m.get(&run_key) else {
+            return Vec::new();
+        };
+        let step = match part {
+            None if run.complete => run.step_secs,
+            _ if has_windows(run, length, part, window, false) => window,
+            _ => return Vec::new(),
+        };
+        let run = only_step(run, length, part, step, true);
+        stretches_of(&run, min, (run_key.0, part))
     })
 }
 
