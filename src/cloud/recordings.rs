@@ -22,6 +22,7 @@ use super::http::{Body, NoResponse};
 use super::rules::upload::{self as rules, Entry, PartReply, Session, Source, Stopped};
 use super::{drive_library, google_auth, native_uploads, sync};
 use crate::audio::streaming_source::FileHandle;
+use crate::audio::long_recovery;
 use crate::file_status::FileStatus;
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
@@ -241,6 +242,14 @@ pub(crate) fn choice_now() -> ForDrive {
 }
 
 impl ForDrive {
+    /// To `account`, or to no Drive.
+    pub(crate) fn to(account: Option<String>) -> Self {
+        ForDrive {
+            account,
+            ..choice_now()
+        }
+    }
+
     pub(crate) fn is_on(&self) -> bool {
         self.account.is_some()
     }
@@ -600,8 +609,12 @@ pub(crate) fn made_in_browser(
     file_id: Option<u64>,
     file: web_sys::File,
 ) {
-    if let (Some(account), Some(file_id)) = (to.account(), file_id) {
-        add_web_file(account, name, file_id, file);
+    let Some(file_id) = file_id else {
+        return;
+    };
+    match to.account() {
+        Some(account) => add_web_file(account, name, file_id, file),
+        None => long_recovery::note_drive(file_id, None),
     }
 }
 
@@ -620,6 +633,7 @@ fn add_web_file(account: String, name: &str, file_id: u64, file: web_sys::File) 
     if with(|q| q.files.values().any(|f| *f == file_id)) {
         return;
     }
+    long_recovery::note_drive(file_id, Some(account.clone()));
     let id = add(account, name, file.size() as u64, Source::Memory);
     with(|q| {
         q.memory.insert(id.clone(), file);
@@ -734,6 +748,9 @@ pub fn cancel(id: &str) {
         return;
     }
     let tried = with(|q| q.entries.iter().any(|e| e.id == id && e.tried));
+    if let Some(file_id) = with(|q| q.files.get(&id).copied()) {
+        long_recovery::note_drive(file_id, None);
+    }
     remove(&id);
     publish();
     if tried {

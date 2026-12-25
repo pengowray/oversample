@@ -11,17 +11,25 @@
 use crate::audio::guano::GuanoMetadata;
 use crate::audio::live_recording::open_left_recording;
 use crate::audio::long_recording::{data_bytes, wav_file};
+use crate::audio::streaming_source::too_long_to_show;
 use crate::audio::wav::WavWriteFormat;
 use crate::audio::wav_encoder::{chunks_after_samples, recording_start_marker};
+use crate::cloud::recordings::{self, ForDrive};
 use crate::opfs_audio::{self, LeftRecording, StoredFiles};
 use crate::state::{AppState, LoadingStage};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use wasm_bindgen_futures::JsFuture;
 
 /// The file with [`End`].
 pub(super) const END: &str = "end.json";
-/// The file with what the recording has after its pieces.
+/// The file with the samples after its pieces.
 pub(super) const END_SOUND: &str = "end.bin";
+/// A file that is there when a piece or the end could not be written. Without [`End`],
+/// nobody knows how much sound that was.
+pub(super) const NOT_STORED: &str = "not-stored";
+/// The file with [`DriveNote`].
+const DRIVE: &str = "drive.json";
 
 /// What the next page has to know about a recording to make its WAV file.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -63,9 +71,9 @@ impl About {
         }
     }
 
-    /// The metadata of a recording whose end is lost. It is `secs` long, of which
-    /// `missing_secs` are silence in place of pieces that are not there.
-    fn guano_without_end(&self, secs: f64, missing_secs: f64) -> GuanoMetadata {
+    /// The metadata of a recording whose end is lost, and which is `secs` long without
+    /// it. `not_stored`: not all of it could be written.
+    fn guano_without_end(&self, secs: f64, not_stored: bool) -> GuanoMetadata {
         let mut guano = GuanoMetadata::new();
         for (key, value) in &self.guano {
             match key.as_str() {
@@ -75,14 +83,11 @@ impl About {
         }
         guano.add(
             "Oversample|Audio|Recovered",
-            "The browser closed during the recording. Its last seconds may be missing.",
+            &format!(
+                "The browser closed before the recording was saved. {}",
+                end_text(1, not_stored)
+            ),
         );
-        if missing_secs > 0.0 {
-            guano.add(
-                "Oversample|Audio|Silence for missing sound",
-                &format!("{missing_secs:.1}"),
-            );
-        }
         guano
     }
 }
@@ -93,10 +98,57 @@ pub(crate) struct End {
     pub name: String,
     /// How many pieces come before it.
     pub pieces: usize,
-    /// Bytes of its samples in [`END_SOUND`].
+    /// Bytes of [`END_SOUND`].
     pub sound_bytes: u64,
-    /// Bytes of the chunks after them there.
-    pub after_bytes: u64,
+    /// The GUANO metadata of the whole recording.
+    pub guano: Vec<(String, String)>,
+}
+
+/// What was decided about the upload of a recording after its stop.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct DriveNote {
+    /// The account it is uploaded to. `None`: it is not uploaded.
+    account: Option<String>,
+}
+
+thread_local! {
+    /// The notes that are not written yet, by entry in the file list.
+    static DRIVE_NOTES: RefCell<Vec<(u64, DriveNote)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Entry `file_id` is uploaded to `account`, or not uploaded, also when the next page
+/// has to bring it back. For an entry that is no long recording this does nothing.
+pub(crate) fn note_drive(file_id: u64, account: Option<String>) {
+    // Without an id nobody knows later which account it was.
+    let account = account.filter(|account| !account.is_empty());
+    let writing = DRIVE_NOTES.with_borrow_mut(|notes| {
+        notes.push((file_id, DriveNote { account }));
+        notes.len() > 1
+    });
+    if writing {
+        return;
+    }
+    // One after another, so that the newest is the last one.
+    wasm_bindgen_futures::spawn_local(async {
+        while let Some((file_id, note)) = DRIVE_NOTES.with_borrow(|n| n.first().cloned()) {
+            for files in opfs_audio::files_of(file_id) {
+                if let Err(e) = write_drive_note(&files, &note).await {
+                    log::warn!("Not stored whether a recording is uploaded: {e}");
+                }
+            }
+            DRIVE_NOTES.with_borrow_mut(|notes| notes.remove(0));
+        }
+    });
+}
+
+async fn write_drive_note(files: &StoredFiles, note: &DriveNote) -> Result<(), String> {
+    let Some(stored) = files.first().filter(|_| !files.is_settled()) else {
+        return Ok(());
+    };
+    let text = serde_json::to_string(note).map_err(|e| e.to_string())?;
+    let bytes = js_sys::Uint8Array::from(text.as_bytes());
+    opfs_audio::write_file(&stored, DRIVE, &bytes).await?;
+    Ok(())
 }
 
 pub(super) fn piece_name(at: usize) -> String {
@@ -132,7 +184,9 @@ impl Part {
 fn parts(about: &About, sizes: &BTreeMap<usize, u64>, pieces: Option<usize>) -> Vec<Part> {
     let whole = about.piece_bytes;
     let align = u64::from(about.format().block_align()).max(1);
-    let count = pieces.unwrap_or_else(|| sizes.keys().next_back().map_or(0, |last| last + 1));
+    // A crash can also leave an empty file.
+    let last = sizes.iter().rfind(|(_, size)| **size >= align);
+    let count = pieces.unwrap_or_else(|| last.map_or(0, |(last, _)| last + 1));
     let mut parts = Vec::new();
     for at in 0..count {
         // A crash during a write leaves a part of the piece.
@@ -160,9 +214,21 @@ pub(crate) struct Recovered {
     pub preroll: usize,
     /// Where the samples end in the file.
     pub data_end: u64,
-    /// The recording was still being made.
+    for_drive: ForDrive,
+    found: Found,
+}
+
+/// What is known about a recording's sound.
+#[derive(Clone, Debug, Default)]
+struct Found {
+    /// The tab was closed before the end was written.
     without_end: bool,
+    /// Not all of it could be written.
+    not_stored: bool,
+    /// Seconds of silence in place of missing pieces.
     missing_secs: f64,
+    /// Why the app can't show all of it.
+    too_long: Option<String>,
 }
 
 /// Makes the file of a recording. `None` when none of its sound was written.
@@ -188,7 +254,7 @@ async fn recovered(files: &[web_sys::File]) -> Result<Option<Recovered>, String>
         // Not whole when the browser crashed during its write.
         let known: Option<End> = serde_json::from_str(&text(file).await?).ok();
         end = known
-            .filter(|end| end.sound_bytes + end.after_bytes == sound.size() as u64)
+            .filter(|end| end.sound_bytes == sound.size() as u64)
             .map(|end| (end, sound));
     }
 
@@ -229,33 +295,58 @@ async fn recovered(files: &[web_sys::File]) -> Result<Option<Recovered>, String>
     }
 
     let mut sound_bytes = bytes(&parts);
-    let (name, after_bytes) = match &end {
+    let not_stored = find(NOT_STORED).is_some();
+    let (name, mut guano) = match &end {
         Some((end, sound)) => {
             sound_bytes += end.sound_bytes;
             sequence.push(sound);
-            (end.name.clone(), end.after_bytes)
+            let fields = end.guano.clone();
+            (&end.name, GuanoMetadata { fields })
         }
         None => {
-            let guano = about.guano_without_end(secs(sound_bytes), missing_secs);
-            let markers = recording_start_marker(about.preroll);
-            let after = chunks_after_samples(sound_bytes, Some(&guano), &markers);
-            sequence.push(&js_sys::Uint8Array::from(after.as_slice()));
-            (about.name.clone(), after.len() as u64)
+            let guano = about.guano_without_end(secs(sound_bytes), not_stored);
+            (&about.name, guano)
         }
     };
     if sound_bytes == bytes(&silent) {
         return Ok(None);
     }
+    if missing_secs > 0.0 {
+        guano.add(
+            "Oversample|Audio|Silence for missing sound",
+            &format!("{missing_secs:.1} s"),
+        );
+    }
+    let markers = recording_start_marker(about.preroll);
+    let after = chunks_after_samples(sound_bytes, Some(&guano), &markers);
+    sequence.push(&js_sys::Uint8Array::from(after.as_slice()));
+
+    let for_drive = match find(DRIVE) {
+        Some(file) => {
+            // Not whole when the browser crashed during its write.
+            let note: Option<DriveNote> = serde_json::from_str(&text(file).await?).ok();
+            ForDrive::to(note.and_then(|note| note.account))
+        }
+        // Nothing was decided about it before its tab was closed.
+        None if end.is_none() => recordings::choice_now(),
+        None => ForDrive::to(None),
+    };
+    let name = name.clone();
     let frames = sound_bytes / align;
-    let file = wav_file(&fmt, frames, &sequence, after_bytes, &name)?;
+    let file = wav_file(&fmt, frames, &sequence, after.len() as u64, &name)?;
     Ok(Some(Recovered {
         file,
         name,
         sample_rate: fmt.sample_rate,
         preroll: about.preroll,
         data_end: crate::audio::wav::WRITE_HEADER_LEN as u64 + data_bytes(&fmt, frames),
-        without_end: end.is_none(),
-        missing_secs,
+        for_drive,
+        found: Found {
+            without_end: end.is_none(),
+            not_stored,
+            missing_secs,
+            too_long: too_long_to_show(frames, fmt.sample_rate),
+        },
     }))
 }
 
@@ -280,9 +371,9 @@ pub fn start(state: AppState) {
 
 async fn open_all(state: AppState, left: Vec<LeftRecording>) {
     let mut report = Report::default();
-    for LeftRecording { stored, files } in left {
-        let stored = StoredFiles::of(stored);
-        let recording = match recovered(&files).await {
+    for left in left {
+        let stored = left.stored();
+        let recording = match recovered(&left.files).await {
             Ok(Some(recording)) => recording,
             // Deletes the folder.
             Ok(None) => continue,
@@ -292,15 +383,12 @@ async fn open_all(state: AppState, left: Vec<LeftRecording>) {
                 continue;
             }
         };
-        let (without_end, missing_secs) = (recording.without_end, recording.missing_secs);
+        let (found, for_drive) = (recording.found.clone(), recording.for_drive.clone());
         let row = state.loading_start(&recording.name);
         state.loading_update(row, LoadingStage::Streaming);
-        match open_left_recording(state, recording, stored.clone()).await {
-            Ok(()) => {
-                report.count += 1;
-                report.without_end |= without_end;
-                report.missing_secs += missing_secs;
-            }
+        let to_drive = for_drive.is_on();
+        match open_left_recording(state, recording, for_drive, stored.clone()).await {
+            Ok(()) => report.opened(found, to_drive),
             Err(e) => {
                 stored.leave();
                 report.failed(e);
@@ -308,8 +396,7 @@ async fn open_all(state: AppState, left: Vec<LeftRecording>) {
         }
         state.loading_done(row);
     }
-    let to_drive = crate::cloud::recordings::choice_now().is_on();
-    let text = report.text(to_drive);
+    let text = report.text();
     if report.error.is_some() {
         state.show_error_toast(text);
     } else if !text.is_empty() {
@@ -317,41 +404,63 @@ async fn open_all(state: AppState, left: Vec<LeftRecording>) {
     }
 }
 
+/// What can be missing at the end of `count` recordings.
+fn end_text(count: usize, not_stored: bool) -> String {
+    let their = if count == 1 { "Its" } else { "Their" };
+    match (not_stored, count) {
+        (false, _) => format!("{their} last seconds may be missing."),
+        (true, 1) => "Its end may be missing, because not all of it could be stored.".into(),
+        (true, _) => "Their ends may be missing, because not all of them could be stored.".into(),
+    }
+}
+
 /// What is said about the recordings.
 #[derive(Default)]
 struct Report {
     count: usize,
-    without_end: bool,
-    missing_secs: f64,
+    /// Of any of them; the seconds of all.
+    found: Found,
+    /// One of them is not uploaded to Google Drive.
+    to_download: bool,
     /// Why the last one that could not be opened was not.
     error: Option<String>,
 }
 
 impl Report {
+    fn opened(&mut self, found: Found, to_drive: bool) {
+        self.count += 1;
+        self.found.without_end |= found.without_end;
+        self.found.not_stored |= found.not_stored;
+        self.found.missing_secs += found.missing_secs;
+        self.found.too_long = self.found.too_long.take().or(found.too_long);
+        self.to_download |= !to_drive;
+    }
+
     fn failed(&mut self, error: String) {
         log::error!("An unsaved recording can't be opened: {error}");
         self.error = Some(error);
     }
 
-    /// `to_drive`: new recordings are saved to Google Drive, and so are these.
-    fn text(&self, to_drive: bool) -> String {
+    fn text(&self) -> String {
         let mut text = Vec::new();
         if self.count > 0 {
-            let (recordings, their, them) = match self.count {
-                1 => ("recording", "Its", "it"),
-                _ => ("recordings", "Their", "them"),
+            let (recordings, them) = match self.count {
+                1 => ("recording", "it"),
+                _ => ("recordings", "them"),
             };
             text.push(format!("Recovered {} unsaved {recordings}.", self.count));
-            if self.without_end {
-                text.push(format!("{their} last seconds may be missing."));
+            if self.found.without_end {
+                text.push(end_text(self.count, self.found.not_stored));
             }
-            if self.missing_secs >= 0.05 {
-                text.push(format!(
-                    "About {:.1} s of sound is missing.",
-                    self.missing_secs
-                ));
+            let missing = self.found.missing_secs;
+            if missing >= 60.0 {
+                let minutes = (missing / 60.0).round();
+                text.push(format!("About {minutes} min of sound is missing."));
+            } else if missing >= 0.05 {
+                text.push(format!("About {missing:.1} s of sound is missing."));
             }
-            if !to_drive {
+            text.extend(self.found.too_long.clone());
+            if self.to_download {
                 text.push(format!("Download {them} to keep {them}."));
             }
         }
@@ -405,6 +514,7 @@ mod tests {
             [piece(0, 100), piece(1, 40)]
         );
         assert_eq!(of(&[(0, 100), (1, 3)], None), [piece(0, 100)]);
+        assert_eq!(of(&[(0, 100), (4, 0)], None), [piece(0, 100)]);
     }
 
     #[test]
@@ -432,17 +542,19 @@ mod tests {
 
     #[test]
     fn metadata_of_a_recording_without_its_end() {
-        let guano = about().guano_without_end(20.5, 0.0);
+        let guano = about().guano_without_end(20.5, false);
         let get = |key: &str| {
             let of_key = guano.fields.iter().filter(|(k, _)| k == key);
             of_key.map(|(_, v)| v.as_str()).collect::<Vec<_>>()
         };
         assert_eq!(get("Length"), ["20.500000"]);
         assert_eq!(get("Make"), ["Batchi"]);
-        assert_eq!(get("Oversample|Audio|Recovered").len(), 1);
+        assert_eq!(
+            get("Oversample|Audio|Recovered"),
+            ["The browser closed before the recording was saved. Its last seconds may be missing."]
+        );
         assert_eq!(guano.fields[0].0, "GUANO|Version");
         assert_eq!(guano.fields.len(), 4);
-        assert_eq!(about().guano_without_end(20.5, 3.0).fields.len(), 5);
     }
 
     #[test]
@@ -455,32 +567,60 @@ mod tests {
 
     #[test]
     fn the_message() {
-        let report = |count, without_end, missing_secs| Report {
-            count,
-            without_end,
-            missing_secs,
-            error: None,
+        let without_end = |not_stored| Found {
+            without_end: true,
+            not_stored,
+            ..Found::default()
         };
-        assert_eq!(report(0, false, 0.0).text(false), "");
+        let missing = |missing_secs| Found {
+            missing_secs,
+            ..Found::default()
+        };
+        let text = |all: &[(Found, bool)]| {
+            let mut report = Report::default();
+            for (found, to_drive) in all {
+                report.opened(found.clone(), *to_drive);
+            }
+            report.text()
+        };
+        assert_eq!(text(&[]), "");
         assert_eq!(
-            report(1, false, 0.0).text(false),
+            text(&[(Found::default(), false)]),
             "Recovered 1 unsaved recording. Download it to keep it."
         );
         assert_eq!(
-            report(1, true, 0.0).text(true),
+            text(&[(without_end(false), true)]),
             "Recovered 1 unsaved recording. Its last seconds may be missing."
         );
         assert_eq!(
-            report(2, true, 12.0).text(false),
+            text(&[(without_end(true), true)]),
+            "Recovered 1 unsaved recording. Its end may be missing, because not all of it \
+             could be stored."
+        );
+        assert_eq!(
+            text(&[(without_end(false), true), (missing(12.0), false)]),
             "Recovered 2 unsaved recordings. Their last seconds may be missing. \
              About 12.0 s of sound is missing. Download them to keep them."
+        );
+        assert_eq!(
+            text(&[(missing(7_190.0), true)]),
+            "Recovered 1 unsaved recording. About 120 min of sound is missing."
+        );
+        let too_long = Found {
+            too_long: too_long_to_show(1 << 33, 384_000),
+            ..Found::default()
+        };
+        assert_eq!(
+            text(&[(too_long, false)]),
+            "Recovered 1 unsaved recording. Only the first 3 h 5 min of this recording can be \
+             shown and played. Its file has all of it. Download it to keep it."
         );
         let failed = Report {
             error: Some("no description".into()),
             ..Report::default()
         };
         assert_eq!(
-            failed.text(false),
+            failed.text(),
             "Couldn't open an unsaved recording: no description"
         );
     }

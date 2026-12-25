@@ -363,6 +363,104 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(unsaved(page)).toHaveCount(0);
   });
 
+  /** A long recording with its end in the browser's storage. */
+  const recordsLong = async (page: Page) => {
+    await page.evaluate(() => (window as any).__oversample_set_long_recording(200_000, 60_000, 48_000));
+    await startRecording(page);
+    await page.waitForTimeout(3_000);
+    const name = await stops(page);
+    await expect.poll(async () => (await longFiles(page)).includes("end.json")).toBe(true);
+    return name;
+  };
+  const longFiles = (page: Page) =>
+    page.evaluate(async () => {
+      const names: string[] = [];
+      const walk = async (dir: any) => {
+        for await (const handle of dir.values()) {
+          if (handle.kind === "directory") await walk(handle);
+          else names.push(handle.name);
+        }
+      };
+      await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("oversample-audio"));
+      return names;
+    });
+  const driveNote = (page: Page) =>
+    page.evaluate(async () => {
+      let note = null;
+      const walk = async (dir: any) => {
+        for await (const handle of dir.values()) {
+          if (handle.kind === "directory") await walk(handle);
+          else if (handle.name === "drive.json") note = JSON.parse(await (await handle.getFile()).text());
+        }
+      };
+      await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("oversample-audio"));
+      return note as { account: string | null } | null;
+    });
+  const reloads = async (page: Page) => {
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.reload();
+    await expect(page.locator(".status-toast")).toContainText("Recovered 1 unsaved recording.");
+  };
+
+  test("the upload of a long recording goes on after the page is loaded again", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.putFaults = Array(50).fill({ status: 503 });
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    const name = await recordsLong(page);
+    await expect.poll(async () => (await driveNote(page))?.account).toBeTruthy();
+    await reloads(page);
+    await expect(page.locator(".status-toast")).not.toContainText("Download");
+    expect(drive.recordings()).toHaveLength(0);
+    drive.putFaults = [];
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, name);
+    await expect(unsaved(page)).toHaveCount(0);
+
+    // Drive has it, so it doesn't come back.
+    await expect.poll(() => longFiles(page)).not.toContain("recording.json");
+    await page.reload();
+    await page.waitForTimeout(2_000);
+    await expect(page.locator(".file-item")).toHaveCount(0);
+  });
+
+  test("a long recording whose upload was cancelled is not uploaded after a reload", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.putFaults = Array(50).fill({ status: 503 });
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    await recordsLong(page);
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Can't reach Drive", { timeout: 15_000 });
+    await infoRow(page).getByRole("button", { name: /Don't upload/ }).click();
+    await expect.poll(() => driveNote(page)).toEqual({ account: null });
+    drive.putFaults = [];
+    await reloads(page);
+    await expect(page.locator(".status-toast")).toContainText("Download it to keep it.");
+    await page.waitForTimeout(3_000);
+    expect(drive.recordings()).toHaveLength(0);
+    await expect(unsaved(page)).toBeVisible();
+  });
+
+  test("a long recording made with To memory is not uploaded when Drive is chosen later", async ({ page }) => {
+    const drive = new MockDrive();
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    await chooses(page, "To memory");
+    const name = await recordsLong(page);
+    await chooses(page, "To Google Drive");
+    await reloads(page);
+    await page.waitForTimeout(3_000);
+    expect(drive.recordings()).toHaveLength(0);
+    // The button in the heading still can.
+    await heading(page).getByRole("button", { name: "Save to Google Drive" }).click();
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, name);
+  });
+
   test("closing the recording, or Cancel, ends its upload", async ({ page }) => {
     const drive = new MockDrive();
     drive.putFaults = Array(50).fill({ status: 503 });

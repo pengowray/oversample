@@ -48,6 +48,7 @@ extern "C" {
         bytes: &js_sys::Uint8Array,
     ) -> js_sys::Promise;
     fn opfs_audio_hold_lock(name: &str) -> js_sys::Promise;
+    fn opfs_audio_lock_lost(name: &str) -> bool;
     fn opfs_audio_take_over(
         dir: &FileSystemDirectoryHandle,
         prefix: &str,
@@ -127,9 +128,20 @@ fn js_err(what: &str, e: JsValue) -> String {
     format!("{what}: {message}")
 }
 
+/// Whether another page can have taken over the folder of `tab`, which was this page's:
+/// nothing in it may be changed any more.
+fn is_lost(tab: &str) -> bool {
+    opfs_audio_lock_lost(&format!("{LOCK_PREFIX}{tab}"))
+}
+
 /// The name of this tab's folder. The first call takes the tab's lock, and takes over
 /// the folders of tabs that have closed.
 async fn tab() -> String {
+    // Another page has this tab's folder, so it gets a new one.
+    let first = TAB.with_borrow_mut(|t| {
+        let lost = t.take_if(|(tab, _)| is_lost(tab));
+        lost.is_none()
+    });
     // Two calls at the same time use one folder.
     let (tab, ready) = TAB.with(|t| {
         t.borrow_mut()
@@ -143,7 +155,8 @@ async fn tab() -> String {
                 let ready = wasm_bindgen_futures::future_to_promise(async move {
                     let lock = opfs_audio_hold_lock(&format!("{LOCK_PREFIX}{own}"));
                     let _ = JsFuture::from(lock).await;
-                    for name in tab_names().await {
+                    let others = if first { tab_names().await } else { Vec::new() };
+                    for name in others {
                         if name != own {
                             take_over(name, 0.0).await;
                         }
@@ -195,8 +208,19 @@ async fn take_over(tab: String, wait_ms: f64) {
 
 /// A recording that a closed tab had not saved.
 pub struct LeftRecording {
-    pub stored: StoredFile,
+    stored: StoredFile,
     pub files: Vec<web_sys::File>,
+    /// When that tab last began to download one of its files (ms).
+    download_began: Option<f64>,
+}
+
+impl LeftRecording {
+    /// Its files. They are deleted when this is dropped.
+    pub fn stored(&self) -> Rc<StoredFiles> {
+        let files = StoredFiles::of(self.stored.clone());
+        files.download_began.set(self.download_began);
+        files
+    }
 }
 
 /// The recordings of closed tabs that were not saved. Each is given once.
@@ -237,8 +261,11 @@ async fn recordings_in(tab: &str) -> Result<Vec<LeftRecording>, String> {
     let found = JsFuture::from(opfs_audio_recordings(&dir_of(tab).await?, MARK))
         .await
         .map_err(|e| js_err("read", e))?;
+    let download_began = crate::settings::get_raw(&format!("{LOCK_PREFIX}{tab}"));
+    let download_began = download_began.and_then(|began| began.parse().ok());
     let recording = |found: JsValue| {
         Some(LeftRecording {
+            download_began,
             stored: StoredFile {
                 tab: tab.to_string(),
                 folder: get(&found, "folder").as_string()?,
@@ -290,6 +317,9 @@ pub async fn write_file(
     name: &str,
     bytes: &js_sys::Uint8Array,
 ) -> Result<web_sys::File, String> {
+    if is_lost(&stored.tab) {
+        return Err("another tab has the folder".to_string());
+    }
     let path = [AUDIO_DIR, &stored.tab, &stored.folder, name].map(JsValue::from_str);
     let path = js_sys::Array::from_iter(path);
     let e = match JsFuture::from(opfs_audio_write(WORKER, &path, bytes)).await {
@@ -301,7 +331,14 @@ pub async fn write_file(
         return Err(e);
     }
     log::warn!("File written by the page: {e}");
-    let writer = Writer::create_in(stored, name).await?;
+    let writer = match Writer::create_in(stored, name).await {
+        Ok(writer) => writer,
+        Err(e) => {
+            // It can have made an empty file.
+            remove_file(stored, name).await;
+            return Err(e);
+        }
+    };
     if let Err(e) = writer.write(bytes).await {
         writer.discard().await;
         return Err(e);
@@ -311,6 +348,9 @@ pub async fn write_file(
 
 /// Deletes the file `name` in the folder `stored`, if it is there.
 async fn remove_file(stored: &StoredFile, name: &str) {
+    if is_lost(&stored.tab) {
+        return;
+    }
     if let Ok(tab) = dir_of(&stored.tab).await {
         if let Ok(dir) = folder_in(&tab, &stored.folder, false).await {
             let _ = JsFuture::from(opfs_audio_remove(&dir, name)).await;
@@ -420,6 +460,9 @@ impl Writer {
 
 /// Deletes a file that [`Writer::finish`] returned, or a recording's folder.
 pub async fn delete(file: &StoredFile) {
+    if is_lost(&file.tab) {
+        return;
+    }
     if let Ok(tab) = dir_of(&file.tab).await {
         let _ = JsFuture::from(opfs_audio_remove(&tab, &file.folder)).await;
     }
@@ -430,6 +473,8 @@ pub async fn delete(file: &StoredFile) {
 pub struct StoredFiles {
     files: RefCell<Vec<StoredFile>>,
     settled: Cell<bool>,
+    /// When the last download that reads them began (ms).
+    download_began: Cell<Option<f64>>,
 }
 
 impl StoredFiles {
@@ -494,8 +539,6 @@ const DOWNLOAD_MS: f64 = 15.0 * 60_000.0;
 struct EntryFiles {
     file_id: u64,
     files: Rc<StoredFiles>,
-    /// When the last download of it began (ms).
-    download_began: Option<f64>,
 }
 
 thread_local! {
@@ -508,11 +551,7 @@ pub fn keep_for_entry(file_id: u64, files: Rc<StoredFiles>) {
     OF_ENTRIES.with(|e| {
         let mut entries = e.borrow_mut();
         if !entries.iter().any(|e| Rc::ptr_eq(&e.files, &files)) {
-            entries.push(EntryFiles {
-                file_id,
-                files,
-                download_began: None,
-            });
+            entries.push(EntryFiles { file_id, files });
         }
     });
 }
@@ -558,11 +597,9 @@ pub fn keep_for_download(files: Rc<StoredFiles>) {
 /// The browser starts to download the file of entry `file_id`.
 pub fn download_began(file_id: u64) {
     note_download();
-    OF_ENTRIES.with(|e| {
-        for entry in e.borrow_mut().iter_mut().filter(|e| e.file_id == file_id) {
-            entry.download_began = Some(js_sys::Date::now());
-        }
-    });
+    for files in files_of(file_id) {
+        files.download_began.set(Some(js_sys::Date::now()));
+    }
 }
 
 /// Call when entry `file_id` leaves the file list: deletes the files that it has
@@ -576,7 +613,8 @@ pub fn entry_closed(file_id: u64) {
     });
     OF_ENTRIES.with(|e| *e.borrow_mut() = open);
     for entry in closed {
-        let since = entry.download_began.map(|t| js_sys::Date::now() - t);
+        let began = entry.files.download_began.get();
+        let since = began.map(|t| js_sys::Date::now() - t);
         entry.files.settle();
         if since.is_some_and(|s| s < DOWNLOAD_MS) {
             keep_for_download(entry.files);

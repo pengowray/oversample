@@ -17,10 +17,13 @@
 //! tab was closed or the browser crashed before the recording was saved
 //! ([`crate::audio::long_recovery`]).
 
+use crate::audio::guano::GuanoMetadata;
 use crate::audio::long_recovery::{self, About, End};
 use crate::audio::wav::{encode_f32_samples, header_bytes, WavWriteFormat};
+use crate::audio::wav_encoder::chunks_after_samples;
 use crate::opfs_audio::{self, StoredFile, StoredFiles};
 use crate::state::AppState;
+use crate::types::WavMarker;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
@@ -94,6 +97,8 @@ struct Pieces {
     /// What comes after the pieces, once it is known and until it is written.
     end: RefCell<Option<(End, js_sys::Uint8Array)>>,
     told: Cell<bool>,
+    /// The recording's folder has [`long_recovery::NOT_STORED`].
+    not_stored: Cell<bool>,
     /// The recording's folder, once a write has begun.
     files: Rc<StoredFiles>,
 }
@@ -109,6 +114,7 @@ impl Pieces {
             ended: Cell::new(false),
             end: RefCell::default(),
             told: Cell::new(false),
+            not_stored: Cell::new(false),
             files: Rc::default(),
         })
     }
@@ -123,8 +129,8 @@ impl Pieces {
         self.write_on(state);
     }
 
-    /// The recording's file has been made: `end` and `bytes` are what it has after the
-    /// pieces.
+    /// The recording's file has been made: `end` is its end, and `bytes` the samples
+    /// after the pieces.
     fn finish(self: &Rc<Self>, state: AppState, end: End, bytes: &[u8]) {
         if opfs_audio::has_storage() {
             *self.end.borrow_mut() = Some((end, js_sys::Uint8Array::from(bytes)));
@@ -133,10 +139,10 @@ impl Pieces {
     }
 
     /// The pieces, then `end`.
-    fn sequence(&self, end: &[u8]) -> js_sys::Array {
+    fn sequence(&self, end: &[&[u8]]) -> js_sys::Array {
         let sequence: js_sys::Array = self.parts.borrow().iter().collect();
-        if !end.is_empty() {
-            sequence.push(&js_sys::Uint8Array::from(end));
+        for bytes in end.iter().filter(|bytes| !bytes.is_empty()) {
+            sequence.push(&js_sys::Uint8Array::from(*bytes));
         }
         sequence
     }
@@ -172,6 +178,7 @@ impl Pieces {
                 Ok(file) => file.into(),
                 Err(e) => {
                     log::warn!("Piece {at} of the recording stays in memory: {e}");
+                    self.note_not_stored().await;
                     if !self.ended.get() && !self.told.replace(true) {
                         let full = opfs_audio::free_bytes()
                             .await
@@ -211,6 +218,16 @@ impl Pieces {
         };
         if let Err(e) = written.await {
             log::warn!("The end of the recording is only in memory: {e}");
+            self.note_not_stored().await;
+        }
+    }
+
+    /// A few bytes often fit where a piece does not.
+    async fn note_not_stored(&self) {
+        if !self.not_stored.replace(true) {
+            let _ = self
+                .write_file(long_recovery::NOT_STORED, &text_bytes("1"))
+                .await;
         }
     }
 
@@ -334,7 +351,7 @@ impl LongRecording {
         let start = self.in_buffers.min(mono.len());
         let tail = encoded(&self.fmt, mono, stereo, start, mono.len());
         let frames = self.in_pieces + (mono.len() - start) as u64;
-        let file = wav_file(&self.fmt, frames, &self.pieces.sequence(&tail), 0, name)?;
+        let file = wav_file(&self.fmt, frames, &self.pieces.sequence(&[&tail]), 0, name)?;
         opfs_audio::keep_for_download(self.pieces.files.clone());
         Ok(file)
     }
@@ -440,24 +457,24 @@ impl LongSound {
         self.frames as f64 / f64::from(self.fmt.sample_rate)
     }
 
-    /// The recording's WAV file, with `after`, the chunks that follow its samples
-    /// (`wav_encoder::chunks_after_samples`).
+    /// The recording's WAV file.
     pub(super) fn into_file(
-        mut self,
+        self,
         state: AppState,
         name: &str,
-        after: &[u8],
+        guano: GuanoMetadata,
+        markers: &[WavMarker],
     ) -> Result<LongFile, String> {
+        let after = chunks_after_samples(self.data_bytes(), Some(&guano), markers);
         let data_end = crate::audio::wav::WRITE_HEADER_LEN as u64 + self.data_bytes();
         let end = End {
             name: name.to_string(),
             pieces: self.pieces.parts.borrow().len(),
             sound_bytes: self.tail.len() as u64,
-            after_bytes: after.len() as u64,
+            guano: guano.fields,
         };
-        self.tail.extend_from_slice(after);
-        let parts = self.pieces.sequence(&self.tail);
-        let file = wav_file(&self.fmt, self.frames, &parts, end.after_bytes, name)?;
+        let parts = self.pieces.sequence(&[&self.tail, &after]);
+        let file = wav_file(&self.fmt, self.frames, &parts, after.len() as u64, name)?;
         let files = self.pieces.files.clone();
         self.pieces.finish(state, end, &self.tail);
         Ok(LongFile {

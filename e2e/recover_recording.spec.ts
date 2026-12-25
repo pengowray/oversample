@@ -242,9 +242,7 @@ test("a recording of an open tab is left alone, and only one tab brings it back"
 
 /** Changes the files of a closed tab, in a page of the site without the app. */
 async function changeFiles(context: BrowserContext, change: (files: FileSystemFileHandle[]) => Promise<void>) {
-  const page = await context.newPage();
-  await page.route("**/no-app", (route) => route.fulfill({ contentType: "text/html", body: "" }));
-  await page.goto("/no-app");
+  const page = await plainPage(context);
   await page.evaluate(`(async () => {
     const files = [];
     const walk = async (dir) => {
@@ -303,4 +301,136 @@ test("silence is in the place of a piece that could not be written", async ({ pa
   expect(after).toEqual(silent);
   const wav = parseWav(await downloads(next, ".unsaved-banner"));
   expect(runsOfSound(floats(wav.data)).length).toBeGreaterThan(1);
+  expect(wav.guano).toContain("Silence for missing sound: 0.3 s");
+  expect(wav.guano).not.toContain("Recovered");
+});
+
+test("the message says when sound at the end could not be stored", async ({ page, context }) => {
+  // No piece after the third can be written. Small files can.
+  await page.addInitScript(() => {
+    const refused = (name: string) => Number(/^recording-(\d+)/.exec(name)?.[1] ?? 0) > 2;
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (this: Worker, message: any, ...rest: any[]) {
+      if (!message?.path || !refused(message.path.at(-1))) return (post as any).call(this, message, ...rest);
+      const data = { id: message.id, error: new DOMException("full", "QuotaExceededError") };
+      setTimeout(() => this.dispatchEvent(new MessageEvent("message", { data })));
+    };
+    const create = FileSystemFileHandle.prototype.createWritable;
+    FileSystemFileHandle.prototype.createWritable = function (...args) {
+      if (refused(this.name)) return Promise.reject(new DOMException("full", "QuotaExceededError"));
+      return create.apply(this, args);
+    };
+  });
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(4_500);
+  expect(await allFiles(page)).toContain("not-stored");
+  await page.close();
+  const next = await nextPage(context, "Its end may be missing, because not all of it could be stored.");
+  const samples = await soundInApp(next);
+  expect(samples.length).toBe((3 * PIECE) / 4);
+  const wav = expectWholeWav(await downloads(next, ".unsaved-banner"), 0.9);
+  expect(wav.guano).toContain("Its end may be missing, because not all of it could be stored.");
+});
+
+test("a download goes on when the recording is brought back and closed", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  await downloads(page, ".toolbar .badge-btn.unsaved");
+  await page.close();
+  const next = await nextPage(context, CUT);
+  const pieces = (await storedFiles(next)).length;
+  expect(pieces).toBeGreaterThan(2);
+  await entries(next).first().hover();
+  await next.locator(".file-item .file-item-close").first().click();
+  await expect.poll(() => allFiles(next)).not.toContain("recording.json");
+  await next.waitForTimeout(500);
+  expect((await storedFiles(next)).length).toBe(pieces);
+  await next.close();
+  await emptyPage(context);
+});
+
+/** `other` takes the locks of the open app away and keeps them. Safari takes them away
+ * when the user leaves a page, and another tab can get them before they come back. */
+async function takesLocks(other: Page) {
+  await other.evaluate(async () => {
+    const { held } = await navigator.locks.query();
+    const names = held!.map((lock) => lock.name!).filter((name) => name.startsWith("oversample-audio-"));
+    for (const name of names)
+      await new Promise<void>((has) => {
+        navigator.locks.request(name, { steal: true }, () => {
+          has();
+          return new Promise(() => {});
+        });
+      });
+  });
+}
+
+/** A page of the site without the app. */
+async function plainPage(context: BrowserContext): Promise<Page> {
+  const page = await context.newPage();
+  await page.route("**/no-app", (route) => route.fulfill({ contentType: "text/html", body: "" }));
+  await page.goto("/no-app");
+  return page;
+}
+
+test("a page leaves files alone that another tab has taken over", async ({ page, context }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(2_500);
+  await stops(page);
+  await endIsStored(page);
+  const files = await allFiles(page);
+  const other = await plainPage(context);
+  await takesLocks(other);
+
+  await page.bringToFront();
+  await page.waitForTimeout(500);
+  await entries(page).first().hover();
+  await page.locator(".file-item .file-item-close").first().click();
+  await expect(entries(page)).toHaveCount(0);
+  await page.waitForTimeout(1_000);
+  expect((await allFiles(page)).sort()).toEqual(files.sort());
+
+  // A new recording has a folder and a lock that are this page's own.
+  await starts(page);
+  await page.waitForTimeout(2_500);
+  await stops(page);
+  await expect.poll(async () => (await allFiles(page)).filter((name) => name === "end.json").length).toBe(2);
+  const third = await context.newPage();
+  await openApp(third);
+  await third.waitForTimeout(1_500);
+  await expect(entries(third)).toHaveCount(0);
+  expect((await allFiles(page)).filter((name) => name === "recording.json").length).toBe(2);
+});
+
+test("a page takes its lock again when no other tab has it", async ({ page, context }) => {
+  // As in Safari, which releases the locks and rejects their promises.
+  await page.addInitScript(() => {
+    const request = LockManager.prototype.request as any;
+    const w = window as any;
+    w.__release_locks = [];
+    LockManager.prototype.request = function (this: LockManager, name: string, how: any, does: any) {
+      const released = new Promise((_, reject) =>
+        w.__release_locks.push(() => reject(new DOMException("page left", "AbortError"))),
+      );
+      released.catch(() => {});
+      return request.call(this, name, how, (lock: Lock | null) => Promise.race([does(lock), released]));
+    } as any;
+  });
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(2_500);
+  await stops(page);
+  await endIsStored(page);
+  await page.evaluate(() => (window as any).__release_locks.splice(0).forEach((release: () => void) => release()));
+  await page.waitForTimeout(500);
+  const held = await page.evaluate(async () => (await navigator.locks.query()).held!.map((lock) => lock.name));
+  expect(held.filter((name) => name!.startsWith("oversample-audio-"))).toHaveLength(1);
+  await emptyPage(context);
+  await page.bringToFront();
+  await entries(page).first().hover();
+  await page.locator(".file-item .file-item-close").first().click();
+  await expect.poll(() => allFiles(page)).toEqual([]);
 });

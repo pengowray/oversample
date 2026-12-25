@@ -70,13 +70,37 @@ function opfs_audio_write(script, path, bytes) {
     });
 }
 
+// Locks that this page had, and that another page can have now.
+const opfs_audio_lost_locks = new Set();
+
+function opfs_audio_lock_lost(name) {
+    return opfs_audio_lost_locks.has(name);
+}
+
 // Takes the lock `name` and keeps it until the tab closes. Resolves once the
 // lock is held, or refused.
-function opfs_audio_hold_lock(name) {
+function opfs_audio_hold_lock(name, how = {}) {
     if (!navigator.locks) return Promise.resolve();
-    return new Promise((held) => {
-        navigator.locks.request(name, () => { held(); return new Promise(() => {}); }).catch(held);
+    return new Promise((answer) => {
+        let had = false;
+        navigator.locks.request(name, how, (lock) => {
+            answer();
+            if (!lock) return;
+            had = true;
+            opfs_audio_lost_locks.delete(name);
+            return new Promise(() => {});
+        }).catch(() => {
+            answer();
+            if (had) opfs_audio_lock_taken_away(name);
+        });
     });
+}
+
+// Safari takes a page's locks away when the user goes to another page, also when
+// they come back to it with Back. Another tab can have taken over the folder by then.
+function opfs_audio_lock_taken_away(name) {
+    opfs_audio_lost_locks.add(name);
+    opfs_audio_hold_lock(name, { ifAvailable: true });
 }
 
 // Takes over the folder `name` in `dir` from its tab. Its lock (`prefix` and the
@@ -98,6 +122,7 @@ function opfs_audio_take_over(dir, prefix, name, mark, waitMs, downloadMs) {
     const timer = waitMs ? setTimeout(() => late.abort(), waitMs) : 0;
     const how = waitMs ? { signal: late.signal } : { ifAvailable: true };
     return new Promise((done) => {
+        let kept = false;
         navigator.locks.request(prefix + name, how, async (lock) => {
             clearTimeout(timer);
             if (!lock) return done('in use');
@@ -119,9 +144,13 @@ function opfs_audio_take_over(dir, prefix, name, mark, waitMs, downloadMs) {
             if (!downloading) {
                 for (const entry of other) await opfs_audio_remove(tab, entry);
             }
+            kept = true;
             done('recordings');
             return new Promise(() => {});
-        }).catch(() => done('in use'));
+        }).catch(() => {
+            done('in use');
+            if (kept) opfs_audio_lock_taken_away(prefix + name);
+        });
     });
 }
 

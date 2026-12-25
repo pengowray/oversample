@@ -1958,16 +1958,11 @@ pub(crate) fn finalize_long_recording(
         None,
         Some(&web),
     );
-    let after = crate::audio::wav_encoder::chunks_after_samples(
-        sound.data_bytes(),
-        Some(&meta.guano),
-        &meta.wav_markers,
-    );
     let LongFile {
         file,
         data_end,
         pieces,
-    } = match sound.into_file(state, &name, &after) {
+    } = match sound.into_file(state, &name, meta.guano, &meta.wav_markers) {
         Ok(long) => long,
         Err(e) => {
             log::error!("Long recording: {e}");
@@ -2164,10 +2159,11 @@ pub(crate) fn about_recording(state: &AppState, fmt: &WavWriteFormat, frames: us
 }
 
 /// Adds a long recording of a closed tab to the file list. It is not saved, and reads
-/// its sound from `pieces`.
+/// its sound from `pieces`. `for_drive`: whether it is uploaded.
 pub(crate) async fn open_left_recording(
     state: AppState,
     recording: Recovered,
+    for_drive: ForDrive,
     pieces: Rc<StoredFiles>,
 ) -> Result<(), String> {
     let recording = StreamedRecording {
@@ -2180,7 +2176,11 @@ pub(crate) async fn open_left_recording(
         upload: None,
         pieces: Some(pieces),
     };
-    finalize_streamed_recording(recording, &StoppedRecording::recovered(), state).await
+    let stopped = StoppedRecording {
+        for_drive,
+        ..StoppedRecording::recovered()
+    };
+    finalize_streamed_recording(recording, &stopped, state).await
 }
 
 /// Adds a recovered recording to the file list. `handle`: the saved file.
