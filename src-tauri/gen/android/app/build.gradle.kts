@@ -21,6 +21,13 @@ val keystoreProperties = Properties().apply {
     }
 }
 
+// A test build that Android installs beside the app from the Play Store, as
+// "Oversample test" with files and a sign-in of its own:
+//   ORG_GRADLE_PROJECT_testInstall=1 cargo tauri android build --debug --apk --target aarch64
+// Google sign-in works in it only when the Google Cloud project has an Android
+// client for com.oversample.app.test and the key that signs the build.
+val testInstall = providers.gradleProperty("testInstall").isPresent
+
 android {
     compileSdk = 36
     namespace = "com.oversample.app"
@@ -39,6 +46,11 @@ android {
         targetSdk = 36
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
+        if (testInstall) applicationIdSuffix = ".test"
+    }
+    if (testInstall) {
+        // In place of the names in src/main/res.
+        for (type in listOf("debug", "release")) sourceSets.getByName(type).res.srcDir("src/testInstall/res")
     }
     buildTypes {
         getByName("debug") {

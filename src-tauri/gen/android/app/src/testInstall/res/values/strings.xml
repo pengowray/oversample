@@ -1,0 +1,5 @@
+<!-- The names of a test build (testInstall in build.gradle.kts). -->
+<resources>
+    <string name="app_name">Oversample test</string>
+    <string name="main_activity_title">Oversample test</string>
+</resources>
