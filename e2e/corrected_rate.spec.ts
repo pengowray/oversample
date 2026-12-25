@@ -829,7 +829,8 @@ function badgeLines(page: Page, selector: string) {
 
 test.describe("a corrected rate in a phone's heading", () => {
   test.use({
-    viewport: { width: 375, height: 812 },
+    // The width of the Pixel 7 in the user agent below.
+    viewport: { width: 412, height: 812 },
     isMobile: true,
     hasTouch: true,
     userAgent:
@@ -862,6 +863,20 @@ test.describe("a corrected rate in a phone's heading", () => {
     await page.locator(APPLY).tap();
     await expect(page.locator(`.toolbar-badge-row ${MARK}`)).toBeVisible();
     await expect(label).toBeHidden();
+  });
+
+  test("a narrower phone has the whole licence on a second line", async ({ page }) => {
+    test.skip(!DEMO_DIR, "no local bat-demo-sounds checkout");
+    // At 375 px the Settings button leaves no room for the licence icon
+    // beside the badge.
+    await page.setViewportSize({ width: 375, height: 812 });
+    await openDemo(page, "XC892810");
+    await expect(page.locator(`.toolbar-badge-row ${MARK}`)).toBeVisible();
+    const label = page.locator(".toolbar-cc-badge .toolbar-cc-label");
+    await expect(label).toHaveText("BY-NC-SA 4.0");
+    await expect(label).toBeVisible();
+    expect(await label.evaluate((e) => e.scrollWidth > e.clientWidth)).toBe(false);
+    expect(await badgeLines(page, ".toolbar-badge-row")).toBe(2);
   });
 
   /** Opens demo XC815138 as a corrected recording (GUANO TE 10 at 38.4 kHz)
