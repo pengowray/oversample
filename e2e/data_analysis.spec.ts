@@ -7,9 +7,8 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
  *
  * - "Samples below zero" shows them in their own chart, merged with the
  *   others, or flipped. The choice stays after a reload.
- * - In every view an unused top bit is grey, not red, and its text says that its
- *   value is by definition. A tap shows the text, because touch screens have no
- *   tooltips.
+ * - In every view an unused top bit is grey, not red, and its text says that it
+ *   is unused. A tap shows the text, because touch screens have no tooltips.
  * - "Flipped" is off for 32-bit float.
  * - The number of samples at exactly zero is always there, also when it is 0.
  * - "Firmware signature" answers in a word, with the true reason in the details.
@@ -119,7 +118,7 @@ test("the bit charts have three views, and the choice stays after a reload", asy
       const unused = cell(chart(page, n), bit);
       await expect(unused).toHaveClass("bit-cell unused");
       await expect(unused.locator(".bit-value")).toHaveText(percent);
-      await expect(unused).toHaveAttribute("title", /by definition/);
+      await expect(unused).toHaveAttribute("title", /^Bit \d+ is unused: (?!.*definition)/);
     }
     await expect(cell(chart(page, n), "9")).toHaveClass("bit-cell used");
     await expect(cell(chart(page, n), "0")).toHaveClass("bit-cell used");
@@ -226,7 +225,7 @@ test.describe("on a phone", () => {
     await unused.scrollIntoViewIfNeeded();
     await unused.tap();
     await expect(page.locator(".off-bubble.shown")).toContainText(
-      "An unused top bit is 0 in samples above zero and 1 in samples below zero, by definition (two's complement).",
+      "Bit 14 is unused: no sample below zero is loud enough to need it. Unused top bits are 1 in samples below zero.",
     );
   });
 

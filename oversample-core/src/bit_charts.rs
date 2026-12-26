@@ -267,14 +267,15 @@ fn cell(a: &BitAnalysis, samples: Samples, counted: &Ones, b: usize) -> BitCell 
             ),
         },
         BitUse::UnusedTop => {
-            let sizes = if flipped {
-                "The file has a 1 there in samples below zero, by definition (two's \
-                 complement). Flipped to above zero, those samples have a 0."
-            } else {
-                "An unused top bit is 0 in samples above zero and 1 in samples below zero, by \
-                 definition (two's complement)."
+            let value = match samples {
+                // 0%, as expected of an unused bit.
+                Samples::Above | Samples::AllFlipped => "",
+                Samples::Below => " Unused top bits are 1 in samples below zero.",
+                Samples::All => {
+                    " Unused top bits are 0 in samples above zero and 1 in samples below zero."
+                }
             };
-            format!("Bit {label} is unused: no {one} is loud enough to need it. {sizes}")
+            format!("Bit {label} is unused: no {one} is loud enough to need it.{value}")
         }
         _ => {
             let (start, bit) = if flipped {
@@ -324,8 +325,8 @@ fn help(a: &BitAnalysis, view: BitView) -> String {
     }
     let top = match (view, lowest_value(a)) {
         (BitView::Separate | BitView::Merged, _) => {
-            "Unused top bits are 0 in samples above zero and 1 in samples below zero, by \
-             definition (two's complement)."
+            "Unused top bits are 0 in samples above zero and 1 in samples below zero (two's \
+             complement)."
                 .to_string()
         }
         (BitView::Flipped, (n, size)) => {
@@ -461,12 +462,17 @@ mod tests {
         let a = int16(&spread(5_000, 900));
         for view in BitView::ALL {
             let c = bit_charts(&a, view).unwrap();
+            assert!(!c.help.contains("definition"), "{}", c.help);
             for chart in &c.charts {
                 assert_eq!(chart.cells[0].bit_use, BitUse::Sign);
                 for label in ["14", "13", "12", "11", "10"] {
                     let cell = cell_at(chart, label);
                     assert_eq!(cell.bit_use, BitUse::UnusedTop, "{view:?} {label}");
-                    assert!(cell.detail.contains("by definition"), "{}", cell.detail);
+                    assert!(cell.detail.contains(" is unused: "), "{}", cell.detail);
+                }
+                // Only the sign bit has its value by definition.
+                for cell in &chart.cells[1..] {
+                    assert!(!cell.detail.contains("definition"), "{}", cell.detail);
                 }
                 assert_eq!(cell_at(chart, "9").bit_use, BitUse::InUse);
                 assert_eq!(cell_at(chart, "0").bit_use, BitUse::InUse);

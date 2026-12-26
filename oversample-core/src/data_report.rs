@@ -949,8 +949,7 @@ fn bits_group(
                 )
                 .how(
                     "Loud sound needs the top bits of a sample. Sound could be 6 dB louder for \
-                     each unused bit before it clips. An unused top bit is 0 in samples above \
-                     zero and 1 in samples below zero, by definition (two's complement).",
+                     each unused bit before it clips.",
                 ),
             );
         }
