@@ -12,17 +12,20 @@
 //! draws back into canvases, keeping the last [`DRAWN_CANVASES`]. The store
 //! is freed with the export.
 
+use super::inset::{Inset, Packed};
 use super::overlay::{blend_rows, Placement, Pool};
 use super::{
     begin_export_job, cache, detail, end_export_job, file_target, take_export_results, tiles_for,
-    worker, ExportFailure, Target, SOURCE_LAYERS_COUNT, TILE_COLUMNS,
+    worker, DetailFrom, ExportFailure, Target, SOURCE_LAYERS_COUNT, TILE_COLUMNS,
 };
+use crate::pip::PipBox;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
+use std::rc::Rc;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 /// The time per tile assumed before one has been measured on this computer
@@ -178,6 +181,12 @@ pub struct ExportLayers {
     /// Canvases of the tiles drawn last, least recently used first.
     drawn: RefCell<VecDeque<(u64, HtmlCanvasElement)>>,
     detail: Option<Detail>,
+    /// Each tile's pictures, for the spectrogram's detail and for the pulse
+    /// close-up. Empty when the video has neither.
+    packed: Rc<Packed>,
+    keep_packed: bool,
+    shown: [bool; SOURCE_LAYERS_COUNT],
+    detail_from: DetailFrom,
 }
 
 /// What a zoomed-in video draws its layers from, with the spectrogram's
@@ -185,9 +194,6 @@ pub struct ExportLayers {
 struct Detail {
     sound: detail::Sound,
     lod: u8,
-    shown: [bool; SOURCE_LAYERS_COUNT],
-    /// Each tile's pictures, packed by [`cache::pack_zeros`].
-    packed: HashMap<u64, Vec<u8>>,
 }
 
 impl ExportLayers {
@@ -199,8 +205,9 @@ impl ExportLayers {
     }
 
     fn add(&mut self, tile: u64, layers: &[u8], shown: [bool; SOURCE_LAYERS_COUNT]) {
-        if let Some(detail) = &mut self.detail {
-            detail.packed.insert(tile, cache::pack_zeros(layers));
+        // Nothing else has it before all tiles are added.
+        if let Some(packed) = Rc::get_mut(&mut self.packed).filter(|_| self.keep_packed) {
+            packed.insert(tile, cache::pack_zeros(layers));
         }
         let rgba = blend_rows(layers, shown, self.pool, self.rows.clone());
         self.tiles.insert(tile, pack(&rgba));
@@ -237,10 +244,10 @@ impl ExportLayers {
                     lod: d.lod,
                     scroll,
                     visible,
-                    shown: d.shown,
+                    shown: self.shown,
                 };
                 let with_packed = |tile: u64, f: &mut dyn FnMut(&[u8])| {
-                    d.packed.get(&tile).map(|p| f(p)).is_some()
+                    self.packed.get(&tile).map(|p| f(p)).is_some()
                 };
                 let (rest, _) = detail::draw(ctx, &self.place, &stretch, &with_packed, &|| true);
                 detail::draw_in_parts(ctx, &rest, self.place.height, || {
@@ -263,6 +270,11 @@ impl ExportLayers {
                 self.place.draw(ctx, &img, tile, self.rows.clone(), scroll);
             }
         }
+    }
+
+    /// The layers for the pulse close-up.
+    pub fn inset(&self) -> Inset {
+        Inset::of_export(self.packed.clone(), self.shown, self.detail_from)
     }
 
     /// Spectrogram tiles on each side of the frame that its layers depend on.
@@ -303,9 +315,11 @@ pub async fn prepare(
                 total: t.total,
             },
             lod,
-            shown,
-            packed: HashMap::new(),
         }),
+        packed: Rc::default(),
+        keep_packed: detail_from.lod(zoom).is_some() || untrack(|| PipBox::Pulse.shown(state)),
+        shown,
+        detail_from,
     };
     let mut missing = Vec::new();
     for (n, tile) in tiles_for(from * rate, to * rate, t.total)

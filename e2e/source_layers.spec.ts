@@ -345,6 +345,56 @@ test("zoomed in, a sweep has the spectrogram's detail, or the model's columns wi
   expect(errors).toEqual([]);
 });
 
+test("the pulse close-up has the layers of the main view", async ({ page }) => {
+  const { errors, colours } = await open(page, sweepWav(), SWEEP_WORKER);
+  await page.locator(".overlays-btn").click();
+  await page.locator('[data-pip-row="pulse"] [role="switch"]').click();
+  await page.keyboard.press("Escape");
+  const picture = page.locator('.pip-box[data-pip="pulse"] canvas');
+  await expect(picture).toHaveAttribute("data-detail", "full", { timeout: 20_000 });
+  // The picture's pixels: how many have the colour of Lines, with the first and
+  // last rows of those, and how many have any colour.
+  const look = () =>
+    picture.evaluate((el, lines) => {
+      const c = el as HTMLCanvasElement;
+      // Without the kHz axis at the left.
+      const left = Math.round((40 / c.clientWidth) * c.width);
+      const { data, width } = c.getContext("2d")!.getImageData(left, 0, c.width - left, c.height);
+      const found = { lines: 0, coloured: 0, columns: new Map<number, number[]>() };
+      for (let i = 0; i < data.length; i += 4) {
+        const px = [data[i], data[i + 1], data[i + 2]];
+        if (Math.max(...px) - Math.min(...px) < 40) continue;
+        found.coloured++;
+        if (!lines.every((v, k) => Math.abs(px[k] - v) < 40)) continue;
+        found.lines++;
+        const x = (i / 4) % width;
+        found.columns.set(x, [...(found.columns.get(x) ?? []), Math.floor(i / 4 / width)]);
+      }
+      const xs = [...found.columns.keys()].sort((a, b) => a - b);
+      const middle = (x: number) => found.columns.get(x)!.reduce((a, b) => a + b, 0) / found.columns.get(x)!.length;
+      return {
+        lines: found.lines,
+        coloured: found.coloured,
+        falls: xs.length > 1 ? (middle(xs.at(-1)!) - middle(xs[0])) / c.height : 0,
+      };
+    }, colours.lines);
+  // The sweep is a cyan line from the top to the bottom, on grey.
+  await expect.poll(async () => (await look()).lines, { timeout: 20_000 }).toBeGreaterThan(50);
+  expect((await look()).falls).toBeGreaterThan(0.4);
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/pulse-layers.png` });
+
+  await setLayer(page, "Lines", false);
+  await expect.poll(async () => (await look()).lines).toBe(0);
+  expect((await look()).coloured, "grey while the main view is grey").toBeLessThan(20);
+
+  // Without Source layers it has the colours of the spectrogram again.
+  await specButton(page).click();
+  await page.locator(".source-layers-switch [role=switch]").uncheck();
+  await closeMenu(page);
+  await expect.poll(async () => (await look()).coloured).toBeGreaterThan(200);
+  expect(errors).toEqual([]);
+});
+
 // Lines over the whole picture.
 const FULL_WORKER = `
 self.onmessage = (ev) => {

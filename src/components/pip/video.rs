@@ -19,6 +19,7 @@ use crate::pip::focus::{Bands, Focus};
 use crate::pip::place::{PipPlaces, Rect, EDGE, MIN_H, MIN_W};
 use crate::pip::{Marked, PipBox};
 use crate::sound_models::Spoken;
+use crate::source_layers::inset::Inset;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use crate::voice::VoiceSettings;
@@ -144,9 +145,9 @@ pub(crate) struct VideoBoxes {
 impl VideoBoxes {
     /// The boxes that are on now, for a video of `size` px whose picture has
     /// the frequencies `axis`, Hz, and which plays the times `range` (s) of the
-    /// recording at `speed` times normal speed. Gives also a note when a box is
-    /// left out. Waits for BirdNET when a box needs it; `None` when the export
-    /// was cancelled meanwhile.
+    /// recording at `speed` times normal speed. `layers`: the video's source
+    /// layers. Gives also a note when a box is left out. Waits for BirdNET when
+    /// a box needs it; `None` when the export was cancelled meanwhile.
     pub(crate) async fn new(
         state: AppState,
         file: LoadedFile,
@@ -154,6 +155,7 @@ impl VideoBoxes {
         axis: (f64, f64),
         range: (f64, f64),
         speed: f64,
+        layers: Option<Inset>,
     ) -> Option<(Self, Option<String>)> {
         let mut kinds: Vec<PipBox> =
             untrack(|| PipBox::ALL.into_iter().filter(|b| b.shown(state)).collect());
@@ -189,7 +191,9 @@ impl VideoBoxes {
         let boxes = kinds
             .into_iter()
             .zip(rects)
-            .filter_map(|(kind, rect)| VideoBox::new(state, &file, kind, rect, scale, speed))
+            .filter_map(|(kind, rect)| {
+                VideoBox::new(state, &file, kind, rect, scale, speed, &layers)
+            })
             .collect();
         let bands = Bands {
             axis: (Some(axis.0), Some(axis.1)),
@@ -293,6 +297,7 @@ struct PulseBody {
     look: Look,
     search: Search,
     shot: Option<Arc<Shot>>,
+    layers: Option<Inset>,
     marked: Option<Marked>,
 }
 
@@ -387,6 +392,7 @@ impl VideoBox {
         rect: Rect,
         scale: f64,
         speed: f64,
+        layers: &Option<Inset>,
     ) -> Option<Self> {
         let (back, back_ctx) = box_canvas(rect, scale)?;
         draw_back(&back_ctx, (rect.w / scale, rect.h / scale), scale);
@@ -396,6 +402,7 @@ impl VideoBox {
                 look: untrack(|| Look::now(state)),
                 search: Search::on(state),
                 shot: None,
+                layers: layers.clone(),
                 marked: None,
             })),
             PipBox::Spectrum => Body::Spectrum(Box::new(SpectrumBody {
@@ -559,8 +566,13 @@ impl VideoBox {
                 let ctx: CanvasRenderingContext2d =
                     canvas.get_context("2d").ok()??.dyn_into().ok()?;
                 let _ = ctx.scale(scale, scale);
-                let made = pulse::draw_shot(&ctx, (w, h), scale, shot, &p.look);
-                p.marked = made.map(|(m, _)| m);
+                let wanted = || !state.export.cancel().get_untracked();
+                p.marked = None;
+                if let Some(layout) = pulse::Layout::new((w, h), scale, shot, &p.look) {
+                    let made = layout.wait(state, shot, &wanted).await?;
+                    let layers = p.layers.as_ref();
+                    p.marked = Some(layout.draw(&ctx, shot, &p.look, &made, layers).0);
+                }
                 Some(canvas)
             }
             Body::Spectrum(s) => s.chart.picture(new?, (w, h), scale).await,

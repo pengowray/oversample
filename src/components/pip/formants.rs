@@ -13,13 +13,13 @@
 //! of five vowels where they usually are. It goes on where noise hides the
 //! formants. In live sound its end is up to half a second behind.
 
+use super::near::Near;
 use super::{Frame, PipFrame};
 use crate::dsp::speech_sounds::{SoundKind, Timed};
 use crate::dsp::voice::{analyze_voice, VoiceFrame, VoiceOfPart, VoicePiece};
 use crate::format_time::format_time_display;
-use crate::measure::{ahead, now_ms, StripWanted};
+use crate::measure::{ahead, now_ms};
 use crate::pip::focus::{visible_range, Focus, SoundId, SoundKey, Why};
-use crate::region::Sound;
 use crate::sound_models::{SpeechHeard, Spoken};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -265,48 +265,6 @@ pub(super) async fn measured_at(
     ))
 }
 
-/// What the box asks the shared queue for.
-#[derive(Clone, PartialEq)]
-struct Near {
-    sound: Sound,
-    settings: VoiceSettings,
-    /// Whole half seconds that have the frames shown.
-    shown: (u64, u64),
-    /// Samples before and after them.
-    around: (u64, u64),
-}
-
-impl Near {
-    fn of(state: AppState, focus: &Focus, settings: VoiceSettings) -> Option<Self> {
-        settings.formants_up_to_hz?;
-        let sound = focus.recording()?;
-        if untrack(|| crate::off::sound_is_partial(state)) {
-            return None;
-        }
-        let from = ((focus.at_s - TRAIL_S) * 2.0).floor() / 2.0;
-        let to = ((focus.at_s + NEAR_S) * 2.0).ceil() / 2.0;
-        // In whole seconds, so that this changes seldom.
-        let (first, last) = match visible_range(state) {
-            _ if focus.why == Why::Playing => (from, to + AROUND_S),
-            Some((a, b)) => (
-                (a - focus.view_offset_s).floor().max(from - AROUND_S),
-                (b - focus.view_offset_s).ceil().min(to + AROUND_S),
-            ),
-            None => (from, to),
-        };
-        let shown = (focus.sample(from), focus.sample(to));
-        Some(Self {
-            sound,
-            settings,
-            shown,
-            around: (
-                shown.0.saturating_sub(focus.sample(first)),
-                focus.sample(last).saturating_sub(shown.1),
-            ),
-        })
-    }
-}
-
 /// What the chart shows, and what the box measured itself for it.
 #[derive(Default)]
 struct Measured {
@@ -421,16 +379,10 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
     let gone = Rc::new(Cell::new(false));
     let flag = StoredValue::new_local(gone.clone());
     // The pieces near the moment, which the loop below reads from the store.
-    let near = RwSignal::new(None::<Near>);
+    let near = RwSignal::new(None::<(Near, VoiceSettings)>);
     ahead::<VoiceOfPart>(state, move || {
-        let near = near.get()?;
-        Some(StripWanted {
-            settings: near.settings.of_pieces(),
-            sound: near.sound,
-            view: near.shown,
-            before: near.around.0,
-            ahead: near.around.1,
-        })
+        let (near, settings) = near.get()?;
+        Some(near.wanted(settings.of_pieces()))
     });
     every(SPOKEN_MS, {
         let (shown, again, spoken) = (shown.clone(), again.clone(), spoken.clone());
@@ -473,7 +425,7 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
         let spoken = spoken.borrow().clone();
         let (shown, again) = (shown.clone(), again.clone());
         async move {
-            let ask = |new: Option<Near>| {
+            let ask = |new: Option<(Near, VoiceSettings)>| {
                 if near.try_with_untracked(|now| *now != new) == Some(true) {
                     near.set(new);
                 }
@@ -501,7 +453,10 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                 focus.at_s = *at_s;
             }
             shown.replace(Some(focus.clone()));
-            ask(Near::of(state, &focus, settings));
+            ask(settings.formants_up_to_hz.and_then(|_| {
+                let near = Near::of(state, &focus, (TRAIL_S, NEAR_S), AROUND_S)?;
+                Some((near, settings))
+            }));
             let redraw = again.take();
             let same = !redraw && last == Some((sound, focus.at_s, settings));
             if same && from_pieces {

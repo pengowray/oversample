@@ -31,6 +31,7 @@ pub mod pitch_shift;
 pub mod moment_spectrum;
 pub mod psd;
 pub mod pulse_find;
+pub mod pulse_picture;
 pub mod quick_columns;
 pub mod reassign;
 pub mod resonators;

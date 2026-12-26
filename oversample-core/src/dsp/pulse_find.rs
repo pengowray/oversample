@@ -68,7 +68,7 @@ const ECHO_S: f64 = 0.03;
 const ECHO_DB: f32 = 12.0;
 /// Levels are not taken below this (dB, full-scale sine = 0), so a column of
 /// digital silence does not give an endless excess.
-const LOWEST_DB: f32 = -150.0;
+pub(super) const LOWEST_DB: f32 = -150.0;
 
 /// Gaps shorter than this join the sounds on either side: 3 ms for a sound
 /// loudest at 15 kHz or above, as calls in a feeding buzz are about 5 ms

@@ -33,6 +33,7 @@ use crate::audio::source::ChannelView;
 use crate::canvas::tile_cache::{self, LOD_CONFIGS, TILE_COLS};
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::ops::Range;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 /// Samples before and after a cell in which its row's loudest level is
@@ -122,7 +123,7 @@ fn sliding_mean(x: &[f32], half: usize, sums: &mut Vec<f64>, out: &mut Vec<f32>)
 }
 
 /// The spectrogram's levels round one tile, in dB.
-struct Levels {
+pub(super) struct Levels {
     /// Rows from 0 Hz to half the sample rate, both included.
     rows: usize,
     cols: usize,
@@ -133,8 +134,21 @@ struct Levels {
     width: usize,
 }
 
+impl Levels {
+    /// The levels of a picture with nothing on either side of it.
+    pub(super) fn new(rows: usize, cols: usize, db: Vec<f32>) -> Self {
+        Self {
+            rows,
+            cols,
+            db,
+            start: 0,
+            width: cols,
+        }
+    }
+}
+
 /// The network's columns round one tile.
-struct Columns {
+pub(super) struct Columns {
     /// The first column's number, counted from the start of the file.
     from: i64,
     count: usize,
@@ -145,11 +159,41 @@ struct Columns {
 impl Columns {
     /// The columns that a tile of `samples` samples from `first` needs:
     /// those [`Columns::near`] gives, and [`moving::CONTEXT`] more each side.
-    fn range(first: u64, samples: usize) -> (i64, usize) {
+    fn range(first: i64, samples: usize) -> (i64, usize) {
         (
-            (first / HOP) as i64 - 3 - moving::CONTEXT as i64,
+            first.div_euclid(HOP as i64) - 3 - moving::CONTEXT as i64,
             samples.div_ceil(HOP as usize) + 7 + 2 * moving::CONTEXT,
         )
+    }
+
+    /// The columns that a picture of `samples` samples from `first` needs, and
+    /// the numbers of those that are computed: the others are copies of the
+    /// nearest one.
+    pub(super) fn of(first: f64, samples: f64, with_packed: WithPacked) -> (Self, Range<i64>) {
+        // One more, for a picture that starts inside a column.
+        let samples = samples.ceil() as usize + HOP as usize;
+        let (from, count) = Self::range(first.floor() as i64, samples);
+        let mut columns = Self {
+            from,
+            count,
+            data: vec![0u8; SOURCE_LAYERS_COUNT * SOURCE_LAYERS_ROWS * count],
+        };
+        let tile = |column: i64| column.div_euclid(TILE_COLUMNS as i64);
+        let mut have = (count, 0);
+        for t in tile(from).max(0)..=tile(from + count as i64 - 1) {
+            if with_packed(t as u64, &mut |packed| columns.add(t, packed)) {
+                let start = t * TILE_COLUMNS as i64 - from;
+                let end = (start + TILE_COLUMNS as i64).clamp(0, count as i64);
+                have = (have.0.min(start.max(0) as usize), have.1.max(end as usize));
+            }
+        }
+        columns.extend_from(have);
+        (columns, from + have.0 as i64..from + have.1 as i64)
+    }
+
+    /// The first column's number, counted from the start of the file.
+    pub(super) fn first(&self) -> i64 {
+        self.from
     }
 
     /// The part of `row` (one value for each column) that the tile's cells
@@ -200,27 +244,29 @@ impl Columns {
         }
     }
 
-    fn row(&self, layer: usize, row: usize) -> &[u8] {
+    pub(super) fn row(&self, layer: usize, row: usize) -> &[u8] {
         let at = (layer * SOURCE_LAYERS_ROWS + row) * self.count;
         &self.data[at..at + self.count]
     }
 }
 
 /// Each shown layer's strength ([`strength`]) for the cells of a tile that
-/// starts at sample `first`, top row first, with the strongest of `row_pool`
-/// rows in each row.
+/// starts at sample `first` and has `hop` samples in each, top row first, with
+/// the strongest of `row_pool` rows in each row. Only the network's rows `rows`
+/// (from 0 Hz) are worked out.
 ///
 /// Between two network columns it is the strength that is blended, as the
 /// browser does when it draws the network's own pictures. The brightness
 /// would give faint areas hard edges: its step from 0 to 1 of 255 can be
 /// seen.
-fn refine(
+pub(super) fn refine(
     levels: &Levels,
     columns: &Columns,
-    first: u64,
-    hop: usize,
+    first: f64,
+    hop: f64,
     shown: [bool; SOURCE_LAYERS_COUNT],
     row_pool: usize,
+    rows: Range<usize>,
 ) -> [Vec<u8>; SOURCE_LAYERS_COUNT] {
     const ECHO: usize = super::Layer::Echo as usize;
     let width = levels.width;
@@ -235,7 +281,7 @@ fn refine(
     let near_from = columns.from + moving::CONTEXT as i64;
     let places: Vec<(usize, f32)> = (0..width)
         .map(|c| {
-            let sample = first as f64 + (c as f64 + 0.5) * hop as f64;
+            let sample = first + (c as f64 + 0.5) * hop;
             let at = sample / HOP as f64 - near_from as f64;
             (at as usize, at.fract() as f32)
         })
@@ -247,13 +293,13 @@ fn refine(
         let of = |v: u8| strengths[layer][usize::from(v)];
         of(row[i]) * (1.0 - f) + of(row[i + 1]) * f
     };
-    let reach = REACH / hop;
+    let reach = (REACH as f64 / hop) as usize;
     let (mut top, mut mean, mut ahead) = (Vec::new(), Vec::new(), Vec::new());
     let (mut over, mut peaked) = (Vec::new(), Vec::new());
     let (mut order, mut sums) = (Vec::new(), Vec::new());
     let mut wide = vec![0u8; columns.near(columns.row(0, 0)).len()];
     let moving = moving::weights(&columns.data, columns.count);
-    for row in 0..SOURCE_LAYERS_ROWS {
+    for row in rows {
         let used: [bool; SOURCE_LAYERS_COUNT] = std::array::from_fn(|i| {
             shown[i] && columns.near(columns.row(i, row)).iter().any(|&v| v > 0)
         });
@@ -383,7 +429,7 @@ fn picture(
         .take_while(|&n| n <= key.tile && has(key.tile - n))
         .count();
     let after = (1..=beside).take_while(|&n| has(key.tile + n)).count();
-    let (from, count) = Columns::range(first, TILE_COLS * hop);
+    let (from, count) = Columns::range(first as i64, TILE_COLS * hop);
     let network = |column: i64| column.div_euclid(TILE_COLUMNS as i64);
     let own = (first / TILE_SAMPLES) as i64;
     let network_tiles = network(from)..=network(from + count as i64 - 1);
@@ -435,7 +481,15 @@ fn picture(
     columns.extend_from(have);
     let levels = levels(&key, before, after).ok_or(false)?;
     let width = levels.width;
-    let strengths = refine(&levels, &columns, first, hop, key.shown, key.row_pool);
+    let strengths = refine(
+        &levels,
+        &columns,
+        first as f64,
+        hop as f64,
+        key.shown,
+        key.row_pool,
+        0..SOURCE_LAYERS_ROWS,
+    );
     let rows = SOURCE_LAYERS_ROWS / key.row_pool;
     let rgba = compose(&strengths, key.shown, width * rows, |_, v| v);
     let canvas = rgba_canvas(&rgba, width as u32, rows as u32).ok_or(false)?;
@@ -679,7 +733,7 @@ mod tests {
     /// The network's columns: a bar over the rows the call passes in each
     /// column, echo from a column before it, and the tone.
     fn columns(first: u64, samples: usize) -> Columns {
-        let (from, count) = Columns::range(first, samples);
+        let (from, count) = Columns::range(first as i64, samples);
         let mut data = vec![0u8; SOURCE_LAYERS_COUNT * SOURCE_LAYERS_ROWS * count];
         for row in 0..SOURCE_LAYERS_ROWS {
             for j in 0..count {
@@ -712,10 +766,11 @@ mod tests {
         let out = refine(
             &levels(0, width, 0, width),
             &columns(0, width * HOP_FINE),
-            0,
-            HOP_FINE,
+            0.0,
+            HOP_FINE as f64,
             [true, false, true],
             1,
+            0..SOURCE_LAYERS_ROWS,
         );
         assert!(out[1].is_empty());
         for row in [300, 301, 333, 400, 700] {
@@ -770,7 +825,15 @@ mod tests {
             }
         }
         let columns = Columns { from, count, data };
-        let out = refine(&levels, &columns, 0, HOP_FINE, [true; 3], 1);
+        let out = refine(
+            &levels,
+            &columns,
+            0.0,
+            HOP_FINE as f64,
+            [true; 3],
+            1,
+            0..SOURCE_LAYERS_ROWS,
+        );
         for row in [100, 301, 450, 799] {
             let line = row_of(&out[1], width, row);
             for sample in [4100, 4150, 4220] {
@@ -790,10 +853,11 @@ mod tests {
         let whole = refine(
             &levels(0, width, 0, width),
             &columns(0, width * HOP_FINE),
-            0,
-            HOP_FINE,
+            0.0,
+            HOP_FINE as f64,
             shown,
             1,
+            0..SOURCE_LAYERS_ROWS,
         );
         let m = margin(HOP_FINE);
         for tile in 1..3 {
@@ -802,10 +866,11 @@ mod tests {
             let part = refine(
                 &levels(from - m, TILE_COLS + 2 * m, m, TILE_COLS),
                 &columns(first, TILE_COLS * HOP_FINE),
-                first,
-                HOP_FINE,
+                first as f64,
+                HOP_FINE as f64,
                 shown,
                 1,
+                0..SOURCE_LAYERS_ROWS,
             );
             for layer in [0, 2] {
                 for row in (0..SOURCE_LAYERS_ROWS).step_by(7) {
@@ -878,7 +943,15 @@ mod tests {
             };
             let start = std::time::Instant::now();
             for _ in 0..5 {
-                let out = refine(&levels, &columns, 8192, hop, [true; 3], 1);
+                let out = refine(
+                    &levels,
+                    &columns,
+                    8192.0,
+                    hop as f64,
+                    [true; 3],
+                    1,
+                    0..SOURCE_LAYERS_ROWS,
+                );
                 assert_eq!(out[0].len(), TILE_COLS * SOURCE_LAYERS_ROWS);
             }
             println!(

@@ -45,6 +45,7 @@
 pub mod cache;
 pub mod detail;
 pub mod export;
+pub mod inset;
 pub mod menu;
 mod moving;
 pub mod overlay;

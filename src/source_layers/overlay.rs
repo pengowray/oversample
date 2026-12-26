@@ -4,7 +4,9 @@
 //! that render Effect draws them ([`draw`]) on the canvas that is laid over
 //! the surface, with the same scroll and zoom as the surface.
 
-use super::{cache, detail, target, Layer, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS};
+use super::{
+    cache, detail, target, Layer, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS,
+};
 use super::{tiles_for, DetailFrom, Target, TILE_SAMPLES};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -313,6 +315,14 @@ pub(super) fn compose(
 pub fn on(state: AppState) -> bool {
     let sl = state.source_layers;
     sl.enabled().get() && sl.available().get() == Some(true)
+}
+
+/// A colour of a spectrogram that is drawn without a CSS filter, as [`on`]
+/// says: grey, and dimmed where it has layers over it.
+pub fn under_layers([r, g, b]: [u8; 3], dimmed: bool) -> [u8; 3] {
+    // The same as grayscale(1) brightness(0.55) in style.css.
+    let grey = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+    [(grey * if dimmed { 0.55 } else { 1.0 }) as u8; 3]
 }
 
 /// The layers to draw now.

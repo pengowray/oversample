@@ -148,6 +148,20 @@ pub fn stored<M: Measure>(
         .collect()
 }
 
+/// The pieces for samples `start..end` of `sound` that are in the store, in
+/// time order. Measures nothing.
+pub fn there<M: Measure>(
+    sound: &Sound,
+    settings: &M::Settings,
+    span: (u64, u64),
+) -> Vec<(Span, Arc<M::Piece>)> {
+    let id = sound.id();
+    plan::<M>(sound, settings, span)
+        .into_iter()
+        .filter_map(|(s, alone)| Some((s, store::get::<M>(&id, settings, s, alone)?)))
+        .collect()
+}
+
 fn join<M: Measure>(
     sound: &Sound,
     settings: &M::Settings,
@@ -191,6 +205,19 @@ pub async fn get_in_view<M: Measure>(
     wanted: &dyn Fn() -> bool,
 ) -> Option<M::Out> {
     let priority = Priority::InView;
+    joined::<M>(state, sound, settings, how, span, priority, wanted, &|_| ()).await
+}
+
+/// [`get`] for later: everything else goes first.
+pub async fn get_ahead<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    span: (u64, u64),
+    wanted: &dyn Fn() -> bool,
+) -> Option<M::Out> {
+    let priority = Priority::Ahead;
     joined::<M>(state, sound, settings, how, span, priority, wanted, &|_| ()).await
 }
 

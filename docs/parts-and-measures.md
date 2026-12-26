@@ -110,9 +110,11 @@ higher `Priority` go first:
 
 1. `Asked`: the user pressed something and waits for the answer
 2. `TabLast`: the only piece still missing in the part the open tab shows
-3. `InView`: the pitch strip, in view or about to be played
+3. `InView`: the pitch strip, in view or about to be played, and what an open
+   picture-in-picture box shows
 4. `Tab`: other pieces of the part the open tab shows
-5. `Ahead`: the pitch strip, later than the view
+5. `Ahead`: the pitch strip, later than the view, and what a
+   picture-in-picture box can show next
 
 A piece can become more urgent while it waits or is half done
 (`queue::Urgency`): when it comes into view, or when another panel needs the
@@ -138,6 +140,25 @@ has newer left and right channels. A panel that reads those tracks
 `region.live_tick` (`stereo_image_panel.rs`).
 
 `ahead` measures the pieces in view and then the ones after it.
+
+### Picture-in-picture boxes
+
+The Formants and Pulse close-up boxes use the kept pieces of a recording
+(`VoiceOfPart`, `Pulses`): those of the Voice tab, the pitch strip and the parts
+"This pulse" and "Pulses". `components/pip/near.rs` says which part `ahead`
+measures for a box: up to 10 s round the pointer and in view, or the next 10 s
+while the recording plays. While a piece is missing, the box measures the moment
+itself, and shows the kept result when it is there. In live sound, and in a
+recording that is not complete yet, a box always measures the moment itself.
+
+- `measure::stored` gives the pieces of a part when all are there, and measures
+  nothing. `measure::pieces` waits for the missing ones: an MP4 export uses it,
+  so that a video never has a first, rougher result.
+- The spectrogram of one pulse is a measure too (`PulsePictures`), with one piece
+  for each picture. The box first has it made for the next pulse of a playing
+  recording, or for the pulses in view while nothing plays (48 at most). It takes
+  10 to 40 ms, so a pulse whose picture is not there gets a quick one with one
+  FFT window first.
 
 `Sound::read` gives all the samples asked for, or `None`. A calculation never
 gets fewer samples than its piece has.
@@ -309,7 +330,7 @@ the region, and would take the part for a set of the whole recording.
 | Tab | With "Auto" | Notes |
 |---|---|---|
 | Power spectrum | Selection, else whole file | Looks for peaks in the part's frequency range when it has one |
-| Voice | Selection, else in view | The strip under the spectrogram uses the same pieces (`ahead`) |
+| Voice | Selection, else in view | The strip under the spectrogram and the Formants box use the same pieces (`ahead`) |
 | Stereo image | Play position while playing, else selection, else in view | |
 | Data analysis | Whole file | See below |
 | Call detection | Whole file | See below |
