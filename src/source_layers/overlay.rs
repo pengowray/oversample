@@ -487,23 +487,30 @@ fn note(state: AppState) -> Option<String> {
     }
 }
 
+/// See [`SourceLayersCanvas`].
+pub type DrawnView = (f64, f64, Option<f64>, Option<f64>);
+
 /// The overlay canvas. Goes inside `.chart-stage`, after the spectrogram
 /// canvas. `size_tick` goes up when the spectrogram canvas is resized.
 #[component]
-pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
+pub fn SourceLayersCanvas(
+    size_tick: RwSignal<u32>,
+    /// Scroll, zoom, and the lowest and highest frequency, as the spectrogram was last drawn.
+    /// It draws in the animation frame after a change, so with the app's own scroll the layers
+    /// were a frame of scrolling ahead of it while a recording played.
+    view: RwSignal<Option<DrawnView>>,
+) -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
 
     Effect::new(move || {
         let _ = size_tick.get();
-        let scroll = state.view.scroll_offset().get();
-        let zoom = state.view.zoom_level().get();
-        let min_display = state.view.min_display_freq().get();
-        let max_display = state.view.max_display_freq().get();
+        let view = view.get();
         let _ = state.viewmode.spectrogram_canvas_width().get();
         let note = note(state);
         // Zoomed in, the layers take their detail from the spectrogram's
         // tiles, so they are drawn again when more tiles are computed.
+        let zoom = view.map_or(1.0, |v| v.1);
         if on(state) && state.source_layers.detail_from().get().lod(zoom).is_some() {
             state.viewmode.tile_ready_signal().track();
         }
@@ -545,7 +552,7 @@ pub fn SourceLayersCanvas(size_tick: RwSignal<u32>) -> impl IntoView {
             ctx.set_fill_style_str("#fff");
             let _ = ctx.fill_text(&note, 14.0, 22.0);
         }
-        let Some(wanted) = wanted else {
+        let (Some(wanted), Some((scroll, zoom, min_display, max_display))) = (wanted, view) else {
             return;
         };
         let index = state.library.current_index().get_untracked();

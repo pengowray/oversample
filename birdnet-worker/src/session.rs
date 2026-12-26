@@ -8,7 +8,7 @@ use crate::engine::{sigmoid, top_scores, Backbone, Head, MergedHeads};
 use crate::perch;
 use crate::resample::StreamResampler;
 use crate::sound_models::SoundModels;
-use crate::source_layers::{FastLayers, WINDOWS};
+use crate::source_layers::FastLayers;
 use crate::v3;
 use crate::windows::{Window, Windower};
 use oversample_ipc::classifier::boxes::{CLIP_HOP_S, CLIP_S};
@@ -606,7 +606,7 @@ impl Session {
             }
             ToWorker::LoadLayers => {
                 let t = now_ms();
-                match FastLayers::load(att.bytes.as_deref().unwrap_or_default(), WINDOWS) {
+                match FastLayers::load(att.bytes.as_deref().unwrap_or_default()) {
                     Ok(layers) => {
                         self.layers = Some(layers);
                         let key = oversample_ipc::source_layers::FILE.into();

@@ -2,8 +2,8 @@
 //!
 //! It is made and tested in `batchi-extras/synth-scenes/fast`. `feats.py` there works out the
 //! same input from the sound, and `export.py` writes the model and the test's answers. The
-//! model's first layer reads 2 rows and 2 columns at once, and its last one gives all pixels of
-//! such a cell as channels, so nothing in it runs at the size of the picture.
+//! model's first layer joins 2 rows and 4 of the picture's columns, and its last one gives all
+//! pixels of such a cell as channels, so nothing in it runs at the size of the picture.
 
 use oversample_ipc::pack::pack_zeros;
 use oversample_ipc::source_layers::{COLUMNS, CONTEXT, HOP, PICTURES, ROWS, RUN_SAMPLES, TILES};
@@ -14,32 +14,25 @@ use std::sync::Arc;
 use tract_onnx::prelude::*;
 use tract_onnx::tract_hir::internal::*;
 
-/// Rows of the input: a 512-sample window's.
-const IN_ROWS: usize = 256;
-/// Columns that the network reads at once.
-const IN_COLUMNS: usize = TILES * COLUMNS + 2 * CONTEXT;
+/// Samples in the analysis window. One size is enough: networks with two to seven others did
+/// not draw better (`runs/f1.log` there).
+const WINDOW: usize = 512;
+/// The input has every second column of the picture, which halves the transforms and changed
+/// nothing in the pictures either.
+const STEP: usize = 2;
+/// Rows of the input.
+const IN_ROWS: usize = WINDOW / 2;
+/// Columns that the network reads at once: of the picture, and of the input.
+const RUN_COLUMNS: usize = TILES * COLUMNS + 2 * CONTEXT;
+const IN_COLUMNS: usize = RUN_COLUMNS / STEP;
 /// Rows and columns of the picture in one cell of the network's output.
-const CELL: (usize, usize) = (8, 2);
-/// Numbers for each cell of a window: level, and where in frequency and time the sound is.
+const CELL: (usize, usize) = (8, 4);
+/// Numbers for each cell of the input: level, and where in frequency and time the sound is.
 const VALUES: usize = 3;
-
-/// The analysis windows of the app's model, in samples.
-pub const WINDOWS: &[usize] = &[512, 256, 1024];
-
-/// One size of analysis window.
-struct Analysis {
-    fft: Arc<dyn Fft<f32>>,
-    /// Samples in the window, and in the transform.
-    window: usize,
-    size: usize,
-    /// Its first channel in the input.
-    channel: usize,
-}
 
 pub struct FastLayers {
     net: Arc<TypedRunnableModel>,
-    channels: usize,
-    analyses: Vec<Analysis>,
+    fft: Arc<dyn Fft<f32>>,
     /// The byte of a logit: [`byte`].
     bytes: Vec<u8>,
 }
@@ -49,38 +42,18 @@ const LOGITS: f32 = 8.0;
 const STEPS: f32 = 64.0;
 
 impl FastLayers {
-    /// `windows` are the analysis windows in the order of the model's channels.
-    pub fn load(bytes: &[u8], windows: &[usize]) -> TractResult<Self> {
-        let mut planner = FftPlanner::new();
-        let mut channels = 0;
-        let analyses = (windows.iter())
-            .map(|&window| {
-                let size = window.max(2 * IN_ROWS);
-                let channel = channels;
-                channels += VALUES * size / (2 * IN_ROWS);
-                Analysis {
-                    fft: planner.plan_fft_forward(size),
-                    window,
-                    size,
-                    channel,
-                }
-            })
-            .collect();
+    pub fn load(bytes: &[u8]) -> TractResult<Self> {
         let net = tract_onnx::onnx()
             .model_for_read(&mut std::io::Cursor::new(bytes))?
-            .with_input_fact(0, f32::fact([1, channels, IN_ROWS, IN_COLUMNS]).into())?
+            .with_input_fact(0, f32::fact([1, VALUES, IN_ROWS, IN_COLUMNS]).into())?
             .into_optimized()?
             .into_runnable()?;
         let bytes = (0..=(2.0 * LOGITS * STEPS) as usize)
             .map(|i| 255.0 / (1.0 + (LOGITS - i as f32 / STEPS).exp()) + 0.5)
             .map(|v| v as u8)
             .collect();
-        Ok(Self {
-            net,
-            channels,
-            analyses,
-            bytes,
-        })
+        let fft = FftPlanner::new().plan_fft_forward(WINDOW);
+        Ok(Self { net, fft, bytes })
     }
 
     /// The brightness, 0 to 255, of a logit.
@@ -89,62 +62,51 @@ impl FastLayers {
     }
 
     /// The network's input for `x`, which starts [`CONTEXT`] columns before the first tile.
-    /// Column c is the sound around sample c * [`HOP`]; there is silence outside `x`.
+    /// Column c is the sound around sample c * [`STEP`] * [`HOP`]; there is silence outside `x`.
     fn input(&self, x: &[f32]) -> Vec<f32> {
-        let mut out = vec![0.0f32; self.channels * IN_ROWS * IN_COLUMNS];
-        for a in &self.analyses {
-            let (n, size) = (a.window, a.size);
-            // One transform of x + i x t h gives both spectra, since both signals are real.
-            // The spectra with the Hann window h and with its slope come from the first.
-            let wave: Vec<f32> = (0..n)
-                .map(|i| {
-                    let h = 0.5 - 0.5 * (2.0 * PI * i as f32 / n as f32).cos();
-                    h * (2.0 * i as f32 / n as f32 - 1.0)
-                })
-                .collect();
-            let side = size / n;
-            let interleaved = size / (2 * IN_ROWS);
-            let unit = 1.0 / (n as f32 / 4.0).powi(2);
-            let mut z = vec![Complex::new(0.0f32, 0.0); size];
-            let mut scratch = vec![Complex::new(0.0, 0.0); a.fft.get_inplace_scratch_len()];
-            let mut plain = vec![Complex::new(0.0f32, 0.0); size / 2 + 2 * side];
-            for c in 0..IN_COLUMNS {
-                let from = (c * HOP) as isize - n as isize / 2;
-                z.fill(Complex::new(0.0, 0.0));
-                for (i, (z, w)) in z.iter_mut().zip(&wave).enumerate() {
-                    let v = (usize::try_from(from + i as isize).ok())
-                        .and_then(|i| x.get(i))
-                        .copied();
-                    let v = v.unwrap_or(0.0);
-                    *z = Complex::new(v, v * w);
-                }
-                a.fft.process_with_scratch(&mut z, &mut scratch);
-                // plain[k + side] is bin k without a window.
-                for (i, p) in plain.iter_mut().enumerate() {
-                    let k = (i + size - side) % size;
-                    *p = 0.5 * (z[k] + z[(size - k) % size].conj());
-                }
-                for k in 0..size / 2 {
-                    let (below, here, above) = (plain[k], plain[k + side], plain[k + 2 * side]);
-                    let h = here * 0.5 - (below + above) * 0.25;
-                    let power = h.norm_sqr();
-                    let level = ((level_db(power * unit + 1e-9) + 70.0) / 76.0).clamp(0.0, 1.2);
-                    let q = level / power.max(1e-12);
-                    // The slope's spectrum is -i d (below - above), and only the imaginary part
-                    // of its product with h's conjugate is used.
-                    let d = below - above;
-                    let slope = -(d.re * h.re + d.im * h.im);
-                    let df = -slope * q * (PI / n as f32) * 0.5 * (512.0 / (2.0 * PI)) * 0.5;
-                    let m = z[(size - k) % size].conj();
-                    let t = (z[k] - m) * Complex::new(0.0, -0.5);
-                    let dt = (t.re * h.re + t.im * h.im) * q;
-                    let channel = a.channel + VALUES * (k % interleaved);
-                    let row = k / interleaved;
-                    let at = |v: usize| ((channel + v) * IN_ROWS + row) * IN_COLUMNS + c;
-                    out[at(0)] = level;
-                    out[at(1)] = df.clamp(-level, level);
-                    out[at(2)] = dt.clamp(-level, level);
-                }
+        // One transform of x + i x t h gives both spectra, since both signals are real. The
+        // spectra with the Hann window h and with its slope come from the first.
+        let wave: Vec<f32> = (0..WINDOW)
+            .map(|i| {
+                let h = 0.5 - 0.5 * (2.0 * PI * i as f32 / WINDOW as f32).cos();
+                h * (2.0 * i as f32 / WINDOW as f32 - 1.0)
+            })
+            .collect();
+        let unit = 1.0 / (WINDOW as f32 / 4.0).powi(2);
+        let mut out = vec![0.0f32; VALUES * IN_ROWS * IN_COLUMNS];
+        let mut z = vec![Complex::new(0.0f32, 0.0); WINDOW];
+        let mut scratch = vec![Complex::new(0.0, 0.0); self.fft.get_inplace_scratch_len()];
+        let mut plain = vec![Complex::new(0.0f32, 0.0); IN_ROWS + 2];
+        for c in 0..IN_COLUMNS {
+            let from = (c * STEP * HOP) as isize - WINDOW as isize / 2;
+            for (i, (z, w)) in z.iter_mut().zip(&wave).enumerate() {
+                let v = (usize::try_from(from + i as isize).ok()).and_then(|i| x.get(i));
+                let v = v.copied().unwrap_or(0.0);
+                *z = Complex::new(v, v * w);
+            }
+            self.fft.process_with_scratch(&mut z, &mut scratch);
+            // plain[k + 1] is row k without a window.
+            for (i, p) in plain.iter_mut().enumerate() {
+                let k = (i + WINDOW - 1) % WINDOW;
+                *p = 0.5 * (z[k] + z[(WINDOW - k) % WINDOW].conj());
+            }
+            for k in 0..IN_ROWS {
+                let (below, here, above) = (plain[k], plain[k + 1], plain[k + 2]);
+                let h = here * 0.5 - (below + above) * 0.25;
+                let power = h.norm_sqr();
+                let level = ((level_db(power * unit + 1e-9) + 70.0) / 76.0).clamp(0.0, 1.2);
+                let q = level / power.max(1e-12);
+                // The slope's spectrum is -i d (below - above), and only the imaginary part of
+                // its product with h's conjugate is used. Two rows are 1.
+                let d = below - above;
+                let df = (d.re * h.re + d.im * h.im) * q * 0.125;
+                let m = z[(WINDOW - k) % WINDOW].conj();
+                let t = (z[k] - m) * Complex::new(0.0, -0.5);
+                let dt = (t.re * h.re + t.im * h.im) * q;
+                let mut set = |v: usize, to: f32| out[(v * IN_ROWS + k) * IN_COLUMNS + c] = to;
+                set(0, level);
+                set(1, df.clamp(-level, level));
+                set(2, dt.clamp(-level, level));
             }
         }
         out
@@ -159,12 +121,12 @@ impl FastLayers {
         if x.iter().all(|v| *v == 0.0) {
             return Ok(vec![pack_zeros(&[0; PICTURES * ROWS * COLUMNS]); TILES]);
         }
-        let input = Tensor::from_shape(&[1, self.channels, IN_ROWS, IN_COLUMNS], &self.input(x))?;
+        let input = Tensor::from_shape(&[1, VALUES, IN_ROWS, IN_COLUMNS], &self.input(x))?;
         let out = self.net.run(tvec!(input.into()))?;
         let out = out[0].to_plain_array_view::<f32>()?;
         let cells = out.as_slice().context("the pictures are not one block")?;
         let (rows, columns) = CELL;
-        let (high, wide) = (ROWS / rows, IN_COLUMNS / columns);
+        let (high, wide) = (ROWS / rows, RUN_COLUMNS / columns);
         if cells.len() != PICTURES * rows * columns * high * wide {
             bail!("{} numbers in the pictures", cells.len());
         }
@@ -214,7 +176,7 @@ mod tests {
     fn same_as_the_reference() {
         let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../research/source-layers/");
         let read = |file: &str| std::fs::read(format!("{folder}{file}")).unwrap();
-        let net = FastLayers::load(&read(oversample_ipc::source_layers::FILE), WINDOWS).unwrap();
+        let net = FastLayers::load(&read(oversample_ipc::source_layers::FILE)).unwrap();
         let test: Vec<f32> = (read("source-layers-fast.test").chunks_exact(4))
             .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
             .collect();
@@ -222,7 +184,7 @@ mod tests {
         let input = net.input(x);
         let (inputs, outputs) = answers.split_at(input.len().div_ceil(101));
         for (i, (got, want)) in input.iter().step_by(101).zip(inputs).enumerate() {
-            if (8..IN_COLUMNS - 8).contains(&(i * 101 % IN_COLUMNS)) {
+            if (4..IN_COLUMNS - 4).contains(&(i * 101 % IN_COLUMNS)) {
                 assert!(
                     (got - want).abs() < 0.01,
                     "input {}: {got}, not {want}",
@@ -233,7 +195,7 @@ mod tests {
         let tiles: Vec<Vec<u8>> = (net.run(x).unwrap().iter())
             .map(|t| oversample_ipc::pack::unpack_zeros(t, PICTURES * ROWS * COLUMNS))
             .collect();
-        let (high, wide) = (ROWS / CELL.0, IN_COLUMNS / CELL.1);
+        let (high, wide) = (ROWS / CELL.0, RUN_COLUMNS / CELL.1);
         let mut off = Vec::new();
         for (i, want) in outputs.iter().enumerate() {
             let (rest, column) = (i * 101 / wide, i * 101 % wide * CELL.1);

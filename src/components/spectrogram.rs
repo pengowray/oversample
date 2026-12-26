@@ -468,6 +468,8 @@ pub fn Spectrogram() -> impl IntoView {
     // The app's HET, for the labels while the pointer is on its carrier rows.
     let het_after =
         Memo::new(move |_| crate::heard_map::played_scale_after(state, PlaybackMode::Heterodyne));
+    // The view as it was last drawn here, for the source layers' canvas.
+    let layers_view = RwSignal::new(None);
     Effect::new({
         let disposed = disposed.clone();
         move || {
@@ -737,6 +739,10 @@ pub fn Spectrogram() -> impl IntoView {
                 (tr, mf)
             };
             let scroll = crate::viewport::whole_px_scroll(scroll, zoom / time_res);
+            let view = Some((scroll, zoom, min_display_freq, max_display_freq));
+            if layers_on && layers_view.get_untracked() != view {
+                layers_view.set(view);
+            }
             let scroll_col = scroll / time_res;
             let xform = PictureXform::of_view_now(state);
             let decim_effective = xform.resample;
@@ -2242,7 +2248,7 @@ pub fn Spectrogram() -> impl IntoView {
             {move || crate::view_3d::shown(state).then(|| view! {
                 <crate::view_3d::View3dCanvas redraw=canvas_size_tick/>
             })}
-            <crate::source_layers::overlay::SourceLayersCanvas size_tick=canvas_size_tick/>
+            <crate::source_layers::overlay::SourceLayersCanvas size_tick=canvas_size_tick view=layers_view/>
             <Show when=move || crate::source_layers::overlay::on(state) && !crate::view_3d::shown(state)>
                 <canvas class="formant-dots-canvas" node_ref=dots_canvas_ref/>
             </Show>
