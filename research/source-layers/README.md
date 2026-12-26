@@ -11,7 +11,7 @@ shape, the window or the columns needs the same change in the constants of
 
 ## How it was chosen
 
-Sixteen small networks were trained on the same scenes and compared by their scores, by their
+Nineteen small networks were trained on the same scenes and compared by their scores, by their
 pictures of real recordings, and by their speed on a phone. The one here:
 
 - reads one 512-sample FFT for every second column of the picture: 1,500 a second for a recording
