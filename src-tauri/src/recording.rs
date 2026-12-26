@@ -853,13 +853,18 @@ fn records_default_source(pcm_id: &str) -> bool {
     )
 }
 
-/// The frames that cpal reads at once from the sound server: 43 ms. cpal's ALSA
-/// buffer has room for two reads, and PipeWire drops the sound of a cycle that does
-/// not fit. A cycle is as long as the programs that use the device make it, up to
-/// 2048 frames at 48 kHz by default. cpal's own choice there is 512 frames, and a
-/// recording then lost half of its sound (2026-12-26). `None`: `supported` has no
-/// such size.
-fn server_period(sample_rate: u32, supported: cpal::SupportedBufferSize) -> Option<u32> {
+/// The frames that cpal reads at once from an ALSA device: 43 ms. cpal's buffer has
+/// room for two reads, and sound that does not fit is lost.
+///
+/// - PipeWire sends the sound of a whole cycle at once. A cycle is as long as the
+///   programs that use the device make it, up to 2048 frames at 48 kHz by default.
+///   With cpal's own choice of 512 frames, a recording lost half of its sound
+///   (2026-12-26).
+/// - For a USB interface that is opened directly, cpal's own choice was 241 frames: a
+///   busy computer that kept the app waiting for 10 ms lost sound.
+///
+/// `None`: `supported` has no such size.
+fn alsa_period(sample_rate: u32, supported: cpal::SupportedBufferSize) -> Option<u32> {
     let frames = (u64::from(sample_rate) * 2048).div_ceil(48_000) as u32;
     match supported {
         cpal::SupportedBufferSize::Range { min, max } if min <= max => Some(frames.clamp(min, max)),
@@ -1607,11 +1612,11 @@ pub fn open_mic(
 
     let format = detect_format(&config);
     let sample_rate = config.sample_rate();
-    let server_period = (alsa && records_default_source(&pcm_id))
-        .then(|| server_period(sample_rate, *config.buffer_size()))
+    let period = alsa
+        .then(|| alsa_period(sample_rate, *config.buffer_size()))
         .flatten();
     let mut stream_config: cpal::StreamConfig = config.into();
-    if let Some(frames) = server_period {
+    if let Some(frames) = period {
         stream_config.buffer_size = cpal::BufferSize::Fixed(frames);
     }
     let channels = stream_config.channels as usize;
@@ -2221,20 +2226,20 @@ mod tests {
     }
 
     #[test]
-    fn the_sound_server_buffer_holds_two_of_its_longest_cycles() {
+    fn the_alsa_buffer_holds_two_of_pipewires_longest_cycles() {
         use cpal::SupportedBufferSize::{Range, Unknown};
         let any = Range {
             min: 1,
             max: 1 << 20,
         };
-        assert_eq!(server_period(48_000, any), Some(2048));
-        assert_eq!(server_period(192_000, any), Some(8192));
-        assert_eq!(server_period(44_100, any), Some(1882));
+        assert_eq!(alsa_period(48_000, any), Some(2048));
+        assert_eq!(alsa_period(192_000, any), Some(8192));
+        assert_eq!(alsa_period(44_100, any), Some(1882));
         assert_eq!(
-            server_period(48_000, Range { min: 64, max: 1024 }),
+            alsa_period(48_000, Range { min: 64, max: 1024 }),
             Some(1024)
         );
-        assert_eq!(server_period(48_000, Unknown), None);
+        assert_eq!(alsa_period(48_000, Unknown), None);
     }
 
     /// Records from the real microphone until it is unplugged, for up to 20 s, and
