@@ -853,6 +853,22 @@ fn records_default_source(pcm_id: &str) -> bool {
     )
 }
 
+/// The frames that cpal reads at once from the sound server: 43 ms. cpal's ALSA
+/// buffer has room for two reads, and PipeWire drops the sound of a cycle that does
+/// not fit. A cycle is as long as the programs that use the device make it, up to
+/// 2048 frames at 48 kHz by default. cpal's own choice there is 512 frames, and a
+/// recording then lost half of its sound (2026-12-26). `None`: `supported` has no
+/// such size.
+fn server_period(sample_rate: u32, supported: cpal::SupportedBufferSize) -> Option<u32> {
+    let frames = (u64::from(sample_rate) * 2048).div_ceil(48_000) as u32;
+    match supported {
+        cpal::SupportedBufferSize::Range { min, max } if min <= max => {
+            Some(frames.clamp(min, max))
+        }
+        _ => None,
+    }
+}
+
 /// The `pipewire` and `pulse` rows keep the sound server's name ("PipeWire
 /// Sound Server"), so they are not marked as the USB device behind them;
 /// System default (`default`) is shown under that device's name.
@@ -1502,7 +1518,13 @@ pub fn open_mic(
 
     let format = detect_format(&config);
     let sample_rate = config.sample_rate();
-    let stream_config: cpal::StreamConfig = config.into();
+    let server_period = (alsa && records_default_source(&pcm_id))
+        .then(|| server_period(sample_rate, *config.buffer_size()))
+        .flatten();
+    let mut stream_config: cpal::StreamConfig = config.into();
+    if let Some(frames) = server_period {
+        stream_config.buffer_size = cpal::BufferSize::Fixed(frames);
+    }
     let channels = stream_config.channels as usize;
     let map = ChannelMap::new(
         channels,
@@ -2055,6 +2077,8 @@ mod tests {
     /// missing, by the length of the recording and by `LossMeter`. No sound is
     /// kept. It only runs when asked for:
     /// `cargo test -p oversample-desktop stalled_capture -- --ignored --nocapture`
+    /// `scripts/pipewire-block-test.sh` runs it without the stall, on a virtual mic,
+    /// for each length of PipeWire's cycle.
     #[test]
     #[ignore]
     fn stalled_capture_is_reported() {
@@ -2102,6 +2126,17 @@ mod tests {
             StreamError::Disconnected
         );
         assert_eq!(stream_error(Kind::Xrun), StreamError::Overrun);
+    }
+
+    #[test]
+    fn the_sound_server_buffer_holds_two_of_its_longest_cycles() {
+        use cpal::SupportedBufferSize::{Range, Unknown};
+        let any = Range { min: 1, max: 1 << 20 };
+        assert_eq!(server_period(48_000, any), Some(2048));
+        assert_eq!(server_period(192_000, any), Some(8192));
+        assert_eq!(server_period(44_100, any), Some(1882));
+        assert_eq!(server_period(48_000, Range { min: 64, max: 1024 }), Some(1024));
+        assert_eq!(server_period(48_000, Unknown), None);
     }
 
     /// Records from the real microphone until it is unplugged, for up to 20 s, and
