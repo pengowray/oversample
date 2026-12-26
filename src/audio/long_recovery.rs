@@ -29,7 +29,8 @@ pub(super) const END_SOUND: &str = "end.bin";
 /// nobody knows how much sound that was.
 pub(super) const NOT_STORED: &str = "not-stored";
 /// Said in a tab that had its recordings taken over (Safari, after Back).
-pub(crate) const TAKEN: &str = "This tab's unsaved recordings are now open in another tab. Save them there.";
+pub(crate) const TAKEN: &str =
+    "This tab's unsaved recordings are now open in another tab. Save them there.";
 /// The file with [`DriveNote`].
 const DRIVE: &str = "drive.json";
 
