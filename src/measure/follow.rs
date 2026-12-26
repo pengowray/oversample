@@ -491,10 +491,7 @@ async fn once<M: Measure>(r: &Runner<M>) -> u32 {
 /// All its pieces are in the store.
 fn is_stored<M: Measure>(w: &Wanted<M>) -> bool {
     let part = &w.part;
-    let id = part.sound.id();
-    plan::<M>(&part.sound, &w.settings, (part.start, part.end))
-        .into_iter()
-        .all(|(s, alone)| store::get::<M>(&id, &w.settings, s, alone).is_some())
+    super::stored::<M>(&part.sound, &w.settings, (part.start, part.end)).is_some()
 }
 
 /// Samples of `part` that `pieces` have, from its start.

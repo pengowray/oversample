@@ -3,15 +3,22 @@
 //! vowels: F1 downwards and F2 to the left. A line shows the half second
 //! before. Measured with the Voice tab's settings (`voice.settings`).
 //!
+//! A recording's formants are those of the Voice tab and the pitch strip, from
+//! the same kept pieces (`VoiceOfPart`). While the piece at the moment shown is
+//! not measured yet, and in live sound, the box measures the second around the
+//! moment itself.
+//!
 //! Where there is speech, a second line is the last second's path through the
 //! vowels as a small network hears them (`sound_models::Spoken`), with the names
 //! of five vowels where they usually are. It goes on where noise hides the
 //! formants. In live sound its end is up to half a second behind.
 
+use super::near::Near;
 use super::{Frame, PipFrame};
 use crate::dsp::speech_sounds::{SoundKind, Timed};
-use crate::dsp::voice::{analyze_voice, VoiceFrame};
+use crate::dsp::voice::{analyze_voice, VoiceFrame, VoiceOfPart, VoicePiece};
 use crate::format_time::format_time_display;
+use crate::measure::{ahead, now_ms};
 use crate::pip::focus::{visible_range, Focus, SoundId, SoundKey, Why};
 use crate::sound_models::{SpeechHeard, Spoken};
 use crate::state::store_fields::*;
@@ -21,10 +28,15 @@ use crate::web_util::every;
 use leptos::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use wasm_bindgen::JsValue;
 
-/// Ten times a second.
-const TICK_MS: i32 = 100;
+/// The chart follows the moment 20 times a second where the pieces are measured.
+const TICK_MS: i32 = 50;
+/// How often the box measures by itself.
+const MEASURE_MS: f64 = 100.0;
+/// How often the speech sounds are looked for.
+const SPOKEN_MS: i32 = 100;
 /// Length of the line behind the present vowel.
 const TRAIL_S: f64 = 0.5;
 /// Read before the line's start: the loudest frame there sets what counts as
@@ -113,9 +125,9 @@ fn middle(mut v: Vec<f32>) -> Option<f32> {
 }
 
 /// The voice at `at_s` in `frames`.
-fn vowel_at(frames: &[VoiceFrame], at_s: f64) -> Vowel {
+fn vowel_at<'a>(frames: impl Iterator<Item = &'a VoiceFrame> + Clone, at_s: f64) -> Vowel {
     let near: Vec<_> = frames
-        .iter()
+        .clone()
         .filter(|f| (f.time_s - at_s).abs() <= NEAR_S)
         .collect();
     let formants = (0..4)
@@ -136,7 +148,6 @@ fn vowel_at(frames: &[VoiceFrame], at_s: f64) -> Vowel {
         f0: middle(near.iter().filter_map(|f| f.f0_hz).collect()),
         formants,
         trail: frames
-            .iter()
             .filter(|f| (at_s - TRAIL_S..=at_s).contains(&f.time_s))
             .filter_map(|f| Some((f.formants.first()?.freq_hz, f.formants.get(1)?.freq_hz)))
             .collect(),
@@ -156,6 +167,20 @@ const NOTHING_NOW: &str = "\u{a0}";
 pub(super) const NO_FORMANTS: &str = "Formants are off in the Voice tab";
 
 impl Vowel {
+    /// Adds the path through the vowels up to `moment`, where there is speech.
+    fn with_path(
+        mut self,
+        focus: &Focus,
+        moment: f64,
+        settings: VoiceSettings,
+        spoken: Option<&Spoken>,
+    ) -> Self {
+        self.path = spoken
+            .filter(|s| s.has_speech(focus, moment - PATH_S))
+            .map(|s| path_to(&s.sounds, moment, settings.formant_scale()));
+        self
+    }
+
     /// What to say with no [`Self::facts`].
     pub(super) fn why_none(&self) -> &'static str {
         match &self.path {
@@ -202,18 +227,88 @@ impl Vowel {
     }
 }
 
-/// What has been measured of the sound, up to the moment last shown.
+/// The samples whose frames the chart shows for `focus`.
+fn shown_span(focus: &Focus) -> (u64, u64) {
+    (
+        focus.sample(focus.at_s - TRAIL_S),
+        focus.sample(focus.at_s + NEAR_S) + 1,
+    )
+}
+
+/// The voice at `at_s` in kept pieces.
+fn in_pieces(pieces: &[(oversample_core::measure::Span, Arc<VoicePiece>)], at_s: f64) -> Vowel {
+    vowel_at(pieces.iter().flat_map(|(_, p)| p.frames()), at_s)
+}
+
+/// The voice at the moment of a recording, for a video: the pieces that are
+/// missing are measured first. `None` without a recording, or when `wanted`
+/// turns false.
+pub(super) async fn measured_at(
+    state: AppState,
+    focus: &Focus,
+    settings: VoiceSettings,
+    spoken: Option<&Spoken>,
+    wanted: &dyn Fn() -> bool,
+) -> Option<(Vowel, f64)> {
+    let sound = focus.recording()?;
+    let pieces = &settings.of_pieces();
+    let pieces = crate::measure::pieces::<VoiceOfPart>(
+        state,
+        &sound,
+        pieces,
+        shown_span(focus),
+        wanted,
+        &|_| (),
+    )
+    .await?;
+    let vowel = in_pieces(&pieces, focus.at_s);
+    Some((
+        vowel.with_path(focus, focus.at_s, settings, spoken),
+        focus.at_s,
+    ))
+}
+
+/// What the chart shows, and what the box measured itself for it.
 #[derive(Default)]
-pub(super) struct Measured {
+struct Measured {
     last: Option<(SoundId, f64, VoiceSettings)>,
+    /// `last` is from the kept pieces.
+    from_pieces: bool,
+    /// When the box measured last, in ms.
+    at_ms: f64,
     moment_s: f64,
     /// Times are the sound's own.
     frames: Vec<VoiceFrame>,
 }
 
 impl Measured {
-    /// The voice at the focus and its time, or `None` when the picture stays.
-    pub(super) async fn step(
+    /// The voice at the focus and its time from the kept pieces, or `None`
+    /// while one of them is missing.
+    fn kept(
+        &mut self,
+        focus: &Focus,
+        settings: VoiceSettings,
+        spoken: Option<&Spoken>,
+    ) -> Option<(Vowel, f64)> {
+        let sound = focus.recording()?;
+        let pieces = crate::measure::stored::<VoiceOfPart>(
+            &sound,
+            &settings.of_pieces(),
+            shown_span(focus),
+        )?;
+        self.last = Some((focus.sound(), focus.at_s, settings));
+        self.from_pieces = true;
+        self.frames.clear();
+        self.moment_s = f64::MIN;
+        let vowel = in_pieces(&pieces, focus.at_s);
+        Some((
+            vowel.with_path(focus, focus.at_s, settings, spoken),
+            focus.at_s,
+        ))
+    }
+
+    /// The same measured here, or `None` when the picture stays.
+    async fn step(
         &mut self,
         state: AppState,
         focus: &Focus,
@@ -261,12 +356,10 @@ impl Measured {
                 .filter(|f| f.time_s >= keep_to),
         );
         self.last = Some((sound, focus.at_s, settings));
+        self.from_pieces = false;
         self.moment_s = moment;
-        let mut vowel = vowel_at(&self.frames, moment);
-        vowel.path = spoken
-            .filter(|s| s.has_speech(focus, moment - PATH_S))
-            .map(|s| path_to(&s.sounds, moment, settings.formant_scale()));
-        Some((vowel, moment))
+        let vowel = vowel_at(self.frames.iter(), moment);
+        Some((vowel.with_path(focus, moment, settings, spoken), moment))
     }
 }
 
@@ -288,7 +381,13 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
     let again = Rc::new(Cell::new(false));
     let gone = Rc::new(Cell::new(false));
     let flag = StoredValue::new_local(gone.clone());
-    every(TICK_MS, {
+    // The pieces near the moment, which the loop below reads from the store.
+    let near = RwSignal::new(None::<(Near, VoiceSettings)>);
+    ahead::<VoiceOfPart>(state, move || {
+        let (near, settings) = near.get()?;
+        Some(near.wanted(settings.of_pieces()))
+    });
+    every(SPOKEN_MS, {
         let (shown, again, spoken) = (shown.clone(), again.clone(), spoken.clone());
         move || {
             let (shown, again, spoken) = (shown.clone(), again.clone(), spoken.clone());
@@ -314,8 +413,8 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                 if focus.key.file.is_some() && untrack(|| crate::off::sound_is_partial(state)) {
                     return;
                 }
-                let near = |f: &Focus| f.key == focus.key && (f.at_s - focus.at_s).abs() < 3.0;
-                let wanted = || !gone.get() && shown.borrow().as_ref().is_some_and(near);
+                let close = |f: &Focus| f.key == focus.key && (f.at_s - focus.at_s).abs() < 3.0;
+                let wanted = || !gone.get() && shown.borrow().as_ref().is_some_and(close);
                 if let Some(new) = Spoken::around(state, &focus, false, &wanted).await {
                     spoken.replace(Some(Rc::new(new)));
                     again.set(true);
@@ -329,13 +428,22 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
         let spoken = spoken.borrow().clone();
         let (shown, again) = (shown.clone(), again.clone());
         async move {
+            let ask = |new: Option<(Near, VoiceSettings)>| {
+                if near.try_with_untracked(|now| *now != new) == Some(true) {
+                    near.set(new);
+                }
+            };
             let Some(mut focus) = Focus::now(state) else {
                 shown.replace(None);
+                ask(None);
                 return;
             };
             let settings = state.voice.settings().get_untracked();
             let sound = focus.sound();
-            let last = measured.borrow().last.clone();
+            let (last, from_pieces, at_ms) = {
+                let m = measured.borrow();
+                (m.last.clone(), m.from_pieces, m.at_ms)
+            };
             // With no pointer the moment last shown stays while it is in view.
             let kept = focus.why == Why::Rest
                 && (last.as_ref()).is_some_and(|(s, _, c)| *s == sound && *c == settings)
@@ -348,15 +456,27 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
                 focus.at_s = *at_s;
             }
             shown.replace(Some(focus.clone()));
-            let again = again.take();
-            if !again && last == Some((sound, focus.at_s, settings)) {
+            ask(settings.formants_up_to_hz.and_then(|_| {
+                let near = Near::of(state, &focus, (TRAIL_S, NEAR_S))?;
+                Some((near, settings))
+            }));
+            let redraw = again.take();
+            let same = !redraw && last == Some((sound, focus.at_s, settings));
+            if same && from_pieces {
                 return;
             }
             // Out of the cell while awaiting: a step never runs beside
             // another, so nothing else looks for it.
             let mut m = measured.take();
-            let new = m.step(state, &focus, settings, spoken.as_deref()).await;
+            let mut new = m.kept(&focus, settings, spoken.as_deref());
+            if new.is_none() && !same && now_ms() - at_ms >= MEASURE_MS {
+                m.at_ms = now_ms();
+                new = m.step(state, &focus, settings, spoken.as_deref()).await;
+            }
             measured.replace(m);
+            if new.is_none() && redraw {
+                again.set(true);
+            }
             let Some((now, moment)) = new else {
                 return;
             };
@@ -444,12 +564,13 @@ mod tests {
     #[test]
     fn a_vowel_is_the_middle_of_the_frames_near_the_moment() {
         let v = vowel_at(
-            &[
+            [
                 frame(0.2, &[300.0, 2200.0]),
                 frame(0.48, &[500.0, 1500.0, 2500.0]),
                 frame(0.5, &[510.0, 1510.0]),
                 frame(0.52, &[900.0, 1900.0]),
-            ],
+            ]
+            .iter(),
             0.5,
         );
         // F3 is in one frame of three.
@@ -492,11 +613,12 @@ mod tests {
     #[test]
     fn no_voice_gives_no_formants() {
         let v = vowel_at(
-            &[
+            [
                 frame(0.2, &[300.0, 2200.0]),
                 frame(0.49, &[]),
                 frame(0.5, &[]),
-            ],
+            ]
+            .iter(),
             0.5,
         );
         assert!(v.formants.is_empty() && v.trail.is_empty());

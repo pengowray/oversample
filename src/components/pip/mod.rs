@@ -8,6 +8,7 @@ mod drawing_music;
 pub(crate) mod drawing_parts;
 mod formants;
 mod map;
+mod near;
 mod pulse;
 mod sound_icons;
 mod spectrum;

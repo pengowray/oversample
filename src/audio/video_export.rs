@@ -775,6 +775,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             (min_freq, max_freq),
             (start_time, end_time),
             playback_speed,
+            render.layers.as_ref().map(|l| l.inset()),
         )
         .await;
         let Some((boxes, left_out)) = made else {

@@ -304,6 +304,56 @@ test("the wheel over the pulse box sets its time scale until another file is ope
   expect(errors).toEqual([]);
 });
 
+test("the pulse box has the pulses' detailed pictures before it shows them", async ({ page }) => {
+  const errors = await open(page, "sweeps.wav", sweeps(10));
+  await toggle(page, "pulse");
+  const pulse = box(page, "pulse");
+  const picture = pulse.locator("canvas");
+  await page.mouse.move(2, 2);
+  await expect(picture).toHaveAttribute("data-detail", "full", { timeout: 20_000 });
+
+  // For each pulse: how detailed its first picture is, and how long after the
+  // pulse's start it comes.
+  await page.evaluate(() => {
+    const seen: { time: string; detail: string | null; late: number }[] = [];
+    (window as any).firstPictures = seen;
+    const box = document.querySelector('.pip-box[data-pip="pulse"]')!;
+    let last = box.querySelector(".pip-detail")!.textContent;
+    const look = () => {
+      const time = box.querySelector(".pip-detail")!.textContent!;
+      if (time !== last && /^[\d.]+s$/.test(time)) {
+        const at = (window as any).__oversample_test().playheadTime;
+        seen.push({ time, detail: box.querySelector("canvas")!.getAttribute("data-detail"), late: at - parseFloat(time) });
+      }
+      last = time;
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  type First = { time: string; detail: string; late: number };
+  const first = (): Promise<First[]> => page.evaluate(() => (window as any).firstPictures);
+
+  // Paused: those of the pulses in view, made while nothing else is done.
+  await page.waitForTimeout(3000);
+  const now = parseFloat(await pulse.locator(".pip-detail").innerText());
+  const other = now > 1.5 ? now - 0.8 : now + 0.8;
+  await pointAt(page, other, 10);
+  await expect.poll(async () => (await first()).length).toBe(1);
+  expect((await first())[0]).toMatchObject({ time: `${other.toFixed(2)}s`, detail: "full" });
+  await page.mouse.move(2, 2);
+
+  // Playing: that of the next pulse is made while the one before is shown.
+  await page.keyboard.press("Space");
+  await expect.poll(async () => (await first()).length, { timeout: 20_000 }).toBeGreaterThanOrEqual(11);
+  const played = (await first()).slice(1);
+  const detailed = played.filter((p) => p.detail === "full");
+  expect(detailed.length, JSON.stringify(played)).toBeGreaterThanOrEqual(played.length * 0.7);
+  const late = played.map((p) => p.late).sort((a, b) => a - b);
+  expect(late[0], "not before the pulse is played").toBeGreaterThan(-0.05);
+  expect(late[late.length >> 1], "s after it is played").toBeLessThan(0.15);
+  expect(errors).toEqual([]);
+});
+
 test("the pulse box follows playback, and Lock keeps one pulse", async ({ page }) => {
   await open(page);
   await toggle(page, "pulse");
