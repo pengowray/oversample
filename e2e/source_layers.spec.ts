@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import fs from "node:fs";
 
 /**
  * Where Source layers (src/source_layers/) are drawn, in the flat view and on
@@ -341,5 +342,67 @@ test("zoomed in, a sweep has the spectrogram's detail, or the model's columns wi
   expect(await page.evaluate(() => localStorage.getItem("oversample_source_layers_detail"))).toBe("model");
   await choose("Spectrogram");
   await expect.poll(detailed).toBe(true);
+  expect(errors).toEqual([]);
+});
+
+// Lines over the whole picture.
+const FULL_WORKER = `
+self.onmessage = (ev) => {
+  if (ev.data.type === "load") return self.postMessage({ type: "loaded", ms: 1 });
+  const layers = new Uint8Array(3 * 1024 * 384).fill(255, 0, 1024 * 384);
+  self.postMessage({ type: "done", req: ev.data.req, ms: 1, layers }, [layers.buffer]);
+};`;
+
+test("the formant dots are drawn over Source layers in their own colours", async ({ page }) => {
+  // 2 s of a piano, then 2 s of speech.
+  const wav = { name: "speech.wav", mimeType: "audio/wav", buffer: fs.readFileSync("research/small-models/app/test.wav") };
+  const { errors, colours } = await open(page, wav, FULL_WORKER);
+  await page.locator('button[title="Show info panel"]').first().click();
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Voice \(beta\)$/ }).click();
+  await expect(page.locator(".pitch-strip-row")).toBeVisible({ timeout: 30_000 });
+  await page.mouse.move(5, 5);
+  // How many of the stage's pixels have this colour.
+  const pixels = async (rgb: number[]) => {
+    const png = await page.locator(".main-view .chart-stage").screenshot();
+    return page.evaluate(
+      async ({ b64, rgb }) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement("canvas");
+        [c.width, c.height] = [img.width, img.height];
+        const ctx = c.getContext("2d")!;
+        ctx.drawImage(img, 0, 0);
+        const { data } = ctx.getImageData(0, 0, c.width, c.height);
+        let n = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (rgb.every((v, k) => Math.abs(data[i + k] - v) < 6)) n++;
+        }
+        return n;
+      },
+      { b64: png.toString("base64"), rgb },
+    );
+  };
+  const F2 = [0xff, 0x5c, 0xe1];
+  await expect.poll(() => pixels(colours.lines), { timeout: 30_000 }).toBeGreaterThan(100_000);
+  await expect.poll(() => pixels(F2), { timeout: 30_000 }).toBeGreaterThan(50);
+  const over = await pixels(F2);
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/over.png` });
+
+  // The same dots when the layers are turned off.
+  await specButton(page).click();
+  await page.locator(".source-layers-switch [role=switch]").uncheck();
+  await closeMenu(page);
+  await page.mouse.move(5, 5);
+  await expect(page.locator("canvas.formant-dots-canvas")).toHaveCount(0);
+  await expect.poll(async () => Math.abs((await pixels(F2)) - over) / over).toBeLessThan(0.1);
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/off.png` });
+  // And back on, with a canvas that is new.
+  await specButton(page).click();
+  await page.locator(".source-layers-switch [role=switch]").check();
+  await closeMenu(page);
+  await page.mouse.move(5, 5);
+  await expect.poll(async () => Math.abs((await pixels(F2)) - over) / over).toBeLessThan(0.1);
   expect(errors).toEqual([]);
 });

@@ -263,6 +263,7 @@ pub fn Spectrogram() -> impl IntoView {
     let state = expect_context::<AppState>();
     let voice_strip = expect_context::<crate::voice::VoiceStrip>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+    let dots_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
 
     // Bumped by a ResizeObserver whenever the canvas' CSS box changes size.
     // The main render Effect subscribes to this so initial layout races and
@@ -609,7 +610,13 @@ pub fn Spectrogram() -> impl IntoView {
             let layers_3d = shown_3d
                 .then(|| crate::source_layers::overlay::wanted(state))
                 .flatten();
-            let dimmed_3d = shown_3d && crate::source_layers::overlay::on(state);
+            let layers_on = crate::source_layers::overlay::on(state);
+            let dimmed_3d = shown_3d && layers_on;
+            // In the flat view the layers cover this canvas, so the formant
+            // dots go on a canvas above them.
+            let dots_canvas = (layers_on && !shown_3d)
+                .then(|| dots_canvas_ref.get())
+                .flatten();
             let _tilt_3d = state.spect.tilt_3d().get();
             let _height_3d = state.spect.height_3d().get();
 
@@ -675,6 +682,8 @@ pub fn Spectrogram() -> impl IntoView {
                 .unwrap()
                 .dyn_into::<CanvasRenderingContext2d>()
                 .unwrap();
+
+            let dots_ctx = dots_canvas.and_then(|c| cleared_context(&c, display_w, display_h));
 
             // In 3D the spectrogram goes to a canvas of its own, in grey, and
             // this canvas has only what is drawn over it: see `view_3d`.
@@ -1555,7 +1564,7 @@ pub fn Spectrogram() -> impl IntoView {
                     // sound (`voice::StripShows`).
                     if let Some((pieces, counted)) = voice_marks.as_ref() {
                         crate::canvas::voice_marks::draw_voice_marks(
-                            &ctx,
+                            dots_ctx.as_ref().unwrap_or(&ctx),
                             pieces,
                             voice_hop_s,
                             counted.as_deref(),
@@ -2231,6 +2240,9 @@ pub fn Spectrogram() -> impl IntoView {
                 <crate::view_3d::View3dCanvas redraw=canvas_size_tick/>
             })}
             <crate::source_layers::overlay::SourceLayersCanvas size_tick=canvas_size_tick/>
+            <Show when=move || crate::source_layers::overlay::on(state) && !crate::view_3d::shown(state)>
+                <canvas class="formant-dots-canvas" node_ref=dots_canvas_ref/>
+            </Show>
             {move || (state.viewmode.main_view().get() == MainView::Abstract).then(|| view! {
                 <crate::components::abstract_view::AbstractStage/>
             })}
@@ -2253,6 +2265,25 @@ pub fn Spectrogram() -> impl IntoView {
             </div>
         </div>
     }
+}
+
+/// The 2D context of `canvas`, made `width` by `height` px and cleared.
+fn cleared_context(
+    canvas: &HtmlCanvasElement,
+    width: u32,
+    height: u32,
+) -> Option<CanvasRenderingContext2d> {
+    if canvas.width() != width || canvas.height() != height {
+        canvas.set_width(width);
+        canvas.set_height(height);
+    }
+    let ctx = canvas
+        .get_context("2d")
+        .ok()??
+        .dyn_into::<CanvasRenderingContext2d>()
+        .ok()?;
+    ctx.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
+    Some(ctx)
 }
 
 /// The spectrogram container's cursor and touch-action, from the drag or
