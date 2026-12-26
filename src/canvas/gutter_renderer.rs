@@ -217,9 +217,9 @@ pub fn draw_band_gutter(
 
     // The flags are a slim strip beside the view, the same width as the
     // spectrogram's own colour bar. Full-width flags (40 px of saturated
-    // colour) drew the eye more than the recording did. The rest of the
-    // selected range is cleared of fog, so the range still reads across the
-    // whole drag surface.
+    // colour) drew the eye more than the recording did. The fog is cleared
+    // over the selected range, so the range still reads across the whole drag
+    // surface, and the fog's checks don't show through the flags.
     // With "Freq flags" Off there is no strip, and the cleared area (plus
     // the dashed outline while HFR is off) is what shows the selected band.
     let flag_x = if matches!(shield_style, ShieldStyle::Off) {
@@ -235,7 +235,7 @@ pub fn draw_band_gutter(
     ctx.fill_rect(
         shield_x,
         freq_y(hi_clamped),
-        flag_x - shield_x,
+        w - shield_x,
         freq_y(lo_clamped) - freq_y(hi_clamped),
     );
 
