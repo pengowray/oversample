@@ -21,8 +21,8 @@ use super::drive::{self, DriveError, DriveFile};
 use super::http::{Body, NoResponse};
 use super::rules::upload::{self as rules, Entry, PartReply, Session, Source, Stopped};
 use super::{drive_library, google_auth, native_uploads, sync};
-use crate::audio::streaming_source::FileHandle;
 use crate::audio::long_recovery;
+use crate::audio::streaming_source::FileHandle;
 use crate::file_status::FileStatus;
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
@@ -250,12 +250,23 @@ impl ForDrive {
         }
     }
 
-    pub(crate) fn is_on(&self) -> bool {
-        self.account.is_some()
+    /// Whether the upload can go on without the user, as far as is known.
+    pub(crate) fn can_start(&self) -> bool {
+        let Some(to) = &self.account else {
+            return false;
+        };
+        with(|q| match (&q.account, &q.choice) {
+            _ if to.is_empty() => true,
+            (Some(account), _) => account == to,
+            (None, Some(choice)) => {
+                !choice.signed_out && (choice.account.is_empty() || choice.account == *to)
+            }
+            (None, None) => true,
+        })
     }
 
     /// The account the recording goes to; `None` when it is not uploaded.
-    fn account(&self) -> Option<String> {
+    pub(crate) fn account(&self) -> Option<String> {
         let chosen = self.account.clone()?;
         if !chosen.is_empty() {
             return Some(chosen);
@@ -855,14 +866,17 @@ pub(super) fn signed_in(account: &str) {
     let native_filled = native_uploads::signed_in(account);
     let (turn_on, filled) = with(|q| {
         q.account = Some(account.to_string());
-        let mut filled = false;
+        let mut filled = Vec::new();
         for e in q.entries.iter_mut().filter(|e| e.account.is_empty()) {
             e.account = account.to_string();
-            filled = true;
+            filled.push(q.files.get(&e.id).copied());
         }
         (std::mem::take(&mut q.turn_on_at_sign_in), filled)
     });
-    if filled || native_filled {
+    for file_id in filled.iter().flatten() {
+        long_recovery::note_drive(*file_id, Some(account.to_string()));
+    }
+    if !filled.is_empty() || native_filled {
         store();
     }
     let same = with(|q| {

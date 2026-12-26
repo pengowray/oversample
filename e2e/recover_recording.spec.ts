@@ -405,32 +405,118 @@ test("a page leaves files alone that another tab has taken over", async ({ page,
   expect((await allFiles(page)).filter((name) => name === "recording.json").length).toBe(2);
 });
 
-test("a page takes its lock again when no other tab has it", async ({ page, context }) => {
-  // As in Safari, which releases the locks and rejects their promises.
+/** The page acts as in Safari: when the user leaves it, its locks are released and
+ * their promises rejected, and it goes on when they come back. */
+async function canBeLeft(page: Page) {
   await page.addInitScript(() => {
     const request = LockManager.prototype.request as any;
     const w = window as any;
-    w.__release_locks = [];
-    LockManager.prototype.request = function (this: LockManager, name: string, how: any, does: any) {
-      const released = new Promise((_, reject) =>
-        w.__release_locks.push(() => reject(new DOMException("page left", "AbortError"))),
-      );
-      released.catch(() => {});
-      return request.call(this, name, how, (lock: Lock | null) => Promise.race([does(lock), released]));
+    let releases: (() => void)[] = [];
+    let away: Promise<void> | null = null;
+    let back = () => {};
+    w.__leave = () => {
+      away = new Promise((is) => (back = is));
+      releases.splice(0).forEach((release) => release());
+    };
+    w.__come_back = () => {
+      away = null;
+      back();
+    };
+    LockManager.prototype.request = async function (this: LockManager, name: string, how: any, does?: any) {
+      if (typeof how === "function") [how, does] = [{}, how];
+      while (away) await away;
+      return request.call(this, name, how, (lock: Lock | null) => {
+        const released = new Promise((_, reject) =>
+          releases.push(() => reject(new DOMException("page left", "AbortError"))),
+        );
+        released.catch(() => {});
+        return Promise.race([does(lock), released]);
+      });
     } as any;
   });
+}
+const leaves = (page: Page) => page.evaluate(() => (window as any).__leave());
+const comesBack = (page: Page) => page.evaluate(() => (window as any).__come_back());
+const heldLocks = (page: Page) =>
+  page.evaluate(async () =>
+    (await navigator.locks.query()).held!.map((lock) => lock.name!).filter((name) => name.startsWith("oversample-audio-")),
+  );
+const closesEntry = async (page: Page) => {
+  await page.bringToFront();
+  await entries(page).first().hover();
+  await page.locator(".file-item .file-item-close").first().click();
+  await expect(entries(page)).toHaveCount(0);
+};
+const TAKEN = "This tab's long recordings are now open in another tab. Save them there.";
+
+test("a page takes its lock again when no other tab has it", async ({ page, context }) => {
+  await canBeLeft(page);
   await openApp(page);
   await starts(page);
   await page.waitForTimeout(2_500);
   await stops(page);
   await endIsStored(page);
-  await page.evaluate(() => (window as any).__release_locks.splice(0).forEach((release: () => void) => release()));
-  await page.waitForTimeout(500);
-  const held = await page.evaluate(async () => (await navigator.locks.query()).held!.map((lock) => lock.name));
-  expect(held.filter((name) => name!.startsWith("oversample-audio-"))).toHaveLength(1);
-  await emptyPage(context);
-  await page.bringToFront();
-  await entries(page).first().hover();
-  await page.locator(".file-item .file-item-close").first().click();
+  const held = await heldLocks(page);
+  expect(held).toHaveLength(1);
+  await leaves(page);
+  await expect.poll(() => heldLocks(page)).toEqual([]);
+  await comesBack(page);
+  await expect.poll(() => heldLocks(page)).toEqual(held);
+  await expect(page.getByText(TAKEN)).toHaveCount(0);
+  const other = await emptyPage(context);
+  await other.close();
+  await closesEntry(page);
   await expect.poll(() => allFiles(page)).toEqual([]);
+});
+
+test("the page before Back can read its recording after another tab has closed it", async ({ page, context }) => {
+  await canBeLeft(page);
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  await stops(page);
+  await endIsStored(page);
+  const pieces = (await storedFiles(page)).length;
+  await leaves(page);
+  const other = await nextPage(context, WHOLE);
+  await comesBack(page);
+  await expect(page.getByText(TAKEN)).toBeVisible();
+  await page.waitForTimeout(300);
+
+  await closesEntry(other);
+  await expect.poll(() => allFiles(other)).not.toContain("recording.json");
+  await other.waitForTimeout(700);
+  expect((await storedFiles(other)).length).toBe(pieces);
+  await page.bringToFront();
+  expectWholeWav(await downloads(page, ".unsaved-banner"), 2.5);
+
+  // The files go once the other tab has closed, and no tab brings the recording back.
+  await other.close();
+  await expect.poll(async () => (await heldLocks(page)).filter((name) => name.endsWith("-read"))).toEqual([]);
+  await page.close();
+  await emptyPage(context);
+});
+
+test("a recording saved after Back does not come back when the other tab has closed", async ({ page, context }) => {
+  await canBeLeft(page);
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(2_500);
+  await stops(page);
+  await endIsStored(page);
+  await leaves(page);
+  const other = await nextPage(context, WHOLE);
+  await comesBack(page);
+  await expect(page.getByText(TAKEN)).toBeVisible();
+  await page.bringToFront();
+  await downloads(page, ".unsaved-banner");
+  // The other tab still has it as unsaved.
+  await page.waitForTimeout(700);
+  expect(await allFiles(page)).toContain("recording.json");
+  await other.close();
+  await expect.poll(() => allFiles(page)).not.toContain("recording.json");
+  const third = await emptyPage(context);
+  await third.close();
+  await page.close();
+  await emptyPage(context);
 });

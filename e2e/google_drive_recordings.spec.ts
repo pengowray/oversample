@@ -444,6 +444,39 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(unsaved(page)).toBeVisible();
   });
 
+  test("a long recording that was cut off goes to Drive, as chosen when it was made", async ({ page }) => {
+    const drive = new MockDrive();
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    await page.evaluate(() => (window as any).__oversample_set_long_recording(200_000, 60_000, 48_000));
+    await startRecording(page);
+    await page.waitForTimeout(4_000);
+    await reloads(page);
+    await expect(page.locator(".status-toast")).toContainText("Its last seconds may be missing.");
+    await expect(page.locator(".status-toast")).not.toContainText("Download");
+    await uploaded(drive).toBe(1);
+    expect(drive.recordings()[0].data!.length).toBeGreaterThan(2 * 44_100 * 4);
+    await expect(unsaved(page)).toHaveCount(0);
+  });
+
+  test("an upload queued before the account is known goes on after a reload", async ({ page }) => {
+    const drive = new MockDrive();
+    let known = () => {};
+    drive.accountKnown = new Promise((r) => (known = r));
+    drive.putFaults = Array(50).fill({ status: 503 });
+    await mockServer(page, drive);
+    await openApp(page);
+    await recordsLong(page);
+    await heading(page).getByRole("button", { name: "Save to Google Drive" }).click();
+    await expect.poll(() => driveNote(page)).toEqual({ account: null });
+    known();
+    await expect.poll(async () => (await driveNote(page))?.account).toBe(ACCOUNT_ID);
+    await reloads(page);
+    drive.putFaults = [];
+    await uploaded(drive).toBe(1);
+  });
+
   test("a long recording made with To memory is not uploaded when Drive is chosen later", async ({ page }) => {
     const drive = new MockDrive();
     await chosenBefore(page);

@@ -1,11 +1,11 @@
 use crate::audio::guano::LostIn;
 use crate::audio::live_recompute::{ColumnKind, Recompute};
 use crate::audio::long_recording::{LongFile, LongSound};
-use crate::audio::long_recovery::{About, Recovered};
-use crate::audio::wav::WavWriteFormat;
+use crate::audio::long_recovery::{self, About, Recovered};
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
 use crate::audio::streaming_source::FileHandle;
+use crate::audio::wav::WavWriteFormat;
 use crate::cloud::recordings::{self, ForDrive};
 use crate::dsp::fft::{
     compute_centred_stft_columns, compute_preview, compute_spectrogram_partial,
@@ -1973,6 +1973,9 @@ pub(crate) fn finalize_long_recording(
     };
     if let Some(id) = stopped.entry {
         keep_for_entry(id, pieces.clone());
+        // Before the end is written: a recording with an end and without this is not
+        // uploaded by the next page.
+        long_recovery::note_drive(id, stopped.for_drive.account());
     }
     let recording = StreamedRecording {
         handle: FileHandle::WebFile(file.clone()),
@@ -2154,6 +2157,7 @@ pub(crate) fn about_recording(state: &AppState, fmt: &WavWriteFormat, frames: us
         name,
         preroll,
         guano: meta.guano.fields,
+        drive: recordings::choice_now().account(),
         ..About::of(fmt)
     }
 }

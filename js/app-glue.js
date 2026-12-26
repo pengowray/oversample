@@ -70,24 +70,29 @@ function opfs_audio_write(script, path, bytes) {
     });
 }
 
-// Locks that this page had, and that another page can have now.
-const opfs_audio_lost_locks = new Set();
+// Locks that were taken away from this page, and that another page can have now, by
+// name: `has` is called when this page has the lock again, and `back` is a promise
+// that is kept then.
+const opfs_audio_lost_locks = new Map();
 
 function opfs_audio_lock_lost(name) {
     return opfs_audio_lost_locks.has(name);
 }
 
+// Resolves once this page has the lock `name` again: at once when it was never lost.
+function opfs_audio_lock_back(name) {
+    return opfs_audio_lost_locks.get(name)?.back ?? Promise.resolve();
+}
+
 // Takes the lock `name` and keeps it until the tab closes. Resolves once the
 // lock is held, or refused.
-function opfs_audio_hold_lock(name, how = {}) {
+function opfs_audio_hold_lock(name) {
     if (!navigator.locks) return Promise.resolve();
     return new Promise((answer) => {
         let had = false;
-        navigator.locks.request(name, how, (lock) => {
+        navigator.locks.request(name, () => {
             answer();
-            if (!lock) return;
             had = true;
-            opfs_audio_lost_locks.delete(name);
             return new Promise(() => {});
         }).catch(() => {
             answer();
@@ -98,9 +103,44 @@ function opfs_audio_hold_lock(name, how = {}) {
 
 // Safari takes a page's locks away when the user goes to another page, also when
 // they come back to it with Back. Another tab can have taken over the folder by then.
-function opfs_audio_lock_taken_away(name) {
-    opfs_audio_lost_locks.add(name);
-    opfs_audio_hold_lock(name, { ifAvailable: true });
+// Until this page has the lock again, it changes nothing in the folder, and holds a
+// second lock that tells the other page not to delete files there
+// (opfs_audio_if_unread).
+async function opfs_audio_lock_taken_away(name) {
+    let lost = opfs_audio_lost_locks.get(name);
+    if (!lost) {
+        lost = { reading: [] };
+        const got = new Promise((has) => { lost.has = has; });
+        lost.got = got;
+        // After the second lock is free: this page can delete files then.
+        lost.back = got.then(() => Promise.all(lost.reading));
+        opfs_audio_lost_locks.set(name, lost);
+    }
+    const reading = navigator.locks.request(`${name}-read`, { mode: 'shared' }, () => lost.got);
+    lost.reading.push(reading.catch(() => {}));
+    const hold = (how) => navigator.locks.request(name, how, (lock) => {
+        if (!lock) return 'refused';
+        opfs_audio_lost_locks.delete(name);
+        lost.has();
+        return new Promise(() => {});
+    });
+    try {
+        if (await hold({ ifAvailable: true }) === 'refused') {
+            window.dispatchEvent(new Event('oversample-files-taken'));
+            await hold({});
+        }
+    } catch (e) {
+        // The user left the page again.
+        if (e.name === 'AbortError') opfs_audio_lock_taken_away(name);
+    }
+}
+
+// Runs `remove`, which deletes files in the folder with the lock `name`, unless
+// another page still reads files there.
+async function opfs_audio_if_unread(name, remove) {
+    if (!navigator.locks) return remove();
+    const free = { ifAvailable: true };
+    return navigator.locks.request(`${name}-read`, free, (lock) => (lock ? remove() : undefined));
 }
 
 // Takes over the folder `name` in `dir` from its tab. Its lock (`prefix` and the
@@ -136,13 +176,17 @@ function opfs_audio_take_over(dir, prefix, name, mark, waitMs, downloadMs) {
             }
             if (!recordings) {
                 if (!downloading) {
-                    await opfs_audio_remove(dir, name);
-                    localStorage.removeItem(prefix + name);
+                    await opfs_audio_if_unread(prefix + name, async () => {
+                        await opfs_audio_remove(dir, name);
+                        localStorage.removeItem(prefix + name);
+                    });
                 }
                 return done('nothing');
             }
             if (!downloading) {
-                for (const entry of other) await opfs_audio_remove(tab, entry);
+                await opfs_audio_if_unread(prefix + name, async () => {
+                    for (const entry of other) await opfs_audio_remove(tab, entry);
+                });
             }
             kept = true;
             done('recordings');
@@ -183,6 +227,11 @@ async function opfs_audio_recordings(tab, mark) {
         found.push({ folder, files });
     }
     return found;
+}
+
+// Deletes the folder `name` in the folder with the lock `lock`.
+function opfs_audio_remove_folder(dir, name, lock) {
+    return opfs_audio_if_unread(lock, () => opfs_audio_remove(dir, name));
 }
 
 async function opfs_audio_remove(dir, name) {

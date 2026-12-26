@@ -49,6 +49,7 @@ extern "C" {
     ) -> js_sys::Promise;
     fn opfs_audio_hold_lock(name: &str) -> js_sys::Promise;
     fn opfs_audio_lock_lost(name: &str) -> bool;
+    fn opfs_audio_lock_back(name: &str) -> js_sys::Promise;
     fn opfs_audio_take_over(
         dir: &FileSystemDirectoryHandle,
         prefix: &str,
@@ -60,6 +61,11 @@ extern "C" {
     fn opfs_audio_recordings(tab: &FileSystemDirectoryHandle, mark: &str) -> js_sys::Promise;
     fn opfs_audio_names(dir: &FileSystemDirectoryHandle) -> js_sys::Promise;
     fn opfs_audio_remove(dir: &FileSystemDirectoryHandle, name: &str) -> js_sys::Promise;
+    fn opfs_audio_remove_folder(
+        dir: &FileSystemDirectoryHandle,
+        name: &str,
+        lock: &str,
+    ) -> js_sys::Promise;
     fn opfs_audio_free_bytes() -> js_sys::Promise;
 }
 
@@ -129,9 +135,29 @@ fn js_err(what: &str, e: JsValue) -> String {
 }
 
 /// Whether another page can have taken over the folder of `tab`, which was this page's:
-/// nothing in it may be changed any more.
+/// nothing in it may be changed until that page has closed.
 fn is_lost(tab: &str) -> bool {
     opfs_audio_lock_lost(&format!("{LOCK_PREFIX}{tab}"))
+}
+
+/// Waits until the folder of `tab` is this page's again.
+async fn until_ours(tab: &str) {
+    let back = opfs_audio_lock_back(&format!("{LOCK_PREFIX}{tab}"));
+    let _ = JsFuture::from(back).await;
+}
+
+/// Calls `tell` when another page has taken over files that entries of this page read.
+pub fn on_files_taken(tell: impl Fn() + 'static) {
+    let _ = leptos::prelude::window_event_listener_untyped("oversample-files-taken", move |_| {
+        let any = OF_ENTRIES.with_borrow(|entries| {
+            entries
+                .iter()
+                .any(|e| e.files.files.borrow().iter().any(|f| is_lost(&f.tab)))
+        });
+        if any {
+            tell();
+        }
+    });
 }
 
 /// The name of this tab's folder. The first call takes the tab's lock, and takes over
@@ -464,7 +490,8 @@ pub async fn delete(file: &StoredFile) {
         return;
     }
     if let Ok(tab) = dir_of(&file.tab).await {
-        let _ = JsFuture::from(opfs_audio_remove(&tab, &file.folder)).await;
+        let lock = format!("{LOCK_PREFIX}{}", file.tab);
+        let _ = JsFuture::from(opfs_audio_remove_folder(&tab, &file.folder, &lock)).await;
     }
 }
 
@@ -503,6 +530,7 @@ impl StoredFiles {
         let files = self.files.borrow().clone();
         wasm_bindgen_futures::spawn_local(async move {
             for file in &files {
+                until_ours(&file.tab).await;
                 remove_file(file, MARK).await;
             }
         });
@@ -524,6 +552,7 @@ impl Drop for StoredFiles {
         if !files.is_empty() {
             wasm_bindgen_futures::spawn_local(async move {
                 for file in &files {
+                    until_ours(&file.tab).await;
                     delete(file).await;
                 }
             });

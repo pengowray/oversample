@@ -28,6 +28,8 @@ pub(super) const END_SOUND: &str = "end.bin";
 /// A file that is there when a piece or the end could not be written. Without [`End`],
 /// nobody knows how much sound that was.
 pub(super) const NOT_STORED: &str = "not-stored";
+/// Said in a tab that had its recordings taken over (Safari, after Back).
+const TAKEN: &str = "This tab's long recordings are now open in another tab. Save them there.";
 /// The file with [`DriveNote`].
 const DRIVE: &str = "drive.json";
 
@@ -45,6 +47,9 @@ pub(crate) struct About {
     pub guano: Vec<(String, String)>,
     /// Bytes of each piece.
     pub piece_bytes: u64,
+    /// The Google account that recordings went to when it began.
+    #[serde(default)]
+    pub drive: Option<String>,
 }
 
 impl About {
@@ -59,6 +64,7 @@ impl About {
             preroll: 0,
             guano: Vec::new(),
             piece_bytes: 0,
+            drive: None,
         }
     }
 
@@ -69,6 +75,13 @@ impl About {
             bits_per_sample: self.bits_per_sample,
             is_float: self.is_float,
         }
+    }
+
+    /// Whether it is uploaded when nothing was decided about it before its tab was
+    /// closed: when its tab and this page (`now`) have the same choice. Another tab can
+    /// have changed the stored choice since.
+    fn for_drive(&self, now: Option<String>) -> Option<String> {
+        now.filter(|account| !account.is_empty() && self.drive.as_ref() == Some(account))
     }
 
     /// The metadata of a recording whose end is lost, and which is `secs` long without
@@ -327,8 +340,7 @@ async fn recovered(files: &[web_sys::File]) -> Result<Option<Recovered>, String>
             let note: Option<DriveNote> = serde_json::from_str(&text(file).await?).ok();
             ForDrive::to(note.and_then(|note| note.account))
         }
-        // Nothing was decided about it before its tab was closed.
-        None if end.is_none() => recordings::choice_now(),
+        None if end.is_none() => ForDrive::to(about.for_drive(recordings::choice_now().account())),
         None => ForDrive::to(None),
     };
     let name = name.clone();
@@ -363,6 +375,7 @@ pub fn start(state: AppState) {
     if !opfs_audio::has_storage() {
         return;
     }
+    opfs_audio::on_files_taken(move || state.show_error_toast(TAKEN));
     wasm_bindgen_futures::spawn_local(async move {
         open_all(state, opfs_audio::left_recordings().await).await;
         open_all(state, opfs_audio::left_by_closing_tabs().await).await;
@@ -386,9 +399,10 @@ async fn open_all(state: AppState, left: Vec<LeftRecording>) {
         let (found, for_drive) = (recording.found.clone(), recording.for_drive.clone());
         let row = state.loading_start(&recording.name);
         state.loading_update(row, LoadingStage::Streaming);
-        let to_drive = for_drive.is_on();
+        let to_drive = for_drive.can_start();
+        let name = recording.name.clone();
         match open_left_recording(state, recording, for_drive, stored.clone()).await {
-            Ok(()) => report.opened(found, to_drive),
+            Ok(()) => report.opened(&name, found, to_drive),
             Err(e) => {
                 stored.leave();
                 report.failed(e);
@@ -420,6 +434,8 @@ struct Report {
     count: usize,
     /// Of any of them; the seconds of all.
     found: Found,
+    /// The name, and why the app can't show all of it.
+    too_long: Vec<(String, String)>,
     /// One of them is not uploaded to Google Drive.
     to_download: bool,
     /// Why the last one that could not be opened was not.
@@ -427,12 +443,15 @@ struct Report {
 }
 
 impl Report {
-    fn opened(&mut self, found: Found, to_drive: bool) {
+    fn opened(&mut self, name: &str, found: Found, to_drive: bool) {
         self.count += 1;
         self.found.without_end |= found.without_end;
-        self.found.not_stored |= found.not_stored;
+        // Of one that has its end, `missing_secs` says all.
+        self.found.not_stored |= found.without_end && found.not_stored;
         self.found.missing_secs += found.missing_secs;
-        self.found.too_long = self.found.too_long.take().or(found.too_long);
+        if let Some(text) = found.too_long {
+            self.too_long.push((name.to_string(), text));
+        }
         self.to_download |= !to_drive;
     }
 
@@ -459,7 +478,12 @@ impl Report {
             } else if missing >= 0.05 {
                 text.push(format!("About {missing:.1} s of sound is missing."));
             }
-            text.extend(self.found.too_long.clone());
+            for (name, why) in &self.too_long {
+                text.push(match self.count {
+                    1 => why.clone(),
+                    _ => format!("{name}: {why}"),
+                });
+            }
             if self.to_download {
                 text.push(format!("Download {them} to keep {them}."));
             }
@@ -558,6 +582,20 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_recording_goes_to_drive_only_when_its_tab_had_the_same_choice() {
+        let went_to = |drive: Option<&str>| About {
+            drive: drive.map(String::from),
+            ..about()
+        };
+        let now = |account: &str| Some(account.to_string());
+        assert_eq!(went_to(Some("a")).for_drive(now("a")), now("a"));
+        assert_eq!(went_to(Some("a")).for_drive(now("b")), None);
+        assert_eq!(went_to(Some("a")).for_drive(None), None);
+        assert_eq!(went_to(None).for_drive(now("a")), None);
+        assert_eq!(went_to(Some("")).for_drive(now("")), None);
+    }
+
+    #[test]
     fn a_description_is_read_as_it_was_written() {
         let text = serde_json::to_string(&about()).unwrap();
         let read: About = serde_json::from_str(&text).unwrap();
@@ -579,7 +617,7 @@ mod tests {
         let text = |all: &[(Found, bool)]| {
             let mut report = Report::default();
             for (found, to_drive) in all {
-                report.opened(found.clone(), *to_drive);
+                report.opened("a.wav", found.clone(), *to_drive);
             }
             report.text()
         };
@@ -606,10 +644,25 @@ mod tests {
             text(&[(missing(7_190.0), true)]),
             "Recovered 1 unsaved recording. About 120 min of sound is missing."
         );
+        // The first has its end, and the second lacks only the last seconds.
+        let with_end = Found {
+            not_stored: true,
+            ..missing(10.0)
+        };
+        assert_eq!(
+            text(&[(with_end, true), (without_end(false), true)]),
+            "Recovered 2 unsaved recordings. Their last seconds may be missing. \
+             About 10.0 s of sound is missing."
+        );
         let too_long = Found {
             too_long: too_long_to_show(1 << 33, 384_000),
             ..Found::default()
         };
+        assert_eq!(
+            text(&[(too_long.clone(), true), (Found::default(), true)]),
+            "Recovered 2 unsaved recordings. a.wav: Only the first 3 h 5 min of this recording \
+             can be shown and played. Its file has all of it."
+        );
         assert_eq!(
             text(&[(too_long, false)]),
             "Recovered 1 unsaved recording. Only the first 3 h 5 min of this recording can be \
