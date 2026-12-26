@@ -263,3 +263,39 @@ test.describe("in the browser", () => {
     await expect.poll(() => optionLabels(page)).toEqual(["Auto", "44.1k", "48k", "96k", "192k", "256k", "384k", "500k"]);
   });
 });
+
+test("the open mic menu lists a mic that is connected, and drops it when it is removed", async ({ page }) => {
+  const [system, duo, ...others] = DEVICES;
+  await desktop(page, [system, ...others]);
+  await page.evaluate((lists) => {
+    const w = window as any;
+    w.__connected = false;
+    w.__lists = 0;
+    const native = w.__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    native.invoke = (cmd: string, args: any) => {
+      if (cmd === "mic_cards_state") return Promise.resolve(w.__connected ? "UA22" : "");
+      if (cmd !== "mic_list_devices") return invoke(cmd, args);
+      w.__lists += 1;
+      return Promise.resolve({ devices: w.__connected ? lists.all : lists.others, host_name: "ALSA" });
+    };
+  }, { all: [system, duo, ...others], others: [system, ...others] });
+  await openChooser(page);
+  await expect(row(page, "Float Interface")).toBeVisible();
+  await expect(row(page, "DUO-CAPTURE EX")).toHaveCount(0);
+
+  await page.evaluate(() => ((window as any).__connected = true));
+  await expect(row(page, "DUO-CAPTURE EX")).toBeVisible({ timeout: 3000 });
+  // The rows stay the same elements, so a list that is open in one stays open. Listing
+  // opens every mic, so it is only done after a change.
+  await row(page, "Float Interface").evaluate((el) => ((el as any).__same = true));
+  await page.waitForTimeout(1500);
+  const lists = await page.evaluate(() => (window as any).__lists);
+  await page.waitForTimeout(3000);
+  expect(await page.evaluate(() => (window as any).__lists)).toBe(lists);
+  expect(await row(page, "Float Interface").evaluate((el) => (el as any).__same)).toBe(true);
+
+  await page.evaluate(() => ((window as any).__connected = false));
+  await expect(row(page, "DUO-CAPTURE EX")).toHaveCount(0, { timeout: 3000 });
+  await expect(row(page, "Float Interface")).toBeVisible();
+});

@@ -178,6 +178,28 @@ pub fn capture_in_use(card: u32, dev: u32) -> bool {
         .is_some_and(|t| t.trim() != "closed")
 }
 
+/// The sound cards that are connected and the capture devices that a program has open,
+/// as text to compare with an earlier one. It opens no device.
+pub fn cards_state() -> String {
+    let entries = |dir: &Path| {
+        std::fs::read_dir(dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| e.path())
+            .collect::<Vec<_>>()
+    };
+    let mut open: Vec<String> = entries(Path::new("/proc/asound"))
+        .iter()
+        .flat_map(|card| entries(card))
+        .filter(|pcm| pcm.to_string_lossy().ends_with('c'))
+        .filter(|pcm| read(pcm.join("sub0/status")).is_some_and(|t| t.trim() != "closed"))
+        .map(|pcm| pcm.display().to_string())
+        .collect();
+    open.sort();
+    read("/proc/asound/cards").unwrap_or_default() + &open.join("\n")
+}
+
 /// Whether this app has the capture device `dev` of `card` open itself.
 pub fn opened_by_this_app(card: u32, dev: u32) -> bool {
     let node = format!("/dev/snd/pcmC{card}D{dev}c");

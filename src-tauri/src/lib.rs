@@ -120,6 +120,7 @@ pub fn run() {
             cmd_mic::mic_take_recorded_samples,
             cmd_mic::mic_get_status,
             cmd_mic::mic_list_devices,
+            cmd_mic::mic_cards_state,
             cmd_recover::mic_recover_recordings,
             cmd_recover::app_folder_recordings,
             cmd_recover::copy_to_shared_storage,

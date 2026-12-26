@@ -109,6 +109,14 @@ pub fn mic_list_devices() -> DeviceListResult {
     }
 }
 
+/// Changes when a sound card is connected or removed, or a program opens or closes its
+/// input. The mic menu then lists the mics again. `None` where the page is told of new
+/// mics, or can't see them (all but Linux).
+#[tauri::command]
+pub fn mic_cards_state() -> Option<String> {
+    cfg!(target_os = "linux").then(crate::alsa_sources::cards_state)
+}
+
 /// Closes the mic. A recording that is still running (the page was reloaded) is
 /// left for recovery.
 #[tauri::command]

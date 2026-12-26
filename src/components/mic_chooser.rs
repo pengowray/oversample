@@ -8,6 +8,8 @@ use crate::components::webusb_mic_section::WebUsbMicSection;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::erased_sort::SortErased;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::JsFuture;
@@ -120,10 +122,10 @@ pub fn MicChooserModal() -> impl IntoView {
     }
 
     // Fetch cpal + USB device lists. Wrapped in a closure so it runs on mount AND
-    // re-runs on a USB hot-plug while the chooser is open (Effect below), so a
-    // freshly-attached mic shows up without reopening the dialog.
-    let refresh_devices = move || {
-        spawn_local(async move {
+    // re-runs on a USB hot-plug while the chooser is open (Effect and `every` below),
+    // so a freshly-attached mic shows up without reopening the dialog.
+    let load_devices = move || {
+        async move {
             // Fetch cpal devices via the typed IPC boundary (oversample_ipc::mic).
             match tauri_invoke_typed_no_args::<oversample_ipc::mic::DeviceListResult>(
                 "mic_list_devices",
@@ -231,16 +233,50 @@ pub fn MicChooserModal() -> impl IntoView {
             }
 
             loading.set(false);
-        });
+        }
     };
-    refresh_devices();
+
+    // Linux does not say when a mic is connected or removed, so look every second. The
+    // sound server can take a moment longer to pick its default mic, so the mics are
+    // listed once more a second after a change.
+    let cards_state = || async {
+        tauri_invoke_typed_no_args::<Option<String>>("mic_cards_state")
+            .await
+            .ok()
+            .flatten()
+    };
+    let known = Rc::new(RefCell::new(None::<String>));
+    let once_more = Rc::new(Cell::new(false));
+    {
+        let known = known.clone();
+        spawn_local(async move {
+            if state.is_tauri {
+                *known.borrow_mut() = cards_state().await;
+            }
+            load_devices().await;
+        });
+    }
+    crate::web_util::every(1000, move || {
+        let (known, once_more) = (known.clone(), once_more.clone());
+        async move {
+            if known.borrow().is_none() {
+                return;
+            }
+            let now = cards_state().await;
+            let changed = *known.borrow() != now;
+            *known.borrow_mut() = now;
+            if once_more.replace(changed) || changed {
+                load_devices().await;
+            }
+        }
+    });
 
     // Re-enumerate device lists when a USB device is hot-plugged while the chooser
     // is open, so the just-attached mic appears in the list immediately.
     Effect::new(move |_| {
         let _ = state.mic.hotplug_seq().get();
         if state.mic.show_chooser().get_untracked() {
-            refresh_devices();
+            spawn_local(load_devices());
         }
     });
 
