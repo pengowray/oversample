@@ -5,13 +5,12 @@
 //! to render RGBA tiles progressively, instead of waiting for the entire
 //! spectrogram to finish.
 //!
-//! Supports multiple concurrent file loads — each file_idx gets its own store.
+//! Supports multiple concurrent file loads — each file_id gets its own store.
 //!
 //! For large files, the store persists after loading and uses a memory budget
 //! with LRU-by-distance eviction.  Evicted columns can be recomputed from
 //! `AudioData.samples` via `tile_cache::schedule_tile_on_demand()`.
 
-use crate::canvas::tile_cache_core::index_after_removal;
 use crate::types::SpectrogramColumn;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -34,13 +33,13 @@ struct SpectralColumnStore {
 }
 
 thread_local! {
-    /// Keyed by file_idx so multiple files can load concurrently.
-    static STORES: RefCell<HashMap<usize, SpectralColumnStore>> =
+    /// Keyed by file_id so multiple files can load concurrently.
+    static STORES: RefCell<HashMap<u64, SpectralColumnStore>> =
         RefCell::new(HashMap::new());
 }
 
 /// Total approximate bytes used across all stores.
-fn total_bytes(stores: &HashMap<usize, SpectralColumnStore>) -> usize {
+fn total_bytes(stores: &HashMap<u64, SpectralColumnStore>) -> usize {
     stores
         .values()
         .map(|s| s.present_count * APPROX_BYTES_PER_COL)
@@ -48,10 +47,10 @@ fn total_bytes(stores: &HashMap<usize, SpectralColumnStore>) -> usize {
 }
 
 /// Initialise (or reset) the store for a file.
-pub fn init(file_idx: usize, total_cols: usize, fft_size: usize) {
+pub fn init(file_id: u64, total_cols: usize, fft_size: usize) {
     STORES.with(|s| {
         s.borrow_mut().insert(
-            file_idx,
+            file_id,
             SpectralColumnStore {
                 columns: (0..total_cols).map(|_| None).collect(),
                 fft_size,
@@ -65,10 +64,10 @@ pub fn init(file_idx: usize, total_cols: usize, fft_size: usize) {
 /// Insert computed columns into the store, starting at `start_col`.
 /// Updates the running max magnitude.  If the global memory budget is
 /// exceeded, evicts columns from the store furthest from `start_col`.
-pub fn insert_columns(file_idx: usize, start_col: usize, cols: &[SpectrogramColumn]) {
+pub fn insert_columns(file_id: u64, start_col: usize, cols: &[SpectrogramColumn]) {
     STORES.with(|s| {
         let mut stores = s.borrow_mut();
-        let Some(store) = stores.get_mut(&file_idx) else {
+        let Some(store) = stores.get_mut(&file_id) else {
             return;
         };
         for (i, col) in cols.iter().enumerate() {
@@ -88,7 +87,7 @@ pub fn insert_columns(file_idx: usize, start_col: usize, cols: &[SpectrogramColu
 
         // Enforce memory budget by evicting columns far from the insertion center
         let center = start_col + cols.len() / 2;
-        evict_over_budget(&mut stores, file_idx, center);
+        evict_over_budget(&mut stores, file_id, center);
     });
 }
 
@@ -96,8 +95,8 @@ pub fn insert_columns(file_idx: usize, start_col: usize, cols: &[SpectrogramColu
 /// Prefers evicting columns in other files first, then columns far from `center`
 /// in the given `primary_file`.
 fn evict_over_budget(
-    stores: &mut HashMap<usize, SpectralColumnStore>,
-    primary_file: usize,
+    stores: &mut HashMap<u64, SpectralColumnStore>,
+    primary_file: u64,
     center: usize,
 ) {
     while total_bytes(stores) > MAX_STORE_BYTES {
@@ -156,10 +155,10 @@ fn farthest_present(columns: &[Option<SpectrogramColumn>], center: usize) -> Opt
 /// Extend the store's column capacity to accommodate at least `new_total` columns.
 /// Only grows, never shrinks. If the store doesn't exist, creates it.
 /// Used during live recording where total column count grows incrementally.
-pub fn ensure_capacity(file_idx: usize, new_total: usize) {
+pub fn ensure_capacity(file_id: u64, new_total: usize) {
     STORES.with(|s| {
         let mut stores = s.borrow_mut();
-        match stores.get_mut(&file_idx) {
+        match stores.get_mut(&file_id) {
             Some(store) => {
                 if new_total > store.columns.len() {
                     store.columns.resize_with(new_total, || None);
@@ -167,7 +166,7 @@ pub fn ensure_capacity(file_idx: usize, new_total: usize) {
             }
             None => {
                 stores.insert(
-                    file_idx,
+                    file_id,
                     SpectralColumnStore {
                         columns: (0..new_total).map(|_| None).collect(),
                         fft_size: 0,
@@ -181,10 +180,10 @@ pub fn ensure_capacity(file_idx: usize, new_total: usize) {
 }
 
 /// Check whether all columns in the range `tile_start..tile_end` are present.
-pub fn tile_complete(file_idx: usize, tile_start: usize, tile_end: usize) -> bool {
+pub fn tile_complete(file_id: u64, tile_start: usize, tile_end: usize) -> bool {
     STORES.with(|s| {
         let stores = s.borrow();
-        let Some(store) = stores.get(&file_idx) else {
+        let Some(store) = stores.get(&file_id) else {
             return false;
         };
         let end = tile_end.min(store.columns.len());
@@ -194,16 +193,16 @@ pub fn tile_complete(file_idx: usize, tile_start: usize, tile_end: usize) -> boo
 
 /// Borrow a completed slice of columns from the store and call `f` with them.
 /// Returns `None` if any column in the range is missing or the store doesn't
-/// exist for `file_idx`.
+/// exist for `file_id`.
 pub fn with_columns<R>(
-    file_idx: usize,
+    file_id: u64,
     start: usize,
     end: usize,
     f: impl FnOnce(&[&SpectrogramColumn], f32) -> R,
 ) -> Option<R> {
     STORES.with(|s| {
         let stores = s.borrow();
-        let store = stores.get(&file_idx)?;
+        let store = stores.get(&file_id)?;
         let end = end.min(store.columns.len());
         // References, not clones — the callback gets a borrowed view of the
         // stored columns (each is a Vec<f32> spectrum, so cloning the range on
@@ -216,10 +215,10 @@ pub fn with_columns<R>(
 }
 
 /// Get the current running max magnitude.
-pub fn get_max_magnitude(file_idx: usize) -> f32 {
+pub fn get_max_magnitude(file_id: u64) -> f32 {
     STORES.with(|s| {
         s.borrow()
-            .get(&file_idx)
+            .get(&file_id)
             .map(|st| st.max_magnitude)
             .unwrap_or(0.0)
     })
@@ -227,10 +226,10 @@ pub fn get_max_magnitude(file_idx: usize) -> f32 {
 
 /// The running max magnitude in dBFS (0 dB = a full-scale tone), using the
 /// FFT size the stored columns were computed at. `None` before any columns.
-pub fn get_max_magnitude_dbfs(file_idx: usize) -> Option<f32> {
+pub fn get_max_magnitude_dbfs(file_id: u64) -> Option<f32> {
     STORES.with(|s| {
         let stores = s.borrow();
-        let st = stores.get(&file_idx)?;
+        let st = stores.get(&file_id)?;
         (st.max_magnitude > 0.0).then(|| {
             20.0 * st.max_magnitude.log10() - crate::dsp::spectrum_level::full_scale_db(st.fft_size)
         })
@@ -238,27 +237,27 @@ pub fn get_max_magnitude_dbfs(file_idx: usize) -> Option<f32> {
 }
 
 /// Check whether a store exists for a file (i.e. it's still alive for large-file mode).
-pub fn has_store(file_idx: usize) -> bool {
-    STORES.with(|s| s.borrow().contains_key(&file_idx))
+pub fn has_store(file_id: u64) -> bool {
+    STORES.with(|s| s.borrow().contains_key(&file_id))
 }
 
 /// Return the FFT size associated with a file's stored columns.
-pub fn fft_size(file_idx: usize) -> Option<usize> {
-    STORES.with(|s| s.borrow().get(&file_idx).map(|store| store.fft_size))
+pub fn fft_size(file_id: u64) -> Option<usize> {
+    STORES.with(|s| s.borrow().get(&file_id).map(|store| store.fft_size))
 }
 
 /// Check whether a file's stored columns were computed with the expected FFT size.
-pub fn fft_matches(file_idx: usize, expected_fft_size: usize) -> bool {
-    fft_size(file_idx) == Some(expected_fft_size)
+pub fn fft_matches(file_id: u64, expected_fft_size: usize) -> bool {
+    fft_size(file_id) == Some(expected_fft_size)
 }
 
 /// Drain all columns from the store and return them as a contiguous Vec.
 /// Missing columns are replaced with empty `SpectrogramColumn` structs.
 /// Removes this file's store entry afterwards.
-pub fn drain_columns(file_idx: usize) -> Option<Vec<SpectrogramColumn>> {
+pub fn drain_columns(file_id: u64) -> Option<Vec<SpectrogramColumn>> {
     STORES.with(|s| {
         let mut stores = s.borrow_mut();
-        let store = stores.remove(&file_idx)?;
+        let store = stores.remove(&file_id)?;
         let result: Vec<SpectrogramColumn> = store
             .columns
             .into_iter()
@@ -274,33 +273,21 @@ pub fn drain_columns(file_idx: usize) -> Option<Vec<SpectrogramColumn>> {
 }
 
 /// Remove a specific file's store (e.g. when a file is unloaded).
-pub fn clear_file(file_idx: usize) {
+pub fn clear_file(file_id: u64) {
     STORES.with(|s| {
-        s.borrow_mut().remove(&file_idx);
+        s.borrow_mut().remove(&file_id);
     });
 }
 
 /// Forget the columns of a file's store and keep the store, when the samples
 /// they were computed from are no longer the ones shown.
-pub fn forget_columns(file_idx: usize) {
+pub fn forget_columns(file_id: u64) {
     STORES.with(|s| {
-        if let Some(store) = s.borrow_mut().get_mut(&file_idx) {
+        if let Some(store) = s.borrow_mut().get_mut(&file_id) {
             store.columns.iter_mut().for_each(|c| *c = None);
             store.max_magnitude = 0.0;
             store.present_count = 0;
         }
-    });
-}
-
-/// File `removed` has left the file list: its store goes, and the files after it move up
-/// by one.
-pub fn file_removed(removed: usize) {
-    STORES.with(|s| {
-        let mut stores = s.borrow_mut();
-        *stores = std::mem::take(&mut *stores)
-            .into_iter()
-            .filter_map(|(idx, store)| Some((index_after_removal(idx, removed)?, store)))
-            .collect();
     });
 }
 

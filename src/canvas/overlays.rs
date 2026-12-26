@@ -2765,7 +2765,7 @@ pub fn draw_tile_debug_overlay(
     ctx: &CanvasRenderingContext2d,
     viewport_width: f64,
     viewport_height: f64,
-    file_idx: usize,
+    file_id: u64,
     total_cols: usize,
     scroll_col: f64,
     zoom: f64,
@@ -2791,13 +2791,13 @@ pub fn draw_tile_debug_overlay(
     let (first_tile, last_tile) = tile_cache::tiles_over(ideal_lod, vis_start, vis_end);
     let stats = match kind {
         DebugTileKind::Flow { .. } => {
-            tile_cache::flow_debug_stats(file_idx, ideal_lod, first_tile, last_tile)
+            tile_cache::flow_debug_stats(file_id, ideal_lod, first_tile, last_tile)
         }
         DebugTileKind::Resonators { .. } => {
-            tile_cache::resonator_debug_stats(file_idx, ideal_lod, first_tile, last_tile)
+            tile_cache::resonator_debug_stats(file_id, ideal_lod, first_tile, last_tile)
         }
         DebugTileKind::Magnitude { .. } => {
-            tile_cache::magnitude_debug_stats(file_idx, ideal_lod, first_tile, last_tile)
+            tile_cache::magnitude_debug_stats(file_id, ideal_lod, first_tile, last_tile)
         }
     };
 
@@ -2819,9 +2819,9 @@ pub fn draw_tile_debug_overlay(
             DebugTileKind::Magnitude { .. } => tile_cache::get_tile(fi, lod, ti).is_some(),
         };
         let (displayed_lod, displayed_tile, lod_label, color) =
-            if has_tile(file_idx, ideal_lod, tile_idx) {
+            if has_tile(file_id, ideal_lod, tile_idx) {
                 let quick = matches!(kind, DebugTileKind::Magnitude { .. })
-                    && !tile_cache::has_full_tile(file_idx, ideal_lod, tile_idx);
+                    && !tile_cache::has_full_tile(file_id, ideal_lod, tile_idx);
                 let label = format!("L{ideal_lod}{}", if quick { "q" } else { "" });
                 let c = match ideal_lod {
                     5 => "#f6f",
@@ -2835,13 +2835,13 @@ pub fn draw_tile_debug_overlay(
                 (ideal_lod, tile_idx, label, c)
             } else if match kind {
                 DebugTileKind::Flow { .. } => {
-                    tile_cache::flow_tile_active(file_idx, ideal_lod, tile_idx)
+                    tile_cache::flow_tile_active(file_id, ideal_lod, tile_idx)
                 }
                 DebugTileKind::Resonators { .. } => {
-                    tile_cache::resonator_tile_active(file_idx, ideal_lod, tile_idx)
+                    tile_cache::resonator_tile_active(file_id, ideal_lod, tile_idx)
                 }
                 DebugTileKind::Magnitude { .. } => {
-                    tile_cache::magnitude_tile_active(file_idx, ideal_lod, tile_idx)
+                    tile_cache::magnitude_tile_active(file_id, ideal_lod, tile_idx)
                 }
             } {
                 (ideal_lod, tile_idx, "..".to_string(), "#fa0")
@@ -2851,7 +2851,7 @@ pub fn draw_tile_debug_overlay(
                 for fb_lod in (0..ideal_lod).rev() {
                     let (fb_tile, _, _) =
                         tile_cache::fallback_tile_info(ideal_lod, tile_idx, fb_lod);
-                    if has_tile(file_idx, fb_lod, fb_tile) {
+                    if has_tile(file_id, fb_lod, fb_tile) {
                         found = Some((fb_lod, fb_tile));
                         break;
                     }
@@ -2894,18 +2894,18 @@ pub fn draw_tile_debug_overlay(
             // Get tile texture dimensions from the matching cache.
             let tex = match kind {
                 DebugTileKind::Flow { .. } => {
-                    tile_cache::borrow_flow_tile(file_idx, displayed_lod, displayed_tile, |t| {
+                    tile_cache::borrow_flow_tile(file_id, displayed_lod, displayed_tile, |t| {
                         format!("{}x{}px", t.rendered.width, t.rendered.height)
                     })
                 }
                 DebugTileKind::Resonators { .. } => tile_cache::borrow_resonator_tile(
-                    file_idx,
+                    file_id,
                     displayed_lod,
                     displayed_tile,
                     |t| format!("{}x{}px", t.rendered.width, t.rendered.height),
                 ),
                 DebugTileKind::Magnitude { .. } => {
-                    tile_cache::borrow_tile(file_idx, displayed_lod, displayed_tile, |t| {
+                    tile_cache::borrow_tile(file_id, displayed_lod, displayed_tile, |t| {
                         format!("{}x{}px", t.rendered.width, t.rendered.height)
                     })
                 }

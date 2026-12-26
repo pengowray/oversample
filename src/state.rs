@@ -315,6 +315,11 @@ pub struct LoadedFile {
     pub x8_project: Option<oversample_core::audio::x8_project::X8Project>,
 }
 
+/// The file with the id `id` in a list of files.
+pub fn file_with_id(files: &[LoadedFile], id: u64) -> Option<&LoadedFile> {
+    files.iter().find(|f| f.id == id)
+}
+
 impl LoadedFile {
     /// A file with a new id, before anything else is known about it but its metadata,
     /// which says when the file is a synthetic sound. The caller
@@ -5745,17 +5750,16 @@ impl AppState {
 
     /// The lowest bat frequency saved in one file's .batm, if it has its own.
     /// Untracked.
-    pub fn file_lowest_bat_hz(&self, file_idx: usize) -> Option<f32> {
-        let id = self.file_id_at(file_idx)?;
+    pub fn file_lowest_bat_hz(&self, file_id: u64) -> Option<f32> {
         self.annotations
             .store()
-            .with_untracked(|s| s.get(id).and_then(|set| set.lowest_bat_hz))
+            .with_untracked(|s| s.get(file_id).and_then(|set| set.lowest_bat_hz))
     }
 
     /// The lowest bat frequency in force for one file: its own, or the app
     /// setting. Untracked.
-    pub fn lowest_bat_hz_for(&self, file_idx: usize) -> f32 {
-        self.file_lowest_bat_hz(file_idx).unwrap_or_else(|| {
+    pub fn lowest_bat_hz_for(&self, file_id: u64) -> f32 {
+        self.file_lowest_bat_hz(file_id).unwrap_or_else(|| {
             self.call_detection
                 .params()
                 .with_untracked(|p| p.min_bat_hz)
@@ -5811,8 +5815,8 @@ impl AppState {
 
     /// [`Self::lowest_bat_hz`] without tracking.
     pub fn lowest_bat_hz_untracked(&self) -> f32 {
-        match self.library.current_index().get_untracked() {
-            Some(idx) => self.lowest_bat_hz_for(idx),
+        match self.current_file_id() {
+            Some(id) => self.lowest_bat_hz_for(id),
             None => self
                 .call_detection
                 .params()

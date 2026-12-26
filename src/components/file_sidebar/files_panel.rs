@@ -2,7 +2,6 @@ use super::file_badges;
 use super::file_groups;
 use crate::audio::playback;
 use crate::audio::streaming_source;
-use crate::canvas::tile_cache;
 use crate::components::icons::Icon;
 use crate::format_time::format_duration_compact;
 use crate::state::store_fields::*;
@@ -26,9 +25,6 @@ use super::suggestions::BatsForYou;
 /// shared by every file-removal path (the close button via [`remove_file_at`]
 /// and the stop-listening cleanup in `live_recording`):
 ///
-/// - the positional tile/spectral caches, whose keys are `(file_idx, …)`: the
-///   removed file's go, and those of the files that shift down get new keys
-///   (`tile_cache::file_removed`).
 /// - `selected_file_indices` — drop `removed`, shift higher indices down.
 /// - `active_timeline` / `active_timeline_track` — segments embed `file_index`,
 ///   so the timeline is rebuilt from the reconciled selection; dropping below
@@ -39,7 +35,6 @@ use super::suggestions::BatsForYou;
 /// which have path-specific fixup rules. Must be called AFTER `files` is
 /// mutated (the timeline rebuild reads the post-removal list).
 pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
-    tile_cache::file_removed(removed);
     // Drop the stored view state (scroll, focus, view history, bookmarks,
     // selection) of files that are no longer loaded. The ids are read first: `files` and
     // `per_file_view` are fields of one store.
@@ -78,7 +73,6 @@ pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
 /// - the live entry (a file id): no longer live when it is the closed file
 /// - `selected_file_indices` — the multi-select set (timeline builder)
 /// - `active_timeline` / `active_timeline_track` — segments hold `file_index`
-/// - the positional tile/spectral caches, whose keys are `(file_idx, …)`
 ///
 /// Also stops playback if the closed file was being played, and restores the
 /// new current file's viewport.
@@ -115,8 +109,7 @@ pub(crate) fn remove_file_at(state: &AppState, i: usize) {
         crate::forget::closed(*state, id);
         crate::scenes::apply::file_closed(*state, id);
     }
-    // Reconcile the positional caches + multi-select + timeline (shared with
-    // the stop-listening removal path in live_recording).
+    // Shared with the stop-listening removal path in live_recording.
     reconcile_after_file_removed(state, i);
     // If closing the current file left current_file_index unchanged (e.g.
     // closing file 0 when file 1 slides into slot 0), the per-file

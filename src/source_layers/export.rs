@@ -275,12 +275,11 @@ impl ExportLayers {
 
 /// Computes every tile of `t` that `from` to `to` seconds touch, for an
 /// export drawn at `place`, with the progress in the export's status line.
-/// Tiles already in the view's cache are taken from it. `file_idx` is the
-/// file's place in the file list, and `zoom` is the video's.
+/// Tiles already in the view's cache are taken from it. `zoom` is
+/// the video's.
 pub async fn prepare(
     state: AppState,
     t: Target,
-    file_idx: usize,
     zoom: f64,
     from: f64,
     to: f64,
@@ -299,7 +298,6 @@ pub async fn prepare(
         drawn: RefCell::default(),
         detail: detail_from.lod(zoom).map(|lod| Detail {
             sound: detail::Sound {
-                file_idx,
                 file_id: t.file_id,
                 view: t.view,
                 total: t.total,

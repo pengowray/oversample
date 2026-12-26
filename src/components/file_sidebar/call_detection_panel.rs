@@ -418,11 +418,10 @@ fn InbuiltDetection() -> impl IntoView {
         // ZC and HFR. The slider changes the value in force: the file's own
         // (Settings > Bats > this file) if it has one, else the app setting.
         if d.min_bat_hz != state.lowest_bat_hz_untracked() {
-            let own = state
-                .library
-                .current_index()
-                .get_untracked()
-                .filter(|&i| state.file_lowest_bat_hz(i).is_some());
+            let own = state.library.current_index().get_untracked().filter(|&i| {
+                let id = state.file_id_at(i);
+                id.is_some_and(|id| state.file_lowest_bat_hz(id).is_some())
+            });
             match own {
                 Some(i) => state.set_file_lowest_bat_hz(i, Some(d.min_bat_hz)),
                 None => state.set_lowest_bat_hz(d.min_bat_hz),

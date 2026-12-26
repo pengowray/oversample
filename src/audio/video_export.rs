@@ -77,7 +77,7 @@ const SCROLLING_KEYFRAME_SECS: f64 = 0.5;
 
 /// Snapshot of all rendering parameters captured at export start.
 struct RenderParams {
-    file_idx: usize,
+    file_id: u64,
     total_cols: usize,
     time_res: f64,
     duration: f64,
@@ -364,7 +364,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         untrack(|| state.current_file()).ok_or_else(|| JsValue::from_str("No file loaded"))?;
     // Not deleted when the file is closed during the export.
     let _stored = crate::opfs_audio::files_of(file.id);
-    let file_idx = state.library.current_index().get_untracked().unwrap();
+    let file_id = file.id;
     let sample_rate = file.audio.sample_rate;
     let source = &file.audio.source;
 
@@ -484,7 +484,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         }
     };
     let ref_db = if display_auto_gain && total_cols > 0 {
-        crate::canvas::spectral_store::get_max_magnitude_dbfs(file_idx).unwrap_or(0.0)
+        crate::canvas::spectral_store::get_max_magnitude_dbfs(file_id).unwrap_or(0.0)
     } else {
         0.0
     };
@@ -529,7 +529,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         })
         .transpose()?;
     let mut render = RenderParams {
-        file_idx,
+        file_id,
         total_cols,
         time_res,
         duration: file.audio.source.duration_secs(),
@@ -700,9 +700,8 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
                 px_per_sec: zoom / time_res,
             };
             use crate::source_layers::export::Prepared;
-            let file_idx = render.file_idx;
             match crate::source_layers::export::prepare(
-                *state, target, file_idx, zoom, from, to, place, shown,
+                *state, target, zoom, from, to, place, shown,
             )
             .await
             {
@@ -1399,7 +1398,7 @@ fn draw_spectrogram(
         ctx,
         r.canvas_w as f64,
         r.canvas_h as f64,
-        r.file_idx,
+        r.file_id,
         r.total_cols,
         scroll_col,
         zoom,
@@ -1537,17 +1536,17 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
         .layers
         .as_ref()
         .map_or(0, |l| l.spectrogram_tiles_beside());
-    let total_samples = tile_cache::file_total_samples(state, r.file_idx);
+    let total_samples = tile_cache::file_total_samples(state, r.file_id);
     let tile_count = tile_cache::tile_count_for_samples(total_samples, lod);
     let first = first.saturating_sub(beside);
     let last = (last + beside).min(tile_count.saturating_sub(1));
-    let ready = || (first..=last).all(|t| tile_cache::has_full_tile(r.file_idx, lod, t));
+    let ready = || (first..=last).all(|t| tile_cache::has_full_tile(r.file_id, lod, t));
     let never_disposed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let started = js_sys::Date::now();
     while !ready() && js_sys::Date::now() - started < 20_000.0 {
         crate::canvas::tile_scheduler::schedule_normal_tiles(
             *state,
-            r.file_idx,
+            r.file_id,
             r.total_cols,
             scroll_col,
             zoom,
@@ -1560,8 +1559,8 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
         );
         if beside > 0 {
             for t in first..=last {
-                if !tile_cache::has_full_tile(r.file_idx, lod, t) {
-                    tile_cache::schedule_tile_lod(*state, r.file_idx, lod, t);
+                if !tile_cache::has_full_tile(r.file_id, lod, t) {
+                    tile_cache::schedule_tile_lod(*state, r.file_id, lod, t);
                 }
             }
         }

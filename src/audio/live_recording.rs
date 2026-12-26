@@ -21,7 +21,7 @@ use crate::opfs_audio::{keep_copy_for_entry, keep_for_entry, StoredFiles};
 use crate::record_to::{self, AtStop};
 use crate::state::store_fields::*;
 use crate::state::MainView;
-use crate::state::{AppState, LoadedFile};
+use crate::state::{file_with_id, AppState, LoadedFile};
 use crate::types::{AudioData, AudioFormat, FileMetadata, SpectrogramData};
 use leptos::prelude::*;
 use std::rc::Rc;
@@ -513,10 +513,6 @@ pub(crate) fn prune_empty_live_placeholders(state: &AppState, keep_idx: Option<u
         }
     });
 
-    for &i in victims.iter().rev() {
-        crate::canvas::tile_cache::file_removed(i);
-    }
-
     // How many removed entries sat strictly below `idx` (so it shifts down).
     let below = |idx: usize| victims.iter().filter(|&&v| v < idx).count();
     let new_len = state.library.files().with_untracked(|f| f.len());
@@ -646,7 +642,7 @@ pub(crate) fn cleanup_listen_file(state: &AppState) {
     }
 
     // A file may have been loaded while listening, putting the transient listen
-    // doc mid-list; reconcile the positional caches + multi-select + timeline
+    // doc mid-list; reconcile the multi-select and the timeline
     // the same way the close-button path does.
     crate::components::file_sidebar::files_panel::reconcile_after_file_removed(state, idx);
 
@@ -1677,10 +1673,9 @@ fn update_or_create_file(
             }
             // What was found and measured during the recording is of a part of it.
             crate::forget::new_sound(state, id);
+            tile_cache::clear_file(id);
+            spectral_store::clear_file(id);
         }
-
-        tile_cache::clear_file(idx);
-        spectral_store::clear_file(idx);
 
         state.library.files().update(|files| {
             if let Some(f) = files.get_mut(idx) {
@@ -1740,12 +1735,10 @@ fn identify(
     exact_file_size: u64,
     audio_data_size: u64,
 ) {
-    let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) else {
-        return;
-    };
+    let Some(file_id) = file_id else { return };
     crate::file_identity::start_identity_computation(
         state,
-        file_index,
+        file_id,
         filename,
         exact_file_size,
         wav_bytes,
@@ -2489,13 +2482,9 @@ async fn finalize_in_memory_recording(
     }
 
     // ── Phase 5: Spectrogram ────────────────────────────────────────────
-    let Some(file_id) = file_id else {
-        return;
-    };
-    let Some(file_index) = state.file_idx_for_id(file_id) else {
-        return;
-    };
-    spawn_spectrogram_computation(audio_for_stft, file_index, state);
+    if let Some(file_id) = file_id {
+        spawn_spectrogram_computation(audio_for_stft, file_id, state);
+    }
 }
 
 /// A stopped recording whose WAV is complete outside the app's memory.
@@ -2741,9 +2730,10 @@ async fn finalize_streamed_recording(
     // length, prefetch the initial viewport from disk, then schedule the
     // visible tiles. Remaining tiles stream in on demand as the user scrolls —
     // the same machinery as try_streaming_wav.
-    tile_cache::clear_file(file_index);
-    spectral_store::clear_file(file_index);
-    spectral_store::init(file_index, total_cols, fft_size);
+    if let Some(id) = file_id {
+        tile_cache::clear_file(id);
+        spectral_store::init(id, total_cols, fft_size);
+    }
 
     let (start_sample, count) = crate::components::file_sidebar::streaming_load::prefetch_window(
         state,
@@ -2761,17 +2751,17 @@ async fn finalize_streamed_recording(
             streaming.prefetch_region(start_sample, count).await;
         }
     }
-    let Some(file_index) = file_id.and_then(|id| state.file_idx_for_id(id)) else {
+    let Some(id) = file_id.filter(|id| state.file_idx_for_id(*id).is_some()) else {
         return Ok(());
     };
-    tile_cache::schedule_visible_tiles_from_store(state, file_index, total_cols);
+    tile_cache::schedule_visible_tiles_from_store(state, id, total_cols);
     state
         .viewmode
         .tile_ready_signal()
         .update(|n| *n = n.wrapping_add(1));
     wasm_bindgen_futures::spawn_local(
         crate::components::file_sidebar::streaming_load::build_streaming_overview(
-            state, file_index, name_check,
+            state, id, name_check,
         ),
     );
 
@@ -2779,7 +2769,7 @@ async fn finalize_streamed_recording(
     // and future sidecar resolution stay consistent.
     crate::file_identity::start_identity_computation(
         state,
-        file_index,
+        id,
         name,
         file_size,
         None,
@@ -2858,10 +2848,8 @@ fn empty_entry_name() -> String {
 }
 
 /// Shared async spectrogram computation (used by both web and Tauri modes).
-pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize, state: AppState) {
-    let Some(file_id) = state.file_id_at(file_index) else {
-        return;
-    };
+pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_id: u64, state: AppState) {
+    let is_open = move || state.file_idx_for_id(file_id).is_some();
     wasm_bindgen_futures::spawn_local(async move {
         let yield_promise = js_sys::Promise::new(&mut |resolve, _| {
             if let Some(w) = web_sys::window() {
@@ -2869,10 +2857,9 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
             }
         });
         JsFuture::from(yield_promise).await.ok();
-        // Another file can have left the list since.
-        let Some(file_index) = state.file_idx_for_id(file_id) else {
+        if !is_open() {
             return;
-        };
+        }
 
         // Match the active baseline FFT used by the regular file-load path and
         // the tile scheduler. A hard-coded 2048 here diverged from AdaptiveM's
@@ -2896,23 +2883,23 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
         use crate::canvas::tile_cache::{self, TILE_COLS};
 
         // Initialise spectral store for progressive tile generation
-        spectral_store::init(file_index, total_cols, fft_size);
+        spectral_store::init(file_id, total_cols, fft_size);
 
         let n_tiles = total_cols.div_ceil(TILE_COLS);
         let mut tile_scheduled = vec![false; n_tiles];
         let mut chunk_start = 0;
 
         while chunk_start < total_cols {
-            // Another file can have been closed since the last wait.
-            let Some(file_index) = state.file_idx_for_id(file_id) else {
+            // The file can have been closed since the last wait.
+            if !is_open() {
                 return;
-            };
+            }
 
             let chunk =
                 compute_spectrogram_partial(&audio, fft_size, HOP_SIZE, chunk_start, CHUNK_COLS);
 
             // Insert into spectral store for progressive tile generation
-            spectral_store::insert_columns(file_index, chunk_start, &chunk);
+            spectral_store::insert_columns(file_id, chunk_start, &chunk);
 
             // Check if any tile is now complete and render it synchronously
             // (must be sync — async schedule_tile_from_store races with drain_columns below)
@@ -2931,8 +2918,8 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
                 }
                 let tile_start = tile_idx * TILE_COLS;
                 let tile_end = (tile_start + TILE_COLS).min(total_cols);
-                if spectral_store::tile_complete(file_index, tile_start, tile_end) {
-                    if tile_cache::render_tile_from_store_sync(file_index, tile_idx, fft_size) {
+                if spectral_store::tile_complete(file_id, tile_start, tile_end) {
+                    if tile_cache::render_tile_from_store_sync(file_id, tile_idx, fft_size) {
                         any_tile_rendered = true;
                     }
                     *scheduled = true;
@@ -2955,11 +2942,10 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
             JsFuture::from(p).await.ok();
         }
 
-        let Some(file_index) = state.file_idx_for_id(file_id) else {
+        // Drain store and assemble final SpectrogramData. A closed file has no store.
+        let Some(final_columns) = spectral_store::drain_columns(file_id) else {
             return;
         };
-        // Drain store and assemble final SpectrogramData
-        let final_columns = spectral_store::drain_columns(file_index).unwrap_or_default();
 
         let freq_resolution = audio.sample_rate as f64 / fft_size as f64;
         let time_resolution = HOP_SIZE as f64 / audio.sample_rate as f64;
@@ -2991,7 +2977,7 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
             crate::dsp::fft::compute_overview_from_spectrogram(&spectrogram, max_range);
 
         state.library.files().update(|files| {
-            if let Some(f) = files.get_mut(file_index).filter(|f| f.id == file_id) {
+            if let Some(f) = files.iter_mut().find(|f| f.id == file_id) {
                 f.spectrogram = spectrogram;
                 f.overview_image = overview_img;
             }
@@ -2999,15 +2985,13 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
 
         // Clear stale tiles (rendered with provisional max_magnitude) and
         // re-schedule with accurate final normalization.
-        tile_cache::clear_file(file_index);
+        tile_cache::clear_file(file_id);
         let file_for_tiles = state
             .library
             .files()
-            .get_untracked()
-            .get(file_index)
-            .cloned();
+            .with_untracked(|files| file_with_id(files, file_id).cloned());
         if let Some(file) = file_for_tiles {
-            tile_cache::schedule_all_tiles(state, file, file_index);
+            tile_cache::schedule_all_tiles(state, file);
         }
 
         state.viewmode.tile_ready_signal().update(|n| *n += 1);

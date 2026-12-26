@@ -983,15 +983,15 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
         let Some(idx) = state.library.current_index().get_untracked() else {
             return JsValue::NULL;
         };
-        let Some(rate) = state
+        let Some((id, rate)) = state
             .library
             .files()
-            .with_untracked(|files| files.get(idx).map(|f| f.audio.sample_rate))
+            .with_untracked(|files| files.get(idx).map(|f| (f.id, f.audio.sample_rate)))
         else {
             return JsValue::NULL;
         };
         let col = (secs * rate as f64 / BASELINE_HOP as f64).round().max(0.0) as usize;
-        borrow_tile(idx, LOD_BASELINE, col / TILE_COLS, |tile| {
+        borrow_tile(id, LOD_BASELINE, col / TILE_COLS, |tile| {
             let r = &tile.rendered;
             let (w, h) = (r.width as usize, r.height as usize);
             let c = col % TILE_COLS;
@@ -1022,10 +1022,10 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
         let Some(idx) = state.library.current_index().get_untracked() else {
             return JsValue::NULL;
         };
-        let Some(time_res) = state
+        let Some((id, time_res)) = state
             .library
             .files()
-            .with_untracked(|files| files.get(idx).map(|f| f.spectrogram.time_resolution))
+            .with_untracked(|files| files.get(idx).map(|f| (f.id, f.spectrogram.time_resolution)))
         else {
             return JsValue::NULL;
         };
@@ -1039,10 +1039,10 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
         for i in 0..n {
             let col = (first + cols * (i as f64 + 0.5) / n as f64).max(0.0);
             let tile = |l: u8| (col * lod_ratio(l)) as usize / TILE_COLS;
-            let has = |l: u8| get_tile(idx, l, tile(l)).is_some();
+            let has = |l: u8| get_tile(id, l, tile(l)).is_some();
             let level = std::iter::once(lod).chain((0..lod).rev()).find(|&l| has(l));
             points.push(&level.map_or(JsValue::NULL, |l| JsValue::from_f64(f64::from(l))));
-            full += usize::from(has_full_tile(idx, lod, tile(lod)));
+            full += usize::from(has_full_tile(id, lod, tile(lod)));
         }
         let out = js_sys::Object::new();
         set(&out, "lod", JsValue::from_f64(f64::from(lod)));

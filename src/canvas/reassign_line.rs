@@ -7,15 +7,16 @@ use crate::audio::source::ChannelView;
 use crate::audio::streaming_source;
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::canvas::tile_cache::{
-    at_spawn_limit, has_active_in_flight, is_current_file, tile_count_for_samples,
-    yield_to_browser, TileKey, BASELINE_HOP, IN_FLIGHT_TIMEOUT_MS, LOD_CONFIGS, TILE_COLS,
+    at_spawn_limit, file_total_samples, has_active_in_flight, is_current_file,
+    tile_count_for_samples, yield_to_browser, TileKey, BASELINE_HOP, IN_FLIGHT_TIMEOUT_MS,
+    LOD_CONFIGS, TILE_COLS,
 };
 use crate::dsp::reassign::{main_frequency_line, reassign_noise_floor, LineGrid};
 use crate::state::store_fields::*;
-use crate::state::AppState;
+use crate::state::{file_with_id, AppState};
 use crate::types::AudioData;
 use leptos::prelude::*;
-use oversample_core::canvas::tile_cache_core::in_flight_active_count;
+use oversample_core::canvas::tile_cache_core::{in_flight_active_count, Clears};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -139,7 +140,7 @@ pub fn insert_line_tile(key: TileKey, tile: LineTile) {
         if m.len() >= MAX_LINE_TILES {
             // Drop the tiles of other zoom levels and files first; they are
             // not on screen.
-            m.retain(|k, _| k.file_idx == key.file_idx && k.lod == key.lod);
+            m.retain(|k, _| k.file_id == key.file_id && k.lod == key.lod);
             if m.len() >= MAX_LINE_TILES {
                 m.clear();
             }
@@ -152,13 +153,13 @@ pub fn clear_line_tiles() {
     LINES.with(|m| m.borrow_mut().clear());
 }
 
-pub fn clear_line_tiles_for_file(file_idx: usize) {
-    LINES.with(|m| m.borrow_mut().retain(|k, _| k.file_idx != file_idx));
+pub fn clear_line_tiles_for_file(file_id: u64) {
+    LINES.with(|m| m.borrow_mut().retain(|k, _| k.file_id != file_id));
 }
 
 /// Where the line is drawn, in the same terms as the spectrogram under it.
 pub struct LineView {
-    pub file_idx: usize,
+    pub file_id: u64,
     pub lod: u8,
     pub first_tile: usize,
     pub last_tile: usize,
@@ -192,7 +193,7 @@ pub fn draw_main_frequency_line(ctx: &CanvasRenderingContext2d, view: &LineView)
         let mut last_col: Option<usize> = None;
         for tile_idx in view.first_tile..=view.last_tile {
             let key = TileKey {
-                file_idx: view.file_idx,
+                file_id: view.file_id,
                 lod: view.lod,
                 tile_idx,
             };
@@ -255,9 +256,9 @@ pub fn draw_main_frequency_line(ctx: &CanvasRenderingContext2d, view: &LineView)
 thread_local! {
     /// Line tiles being computed, with when they started.
     static IN_FLIGHT: RefCell<HashMap<TileKey, f64>> = RefCell::new(HashMap::new());
-    /// Bumped when the caches are cleared, so tiles still being computed
-    /// discard their result.
-    static GENERATION: RefCell<u64> = const { RefCell::new(0) };
+    /// The clears of the caches, after which tiles still being computed discard
+    /// their result.
+    static CLEARS: RefCell<Clears> = RefCell::default();
 }
 
 /// Line tiles being computed now, for the shared limit on background tasks.
@@ -275,25 +276,13 @@ pub fn clear_all() {
     clear_line_tiles();
     clear_noise_floors();
     IN_FLIGHT.with(|s| s.borrow_mut().clear());
-    GENERATION.with(|g| *g.borrow_mut() += 1);
+    CLEARS.with(|c| c.borrow_mut().cleared_all());
 }
 
-/// File `removed` has left the file list (`tile_cache::file_removed`).
-pub fn file_removed(removed: usize) {
-    LINES.with_borrow_mut(|lines| {
-        *lines = std::mem::take(lines)
-            .into_iter()
-            .filter_map(|(key, tile)| Some((key.after_removal(removed)?, tile)))
-            .collect();
-    });
-    IN_FLIGHT.with(|s| s.borrow_mut().clear());
-    GENERATION.with(|g| *g.borrow_mut() += 1);
-}
-
-pub fn clear_file(file_idx: usize) {
-    clear_line_tiles_for_file(file_idx);
-    IN_FLIGHT.with(|s| s.borrow_mut().retain(|k, _| k.file_idx != file_idx));
-    GENERATION.with(|g| *g.borrow_mut() += 1);
+pub fn clear_file(file_id: u64) {
+    clear_line_tiles_for_file(file_id);
+    IN_FLIGHT.with(|s| s.borrow_mut().retain(|k, _| k.file_id != file_id));
+    CLEARS.with(|c| c.borrow_mut().cleared_file(file_id));
 }
 
 /// Reassignment gate for 16-bit audio, in dB of unnormalized bin power.
@@ -303,9 +292,9 @@ const REASSIGN_GATE_16_BIT_DB: f32 = -60.0;
 ///
 /// Performs 3 FFTs per frame (standard, time-ramped, derivative-windowed) to
 /// find where each column's loudest sound is (`main_frequency_line`).
-pub fn schedule_line_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
+pub fn schedule_line_tile(state: AppState, file_id: u64, lod: u8, tile_idx: usize) {
     let key = TileKey {
-        file_idx,
+        file_id,
         lod,
         tile_idx,
     };
@@ -319,12 +308,7 @@ pub fn schedule_line_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: u
         return;
     }
 
-    let total_samples = state.library.files().with_untracked(|files| {
-        files
-            .get(file_idx)
-            .map(|f| f.audio.source.total_samples() as usize)
-            .unwrap_or(0)
-    });
+    let total_samples = file_total_samples(&state, file_id);
     let max_tiles = tile_count_for_samples(total_samples, lod);
     if tile_idx >= max_tiles {
         return;
@@ -332,11 +316,11 @@ pub fn schedule_line_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: u
 
     IN_FLIGHT.with(|s| s.borrow_mut().insert(key, js_sys::Date::now()));
 
-    let gen = GENERATION.with(|g| *g.borrow());
+    let clears = CLEARS.with(|c| c.borrow().of(file_id));
 
     let config_hop = LOD_CONFIGS[lod as usize].hop_size;
     let actual_fft = state.spect.fft_mode().get_untracked().fft_for_lod(lod);
-    let lowest_bat_hz = state.lowest_bat_hz_for(file_idx);
+    let lowest_bat_hz = state.lowest_bat_hz_for(file_id);
 
     spawn_local(async move {
         yield_to_browser().await;
@@ -358,7 +342,7 @@ pub fn schedule_line_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: u
             return;
         }
 
-        let is_current = is_current_file(&state, file_idx);
+        let is_current = is_current_file(&state, file_id);
         if !is_current {
             for _ in 0..3 {
                 yield_to_browser().await;
@@ -371,8 +355,8 @@ pub fn schedule_line_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: u
         let file = state
             .library
             .files()
-            .with_untracked(|files| files.get(file_idx).map(|f| (f.id, f.audio.clone())));
-        let Some((file_id, audio)) = file else {
+            .with_untracked(|files| file_with_id(files, file_id).map(|f| f.audio.clone()));
+        let Some(audio) = file else {
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
             return;
         };
@@ -444,8 +428,8 @@ pub fn schedule_line_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: u
         let points =
             main_frequency_line(samples, lead_cols, TILE_COLS, grid, gate_db, &noise_floor);
 
-        let current_gen = GENERATION.with(|g| *g.borrow());
-        if current_gen != gen {
+        let cleared = CLEARS.with(|c| c.borrow().of(file_id));
+        if cleared != clears {
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
             state
                 .viewmode

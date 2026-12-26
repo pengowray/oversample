@@ -671,7 +671,7 @@ pub fn spot_hash_pending(file_id: u64) -> bool {
 /// Call this after a file is added to state.library.files().
 pub fn start_identity_computation(
     state: AppState,
-    file_index: usize,
+    file_id: u64,
     filename: String,
     file_size: u64,
     file_bytes: Option<Vec<u8>>,
@@ -684,7 +684,7 @@ pub fn start_identity_computation(
     // this one to a new position, and writing by the old position would put
     // this file's hashes (the key its annotations are saved under) on a
     // different file.
-    let Some(file_id) = state.file_id_at(file_index) else {
+    let Some(file_index) = state.file_idx_for_id(file_id) else {
         return;
     };
 
@@ -735,10 +735,9 @@ pub fn start_identity_computation(
             Some(compute_spot_hash_b3_sync(bytes, data_offset, data_size))
         } else {
             // No bytes available (streaming load) — need file handle for range reads
-            let handle = state
-                .library
-                .files()
-                .with_untracked(|files| files.get(file_index).and_then(|f| f.file_handle.clone()));
+            let handle = state.library.files().with_untracked(|files| {
+                crate::state::file_with_id(files, file_id).and_then(|f| f.file_handle.clone())
+            });
             if let Some(handle) = handle {
                 let reader = reader_from_handle(&handle);
                 compute_spot_hash_b3(reader.as_ref(), file_size, data_offset, data_size)

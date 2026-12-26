@@ -79,7 +79,7 @@ const FRAME_WAIT_MAX_MS: i32 = 100;
 /// Where the view is, for choosing which waiting tile goes next.
 #[derive(Clone, Copy)]
 struct ViewFocus {
-    file_idx: usize,
+    file_id: u64,
     lod: u8,
     /// The visible range in baseline (LOD 2) columns.
     start: f64,
@@ -189,11 +189,11 @@ pub(crate) fn note_other_view_moved() {
 /// or a change of file, does not: nothing on screen moves smoothly then, so
 /// the tiles for the new range get the larger idle slices. A scroll at the
 /// same zoom also sets the direction that [`scroll_direction`] returns.
-pub(crate) fn note_view(file_idx: usize, lod: u8, start_col: f64, end_col: f64) {
+pub(crate) fn note_view(file_id: u64, lod: u8, start_col: f64, end_col: f64) {
     let prev = FOCUS.with(|f| f.get());
     let mut dir = prev.map(|p| p.dir).unwrap_or(0.0);
     let moved = match prev {
-        Some(p) if p.file_idx == file_idx => {
+        Some(p) if p.file_id == file_id => {
             let shift = start_col - p.start;
             if shift.abs() > 1e-9 {
                 dir = shift.signum();
@@ -222,15 +222,14 @@ pub(crate) fn note_view(file_idx: usize, lod: u8, start_col: f64, end_col: f64) 
     };
     if moved {
         LAST_MOVE_MS.with(|t| t.set(now_ms()));
-    } else if prev
-        .is_none_or(|p| p.file_idx != file_idx || !(start_col < p.end && end_col > p.start))
+    } else if prev.is_none_or(|p| p.file_id != file_id || !(start_col < p.end && end_col > p.start))
     {
         // A jump or a change of file ends the scroll too.
         LAST_PAN_MS.with(|t| t.set(f64::NEG_INFINITY));
     }
     FOCUS.with(|f| {
         f.set(Some(ViewFocus {
-            file_idx,
+            file_id,
             lod,
             start: start_col,
             end: end_col,
@@ -259,7 +258,7 @@ pub(crate) fn tile_in_view(key: &TileKey) -> bool {
     let Some(f) = FOCUS.with(|f| f.get()) else {
         return true;
     };
-    if key.file_idx != f.file_idx {
+    if key.file_id != f.file_id {
         return true;
     }
     is_near(key, &f, None, 0)
@@ -354,7 +353,7 @@ const REST_RANK: f64 = -2e12;
 /// True for every tile of a timeline ([`forget_view`]).
 fn goes_first(key: &TileKey) -> bool {
     FOCUS.with(|f| f.get()).is_none_or(|f| {
-        f.file_idx == key.file_idx && f.lod == key.lod && is_near(key, &f, scroll_direction(), 1)
+        f.file_id == key.file_id && f.lod == key.lod && is_near(key, &f, scroll_direction(), 1)
     })
 }
 
@@ -372,7 +371,7 @@ fn quick_tile_waits() -> bool {
 /// [`priority`] of an active request for a view at `f`. `behind` is the
 /// scroll direction of a view that is [`behind`], else `None`.
 fn rank(key: &TileKey, f: &ViewFocus, behind: Option<i8>) -> f64 {
-    if key.file_idx != f.file_idx {
+    if key.file_id != f.file_id {
         return 3e12;
     }
     let (t0, t1) = tile_range(key);
@@ -709,7 +708,7 @@ mod tests {
     /// level `lod`, and last moved later in time.
     fn view(lod: u8) -> ViewFocus {
         ViewFocus {
-            file_idx: 0,
+            file_id: 0,
             lod,
             start: 10.0 * TILE_COLS as f64,
             end: 14.0 * TILE_COLS as f64,
@@ -719,7 +718,7 @@ mod tests {
 
     fn key(lod: u8, tile_idx: usize) -> TileKey {
         TileKey {
-            file_idx: 0,
+            file_id: 0,
             lod,
             tile_idx,
         }

@@ -401,12 +401,10 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
     // Zoomed in, the layers have the spectrogram's detail wherever its tiles
     // and the network's are computed, and the network's own pictures in the
     // rest of the view.
-    let file_idx = state.library.current_index().get_untracked();
-    let rest = match (detail_from.lod(zoom), file_idx) {
-        (Some(lod), Some(file_idx)) => {
+    let rest = match detail_from.lod(zoom) {
+        Some(lod) => {
             let stretch = detail::Stretch {
                 sound: detail::Sound {
-                    file_idx,
                     file_id: t.file_id,
                     view: t.view,
                     total: t.total,

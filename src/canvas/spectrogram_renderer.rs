@@ -734,20 +734,10 @@ pub fn clear_tile_canvas_cache() {
     TILE_CANVAS_CACHE.with(|c| c.borrow_mut().clear());
 }
 
-/// File `removed` has left the file list (`tile_cache::file_removed`).
-pub fn file_removed(removed: usize) {
-    TILE_CANVAS_CACHE.with_borrow_mut(|cache| {
-        cache.entries = std::mem::take(&mut cache.entries)
-            .into_iter()
-            .filter_map(|(key, entry)| Some((key.after_removal(removed)?, entry)))
-            .collect();
-    });
-}
-
 /// Evict tile canvas cache entries for a specific file.
-pub fn evict_tile_canvas_cache_for_file(file_idx: usize) {
+pub fn evict_tile_canvas_cache_for_file(file_id: u64) {
     TILE_CANVAS_CACHE.with(|c| {
-        c.borrow_mut().retain(|k| k.file_idx != file_idx);
+        c.borrow_mut().retain(|k| k.file_id != file_id);
     });
 }
 
@@ -1115,7 +1105,7 @@ pub fn blit_tiles_viewport(
     ctx: &CanvasRenderingContext2d,
     viewport_width: f64,
     viewport_height: f64,
-    file_idx: usize,
+    file_id: u64,
     total_cols: usize,
     scroll_col: f64,
     zoom: f64,
@@ -1173,14 +1163,14 @@ pub fn blit_tiles_viewport(
 
     // Quick check: do all visible tiles exist at the ideal LOD (or any fallback)?
     let all_tiles_covered = {
-        let check_fn = |fi: usize, lod: u8, ti: usize| -> bool {
+        let check_fn = |fi: u64, lod: u8, ti: usize| -> bool {
             match tile_source {
                 TileSource::Normal => tile_cache::get_tile(fi, lod, ti).is_some(),
                 TileSource::Flow => tile_cache::get_flow_tile(fi, lod, ti).is_some(),
                 TileSource::Resonators => tile_cache::get_resonator_tile(fi, lod, ti).is_some(),
             }
         };
-        let fallback_fn = |fi: usize, lod: u8, ti: usize| -> bool {
+        let fallback_fn = |fi: u64, lod: u8, ti: usize| -> bool {
             match tile_source {
                 TileSource::Flow => tile_cache::get_flow_tile(fi, lod, ti).is_some(),
                 TileSource::Resonators => tile_cache::get_resonator_tile(fi, lod, ti).is_some(),
@@ -1192,14 +1182,14 @@ pub fn blit_tiles_viewport(
             if vg.tile_clip_range(tile_idx).is_none() {
                 continue;
             }
-            if check_fn(file_idx, vg.ideal_lod, tile_idx) {
+            if check_fn(file_id, vg.ideal_lod, tile_idx) {
                 continue;
             }
             let mut found_fallback = false;
             for fb_lod in (0..vg.ideal_lod).rev() {
                 let (fb_tile, _, _) =
                     tile_cache::fallback_tile_info(vg.ideal_lod, tile_idx, fb_lod);
-                if fallback_fn(file_idx, fb_lod, fb_tile) {
+                if fallback_fn(file_id, fb_lod, fb_tile) {
                     found_fallback = true;
                     break;
                 }
@@ -1279,7 +1269,7 @@ pub fn blit_tiles_viewport(
             ^ ((join * 4096 + average) as u64 * 2 + tile.quick as u64)
                 .wrapping_mul(0x9e3779b97f4a7c15);
         let cache_key = TileKey {
-            file_idx: tile.file_idx,
+            file_id: tile.file_id,
             lod: tile_lod,
             tile_idx,
         };
@@ -1400,7 +1390,7 @@ pub fn blit_tiles_viewport(
         &vg,
         |tile_idx, clip_start, clip_end| {
             let borrow_fn =
-                |fi: usize, lod: u8, ti: usize, f: &dyn Fn(&tile_cache::Tile)| -> Option<()> {
+                |fi: u64, lod: u8, ti: usize, f: &dyn Fn(&tile_cache::Tile)| -> Option<()> {
                     match tile_source {
                         TileSource::Normal => tile_cache::borrow_tile(fi, lod, ti, |t| f(t)),
                         TileSource::Flow => tile_cache::borrow_flow_tile(fi, lod, ti, |t| f(t)),
@@ -1413,7 +1403,7 @@ pub fn blit_tiles_viewport(
                 TileSource::Normal | TileSource::Flow => TileKind::Stft,
                 TileSource::Resonators => TileKind::Resonator,
             };
-            borrow_fn(file_idx, vg.ideal_lod, tile_idx, &|tile| {
+            borrow_fn(file_id, vg.ideal_lod, tile_idx, &|tile| {
                 blit_any_tile(tile, kind, vg.ideal_lod, tile_idx, clip_start, clip_end);
             })
             .is_some()
@@ -1423,13 +1413,13 @@ pub fn blit_tiles_viewport(
             // sources fall back to the magnitude cache (which is always populated).
             match tile_source {
                 TileSource::Flow => {
-                    tile_cache::borrow_flow_tile(file_idx, fb_lod, fb_tile, |tile| {
+                    tile_cache::borrow_flow_tile(file_id, fb_lod, fb_tile, |tile| {
                         blit_any_tile(tile, TileKind::Stft, fb_lod, fb_tile, clip_start, clip_end);
                     })
                     .is_some()
                 }
                 TileSource::Resonators => {
-                    tile_cache::borrow_resonator_tile(file_idx, fb_lod, fb_tile, |tile| {
+                    tile_cache::borrow_resonator_tile(file_id, fb_lod, fb_tile, |tile| {
                         blit_any_tile(
                             tile,
                             TileKind::Resonator,
@@ -1441,7 +1431,7 @@ pub fn blit_tiles_viewport(
                     })
                     .is_some()
                 }
-                _ => tile_cache::borrow_tile(file_idx, fb_lod, fb_tile, |tile| {
+                _ => tile_cache::borrow_tile(file_id, fb_lod, fb_tile, |tile| {
                     blit_any_tile(tile, TileKind::Stft, fb_lod, fb_tile, clip_start, clip_end);
                 })
                 .is_some(),

@@ -18,47 +18,30 @@ use std::hash::Hash;
 /// Multi-LOD tile key: identifies a tile by file, level-of-detail, and tile index.
 ///
 /// A distinct struct (rather than a bare `(usize, u8, usize)` tuple) so the
-/// compiler prevents transposing `file_idx`/`tile_idx` (both `usize`). Shared by the
+/// compiler prevents transposing the fields. Shared by the
 /// magnitude / flow / reassign / resonator caches, their in-flight maps, and the
 /// renderer's tile-canvas LRU.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct TileKey {
-    pub file_idx: usize,
+    pub file_id: u64,
     pub lod: u8,
     pub tile_idx: usize,
 }
 
 impl TileKey {
-    pub fn new(file_idx: usize, lod: u8, tile_idx: usize) -> Self {
+    pub fn new(file_id: u64, lod: u8, tile_idx: usize) -> Self {
         Self {
-            file_idx,
+            file_id,
             lod,
             tile_idx,
         }
-    }
-
-    /// The key after file `removed` has left the file list, where each file after it
-    /// moves up by one. `None` for a tile of `removed`.
-    pub fn after_removal(mut self, removed: usize) -> Option<Self> {
-        self.file_idx = index_after_removal(self.file_idx, removed)?;
-        Some(self)
-    }
-}
-
-/// Where the file at `idx` of a list is after the one at `removed` has left it. `None`
-/// for the removed one.
-pub fn index_after_removal(idx: usize, removed: usize) -> Option<usize> {
-    match idx.cmp(&removed) {
-        std::cmp::Ordering::Less => Some(idx),
-        std::cmp::Ordering::Equal => None,
-        std::cmp::Ordering::Greater => Some(idx - 1),
     }
 }
 
 /// A rendered spectrogram tile plus its cache bookkeeping.
 pub struct Tile {
     pub tile_idx: usize,
-    pub file_idx: usize,
+    pub file_id: u64,
     pub lod: u8,
     pub rendered: PreRendered,
     /// True for a quick picture of the tile, drawn until the full one is
@@ -221,10 +204,10 @@ impl<K: Eq + Hash + Copy> TileCache<K> {
     }
 }
 
-// Convenience wrappers for the (file_idx, lod, tile_idx) multi-LOD caches.
+// Convenience wrappers for the (file_id, lod, tile_idx) multi-LOD caches.
 impl TileCache<TileKey> {
-    pub fn insert(&mut self, file_idx: usize, lod: u8, tile_idx: usize, rendered: PreRendered) {
-        self.insert_multi_lod(TileKey::new(file_idx, lod, tile_idx), rendered, false);
+    pub fn insert(&mut self, file_id: u64, lod: u8, tile_idx: usize, rendered: PreRendered) {
+        self.insert_multi_lod(TileKey::new(file_id, lod, tile_idx), rendered, false);
     }
 
     /// Adds a quick picture of a tile, which a later [`TileCache::insert`] of
@@ -240,7 +223,7 @@ impl TileCache<TileKey> {
             key,
             Tile {
                 tile_idx: key.tile_idx,
-                file_idx: key.file_idx,
+                file_id: key.file_id,
                 lod: key.lod,
                 rendered,
                 quick,
@@ -254,9 +237,9 @@ impl TileCache<TileKey> {
         self.get_keyed(key).is_some_and(|t| !t.quick)
     }
 
-    pub fn get(&self, file_idx: usize, lod: u8, tile_idx: usize) -> Option<&Tile> {
+    pub fn get(&self, file_id: u64, lod: u8, tile_idx: usize) -> Option<&Tile> {
         self.get_keyed(&TileKey {
-            file_idx,
+            file_id,
             lod,
             tile_idx,
         })
@@ -264,7 +247,7 @@ impl TileCache<TileKey> {
 
     pub fn evict_far_from(
         &mut self,
-        file_idx: usize,
+        file_id: u64,
         lod: u8,
         center_tile: usize,
         keep_radius: usize,
@@ -274,7 +257,7 @@ impl TileCache<TileKey> {
             .keys()
             .copied()
             .filter(|k| {
-                k.file_idx == file_idx
+                k.file_id == file_id
                     && k.lod == lod
                     && k.tile_idx.abs_diff(center_tile) > keep_radius
             })
@@ -286,26 +269,8 @@ impl TileCache<TileKey> {
         }
     }
 
-    pub fn clear_for_file(&mut self, file_idx: usize) {
-        self.clear_keys(|k| k.file_idx == file_idx);
-    }
-
-    /// File `removed` has left the file list: its tiles go, and the tiles of the files
-    /// after it get their new keys.
-    pub fn file_removed(&mut self, removed: usize) {
-        self.clear_for_file(removed);
-        self.tiles = std::mem::take(&mut self.tiles)
-            .into_iter()
-            .filter_map(|(key, mut tile)| {
-                let key = key.after_removal(removed)?;
-                tile.file_idx = key.file_idx;
-                Some((key, tile))
-            })
-            .collect();
-        self.lru = std::mem::take(&mut self.lru)
-            .into_iter()
-            .filter_map(|(key, stamp)| Some((key.after_removal(removed)?, stamp)))
-            .collect();
+    pub fn clear_for_file(&mut self, file_id: u64) {
+        self.clear_keys(|k| k.file_id == file_id);
     }
 }
 
@@ -339,9 +304,44 @@ pub fn in_flight_active_count<K>(map: &HashMap<K, f64>, now: f64, timeout_ms: f6
     map.values().filter(|&&ts| now - ts <= timeout_ms).count()
 }
 
+/// How often a cache was cleared, all of it and for one file. A tile that is being
+/// made notes [`Clears::of`] its file at its start, and is thrown away when that
+/// is different at its end.
+#[derive(Default)]
+pub struct Clears {
+    all: u64,
+    files: HashMap<u64, u64>,
+}
+
+impl Clears {
+    pub fn cleared_all(&mut self) {
+        self.all += 1;
+    }
+
+    /// The tiles that are being made for other files are kept.
+    pub fn cleared_file(&mut self, file_id: u64) {
+        *self.files.entry(file_id).or_default() += 1;
+    }
+
+    pub fn of(&self, file_id: u64) -> (u64, u64) {
+        (self.all, self.files.get(&file_id).copied().unwrap_or(0))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clearing_one_file_keeps_the_tiles_being_made_for_others() {
+        let mut clears = Clears::default();
+        let (one, two) = (clears.of(1), clears.of(2));
+        clears.cleared_file(1);
+        assert_ne!(clears.of(1), one);
+        assert_eq!(clears.of(2), two);
+        clears.cleared_all();
+        assert_ne!(clears.of(2), two);
+    }
 
     /// Build a `PreRendered` whose `byte_len()` is exactly `bytes` (via the
     /// pixels field, 1 byte/pixel).
@@ -363,7 +363,7 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(c.total_bytes(), 100);
         let t = c.get(0, 0, 0).unwrap();
-        assert_eq!(t.file_idx, 0);
+        assert_eq!(t.file_id, 0);
         assert_eq!(t.tile_idx, 0);
         assert!(c.get(0, 0, 1).is_none());
     }
@@ -463,29 +463,6 @@ mod tests {
         assert_eq!(c.len(), 0);
         assert_eq!(c.total_bytes(), 0);
         assert!(c.is_empty());
-    }
-
-    #[test]
-    fn a_removed_file_leaves_the_tiles_of_the_others() {
-        let mut c: TileCache<TileKey> = TileCache::new(1_000);
-        c.insert(0, 2, 5, tile_of(100));
-        c.insert(1, 2, 5, tile_of(200));
-        c.insert(2, 2, 5, tile_of(300));
-        c.insert(3, 2, 6, tile_of(400));
-        // The oldest is now file 2's.
-        c.touch(TileKey::new(0, 2, 5));
-        c.file_removed(1);
-        assert_eq!(c.len(), 3);
-        assert_eq!(c.total_bytes(), 800);
-        assert_eq!(c.get(0, 2, 5).unwrap().rendered.byte_len(), 100);
-        let moved = c.get(1, 2, 5).unwrap();
-        assert_eq!((moved.file_idx, moved.rendered.byte_len()), (1, 300));
-        assert_eq!(c.get(2, 2, 6).unwrap().rendered.byte_len(), 400);
-        assert!(c.get(3, 2, 6).is_none());
-        // The order in which tiles are thrown out is still known.
-        c.insert(5, 2, 0, tile_of(300));
-        assert!(c.get(1, 2, 5).is_none());
-        assert_eq!(c.total_bytes(), 800);
     }
 
     #[test]

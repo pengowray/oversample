@@ -53,39 +53,21 @@ pub(crate) async fn read_and_load_file(
     let projected_total_open_bytes = total_open_file_bytes(state).saturating_add(size as u64);
     let force_streaming = projected_total_open_bytes >= TOTAL_OPEN_FILE_STREAMING_THRESHOLD;
 
-    // Helper: set last_modified_ms and compute file identity on the most recently added file
+    // Sets the file's date and computes its identity hashes.
     let name_for_identity = name.clone();
-    let finalize_loaded_file = move |state: AppState, lm: Option<f64>| {
-        let file_size = size as u64;
-        let file_name = name_for_identity.clone();
+    let finalize_loaded_file = move |file_id: u64| {
         state.library.files().update(|files| {
-            if let Some(f) = files.last_mut() {
-                f.last_modified_ms = lm;
+            if let Some(f) = files.iter_mut().find(|f| f.id == file_id) {
+                f.last_modified_ms = last_modified_ms;
             }
         });
-        // Compute file identity (Layer 1 + Layer 2 async)
-        let file_index = state
-            .library
-            .files()
-            .get_untracked()
-            .len()
-            .saturating_sub(1);
-        // Read data_offset/data_size from the loaded file's metadata
-        let (data_offset, data_size) = state.library.files().with_untracked(|files| {
-            files
-                .get(file_index)
-                .map(|f| (f.audio.metadata.data_offset, f.audio.metadata.data_size))
-                .unwrap_or((None, None))
-        });
-        crate::file_identity::start_identity_computation(
+        identify_file(
             state,
-            file_index,
-            file_name,
-            file_size,
+            file_id,
+            name_for_identity.clone(),
+            size as u64,
             None,
-            data_offset,
-            data_size,
-            lm,
+            last_modified_ms,
         );
     };
 
@@ -96,8 +78,8 @@ pub(crate) async fn read_and_load_file(
     // decoded PCM runs into the gigabytes.
     state.loading_update(load_id, crate::state::LoadingStage::Streaming);
     match try_streaming_wav(&file, &name, state, force_streaming, load_id).await {
-        Ok(()) => {
-            finalize_loaded_file(state, last_modified_ms);
+        Ok(file_id) => {
+            finalize_loaded_file(file_id);
             return Ok(());
         }
         Err(e) => {
@@ -105,8 +87,8 @@ pub(crate) async fn read_and_load_file(
         }
     }
     match try_streaming_flac(&file, &name, state, force_streaming, load_id).await {
-        Ok(()) => {
-            finalize_loaded_file(state, last_modified_ms);
+        Ok(file_id) => {
+            finalize_loaded_file(file_id);
             return Ok(());
         }
         Err(e) => {
@@ -114,8 +96,8 @@ pub(crate) async fn read_and_load_file(
         }
     }
     match try_streaming_mp3(&file, &name, state, force_streaming, load_id).await {
-        Ok(()) => {
-            finalize_loaded_file(state, last_modified_ms);
+        Ok(file_id) => {
+            finalize_loaded_file(file_id);
             return Ok(());
         }
         Err(e) => {
@@ -123,8 +105,8 @@ pub(crate) async fn read_and_load_file(
         }
     }
     match try_streaming_ogg(&file, &name, state, force_streaming, load_id).await {
-        Ok(()) => {
-            finalize_loaded_file(state, last_modified_ms);
+        Ok(file_id) => {
+            finalize_loaded_file(file_id);
             return Ok(());
         }
         Err(e) => {
@@ -132,8 +114,8 @@ pub(crate) async fn read_and_load_file(
         }
     }
     match try_streaming_m4a(&file, &name, state, force_streaming, load_id).await {
-        Ok(()) => {
-            finalize_loaded_file(state, last_modified_ms);
+        Ok(file_id) => {
+            finalize_loaded_file(file_id);
             return Ok(());
         }
         Err(e) => {
@@ -160,7 +142,7 @@ pub(crate) async fn read_and_load_file(
                 ));
             }
         });
-        finalize_loaded_file(state, last_modified_ms);
+        finalize_loaded_file(file_id);
     }
     result.map(|_| ())
 }
@@ -174,7 +156,7 @@ fn too_large_message(size: f64) -> String {
 }
 
 /// Try the streamed opens in turn (WAV, FLAC, MP3, OGG, M4A), the same order
-/// [`read_and_load_file`] uses. Returns true when one of them opened the file.
+/// [`read_and_load_file`] uses. Returns the file's id when one of them opened it.
 /// Each one reads only the start of the file before it rejects another format.
 async fn try_streaming_any(
     handle: &FileHandle,
@@ -183,38 +165,65 @@ async fn try_streaming_any(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> bool {
+) -> Option<u64> {
     match try_streaming_wav_handle(handle.clone(), size, name, state, force_streaming, load_id)
         .await
     {
-        Ok(()) => return true,
+        Ok(file_id) => return Some(file_id),
         Err(e) => log::info!("WAV streaming not applicable for {name}: {e}"),
     }
     match try_streaming_flac_handle(handle.clone(), size, name, state, force_streaming, load_id)
         .await
     {
-        Ok(()) => return true,
+        Ok(file_id) => return Some(file_id),
         Err(e) => log::info!("FLAC streaming not applicable for {name}: {e}"),
     }
     match try_streaming_mp3_handle(handle.clone(), size, name, state, force_streaming, load_id)
         .await
     {
-        Ok(()) => return true,
+        Ok(file_id) => return Some(file_id),
         Err(e) => log::info!("MP3 streaming not applicable for {name}: {e}"),
     }
     match try_streaming_ogg_handle(handle.clone(), size, name, state, force_streaming, load_id)
         .await
     {
-        Ok(()) => return true,
+        Ok(file_id) => return Some(file_id),
         Err(e) => log::info!("OGG streaming not applicable for {name}: {e}"),
     }
     match try_streaming_m4a_handle(handle.clone(), size, name, state, force_streaming, load_id)
         .await
     {
-        Ok(()) => return true,
+        Ok(file_id) => return Some(file_id),
         Err(e) => log::info!("M4A streaming not applicable for {name}: {e}"),
     }
-    false
+    None
+}
+
+/// Starts computing the identity hashes of a file that was just opened.
+/// `bytes`: the whole file, when it is in memory.
+fn identify_file(
+    state: AppState,
+    file_id: u64,
+    name: String,
+    size: u64,
+    bytes: Option<Vec<u8>>,
+    last_modified_ms: Option<f64>,
+) {
+    let (data_offset, data_size) = state.library.files().with_untracked(|files| {
+        crate::state::file_with_id(files, file_id)
+            .map(|f| (f.audio.metadata.data_offset, f.audio.metadata.data_size))
+            .unwrap_or((None, None))
+    });
+    crate::file_identity::start_identity_computation(
+        state,
+        file_id,
+        name,
+        size,
+        bytes,
+        data_offset,
+        data_size,
+        last_modified_ms,
+    );
 }
 
 /// Open the file of `size` bytes at `path` on disk (Tauri): streamed from
@@ -233,37 +242,18 @@ async fn load_native_file_sized(
         total_open_file_bytes(state).saturating_add(size) >= TOTAL_OPEN_FILE_STREAMING_THRESHOLD;
     state.loading_update(load_id, crate::state::LoadingStage::Streaming);
     let handle = FileHandle::TauriPath(path.clone());
-    if !try_streaming_any(&handle, size, &name, state, force_streaming, load_id).await {
+    let opened =
+        try_streaming_any(&handle, size, &name, state, force_streaming, load_id).await;
+    let Some(file_id) = opened else {
         if size as f64 > MAX_FILE_SIZE {
             return Err(too_large_message(size as f64));
         }
         return load_native_file_in_memory(path, state, load_id).await;
-    }
+    };
 
     // The streaming path leaves the file's identity to its caller.
-    let file_index = state
-        .library
-        .files()
-        .get_untracked()
-        .len()
-        .saturating_sub(1);
-    let (data_offset, data_size) = state.library.files().with_untracked(|files| {
-        files
-            .get(file_index)
-            .map(|f| (f.audio.metadata.data_offset, f.audio.metadata.data_size))
-            .unwrap_or((None, None))
-    });
-    crate::file_identity::start_identity_computation(
-        state,
-        file_index,
-        name,
-        size,
-        None,
-        data_offset,
-        data_size,
-        None,
-    );
-    attach_native_path(state, file_index, &path);
+    identify_file(state, file_id, name, size, None, None);
+    attach_native_path(state, file_id, &path);
     Ok(())
 }
 
@@ -487,17 +477,6 @@ pub(crate) async fn load_named_bytes_id(
     }
     crate::canvas::display_dc::seed_mono(new_id, display_dc);
 
-    // Stable id of the file we just pushed. Background/async writes below guard on
-    // this rather than the (positional index, name) pair — removing a file shifts
-    // indices and a duplicate-named file could otherwise pass a name check and get
-    // someone else's decoded data written into it.
-    let expected_id = state
-        .library
-        .files()
-        .get_untracked()
-        .get(file_index)
-        .map(|f| f.id);
-
     // Auto-switch main_view to ZcChart for Anabat .zc files. The
     // recording has no continuous waveform, so the Spectrogram view
     // would render a blank canvas; the dot plot is the only correct
@@ -519,21 +498,12 @@ pub(crate) async fn load_named_bytes_id(
             .set(crate::state::MainView::ZcChart);
     }
 
-    // Compute file identity (Layer 1 + Layer 2 with bytes available)
-    let (data_offset, data_size) = state.library.files().with_untracked(|files| {
-        files
-            .get(file_index)
-            .map(|f| (f.audio.metadata.data_offset, f.audio.metadata.data_size))
-            .unwrap_or((None, None))
-    });
-    crate::file_identity::start_identity_computation(
+    identify_file(
         state,
-        file_index,
+        new_id,
         name_check.clone(),
         bytes.len() as u64,
         Some(bytes.to_vec()),
-        data_offset,
-        data_size,
         None,
     );
 
@@ -572,22 +542,20 @@ pub(crate) async fn load_named_bytes_id(
         sample_rate: audio_for_stft.sample_rate,
     };
     state.library.files().update(|files| {
-        if let Some(f) = files.get_mut(file_index) {
-            if Some(f.id) == expected_id {
-                f.spectrogram = spectrogram;
-            }
+        if let Some(f) = files.iter_mut().find(|f| f.id == new_id) {
+            f.spectrogram = spectrogram;
         }
     });
 
     // Initialise spectral store so on-demand tile computation can cache
     // STFT columns for chromagram and other consumers.
-    spectral_store::init(file_index, total_cols, fft_size);
+    spectral_store::init(new_id, total_cols, fft_size);
 
     // Build waveform overview in the background
     let name_for_overview = name_check.clone();
     wasm_bindgen_futures::spawn_local(build_streaming_overview(
         state,
-        file_index,
+        new_id,
         name_for_overview,
     ));
 
@@ -986,39 +954,22 @@ async fn load_native_file_in_memory(
     let bytes = crate::tauri_bridge::read_whole_file(&path).await?;
 
     // Decode and add to state using existing pipeline
-    load_named_bytes(
-        name.clone(),
-        &bytes,
-        None,
-        None,
-        None,
-        state,
-        load_id,
-        false,
-    )
-    .await?;
+    let file_id =
+        load_named_bytes_id(name, &bytes, None, None, None, state, load_id, false).await?;
 
-    // The file was just added — set the native path on identity
-    let file_index = state
-        .library
-        .files()
-        .get_untracked()
-        .len()
-        .saturating_sub(1);
-
-    // start_identity_computation was already called inside load_named_bytes.
-    attach_native_path(state, file_index, &path);
+    // start_identity_computation was already called inside load_named_bytes_id.
+    attach_native_path(state, file_id, &path);
 
     Ok(())
 }
 
-/// Record that the file at `file_index` came from `path` on disk: saves then
+/// Record that the file `file_id` came from `path` on disk: saves then
 /// write its annotation file beside it, its hashes are computed from the file
 /// on disk when the Info panel asks for them, and an annotation file or a
 /// TASCAM X8 project file already beside it is loaded.
-fn attach_native_path(state: AppState, file_index: usize, path: &str) {
+fn attach_native_path(state: AppState, file_id: u64, path: &str) {
     state.library.files().update(|files| {
-        if let Some(f) = files.get_mut(file_index) {
+        if let Some(f) = files.iter_mut().find(|f| f.id == file_id) {
             if let Some(ref mut id) = f.identity {
                 id.file_path = Some(path.to_string());
             }
@@ -1030,13 +981,13 @@ fn attach_native_path(state: AppState, file_index: usize, path: &str) {
 
     // The central store was already tried by start_identity_computation, but
     // the identity had no path then.
-    let (file_id, identity) = state.library.files().with_untracked(|files| {
-        let f = files.get(file_index);
-        (f.map(|f| f.id), f.and_then(|f| f.identity.clone()))
-    });
-    if let Some(file_id) = file_id {
-        super::open_files::read_x8_project_beside(state, file_id, path);
-    }
+    let Some((file_index, identity)) = state.library.files().with_untracked(|files| {
+        let index = files.iter().position(|f| f.id == file_id)?;
+        Some((index, files[index].identity.clone()))
+    }) else {
+        return;
+    };
+    super::open_files::read_x8_project_beside(state, file_id, path);
     if let Some(id) = identity {
         crate::opfs::load_annotations(state, file_index, id);
     }

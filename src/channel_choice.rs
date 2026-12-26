@@ -132,10 +132,10 @@ pub fn set(state: AppState, view: ChannelView) {
     let mut other_channels = Vec::new();
     // Tiles are also made from the columns kept for each file.
     state.library.files().with_untracked(|files| {
-        for (index, file) in files.iter().enumerate() {
+        for file in files {
             let source = &file.audio.source;
             if source.shown_view(before) != source.shown_view(view) {
-                crate::canvas::spectral_store::forget_columns(index);
+                crate::canvas::spectral_store::forget_columns(file.id);
             }
             if source.measured_view(before) != source.measured_view(view) {
                 other_channels.push(file.id);

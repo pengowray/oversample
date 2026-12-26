@@ -1,8 +1,6 @@
 //! Dropping what was found and measured in a recording, when it is closed and
 //! when its sound changes. The only place that does: a new store of results
-//! for each file has a line here, unless `crate::measure` keeps them. The pictures that
-//! are kept by a file's place in the list are not dropped here but in
-//! `canvas::tile_cache::file_removed`.
+//! for each file has a line here, unless `crate::measure` keeps them.
 
 use crate::components::file_sidebar::call_detection_panel;
 use crate::state::store_fields::*;
@@ -12,6 +10,7 @@ use leptos::prelude::*;
 /// The file `file` was closed.
 pub fn closed(state: AppState, file: u64) {
     crate::live_state::forget_entry(&state, file);
+    crate::canvas::tile_cache::file_closed(file);
     crate::canvas::note_fit::forget_file(file);
     crate::canvas::note_tiles::file_closed(file);
     new_sound(state, file);

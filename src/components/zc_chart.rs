@@ -499,7 +499,7 @@ pub fn ZcDotChart() -> impl IntoView {
                     duration,
                     row,
                     max_freq: f.spectrogram.max_freq,
-                    lowest_bat_hz: state.lowest_bat_hz_for(file_index),
+                    lowest_bat_hz: state.lowest_bat_hz_for(f.id),
                     is_zc,
                     known_secs: if streamed && !is_zc {
                         len as f64 / sr as f64

@@ -851,7 +851,8 @@ pub fn Spectrogram() -> impl IntoView {
                     }
                 })
                 .unwrap_or(0);
-            let file_idx_val = effective_idx.unwrap_or(0);
+            // 0: no file. Ids begin at 1.
+            let file_id_val = file.map_or(0, |f| f.id);
 
             // Reference level for the display. Tiles are converted to dBFS as
             // they are drawn (0 dB = a full-scale tone at any FFT size), so the
@@ -859,7 +860,7 @@ pub fn Spectrogram() -> impl IntoView {
             // content or on how much has loaded. With display auto-gain on, 0 dB
             // moves to the file's loudest point instead.
             let ref_db = if display_auto_gain && total_cols > 0 {
-                crate::canvas::spectral_store::get_max_magnitude_dbfs(file_idx_val).unwrap_or(0.0)
+                crate::canvas::spectral_store::get_max_magnitude_dbfs(file_id_val).unwrap_or(0.0)
             } else {
                 0.0
             };
@@ -995,7 +996,7 @@ pub fn Spectrogram() -> impl IntoView {
                         &base_ctx,
                         display_w as f64,
                         display_h as f64,
-                        file_idx_val,
+                        file_id_val,
                         total_cols,
                         scroll_col,
                         zoom,
@@ -1015,7 +1016,7 @@ pub fn Spectrogram() -> impl IntoView {
                     // Schedule missing flow tiles
                     crate::canvas::tile_scheduler::schedule_flow_tiles(
                         state,
-                        file_idx_val,
+                        file_id_val,
                         total_cols,
                         scroll_col,
                         zoom,
@@ -1053,7 +1054,7 @@ pub fn Spectrogram() -> impl IntoView {
                         &base_ctx,
                         display_w as f64,
                         display_h as f64,
-                        file_idx_val,
+                        file_id_val,
                         total_cols,
                         scroll_col,
                         zoom,
@@ -1092,7 +1093,7 @@ pub fn Spectrogram() -> impl IntoView {
                             crate::canvas::reassign_line::draw_main_frequency_line(
                                 &ctx,
                                 &crate::canvas::reassign_line::LineView {
-                                    file_idx: file_idx_val,
+                                    file_id: file_id_val,
                                     lod: vg.ideal_lod,
                                     first_tile: vg.first_tile,
                                     last_tile: vg.last_tile,
@@ -1111,7 +1112,7 @@ pub fn Spectrogram() -> impl IntoView {
                     if resonators_on {
                         crate::canvas::tile_scheduler::schedule_resonator_tiles(
                             state,
-                            file_idx_val,
+                            file_id_val,
                             total_cols,
                             scroll_col,
                             zoom,
@@ -1121,14 +1122,14 @@ pub fn Spectrogram() -> impl IntoView {
                         // Tile work is sliced more finely while the view
                         // moves, and the tiles in view are computed first.
                         crate::canvas::tile_work::note_view(
-                            file_idx_val,
+                            file_id_val,
                             crate::canvas::tile_cache::select_lod(zoom),
                             scroll_col,
                             scroll_col + display_w as f64 / zoom.max(1e-9),
                         );
                         crate::canvas::tile_scheduler::schedule_normal_tiles(
                             state,
-                            file_idx_val,
+                            file_id_val,
                             total_cols,
                             scroll_col,
                             zoom,
@@ -1248,7 +1249,7 @@ pub fn Spectrogram() -> impl IntoView {
                             &ctx,
                             clip_right - clip_left,
                             display_h as f64,
-                            seg.file_index,
+                            seg_file.id,
                             seg_tc,
                             file_scroll_col,
                             seg_zoom,
@@ -1261,7 +1262,7 @@ pub fn Spectrogram() -> impl IntoView {
                         &ctx,
                         display_w as f64,
                         display_h as f64,
-                        file_idx_val,
+                        file_id_val,
                         total_cols,
                         scroll_col,
                         zoom,
@@ -1997,19 +1998,20 @@ pub fn Spectrogram() -> impl IntoView {
                     let Some(file_idx) = state.library.current_index().get_untracked() else {
                         return;
                     };
-                    let (total_samples, sample_rate, time_res) = state
+                    let (file_id, total_samples, sample_rate, time_res) = state
                         .library
                         .files()
                         .with_untracked(|files| {
                             files.get(file_idx).map(|f| {
                                 (
+                                    f.id,
                                     f.audio.source.total_samples() as usize,
                                     f.audio.sample_rate,
                                     f.spectrogram.time_resolution,
                                 )
                             })
                         })
-                        .unwrap_or((0, 44100, 0.01));
+                        .unwrap_or((0, 0, 44100, 0.01));
                     if total_samples == 0 {
                         return;
                     }
@@ -2049,7 +2051,7 @@ pub fn Spectrogram() -> impl IntoView {
 
                     tile_cache::schedule_prefetch_tiles(
                         state,
-                        file_idx,
+                        file_id,
                         total_samples,
                         sample_rate,
                         center,
@@ -2096,17 +2098,12 @@ pub fn Spectrogram() -> impl IntoView {
             return;
         }
 
-        let Some(file_idx) = state.library.current_index().get_untracked() else {
+        let Some(file_id) = state.current_file_id() else {
             tile_cache::stop_background_preload();
             return;
         };
 
-        let total_samples = state.library.files().with_untracked(|files| {
-            files
-                .get(file_idx)
-                .map(|f| f.audio.source.total_samples() as usize)
-                .unwrap_or(0)
-        });
+        let total_samples = tile_cache::file_total_samples(&state, file_id);
         if total_samples == 0 {
             tile_cache::stop_background_preload();
             return;
@@ -2122,8 +2119,7 @@ pub fn Spectrogram() -> impl IntoView {
         // Compute center tile from current viewport
         let scroll = state.view.scroll_offset().get_untracked();
         let time_res = state.library.files().with_untracked(|files| {
-            files
-                .get(file_idx)
+            crate::state::file_with_id(files, file_id)
                 .map(|f| f.spectrogram.time_resolution)
                 .unwrap_or(0.01)
         });
@@ -2152,7 +2148,7 @@ pub fn Spectrogram() -> impl IntoView {
 
         tile_cache::start_background_preload(
             state,
-            file_idx,
+            file_id,
             lod,
             center_tile,
             max_tiles,

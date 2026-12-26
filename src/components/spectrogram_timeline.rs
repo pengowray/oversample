@@ -264,7 +264,7 @@ fn draw_clips(
             ctx,
             picture_w,
             seg_h,
-            seg.file_index,
+            seg_file.id,
             seg_total_cols,
             picture_scroll / seg_time_res,
             seg_zoom,
@@ -306,7 +306,7 @@ fn draw_clips(
                 crate::canvas::reassign_line::draw_main_frequency_line(
                     marks,
                     &crate::canvas::reassign_line::LineView {
-                        file_idx: seg.file_index,
+                        file_id: seg_file.id,
                         lod: vg.ideal_lod,
                         first_tile: vg.first_tile,
                         last_tile: vg.last_tile,
@@ -326,7 +326,7 @@ fn draw_clips(
         if resonators_on {
             crate::canvas::tile_scheduler::schedule_resonator_tiles(
                 state,
-                seg.file_index,
+                seg_file.id,
                 seg_total_cols,
                 file_scroll_col,
                 seg_zoom,
@@ -335,7 +335,7 @@ fn draw_clips(
         } else {
             crate::canvas::tile_scheduler::schedule_normal_tiles(
                 state,
-                seg.file_index,
+                seg_file.id,
                 seg_total_cols,
                 file_scroll_col,
                 seg_zoom,

@@ -43,7 +43,7 @@ use crate::dsp::fft::{
 };
 use crate::dsp::two_size::Advance;
 use crate::state::store_fields::*;
-use crate::state::{AppState, LoadedFile, PlaybackMode};
+use crate::state::{file_with_id, AppState, LoadedFile, PlaybackMode};
 use crate::viewport;
 use leptos::prelude::*;
 use std::cell::RefCell;
@@ -105,16 +105,20 @@ pub(crate) const IN_FLIGHT_TIMEOUT_MS: f64 = 10_000.0;
 /// tiles are scheduled simultaneously (e.g. large files).
 const MAX_CONCURRENT_SPAWNS: usize = 8;
 
-fn visible_window_for_file(state: &AppState, file_idx: usize) -> Option<(f64, f64)> {
+fn visible_window_for_file(state: &AppState, file_id: u64) -> Option<(f64, f64)> {
     let files = state.library.files().get_untracked();
-    let file = files.get(file_idx)?;
+    let file = file_with_id(&files, file_id)?;
     let file_time_res = file.spectrogram.time_resolution;
     let file_duration = file.audio.duration_secs;
     let scroll = state.view.scroll_offset().get_untracked();
     let zoom = state.view.zoom_level().get_untracked();
     let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
 
-    if state.library.current_index().get_untracked() == Some(file_idx) {
+    let current = state.library.current_index().get_untracked();
+    if current
+        .and_then(|i| files.get(i))
+        .is_some_and(|f| f.id == file_id)
+    {
         let visible_time = viewport::visible_time(canvas_w, zoom, file_time_res);
         return viewport::data_window(scroll, visible_time, file_duration);
     }
@@ -135,7 +139,7 @@ fn visible_window_for_file(state: &AppState, file_idx: usize) -> Option<(f64, f6
 
     tl.segments
         .iter()
-        .filter(|seg| seg.file_index == file_idx)
+        .filter(|seg| files.get(seg.file_index).is_some_and(|f| f.id == file_id))
         .find_map(|seg| {
             let seg_start = seg.timeline_offset_secs;
             let seg_end = seg_start + seg.duration_secs;
@@ -154,7 +158,7 @@ fn visible_window_for_file(state: &AppState, file_idx: usize) -> Option<(f64, f6
 
 fn visible_tile_focus_for_file(
     state: &AppState,
-    file_idx: usize,
+    file_id: u64,
     total_cols: usize,
     time_res: f64,
 ) -> Option<(usize, usize, usize)> {
@@ -162,7 +166,7 @@ fn visible_tile_focus_for_file(
         return None;
     }
 
-    let (local_start, local_end) = visible_window_for_file(state, file_idx)?;
+    let (local_start, local_end) = visible_window_for_file(state, file_id)?;
     let max_col = total_cols.saturating_sub(1) as f64;
     let start_col = (local_start / time_res).clamp(0.0, max_col);
     let end_col = ((local_end / time_res) - 0.001).clamp(0.0, max_col);
@@ -206,8 +210,8 @@ fn full_tile_order(n_tiles: usize, center_tile: usize) -> Vec<usize> {
 }
 
 /// Check if a file is currently visible and should be prioritised.
-pub(crate) fn is_current_file(state: &AppState, file_idx: usize) -> bool {
-    visible_window_for_file(state, file_idx).is_some()
+pub(crate) fn is_current_file(state: &AppState, file_id: u64) -> bool {
+    visible_window_for_file(state, file_id).is_some()
 }
 
 // ── LOD configuration ────────────────────────────────────────────────────────
@@ -315,11 +319,10 @@ pub fn resonator_tile_count_for_samples(total_samples: usize, lod: u8) -> usize 
     (total_samples / LOD_CONFIGS[lod as usize].hop_size).div_ceil(TILE_COLS)
 }
 
-/// Samples in file `file_idx`'s recording, 0 when there is no such file.
-pub fn file_total_samples(state: &AppState, file_idx: usize) -> usize {
+/// Samples in file `file_id`'s recording, 0 when there is no such file.
+pub fn file_total_samples(state: &AppState, file_id: u64) -> usize {
     state.library.files().with_untracked(|files| {
-        files
-            .get(file_idx)
+        file_with_id(files, file_id)
             .map(|f| f.audio.source.total_samples() as usize)
             .unwrap_or(0)
     })
@@ -360,27 +363,26 @@ pub fn fallback_tile_info(
 // external callers keep using `tile_cache::Tile`; the wasm-coupled machinery
 // (thread-locals, scheduling, generations, `js_sys::Date` time) stays here.
 use oversample_core::canvas::tile_cache_core::{
-    in_flight_active_count, in_flight_is_active, index_after_removal, TileCache,
+    in_flight_active_count, in_flight_is_active, Clears, TileCache,
 };
 pub use oversample_core::canvas::tile_cache_core::{Tile, TileKey};
 
 thread_local! {
     /// Unified magnitude tile cache — all LOD levels in one cache.
     static CACHE: RefCell<TileCache> = RefCell::new(TileCache::new(MAGNITUDE_MAX_BYTES));
-    /// Map of (file_idx, lod, tile_idx) → timestamp (ms) for tiles currently being generated.
+    /// Map of (file_id, lod, tile_idx) → timestamp (ms) for tiles currently being generated.
     /// Entries older than IN_FLIGHT_TIMEOUT_MS are considered stuck and can be re-scheduled.
     static IN_FLIGHT: RefCell<HashMap<TileKey, f64>> =
         RefCell::new(HashMap::new());
-    /// Generation counter — incremented on every clear_all_tiles(). In-flight
-    /// async tasks capture the generation at spawn time and discard their result
-    /// if a clear happened while they were computing (prevents stale tiles).
-    static CACHE_GENERATION: RefCell<u64> = const { RefCell::new(0) };
+    /// The clears of the cache. A task notes them when it is started, and discards
+    /// its tile if its file's tiles were cleared since (prevents stale tiles).
+    static CLEARS: RefCell<Clears> = RefCell::default();
 
     /// Flow-mode tile cache — multi-LOD, same TileKey as magnitude tiles.
     static FLOW_CACHE: RefCell<TileCache> = RefCell::new(TileCache::new(FLOW_MAX_BYTES));
     static FLOW_IN_FLIGHT: RefCell<HashMap<TileKey, f64>> =
         RefCell::new(HashMap::new());
-    static FLOW_CACHE_GENERATION: RefCell<u64> = const { RefCell::new(0) };
+    static FLOW_CLEARS: RefCell<Clears> = RefCell::default();
 
 
     /// Resonator tile cache — multi-LOD, same TileKey as magnitude tiles.
@@ -388,7 +390,7 @@ thread_local! {
     static RESONATOR_CACHE: RefCell<TileCache> = RefCell::new(TileCache::new(RESONATOR_MAX_BYTES));
     static RESONATOR_IN_FLIGHT: RefCell<HashMap<TileKey, f64>> =
         RefCell::new(HashMap::new());
-    static RESONATOR_CACHE_GENERATION: RefCell<u64> = const { RefCell::new(0) };
+    static RESONATOR_CLEARS: RefCell<Clears> = RefCell::default();
 }
 
 // ── IN_FLIGHT helpers ────────────────────────────────────────────────────────
@@ -422,7 +424,7 @@ pub(crate) fn has_active_in_flight<K: Eq + std::hash::Hash>(
 // ── CacheCtx: bundles one cache's thread-locals ──────────────────────────────
 //
 // The magnitude / flow / reassign / resonator caches each own a (TileCache,
-// in-flight map, generation counter) triple and had a full set of near-identical
+// in-flight map, clears) triple and had a full set of near-identical
 // get / borrow / clear / stats / still-active wrappers. CacheCtx bundles the
 // three thread-local handles so that synchronous wrapper layer is written once;
 // the public `*_tile` / `clear_*` functions below are thin shims that pick a
@@ -431,13 +433,13 @@ pub(crate) fn has_active_in_flight<K: Eq + std::hash::Hash>(
 struct CacheCtx {
     cache: &'static std::thread::LocalKey<RefCell<TileCache>>,
     in_flight: &'static std::thread::LocalKey<RefCell<HashMap<TileKey, f64>>>,
-    generation: &'static std::thread::LocalKey<RefCell<u64>>,
+    clears: &'static std::thread::LocalKey<RefCell<Clears>>,
 }
 
 impl CacheCtx {
-    fn get(&self, file_idx: usize, lod: u8, tile_idx: usize) -> Option<()> {
+    fn get(&self, file_id: u64, lod: u8, tile_idx: usize) -> Option<()> {
         self.cache
-            .with(|c| c.borrow().get(file_idx, lod, tile_idx).map(|_| ()))
+            .with(|c| c.borrow().get(file_id, lod, tile_idx).map(|_| ()))
     }
 
     /// Touch (mark recently-used) then borrow a cached tile. The double-`with`
@@ -445,7 +447,7 @@ impl CacheCtx {
     /// reentrant RefCell panic across the thread-local boundary.
     fn borrow_tile<R>(
         &self,
-        file_idx: usize,
+        file_id: u64,
         lod: u8,
         tile_idx: usize,
         f: impl FnOnce(&Tile) -> R,
@@ -453,7 +455,7 @@ impl CacheCtx {
         self.cache.with(|c| {
             let mut cache = c.borrow_mut();
             let key = TileKey {
-                file_idx,
+                file_id,
                 lod,
                 tile_idx,
             };
@@ -472,44 +474,33 @@ impl CacheCtx {
             .with(|s| has_active_in_flight(&mut s.borrow_mut(), key))
     }
 
-    fn tile_active(&self, file_idx: usize, lod: u8, tile_idx: usize) -> bool {
+    fn tile_active(&self, file_id: u64, lod: u8, tile_idx: usize) -> bool {
         self.request_still_active(&TileKey {
-            file_idx,
+            file_id,
             lod,
             tile_idx,
         })
     }
 
-    fn bump_generation(&self) {
-        self.generation.with(|g| *g.borrow_mut() += 1);
-    }
-
-    /// Clear every tile + in-flight entry for this cache and bump its generation
-    /// so any still-running async task discards its result on completion.
+    /// Clear every tile + in-flight entry for this cache, and make any
+    /// still-running async task discard its result on completion.
     fn clear_all(&self) {
         self.cache.with(|c| c.borrow_mut().clear_all());
         self.in_flight.with(|s| s.borrow_mut().clear());
-        self.bump_generation();
+        self.clears.with(|c| c.borrow_mut().cleared_all());
     }
 
-    fn clear_file(&self, file_idx: usize) {
-        self.cache.with(|c| c.borrow_mut().clear_for_file(file_idx));
+    /// The same for one file. Other files' tiles that are being made go on.
+    fn clear_file(&self, file_id: u64) {
+        self.cache.with(|c| c.borrow_mut().clear_for_file(file_id));
         self.in_flight
-            .with(|s| s.borrow_mut().retain(|k, _| k.file_idx != file_idx));
-        self.bump_generation();
-    }
-
-    /// File `removed` has left the file list. Tiles that are being made are dropped,
-    /// because they have the old keys.
-    fn file_removed(&self, removed: usize) {
-        self.cache.with(|c| c.borrow_mut().file_removed(removed));
-        self.in_flight.with(|s| s.borrow_mut().clear());
-        self.bump_generation();
+            .with(|s| s.borrow_mut().retain(|k, _| k.file_id != file_id));
+        self.clears.with(|c| c.borrow_mut().cleared_file(file_id));
     }
 
     fn debug_stats(
         &self,
-        file_idx: usize,
+        file_id: u64,
         lod: u8,
         first_tile: usize,
         last_tile: usize,
@@ -522,7 +513,7 @@ impl CacheCtx {
                     cache.len(),
                     &mut inflight,
                     (first_tile..=last_tile).map(|tile_idx| TileKey {
-                        file_idx,
+                        file_id,
                         lod,
                         tile_idx,
                     }),
@@ -540,47 +531,47 @@ fn magnitude_ctx() -> CacheCtx {
     CacheCtx {
         cache: &CACHE,
         in_flight: &IN_FLIGHT,
-        generation: &CACHE_GENERATION,
+        clears: &CLEARS,
     }
 }
 fn flow_ctx() -> CacheCtx {
     CacheCtx {
         cache: &FLOW_CACHE,
         in_flight: &FLOW_IN_FLIGHT,
-        generation: &FLOW_CACHE_GENERATION,
+        clears: &FLOW_CLEARS,
     }
 }
 fn resonator_ctx() -> CacheCtx {
     CacheCtx {
         cache: &RESONATOR_CACHE,
         in_flight: &RESONATOR_IN_FLIGHT,
-        generation: &RESONATOR_CACHE_GENERATION,
+        clears: &RESONATOR_CLEARS,
     }
 }
 
 // ── Public API: magnitude tile cache ─────────────────────────────────────────
 
-pub fn get_tile(file_idx: usize, lod: u8, tile_idx: usize) -> Option<()> {
-    magnitude_ctx().get(file_idx, lod, tile_idx)
+pub fn get_tile(file_id: u64, lod: u8, tile_idx: usize) -> Option<()> {
+    magnitude_ctx().get(file_id, lod, tile_idx)
 }
 
 /// True when the magnitude tile is in the cache and is the full one, not only
 /// a quick picture of it ([`schedule_quick_tile`]).
-pub fn has_full_tile(file_idx: usize, lod: u8, tile_idx: usize) -> bool {
-    CACHE.with(|c| c.borrow().has_full(&TileKey::new(file_idx, lod, tile_idx)))
+pub fn has_full_tile(file_id: u64, lod: u8, tile_idx: usize) -> bool {
+    CACHE.with(|c| c.borrow().has_full(&TileKey::new(file_id, lod, tile_idx)))
 }
 
 pub fn borrow_tile<R>(
-    file_idx: usize,
+    file_id: u64,
     lod: u8,
     tile_idx: usize,
     f: impl FnOnce(&Tile) -> R,
 ) -> Option<R> {
-    magnitude_ctx().borrow_tile(file_idx, lod, tile_idx, f)
+    magnitude_ctx().borrow_tile(file_id, lod, tile_idx, f)
 }
 
-pub fn clear_file(file_idx: usize) {
-    magnitude_ctx().clear_file(file_idx);
+pub fn clear_file(file_id: u64) {
+    magnitude_ctx().clear_file(file_id);
     crate::source_layers::detail::clear();
 }
 
@@ -601,42 +592,35 @@ pub fn clear_all_caches() {
     clear_resonator_cache();
 }
 
-/// Call when file `removed` has left the file list. Every cache here is keyed by a file's
-/// place in the list: the tiles of `removed` go, and those of the files after it, which
-/// move up by one, get their new keys. So the other files keep their pictures.
-pub fn file_removed(removed: usize) {
+/// Forgets every picture of file `file_id`, which was closed.
+pub fn file_closed(file_id: u64) {
     for ctx in [magnitude_ctx(), flow_ctx(), resonator_ctx()] {
-        ctx.file_removed(removed);
+        ctx.clear_file(file_id);
     }
-    crate::canvas::reassign_line::file_removed(removed);
-    crate::canvas::spectrogram_renderer::file_removed(removed);
-    crate::source_layers::detail::file_removed(removed);
-    crate::canvas::spectral_store::file_removed(removed);
-    let preloaded = BG_PRELOAD.with(|bg| bg.borrow().as_ref().map(|s| s.file_idx));
-    match preloaded.map(|idx| index_after_removal(idx, removed)) {
-        Some(Some(idx)) => BG_PRELOAD.with(|bg| {
-            if let Some(s) = bg.borrow_mut().as_mut() {
-                s.file_idx = idx;
-            }
-        }),
-        Some(None) => stop_background_preload(),
-        None => {}
+    crate::canvas::reassign_line::clear_file(file_id);
+    crate::canvas::spectrogram_renderer::evict_tile_canvas_cache_for_file(file_id);
+    crate::source_layers::detail::clear_file(file_id);
+    crate::canvas::spectral_store::clear_file(file_id);
+    let is_preloaded =
+        BG_PRELOAD.with(|bg| bg.borrow().as_ref().is_some_and(|s| s.file_id == file_id));
+    if is_preloaded {
+        stop_background_preload();
     }
 }
 
-pub fn evict_far(file_idx: usize, lod: u8, center_tile: usize, keep_radius: usize) {
+pub fn evict_far(file_id: u64, lod: u8, center_tile: usize, keep_radius: usize) {
     CACHE.with(|c| {
         c.borrow_mut()
-            .evict_far_from(file_idx, lod, center_tile, keep_radius)
+            .evict_far_from(file_id, lod, center_tile, keep_radius)
     });
 }
 
 /// Evict tiles far from ALL given centers. A tile is only evicted if it falls
 /// outside every (center, radius) zone — tiles near any center are kept.
-pub fn evict_far_multi(file_idx: usize, lod: u8, centers: &[(usize, usize)]) {
+pub fn evict_far_multi(file_id: u64, lod: u8, centers: &[(usize, usize)]) {
     CACHE.with(|c| {
         c.borrow_mut().clear_keys(|k| {
-            k.file_idx == file_idx
+            k.file_id == file_id
                 && k.lod == lod
                 && centers
                     .iter()
@@ -648,28 +632,26 @@ pub fn evict_far_multi(file_idx: usize, lod: u8, centers: &[(usize, usize)]) {
 /// Remove IN_FLIGHT entries far from the current viewport center.
 /// Prevents old in-flight computations from blocking cache resources
 /// when the user scrolls fast past them.
-pub fn cancel_far_in_flight(file_idx: usize, lod: u8, center_tile: usize, keep_radius: usize) {
+pub fn cancel_far_in_flight(file_id: u64, lod: u8, center_tile: usize, keep_radius: usize) {
     IN_FLIGHT.with(|s| {
         let mut map = s.borrow_mut();
         if map.is_empty() {
             return;
         }
         map.retain(|k, _| {
-            k.file_idx != file_idx
-                || k.lod != lod
-                || k.tile_idx.abs_diff(center_tile) <= keep_radius
+            k.file_id != file_id || k.lod != lod || k.tile_idx.abs_diff(center_tile) <= keep_radius
         });
     });
 }
 
-/// Drops the requests for tiles of file `file_idx` that are neither in the
+/// Drops the requests for tiles of file `file_id` that are neither in the
 /// main view nor among the next `ahead` tiles of their level to come into
 /// view (`tile_work::near_view`).
-pub fn cancel_outside_view(file_idx: usize, ahead: usize) {
+pub fn cancel_outside_view(file_id: u64, ahead: usize) {
     let dropped = IN_FLIGHT.with(|s| {
         let mut s = s.borrow_mut();
         let before = s.len();
-        s.retain(|k, _| k.file_idx != file_idx || tile_work::near_view(k, ahead));
+        s.retain(|k, _| k.file_id != file_id || tile_work::near_view(k, ahead));
         s.len() < before
     });
     if dropped {
@@ -685,14 +667,14 @@ pub fn cancel_outside_view(file_idx: usize, ahead: usize) {
 }
 
 /// Cancel in-flight entries far from ALL given centers.
-pub fn cancel_far_in_flight_multi(file_idx: usize, lod: u8, centers: &[(usize, usize)]) {
+pub fn cancel_far_in_flight_multi(file_id: u64, lod: u8, centers: &[(usize, usize)]) {
     IN_FLIGHT.with(|s| {
         let mut map = s.borrow_mut();
         if map.is_empty() {
             return;
         }
         map.retain(|k, _| {
-            k.file_idx != file_idx
+            k.file_id != file_id
                 || k.lod != lod
                 || centers
                     .iter()
@@ -703,12 +685,7 @@ pub fn cancel_far_in_flight_multi(file_idx: usize, lod: u8, centers: &[(usize, u
 
 /// Returns the count of visible tiles that are neither cached nor in-flight.
 /// Used by the render effect to detect stuck states needing recovery.
-pub fn count_missing_visible(
-    file_idx: usize,
-    lod: u8,
-    first_tile: usize,
-    last_tile: usize,
-) -> usize {
+pub fn count_missing_visible(file_id: u64, lod: u8, first_tile: usize, last_tile: usize) -> usize {
     CACHE.with(|c| {
         let cache = c.borrow();
         IN_FLIGHT.with(|s| {
@@ -716,7 +693,7 @@ pub fn count_missing_visible(
             (first_tile..=last_tile)
                 .filter(|&t| {
                     let key = TileKey {
-                        file_idx,
+                        file_id,
                         lod,
                         tile_idx: t,
                     };
@@ -787,29 +764,29 @@ where
 }
 
 pub fn magnitude_debug_stats(
-    file_idx: usize,
+    file_id: u64,
     lod: u8,
     first_tile: usize,
     last_tile: usize,
 ) -> TileDebugStats {
-    magnitude_ctx().debug_stats(file_idx, lod, first_tile, last_tile)
+    magnitude_ctx().debug_stats(file_id, lod, first_tile, last_tile)
 }
 
 pub fn flow_debug_stats(
-    file_idx: usize,
+    file_id: u64,
     lod: u8,
     first_tile: usize,
     last_tile: usize,
 ) -> TileDebugStats {
-    flow_ctx().debug_stats(file_idx, lod, first_tile, last_tile)
+    flow_ctx().debug_stats(file_id, lod, first_tile, last_tile)
 }
 
-pub fn magnitude_tile_active(file_idx: usize, lod: u8, tile_idx: usize) -> bool {
-    magnitude_ctx().tile_active(file_idx, lod, tile_idx)
+pub fn magnitude_tile_active(file_id: u64, lod: u8, tile_idx: usize) -> bool {
+    magnitude_ctx().tile_active(file_id, lod, tile_idx)
 }
 
-pub fn flow_tile_active(file_idx: usize, lod: u8, tile_idx: usize) -> bool {
-    flow_ctx().tile_active(file_idx, lod, tile_idx)
+pub fn flow_tile_active(file_id: u64, lod: u8, tile_idx: usize) -> bool {
+    flow_ctx().tile_active(file_id, lod, tile_idx)
 }
 
 /// How many full tiles are asked for that have a quick picture now.
@@ -836,11 +813,11 @@ pub(crate) fn magnitude_request_active(key: &TileKey) -> bool {
 }
 
 /// After a pause in a magnitude tile's computation: true while the tile is
-/// still wanted (its request is in flight and no clear has happened since
-/// generation `gen`). Renews the request's start time, so a tile that waits
+/// still wanted (its request is in flight and its file's tiles were not cleared
+/// since `clears`). Renews the request's start time, so a tile that waits
 /// long for its turn is not taken for stuck and scheduled a second time.
-fn tile_still_wanted(key: &TileKey, gen: u64) -> bool {
-    if CACHE_GENERATION.with(|g| *g.borrow()) != gen {
+fn tile_still_wanted(key: &TileKey, clears: (u64, u64)) -> bool {
+    if CLEARS.with(|c| c.borrow().of(key.file_id)) != clears {
         return false;
     }
     IN_FLIGHT.with(|s| {
@@ -909,7 +886,7 @@ fn notify_tile_ready(state: AppState, key: &TileKey) {
 async fn build_tile_sliced(
     turn: &mut tile_work::Turn,
     key: &TileKey,
-    gen: u64,
+    clears: (u64, u64),
     width: usize,
     mut step: impl FnMut(&mut Vec<u8>) -> Advance,
     mut keep: Option<&mut Vec<crate::types::SpectrogramColumn>>,
@@ -918,7 +895,7 @@ async fn build_tile_sliced(
     // The smear amounts of the column the step gave, when it has them.
     let mut smear = Vec::new();
     loop {
-        if !tile_still_wanted(key, gen) {
+        if !tile_still_wanted(key, clears) {
             return None;
         }
         match step(&mut smear) {
@@ -997,13 +974,13 @@ fn spectrogram_fft_size(data: &crate::types::SpectrogramData) -> Option<usize> {
 }
 
 /// Returns the number of complete baseline-LOD tiles for a file currently in the cache.
-pub fn tiles_ready(file_idx: usize, n_tiles: usize) -> usize {
+pub fn tiles_ready(file_id: u64, n_tiles: usize) -> usize {
     CACHE.with(|c| {
         let cache = c.borrow();
         (0..n_tiles)
             .filter(|&i| {
                 cache.contains_key(&TileKey {
-                    file_idx,
+                    file_id,
                     lod: LOD_BASELINE,
                     tile_idx: i,
                 })
@@ -1039,11 +1016,11 @@ fn two_size_margin_cols(
 /// "Dual FFT" makes its columns only in [`schedule_tile_lod`]. The
 /// baseline paths that copy plain columns from memory or the spectral store
 /// hand their tile to it instead. True when the tile was handed over.
-fn hand_two_size_tile_to_lod_path(state: AppState, file_idx: usize, tile_idx: usize) -> bool {
+fn hand_two_size_tile_to_lod_path(state: AppState, file_id: u64, tile_idx: usize) -> bool {
     if !state.spect.fft_mode().get_untracked().is_two_size() {
         return false;
     }
-    schedule_tile_lod(state, file_idx, LOD_BASELINE, tile_idx);
+    schedule_tile_lod(state, file_id, LOD_BASELINE, tile_idx);
     true
 }
 
@@ -1058,8 +1035,8 @@ pub fn has_quick_tiles(state: AppState, lod: u8) -> bool {
 /// Asks for a quick picture of a "Dual FFT" tile, unless the tile has a
 /// picture: the same columns from the long FFT alone. Only at the levels of
 /// [`has_quick_tiles`].
-pub fn schedule_quick_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
-    schedule_tile_from_samples(state, TileKey::new(file_idx, lod, tile_idx), true);
+pub fn schedule_quick_tile(state: AppState, file_id: u64, lod: u8, tile_idx: usize) {
+    schedule_tile_from_samples(state, TileKey::new(file_id, lod, tile_idx), true);
 }
 
 /// Schedule a tile at any LOD level. Computes STFT from audio samples.
@@ -1067,8 +1044,8 @@ pub fn schedule_quick_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: 
 /// An FFT no longer than the hop the columns are computed at takes several
 /// windows per column, joined (`fft::ColumnFrames`), so the whole column is
 /// looked at. Replaces a quick picture of the tile.
-pub fn schedule_tile_lod(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
-    schedule_tile_from_samples(state, TileKey::new(file_idx, lod, tile_idx), false);
+pub fn schedule_tile_lod(state: AppState, file_id: u64, lod: u8, tile_idx: usize) {
+    schedule_tile_from_samples(state, TileKey::new(file_id, lod, tile_idx), false);
 }
 
 /// Asks for the next picture that tile `key` lacks: a quick one first at the
@@ -1084,7 +1061,7 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
     use oversample_core::dsp::quick_columns::{margin_cols, QuickColumns};
 
     let TileKey {
-        file_idx,
+        file_id,
         lod,
         tile_idx,
     } = key;
@@ -1104,12 +1081,7 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
 
     // Bounds check: reject tiles that are entirely past the audio data.
     // This prevents futile async work and IN_FLIGHT entries that never resolve.
-    let total_samples = state.library.files().with_untracked(|files| {
-        files
-            .get(file_idx)
-            .map(|f| f.audio.source.total_samples() as usize)
-            .unwrap_or(0)
-    });
+    let total_samples = file_total_samples(&state, file_id);
     let max_tiles = tile_count_for_samples(total_samples, lod);
     if tile_idx >= max_tiles {
         return;
@@ -1117,8 +1089,8 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
 
     IN_FLIGHT.with(|s| s.borrow_mut().insert(key, js_sys::Date::now()));
 
-    // Capture generation so we can discard the result if a clear happened mid-compute
-    let gen = CACHE_GENERATION.with(|g| *g.borrow());
+    // Note the clears so we can discard the result if a clear happened mid-compute
+    let clears = CLEARS.with(|c| c.borrow().of(file_id));
 
     let config_hop = LOD_CONFIGS[lod as usize].hop_size;
     let fft_mode = state.spect.fft_mode().get_untracked();
@@ -1145,7 +1117,7 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
                 return;
             }
         }
-        let is_current = is_current_file(&state, file_idx);
+        let is_current = is_current_file(&state, file_id);
         if !is_current {
             for _ in 0..3 {
                 yield_to_browser().await;
@@ -1156,9 +1128,7 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
         }
 
         let file = state.library.files().with_untracked(|files| {
-            files
-                .get(file_idx)
-                .map(|f| (DcTarget::of(f), f.audio.clone()))
+            file_with_id(files, file_id).map(|f| (DcTarget::of(f), f.audio.clone()))
         });
         let Some((dc_target, audio)) = file else {
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
@@ -1309,7 +1279,7 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
         };
         // One tile is computed at a time, in slices (`tile_work`).
         let mut turn = tile_work::take_turn(key, quick).await;
-        if !tile_still_wanted(&key, gen) {
+        if !tile_still_wanted(&key, clears) {
             return;
         }
         // The offset comes off what was read, before the zeros around it.
@@ -1358,11 +1328,11 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
                 TILE_COLS,
             );
             let width = cols.remaining();
-            build_tile_sliced(&mut turn, &key, gen, width, column_steps(cols), None).await
+            build_tile_sliced(&mut turn, &key, clears, width, column_steps(cols), None).await
         } else if !two_size {
             let cols = frames.columns_iter(&samples, effective_rate, 0, TILE_COLS);
             let width = cols.remaining();
-            build_tile_sliced(&mut turn, &key, gen, width, column_steps(cols), None).await
+            build_tile_sliced(&mut turn, &key, clears, width, column_steps(cols), None).await
         } else if coarse {
             let oversample = config_hop / BASELINE_HOP;
             let mut dense = crate::dsp::smear_blur::SmearColumns::new(
@@ -1424,7 +1394,7 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
                     _ => Advance::Done,
                 },
             };
-            build_tile_sliced(&mut turn, &key, gen, width, step, None).await
+            build_tile_sliced(&mut turn, &key, clears, width, step, None).await
         } else {
             let mut cols = crate::dsp::smear_blur::SmearColumns::new(
                 &samples,
@@ -1445,7 +1415,7 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
                 }
                 step
             };
-            build_tile_sliced(&mut turn, &key, gen, width, step, None).await
+            build_tile_sliced(&mut turn, &key, clears, width, step, None).await
         };
         drop(turn);
         let Some(rendered) = rendered else {
@@ -1469,7 +1439,7 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
             if quick {
                 c.insert_quick(key, rendered);
             } else {
-                c.insert(file_idx, lod, tile_idx, rendered);
+                c.insert(file_id, lod, tile_idx, rendered);
             }
         });
         notify_tile_ready(state, &key);
@@ -1480,18 +1450,19 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
 
 /// Schedule generation of a baseline-LOD tile from in-memory spectrogram columns.
 /// Used during initial file loading when LoadedFile.spectrogram.columns is available.
-pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_idx: usize) {
-    if hand_two_size_tile_to_lod_path(state, file_idx, tile_idx) {
+pub fn schedule_tile(state: AppState, file: LoadedFile, tile_idx: usize) {
+    let file_id = file.id;
+    if hand_two_size_tile_to_lod_path(state, file_id, tile_idx) {
         return;
     }
     let expected_fft = active_baseline_fft(state);
     if spectrogram_fft_size(&file.spectrogram) != Some(expected_fft) {
-        schedule_tile_on_demand(state, file_idx, tile_idx);
+        schedule_tile_on_demand(state, file_id, tile_idx);
         return;
     }
 
     let key = TileKey {
-        file_idx,
+        file_id,
         lod: LOD_BASELINE,
         tile_idx,
     };
@@ -1503,7 +1474,7 @@ pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_id
     }
     IN_FLIGHT.with(|s| s.borrow_mut().insert(key, js_sys::Date::now()));
 
-    let gen = CACHE_GENERATION.with(|g| *g.borrow());
+    let clears = CLEARS.with(|c| c.borrow().of(file_id));
 
     spawn_local(async move {
         yield_to_browser().await;
@@ -1512,7 +1483,7 @@ pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_id
             return;
         }
 
-        let is_current = is_current_file(&state, file_idx);
+        let is_current = is_current_file(&state, file_id);
         if !is_current {
             for _ in 0..3 {
                 yield_to_browser().await;
@@ -1523,8 +1494,7 @@ pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_id
         }
 
         let still_loaded = state.library.files().with_untracked(|files| {
-            files
-                .get(file_idx)
+            file_with_id(files, file_id)
                 .map(|f| f.name == file.name)
                 .unwrap_or(false)
         });
@@ -1546,7 +1516,7 @@ pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_id
         let rendered = build_tile_sliced(
             &mut turn,
             &key,
-            gen,
+            clears,
             col_end - col_start,
             column_steps(columns[col_start..col_end].iter().cloned()),
             None,
@@ -1564,7 +1534,7 @@ pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_id
 
         CACHE.with(|c| {
             c.borrow_mut()
-                .insert(file_idx, LOD_BASELINE, tile_idx, rendered)
+                .insert(file_id, LOD_BASELINE, tile_idx, rendered)
         });
         IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
         notify_tile_ready(state, &key);
@@ -1572,7 +1542,7 @@ pub fn schedule_tile(state: AppState, file: LoadedFile, file_idx: usize, tile_id
 }
 
 /// Schedule generation of all baseline-LOD tiles for a file (called after file load).
-pub fn schedule_all_tiles(state: AppState, file: LoadedFile, file_idx: usize) {
+pub fn schedule_all_tiles(state: AppState, file: LoadedFile) {
     let total_cols = if file.spectrogram.total_columns > 0 {
         file.spectrogram.total_columns
     } else {
@@ -1585,7 +1555,7 @@ pub fn schedule_all_tiles(state: AppState, file: LoadedFile, file_idx: usize) {
 
     let tile_order = visible_tile_focus_for_file(
         &state,
-        file_idx,
+        file.id,
         total_cols,
         file.spectrogram.time_resolution,
     )
@@ -1593,39 +1563,39 @@ pub fn schedule_all_tiles(state: AppState, file: LoadedFile, file_idx: usize) {
     .unwrap_or_else(|| (0..n_tiles).collect());
 
     for tile_idx in tile_order {
-        schedule_tile(state, file.clone(), file_idx, tile_idx);
+        schedule_tile(state, file.clone(), tile_idx);
     }
 }
 
 /// Render a baseline-LOD tile synchronously from the spectral column store.
 /// With FFT size "Dual FFT" these are plain 2048 columns; the one caller (recording
 /// finalize) clears them and schedules the tiles again when it is done.
-pub fn render_tile_from_store_sync(file_idx: usize, tile_idx: usize, expected_fft: usize) -> bool {
+pub fn render_tile_from_store_sync(file_id: u64, tile_idx: usize, expected_fft: usize) -> bool {
     use crate::canvas::spectral_store;
 
     let key = TileKey {
-        file_idx,
+        file_id,
         lod: LOD_BASELINE,
         tile_idx,
     };
     if CACHE.with(|c| c.borrow().contains_key(&key)) {
         return true;
     }
-    if !spectral_store::fft_matches(file_idx, expected_fft) {
+    if !spectral_store::fft_matches(file_id, expected_fft) {
         return false;
     }
 
     let col_start = tile_idx * TILE_COLS;
     let col_end = col_start + TILE_COLS;
 
-    let rendered = spectral_store::with_columns(file_idx, col_start, col_end, |cols, _max_mag| {
+    let rendered = spectral_store::with_columns(file_id, col_start, col_end, |cols, _max_mag| {
         spectrogram_renderer::pre_render_columns(cols)
     });
 
     if let Some(rendered) = rendered {
         CACHE.with(|c| {
             c.borrow_mut()
-                .insert(file_idx, LOD_BASELINE, tile_idx, rendered)
+                .insert(file_id, LOD_BASELINE, tile_idx, rendered)
         });
         true
     } else {
@@ -1635,7 +1605,7 @@ pub fn render_tile_from_store_sync(file_idx: usize, tile_idx: usize, expected_ff
 
 /// Render a partial (live) baseline-LOD tile from the spectral store.
 pub fn render_live_tile_sync(
-    file_idx: usize,
+    file_id: u64,
     tile_idx: usize,
     col_start: usize,
     available_cols: usize,
@@ -1643,12 +1613,12 @@ pub fn render_live_tile_sync(
 ) -> bool {
     use crate::canvas::spectral_store;
 
-    if !spectral_store::fft_matches(file_idx, expected_fft) {
+    if !spectral_store::fft_matches(file_id, expected_fft) {
         return false;
     }
 
     let col_end = col_start + available_cols;
-    let rendered = spectral_store::with_columns(file_idx, col_start, col_end, |cols, _max_mag| {
+    let rendered = spectral_store::with_columns(file_id, col_start, col_end, |cols, _max_mag| {
         let partial = spectrogram_renderer::pre_render_columns(cols);
 
         if partial.width == 0 || partial.height == 0 {
@@ -1708,7 +1678,7 @@ pub fn render_live_tile_sync(
     if let Some(rendered) = rendered {
         CACHE.with(|c| {
             c.borrow_mut()
-                .insert(file_idx, LOD_BASELINE, tile_idx, rendered)
+                .insert(file_id, LOD_BASELINE, tile_idx, rendered)
         });
         true
     } else {
@@ -1717,20 +1687,20 @@ pub fn render_live_tile_sync(
 }
 
 /// Schedule baseline-LOD tile generation from the spectral column store.
-pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usize) {
+pub fn schedule_tile_from_store(state: AppState, file_id: u64, tile_idx: usize) {
     use crate::canvas::spectral_store;
 
-    if hand_two_size_tile_to_lod_path(state, file_idx, tile_idx) {
+    if hand_two_size_tile_to_lod_path(state, file_id, tile_idx) {
         return;
     }
     let expected_fft = active_baseline_fft(state);
-    if !spectral_store::fft_matches(file_idx, expected_fft) {
-        schedule_tile_on_demand(state, file_idx, tile_idx);
+    if !spectral_store::fft_matches(file_id, expected_fft) {
+        schedule_tile_on_demand(state, file_id, tile_idx);
         return;
     }
 
     let key = TileKey {
-        file_idx,
+        file_id,
         lod: LOD_BASELINE,
         tile_idx,
     };
@@ -1745,7 +1715,7 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
     }
     IN_FLIGHT.with(|s| s.borrow_mut().insert(key, js_sys::Date::now()));
 
-    let gen = CACHE_GENERATION.with(|g| *g.borrow());
+    let clears = CLEARS.with(|c| c.borrow().of(file_id));
 
     spawn_local(async move {
         yield_to_browser().await;
@@ -1761,7 +1731,7 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
             return;
         }
 
-        let is_current = is_current_file(&state, file_idx);
+        let is_current = is_current_file(&state, file_id);
         if !is_current {
             for _ in 0..3 {
                 yield_to_browser().await;
@@ -1774,7 +1744,7 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
         let still_loaded = state
             .library
             .files()
-            .with_untracked(|files| file_idx < files.len());
+            .with_untracked(|files| file_with_id(files, file_id).is_some());
         if !still_loaded {
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
             return;
@@ -1786,8 +1756,7 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
         // One tile is made at a time, in slices (`tile_work`). The store
         // must hold every column of the tile, as it did when this was
         // scheduled; a column gone on the way leaves the tile unmade.
-        let width =
-            spectral_store::with_columns(file_idx, col_start, col_end, |cols, _| cols.len());
+        let width = spectral_store::with_columns(file_id, col_start, col_end, |cols, _| cols.len());
         let rendered = match width {
             Some(width) => {
                 let mut turn = tile_work::take_turn(key, false).await;
@@ -1797,7 +1766,7 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
                     if next >= col_start + width {
                         return Advance::Done;
                     }
-                    let col = spectral_store::with_columns(file_idx, next, next + 1, |cols, _| {
+                    let col = spectral_store::with_columns(file_id, next, next + 1, |cols, _| {
                         cols.first().map(|c| (*c).clone())
                     })
                     .flatten();
@@ -1810,7 +1779,7 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
                         }
                     }
                 };
-                let tile = build_tile_sliced(&mut turn, &key, gen, width, step, None).await;
+                let tile = build_tile_sliced(&mut turn, &key, clears, width, step, None).await;
                 match tile {
                     Some(_) if missing => None,
                     Some(t) => Some(t),
@@ -1832,7 +1801,7 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
         if let Some(rendered) = rendered {
             CACHE.with(|c| {
                 c.borrow_mut()
-                    .insert(file_idx, LOD_BASELINE, tile_idx, rendered)
+                    .insert(file_id, LOD_BASELINE, tile_idx, rendered)
             });
             notify_tile_ready(state, &key);
         } else {
@@ -1847,19 +1816,18 @@ pub fn schedule_tile_from_store(state: AppState, file_idx: usize, tile_idx: usiz
 }
 
 /// Schedule visible baseline-LOD tiles from the spectral store.
-pub fn schedule_visible_tiles_from_store(state: AppState, file_idx: usize, total_cols: usize) {
+pub fn schedule_visible_tiles_from_store(state: AppState, file_id: u64, total_cols: usize) {
     if total_cols == 0 {
         return;
     }
     let n_tiles = total_cols.div_ceil(TILE_COLS);
 
     let time_res = state.library.files().with_untracked(|files| {
-        files
-            .get(file_idx)
+        file_with_id(files, file_id)
             .map(|f| f.spectrogram.time_resolution)
             .unwrap_or(0.01)
     });
-    let center_tile = visible_tile_focus_for_file(&state, file_idx, total_cols, time_res)
+    let center_tile = visible_tile_focus_for_file(&state, file_id, total_cols, time_res)
         .map(|(_, _, center_tile)| center_tile)
         .unwrap_or(0);
 
@@ -1885,7 +1853,7 @@ pub fn schedule_visible_tiles_from_store(state: AppState, file_idx: usize, total
             break;
         }
         for t in tiles {
-            schedule_tile_from_store(state, file_idx, t);
+            schedule_tile_from_store(state, file_id, t);
             scheduled += 1;
         }
         dist += 1;
@@ -1900,7 +1868,7 @@ pub fn schedule_visible_tiles_from_store(state: AppState, file_idx: usize, total
 /// The existing `IN_FLIGHT` sets prevent duplicate work with viewport scheduling.
 pub fn schedule_prefetch_tiles(
     state: AppState,
-    file_idx: usize,
+    file_id: u64,
     total_samples: usize,
     sample_rate: u32,
     center_time: f64,
@@ -1951,31 +1919,31 @@ pub fn schedule_prefetch_tiles(
         // Magnitude tiles (base layer / fallback), leaving room in the task
         // limit for the tiles in view (see `PRELOAD_MAX_IN_FLIGHT`).
         if magnitude_in_flight() < PRELOAD_MAX_IN_FLIGHT {
-            schedule_next_picture(state, TileKey::new(file_idx, lod, t));
+            schedule_next_picture(state, TileKey::new(file_id, lod, t));
         }
 
         if let Some(algo) = flow_algo {
-            schedule_flow_tile(state, file_idx, lod, t, algo);
+            schedule_flow_tile(state, file_id, lod, t, algo);
         }
 
         if line_on && lod > 1 {
-            crate::canvas::reassign_line::schedule_line_tile(state, file_idx, lod, t);
+            crate::canvas::reassign_line::schedule_line_tile(state, file_id, lod, t);
         }
     }
 }
 
 /// Schedule baseline-LOD on-demand tile computation from audio samples.
-pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize) {
+pub fn schedule_tile_on_demand(state: AppState, file_id: u64, tile_idx: usize) {
     use crate::canvas::spectral_store;
 
     // Auto tiles don't fill the spectral store; it keeps plain columns from
     // loading for the readers that use it.
-    if hand_two_size_tile_to_lod_path(state, file_idx, tile_idx) {
+    if hand_two_size_tile_to_lod_path(state, file_id, tile_idx) {
         return;
     }
 
     let key = TileKey {
-        file_idx,
+        file_id,
         lod: LOD_BASELINE,
         tile_idx,
     };
@@ -1990,12 +1958,7 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
     }
 
     // Bounds check: reject tiles past the audio data
-    let total_samples = state.library.files().with_untracked(|files| {
-        files
-            .get(file_idx)
-            .map(|f| f.audio.source.total_samples() as usize)
-            .unwrap_or(0)
-    });
+    let total_samples = file_total_samples(&state, file_id);
     let max_tiles = tile_count_for_samples(total_samples, LOD_BASELINE);
     if tile_idx >= max_tiles {
         return;
@@ -2003,7 +1966,7 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
 
     IN_FLIGHT.with(|s| s.borrow_mut().insert(key, js_sys::Date::now()));
 
-    let gen = CACHE_GENERATION.with(|g| *g.borrow());
+    let clears = CLEARS.with(|c| c.borrow().of(file_id));
 
     spawn_local(async move {
         yield_to_browser().await;
@@ -2018,7 +1981,7 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
             return;
         }
 
-        let is_current = is_current_file(&state, file_idx);
+        let is_current = is_current_file(&state, file_id);
         if !is_current {
             for _ in 0..3 {
                 yield_to_browser().await;
@@ -2029,9 +1992,7 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
         }
 
         let file = state.library.files().with_untracked(|files| {
-            files
-                .get(file_idx)
-                .map(|f| (DcTarget::of(f), f.audio.clone()))
+            file_with_id(files, file_id).map(|f| (DcTarget::of(f), f.audio.clone()))
         });
         let Some((dc_target, audio)) = file else {
             IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
@@ -2095,7 +2056,7 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
         let rendered = build_tile_sliced(
             &mut turn,
             &key,
-            gen,
+            clears,
             width,
             column_steps(it),
             Some(&mut cols),
@@ -2116,11 +2077,11 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
             return;
         }
 
-        spectral_store::insert_columns(file_idx, col_start, &cols);
+        spectral_store::insert_columns(file_id, col_start, &cols);
 
         CACHE.with(|c| {
             c.borrow_mut()
-                .insert(file_idx, LOD_BASELINE, tile_idx, rendered)
+                .insert(file_id, LOD_BASELINE, tile_idx, rendered)
         });
         IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
         notify_tile_ready(state, &key);
@@ -2129,25 +2090,25 @@ pub fn schedule_tile_on_demand(state: AppState, file_idx: usize, tile_idx: usize
 
 // ── Flow tile cache ─────────────────────────────────────────────────────────
 
-pub fn get_flow_tile(file_idx: usize, lod: u8, tile_idx: usize) -> Option<()> {
-    flow_ctx().get(file_idx, lod, tile_idx)
+pub fn get_flow_tile(file_id: u64, lod: u8, tile_idx: usize) -> Option<()> {
+    flow_ctx().get(file_id, lod, tile_idx)
 }
 
 pub fn borrow_flow_tile<R>(
-    file_idx: usize,
+    file_id: u64,
     lod: u8,
     tile_idx: usize,
     f: impl FnOnce(&Tile) -> R,
 ) -> Option<R> {
-    flow_ctx().borrow_tile(file_idx, lod, tile_idx, f)
+    flow_ctx().borrow_tile(file_id, lod, tile_idx, f)
 }
 
 pub fn clear_flow_cache() {
     flow_ctx().clear_all();
 }
 
-pub fn clear_flow_file(file_idx: usize) {
-    flow_ctx().clear_file(file_idx);
+pub fn clear_flow_file(file_id: u64) {
+    flow_ctx().clear_file(file_id);
 }
 
 /// Schedule a flow tile for background generation at any LOD.
@@ -2159,15 +2120,9 @@ pub fn clear_flow_file(file_idx: usize) {
 /// as the spectrogram does (`fft::ColumnFrames`); Phase and Phase coherence
 /// compare the phase of single frames, so they keep one window per column,
 /// which gives the outer part of the column little or no weight.
-pub fn schedule_flow_tile(
-    state: AppState,
-    file_idx: usize,
-    lod: u8,
-    tile_idx: usize,
-    algo: FlowAlgo,
-) {
+pub fn schedule_flow_tile(state: AppState, file_id: u64, lod: u8, tile_idx: usize, algo: FlowAlgo) {
     let key = TileKey {
-        file_idx,
+        file_id,
         lod,
         tile_idx,
     };
@@ -2181,12 +2136,7 @@ pub fn schedule_flow_tile(
         return;
     }
 
-    let total_samples = state.library.files().with_untracked(|files| {
-        files
-            .get(file_idx)
-            .map(|f| f.audio.source.total_samples() as usize)
-            .unwrap_or(0)
-    });
+    let total_samples = file_total_samples(&state, file_id);
     let max_tiles = tile_count_for_samples(total_samples, lod);
     if tile_idx >= max_tiles {
         return;
@@ -2194,7 +2144,7 @@ pub fn schedule_flow_tile(
 
     FLOW_IN_FLIGHT.with(|s| s.borrow_mut().insert(key, js_sys::Date::now()));
 
-    let gen = FLOW_CACHE_GENERATION.with(|g| *g.borrow());
+    let clears = FLOW_CLEARS.with(|c| c.borrow().of(file_id));
 
     let config_hop = LOD_CONFIGS[lod as usize].hop_size;
     let fft_mode = state.spect.fft_mode().get_untracked();
@@ -2215,7 +2165,7 @@ pub fn schedule_flow_tile(
                 return;
             }
         }
-        let is_current = is_current_file(&state, file_idx);
+        let is_current = is_current_file(&state, file_id);
         if !is_current {
             for _ in 0..3 {
                 yield_to_browser().await;
@@ -2226,9 +2176,7 @@ pub fn schedule_flow_tile(
         }
 
         let file = state.library.files().with_untracked(|files| {
-            files
-                .get(file_idx)
-                .map(|f| (DcTarget::of(f), f.audio.clone()))
+            file_with_id(files, file_id).map(|f| (DcTarget::of(f), f.audio.clone()))
         });
         let Some((dc_target, audio)) = file else {
             FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
@@ -2425,8 +2373,8 @@ pub fn schedule_flow_tile(
             }
         };
 
-        let current_gen = FLOW_CACHE_GENERATION.with(|g| *g.borrow());
-        if current_gen != gen {
+        let cleared = FLOW_CLEARS.with(|c| c.borrow().of(file_id));
+        if cleared != clears {
             FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
             state
                 .viewmode
@@ -2435,7 +2383,7 @@ pub fn schedule_flow_tile(
             return;
         }
 
-        FLOW_CACHE.with(|c| c.borrow_mut().insert(file_idx, lod, tile_idx, rendered));
+        FLOW_CACHE.with(|c| c.borrow_mut().insert(file_id, lod, tile_idx, rendered));
         FLOW_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
         state
             .viewmode
@@ -2447,7 +2395,7 @@ pub fn schedule_flow_tile(
 // ── Background preload ───────────────────────────────────────────────────────
 
 struct BgPreloadState {
-    file_idx: usize,
+    file_id: u64,
     lod: u8,
     center_tile: usize,
     max_tiles: usize,
@@ -2482,7 +2430,7 @@ pub(crate) fn turn_preload_off() {
 /// The `generation` counter is checked each step to cancel stale jobs.
 pub fn start_background_preload(
     state: AppState,
-    file_idx: usize,
+    file_id: u64,
     lod: u8,
     center_tile: usize,
     max_tiles: usize,
@@ -2503,7 +2451,7 @@ pub fn start_background_preload(
             }
         }
         *bg = Some(BgPreloadState {
-            file_idx,
+            file_id,
             lod,
             center_tile,
             max_tiles,
@@ -2624,7 +2572,7 @@ fn run_preload_batch(state: AppState, generation: u32) {
             let mut done = true;
             for t in candidates {
                 let key = TileKey {
-                    file_idx: s.file_idx,
+                    file_id: s.file_id,
                     lod: s.lod,
                     tile_idx: t,
                 };
@@ -2716,43 +2664,43 @@ fn display_transform_params(
 
 // ── Resonator tile cache ─────────────────────────────────────────────────────
 
-pub fn get_resonator_tile(file_idx: usize, lod: u8, tile_idx: usize) -> Option<()> {
-    resonator_ctx().get(file_idx, lod, tile_idx)
+pub fn get_resonator_tile(file_id: u64, lod: u8, tile_idx: usize) -> Option<()> {
+    resonator_ctx().get(file_id, lod, tile_idx)
 }
 
 pub fn borrow_resonator_tile<R>(
-    file_idx: usize,
+    file_id: u64,
     lod: u8,
     tile_idx: usize,
     f: impl FnOnce(&Tile) -> R,
 ) -> Option<R> {
-    resonator_ctx().borrow_tile(file_idx, lod, tile_idx, f)
+    resonator_ctx().borrow_tile(file_id, lod, tile_idx, f)
 }
 
 pub fn clear_resonator_cache() {
     resonator_ctx().clear_all();
-    // Offscreen tile canvases are keyed by (file_idx, lod, tile_idx) without
+    // Offscreen tile canvases are keyed by (file_id, lod, tile_idx) without
     // an underlying-tile-dimension component, so resizing bin counts would
     // otherwise reuse old canvases (rendered at the previous height) and draw
     // them squished into the new destination rect.
     crate::canvas::spectrogram_renderer::clear_tile_canvas_cache();
 }
 
-pub fn clear_resonator_file(file_idx: usize) {
-    resonator_ctx().clear_file(file_idx);
+pub fn clear_resonator_file(file_id: u64) {
+    resonator_ctx().clear_file(file_id);
 }
 
-pub fn resonator_tile_active(file_idx: usize, lod: u8, tile_idx: usize) -> bool {
-    resonator_ctx().tile_active(file_idx, lod, tile_idx)
+pub fn resonator_tile_active(file_id: u64, lod: u8, tile_idx: usize) -> bool {
+    resonator_ctx().tile_active(file_id, lod, tile_idx)
 }
 
 pub fn resonator_debug_stats(
-    file_idx: usize,
+    file_id: u64,
     lod: u8,
     first_tile: usize,
     last_tile: usize,
 ) -> TileDebugStats {
-    resonator_ctx().debug_stats(file_idx, lod, first_tile, last_tile)
+    resonator_ctx().debug_stats(file_id, lod, first_tile, last_tile)
 }
 
 /// Schedule a resonator tile for background generation at any LOD.
@@ -2763,11 +2711,11 @@ pub fn resonator_debug_stats(
 ///
 /// The algorithm is stateful, so this reads extra pre-padding samples to let
 /// the resonator EMA converge before the tile's first column.
-pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_idx: usize) {
+pub fn schedule_resonator_tile(state: AppState, file_id: u64, lod: u8, tile_idx: usize) {
     use crate::dsp::resonators::{compute_resonator_hybrid_columns, warmup_samples};
 
     let key = TileKey {
-        file_idx,
+        file_id,
         lod,
         tile_idx,
     };
@@ -2781,12 +2729,7 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
         return;
     }
 
-    let total_samples = state.library.files().with_untracked(|files| {
-        files
-            .get(file_idx)
-            .map(|f| f.audio.source.total_samples() as usize)
-            .unwrap_or(0)
-    });
+    let total_samples = file_total_samples(&state, file_id);
     // Resonator columns end at the last whole hop, so a tile that would hold
     // only the last partial hop's column has none and is not scheduled.
     if tile_idx >= resonator_tile_count_for_samples(total_samples, lod) {
@@ -2795,7 +2738,7 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
 
     RESONATOR_IN_FLIGHT.with(|s| s.borrow_mut().insert(key, js_sys::Date::now()));
 
-    let gen = RESONATOR_CACHE_GENERATION.with(|g| *g.borrow());
+    let clears = RESONATOR_CLEARS.with(|c| c.borrow().of(file_id));
 
     let config_hop = LOD_CONFIGS[lod as usize].hop_size;
     let reson_fft = state
@@ -2831,7 +2774,7 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
                 return;
             }
         }
-        let is_current = is_current_file(&state, file_idx);
+        let is_current = is_current_file(&state, file_id);
         if !is_current {
             for _ in 0..3 {
                 yield_to_browser().await;
@@ -2842,9 +2785,7 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
         }
 
         let file = state.library.files().with_untracked(|files| {
-            files
-                .get(file_idx)
-                .map(|f| (DcTarget::of(f), f.audio.clone()))
+            file_with_id(files, file_id).map(|f| (DcTarget::of(f), f.audio.clone()))
         });
         let Some((dc_target, audio)) = file else {
             RESONATOR_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
@@ -2915,8 +2856,8 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
 
         RESONATOR_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
 
-        let current_gen = RESONATOR_CACHE_GENERATION.with(|g| *g.borrow());
-        if current_gen != gen {
+        let cleared = RESONATOR_CLEARS.with(|c| c.borrow().of(file_id));
+        if cleared != clears {
             state
                 .viewmode
                 .tile_ready_signal()
@@ -2933,7 +2874,7 @@ pub fn schedule_resonator_tile(state: AppState, file_idx: usize, lod: u8, tile_i
         }
 
         let rendered = spectrogram_renderer::pre_render_columns(&cols);
-        RESONATOR_CACHE.with(|c| c.borrow_mut().insert(file_idx, lod, tile_idx, rendered));
+        RESONATOR_CACHE.with(|c| c.borrow_mut().insert(file_id, lod, tile_idx, rendered));
         state
             .viewmode
             .tile_ready_signal()

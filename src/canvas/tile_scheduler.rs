@@ -106,10 +106,10 @@ impl TilesInView {
 
     /// The tiles that are not in the cache, out of those in view and the next
     /// one in direction `dir`. That next one is first in the list.
-    fn missing(&self, file_idx: usize, dir: i8) -> Vec<usize> {
+    fn missing(&self, file_id: u64, dir: i8) -> Vec<usize> {
         newest_first(self.first, self.last, dir)
             .into_iter()
-            .filter(|&t| t < self.count && tile_cache::get_tile(file_idx, self.lod, t).is_none())
+            .filter(|&t| t < self.count && tile_cache::get_tile(file_id, self.lod, t).is_none())
             .collect()
     }
 }
@@ -130,13 +130,13 @@ fn newest_first(first: usize, last: usize, dir: i8) -> Vec<usize> {
 /// the tiles of the view's own level. `baseline` is `None` when that level is
 /// the baseline. Runs before the view's own tiles are asked for, because
 /// those can fill the limit of tile tasks.
-fn catch_up(state: AppState, file_idx: usize, own: TilesInView, baseline: Option<TilesInView>) {
+fn catch_up(state: AppState, file_id: u64, own: TilesInView, baseline: Option<TilesInView>) {
     let Some(dir) = tile_work::scroll_direction() else {
         return;
     };
-    let own_missing = !own.missing(file_idx, dir).is_empty();
+    let own_missing = !own.missing(file_id, dir).is_empty();
     let baseline_missing = match &baseline {
-        Some(b) if own_missing => b.missing(file_idx, dir),
+        Some(b) if own_missing => b.missing(file_id, dir),
         _ => Vec::new(),
     };
     let picture_missing = own_missing && (baseline.is_none() || !baseline_missing.is_empty());
@@ -144,19 +144,19 @@ fn catch_up(state: AppState, file_idx: usize, own: TilesInView, baseline: Option
     if !tile_work::behind() {
         return;
     }
-    drop_outside_view(state, file_idx, SCROLL_LOOKAHEAD_TILES);
+    drop_outside_view(state, file_id, SCROLL_LOOKAHEAD_TILES);
     for t in baseline_missing {
         // Not from the spectral store: that waits until playback stops.
-        tile_cache::schedule_tile_lod(state, file_idx, tile_cache::LOD_BASELINE, t);
+        tile_cache::schedule_tile_lod(state, file_id, tile_cache::LOD_BASELINE, t);
     }
 }
 
 /// Drops the requests for tiles that are neither in the main view nor among
 /// the next `ahead` tiles to come into it. Not during an MP4 export, which
 /// asks for tiles outside the view.
-fn drop_outside_view(state: AppState, file_idx: usize, ahead: usize) {
+fn drop_outside_view(state: AppState, file_id: u64, ahead: usize) {
     if state.export.progress().get_untracked().is_none() {
-        tile_cache::cancel_outside_view(file_idx, ahead);
+        tile_cache::cancel_outside_view(file_id, ahead);
     }
 }
 
@@ -177,7 +177,7 @@ pub enum TilesFor {
 /// computed for the current viewport.
 pub fn schedule_normal_tiles(
     state: AppState,
-    file_idx: usize,
+    file_id: u64,
     total_cols: usize,
     scroll_col: f64,
     zoom: f64,
@@ -189,7 +189,7 @@ pub fn schedule_normal_tiles(
     disposed: &Arc<AtomicBool>,
 ) {
     let ideal_lod = tile_cache::select_lod(zoom);
-    let total_samples = tile_cache::file_total_samples(&state, file_idx);
+    let total_samples = tile_cache::file_total_samples(&state, file_id);
     let level = |columns, lod| {
         TilesInView::new(
             lod,
@@ -218,9 +218,9 @@ pub fn schedule_normal_tiles(
             .chain(before_play)
             .map(|view| (view.centre, keep_cancel))
             .collect();
-        tile_cache::cancel_far_in_flight_multi(file_idx, ideal_lod, &centres);
+        tile_cache::cancel_far_in_flight_multi(file_id, ideal_lod, &centres);
     } else {
-        tile_cache::cancel_far_in_flight(file_idx, ideal_lod, own.centre, keep_cancel);
+        tile_cache::cancel_far_in_flight(file_id, ideal_lod, own.centre, keep_cancel);
     }
 
     let is_loading = state.is_opening_file();
@@ -238,14 +238,14 @@ pub fn schedule_normal_tiles(
         let baseline = (ideal_lod > tile_cache::LOD_BASELINE)
             .then(|| level(columns, tile_cache::LOD_BASELINE))
             .flatten();
-        catch_up(state, file_idx, own, baseline);
+        catch_up(state, file_id, own, baseline);
     } else if main_view {
         // Called every time, or what the view lacked before would go on
         // counting.
         let quick_missing = may_catch_up
             && tile_cache::has_quick_tiles(state, ideal_lod)
             && tile_work::scroll_direction()
-                .is_some_and(|dir| !own.missing(file_idx, dir).is_empty());
+                .is_some_and(|dir| !own.missing(file_id, dir).is_empty());
         tile_work::note_lacking(false, quick_missing);
     }
 
@@ -260,22 +260,22 @@ pub fn schedule_normal_tiles(
     if quick_first {
         let ahead = tile_work::scroll_direction().filter(|_| main_view);
         for t in tile_order.iter().copied().chain(own.next(ahead)) {
-            if tile_cache::get_tile(file_idx, ideal_lod, t).is_none() {
+            if tile_cache::get_tile(file_id, ideal_lod, t).is_none() {
                 if main_view && tile_cache::at_spawn_limit() {
                     // Requests for full tiles that a fast scroll has left
                     // behind wait for the tiles in view, and fill the task
                     // limit after a few seconds.
-                    drop_outside_view(state, file_idx, 1);
+                    drop_outside_view(state, file_id, 1);
                 }
-                tile_cache::schedule_quick_tile(state, file_idx, ideal_lod, t);
+                tile_cache::schedule_quick_tile(state, file_id, ideal_lod, t);
                 any_missing = true;
             }
         }
         full_tiles = if main_view {
             // The preload's full tiles are not counted.
             let asked = |&&t: &&usize| {
-                tile_cache::get_tile(file_idx, ideal_lod, t).is_some()
-                    && tile_cache::magnitude_tile_active(file_idx, ideal_lod, t)
+                tile_cache::get_tile(file_id, ideal_lod, t).is_some()
+                    && tile_cache::magnitude_tile_active(file_id, ideal_lod, t)
             };
             FULL_TILES_AT_ONCE.saturating_sub(tile_order.iter().filter(asked).count())
         } else {
@@ -286,22 +286,22 @@ pub fn schedule_normal_tiles(
     for &t in &tile_order {
         // Schedule reassignment tiles when enabled (skip coarse overview LODs 0-1)
         let line_key = tile_cache::TileKey {
-            file_idx,
+            file_id,
             lod: ideal_lod,
             tile_idx: t,
         };
         if use_line && !crate::canvas::reassign_line::has_line_tile(&line_key) {
-            crate::canvas::reassign_line::schedule_line_tile(state, file_idx, ideal_lod, t);
+            crate::canvas::reassign_line::schedule_line_tile(state, file_id, ideal_lod, t);
             any_missing = true;
         }
 
         // Always schedule normal tiles (for fallback and non-reassign mode)
         if full_tiles > 0
-            && (!quick_first || tile_cache::get_tile(file_idx, ideal_lod, t).is_some())
-            && !tile_cache::has_full_tile(file_idx, ideal_lod, t)
-            && !tile_cache::magnitude_tile_active(file_idx, ideal_lod, t)
+            && (!quick_first || tile_cache::get_tile(file_id, ideal_lod, t).is_some())
+            && !tile_cache::has_full_tile(file_id, ideal_lod, t)
+            && !tile_cache::magnitude_tile_active(file_id, ideal_lod, t)
         {
-            tile_cache::schedule_tile_lod(state, file_idx, ideal_lod, t);
+            tile_cache::schedule_tile_lod(state, file_id, ideal_lod, t);
             full_tiles -= 1;
             any_missing = true;
         }
@@ -319,8 +319,8 @@ pub fn schedule_normal_tiles(
             } else {
                 tile_cache::fallback_tile_info(ideal_lod, t, tile_cache::LOD_BASELINE).0
             };
-            if tile_cache::get_tile(file_idx, tile_cache::LOD_BASELINE, baseline).is_none() {
-                ask_for_baseline_tile(state, file_idx, baseline, total_cols);
+            if tile_cache::get_tile(file_id, tile_cache::LOD_BASELINE, baseline).is_none() {
+                ask_for_baseline_tile(state, file_id, baseline, total_cols);
                 any_missing = true;
             }
         }
@@ -351,8 +351,8 @@ pub fn schedule_normal_tiles(
             if t >= own.count {
                 break;
             }
-            if tile_cache::get_tile(file_idx, ideal_lod, t).is_none() {
-                tile_cache::schedule_tile_lod(state, file_idx, ideal_lod, t);
+            if tile_cache::get_tile(file_id, ideal_lod, t).is_none() {
+                tile_cache::schedule_tile_lod(state, file_id, ideal_lod, t);
             }
         }
     }
@@ -363,7 +363,7 @@ pub fn schedule_normal_tiles(
     if !any_missing {
         return;
     }
-    let missing = tile_cache::count_missing_visible(file_idx, ideal_lod, own.first, own.last);
+    let missing = tile_cache::count_missing_visible(file_id, ideal_lod, own.first, own.last);
     if missing > 0 {
         let state_recovery = state;
         let disposed_rc = disposed.clone();
@@ -388,20 +388,20 @@ pub fn schedule_normal_tiles(
 
 /// Asks for baseline tile `t` of a file with `total_cols` baseline columns,
 /// made from the spectral store when that holds all its columns.
-fn ask_for_baseline_tile(state: AppState, file_idx: usize, t: usize, total_cols: usize) {
+fn ask_for_baseline_tile(state: AppState, file_id: u64, t: usize, total_cols: usize) {
     let start = t * TILE_COLS;
     let end = (start + TILE_COLS).min(total_cols);
-    if spectral_store::has_store(file_idx) && spectral_store::tile_complete(file_idx, start, end) {
-        tile_cache::schedule_tile_from_store(state, file_idx, t);
+    if spectral_store::has_store(file_id) && spectral_store::tile_complete(file_id, start, end) {
+        tile_cache::schedule_tile_from_store(state, file_id, t);
     } else {
-        tile_cache::schedule_tile_on_demand(state, file_idx, t);
+        tile_cache::schedule_tile_on_demand(state, file_id, t);
     }
 }
 
 /// Schedule missing flow tiles for the visible viewport.
 pub fn schedule_flow_tiles(
     state: AppState,
-    file_idx: usize,
+    file_id: u64,
     total_cols: usize,
     scroll_col: f64,
     zoom: f64,
@@ -409,14 +409,14 @@ pub fn schedule_flow_tiles(
     algo: FlowAlgo,
 ) {
     let count = |lod| {
-        tile_cache::tile_count_for_samples(tile_cache::file_total_samples(&state, file_idx), lod)
+        tile_cache::tile_count_for_samples(tile_cache::file_total_samples(&state, file_id), lod)
     };
     ask_for_missing(
         visible_columns(scroll_col, display_w, zoom, total_cols),
         zoom,
         count,
-        |lod, t| tile_cache::get_flow_tile(file_idx, lod, t).is_none(),
-        |lod, t| tile_cache::schedule_flow_tile(state, file_idx, lod, t, algo),
+        |lod, t| tile_cache::get_flow_tile(file_id, lod, t).is_none(),
+        |lod, t| tile_cache::schedule_flow_tile(state, file_id, lod, t, algo),
     );
 }
 
@@ -455,7 +455,7 @@ fn ask_for_missing(
 /// schedules a baseline-LOD fallback so switching zoom feels smooth.
 pub fn schedule_resonator_tiles(
     state: AppState,
-    file_idx: usize,
+    file_id: u64,
     total_cols: usize,
     scroll_col: f64,
     zoom: f64,
@@ -463,7 +463,7 @@ pub fn schedule_resonator_tiles(
 ) {
     let count = |lod| {
         tile_cache::resonator_tile_count_for_samples(
-            tile_cache::file_total_samples(&state, file_idx),
+            tile_cache::file_total_samples(&state, file_id),
             lod,
         )
     };
@@ -471,8 +471,8 @@ pub fn schedule_resonator_tiles(
         visible_columns(scroll_col, display_w, zoom, total_cols),
         zoom,
         count,
-        |lod, t| tile_cache::get_resonator_tile(file_idx, lod, t).is_none(),
-        |lod, t| tile_cache::schedule_resonator_tile(state, file_idx, lod, t),
+        |lod, t| tile_cache::get_resonator_tile(file_id, lod, t).is_none(),
+        |lod, t| tile_cache::schedule_resonator_tile(state, file_id, lod, t),
     );
 }
 

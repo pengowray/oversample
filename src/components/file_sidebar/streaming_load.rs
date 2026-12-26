@@ -92,7 +92,7 @@ fn streaming_total_cols(total_frames: u64) -> usize {
     crate::dsp::fft::display_column_count(total_frames as usize, STREAM_HOP_SIZE)
 }
 
-pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> usize {
+pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> u64 {
     let NewStreamingFile {
         name,
         audio,
@@ -155,8 +155,8 @@ pub(super) fn push_streaming_file(state: AppState, f: NewStreamingFile) -> usize
         }
     }
 
-    crate::canvas::spectral_store::init(file_index, total_cols, fft_size);
-    file_index
+    crate::canvas::spectral_store::init(id, total_cols, fft_size);
+    id
 }
 
 /// The (start_sample, sample_count) window to prefetch for the initial viewport.
@@ -178,26 +178,17 @@ pub(crate) fn prefetch_window(state: AppState, sample_rate: u32, fft_size: usize
 
 /// Schedule the initial visible tiles, bump the tile-ready signal, and spawn the
 /// background overview build. Call after the per-decoder prefetch.
-pub(super) fn finish_streaming_file(
-    state: AppState,
-    file_index: usize,
-    name: &str,
-    total_cols: usize,
-) {
-    crate::canvas::tile_cache::schedule_visible_tiles_from_store(state, file_index, total_cols);
+pub(super) fn finish_streaming_file(state: AppState, file_id: u64, name: &str, total_cols: usize) {
+    crate::canvas::tile_cache::schedule_visible_tiles_from_store(state, file_id, total_cols);
     state
         .viewmode
         .tile_ready_signal()
         .update(|n| *n = n.wrapping_add(1));
-    wasm_bindgen_futures::spawn_local(build_streaming_overview(
-        state,
-        file_index,
-        name.to_string(),
-    ));
+    wasm_bindgen_futures::spawn_local(build_streaming_overview(state, file_id, name.to_string()));
 }
 
 /// Attempt to open a large WAV file using the streaming path.
-/// Returns Ok(()) if successful, Err if the file is not suitable for streaming
+/// Returns the new file's id, or Err if the file is not suitable for streaming
 /// (not WAV, decoded size below threshold, unsupported format).
 pub(super) async fn try_streaming_wav(
     file: &File,
@@ -205,7 +196,7 @@ pub(super) async fn try_streaming_wav(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     try_streaming_wav_handle(
         FileHandle::WebFile(file.clone()),
         file.size() as u64,
@@ -226,7 +217,7 @@ pub(super) async fn try_streaming_wav_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     // Read first 64KB for header parsing
     let header_size = 65536u64.min(file_size);
     let header_bytes = handle.read_range(0, header_size).await?;
@@ -411,7 +402,7 @@ pub(super) async fn try_streaming_wav_handle(
     };
 
     let wav_markers = header.wav_markers.clone();
-    let file_index = push_streaming_file(
+    let file_id = push_streaming_file(
         state,
         NewStreamingFile {
             name: name.to_string(),
@@ -434,28 +425,26 @@ pub(super) async fn try_streaming_wav_handle(
     let audio_ref = state
         .library
         .files()
-        .get_untracked()
-        .get(file_index)
-        .cloned();
+        .with_untracked(|files| crate::state::file_with_id(files, file_id).cloned());
     if let Some(f) = audio_ref {
         if let Some(streaming) = f.audio.source.as_any().downcast_ref::<StreamingWavSource>() {
             streaming.prefetch_region(start_sample, count).await;
         }
     }
-    finish_streaming_file(state, file_index, name, total_cols);
+    finish_streaming_file(state, file_id, name, total_cols);
 
-    Ok(())
+    Ok(file_id)
 }
 
 /// Attempt to open a large FLAC file using the streaming path.
-/// Returns Ok(()) if successful, Err if the file is not suitable for streaming.
+/// Returns the new file's id, or Err if the file is not suitable for streaming.
 pub(super) async fn try_streaming_flac(
     file: &File,
     name: &str,
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     try_streaming_flac_handle(
         FileHandle::WebFile(file.clone()),
         file.size() as u64,
@@ -476,7 +465,7 @@ pub(super) async fn try_streaming_flac_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     // Read first 64KB for header parsing
     let header_size = 65536u64.min(file_size);
     let header_bytes = handle.read_range(0, header_size).await?;
@@ -531,19 +520,18 @@ pub(super) async fn try_streaming_flac_handle(
         wav: None,
     };
     let head = source.head_mono();
-    push_chunked_file(state, handle, name, load_id, source, head, metadata).await;
-    Ok(())
+    Ok(push_chunked_file(state, handle, name, load_id, source, head, metadata).await)
 }
 
 /// Attempt to open a large MP3 file using the streaming path.
-/// Returns Ok(()) if successful, Err if the file is not suitable for streaming.
+/// Returns the new file's id, or Err if the file is not suitable for streaming.
 pub(super) async fn try_streaming_mp3(
     file: &File,
     name: &str,
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     try_streaming_mp3_handle(
         FileHandle::WebFile(file.clone()),
         file.size() as u64,
@@ -564,7 +552,7 @@ pub(super) async fn try_streaming_mp3_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     // Read first 64KB for initial detection
     let initial_size = 65536u64.min(file_size);
     let initial_bytes = handle.read_range(0, initial_size).await?;
@@ -626,8 +614,7 @@ pub(super) async fn try_streaming_mp3_handle(
         wav: None,
     };
     let head = source.head_mono();
-    push_chunked_file(state, handle, name, load_id, source, head, metadata).await;
-    Ok(())
+    Ok(push_chunked_file(state, handle, name, load_id, source, head, metadata).await)
 }
 
 /// The silent or quiet-file note for a file just opened, and the peak of the
@@ -668,7 +655,7 @@ pub(super) fn head_silence_check(
 /// Add a streamed file whose source decodes any chunk when it is read (MP3,
 /// Ogg, FLAC), select it, and load what the first view shows. There is no
 /// decode in the background: the level pass, tiles, overview and playback
-/// load the chunks they read.
+/// load the chunks they read. Returns the file's id.
 async fn push_chunked_file(
     state: AppState,
     handle: FileHandle,
@@ -677,7 +664,7 @@ async fn push_chunked_file(
     source: Arc<dyn crate::audio::source::AudioSource>,
     head_mono: Arc<Vec<f32>>,
     metadata: crate::types::FileMetadata,
-) {
+) -> u64 {
     let sample_rate = source.sample_rate();
     let total_frames = source.total_samples();
     let audio = AudioData {
@@ -707,7 +694,7 @@ async fn push_chunked_file(
         sample_rate,
     };
 
-    let file_index = push_streaming_file(
+    let file_id = push_streaming_file(
         state,
         NewStreamingFile {
             name: name.to_string(),
@@ -727,18 +714,19 @@ async fn push_chunked_file(
 
     let (start_sample, count) = prefetch_window(state, sample_rate, fft_size);
     crate::audio::streaming_source::prefetch_streaming(source.as_ref(), start_sample, count).await;
-    finish_streaming_file(state, file_index, name, total_cols);
+    finish_streaming_file(state, file_id, name, total_cols);
+    file_id
 }
 
 /// Attempt to open a large OGG file using the streaming path.
-/// Returns Ok(()) if successful, Err if the file is not suitable for streaming.
+/// Returns the new file's id, or Err if the file is not suitable for streaming.
 pub(super) async fn try_streaming_ogg(
     file: &File,
     name: &str,
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     try_streaming_ogg_handle(
         FileHandle::WebFile(file.clone()),
         file.size() as u64,
@@ -759,7 +747,7 @@ pub(super) async fn try_streaming_ogg_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     // Read first 64KB for header probing
     let header_size = 65536u64.min(file_size);
     let header_bytes = handle.read_range(0, header_size).await?;
@@ -820,8 +808,7 @@ pub(super) async fn try_streaming_ogg_handle(
         wav: None,
     };
     let head = source.head_mono();
-    push_chunked_file(state, handle, name, load_id, source, head, metadata).await;
-    Ok(())
+    Ok(push_chunked_file(state, handle, name, load_id, source, head, metadata).await)
 }
 
 /// Build the whole-file Spectrogram overview image of a file in the background.
@@ -833,7 +820,7 @@ pub(super) async fn try_streaming_ogg_handle(
 /// plays, while files load, or while the file is not the current one.
 pub(crate) async fn build_streaming_overview(
     state: AppState,
-    file_index: usize,
+    expected_id: u64,
     expected_name: String,
 ) {
     use crate::audio::source::ChannelView;
@@ -841,17 +828,9 @@ pub(crate) async fn build_streaming_overview(
         overview_column, overview_column_count, overview_hop, overview_image, OVERVIEW_FFT,
     };
 
-    // Pin to the file's stable id before any await: the index shifts if another
-    // file is closed, and duplicate filenames (common in bat datasets) make a
-    // name check ambiguous. Re-resolve the index from the id at each use.
-    let Some((expected_id, streamed, wide)) = state.library.files().with_untracked(|files| {
-        files.get(file_index).map(|f| {
-            (
-                f.id,
-                !f.audio.source.is_fully_loaded(),
-                f.audio.channels > 2,
-            )
-        })
+    let Some((streamed, wide)) = state.library.files().with_untracked(|files| {
+        crate::state::file_with_id(files, expected_id)
+            .map(|f| (!f.audio.source.is_fully_loaded(), f.audio.channels > 2))
     }) else {
         return;
     };
@@ -1015,7 +994,7 @@ pub(super) async fn try_streaming_m4a(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     try_streaming_m4a_handle(
         FileHandle::WebFile(file.clone()),
         file.size() as u64,
@@ -1036,7 +1015,7 @@ pub(super) async fn try_streaming_m4a_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     // Check the `ftyp` box from the first bytes before the larger probe below,
     // so a file of another format costs one small read.
     let magic_bytes = handle.read_range(0, 64u64.min(file_size)).await?;
@@ -1344,7 +1323,7 @@ pub(super) async fn try_streaming_m4a_handle(
         sample_rate,
     };
 
-    let file_index = push_streaming_file(
+    let file_id = push_streaming_file(
         state,
         NewStreamingFile {
             name: name.to_string(),
@@ -1364,40 +1343,27 @@ pub(super) async fn try_streaming_m4a_handle(
 
     let (start_sample, count) = prefetch_window(state, sample_rate, fft_size);
     source.prefetch_region(start_sample, count).await;
-    finish_streaming_file(state, file_index, name, total_cols);
+    finish_streaming_file(state, file_id, name, total_cols);
 
     // Background progressive decode of the remaining chunks.
     wasm_bindgen_futures::spawn_local(background_m4a_decode(
         state,
-        file_index,
+        file_id,
         name.to_string(),
         source.clone(),
     ));
 
-    Ok(())
+    Ok(file_id)
 }
 
 /// Progressively decode remaining chunks of a streaming M4A in the background.
 async fn background_m4a_decode(
     state: AppState,
-    file_index: usize,
+    file_id: u64,
     expected_name: String,
     source: Arc<StreamingM4aSource>,
 ) {
     use crate::canvas::tile_cache::{self, TILE_COLS};
-
-    // Pin to the file's stable id before any await; this decode schedules tiles
-    // by index, so re-resolve the index from the id each hop (see
-    // background_mp3_decode).
-    let Some(expected_id) = state
-        .library
-        .files()
-        .get_untracked()
-        .get(file_index)
-        .map(|f| f.id)
-    else {
-        return;
-    };
 
     // Initial delay.
     sleep_ms(200).await;
@@ -1415,10 +1381,9 @@ async fn background_m4a_decode(
     let mut bg_cursor: u64 = source.decode_frame_cursor_value();
 
     while bg_cursor < total_frames && !source.is_fully_decoded() {
-        // Re-resolve our index by id (used below for tile scheduling).
-        let Some(file_index) = state.file_idx_for_id(expected_id) else {
+        if state.file_idx_for_id(file_id).is_none() {
             return;
-        };
+        }
 
         let is_busy = state.playback.is_playing().get_untracked() || state.is_opening_file();
         if is_busy {
@@ -1436,7 +1401,7 @@ async fn background_m4a_decode(
             let start = last_tile_scheduled.map(|t| t + 1).unwrap_or(first_tile);
             if start <= last_tile {
                 for t in start..=last_tile {
-                    tile_cache::schedule_tile_on_demand(state, file_index, t);
+                    tile_cache::schedule_tile_on_demand(state, file_id, t);
                 }
                 last_tile_scheduled = Some(last_tile);
                 state

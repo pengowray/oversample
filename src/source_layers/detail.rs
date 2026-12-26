@@ -31,7 +31,6 @@ use super::overlay::{compose, strength, Placement};
 use super::{HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS, TILE_SAMPLES};
 use crate::audio::source::ChannelView;
 use crate::canvas::tile_cache::{self, LOD_CONFIGS, TILE_COLS};
-use oversample_core::canvas::tile_cache_core::index_after_removal;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
@@ -316,8 +315,6 @@ fn refine(
 /// A file as the network saw it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Sound {
-    /// Where it is in the file list, for its spectrogram tiles.
-    pub file_idx: usize,
     pub file_id: u64,
     pub view: ChannelView,
     pub total: u64,
@@ -357,17 +354,9 @@ pub fn clear() {
     PICTURES.with(|p| p.borrow_mut().kept.clear());
 }
 
-/// File `removed` has left the file list (`tile_cache::file_removed`).
-pub fn file_removed(removed: usize) {
-    PICTURES.with_borrow_mut(|p| {
-        p.kept = std::mem::take(&mut p.kept)
-            .into_iter()
-            .filter_map(|(mut key, picture)| {
-                key.sound.file_idx = index_after_removal(key.sound.file_idx, removed)?;
-                Some((key, picture))
-            })
-            .collect();
-    });
+/// Forgets the pictures of file `file_id`, which was closed.
+pub fn clear_file(file_id: u64) {
+    PICTURES.with_borrow_mut(|p| p.kept.retain(|key, _| key.sound.file_id != file_id));
 }
 
 /// Runs a function on a network tile's packed pictures, if it is computed.
@@ -385,7 +374,7 @@ fn picture(
     let hop = hop(key.lod);
     let beside = tiles_beside(key.lod);
     let first = (key.tile * TILE_COLS * hop) as u64;
-    let has = |tile: usize| tile_cache::get_tile(key.sound.file_idx, key.lod, tile).is_some();
+    let has = |tile: usize| tile_cache::get_tile(key.sound.file_id, key.lod, tile).is_some();
     if !has(key.tile) {
         return Err(false);
     }
@@ -481,7 +470,7 @@ fn picture(
 fn levels(key: &PictureKey, before: usize, after: usize) -> Option<Levels> {
     let margin = margin(hop(key.lod));
     let borrow = |tile: usize, f: &mut dyn FnMut(&[f32], usize, usize)| {
-        tile_cache::borrow_tile(key.sound.file_idx, key.lod, tile, |t| {
+        tile_cache::borrow_tile(key.sound.file_id, key.lod, tile, |t| {
             let r = &t.rendered;
             let (w, h) = (r.width as usize, r.height as usize);
             let whole = w > 0 && h > 1 && r.db_data.len() == w * h;
