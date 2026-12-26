@@ -20,8 +20,10 @@ pub mod file_edit;
 pub mod layers;
 pub mod mic;
 pub mod moments;
+pub mod pack;
 pub mod plugins;
 pub mod sound_models;
+pub mod source_layers;
 pub mod xc;
 
 /// Hash data extracted from an XC sidecar JSON file (stored under the `_app`

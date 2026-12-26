@@ -124,6 +124,9 @@ pub mod keys {
     pub const HEIGHT_3D: &str = "oversample_height_3d";
     /// The View menu's "Source layers (beta)" switch, "true" or "false".
     pub const SOURCE_LAYERS_ON: &str = "oversample_source_layers_on";
+    /// "Quality" under the source layers' checkboxes (`source_layers::Quality::key`). Unset
+    /// means fast.
+    pub const SOURCE_LAYERS_QUALITY: &str = "oversample_source_layers_quality";
     /// "Detail" under the source layers' checkboxes
     /// (`source_layers::DetailFrom::key`). Unset means spectrogram.
     pub const SOURCE_LAYERS_DETAIL: &str = "oversample_source_layers_detail";

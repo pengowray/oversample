@@ -87,6 +87,8 @@ async function open(page: Page, wav = silentWav(12), worker = FAKE_WORKER) {
   await page.route("**/source-layers-worker.js", (route) =>
     route.fulfill({ contentType: "text/javascript", body: worker }),
   );
+  // "Best" uses this worker. The fast network is real, and draws nothing for silence.
+  await page.addInitScript(() => localStorage.setItem("oversample_source_layers_quality", "best"));
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(wav);

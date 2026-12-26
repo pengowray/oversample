@@ -26,6 +26,7 @@
 //! The numbers were chosen on pictures of bat calls of 5 species.
 
 use super::cache::{self, rgba_canvas};
+use super::Quality;
 use super::moving;
 use super::overlay::{compose, strength, Placement};
 use super::{HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS, TILE_SAMPLES};
@@ -333,7 +334,8 @@ struct Picture {
     canvas: HtmlCanvasElement,
     width: usize,
     /// The spectrogram tiles and network tiles it was made from, one bit
-    /// each. It is made again when there are more of them.
+    /// each, and one more for each network tile of the best quality. It is made
+    /// again when there are more of them.
     from: u32,
     frame: u64,
 }
@@ -360,7 +362,8 @@ pub fn clear_file(file_id: u64) {
 }
 
 /// Runs a function on a network tile's packed pictures, if it is computed.
-pub type WithPacked<'a> = &'a dyn Fn(u64, &mut dyn FnMut(&[u8])) -> bool;
+/// Says which quality they have.
+pub type WithPacked<'a> = &'a dyn Fn(u64, &mut dyn FnMut(&[u8])) -> Option<Quality>;
 
 /// The tile's picture, made or made again when it has to be and `make` is
 /// true. `Err(true)` when it could be made, and `Err(false)` when the
@@ -394,9 +397,12 @@ fn picture(
     };
     let mut have = (count, 0);
     let mut bits = 0u32;
+    let mut best = 0u32;
     for (n, tile) in network_tiles.clone().enumerate() {
-        if tile >= 0 && with_packed(tile as u64, &mut |_| {}) {
+        let quality = u64::try_from(tile).ok().and_then(|t| with_packed(t, &mut |_| {}));
+        if let Some(quality) = quality {
             bits |= 1 << n;
+            best |= u32::from(quality == Quality::Best) << (24 + n);
             let start = tile * TILE_COLUMNS as i64 - from;
             have.0 = have.0.min(start.max(0) as usize);
             have.1 = have
@@ -406,10 +412,10 @@ fn picture(
             return Err(false);
         }
     }
-    let made_from = bits | 1 << (8 + before) | 1 << (16 + after);
+    let made_from = bits | best | 1 << (8 + before) | 1 << (16 + after);
     let better = |old: u32| {
         let side = |v: u32, shift: u32| (v >> shift & 0xff).checked_ilog2().unwrap_or(0);
-        bits & !old != 0 || side(made_from, 8) > side(old, 8) || side(made_from, 16) > side(old, 16)
+        (bits | best) & !old != 0 || side(made_from, 8) > side(old, 8) || side(made_from, 16) > side(old, 16)
     };
     let old = PICTURES.with(|p| {
         let mut p = p.borrow_mut();

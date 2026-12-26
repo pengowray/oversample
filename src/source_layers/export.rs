@@ -1,6 +1,6 @@
 //! Source layers in an MP4 export: the Export panel's "Source layers"
 //! checkbox (whether it shows, its default tick and the wait it would mean;
-//! it shows only once the model is on this device)
+//! with "Best" quality it shows only once the model is on this device)
 //! and the export's own copy of every tile its frames draw.
 //!
 //! An export computes all its tiles before it encodes anything, through the
@@ -15,7 +15,7 @@
 use super::overlay::{blend_rows, Placement, Pool};
 use super::{
     begin_export_job, cache, detail, end_export_job, file_target, take_export_results, tiles_for,
-    worker, ExportFailure, Target, SOURCE_LAYERS_COUNT, TILE_COLUMNS,
+    worker, ExportFailure, Quality, Target, SOURCE_LAYERS_COUNT, TILE_COLUMNS,
 };
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -28,6 +28,9 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 /// The time per tile assumed before one has been measured on this computer
 /// ([`super::SourceLayersState::ms_per_tile`]).
 const DEFAULT_MS_PER_TILE: f64 = 1500.0;
+
+/// The same for the fast network, which is quick enough that a rough time will do.
+const FAST_MS_PER_TILE: f64 = 50.0;
 
 /// A wait shorter than this, in seconds, is not shown beside the checkbox.
 const SHORTEST_WAIT_SHOWN: f64 = 5.0;
@@ -53,12 +56,12 @@ pub struct Offer {
 }
 
 /// The checkbox for the current export, or `None` when it is not shown: the
-/// switch is not offered here, the model is not on this device (an export
+/// switch is not offered here, the chosen model is not on this device (an export
 /// never starts the 55 MB download), or the overlay could not be drawn on
 /// this file. Tracks the signals it reads.
 pub fn offer(state: AppState) -> Option<Offer> {
     let sl = state.source_layers;
-    if sl.available().get() != Some(true) || !super::model_ready(state) {
+    if !super::model_ready(state) {
         return None;
     }
     let t = file_target(state)?;
@@ -110,7 +113,10 @@ pub fn offer(state: AppState) -> Option<Offer> {
         .into_iter()
         .filter(|&k| !cache::contains(&cache::key(&t, k)))
         .count();
-    let ms = sl.ms_per_tile().get().unwrap_or(DEFAULT_MS_PER_TILE);
+    let ms = match t.quality {
+        Quality::Fast => FAST_MS_PER_TILE,
+        Quality::Best => sl.ms_per_tile().get().unwrap_or(DEFAULT_MS_PER_TILE),
+    };
     let wait = missing as f64 * ms / 1000.0;
     Some(Offer {
         checked,
@@ -186,6 +192,7 @@ struct Detail {
     sound: detail::Sound,
     lod: u8,
     shown: [bool; SOURCE_LAYERS_COUNT],
+    quality: Quality,
     /// Each tile's pictures, packed by [`cache::pack_zeros`].
     packed: HashMap<u64, Vec<u8>>,
 }
@@ -198,11 +205,13 @@ impl ExportLayers {
         )
     }
 
-    fn add(&mut self, tile: u64, layers: &[u8], shown: [bool; SOURCE_LAYERS_COUNT]) {
+    /// Adds a tile's pictures, packed by [`cache::pack_zeros`].
+    fn add(&mut self, tile: u64, packed: &[u8], shown: [bool; SOURCE_LAYERS_COUNT]) {
         if let Some(detail) = &mut self.detail {
-            detail.packed.insert(tile, cache::pack_zeros(layers));
+            detail.packed.insert(tile, packed.to_vec());
         }
-        let rgba = blend_rows(layers, shown, self.pool, self.rows.clone());
+        let layers = cache::unpack_layers(packed);
+        let rgba = blend_rows(&layers, shown, self.pool, self.rows.clone());
         self.tiles.insert(tile, pack(&rgba));
     }
 
@@ -240,7 +249,7 @@ impl ExportLayers {
                     shown: d.shown,
                 };
                 let with_packed = |tile: u64, f: &mut dyn FnMut(&[u8])| {
-                    d.packed.get(&tile).map(|p| f(p)).is_some()
+                    d.packed.get(&tile).map(|p| f(p)).map(|_| d.quality)
                 };
                 let (rest, _) = detail::draw(ctx, &self.place, &stretch, &with_packed, &|| true);
                 detail::draw_in_parts(ctx, &rest, self.place.height, || {
@@ -287,6 +296,7 @@ pub async fn prepare(
     shown: [bool; SOURCE_LAYERS_COUNT],
 ) -> Prepared {
     let rate = f64::from(t.rate);
+    let quality = t.quality;
     let pool = place.pool();
     let detail_from = state.source_layers.detail_from().get_untracked();
     let mut layers = ExportLayers {
@@ -304,6 +314,7 @@ pub async fn prepare(
             },
             lod,
             shown,
+            quality: t.quality,
             packed: HashMap::new(),
         }),
     };
@@ -313,7 +324,7 @@ pub async fn prepare(
         .enumerate()
     {
         let key = cache::key(&t, tile);
-        if cache::with_layers(&key, |l| layers.add(tile, l, shown)).is_none() {
+        if !cache::with_packed(&key, &mut |p| layers.add(tile, p, shown)) {
             missing.push(tile);
         }
         // The cache can hold hundreds of this export's tiles: let the page
@@ -345,7 +356,7 @@ pub async fn prepare(
         if failure.is_some() || done >= total {
             break failure;
         }
-        let status = if worker::any_ready() {
+        let status = if worker::any_ready(quality) {
             format!("Computing source layers: {done} of {total} sections done")
         } else {
             "Loading the source layers model...".to_string()

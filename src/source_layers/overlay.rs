@@ -304,15 +304,14 @@ pub(super) fn compose(
     out
 }
 
-/// Whether the switch is on and can be used here. Tracks.
+/// Whether the switch is on. Tracks.
 ///
 /// The spectrogram under the layers is then grey and dimmed, so that the only
 /// colours in the picture are the layers' own: by a CSS filter in the flat
 /// view (`.source-layers-canvas` in style.css) and by the shader in 3D. An MP4
 /// export with the layers does it with a canvas filter.
 pub fn on(state: AppState) -> bool {
-    let sl = state.source_layers;
-    sl.enabled().get() && sl.available().get() == Some(true)
+    state.source_layers.enabled().get()
 }
 
 /// The layers to draw now.
@@ -418,7 +417,10 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
                 ctx,
                 &place,
                 &stretch,
-                &|tile, f| cache::with_packed(&cache::key(t, tile), f),
+                &|tile, f| {
+                    let key = cache::drawn_key(t, tile)?;
+                    cache::with_packed(&key, f).then_some(key.3)
+                },
                 &|| js_sys::Date::now() - t0 < MAKING_MS,
             );
             waiting = left;
@@ -430,10 +432,12 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
     // with its picture at its old pooling.
     let mut draw_rest = || {
         for tile in tiles_for(scroll * rate, (scroll + visible) * rate, t.total) {
-            let key = cache::key(t, tile);
+            let Some(key) = cache::drawn_key(t, tile) else {
+                continue;
+            };
             let make = js_sys::Date::now() - t0 < MAKING_MS;
             let img = cache::canvas(&key, *shown, pool, make).or_else(|| {
-                if make || !cache::contains(&key) {
+                if make {
                     return None;
                 }
                 waiting = true;

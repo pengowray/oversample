@@ -1,0 +1,175 @@
+//! Which tiles the fast network makes, and when.
+//!
+//! It needs no queue: each time a worker is free, [`next_run`] looks at where the view and the
+//! play position are now. While a recording plays, the tiles at the play position come first and
+//! then those after it, up to [`AHEAD_S`] past the view, so that they are there before the view
+//! gets to them. When the network can't keep up, this leaves out the tiles that would be too
+//! late. While the view stands still, its middle comes first, then what follows it.
+
+use super::{cache, worker, Quality, Target, TILE_SAMPLES};
+use crate::state::store_fields::*;
+use crate::state::AppState;
+use leptos::prelude::*;
+use oversample_ipc::source_layers::{COLUMNS, CONTEXT, HOP, RUN_SAMPLES};
+use std::cell::{Cell, RefCell};
+use wasm_bindgen_futures::spawn_local;
+use worker::FAST_TILES;
+
+/// How much sound after the view is computed beforehand, in seconds.
+const AHEAD_S: f64 = 1.0;
+/// The most tiles after the view: a view of a few ms needs no more.
+const AHEAD_TILES: u64 = 24;
+/// The workers stop when they have had nothing to do for this long.
+const IDLE_MS: i32 = 60_000;
+
+/// The tiles of one run, by the first one. Runs start at multiples of [`FAST_TILES`].
+type Run = (Target, u64);
+
+thread_local! {
+    /// The runs being computed: file, channels, first tile.
+    static UNDER_WAY: RefCell<Vec<cache::Key>> = const { RefCell::new(Vec::new()) };
+    static RUNNERS: Cell<usize> = const { Cell::new(0) };
+    /// Goes up with every run, for [`stop_when_idle`].
+    static RUNS: Cell<u32> = const { Cell::new(0) };
+    /// The time from the start of a run to its pictures, in ms: the mean of the last few.
+    static RUN_MS: Cell<f64> = const { Cell::new(200.0) };
+    /// The same for the network's part of it.
+    static NETWORK_MS: Cell<f64> = const { Cell::new(0.0) };
+}
+
+/// The time of a run of [`FAST_TILES`] tiles in ms, and the network's part of it, for the test
+/// hook.
+pub fn run_ms() -> (f64, f64) {
+    (RUN_MS.get(), NETWORK_MS.get())
+}
+
+/// `tiles` in the order they are wanted while the sound plays at tile `play`: from there on, and
+/// then backwards from it.
+fn in_play_order(tiles: &mut [u64], play: u64) {
+    tiles.sort_by_key(|&k| (k < play, k.abs_diff(play)));
+}
+
+/// The next run for the view, if a tile in it is missing. Reads without tracking.
+fn next_run(state: AppState) -> Option<Run> {
+    let sl = state.source_layers;
+    if sl.enabled().try_get_untracked() != Some(true) {
+        return None;
+    }
+    let t = untrack(|| super::target(state))?;
+    let mut tiles = super::view_tiles(state, &t);
+    let last = tiles.iter().copied().max()?;
+    let rate = f64::from(t.rate);
+    let ahead = ((AHEAD_S * rate / TILE_SAMPLES as f64).ceil() as u64).min(AHEAD_TILES);
+    let end = t.total.div_ceil(TILE_SAMPLES);
+    tiles.truncate(super::VIEW_TILE_LIMIT);
+    tiles.extend((last + 1..=last + ahead).take_while(|&k| k < end));
+    if state.playback.is_playing().get_untracked() {
+        // Where the sound will be when the run is done.
+        let at = state.playback.playhead_time().get_untracked() + RUN_MS.get() / 1000.0;
+        in_play_order(&mut tiles, (at * rate) as u64 / TILE_SAMPLES);
+    }
+    let first = tiles
+        .into_iter()
+        .map(|k| k / FAST_TILES as u64 * FAST_TILES as u64);
+    first
+        .into_iter()
+        .find(|&first| !under_way(&t, first) && missing(&t, first))
+        .map(|first| (t, first))
+}
+
+fn under_way(t: &Target, first: u64) -> bool {
+    UNDER_WAY.with_borrow(|u| u.contains(&cache::key_of(t, first, Quality::Fast)))
+}
+
+/// A tile of the run has no pictures, not even better ones that can be shown.
+fn missing(t: &Target, first: u64) -> bool {
+    let end = t.total.div_ceil(TILE_SAMPLES);
+    (first..(first + FAST_TILES as u64).min(end)).any(|k| cache::drawn_key(t, k).is_none())
+}
+
+/// Starts work on what the view lacks. Cheap when there is nothing to do.
+pub fn start(state: AppState) {
+    if RUNNERS.get() >= worker::pool_size(Quality::Fast) || next_run(state).is_none() {
+        return;
+    }
+    RUNNERS.set(RUNNERS.get() + 1);
+    // A runner starts the next one when it has taken its run.
+    spawn_local(async move {
+        runner(state).await;
+        RUNNERS.set(RUNNERS.get() - 1);
+        if RUNNERS.get() == 0 {
+            stop_when_idle();
+        }
+    });
+}
+
+fn stop_when_idle() {
+    let runs = RUNS.get();
+    spawn_local(async move {
+        crate::web_util::sleep_ms(IDLE_MS).await;
+        if RUNS.get() == runs && RUNNERS.get() == 0 {
+            worker::stop(Quality::Fast);
+        }
+    });
+}
+
+async fn runner(state: AppState) {
+    while let Some((t, first)) = next_run(state) {
+        let key = cache::key_of(&t, first, Quality::Fast);
+        UNDER_WAY.with_borrow_mut(|u| u.push(key));
+        // A second runner beside this one.
+        start(state);
+        let before = js_sys::Date::now();
+        let made = compute(&t, first).await;
+        UNDER_WAY.with_borrow_mut(|u| u.retain(|k| *k != key));
+        match made {
+            Ok(tiles) => {
+                RUN_MS.set(0.7 * RUN_MS.get() + 0.3 * (js_sys::Date::now() - before).min(3000.0));
+                // The file was closed meanwhile.
+                if !state.file_has_source(t.file_id, &t.source) {
+                    continue;
+                }
+                for (tile, packed) in (first..).zip(tiles) {
+                    cache::insert(cache::key_of(&t, tile, Quality::Fast), packed);
+                }
+                let ready = state.source_layers.tiles_ready();
+                let _ = ready.try_update(|n| *n = n.wrapping_add(1));
+            }
+            Err(worker::Failure::Stopped) => return,
+            Err(worker::Failure::Load(e) | worker::Failure::Run(e)) => {
+                super::give_up(state, Quality::Fast, e);
+                return;
+            }
+        }
+    }
+}
+
+/// The packed pictures of [`FAST_TILES`] tiles from `first` on.
+pub async fn compute(t: &Target, first: u64) -> Result<Vec<Vec<u8>>, worker::Failure> {
+    RUNS.set(RUNS.get().wrapping_add(1));
+    let from = (first as i64 * COLUMNS as i64 - CONTEXT as i64) * HOP as i64;
+    let Some(samples) = super::chunk(t, from, RUN_SAMPLES).await else {
+        return Err(worker::Failure::Run("the sound could not be read".into()));
+    };
+    let id = worker::take(Quality::Fast, super::ModelSource::Stored).await?;
+    let (tiles, ms) = worker::run(id, samples).await?;
+    NETWORK_MS.set(ms);
+    Ok(tiles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::in_play_order;
+
+    #[test]
+    fn tiles_after_the_play_position_come_first() {
+        let mut tiles = vec![4, 5, 3, 6, 2, 7, 8, 9];
+        in_play_order(&mut tiles, 5);
+        assert_eq!(tiles, [5, 6, 7, 8, 9, 4, 3, 2]);
+        // The play position is before the view or after it.
+        in_play_order(&mut tiles, 0);
+        assert_eq!(tiles, [2, 3, 4, 5, 6, 7, 8, 9]);
+        in_play_order(&mut tiles, 20);
+        assert_eq!(tiles, [9, 8, 7, 6, 5, 4, 3, 2]);
+    }
+}

@@ -15,6 +15,7 @@
 //! - [`v3`]: BirdNET+ V3.0 in tract, patched to float32 as it loads.
 //! - [`birdbox`]: BirdBox's Just-Bird box detector, which runs beside V3.0.
 //! - [`sound_models`]: two small networks that hear notes and speech sounds.
+//! - [`source_layers`]: the fast network of Source layers.
 //! - [`session`]: the worker's state and message handling, browser-free so the
 //!   native tests run it.
 
@@ -26,6 +27,7 @@ pub mod perch;
 pub mod resample;
 pub mod session;
 pub mod sound_models;
+pub mod source_layers;
 pub mod v3;
 pub mod windows;
 

@@ -930,6 +930,12 @@ pub enum ToWorker {
         windows: u32,
         late: u32,
     },
+    /// Build the fast network of Source layers from [`attach::BYTES`]. It has a place of its
+    /// own. Answered by `Loaded`, with [`crate::source_layers::FILE`] as the key.
+    LoadLayers,
+    /// Run it on [`crate::source_layers::RUN_SAMPLES`] samples ([`attach::SAMPLES`]). Answered
+    /// by `Layers`. It leaves any run alone.
+    Layers { req: u32 },
 }
 
 /// Worker to app.
@@ -1013,6 +1019,13 @@ pub enum FromWorker {
     /// [`SoundModel::values`] numbers for each. All zeros for a window of digital
     /// silence.
     Heard { req: u32 },
+    /// The answer to `ToWorker::Layers`: the pictures of each tile, packed by
+    /// [`crate::pack::pack_zeros`], and the time it took.
+    Layers {
+        req: u32,
+        ms: f64,
+        tiles: Vec<serde_bytes::ByteBuf>,
+    },
     /// Something failed. `run` is `None` for model loading.
     Error {
         run: Option<u32>,

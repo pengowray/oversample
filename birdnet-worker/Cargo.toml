@@ -24,6 +24,8 @@ tract-onnx = "0.23"
 rubato = "5"
 # The denoiser's STFT. Already in the build through rubato.
 realfft = "3"
+# The fast Source layers network's FFTs. Already in the build through realfft.
+rustfft = "6"
 
 # The browser target. tract-onnx's default features pull in getrandom 0.4, which needs
 # its wasm_js backend on wasm32-unknown-unknown.

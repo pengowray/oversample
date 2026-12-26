@@ -141,10 +141,7 @@ impl Overlay {
                 state.current_file_id_tracked().is_some()
                     && state.viewmode.main_view().get() == MainView::Spectrogram
             }
-            Overlay::SourceLayers => {
-                state.current_file_id_tracked().is_some()
-                    && state.source_layers.available().get() == Some(true)
-            }
+            Overlay::SourceLayers => state.current_file_id_tracked().is_some(),
             Overlay::BatBook => true,
         }
     }

@@ -454,10 +454,10 @@ pub fn listings() -> Vec<Listing> {
 pub const LEFT_OUT_ELSEWHERE: &[(&str, &str)] = &[
     (
         "source_layers.enabled (Source layers overlay)",
-        "an Effect saves it in localStorage whenever it changes, so a write from the table would replace the user's saved choice; it also starts a model download. Development builds only",
+        "an Effect saves it in localStorage whenever it changes, so a write from the table would replace the user's saved choice; with \"Best\" quality it can also start a model download",
     ),
     (
-        "source_layers.shown, source_layers.detail_from (its layers, and Detail)",
+        "source_layers.shown, source_layers.quality, source_layers.detail_from (its layers, Quality and Detail)",
         "settings of the Source layers overlay, which the table leaves out",
     ),
     (

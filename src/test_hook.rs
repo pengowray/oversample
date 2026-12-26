@@ -234,6 +234,13 @@ pub fn install(state: AppState) {
                 "visibleTime",
                 JsValue::from_f64(crate::viewport::visible_time(canvas_w, zoom, time_res)),
             );
+            // Tiles of the source layers in view, and those with pictures.
+            let (tiles, drawn) = crate::source_layers::tiles_in_view(state);
+            set(&o, "layerTiles", JsValue::from_f64(f64::from(tiles)));
+            set(&o, "layerTilesDrawn", JsValue::from_f64(f64::from(drawn)));
+            let (run, network) = crate::source_layers::fast::run_ms();
+            set(&o, "layerRunMs", JsValue::from_f64(run));
+            set(&o, "layerNetworkMs", JsValue::from_f64(network));
             set(&o, "fileMaxFreq", JsValue::from_f64(max_freq));
             // Seconds per spectrogram column: px per second is zoom / timeRes.
             set(&o, "timeRes", JsValue::from_f64(time_res));

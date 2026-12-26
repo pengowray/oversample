@@ -2,18 +2,22 @@
 //! drawn over the spectrogram in three colours: the lines of tonal sources
 //! (direct sound), transients (clicks and strikes), and the level of echoes.
 //!
-//! A try-out of the network from `batchi-extras/synth-scenes`
-//! (`app/export.py` there describes its inputs and outputs). The switch is
-//! offered in desktop web browsers only: not in the Tauri apps, and not on
-//! phones or tablets.
+//! Two networks can draw them ("Quality" in the View menu, [`Quality`]). Both are made in
+//! `batchi-extras/synth-scenes`.
+//!
+//! Fast: a network of about 1 MB that is part of the app and runs everywhere, in BirdNET
+//! workers (`birdnet-worker/src/source_layers.rs`). It draws while the recording plays,
+//! ahead of the play position ([`fast`]).
+//!
+//! Best: the network it was trained from, about 40 times slower, in desktop web browsers only.
+//! What follows is about this one.
 //!
 //! The model file (55 MB) is not part of the repository or of any build. It
-//! is a catalog file ([`MODEL_FILE`], `catalog::SOURCE_LAYERS`): the first
-//! time the user turns the switch on, the app downloads it with the
-//! classifier's store (`crate::classifier::store`, kept in OPFS), with the
-//! progress under the switch, and then uses the stored copy. The switch
-//! turns itself on at start only when the model is already stored, so a
-//! download always starts from a click.
+//! is a catalog file ([`MODEL_FILE`], `catalog::SOURCE_LAYERS`): when the user
+//! chooses "Best", the app downloads it with the classifier's store
+//! (`crate::classifier::store`, kept in OPFS), with the progress under the
+//! choice, and then uses the stored copy. Without a stored model the app
+//! starts with "Fast", so a download always starts from a click.
 //!
 //! For trying new models: when the page is served from localhost over http
 //! and `dev-models/source_layers.onnx` is there (a copy or a symlink), that
@@ -45,6 +49,7 @@
 pub mod cache;
 pub mod detail;
 pub mod export;
+pub mod fast;
 pub mod menu;
 mod moving;
 pub mod overlay;
@@ -109,6 +114,58 @@ pub const VIEW_TILE_LIMIT: usize = 256;
 /// that brings the file's loudest block ([`loudest_rms`]) to an RMS of 1. A
 /// gain for each tile was tried: it raised the hiss between calls until the
 /// network drew faint lines all through it, in blocks one tile wide.
+
+/// "Quality" in the View menu: which network makes the pictures.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Quality {
+    /// The small one, which is part of the app and quick enough to run while the recording
+    /// plays ([`fast`]).
+    #[default]
+    Fast,
+    /// The large one, a download, about 40 times slower. It runs only while the view stands
+    /// still, and until it has made a tile the fast one's is shown.
+    Best,
+}
+
+impl Quality {
+    pub const ALL: [Quality; 2] = [Self::Fast, Self::Best];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fast => "Fast",
+            Self::Best => "Best",
+        }
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Fast => "fast",
+            Self::Best => "best",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s {
+            "best" => Self::Best,
+            _ => Self::Fast,
+        }
+    }
+}
+
+/// The large network can be chosen here: desktop web browsers only. It needs about 1.3 GB of
+/// memory and a runtime from another website.
+pub fn best_offered(state: AppState) -> bool {
+    !state.is_tauri && !state.is_mobile_platform
+}
+
+/// The quality in use. Tracks the signal it reads.
+pub fn quality(state: AppState) -> Quality {
+    if best_offered(state) {
+        state.source_layers.quality().get()
+    } else {
+        Quality::Fast
+    }
+}
 
 /// The three pictures, in the network's output order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,10 +253,8 @@ impl DetailFrom {
 
 #[derive(Clone, Debug, Store)]
 pub struct SourceLayersState {
-    /// The switch can be offered here (a desktop web browser). `None` until
-    /// the model's place has been looked up; the switch is shown only when
-    /// true.
-    pub available: Option<bool>,
+    /// "Quality": kept from one visit to the next. Read it with [`quality`].
+    pub quality: Quality,
     /// The workers use the localhost file ([`ModelSource::DevFile`]) rather
     /// than the stored model.
     pub dev_file: bool,
@@ -208,8 +263,7 @@ pub struct SourceLayersState {
     /// update of any model download, so that only a change of this flag
     /// reruns the tile Effect.
     pub model_stored: bool,
-    /// "Source layers (beta)". Off at start, then turned on if it was on
-    /// last time and the model is on this device.
+    /// "Source layers (beta)": kept from one visit to the next.
     pub enabled: bool,
     /// Which of [`Layer::ALL`] are drawn.
     pub shown: [bool; SOURCE_LAYERS_COUNT],
@@ -234,10 +288,12 @@ pub struct SourceLayersState {
 impl Default for SourceLayersState {
     fn default() -> Self {
         Self {
-            available: None,
+            quality: crate::settings::get_raw(crate::settings::keys::SOURCE_LAYERS_QUALITY)
+                .map(|v| Quality::from_key(&v))
+                .unwrap_or_default(),
             dev_file: false,
             model_stored: false,
-            enabled: false,
+            enabled: crate::settings::get_bool(crate::settings::keys::SOURCE_LAYERS_ON, false),
             shown: [true; SOURCE_LAYERS_COUNT],
             detail_from: crate::settings::get_raw(crate::settings::keys::SOURCE_LAYERS_DETAIL)
                 .map(|v| DetailFrom::from_key(&v))
@@ -256,6 +312,8 @@ impl Default for SourceLayersState {
 #[derive(Clone)]
 pub struct Target {
     pub file_id: u64,
+    /// The chosen network's.
+    pub quality: Quality,
     pub view: ChannelView,
     pub rate: u32,
     pub total: u64,
@@ -284,16 +342,29 @@ pub fn file_target(state: AppState) -> Option<Target> {
     }
     let index = state.library.current_index().get()?;
     let view = state.viewmode.channel_view().get();
+    let quality = quality(state);
     state.library.files().with(|files| {
         let f = files.get(index)?;
         Some(Target {
             file_id: f.id,
+            quality,
             view: f.audio.source.shown_view(view),
             rate: f.audio.sample_rate,
             total: f.audio.source.total_samples(),
             source: f.audio.source.clone(),
         })
     })
+}
+
+/// How many tiles the view on screen has, and how many of them have pictures of either network.
+/// For the test hook: reads without tracking.
+pub fn tiles_in_view(state: AppState) -> (u32, u32) {
+    let Some(t) = untrack(|| target(state)) else {
+        return (0, 0);
+    };
+    let tiles = view_tiles(state, &t);
+    let drawn = tiles.iter().filter(|&&k| cache::drawn_key(&t, k).is_some());
+    (tiles.len() as u32, drawn.count() as u32)
 }
 
 /// The longest view, in seconds, whose tiles are all computed: a view of
@@ -384,8 +455,8 @@ struct ExportJob {
     id: u32,
     target: Target,
     tiles: VecDeque<u64>,
-    /// Tiles computed and not yet collected by the export: the kept columns
-    /// ([`cache::middle_columns`]), or `None` when the audio could not be
+    /// Tiles computed and not yet collected by the export, packed
+    /// ([`cache::pack_zeros`]), or `None` when the audio could not be
     /// read.
     results: Vec<(u64, Option<Vec<u8>>)>,
     failure: Option<ExportFailure>,
@@ -411,6 +482,10 @@ struct Work {
 thread_local! {
     static QUEUE: RefCell<Option<Queue>> = const { RefCell::new(None) };
     static EXPORT_JOB: RefCell<Option<ExportJob>> = const { RefCell::new(None) };
+    /// [`find_model`] has looked for the stored model.
+    static LOOKED_UP: Cell<bool> = const { Cell::new(false) };
+    /// "Best" was wanted before that ([`get_best`]).
+    static PRESSED: Cell<bool> = const { Cell::new(false) };
     static NEXT_EXPORT_ID: Cell<u32> = const { Cell::new(1) };
     /// Tasks working through the queue ([`runner`]), each with a worker.
     static RUNNERS: Cell<usize> = const { Cell::new(0) };
@@ -474,10 +549,14 @@ fn download_status(state: AppState) -> Option<DownloadStatus> {
         .with(|m| m.get(MODEL_FILE.id).cloned())
 }
 
-/// True when the workers can load the model without a download: the
-/// localhost file is used, or the stored model is on this device. Tracks the
-/// signals it reads.
+/// True when the chosen network is on this device: the fast one always is, and the large one
+/// when the localhost file is used or the model is stored. Tracks the signals it reads.
 pub fn model_ready(state: AppState) -> bool {
+    quality(state) == Quality::Fast || best_ready(state)
+}
+
+/// [`model_ready`] for the large network.
+fn best_ready(state: AppState) -> bool {
     state.source_layers.dev_file().get() || state.source_layers.model_stored().get()
 }
 
@@ -499,16 +578,6 @@ fn model_source(state: AppState) -> ModelSource {
     }
 }
 
-/// Turns the switch on when it was on last time and the model can be loaded
-/// without a download.
-fn restore_switch(state: AppState) {
-    if untrack(|| model_ready(state))
-        && crate::settings::get_bool(crate::settings::keys::SOURCE_LAYERS_ON, false)
-    {
-        let _ = state.source_layers.enabled().try_set(true);
-    }
-}
-
 /// Uses the localhost model file from now on. Workers that loaded the stored
 /// model, and their tiles, are dropped; the tile Effect starts new ones.
 fn use_dev_file(state: AppState) {
@@ -518,13 +587,10 @@ fn use_dev_file(state: AppState) {
         cache::clear();
     }
     let _ = sl.dev_file().try_set(true);
-    let _ = sl.available().try_set(Some(true));
-    restore_switch(state);
 }
 
-/// Finds the model and offers the switch: the localhost file when there is
-/// one, else the stored model, which is downloaded when the switch is turned
-/// on.
+/// Finds the large network's model: the localhost file when there is one, else the stored
+/// model, which is downloaded when "Best" is chosen.
 async fn find_model(state: AppState) {
     let local = crate::web_util::is_local_dev();
     if local && dev_model_present(true).await {
@@ -532,6 +598,7 @@ async fn find_model(state: AppState) {
         return;
     }
     let stored = crate::classifier::store::is_downloaded(&MODEL_FILE).await;
+    LOOKED_UP.with(|l| l.set(true));
     // A status set meanwhile (the classifier panel's check) is left alone.
     if untrack(|| download_status(state)).is_none() {
         let status = if stored {
@@ -541,12 +608,11 @@ async fn find_model(state: AppState) {
         };
         crate::classifier::set_download(state, &MODEL_FILE, status);
     }
-    // Set here as well as by the copying Effect, which runs later, so that
-    // `restore_switch` sees it.
-    let downloaded = untrack(|| download_status(state)) == Some(DownloadStatus::Downloaded);
-    let _ = state.source_layers.model_stored().try_set(downloaded);
-    let _ = state.source_layers.available().try_set(Some(true));
-    restore_switch(state);
+    if PRESSED.with(|p| p.get()) {
+        get_best(state);
+    } else if !stored {
+        without_best(state);
+    }
     if !local {
         return;
     }
@@ -572,21 +638,20 @@ pub(crate) fn download_error_detail(e: &crate::classifier::ClassifierError) -> S
     }
 }
 
-/// Downloads the model after the switch was turned on, with the progress
-/// under the switch. When the download fails the switch turns itself off and
-/// shows why. Turning the switch off stops the download
-/// ([`crate::classifier::cancel_download`]), with no error shown.
+/// Downloads the large network's model after "Best" was chosen, with the progress under the
+/// choice. When the download fails the choice goes back to "Fast" and the reason is shown.
+/// Choosing "Fast" stops the download ([`crate::classifier::cancel_download`]), with no error
+/// shown.
 async fn download_model(state: AppState) {
-    let sl = state.source_layers;
     if let Err(e) = crate::classifier::download_file(state, &MODEL_FILE).await {
+        let had_best = without_best(state);
         if crate::classifier::store::is_cancelled(&e) {
             web_sys::console::log_1(&"source layers: model download cancelled".into());
             return;
         }
         web_sys::console::warn_1(&format!("source layers: {e}").into());
-        if sl.enabled().try_get_untracked() == Some(true) && !untrack(|| model_ready(state)) {
-            let _ = sl.enabled().try_set(false);
-            let _ = sl.load_error().try_set(Some(format!(
+        if had_best {
+            let _ = state.source_layers.load_error().try_set(Some(format!(
                 "the model could not be downloaded: {}",
                 download_error_detail(&e)
             )));
@@ -594,20 +659,67 @@ async fn download_model(state: AppState) {
     }
 }
 
-/// Deletes the stored model from this device. Turns the switch off first,
-/// which stops the workers and frees their copies of the model; the menu
-/// then offers the download again.
+/// After a press on "Best" or on the switch: downloads the large network's model if "Best" is
+/// in use and the model is not on this device.
+fn get_best(state: AppState) {
+    let wanted = untrack(|| state.source_layers.enabled().get() && quality(state) == Quality::Best);
+    if !wanted || untrack(|| best_ready(state) || download_fraction(state).is_some()) {
+        return;
+    }
+    if LOOKED_UP.with(|l| l.get()) {
+        spawn_local(download_model(state));
+    } else {
+        // [`find_model`] goes on from here.
+        PRESSED.with(|p| p.set(true));
+    }
+}
+
+/// Goes back to "Fast" when "Best" is chosen and its model is not on this device. True when it
+/// was. The choice kept for the next visit stays.
+fn without_best(state: AppState) -> bool {
+    let quality = state.source_layers.quality();
+    let missing =
+        quality.try_get_untracked() == Some(Quality::Best) && !untrack(|| best_ready(state));
+    if missing {
+        let _ = quality.try_set(Quality::Fast);
+    }
+    missing
+}
+
+/// Sets "Quality" and keeps it for the next visit.
+pub fn choose_quality(state: AppState, quality: Quality) {
+    crate::settings::set_raw(crate::settings::keys::SOURCE_LAYERS_QUALITY, quality.key());
+    let _ = state.source_layers.load_error().try_set(None);
+    let _ = state.source_layers.quality().try_set(quality);
+}
+
+/// A network can't be used. The large one gives way to the fast one. Without the fast one the
+/// switch turns itself off. The menu shows the reason.
+fn give_up(state: AppState, failed: Quality, why: String) {
+    web_sys::console::warn_1(&format!("source layers: {why}").into());
+    let sl = state.source_layers;
+    if failed == Quality::Best {
+        stop();
+        choose_quality(state, Quality::Fast);
+    } else {
+        stop();
+        worker::stop(Quality::Fast);
+        let _ = sl.enabled().try_set(false);
+    }
+    let _ = sl.load_error().try_set(Some(why));
+}
+
+/// Deletes the stored model from this device. Goes back to "Fast" first, which stops the
+/// workers and frees their copies of the model.
 pub fn delete_model(state: AppState) {
-    let _ = state.source_layers.enabled().try_set(false);
+    choose_quality(state, Quality::Fast);
     crate::classifier::delete_files(state, vec![&MODEL_FILE]);
 }
 
 /// Starts the overlay's Effects. Call once at startup.
 pub fn install(state: AppState) {
     let sl = state.source_layers;
-    if state.is_tauri || state.is_mobile_platform {
-        sl.available().set(Some(false));
-    } else {
+    if best_offered(state) {
         spawn_local(find_model(state));
     }
 
@@ -619,34 +731,58 @@ pub fn install(state: AppState) {
         }
     });
 
-    // On: download the model if it is not on this device. Off: stop the
-    // worker, which gives its memory back, and forget the tiles.
+    // Off: stop the workers, which gives their memory back. The computed tiles are kept, so
+    // switching back on draws them at once. The cache drops the least recently used ones when
+    // it is full, and all of them when the model changes.
     Effect::new(move |was_on: Option<bool>| {
         let on = sl.enabled().get();
-        // The switch is remembered once the model has been found, so the
-        // start-up value (off) never overwrites the saved one.
         if was_on.is_some() && was_on != Some(on) {
             crate::settings::set_bool(crate::settings::keys::SOURCE_LAYERS_ON, on);
         }
-        if on {
+        if on && was_on == Some(false) {
             sl.load_error().set(None);
-            if !untrack(|| model_ready(state)) {
-                spawn_local(download_model(state));
-            }
         }
         if was_on == Some(true) && !on {
-            crate::classifier::cancel_download(state, &MODEL_FILE);
-            // The computed tiles are kept, so switching back on draws them
-            // at once. The cache drops the least recently used ones when it
-            // is full, and all of them when the model changes.
             stop();
+            worker::stop(Quality::Fast);
             sl.status().set(Status::Idle);
         }
         on
     });
 
+    // "Best" with the switch on: download the model if it is not on this device. A download
+    // starts from a press on the choice or the switch only, so not at the start of the app.
+    Effect::new(move |was: Option<(bool, Quality)>| {
+        let now = (sl.enabled().get(), quality(state));
+        if was.is_none_or(|was| was == now) {
+            return now;
+        }
+        // The pictures at high zoom are made from the tiles of the network in use.
+        detail::clear();
+        if now == (true, Quality::Best) {
+            get_best(state);
+        } else {
+            crate::classifier::cancel_download(state, &MODEL_FILE);
+            stop();
+            set_status(state, Status::Idle);
+        }
+        now
+    });
+
+    // The fast network's tiles: at once, and while the recording plays.
     Effect::new(move || {
-        if !sl.enabled().get() || sl.available().get() != Some(true) || !model_ready(state) {
+        if !sl.enabled().get() || target(state).is_none() {
+            return;
+        }
+        state.playback.is_playing().track();
+        state.view.scroll_offset().track();
+        state.view.zoom_level().track();
+        state.viewmode.spectrogram_canvas_width().track();
+        fast::start(state);
+    });
+
+    Effect::new(move || {
+        if !sl.enabled().get() || quality(state) != Quality::Best || !best_ready(state) {
             return;
         }
         let Some(t) = target(state) else {
@@ -725,7 +861,7 @@ fn stop() {
     GENERATION.with(|g| g.set(g.get().wrapping_add(1)));
     set_queue(None);
     if EXPORT_JOB.with(|j| j.borrow().is_none()) {
-        worker::stop();
+        worker::stop(Quality::Best);
     }
 }
 
@@ -772,8 +908,12 @@ pub(crate) fn take_export_results(
 /// they finish. Stops the workers when the overlay is off.
 pub(crate) fn end_export_job(state: AppState) {
     EXPORT_JOB.with(|j| *j.borrow_mut() = None);
-    if state.source_layers.enabled().try_get_untracked() != Some(true) {
-        worker::stop();
+    let on = state.source_layers.enabled().try_get_untracked() == Some(true);
+    if !on {
+        worker::stop(Quality::Fast);
+    }
+    if !on || untrack(|| quality(state)) != Quality::Best {
+        worker::stop(Quality::Best);
     }
 }
 
@@ -829,7 +969,10 @@ fn start_runners(state: AppState) {
     let waiting = QUEUE.with(|q| q.borrow().as_ref().map_or(0, |q| q.tiles.len()))
         + EXPORT_JOB.with(|j| j.borrow().as_ref().map_or(0, |j| j.tiles.len()));
     let running = RUNNERS.with(|r| r.get());
-    let new = worker::pool_size().saturating_sub(running).min(waiting);
+    // The view's queue is only for the large network; an export has the one it was asked for.
+    let quality = EXPORT_JOB.with(|j| j.borrow().as_ref().map(|j| j.target.quality));
+    let most = worker::pool_size(quality.unwrap_or(Quality::Best));
+    let new = most.saturating_sub(running).min(waiting);
     for _ in 0..new {
         if RUNNERS.with(|r| r.get()) == 0 {
             BATCH.with(|b| b.set((js_sys::Date::now(), 0)));
@@ -856,7 +999,7 @@ fn finish_batch(state: AppState) {
         let ms = js_sys::Date::now() - started;
         // A batch smaller than the pool leaves workers idle, so its time per
         // tile is longer than a long export would see.
-        if tiles as usize >= worker::pool_size() {
+        if tiles as usize >= worker::pool_size(Quality::Best) {
             let _ = state
                 .source_layers
                 .ms_per_tile()
@@ -866,7 +1009,7 @@ fn finish_batch(state: AppState) {
             &format!(
                 "source layers: {tiles} tiles in {ms:.0} ms, {:.0} ms per tile ({} workers at most)",
                 ms / f64::from(tiles),
-                worker::pool_size()
+                worker::pool_size(Quality::Best)
             )
             .into(),
         );
@@ -895,7 +1038,7 @@ fn show_progress(state: AppState) {
     let Some((done, total)) = QUEUE.with(|q| q.borrow().as_ref().map(|q| (q.done, q.total))) else {
         return;
     };
-    if worker::any_ready() {
+    if worker::any_ready(Quality::Best) {
         set_status(state, Status::Computing { done, total });
     } else {
         set_status(state, Status::LoadingModel);
@@ -921,7 +1064,14 @@ async fn runner(state: AppState) {
             bump_done();
             continue;
         }
-        let Some(samples) = chunk(&t, tile).await else {
+        if let (Quality::Fast, Some(id)) = (t.quality, export) {
+            if export_fast(id, &t, tile).await.is_err() {
+                return;
+            }
+            continue;
+        }
+        let from = tile as i64 * TILE_SAMPLES as i64 - (CONTEXT_COLUMNS as i64 * HOP as i64);
+        let Some(samples) = chunk(&t, from, SOURCE_LAYERS_INPUT).await else {
             match export {
                 Some(id) => export_result(id, tile, None),
                 None => bump_done(),
@@ -936,7 +1086,7 @@ async fn runner(state: AppState) {
         if export.is_none() {
             show_progress(state);
         }
-        let result = match worker::take(model_source(state)).await {
+        let result = match worker::take(Quality::Best, model_source(state)).await {
             Ok(id) => {
                 if export.is_none() {
                     show_progress(state);
@@ -946,7 +1096,8 @@ async fn runner(state: AppState) {
             Err(e) => Err(e),
         };
         match result {
-            Ok((layers, ms)) => {
+            Ok((tiles, ms)) => {
+                let packed = tiles.into_iter().next().unwrap_or_default();
                 web_sys::console::log_1(
                     &format!("source layers: tile {tile} took {ms:.0} ms").into(),
                 );
@@ -955,9 +1106,9 @@ async fn runner(state: AppState) {
                     b.set((started, n + 1));
                 });
                 match export {
-                    Some(id) => export_result(id, tile, Some(cache::middle_columns(&layers))),
+                    Some(id) => export_result(id, tile, Some(packed)),
                     None => {
-                        cache::insert(key, layers);
+                        cache::insert(key, packed);
                         bump_done();
                         let _ = sl.tiles_ready().try_update(|n| *n = n.wrapping_add(1));
                         show_progress(state);
@@ -965,15 +1116,11 @@ async fn runner(state: AppState) {
                 }
             }
             Err(worker::Failure::Load(e)) => {
-                // The switch turns itself off and the menu shows the reason
-                // under it. An export goes on without the layers.
-                web_sys::console::warn_1(&format!("source layers: {e}").into());
+                // The menu shows the reason. An export goes on without the layers.
                 if let Some(id) = export {
                     fail_export(id, ExportFailure::Load);
                 }
-                stop();
-                let _ = sl.enabled().try_set(false);
-                let _ = sl.load_error().try_set(Some(e));
+                give_up(state, Quality::Best, e);
                 return;
             }
             // The workers were stopped: the overlay was turned off, or an
@@ -1001,6 +1148,42 @@ async fn runner(state: AppState) {
     }
 }
 
+/// Computes the fast network's run that has `tile`, for export job `id`, and takes the run's
+/// other tiles from the job's list.
+async fn export_fast(id: u32, t: &Target, tile: u64) -> Result<(), ()> {
+    let first = tile / worker::FAST_TILES as u64 * worker::FAST_TILES as u64;
+    let others: Vec<u64> = EXPORT_JOB.with(|j| {
+        let mut j = j.borrow_mut();
+        let Some(job) = j.as_mut().filter(|job| job.id == id) else {
+            return Vec::new();
+        };
+        let run = first..first + worker::FAST_TILES as u64;
+        let (same, rest): (Vec<u64>, Vec<u64>) = job.tiles.drain(..).partition(|k| run.contains(k));
+        job.tiles = rest.into();
+        same
+    });
+    match fast::compute(t, first).await {
+        Ok(tiles) => {
+            for (k, packed) in (first..).zip(tiles) {
+                if k == tile || others.contains(&k) {
+                    export_result(id, k, Some(packed));
+                }
+            }
+            Ok(())
+        }
+        Err(e) => {
+            fail_export(
+                id,
+                match e {
+                    worker::Failure::Load(_) => ExportFailure::Load,
+                    _ => ExportFailure::Run,
+                },
+            );
+            Err(())
+        }
+    }
+}
+
 fn bump_done() {
     QUEUE.with(|q| {
         if let Some(q) = q.borrow_mut().as_mut() {
@@ -1009,15 +1192,14 @@ fn bump_done() {
     });
 }
 
-/// The network's input for `tile`: 384 columns starting 64 columns before
-/// the tile, zeros outside the file, scaled by the file's gain.
-async fn chunk(t: &Target, tile: u64) -> Option<Vec<f32>> {
+/// A network's input: `len` samples from sample `from` on, zeros outside the file, scaled by
+/// the file's gain.
+async fn chunk(t: &Target, from: i64, len: usize) -> Option<Vec<f32>> {
     use crate::audio::streaming_source::read_region_ready;
-    let from = tile as i64 * TILE_SAMPLES as i64 - (CONTEXT_COLUMNS as i64 * HOP as i64);
-    let to = from + SOURCE_LAYERS_INPUT as i64;
+    let to = from + len as i64;
     let read_from = from.max(0) as u64;
     let read_to = (to.max(0) as u64).min(t.total);
-    let mut samples = vec![0.0f32; SOURCE_LAYERS_INPUT];
+    let mut samples = vec![0.0f32; len];
     // The RMS of the samples read. It sets the gain only for a tile louder
     // than every block [`loudest_rms`] looked at in a long file.
     let mut chunk_rms = 0.0;
@@ -1030,7 +1212,7 @@ async fn chunk(t: &Target, tile: u64) -> Option<Vec<f32>> {
         )
         .await?;
         let at = (read_from as i64 - from) as usize;
-        let n = got.len().min(SOURCE_LAYERS_INPUT - at);
+        let n = got.len().min(len - at);
         samples[at..at + n].copy_from_slice(&got[..n]);
         chunk_rms = rms(&samples[at..at + n]);
     }

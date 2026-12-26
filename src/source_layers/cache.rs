@@ -13,7 +13,9 @@
 //!   budget still finds its canvases in the next frame.
 
 use super::overlay::Pool;
-use super::{Target, SOURCE_LAYERS_COLUMNS, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS};
+use oversample_ipc::pack::unpack_zeros;
+pub use oversample_ipc::pack::{kept_runs, pack_zeros};
+use super::{Quality, Target, SOURCE_LAYERS_COLUMNS, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS};
 use super::{CONTEXT_COLUMNS, TILE_COLUMNS};
 use crate::audio::source::ChannelView;
 use std::cell::RefCell;
@@ -36,12 +38,23 @@ const PACKED_BUDGET: usize = 256 << 20;
 /// last two views.
 const CANVAS_BUDGET: usize = 96 << 20;
 
-/// (file id, channel view, tile index). Not the sample rate: correcting
+/// (file id, channel view, tile index, which network made it). Not the sample rate: correcting
 /// for time expansion changes where a tile is drawn, not what is in it.
-pub type Key = (u64, ChannelView, u64);
+pub type Key = (u64, ChannelView, u64, Quality);
 
+/// The tile in the quality the user chose.
 pub fn key(t: &Target, tile: u64) -> Key {
-    (t.file_id, t.view, tile)
+    key_of(t, tile, t.quality)
+}
+
+pub fn key_of(t: &Target, tile: u64, quality: Quality) -> Key {
+    (t.file_id, t.view, tile, quality)
+}
+
+/// The tile to draw: in the quality the user chose, or the fast one until that is there.
+pub fn drawn_key(t: &Target, tile: u64) -> Option<Key> {
+    let chosen = key(t, tile);
+    [chosen, key_of(t, tile, Quality::Fast)].into_iter().find(contains)
 }
 
 /// Bytes of one tile's pictures, unpacked.
@@ -171,14 +184,10 @@ pub fn middle_columns(output: &[u8]) -> Vec<u8> {
     layers
 }
 
-/// Runs `f` on a computed tile's pictures, unpacked: picture by picture, row
+/// A tile's pictures from [`pack_zeros`], unpacked: picture by picture, row
 /// by row (row 0 at 0 Hz), [`TILE_COLUMNS`] columns each.
-pub fn with_layers<R>(key: &Key, f: impl FnOnce(&[u8]) -> R) -> Option<R> {
-    let layers = CACHE.with(|c| {
-        let mut c = c.borrow_mut();
-        c.touch(key).map(|t| unpack_zeros(&t.packed, LAYERS_BYTES))
-    })?;
-    Some(f(&layers))
+pub fn unpack_layers(packed: &[u8]) -> Vec<u8> {
+    unpack_zeros(packed, LAYERS_BYTES)
 }
 
 /// Runs `f` on a computed tile's pictures, packed by [`pack_zeros`]. False
@@ -187,9 +196,8 @@ pub fn with_packed(key: &Key, f: &mut dyn FnMut(&[u8])) -> bool {
     CACHE.with(|c| c.borrow_mut().touch(key).map(|t| f(&t.packed)).is_some())
 }
 
-/// Keeps the middle [`TILE_COLUMNS`] columns of the network's output.
-pub fn insert(key: Key, output: Vec<u8>) {
-    let packed = pack_zeros(&middle_columns(&output));
+/// Keeps a tile's pictures, packed by [`pack_zeros`].
+pub fn insert(key: Key, packed: Vec<u8>) {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         c.remove(&key);
@@ -279,153 +287,4 @@ pub fn rgba_canvas(rgba: &[u8], w: u32, h: u32) -> Option<HtmlCanvasElement> {
     let image = web_sys::ImageData::new_with_u8_clamped_array_and_sh(Clamped(rgba), w, h).ok()?;
     ctx.put_image_data(&image, 0.0, 0.0).ok()?;
     Some(canvas)
-}
-
-/// Shortest run of zeros [`pack_zeros`] leaves out. A shorter one costs
-/// more to mark than to keep.
-const SHORTEST_ZERO_RUN: usize = 3;
-
-/// `bytes` with their runs of zeros left out: repeated groups of the length
-/// of a run of zeros, the length of the bytes that follow, and those bytes,
-/// each length as a LEB128 varint. A run of fewer than
-/// [`SHORTEST_ZERO_RUN`] zeros stays among the bytes that follow, so the
-/// packed bytes are never more than a few longer than `bytes`.
-pub fn pack_zeros(bytes: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        let zeros = bytes[i..].iter().take_while(|&&b| b == 0).count();
-        // The kept bytes end where a long enough run of zeros starts.
-        let start = i + zeros;
-        let mut end = start;
-        while end < bytes.len() {
-            let run = bytes[end..]
-                .iter()
-                .take(SHORTEST_ZERO_RUN)
-                .take_while(|&&b| b == 0)
-                .count();
-            if run == SHORTEST_ZERO_RUN || end + run == bytes.len() {
-                break;
-            }
-            end += run.max(1);
-        }
-        push_varint(&mut out, zeros);
-        push_varint(&mut out, end - start);
-        out.extend_from_slice(&bytes[start..end]);
-        i = end;
-    }
-    // The budget counts the length; a growing Vec can hold twice that.
-    out.shrink_to_fit();
-    out
-}
-
-/// The runs of bytes [`pack_zeros`] kept: (where each run starts in the
-/// unpacked bytes, its bytes).
-pub fn kept_runs(packed: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
-    let mut at = 0;
-    let mut pos = 0;
-    std::iter::from_fn(move || {
-        let zeros = read_varint(packed, &mut at)?;
-        let len = read_varint(packed, &mut at)?;
-        pos += zeros;
-        let end = (at + len).min(packed.len());
-        let run = (pos, &packed[at..end]);
-        pos += len;
-        at = end;
-        Some(run)
-    })
-}
-
-/// The `len` bytes [`pack_zeros`] packed.
-pub fn unpack_zeros(packed: &[u8], len: usize) -> Vec<u8> {
-    let mut out = vec![0u8; len];
-    for (pos, run) in kept_runs(packed) {
-        let end = (pos + run.len()).min(len);
-        if pos < end {
-            out[pos..end].copy_from_slice(&run[..end - pos]);
-        }
-    }
-    out
-}
-
-fn push_varint(out: &mut Vec<u8>, mut n: usize) {
-    while n >= 0x80 {
-        out.push((n as u8 & 0x7f) | 0x80);
-        n >>= 7;
-    }
-    out.push(n as u8);
-}
-
-fn read_varint(bytes: &[u8], at: &mut usize) -> Option<usize> {
-    let mut n = 0usize;
-    let mut shift = 0;
-    loop {
-        let b = *bytes.get(*at)?;
-        *at += 1;
-        n |= usize::from(b & 0x7f) << shift;
-        if b & 0x80 == 0 {
-            return Some(n);
-        }
-        shift += 7;
-        if shift >= usize::BITS as usize {
-            return None;
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn round_trip(bytes: &[u8]) -> Vec<u8> {
-        let packed = pack_zeros(bytes);
-        assert_eq!(unpack_zeros(&packed, bytes.len()), bytes);
-        packed
-    }
-
-    #[test]
-    fn packing_round_trips() {
-        let mut bytes = vec![0u8; 5000];
-        for (i, b) in bytes.iter_mut().enumerate() {
-            if i % 97 < 5 || (i > 4000 && i % 3 != 0) || i == 4999 {
-                *b = (i % 250) as u8 + 1;
-            }
-        }
-        let packed = round_trip(&bytes);
-        assert!(packed.len() < bytes.len() / 2, "{}", packed.len());
-        assert_eq!(round_trip(&[]), Vec::<u8>::new());
-        round_trip(&[0, 0, 7]);
-        round_trip(&[7, 0, 0]);
-        round_trip(&[0, 7, 0, 0, 0, 7, 0]);
-    }
-
-    #[test]
-    fn all_zeros_pack_to_one_group() {
-        let bytes = vec![0u8; LAYERS_BYTES];
-        let packed = round_trip(&bytes);
-        assert!(packed.len() <= 4, "{}", packed.len());
-    }
-
-    #[test]
-    fn no_zeros_or_short_runs_grow_by_a_few_bytes() {
-        let full: Vec<u8> = (0..LAYERS_BYTES).map(|i| (i % 255) as u8 + 1).collect();
-        assert!(round_trip(&full).len() <= full.len() + 8);
-        // Zeros and other bytes in turn, the worst case for a packer that
-        // left out every zero.
-        let alternate: Vec<u8> = (0..LAYERS_BYTES)
-            .map(|i| if i % 2 == 0 { 0 } else { 9 })
-            .collect();
-        assert!(round_trip(&alternate).len() <= alternate.len() + 8);
-        let pairs: Vec<u8> = (0..10_000).map(|i| if i % 4 < 2 { 0 } else { 9 }).collect();
-        assert!(round_trip(&pairs).len() <= pairs.len() + 8);
-    }
-
-    #[test]
-    fn kept_runs_say_where_each_run_goes() {
-        let bytes = [0, 0, 0, 0, 5, 6, 0, 7, 0, 0, 0, 0, 0, 8];
-        let runs: Vec<(usize, Vec<u8>)> = kept_runs(&pack_zeros(&bytes))
-            .map(|(p, r)| (p, r.to_vec()))
-            .collect();
-        assert_eq!(runs, vec![(4, vec![5, 6, 0, 7]), (13, vec![8])]);
-    }
 }

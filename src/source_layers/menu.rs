@@ -1,10 +1,10 @@
 //! The overlay's switch in the View menu: "Source layers (beta)", and when
-//! it is on, a checkbox for each layer with its colour, the "Detail" choice,
-//! and what the overlay is doing. Under the switch, until the model is on this device: its size,
-//! then the download's progress; once it is stored, a line with Delete. Nothing is shown where the switch is not
-//! offered (see [`super`]).
+//! it is on, a checkbox for each layer with its colour, the "Quality" and "Detail" choices,
+//! and what the overlay is doing. "Best" quality is a download: its size is on the button until
+//! the model is on this device, its progress is under the choice, and once it is stored there is
+//! a line with Delete.
 
-use super::{overlay, DetailFrom, Layer, Status};
+use super::{overlay, DetailFrom, Layer, Quality, Status};
 use crate::classifier::store::text as store_text;
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -31,7 +31,7 @@ fn stored_line(size: &str) -> String {
 /// What Delete asks first, in the Call detection panel's wording.
 fn delete_question(size: &str) -> String {
     format!(
-        "Delete the model ({size}) from this device? Source layers can't be shown until it is downloaded again."
+        "Delete the model ({size}) from this device? Source layers will be drawn in Fast quality."
     )
 }
 
@@ -78,60 +78,88 @@ mod tests {
     }
 }
 
+/// "Quality", and under it the model of "Best": its download, or that it is stored.
+#[component]
+fn QualityRow() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let sl = state.source_layers;
+    let label = move |choice: Quality| match choice {
+        Quality::Best if !super::best_ready(state) => {
+            format!("{} ({})", choice.label(), model_size())
+        }
+        _ => choice.label().to_string(),
+    };
+    let title = move |choice: Quality| match choice {
+        Quality::Fast => "Drawn while the recording plays.".to_string(),
+        Quality::Best if super::best_ready(state) => BEST_TITLE.to_string(),
+        Quality::Best => format!("{BEST_TITLE} Downloads a model ({}).", model_size()),
+    };
+    view! {
+        <div class="source-layers-detail">
+            <span>"Quality"</span>
+            <div class="psd-btn-group" role="group" aria-label="Source layers quality">
+                {Quality::ALL.into_iter().map(|choice| view! {
+                    <button
+                        class=move || if super::quality(state) == choice { "psd-btn psd-btn-active" } else { "psd-btn" }
+                        aria-pressed=move || (super::quality(state) == choice).to_string()
+                        title=move || title(choice)
+                        on:click=move |ev: web_sys::MouseEvent| {
+                            ev.stop_propagation();
+                            super::choose_quality(state, choice);
+                        }
+                    >{move || label(choice)}</button>
+                }).collect_view()}
+            </div>
+        </div>
+        {move || match super::download_fraction(state) {
+            Some(fraction) => Some(view! {
+                <div class="export-progress source-layers-download">
+                    <div class="export-progress-bar">
+                        <div class="export-progress-fill"
+                            style:width=format!("{:.1}%", fraction * 100.0)></div>
+                    </div>
+                    <div class="export-progress-text">
+                        {store_text::downloading(percent(fraction))}
+                    </div>
+                </div>
+            }.into_any()),
+            // The stored model, with Delete as in the Call detection
+            // panel's model line. The localhost file is not offered.
+            None => (!sl.dev_file().get() && sl.model_stored().get()).then(|| view! {
+                <div class="source-layers-status">
+                    {stored_line(&model_size())}
+                    <button
+                        class="detection-link-btn"
+                        on:click=move |_| {
+                            let ok = web_sys::window()
+                                .and_then(|w| w.confirm_with_message(&delete_question(&model_size())).ok())
+                                .unwrap_or(false);
+                            if ok {
+                                super::delete_model(state);
+                            }
+                        }
+                    >"Delete"</button>
+                </div>
+            }.into_any()),
+        }}
+    }
+}
+
+/// What "Best" does.
+const BEST_TITLE: &str =
+    "More accurate, but takes seconds for each part of the view. Drawn when playback stops.";
+
 #[component]
 pub fn SourceLayersOption() -> impl IntoView {
     let state = expect_context::<AppState>();
     let sl = state.source_layers;
-    move || {
-        (sl.available().get() == Some(true)).then(|| {
-            view! {
+    view! {
                 <div class="source-layers-switch">
                     <crate::components::overlay_row::OverlayRow
                         overlay=crate::overlays::Overlay::SourceLayers
                         no_settings=true
                     />
                 </div>
-                // The model download: its size until it is on this device,
-                // then the progress while it downloads.
-                {move || match super::download_fraction(state) {
-                    Some(fraction) => Some(view! {
-                        <div class="export-progress source-layers-download">
-                            <div class="export-progress-bar">
-                                <div class="export-progress-fill"
-                                    style:width=format!("{:.1}%", fraction * 100.0)></div>
-                            </div>
-                            <div class="export-progress-text">
-                                {store_text::downloading(percent(fraction))}
-                            </div>
-                        </div>
-                    }.into_any()),
-                    None if !super::model_ready(state) => Some(view! {
-                        <div class="source-layers-status">
-                            {store_text::download_line(&model_size())}
-                        </div>
-                    }.into_any()),
-                    // The stored model, with Delete as in the Call detection
-                    // panel's model line. The localhost file is not offered.
-                    None => (!sl.dev_file().get() && sl.model_stored().get()).then(|| view! {
-                        <div class="source-layers-status">
-                            {stored_line(&model_size())}
-                            <button
-                                class="detection-link-btn"
-                                on:click=move |_| {
-                                    let ok = web_sys::window()
-                                        .and_then(|w| w.confirm_with_message(&delete_question(&model_size())).ok())
-                                        .unwrap_or(false);
-                                    if ok {
-                                        super::delete_model(state);
-                                    }
-                                }
-                            >"Delete"</button>
-                        </div>
-                    }.into_any()),
-                }}
-                {move || sl.load_error().get().map(|e| view! {
-                    <div class="source-layers-status">{format!("Sorry, {e}")}</div>
-                })}
                 {move || sl.enabled().get().then(|| view! {
                     <div class="source-layers-legend">
                         {Layer::ALL.into_iter().map(|layer| {
@@ -154,6 +182,7 @@ pub fn SourceLayersOption() -> impl IntoView {
                                 </label>
                             }
                         }).collect_view()}
+                        {super::best_offered(state).then(|| view! { <QualityRow/> })}
                         <div class="source-layers-detail">
                             <span
                                 title="How detailed the source layers are in time. The two choices look different only when zoomed in."
@@ -181,7 +210,9 @@ pub fn SourceLayersOption() -> impl IntoView {
                         })}
                     </div>
                 })}
-            }
-        })
+                // Under the choices, so that a failed press on "Best" moves none of them.
+                {move || sl.load_error().get().map(|e| view! {
+                    <div class="source-layers-status">{format!("Sorry, {e}")}</div>
+                })}
     }
 }

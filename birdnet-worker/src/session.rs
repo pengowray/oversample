@@ -8,6 +8,7 @@ use crate::engine::{sigmoid, top_scores, Backbone, Head, MergedHeads};
 use crate::perch;
 use crate::resample::StreamResampler;
 use crate::sound_models::SoundModels;
+use crate::source_layers::{FastLayers, WINDOWS};
 use crate::v3;
 use crate::windows::{Window, Windower};
 use oversample_ipc::classifier::boxes::{CLIP_HOP_S, CLIP_S};
@@ -95,6 +96,8 @@ pub struct Session {
     streaming: Option<(u32, StreamDenoiser)>,
     /// The small networks for notes and speech sounds.
     sound: SoundModels,
+    /// The fast network of Source layers.
+    layers: Option<FastLayers>,
 }
 
 impl Session {
@@ -599,6 +602,31 @@ impl Session {
                 match heard {
                     Ok(r) => out.send(FromWorker::Heard { req }, Some(&r)),
                     Err(e) => out.send(inference_error(req, format!("{e:#}")), None),
+                }
+            }
+            ToWorker::LoadLayers => {
+                let t = now_ms();
+                match FastLayers::load(att.bytes.as_deref().unwrap_or_default(), WINDOWS) {
+                    Ok(layers) => {
+                        self.layers = Some(layers);
+                        let key = oversample_ipc::source_layers::FILE.into();
+                        out.send(FromWorker::Loaded { key, ms: now_ms() - t }, None);
+                    }
+                    Err(e) => out.send(load_error(format!("{e:#}")), None),
+                }
+            }
+            ToWorker::Layers { req } => {
+                let t = now_ms();
+                let samples = att.samples.as_deref().unwrap_or_default();
+                let tiles = (self.layers.as_ref())
+                    .ok_or_else(|| "the model is not loaded".to_string())
+                    .and_then(|l| l.run(samples).map_err(|e| format!("{e:#}")));
+                match tiles {
+                    Ok(tiles) => {
+                        let tiles = tiles.into_iter().map(Into::into).collect();
+                        out.send(FromWorker::Layers { req, ms: now_ms() - t, tiles }, None);
+                    }
+                    Err(e) => out.send(inference_error(req, e), None),
                 }
             }
             ToWorker::Occurrence {
