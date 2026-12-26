@@ -126,6 +126,18 @@ pub fn ToastDisplay() -> impl IntoView {
                 let msg = state.status.message().get()?;
                 let count = toast_count.clone();
                 let is_info = state.status.level().get_untracked() == StatusLevel::Info;
+                let lasts = state.status.lasting().with_untracked(|l| l.as_ref() == Some(&msg));
+                if lasts {
+                    return Some(view! {
+                        <div class="status-toast status-toast-lasting" role="alert">
+                            <span class="status-toast-text">{msg}</span>
+                            <button class="capture-notice-close"
+                                title="Close"
+                                aria-label="Close"
+                                on:click=move |_| state.status.message().set(None)>"\u{00d7}"</button>
+                        </div>
+                    }.into_any());
+                }
                 let shown_for = if is_info { TOAST_MS } else { ERROR_TOAST_MS }
                     .max(msg.chars().count() as i32 * TOAST_MS_PER_CHAR);
                 wasm_bindgen_futures::spawn_local(async move {
@@ -141,7 +153,7 @@ pub fn ToastDisplay() -> impl IntoView {
                 };
                 Some(view! {
                     <span class=cls>{msg}</span>
-                })
+                }.into_any())
             }}
         </div>
     }

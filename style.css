@@ -7724,6 +7724,15 @@ a.open-link-btn {
     display: inline-block;
     overflow-wrap: anywhere;
 }
+/* Stays until it is closed, so it has a close button. */
+.status-toast.status-toast-lasting {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 440px;
+    padding-right: 4px;
+    line-height: 1.35;
+}
 .status-toast.status-toast-info {
     background: rgba(180, 150, 40, 0.9);
     border: 1px solid rgba(220, 190, 60, 0.6);

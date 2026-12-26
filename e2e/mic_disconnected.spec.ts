@@ -10,7 +10,8 @@ import { stubApp, systemDefault } from "./native_app";
 
 type Snap = { recording: boolean; listening: boolean };
 const snap = (page: Page): Promise<Snap> => page.evaluate(() => (window as any).__oversample_test());
-const toast = (page: Page) => page.locator(".status-toast");
+/** The text of the message. One that says a recording stopped also has a close button. */
+const toast = (page: Page) => page.locator(".status-toast-text, .status-toast:not(.status-toast-lasting)");
 const stops = (page: Page): Promise<string[]> => page.evaluate(() => (window as any).__stopped);
 const open = (page: Page) => page.evaluate(() => (window as any).__open);
 
@@ -89,9 +90,52 @@ test("sound that was lost before the disconnect is given after the reason", asyn
   await page.evaluate(() => { (window as any).__lost = { source: "cpal", secs: 2.04, mic_stopped: false }; });
   await disconnects(page);
   await expect(toast(page)).toHaveText(
-    "Mic disconnected — recording stopped. About 2.0 s of sound is missing from this recording. " +
-      "This can happen when the computer is busy or asleep.",
+    "Mic disconnected — recording stopped. About 2.0 s of sound is missing from this recording.",
   );
+});
+
+// The user is unplugging the mic, and may look at the screen much later.
+test("the message that a recording stopped stays until it is closed", async ({ page }) => {
+  await opensApp(page);
+  await records(page, "To file");
+  await disconnects(page);
+  const text = "Mic disconnected — recording stopped";
+  await expect(toast(page)).toHaveText(text, { timeout: 2000 });
+  await page.waitForTimeout(12_000);
+  await expect(toast(page)).toHaveText(text);
+  await page.locator(".status-toast").getByRole("button", { name: "Close" }).click();
+  await expect(page.locator(".status-toast")).toHaveCount(0);
+});
+
+test("the message goes when the next recording starts", async ({ page }) => {
+  await opensApp(page);
+  await records(page, "To file");
+  await disconnects(page);
+  await expect(toast(page)).toHaveText("Mic disconnected — recording stopped", { timeout: 2000 });
+  await expect(page.locator(".file-item")).toHaveCount(1, { timeout: 10_000 });
+  await page.keyboard.press("r");
+  await systemDefault(page).click();
+  await page.locator('button:text-is("Record")').click();
+  await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
+  await expect(page.locator(".status-toast")).toHaveCount(0);
+});
+
+test("System default names the mic that the sound server uses", async ({ page }) => {
+  await stubApp(page);
+  await page.addInitScript(() => {
+    const native = (window as any).__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    native.invoke = async (cmd: string, args: any) => {
+      const answer = await invoke(cmd, args);
+      if (cmd === "mic_list_devices") answer.devices[0].source_name = "DUO-CAPTURE EX";
+      return answer;
+    };
+  });
+  await page.goto("/");
+  await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
+  await page.keyboard.press("l");
+  const row = page.locator(".mic-chooser-device", { has: systemDefault(page) });
+  await expect(row.locator(".mic-chooser-device-caps")).toHaveText("DUO-CAPTURE EX");
 });
 
 // Android also says that the USB device is gone, before or after cpal does. The app

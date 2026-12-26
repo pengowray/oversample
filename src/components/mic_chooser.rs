@@ -73,6 +73,8 @@ fn run_pending_action(state: AppState) {
 struct CpalDevice {
     name: String,
     is_default: bool,
+    /// The device that the sound server records from, for the default one.
+    source_name: Option<String>,
     rates_summary: String,
     /// "24-bit" when the hardware's depth is known, otherwise the formats
     /// the driver offers ("F32, I16, I24, I32").
@@ -186,6 +188,7 @@ pub fn MicChooserModal() -> impl IntoView {
                         devs.push(CpalDevice {
                             name: dev.name,
                             is_default: dev.is_default,
+                            source_name: dev.source_name,
                             rates_summary,
                             format,
                             hardware_bits,
@@ -275,7 +278,11 @@ pub fn MicChooserModal() -> impl IntoView {
                 }
             >
                 <div class="mic-chooser-device-name">"System default"</div>
-                <div class="mic-chooser-device-caps">"Automatically selected device"</div>
+                <div class="mic-chooser-device-caps">
+                    {move || cpal_devices.with(|devs| {
+                        devs.iter().find(|d| d.is_default).and_then(|d| d.source_name.clone())
+                    }).unwrap_or_else(|| "Automatically selected device".to_string())}
+                </div>
             </div>
         }
     };

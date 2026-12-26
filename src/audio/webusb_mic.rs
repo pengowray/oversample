@@ -674,7 +674,7 @@ async fn watch_stream(state: AppState, count: u32) {
         state.log_debug("warn", "WebUSB mic: no data, starting the stream again");
         if state.recording_now_untracked() {
             microphone::toggle_record(&state).await;
-            state.show_error_toast(
+            state.show_lasting_toast(
                 "Recording stopped: no data from the USB mic. The unsaved recording is in the file list.",
             );
         }
@@ -710,14 +710,14 @@ fn connection_ended(state: &AppState, error: Option<JsValue>) {
     if error.as_ref().is_none_or(is_usb_error) {
         unplugged(state);
         if recording {
-            state.show_error_toast(
+            state.show_lasting_toast(
                 "Recording stopped: USB mic disconnected. The unsaved recording is in the file list.",
             );
         } else {
             state.show_info_toast(DISCONNECTED);
         }
     } else if recording {
-        state.show_error_toast(
+        state.show_lasting_toast(
             "Recording stopped: invalid data from the USB mic. The unsaved recording is in the file list.",
         );
     } else if listening {

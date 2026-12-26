@@ -483,7 +483,11 @@ fn lost_sound_text(secs: f64, mic_stopped: bool, on_phone: bool) -> String {
         (false, true) => "This can happen when the phone is busy or locked.",
         (false, false) => "This can happen when the computer is busy or asleep.",
     };
-    format!("About {secs:.1} s of sound is missing from this recording. {cause}")
+    format!("{} {cause}", missing_text(secs))
+}
+
+fn missing_text(secs: f64) -> String {
+    format!("About {secs:.1} s of sound is missing from this recording.")
 }
 
 /// Result of stopping a recording.
@@ -1421,11 +1425,16 @@ async fn stop_native_recording(state: &AppState, source: RecordingSource) -> Sto
     match result {
         Some(mut r) => {
             if let Some(lost) = r.lost {
-                let text = lost_sound_text(lost.secs, lost.mic_stopped, state.is_mobile_platform);
-                state.show_error_toast(match STOP_REASON.get() {
-                    Some(reason) => format!("{reason}. {text}"),
-                    None => text,
-                });
+                match STOP_REASON.get() {
+                    Some(reason) => {
+                        state.show_lasting_toast(format!("{reason}. {}", missing_text(lost.secs)));
+                    }
+                    None => state.show_error_toast(lost_sound_text(
+                        lost.secs,
+                        lost.mic_stopped,
+                        state.is_mobile_platform,
+                    )),
+                }
             }
             r.to_be_recovered = !finish_shared_entry(shared_uri, &r.saved_path, kept_part).await;
             StopResult::TauriResult(r)

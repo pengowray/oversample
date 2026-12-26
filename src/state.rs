@@ -3308,6 +3308,9 @@ pub struct PlayingItem {
 pub struct StatusState {
     pub message: Option<String>,
     pub level: StatusLevel,
+    /// The message that is shown until the user closes it
+    /// (`AppState::show_lasting_toast`). Another message takes its place.
+    pub lasting: Option<String>,
     /// Debug log entries: (timestamp_ms, level, message).
     pub debug_log: Vec<(f64, String, String)>,
     pub is_mobile: bool,
@@ -3887,6 +3890,7 @@ impl AppState {
             status: Store::new(StatusState {
                 message: None,
                 level: StatusLevel::Error,
+                lasting: None,
                 debug_log: Vec::new(),
                 is_mobile: detect_mobile(),
                 sideways: is_sideways_phone(),
@@ -5081,6 +5085,14 @@ impl AppState {
     pub fn show_error_toast(&self, msg: impl Into<String>) {
         self.status.level().set(StatusLevel::Error);
         self.status.message().set(Some(msg.into()));
+    }
+
+    /// Shows an error until the user closes it, for what happens while the user may
+    /// be looking elsewhere: the mic was unplugged, and the recording has stopped.
+    pub fn show_lasting_toast(&self, msg: impl Into<String>) {
+        let msg = msg.into();
+        self.status.lasting().set(Some(msg.clone()));
+        self.show_error_toast(msg);
     }
 
     /// Start tracking a loading file. Returns a unique ID for updates.

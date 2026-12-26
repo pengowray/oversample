@@ -351,7 +351,12 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
             // cpal can have said first that this mic is gone, and that the recording
             // was stopped.
             if was_recording || !shows_disconnect(state) {
-                state.show_info_toast(disconnected_text(true, was_recording));
+                let text = disconnected_text(true, was_recording);
+                if was_recording {
+                    state.show_lasting_toast(text);
+                } else {
+                    state.show_info_toast(text);
+                }
             }
             query_mic_info(state).await;
         }
@@ -378,7 +383,7 @@ pub async fn handle_mic_disconnected(state: &AppState) {
     state.mic.hotplug_seq().update(|n| *n = n.wrapping_add(1));
     let reason = disconnected_text(is_usb, was_recording);
     if was_recording {
-        state.show_error_toast(reason);
+        state.show_lasting_toast(reason);
         mic_backend::set_stop_reason(Some(reason));
     } else if was_in_use {
         state.show_info_toast(reason);
