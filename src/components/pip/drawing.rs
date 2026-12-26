@@ -401,28 +401,29 @@ fn reading_of_second(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAI
     mean.or_else(|| reading_at(key, at_s, live))
 }
 
-/// The text for a reading, with an icon before each kind of sound.
+/// The text for a reading, with one or two icons before each kind of sound.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct SoundsLike {
     /// "Sounds like", or all of the text when there are no `names`.
     start: &'static str,
-    names: Vec<(SoundIcon, &'static str)>,
+    names: Vec<(&'static [SoundIcon], &'static str)>,
     /// The word between two names.
     between: &'static str,
 }
 
 impl SoundsLike {
-    /// Word by word, with the icon that goes before a word. A no-break space
+    /// Word by word, with the icons that go before a word. A no-break space
     /// does not end a word.
-    pub(super) fn words(&self) -> Vec<(Option<SoundIcon>, &'static str)> {
-        let mut words: Vec<_> = self.start.split(' ').map(|w| (None, w)).collect();
-        for (i, &(icon, name)) in self.names.iter().enumerate() {
+    pub(super) fn words(&self) -> Vec<(&'static [SoundIcon], &'static str)> {
+        const NONE: &[SoundIcon] = &[];
+        let mut words: Vec<_> = self.start.split(' ').map(|w| (NONE, w)).collect();
+        for (i, &(icons, name)) in self.names.iter().enumerate() {
             if i > 0 {
-                words.push((None, self.between));
+                words.push((NONE, self.between));
             }
             let first = words.len();
-            words.extend(name.split(' ').map(|w| (None, w)));
-            words[first].0 = Some(icon);
+            words.extend(name.split(' ').map(|w| (NONE, w)));
+            words[first].0 = icons;
         }
         words
     }
@@ -430,12 +431,13 @@ impl SoundsLike {
     fn view(&self) -> impl IntoView {
         self.words()
             .into_iter()
-            .map(|(icon, word)| match icon {
-                // The icon stays on its word's line.
-                Some(icon) => {
-                    view! { <span class="pip-sound">{icon.view()}{word}</span>" " }.into_any()
+            .map(|(icons, word)| {
+                if icons.is_empty() {
+                    return format!("{word} ").into_any();
                 }
-                None => format!("{word} ").into_any(),
+                // The icons stay on their word's line.
+                let icons = icons.iter().map(|i| i.view()).collect_view();
+                view! { <span class="pip-sound">{icons}{word}</span>" " }.into_any()
             })
             .collect_view()
     }
@@ -471,10 +473,10 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> SoundsLike {
     let line = by_share[0];
     let region = |r: usize| (REGION_ICONS[r], NAMES[r]);
     let (names, between) = match mark {
-        Some((((name, known), icon), _)) if line == QUIET || known.contains(&line) => {
-            (vec![(icon, *name)], "")
+        Some((((name, known), icons), _)) if line == QUIET || known.contains(&line) => {
+            (vec![(icons, *name)], "")
         }
-        Some((((name, _), icon), _)) => (vec![region(line), (icon, *name)], "and"),
+        Some((((name, _), icons), _)) => (vec![region(line), (icons, *name)], "and"),
         None => {
             let named = by_share
                 .into_iter()
@@ -660,19 +662,19 @@ mod tests {
     }
 
     #[test]
-    fn each_name_has_its_icon_before_its_first_word() {
+    fn each_name_has_its_icons_before_its_first_word() {
         let mut w = [0.0; DETAILS];
         w[2] = 0.5;
-        w[FIRST_MARK + 10] = 0.4;
+        w[FIRST_MARK + 5] = 0.4;
         let said = super::sounds_like(&w, 48_000);
-        let with: Vec<_> = said.words().into_iter().filter(|w| w.0.is_some()).collect();
+        let mut with = said.words();
+        with.retain(|w| !w.0.is_empty());
         assert_eq!(
             with,
-            [
-                (Some(REGION_ICONS[2]), "rain"),
-                (Some(MARK_ICONS[10]), "steady")
-            ]
+            [(REGION_ICONS[2], "rain"), (MARK_ICONS[5], "a")]
         );
+        // A bird and a rising arrow.
+        assert_eq!(MARK_ICONS[5].len(), 2);
     }
 
     #[test]

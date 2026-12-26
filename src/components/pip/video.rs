@@ -607,8 +607,8 @@ impl VideoBox {
                 .map(|f| f.words())
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(icon, word)| Item {
-                    icon,
+                .map(|(icons, word)| Item {
+                    icons,
                     ..Item::new(word)
                 })
                 .collect(),
@@ -688,7 +688,8 @@ impl VideoBox {
                     let _ = ctx.arc(x + 3.5, y, 3.5, 0.0, std::f64::consts::TAU);
                     ctx.fill();
                 }
-                if let Some(icon) = item.icon {
+                for (i, icon) in item.icons.iter().enumerate() {
+                    let x = x + i as f64 * sound_icons::WIDTH_PX;
                     let _ = icon.draw(ctx, x, y, item.colour);
                 }
                 ctx.set_fill_style_str(item.colour);
@@ -708,8 +709,8 @@ impl VideoBox {
 struct Item {
     /// The colour of a dot before it.
     dot: Option<&'static str>,
-    /// The icon before it.
-    icon: Option<SoundIcon>,
+    /// The icons before it.
+    icons: &'static [SoundIcon],
     text: String,
     colour: &'static str,
 }
@@ -718,19 +719,16 @@ impl Item {
     fn new(text: impl Into<String>) -> Self {
         Self {
             dot: None,
-            icon: None,
+            icons: &[],
             text: text.into(),
             colour: INK,
         }
     }
 
-    /// Width of the dot or icon, with the space after it.
+    /// Width of the dot or icons, with the space after them.
     fn mark_w(&self) -> f64 {
-        match (self.dot, self.icon) {
-            (Some(_), _) => 11.0,
-            (_, Some(_)) => sound_icons::WIDTH_PX,
-            _ => 0.0,
-        }
+        let dot = self.dot.map_or(0.0, |_| 11.0);
+        dot + self.icons.len() as f64 * sound_icons::WIDTH_PX
     }
 
     fn width(&self, ctx: &CanvasRenderingContext2d) -> f64 {
@@ -851,7 +849,7 @@ impl Layout {
         let mut used = 0.0;
         for mut item in items {
             if !self.icons {
-                item.icon = None;
+                item.icons = &[];
             }
             let w = item.width(ctx);
             match lines.last_mut() {
