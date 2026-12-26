@@ -7,7 +7,8 @@
 //!   the play position or microphone as the part.
 //! - A strip under the spectrogram calls [`ahead`], which measures what is in
 //!   view and the seconds after it.
-//! - [`get`] is for a single answer, such as the next pulse.
+//! - [`get`] is for a single answer, such as the next pulse, and [`stored`] for
+//!   a picture that is drawn many times a second from what there is.
 //! - [`Ask`] is for a calculation that reads a recording from start to end
 //!   (`oversample_core::measure::Scan`): for a tab or a button, or for every
 //!   recording that is opened. [`look`] gives what there is of its result, and
@@ -133,6 +134,20 @@ fn plan<M: Measure>(
     spans.into_iter().map(|s| (s, alone)).collect()
 }
 
+/// The pieces for samples `start..end` of `sound`, when all of them are in the
+/// store. Measures nothing.
+pub fn stored<M: Measure>(
+    sound: &Sound,
+    settings: &M::Settings,
+    span: (u64, u64),
+) -> Option<Vec<(Span, Arc<M::Piece>)>> {
+    let id = sound.id();
+    plan::<M>(sound, settings, span)
+        .into_iter()
+        .map(|(s, alone)| Some((s, store::get::<M>(&id, settings, s, alone)?)))
+        .collect()
+}
+
 fn join<M: Measure>(
     sound: &Sound,
     settings: &M::Settings,
@@ -189,7 +204,17 @@ pub async fn get_with_progress<M: Measure>(
     wanted: &dyn Fn() -> bool,
     done: &dyn Fn(f64),
 ) -> Option<M::Out> {
-    joined::<M>(state, sound, settings, how, span, Priority::Asked, wanted, done).await
+    joined::<M>(
+        state,
+        sound,
+        settings,
+        how,
+        span,
+        Priority::Asked,
+        wanted,
+        done,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -204,15 +229,40 @@ async fn joined<M: Measure>(
     done: &dyn Fn(f64),
 ) -> Option<M::Out> {
     let slices = Slices::new(Urgency::new(priority), wanted);
+    let pieces = in_order::<M>(state, sound, settings, span, &slices, done).await?;
+    Some(join::<M>(sound, settings, how, span, &pieces))
+}
+
+/// The pieces for samples `start..end` of `sound`, the missing ones measured
+/// now. `None` as [`get`].
+pub async fn pieces<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    span: (u64, u64),
+    wanted: &dyn Fn() -> bool,
+) -> Option<Vec<(Span, Arc<M::Piece>)>> {
+    let slices = Slices::new(Urgency::new(Priority::Asked), wanted);
+    in_order::<M>(state, sound, settings, span, &slices, &|_| ()).await
+}
+
+async fn in_order<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    span: (u64, u64),
+    slices: &Slices<'_>,
+    done: &dyn Fn(f64),
+) -> Option<Vec<(Span, Arc<M::Piece>)>> {
     let mut pieces = Vec::new();
     let plan = plan::<M>(sound, settings, span);
     let count = plan.len() as f64;
     for (s, alone) in plan {
-        let made = piece::<M>(state, sound, settings, (s, alone), &slices)
+        let made = piece::<M>(state, sound, settings, (s, alone), slices)
             .await
             .ok()?;
         pieces.push((s, made));
         done(pieces.len() as f64 / count);
     }
-    Some(join::<M>(sound, settings, how, span, &pieces))
+    Some(pieces)
 }

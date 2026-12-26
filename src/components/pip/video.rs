@@ -7,7 +7,6 @@
 
 use super::drawing::ForVideo;
 use super::formants::{self, Vowel};
-use crate::sound_models::Spoken;
 use super::pulse::{self, Found, Look, Search, Shot};
 use super::sound_icons::{self, SoundIcon};
 use super::spectrum;
@@ -19,6 +18,7 @@ use crate::live_embedding::{self, Grade, VideoReadings};
 use crate::pip::focus::{Bands, Focus};
 use crate::pip::place::{PipPlaces, Rect, EDGE, MIN_H, MIN_W};
 use crate::pip::{Marked, PipBox};
+use crate::sound_models::Spoken;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use crate::voice::VoiceSettings;
@@ -303,7 +303,6 @@ struct SpectrumBody {
 }
 
 struct FormantsBody {
-    measured: formants::Measured,
     spoken: Option<Spoken>,
     settings: VoiceSettings,
     /// The voice drawn last, and when it is.
@@ -405,7 +404,6 @@ impl VideoBox {
                 next_ms: 0.0,
             })),
             PipBox::Formants => Body::Formants(Box::new(FormantsBody {
-                measured: Default::default(),
                 spoken: None,
                 settings: state.voice.settings().get_untracked(),
                 vowel: None,
@@ -475,13 +473,13 @@ impl VideoBox {
             Body::Formants(f) => {
                 let made = match due(&mut f.next_ms) {
                     true => {
+                        let wanted = || !state.export.cancel().get_untracked();
                         let has = (f.spoken.as_ref()).is_some_and(|s| s.is_for(focus));
                         if !has && f.settings.formants_up_to_hz.is_some() {
-                            let wanted = || !state.export.cancel().get_untracked();
                             f.spoken = Spoken::around(state, focus, true, &wanted).await;
                         }
                         let spoken = f.spoken.as_ref();
-                        f.measured.step(state, focus, f.settings, spoken).await
+                        formants::measured_at(state, focus, f.settings, spoken, &wanted).await
                     }
                     false => None,
                 };
