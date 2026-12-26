@@ -37,9 +37,6 @@ const TICK_MS: i32 = 50;
 const MEASURE_MS: f64 = 100.0;
 /// How often the speech sounds are looked for.
 const SPOKEN_MS: i32 = 100;
-/// The pieces up to this far from the moment are measured too: in view while
-/// nothing plays, and after the play position.
-const AROUND_S: f64 = 10.0;
 /// Length of the line behind the present vowel.
 const TRAIL_S: f64 = 0.5;
 /// Read before the line's start: the loudest frame there sets what counts as
@@ -255,9 +252,15 @@ pub(super) async fn measured_at(
 ) -> Option<(Vowel, f64)> {
     let sound = focus.recording()?;
     let pieces = &settings.of_pieces();
-    let pieces =
-        crate::measure::pieces::<VoiceOfPart>(state, &sound, pieces, shown_span(focus), wanted)
-            .await?;
+    let pieces = crate::measure::pieces::<VoiceOfPart>(
+        state,
+        &sound,
+        pieces,
+        shown_span(focus),
+        wanted,
+        &|_| (),
+    )
+    .await?;
     let vowel = in_pieces(&pieces, focus.at_s);
     Some((
         vowel.with_path(focus, focus.at_s, settings, spoken),
@@ -454,7 +457,7 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
             }
             shown.replace(Some(focus.clone()));
             ask(settings.formants_up_to_hz.and_then(|_| {
-                let near = Near::of(state, &focus, (TRAIL_S, NEAR_S), AROUND_S)?;
+                let near = Near::of(state, &focus, (TRAIL_S, NEAR_S))?;
                 Some((near, settings))
             }));
             let redraw = again.take();

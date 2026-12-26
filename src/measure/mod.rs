@@ -208,17 +208,20 @@ pub async fn get_in_view<M: Measure>(
     joined::<M>(state, sound, settings, how, span, priority, wanted, &|_| ()).await
 }
 
-/// [`get`] for later: everything else goes first.
-pub async fn get_ahead<M: Measure>(
+/// Measures what the store does not have of samples `start..end`, for a picture
+/// that is drawn with [`stored`]. Stops when `wanted` turns false. Gives how long
+/// the work took, in ms, without the waits.
+pub async fn prepare<M: Measure>(
     state: AppState,
     sound: &Sound,
     settings: &M::Settings,
-    how: &M::Join,
     span: (u64, u64),
+    priority: Priority,
     wanted: &dyn Fn() -> bool,
-) -> Option<M::Out> {
-    let priority = Priority::Ahead;
-    joined::<M>(state, sound, settings, how, span, priority, wanted, &|_| ()).await
+) -> f64 {
+    let slices = Slices::new(Urgency::new(priority), wanted);
+    let _ = in_order::<M>(state, sound, settings, span, &slices, &|_| ()).await;
+    slices.worked_ms()
 }
 
 /// [`get`], with `done` called with the share measured, 0 to 1.
@@ -231,17 +234,7 @@ pub async fn get_with_progress<M: Measure>(
     wanted: &dyn Fn() -> bool,
     done: &dyn Fn(f64),
 ) -> Option<M::Out> {
-    joined::<M>(
-        state,
-        sound,
-        settings,
-        how,
-        span,
-        Priority::Asked,
-        wanted,
-        done,
-    )
-    .await
+    joined::<M>(state, sound, settings, how, span, Priority::Asked, wanted, done).await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -283,21 +276,7 @@ async fn measured<M: Measure>(
     done: &dyn Fn(f64),
 ) -> Option<Vec<(Span, Arc<M::Piece>)>> {
     let slices = Slices::new(Urgency::new(priority), wanted);
-    let pieces = in_order::<M>(state, sound, settings, span, &slices, done).await?;
-    Some(join::<M>(sound, settings, how, span, &pieces))
-}
-
-/// The pieces for samples `start..end` of `sound`, the missing ones measured
-/// now. `None` as [`get`].
-pub async fn pieces<M: Measure>(
-    state: AppState,
-    sound: &Sound,
-    settings: &M::Settings,
-    span: (u64, u64),
-    wanted: &dyn Fn() -> bool,
-) -> Option<Vec<(Span, Arc<M::Piece>)>> {
-    let slices = Slices::new(Urgency::new(Priority::Asked), wanted);
-    in_order::<M>(state, sound, settings, span, &slices, &|_| ()).await
+    in_order::<M>(state, sound, settings, span, &slices, done).await
 }
 
 async fn in_order<M: Measure>(

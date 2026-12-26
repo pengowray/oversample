@@ -314,9 +314,15 @@ impl Layout {
     ) -> Option<Made> {
         let sound = s.recording(state)?;
         let span = self.asked.span(sound.total);
-        let pieces =
-            crate::measure::pieces::<PulsePictures>(state, &sound, &self.asked, span, wanted)
-                .await?;
+        let pieces = crate::measure::pieces::<PulsePictures>(
+            state,
+            &sound,
+            &self.asked,
+            span,
+            wanted,
+            &|_| (),
+        )
+        .await?;
         Some(self.made(s, pieces.first()?.1.clone()))
     }
 

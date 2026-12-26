@@ -27,6 +27,7 @@ use super::{now_ms, Frame, PipFrame};
 use crate::components::species_panel::sized_context;
 use crate::dsp::pulse_find::{Picture, Pulse, PulseBand, Pulses};
 use crate::dsp::pulse_picture::{PulsePicture, PulsePictures};
+use crate::measure::{ahead, prepare, stored, Priority};
 use crate::off::{self, Off};
 use crate::pip::focus::{view_scales, visible_range, Bands, Focus, Opened, SoundId, Why};
 use crate::pip::scale::Scale;
@@ -49,9 +50,14 @@ const TICK_MS: i32 = 30;
 /// Pictures made ahead while nothing plays: those of the pulses in view that
 /// are nearest to the moment shown. One takes up to 0.4 MB.
 const MOST_AHEAD: usize = 48;
-/// While sound goes on, no picture is made for this many times as long as the
-/// last one took. On a slow device some pulses then keep the quick picture.
-const REST_AFTER_MAKING: f64 = 2.0;
+/// A picture that takes longer than this is not ready for each pulse of a
+/// playing recording. All pulses then keep the quick picture while sound goes
+/// on, for [`TOO_SLOW_MS`]: with some of them finished, the picture changed its
+/// look from pulse to pulse, and a slow device drew fewer frames.
+const MOST_WORK_MS: f64 = 100.0;
+/// The same for live sound, where the time has the waits between the work in it.
+const MOST_LIVE_MS: f64 = 250.0;
+const TOO_SLOW_MS: f64 = 10_000.0;
 /// How far the wheel turns for one step of the time scale, px. A notch of a
 /// mouse wheel is 50 to 120.
 const WHEEL_STEP_PX: f64 = 50.0;
@@ -85,7 +91,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     let search = Rc::new(RefCell::new(Search::default()));
     // The pulses near the moment, which the search reads from the store.
     let near = RwSignal::new(None::<(Near, PulseBand)>);
-    crate::measure::ahead::<Pulses>(state, move || {
+    ahead::<Pulses>(state, move || {
         let (near, band) = near.get()?;
         Some(near.wanted(band))
     });
@@ -175,59 +181,54 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     // ── Making its picture ───────────────────────────────────────────────
     // The finished picture of the pulse shown, when the store has none.
     let missing = Rc::new(RefCell::new(None::<(Arc<Shot>, PulsePicture)>));
-    // That of live sound, which is not in the store.
-    let of_live = RwSignal::new_local(None::<(SoundId, PulsePicture, Arc<Picture>)>);
+    // That of live sound, which is not in the store, and the pulse it is of.
+    let of_live = RwSignal::new_local(None::<(Arc<Shot>, PulsePicture, Arc<Picture>)>);
     let made = RwSignal::new(0u32);
-    let rest_until = Rc::new(Cell::new(0.0));
-    // Call with the time at which the making of a picture began, when it ends.
-    let paced = {
-        let rest_until = rest_until.clone();
-        move |started: f64| {
-            if sound_on.try_get_untracked() == Some(true) {
-                let took = now_ms() - started;
-                rest_until.set(now_ms() + REST_AFTER_MAKING * took);
-            }
+    let too_slow_until = StoredValue::new(0.0);
+    let too_slow = move || {
+        sound_on.try_get_untracked() == Some(true)
+            && too_slow_until
+                .try_get_value()
+                .is_some_and(|until| now_ms() < until)
+    };
+    let made_in = move |took: f64, most: f64| {
+        if took > most {
+            too_slow_until.try_set_value(now_ms() + TOO_SLOW_MS);
         }
     };
-    let resting = move || sound_on.try_get_untracked() == Some(true) && now_ms() < rest_until.get();
     every(TICK_MS, {
-        let (missing, paced, resting) = (missing.clone(), paced.clone(), resting.clone());
+        let missing = missing.clone();
         move || {
-            let (missing, paced, resting) = (missing.clone(), paced.clone(), resting.clone());
+            let missing = missing.clone();
             async move {
-                let wants = missing.borrow().clone();
-                let Some((of, asked)) = wants.filter(|_| !resting()) else {
+                let Some((of, asked)) = missing.borrow().clone() else {
                     return;
                 };
-                let same =
-                    |now: &(Arc<Shot>, PulsePicture)| now.0.sound == of.sound && now.1 == asked;
-                let wanted = || missing.borrow().as_ref().is_some_and(same);
-                let started = now_ms();
-                let ready = match of.recording(state) {
-                    Some(sound) => {
-                        let span = asked.span(sound.total);
-                        crate::measure::get_in_view::<PulsePictures>(
-                            state,
-                            &sound,
-                            &asked,
-                            &(),
-                            span,
-                            &wanted,
-                        )
-                        .await
-                        .is_some()
-                    }
-                    None => {
-                        let new = picture::of_live(&of, &asked).await;
-                        let ready = new.is_some();
-                        if let Some(new) = new {
-                            let new = (of.sound.clone(), asked, Arc::new(new));
-                            let _ = of_live.try_set(Some(new));
-                        }
-                        ready
-                    }
+                // Live, a pulse that goes on is a new shot with the same start.
+                let same = |now: &(Arc<Shot>, PulsePicture)| {
+                    Arc::ptr_eq(&now.0.samples, &of.samples) && now.1 == asked
                 };
-                paced(started);
+                let wanted = || missing.borrow().as_ref().is_some_and(same);
+                if too_slow() {
+                    return;
+                }
+                let ready = if let Some(sound) = of.recording(state) {
+                    let span = asked.span(sound.total);
+                    let first = Priority::InView;
+                    let took =
+                        prepare::<PulsePictures>(state, &sound, &asked, span, first, &wanted).await;
+                    made_in(took, MOST_WORK_MS);
+                    stored::<PulsePictures>(&sound, &asked, span).is_some()
+                } else {
+                    let started = now_ms();
+                    let new = picture::of_live(&of, &asked).await;
+                    made_in(now_ms() - started, MOST_LIVE_MS);
+                    let ready = new.is_some();
+                    if let Some(new) = new {
+                        let _ = of_live.try_set(Some((of.clone(), asked, Arc::new(new))));
+                    }
+                    ready
+                };
                 // Also when it can't be made, so that it is not tried again and
                 // again.
                 if wanted() {
@@ -241,10 +242,9 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     });
 
     // ── Making pictures ahead ────────────────────────────────────────────
-    let ahead = Rc::new(RefCell::new(Ahead::default()));
+    let made_ahead = Rc::new(RefCell::new(Ahead::default()));
     every(TICK_MS, move || {
-        let (ahead, coming) = (ahead.clone(), coming.clone());
-        let (paced, resting) = (paced.clone(), resting.clone());
+        let (made_ahead, coming) = (made_ahead.clone(), coming.clone());
         async move {
             let (Some(size), Some(look)) = (size.try_get_untracked(), look.try_get_untracked())
             else {
@@ -253,7 +253,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             let (next, Some(scale)) = coming.get() else {
                 return;
             };
-            let Some(focus) = Focus::now(state).filter(|_| !resting()) else {
+            let Some(focus) = Focus::now(state).filter(|_| !too_slow()) else {
                 return;
             };
             let pulses = match focus.why {
@@ -262,7 +262,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                 Why::Pointer | Why::Rest => search::in_view(state, &focus, MOST_AHEAD),
             };
             let same = (focus.sound(), scale, size, look.clone());
-            let todo = ahead.borrow_mut().first_of(same, pulses.into_iter());
+            let todo = made_ahead.borrow_mut().first_of(same, pulses.into_iter());
             let Some((pulse, sound)) = todo.zip(focus.recording()) else {
                 return;
             };
@@ -272,7 +272,6 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             let Some(layout) = Layout::new(size, 1.0, &shot, &look) else {
                 return;
             };
-            let started = now_ms();
             let why = focus.why;
             // While it plays, until the play position has passed it.
             let wanted = move || {
@@ -283,10 +282,9 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                 })
             };
             let span = layout.asked.span(sound.total);
-            let asked = &layout.asked;
-            crate::measure::get_ahead::<PulsePictures>(state, &sound, asked, &(), span, &wanted)
-                .await;
-            paced(started);
+            let (asked, last) = (&layout.asked, Priority::Ahead);
+            let took = prepare::<PulsePictures>(state, &sound, asked, span, last, &wanted).await;
+            made_in(took, MOST_WORK_MS);
         }
     });
 
@@ -309,18 +307,23 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         let done = current.and_then(|s| {
             let layers = Inset::of_view(state, &s.sound);
             let layout = Layout::new((w, h), 1.0, &s, &look)?;
+            // While a pulse of live sound goes on, its last picture stays until
+            // the one with more of it is made.
             let live = of_live.with_untracked(|l| {
-                let (sound, asked, picture) = l.as_ref()?;
-                (*sound == s.sound && *asked == layout.asked).then(|| picture.clone())
+                let (of, asked, picture) = l.as_ref()?;
+                let same = of.sound == s.sound && *asked == layout.asked;
+                let is_whole = Arc::ptr_eq(&of.samples, &s.samples);
+                (same && (is_whole || !too_slow())).then(|| (picture.clone(), is_whole))
             });
-            let finished = match live {
-                Some(picture) => Some(layout.made(&s, picture)),
-                None => layout.kept(state, &s),
+            let (finished, is_whole) = match live {
+                Some((picture, is_whole)) => (Some(layout.made(&s, picture)), is_whole),
+                None => {
+                    let kept = layout.kept(state, &s);
+                    let is_whole = kept.is_some();
+                    (kept, is_whole)
+                }
             };
-            missing.replace(match finished {
-                Some(_) => None,
-                None => Some((s.clone(), layout.asked)),
-            });
+            missing.replace((!is_whole).then(|| (s.clone(), layout.asked)));
             // Read by the tests.
             let detail = finished.as_ref().map_or("quick", |_| "full");
             let _ = canvas.set_attribute("data-detail", detail);

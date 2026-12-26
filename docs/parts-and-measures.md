@@ -146,7 +146,7 @@ has newer left and right channels. A panel that reads those tracks
 The Formants and Pulse close-up boxes use the kept pieces of a recording
 (`VoiceOfPart`, `Pulses`): those of the Voice tab, the pitch strip and the parts
 "This pulse" and "Pulses". `components/pip/near.rs` says which part `ahead`
-measures for a box: up to 10 s round the pointer and in view, or the next 10 s
+measures for a box: up to 10 s round the pointer and in view, or the next few seconds
 while the recording plays. While a piece is missing, the box measures the moment
 itself, and shows the kept result when it is there. In live sound, and in a
 recording that is not complete yet, a box always measures the moment itself.

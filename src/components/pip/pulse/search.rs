@@ -6,7 +6,7 @@
 //! they are not measured yet, and in live sound, the box looks for pulses in
 //! the stretch round the moment itself.
 
-use super::super::near::{recording, Near};
+use super::super::near::{recording, Near, IN_VIEW_S};
 use crate::dsp::pulse_find::{Pulse, PulseBand, PulseColumns, Pulses};
 use crate::format_time::format_time_display;
 use crate::pip::focus::{visible_range, Bands, Focus, Opened, SoundId, Why};
@@ -47,8 +47,6 @@ const SOON_MS: f64 = 150.0;
 /// How far after the play position the pulses are known, in seconds of the
 /// recording.
 const COMING_S: f64 = 2.0;
-/// Pulses up to this far from the moment are measured ahead.
-const AROUND_S: f64 = 10.0;
 
 /// The part of a recording to measure ahead for `focus`.
 pub(super) fn near(state: AppState, focus: &Focus) -> Option<Near> {
@@ -57,7 +55,7 @@ pub(super) fn near(state: AppState, focus: &Focus) -> Option<Near> {
         Why::Playing => (stretch, COMING_S),
         _ => (stretch / 2.0, stretch / 2.0),
     };
-    Near::of(state, focus, needs, AROUND_S)
+    Near::of(state, focus, needs)
 }
 
 /// The stretch searched for pulses, seconds: at high rates 0.8 s, which holds
@@ -235,7 +233,8 @@ struct Speed {
 }
 
 impl Speed {
-    fn moved(&mut self, at_s: f64, now: f64) {
+    /// The play position is at `at_s` now. Gives whether it has jumped there.
+    fn moved(&mut self, at_s: f64, now: f64) -> bool {
         let jumped = !(0.0..0.5).contains(&(at_s - self.last_s));
         self.last_s = at_s;
         match self.from.filter(|_| !jumped) {
@@ -249,6 +248,7 @@ impl Speed {
             Some(_) => {}
             None => self.from = Some((at_s, now)),
         }
+        jumped
     }
 }
 
@@ -345,7 +345,7 @@ impl Search {
         let span = (sound.sample(from), sound.sample(to));
         let pieces = if self.waits {
             let wanted = || !state.export.cancel().get_untracked();
-            crate::measure::pieces::<Pulses>(state, sound, band, span, &wanted).await?
+            crate::measure::pieces::<Pulses>(state, sound, band, span, &wanted, &|_| ()).await?
         } else {
             crate::measure::stored::<Pulses>(sound, band, span)?
         };
@@ -356,8 +356,12 @@ impl Search {
     /// the first one that begins after the picture shown has been there for
     /// [`SHOW_MS`], so that it is shown when it is heard. If none begins soon
     /// after that, the newest one that has begun by then. It stays the next one
-    /// until it is shown, so that its picture is the one that was made.
+    /// until it is shown or the play position jumps, so that its picture is the
+    /// one that was made.
     fn plan(&mut self, pulses: &[Pulse], at_s: f64, now: f64, old: Option<&Shot>) {
+        if self.speed.moved(at_s, now) {
+            self.next = None;
+        }
         let show_s = SHOW_MS * self.speed.per_ms;
         let on_time = |n: &Pulse| {
             (n.start_s - COMING_S..n.start_s + show_s).contains(&at_s) && pulses.contains(n)
@@ -400,7 +404,6 @@ impl Search {
         // The pulses of a playing recording, when they are measured.
         let mut planned = None;
         if focus.why == Why::Playing {
-            self.speed.moved(focus.at_s, now);
             if let Some(of_file) = &of_file {
                 let range = (focus.at_s - stretch, focus.at_s + COMING_S);
                 if let Some(pulses) = self.kept(state, of_file, &band, range).await {
@@ -643,8 +646,8 @@ pub(super) fn in_view(state: AppState, focus: &Focus, most: usize) -> Vec<Pulse>
         return Vec::new();
     };
     let at = focus.at_s;
-    let from = (a - focus.view_offset_s).max(at - AROUND_S);
-    let to = (b - focus.view_offset_s).min(at + AROUND_S);
+    let from = (a - focus.view_offset_s).max(at - IN_VIEW_S);
+    let to = (b - focus.view_offset_s).min(at + IN_VIEW_S);
     let band = untrack(|| band_of(state, Bands::now(state), focus.key.rate));
     let span = (sound.sample(from), sound.sample(to));
     let mut pulses = within(
@@ -677,4 +680,106 @@ fn choose(pulses: &[Pulse], focus: &Focus, after: impl Fn(&Pulse) -> f64) -> Opt
         }
     }
     .copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audio::source::ChannelView;
+    use crate::pip::focus::SoundKey;
+
+    /// Pulses of 5 ms, one every `each` seconds.
+    fn pulses(each: f64) -> Vec<Pulse> {
+        (1..100)
+            .map(|k| Pulse {
+                start_s: f64::from(k) * each,
+                end_s: f64::from(k) * each + 0.005,
+                lo_hz: 40_000.0,
+                hi_hz: 60_000.0,
+                peak_hz: 45_000.0,
+                peak_db: 30.0,
+                unfinished: false,
+            })
+            .collect()
+    }
+
+    fn shot(pulse: Pulse) -> Shot {
+        let key = SoundKey {
+            file: Some(1),
+            session: 0,
+            rate: 256_000,
+            view: ChannelView::MonoMix,
+        };
+        Shot {
+            sound: SoundId::new(key, None),
+            pulse,
+            view_offset_s: 0.0,
+            from_s: 0.0,
+            samples: Arc::default(),
+            scale: Scale {
+                span_s: 0.02,
+                lo_hz: 0.0,
+                hi_hz: 100_000.0,
+                window_s: 0.001,
+                by_user: false,
+            },
+        }
+    }
+
+    /// Plays from `at_s` for `ms`, a step each 30 ms, at `speed` seconds of the
+    /// recording for each second. Gives the starts of the pulses shown.
+    fn play(
+        s: &mut Search,
+        pulses: &[Pulse],
+        (at_s, now): (f64, f64),
+        ms: f64,
+        speed: f64,
+    ) -> Vec<f64> {
+        let mut shown = Vec::new();
+        let mut old = None;
+        for step in 0..(ms / 30.0) as u32 {
+            let passed = f64::from(step) * 30.0;
+            let (at, now) = (at_s + passed / 1000.0 * speed, now + passed);
+            s.plan(pulses, at, now, old.as_ref());
+            if let Some(next) = s
+                .next
+                .filter(|p| p.start_s <= at && now - s.shown_ms >= SHOW_MS)
+            {
+                shown.push(next.start_s);
+                old = Some(shot(next));
+                s.shown_ms = now;
+                s.next = None;
+            }
+        }
+        shown
+    }
+
+    #[test]
+    fn each_pulse_is_shown_when_it_is_heard() {
+        let shown = play(
+            &mut Search::default(),
+            &pulses(0.5),
+            (0.4, 0.0),
+            3000.0,
+            1.0,
+        );
+        assert_eq!(shown, [0.5, 1.0, 1.5, 2.0, 2.5, 3.0]);
+        // 10 times slower.
+        let shown = play(
+            &mut Search::default(),
+            &pulses(0.05),
+            (0.04, 0.0),
+            3000.0,
+            0.1,
+        );
+        assert_eq!(shown.len(), 6, "{shown:?}");
+    }
+
+    #[test]
+    fn pulses_are_shown_after_the_play_position_jumps_back() {
+        let (mut s, pulses) = (Search::default(), pulses(0.25));
+        play(&mut s, &pulses, (10.0, 0.0), 1600.0, 1.0);
+        let shown = play(&mut s, &pulses, (10.1, 1600.0), 1000.0, 1.0);
+        assert_eq!(shown.first(), Some(&10.25), "{shown:?}");
+    }
 }
