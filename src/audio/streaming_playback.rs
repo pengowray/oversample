@@ -173,8 +173,18 @@ const LOOKAHEAD_SECS: f64 = 1.5;
 /// This prevents initial skips/gaps while the first chunks are being processed.
 const PREBUFFER_CHUNKS: usize = 5; // 3 might be enough
 
+/// How long the audio context keeps the sound device after the last sound. Playing
+/// again within this time starts at once.
+const RELEASE_AFTER_MS: f64 = 5000.0;
+/// The same for a context that was prepared for a download and has played nothing: the
+/// download can fail or be cancelled. When it takes longer, the user presses Play.
+const RELEASE_PREPARED_AFTER_MS: f64 = 120_000.0;
+
 thread_local! {
     static STREAM_CTX: RefCell<Option<AudioContext>> = const { RefCell::new(None) };
+    /// Goes up each time the context is about to play, or stops playing. For
+    /// [`release_when_unused`].
+    static CTX_USES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Master gain node for fade-out on stop (avoids clicks).
     static STREAM_GAIN: RefCell<Option<web_sys::GainNode>> = const { RefCell::new(None) };
     /// Monotonically increasing generation counter to detect stale streams.
@@ -668,6 +678,39 @@ pub(crate) fn effective_ps_offset(stored: f64, band_lo: f64, factor: PitchFactor
 /// Duration of fade-in when starting playback (milliseconds).
 const FADE_IN_MS: f64 = 30.0;
 
+fn note_context_use() {
+    CTX_USES.with(|u| u.set(u.get().wrapping_add(1)));
+}
+
+/// Suspends the audio context `after_ms` after its last sound, unless it is used again
+/// before then ([`start_stream`] and [`prepare_context`] resume it). A running context
+/// keeps the sound device open also when it plays nothing. On Linux that can keep the
+/// mic of the same USB interface open too, so that no program can record from it
+/// directly.
+fn release_when_unused(after_ms: f64) {
+    let Some(ctx) = STREAM_CTX.with(|c| c.borrow().clone()) else {
+        return;
+    };
+    let uses = CTX_USES.with(|u| u.get());
+    let left_secs = move |ctx: &AudioContext| {
+        (SCHEDULED_END.with(|s| s.get()) - ctx.current_time()).max(0.0)
+    };
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            sleep((left_secs(&ctx) * 1000.0 + after_ms) as u32).await;
+            if CTX_USES.with(|u| u.get()) != uses {
+                return;
+            }
+            // The context's clock stops while the system holds audio back (a phone
+            // call), and the rest of the sound plays after that.
+            if left_secs(&ctx) == 0.0 {
+                let _ = ctx.suspend();
+                return;
+            }
+        }
+    });
+}
+
 /// Stop any active streaming playback with a short fade-out to avoid clicks.
 ///
 /// The AudioContext is kept alive for reuse — only the gain node is disconnected.
@@ -698,6 +741,8 @@ pub(crate) fn stop_stream() {
         // The generation counter prevents the chunk loop from scheduling more.
         let _ = gain_node.disconnect();
     }
+    note_context_use();
+    release_when_unused(RELEASE_AFTER_MS);
 }
 
 /// Returns true if streaming playback is currently active.
@@ -742,6 +787,7 @@ pub(crate) fn stream_generation() -> u32 {
 /// to start. Called from a click, so the browser lets the context start even when the
 /// audio follows after a download (autoplay rules). [`start_stream`] then reuses it.
 pub(crate) fn prepare_context(buffer_rate: u32) {
+    note_context_use();
     let rate = super::context::context_rate(buffer_rate);
     STREAM_CTX.with(|c| {
         let mut c = c.borrow_mut();
@@ -758,6 +804,7 @@ pub(crate) fn prepare_context(buffer_rate: u32) {
             *c = Some(ctx);
         }
     });
+    release_when_unused(RELEASE_PREPARED_AFTER_MS);
 }
 
 /// Whether the stream's audio context is running (not held back by the browser).
@@ -884,6 +931,7 @@ pub(crate) fn start_stream(
     play_to_eof: bool,
 ) -> Option<u32> {
     stop_stream();
+    note_context_use();
     LAST_OUTPUT_LEVEL.with(|l| l.set(None));
     STREAM_AUTO_DB.with(|b| {
         b.set((params.gain_mode == GainMode::AutoPeak).then_some(params.auto_peak_gain_db))
@@ -1142,6 +1190,7 @@ async fn chunk_loop(
     let current_gen = STREAM_GEN.with(|g| *g.borrow());
     if current_gen == generation {
         SCHEDULER_DONE.with(|d| d.set(true));
+        release_when_unused(RELEASE_AFTER_MS);
     }
 }
 
