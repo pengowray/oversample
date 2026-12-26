@@ -16,7 +16,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use crate::web_util::sleep_ms;
 use leptos::prelude::*;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use wasm_bindgen::prelude::*;
 use web_sys::MouseEvent;
 
@@ -49,6 +49,8 @@ thread_local! {
     static UNDO_TIME: Cell<i32> = const { Cell::new(UNDO_MS) };
     static LAST_SERIAL: Cell<u32> = const { Cell::new(0) };
     static LAST_PRESS: Cell<Option<(f64, i32, i32)>> = const { Cell::new(None) };
+    /// The live entries that will be closed when the mic has stopped.
+    static STOPPING: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
     /// The closed file over whose row the mouse was last moved.
     static POINTED_AT: Cell<Option<u64>> = const { Cell::new(None) };
 }
@@ -116,6 +118,9 @@ fn ignore_second_clicks() {
 /// The × of the entry `file_id` was pressed.
 pub fn press(state: AppState, file_id: u64, ev: &MouseEvent) {
     note_press(ev);
+    if is_stopping(file_id) {
+        return;
+    }
     let asks = untrack(|| {
         state.library.files().with(|files| {
             let file = files.iter().find(|f| f.id == file_id);
@@ -146,10 +151,14 @@ pub fn by_key(ev: &MouseEvent) -> bool {
 /// Closes the entry `file_id`. The mic is stopped first when the entry is live: the end
 /// of a recording and of listening need their entry. `by_key`: Undo gets the focus.
 pub fn close(state: AppState, file_id: u64, by_key: bool) {
+    if is_stopping(file_id) {
+        return;
+    }
     if state.live_entry_untracked() != Some(file_id) || !state.sound_in_untracked() {
         mark(state, file_id, by_key);
         return;
     }
+    STOPPING.with_borrow_mut(|ids| ids.push(file_id));
     leptos::task::spawn_local(async move {
         if state.recording_now_untracked() {
             crate::audio::microphone::toggle_record(&state).await;
@@ -157,8 +166,15 @@ pub fn close(state: AppState, file_id: u64, by_key: bool) {
             // This takes the entry out of the list.
             crate::audio::microphone::toggle_listen(&state).await;
         }
+        STOPPING.with_borrow_mut(|ids| ids.retain(|id| *id != file_id));
         mark(state, file_id, by_key);
     });
+}
+
+/// Whether × was pressed for the live entry `file_id` and the mic has not stopped yet.
+/// Saving a long recording takes some time, and its row still has the ×.
+fn is_stopping(file_id: u64) -> bool {
+    STOPPING.with_borrow(|ids| ids.contains(&file_id))
 }
 
 /// Closes the entry `file_id` for the user, and for good after [`UNDO_MS`]. An entry that
@@ -167,6 +183,9 @@ fn mark(state: AppState, file_id: u64, by_key: bool) {
     let Some(idx) = state.file_idx_for_id(file_id) else {
         return;
     };
+    if serial_of(state, file_id).is_some() {
+        return;
+    }
     let status = state
         .library
         .files()
@@ -200,6 +219,13 @@ fn mark(state: AppState, file_id: u64, by_key: bool) {
         track: state.timeline.active_track().get_untracked(),
     };
     state.library.files().update(|files| {
+        // Undo of a file closed before this one: the user has not chosen the file that is
+        // opened now either.
+        for before in files.iter_mut().filter_map(|f| f.closing.as_mut()) {
+            if was_open && before.instead == Some(file_id) {
+                before.instead = closing.instead;
+            }
+        }
         if let Some(f) = files.get_mut(idx) {
             f.closing = Some(closing);
         }
@@ -230,7 +256,7 @@ fn mark(state: AppState, file_id: u64, by_key: bool) {
 }
 
 /// Brings back the closed file `file_id`. It is opened if it was open, unless the user has
-/// opened another one since. Does nothing when the file is not closed.
+/// opened another one since, or a timeline. Does nothing when the file is not closed.
 pub fn undo(state: AppState, file_id: u64) {
     let Some(idx) = state.file_idx_for_id(file_id) else {
         return;
@@ -259,7 +285,7 @@ pub fn undo(state: AppState, file_id: u64) {
         crate::timeline::rebuild_active(&state);
     }
     let open = open.and_then(|i| state.file_id_at(i));
-    if closing.was_open && !has_timeline && open == closing.instead {
+    if closing.was_open && !has_timeline && (open.is_none() || open == closing.instead) {
         state.library.current_index().set(Some(idx));
     }
     crate::cloud::recordings::closing_changed(file_id);
@@ -304,7 +330,10 @@ fn is_held(state: AppState, file_id: u64) -> bool {
         file.is_some_and(|f| f.loading_id.is_some())
     });
     let saving = state.library.saving_recordings();
+    // With the keyboard, the rows under this one would move away from the focus.
+    let in_list = find(".file-item :focus-visible, .file-closed :focus-visible").is_some();
     is_pointed_at
+        || in_list
         || is(":focus-within")
         || is_loading
         || state.being_saved_untracked(file_id)

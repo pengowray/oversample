@@ -422,6 +422,8 @@ pub async fn add_adjacent(state: AppState, before: bool, add_secs: f64) -> Resul
     }
 
     let mut ids = open_ids;
+    // The user can have closed this clip a moment ago: then it has its place already.
+    ids.retain(|id| *id != new_id);
     if before {
         ids.insert(0, new_id);
     } else {

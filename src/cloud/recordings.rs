@@ -755,6 +755,8 @@ pub(crate) fn now_in_file(file_id: u64, handle: &FileHandle, size: u64) {
         None => store(),
     }
     publish();
+    // It was held back if the user had closed the recording (`closing_changed`).
+    wake();
 }
 
 /// Whether [`save_file`] can upload `file`: a recording that is complete, in a

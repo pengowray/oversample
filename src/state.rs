@@ -4549,9 +4549,11 @@ impl AppState {
         let idx = self.library.current_index().get()?;
         self.library.files().with(|files| {
             let names: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
-            let links = crate::components::file_sidebar::file_groups::compute_denoise_links(&names);
-            let partner = links.get(idx)?.partner();
-            partner.filter(|&i| files.get(i).is_some_and(|f| f.closing.is_none()))
+            let is_open = |i: usize| files.get(i).is_some_and(|f| f.closing.is_none());
+            let links = crate::components::file_sidebar::file_groups::compute_denoise_links(
+                &names, is_open,
+            );
+            links.get(idx)?.partner(is_open)
         })
     }
 
@@ -5019,8 +5021,15 @@ impl AppState {
         true
     }
 
-    /// Undo the last annotation operation.
+    /// Undo the last annotation operation. When its file was closed since, this only
+    /// brings the file back: the change would not be seen.
     pub fn undo_annotations(&self) {
+        let stack = self.annotations.undo_stack();
+        let last = stack.with_untracked(|s| s.undo.back().map(|e| e.file_id));
+        if let Some(id) = last.filter(|id| crate::closing::is_closing(*self, *id)) {
+            crate::closing::undo(*self, id);
+            return;
+        }
         let entry = {
             let mut popped = None;
             self.annotations.undo_stack().update(|stack| {
@@ -5047,8 +5056,13 @@ impl AppState {
         self.annotations.dirty().set(true);
     }
 
-    /// Redo the last undone annotation operation.
+    /// Redo the last undone annotation operation, unless its file was closed since.
     pub fn redo_annotations(&self) {
+        let stack = self.annotations.undo_stack();
+        let last = stack.with_untracked(|s| s.redo.back().map(|e| e.file_id));
+        if last.is_some_and(|id| crate::closing::is_closing(*self, id)) {
+            return;
+        }
         let entry = {
             let mut popped = None;
             self.annotations.undo_stack().update(|stack| {

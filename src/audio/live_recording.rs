@@ -2869,6 +2869,10 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
             }
         });
         JsFuture::from(yield_promise).await.ok();
+        // Another file can have left the list since.
+        let Some(file_index) = state.file_idx_for_id(file_id) else {
+            return;
+        };
 
         // Match the active baseline FFT used by the regular file-load path and
         // the tile scheduler. A hard-coded 2048 here diverged from AdaptiveM's

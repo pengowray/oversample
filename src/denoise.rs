@@ -1006,7 +1006,7 @@ mod tests {
         let name = denoised_name("bat.flac", DenoiseStrength::Heavy, part, 192_000);
         assert_eq!(name, "bat 2.5-4.0s (denoised, heavy).wav");
         use crate::components::file_sidebar::file_groups::compute_denoise_links;
-        let links = compute_denoise_links(&["bat.flac".to_string(), name]);
+        let links = compute_denoise_links(&["bat.flac".to_string(), name], |_| true);
         assert_eq!(links[1].original, None);
     }
 

@@ -157,6 +157,51 @@ test("Undo of the only file, and of two closed one after the other", async ({ pa
   expect(await names(page)).toEqual(["kestrel.wav", "moth.wav"]);
 });
 
+test("Undo opens the file that was open first, when the one opened in its place was closed too", async ({ page }) => {
+  await start(page);
+  await shows(page, "owl.wav");
+  for (const [name, next] of [["owl.wav", "moth.wav"], ["moth.wav", "kestrel.wav"]]) {
+    await page.waitForTimeout(600);
+    await cross(page, name).click();
+    await isOpen(page, next);
+  }
+  await pressesUndo(page, "owl.wav");
+  await isOpen(page, "owl.wav");
+  await page.waitForTimeout(600);
+  await cross(page, "owl.wav").click();
+  await page.waitForTimeout(600);
+  await cross(page, "kestrel.wav").click();
+  await expect(rows(page)).toHaveCount(0);
+  await pressesUndo(page, "owl.wav");
+  await isOpen(page, "owl.wav");
+});
+
+test("Ctrl+Z after an annotation and × brings the file back with its annotation", async ({ page }) => {
+  await start(page);
+  await shows(page, "moth.wav");
+  await annotate(page, 0.2, 0.5);
+  await cross(page, "moth.wav").click();
+  await isOpen(page, "kestrel.wav");
+  await page.keyboard.press("Control+z");
+  await isOpen(page, "moth.wav");
+  await expect.poll(async () => (await snap(page)).regions.length).toBe(1);
+  // Its label, then the annotation.
+  await page.keyboard.press("Control+z");
+  await page.keyboard.press("Control+z");
+  await expect.poll(async () => (await snap(page)).regions.length).toBe(0);
+});
+
+test("the Denoised switch goes to the copy that is still open", async ({ page }) => {
+  const copies = ["bat.wav", "bat (denoised).wav", "bat (denoised, heavy).wav"];
+  await start(page, copies.map((name) => ({ ...FILES[1], name })));
+  await shows(page, "bat.wav");
+  await cross(page, "bat (denoised).wav").click();
+  await page.keyboard.press("d");
+  await isOpen(page, "bat (denoised, heavy).wav");
+  await page.keyboard.press("d");
+  await isOpen(page, "bat.wav");
+});
+
 test("closing the file that plays stops it, and Undo does not start it", async ({ page }) => {
   await start(page, [FILES[0], { ...FILES[1], buffer: wav(96_000, 30, 2_000) }]);
   await shows(page, "moth.wav");
@@ -207,6 +252,21 @@ test("× and Undo with the keyboard", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(rows(page)).toHaveCount(3);
   await expect(cross(page, "moth.wav")).toBeFocused();
+});
+
+test("the rows stay in place while the keyboard is used in the list", async ({ page }) => {
+  await start(page);
+  await undoTime(page, 1_000);
+  await cross(page, "kestrel.wav").focus();
+  await page.keyboard.press("Enter");
+  await expect(undo(page, "kestrel.wav")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(cross(page, "moth.wav")).toBeFocused();
+  await page.waitForTimeout(3_000);
+  await expect(closed(page)).toHaveCount(1);
+  await expect(cross(page, "moth.wav")).toBeFocused();
+  await page.locator(".file-sort-select").focus();
+  await expect(closed(page)).toHaveCount(0, { timeout: 5_000 });
 });
 
 test("after its time the file is gone, and the open one keeps its picture and plays on", async ({ page }) => {

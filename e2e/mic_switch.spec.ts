@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
-import { closeAndDelete } from "./close_file";
+import { closeAndDelete, closed, pressesUndo, undoTime } from "./close_file";
 import { RATE, stubApp, systemDefault } from "./native_app";
 import { starts, storeModels, V3_BYTES, V3_CLASSES, V3_FILE } from "./fake_classifier";
 
@@ -358,12 +358,16 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.waitForTimeout(300);
   }
 
+  /** The next save runs until `saveEnds`. */
+  const savesSlowly = (page: Page) =>
+    page.evaluate(() => {
+      const w = window as any;
+      w.__saveEnds = new Promise<void>((r, fail) => { w.__endSave = r; w.__failSave = fail; });
+    });
+
   /** Stops the recording. Its save runs until `saveEnds`. */
   async function stops(page: Page) {
-    await page.evaluate(() => {
-      const w = window as any;
-      w.__saveEnds = new Promise((r, fail) => { w.__endSave = r; w.__failSave = fail; });
-    });
+    await savesSlowly(page);
     await page.keyboard.press("r");
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
   }
@@ -466,6 +470,28 @@ test.describe("a save that takes minutes, in the apps", () => {
       await page.waitForTimeout(1500);
       await expect(files(page)).toHaveCount(1);
       expect(await lengthOf(page, "other.wav")).toBeCloseTo(3, 2);
+    });
+
+    test(`× pressed again while the recording is stopping does nothing (${to})`, async ({ page }) => {
+      await opensApp(page);
+      await undoTime(page, 60_000);
+      await records(page, to);
+      await savesSlowly(page);
+      await closesRecording(page, to);
+      await expect.poll(async () => (await snap(page)).recording).toBe(false);
+      await page.waitForTimeout(700);
+      await files(page).locator(".file-item-close").click();
+      await page.waitForTimeout(300);
+      await expect(page.locator(".modal-dialog")).toHaveCount(0);
+      await expect(closed(page)).toHaveCount(0);
+      await saveEnds(page);
+      await expect(closed(page)).toHaveCount(1);
+      await pressesUndo(page);
+      await page.waitForTimeout(1500);
+      await expect(closed(page)).toHaveCount(0);
+      await expect(files(page)).toHaveCount(1);
+      await expect(files(page)).toHaveClass(/active/);
+      expect((await snap(page)).duration).toBeCloseTo(1, 2);
     });
 
     test(`closing a recording that is running leaves the next file as it was (${to})`, async ({ page }) => {

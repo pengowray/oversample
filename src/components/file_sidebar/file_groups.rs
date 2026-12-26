@@ -34,8 +34,10 @@ pub struct DenoiseLinks {
 impl DenoiseLinks {
     /// The file the Denoised switch opens from this one: a copy's original,
     /// or an original's first copy. `None` when no partner is loaded.
-    pub fn partner(&self) -> Option<usize> {
-        self.original.or_else(|| self.copies.first().copied())
+    /// `is_open`: whether the file at a place in the list is not closed.
+    pub fn partner(&self, is_open: impl Fn(usize) -> bool) -> Option<usize> {
+        let partners = self.original.iter().chain(&self.copies);
+        partners.copied().find(|&i| is_open(i))
     }
 }
 
@@ -79,10 +81,18 @@ pub fn denoised_original_stem(filename: &str) -> Option<&str> {
 /// the names, so a copy that was saved and opened again pairs up without a
 /// project. Two copies of one recording both link to it. A copy of a copy
 /// ("bat (denoised) (denoised).wav") links to the copy it was made from.
-pub fn compute_denoise_links(names: &[String]) -> Vec<DenoiseLinks> {
+///
+/// A file for which `is_open` is false was closed, and Undo can still bring it back. It
+/// gets a copy only when no open file has its stem: the user can have opened the same
+/// recording again.
+pub fn compute_denoise_links(
+    names: &[String],
+    is_open: impl Fn(usize) -> bool,
+) -> Vec<DenoiseLinks> {
     let mut first_with_stem: HashMap<&str, usize> = HashMap::new();
-    for (i, name) in names.iter().enumerate() {
-        first_with_stem.entry(file_stem(name)).or_insert(i);
+    let (open, closed): (Vec<usize>, Vec<usize>) = (0..names.len()).partition(|&i| is_open(i));
+    for i in open.into_iter().chain(closed) {
+        first_with_stem.entry(file_stem(&names[i])).or_insert(i);
     }
     let mut links = vec![DenoiseLinks::default(); names.len()];
     for (i, name) in names.iter().enumerate() {
@@ -368,7 +378,9 @@ pub fn compute_all_groups(names: &[String], files: &[LoadedFile]) -> Vec<FileGro
     tracks
         .into_iter()
         .zip(sequence_infos)
-        .zip(compute_denoise_links(names))
+        .zip(compute_denoise_links(names, |i| {
+            files.get(i).is_none_or(|f| f.closing.is_none())
+        }))
         .map(|((track, sequence), denoise)| FileGroupInfo {
             track,
             sequence,
@@ -501,7 +513,7 @@ mod scope_tests {
 
     /// The file the Denoised switch opens from `idx`.
     fn denoise_partner(groups: &[FileGroupInfo], idx: usize) -> Option<usize> {
-        groups.get(idx)?.denoise.partner()
+        groups.get(idx)?.denoise.partner(|_| true)
     }
 
     #[test]
