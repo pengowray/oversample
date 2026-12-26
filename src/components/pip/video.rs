@@ -9,6 +9,7 @@ use super::drawing::ForVideo;
 use super::formants::{self, Vowel};
 use crate::sound_models::Spoken;
 use super::pulse::{self, Found, Look, Search, Shot};
+use super::sound_icons::{self, SoundIcon};
 use super::spectrum;
 use super::{name, COMPACT_UNDER};
 use crate::classifier::moments::InUse;
@@ -601,11 +602,19 @@ impl VideoBox {
                 }
                 items
             }
-            Body::Drawing(d) => words(d.facts()),
+            Body::Drawing(d) => d
+                .facts()
+                .map(|f| f.words())
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(icon, word)| Item {
+                    icon,
+                    ..Item::new(word)
+                })
+                .collect(),
             Body::Formants(f) if f.settings.formants_up_to_hz.is_none() => vec![Item {
-                dot: None,
-                text: formants::NO_FORMANTS.to_string(),
                 colour: MUTED,
+                ..Item::new(formants::NO_FORMANTS)
             }],
             Body::Formants(f) => {
                 let Some((v, _)) = &f.vowel else {
@@ -614,17 +623,15 @@ impl VideoBox {
                 let facts = v.facts();
                 if facts.is_empty() {
                     return vec![Item {
-                        dot: None,
-                        text: v.why_none().to_string(),
                         colour: MUTED,
+                        ..Item::new(v.why_none())
                     }];
                 }
                 facts
                     .into_iter()
                     .map(|(dot, text)| Item {
                         dot,
-                        text,
-                        colour: INK,
+                        ..Item::new(text)
                     })
                     .collect()
             }
@@ -681,8 +688,11 @@ impl VideoBox {
                     let _ = ctx.arc(x + 3.5, y, 3.5, 0.0, std::f64::consts::TAU);
                     ctx.fill();
                 }
+                if let Some(icon) = item.icon {
+                    let _ = icon.draw(ctx, x, y, item.colour);
+                }
                 ctx.set_fill_style_str(item.colour);
-                let _ = ctx.fill_text(&item.text, x + item.dot_w(), y);
+                let _ = ctx.fill_text(&item.text, x + item.mark_w(), y);
                 x += item.width(ctx);
             }
             y += l.line;
@@ -698,21 +708,33 @@ impl VideoBox {
 struct Item {
     /// The colour of a dot before it.
     dot: Option<&'static str>,
+    /// The icon before it.
+    icon: Option<SoundIcon>,
     text: String,
     colour: &'static str,
 }
 
 impl Item {
-    fn dot_w(&self) -> f64 {
-        if self.dot.is_some() {
-            11.0
-        } else {
-            0.0
+    fn new(text: impl Into<String>) -> Self {
+        Self {
+            dot: None,
+            icon: None,
+            text: text.into(),
+            colour: INK,
+        }
+    }
+
+    /// Width of the dot or icon, with the space after it.
+    fn mark_w(&self) -> f64 {
+        match (self.dot, self.icon) {
+            (Some(_), _) => 11.0,
+            (_, Some(_)) => sound_icons::WIDTH_PX,
+            _ => 0.0,
         }
     }
 
     fn width(&self, ctx: &CanvasRenderingContext2d) -> f64 {
-        self.dot_w() + width(ctx, &self.text)
+        self.mark_w() + width(ctx, &self.text)
     }
 }
 
@@ -721,11 +743,7 @@ fn words(text: Option<&str>) -> Vec<Item> {
     text.unwrap_or_default()
         .split(' ')
         .filter(|w| !w.is_empty())
-        .map(|w| Item {
-            dot: None,
-            text: w.to_string(),
-            colour: INK,
-        })
+        .map(Item::new)
         .collect()
 }
 
@@ -753,6 +771,8 @@ struct Layout {
     typical: Option<String>,
     /// The text is values side by side, not words.
     values: bool,
+    /// There is room for the icons of the kinds of sound.
+    icons: bool,
 }
 
 impl Layout {
@@ -811,6 +831,7 @@ impl Layout {
             grows: !fixed,
             typical,
             values: kind == PipBox::Formants,
+            icons: w - 2.0 > 180.0,
         }
     }
 
@@ -828,7 +849,10 @@ impl Layout {
         let gap = self.item_gap(ctx);
         let mut lines: Vec<Vec<Item>> = Vec::new();
         let mut used = 0.0;
-        for item in items {
+        for mut item in items {
+            if !self.icons {
+                item.icon = None;
+            }
             let w = item.width(ctx);
             match lines.last_mut() {
                 Some(line) if used + gap + w <= self.text_w => {

@@ -9,6 +9,7 @@ pub(crate) mod drawing_parts;
 mod formants;
 mod map;
 mod pulse;
+mod sound_icons;
 mod spectrum;
 pub mod video;
 

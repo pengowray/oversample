@@ -10,6 +10,7 @@
 
 use super::drawing_music::{self, Music, Sent as MusicSent, Wants};
 use super::drawing_parts::PartsMenu;
+use super::sound_icons::{SoundIcon, MARK_ICONS, REGION_ICONS};
 use super::{now_ms, Frame, PipFrame};
 use crate::classifier::moments::{self, Status};
 use crate::components::line_model::VideoModel;
@@ -278,12 +279,12 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         )
     };
     let facts = move || match (status.get(), said.get()) {
-        (Status::NeedsDownload | Status::Failed(_), _) => String::new(),
-        (_, Said::Heard(w, rate)) => sounds_like(&w, rate),
-        (_, Said::NoSound) => "No sound".to_string(),
-        (_, Said::Saving) => crate::off::BEING_SAVED.to_string(),
-        (Status::Loading, Said::Waiting) => "Loading BirdNET+ V3.0\u{2026}".to_string(),
-        (Status::Ready, Said::Waiting) => "Analysing the sound\u{2026}".to_string(),
+        (Status::NeedsDownload | Status::Failed(_), _) => ().into_any(),
+        (_, Said::Heard(w, rate)) => sounds_like(&w, rate).view().into_any(),
+        (_, Said::NoSound) => "No sound".into_any(),
+        (_, Said::Saving) => crate::off::BEING_SAVED.into_any(),
+        (Status::Loading, Said::Waiting) => "Loading BirdNET+ V3.0\u{2026}".into_any(),
+        (Status::Ready, Said::Waiting) => "Analysing the sound\u{2026}".into_any(),
     };
     let style = state.viewmode.pip_drawing_style();
     let choose = move |s: LineStyle| choose_style(state, s);
@@ -400,42 +401,99 @@ fn reading_of_second(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAI
     mean.or_else(|| reading_at(key, at_s, live))
 }
 
+/// The text for a reading, with an icon before each kind of sound.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct SoundsLike {
+    /// "Sounds like", or all of the text when there are no `names`.
+    start: &'static str,
+    names: Vec<(SoundIcon, &'static str)>,
+    /// The word between two names.
+    between: &'static str,
+}
+
+impl SoundsLike {
+    /// Word by word, with the icon that goes before a word. A no-break space
+    /// does not end a word.
+    pub(super) fn words(&self) -> Vec<(Option<SoundIcon>, &'static str)> {
+        let mut words: Vec<_> = self.start.split(' ').map(|w| (None, w)).collect();
+        for (i, &(icon, name)) in self.names.iter().enumerate() {
+            if i > 0 {
+                words.push((None, self.between));
+            }
+            let first = words.len();
+            words.extend(name.split(' ').map(|w| (None, w)));
+            words[first].0 = Some(icon);
+        }
+        words
+    }
+
+    fn view(&self) -> impl IntoView {
+        self.words()
+            .into_iter()
+            .map(|(icon, word)| match icon {
+                // The icon stays on its word's line.
+                Some(icon) => {
+                    view! { <span class="pip-sound">{icon.view()}{word}</span>" " }.into_any()
+                }
+                None => format!("{word} ").into_any(),
+            })
+            .collect_view()
+    }
+}
+
 /// "Sounds like insects or a motor": the one or two regions nearest the
 /// reading. Or the mark that stands out most, and the region that chose the
 /// kind of line when the mark's name doesn't say it: "Sounds like rain and
 /// steady insect noise". With an ultrasonic recording also how much of it the
 /// model uses.
-fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
+fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> SoundsLike {
     let shares = &reading[..REGIONS];
     let mut by_share: Vec<usize> = (0..REGIONS).collect();
     by_share.sort_by(|&a, &b| shares[b].total_cmp(&shares[a]));
     if shares[by_share[0]] <= 0.0 {
-        return if rate >= ULTRASONIC_RATE {
-            "No sound below 15\u{a0}kHz".to_string()
-        } else {
-            "No sound".to_string()
+        return SoundsLike {
+            start: if rate >= ULTRASONIC_RATE {
+                "No sound below 15\u{a0}kHz"
+            } else {
+                "No sound"
+            },
+            names: Vec::new(),
+            between: "",
         };
     }
-    let marks = MARK_NAMES.iter().zip(&reading[FIRST_MARK..]);
+    let marks = MARK_NAMES
+        .iter()
+        .zip(MARK_ICONS)
+        .zip(&reading[FIRST_MARK..]);
     let mark = marks
         .filter(|(_, &far)| far >= MARK_NAMED_FROM)
         .max_by(|a, b| a.1.total_cmp(b.1));
     let line = by_share[0];
-    let names = match mark {
-        Some(((name, known), _)) if line == QUIET || known.contains(&line) => name.to_string(),
-        Some(((name, _), _)) => format!("{} and {name}", NAMES[line]),
-        None => by_share
-            .into_iter()
-            .enumerate()
-            .filter(|&(i, r)| i == 0 || (i == 1 && shares[r] >= NAMED_FROM))
-            .map(|(_, r)| NAMES[r])
-            .collect::<Vec<_>>()
-            .join(" or "),
+    let region = |r: usize| (REGION_ICONS[r], NAMES[r]);
+    let (names, between) = match mark {
+        Some((((name, known), icon), _)) if line == QUIET || known.contains(&line) => {
+            (vec![(icon, *name)], "")
+        }
+        Some((((name, _), icon), _)) => (vec![region(line), (icon, *name)], "and"),
+        None => {
+            let named = by_share
+                .into_iter()
+                .enumerate()
+                .filter(|&(i, r)| i == 0 || (i == 1 && shares[r] >= NAMED_FROM))
+                .map(|(_, r)| region(r))
+                .collect();
+            (named, "or")
+        }
     };
-    if rate >= ULTRASONIC_RATE {
-        format!("Below 15\u{a0}kHz: {names}")
+    let start = if rate >= ULTRASONIC_RATE {
+        "Below 15\u{a0}kHz:"
     } else {
-        format!("Sounds like {names}")
+        "Sounds like"
+    };
+    SoundsLike {
+        start,
+        names,
+        between,
     }
 }
 
@@ -500,7 +558,7 @@ pub(super) struct ForVideo {
     music: MusicSent,
     at_s: f64,
     /// The text under the picture.
-    facts: Option<String>,
+    facts: Option<SoundsLike>,
     model: VideoModel,
 }
 
@@ -580,8 +638,8 @@ impl ForVideo {
         &self.el
     }
 
-    pub(super) fn facts(&self) -> Option<&str> {
-        self.facts.as_deref()
+    pub(super) fn facts(&self) -> Option<&SoundsLike> {
+        self.facts.as_ref()
     }
 }
 
@@ -595,6 +653,27 @@ impl Drop for ForVideo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
+        let words = super::sounds_like(reading, rate).words();
+        words.iter().map(|w| w.1).collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn each_name_has_its_icon_before_its_first_word() {
+        let mut w = [0.0; DETAILS];
+        w[2] = 0.5;
+        w[FIRST_MARK + 10] = 0.4;
+        let said = super::sounds_like(&w, 48_000);
+        let with: Vec<_> = said.words().into_iter().filter(|w| w.0.is_some()).collect();
+        assert_eq!(
+            with,
+            [
+                (Some(REGION_ICONS[2]), "rain"),
+                (Some(MARK_ICONS[10]), "steady")
+            ]
+        );
+    }
 
     #[test]
     fn the_text_names_the_nearest_regions() {
