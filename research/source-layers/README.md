@@ -11,7 +11,16 @@ shape, the window or the columns needs the same change in the constants of
 
 ## How it was chosen
 
-%%CHOICE%%
+Sixteen small networks were trained on the same scenes and compared by their scores, by their
+pictures of real recordings, and by their speed on a phone. The one here:
+
+- reads one 512-sample FFT for every second column of the picture: 1,500 a second for a recording
+  at 384 kHz. Networks with 3 or 7 kinds of FFT for each column scored about a point better.
+- has separable convolutions, and a first layer that joins 2 rows and 4 columns.
+- needs 1.5 million multiplications for each column. The large network needs 155 million.
+
+What it does worse than the large network: it draws some faint lines in background noise, and shows
+less of the echo in noise.
 
 ## Training data
 
