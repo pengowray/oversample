@@ -580,6 +580,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             end_time,
             &audio_params,
         )
+        .for_listening()
     };
     let region_error = |e: RegionError| match e {
         RegionError::Cancelled => JsValue::NULL,

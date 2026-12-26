@@ -1026,7 +1026,7 @@ async fn chunk_loop(
 
     // AGC processor for Adaptive mode — persists across chunks for smooth gain transitions
     let agc = if is_adaptive {
-        Some(RefCell::new(AgcProcessor::new(
+        Some(RefCell::new(AgcProcessor::for_listening(
             AgcConfig::default(),
             final_rate,
         )))

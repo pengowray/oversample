@@ -115,8 +115,27 @@ impl<'a> RegionProcessor<'a> {
             next: 0,
             chunk_overlap: crate::audio::streaming_playback::chunk_overlap(params),
             pending: views.iter().map(|_| Vec::new()).collect(),
-            gain: OutputGain::new(export_output_rate(sample_rate, params), params),
+            gain: OutputGain::new(
+                params,
+                AgcProcessor::new(
+                    AgcConfig::default(),
+                    export_output_rate(sample_rate, params),
+                ),
+            ),
         }
+    }
+
+    /// For sound that is only listened to, such as a video's: AGC measures and
+    /// keeps what can be heard, as in playback.
+    pub(crate) fn for_listening(mut self) -> Self {
+        self.gain = OutputGain::new(
+            self.params,
+            AgcProcessor::for_listening(
+                AgcConfig::default(),
+                export_output_rate(self.sample_rate, self.params),
+            ),
+        );
+        self
     }
 
     /// Source frames in the range.
@@ -231,11 +250,11 @@ struct OutputGain {
 }
 
 impl OutputGain {
-    fn new(output_rate: u32, params: &PlaybackParams) -> Self {
+    /// `agc` is used only when the gain mode is Adaptive.
+    fn new(params: &PlaybackParams, agc: AgcProcessor) -> Self {
         OutputGain {
             gain_db: fixed_gain_db(params.gain_mode, params.gain_db, params.auto_peak_gain_db),
-            agc: (params.gain_mode == GainMode::Adaptive)
-                .then(|| AgcProcessor::new(AgcConfig::default(), output_rate)),
+            agc: (params.gain_mode == GainMode::Adaptive).then_some(agc),
         }
     }
 
@@ -1463,16 +1482,7 @@ async fn export_job_to_file(
     use crate::audio::wav::{header_bytes, WavWriteFormat};
     let source = file.audio.source.as_ref();
     let rate = file.audio.sample_rate;
-    let region = || {
-        RegionProcessor::new(
-            source,
-            &job.views,
-            rate,
-            job.start,
-            job.end,
-            &job.params,
-        )
-    };
+    let region = || RegionProcessor::new(source, &job.views, rate, job.start, job.end, &job.params);
     let fmt = WavWriteFormat::for_f32_samples(
         export_output_rate(rate, &job.params),
         job.views.len().max(1) as u16,
@@ -1620,8 +1630,8 @@ pub(crate) fn trigger_blob_download(blob: &web_sys::Blob, filename: &str) {
 
 #[cfg(test)]
 mod tests {
-    use crate::file_status::FileStatus;
     use super::*;
+    use crate::file_status::FileStatus;
 
     fn meta(bits_per_sample: u16, is_float: bool) -> FileMetadata {
         FileMetadata {
@@ -1737,7 +1747,10 @@ mod tests {
         assert_eq!(named(PlaybackMode::Heterodyne, AfterMode::NONE), "_HET40k");
         assert_eq!(named(PlaybackMode::Heterodyne, pitch(2.0)), "_HET40k-PS2");
         assert_eq!(named(PlaybackMode::Heterodyne, pitch(2.5)), "_HET40k-PS2.5");
-        let both = AfterMode { te: 4.0, ..pitch(2.0) };
+        let both = AfterMode {
+            te: 4.0,
+            ..pitch(2.0)
+        };
         let comb = PlaybackParams {
             mode: PlaybackMode::Heterodyne,
             ssb_comb_band: Some((16_000.0, 96_000.0)),
