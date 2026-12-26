@@ -4,8 +4,8 @@
 // "clears the fog" and reveals a shield (for frequency bands) or a solid
 // highlight (for time ranges).
 
-use crate::canvas::colors::{freq_resistor_bands, freq_shield_color};
-use crate::canvas::overlays::{draw_bend_shield, draw_solid_shield};
+use crate::canvas::colors::freq_shield_color;
+use crate::canvas::overlays::flag_blocks;
 use crate::state::ShieldStyle;
 use crate::view_3d::Floor;
 use web_sys::CanvasRenderingContext2d;
@@ -239,100 +239,19 @@ pub fn draw_band_gutter(
         freq_y(lo_clamped) - freq_y(hi_clamped),
     );
 
-    // Major divisions from min_freq up to max_freq (aligned to div_interval).
-    let first_div = ((min_freq / div_interval).ceil() * div_interval).max(div_interval);
-    let mut freq = first_div;
-    while freq < max_freq {
-        let bar_top = (freq + div_interval).min(max_freq);
-        if bar_top > lo_clamped && freq < hi_clamped {
-            // Skip major bars below 20 kHz when minor 1 kHz bars will cover them
-            let has_minor_coverage = div_interval >= 5_000.0 && freq < 20_000.0;
-            if !has_minor_coverage {
-                let clamped_lo = freq.max(lo_clamped);
-                let clamped_hi = bar_top.min(hi_clamped);
-                let y_top = freq_y(clamped_hi);
-                let y_bot = freq_y(clamped_lo);
-                let bar_h = y_bot - y_top;
-                if bar_h >= 1.0 {
-                    match shield_style {
-                        ShieldStyle::Resistor => {
-                            let bands = freq_resistor_bands(freq);
-                            draw_bend_shield(
-                                ctx,
-                                flag_x,
-                                y_top,
-                                FLAG_WIDTH,
-                                bar_h,
-                                bands,
-                                alpha_active,
-                            );
-                        }
-                        ShieldStyle::Solid => {
-                            let c = freq_shield_color(freq, div_interval);
-                            draw_solid_shield(
-                                ctx,
-                                flag_x,
-                                y_top,
-                                FLAG_WIDTH,
-                                bar_h,
-                                c,
-                                alpha_active,
-                            );
-                        }
-                        ShieldStyle::Off => {}
-                    }
-                }
-            }
+    for block in flag_blocks(min_freq, max_freq, div_interval) {
+        let (lo, hi) = (block.lo.max(lo_clamped), block.hi.min(hi_clamped));
+        if hi <= lo {
+            continue;
         }
-        freq += div_interval;
-    }
-
-    // Sub-20 kHz 1 kHz minor bars (matches spectrogram behaviour for the low range).
-    if div_interval >= 5_000.0 {
-        let minor_interval = 1_000.0;
-        let minor_start = (min_freq / minor_interval).ceil().max(1.0) * minor_interval;
-        let minor_end = max_freq.min(20_000.0);
-        let mut mf = minor_start;
-        while mf < minor_end {
-            let bar_top = (mf + minor_interval).min(max_freq).min(20_000.0);
-            if bar_top > lo_clamped && mf < hi_clamped {
-                let clamped_lo = mf.max(lo_clamped);
-                let clamped_hi = bar_top.min(hi_clamped);
-                let y_top = freq_y(clamped_hi);
-                let y_bot = freq_y(clamped_lo);
-                let bar_h = y_bot - y_top;
-                if bar_h >= 1.0 {
-                    match shield_style {
-                        ShieldStyle::Resistor => {
-                            let bands = freq_resistor_bands(mf);
-                            draw_bend_shield(
-                                ctx,
-                                flag_x,
-                                y_top,
-                                FLAG_WIDTH,
-                                bar_h,
-                                bands,
-                                alpha_minor,
-                            );
-                        }
-                        ShieldStyle::Solid => {
-                            let c = freq_shield_color(mf, minor_interval);
-                            draw_solid_shield(
-                                ctx,
-                                flag_x,
-                                y_top,
-                                FLAG_WIDTH,
-                                bar_h,
-                                c,
-                                alpha_minor,
-                            );
-                        }
-                        ShieldStyle::Off => {}
-                    }
-                }
-            }
-            mf += minor_interval;
-        }
+        let y_top = freq_y(hi);
+        let alpha = if block.minor {
+            alpha_minor
+        } else {
+            alpha_active
+        };
+        let bar_h = freq_y(lo) - y_top;
+        block.draw(ctx, shield_style, flag_x, y_top, FLAG_WIDTH, bar_h, alpha);
     }
 
     // Passive orientation ticks: short coloured stubs on the right edge at

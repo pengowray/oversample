@@ -158,6 +158,7 @@ extern "C" {
         level: &HtmlCanvasElement,
         marks: &HtmlCanvasElement,
         colours: &js_sys::Uint8Array,
+        balls: &js_sys::Float32Array,
         view: &[f64],
     );
     #[wasm_bindgen(method)]
@@ -346,6 +347,32 @@ pub struct Frame {
     pub crop_lo: f64,
     pub crop_hi: f64,
     pub mobile: bool,
+    pub balls: Vec<Ball>,
+}
+
+/// A ball that lies on the surface.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Ball {
+    /// Its place on the flat picture, px from the top left corner.
+    pub x: f64,
+    pub y: f64,
+    /// Red, green and blue, 0 to 1.
+    pub rgb: [f32; 3],
+}
+
+/// The balls as the script takes them: x, y up from the bottom edge, and the
+/// colour of each. The farthest come first, because a ball's smooth edge is
+/// mixed with what is already drawn behind it.
+fn ball_numbers(balls: &[Ball], height: f64) -> Vec<f32> {
+    let mut sorted: Vec<&Ball> = balls.iter().collect();
+    sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
+    sorted
+        .iter()
+        .flat_map(|b| {
+            let [r, g, blue] = b.rgb;
+            [b.x as f32, (height - b.y) as f32, r, g, blue]
+        })
+        .collect()
 }
 
 /// Draws the surface from [`level_context`]'s canvas, with `marks` (the
@@ -403,6 +430,7 @@ fn draw_on(view: &View, level: &HtmlCanvasElement, marks: &HtmlCanvasElement, fr
         level,
         marks,
         &colours(colormap),
+        &js_sys::Float32Array::from(&ball_numbers(&frame.balls, floor.height)[..]),
         &[
             floor.width,
             floor.height,
@@ -644,6 +672,19 @@ mod tests {
 
     fn close(a: (f64, f64), b: (f64, f64)) -> bool {
         (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
+    }
+
+    #[test]
+    fn the_farthest_balls_come_first() {
+        let ball = |x, y| Ball {
+            x,
+            y,
+            rgb: [1.0, 0.5, 0.0],
+        };
+        assert_eq!(
+            ball_numbers(&[ball(1.0, 90.0), ball(2.0, 10.0)], 100.0),
+            [2.0, 90.0, 1.0, 0.5, 0.0, 1.0, 10.0, 1.0, 0.5, 0.0]
+        );
     }
 
     #[test]

@@ -445,7 +445,7 @@ test("the formant dots are drawn over Source layers in their own colours", async
   await page.locator(".source-layers-switch [role=switch]").uncheck();
   await closeMenu(page);
   await page.mouse.move(5, 5);
-  await expect(page.locator("canvas.formant-dots-canvas")).toHaveCount(0);
+  await expect(page.locator("canvas.marks-canvas")).toHaveCount(0);
   await expect.poll(async () => Math.abs((await pixels(F2)) - over) / over).toBeLessThan(0.1);
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/off.png` });
   // And back on, with a canvas that is new.
@@ -454,5 +454,45 @@ test("the formant dots are drawn over Source layers in their own colours", async
   await closeMenu(page);
   await page.mouse.move(5, 5);
   await expect.poll(async () => Math.abs((await pixels(F2)) - over) / over).toBeLessThan(0.1);
+  expect(errors).toEqual([]);
+});
+
+test("a selection is drawn over Source layers", async ({ page }) => {
+  // The layers cover the whole picture and nothing shows through them.
+  const { errors, colours } = await open(page, silentWav(2), FULL_WORKER);
+  const stage = page.locator(".main-view .chart-stage");
+  const box = (await stage.boundingBox())!;
+  // How much of the stage has the layers' colour, 0 to 1.
+  const share = async () => {
+    const png = await stage.screenshot();
+    return page.evaluate(
+      async ({ b64, rgb }) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${b64}`;
+        await img.decode();
+        const c = document.createElement("canvas");
+        [c.width, c.height] = [img.width, img.height];
+        const ctx = c.getContext("2d")!;
+        ctx.drawImage(img, 0, 0);
+        const { data } = ctx.getImageData(0, 0, c.width, c.height);
+        let n = 0;
+        for (let i = 0; i < data.length; i += 4) if (rgb.every((v, k) => Math.abs(data[i + k] - v) < 6)) n++;
+        return n / (c.width * c.height);
+      },
+      { b64: png.toString("base64"), rgb: colours.lines },
+    );
+  };
+  await page.mouse.move(5, 5);
+  let before = 0;
+  await expect.poll(async () => (before = await share()), { timeout: 30_000 }).toBeGreaterThan(0.2);
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  await page.mouse.move(box.x + box.width * 0.15, box.y + box.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.7, { steps: 5 });
+  await page.mouse.up();
+  await page.mouse.move(5, 5);
+  await expect.poll(share).toBeLessThan(before * 0.95);
+  if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/selection.png` });
   expect(errors).toEqual([]);
 });

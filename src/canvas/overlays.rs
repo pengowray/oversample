@@ -259,6 +259,76 @@ pub fn freq_div_interval(range_hz: f64, height_px: f64) -> f64 {
     step
 }
 
+/// One coloured block of the frequency flags: `lo` to `hi` in Hz, in the
+/// colours of `lo`, which is a multiple of `step`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlagBlock {
+    pub lo: f64,
+    pub hi: f64,
+    pub step: f64,
+    /// A 1 kHz block below 20 kHz, where the divisions are 5 kHz or more.
+    pub minor: bool,
+}
+
+impl FlagBlock {
+    /// Draws the part of the block that is `h` px tall from `y_top`, in the
+    /// colours of the whole block.
+    pub fn draw(
+        &self,
+        ctx: &CanvasRenderingContext2d,
+        style: ShieldStyle,
+        x: f64,
+        y_top: f64,
+        w: f64,
+        h: f64,
+        alpha: f64,
+    ) {
+        match style {
+            ShieldStyle::Resistor => {
+                draw_bend_shield(ctx, x, y_top, w, h, freq_resistor_bands(self.lo), alpha)
+            }
+            ShieldStyle::Solid => {
+                let colour = freq_shield_color(self.lo, self.step);
+                draw_solid_shield(ctx, x, y_top, w, h, colour, alpha)
+            }
+            ShieldStyle::Off => {}
+        }
+    }
+}
+
+/// The coloured blocks in view, for divisions `div_interval` apart: one for
+/// each division, and below 20 kHz one for each kHz when the divisions are 5
+/// kHz or more. The lowest block can start below `min_freq`: its division is
+/// out of view, but its upper part is not. The block that starts at 0 Hz is
+/// left out.
+pub fn flag_blocks(min_freq: f64, max_freq: f64, div_interval: f64) -> Vec<FlagBlock> {
+    const MINOR_STEP: f64 = 1_000.0;
+    const MINOR_TOP: f64 = 20_000.0;
+    let has_minor = div_interval >= 5_000.0;
+    let mut out = Vec::new();
+    let mut add = |step: f64, top: f64, minor: bool| {
+        let mut k = (min_freq / step).floor().max(1.0);
+        while k * step < top {
+            let lo = k * step;
+            if minor || !has_minor || lo >= MINOR_TOP {
+                let hi = (lo + step).min(top);
+                out.push(FlagBlock {
+                    lo,
+                    hi,
+                    step,
+                    minor,
+                });
+            }
+            k += 1.0;
+        }
+    };
+    add(div_interval, max_freq, false);
+    if has_minor {
+        add(MINOR_STEP, max_freq.min(MINOR_TOP), true);
+    }
+    out
+}
+
 /// Draw horizontal frequency marker lines with subtle, interactive UI.
 /// Labels are white; colored range bars indicate the resistor-band color.
 pub fn draw_freq_markers(
@@ -332,6 +402,44 @@ pub fn draw_freq_markers(
         .tuned_hz
         .map(|tuned| crate::heterodyne::axis_call_suffixes(&divisions, tuned));
 
+    // --- Colour bar, for the part of each block in the band being dragged on
+    // the axis, or else in the HFR band ---
+    if !on_surface {
+        let axis_drag = ms.axis_drag_lo.zip(ms.axis_drag_hi);
+        let band = (ms.band_ff_hi > ms.band_ff_lo).then_some((ms.band_ff_lo, ms.band_ff_hi));
+        for block in flag_blocks(min_freq, max_freq, div_interval) {
+            let overlaps = |(lo, hi): &(f64, f64)| block.hi > *lo && block.lo < *hi;
+            let dragged = axis_drag.filter(overlaps);
+            let Some((range_lo, range_hi)) = dragged.or(band.filter(overlaps)) else {
+                continue;
+            };
+            let alpha = match (dragged.is_some() || ms.band_ff_drag_active, block.minor) {
+                (true, false) => 0.8,
+                (true, true) | (false, false) => 0.6,
+                (false, true) => 0.4,
+            };
+            let y_of = |hz: f64| {
+                freq_to_y(
+                    hz.clamp(min_freq, max_freq),
+                    min_freq,
+                    max_freq,
+                    canvas_height,
+                )
+            };
+            let y_top = y_of(block.hi.min(range_hi));
+            let bar_h = y_of(block.lo.max(range_lo)) - y_top;
+            block.draw(
+                ctx,
+                ms.shield_style,
+                color_bar_x,
+                y_top,
+                color_bar_w,
+                bar_h,
+                alpha,
+            );
+        }
+    }
+
     for (div_index, &freq) in divisions.iter().enumerate() {
         let y = freq_to_y(freq, min_freq, max_freq, canvas_height);
 
@@ -354,72 +462,6 @@ pub fn draw_freq_markers(
             }
             _ => 0.7,
         };
-
-        // --- Color range bar (covering the interval above this division) ---
-        // Only show bands within: axis drag range, BandFF handle drag range, or active BandFF range.
-        // Skip major bars below 20 kHz when minor bars will provide finer coverage.
-        let has_minor_coverage = div_interval >= 5_000.0 && freq < 20_000.0;
-        let bar_top_freq = (freq + div_interval).min(max_freq);
-        if !has_minor_coverage {
-            let axis_drag_in_range = match (ms.axis_drag_lo, ms.axis_drag_hi) {
-                (Some(lo), Some(hi)) => bar_top_freq > lo && freq < hi,
-                _ => false,
-            };
-            let band_ff_drag_in_range = ms.band_ff_drag_active
-                && ms.band_ff_hi > ms.band_ff_lo
-                && bar_top_freq > ms.band_ff_lo
-                && freq < ms.band_ff_hi;
-            let band_ff_active_in_range = !ms.band_ff_drag_active
-                && ms.band_ff_hi > ms.band_ff_lo
-                && bar_top_freq > ms.band_ff_lo
-                && freq < ms.band_ff_hi;
-            if axis_drag_in_range || band_ff_drag_in_range || band_ff_active_in_range {
-                let bar_alpha = if axis_drag_in_range || band_ff_drag_in_range {
-                    0.8
-                } else {
-                    0.6
-                };
-                // Clamp bar extent to active range boundaries
-                let (clamp_lo, clamp_hi) = if axis_drag_in_range {
-                    (ms.axis_drag_lo.unwrap(), ms.axis_drag_hi.unwrap())
-                } else {
-                    (ms.band_ff_lo, ms.band_ff_hi)
-                };
-                let clamped_lo = freq.max(clamp_lo);
-                let clamped_hi = bar_top_freq.min(clamp_hi);
-                let bar_y_top = freq_to_y(clamped_hi, min_freq, max_freq, canvas_height);
-                let bar_y_bot = freq_to_y(clamped_lo, min_freq, max_freq, canvas_height);
-                let bar_h = bar_y_bot - bar_y_top;
-                match ms.shield_style {
-                    _ if on_surface => {}
-                    ShieldStyle::Resistor => {
-                        let bands = freq_resistor_bands(freq);
-                        draw_bend_shield(
-                            ctx,
-                            color_bar_x,
-                            bar_y_top,
-                            color_bar_w,
-                            bar_h,
-                            bands,
-                            bar_alpha,
-                        );
-                    }
-                    ShieldStyle::Solid => {
-                        let c = freq_shield_color(freq, div_interval);
-                        draw_solid_shield(
-                            ctx,
-                            color_bar_x,
-                            bar_y_top,
-                            color_bar_w,
-                            bar_h,
-                            c,
-                            bar_alpha,
-                        );
-                    }
-                    ShieldStyle::Off => {}
-                }
-            }
-        }
 
         // --- White text label (drawn ABOVE the division line, or below it
         // when there is no room above) ---
@@ -587,70 +629,6 @@ pub fn draw_freq_markers(
                         label_x
                     };
                     crate::view_3d::fill_text(ctx, &mlabel, text_x, mlabel_y);
-                }
-            }
-
-            // Minor color bar — always draw (including at major-division frequencies
-            // to fill gaps left by suppressed major bars)
-            let bar_top_freq_m = (mf + minor_interval).min(max_freq).min(20_000.0);
-            let axis_drag_in_m = match (ms.axis_drag_lo, ms.axis_drag_hi) {
-                (Some(lo), Some(hi)) => bar_top_freq_m > lo && mf < hi,
-                _ => false,
-            };
-            let band_ff_drag_in_m = ms.band_ff_drag_active
-                && ms.band_ff_hi > ms.band_ff_lo
-                && bar_top_freq_m > ms.band_ff_lo
-                && mf < ms.band_ff_hi;
-            let band_ff_active_in_m = !ms.band_ff_drag_active
-                && ms.band_ff_hi > ms.band_ff_lo
-                && bar_top_freq_m > ms.band_ff_lo
-                && mf < ms.band_ff_hi;
-            if axis_drag_in_m || band_ff_drag_in_m || band_ff_active_in_m {
-                let bar_alpha_m = if axis_drag_in_m || band_ff_drag_in_m {
-                    0.6
-                } else {
-                    0.4
-                };
-                // Clamp bar extent to active range boundaries
-                let (clamp_lo, clamp_hi) = if axis_drag_in_m {
-                    (ms.axis_drag_lo.unwrap(), ms.axis_drag_hi.unwrap())
-                } else {
-                    (ms.band_ff_lo, ms.band_ff_hi)
-                };
-                let clamped_lo = mf.max(clamp_lo);
-                let clamped_hi = bar_top_freq_m.min(clamp_hi);
-                if clamped_hi > clamped_lo {
-                    let by_top = freq_to_y(clamped_hi, min_freq, max_freq, canvas_height);
-                    let by_bot = freq_to_y(clamped_lo, min_freq, max_freq, canvas_height);
-                    let bar_h = by_bot - by_top;
-                    match ms.shield_style {
-                        _ if on_surface => {}
-                        ShieldStyle::Resistor => {
-                            let bands = freq_resistor_bands(mf);
-                            draw_bend_shield(
-                                ctx,
-                                color_bar_x,
-                                by_top,
-                                color_bar_w,
-                                bar_h,
-                                bands,
-                                bar_alpha_m,
-                            );
-                        }
-                        ShieldStyle::Solid => {
-                            let c = freq_shield_color(mf, minor_interval);
-                            draw_solid_shield(
-                                ctx,
-                                color_bar_x,
-                                by_top,
-                                color_bar_w,
-                                bar_h,
-                                c,
-                                bar_alpha_m,
-                            );
-                        }
-                        ShieldStyle::Off => {}
-                    }
                 }
             }
 
@@ -982,7 +960,12 @@ pub fn draw_band_mark(
     ctx.set_text_baseline("bottom");
     if !crate::view_3d::drawing_marks() {
         ctx.set_fill_style_str("rgba(0, 0, 0, 0.7)");
-        ctx.fill_rect(right - label_w - 3.0, bottom - LABEL_H, label_w + 6.0, LABEL_H);
+        ctx.fill_rect(
+            right - label_w - 3.0,
+            bottom - LABEL_H,
+            label_w + 6.0,
+            LABEL_H,
+        );
     }
     ctx.set_fill_style_str(&format!("rgba({BAND_RGB}, 0.95)"));
     crate::view_3d::fill_text(ctx, &label, right, bottom - 1.0);
@@ -1369,7 +1352,8 @@ impl BoxView {
     }
     /// The y of frequency `f`, kept on the canvas.
     fn y_of(&self, f: f64) -> f64 {
-        freq_to_y(f, self.min_freq, self.max_freq, self.canvas_height).clamp(0.0, self.canvas_height)
+        freq_to_y(f, self.min_freq, self.max_freq, self.canvas_height)
+            .clamp(0.0, self.canvas_height)
     }
     /// True when the view has no frequency range to draw in.
     fn is_empty(&self) -> bool {
@@ -1461,7 +1445,15 @@ impl BoxLabels {
 
     /// Draw `text` for the box from `x0` to `x1` whose top is at `y0`, when
     /// it fits the box's width and a free place.
-    fn draw(&mut self, ctx: &CanvasRenderingContext2d, text: &str, x0: f64, x1: f64, y0: f64, colour: &str) {
+    fn draw(
+        &mut self,
+        ctx: &CanvasRenderingContext2d,
+        text: &str,
+        x0: f64,
+        x1: f64,
+        y0: f64,
+        colour: &str,
+    ) {
         if Self::width(ctx, text) <= x1 - x0 {
             self.place(ctx, text, x0, y0, colour, false);
         }
@@ -1593,20 +1585,31 @@ pub fn draw_calls(
                 }
             }
         };
-        let mut group_box = |g: &crate::dsp::call_detect::DetectionRun, look: BoxLook, label: Option<String>| {
-            // Past the canvas edges, so a box that runs off screen has no
-            // side line there.
-            let x0 = x_of(g.start_s).max(-4.0);
-            let x1 = x_of(g.end_s).min(canvas_width + 4.0).max(x0 + MIN_BOX_PX);
-            let (y0, y1) = (view.y_of(g.max_freq_hz as f64), view.y_of(g.min_freq_hz as f64));
-            if y1 <= y0 {
-                return;
-            }
-            outline_box(ctx, x0, y0, x1 - x0, y1 - y0, look);
-            if let Some(label) = label {
-                labels.draw(ctx, &label, x0.max(0.0), x1.min(canvas_width), y0, look.label);
-            }
-        };
+        let mut group_box =
+            |g: &crate::dsp::call_detect::DetectionRun, look: BoxLook, label: Option<String>| {
+                // Past the canvas edges, so a box that runs off screen has no
+                // side line there.
+                let x0 = x_of(g.start_s).max(-4.0);
+                let x1 = x_of(g.end_s).min(canvas_width + 4.0).max(x0 + MIN_BOX_PX);
+                let (y0, y1) = (
+                    view.y_of(g.max_freq_hz as f64),
+                    view.y_of(g.min_freq_hz as f64),
+                );
+                if y1 <= y0 {
+                    return;
+                }
+                outline_box(ctx, x0, y0, x1 - x0, y1 - y0, look);
+                if let Some(label) = label {
+                    labels.draw(
+                        ctx,
+                        &label,
+                        x0.max(0.0),
+                        x1.min(canvas_width),
+                        y0,
+                        look.label,
+                    );
+                }
+            };
         for g in groups {
             if g.end_s < start_time || g.start_s > end_time || !crowded(g) {
                 continue;
@@ -1625,11 +1628,12 @@ pub fn draw_calls(
                     (BoxLook::noise(), None)
                 } else {
                     let mid = 0.5 * (g.start_s + g.end_s);
-                    let (stroke, fill) = species_windows.map_or((bc::ANIMAL_STROKE, bc::ANIMAL_FILL), |ws| {
-                        ws.iter()
-                            .find(|w| w.start_s <= mid && mid < w.end_s)
-                            .map_or(UNLABELLED_CALL, |w| species_colour(w.slot))
-                    });
+                    let (stroke, fill) =
+                        species_windows.map_or((bc::ANIMAL_STROKE, bc::ANIMAL_FILL), |ws| {
+                            ws.iter()
+                                .find(|w| w.start_s <= mid && mid < w.end_s)
+                                .map_or(UNLABELLED_CALL, |w| species_colour(w.slot))
+                        });
                     // The count is of bat calls, as in the Call detection
                     // tab's "Bat call" row; the single calls inside the box
                     // are in its "Single call" row.
@@ -1818,7 +1822,8 @@ pub fn draw_bird_boxes(
     const MIN_BOX_PX: f64 = 2.0;
     let mut focused = None;
     for b in boxes {
-        if b.t1 < view.start() || b.t0 > view.end() || b.f1 < view.min_freq || b.f0 > view.max_freq {
+        if b.t1 < view.start() || b.t0 > view.end() || b.f1 < view.min_freq || b.f0 > view.max_freq
+        {
             continue;
         }
         let x0 = view.x_of(b.t0);
@@ -1936,7 +1941,8 @@ pub fn draw_labelled_boxes(
     // The text and right edge of the last label.
     let mut last: Option<(&str, f64)> = None;
     for b in boxes {
-        if b.t1 < view.start() || b.t0 > view.end() || b.f1 < view.min_freq || b.f0 > view.max_freq {
+        if b.t1 < view.start() || b.t0 > view.end() || b.f1 < view.min_freq || b.f0 > view.max_freq
+        {
             continue;
         }
         let x0 = view.x_of(b.t0);
@@ -2898,12 +2904,11 @@ pub fn draw_tile_debug_overlay(
                         format!("{}x{}px", t.rendered.width, t.rendered.height)
                     })
                 }
-                DebugTileKind::Resonators { .. } => tile_cache::borrow_resonator_tile(
-                    file_id,
-                    displayed_lod,
-                    displayed_tile,
-                    |t| format!("{}x{}px", t.rendered.width, t.rendered.height),
-                ),
+                DebugTileKind::Resonators { .. } => {
+                    tile_cache::borrow_resonator_tile(file_id, displayed_lod, displayed_tile, |t| {
+                        format!("{}x{}px", t.rendered.width, t.rendered.height)
+                    })
+                }
                 DebugTileKind::Magnitude { .. } => {
                     tile_cache::borrow_tile(file_id, displayed_lod, displayed_tile, |t| {
                         format!("{}x{}px", t.rendered.width, t.rendered.height)
@@ -3363,6 +3368,46 @@ mod tests {
         // Nothing is left of the low one. A listed one keeps its place.
         assert_eq!(ends, [(0.0, 3.0), (3.0, 5.25), (5.25, 6.75)]);
         assert_eq!(row[1].inner_bounds, [4.5]);
+    }
+
+    #[test]
+    fn a_flag_block_that_starts_below_the_view_is_drawn() {
+        let spans = |min, max, step| -> Vec<(f64, f64)> {
+            super::flag_blocks(min, max, step)
+                .iter()
+                .map(|b| (b.lo, b.hi))
+                .collect()
+        };
+        assert_eq!(
+            spans(2_100.0, 3_800.0, 1_000.0),
+            [(2_000.0, 3_000.0), (3_000.0, 3_800.0)]
+        );
+        // A view inside one block, and one that starts at a division.
+        assert_eq!(spans(2_100.0, 2_600.0, 1_000.0), [(2_000.0, 2_600.0)]);
+        assert_eq!(spans(3_000.0, 3_800.0, 1_000.0), [(3_000.0, 3_800.0)]);
+        assert_eq!(
+            spans(43_000.0, 65_000.0, 10_000.0),
+            [
+                (40_000.0, 50_000.0),
+                (50_000.0, 60_000.0),
+                (60_000.0, 65_000.0)
+            ]
+        );
+        // Blocks of 1 kHz below 20 kHz, and no gap or overlap there.
+        assert_eq!(
+            spans(18_500.0, 42_000.0, 10_000.0),
+            [
+                (20_000.0, 30_000.0),
+                (30_000.0, 40_000.0),
+                (40_000.0, 42_000.0),
+                (18_000.0, 19_000.0),
+                (19_000.0, 20_000.0)
+            ]
+        );
+        assert_eq!(
+            spans(0.0, 2_500.0, 1_000.0),
+            [(1_000.0, 2_000.0), (2_000.0, 2_500.0)]
+        );
     }
 
     #[test]
