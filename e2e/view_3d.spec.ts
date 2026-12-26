@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import * as fs from "node:fs";
 
 /**
  * The 3D spectrogram in the main view (src/view_3d.rs), the playhead position
@@ -240,4 +241,89 @@ test("VIEW and HEAR share a line when both fit", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   await expect.poll(async () => (await tops()).view.width).toBeLessThanOrEqual(375);
   expect((await tops()).hear.width).toBeLessThanOrEqual(375);
+});
+
+/** The speech in the small models' test file, at a quarter of its rate, so that formants fill the picture. */
+function speechWav() {
+  const wav = fs.readFileSync("research/small-models/app/test.wav");
+  const at = wav.indexOf("data") + 8;
+  const n = Math.floor((wav.length - at) / 2 / 8);
+  const b = Buffer.alloc(44 + n * 2);
+  wav.copy(b, 0, 0, 44);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.writeUInt32LE(wav.readUInt32LE(24) / 4, 24);
+  b.writeUInt32LE(wav.readUInt32LE(28) / 4, 28);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  // The second half of the file.
+  for (let i = 0; i < n; i++) {
+    let sum = 0;
+    for (let k = 0; k < 4; k++) sum += wav.readInt16LE(at + ((n + i) * 4 + k) * 2);
+    b.writeInt16LE(Math.round(sum / 4), 44 + i * 2);
+  }
+  return { name: "speech.wav", mimeType: "audio/wav", buffer: b };
+}
+
+test("the formants are round balls on the 3D surface", async ({ page }) => {
+  const errors = await open(page, speechWav());
+  await page.locator('button[title="Show info panel"]').first().click();
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Voice \(beta\)$/ }).click();
+  await expect(page.locator(".pitch-strip-row")).toBeVisible({ timeout: 30_000 });
+  const stage = page.locator(".main-view .chart-stage");
+  const box = (await stage.boundingBox())!;
+  const visible = () => page.evaluate(() => (window as any).__oversample_test().visibleTime as number);
+  await page.mouse.move(box.x + 5, box.y + box.height / 2);
+  await page.keyboard.down("Control");
+  for (let i = 0; i < 40 && (await visible()) > 1.5; i++) {
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(30);
+  }
+  await page.keyboard.up("Control");
+  await switch3d(page).click();
+  await expect(surface(page)).toBeVisible();
+  // Height divided by width of each spot in F2's colour. Spots that touch are
+  // side by side, so they are wider.
+  const shapes = async () => {
+    const png = await stage.screenshot();
+    return page.evaluate(async (b64) => {
+      const img = new Image();
+      img.src = `data:image/png;base64,${b64}`;
+      await img.decode();
+      const c = document.createElement("canvas");
+      const [w, h] = [(c.width = img.width), (c.height = img.height)];
+      const ctx = c.getContext("2d")!;
+      ctx.drawImage(img, 0, 0);
+      const d = ctx.getImageData(0, 0, w, h).data;
+      const left = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        const [r, g, b] = [d[4 * i], d[4 * i + 1], d[4 * i + 2]];
+        left[i] = r > 130 && b > 110 && r - g > 50 && b - g > 40 ? 1 : 0;
+      }
+      const out: number[] = [];
+      for (let i = 0; i < w * h; i++) {
+        if (!left[i]) continue;
+        let [x0, x1, y0, y1, n] = [w, 0, h, 0, 0];
+        const todo = [i];
+        left[i] = 0;
+        while (todo.length) {
+          const p = todo.pop()!;
+          const [x, y] = [p % w, Math.floor(p / w)];
+          [x0, x1, y0, y1, n] = [Math.min(x0, x), Math.max(x1, x), Math.min(y0, y), Math.max(y1, y), n + 1];
+          for (const q of [p - 1, p + 1, p - w, p + w]) {
+            if (left[q]) {
+              left[q] = 0;
+              todo.push(q);
+            }
+          }
+        }
+        if (n >= 6) out.push((y1 - y0 + 1) / (x1 - x0 + 1));
+      }
+      return out.sort((a, b) => a - b);
+    }, png.toString("base64"));
+  };
+  await expect.poll(async () => (await shapes()).length, { timeout: 30_000 }).toBeGreaterThan(12);
+  const found = await shapes();
+  expect(found[Math.floor(found.length * 0.8)], found.map((v) => v.toFixed(1)).join(" ")).toBeLessThan(1.35);
+  expect(errors).toEqual([]);
 });

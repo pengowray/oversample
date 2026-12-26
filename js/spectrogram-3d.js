@@ -15,7 +15,7 @@
     // Positions are in CSS px on the flat picture: x from the left, and up
     // from the bottom edge, which the surface turns back around. The same
     // formulas are in `Floor` in src/view_3d.rs: change both together.
-    var VERTEX = `#version 300 es
+    var SURFACE = `#version 300 es
 precision highp float;
 precision highp int;
 uniform sampler2D uLevel;
@@ -28,9 +28,6 @@ uniform ivec2 uGrid;     // points across, points front to back
 uniform float uCell;     // px between points on the flat picture
 uniform float uPhase;    // how far the grid's columns are moved left, px
 uniform float uTap;      // px between the pixels read for one point
-out vec2 vFlat;
-out vec3 vNormal;
-out float vCut;          // 1 at the bottom of the cut face, 0 on the surface
 
 // Height of a point, 0 to 1. It comes from the loudness around the point:
 // halfway between the loudest pixel and the mean of one cell. The mean alone
@@ -59,6 +56,38 @@ float level(vec2 p) {
     return v * v;
 }
 
+// The direction away from the surface at a point.
+vec3 normalAt(vec2 p) {
+    float stretch = uDepth / uSize.y;
+    float dx = (level(p + vec2(uCell, 0.0)) - level(p - vec2(uCell, 0.0))) * uHeight / (2.0 * uCell);
+    float dy = (level(p + vec2(0.0, uCell)) - level(p - vec2(0.0, uCell))) * uHeight / (2.0 * uCell * stretch);
+    return vec3(-dx, -dy, 1.0);
+}
+
+// How many times farther from the eye than the front edge.
+float farness(float along, float h) {
+    return (uDistance + along * uTilt.y - h * uTilt.x) / uDistance;
+}
+
+// Where a point is on the screen: px from the left, px along the surface from
+// the front edge, and px above the floor.
+vec4 place(vec3 at) {
+    float up = at.y * uTilt.x + at.z * uTilt.y;
+    float w = farness(at.y, at.z);
+    return vec4(
+        (at.x - uSize.x * 0.5) * 2.0 / uSize.x,
+        (up - uSize.y * 0.5) * 2.0 / uSize.y,
+        // Nearest -1, farthest 1, for w from 0.25 to 8.
+        1.0645 * w - 0.5161,
+        w);
+}
+`;
+
+    var VERTEX = SURFACE + `
+out vec2 vFlat;
+out vec3 vNormal;
+out float vCut;          // 1 at the bottom of the cut face, 0 on the surface
+
 void main() {
     int col = gl_VertexID % uGrid.x;
     int row = gl_VertexID / uGrid.x;
@@ -70,24 +99,79 @@ void main() {
         float(max(row - 1, 0)) / float(uGrid.y - 2) * uSize.y);
     p.x = clamp(p.x, 0.0, uSize.x);
     float h = row == 0 ? 0.0 : level(p) * uHeight;
-    float stretch = uDepth / uSize.y;
-    float dx = (level(p + vec2(uCell, 0.0)) - level(p - vec2(uCell, 0.0))) * uHeight / (2.0 * uCell);
-    float dy = (level(p + vec2(0.0, uCell)) - level(p - vec2(0.0, uCell))) * uHeight / (2.0 * uCell * stretch);
-    vNormal = vec3(-dx, -dy, 1.0);
+    vNormal = normalAt(p);
     vFlat = p;
     vCut = row == 0 ? 1.0 : 0.0;
-
-    float along = p.y * stretch;
-    float up = along * uTilt.x + h * uTilt.y;
-    float away = along * uTilt.y - h * uTilt.x;
-    float w = (uDistance + away) / uDistance;
-    gl_Position = vec4(
-        (p.x - uSize.x * 0.5) * 2.0 / uSize.x,
-        (up - uSize.y * 0.5) * 2.0 / uSize.y,
-        // Nearest -1, farthest 1, for w from 0.25 to 8.
-        1.0645 * w - 0.5161,
-        w);
+    gl_Position = place(vec3(p.x, p.y * uDepth / uSize.y, h));
 }`;
+
+    // Balls that lie on the surface: the formants of a voice. Each is a point
+    // of WebGL (a square facing the viewer) with a lit sphere drawn in it.
+    var BALL_VERTEX = SURFACE + `
+uniform float uScale;    // canvas pixels for each CSS px
+uniform float uRadius;   // of a ball at the front edge, CSS px
+layout(location = 0) in vec2 aFlat;
+layout(location = 1) in vec3 aColour;
+out vec3 vColour;
+out float vW;            // farness of the ball's middle
+out float vPixels;       // radius on the screen, canvas pixels
+
+// Height of the grid's triangles at p, which is not the same as level(p)
+// between the grid's points.
+float gridHeight(vec2 p) {
+    vec2 size = vec2(uCell, uSize.y / float(uGrid.y - 2));
+    vec2 q = (p + vec2(uPhase, 0.0)) / size;
+    vec2 f = fract(q);
+    vec2 o = floor(q) * size - vec2(uPhase, 0.0);
+    float right = level(o + vec2(size.x, 0.0));
+    float back = level(o + vec2(0.0, size.y));
+    if (f.x + f.y < 1.0) {
+        float corner = level(o);
+        return corner + f.x * (right - corner) + f.y * (back - corner);
+    }
+    float corner = level(o + size);
+    return corner + (1.0 - f.x) * (back - corner) + (1.0 - f.y) * (right - corner);
+}
+
+void main() {
+    vec3 on = vec3(aFlat.x, aFlat.y * uDepth / uSize.y, gridHeight(aFlat) * uHeight);
+    vec3 middle = on + normalize(normalAt(aFlat)) * uRadius;
+    gl_Position = place(middle);
+    vColour = aColour;
+    vW = gl_Position.w;
+    vPixels = uRadius * uScale / vW;
+    // 1 px more on each side for the smooth edge.
+    gl_PointSize = 2.0 * vPixels + 2.0;
+}`;
+
+    var BALL_FRAGMENT = `#version 300 es
+precision highp float;
+uniform float uDistance;
+uniform float uRadius;
+in vec3 vColour;
+in float vW;
+in float vPixels;
+out vec4 colour;
+void main() {
+    vec2 p = (gl_PointCoord * 2.0 - 1.0) * (vPixels + 1.0) / vPixels;
+    float r = length(p);
+    float cover = clamp((1.0 - r) * vPixels + 0.5, 0.0, 1.0);
+    if (cover <= 0.0) discard;
+    float front = sqrt(max(0.0, 1.0 - r * r));
+    // Light from the upper left, as on the surface. The edge is dark, so that
+    // a ball stands out from a surface of its own colour.
+    float lit = dot(vec3(p.x, -p.y, front), normalize(vec3(-0.45, 0.6, 0.75)));
+    vec3 c = vColour * clamp(0.72 + 0.4 * lit, 0.45, 1.0);
+    c += 0.5 * pow(max(lit, 0.0), 24.0);
+    c *= mix(0.3, 1.0, smoothstep(0.0, 0.5, front));
+    colour = vec4(c, cover);
+    // The ball's own depth, so that the surface cuts it where they meet.
+    float w = vW - front * uRadius / uDistance;
+    gl_FragDepth = clamp((1.0645 - 0.5161 / w) * 0.5 + 0.5, 0.0, 1.0);
+}`;
+    // Radius of a ball at the front edge, CSS px. Balls are 6 px apart at the
+    // closest (MIN_DOT_SPACING in src/canvas/voice_marks.rs).
+    var BALL_RADIUS = 3.2;
 
     var FRAGMENT = `#version 300 es
 precision highp float;
@@ -140,9 +224,9 @@ void main() {
     colour = vec4(split(vFlat.x / uSize.x), split(vFlat.y / uSize.y));
 }`;
 
-    function compile(gl, fragment) {
+    function compile(gl, vertex, fragment) {
         var program = gl.createProgram();
-        [[gl.VERTEX_SHADER, VERTEX], [gl.FRAGMENT_SHADER, fragment]].forEach(function (s) {
+        [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]].forEach(function (s) {
             var shader = gl.createShader(s[0]);
             gl.shaderSource(shader, s[1]);
             gl.compileShader(shader);
@@ -168,7 +252,7 @@ void main() {
         var gl = canvas.getContext('webgl2', { alpha: false, antialias: true });
         if (!gl) return null;
 
-        var surface, picker, levelTex, marksTex, coloursTex, indices, pickTarget;
+        var surface, picker, balls, ballArray, ballData, levelTex, marksTex, coloursTex, indices, pickTarget;
         var indexCount = 0;
         var grid = '';
         // What was drawn last, so a moved playhead or a lost context can
@@ -189,8 +273,20 @@ void main() {
         }
 
         function init() {
-            surface = compile(gl, FRAGMENT);
-            picker = compile(gl, PICK);
+            surface = compile(gl, VERTEX, FRAGMENT);
+            picker = compile(gl, VERTEX, PICK);
+            balls = compile(gl, BALL_VERTEX, BALL_FRAGMENT);
+            // Two numbers of place and three of colour for each ball. In an
+            // array object of their own: the surface has no attributes.
+            ballArray = gl.createVertexArray();
+            ballData = gl.createBuffer();
+            gl.bindVertexArray(ballArray);
+            gl.bindBuffer(gl.ARRAY_BUFFER, ballData);
+            gl.enableVertexAttribArray(0);
+            gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 20, 0);
+            gl.enableVertexAttribArray(1);
+            gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 20, 8);
+            gl.bindVertexArray(null);
             levelTex = texture(gl.LINEAR);
             marksTex = texture(gl.LINEAR);
             coloursTex = texture(gl.LINEAR);
@@ -243,9 +339,11 @@ void main() {
             gl.bindTexture(gl.TEXTURE_2D, coloursTex);
             gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
             gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, last.colours);
+            gl.bindBuffer(gl.ARRAY_BUFFER, ballData);
+            gl.bufferData(gl.ARRAY_BUFFER, last.balls, gl.DYNAMIC_DRAW);
         }
 
-        function run(p) {
+        function setUniforms(p) {
             var s = last.view;
             gl.useProgram(p.program);
             var at = p.at;
@@ -265,6 +363,24 @@ void main() {
             gl.uniform2f(at.uData, s.start, s.end);
             gl.uniform1f(at.uPlayhead, playhead);
             gl.uniform1i(at.uDimmed, s.dimmed);
+        }
+
+        function drawBalls() {
+            var n = last.balls.length / 5;
+            if (!n) return;
+            setUniforms(balls);
+            gl.uniform1f(balls.at.uScale, canvas.width / last.view.width);
+            gl.uniform1f(balls.at.uRadius, BALL_RADIUS);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+            gl.bindVertexArray(ballArray);
+            gl.drawArrays(gl.POINTS, 0, n);
+            gl.bindVertexArray(null);
+            gl.disable(gl.BLEND);
+        }
+
+        function run(p) {
+            setUniforms(p);
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
             gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
         }
@@ -286,6 +402,7 @@ void main() {
             gl.clearColor(0.09, 0.09, 0.09, 1);
             gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
             run(surface);
+            drawBalls();
         }
 
         function onLost(ev) { ev.preventDefault(); }
@@ -304,11 +421,14 @@ void main() {
         return {
             // level: the spectrogram in grey, marks: the overlays, both
             // canvases of the flat picture's size. colours: 256 RGBA colours.
-            draw: function (level, marks, colours, v) {
+            // balls: x, y up from the bottom (px on the flat picture), red,
+            // green and blue (0 to 1) of each, the farthest first.
+            draw: function (level, marks, colours, balls, v) {
                 last = {
                     level: level,
                     marks: marks,
                     colours: colours,
+                    balls: balls,
                     view: {
                         width: v[0], height: v[1], cos: v[2], sin: v[3], distance: v[4],
                         depth: v[5], rise: v[6], nx: v[7], ny: v[8], cell: v[9],

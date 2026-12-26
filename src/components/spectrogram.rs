@@ -886,6 +886,8 @@ pub fn Spectrogram() -> impl IntoView {
             // tile-based pipeline entirely.
             let live_data_cols = state.mic.live_data_cols().get_untracked();
 
+            // The formants in 3D.
+            let mut balls = Vec::new();
             let base_drawn = if waterfall_active {
                 // Use waterfall's own time_res and max_freq for correct viewport mapping
                 let wf_time_res = crate::canvas::live_waterfall::time_resolution();
@@ -1563,7 +1565,7 @@ pub fn Spectrogram() -> impl IntoView {
                     // The formant dots. They are off for XForm and decimated
                     // sound (`voice::StripShows`).
                     if let Some((pieces, counted)) = voice_marks.as_ref() {
-                        crate::canvas::voice_marks::draw_voice_marks(
+                        balls = crate::canvas::voice_marks::draw_voice_marks(
                             dots_ctx.as_ref().unwrap_or(&ctx),
                             pieces,
                             voice_hop_s,
@@ -1933,6 +1935,7 @@ pub fn Spectrogram() -> impl IntoView {
                         crop_lo: freq_crop_lo,
                         crop_hi: freq_crop_hi,
                         mobile: state.status.is_mobile().get_untracked(),
+                        balls,
                     },
                 );
             }

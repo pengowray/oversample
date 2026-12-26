@@ -1346,6 +1346,7 @@ fn render_frame_3d(
             crop_lo: r.freq_crop_lo,
             crop_hi: r.freq_crop_hi,
             mobile: false,
+            balls: Vec::new(),
         },
         playhead_x,
     );

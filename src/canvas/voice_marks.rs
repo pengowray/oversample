@@ -7,6 +7,7 @@
 
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::dsp::voice::VoicePiece;
+use crate::view_3d::Ball;
 use crate::voice::VoiceResult;
 use oversample_core::measure::Span;
 use std::sync::Arc;
@@ -86,17 +87,20 @@ pub struct MarksView {
 
 /// Draws the formant dots of `pieces`, whose frames are `hop_s` apart, and
 /// at the end of the Voice tab's part (`counted`) their labels, where they
-/// fit.
+/// fit. In 3D it doesn't draw the dots but gives them as balls to put on the
+/// surface: dots drawn on the surface are stretched by its slopes.
 pub fn draw_voice_marks(
     ctx: &CanvasRenderingContext2d,
     pieces: &[(Span, Arc<VoicePiece>)],
     hop_s: f64,
     counted: Option<&VoiceResult>,
     view: &MarksView,
-) {
+) -> Vec<Ball> {
+    let mut balls = Vec::new();
     if view.px_per_sec <= 0.0 || view.max_freq <= view.min_freq || hop_s <= 0.0 {
-        return;
+        return balls;
     }
+    let in_3d = crate::view_3d::drawing_marks();
     let x_of = |t: f64| (t - view.scroll_s) * view.px_per_sec;
     let y_of = |f: f64| freq_to_y(f, view.min_freq, view.max_freq, view.height);
     let in_band = |f: f64| f >= view.min_freq && f <= view.max_freq;
@@ -135,8 +139,19 @@ pub fn draw_voice_marks(
                 continue;
             }
             let (x, y) = (x_of(frame.time_s), y_of(f));
+            if in_3d {
+                balls.push(Ball {
+                    x,
+                    y,
+                    rgb: rgb(color),
+                });
+                continue;
+            }
             ctx.move_to(x + DOT_RADIUS, y);
             let _ = ctx.arc(x, y, DOT_RADIUS, 0.0, std::f64::consts::TAU);
+        }
+        if in_3d {
+            continue;
         }
         ctx.set_stroke_style_str(EDGE_COLOR);
         ctx.set_line_width(DOT_EDGE * 2.0);
@@ -155,6 +170,13 @@ pub fn draw_voice_marks(
         }
     }
     ctx.restore();
+    balls
+}
+
+/// Red, green and blue, 0 to 1, of a colour written as `#rrggbb`.
+fn rgb(color: &str) -> [f32; 3] {
+    let n = u32::from_str_radix(color.trim_start_matches('#'), 16).unwrap_or(0xff_ff_ff);
+    [16, 8, 0].map(|shift| ((n >> shift) & 0xff) as f32 / 255.0)
 }
 
 /// "F1" to "F4" at the right end of the Voice tab's part, at the median
@@ -207,6 +229,13 @@ fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &Mark
             continue;
         }
         placed.push(y);
+        if crate::view_3d::drawing_marks() {
+            // The box and the dot would be bent by the surface, so the name
+            // has the dot's colour.
+            ctx.set_fill_style_str(color);
+            crate::view_3d::fill_text(ctx, text, left + LABEL_PAD, y);
+            continue;
+        }
         ctx.set_fill_style_str("rgba(0, 0, 0, 0.72)");
         ctx.fill_rect(left, top, width, LABEL_HEIGHT);
         // The dot it names, then the name in the label colour.
