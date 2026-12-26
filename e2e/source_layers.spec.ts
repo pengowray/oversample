@@ -408,3 +408,73 @@ test("the formant dots are drawn over Source layers in their own colours", async
   await expect.poll(async () => Math.abs((await pixels(F2)) - over) / over).toBeLessThan(0.1);
   expect(errors).toEqual([]);
 });
+
+/** A steady call every 100 ms: 8 ms at 40 kHz, on faint noise. */
+function calls(seconds: number) {
+  const wav = silentWav(seconds);
+  let seed = 1;
+  for (let i = 0; i < RATE * seconds; i++) {
+    seed = (seed * 16807) % 2147483647;
+    const t = i / RATE;
+    const at = (t % 0.1) / 0.008;
+    const call = at < 1 ? 0.4 * Math.sin(Math.PI * at) ** 2 * Math.sin(2 * Math.PI * 40_000 * t) : 0;
+    wav.buffer.writeInt16LE(Math.round(32767 * (call + 0.002 * (seed / 2147483647 - 0.5))), 44 + i * 2);
+  }
+  return { ...wav, name: "calls.wav" };
+}
+
+test("Fast quality needs no download, and has drawn what is in view all the time a recording plays", async ({ page }) => {
+  const outside: string[] = [];
+  page.on("request", (r) => {
+    if (/\.onnx|onnxruntime/.test(r.url()) && !/source-layers-fast|dev-models/.test(r.url())) outside.push(r.url());
+  });
+  await page.route("https://**/*.onnx*", (route) => route.abort());
+  await page.goto("/");
+  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(calls(12));
+  const canvas = page.locator(".main-view .chart-stage > canvas");
+  await expect(canvas.first()).toBeVisible({ timeout: 30_000 });
+  await specButton(page).click();
+  await page.locator(".source-layers-switch [role=switch]").check();
+  const quality = page.getByRole("group", { name: "Source layers quality" });
+  await expect(quality.getByRole("button", { name: "Fast" })).toHaveAttribute("aria-pressed", "true");
+  const tiles = () =>
+    page.evaluate(() => {
+      type Tiles = { layerTiles: number; layerTilesDrawn: number };
+      const s = (window as unknown as { __oversample_test: () => Tiles }).__oversample_test();
+      return { all: s.layerTiles, drawn: s.layerTilesDrawn };
+    });
+  await expect.poll(async () => (await tiles()).drawn / (await tiles()).all, { timeout: 30_000 }).toBe(1);
+
+  // Without the download, "Best" goes back to "Fast" and says so.
+  await quality.getByRole("button", { name: "Best" }).click();
+  await expect(page.locator(".source-layers-status", { hasText: "the model could not be downloaded" })).toBeVisible();
+  await expect(quality.getByRole("button", { name: "Fast" })).toHaveAttribute("aria-pressed", "true");
+  outside.length = 0;
+  await closeMenu(page);
+
+  // The calls have a line at 40 kHz, and there is nothing at 70 kHz.
+  const cyan = (khz: number) =>
+    page.locator("canvas.source-layers-canvas").evaluate((el, y) => {
+      const c = el as HTMLCanvasElement;
+      const at = Math.round(c.height * y);
+      const { data } = c.getContext("2d")!.getImageData(0, at - 4, c.width, 9);
+      return data.filter((v, i) => i % 4 === 3 && v > 100).length;
+    }, 1 - khz / (RATE / 2000));
+  expect(await cyan(40)).toBeGreaterThan(50);
+  expect(await cyan(70)).toBe(0);
+
+  const start = (await timeInView(page)).scrollOffset;
+  await page.locator(".play-main-btn").click();
+  await expect.poll(async () => (await timeInView(page)).scrollOffset, { timeout: 10_000 }).toBeGreaterThan(start + 0.5);
+  let all = 0;
+  let drawn = 0;
+  for (let i = 0; i < 40; i++) {
+    const t = await tiles();
+    all += t.all;
+    drawn += t.drawn;
+    await page.waitForTimeout(100);
+  }
+  // Some room for a busy computer: on a quiet one it is 1.
+  expect(drawn / all).toBeGreaterThan(0.9);
+  expect(outside).toEqual([]);
+});
