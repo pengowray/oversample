@@ -624,8 +624,11 @@ pub fn HfrNudge() -> impl IntoView {
     // to listen opens the live recording after the card shows, so a switch
     // to the live recording leaves the card up. In the "HFR is on" state the
     // card stays while HFR is on, and closes if HFR is turned off again.
-    Effect::new(move |prev_idx: Option<Option<usize>>| {
+    // Files are compared by id: a file's place in the list changes when another one is
+    // closed.
+    Effect::new(move |prev_file: Option<Option<u64>>| {
         let idx = state.library.current_index().get();
+        let file = state.current_file_id();
         let hfr = state.viewmode.hfr_enabled().get();
         let to_live = idx.is_some() && idx == state.live_index_untracked();
         let hfr_changed_card = if hfr_on_state.get_untracked() {
@@ -633,10 +636,10 @@ pub fn HfrNudge() -> impl IntoView {
         } else {
             hfr
         };
-        if hfr_changed_card || (prev_idx.is_some_and(|p| p != idx) && !to_live) {
+        if hfr_changed_card || (prev_file.is_some_and(|p| p != file) && !to_live) {
             hide_nudge(state);
         }
-        idx
+        file
     });
 
     // Pulse the HFR switch while the card says "press the HFR switch".

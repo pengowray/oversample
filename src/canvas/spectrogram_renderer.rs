@@ -734,6 +734,16 @@ pub fn clear_tile_canvas_cache() {
     TILE_CANVAS_CACHE.with(|c| c.borrow_mut().clear());
 }
 
+/// File `removed` has left the file list (`tile_cache::file_removed`).
+pub fn file_removed(removed: usize) {
+    TILE_CANVAS_CACHE.with_borrow_mut(|cache| {
+        cache.entries = std::mem::take(&mut cache.entries)
+            .into_iter()
+            .filter_map(|(key, entry)| Some((key.after_removal(removed)?, entry)))
+            .collect();
+    });
+}
+
 /// Evict tile canvas cache entries for a specific file.
 pub fn evict_tile_canvas_cache_for_file(file_idx: usize) {
     TILE_CANVAS_CACHE.with(|c| {

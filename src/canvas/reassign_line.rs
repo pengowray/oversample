@@ -278,6 +278,18 @@ pub fn clear_all() {
     GENERATION.with(|g| *g.borrow_mut() += 1);
 }
 
+/// File `removed` has left the file list (`tile_cache::file_removed`).
+pub fn file_removed(removed: usize) {
+    LINES.with_borrow_mut(|lines| {
+        *lines = std::mem::take(lines)
+            .into_iter()
+            .filter_map(|(key, tile)| Some((key.after_removal(removed)?, tile)))
+            .collect();
+    });
+    IN_FLIGHT.with(|s| s.borrow_mut().clear());
+    GENERATION.with(|g| *g.borrow_mut() += 1);
+}
+
 pub fn clear_file(file_idx: usize) {
     clear_line_tiles_for_file(file_idx);
     IN_FLIGHT.with(|s| s.borrow_mut().retain(|k, _| k.file_idx != file_idx));

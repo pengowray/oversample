@@ -513,6 +513,10 @@ pub(crate) fn prune_empty_live_placeholders(state: &AppState, keep_idx: Option<u
         }
     });
 
+    for &i in victims.iter().rev() {
+        crate::canvas::tile_cache::file_removed(i);
+    }
+
     // How many removed entries sat strictly below `idx` (so it shifts down).
     let below = |idx: usize| victims.iter().filter(|&&v| v < idx).count();
     let new_len = state.library.files().with_untracked(|f| f.len());
@@ -2902,10 +2906,10 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
         let mut chunk_start = 0;
 
         while chunk_start < total_cols {
-            if state.file_id_at(file_index) != Some(file_id) {
-                spectral_store::clear_file(file_index);
+            // Another file can have been closed since the last wait.
+            let Some(file_index) = state.file_idx_for_id(file_id) else {
                 return;
-            }
+            };
 
             let chunk =
                 compute_spectrogram_partial(&audio, fft_size, HOP_SIZE, chunk_start, CHUNK_COLS);
@@ -2954,6 +2958,9 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_index: usize,
             JsFuture::from(p).await.ok();
         }
 
+        let Some(file_index) = state.file_idx_for_id(file_id) else {
+            return;
+        };
         // Drain store and assemble final SpectrogramData
         let final_columns = spectral_store::drain_columns(file_index).unwrap_or_default();
 

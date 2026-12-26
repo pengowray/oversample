@@ -246,6 +246,15 @@ pub fn clear() {
     });
 }
 
+/// Throws the tiles away when they are of file `file_id`, which was closed.
+pub fn file_closed(file_id: u64) {
+    TILES.with_borrow_mut(|t| {
+        if t.recording.as_ref().is_some_and(|r| r.file_id == file_id) {
+            t.take_out();
+        }
+    });
+}
+
 /// The entry `file_id` has the saved sound of the recording that was made in
 /// the live session `session`. The recording's first sample is at `origin`
 /// seconds of the live sound.

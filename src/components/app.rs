@@ -820,11 +820,13 @@ pub fn App() -> impl IntoView {
 
     // Clear display auto noise floor when file changes.
     {
-        let prev_file: std::cell::Cell<Option<usize>> = std::cell::Cell::new(None);
+        // By id: a file's place in the list changes when another one is closed.
+        let prev_file: std::cell::Cell<Option<u64>> = std::cell::Cell::new(None);
         Effect::new(move |_| {
-            let idx = state.library.current_index().get();
-            if idx != prev_file.get() {
-                prev_file.set(idx);
+            state.library.current_index().track();
+            let file = state.current_file_id();
+            if file != prev_file.get() {
+                prev_file.set(file);
                 state.display.auto_noise_floor().set(None);
             }
         });

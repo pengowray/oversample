@@ -36,6 +36,23 @@ impl TileKey {
             tile_idx,
         }
     }
+
+    /// The key after file `removed` has left the file list, where each file after it
+    /// moves up by one. `None` for a tile of `removed`.
+    pub fn after_removal(mut self, removed: usize) -> Option<Self> {
+        self.file_idx = index_after_removal(self.file_idx, removed)?;
+        Some(self)
+    }
+}
+
+/// Where the file at `idx` of a list is after the one at `removed` has left it. `None`
+/// for the removed one.
+pub fn index_after_removal(idx: usize, removed: usize) -> Option<usize> {
+    match idx.cmp(&removed) {
+        std::cmp::Ordering::Less => Some(idx),
+        std::cmp::Ordering::Equal => None,
+        std::cmp::Ordering::Greater => Some(idx - 1),
+    }
 }
 
 /// A rendered spectrogram tile plus its cache bookkeeping.
@@ -272,6 +289,24 @@ impl TileCache<TileKey> {
     pub fn clear_for_file(&mut self, file_idx: usize) {
         self.clear_keys(|k| k.file_idx == file_idx);
     }
+
+    /// File `removed` has left the file list: its tiles go, and the tiles of the files
+    /// after it get their new keys.
+    pub fn file_removed(&mut self, removed: usize) {
+        self.clear_for_file(removed);
+        self.tiles = std::mem::take(&mut self.tiles)
+            .into_iter()
+            .filter_map(|(key, mut tile)| {
+                let key = key.after_removal(removed)?;
+                tile.file_idx = key.file_idx;
+                Some((key, tile))
+            })
+            .collect();
+        self.lru = std::mem::take(&mut self.lru)
+            .into_iter()
+            .filter_map(|(key, stamp)| Some((key.after_removal(removed)?, stamp)))
+            .collect();
+    }
 }
 
 // ── In-flight request bookkeeping ────────────────────────────────────────────
@@ -428,6 +463,29 @@ mod tests {
         assert_eq!(c.len(), 0);
         assert_eq!(c.total_bytes(), 0);
         assert!(c.is_empty());
+    }
+
+    #[test]
+    fn a_removed_file_leaves_the_tiles_of_the_others() {
+        let mut c: TileCache<TileKey> = TileCache::new(1_000);
+        c.insert(0, 2, 5, tile_of(100));
+        c.insert(1, 2, 5, tile_of(200));
+        c.insert(2, 2, 5, tile_of(300));
+        c.insert(3, 2, 6, tile_of(400));
+        // The oldest is now file 2's.
+        c.touch(TileKey::new(0, 2, 5));
+        c.file_removed(1);
+        assert_eq!(c.len(), 3);
+        assert_eq!(c.total_bytes(), 800);
+        assert_eq!(c.get(0, 2, 5).unwrap().rendered.byte_len(), 100);
+        let moved = c.get(1, 2, 5).unwrap();
+        assert_eq!((moved.file_idx, moved.rendered.byte_len()), (1, 300));
+        assert_eq!(c.get(2, 2, 6).unwrap().rendered.byte_len(), 400);
+        assert!(c.get(3, 2, 6).is_none());
+        // The order in which tiles are thrown out is still known.
+        c.insert(5, 2, 0, tile_of(300));
+        assert!(c.get(1, 2, 5).is_none());
+        assert_eq!(c.total_bytes(), 800);
     }
 
     #[test]

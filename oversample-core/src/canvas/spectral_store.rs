@@ -11,6 +11,7 @@
 //! with LRU-by-distance eviction.  Evicted columns can be recomputed from
 //! `AudioData.samples` via `tile_cache::schedule_tile_on_demand()`.
 
+use crate::canvas::tile_cache_core::index_after_removal;
 use crate::types::SpectrogramColumn;
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -291,9 +292,16 @@ pub fn forget_columns(file_idx: usize) {
     });
 }
 
-/// Clear all stores.
-pub fn clear() {
-    STORES.with(|s| s.borrow_mut().clear());
+/// File `removed` has left the file list: its store goes, and the files after it move up
+/// by one.
+pub fn file_removed(removed: usize) {
+    STORES.with(|s| {
+        let mut stores = s.borrow_mut();
+        *stores = std::mem::take(&mut *stores)
+            .into_iter()
+            .filter_map(|(idx, store)| Some((index_after_removal(idx, removed)?, store)))
+            .collect();
+    });
 }
 
 #[cfg(test)]

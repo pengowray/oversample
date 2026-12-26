@@ -360,7 +360,7 @@ pub fn fallback_tile_info(
 // external callers keep using `tile_cache::Tile`; the wasm-coupled machinery
 // (thread-locals, scheduling, generations, `js_sys::Date` time) stays here.
 use oversample_core::canvas::tile_cache_core::{
-    in_flight_active_count, in_flight_is_active, TileCache,
+    in_flight_active_count, in_flight_is_active, index_after_removal, TileCache,
 };
 pub use oversample_core::canvas::tile_cache_core::{Tile, TileKey};
 
@@ -499,6 +499,14 @@ impl CacheCtx {
         self.bump_generation();
     }
 
+    /// File `removed` has left the file list. Tiles that are being made are dropped,
+    /// because they have the old keys.
+    fn file_removed(&self, removed: usize) {
+        self.cache.with(|c| c.borrow_mut().file_removed(removed));
+        self.in_flight.with(|s| s.borrow_mut().clear());
+        self.bump_generation();
+    }
+
     fn debug_stats(
         &self,
         file_idx: usize,
@@ -591,6 +599,29 @@ pub fn clear_all_caches() {
     crate::canvas::reassign_line::clear_all();
     crate::canvas::note_tiles::clear();
     clear_resonator_cache();
+}
+
+/// Call when file `removed` has left the file list. Every cache here is keyed by a file's
+/// place in the list: the tiles of `removed` go, and those of the files after it, which
+/// move up by one, get their new keys. So the other files keep their pictures.
+pub fn file_removed(removed: usize) {
+    for ctx in [magnitude_ctx(), flow_ctx(), resonator_ctx()] {
+        ctx.file_removed(removed);
+    }
+    crate::canvas::reassign_line::file_removed(removed);
+    crate::canvas::spectrogram_renderer::file_removed(removed);
+    crate::source_layers::detail::file_removed(removed);
+    crate::canvas::spectral_store::file_removed(removed);
+    let preloaded = BG_PRELOAD.with(|bg| bg.borrow().as_ref().map(|s| s.file_idx));
+    match preloaded.map(|idx| index_after_removal(idx, removed)) {
+        Some(Some(idx)) => BG_PRELOAD.with(|bg| {
+            if let Some(s) = bg.borrow_mut().as_mut() {
+                s.file_idx = idx;
+            }
+        }),
+        Some(None) => stop_background_preload(),
+        None => {}
+    }
 }
 
 pub fn evict_far(file_idx: usize, lod: u8, center_tile: usize, keep_radius: usize) {

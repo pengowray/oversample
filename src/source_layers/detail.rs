@@ -31,6 +31,7 @@ use super::overlay::{compose, strength, Placement};
 use super::{HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS, TILE_SAMPLES};
 use crate::audio::source::ChannelView;
 use crate::canvas::tile_cache::{self, LOD_CONFIGS, TILE_COLS};
+use oversample_core::canvas::tile_cache_core::index_after_removal;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
@@ -354,6 +355,19 @@ thread_local! {
 /// were made from are gone.
 pub fn clear() {
     PICTURES.with(|p| p.borrow_mut().kept.clear());
+}
+
+/// File `removed` has left the file list (`tile_cache::file_removed`).
+pub fn file_removed(removed: usize) {
+    PICTURES.with_borrow_mut(|p| {
+        p.kept = std::mem::take(&mut p.kept)
+            .into_iter()
+            .filter_map(|(mut key, picture)| {
+                key.sound.file_idx = index_after_removal(key.sound.file_idx, removed)?;
+                Some((key, picture))
+            })
+            .collect();
+    });
 }
 
 /// Runs a function on a network tile's packed pictures, if it is computed.

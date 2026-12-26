@@ -25,10 +25,9 @@ use super::suggestions::BatsForYou;
 /// shared by every file-removal path (the close button via [`remove_file_at`]
 /// and the stop-listening cleanup in `live_recording`):
 ///
-/// - the positional tile/spectral caches — cleared wholesale, because their
-///   keys are `(file_idx, …)` and the files that shift down would otherwise
-///   read their old neighbour's tiles under the reused index (a wrong-file
-///   render). They self-heal by lazily re-rendering the visible tiles.
+/// - the positional tile/spectral caches, whose keys are `(file_idx, …)`: the
+///   removed file's go, and those of the files that shift down get new keys
+///   (`tile_cache::file_removed`).
 /// - `selected_file_indices` — drop `removed`, shift higher indices down.
 /// - `active_timeline` / `active_timeline_track` — segments embed `file_index`,
 ///   so the timeline is rebuilt from the reconciled selection; dropping below
@@ -39,8 +38,7 @@ use super::suggestions::BatsForYou;
 /// which have path-specific fixup rules. Must be called AFTER `files` is
 /// mutated (the timeline rebuild reads the post-removal list).
 pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
-    tile_cache::clear_all_caches();
-    crate::canvas::spectral_store::clear();
+    tile_cache::file_removed(removed);
     // Drop the stored view state (scroll, focus, view history, bookmarks,
     // selection) of files that are no longer loaded. The ids are read first: `files` and
     // `per_file_view` are fields of one store.
@@ -79,12 +77,7 @@ pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
 /// - the live entry (a file id): no longer live when it is the closed file
 /// - `selected_file_indices` — the multi-select set (timeline builder)
 /// - `active_timeline` / `active_timeline_track` — segments hold `file_index`
-/// - the positional tile/spectral caches (main/flow/reassign/chroma/resonator
-///   + `spectral_store`), whose keys are `(file_idx, …)`. Clearing only the
-///   removed file's tiles is NOT enough: the files that shift down would then
-///   read their old neighbour's tiles under the now-reused index (a wrong-file
-///   render). We clear all positional caches on removal; they self-heal by
-///   re-rendering the visible tiles.
+/// - the positional tile/spectral caches, whose keys are `(file_idx, …)`
 ///
 /// Also stops playback if the closed file was being played, and restores the
 /// new current file's viewport.

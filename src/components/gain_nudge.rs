@@ -123,19 +123,24 @@ pub fn GainNudge() -> impl IntoView {
 
     // The measurement no longer applies: gain turned on some other way,
     // another file, HFR or the playback mode changed, or the HFR card opened.
-    Effect::new(move |prev: Option<(Option<usize>, bool, crate::state::PlaybackMode)>| {
-        let now = (
-            state.library.current_index().get(),
-            state.viewmode.hfr_enabled().get(),
-            state.playback.mode().get(),
-        );
-        let gain_on = state.gain.mode().get() != GainMode::Off;
-        let hfr_card = state.dialogs.hfr_nudge().get();
-        if gain_on || hfr_card || prev.is_some_and(|p| p != now) {
-            hide(state);
-        }
-        now
-    });
+    // Files are compared by id: a file's place in the list changes when another one is
+    // closed.
+    Effect::new(
+        move |prev: Option<(Option<u64>, bool, crate::state::PlaybackMode)>| {
+            state.library.current_index().track();
+            let now = (
+                state.current_file_id(),
+                state.viewmode.hfr_enabled().get(),
+                state.playback.mode().get(),
+            );
+            let gain_on = state.gain.mode().get() != GainMode::Off;
+            let hfr_card = state.dialogs.hfr_nudge().get();
+            if gain_on || hfr_card || prev.is_some_and(|p| p != now) {
+                hide(state);
+            }
+            now
+        },
+    );
 
     let turn_on_gain = move |_| {
         hide(state);
