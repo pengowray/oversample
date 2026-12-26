@@ -22,6 +22,7 @@ reactive_stores = "0.4.4"
 web-sys = { version = "0.3", features = [
     "HtmlCanvasElement",
     "CanvasRenderingContext2d",
+    "CanvasWindingRule",
     "CanvasGradient",
     "ImageData",
     "AudioContext",
@@ -49,6 +50,7 @@ web-sys = { version = "0.3", features = [
     "HtmlInputElement",
     "MouseEvent",
     "PointerEvent",
+    "Path2d",
     "TouchEvent",
     "Touch",
     "TouchList",

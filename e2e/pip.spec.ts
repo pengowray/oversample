@@ -854,6 +854,7 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   await expect(drawing).toBeVisible();
   await expect(drawing.locator(".pip-empty")).toHaveCount(0);
 
+  const icons = new Set<string>();
   // At the pointer, on a paused file.
   for (const [t, name] of [
     [2, "Sounds like insects"],
@@ -863,7 +864,12 @@ test("the line drawing box offers the model, then follows the kind of sound", as
   ] as const) {
     await pointAt(page, t, secs);
     await expect(facts(page, "drawing")).toHaveText(name, { timeout: 15_000 });
+    // With the icon of that sound.
+    const icon = facts(page, "drawing").locator(".pip-sound svg");
+    await expect(icon).toHaveCount(1);
+    icons.add(await icon.innerHTML());
   }
+  expect(icons.size).toBe(3);
 
   // Each style draws something else, and nothing moves while paused.
   await pointAt(page, 2, secs);
