@@ -2681,6 +2681,7 @@ async fn finalize_streamed_recording(
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(file_index) {
             f.name = name.clone();
+            f.recovered = stopped.recovered;
             f.file_handle = Some(handle.clone());
             if web_file.is_none() {
                 f.status = FileStatus::Saved;

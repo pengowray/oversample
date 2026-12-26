@@ -642,3 +642,73 @@ test("several short recordings are brought back, with the app's own sizes", asyn
   expect(lengths[0]).toBeGreaterThan(1.5);
   expect(lengths[1]).toBeCloseTo(10, 3);
 });
+
+/** Makes `count` recordings that end with this page. */
+async function leavesRecordings(page: Page, count: number) {
+  await openApp(page);
+  for (let made = 1; made <= count; made++) {
+    await starts(page);
+    await page.waitForTimeout(1_500);
+    await stops(page);
+    await expect.poll(async () => (await allFiles(page)).filter((name) => name === "end.json").length).toBe(made);
+  }
+  await page.close();
+}
+
+const closeAll = (page: Page) => page.getByRole("button", { name: "Close all" });
+const question = (page: Page) => page.getByRole("dialog", { name: /^Close \d+ recovered/ });
+
+test("Close all asks, and then deletes the recovered recordings", async ({ page, context }) => {
+  await leavesRecordings(page, 3);
+  const next = await context.newPage();
+  await openApp(next);
+  await expect(unsaved(next)).toHaveCount(3);
+  await expect(next.locator(".recovered-bar")).toContainText("3 recovered recordings");
+
+  // One is saved, and one is made now: both stay.
+  await next.locator(".file-item").first().click();
+  await downloads(next, ".unsaved-banner");
+  await expect(next.locator(".recovered-bar")).toContainText("2 recovered recordings");
+  await starts(next);
+  await next.waitForTimeout(1_500);
+  await stops(next);
+  await expect(entries(next)).toHaveCount(4);
+  await expect(unsaved(next)).toHaveCount(3);
+
+  for (const leaves of ["Cancel", "Close", "Escape"]) {
+    await closeAll(next).click();
+    await expect(question(next)).toContainText("Close 2 recovered recordings?");
+    await expect(question(next).locator("li")).toHaveCount(2);
+    if (leaves === "Escape") await next.keyboard.press("Escape");
+    else await question(next).getByRole("button", { name: leaves, exact: true }).click();
+    await expect(question(next)).toHaveCount(0);
+    await expect(entries(next)).toHaveCount(4);
+  }
+
+  await closeAll(next).click();
+  await question(next).getByRole("button", { name: "Close and delete" }).click();
+  await expect(question(next)).toHaveCount(0);
+  await expect(entries(next)).toHaveCount(2);
+  await expect(unsaved(next)).toHaveCount(1);
+  await expect(next.locator(".recovered-bar")).toHaveCount(0);
+  // Only the new recording comes back.
+  await next.close();
+  const last = await context.newPage();
+  await openApp(last);
+  await expect(unsaved(last)).toHaveCount(1);
+  await expect(toast(last)).toContainText("Recovered 1 unsaved recording.");
+  await expect(last.locator(".recovered-bar")).toHaveCount(0);
+});
+
+test("Close all empties the list, and nothing comes back", async ({ page, context }) => {
+  await leavesRecordings(page, 2);
+  const next = await context.newPage();
+  await openApp(next);
+  await expect(unsaved(next)).toHaveCount(2);
+  await closeAll(next).click();
+  await question(next).getByRole("button", { name: "Close and delete" }).click();
+  await expect(entries(next)).toHaveCount(0);
+  await expect.poll(() => allFiles(next)).toEqual([]);
+  await next.close();
+  await emptyPage(context);
+});

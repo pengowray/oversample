@@ -136,12 +136,19 @@ async function opfs_audio_lock_taken_away(name) {
     }
 }
 
+// The last deletion of this page in each folder, by the name of the folder's lock.
+const opfs_audio_removals = new Map();
+
 // Runs `remove`, which deletes files in the folder with the lock `name`, unless
-// another page still reads files there.
-async function opfs_audio_if_unread(name, remove) {
+// another page still reads files there. The deletions of this page wait for each
+// other: without that, the second of two would take the first one for such a page.
+function opfs_audio_if_unread(name, remove) {
     if (!navigator.locks) return remove();
     const free = { ifAvailable: true };
-    return navigator.locks.request(`${name}-read`, free, (lock) => (lock ? remove() : undefined));
+    const removed = (opfs_audio_removals.get(name) ?? Promise.resolve()).then(() =>
+        navigator.locks.request(`${name}-read`, free, (lock) => (lock ? remove() : undefined)));
+    opfs_audio_removals.set(name, removed.catch(() => {}));
+    return removed;
 }
 
 // Takes over the folder `name` in `dir` from its tab. Its lock (`prefix` and the

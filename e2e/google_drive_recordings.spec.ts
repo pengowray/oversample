@@ -449,6 +449,36 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(unsaved(page)).toBeVisible();
   });
 
+  test("Close all leaves a recovered recording that is on its way to Drive", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.putFaults = Array(50).fill({ status: 503 });
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    const ends = async () => (await longFiles(page)).filter((name) => name === "end.json").length;
+    const name = await records(page);
+    await expect.poll(async () => (await driveNote(page))?.account).toBeTruthy();
+    await chooses(page, "To memory");
+    await records(page);
+    await expect.poll(ends).toBe(2);
+    await records(page);
+    await expect.poll(ends).toBe(3);
+    page.once("dialog", (dialog) => dialog.accept());
+    await page.reload();
+    await expect(page.locator(".file-item")).toHaveCount(3);
+
+    await expect(page.locator(".recovered-bar")).toContainText("2 recovered recordings");
+    await page.getByRole("button", { name: "Close all" }).click();
+    const question = page.getByRole("dialog", { name: "Close 2 recovered recordings?" });
+    await expect(question).not.toContainText(name);
+    await question.getByRole("button", { name: "Close and delete" }).click();
+    await expect(page.locator(".file-item")).toHaveCount(1);
+    drive.putFaults = [];
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, name);
+    await expect(unsaved(page)).toHaveCount(0);
+  });
+
   test("a long recording that was cut off goes to Drive, as chosen when it was made", async ({ page }) => {
     const drive = new MockDrive();
     await chosenBefore(page);

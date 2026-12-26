@@ -435,6 +435,7 @@ pub fn listings() -> Vec<Listing> {
             wiki_browser_open => OPEN,
             find_recordings_open => OPEN,
             drive_recordings_open => OPEN,
+            close_recovered => OPEN,
             surface_3d => OPEN,
             synth_page => OPEN,
             hfr_tour_step => OPEN,

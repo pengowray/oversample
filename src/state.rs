@@ -255,6 +255,9 @@ pub struct LoadedFile {
     pub cached_peak_db: Option<f64>,
     /// Cached peak level (dBFS) of entire file. None = not yet computed.
     pub cached_full_peak_db: Option<f64>,
+    /// A recording of an earlier page or run of the app, brought back when this one
+    /// started.
+    pub recovered: bool,
     /// Read-only mode: annotations are ephemeral, no auto-save to central store or sidecar.
     pub read_only: bool,
     /// A file-adjacent .batm sidecar existed when this file was loaded.
@@ -341,6 +344,7 @@ impl LoadedFile {
             file_handle: None,
             cached_peak_db: None,
             cached_full_peak_db: None,
+            recovered: false,
             read_only: false,
             had_sidecar: false,
             beside_only: false,
@@ -3230,6 +3234,9 @@ pub struct DialogsState {
     pub find_recordings_open: bool,
     /// The recordings in the user's Google Drive.
     pub drive_recordings_open: bool,
+    /// The recovered recordings that "Close all" asks about
+    /// (`components/recovered_recordings.rs`); empty when the dialog is closed.
+    pub close_recovered: Vec<u64>,
     /// Region shown in the 3D spectrogram dialog; `None` when it is closed.
     pub surface_3d: Option<Selection>,
     /// A synthesizer's Options with a file's settings; `None` when they are closed.
@@ -3953,6 +3960,7 @@ impl AppState {
                 wiki_browser_open: false,
                 find_recordings_open: false,
                 drive_recordings_open: false,
+                close_recovered: Vec::new(),
                 surface_3d: None,
                 synth_page: None,
                 hfr_tour_step: None,

@@ -3712,7 +3712,8 @@ a.open-link-btn {
     outline-offset: -1px;
 }
 
-/* Timeline creation bar */
+/* Timeline creation bar, and "Close all" for recovered recordings */
+.recovered-bar,
 .timeline-create-bar {
     display: flex;
     align-items: center;
@@ -3739,6 +3740,18 @@ a.open-link-btn {
 
 .timeline-create-btn:hover {
     background: #3a6a9a;
+}
+
+.recovered-bar {
+    background: #222;
+    border-color: #444;
+    color: #bbb;
+}
+.recovered-bar .setting-btn {
+    min-height: 24px;
+    padding: 2px 8px;
+    font-size: 11px;
+    white-space: nowrap;
 }
 
 /* Timeline active banner */
@@ -5379,8 +5392,21 @@ a.open-link-btn {
     flex: 1;
 }
 
+.setting-btn {
+    background: #2a2a3a;
+    border: 1px solid #555;
+    border-radius: 4px;
+    color: #ccc;
+    font-family: inherit;
+    font-size: 13px;
+    cursor: pointer;
+}
+.setting-btn:hover {
+    background: #3a3a4a;
+}
+
 /* A short message with buttons under it: Allow notifications?,
-   Background audio was interrupted. */
+   Background audio was interrupted, Close all. */
 .modal-dialog.modal-prompt {
     width: min(92vw, 380px);
 }
@@ -5402,8 +5428,39 @@ a.open-link-btn {
 }
 .modal-actions .modal-primary {
     background: #46c;
+    border-color: #46c;
     color: #fff;
     font-weight: 600;
+}
+/* Deletes something that can't be brought back. */
+.modal-actions .modal-danger {
+    background: #3a2222;
+    border-color: #5a3333;
+    color: #daa;
+}
+.modal-actions .modal-danger:hover {
+    background: #5a3333;
+}
+
+/* "Close all" for recovered recordings (components/recovered_recordings.rs) */
+.close-recovered-list {
+    list-style: none;
+    margin: 10px 0 0;
+    padding: 0;
+}
+.close-recovered-list li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 2px 0;
+}
+.close-recovered-name {
+    overflow-wrap: anywhere;
+    color: #ddd;
+}
+.close-recovered-length {
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
 }
 
 /* ── CC license modal ──────────────────────────────────────────────── */

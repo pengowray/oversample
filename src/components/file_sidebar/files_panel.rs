@@ -570,6 +570,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             } else {
                                 None
                             }}
+                            <crate::components::recovered_recordings::RecoveredBar />
                             // Files are being selected and no timeline is
                             // open: say how many, and with two or more, one
                             // press makes a timeline of them.

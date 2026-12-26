@@ -1936,6 +1936,7 @@ pub fn App() -> impl IntoView {
             {move || state.dialogs.drive_recordings_open().get().then(|| view! {
                 <crate::components::drive_recordings::DriveRecordings />
             })}
+            <crate::components::recovered_recordings::CloseRecoveredDialog />
             <crate::components::surface_3d::Surface3dDialog />
             <crate::components::synth_options::SynthPageDialog />
             <crate::components::hfr_tour::HfrTour />
@@ -2228,7 +2229,7 @@ fn MainArea() -> impl IntoView {
                             </div>
                             <div style="display: flex; gap: 8px; justify-content: center; padding: 8px 16px 16px;">
                                 <button class="setting-btn" style="padding: 6px 20px;" on:click=on_cancel>"Cancel"</button>
-                                <button class="setting-btn" style="padding: 6px 20px; background: #c44; color: #fff; font-weight: 600;" on:click=on_ok>"Record"</button>
+                                <button class="setting-btn" style="padding: 6px 20px; background: #c44; border-color: #c44; color: #fff; font-weight: 600;" on:click=on_ok>"Record"</button>
                             </div>
                         </div>
                     </div>
