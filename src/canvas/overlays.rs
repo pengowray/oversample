@@ -1,6 +1,6 @@
 use crate::annotations::AnnotationId;
 use crate::canvas::colors::{
-    freq_marker_color, freq_marker_label, freq_resistor_bands, freq_shield_color,
+    freq_marker_color, freq_marker_label, freq_resistor_bands, freq_shield_color, RESISTOR_BANDS,
 };
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::dsp::filters::{harmonics_band_bounds, BandMode};
@@ -272,7 +272,8 @@ pub struct FlagBlock {
 
 impl FlagBlock {
     /// Draws the part of the block that is `h` px tall from `y_top`, in the
-    /// colours of the whole block.
+    /// colours of the whole block. A black block has a light outline, or it
+    /// would look like a part of the strip that is not in the band.
     pub fn draw(
         &self,
         ctx: &CanvasRenderingContext2d,
@@ -293,21 +294,34 @@ impl FlagBlock {
             }
             ShieldStyle::Off => {}
         }
+        if self.is_black(style) && w > 2.0 && h > 2.0 {
+            ctx.set_stroke_style_str(&format!("rgba(190,190,190,{alpha:.2})"));
+            ctx.set_line_width(1.0);
+            ctx.stroke_rect(x + 0.5, y_top + 0.5, w - 1.0, h - 1.0);
+        }
+    }
+
+    /// Whether the whole block is black, the colour of the digit 0.
+    fn is_black(&self, style: ShieldStyle) -> bool {
+        match style {
+            ShieldStyle::Resistor => self.lo == 0.0,
+            ShieldStyle::Solid => freq_shield_color(self.lo, self.step) == RESISTOR_BANDS[0],
+            ShieldStyle::Off => false,
+        }
     }
 }
 
 /// The coloured blocks in view, for divisions `div_interval` apart: one for
 /// each division, and below 20 kHz one for each kHz when the divisions are 5
 /// kHz or more. The lowest block can start below `min_freq`: its division is
-/// out of view, but its upper part is not. The block that starts at 0 Hz is
-/// left out.
+/// out of view, but its upper part is not.
 pub fn flag_blocks(min_freq: f64, max_freq: f64, div_interval: f64) -> Vec<FlagBlock> {
     const MINOR_STEP: f64 = 1_000.0;
     const MINOR_TOP: f64 = 20_000.0;
     let has_minor = div_interval >= 5_000.0;
     let mut out = Vec::new();
     let mut add = |step: f64, top: f64, minor: bool| {
-        let mut k = (min_freq / step).floor().max(1.0);
+        let mut k = (min_freq / step).floor().max(0.0);
         while k * step < top {
             let lo = k * step;
             if minor || !has_minor || lo >= MINOR_TOP {
@@ -3404,9 +3418,14 @@ mod tests {
                 (19_000.0, 20_000.0)
             ]
         );
+        // The lowest block starts at 0 Hz, for both kinds of division.
         assert_eq!(
             spans(0.0, 2_500.0, 1_000.0),
-            [(1_000.0, 2_000.0), (2_000.0, 2_500.0)]
+            [(0.0, 1_000.0), (1_000.0, 2_000.0), (2_000.0, 2_500.0)]
+        );
+        assert_eq!(
+            spans(400.0, 2_500.0, 5_000.0),
+            [(0.0, 1_000.0), (1_000.0, 2_000.0), (2_000.0, 2_500.0)]
         );
     }
 
