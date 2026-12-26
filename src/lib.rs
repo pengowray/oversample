@@ -14,6 +14,7 @@ pub mod canvas;
 pub mod channel_choice;
 pub mod classifier;
 pub mod close_warning;
+pub mod closing;
 pub mod cloud;
 pub mod components;
 pub mod denoise;

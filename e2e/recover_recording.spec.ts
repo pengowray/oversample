@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  closeAndDelete,
   deleteMicFile,
   downloads,
   expectAllSound,
@@ -217,6 +218,7 @@ test("a recording comes back until it is closed", async ({ page, context }) => {
   expect(await soundInApp(third)).toEqual(samples);
   await entries(third).first().hover();
   await third.locator(".file-item .file-item-close").first().click();
+  await closeAndDelete(third);
   await expect(entries(third)).toHaveCount(0);
   await expect.poll(() => allFiles(third)).toEqual([]);
   await third.close();
@@ -350,6 +352,7 @@ test("a download goes on when the recording is brought back and closed", async (
   expect(pieces).toBeGreaterThan(2);
   await entries(next).first().hover();
   await next.locator(".file-item .file-item-close").first().click();
+  await closeAndDelete(next);
   await expect.poll(() => allFiles(next)).not.toContain("recording.json");
   await next.waitForTimeout(500);
   expect((await storedFiles(next)).length).toBe(pieces);
@@ -395,6 +398,7 @@ test("a page leaves files alone that another tab has taken over", async ({ page,
   await page.waitForTimeout(500);
   await entries(page).first().hover();
   await page.locator(".file-item .file-item-close").first().click();
+  await closeAndDelete(page);
   await expect(entries(page)).toHaveCount(0);
   await page.waitForTimeout(1_000);
   expect((await allFiles(page)).sort()).toEqual(files.sort());
@@ -415,6 +419,7 @@ const closesEntry = async (page: Page) => {
   await page.bringToFront();
   await entries(page).first().hover();
   await page.locator(".file-item .file-item-close").first().click();
+  await closeAndDelete(page);
   await expect(entries(page)).toHaveCount(0);
 };
 const TAKEN = "This tab's unsaved recordings are now open in another tab. Save them there.";

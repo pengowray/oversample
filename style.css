@@ -5448,23 +5448,23 @@ a.open-link-btn {
     background: #5a3333;
 }
 
-/* "Close all" for recovered recordings (components/recovered_recordings.rs) */
-.close-recovered-list {
+/* Closing recordings that are not saved (components/close_dialog.rs) */
+.close-list {
     list-style: none;
     margin: 10px 0 0;
     padding: 0;
 }
-.close-recovered-list li {
+.close-list li {
     display: flex;
     justify-content: space-between;
     gap: 12px;
     padding: 2px 0;
 }
-.close-recovered-name {
+.close-name {
     overflow-wrap: anywhere;
     color: #ddd;
 }
-.close-recovered-length {
+.close-length {
     white-space: nowrap;
     font-variant-numeric: tabular-nums;
 }

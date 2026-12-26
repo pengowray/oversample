@@ -3234,9 +3234,8 @@ pub struct DialogsState {
     pub find_recordings_open: bool,
     /// The recordings in the user's Google Drive.
     pub drive_recordings_open: bool,
-    /// The recovered recordings that "Close all" asks about
-    /// (`components/recovered_recordings.rs`); empty when the dialog is closed.
-    pub close_recovered: Vec<u64>,
+    /// The unsaved recordings that `components/close_dialog.rs` asks about.
+    pub close_asked: crate::closing::Asked,
     /// Region shown in the 3D spectrogram dialog; `None` when it is closed.
     pub surface_3d: Option<Selection>,
     /// A synthesizer's Options with a file's settings; `None` when they are closed.
@@ -3960,7 +3959,7 @@ impl AppState {
                 wiki_browser_open: false,
                 find_recordings_open: false,
                 drive_recordings_open: false,
-                close_recovered: Vec::new(),
+                close_asked: crate::closing::Asked::Nothing,
                 surface_3d: None,
                 synth_page: None,
                 hfr_tour_step: None,

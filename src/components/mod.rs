@@ -71,6 +71,7 @@ pub mod sound_groups;
 pub mod record_menu;
 pub mod recording_folder;
 pub mod recording_uploads;
+pub mod close_dialog;
 pub mod recovered_recordings;
 pub mod right_sidebar;
 pub mod slider_row;

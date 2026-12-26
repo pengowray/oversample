@@ -106,6 +106,9 @@ export async function stops(page: Page) {
 }
 
 /** The files with audio in the browser's storage, with their sizes. */
+/** Answers the question that × asks for a recording that is not saved. */
+export const closeAndDelete = (page: Page) => page.getByRole("button", { name: "Close and delete" }).click();
+
 export function storedFiles(page: Page): Promise<{ name: string; size: number }[]> {
   return page.evaluate(async () => {
     const out: { name: string; size: number }[] = [];

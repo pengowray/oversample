@@ -398,39 +398,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                         };
                         let on_close = move |ev: MouseEvent| {
                             ev.stop_propagation();
-                            // Closing the active live doc while listening or
-                            // recording: stop the mic cleanly first, then
-                            // remove the file. We can't remove synchronously
-                            // because finalize_recording / cleanup_listen_file
-                            // run on the live slot and would race a sync remove.
-                            //
-                            // The id finds the file again after the await:
-                            // its place in the list can have changed by then.
-                            let is_live_doc = state.live_index_untracked() == Some(i);
-                            let mic_active = state.sound_in_untracked();
-                            if is_live_doc && mic_active {
-                                let id = state.file_id_at(i);
-                                spawn_local(async move {
-                                    if state.recording_now_untracked() {
-                                        // Stops + finalizes (saves) the recording.
-                                        // The file stays in the list with the
-                                        // recorded audio after this await.
-                                        crate::audio::microphone::toggle_record(&state).await;
-                                    } else if state.hearing_live_untracked() {
-                                        // Stops listening; cleanup_listen_file
-                                        // removes the file from the list.
-                                        crate::audio::microphone::toggle_listen(&state).await;
-                                    }
-                                    // Listening case: file is already gone, no-op.
-                                    // Recording case: finalize kept the file —
-                                    // honor the close by removing it now.
-                                    if let Some(idx) = id.and_then(|id| state.file_idx_for_id(id)) {
-                                        remove_file_at(&state, idx);
-                                    }
-                                });
-                                return;
-                            }
-                            remove_file_at(&state, i);
+                            crate::closing::press(state, file_id);
                         };
                         let on_download =
                             move |_: ()| crate::file_status::download_recording(state, file_id);

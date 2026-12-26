@@ -1936,7 +1936,7 @@ pub fn App() -> impl IntoView {
             {move || state.dialogs.drive_recordings_open().get().then(|| view! {
                 <crate::components::drive_recordings::DriveRecordings />
             })}
-            <crate::components::recovered_recordings::CloseRecoveredDialog />
+            <crate::components::close_dialog::CloseDialog />
             <crate::components::surface_3d::Surface3dDialog />
             <crate::components::synth_options::SynthPageDialog />
             <crate::components::hfr_tour::HfrTour />
