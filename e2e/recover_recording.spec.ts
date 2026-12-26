@@ -46,7 +46,8 @@ const nameOf = async (page: Page) =>
 async function nextPage(context: BrowserContext, text: string): Promise<Page> {
   const page = await context.newPage();
   await openApp(page);
-  await expect(toast(page)).toContainText(text);
+  // On a busy computer the browser's storage can take seconds to answer.
+  await expect(toast(page)).toContainText(text, { timeout: 30_000 });
   await expect(unsaved(page)).toHaveCount(1);
   await page.waitForFunction(async () => (await (window as any).__oversample_read_samples(0, 1000))?.length === 1000);
   return page;
@@ -162,6 +163,8 @@ test("a recording is brought back when the browser was killed", async ({ baseURL
     await openApp(page);
     await starts(page);
     await page.waitForTimeout(4_000);
+    // More than 2 s of sound, also on a busy computer.
+    await expect.poll(async () => (await storedFiles(page)).length, { timeout: 30_000 }).toBeGreaterThan(7);
     const closed = context.waitForEvent("close");
     // All processes of this browser: they have its profile in their arguments.
     execFileSync("pkill", ["-KILL", "-f", "--", `--user-data-dir=${profile}`]);
