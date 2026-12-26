@@ -673,3 +673,31 @@ test("Fast source layers are in the video", async ({ page }) => {
   expect(after).toBeGreaterThan(before + 200);
   expect(errors).toEqual([]);
 });
+
+test("turning Source layers off during an export leaves them in the video", async ({ page }) => {
+  test.setTimeout(300_000);
+  const errors = await open(page, "tones.wav", twoTones());
+  // Held back until the switch is off, so that the export still needs the network then.
+  let go = () => {};
+  const held = new Promise<void>((done) => (go = done));
+  await page.route("**/source-layers-fast*.onnx", async (route) => {
+    await held;
+    await route.continue();
+  });
+  const spec = page.locator(".view-radio-group button", { hasText: "Spec" });
+  const layers = page.locator(".source-layers-switch [role=switch]");
+  await spec.click();
+  await layers.check();
+  await openMp4Options(page);
+  await page.locator(".export-source-layers input").check();
+  const video = exportMp4(page);
+  await page.waitForTimeout(500);
+  if (!(await layers.isVisible())) await spec.click();
+  await layers.uncheck();
+  go();
+  const { px } = new Picture(await video, 0.5);
+  let cyan = 0;
+  for (let i = 0; i < px.length; i += 3) if (px[i + 2] > 170 && px[i + 1] > 150 && px[i] < 90) cyan++;
+  expect(cyan).toBeGreaterThan(200);
+  expect(errors).toEqual([]);
+});

@@ -268,7 +268,10 @@ async fn load(id: u32, quality: Quality, source: ModelSource) -> Result<f64, Str
         };
     }
     // It drops messages sent before its WASM has started, and says when it has.
-    fast_answer(id).await?;
+    // Without its WASM it says nothing, not even that there was an error.
+    crate::web_util::within(START_MS, fast_answer(id))
+        .await
+        .ok_or("the worker did not start")??;
     let bytes = crate::components::file_sidebar::fetch_bytes(FILE).await?;
     let bytes = js_sys::Uint8Array::from(&bytes[..]).buffer();
     let msg = fast_message(&ToWorker::LoadLayers, attach::BYTES, &bytes)?;
@@ -288,6 +291,10 @@ async fn load(id: u32, quality: Quality, source: ModelSource) -> Result<f64, Str
 
 /// The fast network is loaded in less than this.
 const LOAD_MS: i32 = 20_000;
+/// A worker for it has started in less than this, also when its WASM is downloaded first.
+const START_MS: i32 = 120_000;
+/// One run of it takes less than this.
+const RUN_MS: i32 = 60_000;
 
 /// Starts a worker and loads its model. Gives the worker's id; the worker is left busy.
 async fn start(quality: Quality, source: ModelSource) -> Result<u32, String> {
@@ -361,7 +368,8 @@ async fn run_fast(id: u32, req: u32, samples: &js_sys::Float32Array) -> Tiles {
         l.worker
             .post_message_with_transfer(&msg, &js_sys::Array::of1(&samples.buffer()))
     });
-    match fast_answer(id).await? {
+    let answer = crate::web_util::within(RUN_MS, fast_answer(id)).await;
+    match answer.ok_or("no answer from the worker")?? {
         FromWorker::Layers { tiles, ms, .. } => {
             Ok((tiles.into_iter().map(|t| t.into_vec()).collect(), ms))
         }

@@ -694,6 +694,18 @@ pub fn choose_quality(state: AppState, quality: Quality) {
     let _ = state.source_layers.quality().try_set(quality);
 }
 
+/// Stops the fast network's workers, unless an export needs them: [`end_export_job`] stops them
+/// then.
+fn stop_fast() {
+    let exporting = EXPORT_JOB.with(|j| {
+        let j = j.borrow();
+        j.as_ref().is_some_and(|job| job.target.quality == Quality::Fast)
+    });
+    if !exporting {
+        worker::stop(Quality::Fast);
+    }
+}
+
 /// A network can't be used. The large one gives way to the fast one. Without the fast one the
 /// switch turns itself off. The menu shows the reason.
 fn give_up(state: AppState, failed: Quality, why: String) {
@@ -704,7 +716,7 @@ fn give_up(state: AppState, failed: Quality, why: String) {
         choose_quality(state, Quality::Fast);
     } else {
         stop();
-        worker::stop(Quality::Fast);
+        stop_fast();
         let _ = sl.enabled().try_set(false);
     }
     let _ = sl.load_error().try_set(Some(why));
@@ -745,7 +757,7 @@ pub fn install(state: AppState) {
         }
         if was_on == Some(true) && !on {
             stop();
-            worker::stop(Quality::Fast);
+            stop_fast();
             sl.status().set(Status::Idle);
         }
         on
@@ -910,7 +922,9 @@ pub(crate) fn take_export_results(
 pub(crate) fn end_export_job(state: AppState) {
     EXPORT_JOB.with(|j| *j.borrow_mut() = None);
     let on = state.source_layers.enabled().try_get_untracked() == Some(true);
-    if !on {
+    if on {
+        fast::stop_when_idle();
+    } else {
         worker::stop(Quality::Fast);
     }
     if !on || untrack(|| quality(state)) != Quality::Best {
@@ -1163,11 +1177,15 @@ async fn export_fast(id: u32, t: &Target, tile: u64) -> Result<(), ()> {
         job.tiles = rest.into();
         same
     });
-    match fast::compute(t, first).await {
+    let running = || EXPORT_JOB.with(|j| j.borrow().as_ref().is_some_and(|job| job.id == id));
+    match fast::compute(t, first, running).await {
         Ok(tiles) => {
-            for (k, packed) in (first..).zip(tiles) {
+            // The sound of these tiles can't be read: the video has no layers there.
+            let mut tiles = tiles.map(Vec::into_iter);
+            for k in first..first + worker::FAST_TILES as u64 {
+                let packed = tiles.as_mut().and_then(Iterator::next);
                 if k == tile || others.contains(&k) {
-                    export_result(id, k, Some(packed));
+                    export_result(id, k, packed);
                 }
             }
             Ok(())

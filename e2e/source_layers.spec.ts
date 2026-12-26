@@ -529,6 +529,49 @@ test("Fast quality needs no download, and has drawn what is in view all the time
   expect(outside).toEqual([]);
 });
 
+test("a part of a streamed file that can't be read has no layers, and the rest keeps them", async ({ page }) => {
+  await page.addInitScript(() => {
+    // Reads of the file's bytes from `failFrom` to `failTo` give nothing back.
+    const w = window as unknown as { failFrom: number; failTo: number; failed: number };
+    w.failed = 0;
+    const slice = File.prototype.slice;
+    File.prototype.slice = function (from = 0, to = this.size, type) {
+      const bad = from < w.failTo && to > w.failFrom;
+      if (bad) w.failed++;
+      return bad ? new Blob([]) : slice.call(this, from, to, type);
+    };
+  });
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  // The last 20 s can't be read.
+  await page.evaluate((from) => {
+    const w = window as any;
+    w.__oversample_set_stream_threshold(1000);
+    w.failFrom = from;
+    w.failTo = 1e12;
+  }, 44 + 40 * RATE * 2);
+  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(calls(60));
+  await expect(page.locator(".main-view .chart-stage > canvas").first()).toBeVisible({ timeout: 30_000 });
+  await specButton(page).click();
+  const layers = page.locator(".source-layers-switch [role=switch]");
+  await layers.check();
+  const tiles = () =>
+    page.evaluate(() => {
+      const s = (window as any).__oversample_test();
+      return s.layerTiles > 0 ? s.layerTilesDrawn / s.layerTiles : 0;
+    });
+  await expect.poll(tiles, { timeout: 30_000 }).toBe(1);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+End");
+  await expect.poll(() => page.evaluate(() => (window as any).failed), { timeout: 20_000 }).toBeGreaterThan(0);
+  await page.waitForTimeout(1500);
+  expect(await tiles()).toBeLessThan(1);
+  await page.keyboard.press("Control+Home");
+  await expect.poll(tiles, { timeout: 20_000 }).toBe(1);
+  await specButton(page).click();
+  await expect(layers).toBeChecked();
+});
+
 test("a selection is drawn over Source layers", async ({ page }) => {
   // The layers cover the whole picture and nothing shows through them.
   const { errors, colours } = await open(page, silentWav(2), FULL_WORKER);

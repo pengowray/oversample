@@ -21,6 +21,8 @@ const AHEAD_S: f64 = 1.0;
 const AHEAD_TILES: u64 = 24;
 /// The workers stop when they have had nothing to do for this long.
 const IDLE_MS: i32 = 60_000;
+/// A part of the recording that could not be read is tried again after this long.
+const READ_AGAIN_MS: f64 = 10_000.0;
 
 /// The tiles of one run, by the first one. Runs start at multiples of [`FAST_TILES`].
 type Run = (Target, u64);
@@ -28,6 +30,8 @@ type Run = (Target, u64);
 thread_local! {
     /// The runs being computed: file, channels, first tile.
     static UNDER_WAY: RefCell<Vec<cache::Key>> = const { RefCell::new(Vec::new()) };
+    /// The runs whose sound could not be read, and when that was: a damaged part of a file.
+    static UNREADABLE: RefCell<Vec<(cache::Key, f64)>> = const { RefCell::new(Vec::new()) };
     static RUNNERS: Cell<usize> = const { Cell::new(0) };
     /// Goes up with every run, for [`stop_when_idle`].
     static RUNS: Cell<u32> = const { Cell::new(0) };
@@ -73,12 +77,18 @@ fn next_run(state: AppState) -> Option<Run> {
         .map(|k| k / FAST_TILES as u64 * FAST_TILES as u64);
     first
         .into_iter()
-        .find(|&first| !under_way(&t, first) && missing(&t, first))
+        .find(|&first| !under_way(&t, first) && missing(&t, first) && !unreadable(&t, first))
         .map(|first| (t, first))
 }
 
 fn under_way(t: &Target, first: u64) -> bool {
     UNDER_WAY.with_borrow(|u| u.contains(&cache::key_of(t, first, Quality::Fast)))
+}
+
+fn unreadable(t: &Target, first: u64) -> bool {
+    let key = cache::key_of(t, first, Quality::Fast);
+    let since = js_sys::Date::now() - READ_AGAIN_MS;
+    UNREADABLE.with_borrow(|u| u.iter().any(|(k, at)| *k == key && *at > since))
 }
 
 /// A tile of the run has no pictures, not even better ones that can be shown.
@@ -95,15 +105,20 @@ pub fn start(state: AppState) {
     RUNNERS.set(RUNNERS.get() + 1);
     // A runner starts the next one when it has taken its run.
     spawn_local(async move {
-        runner(state).await;
+        let stopped = runner(state).await;
         RUNNERS.set(RUNNERS.get() - 1);
+        if stopped {
+            // The overlay may have been turned on again meanwhile.
+            start(state);
+        }
         if RUNNERS.get() == 0 {
             stop_when_idle();
         }
     });
 }
 
-fn stop_when_idle() {
+/// Stops the workers if nothing starts a run for a while.
+pub(super) fn stop_when_idle() {
     let runs = RUNS.get();
     spawn_local(async move {
         crate::web_util::sleep_ms(IDLE_MS).await;
@@ -113,17 +128,24 @@ fn stop_when_idle() {
     });
 }
 
-async fn runner(state: AppState) {
+/// Computes runs until the view has all its tiles. True when the workers were stopped.
+async fn runner(state: AppState) -> bool {
+    let on = || state.source_layers.enabled().try_get_untracked() == Some(true);
     while let Some((t, first)) = next_run(state) {
         let key = cache::key_of(&t, first, Quality::Fast);
         UNDER_WAY.with_borrow_mut(|u| u.push(key));
         // A second runner beside this one.
         start(state);
         let before = js_sys::Date::now();
-        let made = compute(&t, first).await;
+        let made = compute(&t, first, on).await;
         UNDER_WAY.with_borrow_mut(|u| u.retain(|k| *k != key));
         match made {
-            Ok(tiles) => {
+            Ok(None) => UNREADABLE.with_borrow_mut(|u| {
+                let now = js_sys::Date::now();
+                u.retain(|(k, at)| *k != key && *at > now - READ_AGAIN_MS);
+                u.push((key, now));
+            }),
+            Ok(Some(tiles)) => {
                 RUN_MS.set(0.7 * RUN_MS.get() + 0.3 * (js_sys::Date::now() - before).min(3000.0));
                 // The file was closed meanwhile.
                 if !state.file_has_source(t.file_id, &t.source) {
@@ -135,26 +157,35 @@ async fn runner(state: AppState) {
                 let ready = state.source_layers.tiles_ready();
                 let _ = ready.try_update(|n| *n = n.wrapping_add(1));
             }
-            Err(worker::Failure::Stopped) => return,
+            Err(worker::Failure::Stopped) => return true,
             Err(worker::Failure::Load(e) | worker::Failure::Run(e)) => {
                 super::give_up(state, Quality::Fast, e);
-                return;
+                return false;
             }
         }
     }
+    false
 }
 
-/// The packed pictures of [`FAST_TILES`] tiles from `first` on.
-pub async fn compute(t: &Target, first: u64) -> Result<Vec<Vec<u8>>, worker::Failure> {
+/// The packed pictures of [`FAST_TILES`] tiles from `first` on. `None` when the sound there can't
+/// be read. `wanted` is asked once the sound is read: without it no worker is started.
+pub async fn compute(
+    t: &Target,
+    first: u64,
+    wanted: impl Fn() -> bool,
+) -> Result<Option<Vec<Vec<u8>>>, worker::Failure> {
     RUNS.set(RUNS.get().wrapping_add(1));
     let from = (first as i64 * COLUMNS as i64 - CONTEXT as i64) * HOP as i64;
     let Some(samples) = super::chunk(t, from, RUN_SAMPLES).await else {
-        return Err(worker::Failure::Run("the sound could not be read".into()));
+        return Ok(None);
     };
+    if !wanted() {
+        return Err(worker::Failure::Stopped);
+    }
     let id = worker::take(Quality::Fast, super::ModelSource::Stored).await?;
     let (tiles, ms) = worker::run(id, samples).await?;
     NETWORK_MS.set(ms);
-    Ok(tiles)
+    Ok(Some(tiles))
 }
 
 #[cfg(test)]
