@@ -1,0 +1,141 @@
+/* Recordings and Google Drive (src/components/recording_uploads.rs): the rows in
+   Settings, the Info panel's row, the file list's icon and the heading; and the
+   Record menu's options (src/components/record_menu.rs). */
+
+/* The recordings that are not uploaded yet: how many and what holds them up,
+   then a line for each, indented under it. */
+.recording-uploads > .setting-row {
+    gap: 8px;
+}
+.recording-uploads > .setting-row > .setting-label {
+    flex: 1;
+}
+.recording-upload {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 2px 16px 2px 28px;
+}
+.recording-uploads-all {
+    margin: 4px 16px 4px 28px;
+}
+.recording-upload-name {
+    flex: 1;
+    min-width: 0;
+    font-size: 12px;
+    color: #bbb;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+/* The upload waits for the user or for a connection: the warning amber of
+   .drive-warning. */
+.drive-status.upload-problem,
+.drive-copy-state.upload-problem,
+.icon-warning {
+    color: #fc8;
+}
+
+/* Record menu. During a recording, the title and the options have a second
+   column: where that recording will be. Signed out, Drive has "Sign in" there. */
+.layer-panel-title.rec-title {
+    display: flex;
+    justify-content: space-between;
+    gap: 16px;
+}
+.layer-panel-opt.rec-opt {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 16px;
+}
+.rec-opt-note {
+    font-size: 11px;
+    font-weight: 400;
+    color: #999;
+}
+/* Under "To Google Drive", indented as the folder is under "To file". */
+.rec-drive .drive-note {
+    padding: 0 10px 4px 22px;
+    contain: inline-size;
+}
+.rec-drive-problem {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0 10px 4px 22px;
+}
+.rec-drive-problem .drive-note {
+    padding: 0;
+    flex: 1;
+}
+.rec-drive-buttons {
+    padding: 2px 10px 6px 22px;
+}
+.rec-drive .drive-button {
+    font-size: 12px;
+}
+
+/* The cloud among a file's badges. */
+.badge-drive {
+    display: inline-flex;
+    align-items: center;
+    flex-shrink: 0;
+    font-size: 13px;
+}
+
+/* Info panel. "Not saved" [Save] fits beside the label at 220 px. A problem is
+   on a line of its own, before the buttons. */
+.drive-copy-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+    padding: 4px 16px;
+}
+.drive-copy-state {
+    flex: 1 0 auto;
+}
+.drive-copy-why {
+    flex: 1 1 auto;
+    font-size: 11px;
+    color: #bbb;
+}
+.drive-copy-state.upload-problem {
+    flex-basis: calc(100% - 100px);
+}
+.drive-copy-buttons {
+    display: flex;
+    gap: 6px;
+    margin-left: auto;
+}
+.drive-copy-buttons .hash-calc-btn {
+    min-height: 24px;
+    padding: 0 7px;
+    display: inline-flex;
+    align-items: center;
+    box-sizing: border-box;
+    text-decoration: none;
+}
+
+/* The percentage must not move the badges after it. */
+.badge-upload-percent {
+    display: inline-block;
+    min-width: 3.2ch;
+    font-variant-numeric: tabular-nums;
+}
+@media (max-width: 640px) {
+    .badge-upload-where {
+        display: none;
+    }
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+    .drive-settings .drive-button,
+    .rec-drive .drive-button,
+    .drive-copy-buttons .hash-calc-btn {
+        min-height: 36px;
+        padding: 0 12px;
+    }
+}
