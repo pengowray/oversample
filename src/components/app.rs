@@ -1959,7 +1959,20 @@ pub fn App() -> impl IntoView {
 #[component]
 fn MainArea() -> impl IntoView {
     let state = expect_context::<AppState>();
-    let has_file = move || !state.no_recording_open();
+    // The views below are built again when another file is opened. By id: a file's
+    // place in the list changes when another one is closed, and building the
+    // views again throws away all tiles. The live entry has the same id in the
+    // next session, so its views are also built again when it gets sound and
+    // when its sound is dropped.
+    let open_file = Memo::new(move |_| {
+        let idx = state.library.current_index().get()?;
+        state.library.files().with(|files| {
+            files
+                .get(idx)
+                .map(|f| (f.id, f.status == FileStatus::Empty))
+        })
+    });
+    let has_file = move || open_file.get().is_some() || state.timeline.active().get().is_some();
 
     // Click/tap anywhere in the main area closes open layer panels (and sidebar on mobile)
     let on_main_click = move |_: web_sys::MouseEvent| {

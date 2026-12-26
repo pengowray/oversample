@@ -949,4 +949,15 @@ test("the boxes follow the microphone", async ({ page }) => {
   const time = () => box(page, "spectrum").locator(".pip-detail").innerText();
   const first = await time();
   await expect.poll(time).not.toBe(first);
+
+  // What the boxes show goes with the sound when listening stops, also a locked pulse.
+  const pulse = box(page, "pulse");
+  const lock = pulse.getByRole("button", { name: "Lock" });
+  await expect(pulse.locator(".pip-detail")).toHaveText(/\d/, { timeout: 15_000 });
+  await lock.click();
+  await expect(lock).toHaveAttribute("aria-pressed", "true");
+  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await expect(lock).toHaveAttribute("aria-pressed", "false");
+  await expect(pulse.locator(".pip-detail")).toBeEmpty();
+  await expect(box(page, "spectrum").locator(".pip-detail")).toBeEmpty();
 });

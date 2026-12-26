@@ -308,6 +308,124 @@ test("after its time the file is gone, and the open one keeps its picture and pl
   expect(Math.min(...seen)).toBeGreaterThan(usual * 0.7);
 });
 
+/** How many of 40 places across the view have their full tile. */
+const fullTiles = (page: Page) =>
+  page.evaluate(() => (window as any).__oversample_view_tiles(40) as { full: number; points: unknown[] });
+
+test("the open file keeps its tiles when a closed one leaves the list", async ({ page }) => {
+  const long = { ...FILES[1], buffer: wav(192_000, 120, 20_000) };
+  await start(page, [FILES[0], long]);
+  await shows(page, "moth.wav");
+  await page.evaluate(() => (window as any).__oversample_preload_off());
+  await undoTime(page, 1_000);
+  await expect.poll(async () => (await fullTiles(page)).full).toBe(40);
+  // The fewest tiles that the view had in any frame, and whether it was built again.
+  await page.evaluate(() => {
+    const w = window as any;
+    const canvas = () => document.querySelector(".main-view .chart-stage > canvas");
+    const first = canvas();
+    w.__seen = { fewest: 40, same: true };
+    const look = () => {
+      w.__seen.fewest = Math.min(w.__seen.fewest, w.__oversample_view_tiles(40).full);
+      w.__seen.same &&= canvas() === first;
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await cross(page, "kestrel.wav").click();
+  await page.mouse.move(700, 400);
+  await expect.poll(async () => (await kept(page)).length, { timeout: 6_000 }).toBe(1);
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => (window as any).__seen)).toEqual({ fewest: 40, same: true });
+});
+
+test("tiles that are being made when a closed file leaves the list are still made", async ({ page }) => {
+  await start(page, [FILES[0], { ...FILES[1], buffer: wav(192_000, 120, 20_000) }]);
+  await shows(page, "moth.wav");
+  await page.evaluate(() => (window as any).__oversample_preload_off());
+  await undoTime(page, 1_000);
+  await cross(page, "kestrel.wav").click();
+  await expect(closed(page)).toHaveCount(1);
+  // A slow device, and scrolling to parts without tiles until the closed file is gone.
+  const cdp = await page.context().newCDPSession(page);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  const full = await page.evaluate(async () => {
+    const w = window as any;
+    const canvas = document.querySelector(".main-view .chart-stage > canvas") as HTMLCanvasElement;
+    const r = canvas.getBoundingClientRect();
+    const at = { bubbles: true, cancelable: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 };
+    const start = performance.now();
+    while (w.__oversample_test().files.length > 1 && performance.now() - start < 8_000) {
+      canvas.dispatchEvent(new WheelEvent("wheel", { deltaX: 120, ...at }));
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return w.__oversample_view_tiles(40).full;
+  });
+  expect((await snap(page)).scrollOffset).toBeGreaterThan(0.5);
+  expect(full).toBeLessThan(40);
+  await expect.poll(async () => (await fullTiles(page)).full, { timeout: 7_000 }).toBe(40);
+});
+
+const LONG = { ...FILES[2], buffer: wav(48_000, 120, 1_000) };
+
+/** Opens a large file and holds the reads that are made once it is in the list, until `release`.
+ * The view shows more than 30 s, so that the file is not open before the first of them is done. */
+async function opensLarge(page: Page) {
+  const box = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.keyboard.down("Control");
+  for (let i = 0; i < 30; i++) await page.mouse.wheel(0, 120);
+  await page.keyboard.up("Control");
+  await expect.poll(async () => (await snap(page)).visibleTime).toBeGreaterThan(60);
+  await page.evaluate(() => (window as any).__oversample_set_stream_threshold(1));
+  await page.evaluate(() => {
+    const w = window as any;
+    const count = w.__oversample_test().files.length;
+    const read = FileReader.prototype.readAsArrayBuffer;
+    w.__held = [];
+    w.__readsGoOn = () => (FileReader.prototype.readAsArrayBuffer = read);
+    FileReader.prototype.readAsArrayBuffer = function (blob: Blob) {
+      if (w.__oversample_test().files.length === count) read.call(this, blob);
+      else w.__held.push(() => read.call(this, blob));
+    };
+  });
+  const large = { name: "large.wav", mimeType: "audio/wav", buffer: wav(48_000, 90, 15_000) };
+  await page.locator('input[type="file"]').first().setInputFiles([large]);
+  await expect(row(page, "large.wav")).toHaveCount(1, { timeout: 30_000 });
+  await expect.poll(() => page.evaluate(() => (window as any).__held.length)).toBeGreaterThan(0);
+  // New reads are no longer held.
+  await page.evaluate(() => (window as any).__readsGoOn());
+  return { release: () => page.evaluate(() => (window as any).__held.splice(0).forEach((go: () => void) => go())) };
+}
+
+test("a large file that is still being read gets its own picture when another one leaves the list", async ({ page }) => {
+  await start(page, [FILES[0], FILES[1], LONG]);
+  await undoTime(page, 500);
+  const { release } = await opensLarge(page);
+  await cross(page, "kestrel.wav").click();
+  await page.mouse.move(700, 400);
+  await expect.poll(async () => (await kept(page)).length, { timeout: 6_000 }).toBe(3);
+  await release();
+  await isOpen(page, "large.wav");
+  // The part of the view that the recording fills.
+  const share = 90 / (await snap(page)).visibleTime;
+  await expect.poll(async () => (await fullTiles(page)).full, { timeout: 15_000 }).toBeGreaterThan(40 * share - 2);
+});
+
+test("a large file that is still being read gets its own hashes when another one is opened", async ({ page }) => {
+  await start(page, [LONG]);
+  const { release } = await opensLarge(page);
+  await page.evaluate(() => (window as any).__oversample_set_stream_threshold(null));
+  await page.locator('input[type="file"]').first().setInputFiles([FILES[1]]);
+  await expect(row(page, "moth.wav")).toHaveCount(1, { timeout: 30_000 });
+  await release();
+  await expect(page.locator(".file-item-loading")).toHaveCount(0, { timeout: 30_000 });
+  await shows(page, "large.wav");
+  await page.locator('button[title="Show info panel"]').click();
+  const hash = page.locator('.file-identity .hash-row[data-hash="blake3"]');
+  await expect(hash).toHaveAttribute("data-state", "computed", { timeout: 15_000 });
+});
+
 test("the row stays while the mouse is over it or Undo has the focus", async ({ page }) => {
   await start(page);
   await undoTime(page, 500);
