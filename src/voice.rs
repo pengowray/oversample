@@ -30,7 +30,9 @@ use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
 
 pub mod fit;
+mod keep;
 mod settings;
+pub mod text;
 pub use settings::{VoiceGroup, VoicePreset, VoiceSettings, FORMANTS_HZ, PAUSE_S};
 
 /// Seconds with enough decimals for the length, as the Stereo image tab
@@ -247,7 +249,10 @@ pub fn install(state: AppState) {
             return live_sounds::voice(state);
         }
         let mut pieces = measured.pieces.get();
-        if let Some(key) = sound.with(|s| s.as_ref().map(|s| s.key)).filter(|_| pitch_shown()) {
+        if let Some(key) = sound
+            .with(|s| s.as_ref().map(|s| s.key))
+            .filter(|_| pitch_shown())
+        {
             let spans: Vec<Span> = pieces.iter().map(|(span, _)| *span).collect();
             live_sounds::fill_voice(key, spans.into_iter(), &mut pieces);
         }

@@ -1,11 +1,11 @@
 //! The Voice tab's settings: the "Voice of" menu, which sets all of them, and
 //! a field for each (`crate::voice::settings`).
 
-use super::voice_panel::hz_value;
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::components::typed_number::TypedNumber;
 use crate::state::store_fields::*;
 use crate::state::AppState;
+use crate::voice::text::{hz_value, khz_text, pitch_text, secs_text};
 use crate::voice::{choose_settings, VoicePreset, VoiceSettings};
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -31,29 +31,6 @@ fn typed_formants(text: &str, now: VoiceSettings) -> Option<VoiceSettings> {
         true => now.with_formants_up_to((khz * 1000.0).round()),
         false => now.without_formants(),
     })
-}
-
-/// Up to `places` decimals and no trailing zeros: "5.5", "0.05", "8".
-fn short(x: f32, places: usize) -> String {
-    let text = format!("{x:.places$}");
-    match text.contains('.') {
-        true => text.trim_end_matches('0').trim_end_matches('.').to_string(),
-        false => text,
-    }
-}
-
-pub(super) fn khz_text(hz: f32) -> String {
-    short(hz / 1000.0, 2)
-}
-
-pub(super) fn secs_text(secs: f32) -> String {
-    short(secs, 2)
-}
-
-/// "500 to 10,000 Hz"
-pub(super) fn pitch_text(s: VoiceSettings) -> String {
-    let (lo, hi) = s.pitch_hz;
-    format!("{} to {}\u{a0}Hz", hz_value(lo), hz_value(hi))
 }
 
 /// The tooltip of the suggested preset's button.

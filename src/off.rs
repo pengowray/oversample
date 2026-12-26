@@ -75,6 +75,8 @@ pub enum Off {
     NoPartBand,
     /// Its "Keep peaks as annotations": there are none.
     NoPeaks,
+    /// The Voice tab's Keep: no pitch was found.
+    NoVoice,
     /// Keep, while the part is still being measured.
     NotAllMeasured,
     /// Mic menu, "Selected": no mic picked in the Choose Microphone window is
@@ -221,6 +223,7 @@ impl Off {
                 "This part has no frequency range. A selection or a pulse has one.".into()
             }
             Off::NoPeaks => "No peaks were found in this part.".into(),
+            Off::NoVoice => "No voiced sound was found in this part.".into(),
             Off::NotAllMeasured => "Wait until the whole part is measured.".into(),
             Off::NoMicPicked => format!("{press} the mic button to choose a mic."),
             Off::BrowserMic => "\"Browser\" works only on the Oversample website.".into(),
@@ -834,6 +837,7 @@ mod tests {
             | Off::NoBandSelection
             | Off::NoPartBand
             | Off::NoPeaks
+            | Off::NoVoice
             | Off::NotAllMeasured
             | Off::NoMicPicked
             | Off::BrowserMic
@@ -901,6 +905,7 @@ mod tests {
             Off::NoBandSelection,
             Off::NoPartBand,
             Off::NoPeaks,
+            Off::NoVoice,
             Off::NotAllMeasured,
             Off::NoMicPicked,
             Off::BrowserMic,

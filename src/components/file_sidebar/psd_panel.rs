@@ -301,7 +301,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                                 off=keep_off
                                 on_press=Callback::new(move |_| {
                                     if let Some(m) = spectrum.get_untracked() {
-                                        measured::keep_shown(state, &m);
+                                        measured::keep_shown(state, &m, &());
                                     }
                                 })
                             >"Keep peaks as annotations"</OffButton>

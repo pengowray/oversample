@@ -1,50 +1,22 @@
 //! "Voice" sidebar tab: pitch, formants and other voice measures of the part
 //! chosen in the bar above it (`crate::region`), and their settings.
 
-use super::voice_settings::{khz_text, pitch_text, secs_text, VoiceSettingRows};
+use super::voice_settings::VoiceSettingRows;
+use crate::components::off_button::OffButton;
 use crate::dsp::voice::{
     PausesBy, SpeechOfPart, VoiceCycles, VoiceOfPart, VoiceSummary, VoiceTrials, MIN_CYCLES,
     MIN_SYLLABLES_FOR_RATE,
 };
+use crate::kept::measured;
 use crate::measure::{follow, work_in_bar, Wanted};
+use crate::off::Off;
 use crate::region::{self, tabs, Work};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
+use crate::voice::text::{grouped, hz, hz_value, khz_text, pitch_text, secs_text};
 use crate::voice::{fit, SpeechFile, VoiceResult, VoiceSettings};
 use leptos::prelude::*;
 use std::sync::Arc;
-
-/// "1,234": a whole number with thousands separated by commas.
-fn grouped(n: i64) -> String {
-    let digits = n.unsigned_abs().to_string();
-    let mut out = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(c);
-    }
-    if n < 0 {
-        format!("\u{2212}{out}")
-    } else {
-        out
-    }
-}
-
-/// A frequency in Hz: to the nearest 1 Hz below 1000 Hz, to the nearest
-/// 10 Hz from there ("1,340 Hz").
-pub(super) fn hz_value(hz: f32) -> String {
-    let rounded = if hz.abs() < 1000.0 {
-        hz.round() as i64
-    } else {
-        (hz / 10.0).round() as i64 * 10
-    };
-    grouped(rounded)
-}
-
-fn hz(hz: f32) -> String {
-    format!("{}\u{a0}Hz", hz_value(hz))
-}
 
 /// A signed whole number with a real minus sign.
 fn signed(v: f32) -> String {
@@ -787,6 +759,50 @@ pub(crate) fn VoicePanel() -> impl IntoView {
         })
     };
 
+    // What Keep saves, once both measures have the whole part.
+    let to_keep = move || {
+        let v = voice.shown.get().ok_or(Off::NotAllMeasured)?;
+        if v.part.sound.key.file.is_none() {
+            return Err(Off::StopListening);
+        }
+        let settings = state.voice.settings().get();
+        let is_now = v.settings == settings.of_pieces() && v.join == settings.min_pause_s;
+        if !v.complete || !is_now || voice.is_old() {
+            return Err(Off::NotAllMeasured);
+        }
+        let heard = match state.voice.speech_file().get() {
+            SpeechFile::Loaded(_) => {
+                let heard = speech
+                    .shown
+                    .get()
+                    .filter(|s| s.complete && s.part == v.part && !speech.is_old());
+                Some(heard.ok_or(Off::NotAllMeasured)?)
+            }
+            SpeechFile::Missing => None,
+            SpeechFile::NotLoaded | SpeechFile::Expected => return Err(Off::NotAllMeasured),
+        };
+        if v.out.track.frames.iter().all(|f| f.f0_hz.is_none()) {
+            return Err(Off::NoVoice);
+        }
+        Ok((v, heard))
+    };
+    let keep_off = Signal::derive(move || to_keep().err());
+    let keep_title = Signal::derive(move || {
+        let shown = voice.shown.get();
+        shown
+            .and_then(|v| measured::replaces_note(state, &v))
+            .unwrap_or_else(|| {
+                let formants = state.voice.settings().get().formants_up_to_hz;
+                let of_each = formants.map_or("", |_| ", the bandwidth of each formant");
+                format!("Add annotations for the pitch range{of_each} and each pause")
+            })
+    });
+    let keep = Callback::new(move |_| {
+        if let Ok((v, heard)) = untrack(to_keep) {
+            measured::keep_shown(state, &v, &heard.map(|s| s.out.clone()));
+        }
+    });
+
     let copy = move |_| {
         let result = state.voice.result().get_untracked();
         // The setting that the values are from: a measurement with a new one
@@ -1021,6 +1037,12 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                     {table}
                 </div>
                 <div class="voice-actions">
+                    <OffButton
+                        class="analysis-full-btn"
+                        title=keep_title
+                        off=keep_off
+                        on_press=keep
+                    >"Keep as annotations"</OffButton>
                     <button
                         class="copy-report-btn"
                         title="Copy the measures as text"

@@ -29,7 +29,10 @@ use std::future::Future;
 use std::pin::Pin;
 
 /// Every measure whose results can be kept.
-pub static PROGRAMS: [Program; 1] = [Program::of::<crate::power_spectrum::PowerSpectrum>()];
+pub static PROGRAMS: [Program; 2] = [
+    Program::of::<crate::power_spectrum::PowerSpectrum>(),
+    Program::of::<oversample_core::dsp::voice::VoiceOfPart>(),
+];
 
 /// A [`Measure`] whose results can be kept as annotations.
 pub trait KeptMeasure: Measure {
@@ -40,8 +43,14 @@ pub trait KeptMeasure: Measure {
     const TITLE: &'static str;
     /// The settings as they are in the file.
     type Saved: Serialize + DeserializeOwned;
+    /// What the annotations need besides the result, such as the result of
+    /// another measure of the same part. `()` for nothing.
+    type Extra;
+    /// The share of a Regenerate's time that [`extra`](Self::extra) takes, for
+    /// the progress line.
+    const EXTRA_SHARE: f64 = 0.0;
 
-    fn save(settings: &Self::Settings, join: &Self::Join) -> Self::Saved;
+    fn save(settings: &Self::Settings, join: &Self::Join, extra: &Self::Extra) -> Self::Saved;
 
     /// The settings to measure with again, or why that can't be done, as the
     /// end of the line "Can't regenerate: …".
@@ -50,8 +59,24 @@ pub trait KeptMeasure: Measure {
     /// The settings with their names and units, the most important first.
     fn rows(saved: &Self::Saved) -> Vec<Row>;
 
+    /// Makes the extra again as it was in `saved`, for a Regenerate. `None`
+    /// when it was stopped, or can't be made. `done` is called with the share
+    /// done, 0 to 1.
+    fn extra(
+        saved: &Self::Saved,
+        again: &Again,
+        part: &Measured,
+        done: impl Fn(f64),
+    ) -> impl Future<Output = Option<Self::Extra>>;
+
     /// The result as annotations. None: nothing was found.
-    fn annotate(out: &Self::Out, set: &mut NewSet);
+    fn annotate(out: &Self::Out, extra: &Self::Extra, set: &mut NewSet);
+}
+
+/// The samples `span` of `sound`: what a set is of.
+pub struct Measured {
+    pub sound: Sound,
+    pub span: (u64, u64),
 }
 
 /// The annotations of a set that is being made.
@@ -127,17 +152,18 @@ impl NewSet {
 
 /// The annotations and the record of `out`. `None`: nothing was found.
 fn make<M: KeptMeasure>(
-    sound: &Sound,
-    part: (u64, u64),
+    Measured { sound, span: part }: &Measured,
     (settings, join): (&M::Settings, &M::Join),
     out: &M::Out,
+    extra: &M::Extra,
 ) -> Option<(Vec<Annotation>, KeptRecord)> {
+    let part = *part;
     let samples = part_of::part_of(part, sound.total);
     let id = part_of::set_id(M::ID, samples);
     let now = now_iso8601();
     let rate = sound.rate();
     let mut set = NewSet::new(&id, &now, (part.0 as f64 / rate, part.1 as f64 / rate));
-    M::annotate(out, &mut set);
+    M::annotate(out, extra, &mut set);
     if set.list.is_empty() {
         return None;
     }
@@ -148,24 +174,23 @@ fn make<M: KeptMeasure>(
         sound.key.rate,
         &ChannelsRead::of_shown(sound.key.view, sound.channels, layout.as_ref()),
         yaml_serde::Value::Null,
-        to_file_value(&M::save(settings, join)),
+        to_file_value(&M::save(settings, join, extra)),
     );
     Some((set.list, record))
 }
 
 /// Keep the result a tab shows, in place of the set kept before for the same
 /// part. Says what it did in a toast.
-pub fn keep_shown<M: KeptMeasure>(state: AppState, shown: &Shown<M>) {
+pub fn keep_shown<M: KeptMeasure>(state: AppState, shown: &Shown<M>, extra: &M::Extra) {
     let part = &shown.part;
     let Some(file) = part.sound.key.file else {
         return;
     };
-    let made = make::<M>(
-        &part.sound,
-        (part.start, part.end),
-        (&shown.settings, &shown.join),
-        &shown.out,
-    );
+    let of = Measured {
+        sound: part.sound.clone(),
+        span: (part.start, part.end),
+    };
+    let made = make::<M>(&of, (&shown.settings, &shown.join), &shown.out, extra);
     let kept = made.and_then(|(annotations, record)| {
         let id = record.id.clone();
         keep(state, file, annotations, current::tagged(&id), Some(record))
@@ -202,20 +227,31 @@ pub struct Again {
 type Outcome = Option<Option<Kept>>;
 
 async fn run_again<M: KeptMeasure>(a: Again) -> Outcome {
-    let (settings, join) = M::load(read(&a.record.settings)?).ok()?;
+    let saved: M::Saved = read(&a.record.settings)?;
     let channels = a.record.channels_read()?;
     let sound = Sound::of_file(a.state, a.file, |source| {
         channels.view(source.channel_count(), source.channel_layout().as_ref())
     })?;
     let (start, end) = a.record.samples.unwrap_or((0, sound.total));
-    let part = (start.min(sound.total), end.min(sound.total));
-    let out =
-        measure::get_with_progress::<M>(a.state, &sound, &settings, &join, part, &a.alive, &a.done)
-            .await?;
+    let span = (start.min(sound.total), end.min(sound.total));
+    let of = Measured { sound, span };
+    let first = M::EXTRA_SHARE;
+    let extra = M::extra(&saved, &a, &of, |x| (a.done)(x * first)).await?;
+    let (settings, join) = M::load(saved).ok()?;
+    let out = measure::get_with_progress::<M>(
+        a.state,
+        &of.sound,
+        &settings,
+        &join,
+        span,
+        &a.alive,
+        &|x| (a.done)(first + x * (1.0 - first)),
+    )
+    .await?;
     if !(a.alive)() {
         return None;
     }
-    let Some((annotations, record)) = make::<M>(&sound, part, (&settings, &join), &out) else {
+    let Some((annotations, record)) = make::<M>(&of, (&settings, &join), &out, &extra) else {
         return Some(None);
     };
     let id = a.record.id.clone();

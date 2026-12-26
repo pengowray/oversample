@@ -155,6 +155,17 @@ impl VoiceSettings {
         }
     }
 
+    /// The settings that `pieces` and the shortest pause were made from: the
+    /// opposite of [`Self::of_pieces`].
+    pub fn of_measured(pieces: &VoicePieceSettings, min_pause_s: f32) -> Self {
+        let p = &pieces.params;
+        Self {
+            pitch_hz: (p.f0_min_hz, p.f0_max_hz),
+            formants_up_to_hz: pieces.cycles.then_some(p.formant_ceiling_hz),
+            min_pause_s,
+        }
+    }
+
     /// The preset with these values, or `None` for "Custom".
     pub fn preset(self) -> Option<VoicePreset> {
         VoicePreset::PEOPLE
@@ -194,6 +205,16 @@ impl VoiceSettings {
         let [lo, hi, formants, pause] = parts[..] else {
             return None;
         };
+        let formants = match formants {
+            "off" => None,
+            f => Some(number(f)?),
+        };
+        let pitch = (number(lo)?, number(hi)?);
+        Some(Self::nearest(pitch, formants, number(pause)?))
+    }
+
+    /// The allowed settings that are nearest to these.
+    pub fn nearest(pitch_hz: (f32, f32), formants_hz: Option<f32>, min_pause_s: f32) -> Self {
         // The lowest pitches first, so that they don't limit the formants.
         let any = Self {
             pitch_hz: PITCH_HZ,
@@ -201,14 +222,12 @@ impl VoiceSettings {
             min_pause_s: PAUSE_S.0,
         }
         .with_pitch(PITCH_HZ.0, PITCH_HZ.0);
-        let any = match formants {
-            "off" => any,
-            f => any.with_formants_up_to(number(f)?),
-        };
-        Some(
-            any.with_pitch(number(lo)?, number(hi)?)
-                .with_min_pause(number(pause)?),
-        )
+        match formants_hz {
+            Some(hz) => any.with_formants_up_to(hz),
+            None => any,
+        }
+        .with_pitch(pitch_hz.0, pitch_hz.1)
+        .with_min_pause(min_pause_s)
     }
 
     /// The highest pitch that can be looked for: pitch and formants are
@@ -318,6 +337,8 @@ mod tests {
             if let Some(f) = s.formants_up_to_hz {
                 assert_eq!(s.with_formants_up_to(f), s, "{p:?}");
             }
+            let measured = VoiceSettings::of_measured(&s.of_pieces(), s.min_pause_s);
+            assert_eq!(measured, s, "{p:?}");
         }
         assert_eq!(VoiceSettings::default().name(), "Adult speech");
         assert_eq!(

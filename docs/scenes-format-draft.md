@@ -71,12 +71,12 @@ generated:
 
 - `id` values in use: `calls-<n>` (the in-built detector, `n` is its
   version), `low-gain-1`, `birdnet`, `perch2`, `birdnet-v3`,
-  `battybirdnet-<region>`, `birds-and-bats`, `power-peaks-1`.
+  `battybirdnet-<region>`, `birds-and-bats`, `power-peaks-1`, `voice-1`.
 - `samples` is the part of the recording that a set is of. The samples are then
   also in the id, and in the tag of its annotations:
   `birdnet@480000-1113600`. Both are left out for the whole recording, also
   when several parts make up the whole of it. Three kinds of set can be of a
-  part: measured sets (`power-peaks-1`), a classifier's, and those of Birds
+  part: measured sets (`power-peaks-1`, `voice-1`), a classifier's, and those of Birds
   and bats. The id of a part of BattyBirdNET has an underscore after the name,
   `battybirdnet_uk@480000-1113600`: the versions of the app from before such
   parts take every id that begins with `battybirdnet-` for a set of the whole
@@ -94,6 +94,12 @@ generated:
   `noise_reduction` when the spectrum was measured after those filters. A set
   with `noise_reduction` can't be regenerated: the noise floor is not in the
   record.
+- `voice-1` is of the Voice tab's pitch range, formants and pauses. Its
+  `settings` are `pitch_hz` (the lowest and highest pitch looked for),
+  `formants_up_to_hz` (left out when no formants were looked for),
+  `shortest_pause_s`, and `speech_detector: silero-vad-6.3`. Without
+  `speech_detector`, the network's file could not be loaded, and the pauses are
+  from the loudness.
 - A classifier's `settings` are `method` (the same name as its tag),
   `model_urls` (each holds a pinned revision), `step_s` and, for
   BattyBirdNET, `region`. `unfinished: true` is there when some windows of
