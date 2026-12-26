@@ -75,6 +75,8 @@ struct CpalDevice {
     is_default: bool,
     /// The device that the sound server records from, for the default one.
     source_name: Option<String>,
+    /// Another program has it open, so it can't record now.
+    in_use: bool,
     rates_summary: String,
     /// "24-bit" when the hardware's depth is known, otherwise the formats
     /// the driver offers ("F32, I16, I24, I32").
@@ -189,6 +191,7 @@ pub fn MicChooserModal() -> impl IntoView {
                             name: dev.name,
                             is_default: dev.is_default,
                             source_name: dev.source_name,
+                            in_use: dev.in_use,
                             rates_summary,
                             format,
                             hardware_bits,
@@ -435,6 +438,9 @@ pub fn MicChooserModal() -> impl IntoView {
                                             {dev_name2.clone()}
                                             {is_default.then(|| view! {
                                                 <span class="mic-chooser-device-badge">"default"</span>
+                                            })}
+                                            {dev.in_use.then(|| view! {
+                                                <span class="mic-chooser-device-badge warn">"in use"</span>
                                             })}
                                             {move || {
                                                 let sel = state.mic.selected_device().get() == Some(dev_name_for_badge.clone())

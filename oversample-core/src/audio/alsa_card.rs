@@ -345,6 +345,8 @@ pub struct PulseSource {
     pub description: String,
     /// The source's own sample format, rate and channels.
     pub spec: Option<CaptureFormat>,
+    /// The server has closed the device, because nothing uses it.
+    pub suspended: bool,
     pub properties: Vec<(String, String)>,
 }
 
@@ -399,6 +401,8 @@ pub fn parse_pactl_sources(text: &str) -> Vec<PulseSource> {
                 source.description = v.trim().to_string();
             } else if let Some(v) = t.strip_prefix("Sample Specification:") {
                 source.spec = parse_sample_spec(v);
+            } else if let Some(v) = t.strip_prefix("State:") {
+                source.suspended = v.trim() == "SUSPENDED";
             }
         } else if depth >= 2 && in_properties {
             if let Some((k, v)) = t.split_once(" = ") {
@@ -733,6 +737,7 @@ Source #65
         assert_eq!(sources.len(), 2);
         assert!(sources[0].is_monitor());
         assert!(sources.iter().all(|s| s.index.is_some()));
+        assert!(!sources[0].suspended && sources[1].suspended);
         let s = sources.iter().find(|s| s.name == default).unwrap();
         assert!(!s.is_monitor());
         assert_eq!(s.description, "DUO-CAPTURE EX Analog Stereo");

@@ -30,6 +30,10 @@ pub struct DefaultSource {
     /// The sound server's number for it.
     pub index: Option<u32>,
     pub identity: Option<SourceIdentity>,
+    /// The sound card number and PCM device number that the server has open for
+    /// this source. `None` when the server has closed the device, or the source is
+    /// not a sound card's input.
+    pub open_pcm: Option<(u32, u32)>,
 }
 
 fn read(path: impl AsRef<Path>) -> Option<String> {
@@ -168,6 +172,21 @@ pub fn card_capture_formats(card: u32, dev: u32) -> Vec<CaptureFormat> {
         .collect()
 }
 
+/// Whether a program has the capture device `dev` of `card` open.
+pub fn capture_in_use(card: u32, dev: u32) -> bool {
+    read(format!("/proc/asound/card{card}/pcm{dev}c/sub0/status"))
+        .is_some_and(|t| t.trim() != "closed")
+}
+
+/// Whether this app has the capture device `dev` of `card` open itself.
+pub fn opened_by_this_app(card: u32, dev: u32) -> bool {
+    let node = format!("/dev/snd/pcmC{card}D{dev}c");
+    std::fs::read_dir("/proc/self/fd").is_ok_and(|fds| {
+        fds.flatten()
+            .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|to| to == Path::new(&node)))
+    })
+}
+
 fn read_default_source(ctx: &mut AlsaContext) -> Option<DefaultSource> {
     let info = run("pactl", &["info"])?;
     let name = alsa_card::parse_pactl_default_source(&info)?;
@@ -191,10 +210,15 @@ fn read_default_source(ctx: &mut AlsaContext) -> Option<DefaultSource> {
             is_usb: !source.is_monitor() && source.property("device.bus") == Some("usb"),
         })
     });
+    let open_pcm = source
+        .alsa_card()
+        .filter(|_| !source.is_monitor() && !source.suspended)
+        .map(|card| (card, source.alsa_device()));
     Some(DefaultSource {
         format,
         index: source.index,
         identity,
+        open_pcm,
     })
 }
 

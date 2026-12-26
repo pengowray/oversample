@@ -9,7 +9,8 @@
 //! opening one by name could pick a PCM that does not record.
 //!
 //! [`arrange`] turns that into: the `default` PCM, one entry for each card's
-//! capture device, then the sound servers that are running, then any other PCM
+//! capture device (also while a program has it open, when no PCM of the card
+//! reports settings), then the sound servers that are running, then any other PCM
 //! that reports input settings (a user's own `.asoundrc` device, say). Plugins
 //! and the other names for a card are left out. A PCM's kind comes from its
 //! name and whether it reported any input settings, never from the English
@@ -156,6 +157,9 @@ pub struct PcmEntry<'a> {
     pub name: &'a str,
     /// Whether opening it for capture reported at least one input setting.
     pub has_input: bool,
+    /// A card's capture device that could not be opened because a program has it
+    /// open.
+    pub in_use: bool,
 }
 
 /// One row of the arranged list.
@@ -176,8 +180,9 @@ pub struct ListedPcm {
 ///
 /// For each card device the entry is `hw:` when it reports input settings
 /// (the device's own rates), otherwise the first of `plughw:`, `sysdefault:`,
-/// `front:`, `dsnoop:`, `default:` that does. A card device where none of
-/// these report input settings is left out. A numbered card (`hw:CARD=1,DEV=0`) is
+/// `front:`, `dsnoop:`, `default:` that does. When none of these report input
+/// settings, the entry is the one that is in use, and a card device with none in
+/// use is left out. A numbered card (`hw:CARD=1,DEV=0`) is
 /// left out when a named card has the same description, since cpal lists both
 /// for each card.
 pub fn arrange(entries: &[PcmEntry]) -> Vec<ListedPcm> {
@@ -218,6 +223,7 @@ pub fn arrange(entries: &[PcmEntry]) -> Vec<ListedPcm> {
         let chosen = aliases
             .iter()
             .find(|&&(_, i)| entries[i].has_input)
+            .or_else(|| aliases.iter().find(|&&(_, i)| entries[i].in_use))
             .map(|&(_, i)| i);
         if let Some(i) = chosen {
             let numbered = card.chars().all(|c| c.is_ascii_digit());
@@ -264,6 +270,7 @@ mod tests {
             pcm_id,
             name,
             has_input,
+            in_use: false,
         }
     }
 
@@ -409,6 +416,25 @@ mod tests {
         let names: Vec<&str> = listed.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names[1], "UA-22, USB Audio");
         assert_eq!(names[2], "HD-Audio Generic, ALCS1200A Analog");
+    }
+
+    /// PipeWire has the UA-22 open, so no PCM of that card opens.
+    #[test]
+    fn a_card_in_use_keeps_its_place_in_the_list() {
+        let mut entries = pop_os_pipewire();
+        for e in &mut entries {
+            if e.pcm_id.contains("UA22") || e.pcm_id.contains("CARD=1,") {
+                e.has_input = false;
+                e.in_use = e.pcm_id.starts_with("hw:");
+            }
+        }
+        let listed = arrange(&entries);
+        assert_eq!(
+            pcm_ids(&entries, &listed)[..3],
+            ["default", "hw:CARD=UA22,DEV=0", "hw:CARD=Generic,DEV=0"]
+        );
+        assert_eq!(listed.len(), 6);
+        assert_eq!(listed[1].name, "UA-22, USB Audio");
     }
 
     #[test]

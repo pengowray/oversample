@@ -862,9 +862,7 @@ fn records_default_source(pcm_id: &str) -> bool {
 fn server_period(sample_rate: u32, supported: cpal::SupportedBufferSize) -> Option<u32> {
     let frames = (u64::from(sample_rate) * 2048).div_ceil(48_000) as u32;
     match supported {
-        cpal::SupportedBufferSize::Range { min, max } if min <= max => {
-            Some(frames.clamp(min, max))
-        }
+        cpal::SupportedBufferSize::Range { min, max } if min <= max => Some(frames.clamp(min, max)),
         _ => None,
     }
 }
@@ -972,6 +970,44 @@ fn alsa_caps(
     }
 }
 
+/// The settings of a card's capture device that is open already, from
+/// `/proc/asound`: cpal reports none for it.
+fn caps_while_open(
+    card: u32,
+    dev: u32,
+    identity: Option<crate::alsa_sources::SourceIdentity>,
+) -> AlsaCaps {
+    let formats = crate::alsa_sources::card_capture_formats(card, dev);
+    let configs: Vec<_> = formats
+        .iter()
+        .flat_map(|f| {
+            let format = match (f.bits, f.is_float) {
+                (_, true) => cpal::SampleFormat::F32,
+                (..=16, _) => cpal::SampleFormat::I16,
+                (..=24, _) => cpal::SampleFormat::I24,
+                _ => cpal::SampleFormat::I32,
+            };
+            f.rates
+                .spans_within(0, u32::MAX)
+                .into_iter()
+                .map(move |(lo, hi)| {
+                    let size = cpal::SupportedBufferSize::Unknown;
+                    cpal::SupportedStreamConfigRange::new(f.channels, lo, hi, size, format)
+                })
+        })
+        .collect();
+    AlsaCaps {
+        rates_real: !configs.is_empty(),
+        configs,
+        real_bits: formats
+            .iter()
+            .map(|f| (f.bits, f.is_float))
+            .max_by_key(|&(bits, _)| bits),
+        identity,
+        server_source: None,
+    }
+}
+
 fn is_alsa(host: &cpal::Host) -> bool {
     format!("{:?}", host.id()) == "Alsa"
 }
@@ -1017,6 +1053,12 @@ fn usb_row_name(
 /// and plugins are not opened. Each row keeps its cpal device, so a row is
 /// opened by the PCM it was listed as, and lists only the settings the
 /// hardware has (see [`alsa_caps`]).
+///
+/// Only one program can have a card's capture device open. PipeWire and PulseAudio
+/// open it while a program records from it, and PipeWire's "Pro Audio" profile also
+/// while a program plays to the same interface, which can be this app. The card's row
+/// then records through `default` if that is the same device, and otherwise is marked
+/// as in use.
 fn alsa_input_devices(host: &cpal::Host) -> Vec<AlsaRow> {
     use oversample_core::audio::alsa_pcm;
     let mut ctx = crate::alsa_sources::AlsaContext::new();
@@ -1052,18 +1094,58 @@ fn alsa_input_devices(host: &cpal::Host) -> Vec<AlsaRow> {
             }
         })
         .collect();
+    // The card and device numbers of the `hw:` PCMs that a program has open.
+    let open: Vec<Option<(u32, u32)>> = ids
+        .iter()
+        .zip(&configs)
+        .map(|(id, configs)| match alsa_pcm::classify(id) {
+            alsa_pcm::PcmKind::Card {
+                alias: alsa_pcm::CardAlias::Hw,
+                card,
+                dev,
+            } if configs.is_empty() => ctx
+                .card_number(&card)
+                .map(|n| (n, dev))
+                .filter(|&(n, dev)| crate::alsa_sources::capture_in_use(n, dev)),
+            _ => None,
+        })
+        .collect();
+    let default = ids
+        .iter()
+        .position(|id| id == "default")
+        .filter(|&i| !configs[i].is_empty());
     let entries: Vec<alsa_pcm::PcmEntry> = (0..devices.len())
         .map(|i| alsa_pcm::PcmEntry {
             pcm_id: &ids[i],
             name: &names[i],
             has_input: !configs[i].is_empty(),
+            in_use: open[i].is_some(),
         })
         .collect();
     alsa_pcm::arrange(&entries)
         .into_iter()
         .map(|l| {
             let i = l.index;
-            let caps = alsa_caps(&ids[i], &devices[i], &configs[i], &mut ctx);
+            let through_default = default.filter(|_| {
+                open[i].is_some() && ctx.default_source().and_then(|s| s.open_pcm) == open[i]
+            });
+            let (device, caps, in_use) = match (open[i], through_default) {
+                (_, Some(d)) => (
+                    d,
+                    alsa_caps(&ids[d], &devices[d], &configs[d], &mut ctx),
+                    false,
+                ),
+                (Some((card, dev)), None) => (
+                    i,
+                    caps_while_open(card, dev, ctx.usb_identity(card)),
+                    !crate::alsa_sources::opened_by_this_app(card, dev),
+                ),
+                (None, None) => (
+                    i,
+                    alsa_caps(&ids[i], &devices[i], &configs[i], &mut ctx),
+                    false,
+                ),
+            };
             let server = records_default_source(&ids[i]);
             let ranges = ranges_of(&caps.configs);
             let info = DeviceInfo {
@@ -1084,10 +1166,11 @@ fn alsa_input_devices(host: &cpal::Host) -> Vec<AlsaRow> {
                 source_name: server
                     .then(|| caps.identity.as_ref().map(|s| s.name.clone()))
                     .flatten(),
+                in_use,
             };
             AlsaRow {
                 info,
-                device: devices[i].clone(),
+                device: devices[device].clone(),
                 alsa_name: alsa_names[i].clone(),
                 caps,
             }
@@ -1143,6 +1226,7 @@ pub fn list_input_devices() -> Vec<DeviceInfo> {
                     is_usb: false,
                     manufacturer: None,
                     source_name: None,
+                    in_use: false,
                 });
             }
         }
@@ -1285,18 +1369,23 @@ pub fn open_mic(
     let mut listed_name = None;
     let mut caps: Option<AlsaCaps> = None;
     let device = if let Some(name) = device_name {
-        let alsa_found = if alsa {
-            alsa_input_devices(&host)
-                .into_iter()
-                .find(|row| row.info.name == name || row.alsa_name == name)
-                .map(|row| {
-                    listed_name = Some(row.info.name);
-                    caps = Some(row.caps);
-                    row.device
-                })
-        } else {
-            None
-        };
+        let row = alsa
+            .then(|| alsa_input_devices(&host))
+            .into_iter()
+            .flatten()
+            .find(|row| row.info.name == name || row.alsa_name == name);
+        if let Some(row) = row.as_ref().filter(|row| row.info.in_use) {
+            return Err(format!(
+                "{} is in use. Close other programs that record from it or play to it, \
+                 or choose another microphone.",
+                row.info.name
+            ));
+        }
+        let alsa_found = row.map(|row| {
+            listed_name = Some(row.info.name);
+            caps = Some(row.caps);
+            row.device
+        });
         // Try to find the requested device by name
         let found = alsa_found.or_else(|| {
             if alsa {
@@ -2057,8 +2146,9 @@ mod tests {
         if is_alsa(&host) {
             for row in alsa_input_devices(&host) {
                 println!(
-                    "{} opens {:?} (ALSA name {:?}; usb={} maker={:?} source={:?}; rates {:?}; hardware rates {:?} depth {:?})",
+                    "{}{} opens {:?} (ALSA name {:?}; usb={} maker={:?} source={:?}; rates {:?}; hardware rates {:?} depth {:?})",
                     row.info.name,
+                    if row.info.in_use { " [in use]" } else { "" },
                     row.device.id().map(|id| id.id().to_string()),
                     row.alsa_name,
                     row.info.is_usb,
@@ -2098,7 +2188,9 @@ mod tests {
         m.is_recording.store(false, Ordering::Relaxed);
         let buf = m.buffer.lock().unwrap();
         let recorded = buf.total_samples as f64 / f64::from(buf.sample_rate);
-        let lost = buf.loss.at_stop(RecordingSource::Cpal, buf.sample_rate, now);
+        let lost = buf
+            .loss
+            .at_stop(RecordingSource::Cpal, buf.sample_rate, now);
         let missing = (now - start) / 1000.0 - recorded;
         println!(
             "{} at {} Hz: {recorded:.2} s recorded, {missing:.2} s missing, reported: {lost:?}",
@@ -2131,11 +2223,17 @@ mod tests {
     #[test]
     fn the_sound_server_buffer_holds_two_of_its_longest_cycles() {
         use cpal::SupportedBufferSize::{Range, Unknown};
-        let any = Range { min: 1, max: 1 << 20 };
+        let any = Range {
+            min: 1,
+            max: 1 << 20,
+        };
         assert_eq!(server_period(48_000, any), Some(2048));
         assert_eq!(server_period(192_000, any), Some(8192));
         assert_eq!(server_period(44_100, any), Some(1882));
-        assert_eq!(server_period(48_000, Range { min: 64, max: 1024 }), Some(1024));
+        assert_eq!(
+            server_period(48_000, Range { min: 64, max: 1024 }),
+            Some(1024)
+        );
         assert_eq!(server_period(48_000, Unknown), None);
     }
 

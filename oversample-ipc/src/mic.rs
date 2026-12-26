@@ -95,6 +95,10 @@ pub struct DeviceInfo {
     /// "DUO-CAPTURE EX".
     #[serde(default)]
     pub source_name: Option<String>,
+    /// Another program has the device open, so it can't be opened now (Linux
+    /// sound cards).
+    #[serde(default)]
+    pub in_use: bool,
 }
 
 /// Result of the `mic_list_devices` command.
@@ -408,6 +412,7 @@ mod tests {
         assert!(d.hardware_rates.is_empty());
         assert_eq!(d.hardware_depth, None);
         assert!(!d.is_usb);
+        assert!(!d.in_use);
     }
 
     #[test]
@@ -424,10 +429,12 @@ mod tests {
             is_usb: true,
             manufacturer: Some("Roland".into()),
             source_name: None,
+            in_use: true,
         };
         let json = serde_json::to_string(&d).unwrap();
         let back: DeviceInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(back.hardware_rates, vec![48000]);
         assert_eq!(back.hardware_depth, d.hardware_depth);
+        assert!(back.in_use);
     }
 }

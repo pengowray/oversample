@@ -176,6 +176,14 @@ for (const width of [1440, 375]) {
       await shot(page, `chooser-${width}.png`);
     });
 
+    test("a mic that another program has open is marked", async ({ page }) => {
+      await desktop(page, DEVICES.map((d) => (d.name === "Float Interface" ? { ...d, in_use: true } : d)));
+      await openChooser(page);
+      await expect(row(page, "Float Interface").locator(".mic-chooser-device-name")).toHaveText("Float Interfacein use");
+      await expect(page.locator(".mic-chooser-device-badge.warn")).toHaveCount(1);
+      await shot(page, `chooser-in-use-${width}.png`);
+    });
+
     test("Max sample rate offers the chosen mic's rates", async ({ page }) => {
       await desktop(page, DEVICES);
       await choose(page, "HD-Audio Generic, ALCS1200A Analog");
