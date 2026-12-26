@@ -381,7 +381,8 @@ test.describe("Recordings to Google Drive (browser)", () => {
       const names: string[] = [];
       const walk = async (dir: any) => {
         for await (const handle of dir.values()) {
-          if (handle.kind === "directory") await walk(handle);
+          // The app can be deleting the folder.
+          if (handle.kind === "directory") await walk(handle).catch(() => {});
           else names.push(handle.name);
         }
       };
@@ -393,7 +394,8 @@ test.describe("Recordings to Google Drive (browser)", () => {
       let note = null;
       const walk = async (dir: any) => {
         for await (const handle of dir.values()) {
-          if (handle.kind === "directory") await walk(handle);
+          // The app can be deleting the folder.
+          if (handle.kind === "directory") await walk(handle).catch(() => {});
           else if (handle.name === "drive.json")
             // The app can be writing it.
             note = await handle.getFile().then((f: File) => f.text()).then(JSON.parse).catch(() => "being written");

@@ -112,8 +112,12 @@ export function storedFiles(page: Page): Promise<{ name: string; size: number }[
     const walk = async (dir: FileSystemDirectoryHandle) => {
       // @ts-expect-error: entries() is missing from the DOM types in use.
       for await (const [name, handle] of dir.entries()) {
-        if (handle.kind === "directory") await walk(handle);
-        else out.push({ name, size: (await handle.getFile()).size });
+        // The app can delete a file or a folder at this moment.
+        if (handle.kind === "directory") await walk(handle).catch(() => {});
+        else {
+          const file: File | null = await handle.getFile().catch(() => null);
+          if (file) out.push({ name, size: file.size });
+        }
       }
     };
     try {
