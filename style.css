@@ -16001,7 +16001,7 @@ body.hfr-nudge-on .hfr-switch {
     padding: 2px 10px 0 2px;
     color: #ccc;
 }
-/* A kind of sound: its icon and its first word. The icon is higher than the
+/* A kind of sound: its icons and its first word. An icon is higher than the
    line but does not make it higher. */
 .pip-sound {
     white-space: nowrap;
