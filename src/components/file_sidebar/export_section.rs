@@ -336,6 +336,20 @@ pub fn ExportPanel() -> impl IntoView {
                                         </label>
                                     </div>
                                 </Show>
+                                <Show when=move || video_export::formants::offered(state)>
+                                    <div class="setting-row">
+                                        <label class="export-radio">
+                                            <input
+                                                type="checkbox"
+                                                prop:checked=move || video_export::formants::wanted(state)
+                                                on:change=move |ev| {
+                                                    state.export.video_formants().set(Some(event_target_checked(&ev)));
+                                                }
+                                            />
+                                            " Formants"
+                                        </label>
+                                    </div>
+                                </Show>
                                 {move || {
                                     let (total, tags) = annotation_counts();
                                     let chosen = state.export.video_annotations().get();

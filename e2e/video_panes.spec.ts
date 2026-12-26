@@ -165,6 +165,18 @@ class Picture {
     return sum / (r.w * r.h * 3);
   }
 
+  /** How many pixels of `r` are clearly not as in `other`. Two exports of the
+   * same picture differ by up to about 30 of 255, from the encoder. */
+  changed(other: Picture, r: Rect): number {
+    let n = 0;
+    for (let y = r.y; y < r.y + r.h; y++)
+      for (let x = r.x; x < r.x + r.w; x++) {
+        const i = (y * W + x) * 3;
+        if ([0, 1, 2].some((k) => Math.abs(this.px[i + k] - other.px[i + k]) > 60)) n++;
+      }
+    return n;
+  }
+
   /** How many pixels of `r` are lighter than `level` of 255. */
   lit(r: Rect, level = 90): number {
     let n = 0;
@@ -468,6 +480,47 @@ test("the formants box shows the vowel, then that there is no voice", async ({ p
   a.save("video-formants");
   none.save("video-formants-none");
   expect(a.diff(none, r)).toBeGreaterThan(2 * a.diff(b, r));
+  expect(errors).toEqual([]);
+});
+
+test("the formants are in the video, as dots and as balls in 3D, and follow the main view's switch", async ({ page }) => {
+  test.setTimeout(600_000);
+  const errors = await open(page, "vowel.wav", vowel());
+  await openMp4Options(page);
+  const formants = tick(page, "Formants");
+  await expect(formants).toHaveCount(0);
+  const overlay = async (on: boolean) => {
+    await page.locator(".overlays-btn").click();
+    await page.getByRole("switch", { name: /^Pitch and formants/ }).setChecked(on);
+    await page.keyboard.press("Escape");
+  };
+  await overlay(true);
+  await expect(formants).toBeChecked();
+  // The vowel is the first half of the picture, with formants up to 2600 Hz
+  // of the 24 kHz.
+  const low = Math.round(H * (1 - 3300 / 24_000));
+  const voiced: Rect = { x: 60, y: low, w: 560, h: H - low - 30 };
+  // Left of the playhead at 2.7 s.
+  const noise: Rect = { ...voiced, x: 700, w: 400 };
+  const pictures: Record<string, Picture> = {};
+  for (const kind of ["flat", "3d"]) {
+    if (kind === "3d") await tick(page, "3D").check();
+    for (const on of [true, false]) {
+      await formants.setChecked(on);
+      const name = `video-formant-${kind}-${on ? "on" : "off"}`;
+      pictures[name] = new Picture(await exportMp4(page), 2.7);
+      pictures[name].save(name);
+    }
+  }
+  const [on, off] = [pictures["video-formant-flat-on"], pictures["video-formant-flat-off"]];
+  expect(on.changed(off, voiced)).toBeGreaterThan(500);
+  expect(on.changed(off, noise)).toBe(0);
+  const [on3d, off3d] = [pictures["video-formant-3d-on"], pictures["video-formant-3d-off"]];
+  // The vowel's half of the front, and the other half.
+  expect(on3d.changed(off3d, { x: 0, y: H / 2, w: 640, h: H / 2 })).toBeGreaterThan(500);
+  expect(on3d.changed(off3d, { x: 660, y: H / 2, w: 400, h: H / 2 })).toBe(0);
+  await overlay(false);
+  await expect(formants).toHaveCount(0);
   expect(errors).toEqual([]);
 });
 

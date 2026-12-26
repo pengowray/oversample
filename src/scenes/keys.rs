@@ -122,6 +122,7 @@ pub const LEFT_OUT: &[(&str, &str)] = &[
     ("export.video_3d", EXPORT),
     ("export.video_wave_below", EXPORT),
     ("export.video_pip", EXPORT),
+    ("export.video_formants", EXPORT),
     ("export.video_codec", EXPORT),
     ("export.video_audio_codec", EXPORT),
 ];
