@@ -290,8 +290,10 @@ async fn load_item(
 }
 
 /// "Nathusius's Pipistrelle - Pipistrellus nathusii (RBINS).wav": the same shape as
-/// Xeno-canto's names, since the sources' own file names are often codes. The
-/// extension comes from the file URL; RBINS's ".raw" files are WAV.
+/// Xeno-canto's names, since the sources' own file names are often codes. A source
+/// with record numbers has the number too: "(iNaturalist 409816529)", see
+/// [`record_number`]. The extension comes from the file URL; RBINS's ".raw" files
+/// are WAV.
 fn file_name(item: &RecordingItem) -> String {
     let path = item.audio_url.split(['?', '#']).next().unwrap_or("");
     let ext = path
@@ -303,13 +305,32 @@ fn file_name(item: &RecordingItem) -> String {
         .map(|e| if e == "raw" { "wav".to_string() } else { e })
         .unwrap_or_else(|| "wav".to_string());
     let sci = format!("{} {}", item.gen, item.sp).trim().to_string();
-    let source = search::source_label(&item.source);
+    let mut source = search::source_label(&item.source).to_string();
+    if let Some(number) = record_number(&item.id) {
+        source = format!("{source} {number}");
+    }
     let base = if item.en.is_empty() {
         format!("{sci} ({source})")
     } else {
         format!("{} - {sci} ({source})", item.en)
     };
     format!("{}.{ext}", base.replace(['/', '\\'], "-"))
+}
+
+/// The source's own number of a recording, from an id such as "inat:409816529/0":
+/// "409816529", or "409816529 file 2" for the second sound file of a record. None
+/// when the id is not a number, such as RBINS's long codes.
+fn record_number(id: &str) -> Option<String> {
+    let (_, id) = id.split_once(':')?;
+    let (record, file) = id.split_once('/').unwrap_or((id, "0"));
+    if record.is_empty() || !record.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    // The server counts files from 0.
+    Some(match file.parse::<u32>().ok()? {
+        0 => record.to_string(),
+        n => format!("{record} file {}", n + 1),
+    })
 }
 
 /// Label/value rows for a recording from a source other than Xeno-canto. The labels
@@ -647,6 +668,18 @@ mod tests {
             r#"{"id":"inat:1/0","source":"inat","gen":"Myotis","sp":"","en":"","audio_url":"https://static.inaturalist.org/sounds/1.m4a?17"}"#,
         )
         .unwrap();
-        assert_eq!(file_name(&item), "Myotis (iNaturalist).m4a");
+        assert_eq!(file_name(&item), "Myotis (iNaturalist 1).m4a");
+    }
+
+    #[test]
+    fn record_numbers() {
+        assert_eq!(record_number("inat:409816529/0").unwrap(), "409816529");
+        assert_eq!(
+            record_number("inat:409816529/1").unwrap(),
+            "409816529 file 2"
+        );
+        assert_eq!(record_number("gbif:4046029173/0").unwrap(), "4046029173");
+        assert_eq!(record_number("rbins:760dbb93-a320-4ccc/0"), None);
+        assert_eq!(record_number("inat:gbif-5/0"), None);
     }
 }
