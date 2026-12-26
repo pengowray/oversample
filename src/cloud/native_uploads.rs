@@ -432,7 +432,7 @@ pub(super) fn cancel(id: String) {
                 recordings::remove(&args.id);
                 recordings::publish();
                 if answer.may_be_in_drive {
-                    recordings::discard(args.id);
+                    recordings::discard(args.id, None);
                 }
             }
             Err(e) => {

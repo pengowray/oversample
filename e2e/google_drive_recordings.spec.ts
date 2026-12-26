@@ -1,6 +1,7 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page } from "@playwright/test";
 import { resolve } from "node:path";
 import { ACCOUNT_ID, MockDrive, addGoogleCommands, mockServer } from "./drive_mock";
+import { canBeLeft, comesBack, heldLocks, leaves } from "./page_left";
 import { annotate } from "./annotate";
 import { NativeUploads, stubApp, systemDefault } from "./native_app";
 import { closeSettings, openSettings } from "./settings";
@@ -25,6 +26,8 @@ const snap = (page: Page): Promise<Snap> =>
 const heading = (page: Page) => page.locator(".toolbar-badge-row");
 const unsaved = (page: Page) => page.locator(".toolbar .badge-fact.unsaved");
 const infoRow = (page: Page) => page.getByTestId("info-drive-row");
+/** "Cancel" while nothing is wrong, else "Don't upload". */
+const dontUpload = (page: Page) => infoRow(page).getByRole("button", { name: /Don't upload|Cancel the upload/ });
 /** The Record menu's option, and what is under it. */
 const toDrive = (page: Page) => page.getByTestId("rec-to-drive");
 const underToDrive = (page: Page) => page.getByTestId("rec-drive");
@@ -390,11 +393,13 @@ test.describe("Recordings to Google Drive (browser)", () => {
       const walk = async (dir: any) => {
         for await (const handle of dir.values()) {
           if (handle.kind === "directory") await walk(handle);
-          else if (handle.name === "drive.json") note = JSON.parse(await (await handle.getFile()).text());
+          else if (handle.name === "drive.json")
+            // The app can be writing it.
+            note = await handle.getFile().then((f: File) => f.text()).then(JSON.parse).catch(() => "being written");
         }
       };
       await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("oversample-audio"));
-      return note as { account: string | null } | null;
+      return note as { account?: string | null; upload?: string | null } | null;
     });
   const reloads = async (page: Page) => {
     page.once("dialog", (dialog) => dialog.accept());
@@ -434,8 +439,8 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await recordsLong(page);
     await openInfo(page);
     await expect(infoRow(page)).toContainText("Can't reach Drive", { timeout: 15_000 });
-    await infoRow(page).getByRole("button", { name: /Don't upload/ }).click();
-    await expect.poll(() => driveNote(page)).toEqual({ account: null });
+    await dontUpload(page).click();
+    await expect.poll(async () => (await driveNote(page))?.account).toBeNull();
     drive.putFaults = [];
     await reloads(page);
     await expect(page.locator(".status-toast")).toContainText("Download it to keep it.");
@@ -460,6 +465,348 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(unsaved(page)).toHaveCount(0);
   });
 
+  test("the upload of a recording in memory goes on after the page is loaded again", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.putFaults = Array(50).fill({ status: 503 });
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    const name = await records(page);
+    await expect.poll(async () => (await longFiles(page)).includes("end.json")).toBe(true);
+    // The account is also in the recording's end, so the page can close at any time.
+    await reloads(page);
+    await expect(page.locator(".status-toast")).not.toContainText("Download");
+    expect(drive.recordings()).toHaveLength(0);
+    drive.putFaults = [];
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, name);
+    await expect(unsaved(page)).toHaveCount(0);
+    await expect.poll(() => longFiles(page)).not.toContain("recording.json");
+
+    // One that is saved while the page is open leaves nothing.
+    await records(page);
+    await uploaded(drive).toBe(2);
+    await expect(unsaved(page)).toHaveCount(0);
+    await expect.poll(async () => (await longFiles(page)).filter((n) => n === "end.bin").length).toBeLessThan(2);
+  });
+
+  /** Files of recording `name` in Drive, also those in its trash. */
+  const copies = (drive: MockDrive, name: string) => [...drive.files.values()].filter((f) => f.name === name).length;
+
+  for (const [what, record] of [
+    ["in memory", records],
+    ["long", (page: Page) => recordsLong(page)],
+  ] as const) {
+    test(`a recording ${what} that Drive had just got when the tab was closed is not uploaded again`, async ({ page }) => {
+      const drive = new MockDrive();
+      // Drive has it, and the page never hears of it.
+      drive.putFaults = ["lose answer", ...Array(50).fill({ status: 503 })];
+      await chosenBefore(page);
+      await mockServer(page, drive);
+      await openApp(page);
+      const name = await record(page);
+      await expect.poll(() => copies(drive, name)).toBe(1);
+      await expect(unsaved(page)).toBeVisible();
+      await reloads(page);
+      drive.putFaults = [];
+      await expect(unsaved(page)).toHaveCount(0);
+      await expect.poll(() => longFiles(page)).not.toContain("recording.json");
+      hasRecording(drive, name);
+      expect(copies(drive, name)).toBe(1);
+      expect(drive.sessions.size).toBe(1);
+    });
+  }
+
+  for (const what of [
+    "does not replace the whole one in Drive",
+    "leaves the whole one in Drive after Don't upload",
+    "leaves the whole one in Drive after Don't upload while Drive is asked for it",
+  ]) {
+    test(`a recording that came back without some of its sound ${what}`, async ({ page }) => {
+      const drive = new MockDrive();
+      drive.putFaults = ["lose answer", ...Array(50).fill({ status: 503 })];
+      await chosenBefore(page);
+      await mockServer(page, drive);
+      await openApp(page);
+      const name = await recordsLong(page);
+      await expect.poll(() => copies(drive, name)).toBe(1);
+      const { id, data } = onlyRecording(drive, name);
+      let answers = () => {};
+      if (what.endsWith("asked for it")) {
+        const answered = new Promise<void>((is) => (answers = is));
+        await page.route(/googleapis.*osUpload/, async (route) => {
+          await answered;
+          await route.fallback();
+        });
+      } else if (what.endsWith("Don't upload")) drive.accountKnown = new Promise(() => {});
+      // As if the browser could not store this piece.
+      await page.evaluate(async () => {
+        const walk = async (dir: any) => {
+          for await (const handle of dir.values()) {
+            if (handle.kind === "directory") await walk(handle);
+            else if (handle.name === "recording-0.pcm") await dir.removeEntry(handle.name);
+          }
+        };
+        await walk(await (await navigator.storage.getDirectory()).getDirectoryHandle("oversample-audio"));
+      });
+      await reloads(page);
+      await expect(page.locator(".status-toast")).toContainText("s of sound is missing.");
+      if (what.includes("Don't upload")) {
+        await openInfo(page);
+        if (what.endsWith("asked for it")) await expect(infoRow(page)).toContainText("Uploading");
+        await dontUpload(page).click();
+        answers();
+        await page.waitForTimeout(6_000);
+        await expect(unsaved(page)).toBeVisible();
+      } else {
+        drive.putFaults = [];
+        await expect(unsaved(page)).toHaveCount(0);
+      }
+      expect(copies(drive, name)).toBe(1);
+      const kept = onlyRecording(drive, name);
+      expect([kept.id, kept.data!.length]).toEqual([id, data!.length]);
+    });
+  }
+
+  /** Makes a recording whose upload does not end, and leaves the page as in Safari, where
+   * it stands still until `returns`. */
+  async function leftWithUpload(page: Page, drive: MockDrive) {
+    await chosenBefore(page);
+    await canBeLeft(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    const name = await records(page);
+    await expect.poll(async () => (await driveNote(page))?.account).toBe(ACCOUNT_ID);
+    let away = false;
+    await page.route("https://www.googleapis.com/**", (route) => (away ? route.abort() : route.fallback()));
+    return {
+      name,
+      leave: async () => {
+        away = true;
+        await leaves(page);
+      },
+      returns: async () => {
+        away = false;
+        await comesBack(page);
+        await page.bringToFront();
+      },
+    };
+  }
+  /** Another tab, which has taken over the recording. */
+  async function takesOver(context: BrowserContext, drive: MockDrive) {
+    const other = await context.newPage();
+    await mockServer(other, drive);
+    await openApp(other);
+    await expect(other.locator(".status-toast")).toContainText("Recovered 1 unsaved recording.");
+    return other;
+  }
+  const closesTab = async (other: Page, page: Page) => {
+    await other.close();
+    // The browser releases its lock a little later.
+    await expect.poll(() => heldLocks(page)).toEqual([]);
+  };
+  const failing = () => Array(100).fill({ status: 503 });
+
+  for (const [what, started] of [
+    ["had begun", true],
+    ["had not begun", false],
+  ] as const) {
+    test(`after Back, a recording that another tab has uploaded is not uploaded again: the upload ${what}`, async ({ page, context }) => {
+      test.setTimeout(150_000);
+      const drive = new MockDrive();
+      if (started) drive.putFaults = failing();
+      else drive.failFolderSearch = true;
+      const { name, leave, returns } = await leftWithUpload(page, drive);
+      if (started) await expect.poll(() => drive.puts.length).toBeGreaterThan(0);
+      expect(drive.sessions.size).toBe(started ? 1 : 0);
+      await leave();
+      drive.putFaults = [];
+      drive.failFolderSearch = false;
+      const other = await takesOver(context, drive);
+      await uploaded(drive).toBe(1);
+      await expect(unsaved(other)).toHaveCount(0);
+      const { id } = onlyRecording(drive, name);
+      await closesTab(other, page);
+      await returns();
+      await expect(unsaved(page)).toHaveCount(0, { timeout: 60_000 });
+      expect(onlyRecording(drive, name).id).toBe(id);
+      expect(copies(drive, name)).toBe(1);
+    });
+  }
+
+  test("after Back, a page leaves the upload to the tab that has the recording, until that tab closes", async ({ page, context }) => {
+    test.setTimeout(150_000);
+    const drive = new MockDrive();
+    drive.putFaults = failing();
+    const { name, leave, returns } = await leftWithUpload(page, drive);
+    await leave();
+    const other = await takesOver(context, drive);
+    await returns();
+    await expect(page.locator(".toolbar-badge-row")).toContainText("Waiting to upload");
+    await expect(heading(page).getByRole("button", { name: "Save to Google Drive" })).toHaveCount(0);
+    // Only the other tab sends something now.
+    await other.route("https://www.googleapis.com/**", (route) => route.abort());
+    await page.waitForTimeout(3_000);
+    const before = drive.puts.length;
+    drive.putFaults = [];
+    await page.waitForTimeout(12_000);
+    expect(drive.puts.length).toBe(before);
+    expect(copies(drive, name)).toBe(0);
+    // It closes before its upload has ended.
+    await other.close({ runBeforeUnload: false });
+    await uploaded(drive).toBe(1);
+    await expect(unsaved(page)).toHaveCount(0);
+    hasRecording(drive, name);
+    expect(copies(drive, name)).toBe(1);
+  });
+
+  test("after Back, a recording whose upload was cancelled in another tab is not uploaded", async ({ page, context }) => {
+    test.setTimeout(150_000);
+    const drive = new MockDrive();
+    drive.putFaults = failing();
+    const { leave, returns } = await leftWithUpload(page, drive);
+    await leave();
+    const other = await takesOver(context, drive);
+    await openInfo(other);
+    await dontUpload(other).click();
+    await expect.poll(() => driveNote(other)).toEqual({ account: null, upload: null });
+    await closesTab(other, page);
+    drive.putFaults = [];
+    await returns();
+    await expect(heading(page).getByRole("button", { name: "Save to Google Drive" })).toBeVisible();
+    await page.waitForTimeout(6_000);
+    expect(drive.recordings()).toHaveLength(0);
+    await expect(unsaved(page)).toBeVisible();
+  });
+
+  test("after Back, an upload that another tab cancelled and began again is not made twice", async ({ page, context }) => {
+    test.setTimeout(150_000);
+    const drive = new MockDrive();
+    drive.putFaults = failing();
+    const { name, leave, returns } = await leftWithUpload(page, drive);
+    await leave();
+    const other = await takesOver(context, drive);
+    await openInfo(other);
+    await dontUpload(other).click();
+    await heading(other).getByRole("button", { name: "Save to Google Drive" }).click();
+    drive.putFaults = [];
+    await uploaded(drive).toBe(1);
+    await expect(unsaved(other)).toHaveCount(0);
+    await closesTab(other, page);
+    await returns();
+    await expect(unsaved(page)).toHaveCount(0, { timeout: 60_000 });
+    expect(copies(drive, name)).toBe(1);
+  });
+
+  test("after Back, an upload that was cancelled in another tab after a download is not made", async ({ page, context }) => {
+    test.setTimeout(150_000);
+    const drive = new MockDrive();
+    drive.putFaults = failing();
+    const { leave, returns } = await leftWithUpload(page, drive);
+    await leave();
+    const other = await takesOver(context, drive);
+    const download = other.waitForEvent("download");
+    await heading(other).getByRole("button", { name: "Download" }).click();
+    await download;
+    await expect.poll(() => longFiles(other)).not.toContain("recording.json");
+    await openInfo(other);
+    await dontUpload(other).click();
+    await expect.poll(() => driveNote(other)).toEqual({ account: null, upload: null });
+    await closesTab(other, page);
+    drive.putFaults = [];
+    await returns();
+    await expect(heading(page).getByRole("button", { name: "Save to Google Drive" })).toBeVisible();
+    await page.waitForTimeout(6_000);
+    expect(drive.recordings()).toHaveLength(0);
+  });
+
+  test("Don't upload is kept when another tab has the recording", async ({ page, context }) => {
+    test.setTimeout(150_000);
+    const drive = new MockDrive();
+    drive.putFaults = failing();
+    const { leave, returns } = await leftWithUpload(page, drive);
+    await leave();
+    const other = await takesOver(context, drive);
+    await returns();
+    await openInfo(page);
+    await dontUpload(page).click();
+    await expect.poll(async () => (await driveNote(page))?.account).toBe(ACCOUNT_ID);
+    await other.close();
+    await expect.poll(() => driveNote(page), { timeout: 15_000 }).toEqual({ account: null, upload: null });
+    drive.putFaults = [];
+    await reloads(page);
+    await page.waitForTimeout(4_000);
+    expect(drive.recordings()).toHaveLength(0);
+    await expect(unsaved(page)).toBeVisible();
+  });
+
+  test("Save to Google Drive waits while another tab has the recording", async ({ page, context }) => {
+    test.setTimeout(150_000);
+    const drive = new MockDrive();
+    drive.putFaults = failing();
+    const { name, leave, returns } = await leftWithUpload(page, drive);
+    await openInfo(page);
+    await dontUpload(page).click();
+    await expect.poll(() => driveNote(page)).toEqual({ account: null, upload: null });
+    drive.putFaults = [];
+    await leave();
+    const other = await takesOver(context, drive);
+    await returns();
+    await heading(page).getByRole("button", { name: "Save to Google Drive" }).click();
+    await expect(heading(page)).toContainText("Waiting to upload");
+    await page.waitForTimeout(4_000);
+    expect(drive.recordings()).toHaveLength(0);
+    await other.close();
+    await uploaded(drive).toBe(1);
+    await expect(unsaved(page)).toHaveCount(0);
+    hasRecording(drive, name);
+  });
+
+  test("after Back, an upload still waits for the account to be known", async ({ page, context }) => {
+    test.setTimeout(150_000);
+    const drive = new MockDrive();
+    let known = () => {};
+    drive.accountKnown = new Promise((r) => (known = r));
+    await canBeLeft(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    const name = await records(page);
+    await heading(page).getByRole("button", { name: "Save to Google Drive" }).click();
+    const waits = async () => {
+      const note = await driveNote(page);
+      return note?.account === null && !!note.upload;
+    };
+    await expect.poll(waits).toBe(true);
+    await leaves(page);
+    const other = await takesOver(context, drive);
+    await other.waitForTimeout(1_000);
+    expect(await waits()).toBe(true);
+    await closesTab(other, page);
+    await comesBack(page);
+    await page.bringToFront();
+    known();
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, name);
+  });
+
+  test("after Back, an upload goes on from where Drive has it", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.keepPerPart = 100_000;
+    drive.putFaults = [undefined as never, ...failing()];
+    const { name, leave, returns } = await leftWithUpload(page, drive);
+    await expect.poll(() => drive.puts.length).toBeGreaterThan(1);
+    await leave();
+    await page.waitForTimeout(500);
+    drive.keepPerPart = Infinity;
+    drive.putFaults = [];
+    const before = drive.puts.length;
+    await returns();
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, name);
+    expect(drive.sessions.size).toBe(1);
+    expect(drive.puts.slice(before).filter((range) => range.startsWith("bytes 0-"))).toEqual([]);
+  });
+
   test("an upload queued before the account is known goes on after a reload", async ({ page }) => {
     const drive = new MockDrive();
     let known = () => {};
@@ -469,7 +816,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await openApp(page);
     await recordsLong(page);
     await heading(page).getByRole("button", { name: "Save to Google Drive" }).click();
-    await expect.poll(() => driveNote(page)).toEqual({ account: null });
+    await expect.poll(async () => (await driveNote(page))?.account).toBeNull();
     known();
     await expect.poll(async () => (await driveNote(page))?.account).toBe(ACCOUNT_ID);
     await reloads(page);
@@ -504,7 +851,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await openInfo(page);
     await expect(infoRow(page)).toContainText("Can't reach Drive", { timeout: 15_000 });
     await expect(unsaved(page)).toBeVisible();
-    await infoRow(page).getByRole("button", { name: /Don't upload/ }).click();
+    await dontUpload(page).click();
     await expect(infoRow(page).getByRole("button", { name: "Save to Google Drive" })).toBeVisible();
     await records(page);
     await openSettings(page);

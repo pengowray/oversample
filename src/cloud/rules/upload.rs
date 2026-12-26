@@ -233,9 +233,12 @@ pub fn retry_delay_ms(tries: u32) -> i32 {
 
 /// The queued recording to upload next for `account`: the oldest that has
 /// not stopped.
-pub fn next_entry<'a>(entries: &'a [Entry], account: &str) -> Option<&'a Entry> {
+pub fn next_entry<'a>(
+    entries: impl IntoIterator<Item = &'a Entry>,
+    account: &str,
+) -> Option<&'a Entry> {
     entries
-        .iter()
+        .into_iter()
         .filter(|e| e.account == account && e.stopped.is_none())
         .min_by(|a, b| {
             a.queued_ms

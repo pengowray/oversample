@@ -1025,6 +1025,7 @@ fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) 
                 lost: rec.lost,
             }),
         web: None,
+        copy: None,
     }
 }
 
@@ -1118,6 +1119,7 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
         StopResult::Samples {
             samples,
             interleaved,
+            copy,
             sample_rate,
             meta,
         } => {
@@ -1133,6 +1135,7 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
                     to_be_recovered: false,
                     native: None,
                     web: Some(meta),
+                    copy,
                 },
                 stopped,
                 *state,

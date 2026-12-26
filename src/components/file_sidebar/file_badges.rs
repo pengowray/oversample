@@ -139,10 +139,12 @@ pub fn FileBadgeRow(
     #[prop(default = false)]
     group_dropdowns: bool,
     /// Whether to show the download button: file-menu rows of browser
-    /// recordings that are not downloaded yet. A download clears the file's
-    /// recording flag, so the button is only ever shown for an unsaved file.
+    /// recordings (`crate::file_status::has_download`).
     #[prop(default = false)]
     show_download: bool,
+    /// The recording is not saved: the Download button is amber.
+    #[prop(default = false)]
+    unsaved: bool,
     /// Download handler (required if show_download is true)
     #[prop(optional)]
     on_download: Option<Callback<()>>,
@@ -329,8 +331,9 @@ pub fn FileBadgeRow(
             let on_dl = on_download.clone();
             view! {
                 <button
-                    class="badge-btn badge-download-btn unsaved"
-                    title="Download WAV (unsaved)"
+                    class="badge-btn badge-download-btn"
+                    class:unsaved=unsaved
+                    title=if unsaved { "Download WAV (unsaved)" } else { "Download WAV" }
                     on:click=move |e: web_sys::MouseEvent| {
                         e.stop_propagation();
                         if let Some(cb) = &on_dl { cb.run(()); }

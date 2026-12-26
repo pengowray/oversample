@@ -448,7 +448,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             })
                         };
                         let name_title = name.clone();
-                        let has_download = show_unsaved && !is_tauri;
+                        let has_download = crate::file_status::has_download(state, f);
                         let file_view = view! {
                             <div
                                 class=move || {
@@ -524,6 +524,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                         context="file-menu"
                                         show_group_badges=Signal::derive(move || show_groups)
                                         show_download=has_download
+                                        unsaved=show_unsaved
                                         on_download=Callback::new(on_download)
                                     />
                                 </div>

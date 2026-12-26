@@ -115,6 +115,7 @@ async function opfs_audio_lock_taken_away(name) {
         // After the second lock is free: this page can delete files then.
         lost.back = got.then(() => Promise.all(lost.reading));
         opfs_audio_lost_locks.set(name, lost);
+        window.dispatchEvent(new Event('oversample-files-lost'));
     }
     const reading = navigator.locks.request(`${name}-read`, { mode: 'shared' }, () => lost.got);
     lost.reading.push(reading.catch(() => {}));

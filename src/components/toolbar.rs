@@ -161,6 +161,15 @@ pub fn Toolbar() -> impl IntoView {
         })
     });
 
+    // Derived: the current file has a Download button.
+    let has_download = Memo::new(move |_| {
+        let idx = state.library.current_index().get();
+        state.library.files().with(|files| {
+            idx.and_then(|i| files.get(i))
+                .is_some_and(|f| crate::file_status::has_download(state, f))
+        })
+    });
+
     let heading_upload = Memo::new(move |_| heading_upload(state));
 
     // Derived: the current file can be saved to Google Drive, and is not there.
@@ -621,8 +630,9 @@ pub fn Toolbar() -> impl IntoView {
                             {move || heading_upload.get().map(|u| u.badge())}
 
                             // "* File unsaved" (a fact, amber text) and the
-                            // Download or Save button (a control, amber box).
-                            {unsaved.then(|| {
+                            // Download or Save button (a control, amber box). Once
+                            // the recording was downloaded, Download is grey.
+                            {(unsaved || has_download.get()).then(|| {
                                 let (btn_label, btn_title) = if is_tauri {
                                     ("Save", "Save recording")
                                 } else {
@@ -630,12 +640,12 @@ pub fn Toolbar() -> impl IntoView {
                                 };
                                 view! {
                                     // "Uploading to Google Drive" is in its place below.
-                                    {move || heading_upload.get().is_none().then(|| view! {
+                                    {move || (unsaved && heading_upload.get().is_none()).then(|| view! {
                                         <span class="badge-fact unsaved">"* File unsaved"</span>
                                     })}
                                     <button
                                         class="badge-btn"
-                                        class:unsaved=move || heading_upload.get().is_none()
+                                        class:unsaved=move || unsaved && heading_upload.get().is_none()
                                         title=btn_title
                                         disabled=move || is_saving.get()
                                         aria-busy=move || is_saving.get().then_some("true")

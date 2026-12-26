@@ -21,7 +21,7 @@ use super::drive::{self, DriveError, DriveFile};
 use super::http::{Body, NoResponse};
 use super::rules::upload::{self as rules, Entry, PartReply, Session, Source, Stopped};
 use super::{drive_library, google_auth, native_uploads, sync};
-use crate::audio::long_recovery;
+use crate::audio::long_recovery::{self, DriveNote};
 use crate::audio::streaming_source::FileHandle;
 use crate::file_status::FileStatus;
 use crate::settings::{self, keys};
@@ -95,6 +95,18 @@ pub struct Upload {
     pub state: CopyState,
 }
 
+/// A recording that is only in this page ([`Source::Memory`]).
+struct InPage {
+    file: web_sys::File,
+    /// Another tab can have it, and upload it ([`hold`]).
+    elsewhere: bool,
+    /// Another tab can have uploaded it: Drive is asked before more is sent.
+    ask_first: bool,
+    /// It was brought back without some of its sound. A file that an earlier page uploaded
+    /// has all of it.
+    lacks_sound: bool,
+}
+
 #[derive(Default)]
 struct Queue {
     state: Option<AppState>,
@@ -119,8 +131,8 @@ struct Queue {
     /// The ids that this run of the app has read from the stored queue or
     /// written to it (see [`store`]).
     stored: HashSet<String>,
-    /// The files of entries that are only in memory ([`Source::Memory`]).
-    memory: HashMap<String, web_sys::File>,
+    /// The entries that are only in memory ([`Source::Memory`]).
+    memory: HashMap<String, InPage>,
     /// Ids in the file list, by entry.
     files: HashMap<String, u64>,
     /// The Drive files of uploads that ended before their entry was in the file
@@ -232,12 +244,22 @@ pub(crate) struct ForDrive {
     /// Empty: not known yet which account is signed in.
     account: Option<String>,
     sign_outs: u32,
+    earlier: Option<Earlier>,
+}
+
+/// The upload that an earlier page began, and can have ended.
+#[derive(Clone, Debug)]
+struct Earlier {
+    id: String,
+    /// This page has all of the recording's sound, as the earlier page had.
+    whole: bool,
 }
 
 pub(crate) fn choice_now() -> ForDrive {
     ForDrive {
         account: chosen_account(),
         sign_outs: with(|q| q.sign_outs),
+        earlier: None,
     }
 }
 
@@ -247,6 +269,15 @@ impl ForDrive {
         ForDrive {
             account,
             ..choice_now()
+        }
+    }
+
+    /// To `account`, where an earlier page began to upload it with the id `upload`.
+    /// `whole`: none of its sound is missing now.
+    pub(crate) fn again(account: Option<String>, upload: Option<String>, whole: bool) -> Self {
+        ForDrive {
+            earlier: upload.map(|id| Earlier { id, whole }),
+            ..Self::to(account)
         }
     }
 
@@ -465,6 +496,7 @@ pub(super) fn publish() {
         let failed = q.tries > 0 && q.unreadable == 0;
         queued.extend(q.entries.iter().map(|e| {
             let current = q.current.as_ref().filter(|(id, _)| *id == e.id);
+            let elsewhere = q.memory.get(&e.id).is_some_and(|r| r.elsewhere);
             Queued {
                 id: e.id.clone(),
                 name: e.name.clone(),
@@ -472,7 +504,7 @@ pub(super) fn publish() {
                 stopped: e.stopped,
                 uploading: current.map(|(_, percent)| *percent),
                 folder_missing: false,
-                unreachable: failed,
+                unreachable: failed && !elsewhere,
             }
         }));
         queued
@@ -525,6 +557,17 @@ pub fn upload_of(state: AppState, file_id: u64) -> Option<String> {
 }
 
 fn add(account: String, name: &str, size: u64, source: Source) -> String {
+    add_with_id(None, account, name, size, source)
+}
+
+/// `earlier`: the id of its upload in an earlier page.
+fn add_with_id(
+    earlier: Option<String>,
+    account: String,
+    name: &str,
+    size: u64,
+    source: Source,
+) -> String {
     let known = with(|q| {
         q.entries
             .iter()
@@ -535,7 +578,8 @@ fn add(account: String, name: &str, size: u64, source: Source) -> String {
     if let Some(id) = known {
         return id;
     }
-    let id = crate::annotations::generate_uuid();
+    let tried = earlier.is_some();
+    let id = earlier.unwrap_or_else(crate::annotations::generate_uuid);
     let entry = Entry {
         id: id.clone(),
         account,
@@ -543,7 +587,7 @@ fn add(account: String, name: &str, size: u64, source: Source) -> String {
         size,
         source,
         queued_ms: js_sys::Date::now(),
-        tried: false,
+        tried,
         session: None,
         unreadable_ms: None,
         stopped: None,
@@ -624,8 +668,10 @@ pub(crate) fn made_in_browser(
         return;
     };
     match to.account() {
-        Some(account) => add_web_file(account, name, file_id, file),
-        None => long_recovery::note_drive(file_id, None),
+        Some(account) => add_web_file(account, name, file_id, file, to.earlier.clone()),
+        // It waits in another tab until the account is known.
+        None if to.earlier.is_some() => {}
+        None => long_recovery::note_drive(file_id, DriveNote::default()),
     }
 }
 
@@ -633,21 +679,39 @@ fn add_from_memory(account: String, name: &str, file_id: u64, wav: &[u8]) {
     // The browser can keep a File outside the page's memory.
     let parts = js_sys::Array::of1(&js_sys::Uint8Array::from(wav));
     match web_sys::File::new_with_u8_array_sequence(&parts, name) {
-        Ok(file) => add_web_file(account, name, file_id, file),
+        Ok(file) => add_web_file(account, name, file_id, file, None),
         Err(e) => log::error!("{name} can't be uploaded: {e:?}"),
     }
 }
 
 /// Queues recording `file_id`, whose file is `file` in this page only.
-fn add_web_file(account: String, name: &str, file_id: u64, file: web_sys::File) {
+fn add_web_file(
+    account: String,
+    name: &str,
+    file_id: u64,
+    file: web_sys::File,
+    earlier: Option<Earlier>,
+) {
     // "Save" was pressed just before it was queued by itself.
     if with(|q| q.files.values().any(|f| *f == file_id)) {
         return;
     }
-    long_recovery::note_drive(file_id, Some(account.clone()));
-    let id = add(account, name, file.size() as u64, Source::Memory);
+    let size = file.size() as u64;
+    let recording = InPage {
+        file,
+        elsewhere: crate::opfs_audio::is_entry_lost(file_id),
+        ask_first: false,
+        lacks_sound: earlier.as_ref().is_some_and(|e| !e.whole),
+    };
+    let earlier = earlier.map(|e| e.id);
+    let id = add_with_id(earlier, account.clone(), name, size, Source::Memory);
+    let note = DriveNote {
+        account: Some(account),
+        upload: Some(id.clone()),
+    };
+    long_recovery::note_drive(file_id, note);
     with(|q| {
-        q.memory.insert(id.clone(), file);
+        q.memory.insert(id.clone(), recording);
         q.files.insert(id, file_id);
     });
     publish();
@@ -725,7 +789,7 @@ pub fn save_file(state: AppState, file_id: u64) {
         return;
     };
     if let Some(FileHandle::WebFile(web_file)) = &file.file_handle {
-        add_web_file(account, &file.name, file_id, web_file.clone());
+        add_web_file(account, &file.name, file_id, web_file.clone(), None);
         return;
     }
     // `hash_source`: it was made in memory, and saved to a file later.
@@ -758,25 +822,35 @@ pub fn cancel(id: &str) {
         native_uploads::cancel(id);
         return;
     }
-    let tried = with(|q| q.entries.iter().any(|e| e.id == id && e.tried));
+    let discarded = with(|q| {
+        let entry = q.entries.iter().find(|e| e.id == id && e.tried)?;
+        match q.memory.get(&id) {
+            // What another tab has uploaded stays in Drive.
+            Some(r) if r.elsewhere || r.ask_first => None,
+            // So does a file with all of its sound.
+            Some(r) if r.lacks_sound => Some(Some(entry.size)),
+            _ => Some(None),
+        }
+    });
     if let Some(file_id) = with(|q| q.files.get(&id).copied()) {
-        long_recovery::note_drive(file_id, None);
+        long_recovery::note_drive(file_id, DriveNote::default());
     }
     remove(&id);
     publish();
-    if tried {
-        discard(id);
+    if let Some(size) = discarded {
+        discard(id, size);
     }
 }
 
-/// Move the file of the cancelled upload `id`, if Drive has it, to its trash.
-pub(super) fn discard(id: String) {
+/// Move the file of the cancelled upload `id`, if Drive has it, to its trash. `size`: only
+/// a file of this size.
+pub(super) fn discard(id: String, size: Option<u64>) {
     let gen = sync::generation();
     wasm_bindgen_futures::spawn_local(async move {
         // Drive can still be working on the last part.
         crate::web_util::sleep_ms(DISCARD_DELAY_MS).await;
         let discarded = match drive::uploaded(&id).await {
-            Ok(Some(file)) => drive::trash(&file.id).await,
+            Ok(Some(file)) if size.is_none() || file.size() == size => drive::trash(&file.id).await,
             other => other.map(|_| ()),
         };
         if let Err(e) = discarded {
@@ -804,6 +878,56 @@ pub(super) fn remove(id: &str) {
         }
     });
     store();
+}
+
+/// Another tab can have taken over the recordings in these entries of the file list, and
+/// upload them: nothing more is sent from here until [`go_on`].
+pub(crate) fn hold(file_ids: &[u64]) {
+    with(|q| {
+        for (id, recording) in &mut q.memory {
+            if q.files.get(id).is_some_and(|f| file_ids.contains(f)) {
+                recording.elsewhere = true;
+            }
+        }
+    });
+}
+
+/// This page has the recording in entry `file_id` again. `upload`: the id of its upload in
+/// the other tab. `cancelled`: its upload was cancelled there.
+pub(crate) fn go_on(file_id: u64, upload: Option<String>, cancelled: bool) {
+    let held = with(|q| {
+        let files = &q.files;
+        let held = |(id, r): &(&String, &InPage)| r.elsewhere && files.get(*id) == Some(&file_id);
+        let id = q.memory.iter().find(held)?.0.clone();
+        let mut recording = q.memory.remove(&id)?;
+        recording.elsewhere = false;
+        recording.ask_first = true;
+        let entry = q.entries.iter_mut().find(|e| e.id == id)?;
+        // The other tab can have cancelled this page's upload and begun another.
+        if let Some(upload) = upload.filter(|upload| *upload != id) {
+            q.files.remove(&id);
+            q.files.insert(upload.clone(), file_id);
+            entry.id = upload;
+            entry.session = None;
+        }
+        q.memory.insert(entry.id.clone(), recording);
+        Some(entry.clone())
+    });
+    let Some(entry) = held else {
+        return;
+    };
+    if cancelled {
+        remove(&entry.id);
+    } else {
+        // The account can have become known while nothing could be written there.
+        let note = DriveNote {
+            account: Some(entry.account),
+            upload: Some(entry.id),
+        };
+        long_recovery::note_drive(file_id, note);
+    }
+    publish();
+    wake();
 }
 
 /// The user's "Retry": upload the stopped recordings, and don't wait for the
@@ -869,12 +993,16 @@ pub(super) fn signed_in(account: &str) {
         let mut filled = Vec::new();
         for e in q.entries.iter_mut().filter(|e| e.account.is_empty()) {
             e.account = account.to_string();
-            filled.push(q.files.get(&e.id).copied());
+            filled.push(q.files.get(&e.id).map(|file_id| (*file_id, e.id.clone())));
         }
         (std::mem::take(&mut q.turn_on_at_sign_in), filled)
     });
-    for file_id in filled.iter().flatten() {
-        long_recovery::note_drive(*file_id, Some(account.to_string()));
+    for (file_id, upload) in filled.iter().flatten() {
+        let note = DriveNote {
+            account: Some(account.to_string()),
+            upload: Some(upload.clone()),
+        };
+        long_recovery::note_drive(*file_id, note);
     }
     if !filled.is_empty() || native_filled {
         store();
@@ -1076,7 +1204,10 @@ async fn run() {
         }
         let next = with(|q| {
             let account = q.account.clone()?;
-            rules::next_entry(&q.entries, &account).cloned()
+            let memory = &q.memory;
+            let elsewhere = |e: &&Entry| memory.get(&e.id).is_some_and(|r| r.elsewhere);
+            let here = q.entries.iter().filter(|e| !elsewhere(e));
+            rules::next_entry(here, &account).cloned()
         });
         let Some(entry) = next else {
             break;
@@ -1246,7 +1377,8 @@ pub(super) fn tell_not_cancelled(name: &str) {
 /// The entry `id` as it is now, if its upload may go on.
 fn current_entry(gen: u64, id: &str) -> Result<Entry, End> {
     let entry = with(|q| q.entries.iter().find(|e| e.id == id).cloned()).ok_or(End::Cancelled)?;
-    if possible(gen) {
+    let elsewhere = with(|q| q.memory.get(id).is_some_and(|r| r.elsewhere));
+    if possible(gen) && !elsewhere {
         Ok(entry)
     } else {
         Err(End::NotNow)
@@ -1328,6 +1460,17 @@ async fn upload_parts(gen: u64, id: &str) -> Result<DriveFile, End> {
             return Err(End::Stopped(Stopped::Refused));
         }
         let size = entry.size;
+        if with(|q| q.memory.get(id).is_some_and(|r| r.ask_first)) {
+            if let Some(file) = already_uploaded(&entry).await.map_err(drive_error)? {
+                return Ok(file);
+            }
+            with(|q| {
+                if let Some(recording) = q.memory.get_mut(id) {
+                    recording.ask_first = false;
+                }
+            });
+            continue;
+        }
         let Some(session) = entry.usable_session(js_sys::Date::now()).cloned() else {
             if entry.tried {
                 if let Some(file) = already_uploaded(&entry).await.map_err(drive_error)? {
@@ -1492,12 +1635,16 @@ async fn upload_parts(gen: u64, id: &str) -> Result<DriveFile, End> {
 }
 
 /// The file that an earlier try of `entry` made in Drive. One of another size
-/// (the recording was changed since) goes to the trash.
+/// (the recording was changed since, or another tab lacked some of its sound) goes to
+/// the trash, unless this page is the one that lacks sound.
 async fn already_uploaded(entry: &Entry) -> Result<Option<DriveFile>, DriveError> {
     let Some(file) = drive::uploaded(&entry.id).await? else {
         return Ok(None);
     };
-    if file.size() == Some(entry.size) {
+    // Its upload can have been cancelled, or the entry closed, during the request.
+    let lacks_sound = |q: &mut Queue| q.memory.get(&entry.id).is_none_or(|r| r.lacks_sound);
+    let keeps = entry.source == Source::Memory && with(lacks_sound);
+    if keeps || file.size() == Some(entry.size) {
         return Ok(Some(file));
     }
     drive::trash(&file.id).await?;
@@ -1528,7 +1675,9 @@ fn handle_of(entry: &Entry) -> Option<FileHandle> {
     Some(match &entry.source {
         Source::Path { path } => FileHandle::TauriPath(path.clone()),
         Source::Shared { uri } => FileHandle::MediaStoreUri(uri.clone()),
-        Source::Memory => FileHandle::WebFile(with(|q| q.memory.get(&entry.id).cloned())?),
+        Source::Memory => {
+            FileHandle::WebFile(with(|q| Some(q.memory.get(&entry.id)?.file.clone()))?)
+        }
     })
 }
 

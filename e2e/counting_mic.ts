@@ -51,16 +51,18 @@ export const LONG_FROM = RATE * 4;
 export const PIECE = 4 * 14_700;
 /** Frames that the live view keeps in memory. */
 export const KEPT = 256 * 200;
+/** For a recording that is never long: all of it stays in memory too. */
+export const NEVER_LONG = 1e12;
 
 // ── The app ─────────────────────────────────────────────────────────────
 
-export async function openApp(page: Page, kept = KEPT, longFrom = LONG_FROM) {
+export async function openApp(page: Page, kept = KEPT, longFrom = LONG_FROM, piece = PIECE) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => "__oversample_set_long_recording" in window);
   await page.evaluate(
     ([from, piece, kept]) => (window as any).__oversample_set_long_recording(from, piece, kept),
-    [longFrom, PIECE, kept],
+    [longFrom, piece, kept],
   );
 }
 

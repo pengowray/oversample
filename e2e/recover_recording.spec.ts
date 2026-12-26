@@ -9,7 +9,9 @@ import {
   expectAllSound,
   expectWholeWav,
   floats,
+  KEPT,
   MIC_ARGS,
+  NEVER_LONG,
   openApp,
   parseWav,
   PIECE,
@@ -20,10 +22,11 @@ import {
   storedFiles,
   stops,
 } from "./counting_mic";
+import { canBeLeft, comesBack, heldLocks, leaves } from "./page_left";
 
 /**
- * A long recording that was not saved when its tab was closed, or when the browser
- * crashed, is in the file list of the next page (src/audio/long_recovery.rs).
+ * A recording that was not saved when its tab was closed, or when the browser crashed,
+ * is in the file list of the next page (src/audio/long_recovery.rs).
  */
 
 test.afterAll(deleteMicFile);
@@ -405,49 +408,13 @@ test("a page leaves files alone that another tab has taken over", async ({ page,
   expect((await allFiles(page)).filter((name) => name === "recording.json").length).toBe(2);
 });
 
-/** The page acts as in Safari: when the user leaves it, its locks are released and
- * their promises rejected, and it goes on when they come back. */
-async function canBeLeft(page: Page) {
-  await page.addInitScript(() => {
-    const request = LockManager.prototype.request as any;
-    const w = window as any;
-    let releases: (() => void)[] = [];
-    let away: Promise<void> | null = null;
-    let back = () => {};
-    w.__leave = () => {
-      away = new Promise((is) => (back = is));
-      releases.splice(0).forEach((release) => release());
-    };
-    w.__come_back = () => {
-      away = null;
-      back();
-    };
-    LockManager.prototype.request = async function (this: LockManager, name: string, how: any, does?: any) {
-      if (typeof how === "function") [how, does] = [{}, how];
-      while (away) await away;
-      return request.call(this, name, how, (lock: Lock | null) => {
-        const released = new Promise((_, reject) =>
-          releases.push(() => reject(new DOMException("page left", "AbortError"))),
-        );
-        released.catch(() => {});
-        return Promise.race([does(lock), released]);
-      });
-    } as any;
-  });
-}
-const leaves = (page: Page) => page.evaluate(() => (window as any).__leave());
-const comesBack = (page: Page) => page.evaluate(() => (window as any).__come_back());
-const heldLocks = (page: Page) =>
-  page.evaluate(async () =>
-    (await navigator.locks.query()).held!.map((lock) => lock.name!).filter((name) => name.startsWith("oversample-audio-")),
-  );
 const closesEntry = async (page: Page) => {
   await page.bringToFront();
   await entries(page).first().hover();
   await page.locator(".file-item .file-item-close").first().click();
   await expect(entries(page)).toHaveCount(0);
 };
-const TAKEN = "This tab's long recordings are now open in another tab. Save them there.";
+const TAKEN = "This tab's unsaved recordings are now open in another tab. Save them there.";
 
 test("a page takes its lock again when no other tab has it", async ({ page, context }) => {
   await canBeLeft(page);
@@ -519,4 +486,159 @@ test("a recording saved after Back does not come back when the other tab has clo
   await third.close();
   await page.close();
   await emptyPage(context);
+});
+
+// ── Recordings that stay in memory too ──────────────────────────────────
+
+const opensForShort = (page: Page, piece = PIECE) => openApp(page, KEPT, NEVER_LONG, piece);
+const HEADING_DOWNLOAD = ".toolbar-badge-row button[title='Download WAV']";
+
+test("a short recording is brought back when its tab was closed while it was made", async ({ page, context }) => {
+  await opensForShort(page);
+  await starts(page);
+  await page.waitForTimeout(4_000);
+  const name = await nameOf(page);
+  const stored = (await storedFiles(page)).length;
+  expect(stored).toBeGreaterThan(5);
+  await page.close();
+  const next = await nextPage(context, CUT);
+  expect(await nameOf(next)).toBe(name);
+  const samples = await soundInApp(next);
+  expect(samples.length).toBeGreaterThanOrEqual((stored * PIECE) / 4);
+  expectAllSound(samples, 2);
+});
+
+for (const [what, piece] of [
+  ["with pieces", PIECE],
+  ["with less sound than a piece", 100 * PIECE],
+] as const) {
+  test(`a stopped short recording ${what} is brought back whole`, async ({ page, context }) => {
+    await opensForShort(page, piece);
+    await starts(page);
+    await page.waitForTimeout(2_500);
+    await stops(page);
+    const name = await nameOf(page);
+    const before = await soundInApp(page);
+    expectAllSound(before, 2);
+    await endIsStored(page);
+    expect((await storedFiles(page)).length > 0).toBe(piece === PIECE);
+    await page.close();
+    const next = await nextPage(context, WHOLE);
+    expect(await nameOf(next)).toBe(name);
+    expect(await soundInApp(next)).toEqual(before);
+    const wav = expectWholeWav(await downloads(next, ".unsaved-banner"), 2);
+    expect(wav.guano).not.toContain("Recovered");
+    await next.close();
+    await emptyPage(context);
+  });
+}
+
+test("the stored copy of a short recording goes when it is downloaded, and Download stays", async ({ page, context }) => {
+  await opensForShort(page);
+  await starts(page);
+  await page.waitForTimeout(2_500);
+  await stops(page);
+  await endIsStored(page);
+  const first = await downloads(page, HEADING_DOWNLOAD);
+  expectWholeWav(first, 2);
+  await expect(unsaved(page)).toHaveCount(0);
+  await expect(page.locator(".unsaved-banner")).toHaveCount(0);
+  await expect(page.locator(".toolbar-badge-row .unsaved")).toHaveCount(0);
+  await expect.poll(() => allFiles(page)).toEqual([]);
+  // The user can have cancelled it in the browser's window.
+  expect((await downloads(page, HEADING_DOWNLOAD)).equals(first)).toBe(true);
+  expect((await downloads(page, ".file-item .badge-download-btn")).equals(first)).toBe(true);
+  await page.close();
+  await emptyPage(context);
+});
+
+test("a long recording can be downloaded again", async ({ page }) => {
+  await openApp(page);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  await stops(page);
+  await endIsStored(page);
+  const first = await downloads(page, HEADING_DOWNLOAD);
+  expectWholeWav(first, 2);
+  await expect(unsaved(page)).toHaveCount(0);
+  await expect.poll(() => allFiles(page)).not.toContain("recording.json");
+  expect((await downloads(page, HEADING_DOWNLOAD)).equals(first)).toBe(true);
+});
+
+test("closing a short recording deletes its stored copy", async ({ page, context }) => {
+  await opensForShort(page);
+  await starts(page);
+  await page.waitForTimeout(2_000);
+  await stops(page);
+  await endIsStored(page);
+  await closesEntry(page);
+  await expect.poll(() => allFiles(page)).toEqual([]);
+  // One that is being made.
+  await starts(page);
+  await page.waitForTimeout(2_000);
+  expect((await storedFiles(page)).length).toBeGreaterThan(2);
+  await closesEntry(page);
+  await expect.poll(() => allFiles(page)).toEqual([]);
+  await page.close();
+  await emptyPage(context);
+});
+
+test("a short recording is whole, without a message, when nothing can be stored", async ({ page }) => {
+  await page.addInitScript(() => {
+    const full = () => Promise.reject(new DOMException("full", "QuotaExceededError"));
+    FileSystemDirectoryHandle.prototype.getFileHandle = full;
+    // The worker has functions of its own.
+    const Real = window.Worker;
+    window.Worker = function (url: string, options?: WorkerOptions) {
+      if (!String(url).startsWith("blob:")) return new Real(url, options);
+      const text = new XMLHttpRequest();
+      text.open("GET", url, false);
+      text.send();
+      if (!text.responseText.includes("createSyncAccessHandle")) return new Real(url, options);
+      const script = "throw new Error('no worker')";
+      return new Real(URL.createObjectURL(new Blob([script], { type: "text/javascript" })), options);
+    } as unknown as typeof Worker;
+  });
+  await opensForShort(page);
+  await starts(page);
+  await page.waitForTimeout(3_000);
+  await stops(page);
+  await page.waitForTimeout(500);
+  await expect(toast(page)).toHaveCount(0);
+  expect(await allFiles(page)).toEqual([]);
+  expectAllSound(await soundInApp(page), 2);
+  expectWholeWav(await downloads(page, ".unsaved-banner"), 2);
+});
+
+test("several short recordings are brought back, with the app's own sizes", async ({ page, context }) => {
+  test.setTimeout(90_000);
+  const opens = async (p: Page) => {
+    await p.goto("/");
+    await p.waitForFunction(() => "__oversample_read_samples" in window);
+  };
+  await opens(page);
+  await starts(page);
+  await page.waitForTimeout(2_000);
+  await stops(page);
+  await endIsStored(page);
+  await starts(page);
+  // More than one piece of 10 s.
+  await expect.poll(async () => (await storedFiles(page)).length, { timeout: 30_000 }).toBe(1);
+  await page.close();
+  const next = await context.newPage();
+  await opens(next);
+  await expect(toast(next)).toContainText(
+    "Recovered 2 unsaved recordings. Their last seconds may be missing. Download them to keep them.",
+  );
+  await expect(unsaved(next)).toHaveCount(2);
+  const secs = async () => (await soundInApp(next)).length / RATE;
+  const lengths = [];
+  for (const i of [0, 1]) {
+    await entries(next).nth(i).click();
+    await next.waitForTimeout(1_000);
+    lengths.push(await secs());
+  }
+  lengths.sort((a, b) => a - b);
+  expect(lengths[0]).toBeGreaterThan(1.5);
+  expect(lengths[1]).toBeCloseTo(10, 3);
 });

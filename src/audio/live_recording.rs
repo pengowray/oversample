@@ -1,7 +1,7 @@
 use crate::audio::guano::LostIn;
 use crate::audio::live_recompute::{ColumnKind, Recompute};
-use crate::audio::long_recording::{LongFile, LongSound};
-use crate::audio::long_recovery::{self, About, Recovered};
+use crate::audio::long_recording::{LongFile, StoredSound};
+use crate::audio::long_recovery::{About, Recovered};
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
 use crate::audio::streaming_source::FileHandle;
@@ -17,7 +17,7 @@ use crate::dsp::resonators::{
 };
 use crate::file_status::FileStatus;
 use crate::live_state::{BeingSavedMark, EntryPart, LiveViewMark};
-use crate::opfs_audio::{keep_for_entry, StoredFiles};
+use crate::opfs_audio::{keep_copy_for_entry, keep_for_entry, StoredFiles};
 use crate::record_to::{self, AtStop};
 use crate::state::store_fields::*;
 use crate::state::MainView;
@@ -1498,6 +1498,8 @@ pub(crate) struct FinalizeParams {
     pub native: Option<NativeRecordingMeta>,
     /// Set for a recording from the browser or WebUSB mic.
     pub web: Option<WebRecordingMeta>,
+    /// The same sound in the browser's storage.
+    pub copy: Option<StoredSound>,
 }
 
 /// What the native side (cpal or USB) reports about a recording, so that the
@@ -1937,7 +1939,7 @@ pub(crate) fn finalize_recording(
 /// ([`crate::audio::long_recording`]). Its file is made at once, before anything is
 /// awaited, and the entry reads its sound from it like a large file from disk.
 pub(crate) fn finalize_long_recording(
-    sound: LongSound,
+    sound: StoredSound,
     web: WebRecordingMeta,
     stopped: StoppedRecording,
     state: AppState,
@@ -1962,7 +1964,13 @@ pub(crate) fn finalize_long_recording(
         file,
         data_end,
         pieces,
-    } = match sound.into_file(state, &name, meta.guano, &meta.wav_markers) {
+    } = match sound.into_file(
+        state,
+        &name,
+        meta.guano,
+        &meta.wav_markers,
+        stopped.for_drive.account(),
+    ) {
         Ok(long) => long,
         Err(e) => {
             log::error!("Long recording: {e}");
@@ -1973,9 +1981,6 @@ pub(crate) fn finalize_long_recording(
     };
     if let Some(id) = stopped.entry {
         keep_for_entry(id, pieces.clone());
-        // Before the end is written: a recording with an end and without this is not
-        // uploaded by the next page.
-        long_recovery::note_drive(id, stopped.for_drive.account());
     }
     let recording = StreamedRecording {
         handle: FileHandle::WebFile(file.clone()),
@@ -2136,8 +2141,8 @@ fn stopped_name(stopped: &StoppedRecording, state: &AppState) -> String {
         .unwrap_or_else(generate_recording_name)
 }
 
-/// What the next page has to know about the long recording that is being made, of which
-/// the live buffers have the first `frames` frames.
+/// What the next page has to know about the recording that is being made in the browser,
+/// of which the live buffers have the first `frames` frames.
 pub(crate) fn about_recording(state: &AppState, fmt: &WavWriteFormat, frames: usize) -> About {
     let entry = state.live_entry_untracked();
     let name = state.library.files().with_untracked(|files| {
@@ -2162,7 +2167,7 @@ pub(crate) fn about_recording(state: &AppState, fmt: &WavWriteFormat, frames: us
     }
 }
 
-/// Adds a long recording of a closed tab to the file list. It is not saved, and reads
+/// Adds a recording of a closed tab to the file list. It is not saved, and reads
 /// its sound from `pieces`. `for_drive`: whether it is uploaded.
 pub(crate) async fn open_left_recording(
     state: AppState,
@@ -2279,6 +2284,7 @@ async fn finalize_in_memory_recording(
         to_be_recovered,
         native,
         web,
+        copy,
     } = params;
 
     let duration_secs = samples.len() as f64 / sample_rate as f64;
@@ -2315,6 +2321,12 @@ async fn finalize_in_memory_recording(
     if stopped.file_write.is_none() && matches!(stopped.place(&state), SavedPlace::Closed) {
         return;
     }
+
+    // Before the work below, which can take seconds.
+    let copy = copy.map(|copy| {
+        let drive = stopped.for_drive.account();
+        copy.into_copy(state, &recording_name, meta.guano.clone(), drive)
+    });
 
     // ── Phase 2: Encode WAV bytes — only when there is no on-disk file to hash
     // (browser and "To memory" recordings). When the native side saved the
@@ -2410,6 +2422,9 @@ async fn finalize_in_memory_recording(
     );
     // The entry moves in the list when another file is closed.
     let file_id = state.file_id_at(file_index);
+    if let (Some(id), Some(files)) = (file_id, copy) {
+        keep_copy_for_entry(id, files);
+    }
 
     let save_shifted = stopped.entry_has_sound(&state, duration_secs);
     // In the same task step: the entry's columns are longer than the live

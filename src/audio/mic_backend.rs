@@ -5,7 +5,7 @@
 //! open/close/record/listen methods. All thread-local state for each backend
 //! lives here, except the WebUSB connection, which is in `webusb_mic`.
 
-use super::long_recording::{self, LongRecording, LongSound};
+use super::long_recording::{self, StoredRecording, StoredSound};
 use super::web_capture::{BlockFor, Capture, Rest};
 use super::webusb_mic;
 use crate::audio::playback::{apply_gain, snapshot_params};
@@ -170,7 +170,7 @@ thread_local! {
     static WEB_LOST: RefCell<LostSpans> = const { RefCell::new(LostSpans(Vec::new())) };
     /// The recording being made from the web live buffers, once it is long: they
     /// then have only its newest sound.
-    static LONG: RefCell<Option<LongRecording>> = const { RefCell::new(None) };
+    static STORED: RefCell<Option<StoredRecording>> = const { RefCell::new(None) };
 }
 
 /// The browser mic while it is open.
@@ -338,7 +338,8 @@ pub struct StoppedWebSound {
     samples: Vec<f32>,
     /// Interleaved L/R of the same sound. Empty for a mono mic.
     stereo: Vec<f32>,
-    long: Option<LongSound>,
+    /// The same sound in the browser's storage. Of a long recording it is all there is.
+    stored: Option<StoredSound>,
     /// The browser mic: the sound after it, which may still be on its way to the
     /// page.
     rest: Option<std::pin::Pin<Box<dyn std::future::Future<Output = Rest>>>>,
@@ -368,16 +369,19 @@ pub fn stopped_web_sound(state: &AppState) -> Option<StoppedWebSound> {
     });
     let (mut samples, mut stereo) = take_web_buffers();
     meta.lost_over_usb = WEB_LOST.with(|l| l.borrow_mut().take_total());
-    let long = LONG.take().map(|long| {
-        let long = long.stop(&samples, &stereo);
+    let stored = STORED.take().or_else(|| {
+        let store = !samples.is_empty() && crate::opfs_audio::has_storage();
+        store.then(|| new_stored_recording(state, samples.len(), stereo.len()))
+    });
+    let stored = stored.map(|stored| stored.stop(&samples, &stereo));
+    if let Some(long) = stored.as_ref().filter(|stored| stored.is_long()) {
         (samples, stereo) = Default::default();
         meta.lost_over_usb += long.lost();
-        long
-    });
+    }
     Some(StoppedWebSound {
         samples,
         stereo,
-        long,
+        stored,
         rest,
         sample_rate: state.mic.sample_rate().get_untracked(),
         meta,
@@ -390,7 +394,7 @@ impl StoppedWebSound {
         let Self {
             mut samples,
             mut stereo,
-            mut long,
+            mut stored,
             rest,
             sample_rate,
             mut meta,
@@ -399,22 +403,26 @@ impl StoppedWebSound {
             Some(rest) => rest.await,
             None => Rest::default(),
         };
-        if let Some(long) = &mut long {
-            long.add(&rest.samples, rest.channels);
-        } else if rest.channels == 2 {
-            let (left, right) = split_stereo(&rest.samples);
-            samples.extend(mix_stereo(&left, &right));
-            stereo.extend_from_slice(&rest.samples);
-        } else {
-            samples.extend_from_slice(&rest.samples);
+        if let Some(stored) = &mut stored {
+            stored.add(&rest.samples, rest.channels);
         }
         meta.lost_in_browser_secs = rest.lost_secs;
         if let Some(secs) = rest.lost_secs {
             state.show_error_toast(lost_sound_text(secs, false, state.is_mobile_platform));
         }
-        if let Some(long) = long {
-            log::info!("Long recording stopped: {:.2} s", long.duration_secs());
-            return StopResult::Long(long, meta);
+        let copy = match stored {
+            Some(long) if long.is_long() => {
+                log::info!("Long recording stopped: {:.2} s", long.duration_secs());
+                return StopResult::Long(long, meta);
+            }
+            stored => stored,
+        };
+        if rest.channels == 2 {
+            let (left, right) = split_stereo(&rest.samples);
+            samples.extend(mix_stereo(&left, &right));
+            stereo.extend_from_slice(&rest.samples);
+        } else {
+            samples.extend_from_slice(&rest.samples);
         }
         if samples.is_empty() || sample_rate == 0 {
             log::warn!("No samples recorded (web)");
@@ -432,6 +440,7 @@ impl StoppedWebSound {
         StopResult::Samples {
             samples,
             interleaved,
+            copy,
             sample_rate,
             meta,
         }
@@ -441,25 +450,29 @@ impl StoppedWebSound {
 /// The recording that is being made is long: the live buffers have only its newest
 /// sound.
 pub fn recording_is_long() -> bool {
-    LONG.with(|l| l.borrow().is_some())
+    STORED.with(|s| s.borrow().as_ref().is_some_and(StoredRecording::is_long))
 }
 
 /// Frames at the start of the web live buffers that may be removed during a
 /// recording, because they are in pieces of a long recording. `None` when there is
 /// no long recording.
 pub fn long_frames_in_buffers() -> Option<usize> {
-    LONG.with(|l| l.borrow().as_ref().map(LongRecording::in_buffers))
+    STORED.with(|s| {
+        let stored = s.borrow();
+        let long = stored.as_ref().filter(|stored| stored.is_long());
+        long.map(StoredRecording::in_buffers)
+    })
 }
 
 /// The long recording that is being made, as a WAV file with the sound so far.
 pub fn long_recording_so_far(name: &str) -> Option<Result<web_sys::File, String>> {
-    let file = |long: &LongRecording| {
+    let file = |long: &StoredRecording| {
         MIC_BUFFER.with(|mono| {
             MIC_STEREO_BUFFER
                 .with(|stereo| long.so_far(&mono.borrow(), &stereo.borrow(), name))
         })
     };
-    LONG.with(|l| l.borrow().as_ref().map(file))
+    STORED.with(|s| s.borrow().as_ref().filter(|s| s.is_long()).map(file))
 }
 
 /// A stopped browser recording waits for the end of its sound.
@@ -497,11 +510,13 @@ pub enum StopResult {
     Samples {
         samples: Vec<f32>,
         interleaved: Option<Vec<f32>>,
+        /// The same sound in the browser's storage.
+        copy: Option<StoredSound>,
         sample_rate: u32,
         meta: WebRecordingMeta,
     },
     /// Browser and WebUSB: a recording that got too long for the live buffers.
-    Long(LongSound, WebRecordingMeta),
+    Long(StoredSound, WebRecordingMeta),
     /// Native (cpal/USB) mode: parsed result from Tauri command.
     TauriResult(TauriRecordingResult),
     /// Recording produced no usable data.
@@ -1372,7 +1387,7 @@ pub fn trim_live_samples(is_tauri: bool, frames: usize) {
             spans.trim(frames);
             before - spans.total_frames()
         });
-        LONG.with(|l| {
+        STORED.with(|l| {
             if let Some(long) = l.borrow_mut().as_mut() {
                 long.note_trim(frames, lost);
             }
@@ -1450,7 +1465,7 @@ fn clear_web_buffers() {
     MIC_BUFFER.with(|buf| buf.borrow_mut().clear());
     MIC_STEREO_BUFFER.with(|buf| buf.borrow_mut().clear());
     WEB_LOST.with(|l| l.borrow_mut().0.clear());
-    LONG.take();
+    STORED.take();
 }
 
 // ── ContentResolver fd-passing (mobile) ─────────────────────────────────
@@ -1766,37 +1781,59 @@ fn store_web_audio(interleaved: &[f32], channels: u16) {
 pub(super) fn process_web_chunk(state: &AppState, interleaved: &[f32], channels: u16) {
     store_web_audio(interleaved, channels);
     if state.recording_now_untracked() {
-        hand_over_long_recording(state);
-        let before = LONG.with(|l| l.borrow().as_ref().map_or(0, LongRecording::trimmed));
+        store_recording(state);
+        let before = STORED.with(|l| l.borrow().as_ref().map_or(0, StoredRecording::trimmed));
         let frames = MIC_BUFFER.with(|buf| buf.borrow().len());
         state.mic.samples_recorded().set(before + frames as u64);
     }
     play_web_chunk(state, interleaved, channels);
 }
 
-/// Hands the oldest sound of the recording over to be stored, once it is long.
-fn hand_over_long_recording(state: &AppState) {
+/// The format of the recording's file. `mono`, `stereo`: samples in the web live
+/// buffers.
+fn web_format(state: &AppState, mono: usize, stereo: usize) -> WavWriteFormat {
+    let channels = if stereo == mono * 2 { 2 } else { 1 };
+    WavWriteFormat::for_f32_samples(
+        state.mic.sample_rate().get_untracked(),
+        channels,
+        state.mic.bits_per_sample().get_untracked(),
+        state.mic.is_float().get_untracked(),
+    )
+}
+
+/// The recording whose sound so far is in the web live buffers.
+fn new_stored_recording(state: &AppState, mono: usize, stereo: usize) -> StoredRecording {
+    let fmt = web_format(state, mono, stereo);
+    let about = crate::audio::live_recording::about_recording(state, &fmt, mono);
+    StoredRecording::new(about)
+}
+
+/// Hands the recording's sound over to be stored, from when there is enough for a
+/// piece. Without storage: from when the recording is long, and its pieces stay in
+/// memory.
+fn store_recording(state: &AppState) {
     let mono = MIC_BUFFER.with(|buf| buf.borrow().len());
     let stereo = MIC_STEREO_BUFFER.with(|buf| buf.borrow().len());
-    LONG.with(|l| {
-        let mut long = l.borrow_mut();
-        if long.is_none() && long_recording::is_long((mono + stereo) * 4) {
-            let channels = if stereo == mono * 2 { 2 } else { 1 };
-            let fmt = WavWriteFormat::for_f32_samples(
-                state.mic.sample_rate().get_untracked(),
-                channels,
-                state.mic.bits_per_sample().get_untracked(),
-                state.mic.is_float().get_untracked(),
-            );
-            let about = crate::audio::live_recording::about_recording(state, &fmt, mono);
-            *long = Some(LongRecording::new(about));
+    let is_long = long_recording::is_long((mono + stereo) * 4);
+    let has_piece = || {
+        crate::opfs_audio::has_storage()
+            && mono >= long_recording::piece_frames(&web_format(state, mono, stereo))
+    };
+    STORED.with(|s| {
+        let mut stored = s.borrow_mut();
+        if stored.is_none() && (is_long || has_piece()) {
+            *stored = Some(new_stored_recording(state, mono, stereo));
         }
-        if let Some(long) = long.as_mut() {
-            MIC_BUFFER.with(|mono| {
-                MIC_STEREO_BUFFER
-                    .with(|stereo| long.hand_over(*state, &mono.borrow(), &stereo.borrow()))
-            });
+        let Some(stored) = stored.as_mut() else {
+            return;
+        };
+        if is_long {
+            stored.set_long();
         }
+        MIC_BUFFER.with(|mono| {
+            MIC_STEREO_BUFFER
+                .with(|stereo| stored.hand_over(*state, &mono.borrow(), &stereo.borrow()))
+        });
     });
     // The live loop removes the sound that has been handed over. It ends when the
     // recording's entry is closed.

@@ -8,6 +8,7 @@ use crate::audio::streaming_source::FileHandle;
 use crate::live_state::EntryPart;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
+use crate::types::AudioFormat;
 use leptos::prelude::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -40,6 +41,13 @@ impl FileStatus {
 /// save a recording only after it has stopped.
 pub fn shown_unsaved(state: AppState, file: &LoadedFile, live_entry: Option<u64>) -> bool {
     file.status == FileStatus::Unsaved && !(state.is_tauri && live_entry == Some(file.id))
+}
+
+/// Whether `file` has a Download button: a recording of the browser. One that was
+/// downloaded keeps it, because the browser doesn't say whether the user cancelled the
+/// download.
+pub fn has_download(state: AppState, file: &LoadedFile) -> bool {
+    !state.is_tauri && file.audio.metadata.format == AudioFormat::Rec
 }
 
 /// Downloads a recording as a WAV file, in a browser. It then counts as saved,

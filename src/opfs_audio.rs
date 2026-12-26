@@ -1,8 +1,7 @@
-//! Audio files the app makes itself and is too large to hold in memory,
-//! written to the browser's Origin Private File System a piece at a time.
-//! The denoised copy of a long recording is one (`crate::denoise`), and the
-//! pieces of a long recording that is being made are others
-//! (`crate::audio::long_recording`).
+//! Audio files the app makes itself, written to the browser's Origin Private File
+//! System a piece at a time. The denoised copy of a long recording is one, which is too
+//! large to hold in memory (`crate::denoise`), and the pieces of a recording that is
+//! being made are others (`crate::audio::long_recording`).
 //!
 //! The files are working copies, not saved documents: the file list is not
 //! kept between visits, so a file is deleted when its entry in the file list
@@ -146,16 +145,47 @@ async fn until_ours(tab: &str) {
     let _ = JsFuture::from(back).await;
 }
 
-/// Calls `tell` when another page has taken over files that entries of this page read.
-pub fn on_files_taken(tell: impl Fn() + 'static) {
-    let _ = leptos::prelude::window_event_listener_untyped("oversample-files-taken", move |_| {
-        let any = OF_ENTRIES.with_borrow(|entries| {
+/// Whether another page can have taken over files of entry `file_id`.
+pub fn is_entry_lost(file_id: u64) -> bool {
+    files_of(file_id)
+        .iter()
+        .any(|files| files.files.borrow().iter().any(|f| is_lost(&f.tab)))
+}
+
+/// Waits until the files of entry `file_id` are this page's again.
+pub async fn until_entry_ours(file_id: u64) {
+    for files in files_of(file_id) {
+        let stored = files.files.borrow().clone();
+        for file in &stored {
+            until_ours(&file.tab).await;
+        }
+    }
+}
+
+/// Calls `does` with the unsaved recordings (the ids of their entries) of this page that
+/// another page can have taken over since the browser took this page's lock away.
+pub fn on_files_lost(does: impl Fn(Vec<u64>) + 'static) {
+    on_lost("oversample-files-lost", does);
+}
+
+/// Calls `does` with those that another page has.
+pub fn on_files_taken(does: impl Fn(Vec<u64>) + 'static) {
+    on_lost("oversample-files-taken", does);
+}
+
+/// `event`: sent by js/app-glue.js.
+fn on_lost(event: &str, does: impl Fn(Vec<u64>) + 'static) {
+    let _ = leptos::prelude::window_event_listener_untyped(event, move |_| {
+        let lost: Vec<u64> = OF_ENTRIES.with_borrow(|entries| {
             entries
                 .iter()
-                .any(|e| e.files.files.borrow().iter().any(|f| is_lost(&f.tab)))
+                .filter(|e| !e.files.is_settled())
+                .filter(|e| e.files.files.borrow().iter().any(|f| is_lost(&f.tab)))
+                .map(|e| e.file_id)
+                .collect()
         });
-        if any {
-            tell();
+        if !lost.is_empty() {
+            does(lost);
         }
     });
 }
@@ -372,6 +402,19 @@ pub async fn write_file(
     writer.finish().await.map(|(file, _)| file)
 }
 
+/// The text in the file `name` of the folder `stored`. `None` when it can't be read.
+pub async fn read_text(stored: &StoredFile, name: &str) -> Option<String> {
+    let tab = dir_of(&stored.tab).await.ok()?;
+    let dir = folder_in(&tab, &stored.folder, false).await.ok()?;
+    let handle = JsFuture::from(dir.get_file_handle(name)).await.ok()?;
+    let handle: web_sys::FileSystemFileHandle = handle.unchecked_into();
+    let file: web_sys::File = JsFuture::from(handle.get_file())
+        .await
+        .ok()?
+        .unchecked_into();
+    JsFuture::from(file.text()).await.ok()?.as_string()
+}
+
 /// Deletes the file `name` in the folder `stored`, if it is there.
 async fn remove_file(stored: &StoredFile, name: &str) {
     if is_lost(&stored.tab) {
@@ -395,7 +438,7 @@ pub struct StoredFile {
 
 impl StoredFile {
     /// A new folder of this tab.
-    pub async fn new() -> StoredFile {
+    async fn new() -> StoredFile {
         StoredFile {
             tab: tab().await,
             folder: new_folder(),
@@ -515,12 +558,22 @@ impl StoredFiles {
         self.files.borrow_mut().push(file);
     }
 
-    pub fn is_empty(&self) -> bool {
-        self.files.borrow().is_empty()
-    }
-
-    pub fn first(&self) -> Option<StoredFile> {
-        self.files.borrow().first().cloned()
+    /// The folder of a recording's files. The first call makes one.
+    pub async fn folder(&self) -> StoredFile {
+        let known = self.files.borrow().first().cloned();
+        if let Some(folder) = known {
+            return folder;
+        }
+        let tab = tab().await;
+        // Another call can have made one since.
+        let mut files = self.files.borrow_mut();
+        if files.is_empty() {
+            files.push(StoredFile {
+                tab,
+                folder: new_folder(),
+            });
+        }
+        files[0].clone()
     }
 
     /// The next page need not bring back the recording in these files: the user has it
@@ -568,6 +621,8 @@ const DOWNLOAD_MS: f64 = 15.0 * 60_000.0;
 struct EntryFiles {
     file_id: u64,
     files: Rc<StoredFiles>,
+    /// The entry has its sound in memory. The files are only for the next page.
+    is_copy: bool,
 }
 
 thread_local! {
@@ -577,10 +632,24 @@ thread_local! {
 /// Entry `file_id` of the file list reads its sound from `files`: they are kept
 /// until it is closed.
 pub fn keep_for_entry(file_id: u64, files: Rc<StoredFiles>) {
+    keep(file_id, files, false);
+}
+
+/// `files` are a copy of the recording in entry `file_id`, which is not saved: they are
+/// kept until it is saved or closed.
+pub fn keep_copy_for_entry(file_id: u64, files: Rc<StoredFiles>) {
+    keep(file_id, files, true);
+}
+
+fn keep(file_id: u64, files: Rc<StoredFiles>, is_copy: bool) {
     OF_ENTRIES.with(|e| {
         let mut entries = e.borrow_mut();
         if !entries.iter().any(|e| Rc::ptr_eq(&e.files, &files)) {
-            entries.push(EntryFiles { file_id, files });
+            entries.push(EntryFiles {
+                file_id,
+                files,
+                is_copy,
+            });
         }
     });
 }
@@ -600,6 +669,13 @@ pub fn recording_saved(file_id: u64) {
     for files in files_of(file_id) {
         files.settle();
     }
+    let copies: Vec<EntryFiles> = OF_ENTRIES.with_borrow_mut(|entries| {
+        entries
+            .extract_if(.., |e| e.file_id == file_id && e.is_copy)
+            .collect()
+    });
+    // Deletes them.
+    drop(copies);
 }
 
 /// Tells the next page load that the browser is downloading a file of this page's

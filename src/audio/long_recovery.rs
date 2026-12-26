@@ -1,5 +1,5 @@
-//! Brings back the long recordings of the browser that were not saved when their tab
-//! was closed or the browser crashed.
+//! Brings back the recordings of the browser that were not saved when their tab was
+//! closed or the browser crashed.
 //!
 //! The pieces of such a recording are in a folder of the browser's storage
 //! ([`crate::audio::long_recording`]) with [`About`], which is written before the first
@@ -18,7 +18,7 @@ use crate::cloud::recordings::{self, ForDrive};
 use crate::opfs_audio::{self, LeftRecording, StoredFiles};
 use crate::state::{AppState, LoadingStage};
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use wasm_bindgen_futures::JsFuture;
 
 /// The file with [`End`].
@@ -29,7 +29,7 @@ pub(super) const END_SOUND: &str = "end.bin";
 /// nobody knows how much sound that was.
 pub(super) const NOT_STORED: &str = "not-stored";
 /// Said in a tab that had its recordings taken over (Safari, after Back).
-const TAKEN: &str = "This tab's long recordings are now open in another tab. Save them there.";
+const TAKEN: &str = "This tab's unsaved recordings are now open in another tab. Save them there.";
 /// The file with [`DriveNote`].
 const DRIVE: &str = "drive.json";
 
@@ -115,27 +115,53 @@ pub(crate) struct End {
     pub sound_bytes: u64,
     /// The GUANO metadata of the whole recording.
     pub guano: Vec<(String, String)>,
+    /// The Google account it is uploaded to, unless there is a [`DriveNote`].
+    #[serde(default)]
+    pub drive: Option<String>,
 }
 
 /// What was decided about the upload of a recording after its stop.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-struct DriveNote {
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct DriveNote {
     /// The account it is uploaded to. `None`: it is not uploaded.
-    account: Option<String>,
+    pub account: Option<String>,
+    /// The upload's id, which its file in Drive has too. The next page finds that file
+    /// with it when the tab was closed before Drive's answer came.
+    #[serde(default)]
+    pub upload: Option<String>,
+}
+
+impl DriveNote {
+    /// With an upload but no account, it waits until the account is known.
+    fn is_cancelled(&self) -> bool {
+        self.account.is_none() && self.upload.is_none()
+    }
 }
 
 thread_local! {
     /// The notes that are not written yet, by entry in the file list.
     static DRIVE_NOTES: RefCell<Vec<(u64, DriveNote)>> = const { RefCell::new(Vec::new()) };
+    /// The newest note of each entry whose folder another tab can have: written when this
+    /// page has the folder again ([`when_back`]).
+    static LATE_NOTES: RefCell<HashMap<u64, DriveNote>> = RefCell::new(HashMap::new());
 }
 
-/// Entry `file_id` is uploaded to `account`, or not uploaded, also when the next page
-/// has to bring it back. For an entry that is no long recording this does nothing.
-pub(crate) fn note_drive(file_id: u64, account: Option<String>) {
-    // Without an id nobody knows later which account it was.
-    let account = account.filter(|account| !account.is_empty());
+/// Without an id nobody knows later which account it was.
+pub(super) fn known_account(account: Option<String>) -> Option<String> {
+    account.filter(|account| !account.is_empty())
+}
+
+/// Keeps `note` for entry `file_id`, for when the next page has to bring it back. For an
+/// entry without files in the browser's storage this does nothing.
+pub(crate) fn note_drive(file_id: u64, mut note: DriveNote) {
+    note.account = known_account(note.account);
+    if opfs_audio::is_entry_lost(file_id) {
+        LATE_NOTES.with_borrow_mut(|late| late.insert(file_id, note));
+        wasm_bindgen_futures::spawn_local(when_back(file_id));
+        return;
+    }
     let writing = DRIVE_NOTES.with_borrow_mut(|notes| {
-        notes.push((file_id, DriveNote { account }));
+        notes.push((file_id, note));
         notes.len() > 1
     });
     if writing {
@@ -144,6 +170,20 @@ pub(crate) fn note_drive(file_id: u64, account: Option<String>) {
     // One after another, so that the newest is the last one.
     wasm_bindgen_futures::spawn_local(async {
         while let Some((file_id, note)) = DRIVE_NOTES.with_borrow(|n| n.first().cloned()) {
+            // Lost since the note was made.
+            if opfs_audio::is_entry_lost(file_id) {
+                let newer = DRIVE_NOTES.with_borrow_mut(|notes| {
+                    notes.remove(0);
+                    notes.iter().any(|(id, _)| *id == file_id)
+                });
+                if !newer {
+                    LATE_NOTES.with_borrow_mut(|late| {
+                        late.entry(file_id).or_insert(note);
+                    });
+                    wasm_bindgen_futures::spawn_local(when_back(file_id));
+                }
+                continue;
+            }
             for files in opfs_audio::files_of(file_id) {
                 if let Err(e) = write_drive_note(&files, &note).await {
                     log::warn!("Not stored whether a recording is uploaded: {e}");
@@ -155,13 +195,41 @@ pub(crate) fn note_drive(file_id: u64, account: Option<String>) {
 }
 
 async fn write_drive_note(files: &StoredFiles, note: &DriveNote) -> Result<(), String> {
-    let Some(stored) = files.first().filter(|_| !files.is_settled()) else {
+    // Of a recording that is saved, another tab needs to know only that its upload was
+    // cancelled.
+    if (files.is_settled() && !note.is_cancelled()) || !opfs_audio::has_storage() {
         return Ok(());
-    };
+    }
+    let stored = files.folder().await;
     let text = serde_json::to_string(note).map_err(|e| e.to_string())?;
     let bytes = js_sys::Uint8Array::from(text.as_bytes());
     opfs_audio::write_file(&stored, DRIVE, &bytes).await?;
     Ok(())
+}
+
+/// Another tab can have taken over the recording in entry `file_id`, and upload it: this
+/// page goes on with its upload when it has the recording again.
+async fn when_back(file_id: u64) {
+    let stored = loop {
+        opfs_audio::until_entry_ours(file_id).await;
+        let mut stored = None;
+        for files in opfs_audio::files_of(file_id) {
+            let text = opfs_audio::read_text(&files.folder().await, DRIVE).await;
+            stored = text.and_then(|text| serde_json::from_str::<DriveNote>(&text).ok());
+        }
+        // The user can have left the page again.
+        if !opfs_audio::is_entry_lost(file_id) {
+            break stored;
+        }
+    };
+    // What the user chose here meanwhile is newer.
+    let late = LATE_NOTES.with_borrow_mut(|late| late.remove(&file_id));
+    if let Some(late) = &late {
+        note_drive(file_id, late.clone());
+    }
+    let note = late.or(stored);
+    let cancelled = note.as_ref().is_some_and(|note| note.is_cancelled());
+    recordings::go_on(file_id, note.and_then(|note| note.upload), cancelled);
 }
 
 pub(super) fn piece_name(at: usize) -> String {
@@ -338,10 +406,14 @@ async fn recovered(files: &[web_sys::File]) -> Result<Option<Recovered>, String>
         Some(file) => {
             // Not whole when the browser crashed during its write.
             let note: Option<DriveNote> = serde_json::from_str(&text(file).await?).ok();
-            ForDrive::to(note.and_then(|note| note.account))
+            let note = note.unwrap_or_default();
+            let whole = end.is_some() && missing_secs == 0.0;
+            ForDrive::again(note.account, note.upload, whole)
         }
-        None if end.is_none() => ForDrive::to(about.for_drive(recordings::choice_now().account())),
-        None => ForDrive::to(None),
+        None => ForDrive::to(match &end {
+            Some((end, _)) => end.drive.clone(),
+            None => about.for_drive(recordings::choice_now().account()),
+        }),
     };
     let name = name.clone();
     let frames = sound_bytes / align;
@@ -375,7 +447,13 @@ pub fn start(state: AppState) {
     if !opfs_audio::has_storage() {
         return;
     }
-    opfs_audio::on_files_taken(move || state.show_error_toast(TAKEN));
+    opfs_audio::on_files_lost(|entries| {
+        recordings::hold(&entries);
+        for file_id in entries {
+            wasm_bindgen_futures::spawn_local(when_back(file_id));
+        }
+    });
+    opfs_audio::on_files_taken(move |_| state.show_error_toast(TAKEN));
     wasm_bindgen_futures::spawn_local(async move {
         open_all(state, opfs_audio::left_recordings().await).await;
         open_all(state, opfs_audio::left_by_closing_tabs().await).await;
@@ -601,6 +679,18 @@ mod tests {
         let read: About = serde_json::from_str(&text).unwrap();
         assert_eq!(read.format(), about().format());
         assert_eq!((read.guano, read.piece_bytes), (about().guano, 100));
+    }
+
+    #[test]
+    fn a_note_of_an_older_version_has_no_upload() {
+        let read = |text: &str| serde_json::from_str::<DriveNote>(text).unwrap();
+        let old = read(r#"{"account":"a"}"#);
+        assert_eq!((old.account.as_deref(), old.upload), (Some("a"), None));
+        let new = read(r#"{"account":"a","upload":"b"}"#);
+        assert_eq!(new.upload.as_deref(), Some("b"));
+        assert!(!new.is_cancelled());
+        assert!(!read(r#"{"account":null,"upload":"b"}"#).is_cancelled());
+        assert!(DriveNote::default().is_cancelled());
     }
 
     #[test]
