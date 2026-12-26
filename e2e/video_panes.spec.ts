@@ -655,3 +655,21 @@ test("the line drawing box is in the video when BirdNET+ V3.0 is on the device",
   expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
   expect(errors).toEqual([]);
 });
+
+test("Fast source layers are in the video", async ({ page }) => {
+  test.setTimeout(300_000);
+  const errors = await open(page, "tones.wav", twoTones());
+  await openMp4Options(page);
+  // Pixels in the colour of Lines half a second into the video: the spectrogram has no such blue.
+  const cyan = async () => {
+    const { px } = new Picture(await exportMp4(page), 0.5);
+    let n = 0;
+    for (let i = 0; i < px.length; i += 3) if (px[i + 2] > 170 && px[i + 1] > 150 && px[i] < 90) n++;
+    return n;
+  };
+  const before = await cyan();
+  await page.locator(".export-source-layers input").check();
+  const after = await cyan();
+  expect(after).toBeGreaterThan(before + 200);
+  expect(errors).toEqual([]);
+});
