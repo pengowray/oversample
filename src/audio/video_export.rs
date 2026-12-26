@@ -472,9 +472,8 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     let spect_gamma = state.spect.gamma().get_untracked();
     let spect_gain = state.spect.gain_db().get_untracked();
 
-    // Reference level, the same way the spectrogram component does it: tiles
-    // are drawn in dBFS, so 0 dB unless display auto-gain is on.
-    let (display_boost, display_auto_gain) = untrack(|| xform_picture::gain(*state));
+    // As the spectrogram component does it: tiles are drawn in dBFS.
+    let (display_boost, _) = untrack(|| xform_picture::gain(*state));
     let total_cols = {
         let tc = file.spectrogram.total_columns;
         if tc > 0 {
@@ -483,17 +482,12 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             file.spectrogram.columns.len()
         }
     };
-    let ref_db = if display_auto_gain && total_cols > 0 {
-        crate::canvas::spectral_store::get_max_magnitude_dbfs(file_id).unwrap_or(0.0)
-    } else {
-        0.0
-    };
 
     let display_settings = SpectDisplaySettings {
         floor_db: spect_floor,
         range_db: spect_range,
         gamma: spect_gamma,
-        gain_db: spect_gain - ref_db + display_boost,
+        gain_db: spect_gain + display_boost,
         smear_tint: state.spect.smear().get_untracked() == crate::state::SmearShown::Rose,
     };
 

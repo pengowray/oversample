@@ -214,28 +214,6 @@ pub fn with_columns<R>(
     })
 }
 
-/// Get the current running max magnitude.
-pub fn get_max_magnitude(file_id: u64) -> f32 {
-    STORES.with(|s| {
-        s.borrow()
-            .get(&file_id)
-            .map(|st| st.max_magnitude)
-            .unwrap_or(0.0)
-    })
-}
-
-/// The running max magnitude in dBFS (0 dB = a full-scale tone), using the
-/// FFT size the stored columns were computed at. `None` before any columns.
-pub fn get_max_magnitude_dbfs(file_id: u64) -> Option<f32> {
-    STORES.with(|s| {
-        let stores = s.borrow();
-        let st = stores.get(&file_id)?;
-        (st.max_magnitude > 0.0).then(|| {
-            20.0 * st.max_magnitude.log10() - crate::dsp::spectrum_level::full_scale_db(st.fft_size)
-        })
-    })
-}
-
 /// Check whether a store exists for a file (i.e. it's still alive for large-file mode).
 pub fn has_store(file_id: u64) -> bool {
     STORES.with(|s| s.borrow().contains_key(&file_id))
@@ -310,7 +288,6 @@ mod tests {
         forget_columns(0);
         assert!(has_store(0) && fft_matches(0, 8));
         assert!(!tile_complete(0, 0, 4));
-        assert_eq!(get_max_magnitude_dbfs(0), None);
         assert!(tile_complete(1, 0, 4));
     }
 }

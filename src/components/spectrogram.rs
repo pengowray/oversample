@@ -357,9 +357,6 @@ pub fn Spectrogram() -> impl IntoView {
         pre_rendered.set(None);
     });
 
-    // Cache-clearing effects: invalidate tile caches when FFT mode, flow, transform, or reassignment changes
-    crate::canvas::tile_scheduler::setup_cache_clearing_effects(state);
-
     // ResizeObserver: watch the parent .chart-stage's CSS box and bump the
     // render tick whenever it changes. Observing the parent (which flex sizes
     // correctly) rather than the canvas (which may be stuck at its intrinsic
@@ -853,23 +850,25 @@ pub fn Spectrogram() -> impl IntoView {
                 .unwrap_or(0);
             // 0: no file. Ids begin at 1.
             let file_id_val = file.map_or(0, |f| f.id);
+            if timeline.is_none() && !waterfall_active && total_cols > 0 {
+                let after_stop = if is_playing {
+                    state.view.pre_play_scroll().get_untracked() / time_res
+                } else {
+                    scroll_col
+                };
+                let width = display_w as f64 / zoom.max(1e-9);
+                crate::canvas::tile_work::note_shown(file_id_val, scroll_col, after_stop, width);
+            }
 
-            // Reference level for the display. Tiles are converted to dBFS as
-            // they are drawn (0 dB = a full-scale tone at any FFT size), so the
-            // fixed reference is 0 dB and brightness doesn't depend on the file's
-            // content or on how much has loaded. With display auto-gain on, 0 dB
-            // moves to the file's loudest point instead.
-            let ref_db = if display_auto_gain && total_cols > 0 {
-                crate::canvas::spectral_store::get_max_magnitude_dbfs(file_id_val).unwrap_or(0.0)
-            } else {
-                0.0
-            };
-
+            // Tiles are converted to dBFS as they are drawn (0 dB = a full-scale
+            // tone at any FFT size), so brightness doesn't depend on the file's
+            // content or on how much has loaded. With XForm's gain on Auto,
+            // `display_boost` has the gain for the file's peak.
             let display_settings = SpectDisplaySettings {
                 floor_db: spect_floor,
                 range_db: spect_range,
                 gamma: spect_gamma,
-                gain_db: spect_gain - ref_db + display_boost,
+                gain_db: spect_gain + display_boost,
                 smear_tint: state.spect.smear().get() == crate::state::SmearShown::Rose,
             };
 

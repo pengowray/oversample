@@ -204,6 +204,8 @@ pub fn selection_band(state: AppState) -> Memo<Option<SelectionBand>> {
             state.interaction.active_focus().get(),
             state.annotations.selected_ids().get(),
         );
+        // The band of a selected annotation can change.
+        state.annotations.store().track();
         match before {
             Some(before) if state.interaction.pointer_is_down().get() => *before,
             _ => selection_band_now(state),

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { sweepWav } from "./xform_util";
+import { setRows, sweepWav, xformSwitch } from "./xform_util";
 
 /**
  * "Fine output adjustment" in the HET, TE, PS and ZC settings panels
@@ -229,6 +229,34 @@ test("under XForm, the old picture stays up until the redrawn one arrives", asyn
   await expect(freeze).toHaveCount(1);
   await page.mouse.up();
   await expect(freeze).toHaveCount(0, { timeout: 6_000 });
+});
+
+test("under XForm, a setting that changes no tiles doesn't leave the old picture up", async ({ page }) => {
+  await openSweep(page);
+  await xformSwitch(page).click();
+  // Resampling follows the time expansion factor.
+  await setRows(page, { "Playback mode": "As heard", Resampling: "Off" });
+  await openSection(page, "TE");
+  await page.waitForTimeout(2_000);
+  // How long each copy of the old picture is up.
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__up = [];
+    let since: number | null = null;
+    const look = () => {
+      const up = document.querySelector(".fine-out-freeze") !== null;
+      if (up && since === null) since = performance.now();
+      if (!up && since !== null) {
+        w.__up.push(performance.now() - since);
+        since = null;
+      }
+      requestAnimationFrame(look);
+    };
+    look();
+  });
+  await (await dragHandle(page, 0, 40)).release();
+  await expect.poll(() => page.evaluate(() => (window as any).__up.length), { timeout: 10_000 }).toBeGreaterThan(0);
+  expect(await page.evaluate(() => Math.max(...(window as any).__up))).toBeLessThan(1_500);
 });
 
 test("Snap shows the setting in every mode's panel", async ({ page }) => {

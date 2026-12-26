@@ -1,9 +1,12 @@
+use crate::audio::streaming_playback::effective_ps_offset;
 use crate::canvas::spectrogram_renderer::FlowAlgo;
 use crate::canvas::tile_cache::TILE_COLS;
 use crate::canvas::xform_picture::PictureXform;
 use crate::canvas::{spectral_store, tile_cache, tile_work};
+use crate::dsp::heterodyne::{CombBands, CombTuning};
+use crate::dsp::pitch_shift::PitchFactor;
 use crate::state::store_fields::*;
-use crate::state::AppState;
+use crate::state::{AppState, LoadedFile, PlaybackMode};
 use leptos::prelude::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -309,10 +312,8 @@ pub fn schedule_normal_tiles(
 
     // The view's own tile at the baseline level. At finer levels, the baseline
     // tile that is drawn until the view's own is ready. A coarser level never
-    // draws baseline tiles (`tile_blit::for_each_visible_tile`), but with a
-    // plain FFT they also fill the spectral store, where the display's Auto
-    // gain finds the loudest level.
-    if !is_loading && !tile_cache::has_quick_tiles(state, ideal_lod) {
+    // draws baseline tiles (`tile_blit::for_each_visible_tile`).
+    if !is_loading && ideal_lod >= tile_cache::LOD_BASELINE {
         for &t in &tile_order {
             let baseline = if ideal_lod == tile_cache::LOD_BASELINE {
                 t
@@ -476,88 +477,157 @@ pub fn schedule_resonator_tiles(
     );
 }
 
-/// Set up all tile-cache-clearing Effects. Call once from the component body.
-pub fn setup_cache_clearing_effects(state: AppState) {
-    // Clear flow tile cache when algorithm or enabled state changes
-    Effect::new(move || {
-        let _display = state.spect.display().get();
-        let _enabled = state.flow.enabled().get();
-        crate::canvas::tile_cache::clear_flow_cache();
-    });
+/// What the playback mode's part of XForm makes tiles with.
+#[derive(Clone, Copy, PartialEq)]
+struct ModeOfTiles {
+    /// The pitch shift that is added to the mode. (A time expansion that is added
+    /// changes only the axis labels, as the mode TE does.)
+    pitch: PitchFactor,
+    own: OwnOfMode,
+}
 
-    // Clear all tiles when FFT mode changes, or "Smear": a Dual FFT tile
-    // holds smear amounts only for Rose, and smoothed levels only for Smooth.
-    Effect::new(move || {
-        let _fft = state.spect.fft_mode().get();
-        let _smear = state.spect.smear().get();
-        crate::canvas::tile_cache::clear_all_tiles();
-        crate::canvas::tile_cache::clear_flow_cache();
-        crate::canvas::reassign_line::clear_all();
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
-    });
+#[derive(Clone, Copy, PartialEq)]
+enum OwnOfMode {
+    None,
+    Het {
+        /// Frequency, low-pass and comb spacing, in Hz.
+        hz: [f64; 3],
+        carriers: u32,
+        /// While Comb is chosen, also when the comb can't play the recording: then
+        /// there is one carrier, whatever `carriers` is.
+        comb: Option<CombTuning>,
+        /// They change only when an edge of the HFR band crosses into another
+        /// one, not on every step of a drag.
+        bands: Option<CombBands>,
+    },
+    PitchShift {
+        factor: PitchFactor,
+        offset_hz: f64,
+    },
+    ZeroCrossing {
+        factor: f64,
+        /// ZC division filters from just below it.
+        lowest_bat_hz: f32,
+        /// The open file's peak.
+        reference: f32,
+    },
+}
 
-    // The lowest bat frequency alone, so changing other call-detection
-    // settings doesn't clear tiles.
-    let lowest_bat_hz = Memo::new(move |_| state.lowest_bat_hz());
-    // The HET comb's bands, which change only when an edge of the HFR band
-    // crosses into another one, not on every step of a drag.
-    let ssb_bands = Memo::new(move |_| crate::components::mode_button::ssb_bands(state));
-    // The pitch shift added to the mode. A time expansion added to it only
-    // changes the axis labels.
-    let after_pitch = Memo::new(move |_| {
-        state
-            .transform
-            .after()
-            .get()
-            .of(state.playback.mode().get())
-            .pitch
-    });
-
-    // Clear magnitude tiles when display transform/decimation toggles
-    {
-        let prev_xform = RwSignal::new(false);
-        let prev_decim = RwSignal::new(0u32);
-        let xform = Memo::new(move |_| PictureXform::of_tiles(state));
-        Effect::new(move || {
-            let PictureXform {
-                mode: xform_on,
-                resample: decim,
-                ..
-            } = xform.get();
-            let mode = state.playback.mode().get();
-            let _het = state.transform.het_frequency().get();
-            let _het_cut = state.transform.het_cutoff().get();
-            let _het_comb = state.transform.het_comb_count().get();
-            let _het_spacing = state.transform.het_comb_spacing().get();
-            let _het_bands = ssb_bands.get();
-            let _pitch = after_pitch.get();
-            let _te = state.transform.te_factor().get();
-            let _ps = state.transform.ps_factor().get();
-            // The PS shift and, while it lowers, the band edge that limits
-            // it. The edge is read only then: it changes on every step of a
-            // drag of the band, and each run here redraws every tile.
-            let ps_offset = state.transform.ps_offset_hz().get();
-            if ps_offset < 0.0 && mode == crate::state::PlaybackMode::PitchShift {
-                let _band_lo = state.filter.band_ff_freq_lo().get();
+impl ModeOfTiles {
+    /// Tracked.
+    fn of(state: AppState) -> Self {
+        let t = state.transform;
+        let mode = state.playback.mode().get();
+        let own = match mode {
+            PlaybackMode::Normal | PlaybackMode::TimeExpansion => OwnOfMode::None,
+            PlaybackMode::Heterodyne => OwnOfMode::Het {
+                hz: [
+                    t.het_frequency().get(),
+                    t.het_cutoff().get(),
+                    t.het_comb_spacing().get(),
+                ],
+                carriers: t.het_comb_count().get(),
+                comb: t.het_ssb_comb().get().then(|| t.het_comb().get()),
+                bands: crate::components::mode_button::ssb_bands(state),
+            },
+            PlaybackMode::PitchShift => {
+                let factor = t.ps_factor().get();
+                let offset = t.ps_offset_hz().get();
+                OwnOfMode::PitchShift {
+                    factor,
+                    // The band's low edge limits an offset that lowers. It is
+                    // read only then: it changes on every step of a drag.
+                    offset_hz: if offset < 0.0 {
+                        effective_ps_offset(offset, state.filter.band_ff_freq_lo().get(), factor)
+                    } else {
+                        offset
+                    },
+                }
             }
-            let _zc = state.transform.zc_factor().get();
-            // ZC division filters from just below the lowest bat frequency.
-            let _lowest = lowest_bat_hz.get();
-            let decim_changed = decim != prev_decim.get_untracked();
-            if xform_on || prev_xform.get_untracked() || decim_changed {
-                crate::canvas::tile_cache::clear_all_tiles();
-                state
-                    .viewmode
-                    .tile_ready_signal()
-                    .update(|n| *n = n.wrapping_add(1));
-            }
-            prev_xform.set(xform_on);
-            prev_decim.set(decim);
-        });
+            PlaybackMode::ZeroCrossing => OwnOfMode::ZeroCrossing {
+                factor: t.zc_factor().get(),
+                lowest_bat_hz: state.lowest_bat_hz(),
+                reference: state.zc_reference(),
+            },
+        };
+        ModeOfTiles {
+            pitch: t.after().get().of(mode).pitch,
+            own,
+        }
     }
+}
+
+fn draw_again(state: AppState) {
+    state
+        .viewmode
+        .tile_ready_signal()
+        .update(|n| *n = n.wrapping_add(1));
+}
+
+/// Runs `clear` and draws the view again each time that `made_with`, the settings
+/// that a cache's tiles are made with, has another value.
+fn clear_when_changed<T: PartialEq + Send + Sync + 'static>(
+    state: AppState,
+    made_with: impl Fn() -> T + Send + Sync + 'static,
+    clear: impl Fn() + 'static,
+) {
+    let made_with = Memo::new(move |_| made_with());
+    Effect::new(move |before: Option<()>| {
+        made_with.with(|_| ());
+        if before.is_some() {
+            clear();
+            draw_again(state);
+        }
+    });
+}
+
+/// Starts the Effects that clear the tiles when a setting they are made with
+/// changes, and those that keep the tiles of other files within limits. Call once
+/// at startup, not from a view: tiles are kept while no view shows them, and a
+/// setting can change then too. So the tiles in a cache always fit the present
+/// settings, whichever file they are of.
+pub fn install(state: AppState) {
+    // In a timeline several files are open.
+    let open_file = Memo::new(move |_| {
+        if state.timeline.active().with(Option::is_some) {
+            None
+        } else {
+            state.current_file_id_tracked()
+        }
+    });
+    Effect::new(move || {
+        if let Some(id) = open_file.get() {
+            tile_cache::file_opened(id);
+        }
+    });
+
+    clear_when_changed(
+        state,
+        move || (state.spect.display().get(), state.flow.enabled().get()),
+        tile_cache::clear_flow_cache,
+    );
+
+    // "Smear" too: a Dual FFT tile holds smear amounts only for Rose, and smoothed
+    // levels only for Smooth.
+    clear_when_changed(
+        state,
+        move || (state.spect.fft_mode().get(), state.spect.smear().get()),
+        || {
+            tile_cache::clear_all_tiles();
+            tile_cache::clear_flow_cache();
+            crate::canvas::reassign_line::clear_all();
+        },
+    );
+
+    // XForm's part of the picture.
+    clear_when_changed(
+        state,
+        move || {
+            let PictureXform { mode, resample, .. } = PictureXform::of_tiles(state);
+            (resample, mode.then(|| ModeOfTiles::of(state)))
+        },
+        tile_cache::clear_all_tiles,
+    );
 
     // The HET display retunes to the selection's frequency band, like
     // playback. Redraw once the band is drawn (pointer released), not on
@@ -570,6 +640,8 @@ pub fn setup_cache_clearing_effects(state: AppState) {
                 state.interaction.active_focus().get(),
                 state.annotations.selected_ids().get(),
             );
+            // The band of a selected annotation can change.
+            state.annotations.store().track();
             if state.interaction.pointer_is_down().get() {
                 return;
             }
@@ -583,44 +655,31 @@ pub fn setup_cache_clearing_effects(state: AppState) {
             let het_display = PictureXform::of_tiles_now(state).mode
                 && state.playback.mode().get_untracked() == crate::state::PlaybackMode::Heterodyne;
             if het_display {
-                crate::canvas::tile_cache::clear_all_tiles();
-                state
-                    .viewmode
-                    .tile_ready_signal()
-                    .update(|n| *n = n.wrapping_add(1));
+                tile_cache::clear_all_tiles();
+                draw_again(state);
             }
         });
     }
 
-    // Clear the loudest-frequency line's tiles when it is switched on or off,
-    // or when the lowest bat frequency (the line's lower limit) changes
-    Effect::new(move || {
-        let _line = state.spect.loudest_freq_line().get();
-        let _lowest = lowest_bat_hz.get();
-        crate::canvas::reassign_line::clear_all();
-        // Redraw, so the cleared line is recomputed rather than left on screen.
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
-    });
+    // The lowest bat frequency is the line's lower limit.
+    clear_when_changed(
+        state,
+        move || (state.spect.loudest_freq_line().get(), state.lowest_bat_hz()),
+        crate::canvas::reassign_line::clear_all,
+    );
 
-    // Clear resonator tile cache when bandwidth, alpha schedule, Q, bin-count
-    // mode, or layout changes
-    Effect::new(move || {
-        let _bw = state.resonator.bandwidth_hz().get();
-        let _bw_auto = state.resonator.bandwidth_auto().get();
-        let _alpha = state.resonator.alpha_mode().get();
-        let _q = state.resonator.q().get();
-        let _hybrid = state.resonator.hybrid_mode().get();
-        let _mode = state.resonator.fft_mode().get();
-        let _layout = state.resonator.layout().get();
-        crate::canvas::tile_cache::clear_resonator_cache();
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
-    });
+    clear_when_changed(
+        state,
+        move || {
+            let r = state.resonator;
+            (
+                (r.bandwidth_hz().get(), r.bandwidth_auto().get()),
+                (r.alpha_mode().get(), r.q().get()),
+                (r.hybrid_mode().get(), r.fft_mode().get(), r.layout().get()),
+            )
+        },
+        tile_cache::clear_resonator_cache,
+    );
 
     // Viewport-zoom: debounce view-freq-range changes for 500ms, then commit
     // the new range to resonator_viewport_range and clear the resonator
@@ -628,13 +687,19 @@ pub fn setup_cache_clearing_effects(state: AppState) {
     //
     // The debouncer uses a monotonically-increasing generation so every view
     // change invalidates all pending timers; only the most recent timer
-    // gets to commit. The generation lives in a thread-local `Cell` rather
-    // than a leptos `RwSignal` so it's not tied to any component scope —
-    // setTimeout callbacks scheduled by one Spectrogram mount must still
-    // be able to reach their generation check if the component remounts.
+    // gets to commit.
     thread_local! {
         static VIEWPORT_DEBOUNCE_GEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
+    // Of the open file, or of a timeline that is open without one.
+    let top_hz = Memo::new(move |_| {
+        let of_file = state.library.current_index().get().and_then(|idx| {
+            let top = |files: &Vec<LoadedFile>| files.get(idx).map(|f| f.spectrogram.max_freq);
+            state.library.files().with(top)
+        });
+        let in_timeline = state.timeline.active().with(Option::is_some);
+        of_file.or(in_timeline.then_some(192_000.0))
+    });
     Effect::new(move || {
         let enabled = state.resonator.viewport_bins().get();
         let min = state.view.min_display_freq().get();
@@ -644,11 +709,8 @@ pub fn setup_cache_clearing_effects(state: AppState) {
             // Disabling reverts to full-Nyquist bins immediately.
             if state.resonator.viewport_range().get_untracked().is_some() {
                 state.resonator.viewport_range().set(None);
-                crate::canvas::tile_cache::clear_resonator_cache();
-                state
-                    .viewmode
-                    .tile_ready_signal()
-                    .update(|n| *n = n.wrapping_add(1));
+                tile_cache::clear_resonator_cache();
+                draw_again(state);
             }
             // Even with the feature off, bump the generation so any
             // already-scheduled timer becomes stale.
@@ -658,22 +720,14 @@ pub fn setup_cache_clearing_effects(state: AppState) {
 
         // Target range at the moment of this change.
         let target_lo = min.unwrap_or(0.0);
-        let file_max = state.library.files().with_untracked(|files| {
-            let idx = state.library.current_index().get_untracked();
-            idx.and_then(|i| files.get(i))
-                .map(|f| f.spectrogram.max_freq)
-                .unwrap_or(192_000.0)
-        });
+        let Some(file_max) = top_hz.get() else {
+            return;
+        };
         let target_hi = max.unwrap_or(file_max).min(file_max);
         if target_hi <= target_lo + 1.0 {
             return;
         }
         let target = (target_lo, target_hi);
-
-        // Skip if already matches current committed range.
-        if state.resonator.viewport_range().get_untracked() == Some(target) {
-            return;
-        }
 
         // Bump generation — any in-flight timers are now stale.
         let my_gen = VIEWPORT_DEBOUNCE_GEN.with(|g| {
@@ -681,6 +735,11 @@ pub fn setup_cache_clearing_effects(state: AppState) {
             g.set(next);
             next
         });
+
+        // Skip if already matches current committed range.
+        if state.resonator.viewport_range().get_untracked() == Some(target) {
+            return;
+        }
 
         let cb = Closure::once(move || {
             if VIEWPORT_DEBOUNCE_GEN.with(|g| g.get()) != my_gen {
@@ -705,11 +764,8 @@ pub fn setup_cache_clearing_effects(state: AppState) {
                 return;
             }
             state.resonator.viewport_range().set(Some(target));
-            crate::canvas::tile_cache::clear_resonator_cache();
-            state
-                .viewmode
-                .tile_ready_signal()
-                .update(|n| *n = n.wrapping_add(1));
+            tile_cache::clear_resonator_cache();
+            draw_again(state);
         });
 
         if let Some(win) = web_sys::window() {

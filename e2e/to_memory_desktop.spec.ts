@@ -114,6 +114,7 @@ async function desktopWithMic(page: Page) {
             }
             case "stop_recording":
               recording = false;
+              if (w.__failStop) return Promise.reject("The recording was lost");
               return Promise.resolve({
                 filename: "",
                 saved_path: "",
@@ -231,6 +232,30 @@ test("a failed save keeps the recording unsaved and says why", async ({ page }) 
   await page.waitForTimeout(6500);
   await expect(page.locator(".status-toast")).toHaveText(/^Recording not saved: /);
   await expect(page.locator(".status-toast")).toHaveCount(0, { timeout: 3_000 });
+});
+
+test("a recording whose stop fails keeps its sound, drawn over the whole time axis", async ({ page }) => {
+  await desktopWithMic(page);
+  await page.evaluate(() => ((window as any).__failStop = true));
+  await recordToMemory(page);
+  await page.mouse.move(700, 20);
+  // The live picture's columns are half as long as those of a file.
+  const full = () => page.evaluate(() => (window as any).__oversample_view_tiles(40)?.full);
+  await expect.poll(full, { timeout: 15_000 }).toBe(40);
+  const lit = () =>
+    page
+      .locator(".main-view .chart-stage > canvas")
+      .first()
+      .evaluate((canvas: HTMLCanvasElement) => {
+        const ctx = canvas.getContext("2d")!;
+        // Tenths of the width that have the 4 kHz tone.
+        return Array.from({ length: 10 }, (_, i) => {
+          const x = Math.round((canvas.width * (i + 0.5)) / 10);
+          const px = ctx.getImageData(x, 0, 1, canvas.height).data;
+          return px.some((v, k) => k % 4 < 3 && v > 100);
+        });
+      });
+  await expect.poll(lit, { timeout: 10_000 }).toEqual(Array(10).fill(true));
 });
 
 test("pressing Save twice writes one file, and Save is disabled while it runs", async ({ page }) => {

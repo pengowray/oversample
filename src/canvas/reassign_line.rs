@@ -281,8 +281,15 @@ pub fn clear_all() {
 
 pub fn clear_file(file_id: u64) {
     clear_line_tiles_for_file(file_id);
+    FLOORS.with(|m| m.borrow_mut().retain(|k, _| k.0 != file_id));
     IN_FLIGHT.with(|s| s.borrow_mut().retain(|k, _| k.file_id != file_id));
     CLEARS.with(|c| c.borrow_mut().cleared_file(file_id));
+}
+
+/// See `tile_cache::file_opened`. The line tiles are small and are all kept.
+pub fn file_opened(file_id: u64) {
+    FLOORS.with(|m| m.borrow_mut().retain(|k, _| k.0 == file_id));
+    IN_FLIGHT.with(|s| s.borrow_mut().retain(|k, _| k.file_id == file_id));
 }
 
 /// Reassignment gate for 16-bit audio, in dB of unnormalized bin power.

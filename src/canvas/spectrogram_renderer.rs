@@ -613,14 +613,23 @@ impl TileCanvasLru {
             },
         );
         if self.entries.len() > 256 {
-            // Evict oldest entries by LRU stamp
-            let mut stamps: Vec<(TileKey, u64)> =
-                self.entries.iter().map(|(&k, e)| (k, e.stamp)).collect();
-            stamps.sort_erased_by_key(|&(_, s)| s);
-            let to_remove = self.entries.len() - 128;
-            for (k, _) in stamps.into_iter().take(to_remove) {
-                self.entries.remove(&k);
-            }
+            self.trim(128, |_| true);
+        }
+    }
+
+    /// Removes the entries whose key matches `pred` that were used longest ago, until
+    /// `keep` of them are left.
+    fn trim(&mut self, keep: usize, pred: impl Fn(&TileKey) -> bool) {
+        let mut stamps: Vec<(TileKey, u64)> = self
+            .entries
+            .iter()
+            .filter(|(k, _)| pred(k))
+            .map(|(&k, e)| (k, e.stamp))
+            .collect();
+        stamps.sort_erased_by_key(|&(_, s)| s);
+        let to_remove = stamps.len().saturating_sub(keep);
+        for (k, _) in stamps.into_iter().take(to_remove) {
+            self.entries.remove(&k);
         }
     }
 
@@ -708,27 +717,17 @@ fn tile_render_fingerprint(
     h
 }
 
-/// Compute a simple hash of freq_adjustments for cache invalidation.
+/// Differs when any row's adjustment differs: a notch band can be one row high.
 fn hash_freq_adjustments(adj: Option<&[f32]>) -> u64 {
-    let Some(a) = adj else { return 0 };
-    let mut h: u64 = a.len() as u64;
-    // Sample a few values for a fast approximate hash
-    for &idx in &[
-        0,
-        a.len() / 4,
-        a.len() / 2,
-        3 * a.len() / 4,
-        a.len().saturating_sub(1),
-    ] {
-        if idx < a.len() {
-            h ^= a[idx].to_bits() as u64;
-            h = h.wrapping_mul(0x100000001b3);
-        }
-    }
-    h
+    adj.map_or(0, |rows| {
+        rows.iter().fold(rows.len() as u64, |h, db| {
+            (h ^ u64::from(db.to_bits())).wrapping_mul(0x100000001b3)
+        })
+    })
 }
 
-/// Invalidate all cached tile canvases (e.g. on file change or cache clear).
+/// Forgets the tile canvases of all files, after a setting that tiles are made with
+/// has changed.
 pub fn clear_tile_canvas_cache() {
     crate::source_layers::detail::clear();
     TILE_CANVAS_CACHE.with(|c| c.borrow_mut().clear());
@@ -738,6 +737,18 @@ pub fn clear_tile_canvas_cache() {
 pub fn evict_tile_canvas_cache_for_file(file_id: u64) {
     TILE_CANVAS_CACHE.with(|c| {
         c.borrow_mut().retain(|k| k.file_id != file_id);
+    });
+}
+
+/// Most tile canvases kept of files that are not open. A canvas takes about as much
+/// memory as its tile and is made from it in a few ms.
+const CANVASES_OF_OTHER_FILES: usize = 48;
+
+/// See `tile_cache::file_opened`.
+pub fn trim_tile_canvases(open_file: u64) {
+    TILE_CANVAS_CACHE.with(|c| {
+        c.borrow_mut()
+            .trim(CANVASES_OF_OTHER_FILES, |k| k.file_id != open_file);
     });
 }
 
@@ -1442,3 +1453,24 @@ pub fn blit_tiles_viewport(
     any_drawn || preview.is_some()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_notch_of_one_row_makes_another_picture() {
+        let plain = vec![0.0f32; 1025];
+        let hash = |rows: &[f32]| hash_freq_adjustments(Some(rows));
+        for row in [0, 1, 300, 704, 705, 1024] {
+            let mut notched = plain.clone();
+            notched[row] = -60.0;
+            assert_ne!(hash(&notched), hash(&plain), "row {row}");
+        }
+        // The same notch, moved.
+        let (mut a, mut b) = (plain.clone(), plain);
+        a[300] = -60.0;
+        b[301] = -60.0;
+        assert_ne!(hash(&a), hash(&b));
+    }
+}

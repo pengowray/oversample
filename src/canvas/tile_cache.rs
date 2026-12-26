@@ -32,6 +32,7 @@
 //! bump `tile_ready_signal` to trigger re-rendering and schedule remaining
 //! missing tiles.
 
+use crate::audio::source::ChannelView;
 use crate::audio::streaming_source;
 use crate::canvas::display_dc::{self, DcTarget};
 use crate::canvas::spectrogram_renderer::{self, FlowAlgo, PreRendered};
@@ -498,6 +499,18 @@ impl CacheCtx {
         self.clears.with(|c| c.borrow_mut().cleared_file(file_id));
     }
 
+    /// See [`file_opened`].
+    fn file_opened(&self, file_id: u64) {
+        self.in_flight
+            .with(|s| s.borrow_mut().retain(|k, _| k.file_id == file_id));
+        self.cache.with(|c| {
+            let mut cache = c.borrow_mut();
+            cache.clear_keys(|k| k.file_id != file_id && !tile_work::shown_when_left(k));
+            let others = cache.max_bytes() / 4;
+            cache.trim_keys(others, |k| k.file_id != file_id);
+        });
+    }
+
     fn debug_stats(
         &self,
         file_id: u64,
@@ -570,9 +583,19 @@ pub fn borrow_tile<R>(
     magnitude_ctx().borrow_tile(file_id, lod, tile_idx, f)
 }
 
+/// Forgets the tiles of file `file_id` in all caches, because its sound changed.
 pub fn clear_file(file_id: u64) {
+    clear_magnitude_file(file_id);
+    flow_ctx().clear_file(file_id);
+    resonator_ctx().clear_file(file_id);
+    crate::canvas::reassign_line::clear_file(file_id);
+}
+
+/// Forgets only the magnitude tiles of file `file_id`, and what is made from them.
+pub fn clear_magnitude_file(file_id: u64) {
     magnitude_ctx().clear_file(file_id);
-    crate::source_layers::detail::clear();
+    crate::canvas::spectrogram_renderer::evict_tile_canvas_cache_for_file(file_id);
+    crate::source_layers::detail::clear_file(file_id);
 }
 
 /// Clear all magnitude tiles (all files, all LODs). Used when global
@@ -592,14 +615,22 @@ pub fn clear_all_caches() {
     clear_resonator_cache();
 }
 
+/// File `file_id` was opened. Of the file that was shown before, the tiles of its view
+/// are kept, so that going back to it shows its picture at once. The kept tiles of all
+/// files that are not open take a quarter of a cache at most, because WASM memory, once
+/// grown, is never returned. Their tiles that are still being made are given up: they
+/// would take places among [`MAX_CONCURRENT_SPAWNS`].
+pub fn file_opened(file_id: u64) {
+    for ctx in [magnitude_ctx(), flow_ctx(), resonator_ctx()] {
+        ctx.file_opened(file_id);
+    }
+    crate::canvas::reassign_line::file_opened(file_id);
+    crate::canvas::spectrogram_renderer::trim_tile_canvases(file_id);
+}
+
 /// Forgets every picture of file `file_id`, which was closed.
 pub fn file_closed(file_id: u64) {
-    for ctx in [magnitude_ctx(), flow_ctx(), resonator_ctx()] {
-        ctx.clear_file(file_id);
-    }
-    crate::canvas::reassign_line::clear_file(file_id);
-    crate::canvas::spectrogram_renderer::evict_tile_canvas_cache_for_file(file_id);
-    crate::source_layers::detail::clear_file(file_id);
+    clear_file(file_id);
     crate::canvas::spectral_store::clear_file(file_id);
     let is_preloaded =
         BG_PRELOAD.with(|bg| bg.borrow().as_ref().is_some_and(|s| s.file_id == file_id));
@@ -632,6 +663,12 @@ pub fn evict_far_multi(file_id: u64, lod: u8, centers: &[(usize, usize)]) {
 /// Remove IN_FLIGHT entries far from the current viewport center.
 /// Prevents old in-flight computations from blocking cache resources
 /// when the user scrolls fast past them.
+
+/// How often the magnitude tiles of all files were cleared.
+pub fn times_cleared() -> u64 {
+    CLEARS.with(|c| c.borrow().of_all())
+}
+
 pub fn cancel_far_in_flight(file_id: u64, lod: u8, center_tile: usize, keep_radius: usize) {
     IN_FLIGHT.with(|s| {
         let mut map = s.borrow_mut();
@@ -1013,11 +1050,12 @@ fn two_size_margin_cols(
         .unwrap_or(margin)
 }
 
-/// "Dual FFT" makes its columns only in [`schedule_tile_lod`]. The
-/// baseline paths that copy plain columns from memory or the spectral store
-/// hand their tile to it instead. True when the tile was handed over.
-fn hand_two_size_tile_to_lod_path(state: AppState, file_id: u64, tile_idx: usize) -> bool {
-    if !state.spect.fft_mode().get_untracked().is_two_size() {
+/// The baseline paths copy plain columns of the recording from memory or the spectral
+/// store. "Dual FFT" and XForm make their columns only in [`schedule_tile_lod`], so
+/// those tiles are handed over to it. True when the tile was handed over.
+fn hand_over_baseline_tile(state: AppState, file_id: u64, tile_idx: usize) -> bool {
+    let xform = PictureXform::of_tiles_now(state);
+    if !state.spect.fft_mode().get_untracked().is_two_size() && !xform.mode && xform.resample == 0 {
         return false;
     }
     schedule_tile_lod(state, file_id, LOD_BASELINE, tile_idx);
@@ -1452,11 +1490,16 @@ fn schedule_tile_from_samples(state: AppState, key: TileKey, quick: bool) {
 /// Used during initial file loading when LoadedFile.spectrogram.columns is available.
 pub fn schedule_tile(state: AppState, file: LoadedFile, tile_idx: usize) {
     let file_id = file.id;
-    if hand_two_size_tile_to_lod_path(state, file_id, tile_idx) {
+    if hand_over_baseline_tile(state, file_id, tile_idx) {
         return;
     }
     let expected_fft = active_baseline_fft(state);
-    if spectrogram_fft_size(&file.spectrogram) != Some(expected_fft) {
+    // The columns in memory are of all channels together.
+    let one_channel = matches!(
+        state.viewmode.channel_view().get_untracked(),
+        ChannelView::Channel(_) | ChannelView::Difference
+    );
+    if one_channel || spectrogram_fft_size(&file.spectrogram) != Some(expected_fft) {
         schedule_tile_on_demand(state, file_id, tile_idx);
         return;
     }
@@ -1690,7 +1733,7 @@ pub fn render_live_tile_sync(
 pub fn schedule_tile_from_store(state: AppState, file_id: u64, tile_idx: usize) {
     use crate::canvas::spectral_store;
 
-    if hand_two_size_tile_to_lod_path(state, file_id, tile_idx) {
+    if hand_over_baseline_tile(state, file_id, tile_idx) {
         return;
     }
     let expected_fft = active_baseline_fft(state);
@@ -1936,9 +1979,9 @@ pub fn schedule_prefetch_tiles(
 pub fn schedule_tile_on_demand(state: AppState, file_id: u64, tile_idx: usize) {
     use crate::canvas::spectral_store;
 
-    // Auto tiles don't fill the spectral store; it keeps plain columns from
-    // loading for the readers that use it.
-    if hand_two_size_tile_to_lod_path(state, file_id, tile_idx) {
+    // Tiles that are handed over don't fill the spectral store; it keeps plain
+    // columns from loading for the readers that use it.
+    if hand_over_baseline_tile(state, file_id, tile_idx) {
         return;
     }
 
@@ -2077,7 +2120,10 @@ pub fn schedule_tile_on_demand(state: AppState, file_id: u64, tile_idx: usize) {
             return;
         }
 
-        spectral_store::insert_columns(file_id, col_start, &cols);
+        // The store has columns of one FFT size, the size when the file was opened.
+        if spectral_store::fft_matches(file_id, fft_size) {
+            spectral_store::insert_columns(file_id, col_start, &cols);
+        }
 
         CACHE.with(|c| {
             c.borrow_mut()

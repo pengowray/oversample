@@ -2,8 +2,9 @@
 //! during a drag in a diagram, and the last picture kept on screen until the
 //! new one is drawn.
 
+use crate::canvas::tile_cache;
 use crate::state::store_fields::*;
-use crate::state::AppState;
+use crate::state::{AppState, MainView};
 use leptos::prelude::*;
 use std::cell::Cell;
 use wasm_bindgen::JsCast;
@@ -17,6 +18,8 @@ thread_local! {
     static PREVIEW: Cell<(bool, u32)> = const { Cell::new((false, 0)) };
     /// Number of the latest freeze. An older freeze's watcher stops.
     static FREEZE: Cell<u32> = const { Cell::new(0) };
+    /// `tile_cache::times_cleared` when the copy that is up was laid.
+    static CLEARS_BEFORE: Cell<u64> = const { Cell::new(0) };
 }
 
 /// A drag began: show the XForm view, where the spectrogram is of the audio
@@ -51,13 +54,15 @@ pub(super) fn end_preview(state: &AppState) {
 /// redrawn for a new setting: a copy of the canvas is laid over it and
 /// removed once the new tiles have stopped arriving. Without it the view goes
 /// blank between a change and its redraw. Does nothing unless XForm shows the
-/// playback mode, which is the only time a setting here redraws the tiles.
+/// playback mode, or in a view whose picture XForm doesn't change. Call it before
+/// the setting is changed.
 ///
 /// The copy is a DOM overlay (see "DOM overlay pattern" in CLAUDE.md): no
 /// canvas Effect subscribes to anything for it.
 pub(crate) fn freeze_spectrogram(state: &AppState) {
     const CLASS: &str = "fine-out-freeze";
-    if !state.display.transform().get_untracked() {
+    let main_view = state.viewmode.main_view().get_untracked();
+    if !state.display.transform().get_untracked() || main_view != MainView::Spectrogram {
         return;
     }
     let Some(doc) = web_sys::window().and_then(|w| w.document()) else {
@@ -67,7 +72,12 @@ pub(crate) fn freeze_spectrogram(state: &AppState) {
     FREEZE.set(n);
     // A copy from an earlier change that is still up is the last complete
     // picture, so it stays.
-    if doc.query_selector(&format!(".{CLASS}")).ok().flatten().is_none() {
+    if doc
+        .query_selector(&format!(".{CLASS}"))
+        .ok()
+        .flatten()
+        .is_none()
+    {
         let Some(src) = doc
             .query_selector(".spectrogram-container .chart-stage > canvas")
             .ok()
@@ -104,13 +114,17 @@ pub(crate) fn freeze_spectrogram(state: &AppState) {
             let _ = ctx.draw_image_with_html_canvas_element(&src, 0.0, 0.0);
         }
         let _ = src.insert_adjacent_element("afterend", &copy);
+        CLEARS_BEFORE.set(tile_cache::times_cleared());
     }
     let state = *state;
     spawn_local(async move {
-        // Removed when at least two tile updates have come (the clear is the
-        // first) and none for 250 ms, or after 3 s.
+        // Removed when there are new tiles and no more have come for 250 ms, or
+        // after 3 s. At once when no tiles were cleared: a setting that the present
+        // mode's picture doesn't show, such as the time expansion factor, redraws
+        // nothing.
+        let clears = CLEARS_BEFORE.get();
         let mut last = state.viewmode.tile_ready_signal().get_untracked();
-        let (mut updates, mut quiet_ms, mut total_ms) = (0u32, 0, 0);
+        let (mut quiet_ms, mut total_ms) = (0, 0);
         loop {
             crate::web_util::sleep_ms(50).await;
             if FREEZE.get() != n {
@@ -120,12 +134,14 @@ pub(crate) fn freeze_spectrogram(state: &AppState) {
             let now = state.viewmode.tile_ready_signal().get_untracked();
             if now != last {
                 last = now;
-                updates += 1;
                 quiet_ms = 0;
             } else {
                 quiet_ms += 50;
             }
-            if (updates >= 2 && quiet_ms >= 250) || total_ms >= 3000 {
+            let unchanged = tile_cache::times_cleared() == clears;
+            // A clear leaves no tiles, so any there are new.
+            let redrawn = tile_cache::cache_usage().0 > 0 && quiet_ms >= 250;
+            if (unchanged && total_ms >= 100) || redrawn || total_ms >= 3000 {
                 break;
             }
         }

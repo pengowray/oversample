@@ -89,6 +89,17 @@ struct ViewFocus {
     dir: f64,
 }
 
+/// The part of a file that the main view drew last, in any of the views with tiles.
+/// In baseline columns.
+#[derive(Clone, Copy)]
+struct Shown {
+    file_id: u64,
+    start: f64,
+    /// Where the view goes when playback stops. Opening another file stops it.
+    after_stop: f64,
+    width: f64,
+}
+
 /// Since when the main view has lacked tiles in its present scroll (ms).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Lacking {
@@ -135,6 +146,7 @@ struct Waiter {
 
 thread_local! {
     static FOCUS: Cell<Option<ViewFocus>> = const { Cell::new(None) };
+    static SHOWN: Cell<Option<Shown>> = const { Cell::new(None) };
     /// When the view's scroll position or zoom last changed (ms).
     static LAST_MOVE_MS: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
     /// When the view last scrolled at the same zoom (ms), and the direction
@@ -264,6 +276,31 @@ pub(crate) fn tile_in_view(key: &TileKey) -> bool {
     is_near(key, &f, None, 0)
 }
 
+/// Records the part of file `file_id` that the main view draws: `width` baseline
+/// columns from `start`, or from `after_stop` once playback stops.
+pub(crate) fn note_shown(file_id: u64, start: f64, after_stop: f64, width: f64) {
+    SHOWN.with(|s| {
+        s.set(Some(Shown {
+            file_id,
+            start,
+            after_stop,
+            width,
+        }))
+    });
+}
+
+/// False when tile `key` is of the file that the main view drew last, but not of the
+/// part that is drawn first when that file is opened again.
+pub(crate) fn shown_when_left(key: &TileKey) -> bool {
+    let Some(s) = SHOWN.with(|s| s.get()).filter(|s| s.file_id == key.file_id) else {
+        return true;
+    };
+    let (t0, t1) = tile_range(key);
+    [s.start, s.after_stop]
+        .iter()
+        .any(|&from| t1 > from && t0 < from + s.width)
+}
+
 /// Records whether the main view lacks a tile of its own level (`own`), and
 /// whether it lacks a baseline tile as well, or a quick one at the levels that
 /// have those (`picture`). The view here includes the next tile to come into
@@ -291,6 +328,7 @@ fn picture_behind() -> bool {
 /// before the timeline.
 pub(crate) fn forget_view() {
     FOCUS.with(|f| f.set(None));
+    SHOWN.with(|s| s.set(None));
 }
 
 /// The time range of tile `key` in baseline columns.
@@ -729,6 +767,20 @@ mod tests {
         let mut t = tiles.to_vec();
         t.sort_by(|a, b| rank(a, f, behind).total_cmp(&rank(b, f, behind)));
         t.iter().map(|k| (k.lod, k.tile_idx)).collect()
+    }
+
+    #[test]
+    fn of_a_file_that_is_left_the_tiles_it_opens_with_are_kept() {
+        let cols = TILE_COLS as f64;
+        // Tiles 20 and 21 while it plays, 3 and 4 before.
+        note_shown(0, 20.5 * cols, 3.5 * cols, cols);
+        let kept = |t| shown_when_left(&key(LOD_BASELINE, t));
+        let tiles: Vec<usize> = (0..40).filter(|&t| kept(t)).collect();
+        assert_eq!(tiles, [3, 4, 20, 21]);
+        // Nothing is known of what another file showed.
+        assert!(shown_when_left(&TileKey::new(1, LOD_BASELINE, 9)));
+        forget_view();
+        assert!(kept(9));
     }
 
     #[test]

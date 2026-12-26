@@ -198,6 +198,30 @@ impl<K: Eq + Hash + Copy> TileCache<K> {
         }
     }
 
+    /// Removes the tiles whose key matches `pred` that were used longest ago, until
+    /// the rest of them take `max_bytes` at most.
+    pub fn trim_keys(&mut self, max_bytes: usize, pred: impl Fn(&K) -> bool) {
+        let mut tiles: Vec<(u64, K, usize)> = self
+            .tiles
+            .iter()
+            .filter(|(key, _)| pred(key))
+            .map(|(key, tile)| (tile.lru_stamp, *key, tile.rendered.byte_len()))
+            .collect();
+        let mut bytes: usize = tiles.iter().map(|t| t.2).sum();
+        if bytes <= max_bytes {
+            return;
+        }
+        tiles.sort_unstable_by_key(|t| t.0);
+        for (_, key, size) in tiles {
+            if bytes <= max_bytes {
+                break;
+            }
+            self.tiles.remove(&key);
+            self.total_bytes = self.total_bytes.saturating_sub(size);
+            bytes -= size;
+        }
+    }
+
     /// Iterate the live keys (order unspecified). For diagnostics/scheduling.
     pub fn keys(&self) -> impl Iterator<Item = &K> {
         self.tiles.keys()
@@ -323,6 +347,11 @@ impl Clears {
         *self.files.entry(file_id).or_default() += 1;
     }
 
+    /// Only the times that all of the cache was cleared.
+    pub fn of_all(&self) -> u64 {
+        self.all
+    }
+
     pub fn of(&self, file_id: u64) -> (u64, u64) {
         (self.all, self.files.get(&file_id).copied().unwrap_or(0))
     }
@@ -438,6 +467,24 @@ mod tests {
         assert_eq!(c.len(), 1);
         assert_eq!(c.total_bytes(), 100);
         assert!(c.get(1, 0, 0).is_some());
+    }
+
+    #[test]
+    fn trimming_removes_the_matching_tiles_used_longest_ago() {
+        let mut c: TileCache<TileKey> = TileCache::new(10_000);
+        for ti in 0..4 {
+            c.insert(0, 0, ti, tile_of(100));
+        }
+        c.insert(1, 0, 0, tile_of(100));
+        c.touch(TileKey::new(0, 0, 0));
+        c.trim_keys(200, |k| k.file_id == 0);
+        let kept: Vec<bool> = (0..4).map(|ti| c.get(0, 0, ti).is_some()).collect();
+        assert_eq!(kept, [true, false, false, true]);
+        assert!(c.get(1, 0, 0).is_some());
+        assert_eq!((c.len(), c.total_bytes()), (3, 300));
+        // Nothing to remove.
+        c.trim_keys(200, |k| k.file_id == 0);
+        assert_eq!(c.len(), 3);
     }
 
     #[test]

@@ -105,6 +105,7 @@ pub fn App() -> impl IntoView {
     crate::region::install(state);
     crate::channel_choice::install(state);
     crate::source_layers::install(state);
+    crate::canvas::tile_scheduler::install(state);
     // Expose synth-test start/stop on window for e2e (dev/test feature).
     crate::audio::synthetic_mic::install_test_hooks(state);
     // Google Drive copies of annotations and projects (browser only).
@@ -1960,10 +1961,9 @@ pub fn App() -> impl IntoView {
 fn MainArea() -> impl IntoView {
     let state = expect_context::<AppState>();
     // The views below are built again when another file is opened. By id: a file's
-    // place in the list changes when another one is closed, and building the
-    // views again throws away all tiles. The live entry has the same id in the
-    // next session, so its views are also built again when it gets sound and
-    // when its sound is dropped.
+    // place in the list changes when another one is closed. The live entry has the
+    // same id in the next session, so its views are also built again when it gets
+    // sound and when its sound is dropped.
     let open_file = Memo::new(move |_| {
         let idx = state.library.current_index().get()?;
         state.library.files().with(|files| {

@@ -283,6 +283,7 @@ pub(crate) fn cleanup_failed_recording(state: &AppState, stopped: StoppedRecordi
                 }
             }
         });
+        show_unsaved_entry(state, idx);
     }
 }
 
@@ -1623,6 +1624,43 @@ fn build_recording_meta(
     RecordingMeta { guano, wav_markers }
 }
 
+/// The spectrogram of an entry with `samples` of sound, before it has columns: the
+/// FFT size and hop of the tiles at the baseline level. The live view's (1024 and
+/// 256) would put the tiles at half their place in time.
+fn baseline_columns(state: &AppState, samples: usize, sample_rate: u32) -> SpectrogramData {
+    let baseline_fft = state
+        .spect
+        .fft_mode()
+        .get_untracked()
+        .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
+    SpectrogramData {
+        columns: Vec::new().into(),
+        total_columns: crate::dsp::fft::display_column_count(samples, 512),
+        freq_resolution: sample_rate as f64 / baseline_fft as f64,
+        time_resolution: 512.0 / sample_rate as f64,
+        max_freq: sample_rate as f64 / 2.0,
+        sample_rate,
+    }
+}
+
+/// Makes the entry at `idx`, whose recording could not be saved, a file of its own:
+/// it is no longer drawn as live sound.
+fn show_unsaved_entry(state: &AppState, idx: usize) {
+    let mut shown = None;
+    state.library.files().update(|files| {
+        if let Some(f) = files.get_mut(idx) {
+            let (samples, rate) = (f.audio.source.total_samples(), f.audio.sample_rate);
+            f.spectrogram = baseline_columns(state, samples as usize, rate);
+            shown = Some((f.id, f.spectrogram.time_resolution, f.audio.duration_secs));
+        }
+    });
+    if let Some((id, time_resolution, duration_secs)) = shown {
+        // Some can have been made while the entry had less sound.
+        crate::canvas::tile_cache::clear_file(id);
+        fit_view_to_recording(state, idx, time_resolution, duration_secs);
+    }
+}
+
 /// Create or update the LoadedFile in state. Returns (file_index, filename).
 /// `select_new`: a new entry becomes the open file.
 fn update_or_create_file(
@@ -1636,24 +1674,7 @@ fn update_or_create_file(
 ) -> (usize, String) {
     use crate::canvas::{spectral_store, tile_cache};
 
-    // Baseline FFT/hop the progressive spectrogram + tile cache will use, so
-    // the placeholder metadata set here agrees with the tiles that render into
-    // it. (A stale live 1024/256 placeholder under baseline-hop tiles is part
-    // of the mixed-resolution look at finalize.)
-    let baseline_fft = state
-        .spect
-        .fft_mode()
-        .get_untracked()
-        .fft_for_lod(tile_cache::LOD_BASELINE);
-    let placeholder_total_cols = crate::dsp::fft::display_column_count(audio.samples.len(), 512);
-    let placeholder_spec = SpectrogramData {
-        columns: Vec::new().into(),
-        total_columns: placeholder_total_cols,
-        freq_resolution: sample_rate as f64 / baseline_fft as f64,
-        time_resolution: 512.0 / sample_rate as f64,
-        max_freq: sample_rate as f64 / 2.0,
-        sample_rate,
-    };
+    let placeholder_spec = baseline_columns(&state, audio.samples.len(), sample_rate);
 
     let (file_index, name) = if let Some(idx) = live_idx {
         let name = state
@@ -1997,6 +2018,7 @@ pub(crate) fn finalize_long_recording(
                         f.status = FileStatus::Unsaved;
                     }
                 });
+                show_unsaved_entry(&state, idx);
                 state.show_error_toast(format!(
                     "The recording can't be shown. Download it to keep it. {e}"
                 ));
@@ -2985,7 +3007,7 @@ pub(crate) fn spawn_spectrogram_computation(audio: AudioData, file_id: u64, stat
 
         // Clear stale tiles (rendered with provisional max_magnitude) and
         // re-schedule with accurate final normalization.
-        tile_cache::clear_file(file_id);
+        tile_cache::clear_magnitude_file(file_id);
         let file_for_tiles = state
             .library
             .files()

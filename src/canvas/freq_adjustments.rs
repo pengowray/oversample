@@ -2,6 +2,7 @@ use crate::canvas::display_dc::{self, DcTarget};
 use crate::canvas::xform_picture::tiles_are_plain;
 use crate::dsp::dc_offset::floor_without_offset;
 use crate::dsp::filters::harmonics_band_bounds;
+use crate::dsp::spectral_sub::NoiseFloor;
 use crate::state::store_fields::*;
 use crate::state::{AppState, DisplayFilterMode};
 use leptos::prelude::*;
@@ -87,17 +88,20 @@ fn freq_adj_fingerprint(state: &AppState, file_max_freq: f64, tile_height: usize
         .get_untracked()
         .to_bits()
         .hash(&mut h);
-    // Include noise floor identity (use ptr + len as proxy for content)
-    let nf = state.noise_reduce.floor().get_untracked();
-    nf.as_ref()
-        .map(|f| f.bin_magnitudes.len())
-        .unwrap_or(0)
-        .hash(&mut h);
-    let dnf = state.display.auto_noise_floor().get_untracked();
-    dnf.as_ref()
-        .map(|f| f.bin_magnitudes.len())
-        .unwrap_or(0)
-        .hash(&mut h);
+    let mut noise_floor = |floor: &Option<NoiseFloor>| match floor {
+        Some(f) => {
+            f.bin_magnitudes.len().hash(&mut h);
+            f.bin_magnitudes
+                .iter()
+                .for_each(|m| m.to_bits().hash(&mut h));
+        }
+        None => 0usize.hash(&mut h),
+    };
+    state.noise_reduce.floor().with_untracked(&mut noise_floor);
+    state
+        .display
+        .auto_noise_floor()
+        .with_untracked(&mut noise_floor);
     // The playback floor's lowest bins depend on the offset the display removes.
     current_display_offset(state).map(f32::to_bits).hash(&mut h);
     h.finish()
