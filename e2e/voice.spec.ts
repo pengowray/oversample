@@ -452,6 +452,21 @@ test("voice: Keep saves the pitch, formants and pauses, and Regenerate gives the
   expect(errors).toEqual([]);
 });
 
+test("voice: Regenerate fetches the speech network again after a failed fetch", async ({ page }) => {
+  await openVoice(page, vowelWav(2, syllables));
+  const keep = page.getByRole("button", { name: "Keep as annotations" });
+  await expect(keep).not.toHaveAttribute("aria-disabled", "true", { timeout: 30_000 });
+  await keep.click();
+  await expect.poll(() => madeBy(page, "voice-1"), { timeout: 10_000 }).not.toHaveLength(0);
+
+  const file = "**/silero-vad-*.bin";
+  await page.route(file, (route) => route.abort());
+  await openVoice(page, vowelWav(2, syllables));
+  await expect(row(page, "Pauses")).toHaveAttribute("title", /couldn't be loaded\.$/, { timeout: 30_000 });
+  await page.unroute(file);
+  await regeneratesTheSame(page, "voice-1");
+});
+
 test("voice: Keep names what it adds, and without a voice it says why not", async ({ page }) => {
   await openVoice(page, vowelWav(2, () => 0, 0.02));
   const keep = page.getByRole("button", { name: "Keep as annotations" });

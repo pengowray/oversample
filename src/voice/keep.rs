@@ -5,7 +5,7 @@
 //! thousands of them.
 
 use super::text::{hz, hz_value, khz_text, pitch_text, secs_text as short_secs};
-use super::{secs_text, speech_net, VoiceSettings};
+use super::{secs_text, speech_net_asked, VoiceSettings};
 use crate::canvas::voice_marks::{formant_colors, PAUSE_COLOR, PITCH_COLOR};
 use crate::dsp::voice::{
     summarize_voice, voice_rhythm, Speech, SpeechOfPart, VoiceOfPart, VoicePart, VoicePieceSettings,
@@ -45,8 +45,6 @@ impl KeptMeasure for VoiceOfPart {
     type Saved = Saved;
     /// Where there is speech. `None` without the network.
     type Extra = Option<Speech>;
-    // The network takes about as long as the pitch and formants.
-    const EXTRA_SHARE: f64 = 0.5;
 
     fn save(pieces: &VoicePieceSettings, min_pause_s: &f32, speech: &Option<Speech>) -> Saved {
         let s = VoiceSettings::of_measured(pieces, *min_pause_s);
@@ -84,6 +82,14 @@ impl KeptMeasure for VoiceOfPart {
         rows
     }
 
+    // The network takes about as long as the pitch and formants.
+    fn extra_share(saved: &Saved) -> f64 {
+        match saved.speech_detector {
+            Some(_) => 0.5,
+            None => 0.0,
+        }
+    }
+
     async fn extra(
         saved: &Saved,
         again: &Again,
@@ -93,7 +99,7 @@ impl KeptMeasure for VoiceOfPart {
         if saved.speech_detector.is_none() {
             return Some(None);
         }
-        let Some(net) = speech_net(again.state).await else {
+        let Some(net) = speech_net_asked(again.state, &again.alive).await else {
             if (again.alive)() {
                 again.state.show_error_toast(
                     "Couldn't regenerate: the speech detector couldn't be loaded.",

@@ -150,8 +150,10 @@ module, which the page sends to it compiled, with a memory of its own (about
 9 MB). It ends after a minute without a piece.
 
 - A piece never waits for the worker to start. While it starts, where it can't,
-  and for a minute after a crash, the page measures the piece itself. The result
-  is the same.
+  and for a minute after it crashed or gave no answer for 10 s, the page measures
+  the piece itself. The result is the same.
+- A piece from the worker is stored as soon as it comes, also while the page
+  measures another one.
 - To add a measure: serde derives on its `Settings` and `Piece`,
   `const WIRE: Option<Wire<Self>> = Some(Wire::new())`, and a line in `answer`
   (`oversample-core/src/measure/worker.rs`). It is worth it for pieces that take

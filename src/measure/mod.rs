@@ -89,22 +89,23 @@ async fn piece<M: Measure>(
     if let Some(p) = store::get::<M>(&id, settings, span, alone) {
         return Ok(p);
     }
-    let made = unkept::<M>(state, sound, settings, (span, alone), slices).await?;
-    let made = Arc::new(made);
-    if sound.is_open(state) {
-        store::put::<M>(id, settings, span, alone, made.clone());
-    }
-    Ok(made)
+    let keep = |made: &Arc<M::Piece>| {
+        if sound.is_open(state) {
+            store::put::<M>(id.clone(), settings, span, alone, made.clone());
+        }
+    };
+    measured_now::<M>(state, sound, settings, (span, alone), slices, keep).await
 }
 
-/// One piece, measured now and not kept.
-async fn unkept<M: Measure>(
+/// One piece, measured now. `keep` is called before other tasks go on.
+async fn measured_now<M: Measure>(
     state: AppState,
     sound: &Sound,
     settings: &M::Settings,
     (span, alone): (Span, bool),
     slices: &Slices<'_>,
-) -> Result<M::Piece, Ended> {
+    keep: impl Fn(&Arc<M::Piece>),
+) -> Result<Arc<M::Piece>, Ended> {
     let views = M::views(settings, sound.key.view, sound.channels);
     let read = sound
         .read(state, &views, span.from, span.to)
@@ -119,16 +120,22 @@ async fn unkept<M: Measure>(
     };
     if worker::takes::<M>() {
         slices.rest().await.ok_or(Ended::NotWanted)?;
-        let made = slices.lend(worker::piece::<M>(settings, &input)).await;
-        if let Some(made) = made {
-            slices.end();
-            slices.add_worker_ms(made.ms);
-            return Ok(made.piece);
+        let in_worker = async {
+            let made = worker::piece::<M>(settings, &input).await?;
+            let piece = Arc::new(made.piece);
+            keep(&piece);
+            Some((piece, made.ms))
+        };
+        if let Some((piece, ms)) = slices.give(in_worker).await {
+            slices.add_worker_ms(ms);
+            return Ok(piece);
         }
     }
     let made = M::piece(settings, &input, slices).await;
     slices.end();
-    made.ok_or(Ended::NotWanted)
+    let made = Arc::new(made.ok_or(Ended::NotWanted)?);
+    keep(&made);
+    Ok(made)
 }
 
 /// The pieces of `sound` for samples `start..end`.

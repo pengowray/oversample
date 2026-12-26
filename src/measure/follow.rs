@@ -1,7 +1,7 @@
 //! A panel's result for the part it shows, kept up to date.
 
 use super::queue::{Priority, Slices, Urgency};
-use super::{join, piece, plan, store, unkept, Ended};
+use super::{join, measured_now, piece, plan, store, Ended};
 use crate::canvas::tile_work::now_ms;
 use crate::region::{Kind, Part, Sound, Work};
 use crate::state::store_fields::*;
@@ -516,9 +516,17 @@ async fn moment<M: Measure>(r: &Runner<M>, want: &Wanted<M>) {
     };
     let wanted = || !r.gone.get();
     let slices = Slices::new(r.urgency.clone(), &wanted);
-    let made = unkept::<M>(r.state, &p.sound, &want.settings, (span, true), &slices).await;
+    let made = measured_now::<M>(
+        r.state,
+        &p.sound,
+        &want.settings,
+        (span, true),
+        &slices,
+        |_| {},
+    )
+    .await;
     if let Ok(made) = made {
-        r.show(want, &[(span, Arc::new(made))], true);
+        r.show(want, &[(span, made)], true);
         r.set_work(Work::Done);
     }
 }

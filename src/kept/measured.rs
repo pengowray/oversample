@@ -46,9 +46,6 @@ pub trait KeptMeasure: Measure {
     /// What the annotations need besides the result, such as the result of
     /// another measure of the same part. `()` for nothing.
     type Extra;
-    /// The share of a Regenerate's time that [`extra`](Self::extra) takes, for
-    /// the progress line.
-    const EXTRA_SHARE: f64 = 0.0;
 
     fn save(settings: &Self::Settings, join: &Self::Join, extra: &Self::Extra) -> Self::Saved;
 
@@ -58,6 +55,12 @@ pub trait KeptMeasure: Measure {
 
     /// The settings with their names and units, the most important first.
     fn rows(saved: &Self::Saved) -> Vec<Row>;
+
+    /// The share of a Regenerate's time that [`extra`](Self::extra) takes, for
+    /// the progress line.
+    fn extra_share(_saved: &Self::Saved) -> f64 {
+        0.0
+    }
 
     /// Makes the extra again as it was in `saved`, for a Regenerate. `None`
     /// when it was stopped, or can't be made. `done` is called with the share
@@ -235,7 +238,7 @@ async fn run_again<M: KeptMeasure>(a: Again) -> Outcome {
     let (start, end) = a.record.samples.unwrap_or((0, sound.total));
     let span = (start.min(sound.total), end.min(sound.total));
     let of = Measured { sound, span };
-    let first = M::EXTRA_SHARE;
+    let first = M::extra_share(&saved);
     let extra = M::extra(&saved, &a, &of, |x| (a.done)(x * first)).await?;
     let (settings, join) = M::load(saved).ok()?;
     let out = measure::get_with_progress::<M>(

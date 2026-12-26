@@ -39,8 +39,8 @@ function sweeps(seconds: number): Buffer {
 }
 
 /** Counts the pieces that the measuring worker gives. `mode`: it can't be
- * started, or its first piece crashes it. */
-async function watchWorker(page: Page, mode: "" | "none" | "crash" = "") {
+ * started, its first piece crashes it, or it never answers. */
+async function watchWorker(page: Page, mode: "" | "none" | "crash" | "silent" = "") {
   await page.addInitScript((mode) => {
     const w = window as any;
     w.measured = { started: 0, pieces: 0, failed: 0 };
@@ -59,6 +59,7 @@ async function watchWorker(page: Page, mode: "" | "none" | "crash" = "") {
         });
       }
       postMessage(message: any, transfer?: any) {
+        if (this.measures && mode === "silent" && message?.name) return;
         // A piece without samples: the module panics.
         const broken = this.measures && mode === "crash" && message?.name;
         super.postMessage(broken ? { ...message, views: [] } : message, transfer);
@@ -132,12 +133,12 @@ test("the worker measures the pulses and their pictures, the same as the page", 
   await other.context().close();
 });
 
-for (const mode of ["none", "crash"] as const) {
-  const what = mode === "none" ? "can't start" : "has crashed";
+for (const [mode, what] of [["none", "can't start"], ["crash", "has crashed"], ["silent", "never answers"]] as const) {
   test(`when the worker ${what}, the page measures the pulses`, async ({ page }) => {
     await watchWorker(page, mode);
     const errors = await openPulse(page);
-    await expect(picture(page)).toHaveAttribute("data-detail", "full", { timeout: 20_000 });
+    // A worker that doesn't answer is given 10 s.
+    await expect(picture(page)).toHaveAttribute("data-detail", "full", { timeout: 40_000 });
     await playAndStop(page);
     const m = await measured(page);
     // Not tried again at each piece.

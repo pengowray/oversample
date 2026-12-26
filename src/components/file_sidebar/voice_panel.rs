@@ -761,14 +761,15 @@ pub(crate) fn VoicePanel() -> impl IntoView {
 
     // What Keep saves, once both measures have the whole part.
     let to_keep = move || {
-        let v = voice.shown.get().ok_or(Off::NotAllMeasured)?;
+        let not_all = || crate::off::not_all_measured(state);
+        let v = voice.shown.get().ok_or_else(not_all)?;
         if v.part.sound.key.file.is_none() {
             return Err(Off::StopListening);
         }
         let settings = state.voice.settings().get();
         let is_now = v.settings == settings.of_pieces() && v.join == settings.min_pause_s;
         if !v.complete || !is_now || voice.is_old() {
-            return Err(Off::NotAllMeasured);
+            return Err(not_all());
         }
         let heard = match state.voice.speech_file().get() {
             SpeechFile::Loaded(_) => {
@@ -776,10 +777,10 @@ pub(crate) fn VoicePanel() -> impl IntoView {
                     .shown
                     .get()
                     .filter(|s| s.complete && s.part == v.part && !speech.is_old());
-                Some(heard.ok_or(Off::NotAllMeasured)?)
+                Some(heard.ok_or_else(not_all)?)
             }
             SpeechFile::Missing => None,
-            SpeechFile::NotLoaded | SpeechFile::Expected => return Err(Off::NotAllMeasured),
+            SpeechFile::NotLoaded | SpeechFile::Expected => return Err(not_all()),
         };
         if v.out.track.frames.iter().all(|f| f.f0_hz.is_none()) {
             return Err(Off::NoVoice);

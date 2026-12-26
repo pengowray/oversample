@@ -9,6 +9,7 @@
 //! can't, [`piece`] gives `None` and the page measures the piece itself.
 
 use super::now_ms;
+use crate::web_util::within;
 use futures_channel::oneshot;
 use js_sys::{Array, Float32Array, Float64Array, Object, Reflect, Uint8Array};
 use oversample_core::measure::{worker, Measure, PieceSound, Span};
@@ -23,6 +24,9 @@ const SCRIPT: &str = include_str!("../../js/measure-worker.js");
 const IDLE_MS: i32 = 60_000;
 /// After it failed, it is not started again before this long.
 const RETRY_MS: f64 = 60_000.0;
+/// A worker that has not answered for this long is taken for lost: a phone can
+/// end one without an error. A piece takes well under a second.
+const ANSWER_MS: i32 = 10_000;
 
 /// A piece that the worker measured, and the time it took, ms.
 pub struct Made<P> {
@@ -37,7 +41,7 @@ struct Client {
     /// The address of [`SCRIPT`].
     script: String,
     ready: bool,
-    /// The pieces it has, by the number of the question.
+    /// The pieces sent to it and not answered yet, by the message's id.
     asked: Vec<(u32, oneshot::Sender<Answer>)>,
     _on_message: Closure<dyn FnMut(MessageEvent)>,
     _on_error: Closure<dyn FnMut(web_sys::Event)>,
@@ -159,7 +163,10 @@ fn ready() -> bool {
         }
         if now_ms() - FAILED_MS.get() > RETRY_MS {
             match Client::new() {
-                Ok(client) => *c = Some(client),
+                Ok(client) => {
+                    *c = Some(client);
+                    stop_when_idle();
+                }
                 Err(e) => {
                     log::warn!("The measuring worker did not start: {e:?}");
                     FAILED_MS.set(now_ms());
@@ -230,7 +237,10 @@ pub async fn piece<M: Measure>(
         client.asked.push((id, tx));
         Some(rx)
     })?;
-    let made = answer.await;
+    let Some(made) = within(ANSWER_MS, answer).await else {
+        failed("no answer");
+        return None;
+    };
     stop_when_idle();
     let Made { piece, ms } = made.ok()??;
     let piece = wire.piece(&piece)?;

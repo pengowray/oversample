@@ -321,6 +321,27 @@ pub async fn speech_net(state: AppState) -> Option<SpeechNet> {
     }
 }
 
+/// The same for something that the user asked for while `alive`: fetches the
+/// weights again also right after a failure, and waits for a fetch that takes
+/// long.
+pub async fn speech_net_asked(state: AppState, alive: &dyn Fn() -> bool) -> Option<SpeechNet> {
+    FETCH.with_borrow_mut(|f| {
+        f.take_if(|(_, failed)| failed.is_some());
+    });
+    load_speech_file(state);
+    let began = js_sys::Date::now();
+    loop {
+        if let SpeechFile::Loaded(net) = state.voice.speech_file().try_get_untracked()? {
+            return Some(net);
+        }
+        let on_its_way = FETCH.with_borrow(|f| matches!(f, Some((_, None))));
+        if !on_its_way || !alive() || js_sys::Date::now() - began > SPEECH_MODEL_LOST_MS {
+            return None;
+        }
+        crate::web_util::sleep_ms(50).await;
+    }
+}
+
 /// Fetch the network's weights, unless they are there or on their way, or
 /// the last fetch failed a short time ago. Not tracked.
 pub fn load_speech_file(state: AppState) {
