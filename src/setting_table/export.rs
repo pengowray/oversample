@@ -103,6 +103,12 @@ pub(super) fn entries() -> Vec<Entry> {
             plain!(export.video_pip, None, Some(false)),
         ),
         Entry::new(
+            "export.video_formants",
+            "Formants",
+            Stage::Other,
+            plain!(export.video_formants, None, Some(false)),
+        ),
+        Entry::new(
             "export.video_codec",
             "Video: H.264, AV1",
             Stage::Other,

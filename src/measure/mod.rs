@@ -203,6 +203,33 @@ async fn joined<M: Measure>(
     wanted: &dyn Fn() -> bool,
     done: &dyn Fn(f64),
 ) -> Option<M::Out> {
+    let pieces = measured::<M>(state, sound, settings, span, priority, wanted, done).await?;
+    Some(join::<M>(sound, settings, how, span, &pieces))
+}
+
+/// The pieces for samples `start..end` of `sound`, in time order, for a
+/// picture. `done` is called with the share measured, 0 to 1. `None` as with
+/// [`get`].
+pub async fn pieces<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    span: (u64, u64),
+    wanted: &dyn Fn() -> bool,
+    done: &dyn Fn(f64),
+) -> Option<Vec<(Span, Arc<M::Piece>)>> {
+    measured::<M>(state, sound, settings, span, Priority::Asked, wanted, done).await
+}
+
+async fn measured<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    span: (u64, u64),
+    priority: Priority,
+    wanted: &dyn Fn() -> bool,
+    done: &dyn Fn(f64),
+) -> Option<Vec<(Span, Arc<M::Piece>)>> {
     let slices = Slices::new(Urgency::new(priority), wanted);
     let mut pieces = Vec::new();
     let plan = plan::<M>(sound, settings, span);
@@ -214,5 +241,5 @@ async fn joined<M: Measure>(
         pieces.push((s, made));
         done(pieces.len() as f64 / count);
     }
-    Some(join::<M>(sound, settings, how, span, &pieces))
+    Some(pieces)
 }

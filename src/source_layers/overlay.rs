@@ -507,7 +507,6 @@ pub fn SourceLayersCanvas(
         let _ = size_tick.get();
         let view = view.get();
         let _ = state.viewmode.spectrogram_canvas_width().get();
-        let note = note(state);
         // Zoomed in, the layers take their detail from the spectrogram's
         // tiles, so they are drawn again when more tiles are computed.
         let zoom = view.map_or(1.0, |v| v.1);
@@ -515,7 +514,7 @@ pub fn SourceLayersCanvas(
             state.viewmode.tile_ready_signal().track();
         }
         // In 3D the spectrogram's draw Effect draws the layers, on the canvas
-        // that is laid over the surface, and only the note is drawn here.
+        // that is laid over the surface.
         let wanted = if crate::view_3d::shown(state) {
             None
         } else {
@@ -544,14 +543,6 @@ pub fn SourceLayersCanvas(
             canvas.set_height(h);
         }
         ctx.clear_rect(0.0, 0.0, f64::from(w), f64::from(h));
-        if let Some(note) = note {
-            ctx.set_font("12px sans-serif");
-            let tw = ctx.measure_text(&note).map(|m| m.width()).unwrap_or(0.0);
-            ctx.set_fill_style_str("rgba(0, 0, 0, 0.6)");
-            ctx.fill_rect(8.0, 8.0, tw + 12.0, 20.0);
-            ctx.set_fill_style_str("#fff");
-            let _ = ctx.fill_text(&note, 14.0, 22.0);
-        }
         let (Some(wanted), Some((scroll, zoom, min_display, max_display))) = (wanted, view) else {
             return;
         };
@@ -581,6 +572,21 @@ pub fn SourceLayersCanvas(
             <canvas class="source-layers-canvas" node_ref=canvas_ref/>
         </Show>
     }
+}
+
+/// [`note`] over the picture. An element of its own, so that no mark covers it.
+#[component]
+pub fn SourceLayersNote() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    // Tracks the view too: whether the layers cover all of it changes with
+    // the zoom.
+    let text = Memo::new(move |_| {
+        state.view.scroll_offset().track();
+        state.view.zoom_level().track();
+        state.viewmode.spectrogram_canvas_width().track();
+        note(state)
+    });
+    move || text.get().map(|t| view! { <div class="source-layers-note">{t}</div> })
 }
 
 #[cfg(test)]

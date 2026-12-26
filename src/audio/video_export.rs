@@ -1,6 +1,7 @@
 //! MP4 video export: render spectrogram frames + DSP-processed audio into an MP4 file
 //! using the WebCodecs API and mp4-muxer JS library.
 
+pub mod formants;
 pub mod wave_pane;
 
 use crate::state::store_fields::*;
@@ -109,6 +110,7 @@ struct RenderParams {
     layers: Option<crate::source_layers::export::ExportLayers>,
     /// The Abstract view's pictures, over a grey spectrogram.
     strokes: Option<abstract_view::ForVideo>,
+    formants: Option<formants::ForVideo>,
 }
 
 impl RenderParams {
@@ -548,6 +550,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         annotations,
         layers: None,
         strokes: None,
+        formants: None,
     };
 
     // ── Audio settings ───────────────────────────────────────────────────────
@@ -722,6 +725,25 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         }
         if state.export.cancel().get_untracked() {
             return Ok(None);
+        }
+    }
+    if untrack(|| formants::wanted(*state)) {
+        let times = picture_time_range(view_mode, start_time, end_time, visible_time, duration);
+        render.formants = formants::ForVideo::new(*state, times, |done| {
+            state.export.status().set(Some(format!(
+                "Measuring formants\u{2026} {}%",
+                (done * 100.0) as u32
+            )));
+        })
+        .await;
+        if state.export.cancel().get_untracked() {
+            return Ok(None);
+        }
+        if render.formants.is_none() {
+            add_note(
+                &mut note,
+                "The formants are not in the video: the recording could not be read.".to_string(),
+            );
         }
     }
     let analysed_status = |done: f64| {
@@ -1314,6 +1336,7 @@ fn render_frame_3d(
         scroll_offset,
     );
     let marks = three.surface.marks_ctx();
+    let balls;
     marks.clear_rect(0.0, 0.0, w, h);
     {
         let _labels = three.surface.labels(three.floor);
@@ -1332,7 +1355,7 @@ fn render_frame_3d(
         ) {
             marks.fill_rect(x - 0.75, 0.0, 1.5, h);
         }
-        draw_marks(marks, r, zoom, scroll_offset);
+        balls = draw_marks(marks, r, zoom, scroll_offset);
     }
     let px_per_sec = w / visible_time;
     three.surface.draw(
@@ -1346,7 +1369,7 @@ fn render_frame_3d(
             crop_lo: r.freq_crop_lo,
             crop_hi: r.freq_crop_hi,
             mobile: false,
-            balls: Vec::new(),
+            balls,
         },
         playhead_x,
     );
@@ -1435,7 +1458,13 @@ fn draw_time_markers(
 }
 
 /// The frequency markers and the annotations.
-fn draw_marks(ctx: &CanvasRenderingContext2d, r: &RenderParams, zoom: f64, scroll_offset: f64) {
+/// Gives the formants of a 3D frame, which are not drawn on `ctx`.
+fn draw_marks(
+    ctx: &CanvasRenderingContext2d,
+    r: &RenderParams,
+    zoom: f64,
+    scroll_offset: f64,
+) -> Vec<crate::view_3d::Ball> {
     // Draw frequency markers
     use crate::canvas::overlays::{FreqMarkerState, FreqShiftMode};
     let ms = FreqMarkerState {
@@ -1465,6 +1494,11 @@ fn draw_marks(ctx: &CanvasRenderingContext2d, r: &RenderParams, zoom: f64, scrol
         false, // labels on left
     );
 
+    let balls = r
+        .formants
+        .as_ref()
+        .map_or_else(Vec::new, |f| f.draw(ctx, r, zoom, scroll_offset));
+
     if let Some(set) = &r.annotations {
         spectrogram_renderer::draw_annotations(
             ctx,
@@ -1483,6 +1517,7 @@ fn draw_marks(ctx: &CanvasRenderingContext2d, r: &RenderParams, zoom: f64, scrol
             0.0,
         );
     }
+    balls
 }
 
 /// The top of a video's sound, in Hz, when the file's spectrogram goes above

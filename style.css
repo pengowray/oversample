@@ -4160,14 +4160,25 @@ a.open-link-btn {
 
 /* Source layers (beta, src/source_layers/): drawn on a canvas of its own
    over the spectrogram canvas. Clicks go through to the spectrogram. In 3D
-   the layers are on the surface, and this canvas has only their note.
-   The formant dots have another canvas over the layers, so that they are not
-   covered or dimmed. */
+   the layers are on the surface, and this canvas is empty.
+   The marks (selection, annotations, boxes, axis, formants) have another
+   canvas over the layers, so that they are not covered or dimmed. */
 .chart-stage > canvas.source-layers-canvas,
-.chart-stage > canvas.formant-dots-canvas {
+.chart-stage > canvas.marks-canvas {
     position: absolute;
     top: 0;
     left: 0;
+    pointer-events: none;
+}
+.source-layers-note {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    max-width: calc(100% - 16px);
+    padding: 3px 6px;
+    background: rgba(0, 0, 0, 0.6);
+    color: #fff;
+    font: 12px/1.2 sans-serif;
     pointer-events: none;
 }
 
