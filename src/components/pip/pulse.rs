@@ -27,7 +27,7 @@ use super::{now_ms, Frame, PipFrame};
 use crate::components::species_panel::sized_context;
 use crate::dsp::pulse_find::{Picture, Pulse, PulseBand, Pulses};
 use crate::dsp::pulse_picture::{PulsePicture, PulsePictures};
-use crate::measure::{ahead, prepare, stored, Priority};
+use crate::measure::{ahead, prepare, stored, Priority, Worked};
 use crate::off::{self, Off};
 use crate::pip::focus::{view_scales, visible_range, Bands, Focus, Opened, SoundId, Why};
 use crate::pip::scale::Scale;
@@ -55,8 +55,9 @@ const MOST_AHEAD: usize = 48;
 /// on, for [`TOO_SLOW_MS`]: with some of them finished, the picture changed its
 /// look from pulse to pulse, and a slow device drew fewer frames.
 const MOST_WORK_MS: f64 = 100.0;
-/// The same for live sound, where the time has the waits between the work in it.
-const MOST_LIVE_MS: f64 = 250.0;
+/// The same for a picture made in the worker, which takes no time from the page,
+/// and for live sound, where the time has the waits between the work in it.
+const MOST_WAIT_MS: f64 = 250.0;
 const TOO_SLOW_MS: f64 = 10_000.0;
 /// How far the wheel turns for one step of the time scale, px. A notch of a
 /// mouse wheel is 50 to 120.
@@ -191,8 +192,8 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                 .try_get_value()
                 .is_some_and(|until| now_ms() < until)
     };
-    let made_in = move |took: f64, most: f64| {
-        if took > most {
+    let made_in = move |Worked { page_ms, worker_ms }: Worked| {
+        if page_ms > MOST_WORK_MS || worker_ms > MOST_WAIT_MS {
             too_slow_until.try_set_value(now_ms() + TOO_SLOW_MS);
         }
     };
@@ -217,12 +218,15 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
                     let first = Priority::InView;
                     let took =
                         prepare::<PulsePictures>(state, &sound, &asked, span, first, &wanted).await;
-                    made_in(took, MOST_WORK_MS);
+                    made_in(took);
                     stored::<PulsePictures>(&sound, &asked, span).is_some()
                 } else {
                     let started = now_ms();
                     let new = picture::of_live(&of, &asked).await;
-                    made_in(now_ms() - started, MOST_LIVE_MS);
+                    made_in(Worked {
+                        page_ms: 0.0,
+                        worker_ms: now_ms() - started,
+                    });
                     let ready = new.is_some();
                     if let Some(new) = new {
                         let _ = of_live.try_set(Some((of.clone(), asked, Arc::new(new))));
@@ -284,7 +288,7 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
             let span = layout.asked.span(sound.total);
             let (asked, last) = (&layout.asked, Priority::Ahead);
             let took = prepare::<PulsePictures>(state, &sound, asked, span, last, &wanted).await;
-            made_in(took, MOST_WORK_MS);
+            made_in(took);
         }
     });
 
@@ -307,23 +311,37 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
         let done = current.and_then(|s| {
             let layers = Inset::of_view(state, &s.sound);
             let layout = Layout::new((w, h), 1.0, &s, &look)?;
+            let asked = layout.asked;
             // While a pulse of live sound goes on, its last picture stays until
-            // the one with more of it is made.
+            // the one with more of it is made. With a quick one in between, the
+            // box would flicker.
             let live = of_live.with_untracked(|l| {
-                let (of, asked, picture) = l.as_ref()?;
-                let same = of.sound == s.sound && *asked == layout.asked;
-                let is_whole = Arc::ptr_eq(&of.samples, &s.samples);
-                (same && (is_whole || !too_slow())).then(|| (picture.clone(), is_whole))
+                let (of, made_for, picture) = l.as_ref()?;
+                let is_whole = Arc::ptr_eq(&of.samples, &s.samples) && *made_for == asked;
+                if !is_whole && (too_slow() || !of.goes_on_in(&s)) {
+                    return None;
+                }
+                let layout = Layout::new((w, h), 1.0, of, &look)?;
+                let fits = layout.asked == *made_for;
+                fits.then(|| (of.clone(), layout, picture.clone(), is_whole))
             });
-            let (finished, is_whole) = match live {
-                Some((picture, is_whole)) => (Some(layout.made(&s, picture)), is_whole),
+            missing.replace(None);
+            let (s, layout, finished) = match live {
+                Some((of, layout, picture, is_whole)) => {
+                    if !is_whole {
+                        missing.replace(Some((s, asked)));
+                    }
+                    let made = layout.made(&of, picture);
+                    (of, layout, Some(made))
+                }
                 None => {
                     let kept = layout.kept(state, &s);
-                    let is_whole = kept.is_some();
-                    (kept, is_whole)
+                    if kept.is_none() {
+                        missing.replace(Some((s.clone(), asked)));
+                    }
+                    (s, layout, kept)
                 }
             };
-            missing.replace((!is_whole).then(|| (s.clone(), layout.asked)));
             // Read by the tests.
             let detail = finished.as_ref().map_or("quick", |_| "full");
             let _ = canvas.set_attribute("data-detail", detail);

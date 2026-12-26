@@ -179,6 +179,10 @@ const LATELY: usize = 12;
 /// recording with two kinds of sound would go back and forth between two
 /// scales.
 const TOO_MANY: usize = 10;
+/// A scale chosen from fewer pulses than this can be that of a noise before the
+/// first call. Until so many are known, it is chosen again at each pulse that
+/// does not suit it.
+pub const FEW: usize = 4;
 
 /// The scale in use, and the pulses shown last. The scale changes only when
 /// nearly all of these do not suit it: another kind of sound has come.
@@ -187,6 +191,8 @@ pub struct Steady {
     scale: Scale,
     top_hz: f64,
     lately: VecDeque<Pulse>,
+    /// The pulses so far, while there are fewer than [`FEW`]. Then empty.
+    first: Vec<Pulse>,
 }
 
 impl Steady {
@@ -196,6 +202,11 @@ impl Steady {
             scale: Scale::of(pulses, top_hz)?,
             top_hz,
             lately: VecDeque::new(),
+            first: if pulses.len() < FEW {
+                pulses.to_vec()
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -212,6 +223,7 @@ impl Steady {
             self.lately.pop_front();
         }
         self.lately.push_back(*p);
+        self.learn(p);
         let scale = self.scale;
         let others: Vec<Pulse> = self
             .lately
@@ -223,6 +235,27 @@ impl Steady {
             self.scale = Scale::of(&others, self.top_hz).unwrap_or(scale);
         }
         self.scale
+    }
+
+    /// Chooses the scale again with `p`, while few pulses are known. Not while
+    /// `p` goes on, or the scale would change at each step.
+    fn learn(&mut self, p: &Pulse) {
+        // Found again, a pulse can start a little earlier or later.
+        const SAME_S: f64 = 0.004;
+        if self.first.is_empty() || p.unfinished {
+            return;
+        }
+        let same = |f: &&mut Pulse| (f.start_s - p.start_s).abs() < SAME_S;
+        match self.first.iter_mut().find(same) {
+            Some(same) => *same = *p,
+            None => self.first.push(*p),
+        }
+        if !self.scale.suits(p) {
+            self.scale = Scale::of(&self.first, self.top_hz).unwrap_or(self.scale);
+        }
+        if self.first.len() >= FEW {
+            self.first.clear();
+        }
     }
 }
 
@@ -309,6 +342,41 @@ mod tests {
         // It went there in one step.
         let steps = after.windows(2).filter(|w| w[0] != w[1]).count();
         assert_eq!(steps, 1, "{after:?}");
+    }
+
+    #[test]
+    fn noise_before_the_first_call_does_not_choose_the_scale_for_long() {
+        let at = |p: Pulse, i: i32| Pulse {
+            start_s: f64::from(i),
+            end_s: f64::from(i) + p.end_s - p.start_s,
+            ..p
+        };
+        let noise = Pulse {
+            peak_db: 13.0,
+            ..pulse(12.0, 1.0, 4.0)
+        };
+        let call = pulse(5.0, 40.0, 80.0);
+        let mut steady = Steady::new(&[noise], TOP).expect("a scale");
+        assert!(!steady.next(&at(noise, 1)).suits(&call));
+        let first = steady.next(&at(call, 2));
+        assert!(first.suits(&call), "{first:?}");
+        for i in 3..12 {
+            let p = if i % 3 == 0 { noise } else { call };
+            assert_eq!(steady.next(&at(p, i)), first, "pulse {i}");
+        }
+
+        // A first sound that goes on: one change, when it has ended.
+        let mut steady = Steady::new(&[noise], TOP).expect("a scale");
+        let before = steady.scale();
+        for ms in 1..10 {
+            let going = Pulse {
+                unfinished: true,
+                ..pulse(f64::from(ms) * 100.0, 2.0, 7.0)
+            };
+            assert_eq!(steady.next(&at(going, 2)), before);
+        }
+        let long = pulse(1000.0, 2.0, 7.0);
+        assert!(steady.next(&at(long, 2)).suits(&long));
     }
 
     #[test]

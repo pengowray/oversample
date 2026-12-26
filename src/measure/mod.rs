@@ -15,7 +15,7 @@
 //!   [`going`] how far it is.
 //!
 //! One piece is measured at a time ([`queue`]), between the frames the main
-//! view draws. Pieces are kept in one [`store`] for all measures.
+//! view draws, or in a [`worker`] if its measure can be done there. Pieces are kept in one [`store`] for all measures.
 //! [`forget_file`] drops those of a file that was closed, or whose sound
 //! changed, with the results of its scans. Pieces of another sound, rate, channel choice or setting have
 //! another key, so an old result is never shown for new sound.
@@ -26,6 +26,7 @@ mod queue;
 mod scan;
 mod store;
 mod strip;
+pub(crate) mod worker;
 
 pub(crate) use clock::now_ms;
 pub use follow::{follow, work_in_bar, Following, Shown, Wanted};
@@ -37,7 +38,7 @@ pub use strip::{ahead, Strip, StripWanted};
 use crate::pip::focus::SoundId;
 use crate::region::Sound;
 use crate::state::AppState;
-use oversample_core::measure::{Edges, Measure, PieceSound, Pieces, Span};
+use oversample_core::measure::{Edges, Measure, Pace, PieceSound, Pieces, Span};
 use queue::{PieceKey, Slices, Urgency};
 use std::sync::Arc;
 
@@ -116,6 +117,15 @@ async fn unkept<M: Measure>(
         alone,
         views: &read,
     };
+    if worker::takes::<M>() {
+        slices.rest().await.ok_or(Ended::NotWanted)?;
+        let made = slices.lend(worker::piece::<M>(settings, &input)).await;
+        if let Some(made) = made {
+            slices.end();
+            slices.add_worker_ms(made.ms);
+            return Ok(made.piece);
+        }
+    }
     let made = M::piece(settings, &input, slices).await;
     slices.end();
     made.ok_or(Ended::NotWanted)
@@ -208,9 +218,15 @@ pub async fn get_in_view<M: Measure>(
     joined::<M>(state, sound, settings, how, span, priority, wanted, &|_| ()).await
 }
 
+/// How long the work on pieces took, in ms, without the waits.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Worked {
+    pub page_ms: f64,
+    pub worker_ms: f64,
+}
+
 /// Measures what the store does not have of samples `start..end`, for a picture
-/// that is drawn with [`stored`]. Stops when `wanted` turns false. Gives how long
-/// the work took, in ms, without the waits.
+/// that is drawn with [`stored`]. Stops when `wanted` turns false.
 pub async fn prepare<M: Measure>(
     state: AppState,
     sound: &Sound,
@@ -218,10 +234,10 @@ pub async fn prepare<M: Measure>(
     span: (u64, u64),
     priority: Priority,
     wanted: &dyn Fn() -> bool,
-) -> f64 {
+) -> Worked {
     let slices = Slices::new(Urgency::new(priority), wanted);
     let _ = in_order::<M>(state, sound, settings, span, &slices, &|_| ()).await;
-    slices.worked_ms()
+    slices.worked()
 }
 
 /// [`get`], with `done` called with the share measured, 0 to 1.
@@ -234,7 +250,17 @@ pub async fn get_with_progress<M: Measure>(
     wanted: &dyn Fn() -> bool,
     done: &dyn Fn(f64),
 ) -> Option<M::Out> {
-    joined::<M>(state, sound, settings, how, span, Priority::Asked, wanted, done).await
+    joined::<M>(
+        state,
+        sound,
+        settings,
+        how,
+        span,
+        Priority::Asked,
+        wanted,
+        done,
+    )
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]

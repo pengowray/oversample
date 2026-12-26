@@ -10,7 +10,7 @@ use super::super::near::{recording, Near, IN_VIEW_S};
 use crate::dsp::pulse_find::{Pulse, PulseBand, PulseColumns, Pulses};
 use crate::format_time::format_time_display;
 use crate::pip::focus::{visible_range, Bands, Focus, Opened, SoundId, Why};
-use crate::pip::scale::{Scale, Steady};
+use crate::pip::scale::{Scale, Steady, FEW};
 use crate::region::pulses::{band_of, sample};
 use crate::region::{Part, Sound};
 use crate::state::store_fields::*;
@@ -35,9 +35,6 @@ const LIVE_AFTER_MOST_S: f64 = 0.12;
 const SAME_S: f64 = 0.004;
 /// Longest part of a sound that is drawn: its last 2 s.
 const LONGEST_S: f64 = 2.0;
-/// With fewer pulses than this in a look through the recording, the scale is
-/// chosen from those near the moment shown too.
-const FEW: usize = 4;
 /// The scale is chosen again when the band searched has been another one for
 /// this long.
 const BAND_SETTLE_MS: f64 = 400.0;
@@ -168,6 +165,14 @@ impl Shot {
     /// `new` goes on after the end this picture was made with.
     fn grew(&self, new: &Pulse) -> bool {
         self.pulse.unfinished && new.end_s > self.pulse.end_s + SAME_S
+    }
+
+    /// `new` has more of the pulse in this one, which had not ended.
+    pub(super) fn goes_on_in(&self, new: &Self) -> bool {
+        self.sound == new.sound
+            && self.scale == new.scale
+            && self.grew(&new.pulse)
+            && self.pulse.end_s > new.pulse.start_s
     }
 
     /// `new` is the pulse shown, found again. Its ends are then a little
@@ -590,6 +595,7 @@ impl Search {
                 Some(sound) => sample(state, sound, &band).await,
                 None => Vec::new(),
             };
+            // Too few in the look through the recording.
             if seen.len() < FEW {
                 seen.extend_from_slice(near);
             }

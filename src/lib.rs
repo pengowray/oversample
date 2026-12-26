@@ -105,6 +105,11 @@ fn page_ms() -> f64 {
 
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn main() {
+    // In the worker of `measure::worker` there is no page.
+    if web_sys::window().is_none() {
+        console_error_panic_hook::set_once();
+        return;
+    }
     // Reached once the WASM is downloaded and compiled.
     let wasm_ready = page_ms();
     console_error_panic_hook::set_once();

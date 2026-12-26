@@ -17,7 +17,7 @@
 //! the pieces ([`Line`]).
 
 use super::clock::{next_other_slice, next_scan_slice, now_ms};
-use super::Ended;
+use super::{Ended, Worked};
 use futures_channel::oneshot;
 use oversample_core::measure::Pace;
 use std::any::Any;
@@ -460,7 +460,7 @@ pub(super) struct Slices<'a> {
     /// How long the slice may last.
     slice_ms: Cell<f64>,
     end_ms: Cell<f64>,
-    worked_ms: Cell<f64>,
+    worked: Cell<Worked>,
 }
 
 impl<'a> Slices<'a> {
@@ -482,13 +482,26 @@ impl<'a> Slices<'a> {
             began_ms: Cell::new(0.0),
             slice_ms: Cell::new(0.0),
             end_ms: Cell::new(f64::NEG_INFINITY),
-            worked_ms: Cell::new(0.0),
+            worked: Cell::default(),
         }
     }
 
-    /// Milliseconds of work done in all slices.
+    /// Milliseconds of work done in all slices, and in the worker.
     pub fn worked_ms(&self) -> f64 {
-        self.worked_ms.get()
+        let Worked { page_ms, worker_ms } = self.worked.get();
+        page_ms + worker_ms
+    }
+
+    pub fn worked(&self) -> Worked {
+        self.worked.get()
+    }
+
+    pub fn add_worker_ms(&self, ms: f64) {
+        let worked = self.worked.get();
+        self.worked.set(Worked {
+            worker_ms: worked.worker_ms + ms,
+            ..worked
+        });
     }
 
     /// A piece is done. The wait for the next turn, and reading the file, are
@@ -537,8 +550,12 @@ impl<'a> Slices<'a> {
     fn count(&self, now: f64) {
         if self.end_ms.get() > 0.0 {
             // A slice can go far past its end when the page was suspended.
-            let worked = (now - self.began_ms.get()).clamp(0.0, 1000.0);
-            self.worked_ms.set(self.worked_ms.get() + worked);
+            let ms = (now - self.began_ms.get()).clamp(0.0, 1000.0);
+            let worked = self.worked.get();
+            self.worked.set(Worked {
+                page_ms: worked.page_ms + ms,
+                ..worked
+            });
         }
     }
 }
