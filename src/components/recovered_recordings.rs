@@ -16,6 +16,7 @@ use leptos::prelude::*;
 /// another tab can have taken over is left to that tab, which can be uploading it.
 fn is_closed_by_it(state: AppState, file: &LoadedFile) -> bool {
     file.recovered
+        && file.closing.is_none()
         && file.status == FileStatus::Unsaved
         && crate::cloud::recordings::copy_of(state, file.id).is_none()
         && !is_entry_lost(file.id)

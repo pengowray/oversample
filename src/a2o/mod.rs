@@ -157,6 +157,7 @@ async fn open_clip(
             .map(|i| (i, files[i].id))
     });
     if let Some((index, id)) = open_already {
+        crate::closing::undo(state, id);
         if state.timeline.active().with_untracked(|t| t.is_none()) {
             state.library.current_index().set(Some(index));
         }
@@ -371,6 +372,7 @@ pub fn open_stretch(state: &AppState) -> Option<OpenStretch> {
     state.library.files().with(|files| {
         let clips: Option<Vec<&ClipRef>> = indices
             .iter()
+            .filter(|&&i| files.get(i).is_none_or(|f| f.closing.is_none()))
             .map(|&i| files.get(i).and_then(|f| f.origin_clip.as_ref()))
             .collect();
         stretch_of(&clips?)

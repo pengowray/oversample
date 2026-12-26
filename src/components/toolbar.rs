@@ -259,7 +259,7 @@ pub fn Toolbar() -> impl IntoView {
             .iter()
             .enumerate()
             .filter_map(|(i, g)| {
-                let s = g.sequence.as_ref()?;
+                let s = g.sequence.as_ref().filter(|_| files[i].closing.is_none())?;
                 if s.sequence_key == key && s.track_label == tlabel {
                     Some((i, files[i].name.clone(), s.sequence_number))
                 } else {
@@ -283,7 +283,7 @@ pub fn Toolbar() -> impl IntoView {
             .iter()
             .enumerate()
             .filter_map(|(i, g)| {
-                let t = g.track.as_ref()?;
+                let t = g.track.as_ref().filter(|_| files[i].closing.is_none())?;
                 if t.group_key == key {
                     Some((i, files[i].name.clone(), t.label.clone()))
                 } else {

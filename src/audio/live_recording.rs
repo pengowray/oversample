@@ -521,20 +521,16 @@ pub(crate) fn prune_empty_live_placeholders(state: &AppState, keep_idx: Option<u
     let below = |idx: usize| victims.iter().filter(|&&v| v < idx).count();
     let new_len = state.library.files().with_untracked(|f| f.len());
 
-    state.library.current_index().update(|ci| {
-        if let Some(c) = *ci {
-            *ci = if victims.contains(&c) {
-                // The viewed file itself was pruned — clamp into range.
-                if new_len == 0 {
-                    None
-                } else {
-                    Some(c.saturating_sub(below(c)).min(new_len - 1))
-                }
-            } else {
-                Some(c - below(c))
-            };
-        }
-    });
+    if let Some(c) = state.library.current_index().get_untracked() {
+        let moved = c - below(c);
+        let now = if victims.contains(&c) {
+            // The viewed file itself was pruned — clamp into range.
+            crate::closing::nearest_open(*state, moved.min(new_len.max(1) - 1), None)
+        } else {
+            Some(moved)
+        };
+        state.library.current_index().set(now);
+    }
     for id in victim_ids {
         crate::forget::closed(*state, id);
     }
@@ -658,11 +654,8 @@ pub(crate) fn cleanup_listen_file(state: &AppState) {
     let len = state.library.files().with_untracked(|f| f.len());
     match state.library.current_index().get_untracked() {
         Some(ci) if ci == idx => {
-            state.library.current_index().set(if len > 0 {
-                Some(idx.min(len - 1))
-            } else {
-                None
-            });
+            let instead = crate::closing::nearest_open(*state, idx.min(len.max(1) - 1), None);
+            state.library.current_index().set(instead);
         }
         Some(ci) if ci > idx => {
             state.library.current_index().set(Some(ci - 1));

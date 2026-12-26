@@ -122,6 +122,16 @@ pub fn install(state: AppState) {
             id.and_then(|id| files.iter().find(|f| f.id == id))
                 .map_or(JsValue::NULL, |f| JsValue::from_str(&f.name))
         };
+        // Every file in the list, with those that Undo can still bring back.
+        let list = js_sys::Array::new();
+        for f in &files {
+            let file = js_sys::Object::new();
+            set(&file, "id", JsValue::from_f64(f.id as f64));
+            set(&file, "name", JsValue::from_str(&f.name));
+            set(&file, "closing", JsValue::from_bool(f.closing.is_some()));
+            list.push(&file);
+        }
+        set(&o, "files", list.into());
         let current = state
             .library
             .current_index()
@@ -892,6 +902,13 @@ fn install_streaming_hooks(state: AppState, window: &web_sys::Window) {
         crate::components::file_sidebar::streaming_load::set_test_streaming_threshold(bytes);
     }) as Box<dyn Fn(JsValue)>);
     put("__oversample_set_stream_threshold", cb.as_ref());
+    cb.forget();
+
+    // How long Undo can bring back a file that is closed after this call.
+    let cb = Closure::wrap(Box::new(move |ms: f64| {
+        crate::closing::set_undo_time(ms as i32);
+    }) as Box<dyn Fn(f64)>);
+    put("__oversample_set_undo_time", cb.as_ref());
     cb.forget();
 
     // Sizes from which a recording is long, of its pieces, and what the live buffers

@@ -1,4 +1,5 @@
 import { test as base, expect, type Page } from "@playwright/test";
+import { undoTime } from "./close_file";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { ACCOUNT_ID, EMAIL, MockDrive, addGoogleCommands, mockServer } from "./drive_mock";
@@ -450,6 +451,7 @@ test.describe("Recordings in Google Drive: opening", () => {
     expect(drive.reads).toHaveLength(3);
 
     // After it is closed it can be opened again.
+    await undoTime(page, 300);
     await page.locator(".file-item-close").first().click();
     await expect(files(page)).toHaveCount(0);
     await entryButton(page).click();

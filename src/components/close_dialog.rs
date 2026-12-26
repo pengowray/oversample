@@ -41,13 +41,13 @@ pub fn CloseDialog() -> impl IntoView {
         }
     });
     let dismiss = move || asked.set(Asked::Nothing);
-    let close_them = move |_| {
+    let close_them = move |ev: web_sys::MouseEvent| {
         let ids = ids.get_untracked();
         let one = matches!(asked.get_untracked(), Asked::One(_));
         dismiss();
         for id in ids {
             if one {
-                closing::close(state, id);
+                closing::close(state, id, closing::by_key(&ev));
             } else if !is_entry_lost(id) {
                 if let Some(idx) = state.file_idx_for_id(id) {
                     remove_file_at(&state, idx);

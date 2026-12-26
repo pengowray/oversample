@@ -635,6 +635,13 @@ pub fn leave_if_file_left(state: AppState) {
     }
 }
 
+/// File `file_id` has left the file list, so its scene can't be reopened.
+pub fn file_closed(state: AppState, file_id: u64) {
+    if REOPEN.with_borrow(|r| r.as_ref().is_some_and(|r| r.file_id == file_id)) {
+        clear_notice(state);
+    }
+}
+
 /// The open recording is read at another rate now, so a scene that can be
 /// reopened is converted too.
 pub fn rate_changed(file_id: u64, rc: RateChange) {

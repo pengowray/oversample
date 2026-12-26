@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { resolve } from "node:path";
+import { closeAndDelete } from "./close_file";
 import { RATE, stubApp, systemDefault } from "./native_app";
 import { starts, storeModels, V3_BYTES, V3_CLASSES, V3_FILE } from "./fake_classifier";
 
@@ -324,6 +325,11 @@ test.describe("while a recording is being saved, in the apps", () => {
 test.describe("a save that takes minutes, in the apps", () => {
   const files = (page: Page) => page.locator(".file-item");
   const unsaved = (page: Page) => page.locator(".file-item .file-unsaved-asterisk");
+  /** Presses × on the recording. One that is only in memory is deleted, so × asks. */
+  async function closesRecording(page: Page, to: string) {
+    await files(page).filter({ hasText: "batcap_" }).locator(".file-item-close").click();
+    if (to === "To memory") await closeAndDelete(page);
+  }
   const notice = (page: Page, text: string) => page.locator(".app-toast-container").getByText(text, { exact: true });
   const SAVING = "Saving recording\u2026";
   const FIRST = "Saving previous recording first\u2026";
@@ -454,7 +460,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       await records(page, to);
       await opensFile(page, "other.wav");
       await stops(page);
-      await files(page).filter({ hasText: "batcap_" }).locator(".file-item-close").click();
+      await closesRecording(page, to);
       await expect(files(page)).toHaveCount(1);
       await saveEnds(page);
       await page.waitForTimeout(1500);
@@ -466,7 +472,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       await opensApp(page);
       await records(page, to);
       await opensFile(page, "other.wav");
-      await files(page).filter({ hasText: "batcap_" }).locator(".file-item-close").click();
+      await closesRecording(page, to);
       await expect(files(page)).toHaveCount(1, { timeout: 10_000 });
       await page.waitForTimeout(1500);
       await expect(files(page)).toHaveCount(1);
@@ -483,7 +489,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       await expect(files(page)).toHaveCount(1);
       await records(page, to);
       await expect(files(page)).toHaveCount(2);
-      await files(page).filter({ hasText: "batcap_" }).locator(".file-item-close").click();
+      await closesRecording(page, to);
       await expect(files(page)).toHaveCount(1, { timeout: 10_000 });
       await expect(files(page)).toContainText("second.wav");
     });

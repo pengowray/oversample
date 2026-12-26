@@ -3,8 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { closeAndDelete, undoTime } from "./close_file";
 import {
-  closeAndDelete,
   deleteMicFile,
   downloads,
   expectAllSound,
@@ -217,6 +217,7 @@ test("a recording comes back until it is closed", async ({ page, context }) => {
   const third = await nextPage(context, CUT);
   expect(await soundInApp(third)).toEqual(samples);
   await entries(third).first().hover();
+  await undoTime(third, 300);
   await third.locator(".file-item .file-item-close").first().click();
   await closeAndDelete(third);
   await expect(entries(third)).toHaveCount(0);
@@ -351,6 +352,7 @@ test("a download goes on when the recording is brought back and closed", async (
   const pieces = (await storedFiles(next)).length;
   expect(pieces).toBeGreaterThan(2);
   await entries(next).first().hover();
+  await undoTime(next, 300);
   await next.locator(".file-item .file-item-close").first().click();
   await closeAndDelete(next);
   await expect.poll(() => allFiles(next)).not.toContain("recording.json");
@@ -397,6 +399,7 @@ test("a page leaves files alone that another tab has taken over", async ({ page,
   await page.bringToFront();
   await page.waitForTimeout(500);
   await entries(page).first().hover();
+  await undoTime(page, 300);
   await page.locator(".file-item .file-item-close").first().click();
   await closeAndDelete(page);
   await expect(entries(page)).toHaveCount(0);
@@ -418,6 +421,7 @@ test("a page leaves files alone that another tab has taken over", async ({ page,
 const closesEntry = async (page: Page) => {
   await page.bringToFront();
   await entries(page).first().hover();
+  await undoTime(page, 300);
   await page.locator(".file-item .file-item-close").first().click();
   await closeAndDelete(page);
   await expect(entries(page)).toHaveCount(0);

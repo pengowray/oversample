@@ -1,4 +1,5 @@
 import { test, expect, chromium, type Page } from "@playwright/test";
+import { undoTime } from "./close_file";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -466,6 +467,7 @@ test("a copy that is read from its file pairs with its original, and closing it 
   await expect.poll(async () => (await snapshot(page)).currentFile).toBe("paired (denoised).wav");
 
   // Closing the copy deletes its file.
+  await undoTime(page, 300);
   await copy.locator(".file-item-close").click();
   await expect(copy).toHaveCount(0);
   await expect.poll(() => storedFiles(page)).toEqual([]);

@@ -1,6 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 import fs from "node:fs";
-import { KEPT, MIC_ARGS, PIECE, RATE, closeAndDelete, deleteMicFile, downloads, expectAllSound, expectWholeWav, listens, openApp, runsOfSound, snap, soundInApp, starts, stops, storedFiles } from "./counting_mic";
+import { closeAndDelete, undoTime } from "./close_file";
+import { KEPT, MIC_ARGS, PIECE, RATE, deleteMicFile, downloads, expectAllSound, expectWholeWav, listens, openApp, runsOfSound, snap, soundInApp, starts, stops, storedFiles } from "./counting_mic";
 
 /**
  * A long recording in the browser is written to the browser's storage in pieces
@@ -40,6 +41,7 @@ test("a long recording is whole, in the app and in the downloaded file", async (
 });
 
 const closes = async (page: Page) => {
+  await undoTime(page, 300);
   await page.locator(".file-item .file-item-close").first().click();
   await closeAndDelete(page);
 };

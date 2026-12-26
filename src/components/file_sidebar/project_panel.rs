@@ -31,12 +31,14 @@ fn open_file_index(
     pf: &crate::project::ProjectFile,
 ) -> Option<usize> {
     open.iter().position(|lf| {
-        lf.identity
+        let is_same = lf
+            .identity
             .as_ref()
             .is_some_and(|id| pf.identity.is_same_file(id))
             // An A2O clip fetched again is the same clip, whatever bytes
             // the server sent this time.
-            || (pf.origin_clip.is_some() && lf.origin_clip == pf.origin_clip)
+            || (pf.origin_clip.is_some() && lf.origin_clip == pf.origin_clip);
+        is_same && lf.closing.is_none()
     })
 }
 
@@ -49,7 +51,9 @@ pub(crate) fn add_open_files_to_project(state: AppState, only: Option<u64>) -> u
     let mut added = 0;
     state.project.current().update(|p| {
         let Some(proj) = p else { return };
-        for f in loaded.iter().filter(|f| only.is_none_or(|id| f.id == id)) {
+        let wanted =
+            |f: &&crate::state::LoadedFile| f.closing.is_none() && only.is_none_or(|id| f.id == id);
+        for f in loaded.iter().filter(wanted) {
             let Some(identity) = &f.identity else {
                 continue;
             };
@@ -210,7 +214,7 @@ fn NoProjectView() -> impl IntoView {
     let on_create = move |_: web_sys::MouseEvent| {
         let files = state.library.files().get_untracked();
         let mut proj = BatProject::new();
-        for f in files.iter() {
+        for f in files.iter().filter(|f| f.closing.is_none()) {
             if let Some(ref identity) = f.identity {
                 let idx = proj.add_file(identity.clone(), Some(audio_meta_from_loaded(f)));
                 proj.files[idx].origin_clip = f.origin_clip.clone();
@@ -301,7 +305,10 @@ fn NoProjectView() -> impl IntoView {
                 <OffButton class="project-btn"
                     on_press=Callback::new(on_create)
                     off=Signal::derive(move || {
-                        let none = state.library.files().with(|f| f.is_empty());
+                        let none = state
+                            .library
+                            .files()
+                            .with(|files| files.iter().all(|f| f.closing.is_some()));
                         none.then_some(Off::NoRecording)
                     })
                     title="Create a new project from loaded files"
@@ -403,7 +410,8 @@ fn ProjectView(project: BatProject) -> impl IntoView {
     let timelines_clone = project.timelines.clone();
 
     // Track which project files are currently loaded
-    let loaded_files = state.library.files().get_untracked();
+    let mut loaded_files = state.library.files().get_untracked();
+    loaded_files.retain(|f| f.closing.is_none());
     let file_statuses: Vec<(crate::project::ProjectFile, bool)> = project
         .files
         .iter()
@@ -540,7 +548,7 @@ fn ProjectView(project: BatProject) -> impl IntoView {
             let mut merged_count = 0u32;
             let mut skipped = 0u32;
 
-            for f in loaded.iter() {
+            for f in loaded.iter().filter(|f| f.closing.is_none()) {
                 let Some(ref identity) = f.identity else {
                     continue;
                 };
@@ -598,25 +606,20 @@ fn ProjectView(project: BatProject) -> impl IntoView {
 
     let selected_proj_indices: RwSignal<Vec<usize>> = RwSignal::new(Vec::new());
 
-    // Map project file index → runtime file index (only for loaded files)
-    let proj_to_runtime: StoredValue<Vec<Option<usize>>> = StoredValue::new(
-        file_statuses
-            .iter()
-            .map(|(pf, is_loaded)| {
-                if !is_loaded {
-                    return None;
-                }
-                open_file_index(&loaded_files, pf)
-            })
-            .collect(),
-    );
+    let file_statuses_sv = StoredValue::new(file_statuses.clone());
+    // Project file index → where the file is in the list of open files now: its place
+    // changes when another file is closed.
+    let runtime_of = move |pi: usize| {
+        file_statuses_sv.with_value(|statuses| {
+            let (pf, _) = statuses.get(pi).filter(|(_, is_loaded)| *is_loaded)?;
+            let files = state.library.files();
+            files.with_untracked(|files| open_file_index(files, pf))
+        })
+    };
 
     let on_create_timeline = move |_: web_sys::MouseEvent| {
         let sel = selected_proj_indices.get_untracked();
-        let runtime_indices: Vec<usize> = sel
-            .iter()
-            .filter_map(|&pi| proj_to_runtime.with_value(|p2r| p2r.get(pi).copied().flatten()))
-            .collect();
+        let runtime_indices: Vec<usize> = sel.iter().filter_map(|&pi| runtime_of(pi)).collect();
         if runtime_indices.len() < 2 {
             return;
         }
@@ -631,7 +634,6 @@ fn ProjectView(project: BatProject) -> impl IntoView {
     // The list is rebuilt when the open timeline or its order changes: while
     // a timeline is open and its files have an order, they are listed first,
     // in that order, each with buttons that move it (as in the Files tab).
-    let file_statuses_sv = StoredValue::new(file_statuses.clone());
     let file_items = move || {
         let arrangement = state.timeline.arrangement().get();
         let tl_runtime: Vec<usize> = if state.timeline.active().with(|t| t.is_some())
@@ -641,8 +643,6 @@ fn ProjectView(project: BatProject) -> impl IntoView {
         } else {
             Vec::new()
         };
-        let runtime_of =
-            move |pi: usize| proj_to_runtime.with_value(|p| p.get(pi).copied().flatten());
         let statuses = file_statuses_sv.get_value();
         let first: Vec<usize> = tl_runtime
             .iter()

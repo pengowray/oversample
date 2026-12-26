@@ -258,6 +258,9 @@ pub struct LoadedFile {
     /// A recording of an earlier page or run of the app, brought back when this one
     /// started.
     pub recovered: bool,
+    /// The file was closed, and Undo can still bring it back. The file list shows it as
+    /// "Closed ...", and everything else that lists or counts files leaves it out.
+    pub closing: Option<crate::closing::Closing>,
     /// Read-only mode: annotations are ephemeral, no auto-save to central store or sidecar.
     pub read_only: bool,
     /// A file-adjacent .batm sidecar existed when this file was loaded.
@@ -345,6 +348,7 @@ impl LoadedFile {
             cached_peak_db: None,
             cached_full_peak_db: None,
             recovered: false,
+            closing: None,
             read_only: false,
             had_sidecar: false,
             beside_only: false,
@@ -4546,7 +4550,8 @@ impl AppState {
         self.library.files().with(|files| {
             let names: Vec<String> = files.iter().map(|f| f.name.clone()).collect();
             let links = crate::components::file_sidebar::file_groups::compute_denoise_links(&names);
-            links.get(idx)?.partner()
+            let partner = links.get(idx)?.partner();
+            partner.filter(|&i| files.get(i).is_some_and(|f| f.closing.is_none()))
         })
     }
 
@@ -4556,11 +4561,7 @@ impl AppState {
         if self.timeline.active().with_untracked(|t| t.is_some()) {
             return None;
         }
-        let idx = self.library.current_index().get_untracked()?;
-        crate::components::file_sidebar::file_groups::denoise_partner(
-            &self.file_groups_untracked(),
-            idx,
-        )
+        untrack(|| self.denoise_partner())
     }
 
     /// Switch between the open file and the other file of its original +

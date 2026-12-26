@@ -9,6 +9,7 @@ pub(crate) use project_panel::{
 };
 pub mod analysis;
 pub mod call_detection_panel;
+mod closed_row;
 mod loading;
 pub mod metadata_panel;
 mod open_files;

@@ -401,11 +401,6 @@ pub fn denoise_pair_members(groups: &[FileGroupInfo], idx: usize) -> Vec<usize> 
     members
 }
 
-/// The file the Denoised switch opens from `idx` (see `DenoiseLinks::partner`).
-pub fn denoise_partner(groups: &[FileGroupInfo], idx: usize) -> Option<usize> {
-    groups.get(idx)?.denoise.partner()
-}
-
 /// Move every denoised copy in `order` (a list of file indices) to directly
 /// after its original, so the file list can show it indented under the
 /// original. Copies of one original keep their relative order.
@@ -502,6 +497,11 @@ mod scope_tests {
     fn groups_of(names: &[&str]) -> Vec<FileGroupInfo> {
         let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
         compute_all_groups(&names, &[])
+    }
+
+    /// The file the Denoised switch opens from `idx`.
+    fn denoise_partner(groups: &[FileGroupInfo], idx: usize) -> Option<usize> {
+        groups.get(idx)?.denoise.partner()
     }
 
     #[test]

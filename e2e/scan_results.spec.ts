@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { undoTime } from "./close_file";
 
 /**
  * What the app finds by reading a whole recording (src/measure/scan.rs): the
@@ -110,6 +111,7 @@ test("a recording read as it is needed gives the same as one in memory", async (
 
   // Closing the recording drops what was found in it.
   expect((await snap(other)).measureBytes).toBeGreaterThan(100_000);
+  await undoTime(other, 300);
   await other.locator(".file-item", { hasText: "sweeps.wav" }).locator(".file-item-close").click();
   await expect.poll(async () => (await snap(other)).measureBytes).toBe(0);
   await other.close();

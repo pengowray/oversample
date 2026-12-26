@@ -494,7 +494,7 @@ pub(super) fn publish() {
     let mut queued = native_uploads::queued();
     let list: Vec<Upload> = with(|q| {
         let failed = q.tries > 0 && q.unreadable == 0;
-        queued.extend(q.entries.iter().map(|e| {
+        queued.extend(q.entries.iter().filter(|e| !is_closing(q, &e.id)).map(|e| {
             let current = q.current.as_ref().filter(|(id, _)| *id == e.id);
             let elsewhere = q.memory.get(&e.id).is_some_and(|r| r.elsewhere);
             Queued {
@@ -930,6 +930,36 @@ pub(crate) fn go_on(file_id: u64, upload: Option<String>, cancelled: bool) {
     wake();
 }
 
+/// Whether the user has closed the entry of a recording that is only in this page, and
+/// can still press Undo (`crate::closing`).
+fn is_closing(q: &Queue, id: &str) -> bool {
+    let file_id = q.files.get(id).filter(|_| q.memory.contains_key(id));
+    (q.state.zip(file_id)).is_some_and(|(state, id)| crate::closing::is_closing(state, *id))
+}
+
+/// Nothing of recording `id` is sent now, and it stays in the queue.
+fn is_held_back(q: &Queue, id: &str) -> bool {
+    q.memory.get(id).is_some_and(|r| r.elsewhere) || is_closing(q, id)
+}
+
+/// Entry `file_id` of the file list was closed, or Undo was pressed. Until Undo, the
+/// upload of a recording that is only in this page waits.
+pub(crate) fn closing_changed(file_id: u64) {
+    let is_here = with(|q| q.memory.keys().any(|id| q.files.get(id) == Some(&file_id)));
+    if !is_here {
+        return;
+    }
+    let stops = with(|q| {
+        let current = q.current.as_ref().is_some_and(|(id, _)| is_closing(q, id));
+        q.abort.take_if(|_| current)
+    });
+    if let Some(abort) = stops {
+        abort.abort();
+    }
+    publish();
+    wake();
+}
+
 /// The user's "Retry": upload the stopped recordings, and don't wait for the
 /// next try.
 pub fn retry() {
@@ -1204,9 +1234,7 @@ async fn run() {
         }
         let next = with(|q| {
             let account = q.account.clone()?;
-            let memory = &q.memory;
-            let elsewhere = |e: &&Entry| memory.get(&e.id).is_some_and(|r| r.elsewhere);
-            let here = q.entries.iter().filter(|e| !elsewhere(e));
+            let here = q.entries.iter().filter(|e| !is_held_back(q, &e.id));
             rules::next_entry(here, &account).cloned()
         });
         let Some(entry) = next else {
@@ -1377,8 +1405,7 @@ pub(super) fn tell_not_cancelled(name: &str) {
 /// The entry `id` as it is now, if its upload may go on.
 fn current_entry(gen: u64, id: &str) -> Result<Entry, End> {
     let entry = with(|q| q.entries.iter().find(|e| e.id == id).cloned()).ok_or(End::Cancelled)?;
-    let elsewhere = with(|q| q.memory.get(id).is_some_and(|r| r.elsewhere));
-    if possible(gen) && !elsewhere {
+    if possible(gen) && !with(|q| is_held_back(q, id)) {
         Ok(entry)
     } else {
         Err(End::NotNow)

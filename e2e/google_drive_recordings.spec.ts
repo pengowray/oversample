@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { ACCOUNT_ID, MockDrive, addGoogleCommands, mockServer } from "./drive_mock";
 import { canBeLeft, comesBack, heldLocks, leaves } from "./page_left";
 import { annotate } from "./annotate";
+import { closeAndDelete, closed, pressesUndo, undoTime } from "./close_file";
 import { NativeUploads, stubApp, systemDefault } from "./native_app";
 import { closeSettings, openSettings } from "./settings";
 
@@ -887,13 +888,36 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await openSettings(page);
     await expect(uploadList(page)).toHaveCount(1);
     await closeSettings(page);
-    page.on("dialog", (d) => d.accept());
-    await page.locator(".file-item.active .file-item-close, .file-item.selected .file-item-close").first().click();
+    await undoTime(page, 1_000);
+    await page.locator(".file-item.active .file-item-close").first().click();
+    await expect(page.getByText("It is not in Google Drive yet. Closing stops the upload and deletes it.")).toBeVisible();
+    await closeAndDelete(page);
     await openSettings(page);
     await expect(uploadList(page)).toHaveCount(0);
     drive.putFaults = [];
     await page.waitForTimeout(6_000);
     expect(drive.recordings()).toEqual([]);
+  });
+
+  test("an upload waits while Undo can bring the recording back, and then goes on", async ({ page }) => {
+    const drive = new MockDrive();
+    drive.putFaults = Array(50).fill({ status: 503 });
+    await chosenBefore(page);
+    await mockServer(page, drive);
+    await openApp(page);
+    const name = await records(page);
+    await openInfo(page);
+    await expect(infoRow(page)).toContainText("Can't reach Drive", { timeout: 15_000 });
+    await page.locator(".file-item.active .file-item-close").first().click();
+    await closeAndDelete(page);
+    await expect(closed(page)).toHaveCount(1);
+    drive.putFaults = [];
+    await page.waitForTimeout(6_000);
+    expect(drive.recordings()).toEqual([]);
+    await pressesUndo(page);
+    await uploaded(drive).toBe(1);
+    hasRecording(drive, name);
+    await expect(unsaved(page)).toHaveCount(0);
   });
 
   test("a running recording can't be saved to Drive", async ({ page }) => {

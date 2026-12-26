@@ -3688,6 +3688,24 @@ a.open-link-btn {
     background: #222;
 }
 
+/* "Closed ..." with Undo, in the place of a closed file's row. */
+.file-closed {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 16px;
+    border-bottom: 1px solid #222;
+    color: #999;
+    font-size: 13px;
+}
+.file-closed-name {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 /* A denoised copy, listed directly under the recording it was made from
    (file_groups.rs: place_copies_after_originals). The indent shows that the
    two belong together. */
@@ -3747,11 +3765,18 @@ a.open-link-btn {
     border-color: #444;
     color: #bbb;
 }
-.recovered-bar .setting-btn {
+.recovered-bar .setting-btn,
+.file-closed .setting-btn {
+    flex: none;
     min-height: 24px;
     padding: 2px 8px;
     font-size: 11px;
     white-space: nowrap;
+}
+.app.mobile .file-closed .setting-btn {
+    min-height: 36px;
+    padding: 2px 14px;
+    font-size: 13px;
 }
 
 /* Timeline active banner */

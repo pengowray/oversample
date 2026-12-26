@@ -448,25 +448,29 @@ impl TimelineView {
     /// place its own file gives it and shows the chosen channel's file of the
     /// same take. A request for a channel the timeline does not offer is
     /// ignored; the result's `track` says which channel was applied.
+    ///
+    /// A file that is being closed ([`LoadedFile::closing`]) has no part in it.
     pub fn from_files(
         file_indices: &[usize],
         files: &[LoadedFile],
         track: Option<&str>,
         arrangement: Arrangement,
     ) -> Option<Self> {
-        if file_indices.len() < 2 {
+        let is_closing = |i: usize| files.get(i).is_some_and(|f| f.closing.is_some());
+        let mut indices = file_indices.to_vec();
+        indices.retain(|&i| !is_closing(i));
+        if indices.len() < 2 {
             return None;
         }
 
         let channels: Vec<Option<TrackInfo>> = files
             .iter()
-            .map(|f| file_groups::channel_of(&f.name))
+            .map(|f| {
+                let channel = file_groups::channel_of(&f.name);
+                channel.filter(|_| f.closing.is_none())
+            })
             .collect();
-        let indices: Vec<usize> = file_indices
-            .iter()
-            .copied()
-            .filter(|&i| i < files.len())
-            .collect();
+        indices.retain(|&i| i < files.len());
         if indices.is_empty() {
             return None;
         }

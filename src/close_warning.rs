@@ -9,8 +9,14 @@
 
 use crate::file_status::FileStatus;
 use crate::state::store_fields::*;
-use crate::state::AppState;
+use crate::state::{AppState, LoadedFile};
 use leptos::prelude::*;
+
+/// Whether `file` is a recording that is not saved. One that the user has closed is left
+/// out: they were asked then.
+fn is_unsaved(file: &LoadedFile) -> bool {
+    file.status == FileStatus::Unsaved && file.closing.is_none()
+}
 
 /// The finished recordings that are not saved, and the "To memory" recording
 /// still running, if any. A running "To file" recording is left out: its
@@ -22,12 +28,12 @@ fn unsaved(state: AppState) -> (Vec<String>, Option<String>) {
         let names = files
             .iter()
             .enumerate()
-            .filter(|(i, f)| f.status == FileStatus::Unsaved && Some(*i) != live)
+            .filter(|(i, f)| is_unsaved(f) && Some(*i) != live)
             .map(|(_, f)| f.name.clone())
             .collect();
         let running = live
             .and_then(|i| files.get(i))
-            .filter(|f| f.status == FileStatus::Unsaved && to_memory)
+            .filter(|f| is_unsaved(f) && to_memory)
             .map(|f| f.name.clone());
         (names, running)
     })
@@ -79,7 +85,7 @@ fn watch_browser(state: AppState) {
     let on_unload = Closure::<dyn Fn(web_sys::BeforeUnloadEvent)>::new(
         move |ev: web_sys::BeforeUnloadEvent| {
             let any = state.library.files().try_with_untracked(|files| {
-                files.iter().any(|f| f.status == FileStatus::Unsaved)
+                files.iter().any(is_unsaved)
             });
             if any == Some(true) {
                 ev.prevent_default();

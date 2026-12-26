@@ -17,6 +17,7 @@ use web_sys::{
     CanvasRenderingContext2d, DragEvent, HtmlCanvasElement, HtmlInputElement, ImageData, MouseEvent,
 };
 
+use super::closed_row::closed_row;
 use super::loading::DemoEntry;
 use super::open_files::{accept_list, open_dropped, open_files, OpenedFrom, Source};
 use super::suggestions::BatsForYou;
@@ -67,7 +68,7 @@ pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
     }
 }
 
-/// Remove the file at `idx` from the list and reconcile EVERY piece of state
+/// Remove the file at `idx` from the list for good and reconcile EVERY piece of state
 /// that keys off a file's positional index, because `Vec::remove(i)` shifts
 /// all files after `i` down by one.
 ///
@@ -82,8 +83,7 @@ pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
 /// Also stops playback if the closed file was being played, and restores the
 /// new current file's viewport.
 ///
-/// Used for the synchronous close-button path and for the post-stop close
-/// path that runs after an async stop_listening / stop_recording.
+/// The × of a file's row comes here some seconds later (`crate::closing`).
 pub(crate) fn remove_file_at(state: &AppState, i: usize) {
     if state.playback.is_playing().get_untracked()
         && state.library.current_index().get_untracked() == Some(i)
@@ -101,26 +101,19 @@ pub(crate) fn remove_file_at(state: &AppState, i: usize) {
             closed = Some(id);
         }
     });
-    // Read files len OUTSIDE the current_index().update() guard — siblings in
+    // Read the files OUTSIDE the current_index().update() guard — siblings in
     // the `library` store share one borrow cell (inner read would conflict).
-    let new_len = state.library.files().get_untracked().len();
+    let instead = crate::closing::nearest_open(*state, i.saturating_sub(1), None);
     state.library.current_index().update(|idx| {
         *idx = match *idx {
-            Some(cur) if cur == i => {
-                if new_len == 0 {
-                    None
-                } else if i > 0 {
-                    Some(i - 1)
-                } else {
-                    Some(0)
-                }
-            }
+            Some(cur) if cur == i => instead,
             Some(cur) if cur > i => Some(cur - 1),
             other => other,
         };
     });
     if let Some(id) = closed {
         crate::forget::closed(*state, id);
+        crate::scenes::apply::file_closed(*state, id);
     }
     // Reconcile the positional caches + multi-select + timeline (shared with
     // the stop-listening removal path in live_recording).
@@ -253,7 +246,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
             {move || {
                 let file_vec = files.get();
                 let loading_empty = loading_files.with(|v| v.is_empty());
-                let no_files = file_vec.is_empty() && loading_empty;
+                let no_files = file_vec.iter().all(|f| f.closing.is_some()) && loading_empty;
                 let is_tauri = state.is_tauri;
 
                 // Build the file rows only when there are files. The action
@@ -297,6 +290,10 @@ pub(super) fn FilesPanel() -> impl IntoView {
                 for (_pos, &i) in sorted_indices.iter().enumerate() {
                     {
                         let f = &file_vec[i];
+                        if let Some(closing) = &f.closing {
+                            items.push(closed_row(state, f.id, &f.name, closing.height).into_any());
+                            continue;
+                        }
                         let name = f.name.clone();
                         let preview = f.preview.clone();
                         // In the apps one in progress is not marked (see the toolbar).
@@ -379,7 +376,11 @@ pub(super) fn FilesPanel() -> impl IntoView {
                             if shift {
                                 let anchor = current_idx.get_untracked().unwrap_or(0);
                                 let (lo, hi) = if anchor <= i { (anchor, i) } else { (i, anchor) };
-                                state.timeline.selected_file_indices().set((lo..=hi).collect());
+                                let open = state.library.files().with_untracked(|files| {
+                                    let is_open = |i: &usize| files.get(*i).is_some_and(|f| f.closing.is_none());
+                                    (lo..=hi).filter(is_open).collect()
+                                });
+                                state.timeline.selected_file_indices().set(open);
                                 return;
                             }
 
@@ -391,7 +392,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                         };
                         let on_close = move |ev: MouseEvent| {
                             ev.stop_propagation();
-                            crate::closing::press(state, file_id);
+                            crate::closing::press(state, file_id, &ev);
                         };
                         let on_download =
                             move |_: ()| crate::file_status::download_recording(state, file_id);
@@ -419,6 +420,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     if is_selected() { cls.push_str(" selected"); }
                                     cls
                                 }
+                                data-file-id=file_id.to_string()
                                 on:click=on_click
                             >
                                 {preview.map(|pv| {
@@ -509,8 +511,9 @@ pub(super) fn FilesPanel() -> impl IntoView {
                     let on_exit_timeline = move |_: web_sys::MouseEvent| {
                         crate::timeline::close(&state);
                         // Restore to first file if none active
-                        if state.library.current_index().get_untracked().is_none() && !state.library.files().with_untracked(|f| f.is_empty()) {
-                            state.library.current_index().set(Some(0));
+                        if state.library.current_index().get_untracked().is_none() {
+                            let first = crate::closing::nearest_open(state, 0, None);
+                            state.library.current_index().set(first);
                         }
                     };
 
@@ -576,7 +579,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     </div>
                                 }
                             })}
-                            {(!no_files).then(|| view! {
+                            {(!items.is_empty()).then(|| view! {
                                 <div>{items}</div>
                             })}
                             // Show loading entries that don't yet have a file in the list
