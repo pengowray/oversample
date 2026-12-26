@@ -263,7 +263,7 @@ pub fn Spectrogram() -> impl IntoView {
     let state = expect_context::<AppState>();
     let voice_strip = expect_context::<crate::voice::VoiceStrip>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
-    let dots_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+    let marks_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
 
     // Bumped by a ResizeObserver whenever the canvas' CSS box changes size.
     // The main render Effect subscribes to this so initial layout races and
@@ -612,10 +612,10 @@ pub fn Spectrogram() -> impl IntoView {
                 .flatten();
             let layers_on = crate::source_layers::overlay::on(state);
             let dimmed_3d = shown_3d && layers_on;
-            // In the flat view the layers cover this canvas, so the formant
-            // dots go on a canvas above them.
-            let dots_canvas = (layers_on && !shown_3d)
-                .then(|| dots_canvas_ref.get())
+            // In the flat view the layers cover this canvas, so the marks go
+            // on a canvas above them.
+            let marks_canvas = (layers_on && !shown_3d)
+                .then(|| marks_canvas_ref.get())
                 .flatten();
             let _tilt_3d = state.spect.tilt_3d().get();
             let _height_3d = state.spect.height_3d().get();
@@ -683,8 +683,6 @@ pub fn Spectrogram() -> impl IntoView {
                 .dyn_into::<CanvasRenderingContext2d>()
                 .unwrap();
 
-            let dots_ctx = dots_canvas.and_then(|c| cleared_context(&c, display_w, display_h));
-
             // In 3D the spectrogram goes to a canvas of its own, in grey, and
             // this canvas has only what is drawn over it: see `view_3d`.
             let floor_3d = crate::view_3d::floor(state, display_w as f64, display_h as f64);
@@ -694,6 +692,10 @@ pub fn Spectrogram() -> impl IntoView {
             let in_3d = level_ctx.is_some();
             let _height_picture = in_3d.then(spectrogram_renderer::height_picture);
             let base_ctx = level_ctx.unwrap_or_else(|| ctx.clone());
+            // From here on `ctx` is for what is drawn over the spectrogram.
+            let ctx = marks_canvas
+                .and_then(|c| cleared_context(&c, display_w, display_h))
+                .unwrap_or(ctx);
             if in_3d {
                 ctx.clear_rect(0.0, 0.0, display_w as f64, display_h as f64);
             }
@@ -1207,11 +1209,11 @@ pub fn Spectrogram() -> impl IntoView {
                 };
                 abstract_view::begin();
                 if waterfall_active {
-                    abstract_view::draw_live(state, &ctx, place);
+                    abstract_view::draw_live(state, &base_ctx, place);
                 } else if let Some(tl) = &timeline {
-                    abstract_view::draw_timeline(state, &ctx, tl, &files, place);
+                    abstract_view::draw_timeline(state, &base_ctx, tl, &files, place);
                 } else {
-                    abstract_view::draw_file(state, &ctx, file, place);
+                    abstract_view::draw_file(state, &base_ctx, file, place);
                 }
             }
 
@@ -1566,7 +1568,7 @@ pub fn Spectrogram() -> impl IntoView {
                     // sound (`voice::StripShows`).
                     if let Some((pieces, counted)) = voice_marks.as_ref() {
                         balls = crate::canvas::voice_marks::draw_voice_marks(
-                            dots_ctx.as_ref().unwrap_or(&ctx),
+                            &ctx,
                             pieces,
                             voice_hop_s,
                             counted.as_deref(),
@@ -2244,8 +2246,9 @@ pub fn Spectrogram() -> impl IntoView {
             })}
             <crate::source_layers::overlay::SourceLayersCanvas size_tick=canvas_size_tick/>
             <Show when=move || crate::source_layers::overlay::on(state) && !crate::view_3d::shown(state)>
-                <canvas class="formant-dots-canvas" node_ref=dots_canvas_ref/>
+                <canvas class="marks-canvas" node_ref=marks_canvas_ref/>
             </Show>
+            <crate::source_layers::overlay::SourceLayersNote/>
             {move || (state.viewmode.main_view().get() == MainView::Abstract).then(|| view! {
                 <crate::components::abstract_view::AbstractStage/>
             })}
