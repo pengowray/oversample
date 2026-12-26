@@ -3,23 +3,28 @@
 //! asks first, because closing them deletes them. Each of them comes back at every
 //! visit until it is saved or closed.
 
+use crate::audio::long_recovery::TAKEN;
 use crate::components::file_sidebar::files_panel::remove_file_at;
 use crate::components::modal::Modal;
 use crate::file_status::FileStatus;
 use crate::format_time::format_duration_compact;
+use crate::opfs_audio::is_entry_lost;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use leptos::prelude::*;
 
 /// Whether "Close all" closes `file`: it was brought back, is still not saved, and is
-/// not on its way to Google Drive, because closing it would end its upload.
+/// not on its way to Google Drive, because closing it would end its upload. One that
+/// another tab can have taken over is left to that tab, which can be uploading it.
 fn is_closed_by_it(state: AppState, file: &LoadedFile) -> bool {
     file.recovered
         && file.status == FileStatus::Unsaved
         && crate::cloud::recordings::copy_of(state, file.id).is_none()
+        && !is_entry_lost(file.id)
 }
 
-/// The ids of the recordings that "Close all" closes. Reactive.
+/// The ids of the recordings that "Close all" closes. Reactive, except for what other
+/// tabs do: a press looks again.
 fn closable(state: AppState) -> Vec<u64> {
     state.library.files().with(|files| {
         let closed = files.iter().filter(|f| is_closed_by_it(state, f));
@@ -42,7 +47,11 @@ pub fn RecoveredBar() -> impl IntoView {
                     <button
                         class="setting-btn"
                         on:click=move |_| {
-                            state.dialogs.close_recovered().set(ids.get_untracked());
+                            let ids = untrack(|| closable(state));
+                            if ids.is_empty() {
+                                state.show_error_toast(TAKEN);
+                            }
+                            state.dialogs.close_recovered().set(ids);
                         }
                     >"Close all"</button>
                 </div>
@@ -69,6 +78,9 @@ pub fn CloseRecoveredDialog() -> impl IntoView {
     let dismiss = move || asked.set(Vec::new());
     let close_them = move |_| {
         for id in ids.get_untracked() {
+            if is_entry_lost(id) {
+                continue;
+            }
             if let Some(idx) = state.file_idx_for_id(id) {
                 remove_file_at(&state, idx);
             }
@@ -98,8 +110,8 @@ pub fn CloseRecoveredDialog() -> impl IntoView {
     };
     // One is left when the others have reached Google Drive meanwhile.
     let text = move || match ids.with(Vec::len) {
-        1 => "It is not saved. Closing it deletes it.",
-        _ => "They are not saved. Closing them deletes them.",
+        1 => "It is not saved. Closing deletes it permanently.",
+        _ => "They are not saved. Closing deletes them permanently.",
     };
     move || {
         is_open.get().then(|| {

@@ -5415,6 +5415,12 @@ a.open-link-btn {
     color: #bbb;
     line-height: 1.5;
     padding-bottom: 8px;
+    /* A line and a shadow at the lower edge while there is more to scroll to. The
+       first layer moves with the text, and covers them at its end. */
+    background:
+        linear-gradient(#1e1e2e, #1e1e2e) bottom / 100% 16px no-repeat local,
+        linear-gradient(#666, #666) bottom / 100% 1px no-repeat scroll,
+        linear-gradient(transparent, rgba(0, 0, 0, 0.55)) bottom / 100% 16px no-repeat scroll;
 }
 .modal-actions {
     display: flex;

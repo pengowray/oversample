@@ -712,3 +712,25 @@ test("Close all empties the list, and nothing comes back", async ({ page, contex
   await next.close();
   await emptyPage(context);
 });
+
+test("Close all leaves recordings alone that another tab has taken over", async ({ page, context }) => {
+  await leavesRecordings(page, 2);
+  const next = await context.newPage();
+  await openApp(next);
+  await expect(unsaved(next)).toHaveCount(2);
+  const files = (await allFiles(next)).sort();
+  const other = await plainPage(context);
+  await next.bringToFront();
+  await closeAll(next).click();
+  await takesLocks(other);
+  await question(next).getByRole("button", { name: "Close and delete" }).click();
+  await expect(question(next)).toHaveCount(0);
+  await expect(entries(next)).toHaveCount(2);
+
+  await expect(toast(next)).toHaveCount(0, { timeout: 20_000 });
+  await closeAll(next).click();
+  await expect(next.getByText(TAKEN)).toBeVisible();
+  await expect(question(next)).toHaveCount(0);
+  await expect(entries(next)).toHaveCount(2);
+  expect((await allFiles(next)).sort()).toEqual(files);
+});
