@@ -156,38 +156,17 @@ test("the Data analysis tab reads the levels of a whole recording that has just 
   await expect(panel.getByText(/so far/)).toHaveCount(0);
 });
 
-// The model is not in the repository, so a fake worker counts the pictures it
-// is asked for.
 test("Source layers read a recording that has just stopped", async ({ page }) => {
-  await page.route("**/dev-models/source_layers.onnx", (route) =>
-    route.fulfill({
-      status: 200,
-      headers: { "content-type": "application/octet-stream", "content-length": "2000000" },
-    }),
-  );
-  await page.route("**/source-layers-worker.js", (route) =>
-    route.fulfill({
-      contentType: "text/javascript",
-      body: `const asked = new BroadcastChannel("source-layers-asked");
-        self.onmessage = (ev) => {
-          if (ev.data.type === "load") return self.postMessage({ type: "loaded", ms: 1 });
-          asked.postMessage(1);
-          const layers = new Uint8Array(3 * 1024 * 384);
-          self.postMessage({ type: "done", req: ev.data.req, ms: 1, layers }, [layers.buffer]);
-        };`,
-    }),
-  );
   await startsRecording(page);
   await stopsRecording(page, 4_000);
-  await page.evaluate(() => {
-    const w = window as any;
-    w.asked = 0;
-    w.askedChannel = new BroadcastChannel("source-layers-asked");
-    w.askedChannel.onmessage = () => w.asked++;
-  });
   await page.locator(".view-radio-group button", { hasText: "Spec" }).click();
   await page.locator(".source-layers-switch [role=switch]").check();
-  await expect.poll(() => page.evaluate(() => (window as any).asked), { timeout: 20_000 }).toBeGreaterThan(0);
+  const drawn = () =>
+    page.evaluate(() => {
+      const s = (window as any).__oversample_test();
+      return s.layerTiles > 0 && s.layerTilesDrawn === s.layerTiles;
+    });
+  await expect.poll(drawn, { timeout: 20_000 }).toBe(true);
 });
 
 /** Listens, and leaves the sound a moment to come in. */
