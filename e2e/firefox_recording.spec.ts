@@ -79,6 +79,11 @@ function expectOneRun(samples: ArrayLike<number>, atLeastSecs: number, rate = 44
   expect(runs[0].frames).toBeGreaterThan(atLeastSecs * rate);
 }
 
+/** Waits until more than 3 s of the recording are stored: a piece is a third of a second.
+ * On a busy computer the sound comes later than the start. */
+const isStored = (page: Page) =>
+  expect.poll(async () => (await storedFiles(page)).length, { timeout: 40_000 }).toBeGreaterThan(10);
+
 for (const [what, longFrom] of [
   ["long", LONG_FROM],
   ["short", NEVER_LONG],
@@ -86,8 +91,7 @@ for (const [what, longFrom] of [
   test(`Firefox: a ${what} recording is whole, and comes back when its tab was closed`, async () => {
     let page = await opens(longFrom);
     await starts(page);
-    await page.waitForTimeout(4_000);
-    expect((await storedFiles(page)).length).toBeGreaterThan(3);
+    await isStored(page);
     await stops(page);
     const before = await soundInApp(page);
     expectOneRun(before, 3);
@@ -107,7 +111,7 @@ for (const [what, longFrom] of [
   test(`Firefox: a ${what} recording comes back when Firefox was killed`, async () => {
     let page = await opens(longFrom);
     await starts(page);
-    await page.waitForTimeout(5_000);
+    await isStored(page);
     const closed = context.waitForEvent("close");
     execFileSync("pkill", ["-KILL", "-f", "--", profile]);
     await closed;
