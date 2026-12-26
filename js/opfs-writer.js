@@ -11,6 +11,8 @@ async function write(path, bytes) {
     const handle = await dir.getFileHandle(path.at(-1), { create: true });
     const access = await handle.createSyncAccessHandle();
     try {
+        // The file can be there already, and be longer.
+        access.truncate(0);
         for (let at = 0; at < bytes.length;) {
             const written = access.write(bytes.subarray(at), { at });
             if (!(written > 0)) throw new Error('nothing was written');

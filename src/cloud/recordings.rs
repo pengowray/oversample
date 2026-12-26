@@ -21,6 +21,7 @@ use super::drive::{self, DriveError, DriveFile};
 use super::http::{Body, NoResponse};
 use super::rules::upload::{self as rules, Entry, PartReply, Session, Source, Stopped};
 use super::{drive_library, google_auth, native_uploads, sync};
+use crate::audio::long_recovery;
 use crate::audio::streaming_source::FileHandle;
 use crate::file_status::FileStatus;
 use crate::settings::{self, keys};
@@ -241,8 +242,31 @@ pub(crate) fn choice_now() -> ForDrive {
 }
 
 impl ForDrive {
+    /// To `account`, or to no Drive.
+    pub(crate) fn to(account: Option<String>) -> Self {
+        ForDrive {
+            account,
+            ..choice_now()
+        }
+    }
+
+    /// Whether the upload can go on without the user, as far as is known.
+    pub(crate) fn can_start(&self) -> bool {
+        let Some(to) = &self.account else {
+            return false;
+        };
+        with(|q| match (&q.account, &q.choice) {
+            _ if to.is_empty() => true,
+            (Some(account), _) => account == to,
+            (None, Some(choice)) => {
+                !choice.signed_out && (choice.account.is_empty() || choice.account == *to)
+            }
+            (None, None) => true,
+        })
+    }
+
     /// The account the recording goes to; `None` when it is not uploaded.
-    fn account(&self) -> Option<String> {
+    pub(crate) fn account(&self) -> Option<String> {
         let chosen = self.account.clone()?;
         if !chosen.is_empty() {
             return Some(chosen);
@@ -596,8 +620,12 @@ pub(crate) fn made_in_browser(
     file_id: Option<u64>,
     file: web_sys::File,
 ) {
-    if let (Some(account), Some(file_id)) = (to.account(), file_id) {
-        add_web_file(account, name, file_id, file);
+    let Some(file_id) = file_id else {
+        return;
+    };
+    match to.account() {
+        Some(account) => add_web_file(account, name, file_id, file),
+        None => long_recovery::note_drive(file_id, None),
     }
 }
 
@@ -616,6 +644,7 @@ fn add_web_file(account: String, name: &str, file_id: u64, file: web_sys::File) 
     if with(|q| q.files.values().any(|f| *f == file_id)) {
         return;
     }
+    long_recovery::note_drive(file_id, Some(account.clone()));
     let id = add(account, name, file.size() as u64, Source::Memory);
     with(|q| {
         q.memory.insert(id.clone(), file);
@@ -730,6 +759,9 @@ pub fn cancel(id: &str) {
         return;
     }
     let tried = with(|q| q.entries.iter().any(|e| e.id == id && e.tried));
+    if let Some(file_id) = with(|q| q.files.get(&id).copied()) {
+        long_recovery::note_drive(file_id, None);
+    }
     remove(&id);
     publish();
     if tried {
@@ -834,14 +866,17 @@ pub(super) fn signed_in(account: &str) {
     let native_filled = native_uploads::signed_in(account);
     let (turn_on, filled) = with(|q| {
         q.account = Some(account.to_string());
-        let mut filled = false;
+        let mut filled = Vec::new();
         for e in q.entries.iter_mut().filter(|e| e.account.is_empty()) {
             e.account = account.to_string();
-            filled = true;
+            filled.push(q.files.get(&e.id).copied());
         }
         (std::mem::take(&mut q.turn_on_at_sign_in), filled)
     });
-    if filled || native_filled {
+    for file_id in filled.iter().flatten() {
+        long_recovery::note_drive(*file_id, Some(account.to_string()));
+    }
+    if !filled.is_empty() || native_filled {
         store();
     }
     let same = with(|q| {
@@ -1146,6 +1181,7 @@ pub(super) fn uploaded(id: &str, copy: DriveCopy) {
     let Some(state) = state.filter(|_| in_memory) else {
         return;
     };
+    crate::opfs_audio::recording_saved(file_id);
     let unsaved = state.library.files().with_untracked(|files| {
         files
             .iter()

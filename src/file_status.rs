@@ -86,6 +86,7 @@ pub fn download_recording(state: AppState, file_id: u64) {
     if being_made {
         return;
     }
+    crate::opfs_audio::recording_saved(file_id);
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
             f.status = FileStatus::Saved;

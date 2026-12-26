@@ -70,32 +70,168 @@ function opfs_audio_write(script, path, bytes) {
     });
 }
 
+// Locks that were taken away from this page, and that another page can have now, by
+// name: `has` is called when this page has the lock again, and `back` is a promise
+// that is kept then.
+const opfs_audio_lost_locks = new Map();
+
+function opfs_audio_lock_lost(name) {
+    return opfs_audio_lost_locks.has(name);
+}
+
+// Resolves once this page has the lock `name` again: at once when it was never lost.
+function opfs_audio_lock_back(name) {
+    return opfs_audio_lost_locks.get(name)?.back ?? Promise.resolve();
+}
+
 // Takes the lock `name` and keeps it until the tab closes. Resolves once the
 // lock is held, or refused.
 function opfs_audio_hold_lock(name) {
     if (!navigator.locks) return Promise.resolve();
-    return new Promise((held) => {
-        navigator.locks.request(name, () => { held(); return new Promise(() => {}); }).catch(held);
+    return new Promise((answer) => {
+        let had = false;
+        navigator.locks.request(name, () => {
+            answer();
+            had = true;
+            return new Promise(() => {});
+        }).catch(() => {
+            answer();
+            if (had) opfs_audio_lock_taken_away(name);
+        });
     });
 }
 
-// Deletes every folder in `dir` whose lock (`prefix` and the folder's name)
-// is free, which means the tab that made it has closed. Not one with a file
-// that the browser began to download less than `downloadMs` ago: localStorage
-// has the time under the lock's name (note_download in src/opfs_audio.rs).
-async function opfs_audio_sweep(dir, prefix, own, downloadMs) {
-    if (!navigator.locks) return;
+// Safari takes a page's locks away when the user goes to another page, also when
+// they come back to it with Back. Another tab can have taken over the folder by then.
+// Until this page has the lock again, it changes nothing in the folder, and holds a
+// second lock that tells the other page not to delete files there
+// (opfs_audio_if_unread).
+async function opfs_audio_lock_taken_away(name) {
+    let lost = opfs_audio_lost_locks.get(name);
+    if (!lost) {
+        lost = { reading: [] };
+        const got = new Promise((has) => { lost.has = has; });
+        lost.got = got;
+        // After the second lock is free: this page can delete files then.
+        lost.back = got.then(() => Promise.all(lost.reading));
+        opfs_audio_lost_locks.set(name, lost);
+    }
+    const reading = navigator.locks.request(`${name}-read`, { mode: 'shared' }, () => lost.got);
+    lost.reading.push(reading.catch(() => {}));
+    const hold = (how) => navigator.locks.request(name, how, (lock) => {
+        if (!lock) return 'refused';
+        opfs_audio_lost_locks.delete(name);
+        lost.has();
+        return new Promise(() => {});
+    });
+    try {
+        if (await hold({ ifAvailable: true }) === 'refused') {
+            window.dispatchEvent(new Event('oversample-files-taken'));
+            await hold({});
+        }
+    } catch (e) {
+        // The user left the page again.
+        if (e.name === 'AbortError') opfs_audio_lock_taken_away(name);
+    }
+}
+
+// Runs `remove`, which deletes files in the folder with the lock `name`, unless
+// another page still reads files there.
+async function opfs_audio_if_unread(name, remove) {
+    if (!navigator.locks) return remove();
+    const free = { ifAvailable: true };
+    return navigator.locks.request(`${name}-read`, free, (lock) => (lock ? remove() : undefined));
+}
+
+// Takes over the folder `name` in `dir` from its tab. Its lock (`prefix` and the
+// name) is free once the tab has closed. Waits up to `waitMs` for that: a page that
+// is loaded again can start before the old one has let go of its lock.
+//
+// Resolves to
+// - 'in use': the tab is open, or the folder can't be read. It is left alone.
+// - 'recordings': it has recordings that were not saved (a folder with the file
+//   `mark`). This page keeps the lock, and what else was in it is deleted.
+// - 'nothing': it had none, and is deleted.
+//
+// Nothing is deleted while the browser may still read it for a download, which began
+// less than `downloadMs` ago: localStorage has the time under the lock's name
+// (note_download in src/opfs_audio.rs).
+function opfs_audio_take_over(dir, prefix, name, mark, waitMs, downloadMs) {
+    if (!navigator.locks) return Promise.resolve('in use');
+    const late = new AbortController();
+    const timer = waitMs ? setTimeout(() => late.abort(), waitMs) : 0;
+    const how = waitMs ? { signal: late.signal } : { ifAvailable: true };
+    return new Promise((done) => {
+        let kept = false;
+        navigator.locks.request(prefix + name, how, async (lock) => {
+            clearTimeout(timer);
+            if (!lock) return done('in use');
+            const downloading = Date.now() - Number(localStorage.getItem(prefix + name)) < downloadMs;
+            const tab = await dir.getDirectoryHandle(name);
+            const other = [];
+            let recordings = 0;
+            for await (const [entry, handle] of tab.entries()) {
+                if (handle.kind === 'directory' && await opfs_audio_has_file(handle, mark)) recordings++;
+                else other.push(entry);
+            }
+            if (!recordings) {
+                if (!downloading) {
+                    await opfs_audio_if_unread(prefix + name, async () => {
+                        await opfs_audio_remove(dir, name);
+                        localStorage.removeItem(prefix + name);
+                    });
+                }
+                return done('nothing');
+            }
+            if (!downloading) {
+                await opfs_audio_if_unread(prefix + name, async () => {
+                    for (const entry of other) await opfs_audio_remove(tab, entry);
+                });
+            }
+            kept = true;
+            done('recordings');
+            return new Promise(() => {});
+        }).catch(() => {
+            done('in use');
+            if (kept) opfs_audio_lock_taken_away(prefix + name);
+        });
+    });
+}
+
+async function opfs_audio_names(dir) {
     const names = [];
     for await (const name of dir.keys()) names.push(name);
-    for (const name of names) {
-        if (name === own) continue;
-        await navigator.locks.request(prefix + name, { ifAvailable: true }, async (lock) => {
-            const began = Number(localStorage.getItem(prefix + name));
-            if (!lock || Date.now() - began < downloadMs) return;
-            await dir.removeEntry(name, { recursive: true }).catch(() => {});
-            localStorage.removeItem(prefix + name);
-        });
+    return names;
+}
+
+async function opfs_audio_has_file(dir, name) {
+    try {
+        await dir.getFileHandle(name);
+        return true;
+    } catch (e) {
+        if (e.name === 'NotFoundError') return false;
+        throw e;
     }
+}
+
+// The folders in `tab` that have the file `mark`, as {folder, files}, with a File
+// for each file in them.
+async function opfs_audio_recordings(tab, mark) {
+    const found = [];
+    for await (const [folder, handle] of tab.entries()) {
+        if (handle.kind !== 'directory' || !await opfs_audio_has_file(handle, mark)) continue;
+        const files = [];
+        for await (const file of handle.values()) {
+            if (file.kind === 'file') files.push(await file.getFile());
+        }
+        found.push({ folder, files });
+    }
+    return found;
+}
+
+// Deletes the folder `name` in the folder with the lock `lock`.
+function opfs_audio_remove_folder(dir, name, lock) {
+    return opfs_audio_if_unread(lock, () => opfs_audio_remove(dir, name));
 }
 
 async function opfs_audio_remove(dir, name) {
