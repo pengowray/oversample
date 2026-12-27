@@ -68,6 +68,16 @@ float grainAt(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f
 // the bloom spreads over the picture.
 const BUMP = `
 vec3 bumped(vec3 n, vec3 at, float h, float face){ vec3 sx = dFdx(at), sy = dFdy(at), r1 = cross(sy, n), r2 = cross(n, sx); float det = dot(sx, r1) * face; vec3 q = abs(det) * n - sign(det) * (dFdx(h) * r1 + dFdy(h) * r2); float l = dot(q, q); return l > 1e-24 && l < 1e24 ? q / sqrt(l) : n; }`
+// A pixel without a value (a glint on a surface seen from its edge can divide by 0) gets that
+// of one beside it, and none is brighter than 40. The bloom would spread it over the picture.
+const whole = shader => {
+  const read = /texture2D\(\s*tDiffuse,\s*vUv\s*\)/, out = shader.replace(read, 'wholeAt()')
+  if (out === shader) console.error('garden: the pass has another shader now')
+  return out.replace('void main', `
+    bool isWhole(vec4 c){ return c.r >= 0. && c.g >= 0. && c.b >= 0. && c.r < 6e4 && c.g < 6e4 && c.b < 6e4; }
+    vec4 wholeAt(){ vec4 c = texture2D(tDiffuse, vUv); if (!isWhole(c)) c = texture2D(tDiffuse, vUv + vec2(.0016, .0009)); if (!isWhole(c)) c = texture2D(tDiffuse, vUv - vec2(.0032, .0018)); return isWhole(c) ? min(c, vec4(40.)) : vec4(0., 0., 0., 1.); }
+    void main`)
+}
 // How the surface of each part is grained: how fine along x, y and z of the part, how
 // deep, whether it has the veins of a leaf, and where its bare foot ends. Bone, horn, shell and leaf have their
 // grain along the way they grow.
@@ -650,6 +660,7 @@ export class Garden extends Follow {
       this.show = new T3.EffectComposer(r, this.target)
       this.show.setPixelRatio(1)
       this.passes = [new T3.RenderPass(this.scene, L.camera), new T3.UnrealBloomPass(new T3.Vector2(w, h), .16, .35, 1), new T3.OutputPass()]
+      for (const m of [this.passes[1].materialHighPassFilter, this.passes[2].material]) m.fragmentShader = whole(m.fragmentShader)
       this.passes.forEach(p => this.show.addPass(p))
       this.w = 0
       this.sun.shadow.mapSize.set(q.shadow, q.shadow)

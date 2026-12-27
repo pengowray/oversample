@@ -6,13 +6,27 @@
 //   g.add(part, now)       the next part of the sound, in order (follow.js says what is in it)
 //   g.draw(14.2)           the picture of a moment, `g.ready` at most
 //   g.dispose()
-import {GLTFLoader} from './three-0.188.min.js'
+import {BufferAttribute, GLTFLoader} from './three-0.188.min.js'
 import {Garden} from './scene.js'
 import {Stage} from './stage.js'
 
 let models
 // The models are kept: a box that is opened again needs no second download.
-const load = () => models ||= new GLTFLoader().loadAsync(new URL('parts.glb', import.meta.url).href).then(g => g.scene.children, e => { models = null; throw e })
+const load = () => models ||= new GLTFLoader().loadAsync(new URL('parts.glb', import.meta.url).href).then(g => g.scene.children.map(full), e => { models = null; throw e })
+
+// The positions in the file are whole numbers and the model's size is its node's scale
+// (research/salience/pack_models.py). The copies of a model have a place and size of their own.
+function full(node) {
+  node.traverse(o => {
+    if (!o.isMesh) return
+    const p = o.geometry.attributes.position, q = new Float32Array(p.count * 3), k = node.scale.x
+    for (let i = 0; i < p.count; i++) { q[i * 3] = p.getX(i) * k; q[i * 3 + 1] = p.getY(i) * k; q[i * 3 + 2] = p.getZ(i) * k }
+    o.geometry.setAttribute('position', new BufferAttribute(q, 3))
+  })
+  node.scale.setScalar(1)
+  node.updateMatrix()
+  return node
+}
 
 export async function openGarden(box) {
   const parts = await load(), stage = new Stage(box), scene = new Garden(stage, parts)
