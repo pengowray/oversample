@@ -191,32 +191,34 @@ own (`icons.py` copies them from `src/components/pip/sound_icons.rs`). Some part
 cut out of earlier models in the `orca-gen` project (`DONORS` in `model_echo.py`); the others
 are modelled. The grain of all surfaces is made in the shader.
 
-A reviewer who saw one still of each of 7 recordings, knowing the list of 7, matched 4: bat,
-insect, river and dawn, at 80 to 90% certainty (the insect was partly given away by a label in
-another still). They mixed up the story, Bach and the car, at 40 to 55%. They saw the main
-plants as different species. The music and machine plants, the basins, the petals of the voice
-and the lights were changed after that, and not reviewed again.
+A reviewer who saw one or two stills of each of 7 recordings, knowing the list of 7, matched
+5: thunder (97%), and cricket, Bach, bullfrog and dawn at 50 to 55%. They swapped the story
+and the car. (An earlier reviewer matched 4 of a slightly different 7.) They called the vine
+"plastic tubing" and the pods on the rings copies. After that the vine got the colour of the
+stem, knots and a sag, and a part on a ring is large only where its frequency is louder than
+those beside it. Not reviewed again. Open faults they named: the petals of the voice cut
+through each other and look like cloth when near, the story has much in view at once, and in
+the bullfrog recording the loudest plant can be cut off at the edge.
 
 How many times more the picture changes in the frame of a start than when nothing starts:
 
 | Recording | Times |
 |---|---|
-| Car starting (2 starts) | 46 |
-| Small river (2 starts) | 13.8 |
-| Canyon bat | 9.2 |
+| Car starting (2 starts) | 47 |
+| Small river (2 starts) | 13.6 |
+| Canyon bat | 9.1 |
 | Thunder | 5.5 |
-| Crowd | 4.6 |
-| Red deer | 4.4 |
-| Dawn | 3.5 |
-| Red squirrel | 3.1 |
-| Typewriter | 2.8 |
-| Bullfrog | 2.2 |
-| Mix | 2.0 |
+| Crowd | 4.8 |
+| Red deer | 4.6 |
+| Dawn, red squirrel | 3.0 |
+| Typewriter | 2.7 |
+| Bullfrog, mix | 2.0 |
 | Mountain King | 1.8 |
-| Story, cricket | 1.6 |
+| Story | 1.7 |
+| Cricket | 1.6 |
 | Bach, where a note starts every 0.2 s | 1.3 |
 
-A frame takes 7 to 10 ms to draw (median), 15 ms for the slowest twentieth in Bach, on the
+A frame takes 5 to 9 ms to draw (median), and 95% of them at most 12.4 ms, on the
 desktop computer. Not measured on a phone or a laptop.
 
 The names of the sources are often wrong in the newer recordings: BirdNET calls the red deer a

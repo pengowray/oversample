@@ -114,15 +114,15 @@ class Frond {
     for (const [k, w] of [['position', 3], ['normal', 3], ['color', 3], ['on', 2]]) g.setAttribute(k, new T3.BufferAttribute(new Float32Array(n * w), w))
     for (let i = 0; i < points - 1; i++) for (let j = 0; j < WIDTH; j++) { const a = i * (WIDTH + 1) + j, b = a + WIDTH + 1; index.push(a, b, a + 1, a + 1, b, b + 1) }
     g.setIndex(index)
-    const m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: .66, vertexColors: true, side: T3.DoubleSide})
+    const m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: .85, vertexColors: true, side: T3.DoubleSide})
     m.onBeforeCompile = s => {
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 on; varying vec2 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = on;')
       s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; float gGrain;${NOISE}${BUMP}`)
         .replace('#include <color_fragment>', `#include <color_fragment>
           float turn = vOn.y * 3.14159; gGrain = .5 * grainAt(vec3(vOn.x * 9., cos(turn) * 2.2, sin(turn) * 2.2)) + .5 * (.5 + .5 * sin(turn * 5. + vOn.x * 14.));
           diffuseColor.rgb *= mix(.45, 1.25, gGrain);`)
-        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = bumped(normal, -vViewPosition, gGrain * .012, faceDirection);')
-        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += max(vec3(0.), vColor.rgb - .2) * mix(.25, 1.3, gGrain);')
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = bumped(normal, -vViewPosition, gGrain * .03, faceDirection);')
+        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += max(vec3(0.), vColor.rgb - .42) * mix(.1, 1.1, gGrain);')
     }
     this.o = new T3.Mesh(g, m)
     this.o.frustumCulled = false
@@ -416,7 +416,7 @@ export class Echoes {
     const heat = this.all.map(() => 0)
     for (let i = 0; i < S; i++) {
       this.all.forEach((b, k) => heat[k] += (b.focus[i] - heat[k]) * dt / .5)
-      if (i * dt - set > 2.2) { const k = heat.indexOf(Math.max(...heat)), h = heat[k], b = this.all[k], next = h < .15 ? {x: 0, z: 0, near: 0} : {x: b.x * .7 * h ** .5, z: b.z * .6 * h ** .5, near: (this.all.length > 3 ? .42 : .2) * h}; if (Math.hypot(next.x - to.x, next.z - to.z) > .6 || Math.abs(next.near - to.near) > .1) { to = next; set = i * dt } }
+      if (i * dt - set > 2.2) { const k = heat.indexOf(Math.max(...heat)), h = heat[k], b = this.all[k], next = h < .15 ? {x: 0, z: 0, near: 0} : {x: b.x * .88 * h ** .35, z: b.z * .6 * h ** .5, near: (this.all.length > 3 ? .34 : .2) * h}; if (Math.hypot(next.x - to.x, next.z - to.z) > .6 || Math.abs(next.near - to.near) > .1) { to = next; set = i * dt } }
       for (const k of keys) { v[k] += ((to[k] - p[k]) * 2.6 - v[k] * 3.2) * dt; p[k] += v[k] * dt; way[k][i] = p[k] }
     }
   }
@@ -542,11 +542,13 @@ export class Echoes {
       let c = this.tint(b, p, .2)
       K.link.raw(tx, ty, tz, ux * thick, uy * thick, uz * thick, nx * thick, 0, nz * thick, x, y, z, c.r, c.g, c.b, (.1 + 1.2 * fire + .9 * b.live[j]) * sal)
       if (v < .08 || bare) continue
-      // Low parts are wide and heavy, high ones thin.
-      const kind = e.kind[j], h = b.size * (.12 + 1.15 * v) * (.12 + 1.05 * sal) * sink * rise * (.4 + .8 * Math.max(fire, b.live[j])) * (1 - .72 * clamp((z - b.z - .4) / 2)), wide = Math.min(long * .98, .7) * (1.05 - .35 * p), flat = kind === 0 ? Math.min(h, wide * 1.4) : kind === 2 && p > .5 ? Math.min(h, long * 1.5) : h, deep = kind === 0 ? flat : wide
+      // Low parts are wide and heavy, high ones thin. A frequency that is louder than those
+      // beside it has a large part, the others small ones, so that they stand in uneven groups.
+      const L0 = e.L[(j + N - 1) % N], L1 = e.L[(j + 1) % N], peak = clamp(.5 + (v - (L0 + L1) / 2) * 5 + (v >= L0 && v >= L1 ? .35 : -.15), .12, 1.25), tip = (wave[Math.floor(e.wave + mirror(j / N) * span)] || 0) * top
+      const kind = e.kind[j], h = peak * b.size * (.12 + 1.15 * v) * (.12 + 1.05 * sal) * sink * rise * (.4 + .8 * Math.max(fire, b.live[j])) * (1 - .82 * clamp((z - b.z - .4) / 2)), wide = Math.min(long * .98, .7) * (1.05 - .35 * p), flat = kind === 0 ? Math.min(h, wide * 1.4) : kind === 2 && p > .5 ? Math.min(h, long * 1.5) : h, deep = kind === 0 ? flat : wide
       const jump = kind === 2 ? b.size * .8 * sal * v * Math.max(0, age * 3.4 - age * age * 5.6) : 0
       c = this.tint(b, p, v)
-      const lean = kind === 1 || kind === 3 ? clamp((e.L[(j + N - 1) % N] - e.L[(j + 1) % N]) * 1.6, -.45, .45) * h : 0, out = kind === 1 || kind === 3 ? (v - .5) * .5 * h : 0
+      const lean = kind === 1 || kind === 3 ? clamp((e.L[(j + N - 1) % N] - e.L[(j + 1) % N]) * 1.6 + .4 * tip, -.6, .6) * h : .35 * tip * h, out = kind === 1 || kind === 3 ? (v - .5) * .5 * h : .25 * (L0 - L1) * h
       const w = kind === 1 ? Math.min(h * .85, long * 1.9) : kind === 2 ? Math.min(h * 1.05, long * (p > .5 ? 1.25 : 2.4)) : kind === 3 ? Math.min(h, long * 1.5) : wide, broad = kind === 0 ? wide : w
       K[PARTS[kind][p > .5 ? 1 : 0]].raw(ix * w, iy * w, iz * w, ux * flat + ix * lean + nx * out, uy * flat + iy * lean, uz * flat + iz * lean + nz * out, nx * (kind ? broad : deep), 0, nz * (kind ? broad : deep), x + tx / 2, y + ty / 2 + jump, z + tz / 2, c.r, c.g, c.b, .02 + .6 * v * sal * Math.max(fire, .8 * b.live[j] ** 2))
     }
@@ -625,7 +627,7 @@ export class Echoes {
       P[i].set(b.x + side * Math.cos(a) * out, high(q.p) + .1 * q.age + .22 * kick + wave, b.z - Math.sin(a) * out * .9)
       // It grows out of the head of the plant, and lets go when its note ends.
       const held = Q[0].w > 0 && q.from === Q[0].from
-      if (b.head && held) { const u = 1 - Math.exp(-q.age * 5); P[i].set(lerp(b.head[0], P[i].x, u), lerp(b.head[1], P[i].y, u), lerp(b.head[2], P[i].z, u)) }
+      if (b.head && held) { const u = 1 - Math.exp(-q.age * 5); P[i].y -= .3 * b.size * Math.sin(Math.PI * clamp(q.age / .9)) * (1 - q.v * .5); P[i].set(lerp(b.head[0], P[i].x, u), lerp(b.head[1], P[i].y, u), lerp(b.head[2], P[i].z, u)) }
     })
     // A smooth way through its points, and a smooth width.
     const V3 = this.v3 ||= V()
@@ -664,7 +666,7 @@ export class Echoes {
         this.limb(this.kit.heart, P[k].x, P[k].y, P[k].z, P[k].x + X * size, P[k].y + Y * size, P[k].z + .25 * size, size, c.r, c.g, c.b, .03 + .5 * q.on * q.v * q.f)
       }
     }
-    b.frond.set(P, Q, i => { const q = Q[i]; return q.tip * q.w * b.size * (.012 + .042 * q.v * (1.3 - .7 * q.p)) * (.35 + .9 * q.f) * (.7 + .75 * q.on) * (1 - i / TRAIL) ** .8 }, (i, c) => { const q = Q[i]; c.copy(this.tint(b, q.p, .3 + .5 * q.v)).multiplyScalar(.45 + 1.1 * q.v * Math.max(Math.exp(-q.age * 2), .7 * q.on) * (.3 + .7 * q.f)) })
+    b.frond.set(P, Q, i => { const q = Q[i]; return q.tip * q.w * b.size * (.01 + .032 * q.v * (1.3 - .7 * q.p)) * (Math.abs(Math.round(q.time * 50) % 5) ? 1 : 1.5) * (.35 + .9 * q.f) * (.7 + .75 * q.on) * (1 - i / TRAIL) ** .8 }, (i, c) => { const q = Q[i], held = q.from === Q[0].from; const stem = this.stemDye ||= new T3.Color(); stem.copy(this.plants.leafy(b, q.v)); c.copy(this.tint(b, q.p, .3 + .5 * q.v)).lerp(stem, .3 + .65 * (held ? Math.exp(-q.far * 1.1) : 0)).multiplyScalar(.45 + 1.1 * q.v * Math.max(Math.exp(-q.age * 2), .7 * q.on) * (.3 + .7 * q.f)) })
   }
 
   // A big moment, by its kind of sound: ferns for harmonics, a fan of feathers for a clear
