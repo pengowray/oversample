@@ -1,4 +1,4 @@
-//! The overlay's switch in the View menu: "Echo separation (beta)", and when
+//! The overlay's switch in the View menu: "Echo separation", and when
 //! it is on, a checkbox for each layer with its colour, the "Quality" choice, the "Sharpen when
 //! zoomed in" checkbox ([`DetailFrom`]), and what the overlay is doing. "Best" quality is a download: its size is on the button until
 //! the model is on this device, its progress is under the choice, and once it is stored there is

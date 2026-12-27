@@ -52,7 +52,7 @@ pub enum FileKind {
     /// memory and makes the image and the boxes itself.
     JustBird,
     /// The source layers network (the Spectrogram view menu's "Echo
-    /// separation (beta)"): audio in, three pictures out. Run with onnxruntime-web in
+    /// separation"): audio in, three pictures out. Run with onnxruntime-web in
     /// workers of its own (`src/source_layers/`), never by tract, so it has
     /// no [`ModelPart`].
     SourceLayers,
@@ -147,7 +147,7 @@ pub const SOURCE_LAYERS_URL: &str = "https://huggingface.co/pengowray/oversample
 
 /// The source layers network (v1), from `batchi-extras/synth-scenes`
 /// (`app/export.py` there). Offered in desktop web browsers only, and
-/// downloaded when the user turns "Echo separation (beta)" on.
+/// downloaded when the user turns "Echo separation" on.
 pub const SOURCE_LAYERS: ModelFile = ModelFile {
     id: "oversample-source-layers-v1.onnx",
     url: SOURCE_LAYERS_URL,

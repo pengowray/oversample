@@ -1,4 +1,4 @@
-// Source layers (beta): runs the source layers network with onnxruntime-web
+// Source layers: runs the source layers network with onnxruntime-web
 // (MIT), loaded from jsDelivr at a pinned version (see
 // src/source_layers/mod.rs). A module worker; the app
 // (src/source_layers/worker.rs) starts several, each with its own copy of

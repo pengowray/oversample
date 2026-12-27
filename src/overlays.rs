@@ -39,7 +39,7 @@ pub enum Overlay {
     NotchBands,
     /// The View menu's loudest-frequency line.
     LoudestLine,
-    /// Echo separation (beta), `crate::source_layers`.
+    /// Echo separation, `crate::source_layers`.
     SourceLayers,
     /// The Bat book's typical calls, beside the frequency scale.
     BatBook,
@@ -118,7 +118,7 @@ impl Overlay {
             Overlay::Notes => "Music notes",
             Overlay::NotchBands => "Notch filter bands",
             Overlay::LoudestLine => "Loudest-frequency line",
-            Overlay::SourceLayers => "Echo separation (beta)",
+            Overlay::SourceLayers => "Echo separation",
             Overlay::BatBook => "Bat book",
         }
     }

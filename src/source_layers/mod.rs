@@ -1,4 +1,4 @@
-//! Source layers, "Echo separation (beta)" in the app: a neural network's pictures of the sound
+//! Source layers, "Echo separation" in the app: a neural network's pictures of the sound
 //! in view, drawn over the spectrogram in three colours: the lines of tonal sources (direct
 //! sound; "Tones" in the app), transients (clicks and strikes; "Clicks"), and the level of
 //! echoes ("Echo").
@@ -256,7 +256,7 @@ pub struct SourceLayersState {
     /// update of any model download, so that only a change of this flag
     /// reruns the tile Effect.
     pub model_stored: bool,
-    /// "Echo separation (beta)": kept from one visit to the next.
+    /// "Echo separation": kept from one visit to the next.
     pub enabled: bool,
     /// Which of [`Layer::ALL`] are drawn.
     pub shown: [bool; SOURCE_LAYERS_COUNT],
