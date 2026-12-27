@@ -32,6 +32,18 @@ pub fn format_time_label(seconds: f64, interval: f64, use_ms: bool) -> String {
         return format_seconds_adaptive(seconds, interval);
     }
 
+    // Ticks a minute or more apart are at whole minutes: "10m", "1h30m", "2h".
+    if interval >= 60.0 {
+        let sign = if seconds < 0.0 { "-" } else { "" };
+        let total = (abs / 60.0).round() as u64;
+        let (hours, mins) = (total / 60, total % 60);
+        return match (hours, mins) {
+            (0, m) => format!("{sign}{m}m"),
+            (h, 0) => format!("{sign}{h}h"),
+            (h, m) => format!("{sign}{h}h{m:02}m"),
+        };
+    }
+
     if abs < 3600.0 {
         return format_minutes_seconds_adaptive(seconds, interval);
     }
@@ -309,6 +321,17 @@ mod tests {
         assert_eq!(format_duration_compact(3599.6), "1h00m00s");
         assert_eq!(format_duration_compact(7199.97), "2h00m00s");
         assert_eq!(format_duration_compact(35062.0), "9h44m22s");
+    }
+
+    #[test]
+    fn axis_labels_leave_out_parts_that_are_always_zero() {
+        let label = |s, interval| format_time_label(s, interval, false);
+        assert_eq!(label(90.0, 30.0), "1m30s");
+        assert_eq!(label(600.0, 60.0), "10m");
+        assert_eq!(label(5400.0, 1800.0), "1h30m");
+        assert_eq!(label(3600.0, 1800.0), "1h");
+        assert_eq!(label(7200.0, 3600.0), "2h");
+        assert_eq!(label(0.0, 3600.0), "0s");
     }
 
     #[test]
