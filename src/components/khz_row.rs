@@ -6,7 +6,7 @@ use crate::state::AppState;
 use leptos::prelude::*;
 
 /// kHz with up to two decimals and no trailing zeros: "8", "16.5", "-1.25".
-fn khz_text(hz: f64) -> String {
+pub(crate) fn khz_text(hz: f64) -> String {
     let text = format!("{:.2}", hz / 1000.0);
     let text = text.trim_end_matches('0').trim_end_matches('.');
     // A value that rounds to 0 from below.
@@ -15,7 +15,7 @@ fn khz_text(hz: f64) -> String {
 
 /// Typed kHz as Hz. Takes the minus sign the app shows (U+2212) as well as
 /// the one on the keyboard.
-fn parse_khz(text: &str) -> Option<f64> {
+pub(crate) fn parse_khz(text: &str) -> Option<f64> {
     let text = text.trim().replace('\u{2212}', "-");
     let number = text
         .strip_suffix("kHz")

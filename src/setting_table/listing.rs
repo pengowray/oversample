@@ -211,6 +211,7 @@ pub fn listings() -> Vec<Listing> {
             bandpass_mode => In(&["hear.band_pass"]),
             bandpass_range => In(&["hear.band_pass_follows"]),
             formants => In(&["hear.formants.picks", "hear.formants.width_hz", "hear.formants.gaps"]),
+            fixed_band => NotSetting("the last fixed band, for when it is chosen again; the one in use is hear.band_hz"),
             band_ff_freq_lo => NotSetting("output of the focus stack, worked out by `sync_focus_outputs`"),
             band_ff_freq_hi => NotSetting("output of the focus stack, worked out by `sync_focus_outputs`"),
             band_ff_mark => NotSetting("output of the focus stack, worked out by `sync_focus_outputs`"),

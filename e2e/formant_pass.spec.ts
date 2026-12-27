@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import * as fs from "node:fs";
 
 /**
- * "Follow formants" in the PASS menu (src/formant_pass.rs). A made-up voice
+ * "Formants" in the PASS menu (src/formant_pass.rs). A made-up voice
  * says two vowels, whose first formant is at 500 Hz and then at 900 Hz, with a
  * second of noise between them. What an export has of it shows what the filter
  * lets through.
@@ -114,17 +114,19 @@ const passMenu = async (page: Page) => {
   if ((await pass(page).locator(".switch-btn-value").getAttribute("aria-expanded")) !== "true")
     await pass(page).locator(".switch-btn-value").click();
 };
+const choice = (page: Page, name: string) => page.locator(".pass-opt", { hasText: name });
 const formant = (page: Page, name: string) => page.locator(".formant-pick", { hasText: name });
 
 test("PASS follows the chosen formants, and Gaps says what is heard between them", async ({ page }) => {
   const errors = await open(page);
   // Not in the menu before formants are on screen.
   await passMenu(page);
-  await expect(page.locator(".layer-panel button", { hasText: /^OFF$/ })).toBeVisible();
-  await expect(formant(page, "F1")).toHaveCount(0);
+  await expect(choice(page, "Off")).toBeVisible();
+  await expect(choice(page, "Formants")).toHaveCount(0);
   await openTab(page, /^Voice \(beta\)$/);
   await passMenu(page);
-  await formant(page, "F1").click();
+  await choice(page, "Formants").click();
+  await formant(page, "F2").click();
   await expect(pass(page).locator(".switch-btn-top")).toHaveAttribute("aria-checked", "true");
   await expect(pass(page).locator(".switch-btn-value")).toContainText("F1");
   const before = read(voice());
@@ -162,8 +164,7 @@ test("the PASS switch and its other choices", async ({ page }) => {
   const errors = await open(page);
   await openTab(page, /^Voice \(beta\)$/);
   await passMenu(page);
-  await formant(page, "F1").click();
-  await formant(page, "F2").click();
+  await choice(page, "Formants").click();
   const value = pass(page).locator(".switch-btn-value");
   const top = pass(page).locator(".switch-btn-top");
   await expect(value).toContainText("F1 F2");
@@ -180,7 +181,9 @@ test("the PASS switch and its other choices", async ({ page }) => {
   await formant(page, "F2").click();
   await expect(top).toHaveAttribute("aria-checked", "false");
   // It plays.
+  await choice(page, "Formants").click();
   await formant(page, "F3").click();
+  await expect(value).toContainText("F2 F3");
   await page.keyboard.press("Escape");
   await page.keyboard.press("Space");
   await expect

@@ -102,13 +102,13 @@ pub enum Off {
     Recording,
     /// The HFR tutorial, on a timeline.
     TutorialTimeline,
-    /// PASS, "Follow formants": "Voice of" looks for no formants.
+    /// PASS, "Formants": "Voice of" looks for no formants.
     NoFormants,
     /// Power spectrum: PASS follows formants, and the spectrum is worked out
     /// without that.
     PassFormants,
     /// Power spectrum: the sound has no PASS filter, notch filter, noise
-    /// reduction or HFR band to apply. PASS on "AUTO" does not filter in HET.
+    /// reduction or HFR band to apply. PASS on "HFR band" does not filter in HET.
     PassOff,
     PassAutoHet,
     NotchOff,
@@ -254,7 +254,7 @@ impl Off {
             Off::TutorialTimeline => Off::Timeline.text(touch, files_hidden),
             Off::PassOff => "Turn on PASS first.".into(),
             Off::PassAutoHet => {
-                "PASS on \"AUTO\" does nothing in HET. Choose \"ON\" in the PASS menu.".into()
+                "PASS on \"HFR band\" does nothing in HET. Choose \"Fixed band\".".into()
             }
             Off::NoFormants => "Formants are off in the Voice tab, in \"Formants up to\".".into(),
             Off::PassFormants => {
@@ -671,7 +671,7 @@ pub fn psd_eq(state: AppState) -> Option<Off> {
         return None;
     }
     no_recording(state).or_else(|| {
-        // "ON" always filters. "AUTO" filters the HFR band, but not in HET.
+        // "HFR band" with the start levels does not filter in HET.
         Some(if state.filter.bandpass_mode().get() == BandpassMode::Off {
             Off::PassOff
         } else if crate::formant_pass::following(state) {
@@ -684,7 +684,7 @@ pub fn psd_eq(state: AppState) -> Option<Off> {
     })
 }
 
-/// PASS, "Follow formants": they are measured in one recording that is
+/// PASS, "Formants": they are measured in one recording that is
 /// complete.
 pub fn follow_formants(state: AppState) -> Option<Off> {
     no_recording(state).or_else(|| {

@@ -2849,6 +2849,10 @@ pub struct FilterState {
     /// Which formants PASS follows with [`BandpassRange::Formants`], and how.
     /// The same for all recordings.
     pub formants: crate::dsp::formant_follow::FormantPass,
+    /// The last fixed band of PASS, in Hz, for when it is chosen again
+    /// (`crate::pass_band`). While it is in use its edges are `freq_low` and
+    /// `freq_high`.
+    pub fixed_band: Option<(f64, f64)>,
     /// BandFF frequency range. SENTINEL INVARIANT: the focus is "active" iff
     /// `band_ff_freq_hi > band_ff_freq_lo`; the inactive state is encoded as a
     /// zero-width range (typically `0.0 == 0.0`). Do NOT test `lo == 0.0` raw —
@@ -3877,6 +3881,7 @@ impl AppState {
                 bandpass_mode: BandpassMode::Auto,
                 bandpass_range: BandpassRange::FollowFocus,
                 formants: Default::default(),
+                fixed_band: None,
                 band_ff_freq_lo: 0.0,
                 band_ff_freq_hi: 0.0,
                 band_ff_mark: None,

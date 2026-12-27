@@ -148,9 +148,9 @@ pub(super) fn entries() -> Vec<Entry> {
         .role(Role::Companion),
         Entry::new(
             "hear.band_pass",
-            "PASS: AUTO, OFF, ON",
+            "PASS: Off, and the other choices (Auto or On)",
             Stage::PassMode,
-            // A raw write. The PASS menu's "ON" with HFR off also turns HFR
+            // A raw write. The PASS menu's "HFR band" with HFR off also turns HFR
             // on; HFR is its own entry, applied before this one.
             // `AppState::new` starts PASS at Auto; a file's own settings
             // (`FileSettings::default`) start it at Off, and the file-switch
@@ -160,7 +160,7 @@ pub(super) fn entries() -> Vec<Entry> {
         .per_file(),
         Entry::new(
             "hear.band_pass_follows",
-            "PASS: Follow, Locked, Follow formants",
+            "PASS: HFR band, Fixed band, Formants",
             Stage::PassMode,
             plain!(
                 filter.bandpass_range,
@@ -171,25 +171,25 @@ pub(super) fn entries() -> Vec<Entry> {
         .per_file(),
         formants_part!(
             "hear.formants.picks",
-            "PASS, Follow formants: F1 to F4",
+            "PASS, Formants: F1 to F4",
             picks,
             [false, true, true, false]
         ),
         formants_part!(
             "hear.formants.width_hz",
-            "PASS, Follow formants: Width",
+            "PASS, Formants: Width",
             width_hz,
             800.0
         ),
         formants_part!(
             "hear.formants.gaps",
-            "PASS, Follow formants: Gaps",
+            "PASS, Formants: Gaps",
             gaps,
             FormantGaps::Mute
         ),
         Entry::new(
             "hear.band_hz",
-            "PASS band readout lo–hi kHz",
+            "PASS, Fixed band: the edges in kHz",
             Stage::PassValue,
             Typed {
                 get: |s| {

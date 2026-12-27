@@ -5796,20 +5796,6 @@ a.open-link-btn {
 }
 
 /* Bandpass popup range readout — was 10px and gray, now legible. */
-.bandpass-range-readout {
-    padding: 4px 8px 6px;
-    font-size: 13px;
-    font-variant-numeric: tabular-nums;
-    color: #ddd;
-    display: flex;
-    align-items: center;
-}
-.bandpass-lock-icon {
-    font-size: 13px;
-    line-height: 1;
-    filter: saturate(2) brightness(1.2);
-    margin-left: 2px;
-}
 
 /* Main row of buttons inside a bar. Wraps on narrow viewports so new
    buttons don't shove existing ones off-screen. */
@@ -16899,12 +16885,12 @@ svg.pip-pulse-mark-3d {
     height: 36px;
 }
 
-/* "Follow formants" in the PASS menu (src/components/formant_rows.rs). The
+/* "Formants" in the PASS menu (src/components/formant_rows.rs). The
    swatches are the colours of the dots on the spectrogram. */
 .formant-picks {
     display: flex;
     gap: 2px;
-    padding: 0 6px 4px;
+    padding: 6px 6px 4px;
 }
 .layer-panel-opt.formant-pick {
     display: flex;
@@ -16937,4 +16923,64 @@ svg.pip-pulse-mark-3d {
     padding: 2px 8px 4px 10px;
     font-size: 11px;
     color: #e0b050;
+}
+
+/* The PASS menu (src/components/pass_menu.rs): a list of what the sound is
+   filtered to, and under a line the settings of the one chosen. */
+.pass-list {
+    display: flex;
+    flex-direction: column;
+    padding: 0 6px 6px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid #2c2c2c;
+}
+/* With PASS off nothing comes after the list. */
+.pass-list:last-child {
+    margin-bottom: 0;
+    border-bottom: none;
+}
+.layer-panel-opt.pass-opt {
+    display: flex;
+    justify-content: space-between;
+    gap: 20px;
+    text-align: left;
+}
+.pass-opt-detail {
+    color: #999;
+    font-weight: 400;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.pass-opt.sel .pass-opt-detail {
+    color: inherit;
+}
+.pass-edges {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px 4px;
+    font-size: 12px;
+    color: #999;
+}
+.pass-edges .typed-number {
+    flex: none;
+    width: 58px;
+}
+.pass-levels-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding-right: 8px;
+}
+.pass-reset {
+    padding: 4px 6px;
+    background: none;
+    border: none;
+    color: #8bc;
+    font: inherit;
+    font-size: 11px;
+    cursor: pointer;
+}
+.pass-reset:hover {
+    color: #bdf;
 }

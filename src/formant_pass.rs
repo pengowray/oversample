@@ -1,4 +1,4 @@
-//! PASS with the range "Follow formants": a band-pass filter whose bands move
+//! PASS on "Formants": a band-pass filter whose bands move
 //! with F1 to F4 of the voice in the recording.
 //!
 //! The filter is `dsp::formant_follow`, and the formants are the kept pieces
@@ -6,17 +6,17 @@
 //! export filter each chunk before anything else ([`Follower::filter`]), so
 //! it works in every playback mode. Live sound has no such filter.
 //!
-//! It is on while PASS is On and its range is [`BandpassRange::Formants`].
-//! Then `filter.enabled`, which stands for the filter with fixed bands, is
+//! It is on while [`crate::pass_band::now`] is `Formants`. Then `filter.enabled`, which stands for the filter with fixed bands, is
 //! off (Effect D in `components/mode_button.rs`).
 
 use crate::dsp::formant_follow::{
     frame_len, FormantPass, FormantPath, FORMANTS, FRAMES_AFTER_S, FRAMES_BEFORE_S,
 };
 use crate::dsp::voice::{VoiceOfPart, VoicePieceSettings};
+use crate::pass_band::{self, PassBand};
 use crate::region::Sound;
 use crate::state::store_fields::*;
-use crate::state::{AppState, BandpassMode, BandpassRange, RightSidebarTab};
+use crate::state::{AppState, RightSidebarTab};
 use crate::voice::{open_sound, VoicePieces};
 use leptos::prelude::*;
 
@@ -25,8 +25,7 @@ pub const NAMES: [&str; FORMANTS] = ["F1", "F2", "F3", "F4"];
 
 /// PASS follows formants now. Tracked.
 pub fn following(state: AppState) -> bool {
-    state.filter.bandpass_mode().get() == BandpassMode::On
-        && state.filter.bandpass_range().get() == BandpassRange::Formants
+    pass_band::now(state) == PassBand::Formants
 }
 
 /// Whether the PASS menu offers it: while formants are on screen, or it is in
@@ -39,32 +38,16 @@ pub fn offered(state: AppState) -> bool {
             && !state.panels.right_collapsed().get())
 }
 
-/// Adds formant `k` to those that PASS follows, or takes it away. The first
-/// one turns following on, and without the last one PASS is off.
+/// Adds formant `k` to those that PASS follows, or takes it away. Without the
+/// last one PASS is off.
 pub fn toggle(state: AppState, k: usize) {
-    let on = untrack(|| following(state));
     let mut pass = state.filter.formants().get_untracked();
-    if !on {
-        pass.picks = [false; FORMANTS];
-    }
     pass.picks[k] = !pass.picks[k];
     if pass.picks.contains(&true) {
         state.filter.formants().set(pass);
-        state.filter.bandpass_range().set(BandpassRange::Formants);
-        state.filter.bandpass_mode().set(BandpassMode::On);
     } else {
-        // The choice stays, for when the PASS switch is turned on again.
-        state.filter.bandpass_mode().set(BandpassMode::Off);
-    }
-}
-
-/// PASS filters a fixed band again. Its mode stays.
-pub fn leave(state: AppState) {
-    if state.filter.bandpass_range().get_untracked() == BandpassRange::Formants {
-        state
-            .filter
-            .bandpass_range()
-            .set(BandpassRange::FollowFocus);
+        // The formant stays chosen, for when PASS is turned on again.
+        pass_band::choose(state, PassBand::Off);
     }
 }
 

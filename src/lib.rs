@@ -55,6 +55,7 @@ pub mod opfs_audio;
 pub mod overlays;
 pub mod page_zoom;
 pub mod part_of;
+pub mod pass_band;
 pub mod pca;
 pub mod pip;
 pub mod power_spectrum;

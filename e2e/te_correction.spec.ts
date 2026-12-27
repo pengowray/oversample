@@ -756,18 +756,33 @@ test.describe("x10 correction on a probably time-expanded file", () => {
     // The app's default band, as a file loaded at 256 kHz gets, inside the
     // corrected file's 128 kHz.
     expect(pass(await snap(page))).toEqual([20_000, 60_000]);
-    // PASS is a switch button: the top row turns it on and the bottom row
-    // shows the range in use.
-    const passSwitch = page.locator(".switch-btn", {
-      has: page.locator(".switch-btn-name", { hasText: /^PASS$/ }),
-    });
-    await passSwitch.locator(".switch-btn-top").click();
-    const caption = passSwitch.locator(".switch-btn-value");
-    await expect(caption).toContainText("20\u201360 kHz");
-    await expect(caption).not.toContainText("200");
     await page.locator(REMOVE).click();
     await expect(row(page, "Sample rate")).toHaveText("25.6 kHz");
     expect(pass(await snap(page))).toEqual([20_000, 60_000]);
+  });
+
+  test("a fixed PASS band is converted", async ({ page }) => {
+    await openCase(page, CASE_T);
+    await showInfo(page);
+    await page.locator(CORRECT).click();
+    await expect(row(page, "Sample rate")).toHaveText("256 kHz");
+    const passSwitch = page.locator(".pass-switch");
+    // With HFR off the switch turns on a fixed band, which starts as the band
+    // the HFR control shows.
+    await passSwitch.locator(".switch-btn-top").click();
+    const caption = passSwitch.locator(".switch-btn-value-text");
+    const hfrCaption = page.locator(".hfr-switch .switch-btn-value-text");
+    await expect(caption).toHaveText((await hfrCaption.textContent())!);
+    const before = await snap(page);
+    expect(before.passBandHi).toBeLessThanOrEqual(128_000);
+    await page.locator(REMOVE).click();
+    await expect(row(page, "Sample rate")).toHaveText("25.6 kHz");
+    await expect
+      .poll(async () => {
+        const s = await snap(page);
+        return [s.passBandLo, s.passBandHi];
+      })
+      .toEqual([before.passBandLo / 10, before.passBandHi / 10]);
   });
 
   test('the "Playing 1:1" card closes when the rate changes', async ({ page }) => {

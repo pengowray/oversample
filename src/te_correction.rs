@@ -730,6 +730,12 @@ fn convert_current_file_signals(state: AppState, rc: RateChange) {
     );
     state.filter.freq_low().set(lo);
     state.filter.freq_high().set(hi);
+    if let Some((lo, hi)) = state.filter.fixed_band().get_untracked() {
+        state
+            .filter
+            .fixed_band()
+            .set(Some((rc.freq(lo), rc.freq(hi))));
+    }
 }
 
 thread_local! {

@@ -11,8 +11,8 @@
 //   bottom row shows the band and opens the Band presets menu.
 // • Mode radio group selects playback algorithm. Clicking the already-
 //   selected mode opens its settings panel (corner indicator).
-// • PASS (BandpassCombo) is part of the band-affected group; the overline
-//   above its slot turns grey when its range is locked (not following).
+// • PASS (PassCombo in pass_menu.rs) is part of the band-affected group; the
+//   overline above its slot turns grey while it has a fixed band.
 //
 // The Listen button lives in the bottom toolbar's capture group alongside
 // Record (and the Mic / New-recording bookends) — see `bottom_toolbar.rs`.
@@ -21,18 +21,14 @@ use crate::components::layer_panel::{layer_opt_class, toggle_panel};
 use crate::state::store_fields::*;
 use leptos::prelude::*;
 
-use crate::components::formant_rows::FormantRows;
 use crate::components::hfr_switch::HfrSwitch;
 use crate::components::mode_button::ModeRadioGroup;
 use crate::components::noise_button::NoiseButton;
+use crate::components::pass_menu::PassCombo;
 use crate::components::switch_button::SwitchButton;
-use crate::dsp::filters::BandMode;
-use crate::formant_pass;
 use crate::off;
-use crate::state::{
-    AppState, BandpassMode, BandpassRange, Bar, FilterQuality, GainMode, LayerPanel, PeakSource,
-    PlaybackMode,
-};
+use crate::pass_band::{self, PassBand};
+use crate::state::{AppState, Bar, GainMode, LayerPanel, PeakSource};
 
 // Band presets and their helpers moved into `hfr_switch.rs` — they're
 // the body of HfrButton's right-half dropdown now.
@@ -224,302 +220,6 @@ pub(crate) fn GainCombo() -> impl IntoView {
     }
 }
 
-/// Bandpass + EQ combo. Migrated from HfrButton's dropdown body. Owns
-/// `bandpass_mode` (Off/Auto/On), `bandpass_range` (FollowFocus/Custom),
-/// the four `filter_db_*` band sliders, `filter_quality`, and
-/// `filter_band_mode` (3 vs 4 band split).
-#[component]
-pub(crate) fn BandpassCombo() -> impl IntoView {
-    let state = expect_context::<AppState>();
-
-    let is_open =
-        Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::Bandpass));
-
-    let active = Signal::derive(move || state.filter.bandpass_mode().get() != BandpassMode::Off);
-
-    // The bottom row shows the bandpass mode (Auto / On). When the range in
-    // use differs from the FF/HFR band (it is locked to something else), it
-    // shows that range instead. While PASS is off it names the mode the
-    // switch turns on.
-
-    let range_differs = Signal::derive(move || {
-        let lo = state.filter.freq_low().get();
-        let hi = state.filter.freq_high().get();
-        if hi <= lo {
-            return false;
-        }
-        let ff_lo = state.filter.band_ff_freq_lo().get();
-        let ff_hi = state.filter.band_ff_freq_hi().get();
-        if ff_hi <= ff_lo {
-            return true;
-        } // no FF set, but bandpass has a range
-        (lo - ff_lo).abs() > 50.0 || (hi - ff_hi).abs() > 50.0
-    });
-    let range_caption = Signal::derive(move || {
-        // No range caption when:
-        //   (A) bandpass is off — nothing to describe,
-        //   (B) the filter isn't actually active (e.g. Auto+HET, which
-        //       leaves filter_enabled = false even though bandpass_mode
-        //       is Auto — showing the stale filter range here looked
-        //       like "Follow is broken" because it didn't update with
-        //       the HFR band),
-        //   (C) the range tracks the HFR band exactly — redundant with
-        //       the Range dropdown.
-        if state.filter.bandpass_mode().get() == BandpassMode::Off {
-            return String::new();
-        }
-        if !state.filter.enabled().get() {
-            return String::new();
-        }
-        if !range_differs.get() {
-            return String::new();
-        }
-        let lo = state.filter.freq_low().get();
-        let hi = state.filter.freq_high().get();
-        // "20–60 kHz", as the app's other frequency ranges are written.
-        let khz = |hz: f64| crate::format_units::khz_value(hz.round() as i64, 1);
-        format!("{}\u{2013}{} kHz", khz(lo), khz(hi))
-    });
-    // Auto follows the HFR band, so it is the mode to turn on while HFR is on.
-    let mode_when_turned_on = move || {
-        if state.filter.bandpass_range().get() == BandpassRange::Formants {
-            BandpassMode::On
-        } else if state.viewmode.focus_stack().get().hfr_enabled() {
-            BandpassMode::Auto
-        } else {
-            BandpassMode::On
-        }
-    };
-    let following = Memo::new(move |_| formant_pass::following(state));
-    let value = Signal::derive(move || {
-        if state.filter.bandpass_range().get() == BandpassRange::Formants
-            && state.filter.bandpass_mode().get() != BandpassMode::Auto
-        {
-            return formant_pass::picks_text(state.filter.formants().get().picks);
-        }
-        let caption = range_caption.get();
-        if !caption.is_empty() {
-            return caption;
-        }
-        let mode = match state.filter.bandpass_mode().get() {
-            BandpassMode::Off => mode_when_turned_on(),
-            mode => mode,
-        };
-        match mode {
-            BandpassMode::Auto => "Auto",
-            _ => "On",
-        }
-        .to_string()
-    });
-
-    let toggle = Callback::new(move |()| {
-        let mode = state.filter.bandpass_mode().get_untracked();
-        if mode == BandpassMode::Off {
-            // Turn on: On for the formants chosen before, else Auto when HFR
-            // is on (band-following), else On.
-            state
-                .filter
-                .bandpass_mode()
-                .set(untrack(mode_when_turned_on));
-        } else {
-            // Auto does not follow formants, so they are not what the switch
-            // turns on again.
-            if mode == BandpassMode::Auto {
-                formant_pass::leave(state);
-            }
-            state.filter.bandpass_mode().set(BandpassMode::Off);
-        }
-    });
-    let toggle_menu = Callback::new(move |()| {
-        toggle_panel(&state, LayerPanel::Bandpass);
-    });
-
-    // Why the formants are not followed now, for example on a timeline.
-    let not_following = Signal::derive(move || {
-        let off = following
-            .get()
-            .then(|| off::follow_formants(state))
-            .flatten()?;
-        Some(off::title(state, "The sound is not filtered.", Some(off)))
-    });
-
-    // Generic over the signal handle so it accepts store subfields
-    // (`state.filter.db_above()` etc.), which are each a distinct type.
-    fn make_db_handler<S>(state: AppState, signal: S) -> impl Fn(web_sys::Event) + Copy + 'static
-    where
-        S: leptos::prelude::Set<Value = f64> + Copy + 'static,
-    {
-        move |ev: web_sys::Event| {
-            use wasm_bindgen::JsCast;
-            let input: web_sys::HtmlInputElement = ev.target().unwrap().unchecked_into();
-            if let Ok(val) = input.value().parse::<f64>() {
-                if state.filter.bandpass_mode().get_untracked() == BandpassMode::Auto {
-                    state.filter.bandpass_mode().set(BandpassMode::On);
-                }
-                signal.set(val);
-            }
-        }
-    }
-    let on_above_change = make_db_handler(state, state.filter.db_above());
-    let on_selected_change = make_db_handler(state, state.filter.db_selected());
-    let on_harmonics_change = make_db_handler(state, state.filter.db_harmonics());
-    let on_below_change = make_db_handler(state, state.filter.db_below());
-
-    let on_quality_click = move |q: FilterQuality| {
-        move |_: web_sys::MouseEvent| {
-            if state.filter.bandpass_mode().get_untracked() == BandpassMode::Auto {
-                state.filter.bandpass_mode().set(BandpassMode::On);
-            }
-            state.filter.quality().set(q);
-        }
-    };
-    let on_band_click = move |b: BandMode| {
-        move |_: web_sys::MouseEvent| {
-            if state.filter.bandpass_mode().get_untracked() == BandpassMode::Auto {
-                state.filter.bandpass_mode().set(BandpassMode::On);
-            }
-            state.filter.band_mode().set(b);
-        }
-    };
-
-    view! {
-        <SwitchButton
-            name="PASS"
-            class="pass-switch"
-            on=active
-            toggle=toggle
-            value=value
-            is_open=is_open
-            toggle_menu=toggle_menu
-            off=Signal::derive(move || off::no_recording(state))
-            width="96px"
-            switch_title="Turn the bandpass filter and EQ on or off"
-            menu_title="Bandpass settings"
-            alert=not_following
-            panel_style="min-width: 240px;"
-        >
-            <div class="layer-panel-title">"Bandpass"</div>
-            <div style="display: flex; gap: 2px; padding: 0 6px 4px;">
-                <Show when=move || state.viewmode.hfr_enabled().get()>
-                    <button class=move || layer_opt_class(state.filter.bandpass_mode().get() == BandpassMode::Auto)
-                        on:click=move |_| {
-                            formant_pass::leave(state);
-                            state.filter.bandpass_mode().set(BandpassMode::Auto);
-                        }
-                    >"AUTO"</button>
-                </Show>
-                <button class=move || layer_opt_class(state.filter.bandpass_mode().get() == BandpassMode::Off)
-                    on:click=move |_| state.filter.bandpass_mode().set(BandpassMode::Off)
-                >"OFF"</button>
-                <button class=move || layer_opt_class(state.filter.bandpass_mode().get() == BandpassMode::On && !following.get())
-                    on:click=move |_| {
-                        formant_pass::leave(state);
-                        if !state.viewmode.focus_stack().get_untracked().hfr_enabled() {
-                            state.viewmode.focus_stack().update(|s| s.set_saved_playback_mode(Some(PlaybackMode::Normal)));
-                            state.toggle_hfr();
-                        }
-                        state.filter.bandpass_mode().set(BandpassMode::On);
-                    }
-                >"ON"</button>
-            </div>
-            <Show when=move || formant_pass::offered(state)>
-                <FormantRows/>
-            </Show>
-            <Show when=move || {
-                if following.get() {
-                    return false;
-                }
-                let bp = state.filter.bandpass_mode().get();
-                bp == BandpassMode::On
-                    || (bp == BandpassMode::Auto && state.band_ff_range().is_some())
-            }>
-                <div style="display: flex; gap: 2px; padding: 0 6px 2px;">
-                    <button class=move || layer_opt_class(state.filter.bandpass_range().get() == BandpassRange::FollowFocus)
-                        on:click=move |_| state.filter.bandpass_range().set(BandpassRange::FollowFocus)
-                        title="Range tracks the active FF/HFR focus"
-                    >"Follow"</button>
-                    <button class=move || layer_opt_class(state.filter.bandpass_range().get() == BandpassRange::Locked)
-                        on:click=move |_| state.filter.bandpass_range().set(BandpassRange::Locked)
-                        title="Lock the range here \u{2014} won't track focus changes"
-                    >"Locked"</button>
-                </div>
-                <div class="bandpass-range-readout">
-                    {move || format!("{:.1}\u{2013}{:.1} kHz",
-                        state.filter.freq_low().get() / 1000.0,
-                        state.filter.freq_high().get() / 1000.0
-                    )}
-                    <Show when=move || state.filter.bandpass_range().get() == BandpassRange::Locked>
-                        <span class="bandpass-lock-icon" title="Locked">{"\u{00A0}\u{1F512}"}</span>
-                    </Show>
-                </div>
-                <div style="display: flex; gap: 2px; padding: 0 6px 2px;">
-                    <button class=move || layer_opt_class(state.filter.quality().get() == FilterQuality::Fast)
-                        on:click=on_quality_click(FilterQuality::Fast)
-                        title="IIR band-split \u{2014} low latency, softer edges"
-                    >"Fast"</button>
-                    <button class=move || layer_opt_class(state.filter.quality().get() == FilterQuality::Spectral)
-                        on:click=on_quality_click(FilterQuality::Spectral)
-                        title="FFT spectral EQ \u{2014} sharp edges, higher latency"
-                    >"HQ"</button>
-                    <span style="width: 8px;"></span>
-                    <button class=move || layer_opt_class(state.filter.band_mode().get() == BandMode::ThreeBand)
-                        on:click=on_band_click(BandMode::ThreeBand)
-                    >"3"</button>
-                    <button class=move || layer_opt_class(state.filter.band_mode().get() == BandMode::FourBand)
-                        on:click=on_band_click(BandMode::FourBand)
-                    >"4"</button>
-                </div>
-                <div class="layer-panel-slider-row"
-                    on:mouseenter=move |_| state.filter.hovering_band().set(Some(3))
-                    on:mouseleave=move |_| state.filter.hovering_band().set(None)
-                >
-                    <label>"Above"</label>
-                    <input type="range" min="-60" max="6" step="1"
-                        prop:value=move || state.filter.db_above().get().to_string()
-                        on:input=on_above_change
-                    />
-                    <span>{move || format!("{:.0}", state.filter.db_above().get())}</span>
-                </div>
-                <Show when=move || { state.filter.band_mode().get().has_harmonics() }>
-                    <div class="layer-panel-slider-row"
-                        on:mouseenter=move |_| state.filter.hovering_band().set(Some(2))
-                        on:mouseleave=move |_| state.filter.hovering_band().set(None)
-                    >
-                        <label>"Harm"</label>
-                        <input type="range" min="-60" max="6" step="1"
-                            prop:value=move || state.filter.db_harmonics().get().to_string()
-                            on:input=on_harmonics_change
-                        />
-                        <span>{move || format!("{:.0}", state.filter.db_harmonics().get())}</span>
-                    </div>
-                </Show>
-                <div class="layer-panel-slider-row"
-                    on:mouseenter=move |_| state.filter.hovering_band().set(Some(1))
-                    on:mouseleave=move |_| state.filter.hovering_band().set(None)
-                >
-                    <label>"Band"</label>
-                    <input type="range" min="-60" max="6" step="1"
-                        prop:value=move || state.filter.db_selected().get().to_string()
-                        on:input=on_selected_change
-                    />
-                    <span>{move || format!("{:.0}", state.filter.db_selected().get())}</span>
-                </div>
-                <div class="layer-panel-slider-row"
-                    on:mouseenter=move |_| state.filter.hovering_band().set(Some(0))
-                    on:mouseleave=move |_| state.filter.hovering_band().set(None)
-                >
-                    <label>"Below"</label>
-                    <input type="range" min="-60" max="6" step="1"
-                        prop:value=move || state.filter.db_below().get().to_string()
-                        on:input=on_below_change
-                    />
-                    <span>{move || format!("{:.0}", state.filter.db_below().get())}</span>
-                </div>
-            </Show>
-        </SwitchButton>
-    }
-}
-
 /// Switches between a recording and its denoised copy. Shown only while the
 /// open file has the other file of the pair loaded (and no timeline is open).
 /// The pair shares the view, gain, focus selections and playhead
@@ -568,15 +268,6 @@ pub(crate) fn DenoisedSwitch() -> impl IntoView {
 // reduction and the notch filter, with the Detect / Sensitivity / Bands /
 // Learn / Strength controls in its menu.
 
-/// Whether the bandpass is currently "locked" (range is fixed regardless
-/// of the active HFR band). Drives the grey overline above PASS.
-fn pass_is_locked(state: AppState) -> bool {
-    match state.filter.bandpass_mode().get() {
-        BandpassMode::Off => false,
-        _ => state.filter.bandpass_range().get() == BandpassRange::Locked,
-    }
-}
-
 /// Hearing Bar. Mounted between the OverviewPanel and the main view.
 #[component]
 pub fn HearingBar() -> impl IntoView {
@@ -589,7 +280,7 @@ pub fn HearingBar() -> impl IntoView {
         } else {
             s.push_str(" band-off");
         }
-        if pass_is_locked(state) {
+        if pass_band::now(state) == PassBand::Fixed {
             s.push_str(" pass-locked");
         }
         s
@@ -617,7 +308,7 @@ pub fn HearingBar() -> impl IntoView {
                     <div class="bar-controls band-affected-controls">
                         <HfrSwitch/>
                         <crate::components::hear_sheet::HearChip/>
-                        <BandpassCombo/>
+                        <PassCombo/>
                     </div>
                 </div>
                 <div class="bar-sep"></div>
@@ -655,7 +346,7 @@ pub fn HearingBar() -> impl IntoView {
                 <div class="bar-controls band-affected-controls">
                     <HfrSwitch/>
                     <ModeRadioGroup/>
-                    <BandpassCombo/>
+                    <PassCombo/>
                 </div>
             </div>
             <div class="bar-sep"></div>

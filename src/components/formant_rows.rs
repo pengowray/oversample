@@ -1,4 +1,4 @@
-//! "Follow formants" in the PASS menu: which of F1 to F4 the filter follows,
+//! "Formants" in the PASS menu: which of F1 to F4 the filter follows,
 //! and how (`crate::formant_pass`).
 
 use crate::canvas::voice_marks::formant_colors;
@@ -30,7 +30,6 @@ const GAPS: [(FormantGaps, &str, &str); 3] = [
 #[component]
 pub fn FormantRows() -> impl IntoView {
     let state = expect_context::<AppState>();
-    let following = Memo::new(move |_| formant_pass::following(state));
     let off = Signal::derive(move || crate::off::follow_formants(state));
     let pass = state.filter.formants();
     let buttons = (0..NAMES.len())
@@ -38,10 +37,10 @@ pub fn FormantRows() -> impl IntoView {
             view! {
                 <OffButton
                     class=Signal::derive(move || {
-                        let on = following.get() && pass.get().picks[k];
+                        let on = pass.get().picks[k];
                         format!("{} formant-pick", layer_opt_class(on))
                     })
-                    title=format!("Play only {} and the other formants chosen here", NAMES[k])
+                    title=format!("Play a band around {}", NAMES[k])
                     off=off
                     on_press=Callback::new(move |_| formant_pass::toggle(state, k))
                 >
@@ -52,12 +51,10 @@ pub fn FormantRows() -> impl IntoView {
         })
         .collect_view();
     view! {
-        <div class="layer-panel-title">"Follow formants"</div>
-        <div class="formant-picks" role="group" aria-label="Follow formants">{buttons}</div>
-        <Show when=move || following.get() && off.get().is_none()>
+        <div class="formant-picks" role="group" aria-label="Formants">{buttons}</div>
+        <Show when=move || off.get().is_none()>
             <NoneInView/>
         </Show>
-        <Show when=move || following.get()>
             <div class="layer-panel-slider-row">
                 <label for="formant-width">"Width"</label>
                 <input
@@ -96,7 +93,6 @@ pub fn FormantRows() -> impl IntoView {
                     })
                     .collect_view()}
             </div>
-        </Show>
     }
 }
 

@@ -56,6 +56,7 @@ pub mod overflow_menu;
 pub mod overlay_row;
 pub mod overview;
 pub mod part_bar;
+pub mod pass_menu;
 pub mod pinch;
 pub mod pip;
 pub mod pitch_strip;

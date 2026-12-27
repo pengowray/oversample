@@ -101,6 +101,7 @@ pub fn App() -> impl IntoView {
     // The Voice tab's measurement, kept running for its marks over the
     // spectrogram while another tab is shown.
     crate::voice::install(state);
+    crate::pass_band::install(state);
     // Which part of the sound the sidebar's tabs show.
     crate::region::install(state);
     crate::channel_choice::install(state);
@@ -1160,7 +1161,9 @@ pub fn App() -> impl IntoView {
         let focused_by_key = focused_by_key.clone();
         let on_focus =
             Closure::<dyn Fn(web_sys::FocusEvent)>::new(move |ev: web_sys::FocusEvent| {
-                let el = ev.target().and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+                let el = ev
+                    .target()
+                    .and_then(|t| t.dyn_into::<web_sys::Element>().ok());
                 let by_key = el.is_some_and(|el| el.matches(":focus-visible").unwrap_or(true));
                 focused_by_key.set(by_key);
             });
@@ -1197,10 +1200,7 @@ pub fn App() -> impl IntoView {
                         Some("checkbox") => key == " " && focused_by_key.get(),
                         _ => true,
                     };
-                    if (tag == "INPUT" && input_uses_key)
-                        || tag == "SELECT"
-                        || tag == "TEXTAREA"
-                    {
+                    if (tag == "INPUT" && input_uses_key) || tag == "SELECT" || tag == "TEXTAREA" {
                         return;
                     }
                 }
