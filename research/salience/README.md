@@ -241,6 +241,13 @@ are a warbler's highest band (0.78) and the bat's, which has nothing in it. The 
 sources that aren't there: no people in the Bach, no insects in the bullfrog recording. It has no
 tagger, so the typewriter is a plant without a name.
 
+Live sound is measured by `LiveBeds` (`oversample-core/src/dsp/garden/live.rs`), each 10 ms once
+there is 26 ms of sound after it. Its levels are those of a recording within 0.5 dB, and it finds
+a start under 0.09 s after it. The script then makes parts of 0.04 s or more (`soon` in
+`listen.js`), and a start can come with a later part than the one it is in. With HFR on, a
+500 kHz microphone gives 17 pictures a second on a desktop computer (27 with the Garden closed),
+where other microphones give 60.
+
 Bodies (`viewer/bodies.js`, parts by `model_bodies.py`): each source grows one large
 body of parts that plug into each other. A start plugs in a part at the collar of its
 frequency: a fan for harmonics, turning rings for a tone, a drum for pulses, a burr for

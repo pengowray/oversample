@@ -5,6 +5,7 @@
 // left moves to the front. So a time in here is in seconds from `this.base`, and what is
 // worked out at a moment comes only from the sound up to about 0.2 s after it. The picture
 // of a moment is then the same whether the sound before it was played or only read.
+// Live sound is worked out up to 0.02 s after it (`reset`).
 //
 // What `add` takes, for `n` frames of 1/25 s (a row for each frequency, low first):
 //   wave     samples at 32 kHz

@@ -1,8 +1,8 @@
 # Plan: Echoes in Oversample
 
 Echoes becomes a box in "Picture in picture", with a button that makes it fill the window or
-the screen. The user agreed to steps 1 to 5 on 2026-12-27, and to the name "Garden". Those are
-done (`src/components/pip/garden.rs`, `js/garden/`). Steps 6 and 7 are open.
+the screen. The user agreed to steps 1 to 5 on 2026-12-27, and to the name "Garden". Those and
+step 6 are done (`src/components/pip/garden.rs`, `js/garden/`). Step 7 is open.
 
 ## What was in the way
 
@@ -34,12 +34,15 @@ done (`src/components/pip/garden.rs`, `js/garden/`). Steps 6 and 7 are open.
    second one the screen where that is possible. Escape or the same button brings the box
    back to its place. Play, pause and the time stay within reach. The button could later
    serve all boxes.
-6. **Live sound.** The same with a delay of about half a second for names and kinds. Starts
-   and pitch are drawn as soon as they are measured, about 0.1 s behind.
+6. **Live sound.** Starts and pitch are drawn as soon as they are measured: the picture is
+   0.09 s behind the sound that has come in, and a start is drawn 0.12 s after it, or 0.16 s
+   at most in 19 of 20 cases (a browser gives the sound in blocks of 0.08 s). Names and kinds
+   come from BirdNET's newest window, which ends about 1 s before the newest sound, and the
+   first after 3 s of sound.
 7. **Phones and MP4 export.** Measure on the Pixel 6a first. Phones may get the light quality,
    and only the expanded form.
 
-Steps 1 to 5 give a first version. Steps 6 and 7 can follow after it is in use.
+Steps 1 to 5 gave a first version.
 
 ## Models
 
