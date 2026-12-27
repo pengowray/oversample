@@ -44,8 +44,9 @@ function sweeps(seconds: number): Buffer {
 type Told = { id: number; sent?: string; rank?: number; answered?: "piece" | "nothing" };
 
 /** Counts the pieces that the measuring worker gives. `mode`: it can't be
- * started, its first piece crashes it, or it never answers. */
-async function watchWorker(page: Page, mode: "" | "none" | "crash" | "silent" = "") {
+ * started, its first piece crashes it, it never answers, or each pause in a
+ * long piece takes 25 ms, so that the piece takes as long as on a slow device. */
+async function watchWorker(page: Page, mode: "" | "none" | "crash" | "silent" | "slow" = "") {
   await page.addInitScript((mode) => {
     const w = window as any;
     w.measured = { started: 0, pieces: 0, failed: 0, told: [] };
@@ -56,6 +57,12 @@ async function watchWorker(page: Page, mode: "" | "none" | "crash" | "silent" = 
         const measures = String(url).startsWith("blob:");
         if (measures) w.measured.started++;
         if (measures && mode === "none") throw new Error("no worker");
+        if (measures && mode === "slow") {
+          const wait = `const post = MessagePort.prototype.postMessage;
+            MessagePort.prototype.postMessage = function (m) { setTimeout(() => post.call(this, m), 25); };
+            importScripts(${JSON.stringify(String(url))});`;
+          url = URL.createObjectURL(new Blob([wait], { type: "text/javascript" }));
+        }
         super(url, options);
         this.measures = measures;
         this.addEventListener("message", ({ data }) => {
@@ -94,13 +101,17 @@ async function open(page: Page, name: string, buffer: Buffer): Promise<string[]>
   return errors;
 }
 
-async function openPulse(page: Page, seconds = 8): Promise<string[]> {
-  const errors = await open(page, "sweeps.wav", sweeps(seconds));
+async function openPulse(page: Page): Promise<string[]> {
+  const errors = await open(page, "sweeps.wav", sweeps(8));
+  await showPulse(page);
+  return errors;
+}
+
+async function showPulse(page: Page) {
   await page.locator(".overlays-btn").click();
   await page.locator('[data-pip-row="pulse"] [role="switch"]').click();
   await page.keyboard.press("Escape");
   await page.mouse.move(2, 2);
-  return errors;
 }
 
 const picture = (page: Page) => page.locator('.pip-box[data-pip="pulse"] canvas');
@@ -204,53 +215,50 @@ test("the worker measures the voice, the same as the page", async ({ page, brows
   await other.context().close();
 });
 
-test("a pulse's picture does not wait for a long piece", async ({ page }) => {
+test("pulses and their pictures do not wait for a long piece", async ({ page }) => {
   await watchWorker(page);
-  await openPulse(page, 40);
+  await open(page, "sweeps.wav", sweeps(60));
+  // The voice first: its long pieces are under way when the box needs its pulses.
   await openVoice(page);
-  const r = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
-  // Pointing at one pulse after another.
+  await showPulse(page);
   const between = async () => {
     const { told } = await measured(page);
     const long = new Set<number>();
-    const pictures = new Map<number, number[]>();
+    const short = new Map<number, number[]>();
     let n = 0;
     for (const t of told) {
       if (t.sent?.startsWith("voice") || t.sent === "speech") long.add(t.id);
-      else if (t.sent) pictures.set(t.id, [...long]);
+      else if (t.sent) short.set(t.id, [...long]);
       if (!t.answered) continue;
       long.delete(t.id);
-      // A long piece was there before the picture, and still is.
-      if (pictures.get(t.id)?.some((id) => long.has(id))) n++;
+      // A long piece was there before the short one, and still is.
+      if (short.get(t.id)?.some((id) => long.has(id))) n++;
     }
     return n;
   };
-  let x = 0.1;
-  await expect
-    .poll(async () => {
-      await page.mouse.move(r.x + r.width * (x = (x + 0.13) % 1), r.y + r.height * 0.5);
-      return between();
-    }, { timeout: 30_000, intervals: [50] })
-    .toBeGreaterThan(0);
+  await expect.poll(between, { timeout: 15_000 }).toBeGreaterThan(3);
 });
 
 test("the worker stops a piece that is not needed any more", async ({ page }) => {
-  await watchWorker(page);
-  const errors = await open(page, "sweeps.wav", sweeps(40));
+  await watchWorker(page, "slow");
+  const errors = await open(page, "sweeps.wav", sweeps(60));
   await openVoice(page);
-  const { told } = await measured(page);
-  const before = told.length;
-  await expect
-    .poll(async () => (await measured(page)).told.slice(before).some((t) => t.sent === "voice"), { intervals: [20] })
-    .toBe(true);
-  await page.locator("#voice-of").click();
-  await page.locator(".voice-of-menu").getByText("Bird", { exact: true }).click();
   const ended = async () => {
     const { told } = await measured(page);
     const stopped = told.filter((t) => t.rank === -1).map((t) => t.id);
     return told.some((t) => t.answered === "nothing" && stopped.includes(t.id));
   };
-  await expect.poll(ended, { timeout: 10_000 }).toBe(true);
+  // A change can come just as a piece is finished, so there are several.
+  const voices = ["Bird", "Adult speech", "Deep adult voice"];
+  await expect
+    .poll(async () => {
+      voices.push(voices.shift()!);
+      await page.locator("#voice-of").click();
+      await page.locator(".voice-of-menu").getByText(voices[0], { exact: true }).click();
+      await page.waitForTimeout(150);
+      return ended();
+    }, { timeout: 20_000, intervals: [50] })
+    .toBe(true);
   await voiceNumbers(page);
   expect((await measured(page)).failed).toBe(0);
   expect(errors).toEqual([]);
