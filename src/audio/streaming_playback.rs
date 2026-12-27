@@ -485,6 +485,9 @@ pub(crate) struct PlaybackParams {
     pub filter_db_above: f64,
     pub filter_band_mode: BandMode,
     pub filter_quality: FilterQuality,
+    /// The filter whose bands move with the formants, in place of the one
+    /// above. Playback and export of a recording apply it as they read.
+    pub formants: Option<crate::formant_pass::Follower>,
     pub sel_freq_low: f64,
     pub sel_freq_high: f64,
     pub has_selection: bool,
@@ -546,6 +549,7 @@ impl PlaybackParams {
     pub(crate) fn needs_audio_after(&self) -> bool {
         !self.pitch().is_bypass()
             || self.offset_hz() != 0.0
+            || self.formants.is_some()
             || (self.mode == PlaybackMode::Heterodyne && self.ssb_comb_band.is_some())
     }
 
@@ -611,6 +615,7 @@ impl PlaybackParams {
             filter_db_above: 0.0,
             filter_band_mode: BandMode::default(),
             filter_quality: FilterQuality::Fast,
+            formants: None,
             sel_freq_low,
             sel_freq_high,
             has_selection: band.is_some(),
@@ -643,6 +648,7 @@ pub(crate) fn output_views(
 
 fn selection_bandpass_active(sample_rate: u32, params: &PlaybackParams) -> bool {
     params.has_selection
+        && params.formants.is_none()
         && matches!(
             params.mode,
             PlaybackMode::Normal
@@ -692,9 +698,8 @@ fn release_when_unused(after_ms: f64) {
         return;
     };
     let uses = CTX_USES.with(|u| u.get());
-    let left_secs = move |ctx: &AudioContext| {
-        (SCHEDULED_END.with(|s| s.get()) - ctx.current_time()).max(0.0)
-    };
+    let left_secs =
+        move |ctx: &AudioContext| (SCHEDULED_END.with(|s| s.get()) - ctx.current_time()).max(0.0);
     wasm_bindgen_futures::spawn_local(async move {
         loop {
             sleep((left_secs(&ctx) * 1000.0 + after_ms) as u32).await;
@@ -1054,6 +1059,7 @@ async fn chunk_loop(
         }
 
         let (chunk, new_pos) = process_one_chunk(
+            generation,
             &source,
             &views,
             source_rate,
@@ -1138,6 +1144,7 @@ async fn chunk_loop(
         }
 
         let (chunk, new_pos) = process_one_chunk(
+            generation,
             &source,
             &views,
             source_rate,
@@ -1315,6 +1322,7 @@ impl ChunkAudio {
 /// With two `views`, left and right each go through the whole pipeline on their
 /// own. Returns the chunk and the next read position.
 async fn process_one_chunk(
+    generation: u32,
     source: &Arc<dyn AudioSource>,
     views: &[ChannelView],
     source_rate: u32,
@@ -1356,6 +1364,13 @@ async fn process_one_chunk(
         source_rate,
         stereo_out,
     );
+    let mut raw_views = raw_views;
+    if let Some(formants) = &params.formants {
+        let wanted = || STREAM_GEN.with(|g| *g.borrow()) == generation;
+        formants
+            .filter(&mut raw_views, plan.warmup_start as u64, &wanted)
+            .await;
+    }
     let mut raw_views = raw_views.into_iter();
 
     // Read one channel view and run it through filters, DSP, trim and gain.
@@ -1939,7 +1954,10 @@ mod tests {
             assert!(buffer.rate <= 96_000, "{rate} Hz, {factor}: {buffer:?}");
             assert_eq!(96_000 % buffer.keep_every, 0);
             let applied = te_applied_factor(rate, factor);
-            assert!((applied / factor - 1.0).abs() < 1e-4, "{rate} Hz: {applied}");
+            assert!(
+                (applied / factor - 1.0).abs() < 1e-4,
+                "{rate} Hz: {applied}"
+            );
         }
         // At the recording's own speed every sample is kept.
         assert_eq!(te_buffer_rate(500_000, 1.0).keep_every, 1);
@@ -1950,7 +1968,9 @@ mod tests {
     fn sped_up_chunks_join_and_keep_the_tone() {
         // A 3 kHz tone in a 384 kHz file, played 4 times as fast: heard at
         // 12 kHz, with no step where two chunks meet.
-        use super::{process_chunk, te_buffer_rate, ChunkPlan, PitchFactor, PlaybackMode, PlaybackParams};
+        use super::{
+            process_chunk, te_buffer_rate, ChunkPlan, PitchFactor, PlaybackMode, PlaybackParams,
+        };
         let rate = 384_000;
         let x: Vec<f32> = (0..250_000)
             .map(|i| (std::f64::consts::TAU * 3_000.0 * i as f64 / rate as f64).sin() as f32)
@@ -1981,7 +2001,10 @@ mod tests {
         assert_eq!(out.len(), 2 * 96_000 / buffer.keep_every);
         // Past the filter's start.
         let steady = &out[500..];
-        let crossings = steady.windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
+        let crossings = steady
+            .windows(2)
+            .filter(|w| w[0] <= 0.0 && w[1] > 0.0)
+            .count();
         let hz = crossings as f64 * buffer.rate as f64 / steady.len() as f64;
         assert!((hz - 12_000.0).abs() < 100.0, "{hz} Hz");
         let peak = steady.iter().fold(0.0f32, |p, v| p.max(v.abs()));
@@ -2049,8 +2072,8 @@ mod tests {
     }
 
     use super::{
-        apply_dsp_mode, effective_ps_offset, het_carriers, ssb_comb_band, te_buffer_rate, AfterMode,
-        HetTuning, LiveHet, PitchFactor, PlaybackMode, PlaybackParams,
+        apply_dsp_mode, effective_ps_offset, het_carriers, ssb_comb_band, te_buffer_rate,
+        AfterMode, HetTuning, LiveHet, PitchFactor, PlaybackMode, PlaybackParams,
     };
     use crate::dsp::heterodyne::{CombBands, CombTuning};
 
@@ -2065,10 +2088,7 @@ mod tests {
             HetTuning::Comb(bands.unwrap())
         };
         let hfr = ssb_comb_band(true, 16_000.0, 120_000.0);
-        assert_eq!(
-            tuning(hfr, None, rate),
-            comb(16_000.0, 120_000.0)
-        );
+        assert_eq!(tuning(hfr, None, rate), comb(16_000.0, 120_000.0));
         // A selection's band replaces the HFR band.
         assert_eq!(
             tuning(hfr, Some((40_000.0, 60_000.0)), rate),
@@ -2160,7 +2180,9 @@ mod tests {
                     })
                     .fold(0.0, f64::max);
                 assert!(worst < 1e-3, "{rate} Hz, live comb: {worst}");
-                let peak = live[part.clone()].iter().fold(0.0f32, |p, v| p.max(v.abs()));
+                let peak = live[part.clone()]
+                    .iter()
+                    .fold(0.0f32, |p, v| p.max(v.abs()));
                 assert!((0.48..0.52).contains(&peak), "{rate} Hz, live comb: {peak}");
             }
         }
@@ -2169,7 +2191,10 @@ mod tests {
     /// The frequency and level (RMS) of the middle half of `x`, one tone.
     fn tone_of(x: &[f32], rate: u32) -> (f64, f64) {
         let mid = &x[x.len() / 4..x.len() * 3 / 4];
-        let crossings = mid.windows(2).filter(|w| (w[0] < 0.0) != (w[1] < 0.0)).count();
+        let crossings = mid
+            .windows(2)
+            .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+            .count();
         let power: f64 = mid.iter().map(|v| (*v as f64).powi(2)).sum();
         (
             crossings as f64 / 2.0 * rate as f64 / mid.len() as f64,

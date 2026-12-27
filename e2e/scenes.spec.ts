@@ -68,8 +68,8 @@ function differences(a: Record<string, string>, b: Record<string, string>, excep
 
 /**
  * The settings that a scene saved from `s` does not have: those of the
- * playback modes and call detection methods not in use, and the gain for the
- * other HFR state. They are at their defaults while the scene is open.
+ * playback modes and call detection methods not in use, the gain for the
+ * other HFR state, and those of PASS for formants while it follows none. They are at their defaults while the scene is open.
  */
 function notInScene(s: Record<string, string>): string[] {
   const modes: Record<string, string> = {
@@ -82,6 +82,7 @@ function notInScene(s: Record<string, string>): string[] {
     .filter((m) => m !== s["hear.mode"])
     .map((m) => modes[m]);
   other.push(s["hear.hfr"] === "true" ? "hear.gain.db_hfr_off" : "hear.gain.db_hfr_on");
+  if (s["hear.band_pass_follows"] !== "Formants") other.push("hear.formants.");
   other.push("hear.modes_extra", "hear.mode_saved", "overlays.detections.min_confidence_");
   return Object.keys(s).filter((k) => other.some((o) => k.startsWith(o)));
 }

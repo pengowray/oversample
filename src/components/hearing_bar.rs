@@ -21,11 +21,13 @@ use crate::components::layer_panel::{layer_opt_class, toggle_panel};
 use crate::state::store_fields::*;
 use leptos::prelude::*;
 
+use crate::components::formant_rows::FormantRows;
 use crate::components::hfr_switch::HfrSwitch;
 use crate::components::mode_button::ModeRadioGroup;
 use crate::components::noise_button::NoiseButton;
 use crate::components::switch_button::SwitchButton;
 use crate::dsp::filters::BandMode;
+use crate::formant_pass;
 use crate::off;
 use crate::state::{
     AppState, BandpassMode, BandpassRange, Bar, FilterQuality, GainMode, LayerPanel, PeakSource,
@@ -280,13 +282,21 @@ pub(crate) fn BandpassCombo() -> impl IntoView {
     });
     // Auto follows the HFR band, so it is the mode to turn on while HFR is on.
     let mode_when_turned_on = move || {
-        if state.viewmode.focus_stack().get().hfr_enabled() {
+        if state.filter.bandpass_range().get() == BandpassRange::Formants {
+            BandpassMode::On
+        } else if state.viewmode.focus_stack().get().hfr_enabled() {
             BandpassMode::Auto
         } else {
             BandpassMode::On
         }
     };
+    let following = Memo::new(move |_| formant_pass::following(state));
     let value = Signal::derive(move || {
+        if state.filter.bandpass_range().get() == BandpassRange::Formants
+            && state.filter.bandpass_mode().get() != BandpassMode::Auto
+        {
+            return formant_pass::picks_text(state.filter.formants().get().picks);
+        }
         let caption = range_caption.get();
         if !caption.is_empty() {
             return caption;
@@ -305,19 +315,32 @@ pub(crate) fn BandpassCombo() -> impl IntoView {
     let toggle = Callback::new(move |()| {
         let mode = state.filter.bandpass_mode().get_untracked();
         if mode == BandpassMode::Off {
-            // Turn on: prefer Auto when HFR is on (band-following), else On.
-            let next = if state.viewmode.focus_stack().get_untracked().hfr_enabled() {
-                BandpassMode::Auto
-            } else {
-                BandpassMode::On
-            };
-            state.filter.bandpass_mode().set(next);
+            // Turn on: On for the formants chosen before, else Auto when HFR
+            // is on (band-following), else On.
+            state
+                .filter
+                .bandpass_mode()
+                .set(untrack(mode_when_turned_on));
         } else {
+            // Auto does not follow formants, so they are not what the switch
+            // turns on again.
+            if mode == BandpassMode::Auto {
+                formant_pass::leave(state);
+            }
             state.filter.bandpass_mode().set(BandpassMode::Off);
         }
     });
     let toggle_menu = Callback::new(move |()| {
         toggle_panel(&state, LayerPanel::Bandpass);
+    });
+
+    // Why the formants are not followed now, for example on a timeline.
+    let not_following = Signal::derive(move || {
+        let off = following
+            .get()
+            .then(|| off::follow_formants(state))
+            .flatten()?;
+        Some(off::title(state, "The sound is not filtered.", Some(off)))
     });
 
     // Generic over the signal handle so it accepts store subfields
@@ -372,20 +395,25 @@ pub(crate) fn BandpassCombo() -> impl IntoView {
             width="96px"
             switch_title="Turn the bandpass filter and EQ on or off"
             menu_title="Bandpass settings"
+            alert=not_following
             panel_style="min-width: 240px;"
         >
             <div class="layer-panel-title">"Bandpass"</div>
             <div style="display: flex; gap: 2px; padding: 0 6px 4px;">
                 <Show when=move || state.viewmode.hfr_enabled().get()>
                     <button class=move || layer_opt_class(state.filter.bandpass_mode().get() == BandpassMode::Auto)
-                        on:click=move |_| state.filter.bandpass_mode().set(BandpassMode::Auto)
+                        on:click=move |_| {
+                            formant_pass::leave(state);
+                            state.filter.bandpass_mode().set(BandpassMode::Auto);
+                        }
                     >"AUTO"</button>
                 </Show>
                 <button class=move || layer_opt_class(state.filter.bandpass_mode().get() == BandpassMode::Off)
                     on:click=move |_| state.filter.bandpass_mode().set(BandpassMode::Off)
                 >"OFF"</button>
-                <button class=move || layer_opt_class(state.filter.bandpass_mode().get() == BandpassMode::On)
+                <button class=move || layer_opt_class(state.filter.bandpass_mode().get() == BandpassMode::On && !following.get())
                     on:click=move |_| {
+                        formant_pass::leave(state);
                         if !state.viewmode.focus_stack().get_untracked().hfr_enabled() {
                             state.viewmode.focus_stack().update(|s| s.set_saved_playback_mode(Some(PlaybackMode::Normal)));
                             state.toggle_hfr();
@@ -394,7 +422,13 @@ pub(crate) fn BandpassCombo() -> impl IntoView {
                     }
                 >"ON"</button>
             </div>
+            <Show when=move || formant_pass::offered(state)>
+                <FormantRows/>
+            </Show>
             <Show when=move || {
+                if following.get() {
+                    return false;
+                }
                 let bp = state.filter.bandpass_mode().get();
                 bp == BandpassMode::On
                     || (bp == BandpassMode::Auto && state.band_ff_range().is_some())

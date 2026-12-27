@@ -4,8 +4,8 @@ pub mod after_mode;
 pub mod annota;
 pub mod annotations;
 pub mod audio;
-pub mod bat_voice;
 pub mod bat_book;
+pub mod bat_voice;
 pub mod beats;
 pub mod birdnet_dream;
 pub mod call_annotations;
@@ -21,12 +21,13 @@ pub mod denoise;
 pub mod denoise_copy;
 pub mod device_location;
 pub mod dsp;
-pub mod fetch_progress;
 pub mod factor;
+pub mod fetch_progress;
 pub mod file_identity;
 pub mod file_status;
 pub mod focus_stack;
 pub mod forget;
+pub mod formant_pass;
 pub mod format_time;
 pub mod format_units;
 pub mod guano_write;
@@ -34,16 +35,16 @@ pub mod heard_axis;
 pub mod heard_map;
 pub mod heterodyne;
 pub mod kept;
+pub mod level_pass;
 pub mod license;
 pub mod line_feed;
 pub mod listen;
-pub mod level_pass;
-pub mod low_gain_scan;
 pub mod live_embedding;
 pub mod live_explorer;
 pub mod live_sounds;
 pub mod live_state;
 pub mod live_times;
+pub mod low_gain_scan;
 pub mod markdown;
 pub mod measure;
 pub mod native_save;
@@ -76,9 +77,9 @@ pub mod source_layers;
 pub mod source_site;
 pub mod species_check;
 pub mod state;
-pub mod tauri_bridge;
 pub mod synth_file;
 pub mod synth_render;
+pub mod tauri_bridge;
 pub mod te_correction;
 pub mod test_hook;
 pub mod timeline;
@@ -148,11 +149,8 @@ pub fn main() {
         );
         // Read by e2e/startup.spec.ts.
         if let Some(window) = web_sys::window() {
-            let times = js_sys::Array::of3(
-                &wasm_ready.into(),
-                &app_built.into(),
-                &first_frame.into(),
-            );
+            let times =
+                js_sys::Array::of3(&wasm_ready.into(), &app_built.into(), &first_frame.into());
             let _ = js_sys::Reflect::set(&window, &"__oversampleStartup".into(), &times);
         }
     });

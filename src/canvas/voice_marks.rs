@@ -6,6 +6,7 @@
 //! formants draws nothing: the marks show only what was measured.
 
 use crate::canvas::spectrogram_renderer::freq_to_y;
+use crate::dsp::formant_follow::FormantPath;
 use crate::dsp::voice::VoicePiece;
 use crate::view_3d::Ball;
 use crate::voice::VoiceResult;
@@ -56,6 +57,10 @@ const DOT_EDGE: f64 = 0.8;
 /// every n-th frame is drawn. A dot with its edge is 5.2 px across, so at
 /// 3 px apart they still touched.
 const MIN_DOT_SPACING: f64 = 6.0;
+
+/// Each column of [`dim_filtered_out`] is this wide, in CSS pixels.
+const DIM_STEP: f64 = 2.0;
+const DIM_COLOR: &str = "rgba(0, 0, 0, 0.55)";
 
 const LABEL_FONT: &str = "11px \"Segoe UI\", system-ui, sans-serif";
 const LABEL_HEIGHT: f64 = 14.0;
@@ -171,6 +176,40 @@ pub fn draw_voice_marks(
     }
     ctx.restore();
     balls
+}
+
+/// Darkens what PASS filters out while it follows formants, so that the bands
+/// that are heard keep their brightness. Draw it before the dots.
+pub fn dim_filtered_out(ctx: &CanvasRenderingContext2d, path: &FormantPath, view: &MarksView) {
+    if view.px_per_sec <= 0.0 || view.max_freq <= view.min_freq {
+        return;
+    }
+    let y_of = |f: f64| {
+        freq_to_y(f, view.min_freq, view.max_freq, view.height)
+            .round()
+            .clamp(0.0, view.height)
+    };
+    // One path, so that no two parts of it are drawn over each other.
+    ctx.begin_path();
+    let mut x = 0.0;
+    while x < view.width {
+        let t = view.scroll_s + (x + DIM_STEP / 2.0) / view.px_per_sec;
+        if let Some(bands) = path.heard(t) {
+            // From the bottom of the picture up.
+            let mut from = view.height;
+            for (lo, hi) in bands {
+                let (bottom, top) = (y_of(lo), y_of(hi));
+                if bottom < from {
+                    ctx.rect(x, bottom, DIM_STEP, from - bottom);
+                }
+                from = from.min(top);
+            }
+            ctx.rect(x, 0.0, DIM_STEP, from);
+        }
+        x += DIM_STEP;
+    }
+    ctx.set_fill_style_str(DIM_COLOR);
+    ctx.fill();
 }
 
 /// Red, green and blue, 0 to 1, of a colour written as `#rrggbb`.

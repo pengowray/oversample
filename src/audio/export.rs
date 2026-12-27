@@ -168,11 +168,16 @@ impl<'a> RegionProcessor<'a> {
             plan.read_len(),
         )
         .await;
-        let Some(raw_views) = read.views else {
+        let Some(mut raw_views) = read.views else {
             return Err(RegionError::NotLoaded {
                 at_secs: plan.pos as f64 / self.sample_rate as f64,
             });
         };
+        if let Some(formants) = &self.params.formants {
+            formants
+                .filter(&mut raw_views, plan.warmup_start as u64, &|| true)
+                .await;
+        }
         for (side, (out, raw)) in self.pending.iter_mut().zip(&raw_views).enumerate() {
             add_chunk(
                 out,

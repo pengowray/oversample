@@ -236,7 +236,7 @@ impl RateChange {
     pub fn bandpass(self, range: BandpassRange, band: (f64, f64)) -> (f64, f64) {
         match range {
             BandpassRange::Locked => (self.freq(band.0), self.freq(band.1)),
-            BandpassRange::FollowFocus => band,
+            BandpassRange::FollowFocus | BandpassRange::Formants => band,
         }
     }
 

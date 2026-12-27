@@ -11,6 +11,7 @@
 
 use crate::audio::source::ChannelView;
 use crate::canvas::xform_picture::PictureXform;
+use crate::dsp::formant_follow::{FormantPath, FRAMES_BEFORE_S};
 use crate::dsp::speech_sounds::Timed;
 use crate::dsp::voice::{
     summarize_voice, voice_rhythm, Speech, SpeechModel, SpeechNet, SpeechOfPart, VoiceCycles,
@@ -168,6 +169,8 @@ pub struct VoiceStrip {
     /// The kinds of speech sound, where there is speech.
     pub sounds: Memo<Vec<Timed>>,
     pub shows: Memo<StripShows>,
+    /// The bands of PASS, while it follows formants and the dots are shown.
+    pub followed: Memo<Option<Arc<FormantPath>>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -228,11 +231,16 @@ pub fn install(state: AppState) {
         let (from, to) = view_secs(state)?;
         let view = (sound.sample(from), sound.sample(to));
         let ahead = sound.sample((to - from).max(AHEAD_S));
+        // A band can come from a formant before the view.
+        let before = match crate::formant_pass::following(state) {
+            true => sound.sample(FRAMES_BEFORE_S),
+            false => 0,
+        };
         Some(StripWanted {
             sound,
             settings,
             view,
-            before: 0,
+            before,
             ahead,
         })
     });
@@ -258,11 +266,21 @@ pub fn install(state: AppState) {
         }
         pieces
     });
+    let followed = Memo::new(move |_| {
+        if !pitch_shown() || live.get() || !crate::formant_pass::following(state) {
+            return None;
+        }
+        let settings = state.voice.settings().get().of_pieces();
+        let pass = state.filter.formants().get();
+        let path = pieces.with(|p| crate::formant_pass::path_of(pass, &settings, p));
+        Some(Arc::new(path))
+    });
     provide_context(VoiceStrip {
         pieces,
         measuring: measured.measuring.into(),
         sounds,
         shows,
+        followed,
     });
 }
 

@@ -840,6 +840,8 @@ pub enum BandpassRange {
     #[default]
     FollowFocus,
     Locked,
+    /// Bands that move with the formants (`crate::formant_pass`).
+    Formants,
 }
 
 /// Which spectrogram overlay handle is being dragged / hovered.
@@ -854,11 +856,16 @@ pub enum SpectrogramHandle {
     /// An edge of the HET comb's bands, `index` (1 or more) bands above the
     /// lowest edge, which is at `lowest_hz`. Dragging it changes the width of
     /// the bands.
-    HetCombEdge { lowest_hz: f64, index: u32 },
+    HetCombEdge {
+        lowest_hz: f64,
+        index: u32,
+    },
     /// The lowest edge of the comb's bands, or the middle of a band. Dragging
     /// it moves all the bands. It is `above_edge_hz` above the low edge of
     /// its band.
-    HetCombMove { above_edge_hz: f64 },
+    HetCombMove {
+        above_edge_hz: f64,
+    },
 }
 
 impl SpectrogramHandle {
@@ -1109,11 +1116,7 @@ impl MainView {
     pub fn is_spectrogram(self) -> bool {
         matches!(
             self,
-            Self::Spectrogram
-                | Self::Abstract
-                | Self::Flow
-                | Self::Chromagram
-                | Self::Resonators
+            Self::Spectrogram | Self::Abstract | Self::Flow | Self::Chromagram | Self::Resonators
         )
     }
 
@@ -2843,6 +2846,9 @@ pub struct FilterState {
     pub quality: FilterQuality,
     pub bandpass_mode: BandpassMode,
     pub bandpass_range: BandpassRange,
+    /// Which formants PASS follows with [`BandpassRange::Formants`], and how.
+    /// The same for all recordings.
+    pub formants: crate::dsp::formant_follow::FormantPass,
     /// BandFF frequency range. SENTINEL INVARIANT: the focus is "active" iff
     /// `band_ff_freq_hi > band_ff_freq_lo`; the inactive state is encoded as a
     /// zero-width range (typically `0.0 == 0.0`). Do NOT test `lo == 0.0` raw —
@@ -3870,6 +3876,7 @@ impl AppState {
                 quality: FilterQuality::Spectral,
                 bandpass_mode: BandpassMode::Auto,
                 bandpass_range: BandpassRange::FollowFocus,
+                formants: Default::default(),
                 band_ff_freq_lo: 0.0,
                 band_ff_freq_hi: 0.0,
                 band_ff_mark: None,
@@ -4275,7 +4282,10 @@ impl AppState {
                 abstract_hears: crate::settings::get_raw(crate::settings::keys::ABSTRACT_HEARS)
                     .map(|v| crate::abstract_view::Hears::from_key(&v))
                     .unwrap_or_default(),
-                pip_call_on_pulse: crate::settings::get_bool(crate::settings::keys::PIP_CALL_ON_PULSE, false),
+                pip_call_on_pulse: crate::settings::get_bool(
+                    crate::settings::keys::PIP_CALL_ON_PULSE,
+                    false,
+                ),
                 pip_places: crate::pip::place::PipPlaces::load(),
                 pip_pulse_mark: None,
                 pip_pulse_zoom: None,
@@ -4728,6 +4738,10 @@ impl AppState {
         let _ = self.filter.band_mode().get();
         let _ = self.filter.quality().get();
         let _ = self.filter.bandpass_mode().get();
+        if crate::formant_pass::following(*self) {
+            self.filter.formants().track();
+            self.voice.settings().track();
+        }
         let _ = self.viewmode.channel_view().get();
         let _ = self.notch.enabled().get();
         let _ = self.notch.bands().get();
@@ -5276,9 +5290,7 @@ impl AppState {
                 }
                 crate::channel_choice::whole_file_peak_db(self, file).or(first_30s_db)
             }
-            PeakSource::Selection => self
-                .lookup_selection_peak(file)
-                .or(first_30s_db),
+            PeakSource::Selection => self.lookup_selection_peak(file).or(first_30s_db),
             // Until the processed peak is measured (and while playing, when
             // no scan starts), use the raw first-30 s peak.
             PeakSource::Processed => self.lookup_processed_peak(file).flatten().or(first_30s_db),
@@ -5838,10 +5850,7 @@ impl AppState {
         let new_set = self.library.files().with_untracked(|files| {
             files.get(file_idx).map(|f| {
                 let id = f.identity.clone().unwrap_or_else(|| {
-                    crate::file_identity::identity_layer1(
-                        &f.name,
-                        f.audio.metadata.file_size,
-                    )
+                    crate::file_identity::identity_layer1(&f.name, f.audio.metadata.file_size)
                 });
                 crate::annotations::AnnotationSet::new_with_metadata(
                     id,

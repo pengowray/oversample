@@ -16898,3 +16898,43 @@ svg.pip-pulse-mark-3d {
 .app.mobile.sideways .scene-bar {
     height: 36px;
 }
+
+/* "Follow formants" in the PASS menu (src/components/formant_rows.rs). The
+   swatches are the colours of the dots on the spectrogram. */
+.formant-picks {
+    display: flex;
+    gap: 2px;
+    padding: 0 6px 4px;
+}
+.layer-panel-opt.formant-pick {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+}
+.formant-swatch {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    flex: none;
+}
+.formant-gaps {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 0 6px 4px 10px;
+}
+.formant-gaps-label {
+    flex: none;
+    margin-right: 6px;
+    font-size: 11px;
+    color: #808080;
+}
+.formant-gaps .layer-panel-opt {
+    white-space: nowrap;
+}
+.formant-none {
+    padding: 2px 8px 4px 10px;
+    font-size: 11px;
+    color: #e0b050;
+}

@@ -13,6 +13,7 @@ use crate::bat_book::call_sketch::{FormKey, FormKind};
 use crate::canvas::spectrogram_renderer::Colormap;
 use crate::classifier::strips::StripSpecies;
 use crate::dsp::filters::BandMode;
+use crate::dsp::formant_follow::FormantGaps;
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::dsp::resonators::{ResonatorAlphaMode, ResonatorHybridMode, ResonatorLayout};
 use crate::focus_stack::FocusRange;
@@ -170,6 +171,9 @@ pub fn format_defaults() -> Snapshot {
     d.is("hear.band_pass_saved", None::<BandpassMode>);
     d.is("hear.band_pass", BandpassMode::Off);
     d.is("hear.band_pass_follows", BandpassRange::FollowFocus);
+    d.is("hear.formants.picks", [true, true, false, false]);
+    d.is("hear.formants.width_hz", 400.0_f64);
+    d.is("hear.formants.gaps", FormantGaps::Hold);
     d.is("hear.band_hz", (20_000.0_f64, 60_000.0_f64));
     d.is("hear.band_pass_quality", FilterQuality::Spectral);
     d.is("hear.eq.bands", BandMode::ThreeBand);

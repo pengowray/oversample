@@ -148,6 +148,12 @@ fn base_for(key: &str) -> Snapshot {
             Setting::new(crate::state::BandpassRange::Locked),
         );
     }
+    if key.starts_with("hear.formants.") {
+        s.insert(
+            "hear.band_pass_follows",
+            Setting::new(crate::state::BandpassRange::Formants),
+        );
+    }
     // Every mode but 1:1 comes with HFR on.
     if key == "hear.mode" || key == "hear.gain.db_hfr_on" {
         s.insert("hear.hfr", Setting::new(true));

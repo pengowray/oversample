@@ -3,6 +3,7 @@
 use super::{plain, Entry, Governor, Role, Stage, Typed, Unit};
 use crate::audio::source::ChannelView;
 use crate::dsp::filters::BandMode;
+use crate::dsp::formant_follow::{FormantGaps, FormantPass};
 use crate::focus_stack::FocusRange;
 use crate::state::store_fields::*;
 use crate::state::{AppState, BandpassMode, BandpassRange, FilterQuality, PlaybackMode};
@@ -33,6 +34,25 @@ const PASS_AUTO: Governor = Governor {
     active: pass_auto,
     release: |s| s.filter.bandpass_mode().set(BandpassMode::On),
 };
+
+/// One value of `filter.formants`. The width is of the formants as they are
+/// measured, which a time-expansion correction doesn't convert either
+/// ("Formants up to").
+macro_rules! formants_part {
+    ($key:literal, $label:literal, $part:ident, $sample:expr) => {
+        Entry::new(
+            $key,
+            $label,
+            Stage::PassValue,
+            Typed {
+                get: |s| s.filter.formants().get_untracked().$part,
+                set: |s, v| s.filter.formants().update(|f| f.$part = v),
+                default: || FormantPass::default().$part,
+                sample: || $sample,
+            },
+        )
+    };
+}
 
 pub(super) fn entries() -> Vec<Entry> {
     vec![
@@ -140,7 +160,7 @@ pub(super) fn entries() -> Vec<Entry> {
         .per_file(),
         Entry::new(
             "hear.band_pass_follows",
-            "PASS: Follow, Locked",
+            "PASS: Follow, Locked, Follow formants",
             Stage::PassMode,
             plain!(
                 filter.bandpass_range,
@@ -149,6 +169,24 @@ pub(super) fn entries() -> Vec<Entry> {
             ),
         )
         .per_file(),
+        formants_part!(
+            "hear.formants.picks",
+            "PASS, Follow formants: F1 to F4",
+            picks,
+            [false, true, true, false]
+        ),
+        formants_part!(
+            "hear.formants.width_hz",
+            "PASS, Follow formants: Width",
+            width_hz,
+            800.0
+        ),
+        formants_part!(
+            "hear.formants.gaps",
+            "PASS, Follow formants: Gaps",
+            gaps,
+            FormantGaps::Mute
+        ),
         Entry::new(
             "hear.band_hz",
             "PASS band readout lo–hi kHz",

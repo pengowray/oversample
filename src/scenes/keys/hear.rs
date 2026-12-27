@@ -9,6 +9,7 @@ use super::show::MAX_HZ;
 use super::{Control, Field};
 use crate::audio::source::ChannelView;
 use crate::dsp::filters::BandMode;
+use crate::dsp::formant_follow::{FormantGaps, FORMANTS, WIDTH_HZ};
 use crate::dsp::pitch_shift::PitchFactor;
 use crate::focus_stack::FocusRange;
 use crate::scenes::codec::{num, number, pair, read, Recording};
@@ -292,6 +293,38 @@ fn own_edges(s: &Snapshot) -> bool {
         && read::<BandpassRange>(s, "hear.band_pass_follows") == BandpassRange::Locked
 }
 
+fn follows_formants(s: &Snapshot) -> bool {
+    read::<BandpassRange>(s, "hear.band_pass_follows") == BandpassRange::Formants
+}
+
+/// The numbers of the formants: `[1, 2]`.
+fn formant_picks() -> Field {
+    const KEY: &str = "hear.formants.picks";
+    field(
+        KEY,
+        &[KEY],
+        PASS,
+        |s| {
+            let picks = read::<[bool; FORMANTS]>(s, KEY);
+            let numbers = (1..=FORMANTS as u64).filter(|n| picks[*n as usize - 1]);
+            Some(Yaml::Sequence(numbers.map(Yaml::from).collect()))
+        },
+        |y, s| {
+            let mut picks = [false; FORMANTS];
+            for n in y.as_sequence().ok_or("not a list")? {
+                let n = n.as_u64().and_then(|n| usize::try_from(n).ok());
+                let pick = n.and_then(|n| picks.get_mut(n.checked_sub(1)?));
+                *pick.ok_or("not a number from 1 to 4")? = true;
+            }
+            if !picks.contains(&true) {
+                return Err("no formant".into());
+            }
+            set(s, KEY, picks);
+            Ok(())
+        },
+    )
+}
+
 /// In Auto the app sets the band-pass's quality and levels itself.
 fn by_hand(s: &Snapshot) -> bool {
     read::<BandpassMode>(s, "hear.band_pass") != BandpassMode::Auto
@@ -320,8 +353,28 @@ fn band() -> Vec<Field> {
             &[
                 (BandpassRange::FollowFocus, "hfr_band"),
                 (BandpassRange::Locked, "locked"),
+                (BandpassRange::Formants, "formants"),
             ],
         ),
+        formant_picks().when(follows_formants),
+        float(
+            "hear.formants.width_hz",
+            "hear.formants.width_hz",
+            PASS,
+            WIDTH_HZ,
+        )
+        .when(follows_formants),
+        choice(
+            "hear.formants.gaps",
+            "hear.formants.gaps",
+            PASS,
+            &[
+                (FormantGaps::Hold, "last_band"),
+                (FormantGaps::Mute, "silence"),
+                (FormantGaps::All, "all_sound"),
+            ],
+        )
+        .when(follows_formants),
         band_hz().when(own_edges),
         choice(
             "hear.band_pass_quality",

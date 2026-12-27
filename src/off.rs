@@ -102,6 +102,11 @@ pub enum Off {
     Recording,
     /// The HFR tutorial, on a timeline.
     TutorialTimeline,
+    /// PASS, "Follow formants": "Voice of" looks for no formants.
+    NoFormants,
+    /// Power spectrum: PASS follows formants, and the spectrum is worked out
+    /// without that.
+    PassFormants,
     /// Power spectrum: the sound has no PASS filter, notch filter, noise
     /// reduction or HFR band to apply. PASS on "AUTO" does not filter in HET.
     PassOff,
@@ -250,6 +255,10 @@ impl Off {
             Off::PassOff => "Turn on PASS first.".into(),
             Off::PassAutoHet => {
                 "PASS on \"AUTO\" does nothing in HET. Choose \"ON\" in the PASS menu.".into()
+            }
+            Off::NoFormants => "Formants are off in the Voice tab, in \"Formants up to\".".into(),
+            Off::PassFormants => {
+                "PASS follows formants. The power spectrum can't show that.".into()
             }
             Off::NotchOff => "Turn on the notch filter first.".into(),
             Off::NoiseReductionOff => "Turn on noise reduction first.".into(),
@@ -665,11 +674,33 @@ pub fn psd_eq(state: AppState) -> Option<Off> {
         // "ON" always filters. "AUTO" filters the HFR band, but not in HET.
         Some(if state.filter.bandpass_mode().get() == BandpassMode::Off {
             Off::PassOff
+        } else if crate::formant_pass::following(state) {
+            Off::PassFormants
         } else if state.playback.mode().get() == PlaybackMode::Heterodyne {
             Off::PassAutoHet
         } else {
             Off::HfrOff
         })
+    })
+}
+
+/// PASS, "Follow formants": they are measured in one recording that is
+/// complete.
+pub fn follow_formants(state: AppState) -> Option<Off> {
+    no_recording(state).or_else(|| {
+        if state.timeline.active().with(Option::is_some) {
+            Some(Off::Timeline)
+        } else if state.recording_now() {
+            Some(Off::Recording)
+        } else if state.hearing_live() {
+            Some(Off::StopListening)
+        } else if crate::voice::open_sound(state).is_none() {
+            Some(Off::StillLoading)
+        } else if state.voice.settings().get().formants_up_to_hz.is_none() {
+            Some(Off::NoFormants)
+        } else {
+            None
+        }
     })
 }
 
@@ -895,7 +926,9 @@ mod tests {
             | Off::ScenesFull
             | Off::FloatFlip
             | Off::HighestVote
-            | Off::LowestVote => {}
+            | Off::LowestVote
+            | Off::NoFormants
+            | Off::PassFormants => {}
         }
         vec![
             Off::NoRecording,
@@ -925,6 +958,8 @@ mod tests {
             Off::BrowserMic,
             Off::ToFile,
             Off::FileSpecies,
+            Off::NoFormants,
+            Off::PassFormants,
             Off::BookSpecies,
             Off::Timeline,
             Off::StopListening,

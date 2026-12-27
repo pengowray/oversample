@@ -553,6 +553,7 @@ pub fn Spectrogram() -> impl IntoView {
             // The formant dots, and the Voice tab's result for their labels.
             let voice_marks = (voice_strip.shows.get() == crate::voice::StripShows::Pitch)
                 .then(|| (voice_strip.pieces.get(), state.voice.result().get()));
+            let voice_followed = voice_strip.followed.get();
             let voice_hop_s = f64::from(state.voice.settings().get().params().hop_s);
             let main_view = state.viewmode.main_view().get();
             // Intensity is always a spectrogram setting (shared by the XForm view) —
@@ -1573,24 +1574,28 @@ pub fn Spectrogram() -> impl IntoView {
                     // The formant dots. They are off for XForm and decimated
                     // sound (`voice::StripShows`).
                     if let Some((pieces, counted)) = voice_marks.as_ref() {
+                        let view = crate::canvas::voice_marks::MarksView {
+                            scroll_s: scroll,
+                            px_per_sec: zoom / time_res,
+                            min_freq,
+                            max_freq,
+                            width: display_w as f64,
+                            height: display_h as f64,
+                            axis_width: if show_freq_axis {
+                                LABEL_AREA_WIDTH
+                            } else {
+                                0.0
+                            },
+                        };
+                        if let Some(path) = &voice_followed {
+                            crate::canvas::voice_marks::dim_filtered_out(&ctx, path, &view);
+                        }
                         balls = crate::canvas::voice_marks::draw_voice_marks(
                             &ctx,
                             pieces,
                             voice_hop_s,
                             counted.as_deref(),
-                            &crate::canvas::voice_marks::MarksView {
-                                scroll_s: scroll,
-                                px_per_sec: zoom / time_res,
-                                min_freq,
-                                max_freq,
-                                width: display_w as f64,
-                                height: display_h as f64,
-                                axis_width: if show_freq_axis {
-                                    LABEL_AREA_WIDTH
-                                } else {
-                                    0.0
-                                },
-                            },
+                            &view,
                         );
                     }
 

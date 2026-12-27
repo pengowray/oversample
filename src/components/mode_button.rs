@@ -562,7 +562,12 @@ pub fn ModeRadioGroup(#[prop(default = false)] list_layout: bool) -> impl IntoVi
                 }
             }
             BandpassMode::On => {
-                state.filter.enabled().set(true);
+                // The bands that follow formants are not of this filter
+                // (`crate::formant_pass`).
+                state
+                    .filter
+                    .enabled()
+                    .set(bp_range != BandpassRange::Formants);
                 if bp_range == BandpassRange::FollowFocus && band_ff_hi > band_ff_lo {
                     state.filter.freq_low().set(band_ff_lo);
                     state.filter.freq_high().set(band_ff_hi);

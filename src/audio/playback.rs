@@ -483,7 +483,9 @@ fn in_memory_from(state: &AppState) -> f64 {
         files
             .get(idx)
             .and_then(|file| Some((recording_in_memory_from(state, file)?, file)))
-            .map_or(0.0, |(from, f)| from as f64 / f64::from(f.audio.sample_rate))
+            .map_or(0.0, |(from, f)| {
+                from as f64 / f64::from(f.audio.sample_rate)
+            })
     })
 }
 
@@ -834,10 +836,8 @@ fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Sel
     let end_sample = target.frame(end_secs);
     if end_sample <= start_sample {
         web_sys::console::warn_1(
-            &format!(
-            "Playback: nothing to play (start={start_secs:.3}s, end={end_secs:.3}s)"
-        )
-            .into(),
+            &format!("Playback: nothing to play (start={start_secs:.3}s, end={end_secs:.3}s)")
+                .into(),
         );
         return;
     }
@@ -920,7 +920,9 @@ fn start_range(
 
     let params = snapshot_params_with(state, selection, sr, setting);
     let playback_speed = playback_speed(&params, sr);
-    let play_start_time = selection.map_or(0.0, |s| s.time_start).max(target.starts_at);
+    let play_start_time = selection
+        .map_or(0.0, |s| s.time_start)
+        .max(target.starts_at);
     let play_duration = (end_sample - start_sample) as f64 / sr as f64;
     let channel_view = state.viewmode.channel_view().get_untracked();
 
@@ -1068,6 +1070,7 @@ fn snapshot_dsp_params_with(
         filter_db_above: state.filter.db_above().get_untracked(),
         filter_band_mode: state.filter.band_mode().get_untracked(),
         filter_quality: state.filter.quality().get_untracked(),
+        formants: crate::formant_pass::Follower::now(*state, sample_rate),
         sel_freq_low: band.0,
         sel_freq_high: band.1,
         has_selection: selection.is_some(),
