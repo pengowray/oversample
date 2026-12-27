@@ -291,7 +291,7 @@ self.onmessage = (ev) => {
   self.postMessage({ type: "done", req, ms: 1, layers }, [layers.buffer]);
 };`;
 
-test("zoomed in, a sweep has the spectrogram's detail, or the model's columns with Detail on Model", async ({ page }) => {
+test("zoomed in, a sweep has the spectrogram's detail, or the model's columns with \"Sharpen when zoomed in\" off", async ({ page }) => {
   const { errors } = await open(page, sweepWav(), SWEEP_WORKER);
   // How opaque the layers are, 0 to 1, at samples counted from the moment
   // the sweep passes 48 kHz, in the middle of the picture's height. The
