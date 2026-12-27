@@ -335,6 +335,8 @@ export class Hall {
   label() {
     const p = this.v3 ||= V(), box = this.loom.box, w = box.clientWidth, h = box.clientHeight, used = [], t = Math.min(this.D.T - 1, Math.floor((this.s || 0) * this.D.fps))
     for (const v of this.vats) {
+      // On a phone there is room only for the sources that are there now.
+      if (w < 700 && v.s.here[t] < 128) { v.tag.style.opacity = 0; continue }
       p.copy(v.o.position)
       p.z += .75 * v.size
       p.y -= .12
@@ -342,7 +344,7 @@ export class Hall {
       let down = 0
       while (used.some(u => Math.abs(u.x - x) < (u.wide + wide) / 2 && Math.abs(u.y - y - down) < 17)) down += 3
       used.push({x, y: y + down, wide})
-      this.loom.put(v.tag, p, .55 + .45 * v.s.here[t] / 255, 4 + down)
+      this.loom.put(v.tag, p, y + down > h - 8 ? 0 : .55 + .45 * v.s.here[t] / 255, 4 + down)
     }
   }
 
