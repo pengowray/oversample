@@ -59,7 +59,7 @@ const LIT = {
 }
 
 // All copies of one part.
-class Copies {
+export class Copies {
   constructor(scene, part, n) {
     this.n = 0
     this.most = n
@@ -78,6 +78,18 @@ class Copies {
   put(m, colour, light = 0) {
     if (this.n >= this.most) return
     for (const o of this.all) { o.setMatrixAt(this.n, m); if (o.light) { o.setColorAt(this.n, colour); o.light.array[this.n] = light } }
+    this.n++
+  }
+  // The same from the 3 sides of the part and its place, without a matrix.
+  raw(ax, ay, az, bx, by, bz, cx, cy, cz, x, y, z, r, g, b, light) {
+    if (this.n >= this.most) return
+    const i = this.n * 16, j = this.n * 3
+    for (const o of this.all) {
+      const a = o.instanceMatrix.array
+      a[i] = ax; a[i + 1] = ay; a[i + 2] = az; a[i + 3] = 0; a[i + 4] = bx; a[i + 5] = by; a[i + 6] = bz; a[i + 7] = 0
+      a[i + 8] = cx; a[i + 9] = cy; a[i + 10] = cz; a[i + 11] = 0; a[i + 12] = x; a[i + 13] = y; a[i + 14] = z; a[i + 15] = 1
+      if (o.light) { const q = o.instanceColor.array; q[j] = r; q[j + 1] = g; q[j + 2] = b; o.light.array[this.n] = light }
+    }
     this.n++
   }
   done() {
