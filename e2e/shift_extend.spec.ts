@@ -205,6 +205,33 @@ test("with nothing selected, Shift+click on the spectrogram moves an edge of the
   expect(errors).toEqual([]);
 });
 
+test("Ctrl+drag on the frequency strip sets frequencies between its steps", async ({ page }) => {
+  const errors = await open(page);
+  const strip = async (from: number, to: number) => {
+    const y = (hz: number) => 1 - hz / (RATE / 2);
+    await drag(page, bandStrip(page), [0.6, y(from)], [0.6, y(to)]);
+    return snap(page);
+  };
+  const box = (await bandStrip(page).boundingBox())!;
+  const px = RATE / 2 / box.height;
+  await page.keyboard.down("Control");
+  const free = await strip(31_400, 36_700);
+  expect(Math.abs(free.hfrBandLo - 31_400)).toBeLessThan(px);
+  expect(Math.abs(free.hfrBandHi - 36_700)).toBeLessThan(px);
+  expect(free.hfrOn).toBe(true);
+  // With Shift too, the nearest edge moves as freely.
+  await page.keyboard.down("Shift");
+  await page.mouse.click(...(await at(page, bandStrip(page), 0.6, 1 - 38_600 / (RATE / 2))));
+  await page.keyboard.up("Shift");
+  const wider = await snap(page);
+  expect(wider.hfrBandLo).toBe(free.hfrBandLo);
+  expect(Math.abs(wider.hfrBandHi - 38_600)).toBeLessThan(px);
+  await page.keyboard.up("Control");
+  const steps = await strip(31_400, 36_700);
+  expect([steps.hfrBandLo, steps.hfrBandHi]).toEqual([30_000, 40_000]);
+  expect(errors).toEqual([]);
+});
+
 test("Shift+click on the waveform moves a time edge", async ({ page }, info) => {
   const errors = await open(page);
   await useSelectionTool(page);

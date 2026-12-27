@@ -6,34 +6,79 @@ use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, Selection};
 use leptos::prelude::*;
 
-/// Frequency-dependent snap increment for y-axis selection.
-/// Below 20 kHz: 1 kHz (shift: 2 kHz). At/above 20 kHz: 5 kHz (shift: 10 kHz).
-pub fn freq_snap(freq: f64, shift: bool) -> f64 {
-    if freq < 20_000.0 {
-        if shift {
-            2_000.0
+/// How a frequency set on a strip is rounded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Snap {
+    /// To 1 kHz, and to 5 kHz from 20 kHz up.
+    Normal,
+    /// With Shift: to 2 kHz, and to 10 kHz from 20 kHz up.
+    Coarse,
+    /// With Ctrl (Cmd on a Mac): to 1 Hz.
+    Free,
+}
+
+impl Snap {
+    /// By the keys held now, so that a drag can change it on the way.
+    pub fn of(ev: &web_sys::MouseEvent) -> Self {
+        if ev.ctrl_key() || ev.meta_key() {
+            Snap::Free
+        } else if ev.shift_key() {
+            Snap::Coarse
         } else {
-            1_000.0
+            Snap::Normal
         }
-    } else {
-        if shift {
-            10_000.0
-        } else {
-            5_000.0
+    }
+
+    /// The step at `freq`, in Hz.
+    pub fn step(self, freq: f64) -> f64 {
+        let high = freq >= 20_000.0;
+        match self {
+            Snap::Normal => {
+                if high {
+                    5_000.0
+                } else {
+                    1_000.0
+                }
+            }
+            Snap::Coarse => {
+                if high {
+                    10_000.0
+                } else {
+                    2_000.0
+                }
+            }
+            Snap::Free => 1.0,
+        }
+    }
+
+    /// The multiple of the step that is nearest to `freq`.
+    pub fn nearest(self, freq: f64) -> f64 {
+        let step = self.step(freq);
+        (freq / step).round() * step
+    }
+
+    /// A band must be wider than this, in Hz.
+    pub fn min_band(self) -> f64 {
+        match self {
+            Snap::Free => MIN_FREE_BAND_HZ,
+            Snap::Normal | Snap::Coarse => 500.0,
         }
     }
 }
 
+/// The narrowest band that a drag with Ctrl sets, in Hz: less than a formant.
+const MIN_FREE_BAND_HZ: f64 = 50.0;
+
 /// Apply axis drag (frequency range selection driven from a gutter).
 /// Updates the shared axis_drag_start/current_freq signals and the
-/// committed band_ff_range once the drag exceeds 500 Hz.
-pub fn apply_axis_drag(state: AppState, raw_start: f64, freq: f64, shift: bool) {
+/// committed band_ff_range once the drag exceeds [`Snap::min_band`].
+pub fn apply_axis_drag(state: AppState, raw_start: f64, freq: f64, snap: Snap) {
     // Clamp to non-negative frequencies
     let raw_start = raw_start.max(0.0);
     let freq = freq.max(0.0);
     // Snap each endpoint independently based on its own frequency zone
-    let snap_start = freq_snap(raw_start, shift);
-    let snap_end = freq_snap(freq, shift);
+    let snap_start = snap.step(raw_start);
+    let snap_end = snap.step(freq);
     let (snapped_start, snapped_end) = if freq > raw_start {
         // Dragging up: start floors down, end ceils up
         (
@@ -64,7 +109,7 @@ pub fn apply_axis_drag(state: AppState, raw_start: f64, freq: f64, shift: bool) 
     // Live update BandFF range
     let lo = snapped_start.min(snapped_end);
     let hi = snapped_start.max(snapped_end);
-    if hi - lo > 500.0 {
+    if hi - lo > snap.min_band() {
         state.set_band_ff_range(lo, hi);
     }
 }
@@ -154,7 +199,7 @@ pub fn finish_axis_drag(state: AppState, was_tap: bool) {
         // Drag completed: enable HFR if a meaningful range was selected
         let stack = state.viewmode.focus_stack().get_untracked();
         let range = stack.effective_range_ignoring_hfr();
-        if range.hi - range.lo > 500.0 && !stack.hfr_enabled() {
+        if range.hi - range.lo > MIN_FREE_BAND_HZ && !stack.hfr_enabled() {
             state.toggle_hfr();
         }
     }
@@ -188,4 +233,18 @@ pub fn finish_axis_drag(state: AppState, was_tap: bool) {
     state.interaction.axis_drag_start_freq().set(None);
     state.interaction.axis_drag_current_freq().set(None);
     state.interaction.is_dragging().set(false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Snap;
+
+    #[test]
+    fn free_keeps_the_frequency() {
+        assert_eq!(Snap::Normal.nearest(1_234.4), 1_000.0);
+        assert_eq!(Snap::Coarse.nearest(3_234.4), 4_000.0);
+        assert_eq!(Snap::Normal.nearest(43_210.0), 45_000.0);
+        assert_eq!(Snap::Free.nearest(1_234.4), 1_234.0);
+        assert_eq!(Snap::Free.nearest(43_210.0), 43_210.0);
+    }
 }

@@ -3,7 +3,7 @@
 //! where it is. So a press outside makes the selection larger, and a press
 //! inside makes it smaller.
 
-use crate::components::axis_drag::freq_snap;
+use crate::components::axis_drag::Snap;
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, Selection};
 use leptos::prelude::*;
@@ -11,8 +11,6 @@ use leptos::prelude::*;
 /// The shortest selection, in seconds, that a press can leave. The same
 /// limit as for a newly dragged selection.
 const MIN_SECS: f64 = 0.0001;
-/// The narrowest band, in Hz, that the frequency strip sets.
-const MIN_BAND_HZ: f64 = 500.0;
 
 /// Which edges of a selection a Shift+press moves.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -104,12 +102,11 @@ pub fn show(state: AppState, sel: Selection) {
 }
 
 /// The band on the frequency strip with its moving edge at `freq`, rounded
-/// to the strip's 1 or 5 kHz steps and kept inside 0..`max_freq`. `None`
-/// when that is narrower than the strip allows.
-pub fn strip_band(anchor: f64, freq: f64, max_freq: f64) -> Option<(f64, f64)> {
-    let step = freq_snap(freq, false);
-    let edge = ((freq / step).round() * step).min(max_freq).max(0.0);
-    ((edge - anchor).abs() > MIN_BAND_HZ).then(|| (anchor.min(edge), anchor.max(edge)))
+/// by `snap` and kept inside 0..`max_freq`. `None` when that is narrower than
+/// the strip allows.
+pub fn strip_band(anchor: f64, freq: f64, max_freq: f64, snap: Snap) -> Option<(f64, f64)> {
+    let edge = snap.nearest(freq).min(max_freq).max(0.0);
+    ((edge - anchor).abs() > snap.min_band()).then(|| (anchor.min(edge), anchor.max(edge)))
 }
 
 #[cfg(test)]
@@ -211,17 +208,17 @@ mod tests {
     #[test]
     fn the_strip_moves_one_edge_of_the_band_and_keeps_the_other_exact() {
         assert_eq!(
-            strip_band(22_300.0, 46_000.0, 96_000.0),
+            strip_band(22_300.0, 46_000.0, 96_000.0, Snap::Normal),
             Some((22_300.0, 45_000.0))
         );
         assert_eq!(
-            strip_band(46_000.0, 18_700.0, 96_000.0),
+            strip_band(46_000.0, 18_700.0, 96_000.0, Snap::Normal),
             Some((19_000.0, 46_000.0))
         );
         assert_eq!(
-            strip_band(10_000.0, 24_000.0, 22_050.0),
+            strip_band(10_000.0, 24_000.0, 22_050.0, Snap::Normal),
             Some((10_000.0, 22_050.0))
         );
-        assert_eq!(strip_band(45_100.0, 44_000.0, 96_000.0), None);
+        assert_eq!(strip_band(45_100.0, 44_000.0, 96_000.0, Snap::Normal), None);
     }
 }

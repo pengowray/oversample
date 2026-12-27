@@ -9,8 +9,8 @@
 use crate::canvas::gutter_renderer;
 use crate::canvas::xform_picture::{tiles_top, PictureXform};
 use crate::components::axis_drag::{
-    apply_axis_drag, finalize_axis_drag, finish_axis_drag, freq_snap, select_all_frequencies,
-    select_all_time,
+    apply_axis_drag, finalize_axis_drag, finish_axis_drag, select_all_frequencies, select_all_time,
+    Snap,
 };
 use crate::components::pinch::{apply_freq_pinch, two_finger_y_geometry, FreqPinchState};
 use crate::components::shift_extend::{self, SelectionExtend};
@@ -86,6 +86,7 @@ pub(crate) fn strip_whole_top(state: AppState) -> f64 {
 /// "frequency strip" and "time strip"; UI text uses those names, not
 /// "gutter". Gestures listed most common first.
 const BAND_STRIP_TIP: &str = "Drag up or down: select a frequency band and turn on HFR\n\
+Ctrl+drag: the same, without rounding to 1 or 5 kHz\n\
 Shift+click or Shift+drag: move the nearest edge of the band\n\
 Click: turn off HFR, keep the band\n\
 Double-click: select all frequencies";
@@ -141,8 +142,14 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
     // True while a Shift+press moves one edge of the band, with the other
     // edge in `drag_anchor`.
     let extending: StoredValue<bool> = StoredValue::new(false);
-    let extend_band = move |anchor: f64, freq: f64| {
-        if let Some((lo, hi)) = shift_extend::strip_band(anchor, freq, gutter_nyquist(state)) {
+    let extend_band = move |anchor: f64, freq: f64, ev: &web_sys::PointerEvent| {
+        // Shift is held to move an edge, so it doesn't make the steps larger.
+        let snap = match Snap::of(ev) {
+            Snap::Free => Snap::Free,
+            _ => Snap::Normal,
+        };
+        let top = gutter_nyquist(state);
+        if let Some((lo, hi)) = shift_extend::strip_band(anchor, freq, top, snap) {
             let edge = if lo == anchor { hi } else { lo };
             state.interaction.axis_drag_start_freq().set(Some(anchor));
             state.interaction.axis_drag_current_freq().set(Some(edge));
@@ -465,23 +472,22 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
         // response to the press. Both endpoints seed to the same snapped
         // freq so finalize_axis_drag will still detect a tap (start == end)
         // if the pointer never leaves the slop zone.
-        let snap_s = freq_snap(raw_start, shift);
-        let snap_e = freq_snap(freq, shift);
+        let snap = Snap::of(&ev);
         state
             .interaction
             .axis_drag_start_freq()
-            .set(Some((raw_start / snap_s).round() * snap_s));
+            .set(Some(snap.nearest(raw_start)));
         state
             .interaction
             .axis_drag_current_freq()
-            .set(Some((freq / snap_e).round() * snap_e));
+            .set(Some(snap.nearest(freq)));
         state.interaction.is_dragging().set(true);
 
         // Shift-extend should update the band immediately; a fresh drag
         // waits for pointermove so a pure tap leaves the existing band
         // intact (tap = toggle HFR, handled in finalize_axis_drag).
         if extend {
-            extend_band(raw_start, freq);
+            extend_band(raw_start, freq, &ev);
             drag_active.set_value(true);
         }
 
@@ -519,9 +525,9 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
 
         let freq = gutter_renderer::y_to_freq(flat_y(y, h), min_freq, max_freq, h);
         if extending.get_value() {
-            extend_band(raw_start, freq);
+            extend_band(raw_start, freq, &ev);
         } else {
-            apply_axis_drag(state, raw_start, freq, ev.shift_key());
+            apply_axis_drag(state, raw_start, freq, Snap::of(&ev));
         }
     };
 
@@ -808,7 +814,14 @@ pub fn BandGutter(#[prop(default = true)] follow_view: bool) -> impl IntoView {
         if hi <= lo {
             return String::new();
         }
-        let range = format!("{:.1} – {:.1} kHz", lo / 1000.0, hi / 1000.0);
+        // Two decimals for a band set with Ctrl.
+        let exact = |hz: f64| (hz / 100.0).fract().abs() > 1e-6;
+        let decimals = if exact(lo) || exact(hi) { 2 } else { 1 };
+        let range = format!(
+            "{:.decimals$} – {:.decimals$} kHz",
+            lo / 1000.0,
+            hi / 1000.0
+        );
         // The band is kept in the recording's frequencies. When the strip's
         // labels give heard frequencies, say which these are.
         if crate::heard_axis::heard_axis(&state).is_some() {
