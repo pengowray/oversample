@@ -810,6 +810,11 @@ pub fn play_from_time(state: &AppState, start_secs: f64) {
     play_from_time_inner(state, start_secs, selection);
 }
 
+/// Play from `start_secs` to the end of the recording, whatever is selected.
+pub fn play_on_from(state: &AppState, start_secs: f64) {
+    play_from_time_inner(state, start_secs, None);
+}
+
 /// Inner implementation: play from `start_secs` to `sel_end` (or end of file).
 fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Selection>) {
     if !can_play_untracked(state) {

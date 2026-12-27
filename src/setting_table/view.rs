@@ -339,6 +339,13 @@ pub(super) fn entries() -> Vec<Entry> {
         )
         .stored(keys::PIP_DRAWING),
         Entry::new(
+            "view.pip.garden",
+            "Picture in picture: Garden",
+            Stage::Picture,
+            plain!(viewmode.pip_garden, false, true),
+        )
+        .stored(keys::PIP_GARDEN),
+        Entry::new(
             "view.pip.drawing_style",
             "Line drawing: Rings + Traces, Rings, Traces, Strokes, Scope",
             Stage::Picture,

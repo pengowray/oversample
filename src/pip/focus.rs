@@ -191,6 +191,11 @@ impl Focus {
                 (Why::Rest, ((from + to) / 2.0).max(0.0))
             }
         };
+        Self::at(state, why, t)
+    }
+
+    /// The focus at `t` seconds of the main view's time. Reads no signals reactively.
+    pub fn at(state: AppState, why: Why, t: f64) -> Option<Self> {
         let (index, at_s) = match state
             .timeline
             .active()
@@ -333,7 +338,7 @@ impl Focus {
 }
 
 /// The length of the open timeline or file, seconds.
-fn length_s(state: AppState) -> Option<f64> {
+pub fn length_s(state: AppState) -> Option<f64> {
     if let Some(s) = state
         .timeline
         .active()

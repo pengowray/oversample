@@ -3393,6 +3393,7 @@ pub struct ViewModeState {
     pub pip_map: bool,
     pub pip_formants: bool,
     pub pip_drawing: bool,
+    pub pip_garden: bool,
     /// Which of the drawings the Line drawing box has.
     pub pip_drawing_style: crate::pip::LineStyle,
     /// The parts of the drawings that are turned off.
@@ -4259,6 +4260,7 @@ impl AppState {
                 pip_map: crate::settings::get_bool(crate::settings::keys::PIP_MAP, false),
                 pip_formants: crate::settings::get_bool(crate::settings::keys::PIP_FORMANTS, false),
                 pip_drawing: crate::settings::get_bool(crate::settings::keys::PIP_DRAWING, false),
+                pip_garden: crate::settings::get_bool(crate::settings::keys::PIP_GARDEN, false),
                 pip_drawing_style: crate::settings::get_raw(
                     crate::settings::keys::PIP_DRAWING_STYLE,
                 )

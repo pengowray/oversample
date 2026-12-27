@@ -18,6 +18,7 @@ class Box {
 
   // Goes to `s` seconds: the parts before it are made again.
   begin(s) {
+    this.aim = s
     this.first = Math.max(0, Math.floor((s - BEFORE_S) / STEP_S)) * STEP_S
     this.listen.reset(this.first, this.slower, this.known)
     this.g.reset(this.first, this.slower, this.known)
@@ -37,7 +38,8 @@ class Box {
     for (let m = Math.max(0, Math.floor(from * 3 - .5)); m <= Math.floor(b * 3 + .5) && m / 3 < this.ends - .34; m++) if (!l.readings.has(m)) out.push(m)
     return Int32Array.from(out)
   }
-  bed(k, cols, level, keys, starts, wave) { this.listen.bed(k, cols, level, keys, starts, wave) }
+  // The app's lists are only there during the call.
+  bed(k, cols, level, keys, starts, wave) { this.listen.bed(k, cols, level.slice(), keys.slice(), starts.slice(), wave) }
   // `who` is of the window that starts at moment `window`.
   reading(m, details, textures, window, who) {
     if (!this.listen.windows.has(window)) this.listen.window(window, who)
@@ -46,7 +48,7 @@ class Box {
 
   at(s) {
     const {g} = this
-    if (this.first === null || s > Math.max(g.end, this.listen.at) + 3 * this.slower || this.first > 0 && s < g.base + 3) this.begin(s)
+    if (this.first === null || s > Math.max(this.aim, this.listen.at) + 3 * this.slower || this.first > 0 && s < g.base + 3) this.begin(s)
     // What BirdNET hears has come for parts that were made without it.
     else if (this.without) {
       // Parts that are no longer in the picture stay as they are.
@@ -84,5 +86,6 @@ class Box {
   dispose() { this.g.dispose() }
 }
 
+// The box is also given to the tests.
 const labels = () => fetch('birdnet-v3-labels.tsv').then(r => r.ok ? r.text() : '', () => '')
-export const openBox = async el => { const [garden, text] = await Promise.all([openGarden(el), labels()]); return new Box(garden, text) }
+export const openBox = async el => { const [garden, text] = await Promise.all([openGarden(el), labels()]); return globalThis.__oversample_garden = new Box(garden, text) }

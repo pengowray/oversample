@@ -1,0 +1,123 @@
+import { test, expect, type Page } from "@playwright/test";
+import { stayLocal } from "./fake_classifier";
+import zlib from "zlib";
+
+/**
+ * The Garden box (src/components/pip/garden.rs, js/garden/) without its model: the picture
+ * is there and changes with the sound, and the box fills the window with a play bar of its
+ * own. What is drawn is checked by eye, on real recordings.
+ */
+
+const RATE = 32_000;
+// Long, because a second of the picture takes several seconds to draw here.
+const SECS = 180;
+
+/** Notes of 0.4 s, two a second, over a little noise. */
+function notes(): Buffer {
+  const n = RATE * SECS;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(RATE, 24);
+  b.writeUInt32LE(RATE * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  let seed = 7;
+  for (let i = 0; i < n; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    const t = i / RATE;
+    const k = Math.floor(t * 2);
+    const u = t * 2 - k;
+    const hz = 400 * 2 ** (((k * 5) % 12) / 12);
+    const loud = u < 0.8 ? Math.min(1, u * 40) * (1 - u) : 0;
+    const v = 0.4 * loud * (Math.sin(2 * Math.PI * hz * t) + 0.4 * Math.sin(4 * Math.PI * hz * t));
+    b.writeInt16LE(Math.round(32767 * (v + (seed / 0xffffffff - 0.5) * 0.004)), 44 + i * 2);
+  }
+  return b;
+}
+
+const box = (page: Page) => page.locator('.pip-box[data-pip="garden"]');
+const snap = (page: Page) => page.evaluate(() => (window as any).__oversample_test());
+
+async function open(page: Page): Promise<string[]> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await stayLocal(page);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "notes.wav", mimeType: "audio/wav", buffer: notes() });
+  await expect.poll(async () => (await snap(page)).currentFile).toBe("notes.wav");
+  await page.locator(".overlays-btn").click();
+  await page.locator('[data-pip-row="garden"] [role="switch"]').click();
+  await page.keyboard.press("Escape");
+  // The garden is drawn: nothing is written over it.
+  await expect(box(page).locator(".pip-garden-host canvas")).toBeVisible({ timeout: 30_000 });
+  await expect(box(page).locator(".pip-empty")).toHaveCount(0, { timeout: 60_000 });
+  return errors;
+}
+
+/** The bytes of a picture of the box, packed: a picture of one colour is a few hundred. */
+const picture = async (page: Page) => {
+  const png = await box(page).locator(".pip-garden").screenshot();
+  return { size: zlib.deflateSync(png).length, png: png.toString("base64") };
+};
+
+test.describe("garden", () => {
+  // Drawn without a graphics card here.
+  test.slow();
+
+  test("the garden is drawn and changes while the sound plays", async ({ page }) => {
+    const errors = await open(page);
+    const before = await picture(page);
+    expect(before.size).toBeGreaterThan(20_000);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).playheadTime, { timeout: 30_000 }).toBeGreaterThan(0.5);
+    const after = await picture(page);
+    expect(after.png).not.toBe(before.png);
+    await page.keyboard.press("Space");
+    await box(page).getByRole("button", { name: "Close Garden" }).click();
+    await expect(box(page)).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("the box fills the window, with a play bar, and goes back", async ({ page }) => {
+    const errors = await open(page);
+    const small = (await box(page).boundingBox())!;
+    await box(page).getByRole("button", { name: "Fill the window" }).click();
+    const view = page.viewportSize()!;
+    await expect.poll(async () => await box(page).boundingBox()).toEqual({ x: 0, y: 0, width: view.width, height: view.height });
+    // It is over everything: the play bar takes a press.
+    const play = box(page).getByRole("button", { name: "Play (Space)" });
+    await play.click();
+    const pause = box(page).getByRole("button", { name: "Pause (Space)" });
+    await expect(pause).toBeVisible();
+    await page.waitForTimeout(1500);
+    // Space pauses at the play position, and goes on from there.
+    await page.keyboard.press("Space");
+    await expect(play).toBeAttached();
+    const slider = box(page).getByRole("slider", { name: "Play position" });
+    const at = Number(await slider.inputValue());
+    expect(at).toBeGreaterThan(0.3);
+    await page.keyboard.press("Space");
+    await expect(pause).toBeAttached();
+    await page.waitForTimeout(700);
+    await page.keyboard.press("Space");
+    expect(Number(await slider.inputValue())).toBeGreaterThan(at);
+    await slider.fill("170");
+    await expect(box(page).locator(".pip-play-time").first()).toHaveText("2m50s");
+    await page.screenshot({ path: "test-results/garden-window.png" });
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => await box(page).boundingBox()).toEqual(small);
+    await expect(box(page).locator(".pip-play-bar")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+});

@@ -39,7 +39,7 @@ const BANDS: [(f64, f64); 4] = [
     (6000.0, 15_000.0),
 ];
 /// Seconds in a piece, and read before and after it.
-const PIECE_S: usize = 2;
+pub const PIECE_S: usize = 2;
 const LEAD_S: usize = 2;
 const TRAIL_S: usize = 1;
 /// Two starts in one band are at least this far apart, seconds.

@@ -60,6 +60,9 @@ pub enum Icon {
     Redo,
     /// Four corner brackets (expand to full range).
     Fullscreen,
+    /// Two arrows out to opposite corners (fill the window), and two that point in.
+    Expand,
+    Shrink,
     /// Plain window rectangle (snap to current view).
     Window,
     /// Small right-pointing chevron (disclosure / collapsed section).
@@ -200,6 +203,12 @@ impl Icon {
             Icon::Redo => r#"<path d="M21 7v6h-6"/><path d="M3 17a9 9 0 0 1 15-6.7L21 13"/>"#,
             Icon::Fullscreen => {
                 r#"<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>"#
+            }
+            Icon::Expand => {
+                r#"<path d="M15 3h6v6"/><path d="M21 3l-7 7"/><path d="M9 21H3v-6"/><path d="M3 21l7-7"/>"#
+            }
+            Icon::Shrink => {
+                r#"<path d="M20 10h-6V4"/><path d="M14 10l7-7"/><path d="M4 14h6v6"/><path d="M10 14l-7 7"/>"#
             }
             Icon::Window => r#"<rect x="3" y="6" width="18" height="12" rx="2"/>"#,
             Icon::ArrowsVertical => {

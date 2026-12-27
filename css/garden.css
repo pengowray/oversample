@@ -1,0 +1,209 @@
+/* The Garden box: src/components/pip/garden.rs, js/garden/. And how a
+   picture-in-picture box fills the window or the screen:
+   src/components/pip/large.rs. */
+
+.pip-garden,
+.pip-garden-host {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    border-radius: 0 0 5px 5px;
+}
+.pip-body:has(> .pip-garden) {
+    position: relative;
+}
+.pip-garden-host canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+    touch-action: none;
+}
+.pip-garden-host canvas:active {
+    cursor: grabbing;
+}
+
+/* The names of the sources, under their plants. */
+.garden-names {
+    position: absolute;
+    inset: 0;
+    overflow: hidden;
+    pointer-events: none;
+}
+.garden-name {
+    position: absolute;
+    left: 0;
+    top: 0;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    white-space: nowrap;
+    font-size: 12px;
+    font-weight: 600;
+    text-shadow: 0 0 3px #000, 0 1px 5px #000;
+    opacity: 0;
+}
+.garden-name svg {
+    flex: none;
+    width: 14px;
+    height: 14px;
+}
+.pip-box.large .garden-name {
+    gap: 6px;
+    font-size: 15px;
+}
+.pip-box.large .garden-name svg {
+    width: 18px;
+    height: 18px;
+}
+
+/* The download of the model, over the lower edge of the picture. */
+.pip-garden-model {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 10px;
+    padding: 6px 10px;
+    background: rgba(12, 12, 12, 0.82);
+    color: #ccc;
+}
+.pip-garden-model .psd-btn {
+    padding: 3px 9px;
+}
+.pip-box.large .pip-garden-model {
+    bottom: 48px;
+    justify-content: center;
+    font-size: 13px;
+}
+
+/* ── Size of the box ─────────────────────────────────────────────────── */
+.pip-size {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 22px;
+    height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: none;
+    color: #aaa;
+    font-size: 13px;
+    cursor: pointer;
+}
+.pip-size:hover {
+    background: #2a2a2a;
+    color: #fff;
+}
+.pip-size:focus-visible,
+.pip-play:focus-visible,
+.pip-play-slider:focus-visible {
+    outline: 2px solid #8ab4f8;
+    outline-offset: 1px;
+}
+.pip-box.large {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    font-size: 13px;
+}
+.pip-box.large .pip-garden,
+.pip-box.large .pip-garden-host {
+    border-radius: 0;
+}
+.pip-box.large .pip-corner {
+    display: none;
+}
+.pip-box.large .pip-head {
+    height: 32px;
+    padding: 0 6px 0 12px;
+    cursor: default;
+}
+.pip-box.large .pip-size {
+    width: 30px;
+    height: 26px;
+    font-size: 15px;
+}
+.pip-play-bar {
+    position: absolute;
+    left: 50%;
+    bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    box-sizing: border-box;
+    width: min(720px, calc(100% - 24px));
+    height: 38px;
+    padding: 0 14px 0 6px;
+    transform: translateX(-50%);
+    border-radius: 6px;
+    background: rgba(12, 12, 12, 0.72);
+}
+.pip-play {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 30px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: none;
+    color: #eee;
+    font-size: 17px;
+    cursor: pointer;
+}
+.pip-play:hover {
+    background: rgba(255, 255, 255, 0.14);
+}
+.pip-play-time {
+    flex: none;
+    min-width: 34px;
+    text-align: center;
+    color: #ccc;
+}
+.pip-play-slider {
+    flex: 1 1 0;
+    min-width: 0;
+    accent-color: #9cc4a0;
+    cursor: pointer;
+}
+
+/* A large box over the picture: the bars go while the sound plays and the
+   pointer is still. */
+.pip-box.large .pip-head {
+    position: absolute;
+    z-index: 1;
+    left: 0;
+    right: 0;
+    top: 0;
+    background: linear-gradient(rgba(8, 8, 8, 0.7), rgba(8, 8, 8, 0));
+}
+.pip-box.large .pip-head,
+.pip-play-bar {
+    transition: opacity 0.25s;
+}
+.pip-box.bars-hidden,
+.pip-box.bars-hidden .pip-garden-host canvas {
+    cursor: none;
+}
+.pip-box.bars-hidden .pip-head,
+.pip-box.bars-hidden .pip-play-bar {
+    opacity: 0;
+}
+.pip-box.bars-hidden :is(.pip-head, .pip-play-bar):has(:focus-visible) {
+    opacity: 1;
+}

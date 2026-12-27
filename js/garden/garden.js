@@ -30,6 +30,7 @@ function full(node) {
 
 export async function openGarden(box) {
   const parts = await load(), stage = new Stage(box), scene = new Garden(stage, parts)
+  await scene.warm()
   let last = 0, shown = null
   return {
     stage, scene,

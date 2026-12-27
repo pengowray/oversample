@@ -103,6 +103,7 @@ pub fn listings() -> Vec<Listing> {
             pip_map => In(&["view.pip.map"]),
             pip_formants => In(&["view.pip.formants"]),
             pip_drawing => In(&["view.pip.drawing"]),
+            pip_garden => In(&["view.pip.garden"]),
             pip_drawing_style => In(&["view.pip.drawing_style"]),
             pip_drawing_off => In(&["view.pip.drawing_off"]),
             abstract_off => In(&["view.abstract.off"]),

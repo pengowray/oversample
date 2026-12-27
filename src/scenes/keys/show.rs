@@ -209,6 +209,11 @@ fn picture() -> Vec<Field> {
             "view.pip.drawing",
             OVERLAYS,
         ),
+        switch(
+            "show.picture_in_picture.garden",
+            "view.pip.garden",
+            OVERLAYS,
+        ),
         choice(
             "show.picture_in_picture.line_drawing_style",
             "view.pip.drawing_style",

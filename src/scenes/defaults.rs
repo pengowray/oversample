@@ -53,6 +53,7 @@ pub fn format_defaults() -> Snapshot {
     d.is("view.pip.map", false);
     d.is("view.pip.formants", false);
     d.is("view.pip.drawing", false);
+    d.is("view.pip.garden", false);
     d.is("view.pip.drawing_style", LineStyle::Rings);
     // These parts came after v0.5.605: older scenes were
     // saved when the drawings did not have them (`line_drawing_added`).

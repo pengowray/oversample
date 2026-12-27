@@ -180,9 +180,9 @@ pub(super) fn settings_now(state: AppState) -> Snapshot {
     now
 }
 
-/// The boxes that start a BirdNET model when they are turned on: Latent space
-/// and Line drawing.
-const MODEL_BOXES: [&str; 2] = ["view.pip.map", "view.pip.drawing"];
+/// The boxes that start a BirdNET model when they are turned on: Latent space,
+/// Line drawing and Garden.
+const MODEL_BOXES: [&str; 3] = ["view.pip.map", "view.pip.drawing", "view.pip.garden"];
 
 /// The [`MODEL_BOXES`] that are on now.
 fn boxes_on(state: AppState) -> Vec<&'static str> {

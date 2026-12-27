@@ -79,7 +79,8 @@ impl PipPlaces {
     /// sight. The line drawing box is as wide as the space between the two
     /// boxes beside it; in an area under 912 px they overlap,
     /// and on a phone held sideways it covers a part of the power spectrum box:
-    /// there is no free place for a fifth box.
+    /// there is no free place for a fifth box. The garden is a picture with many
+    /// small parts, so its box starts larger than the others.
     pub fn get_in(&self, b: PipBox, area: (f64, f64)) -> Place {
         let place = self.get(b);
         if b == PipBox::Drawing && place == default_place(b) {
@@ -87,6 +88,16 @@ impl PipPlaces {
             let between = (area.0 - 2.0 * w - 4.0 * EDGE).clamp(MIN_W, w);
             return Place {
                 size: Some((between, h)),
+                ..place
+            };
+        }
+        if b == PipBox::Garden && place == default_place(b) {
+            let (w, h) = area;
+            return Place {
+                size: Some((
+                    (w * 0.6).clamp(MIN_W, 480.0),
+                    (h * 0.56).clamp(MIN_H, 300.0),
+                )),
                 ..place
             };
         }
@@ -140,6 +151,7 @@ fn default_place(b: PipBox) -> Place {
         PipBox::Map => (0.0, 0.0),
         PipBox::Formants => (0.0, 1.0),
         PipBox::Drawing => (0.5, 1.0),
+        PipBox::Garden => (0.5, 0.0),
     };
     Place {
         x,

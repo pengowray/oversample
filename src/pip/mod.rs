@@ -39,6 +39,8 @@ pub enum PipBox {
     Formants,
     /// Lines that move with the kind of sound BirdNET+ V3.0 hears.
     Drawing,
+    /// Plants in water that grow and move with the sound.
+    Garden,
 }
 
 /// The drawings of the Line drawing box (`js/line-styles.js`).
@@ -232,12 +234,13 @@ impl FromIterator<LinePart> for LinePartsOff {
 }
 
 impl PipBox {
-    pub const ALL: [PipBox; 5] = [
+    pub const ALL: [PipBox; 6] = [
         PipBox::Pulse,
         PipBox::Spectrum,
         PipBox::Formants,
         PipBox::Map,
         PipBox::Drawing,
+        PipBox::Garden,
     ];
 
     /// The box's place in `PipPlaces`.
@@ -253,7 +256,14 @@ impl PipBox {
             PipBox::Map => "map",
             PipBox::Formants => "formants",
             PipBox::Drawing => "drawing",
+            PipBox::Garden => "garden",
         }
+    }
+
+    /// Whether the Overlays menu lists the box. Phones don't have the Garden yet: its
+    /// speed has not been measured there. Reactive.
+    pub fn offered(self, state: AppState) -> bool {
+        self != PipBox::Garden || !state.status.is_mobile().get()
     }
 
     /// Whether the box is switched on. Reactive.
@@ -264,6 +274,7 @@ impl PipBox {
             PipBox::Map => state.viewmode.pip_map().get(),
             PipBox::Formants => state.viewmode.pip_formants().get(),
             PipBox::Drawing => state.viewmode.pip_drawing().get(),
+            PipBox::Garden => state.viewmode.pip_garden().get() && self.offered(state),
         }
     }
 
@@ -288,6 +299,10 @@ impl PipBox {
             PipBox::Drawing => {
                 state.viewmode.pip_drawing().set(on);
                 settings::set_bool(keys::PIP_DRAWING, on);
+            }
+            PipBox::Garden => {
+                state.viewmode.pip_garden().set(on);
+                settings::set_bool(keys::PIP_GARDEN, on);
             }
         }
     }

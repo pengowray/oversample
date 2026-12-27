@@ -66,6 +66,7 @@
     <link data-trunk rel="css" href="css/synths.css"/>
     <link data-trunk rel="css" href="css/part-bar.css"/>
     <link data-trunk rel="css" href="css/abstract-view.css"/>
+    <link data-trunk rel="css" href="css/garden.css"/>
     <link data-trunk rel="css" href="css/recording-uploads.css"/>
     <link data-trunk rel="css" href="css/drive-recordings.css"/>
     <!-- Species map (src/components/file_sidebar/species_map.rs): BirdNET's
@@ -172,6 +173,8 @@
          and BirdNET dream's worker and data (src/birdnet_dream.rs). -->
     <link data-trunk rel="copy-file" href="js/bat-voice-worker.js"/>
     <link data-trunk rel="copy-dir" href="synths"/>
+    <!-- The Garden box, with its models and three.js. Loaded when the box is opened. -->
+    <link data-trunk rel="copy-dir" href="js/garden"/>
     <!-- The scripts above have `defer`, so the page does not wait for them
          before it shows the start-up screen. The app's own script comes after
          them here because deferred and module scripts run in page order, and

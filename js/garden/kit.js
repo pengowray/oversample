@@ -75,7 +75,12 @@ export class Copies {
     this.n++
   }
   done() {
-    for (const o of this.all) { o.count = this.n; o.instanceMatrix.needsUpdate = true; if (o.light) o.instanceColor.needsUpdate = o.light.needsUpdate = true }
+    // Only the copies there are go to the graphics card, and a part without any isn't drawn.
+    for (const o of this.all) {
+      o.count = this.n
+      o.visible = this.n > 0
+      if (this.n) for (const a of o.light ? [o.instanceMatrix, o.instanceColor, o.light] : [o.instanceMatrix]) { a.clearUpdateRanges(); a.addUpdateRange(0, this.n * a.itemSize); a.needsUpdate = true }
+    }
     this.n = 0
   }
 }

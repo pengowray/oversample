@@ -53,15 +53,19 @@ export class Stage {
     this.gaps = []
   }
 
-  // The light picture is for a device that can't draw the full one. `gap`: ms since the
-  // picture before.
+  // The light picture is for a device that can't draw the full one. The computer can also have
+  // been busy for a moment, so the full one is tried once more after 15 s without trouble.
+  // `gap`: ms since the picture before.
   time(gap) {
-    if (this.quality === LIGHT || gap > 200) return
+    const light = this.quality === LIGHT
+    if (light && this.tried || gap > 1000) return
     this.gaps.push(gap)
-    if (this.gaps.length < 90) return
-    const mid = this.gaps.sort((a, b) => a - b)[45]
+    this.took = (this.gaps.length > 1 ? this.took : 0) + gap
+    if (light ? this.took < 15000 : this.gaps.length < 90 && (this.gaps.length < 12 || this.took < 3000)) return
+    const mid = this.gaps.sort((a, b) => a - b)[this.gaps.length >> 1]
     this.gaps = []
-    if (mid > 27) this.slow()
+    if (!light && mid > 27) this.slow()
+    else if (light && mid < 19) { this.tried = true; this.slow(false) }
   }
   slow(yes = true) { this.quality = yes ? LIGHT : FULL; this.size() }
 

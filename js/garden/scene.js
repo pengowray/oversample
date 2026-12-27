@@ -89,25 +89,28 @@ const GRAIN = {
   petal_tone: [[4, 3, 60], .025, 1, [0, .24]], petal_stack: [[5, 3, 46], .03, 1, [0, .24]], petal_pulses: [[22, 3, 30], .05, 0, [0, .24]], petal_noise: [[3, 3, 70], .04, 1, [0, .2]], broad_tone: [[3, 3, 34], .02, 1, [0, .22]], broad_stack: [[3, 3, 34], .025, 1, [0, .22]], broad_pulses: [[9, 3, 26], .03, 1, [0, .22]], broad_noise: [[2.4, 3, 46], .03, 1, [0, .2]], leaf: [[6, 3, 40], .04, 1], heart: [[5, 3, 26], .03, 1],
   stem: [[5, 9, 9], .04, 0, [-2, -1]], floret: [[5, 26, 26], .025, 0, [0, .3]], tuft: [[9, 9, 9], .02], sword: [[5, 5, 46], .05, 0, [0, .14]], bract: [[4, 3, 34], .035, 1, [0, .1]], spathe: [[26, 4, 26], .03], club: [[26, 40, 26], .06, 0, [-2, -1]], anther: [[9, 26, 26], .05, 0, [-2, -1]], cup: [[22, 4, 22], .03],
 }
+// All surfaces have the same two shaders, and their numbers as uniforms: a shader for each
+// took the page 4 s to compile.
 const surface = (name, leaf) => {
   const [f, deep, veins = 0, bare = [-2, -1]] = GRAIN[name], m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: leaf ? .5 : .46, metalness: 0, clearcoat: leaf ? .25 : .35, clearcoatRoughness: .35, sheen: leaf ? .5 : 0, vertexColors: true, side: leaf ? T3.DoubleSide : T3.FrontSide})
   m.onBeforeCompile = s => {
+    Object.assign(s.uniforms, {uFine: {value: new T3.Vector3(...f)}, uDeep: {value: new T3.Vector2(deep, veins)}, uBare: {value: new T3.Vector2(...bare)}})
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float light; varying float vLight, vBig; varying vec3 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLight = light; vOn = position; vBig = min(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));')
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vLight, vBig; varying vec3 vOn; float gGrain, gFine;${NOISE}${BUMP}`)
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vLight, vBig; varying vec3 vOn; uniform vec3 uFine; uniform vec2 uDeep, uBare; float gGrain, gFine;${NOISE}${BUMP}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
-        vec3 g = vOn * vec3(${f.map(x => x.toFixed(2)).join()});
+        vec3 g = vOn * uFine;
         // Grain finer than a pixel is left out, or it flickers.
         gFine = 1. - smoothstep(.35, 1.1, length(fwidth(g)));
         gGrain = mix(.5, .65 * grainAt(g) + .35 * grainAt(g * 2.3), gFine);
-        ${veins ? 'float vein = pow(1. - abs(fract((vOn.x - abs(vOn.z) * 1.2) * 8.) - .5) * 2., 5.) * smoothstep(.0, .05, abs(vOn.z)) + smoothstep(.03, .0, abs(vOn.z)); gGrain = clamp(gGrain * .7 + .5 * vein * gFine, 0., 1.);' : ''}
+        if (uDeep.y > 0.) { float vein = pow(1. - abs(fract((vOn.x - abs(vOn.z) * 1.2) * 8.) - .5) * 2., 5.) * smoothstep(.0, .05, abs(vOn.z)) + 1. - smoothstep(.0, .03, abs(vOn.z)); gGrain = clamp(gGrain * .7 + .5 * vein * gFine, 0., 1.); }
         // The colour of the source comes in towards the tips. The foot is bare horn, bone or shell.
-        float foot = 1. - smoothstep(${bare[0].toFixed(2)}, ${bare[1].toFixed(2)}, vOn.${leaf ? 'x' : 'y'});
+        float foot = 1. - smoothstep(uBare.x, uBare.y, vOn.${leaf ? 'x' : 'y'});
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.86, .7, .47) * (.25 + .75 * max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b))), foot * .72);
         diffuseColor.rgb *= mix(.42, 1.35, gGrain);`)
-      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\nnormal = bumped(normal, -vViewPosition, gGrain * ${deep.toFixed(3)} * vBig * gFine, faceDirection);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\nnormal = bumped(normal, -vViewPosition, gGrain * uDeep.x * vBig * gFine, faceDirection);`)
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vColor.rgb * vLight * (1. - .8 * foot) * mix(.35, 1.45, gGrain);')
   }
-  m.customProgramCacheKey = () => 'surface ' + name + leaf
+  m.customProgramCacheKey = () => 'surface ' + leaf
   return m
 }
 
@@ -651,7 +654,39 @@ export class Garden extends Follow {
     kit.raw(x, y, z, -nz * y / l * h, (nz * x - nx * z) / l * h, nx * y / l * h, nx * w, 0, nz * w, a.x, a.y, a.z, r, g, bl, light)
   }
 
-  render() {
+  // Everything is made ready before the first picture, in short steps: the shaders beside the
+  // page's other work, where the browser can, and then a few models at a time go to the
+  // graphics card. In one frame it held up the whole app for 4 s.
+  async warm() {
+    const {r, camera} = this.stage, all = []
+    this.passesFor()
+    r.setRenderTarget(this.target)
+    const made = r.compileAsync(this.scene, camera)
+    r.setRenderTarget(null)
+    await made
+    this.scene.traverse(o => { if (o.isMesh) all.push([o, o.visible, o.count]) })
+    const pause = () => new Promise(f => setTimeout(f, 4))
+    for (const [o] of all) o.visible = false
+    let from = performance.now()
+    for (const [o, , count] of all) {
+      // One copy, of no size.
+      o.visible = true
+      if (o.isInstancedMesh) o.count = 1
+      r.shadowMap.needsUpdate = true
+      r.setRenderTarget(this.target)
+      r.render(this.scene, camera)
+      r.setRenderTarget(null)
+      o.visible = false
+      o.count = count
+      if (performance.now() - from > 8) { await pause(); from = performance.now() }
+    }
+    for (const [o, visible] of all) o.visible = visible
+    await pause()
+    r.shadowMap.needsUpdate = true
+    this.show.render()
+  }
+
+  passesFor() {
     const L = this.stage, r = L.r, w = r.domElement.width, h = r.domElement.height, q = L.quality
     if (this.made !== q) {
       this.made = q
@@ -669,6 +704,11 @@ export class Garden extends Follow {
       this.water.fine = q.mirror
     }
     if (this.w !== w || this.h !== h) { this.w = w; this.h = h; this.show.setSize(w, h) }
+  }
+
+  render() {
+    const {r} = this.stage
+    this.passesFor()
     r.shadowMap.needsUpdate = true
     this.show.render()
   }

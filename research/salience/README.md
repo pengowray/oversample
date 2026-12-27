@@ -226,9 +226,20 @@ roe deer, and hears a parrotlet in the bullfrog recording and music in the typew
 A jaguar, a spider monkey and a hammer-headed fruit bat were tried too, and left out because
 they were taken for machines, birds and people.
 
-**For the app** (the user's request, not started; steps in `app-plan.md`): Echoes as a box in Oversample's
-picture-in-picture, with a control that expands it or makes it fullscreen, and one that brings
-the box back.
+**In the app:** the box "Garden" in Oversample's picture-in-picture, which can fill the window or
+the screen (`src/components/pip/garden.rs`). The scene is in `js/garden/` and this page draws with
+the same files (scene "Garden"). The page gives it what the Python scripts measured of the whole
+recording. The app measures as it plays, in Rust, and `js/garden/listen.js` works out the sources.
+To compare the two, on recordings of 32 kHz in one folder:
+
+    cargo run --release -p oversample-core --example garden_dump ID.wav ID.bin
+    BIRDNET_V3_MODEL=... cargo run --release -p birdnet-worker --example garden_who ID.wav ID.f32
+    node listen_check.mjs FOLDER
+
+The levels of the four bands correlate with Python's by 0.83 to 1.00 in 58 of 60 cases. The others
+are a warbler's highest band (0.78) and the bat's, which has nothing in it. The app hears fewer
+sources that aren't there: no people in the Bach, no insects in the bullfrog recording. It has no
+tagger, so the typewriter is a plant without a name.
 
 Bodies (`viewer/bodies.js`, parts by `model_bodies.py`): each source grows one large
 body of parts that plug into each other. A start plugs in a part at the collar of its

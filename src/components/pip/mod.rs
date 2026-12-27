@@ -7,6 +7,8 @@ mod drawing;
 mod drawing_music;
 pub(crate) mod drawing_parts;
 mod formants;
+mod garden;
+mod large;
 mod map;
 mod near;
 mod pulse;
@@ -32,6 +34,7 @@ pub(crate) fn name(b: PipBox) -> &'static str {
         PipBox::Map => "Latent space",
         PipBox::Formants => "Formants",
         PipBox::Drawing => "Line drawing",
+        PipBox::Garden => "Garden",
     }
 }
 
@@ -43,6 +46,7 @@ fn note(b: PipBox) -> &'static str {
         PipBox::Map => "Birds that sound like the last 3\u{a0}s of audio",
         PipBox::Formants => "Resonances of a voice: F1 against F2",
         PipBox::Drawing => "Shape and colour show the kind of sound",
+        PipBox::Garden => "Plants that grow and move with each sound",
     }
 }
 
@@ -141,6 +145,9 @@ pub fn PipLayer() -> impl IntoView {
             <Show when=move || on(PipBox::Drawing)>
                 <drawing::DrawingBox frame=frame(PipBox::Drawing)/>
             </Show>
+            <Show when=move || on(PipBox::Garden)>
+                <garden::GardenBox frame=frame(PipBox::Garden)/>
+            </Show>
         </div>
     }
 }
@@ -165,6 +172,9 @@ fn PipFrame(
     /// Buttons in the title bar, before the close button.
     #[prop(optional)]
     tools: Option<AnyView>,
+    /// How large the box is, for one that can fill the window or the screen (`large`).
+    #[prop(optional)]
+    size: Option<RwSignal<large::Size>>,
     children: Children,
 ) -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -175,6 +185,12 @@ fn PipFrame(
         strip,
         compact,
     } = frame;
+    let is_large = Memo::new(move |_| size.is_some_and(|s| s.get() != large::Size::Box));
+    let section = NodeRef::<leptos::html::Section>::new();
+    let bars_hidden = size.map(|size| {
+        large::follow(size, section);
+        large::bars_hidden(state, size)
+    });
     let place = Memo::new(move |_| {
         let area = area.get();
         state.viewmode.pip_places().with(|p| p.get_in(kind, area))
@@ -184,7 +200,7 @@ fn PipFrame(
 
     let start = move |ev: web_sys::PointerEvent, corner: Option<Corner>| {
         // In the strip a drag scrolls to the other boxes.
-        if ev.button() != 0 || strip.get_untracked() {
+        if ev.button() != 0 || strip.get_untracked() || is_large.get_untracked() {
             return;
         }
         // The press must not start a selection of the page's text.
@@ -231,7 +247,7 @@ fn PipFrame(
     let grip_top = Memo::new(move |_| place.get().y > 0.5 && !strip.get());
     // The strip sets the boxes' place and size (style.css).
     let px = move |of: fn(Rect) -> f64| {
-        move || (!strip.get()).then(|| format!("{:.1}px", of(rect.get())))
+        move || (!strip.get() && !is_large.get()).then(|| format!("{:.1}px", of(rect.get())))
     };
     let corners =
         [(true, true), (false, true), (true, false), (false, false)].map(|(left, top)| {
@@ -254,7 +270,10 @@ fn PipFrame(
     view! {
         <section
             class="pip-box"
-            class:compact=move || compact.get()
+            node_ref=section
+            class:compact=move || compact.get() && !is_large.get()
+            class:large=move || is_large.get()
+            class:bars-hidden=move || bars_hidden.is_some_and(|h| h.get())
             class:grip-left=move || grip_left.get()
             class:grip-top=move || grip_top.get()
             data-pip=kind.key()
@@ -313,7 +332,12 @@ pub fn PipMenu() -> impl IntoView {
     let rows = PipBox::ALL.map(|b| {
         let on = move || b.shown(state);
         view! {
-            <div class="overlay-row" class:on=on data-pip-row=b.key()>
+            <div
+                class="overlay-row"
+                class:on=on
+                data-pip-row=b.key()
+                style:display=move || if b.offered(state) { "" } else { "none" }
+            >
                 <button
                     class="overlay-row-switch"
                     role="switch"

@@ -170,6 +170,7 @@ impl VideoBoxes {
                     .await
                     .map(|keep| _model = Some(keep)),
                 PipBox::Drawing => VideoModel::ready(state).await,
+                PipBox::Garden => Err("videos can't have it yet".to_string()),
                 PipBox::Pulse | PipBox::Spectrum | PipBox::Formants => Ok(()),
             };
             if let Err(why) = ready {
@@ -423,6 +424,7 @@ impl VideoBox {
                 host: MapHost::new()?,
             })),
             PipBox::Drawing => Body::Drawing(Box::new(ForVideo::new(state, hidden_element("")?))),
+            PipBox::Garden => return None,
         };
         Some(Self {
             kind,

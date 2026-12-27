@@ -268,6 +268,12 @@ function webusb_mic_module() {
     return import(new URL('bat-mic-usb.js', document.baseURI).href);
 }
 
+// The Garden box (src/components/pip/garden.rs), an ES module with three.js. Loaded when the
+// box is first opened.
+function garden_module() {
+    return import(new URL('garden/app.js', document.baseURI).href);
+}
+
 // Keeps the screen on until the returned WakeLockSentinel is released or the
 // page is hidden. Resolves to null when the browser refuses.
 async function screen_wake_lock() {
