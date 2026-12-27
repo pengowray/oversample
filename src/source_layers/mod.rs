@@ -1,6 +1,7 @@
-//! Source layers (beta): a neural network's pictures of the sound in view,
-//! drawn over the spectrogram in three colours: the lines of tonal sources
-//! (direct sound), transients (clicks and strikes), and the level of echoes.
+//! Source layers, "Echo separation (beta)" in the app: a neural network's pictures of the sound
+//! in view, drawn over the spectrogram in three colours: the lines of tonal sources (direct
+//! sound; "Tones" in the app), transients (clicks and strikes; "Clicks"), and the level of
+//! echoes ("Echo").
 //!
 //! Two networks can draw them ("Quality" in the View menu, [`Quality`]). Both are made in
 //! `batchi-extras/synth-scenes`.
@@ -181,8 +182,8 @@ impl Layer {
 
     pub fn label(self) -> &'static str {
         match self {
-            Layer::Lines => "Lines",
-            Layer::Transients => "Transients",
+            Layer::Lines => "Tones",
+            Layer::Transients => "Clicks",
             Layer::Echo => "Echo",
         }
     }
@@ -255,7 +256,7 @@ pub struct SourceLayersState {
     /// update of any model download, so that only a change of this flag
     /// reruns the tile Effect.
     pub model_stored: bool,
-    /// "Source layers (beta)": kept from one visit to the next.
+    /// "Echo separation (beta)": kept from one visit to the next.
     pub enabled: bool,
     /// Which of [`Layer::ALL`] are drawn.
     pub shown: [bool; SOURCE_LAYERS_COUNT],
@@ -395,13 +396,13 @@ fn view_tiles(state: AppState, t: &Target) -> Vec<u64> {
 /// `None` when the layers can be drawn. Reads without tracking.
 pub fn blocked_note(state: AppState) -> Option<&'static str> {
     if state.sound_in_untracked() {
-        Some("Source layers are off while recording or listening")
+        Some("Echo separation is off while recording or listening")
     } else if state.timeline.active().with_untracked(|t| t.is_some()) {
-        Some("Source layers are off in a timeline")
+        Some("Echo separation is off in a timeline")
     } else if PictureXform::of_tiles_now(state).on {
-        Some("Source layers are off while XForm is on")
+        Some("Echo separation is off while XForm is on")
     } else if state.viewmode.main_view().get_untracked() != crate::state::MainView::Spectrogram {
-        Some("Source layers show in the Spec view only")
+        Some("Echo separation works in the Spec view only")
     } else {
         None
     }

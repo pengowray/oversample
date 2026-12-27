@@ -2766,7 +2766,7 @@ pub struct ExportState {
     /// view" when this one is not offered for it
     /// (`video_export::effective_freq_range`).
     pub video_freq_range: VideoFreqRange,
-    /// The user's own tick or untick of "Source layers", and the export it
+    /// The user's own tick or untick of "Echo separation", and the export it
     /// was made for. It applies while that export's file, selection,
     /// selected annotations and the overlay switch stay the same; otherwise
     /// the default applies (`source_layers::export::checked`).

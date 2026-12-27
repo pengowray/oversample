@@ -1,4 +1,4 @@
-//! Source layers in an MP4 export: the Export panel's "Source layers"
+//! Source layers in an MP4 export: the Export panel's "Echo separation"
 //! checkbox (whether it shows, its default tick and the wait it would mean;
 //! with "Best" quality it shows only once the model is on this device)
 //! and the export's own copy of every tile its frames draw.
@@ -49,7 +49,7 @@ pub struct TickContext {
     overlay_on: bool,
 }
 
-/// The "Source layers" checkbox for the export the panel would start now.
+/// The "Echo separation" checkbox for the export the panel would start now.
 pub struct Offer {
     pub checked: bool,
     /// Seconds the tiles not computed yet would take, when that is long
@@ -371,9 +371,9 @@ pub async fn prepare(
             break failure;
         }
         let status = if worker::any_ready(quality) {
-            format!("Computing source layers: {done} of {total} sections done")
+            format!("Computing echo separation: {done} of {total} sections done")
         } else {
-            "Loading the source layers model...".to_string()
+            "Loading the echo separation model...".to_string()
         };
         let _ = state.export.status().try_set(Some(status));
         let _ = state
@@ -395,11 +395,11 @@ pub async fn prepare(
             );
             Prepared::Layers(layers)
         }
-        Some(ExportFailure::Load) => {
-            Prepared::Failed("Exported without source layers: the model failed to load".to_string())
-        }
+        Some(ExportFailure::Load) => Prepared::Failed(
+            "Exported without echo separation: the model failed to load".to_string(),
+        ),
         Some(ExportFailure::Run) => Prepared::Failed(
-            "Exported without source layers: computing a section failed".to_string(),
+            "Exported without echo separation: computing a section failed".to_string(),
         ),
     }
 }

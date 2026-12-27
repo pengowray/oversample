@@ -1,5 +1,7 @@
 # Source layers, fast network
 
+The app calls source layers "Echo separation". Their layers are named Tones, Clicks and Echo there (lines, transients and echo in this file and in the code).
+
 `source-layers-fast.onnx` draws Source layers while a recording plays (Quality: Fast). The app
 runs it in `birdnet-worker/src/source_layers.rs`. `source-layers-fast.test` has a synthetic sound
 and the answers to it, for the Rust test there.

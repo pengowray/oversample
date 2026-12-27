@@ -399,8 +399,8 @@ pub fn ExportPanel() -> impl IntoView {
                                     let offer = sl_export::offer(state)?;
                                     let context = offer.context.clone();
                                     let label = match offer.wait_secs.and_then(sl_export::wait_text) {
-                                        Some(wait) => format!(" Source layers ({wait})"),
-                                        None => " Source layers".to_string(),
+                                        Some(wait) => format!(" Echo separation ({wait})"),
+                                        None => " Echo separation".to_string(),
                                     };
                                     Some(view! {
                                         <div class="setting-row">

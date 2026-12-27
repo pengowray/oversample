@@ -1,4 +1,4 @@
-//! The overlay's switch in the View menu: "Source layers (beta)", and when
+//! The overlay's switch in the View menu: "Echo separation (beta)", and when
 //! it is on, a checkbox for each layer with its colour, the "Quality" choice, the "Sharpen when
 //! zoomed in" checkbox ([`DetailFrom`]), and what the overlay is doing. "Best" quality is a download: its size is on the button until
 //! the model is on this device, its progress is under the choice, and once it is stored there is
@@ -30,9 +30,7 @@ fn stored_line(size: &str) -> String {
 
 /// What Delete asks first, in the Call detection panel's wording.
 fn delete_question(size: &str) -> String {
-    format!(
-        "Delete the model ({size}) from this device? Source layers will be drawn in Fast quality."
-    )
+    format!("Delete the model ({size}) from this device? Echo separation will use Fast quality.")
 }
 
 fn percent(fraction: f64) -> u32 {
@@ -43,7 +41,7 @@ fn percent(fraction: f64) -> u32 {
 pub fn status_text(status: Status) -> Option<String> {
     match status {
         Status::Idle => None,
-        Status::LoadingModel => Some("Loading the source layers model\u{2026}".into()),
+        Status::LoadingModel => Some("Loading the echo separation model\u{2026}".into()),
         Status::Computing { done, total } => Some(format!(
             "Computing the view: {done} of {total} sections done"
         )),
@@ -100,7 +98,7 @@ fn QualityRow() -> impl IntoView {
     view! {
         <div class="source-layers-quality">
             <span>"Quality"</span>
-            <div class="psd-btn-group" role="group" aria-label="Source layers quality">
+            <div class="psd-btn-group" role="group" aria-label="Echo separation quality">
                 {Quality::ALL.into_iter().map(|choice| view! {
                     <button
                         class=move || if super::quality(state) == choice { "psd-btn psd-btn-active" } else { "psd-btn" }

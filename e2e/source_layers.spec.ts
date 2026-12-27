@@ -5,7 +5,7 @@ import fs from "node:fs";
  * Where Source layers (src/source_layers/) are drawn, in the flat view and on
  * the 3D surface. The model file is 55 MB and not in the repository, so a fake
  * worker answers instead: in every tile it draws a Lines line at half of the
- * highest frequency and a Transients line at the tile's start. The recording
+ * highest frequency and a Clicks line at the tile's start. The recording
  * is silent, so the whole 3D surface is at height 0 and every position on the
  * screen is known. Headless Chromium has no GPU, so WebGL runs on SwiftShader.
  */
@@ -99,7 +99,7 @@ async function open(page: Page, wav = silentWav(12), worker = FAKE_WORKER) {
     layerRow(page, name)
       .locator(".source-layers-swatch")
       .evaluate((el) => getComputedStyle(el).backgroundColor.match(/\d+/g)!.slice(0, 3).map(Number));
-  const colours = { lines: await colour("Lines"), transients: await colour("Transients") };
+  const colours = { lines: await colour("Tones"), transients: await colour("Clicks") };
   await closeMenu(page);
   return { errors, colours };
 }
@@ -237,10 +237,10 @@ test("in 3D, ticking a layer and turning Source layers off take effect at once",
   const off = (c: Record<string, number[]>) => linesOff(page, c, 45);
   await expect.poll(() => off(colours), { timeout: 20_000 }).toBeLessThan(2);
 
-  await setLayer(page, "Lines", false);
+  await setLayer(page, "Tones", false);
   await expect.poll(() => off({ lines })).toBe(Infinity);
   expect(await off({ transients })).toBeLessThan(2);
-  await setLayer(page, "Lines", true);
+  await setLayer(page, "Tones", true);
   await expect.poll(() => off(colours)).toBeLessThan(2);
 
   await specButton(page).click();
@@ -385,7 +385,7 @@ test("the pulse close-up has the layers of the main view", async ({ page }) => {
   expect((await look()).falls).toBeGreaterThan(0.4);
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/pulse-layers.png` });
 
-  await setLayer(page, "Lines", false);
+  await setLayer(page, "Tones", false);
   await expect.poll(async () => (await look()).lines).toBe(0);
   expect((await look()).coloured, "grey while the main view is grey").toBeLessThan(20);
 
@@ -479,13 +479,15 @@ test("Fast quality needs no download, and has drawn what is in view all the time
     if (/\.onnx|onnxruntime/.test(r.url()) && !/source-layers-fast|dev-models/.test(r.url())) outside.push(r.url());
   });
   await page.route("https://**/*.onnx*", (route) => route.abort());
+  // A checkout can have the model of "Best" in dev-models/, and then "Best" needs no download.
+  await page.route("**/dev-models/source_layers.onnx", (route) => route.fulfill({ status: 404 }));
   await page.goto("/");
   await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(calls(12));
   const canvas = page.locator(".main-view .chart-stage > canvas");
   await expect(canvas.first()).toBeVisible({ timeout: 30_000 });
   await specButton(page).click();
   await page.locator(".source-layers-switch [role=switch]").check();
-  const quality = page.getByRole("group", { name: "Source layers quality" });
+  const quality = page.getByRole("group", { name: "Echo separation quality" });
   await expect(quality.getByRole("button", { name: "Fast" })).toHaveAttribute("aria-pressed", "true");
   const tiles = () =>
     page.evaluate(() => {

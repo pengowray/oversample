@@ -484,13 +484,13 @@ fn note(state: AppState) -> Option<String> {
     };
     match state.source_layers.status().get() {
         super::Status::Idle => super::partial_view(state, &t).map(|seconds| {
-            format!("Source layers are drawn only in the middle of this view. To see them across the whole view, zoom in until it shows {}\u{a0}s or less.", super::menu::seconds_down(seconds))
+            format!("Echo separation is drawn only in the middle of this view. To see it across the whole view, zoom in until it shows {}\u{a0}s or less.", super::menu::seconds_down(seconds))
         }),
         super::Status::Computing { done, total } => Some(format!(
-            "Source layers: {done} of {total} sections done"
+            "Echo separation: {done} of {total} sections done"
         )),
         super::Status::ZoomedOut(seconds) => Some(format!(
-            "Source layers are drawn only in the middle of this view. To see them across the whole view, zoom in until it shows {}\u{a0}s or less.",
+            "Echo separation is drawn only in the middle of this view. To see it across the whole view, zoom in until it shows {}\u{a0}s or less.",
             super::menu::seconds_down(seconds)
         )),
         other => super::menu::status_text(other),
