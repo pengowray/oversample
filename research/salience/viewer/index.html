@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Salience maps</title>
+<style>
+:root{color-scheme:dark;--bg:#111;--line:#333;--ink:#e0e0e0;--soft:#a0a0a0;--on:#354a85;--onink:#e6ecff;--focus:#6ea8fe}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif}
+main{max-width:1400px;margin:0 auto;padding:16px}
+h1{font-size:22px;font-weight:600;margin:0 0 12px}
+a{color:#9cc2ff;text-decoration:none}a:hover{text-decoration:underline}
+button{font:inherit;color:inherit;background:#2a2a2a;border:0;border-radius:6px;padding:7px 12px;cursor:pointer}
+button:hover{background:#353535}button[aria-pressed=true]{background:var(--on);color:var(--onink)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.bar{display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center;margin-bottom:12px}
+.set{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.set>span{color:var(--soft);margin-right:4px}
+#play{width:88px;background:#e0e0e0;color:#111;font-weight:600}#play:hover{background:#fff}
+/* The row has its height also when the pointer is on no map. */
+#read{height:24px;font-variant-numeric:tabular-nums;color:var(--soft);white-space:nowrap;overflow:hidden}#read b{color:var(--ink);font-weight:600}
+.map{margin-bottom:10px}
+.map h2{font-size:15px;font-weight:600;margin:0 0 3px}.map h2 span{font-weight:400;color:var(--soft);margin-left:8px}
+.pic{position:relative;margin-left:52px;height:clamp(100px,calc((100vh - 352px)/4),240px);cursor:crosshair;touch-action:pan-y}
+.pic canvas{display:block;width:100%;height:100%;image-rendering:pixelated;background:#000}
+.hz{position:absolute;right:100%;margin-right:8px;transform:translateY(-50%);font-size:12px;color:var(--soft);white-space:nowrap}
+.line{position:absolute;top:0;bottom:0;left:0;width:1px;background:#fff;pointer-events:none}
+.at{position:absolute;width:9px;height:9px;margin:-5px 0 0 -5px;border:1px solid #fff;border-radius:50%;pointer-events:none;box-shadow:0 0 0 1px #000}.at[hidden]{display:none}
+.key{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 2px}
+#secs{position:relative;height:20px;margin-left:52px;font-size:12px;color:var(--soft)}#secs span{position:absolute;transform:translateX(-50%);white-space:nowrap}#secs span:first-child{transform:none}#secs span:last-child{transform:translateX(-100%)}
+#credit{color:var(--soft);font-size:14px;margin:12px 0 0}
+@media(max-width:600px){.map h2 span{display:block;margin:0}.pic{height:110px}#read{height:48px;white-space:normal}}
+</style>
+</head>
+<body>
+<main>
+<h1>Salience maps</h1>
+<div class="bar"><div class="set" id="clips" role="group" aria-label="Recording"></div></div>
+<div class="bar">
+  <button id="play">Play</button>
+  <div class="set" id="taus" role="group" aria-label="Compare with the last"><span>Compare with the last</span></div>
+  <div class="set" id="stages" role="group" aria-label="Novelty from BirdNET's"><span>Novelty from BirdNET's</span></div>
+</div>
+<div id="read"></div>
+<div id="maps"></div>
+<div id="secs"></div>
+<p id="credit"></p>
+<audio id="audio" preload="auto"></audio>
+</main>
+<script src="clips/recordings.js"></script>
+<script src="viewer.js"></script>
+</body>
+</html>

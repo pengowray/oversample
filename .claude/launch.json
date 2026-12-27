@@ -108,6 +108,18 @@
         "research/latent-decode/prototype"
       ],
       "port": 21361
+    },
+    {
+      "name": "salience-maps",
+      "runtimeExecutable": "python3",
+      "runtimeArgs": [
+        "-m",
+        "http.server",
+        "21362",
+        "-d",
+        "research/salience/viewer"
+      ],
+      "port": 21362
     }
   ]
 }
