@@ -13,6 +13,7 @@
 //! none, so the result must be the same in both places.
 
 use super::{Measure, NoPause, Pace, PieceSound};
+use crate::dsp::garden::Beds;
 use crate::dsp::pulse_find::Pulses;
 use crate::dsp::pulse_picture::PulsePictures;
 use crate::dsp::voice::{SpeechOfPart, VoiceOfPart, VoiceTrials};
@@ -75,6 +76,7 @@ pub async fn answer(
     pace: &impl Pace,
 ) -> Option<Vec<u8>> {
     match name {
+        Beds::NAME => piece::<Beds>(settings, sound, pace).await,
         Pulses::NAME => piece::<Pulses>(settings, sound, pace).await,
         PulsePictures::NAME => piece::<PulsePictures>(settings, sound, pace).await,
         VoiceOfPart::NAME => piece::<VoiceOfPart>(settings, sound, pace).await,

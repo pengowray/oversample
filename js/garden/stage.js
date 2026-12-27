@@ -1,0 +1,112 @@
+// The canvas of the garden, its view, and the names of the sources over it.
+import * as T3 from './three-0.188.min.js'
+import {clamp, room} from './kit.js'
+import {icon} from './icons.js'
+
+// `most`: the largest number of pixels in the picture. `mirror`: how large the picture in
+// the water is next to it.
+const FULL = {ratio: 2, most: 3.2e6, shadow: 2048, mirror: .6, samples: 4}, LIGHT = {ratio: 1, most: 9e5, shadow: 1024, mirror: .3, samples: 0}
+const spot = new T3.Vector3()
+
+export class Stage {
+  constructor(box) {
+    this.box = box
+    const r = this.r = new T3.WebGLRenderer({antialias: false, powerPreference: 'high-performance'})
+    r.toneMapping = T3.ACESFilmicToneMapping
+    r.shadowMap.enabled = true
+    r.shadowMap.autoUpdate = false
+    r.setClearColor('#0e0f15')
+    box.append(r.domElement)
+    this.names_ = document.createElement('div')
+    this.names_.className = 'garden-names'
+    box.append(this.names_)
+    this.light = room(r)
+    this.camera = new T3.PerspectiveCamera(34, 1, 1, 1000)
+    this.quality = FULL
+    this.lift = .3
+    this.turn = 0
+    this.follow = !matchMedia('(prefers-reduced-motion: reduce)').matches
+    // How far away the view is, 1 is usual. The wheel sets where it goes to.
+    this.zoomTo = this.zoomAt = 1
+    // Something about the view has changed since the last picture.
+    this.moved = true
+    const c = r.domElement
+    let from
+    c.addEventListener('pointerdown', e => { if (e.button) return; from = [e.clientX, e.clientY, this.turn, this.lift]; c.setPointerCapture(e.pointerId) })
+    c.addEventListener('pointermove', e => { if (from && e.buttons) { this.turn = clamp(from[2] - (e.clientX - from[0]) / 300, -1.2, 1.2); this.lift = clamp(from[3] + (e.clientY - from[1]) / 300, .08, 1.4); this.moved = true } })
+    c.addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); this.zoomTo = clamp(this.zoomTo * Math.exp(clamp(e.deltaY * [1, 33, 400][e.deltaMode], -120, 120) * (e.ctrlKey ? .008 : .0012)), .5, 1.5) }, {passive: false})
+    c.addEventListener('dblclick', () => { this.turn = 0; this.lift = .3; this.zoomTo = 1; this.moved = true })
+    this.watch = new ResizeObserver(() => this.size())
+    this.watch.observe(box)
+    this.size()
+  }
+
+  // The size in the page's own pixels.
+  size() {
+    const w = this.box.clientWidth || 1, h = this.box.clientHeight || 1, q = this.quality
+    this.r.setPixelRatio(Math.min(q.ratio, devicePixelRatio, Math.sqrt(q.most / w / h)))
+    this.r.setSize(w, h, false)
+    this.camera.aspect = w / h
+    this.camera.updateProjectionMatrix()
+    this.moved = true
+    // A larger box can be too much, and a smaller one no longer.
+    this.gaps = []
+  }
+
+  // The light picture is for a device that can't draw the full one. `gap`: ms since the
+  // picture before.
+  time(gap) {
+    if (this.quality === LIGHT || gap > 200) return
+    this.gaps.push(gap)
+    if (this.gaps.length < 90) return
+    const mid = this.gaps.sort((a, b) => a - b)[45]
+    this.gaps = []
+    if (mid > 27) this.slow()
+  }
+  slow(yes = true) { this.quality = yes ? LIGHT : FULL; this.size() }
+
+  // The view gets to its new distance in about a quarter of a second.
+  zoom() {
+    const now = performance.now(), dt = Math.min(.1, (now - (this.zoomed || now)) / 1000)
+    this.zoomed = now
+    return this.zoomAt += (this.zoomTo - this.zoomAt) * (1 - Math.exp(-dt * 14))
+  }
+  get still() { return !this.moved && Math.abs(this.zoomTo - this.zoomAt) < .001 }
+
+  tag(s, dye) {
+    const e = document.createElement('div')
+    e.className = 'garden-name'
+    e.style.color = `#${dye.clone().lerp(new T3.Color('#fff'), .35).getHexString()}`
+    e.textContent = s.name
+    e.insertAdjacentHTML('afterbegin', icon(s))
+    this.names_.append(e)
+    return e
+  }
+
+  // The names under the plants, each moved down until it covers no other. `b.named`: how
+  // much of it is there. A small box has no room for them.
+  names(all, front) {
+    const w = this.box.clientWidth, h = this.box.clientHeight, used = [], small = w < 260
+    for (const b of all) {
+      const e = b.tag
+      if (small || b.named <= 0) { e.style.opacity = 0; continue }
+      const q = spot.set(b.x, -.12, b.z + front * b.size).project(this.camera)
+      if (Math.abs(q.x) > 1.02) { e.style.opacity = 0; continue }
+      const wide = (b.tagWide ||= e.offsetWidth) + 10, x = clamp((q.x + 1) / 2 * w, wide / 2, Math.max(wide / 2, w - wide / 2)), y = Math.min((1 - q.y) / 2 * h + 4, h - 24)
+      let down = 0
+      while (used.some(u => Math.abs(u.x - x) < (u.wide + wide) / 2 && Math.abs(u.y - y - down) < 17)) down += 3
+      used.push({x, y: y + down, wide})
+      e.style.opacity = y + down > h - 14 ? 0 : b.named
+      e.style.transform = `translate(${x.toFixed(1)}px, ${(y + down).toFixed(1)}px) translateX(-50%)`
+    }
+  }
+
+  dispose() {
+    this.watch.disconnect()
+    this.light.dispose()
+    this.r.dispose()
+    this.r.forceContextLoss()
+    this.r.domElement.remove()
+    this.names_.remove()
+  }
+}

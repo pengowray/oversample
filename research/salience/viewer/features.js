@@ -4,11 +4,13 @@ import {icon} from './icons.js'
 import {Loom, dyesOf} from './loom.js'
 import {Bodies} from './bodies.js'
 import {Echoes} from './echoes.js'
+import {openGarden} from './garden/garden.js'
+import {Feed} from './prepared.js'
 
 const $ = id => document.getElementById(id), audio = $('audio')
 const {fps, curves, features, together, recordings} = FEATURES, N = features.length, ROWS = 96
 const SHOWN = 12, FADE_S = 2.5
-const state = {order: 'changed', show: 'level', scene: 'echoes'}
+const state = {order: 'changed', show: 'level', scene: 'garden'}
 let D = null
 
 // ---- a recording's data ----------------------------------------------------
@@ -200,7 +202,10 @@ $('strip').onclick = e => {
 // ---- the page ----------------------------------------------------------------
 
 const loom = new Loom($('sky'), features), bodies = new Bodies(loom), echoes = new Echoes(loom)
-let shown = -1
+let shown = -1, garden = null, feed = null
+// The garden has a canvas of its own over the other scenes' one.
+const plot = document.createElement('div')
+plot.style.cssText = 'position:absolute;inset:0'
 // The sound's time goes on in steps of some ms, so the time between them is counted
 // here. A picture is seen about a frame after it is drawn.
 const FRAME_S = 1 / 60
@@ -217,7 +222,8 @@ function clock() {
 function draw() {
   if (!D) return
   const s = Math.min(clock(), D.clip.seconds - .001), t = Math.min(D.T - 1, Math.floor(s * fps))
-  if (state.scene === 'echoes') echoes.draw(s)
+  if (state.scene === 'garden') { feed?.to(s); if (feed?.p) garden.draw(s) }
+  else if (state.scene === 'echoes') echoes.draw(s)
   else if (state.scene === 'bodies') bodies.draw(s)
   else loom.draw(s)
   $('strip').querySelector('.line').style.left = `${s / D.clip.seconds * 100}%`
@@ -236,6 +242,7 @@ function choices(box, list, is, set) {
 }
 const mark = () => document.querySelectorAll('.set button').forEach(b => b.setAttribute('aria-pressed', b.is()))
 
+const openGarden_ = async () => { $('sky').append(plot); window.garden = garden ||= await openGarden(plot) }
 let wanted
 async function open(clip) {
   const playing = !audio.paused
@@ -254,6 +261,7 @@ async function open(clip) {
   rows.forEach(r => r.el.remove())
   rows.clear()
   shown = -1
+  openGarden_().then(() => feed = new Feed(garden, d, features))
   loom.open(D, label).then(() => { if (D === d) return Promise.all([echoes.open(D, loom.dyes), bodies.open(D, loom.dyes)]) })
   sources(0, true)
   choices('shows', shows(), v => state.show === v, v => { state.show = v; strip() })
@@ -272,9 +280,9 @@ choices('clips', RECORDINGS.filter(r => recordings[r.id]).map(r => [r, r.name]),
 choices('orders', [['changed', 'Just changed'], ['telling', 'Tells the kind of sound']], v => state.order === v, v => { state.order = v; shown = -1 })
 $('follow').onclick = () => { loom.follow = !loom.follow; $('follow').setAttribute('aria-pressed', loom.follow) }
 $('follow').setAttribute('aria-pressed', loom.follow)
-const setScene = v => { state.scene = v; $('sky').className = v }
+const setScene = v => { state.scene = v; $('sky').className = v; plot.style.display = v === 'garden' ? '' : 'none' }
 setScene(state.scene)
-choices('scenes', [['echoes', 'Echoes'], ['bodies', 'Bodies'], ['hall', 'Hall']], v => state.scene === v, setScene)
-window.page = {audio, loom, bodies, echoes, state, get data() { return D }}
+choices('scenes', [['garden', 'Garden'], ['echoes', 'Echoes'], ['bodies', 'Bodies'], ['hall', 'Hall']], v => state.scene === v, setScene)
+window.page = {get feed() { return feed }, audio, loom, bodies, echoes, state, get data() { return D }}
 open(RECORDINGS.find(r => recordings[r.id]))
 loop()

@@ -1,0 +1,213 @@
+// What the parts of the garden share: time, copies of a modelled part, bars and the water.
+import * as T3 from './three-0.188.min.js'
+
+// Values a second of what is quick, rows of the levels (100 Hz to 15 kHz, by octaves), and
+// the semitones: how many, and the lowest as a MIDI note number.
+export const RATE = 100, ROWS = 96, KEYS = 107, LOW_KEY = 24
+export const TAU = Math.PI * 2
+export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, t) => a + (b - a) * t
+export const V = (x = 0, y = 0, z = 0) => new T3.Vector3(x, y, z)
+export const hzOfKey = k => 440 * 2 ** ((LOW_KEY + k - 69) / 12)
+
+// Colours, one for each source. A kind of source has the same colour in every recording.
+// Sources of one kind differ a little: `nth` counts them.
+const HUE = {Birds: .125, People: .015, Music: .75, Insects: .37, 'Weather and water': .58, Machines: .065}
+export const dyeOf = (group, nth) => new T3.Color().setHSL(((HUE[group] ?? .48) + [0, .05, -.035, .09, .13][nth % 5] + 1) % 1, .78, .57)
+
+// ---- time ----
+
+// Calls fn(age, event) for the starts of the last `life` seconds.
+export function since(events, s, life, fn) {
+  let a = 0, b = events.length
+  while (a < b) { const m = (a + b) >> 1; events[m][0] <= s ? a = m + 1 : b = m }
+  for (let i = a - 1; i >= 0 && s - events[i][0] < life; i--) fn(s - events[i][0], events[i], i)
+}
+export const at = (a, s) => { const x = clamp(s * RATE, 0, a.length - 1.001), i = Math.floor(x); return a[i] + (a[i + 1] - a[i]) * (x - i) }
+
+// ---- copies of a part ----
+
+const lit = m => {
+  m.onBeforeCompile = s => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float light; varying float vLight;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLight = light;')
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vLight;').replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vColor.rgb * vLight;')
+  }
+  m.customProgramCacheKey = () => 'lit' + m.side + m.type
+  return m
+}
+const LIT = {
+  tint: lit(new T3.MeshPhysicalMaterial({color: '#fff', roughness: .22, metalness: .1, clearcoat: 1, clearcoatRoughness: .1, vertexColors: true})),
+  petal: lit(new T3.MeshPhysicalMaterial({color: '#fff', roughness: .38, metalness: .15, clearcoat: .7, clearcoatRoughness: .2, vertexColors: true, side: T3.DoubleSide})),
+}
+
+// All copies of one part.
+export class Copies {
+  // `dress`: materials by name that are used in place of the ones here.
+  constructor(scene, part, n, dress = {}) {
+    this.n = 0
+    this.most = n
+    this.all = []
+    part.traverse(m => {
+      if (!m.isMesh) return
+      const own = dress[m.material.name] || LIT[m.material.name], o = new T3.InstancedMesh(m.geometry.clone(), own || (this.plain ||= new T3.MeshStandardMaterial({color: '#6b665c', roughness: .8})), n)
+      o.castShadow = o.receiveShadow = true
+      o.frustumCulled = false
+      o.count = 0
+      if (own) { o.setColorAt(0, new T3.Color('#fff')); o.light = new T3.InstancedBufferAttribute(new Float32Array(n), 1); o.geometry.setAttribute('light', o.light) }
+      scene.add(o)
+      this.all.push(o)
+    })
+  }
+  put(m, colour, light = 0) {
+    if (this.n >= this.most) return
+    for (const o of this.all) { o.setMatrixAt(this.n, m); if (o.light) { o.setColorAt(this.n, colour); o.light.array[this.n] = light } }
+    this.n++
+  }
+  // The same from the 3 sides of the part and its place, without a matrix.
+  raw(ax, ay, az, bx, by, bz, cx, cy, cz, x, y, z, r, g, b, light) {
+    if (this.n >= this.most) return
+    const i = this.n * 16, j = this.n * 3
+    for (const o of this.all) {
+      const a = o.instanceMatrix.array
+      a[i] = ax; a[i + 1] = ay; a[i + 2] = az; a[i + 3] = 0; a[i + 4] = bx; a[i + 5] = by; a[i + 6] = bz; a[i + 7] = 0
+      a[i + 8] = cx; a[i + 9] = cy; a[i + 10] = cz; a[i + 11] = 0; a[i + 12] = x; a[i + 13] = y; a[i + 14] = z; a[i + 15] = 1
+      if (o.light) { const q = o.instanceColor.array; q[j] = r; q[j + 1] = g; q[j + 2] = b; o.light.array[this.n] = light }
+    }
+    this.n++
+  }
+  done() {
+    for (const o of this.all) { o.count = this.n; o.instanceMatrix.needsUpdate = true; if (o.light) o.instanceColor.needsUpdate = o.light.needsUpdate = true }
+    this.n = 0
+  }
+}
+
+// A round bar whose points, width and colour are given again for each frame.
+export class Bar {
+  constructor(scene, points, sides) {
+    this.points = points
+    this.sides = sides
+    const n = points * (sides + 1), g = this.g = new T3.BufferGeometry(), index = []
+    for (const k of ['position', 'normal', 'color']) g.setAttribute(k, new T3.BufferAttribute(new Float32Array(n * 3), 3))
+    for (let i = 0; i < points - 1; i++) for (let j = 0; j < sides; j++) { const a = i * (sides + 1) + j, b = a + sides + 1; index.push(a, a + 1, b, a + 1, b + 1, b) }
+    g.setIndex(index)
+    const m = new T3.MeshStandardMaterial({color: '#fff', roughness: .35, metalness: .2, vertexColors: true, side: T3.DoubleSide})
+    m.onBeforeCompile = s => { s.fragmentShader = s.fragmentShader.replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += max(vec3(0.), vColor.rgb - .25) * .9;') }
+    this.o = new T3.Mesh(g, m)
+    this.o.frustumCulled = false
+    this.o.castShadow = true
+    scene.add(this.o)
+  }
+  // `P`: points, `wide(i)`: radius, `dye(i, c)`: sets c.
+  set(P, wide, dye) {
+    const p = this.g.attributes.position.array, n = this.g.attributes.normal.array, q = this.g.attributes.color.array, c = this.c ||= new T3.Color(), d = this.d ||= V(), a = this.a ||= V(), b = this.b ||= V()
+    let k = 0
+    for (let i = 0; i < this.points; i++) {
+      d.subVectors(P[Math.min(this.points - 1, i + 1)], P[Math.max(0, i - 1)]).normalize()
+      a.set(0, 0, 1).cross(d).normalize()
+      b.crossVectors(d, a)
+      const r = wide(i)
+      dye(i, c)
+      for (let j = 0; j <= this.sides; j++, k += 3) {
+        const x = Math.cos(j / this.sides * TAU), y = Math.sin(j / this.sides * TAU)
+        n[k] = a.x * x + b.x * y; n[k + 1] = a.y * x + b.y * y; n[k + 2] = a.z * x + b.z * y
+        p[k] = P[i].x + n[k] * r; p[k + 1] = P[i].y + n[k + 1] * r; p[k + 2] = P[i].z + n[k + 2] * r
+        q[k] = c.r; q[k + 1] = c.g; q[k + 2] = c.b
+      }
+    }
+    for (const x of ['position', 'normal', 'color']) this.g.attributes[x].needsUpdate = true
+  }
+}
+
+// ---- the water ----
+
+// It mirrors the scene. `RINGS` rings run over it.
+const RINGS = 28
+export class Water {
+  constructor(scene, y = 0) {
+    this.y = y
+    // How large the mirror is next to the picture.
+    this.fine = .6
+    this.haze = new T3.Color(.0044, .0048, .0075)
+    this.rings = Array.from({length: RINGS}, () => new T3.Vector4(0, 0, 9, 0))
+    this.dyes = Array.from({length: RINGS}, () => new T3.Color())
+    this.tones = new Float32Array(RINGS)
+    this.eye = new T3.PerspectiveCamera()
+    this.target = new T3.WebGLRenderTarget(4, 4, {type: T3.HalfFloatType, samples: 2})
+    this.through = new T3.Matrix4()
+    this.mesh = new T3.Mesh(new T3.CircleGeometry(60, 96).rotateX(-Math.PI / 2), new T3.ShaderMaterial({
+      uniforms: {mirror: {value: this.target.texture}, through: {value: this.through}, rings: {value: this.rings}, dyes: {value: this.dyes}, tones: {value: this.tones}, fog: {value: new T3.Vector4()}, haze: {value: this.haze}, glow: {value: this.glow = new T3.Color(0, 0, 0)}, from: {value: this.from = V(0, 0, -1)}, body: {value: this.body = new T3.Color(.004, .0065, .011)}, rough: {value: 0}, ice: {value: 0}, time: {value: 0}},
+      vertexShader: 'varying vec3 at; void main(){ vec4 w = modelMatrix * vec4(position, 1.); at = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+      fragmentShader: `
+        uniform sampler2D mirror; uniform mat4 through; uniform vec4 rings[${RINGS}]; uniform vec3 dyes[${RINGS}]; uniform float tones[${RINGS}]; uniform vec4 fog; uniform vec3 haze, glow, from, body; uniform float rough, ice, time; varying vec3 at;
+        vec2 spot(vec2 p){ return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
+        // How near a crack is: the edges between the cells of ice.
+        float crack(vec2 p){ vec2 n = floor(p), f = fract(p); float a = 8., b = 8.; for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec2 g = vec2(float(i), float(j)), r = g + spot(n + g) - f; float d = dot(r, r); if (d < a) { b = a; a = d; } else if (d < b) b = d; } return sqrt(b) - sqrt(a); }
+        void main(){
+          vec2 slope = vec2(0.); vec3 lit = vec3(0.);
+          for (int i = 0; i < ${RINGS}; i++) {
+            float age = rings[i].z, p = rings[i].w; if (p <= 0.) continue;
+            vec2 d = at.xz - rings[i].xy; float r = length(d), edge = .35 + age * 3.4, x = r - edge;
+            float w = p * exp(-age * 1.1) * exp(-x * x * (x > 0. ? 9. : mix(5., .9, tones[i]))) / (1. + .22 * edge);
+            slope += d / max(r, .05) * sin(x * mix(5., 15., tones[i])) * w;
+            lit += dyes[i] * w * (.35 * exp(-x * x * 14.) + 2.2 * exp(-age * 14.) * exp(-r * r * 3.));
+          }
+          float away = length(cameraPosition - at), split = 0.;
+          if (rough > .001) { vec2 p = at.xz + .6 * sin(at.zx * .7 + time * .4); float k = rough * exp(-away * .028);
+            slope += k * (vec2(.8, .5) * sin(dot(p, vec2(1.7, 1.1)) - time * 2.1) + vec2(-.5, .9) * sin(dot(p, vec2(-1.9, 2.9)) - time * 3.) + .6 * vec2(.3, -1.) * sin(dot(p, vec2(1.3, -5.1)) - time * 4.3) + .4 * vec2(1., .2) * sin(dot(p, vec2(7.3, 1.9)) - time * 5.2)); }
+          if (ice > .001) { float e = crack(at.xz * .42 + .15 * sin(at.zx * 1.3)), f = fwidth(e) + .004; split = ice * (smoothstep(.03 + f, .0, e) + .4 * smoothstep(.012 + f, .0, crack(at.xz * 1.3))) * exp(-away * .03); slope *= 1. - .8 * ice; }
+          vec3 eye = normalize(cameraPosition - at), n = normalize(vec3(-slope.x, 3.2, -slope.y));
+          vec4 q = through * vec4(at + vec3(n.x, 0., n.z) * 2.6, 1.);
+          float fres = .1 + .9 * pow(1. - max(0., dot(eye, n)), 3.);
+          vec3 c = body + texture2D(mirror, q.xy / q.w).rgb * min(1., fres * 1.15) * (1. - .45 * ice) + lit * (1. - .5 * ice) + split * (body * 2.2 + .03 + lit * 2.5);
+          float far = smoothstep(fog.x, fog.y, away);
+          gl_FragColor = vec4(c, 1.);
+          #include <tonemapping_fragment>
+          // The background's colour, which has no tone mapping.
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, haze + glow * (.25 + .75 * pow(max(0., dot(normalize(vec3(at.x - cameraPosition.x, 0., at.z - cameraPosition.z)), from)), 6.)), far);
+          #include <colorspace_fragment>
+        }`,
+    }))
+    this.mesh.position.y = y
+    scene.add(this.mesh)
+  }
+
+  // The hall as seen from under the water, cut off at its surface.
+  mirror(r, scene, cam) {
+    const e = this.eye, w = Math.max(4, Math.floor(r.domElement.width * this.fine)), h = Math.max(4, Math.floor(r.domElement.height * this.fine))
+    if (this.target.width !== w || this.target.height !== h) this.target.setSize(w, h)
+    const to = cam.getWorldDirection(this.d ||= V()).add(cam.position)
+    e.position.set(cam.position.x, 2 * this.y - cam.position.y, cam.position.z)
+    e.up.set(0, -1, 0)
+    e.lookAt(to.x, 2 * this.y - to.y, to.z)
+    e.updateMatrixWorld()
+    e.projectionMatrix.copy(cam.projectionMatrix)
+    this.through.set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, .5, .5, 0, 0, 0, 1).multiply(e.projectionMatrix).multiply(e.matrixWorldInverse)
+    const p = (this.p ||= new T3.Plane()).set(V(0, 1, 0), -this.y).applyMatrix4(e.matrixWorldInverse), c = new T3.Vector4(p.normal.x, p.normal.y, p.normal.z, p.constant), m = e.projectionMatrix.elements
+    const q = new T3.Vector4((Math.sign(c.x) + m[8]) / m[0], (Math.sign(c.y) + m[9]) / m[5], -1, (1 + m[10]) / m[14])
+    c.multiplyScalar(2 / c.dot(q))
+    m[2] = c.x; m[6] = c.y; m[10] = c.z + 1; m[14] = c.w
+    this.mesh.visible = false
+    r.setRenderTarget(this.target)
+    r.clear()
+    r.render(scene, e)
+    r.setRenderTarget(null)
+    this.mesh.visible = true
+  }
+}
+
+// ---- the light around ----
+
+export function room(r) {
+  const s = new T3.Scene(), g = new T3.BoxGeometry()
+  const add = (c, k, x, y, z, w, h, d, side = 2) => { const m = new T3.Mesh(g, new T3.MeshBasicMaterial({color: new T3.Color(c).multiplyScalar(k), side})); m.position.set(x, y, z); m.scale.set(w, h, d); s.add(m) }
+  add('#1b1f2b', 1, 0, 0, 0, 30, 20, 30, T3.BackSide)
+  add('#fff1dc', 22, 5, 9, 3, 7, .2, 1.6)
+  add('#cfe0ff', 11, -11, 3, 5, .2, 9, 1.6)
+  add('#ffd9ae', 8, 11, 1, -6, .2, 8, 1.2)
+  add('#cfe0ff', 7, -3, 4, -13, 8, .7, .2)
+  add('#ffffff', 5, 2, 2, 13, .8, 7, .2)
+  const p = new T3.PMREMGenerator(r), t = p.fromScene(s, .025).texture
+  p.dispose()
+  g.dispose()
+  s.children.forEach(m => m.material.dispose())
+  return t
+}
