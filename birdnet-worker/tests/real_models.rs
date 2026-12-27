@@ -1042,7 +1042,9 @@ fn birdnet_v3_steps_average_to_the_embedding() {
         3.0,
     );
     let window = birdnet_worker::session::live_window(&samples, rate, Method::BirdNetV3);
-    let (embedding, steps, _) = model.run_steps(&window).unwrap();
+    let birdnet_worker::v3::StepsOut {
+        embedding, steps, ..
+    } = model.run_steps(&window, false).unwrap();
     assert_eq!(steps.len(), V3_STEPS * V3_EMBEDDING_LEN);
     let (power, mut worst) = (6.635_971_5f32, 0f32);
     for (v, &want) in embedding.iter().enumerate() {
