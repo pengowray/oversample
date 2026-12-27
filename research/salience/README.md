@@ -112,31 +112,71 @@ the surer one gets most of it.
 
 The page has three scenes, "Echoes", "Bodies" and "Hall".
 
-Echoes (`viewer/echoes.js`, parts by `model_echo.py`, notes by `notes.py`): a dark water
+Echoes (`viewer/echoes.js`, parts by `model_echo.py`, notes by `notes.py`): a water
 under a sky. The sound that stands out most at a moment makes the largest and brightest
 thing at that moment, and the rest stays calm. How much a start stands out comes from its
 strength, less when the same source did the same a moment ago, more after a silence.
 
 | Sound | What it makes |
 |---|---|
-| Pitch | A blade of kelp in the air, as high as the pitch |
-| Pure tone | Vertebrae in the ring that the start sends out |
-| Harmonics | Antlers in the ring |
-| Pulses | Barnacles that jump up |
-| Noise | Sea urchin spines, and bits of shell that fly |
+| Pitch | A ribbon of kelp in the air, as high as the pitch |
+| Pure tone | In the ring that the start sends out: vertebrae (low) or crystals (high) |
+| Harmonics | Horns (low) or antlers (high) in the ring |
+| Pulses | Barnacles (low) or crab claws (high) in the ring |
+| Noise | Sea urchin spines (low) or moth feelers (high) in the ring, and bits of shell (low) or wings (high) that fly |
 | Notes at the same time | A stamen for each, out of the source's flower |
 | Low start | A swell in the water, and light in the sky |
-| Far louder than the last seconds | Ferns over the whole scene (0 to 2 in each example) |
+| Far louder than the last seconds | A big moment over the whole scene (0 to 2 in each example), see below |
 
-A kind of source has one colour in all recordings. The sky, light and haze come from
-BirdNET's 10 kinds of recording. The antler and the sea urchin spines are pieces cut out of
-earlier models in the `orca-gen` project (`DONORS` in `model_echo.py`); the other parts are
-modelled. The grain of all surfaces is made in the shader.
+**The flower** of a source has 36 petals: the 12 notes, in three circles from low (outside)
+to high (inside). A petal opens and gets longer when its note sounds. The shape of a circle's
+petals is the kind of sound there: smooth for a tone, ruffled for harmonics, toothed for
+pulses, fringed for noise. Noise opens a whole circle.
 
-A reviewer who saw one still of each of 7 recordings, without names, matched all 7, mostly
-at 35 to 50% certainty, knowing the list of 7. How many times more the picture changes in the
-frame of a start than when nothing starts: 6.7 thunder, 3.4 dawn, 1.9 cricket, 1.5 story,
-1.2 Bach, where a note starts every 0.2 s.
+**Parts go on reacting** after they are made. Later starts push rings outwards, and kick
+the kelp and the bits of shell that float on the water. Rings and kelp have the shape of
+the sound's wave at that moment.
+
+**Big moments** by kind of sound: ferns for harmonics, a fan of feathers for a tone, pairs of
+ribs that shut with each start for pulses, a swarm of shells and wings for noise.
+
+**Seven waters** (`viewer/places.js`) are mixed by BirdNET's 10 kinds of recording:
+
+| Water | Kind of recording |
+|---|---|
+| Peat bog | insects |
+| Hot spring | music, motors |
+| Flooded forest | rain, thunder |
+| Tide pool | separate animal calls, clicks |
+| Lily pond | dawn birdsong |
+| Spawning pond | crowds |
+| Frozen pond | quiet outdoors |
+
+Each plant in the water has one frequency, low at the left and high at the right. It is as
+large as that frequency was loud in the last seconds, and moves when it sounds. The season is
+how much has happened lately: bare when little has, in full colour when much has. The time of
+day is how high the sound is: night when it is low, noon when it is high.
+
+A kind of source has one colour in all recordings. The icons before the names are the app's
+own (`icons.py` copies them from `src/components/pip/sound_icons.rs`). Some parts are pieces
+cut out of earlier models in the `orca-gen` project (`DONORS` in `model_echo.py`); the others
+are modelled. The grain of all surfaces is made in the shader.
+
+A reviewer who saw one still of each of 7 recordings, without names, matched 5, mostly at 25
+to 60% certainty, knowing the list of 7. They swapped the crowd and the story.
+
+How many times more the picture changes in the frame of a start than when nothing starts:
+
+| Recording | Times |
+|---|---|
+| Canyon bat | 4.7 |
+| Thunder | 4.6 |
+| Crowd | 4.6 |
+| Dawn | 4.5 |
+| Mix of four | 1.8 |
+| Cricket | 1.7 |
+| Story | 1.6 |
+| Bach, where a note starts every 0.2 s | 1.3 |
 
 Bodies (`viewer/bodies.js`, parts by `model_bodies.py`): each source grows one large
 body of parts that plug into each other. A start plugs in a part at the collar of its
@@ -182,6 +222,7 @@ Python: `~/.cache/oversample-research/small-models/venv/bin/python`, with
 | `odd.py > odd.txt` | the test above, about 5 minutes |
 | `make_prelude.py` | the music, before `build.py` |
 | `build.py` | the clips and maps |
+| `icons.py` | `viewer/icons.js`, the icons before the names |
 | `features.py reference` | how high and how changeable each feature usually is, about 15 minutes |
 | `tracing.py cut`, `tracing.py > trace.txt` | the model cut at its 4th stage, and the tables above |
 | `build_features.py` | the features and sources of the clips, after the three above |

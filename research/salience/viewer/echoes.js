@@ -113,7 +113,7 @@ class Frond {
     for (const [k, w] of [['position', 3], ['normal', 3], ['color', 3], ['on', 2]]) g.setAttribute(k, new T3.BufferAttribute(new Float32Array(n * w), w))
     for (let i = 0; i < points - 1; i++) for (let j = 0; j < WIDTH; j++) { const a = i * (WIDTH + 1) + j, b = a + WIDTH + 1; index.push(a, b, a + 1, a + 1, b, b + 1) }
     g.setIndex(index)
-    const m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: .42, clearcoat: .5, clearcoatRoughness: .3, vertexColors: true, side: T3.DoubleSide})
+    const m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: .66, vertexColors: true, side: T3.DoubleSide})
     m.onBeforeCompile = s => {
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 on; varying vec2 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = on;')
       s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; float gGrain;${NOISE}${BUMP}`)
@@ -662,7 +662,16 @@ export class Echoes {
       P[i].lerp(V3.addVectors(P[i - 1], P[i + 1]).multiplyScalar(.5), .5)
       Q[i].v += ((Q[i - 1].v + Q[i + 1].v) / 2 - Q[i].v) * .5; Q[i].on += ((Q[i - 1].on + Q[i + 1].on) / 2 - Q[i].on) * .5
     }
-    b.frond.set(P, Q, i => { const q = Q[i]; return q.w * b.size * (.02 + .17 * q.v * (1.3 - .85 * q.p)) * (.35 + .9 * q.f) * (.7 + .75 * q.on) * (1 - i / TRAIL) ** .8 }, (i, c) => { const q = Q[i]; c.copy(this.tint(b, q.p, .3 + .5 * q.v)).multiplyScalar(.45 + 1.1 * q.v * Math.max(Math.exp(-q.age * 2), .7 * q.on) * (.3 + .7 * q.f)) })
+    // Each stroke has a point at both ends, like a leaf.
+    for (let i = 0; i < TRAIL;) {
+      if (Q[i].w <= 0) { Q[i].tip = 0; i++; continue }
+      const i0 = i
+      let long = 0
+      for (; i < TRAIL && Q[i].w > 0 && Q[i].from === Q[i0].from; i++) Q[i].far = i > i0 ? long += P[i].distanceTo(P[i - 1]) : 0
+      const end = Math.min(1.1, long / 2) || 1
+      for (let k = i0; k < i; k++) Q[k].tip = Math.sin(Math.PI / 2 * clamp(Math.min(Q[k].far, long - Q[k].far) / end)) ** .8
+    }
+    b.frond.set(P, Q, i => { const q = Q[i]; return q.tip * q.w * b.size * (.02 + .17 * q.v * (1.3 - .85 * q.p)) * (.35 + .9 * q.f) * (.7 + .75 * q.on) * (1 - i / TRAIL) ** .8 }, (i, c) => { const q = Q[i]; c.copy(this.tint(b, q.p, .3 + .5 * q.v)).multiplyScalar(.45 + 1.1 * q.v * Math.max(Math.exp(-q.age * 2), .7 * q.on) * (.3 + .7 * q.f)) })
   }
 
   // A big moment, by its kind of sound: ferns for harmonics, a fan of feathers for a clear
