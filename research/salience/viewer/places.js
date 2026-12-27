@@ -1,14 +1,14 @@
 // The waters of the scene in echoes.js. BirdNET's 10 kinds of recording choose between
 // seven of them, and a recording between two kinds is in a mix of two waters:
 //
-//   peat bog         insects               brown water, sedge, fireflies
-//   hot spring       music, motors         turquoise water, basins of sinter, steam
-//   flooded forest   rain, thunder         rough water, bare trunks, rain
-//   tide pool        separate calls,       clear green water, anemones that open
-//                    clicks
-//   lily pond        dawn birdsong         still water, lily pads, pollen
-//   spawning pond    crowds and voices     olive water, clumps of eggs, midges
-//   frozen pond      quiet outdoors        ice with cracks, plates of ice, snow
+//   peat bog         insects               brown water, sedge, cotton grass, pitcher plants, fireflies
+//   hot spring       music, motors         turquoise water, basins of travertine, geysers, steam
+//   flooded forest   rain, thunder         rough water, trunks, knees of cypress, moss, rain
+//   tide pool        separate calls,       clear green water, anemones and fan worms that open
+//                    clicks                sea fans, sea lettuce
+//   lily pond        dawn birdsong         still water, lily pads, lilies, arrowhead, pollen
+//   spawning pond    crowds and voices     olive water, spawn of frogs and toads, starwort, midges
+//   frozen pond      quiet outdoors        ice with cracks, plates and crystals of ice, frosted reeds, snow
 //
 // What grows there is a part of the picture of the sound: each plant has one frequency,
 // low at the left and high at the right. It is as large as that frequency has been loud in
@@ -24,22 +24,24 @@ import {RATE, ROWS, clamp, lerp} from './loom.js'
 
 const TAU = Math.PI * 2, C = c => new T3.Color(c)
 // `from`: the weight of each kind of recording. `dye`: the plants in the 4 seasons.
-// `spots`: how many, nearest and furthest, all round or only behind, size, and height.
+// `parts`: what grows there: its size, height, change of colour (hue, light), and how it moves.
+// Each band of frequency has the next one of them, so neighbours differ.
+// `spots`: how many, nearest and furthest, all round or only behind, and the room each needs.
 // `air`: how many, how fast up and to the side, size, a streak or a soft spot, colour.
 export const WATERS = [
-  {name: 'Peat bog', from: {0: 1}, part: 'sedge', body: C('#1a0c03'), rough: .03, ice: 0, dye: ['#6d6350', '#8a4d1c', '#5d7a26', '#8fae3a'], spots: [44, 5.2, 17, 1, 3.4, 3.1], air: [70, .1, .12, .1, 0, '#e4ff8a', 1]},
-  {name: 'Hot spring', from: {1: 1, 5: 1}, part: 'terrace', body: C('#0b6f78'), rough: .1, ice: 0, dye: ['#b9ada0', '#c98a55', '#e2b98a', '#ffd9b0'], spots: [13, 9, 21, 1, 3.3, 1.25], air: [46, .95, .2, 2.4, 0, '#fff4ea', .055]},
-  {name: 'Flooded forest', from: {2: 1, 3: 1}, part: 'trunk', body: C('#04130f'), rough: .42, ice: 0, dye: ['#3b4145', '#4d4036', '#3f4d3a', '#56694a'], spots: [22, 9, 27, 1, 9, 13], air: [380, -13, -1.6, .95, 1, '#cfe2ee', .34]},
-  {name: 'Tide pool', from: {4: 1, 7: 1}, part: 'anemone', body: C('#04383a'), rough: .2, ice: 0, dye: ['#8c8f94', '#a8553f', '#4fa58c', '#ff7d92'], spots: [34, 4, 13, 0, 1.15, 1.3], air: [40, .35, .3, .045, 0, '#dffcff', .4]},
-  {name: 'Lily pond', from: {6: 1}, part: 'pad', body: C('#08150a'), rough: .05, ice: 0, dye: ['#8c8456', '#a8642c', '#4f8a3c', '#6fc24e'], spots: [54, 3, 19, 0, .95, 1], air: [120, .16, .2, .042, 0, '#fff0b8', .8]},
-  {name: 'Spawning pond', from: {8: 1}, part: 'spawn', body: C('#1c1b06'), rough: .16, ice: 0, dye: ['#c9ccc0', '#d8cdae', '#dfe6c0', '#f6f0cc'], spots: [30, 3.6, 13, 0, 1.0, .9], air: [130, .05, .1, .04, 0, '#ffe2b0', .7]},
-  {name: 'Frozen pond', from: {9: 1}, part: 'ice', body: C('#2c4a5e'), rough: 0, ice: 1, dye: ['#dcecf5', '#b8d4e6', '#a9dcd8', '#e6fbff'], spots: [34, 4, 21, 0, 1.5, 1.3], air: [170, -.55, .25, .05, 0, '#ffffff', .9]},
+  {name: 'Peat bog', from: {0: 1}, parts: [['sedge', 3.4, 3.1], ['cotton', 2.7, 2.9, .02, .22], ['sedge', 2.5, 2.3, -.03], ['pitcher', 1.9, 1.9, -.12, .04]], body: C('#1a0c03'), rough: .03, ice: 0, dye: ['#6d6350', '#8a4d1c', '#5d7a26', '#8fae3a'], spots: [44, 5.2, 17, 1, 3.0], air: [70, .1, .12, .1, 0, '#e4ff8a', 1]},
+  {name: 'Hot spring', from: {1: 1, 5: 1}, parts: [['terrace', 3.2, 1.35, 0, 0, 'still'], ['shelf', 3.6, 1.1, .02, .04, 'still'], ['geyser', 1.6, 1.8, -.02, .05, 'still'], ['stair', 2.7, 1.9, -.015, -.03, 'still']], body: C('#0b6f78'), rough: .1, ice: 0, dye: ['#b9ada0', '#c98a55', '#e2b98a', '#ffd9b0'], spots: [21, 9, 22, 1, 3.4], air: [46, .95, .2, 2.4, 0, '#fff4ea', .055]},
+  {name: 'Flooded forest', from: {2: 1, 3: 1}, parts: [['trunk', 9, 13, 0, 0, 'still'], ['knees', 1.7, 2.3, .02, 0, 'still'], ['snag', 5.5, 6.5, -.02, .05, 'still'], ['twin', 8.5, 11, .02, .03, 'still']], body: C('#04130f'), rough: .42, ice: 0, dye: ['#3b4145', '#4d4036', '#3f4d3a', '#56694a'], spots: [36, 8, 27, 1, 5], air: [380, -13, -1.6, .95, 1, '#cfe2ee', .34]},
+  {name: 'Tide pool', from: {4: 1, 7: 1}, parts: [['anemone', 1.15, 1.1, 0, 0, 'opens'], ['seafan', 2.0, 2.0, .09, .05], ['fanworm', 1.3, 1.5, -.13, .12, 'opens'], ['lettuce', 1.0, 1.0, .3, -.05]], body: C('#04383a'), rough: .2, ice: 0, dye: ['#8c8f94', '#a8553f', '#4fa58c', '#ff7d92'], spots: [42, 4, 14, 0, 1.0], air: [40, .35, .3, .045, 0, '#dffcff', .4]},
+  {name: 'Lily pond', from: {6: 1}, parts: [['pad', 1.0, 1, 0, 0, 'flat'], ['lily', 1.0, 1.0, -.2, .26], ['pads', 1.05, 1, .02, .03, 'flat'], ['arrowhead', 1.1, 1.25, .03, .02]], body: C('#08150a'), rough: .05, ice: 0, dye: ['#8c8456', '#a8642c', '#4f8a3c', '#6fc24e'], spots: [66, 3, 19, 0, .9], air: [120, .16, .2, .042, 0, '#fff0b8', .8]},
+  {name: 'Spawning pond', from: {8: 1}, parts: [['spawn', 1.0, .9], ['starwort', 1.0, 1.0, .06, -.32], ['strings', .95, 1.0], ['starwort', .7, .7, .1, -.36]], body: C('#1c1b06'), rough: .16, ice: 0, dye: ['#c9ccc0', '#d8cdae', '#dfe6c0', '#f6f0cc'], spots: [33, 3.6, 13, 0, .9], air: [130, .05, .1, .04, 0, '#ffe2b0', .7]},
+  {name: 'Frozen pond', from: {9: 1}, parts: [['ice', 1.6, 1.3, 0, 0, 'flat'], ['crystals', 1.0, 1.4, .03, 0, 'still'], ['floes', 1.3, 1.3, 0, 0, 'flat'], ['rime', 1.7, 2.0, -.04, .05]], body: C('#2c4a5e'), rough: 0, ice: 1, dye: ['#dcecf5', '#b8d4e6', '#a9dcd8', '#e6fbff'], spots: [39, 4, 21, 0, 1.2], air: [170, -.55, .25, .05, 0, '#ffffff', .9]},
 ]
 const FAR = 16, HIGH = 10
 
 export class Places {
   constructor(scene, parts, surface) {
-    this.kit = WATERS.map(w => new Copies(scene, parts.find(o => o.name === w.part), w.spots[0], {tint: surface(w.part, false), petal: surface(w.part, true), dark: new T3.MeshStandardMaterial({color: '#120a08', roughness: .4}), pool: new T3.MeshPhysicalMaterial({color: '#2fb4bd', roughness: .06, emissive: '#0b3a40'}), jelly: new T3.MeshPhysicalMaterial({color: '#eef2d6', roughness: .06, transparent: true, opacity: .34, depthWrite: false, clearcoat: 1})}))
+    this.kit = WATERS.map(w => w.parts.map(([name]) => new Copies(scene, parts.find(o => o.name === name), w.spots[0], {tint: surface(name, false), petal: surface(name, true), dark: new T3.MeshStandardMaterial({color: '#120a08', roughness: .4}), pool: new T3.MeshPhysicalMaterial({color: '#2fb4bd', roughness: .06, emissive: '#0b3a40'}), jelly: new T3.MeshPhysicalMaterial({color: '#eef2d6', roughness: .06, transparent: true, opacity: .34, depthWrite: false, clearcoat: 1})})))
     this.water = {body: C('#000'), rough: 0, ice: 0}
     this.w = new Float32Array(WATERS.length)
     this.c = C('#000'); this.d = C('#000')
@@ -94,11 +96,13 @@ export class Places {
     this.spots = WATERS.map(w => {
       const [n, near, far, behind, size] = w.spots, out = []
       for (let i = 0; i < n; i++) {
-        const u = (i * .618034) % 1, a = behind ? Math.PI * (1.0 + u) : u * TAU, r = near + (far - near) * Math.sqrt((i + .5) / n), x = Math.cos(a) * r * 1.15, z = Math.sin(a) * r * (behind ? 1 : .9) - (behind ? 1.5 : 0)
+        // In threes that stand close together, a large one and two smaller ones.
+        const g = Math.floor(i / 3), m = i % 3, u = (g * .618034) % 1, a = behind ? Math.PI * (1.0 + u) : u * TAU, r = near + (far - near) * Math.sqrt((g + .5) / (n / 3)), turn = i * 2.39996, off = m * size * (.62 + .2 * Math.cos(g * 1.7))
+        const x = Math.cos(a) * r * 1.15 + Math.cos(turn) * off * 1.3, z = Math.sin(a) * r * (behind ? 1 : .9) - (behind ? 1.5 : 0) + Math.sin(turn) * off, p = clamp(.5 + x / far / 2)
         const free = Math.min(...sources.map(b => Math.hypot(b.x - x, b.z - z) - b.size * 1.15))
         // Nothing stands between the view and a source.
         if (free < size * .9 || z > 7.5 || !behind && z > 2.5 && Math.abs(x) < 3 && size > .8) continue
-        out.push({x, z, r, p: clamp(.5 + x / far / 2), turn: i * 2.39996})
+        out.push({x, z, r, p, turn, big: [1, .72, .5][m], kind: Math.floor(p * w.parts.length * 3.99) % w.parts.length})
       }
       return out
     })
@@ -118,19 +122,20 @@ export class Places {
     const {D, t} = this, T = D.T, c = this.c, d = this.d, season = this.season[t] * 2.999, turn = Math.floor(season), part = season - turn
     const level = (p, a, k = 1) => { const r = clamp(p) * (ROWS - 1), i = Math.min(ROWS - 2, Math.floor(r)); return lerp(a[i * T + t], a[(i + 1) * T + t], r - i) * k }
     WATERS.forEach((w, i) => {
-      const own = clamp(this.w[i] * 2.2 - .15), K = this.kit[i], [, , , behind, size, high] = w.spots, flat = w.part === 'pad' || w.part === 'ice', opens = w.part === 'anemone'
+      const own = clamp(this.w[i] * 2.2 - .15), kit = this.kit[i]
       if (own > .01) {
-        d.set(w.dye[turn]).lerp(c.set(w.dye[turn + 1]), part)
         this.spots[i].forEach((q, n) => {
-          const now = level(q.p, D.level, 1 / this.top), was = clamp(level(q.p, this.slow, 1 / this.most)), grown = own ** .5 * (.5 + .75 * was), sway = (flat ? .1 : .16) * now * wave[(n * 41) % 512] + .05 * was * Math.sin(this.gone[Math.min(this.gone.length - 1, Math.floor(s * RATE))] * 2 + q.x), 
+          const [name, wide0, high0, hue = 0, lift = 0, moves = 'sways'] = w.parts[q.kind], size = wide0 * q.big, high = high0 * q.big ** .8, flat = moves === 'flat', opens = moves === 'opens', still = moves === 'still'
+          d.set(w.dye[turn]).lerp(c.set(w.dye[turn + 1]), part).offsetHSL(hue, 0, lift)
+          const now = level(q.p, D.level, 1 / this.top), was = clamp(level(q.p, this.slow, 1 / this.most)), grown = own ** .5 * (.5 + .75 * was), sway = (still ? .02 : flat ? .1 : .16) * now * wave[(n * 41) % 512] + .05 * was * Math.sin(this.gone[Math.min(this.gone.length - 1, Math.floor(s * RATE))] * 2 + q.x), 
             // The basins look towards the view.
-            turn = w.part === 'terrace' ? .5 * Math.sin(q.turn) : q.turn, ca = Math.cos(turn), sa = Math.sin(turn)
+            way = w.parts[0][0] === 'terrace' ? .7 * Math.sin(q.turn) : q.turn, ca = Math.cos(way), sa = Math.sin(way)
           // Wider when it opens, taller when it sounds.
-          const wide = size * grown * (opens ? .6 + 1.0 * now : flat ? 1 + .1 * now : w.part === 'trunk' ? 1 : 1 + .16 * now), up = high * grown * (w.part === 'trunk' ? 1 : flat ? .7 + 1.5 * now : opens ? .75 + .5 * now : .85 + .4 * now), y = swell(q.x, q.z) - (flat ? .02 : .06) + (flat ? .16 * now : 0), k = .65 + .55 * was + .7 * now
-          K.raw(ca * wide, flat ? sway * wide : 0, sa * wide, sway * up, up, sway * up * .5, -sa * wide, flat ? -sway * wide : 0, ca * wide, q.x, y, q.z, d.r * k, d.g * k, d.b * k, (w.part === 'trunk' ? .05 : .28) * now * now)
+          const wide = size * grown * (opens ? .6 + 1.0 * now : flat ? 1 + .1 * now : still ? 1 : 1 + .16 * now), up = high * grown * (still ? 1 + .08 * now : flat ? .7 + 1.5 * now : opens ? .75 + .5 * now : .85 + .4 * now), y = swell(q.x, q.z) - (flat ? .02 : .06) + (flat ? .16 * now : 0), k = .65 + .55 * was + .7 * now
+          kit[q.kind].raw(ca * wide, flat ? sway * wide : 0, sa * wide, sway * up, up, sway * up * .5, -sa * wide, flat ? -sway * wide : 0, ca * wide, q.x, y, q.z, d.r * k, d.g * k, d.b * k, (name === 'trunk' || name === 'twin' ? .05 : .28) * now * now)
         })
       }
-      K.done()
+      for (const K of kit) K.done()
     })
     // The air.
     const A = this.g.attributes, P = A.position.array, Q = A.dye.array, F = A.form.array, gone = at(this.gone, s)

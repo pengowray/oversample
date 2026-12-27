@@ -351,6 +351,17 @@ def pad(u, v):
 p.add(sheet(7, 48, pad), "petal", smooth=60)
 p.done()
 
+# Three small pads that overlap, one with its rim folded up.
+p = Part("pads")
+for k, (x, y, r, up) in enumerate(((-0.42, 0.1, 0.52, 0.03), (0.4, 0.28, 0.44, 0.05), (0.18, -0.48, 0.36, 0.09))):
+    def young(u, v, x=x, y=y, r=r, up=up, k=k):
+        a = k * 2.2 + 0.2 + v * (tau - 0.4)
+        q = r * (0.04 + 0.96 * u) * (1 + 0.05 * u * sin(4 * a + k))
+        fold = max(0, cos(a - 1.2 * k)) ** 3 * u ** 3 * (0.3 if k == 2 else 0.1)
+        return (x + q * cos(a) * (1 - 0.3 * fold), y + q * sin(a), up + 0.09 * r * u ** 9 + 0.02 * r * u * abs(cos(8 * a)) + fold)
+    p.add(sheet(8, 40, young), "petal", smooth=60)
+p.done()
+
 # Peat bog: a tuft of sedge on a hummock, with two spikes of seed.
 p = Part("sedge")
 p.add(lathe([(0.3, 0), (0.27, 0.05), (0.17, 0.1), (0, 0.13)], 12, wave=lambda a, i: 1 + 0.14 * cos(3 * a + i) + 0.07 * sin(7 * a)), "tint", smooth=60)
@@ -376,27 +387,251 @@ for h, a, l in ((0.34, 0.6, 0.12), (0.47, 3.4, 0.2), (0.58, 5.0, 0.15), (0.7, 1.
     p.add(tube([d * (0.03 + l * t) + Vector((0, 0, h + 0.1 * t * t - 0.02 * sin(5 * t))) for t in (0, 0.25, 0.5, 0.75, 1)], lambda t: 0.013 * (1 - 0.8 * t), 6), "tint", smooth=60)
 p.done()
 
-# Hot spring: a slope of travertine. Basins stand in steps down to the front. The wall under
-# each gets wider downwards, in folds like a curtain, and hot water fills it to a thin rim.
-p = Part("terrace")
-for k in range(19):
-    a, d = -pi / 2 + 1.35 * sin(k * 2.4), (k / 19) ** 0.75
-    x, y, r = 1.05 * d * cos(a) * 1.15, 1.0 * d * sin(a), 0.36 - 0.17 * d + 0.05 * cos(k * 1.7)
-    h = max(0.09, 1.0 - 0.93 * d ** 0.8)
-    rim = lambda a, i, k=k: 1 + (0.13 * sin(3 * a + k * 2) + 0.07 * sin(5 * a + k)) + (0.075 * abs(sin(8 * a + k + 0.3 * sin(3 * a))) * (1 - i / 6) if i < 5 else 0)
-    p.add(lathe([(r * 1.6, -0.02), (r * 1.4, h * 0.25), (r * 1.22, h * 0.6), (r * 1.1, h - 0.045), (r * 1.06, h - 0.012), (r * 1.02, h), (r * 0.96, h - 0.012), (r * 0.93, h - 0.035)], 36, wave=rim), "tint", at=(x, y, 0), smooth=60)
-    p.add(lathe([(r * 0.965, h - 0.02), (r * 0.5, h - 0.021), (0, h - 0.02)], 36, wave=rim), "pool", at=(x, y, 0), smooth=60)
+# Hot spring: travertine. Basins stand in steps, and the wall under each gets wider
+# downwards, in folds like a curtain. Hot water fills it to a thin rim. Three shapes: a hill
+# with basins down its front, a long low shelf, and a stair that falls to one side.
+def basins(name, spots):
+    p = Part(name)
+    for k, (x, y, r, h, long, turn) in enumerate(spots):
+        def rim(a, i, k=k, r=r, long=long, turn=turn):
+            oval = 1 / (cos(a - turn) ** 2 / long ** 2 + sin(a - turn) ** 2) ** 0.5
+            return oval * (1 + 0.12 * sin(3 * a + k * 2.3) + 0.07 * sin(5 * a + k * 1.1) + (0.075 * abs(sin(8 * a + k + 0.3 * sin(3 * a))) * (1 - i / 6) if i < 5 else 0))
+        p.add(lathe([(r * (1.12 + 0.7 * h), -0.02), (r * (1.1 + 0.42 * h), h * 0.25), (r * (1.08 + 0.18 * h), h * 0.6), (r * 1.08, h - 0.04), (r * 1.06, h - 0.012), (r * 1.02, h), (r * 0.96, h - 0.012), (r * 0.93, h - 0.03)], 36, wave=rim), "tint", at=(x, y, 0), smooth=60)
+        p.add(lathe([(r * 0.965, h - 0.018), (r * 0.5, h - 0.019), (0, h - 0.018)], 36, wave=rim), "pool", at=(x, y, 0), smooth=60)
+    p.done()
+
+basins("terrace", [(1.2 * d * cos(a), d * sin(a), 0.36 - 0.17 * d + 0.05 * cos(k * 1.7), max(0.08, 1.0 - 0.93 * d ** 0.8), 1.0, 0) for k in range(17) for a, d in ((-pi / 2 + 1.35 * sin(k * 2.4), (k / 17) ** 0.75),)])
+basins("shelf", [(-0.95 + 0.17 * k, 0.12 * sin(k * 2.1) + (0.16 if k % 3 == 0 else -0.2 if k % 3 == 1 else 0), 0.1 + 0.11 * abs(sin(k * 1.3 + 0.5)), 0.1 + 0.32 * abs(sin(k * 0.55 + 0.4)) * (1.0 if k % 3 == 0 else 0.62), 1.5 + 0.4 * sin(k), 0.3 * sin(k * 1.9)) for k in range(12)])
+basins("stair", [(-0.62 + 1.5 * t + 0.1 * sin(k * 2.6), 0.32 * sin(3.4 * t) - 0.3 * t + 0.16 * cos(k * 2.6), 0.22 - 0.08 * t + 0.05 * cos(k * 1.3), max(0.06, 0.8 * (1 - t) ** 1.1), 1.15, k * 0.7) for k in range(11) for t in (k / 10.5,)])
+
+# Tide pool: an anemone. A low soft body, and four circles of arms that get thin to the tip
+# and hang over at the end, the outer ones most.
+p = Part("anemone")
+p.add(lathe([(0.4, -0.02), (0.35, 0.03), (0.31, 0.1), (0.32, 0.18), (0.36, 0.25), (0.34, 0.29), (0.22, 0.28), (0.07, 0.25), (0, 0.26)], 32, wave=lambda a, i: 1 + 0.035 * sin(3 * a + 1) + 0.025 * sin(16 * a)), "tint", smooth=80)
+for k in range(66):
+    u = (k + 0.5) / 66
+    a, r = k * 2.39996, 0.08 + 0.25 * u ** 0.6
+    out, h = 0.08 + 0.5 * u ** 1.3 + 0.05 * sin(k * 1.3), 0.62 - 0.3 * u + 0.06 * sin(k * 2.7)
+    d, s_ = Vector((cos(a), sin(a), 0)), Vector((-sin(a), cos(a), 0))
+    way = [d * (r + out * t ** 1.4) + s_ * 0.09 * sin(k * 1.9) * t * t + Vector((0, 0, 0.24 + h * (1.5 * t - (0.5 + 0.55 * u) * t ** 2.6))) for t in (i / 8 for i in range(9))]
+    p.add(tube(way, lambda t: 0.028 * (1 - t) ** 0.6 + 0.005, 6), "tint", smooth=80)
 p.done()
 
-# Tide pool: an anemone, a ridged foot and two circles of tentacles.
-p = Part("anemone")
-p.add(lathe([(0.36, 0), (0.27, 0.07), (0.23, 0.25), (0.25, 0.42), (0.31, 0.5), (0.27, 0.53), (0.12, 0.47), (0, 0.45)], 24, wave=lambda a, i: 1 + 0.06 * cos(12 * a)), "tint", smooth=60)
-for ringr, n, l, up in ((0.27, 17, 0.5, 0.34), (0.17, 11, 0.4, 0.47)):
-    for k in range(n):
-        a = k / n * tau + ringr * 7
-        d = Vector((cos(a), sin(a), 0))
-        s_ = Vector((-sin(a), cos(a), 0))
-        p.add(tube([d * (ringr + l * t * (1 - 0.25 * t)) + s_ * 0.05 * sin(4 * t + k) + Vector((0, 0, 0.48 + up * sin(2.3 * t) * (0.9 + 0.2 * cos(k * 2)))) for t in (0, 0.25, 0.5, 0.75, 1)], lambda t: 0.034 * (1 - 0.55 * t) + (0.012 if t > 0.9 else 0), 5), "tint", smooth=70)
+# Fan worms: leathery tubes that stand together, each with a crown of fine feathers.
+p = Part("fanworm")
+for k in range(6):
+    a, d, h = k * 2.4 + 0.4, 0.3 * (k / 6) ** 0.5, 0.62 - 0.33 * (k / 6) + 0.05 * cos(k * 3)
+    foot, lean = Vector((d * cos(a), d * sin(a), -0.03)), Vector((cos(a), sin(a), 0)) * 0.55 * d
+    way = [foot + lean * t * t + Vector((0.02 * sin(5 * t + k), 0, h * t)) for t in (i / 7 for i in range(8))]
+    p.add(tube(way, lambda t, k=k: 0.034 + 0.008 * t + 0.004 * sin(38 * t + k), 9), "tint", smooth=80)
+    top, size = way[-1], 0.27 - 0.018 * k
+    def crown(u, v, top=top, size=size, k=k):
+        b = v * tau
+        r = 0.03 + size * u ** 0.8 * (1 - 0.16 * u ** 3 * (0.5 + 0.5 * cos(22 * b)))
+        return tuple(top + Vector((r * cos(b), r * sin(b), size * (0.75 * u ** 0.6 - 0.35 * u ** 3) + 0.02 * u * (cos(22 * b) + sin(3 * b + k)))))
+    p.add(sheet(7, 66, crown), "petal", smooth=80)
+p.done()
+
+# A sea fan: branches in one plane that fork again and again, and hardly touch.
+p = Part("seafan")
+p.add(lathe([(0.17, -0.02), (0.12, 0.03), (0.05, 0.07), (0, 0.09)], 14, wave=lambda a, i: 1 + 0.12 * sin(4 * a)), "tint", smooth=70)
+def fork(x, z, a, l, w, deep):
+    way = [Vector((x + sin(a + 0.25 * t * sin(7 * a)) * l * t, 0.05 * sin(3 * x + 5 * (z + l * t)), z + cos(a) * l * t)) for t in (0, 0.33, 0.66, 1)]
+    p.add(tube(way, lambda t: w * (1 - 0.28 * t), 6 if deep < 3 else 4), "tint", smooth=80)
+    if deep < 6:
+        e = way[-1]
+        for m, k in ((-1, 0.9), (1, 0.82)) if (deep + int(a * 9)) % 2 else ((-1, 0.8), (1, 0.92)):
+            fork(e.x, e.z, a * 0.86 + m * (0.36 - 0.015 * deep), l * k * 0.95, w * 0.72, deep + 1)
+fork(0, 0.03, 0.05, 0.2, 0.034, 0)
+p.done()
+
+# Sea lettuce: thin leaves with a deep ruffle, in a loose bunch.
+p = Part("lettuce")
+for k in range(9):
+    a, h, tip = k * 2.39996, 0.85 - 0.055 * k, 0.12 + 0.065 * k
+    def blade(u, v, a=a, h=h, tip=tip, k=k):
+        q = 2 * v - 1
+        w = 0.03 + (0.33 - 0.012 * k) * sin(pi * min(1, 0.06 + 0.8 * u)) ** 0.8
+        ruffle = 0.085 * abs(q) ** 2 * u * sin(15 * u + 5 * q + k) + 0.03 * u * sin(9 * q + k)
+        r = 0.03 + tip * u ** 1.5 + 0.55 * tip * u ** 4 + ruffle + 0.12 * q * q * u
+        return (r * cos(a) - q * w * sin(a), r * sin(a) + q * w * cos(a), h * (u - 0.2 * u ** 4) + 0.05 * ruffle)
+    p.add(sheet(14, 12, blade), "petal", smooth=80)
+p.done()
+
+# Peat bog: cotton grass, thin stalks with a head of white hair.
+p = Part("cotton")
+for k in range(7):
+    a, h, d = k * 2.4, 0.95 - 0.09 * k, 0.05 + 0.03 * k
+    way = [Vector((cos(a), sin(a), 0)) * (d + 0.2 * t * t * (0.5 + k / 9)) + Vector((0, 0, h * t)) for t in (i / 6 for i in range(7))]
+    p.add(tube(way, lambda t: 0.009 - 0.003 * t, 5), "tint", smooth=80)
+    for j in range(26):
+        b, c = j * 2.39996, 1 - 1.55 * (j + 0.5) / 26
+        o = Vector((cos(b) * (1 - c * c) ** 0.5, sin(b) * (1 - c * c) ** 0.5, c))
+        l = 0.1 + 0.02 * sin(j * 3)
+        p.add(tube([way[-1] + o * 0.01, way[-1] + o * l * 0.6 - Vector((0, 0, 0.004)), way[-1] + o * l - Vector((0, 0, 0.03))], lambda t: 0.011 * (1 - 0.8 * t), 4), "tint", smooth=80)
+p.done()
+
+# Pitcher plants: trumpets with a lip and a hood over the mouth.
+p = Part("pitcher")
+for k in range(6):
+    a, h, lean = k * 2.39996, 0.92 - 0.1 * k, 0.1 + 0.05 * k
+    d = Vector((cos(a), sin(a), 0))
+    def horn(u, v, d=d, h=h, lean=lean, a=a):
+        b = v * tau
+        r = 0.022 + 0.085 * u ** 1.7 + 0.022 * max(0, u - 0.92) / 0.08
+        c = d * (0.04 + lean * u ** 1.6)
+        back = max(0, -cos(b - a)) * max(0, u - 0.8) * 0.5
+        return (c.x + r * cos(b), c.y + r * sin(b), h * 0.8 * u + back)
+    p.add(sheet(14, 18, horn), "petal", smooth=80)
+    def hood(u, v, d=d, h=h, lean=lean, a=a):
+        q = 2 * v - 1
+        w = 0.035 + 0.1 * sin(pi * min(1, 0.12 + 0.86 * u)) ** 0.7
+        c = d * (0.04 + lean - 0.1 + 0.24 * u + 0.02 * q * q)
+        return (c.x - q * w * sin(a), c.y + q * w * cos(a), h * 0.8 + 0.09 + 0.12 * sin(1.9 * u) - 0.05 * q * q + 0.012 * sin(9 * q))
+    p.add(sheet(9, 10, hood), "petal", smooth=80)
+p.done()
+
+# Flooded forest: the knees of a cypress, that come up out of the water round it.
+p = Part("knees")
+for k in range(7):
+    a, d, h = k * 2.4, 0.62 * (k / 7) ** 0.6, 1.0 - 0.72 * (k / 7) ** 0.7
+    r = 0.09 + 0.13 * h
+    p.add(lathe([(r * 1.5, -0.03), (r * 1.05, h * 0.1), (r * 0.72, h * 0.3), (r * 0.5, h * 0.58), (r * 0.42, h * 0.8), (r * 0.36, h * 0.92), (r * 0.18, h * 0.99), (0, h)], 22, wave=lambda t, i, k=k: 1 + 0.16 * sin(3 * t + k + 0.3 * i) * (1 - i / 9) + 0.07 * sin(7 * t + k)), "tint", at=(d * cos(a), d * sin(a), 0), smooth=70)
+p.done()
+
+# Two trunks from one foot, that part and bend.
+p = Part("twin")
+for m, h, w in ((-1, 1.0, 0.055), (1, 0.8, 0.042)):
+    way = [Vector((m * (0.02 + 0.13 * t ** 1.3) + 0.014 * sin(7 * t + m), 0.03 * sin(4 * t + m), h * t - 0.02)) for t in (i / 12 for i in range(13))]
+    p.add(tube(way, lambda t, w=w: w * (1 - 0.5 * t) + 0.055 * max(0, 0.16 - t) / 0.16, 14), "tint", smooth=60)
+    for q, a, l in ((6, 0.5, 0.2), (8, 2.6, 0.24), (10, 4.0, 0.16)):
+        d = Vector((cos(a) * m, sin(a), 0))
+        p.add(tube([way[q] + d * l * t + Vector((0, 0, l * (0.75 * t - 0.2 * t * t) + 0.012 * sin(8 * t))) for t in (i / 5 for i in range(6))], lambda t: 0.014 * (1 - 0.85 * t), 6), "tint", smooth=70)
+p.done()
+
+# A broken trunk that leans, with moss that hangs from its branches.
+p = Part("snag")
+way = [Vector((0.16 * t * t + 0.012 * sin(9 * t), 0.02 * sin(6 * t), -0.02 + 0.86 * t)) for t in (i / 12 for i in range(13))]
+p.add(tube(way, lambda t: 0.058 * (1 - 0.55 * t) + 0.05 * max(0, 0.12 - t) / 0.12, 12), "tint", smooth=60)
+for k in range(4):
+    b = k * tau / 4 + 0.4
+    p.add(tube([way[-1] + Vector((cos(b), sin(b), 0)) * 0.013 - Vector((0, 0, 0.03)), way[-1] + Vector((cos(b) * 0.019, sin(b) * 0.019, 0.05 + 0.025 * k))], lambda t: 0.012 * (1 - 0.9 * t), 5), "tint", smooth=50)
+for h, a, l in ((5, 0.4, 0.26), (7, 3.3, 0.3), (9, 1.5, 0.2), (10, 4.4, 0.18)):
+    d, o = Vector((cos(a), sin(a), 0)), way[h]
+    arm = [o + d * l * t + Vector((0.02 * sin(6 * t), 0, l * (0.5 * t - 0.42 * t * t))) for t in (i / 6 for i in range(7))]
+    p.add(tube(arm, lambda t: 0.017 * (1 - 0.75 * t), 6), "tint", smooth=70)
+    for j in range(2, 7):
+        long = 0.09 + 0.07 * abs(sin(j * 2.1 + h))
+        for m in range(3):
+            o2 = arm[j] + Vector((0.012 * (m - 1), 0.012 * sin(m * 4), 0))
+            p.add(tube([o2 + Vector((0.012 * sin(5 * t + m + j), 0.01 * cos(4 * t + m), -long * (0.7 + 0.2 * m) * t)) for t in (0, 0.3, 0.6, 1)], lambda t: 0.006 * (1 - 0.8 * t) + 0.001, 4), "petal", smooth=80)
+p.done()
+
+# Lily pond: buds and one open flower of a water lily, on short stalks.
+p = Part("lily")
+for k in range(3):
+    a, d, h = k * 2.2, 0.1 + 0.28 * k, 0.42 + 0.16 * (k == 1)
+    foot = Vector((d * cos(a), d * sin(a), 0))
+    p.add(tube([foot * 0.5 + Vector((0, 0, -0.03)), foot * 0.85 + Vector((0, 0, h * 0.4)), foot + Vector((0, 0, h * 0.72))], lambda t: 0.024, 7), "tint", smooth=80)
+    for n, open_, l in (((8, 1.15, 0.36), (8, 0.8, 0.33), (6, 0.45, 0.27)) if k == 0 else ((6, 0.16, 0.24), (4, 0.06, 0.25))):
+        for j in range(n):
+            b = (j + 0.5 * (open_ < 1)) / n * tau
+            def petal_of(u, v, b=b, o=open_, l=l, top=foot + Vector((0, 0, h * 0.7))):
+                q = 2 * v - 1
+                w = 0.02 + 0.3 * l * sin(pi * min(1, 0.08 + 0.9 * u)) ** 0.9
+                t = o * (0.35 + 0.65 * u) if o > 0.3 else 0.75 * (1 - u) ** 1.0 + o - 0.32 * u
+                r, z = 0.03 + l * u * sin(t) + 0.05 * q * q * u * (o < 0.3), l * u * cos(t) + 0.05 * q * q * sin(pi * u)
+                r = max(0.004, r)
+                return tuple(top + Vector((r * cos(b) - q * w * sin(b), r * sin(b) + q * w * cos(b), z)))
+            p.add(sheet(7, 6, petal_of), "petal", smooth=80)
+p.done()
+
+# Arrowhead: leaves with two long lobes, on stalks out of the water.
+p = Part("arrowhead")
+for k in range(7):
+    a, h, d = k * 2.39996, 0.9 - 0.085 * k, 0.12 + 0.05 * k
+    o = Vector((cos(a), sin(a), 0))
+    way = [o * (0.03 + d * t * t) + Vector((0, 0, h * 0.68 * t - 0.03)) for t in (i / 5 for i in range(6))]
+    p.add(tube(way, lambda t: 0.015 - 0.006 * t, 6), "tint", smooth=80)
+    def arrow(u, v, a=a, top=way[-1], k=k):
+        q = 2 * v - 1
+        w = 0.17 * (1 - u) ** 0.75 * (1 - 0.12 * u) + 0.002
+        along = 0.4 * u - 0.24 * abs(q) ** 1.6 * (1 - u) ** 2
+        tilt = 0.75 - 0.05 * k
+        x, z = along * cos(tilt), along * sin(tilt) + 0.07 * q * q * (1 - u) - 0.1 * max(0, u - 0.4) ** 2
+        return tuple(top + Vector((x * cos(a) - q * w * sin(a), x * sin(a) + q * w * cos(a), z)))
+    p.add(sheet(10, 10, arrow), "petal", smooth=80)
+p.done()
+
+# Spawning pond: the spawn of toads, two long strings of clear jelly with dark eggs, wound
+# round thin weed.
+p = Part("strings")
+for m in (0, 1, 2):
+    way = [Vector(((0.2 + 0.24 * m + 0.1 * sin(5 * t * tau + m)) * cos(t * tau * 1.4 + m * 2), (0.2 + 0.24 * m + 0.1 * sin(5 * t * tau + m)) * sin(t * tau * 1.4 + m * 2), 0.04 + 0.05 * (1 + sin(4 * t * tau + m)) * (1 - 0.3 * m))) for t in (i / 60 for i in range(61))]
+    p.add(tube(way, lambda t: 0.042 * min(1, 12 * t + 0.2, 12 * (1 - t) + 0.2), 8), "jelly", smooth=80)
+    for j in range(1, 60, 2):
+        p.add(lathe([(0, -0.02), (0.016, -0.012), (0.02, 0), (0.016, 0.012), (0, 0.02)], 6), "dark", at=way[j] + Vector((0.012 * (-1) ** j, 0, 0)), smooth=80)
+p.done()
+
+# Water starwort: thin stems under and out of the water, with a star of leaves at each top.
+p = Part("starwort")
+for k in range(13):
+    a, d, h = k * 2.39996, 0.62 * ((k + 0.5) / 13) ** 0.5, 0.75 - 0.35 * (k / 13) + 0.12 * sin(k * 2.2)
+    way = [Vector((d * cos(a) * (0.35 + 0.65 * t), d * sin(a) * (0.35 + 0.65 * t), -0.04 + h * t)) for t in (0, 0.25, 0.5, 0.75, 1)]
+    p.add(tube(way, lambda t: 0.011, 5), "tint", smooth=80)
+    for layer in range(4):
+        o, n, l = way[-1 - layer] if layer < 4 else way[0], 7 - layer, 0.12 + 0.035 * layer
+        for j in range(n):
+            b = (j + layer * 0.5) / n * tau + k
+            def leaf_of(u, v, b=b, o=o, l=l, layer=layer):
+                q = 2 * v - 1
+                w = 0.012 + 0.032 * sin(pi * min(1, 0.05 + 0.85 * u))
+                return tuple(o + Vector((l * u * cos(b) - q * w * sin(b), l * u * sin(b) + q * w * cos(b), l * (0.75 - 0.2 * layer) * u - 0.8 * l * u ** 3 + 0.01 * q * q)))
+            p.add(sheet(4, 2, leaf_of), "petal", smooth=80)
+p.done()
+
+# Broken plates of ice pushed over each other, some on edge.
+p = Part("floes")
+for k, (x, y, r, tilt, way) in enumerate(((0, 0, 0.5, 0.12, 0), (0.45, 0.2, 0.36, 0.5, 2.1), (-0.42, 0.25, 0.33, 0.8, 4.4), (0.1, -0.5, 0.3, 0.3, 1.2), (-0.3, -0.3, 0.24, 1.05, 5.5))):
+    n = 5 + k % 3
+    def floe(u, v, x=x, y=y, r=r, tilt=tilt, way=way, n=n, k=k):
+        a = v * tau
+        edge = cos(pi / n) / cos((a + k) % (tau / n) - pi / n)
+        px, py = r * u * edge * cos(a), r * u * edge * sin(a) * 0.8
+        z = 0.03 + (px + r * 0.6) * sin(tilt)
+        px *= cos(tilt)
+        return (x + px * cos(way) - py * sin(way), y + px * sin(way) + py * cos(way), z)
+    p.add(sheet(3, 35, floe, 0.05), "tint", smooth=25)
+p.done()
+
+# Frozen pond: a rosette of long crystals of ice, and reeds with a coat of frost.
+p = Part("crystals")
+for k in range(15):
+    a, u = k * 2.39996, (k + 0.5) / 15
+    l, tilt, r = 0.95 - 0.55 * u + 0.1 * sin(k * 2.3), 0.12 + 1.0 * u, 0.055 - 0.022 * u
+    d, up = Vector((cos(a) * sin(tilt), sin(a) * sin(tilt), cos(tilt))), 0
+    p.add(tube([d * -0.05, d * l * 0.82, d * l], lambda t, r=r: r if t < 0.9 else 0.004, 6), "tint", smooth=10)
+p.done()
+
+p = Part("rime")
+for k in range(6):
+    a, h = k * 2.4, 0.95 - 0.1 * k
+    way = [Vector((cos(a), sin(a), 0)) * (0.05 + 0.028 * k + 0.12 * t * t) + Vector((0, 0, h * t - 0.02)) for t in (i / 12 for i in range(13))]
+    p.add(tube(way, lambda t: 0.011 * (1 - 0.6 * t), 5), "tint", smooth=80)
+    for j in range(2, 13):
+        for m in range(4):
+            b = m * tau / 4 + j * 1.1
+            l = 0.075 * (1 - 0.35 * j / 13) * (0.8 + 0.3 * sin(j * 3 + m))
+            o = Vector((cos(b), sin(b), 0.75))
+            p.add(tube([way[j], way[j] + o * l], lambda t: 0.008 * (1 - 0.85 * t), 3), "tint", smooth=40)
+p.done()
+
+# Hot spring: the cone of a geyser, built up in drops, with small ones at its side.
+p = Part("geyser")
+for x, y, s_ in ((0, 0, 1), (0.52, -0.2, 0.42), (-0.46, -0.3, 0.3)):
+    prof = [(0.5, -0.02), (0.42, 0.08), (0.34, 0.22), (0.25, 0.42), (0.185, 0.62), (0.15, 0.8), (0.145, 0.9), (0.12, 0.94), (0.09, 0.9), (0.08, 0.8)]
+    p.add(lathe([(r * s_, z * s_) for r, z in prof], 40, wave=lambda a, i, x=x: 1 + (0.09 * sin(4 * a + 0.5 * i + x) + 0.06 * abs(sin(9 * a + 0.8 * i))) * (1 - i / 14)), "tint", at=(x, y, 0), smooth=70)
+    p.add(lathe([(0.088 * s_, 0.84 * s_), (0, 0.845 * s_)], 20), "pool", at=(x, y, 0), smooth=60)
 p.done()
 
 # Spawning pond: frogspawn. Clear eggs that touch, half in the water, each with a dark
