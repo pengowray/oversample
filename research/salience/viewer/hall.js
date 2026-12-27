@@ -92,10 +92,13 @@ export class Water {
     this.target = new T3.WebGLRenderTarget(4, 4, {type: T3.HalfFloatType, samples: 2})
     this.through = new T3.Matrix4()
     this.mesh = new T3.Mesh(new T3.CircleGeometry(60, 96).rotateX(-Math.PI / 2), new T3.ShaderMaterial({
-      uniforms: {mirror: {value: this.target.texture}, through: {value: this.through}, rings: {value: this.rings}, dyes: {value: this.dyes}, tones: {value: this.tones}, fog: {value: new T3.Vector4()}, haze: {value: this.haze}, glow: {value: this.glow = new T3.Color(0, 0, 0)}, from: {value: this.from = V(0, 0, -1)}},
+      uniforms: {mirror: {value: this.target.texture}, through: {value: this.through}, rings: {value: this.rings}, dyes: {value: this.dyes}, tones: {value: this.tones}, fog: {value: new T3.Vector4()}, haze: {value: this.haze}, glow: {value: this.glow = new T3.Color(0, 0, 0)}, from: {value: this.from = V(0, 0, -1)}, body: {value: this.body = new T3.Color(.004, .0065, .011)}, rough: {value: 0}, ice: {value: 0}, time: {value: 0}},
       vertexShader: 'varying vec3 at; void main(){ vec4 w = modelMatrix * vec4(position, 1.); at = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
       fragmentShader: `
-        uniform sampler2D mirror; uniform mat4 through; uniform vec4 rings[${RINGS}]; uniform vec3 dyes[${RINGS}]; uniform float tones[${RINGS}]; uniform vec4 fog; uniform vec3 haze, glow, from; varying vec3 at;
+        uniform sampler2D mirror; uniform mat4 through; uniform vec4 rings[${RINGS}]; uniform vec3 dyes[${RINGS}]; uniform float tones[${RINGS}]; uniform vec4 fog; uniform vec3 haze, glow, from, body; uniform float rough, ice, time; varying vec3 at;
+        vec2 spot(vec2 p){ return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
+        // How near a crack is: the edges between the cells of ice.
+        float crack(vec2 p){ vec2 n = floor(p), f = fract(p); float a = 8., b = 8.; for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec2 g = vec2(float(i), float(j)), r = g + spot(n + g) - f; float d = dot(r, r); if (d < a) { b = a; a = d; } else if (d < b) b = d; } return sqrt(b) - sqrt(a); }
         void main(){
           vec2 slope = vec2(0.); vec3 lit = vec3(0.);
           for (int i = 0; i < ${RINGS}; i++) {
@@ -105,11 +108,15 @@ export class Water {
             slope += d / max(r, .05) * sin(x * mix(5., 15., tones[i])) * w;
             lit += dyes[i] * w * (.35 * exp(-x * x * 14.) + 2.2 * exp(-age * 14.) * exp(-r * r * 3.));
           }
+          float away = length(cameraPosition - at), split = 0.;
+          if (rough > .001) { vec2 p = at.xz + .6 * sin(at.zx * .7 + time * .4); float k = rough * exp(-away * .028);
+            slope += k * (vec2(.8, .5) * sin(dot(p, vec2(1.7, 1.1)) - time * 2.1) + vec2(-.5, .9) * sin(dot(p, vec2(-1.9, 2.9)) - time * 3.) + .6 * vec2(.3, -1.) * sin(dot(p, vec2(1.3, -5.1)) - time * 4.3) + .4 * vec2(1., .2) * sin(dot(p, vec2(7.3, 1.9)) - time * 5.2)); }
+          if (ice > .001) { float e = crack(at.xz * .42 + .15 * sin(at.zx * 1.3)), f = fwidth(e) + .004; split = ice * (smoothstep(.03 + f, .0, e) + .4 * smoothstep(.012 + f, .0, crack(at.xz * 1.3))) * exp(-away * .03); slope *= 1. - .8 * ice; }
           vec3 eye = normalize(cameraPosition - at), n = normalize(vec3(-slope.x, 3.2, -slope.y));
           vec4 q = through * vec4(at + vec3(n.x, 0., n.z) * 2.6, 1.);
           float fres = .1 + .9 * pow(1. - max(0., dot(eye, n)), 3.);
-          vec3 c = vec3(.004, .0065, .011) + texture2D(mirror, q.xy / q.w).rgb * min(1., fres * 1.15) + lit;
-          float far = smoothstep(fog.x, fog.y, length(cameraPosition - at));
+          vec3 c = body + texture2D(mirror, q.xy / q.w).rgb * min(1., fres * 1.15) * (1. - .45 * ice) + lit * (1. - .5 * ice) + split * (body * 2.2 + .03 + lit * 2.5);
+          float far = smoothstep(fog.x, fog.y, away);
           gl_FragColor = vec4(c, 1.);
           #include <tonemapping_fragment>
           // The background's colour, which has no tone mapping.

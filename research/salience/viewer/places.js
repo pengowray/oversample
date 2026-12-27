@@ -1,0 +1,150 @@
+// The waters of the scene in echoes.js. BirdNET's 10 kinds of recording choose between
+// seven of them, and a recording between two kinds is in a mix of two waters:
+//
+//   peat bog         insects               brown water, sedge, fireflies
+//   hot spring       music, motors         turquoise water, basins of sinter, steam
+//   flooded forest   rain, thunder         rough water, bare trunks, rain
+//   tide pool        separate calls,       clear green water, anemones that open
+//                    clicks
+//   lily pond        dawn birdsong         still water, lily pads, pollen
+//   spawning pond    crowds and voices     olive water, clumps of eggs, midges
+//   frozen pond      quiet outdoors        ice with cracks, plates of ice, snow
+//
+// What grows there is a part of the picture of the sound: each plant has one frequency,
+// low at the left and high at the right. It is as large as that frequency has been loud in
+// the last seconds, and it moves when the frequency sounds. The air moves with the loudness.
+//
+// The season is how much has happened in the last seconds: bare and pale when little has,
+// then rust, then green, and in full colour when much has. The time of day is how high the
+// sound is: night when it is low, noon when it is high.
+import * as T3 from './vendor/three-0.188.min.js'
+import {Copies} from './bodies.js'
+import {at} from './hall.js'
+import {RATE, ROWS, clamp, lerp} from './loom.js'
+
+const TAU = Math.PI * 2, C = c => new T3.Color(c)
+// `from`: the weight of each kind of recording. `dye`: the plants in the 4 seasons.
+// `spots`: how many, nearest and furthest, all round or only behind, size, and height.
+// `air`: how many, how fast up and to the side, size, a streak or a soft spot, colour.
+export const WATERS = [
+  {name: 'Peat bog', from: {0: 1}, part: 'sedge', body: C('#1a0c03'), rough: .03, ice: 0, dye: ['#6d6350', '#8a4d1c', '#5d7a26', '#8fae3a'], spots: [44, 5.2, 17, 1, 3.4, 3.1], air: [70, .1, .12, .1, 0, '#e4ff8a', 1]},
+  {name: 'Hot spring', from: {1: 1, 5: 1}, part: 'terrace', body: C('#0b6f78'), rough: .1, ice: 0, dye: ['#b9ada0', '#c98a55', '#e2b98a', '#ffd9b0'], spots: [15, 8, 19, 1, 1.9, 1.0], air: [46, .95, .2, 2.4, 0, '#fff4ea', .055]},
+  {name: 'Flooded forest', from: {2: 1, 3: 1}, part: 'trunk', body: C('#04130f'), rough: .42, ice: 0, dye: ['#3b4145', '#4d4036', '#3f4d3a', '#56694a'], spots: [22, 9, 27, 1, 9, 13], air: [380, -13, -1.6, .95, 1, '#cfe2ee', .34]},
+  {name: 'Tide pool', from: {4: 1, 7: 1}, part: 'anemone', body: C('#04383a'), rough: .2, ice: 0, dye: ['#8c8f94', '#a8553f', '#4fa58c', '#ff7d92'], spots: [34, 4, 13, 0, 1.15, 1.3], air: [40, .35, .3, .045, 0, '#dffcff', .4]},
+  {name: 'Lily pond', from: {6: 1}, part: 'pad', body: C('#08150a'), rough: .05, ice: 0, dye: ['#8c8456', '#a8642c', '#4f8a3c', '#6fc24e'], spots: [54, 3, 19, 0, .95, 1], air: [120, .16, .2, .042, 0, '#fff0b8', .8]},
+  {name: 'Spawning pond', from: {8: 1}, part: 'spawn', body: C('#1c1b06'), rough: .16, ice: 0, dye: ['#a39e8a', '#c08a4a', '#b9b56a', '#ffd48a'], spots: [30, 3.6, 13, 0, .85, .8], air: [130, .05, .1, .04, 0, '#ffe2b0', .7]},
+  {name: 'Frozen pond', from: {9: 1}, part: 'ice', body: C('#2c4a5e'), rough: 0, ice: 1, dye: ['#dcecf5', '#b8d4e6', '#a9dcd8', '#e6fbff'], spots: [34, 4, 21, 0, 1.5, 1.3], air: [170, -.55, .25, .05, 0, '#ffffff', .9]},
+]
+const FAR = 16, HIGH = 10
+
+export class Places {
+  constructor(scene, parts, surface) {
+    this.kit = WATERS.map(w => new Copies(scene, parts.find(o => o.name === w.part), w.spots[0], {tint: surface(w.part, false), petal: surface(w.part, true), dark: new T3.MeshStandardMaterial({color: '#120a08', roughness: .4})}))
+    this.water = {body: C('#000'), rough: 0, ice: 0}
+    this.w = new Float32Array(WATERS.length)
+    this.c = C('#000'); this.d = C('#000')
+    // The air: one cloud of squares that face the view, for all waters.
+    const n = WATERS.reduce((a, w) => a + w.air[0], 0), g = this.g = new T3.BufferGeometry(), index = [], corner = new Float32Array(n * 8)
+    for (const [k, q] of [['position', 3], ['dye', 4], ['form', 2]]) g.setAttribute(k, new T3.BufferAttribute(new Float32Array(n * 4 * q), q))
+    for (let i = 0; i < n; i++) { corner.set([-1, -1, 1, -1, 1, 1, -1, 1], i * 8); const a = i * 4; index.push(a, a + 1, a + 2, a, a + 2, a + 3) }
+    g.setAttribute('corner', new T3.BufferAttribute(corner, 2))
+    g.setIndex(index)
+    this.air = new T3.Mesh(g, new T3.ShaderMaterial({
+      transparent: true, depthWrite: false, fog: false, side: T3.DoubleSide,
+      // A streak is thin and leans.
+      vertexShader: 'attribute vec4 dye; attribute vec2 form, corner; varying vec4 vDye; varying vec3 vOn; void main(){ vDye = dye; vOn = vec3(corner, form.y); vec4 q = modelViewMatrix * vec4(position, 1.); q.xy += form.y > .5 ? vec2(corner.x * .009 + corner.y * form.x * .11, corner.y * form.x) : corner * form.x; gl_Position = projectionMatrix * q; }',
+      fragmentShader: 'varying vec4 vDye; varying vec3 vOn; void main(){ float a = vOn.z > .5 ? (1. - vOn.x * vOn.x) * (1. - vOn.y * vOn.y) : exp(-dot(vOn.xy, vOn.xy) * 4.5) - .012; if (a <= 0. || vDye.a < .002) discard; gl_FragColor = vec4(vDye.rgb, a * vDye.a); }',
+    }))
+    this.air.frustumCulled = false
+    scene.add(this.air)
+  }
+
+  // `mood`: how much of each kind of recording there is, for each step of time.
+  // `sources`: where they are, which stays free.
+  open(D, S, mood, sources, events) {
+    const T = D.T, own = this.own = WATERS.map(() => new Float32Array(T))
+    for (let t = 0; t < T; t++) {
+      let sum = 0
+      WATERS.forEach((w, i) => { let v = 0; for (const k in w.from) v += Math.max(0, mood[k][t] - .03); own[i][t] = v ** 1.7; sum += own[i][t] })
+      for (const o of own) o[t] /= sum || 1
+    }
+    // How loud each row is now, and how loud it has been.
+    let top = 40
+    for (let i = 0; i < ROWS * T; i++) if (D.level[i] > top) top = D.level[i]
+    this.top = top
+    const slow = this.slow = new Float32Array(ROWS * T), keep = Math.exp(-1 / D.fps / 5)
+    for (let r = 0; r < ROWS; r++) for (let t = 0, v = D.level[r * T] / top; t < T; t++) { v = Math.max(v * keep + (1 - keep) * D.level[r * T + t] / top, v * keep); slow[r * T + t] = v }
+    const most = this.most = slow.reduce((a, v) => Math.max(a, v), .05)
+    // Season and time of day.
+    this.season = new Float32Array(T); this.day = new Float32Array(T)
+    let busy = 0, high = .5, k = 0
+    for (let t = 0; t < T; t++) {
+      while (k < events.length && events[k][0] <= t / D.fps) { const [, sal, e] = events[k++]; if (!e.soft) busy += .1 + .5 * sal }
+      busy *= Math.exp(-1 / D.fps / 3.5)
+      let a = 0, b = 1e-6
+      for (let r = 0; r < ROWS; r++) { const v = slow[r * T + t] ** 2; a += v * r / (ROWS - 1); b += v }
+      high += (a / b - high) * (t ? 1 - Math.exp(-1 / D.fps / 2.5) : 1)
+      this.season[t] = 1 - Math.exp(-busy * .55)
+      this.day[t] = clamp((high - .15) * 1.7)
+    }
+    // How far the air has moved: fast while it is loud.
+    this.gone = new Float32Array(S)
+    for (let i = 1; i < S; i++) { let v = 0; for (const b of D.bands) v = Math.max(v, b[Math.min(b.length - 1, i)] || 0); this.gone[i] = this.gone[i - 1] + (.45 + 1.5 * v) / RATE }
+    this.D = D
+    this.spots = WATERS.map(w => {
+      const [n, near, far, behind, size] = w.spots, out = []
+      for (let i = 0; i < n; i++) {
+        const u = (i * .618034) % 1, a = behind ? Math.PI * (1.0 + u) : u * TAU, r = near + (far - near) * Math.sqrt((i + .5) / n), x = Math.cos(a) * r * 1.15, z = Math.sin(a) * r * (behind ? 1 : .9) - (behind ? 1.5 : 0)
+        const free = Math.min(...sources.map(b => Math.hypot(b.x - x, b.z - z) - b.size * 1.15))
+        // Nothing stands between the view and a source.
+        if (free < size * .9 || z > 7.5 || !behind && z > 2.5 && Math.abs(x) < 3 && size > .8) continue
+        out.push({x, z, r, p: clamp(.5 + x / far / 2), turn: i * 2.39996})
+      }
+      return out
+    })
+  }
+
+  // The waters at one moment, before they are drawn.
+  mix(s) {
+    const D = this.D, t = Math.min(D.T - 1, Math.floor(s * D.fps)), W = this.water
+    this.t = t
+    W.body.setRGB(0, 0, 0); W.rough = W.ice = 0
+    WATERS.forEach((w, i) => { const q = this.w[i] = this.own[i][t]; W.body.r += w.body.r * q; W.body.g += w.body.g * q; W.body.b += w.body.b * q; W.rough += w.rough * q; W.ice += w.ice * q })
+    return W
+  }
+
+  // `wave`: the wave now, 512 values. `swell`: how high the water is at a place.
+  draw(s, wave, swell) {
+    const {D, t} = this, T = D.T, c = this.c, d = this.d, season = this.season[t] * 2.999, turn = Math.floor(season), part = season - turn
+    const level = (p, a, k = 1) => { const r = clamp(p) * (ROWS - 1), i = Math.min(ROWS - 2, Math.floor(r)); return lerp(a[i * T + t], a[(i + 1) * T + t], r - i) * k }
+    WATERS.forEach((w, i) => {
+      const own = clamp(this.w[i] * 2.2 - .15), K = this.kit[i], [, , , behind, size, high] = w.spots, flat = w.part === 'pad' || w.part === 'ice', opens = w.part === 'anemone'
+      if (own > .01) {
+        d.set(w.dye[turn]).lerp(c.set(w.dye[turn + 1]), part)
+        this.spots[i].forEach((q, n) => {
+          const now = level(q.p, D.level, 1 / this.top), was = clamp(level(q.p, this.slow, 1 / this.most)), grown = own ** .5 * (.5 + .75 * was), sway = (flat ? .1 : .16) * now * wave[(n * 41) % 512] + .05 * was * Math.sin(this.gone[Math.min(this.gone.length - 1, Math.floor(s * RATE))] * 2 + q.x), ca = Math.cos(q.turn), sa = Math.sin(q.turn)
+          // Wider when it opens, taller when it sounds.
+          const wide = size * grown * (opens ? .6 + 1.0 * now : flat ? 1 + .1 * now : w.part === 'trunk' ? 1 : 1 + .16 * now), up = high * grown * (w.part === 'trunk' ? 1 : flat ? .7 + 1.5 * now : opens ? .75 + .5 * now : .85 + .4 * now), y = swell(q.x, q.z) - (flat ? .02 : .06) + (flat ? .16 * now : 0), k = .65 + .55 * was + .7 * now
+          K.raw(ca * wide, flat ? sway * wide : 0, sa * wide, sway * up, up, sway * up * .5, -sa * wide, flat ? -sway * wide : 0, ca * wide, q.x, y, q.z, d.r * k, d.g * k, d.b * k, (w.part === 'trunk' ? .05 : .28) * now * now)
+        })
+      }
+      K.done()
+    })
+    // The air.
+    const A = this.g.attributes, P = A.position.array, Q = A.dye.array, F = A.form.array, gone = at(this.gone, s)
+    let m = 0
+    WATERS.forEach((w, i) => {
+      const [n, rise, side, size, line, dye, bright] = w.air, own = this.w[i]
+      c.set(dye)
+      for (let k = 0; k < n; k++, m++) {
+        const a = (k * .754878) % 1, b = (k * .569840) % 1, e = (k * .819173) % 1, fast = .7 + .6 * e, now = own > .02 ? level(b, D.level, 1 / this.top) : 0
+        const y = (((a * HIGH + rise * fast * gone) % HIGH) + HIGH) % HIGH, x = ((b * 2 * FAR + side * fast * gone + (line ? 0 : .5 * Math.sin(gone * 1.3 * fast + k))) % (2 * FAR) + 2 * FAR) % (2 * FAR) - FAR
+        // Each has a frequency too, and shines when that sounds. It fades at the top and the water.
+        const v = own < .02 ? 0 : clamp(own * 1.4) * bright * (line ? .12 + .7 * now : size > 1 ? .35 + .9 * now : .1 + 1.3 * now) * clamp(line ? 1 : y * 1.5) * clamp((HIGH - y) * .6)
+        const wide = v > .002 ? size * (line ? .6 + 1.1 * now : .7 + .9 * now) * (size > 1 ? .6 + .12 * y : 1) : 0, k0 = 1 + 1.5 * now, z = e * 20 - 17
+        for (let q = m * 4; q < m * 4 + 4; q++) { P[q * 3] = x; P[q * 3 + 1] = y; P[q * 3 + 2] = z; Q[q * 4] = c.r * k0; Q[q * 4 + 1] = c.g * k0; Q[q * 4 + 2] = c.b * k0; Q[q * 4 + 3] = v; F[q * 2] = wide; F[q * 2 + 1] = line }
+      }
+    })
+    for (const k of ['position', 'dye', 'form']) A[k].needsUpdate = true
+  }
+}

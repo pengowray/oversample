@@ -120,6 +120,45 @@ p = Part("noise")
 p.add(seat(cut("a64_urchin", [(0.19, 0.1, 0.3), (0.4, 0.26, 0.53), (0.07, 0.05, 0.16)], lambda c: c.z > 1.3 and Vector((c.x, c.y)).length < 0.2 + 0.75 * (c.z - 1.3), 520), 0.98, 1.0), "tint", smooth=40)
 p.done()
 
+# The parts above are for low sounds, except the antler. High sounds have crystals, the
+# antler, a crab's claw and the comb of a moth's feeler. Low harmonics have
+# an antelope's horn.
+p = Part("tone_high")
+p.add(seat(cut("o61_geode", [(0.4, 0.26, 0.53)], lambda c: c.x > 0.3 and c.z < 1.3, 420), 0.98, 1.0), "tint", smooth=20)
+p.done()
+p = Part("stack_low")
+# The horn of an antelope, with rings on its lower two thirds. It bends out and back in.
+horn = [Vector((-0.2 + 0.52 * sin(1.9 * t) - 0.3 * t * t, 0.1 * sin(3 * t), t)) for t in (i / 40 for i in range(41))]
+p.add(tube(horn, lambda t: (0.125 * (1 - t) ** 0.75 + 0.006) * (1 + (0.17 * abs(sin(pi * t * 15)) ** 3 if t < 0.68 else 0)), 9), "tint", smooth=60)
+p.done()
+p = Part("pulses_high")
+p.add(seat(cut("a72_crab", [(0.55, 0.05, 0.03), (0.86, 0.76, 0.58)], lambda c: c.x > 0.85 and c.z > 1.45, 560), 0.98, 1.0), "tint", smooth=50)
+p.done()
+p = Part("noise_high")
+p.add(seat(cut("a38_moth", [(0.11, 0.04, 0.02)], lambda c: 0 < c.x < 0.75 and c.z > 1.98 and c.y < 0.45, 420), 0.98, 1.0), "tint", smooth=40)
+p.done()
+
+# The wing of a moth, which flutters: ribs from the root, a scalloped edge, and an eye.
+p = Part("wing")
+def moth(u, v):
+    a = -0.62 + 1.3 * v
+    r = u * (0.62 + 0.42 * v ** 0.7 + 0.03 * abs(cos(5.5 * pi * v)) - 0.2 * max(0, 0.25 - v))
+    x, y = r * cos(a), r * sin(a)
+    eye = max(0, 1 - ((x - 0.52) ** 2 + (y - 0.08) ** 2) * 60)
+    return (x - 0.45, y, 0.1 * sin(pi * u * 0.8) + 0.018 * u * abs(cos(5.5 * pi * v)) + 0.05 * eye)
+p.add(sheet(12, 16, moth), "petal", smooth=80)
+p.done()
+
+# The middle of a flower: a seed pod with a crown of knobs.
+p = Part("core")
+pod = lambda a, i: 1 + (0.1 * cos(7 * a) if 0 < i < 8 else 0)
+p.add(lathe([(0.0, 0), (0.2, 0.02), (0.3, 0.14), (0.42, 0.34), (0.5, 0.52), (0.47, 0.6), (0.4, 0.57), (0.3, 0.54), (0.14, 0.58), (0, 0.6)], 42, wave=pod), "tint", smooth=40)
+for r, n in ((0.4, 14), (0.25, 9), (0.09, 4)):
+    for i in range(n):
+        a = i / n * tau + r * 9
+        p.add(lathe([(0.055, -0.03), (0.06, 0.04), (0.035, 0.1), (0, 0.115)], 6), "tint", at=(r * cos(a), r * sin(a), 0.58), smooth=50)
+p.done()
+
 # A loose bit of shell, which flies: a broken fan of a scallop, hollow, with 6 ribs, a
 # scalloped rim and one corner gone.
 def flake(u, v):
@@ -144,48 +183,57 @@ p.add(lathe([(r, t) for t, r in ((0, 0.46), (0.05, 0.6), (0.11, 0.42), (0.3, 0.3
 p.add(lathe([(0.16, 0), (0.22, 0.2), (0.12, 0.45), (0, 0.6)], 5), "tint", turn=Matrix.Translation((0.36, 0.1, 0.35)) @ Matrix.Diagonal((0.25, 1, 1, 1)), smooth=60)
 p.done()
 
-# ---- the middle of a source: a dish with a groove for each octave, radius 1 -------------------
+# ---- the flower of a source ----------------------------------------------------------------
 
-p = Part("dish")
-prof = [(0, -0.12), (0.5, -0.14), (0.98, -0.1), (1.03, -0.05), (1.04, 0.02), (1.0, 0.05), (0.965, 0.02)]
-for o in range(8, -1, -1):
-    r = 0.2 + 0.76 * o / 9
-    prof += [(r + 0.06, -0.01), (r + 0.045, -0.035), (r + 0.012, -0.035), (r, -0.01)]
-prof += [(0.16, 0), (0.13, 0.05), (0.06, 0.09), (0, 0.1)]
-p.add(lathe(prof, 96), "dark")
-p.add(ring(1.03, 0.022, 96, 8), "brass", at=(0, 0, 0.02))
-around(12, lambda i, m: p.add(lathe(turned(("line", 0.034, 0), ("bead", 0.034, 0.02, 0.07, 0.02), ("line", 0.02, 0.09), ("line", 0, 0.095)), 12), "brass", turn=m @ Matrix.Translation((1.03, 0, 0.02))))
-p.add(lathe([(0.11, 0.05), (0.13, 0.08), (0.09, 0.15), (0, 0.17)], 24, lambda a, i: 1 - 0.09 * (0.5 + 0.5 * cos(a * 12))), "brass")
-p.done()
-
-# A key: a sleeve, a plunger 1 high, and a glass cap for its end.
-p = Part("sleeve")
-p.add(lathe([(0.5, 0), (0.52, 0.12), (0.42, 0.2), (0.4, 0.34), (0.3, 0.34)], 10), "brass")
-p.done()
-p = Part("key")
-p.add(lathe([(0.24, 0), (0.24, 1)], 8), "steel")
-p.done()
 p = Part("cap")
 # The shell of a sea urchin: ten rows of knobs, and an opening at the top.
 knobs = lambda a, i: 1 + (0.035 * cos(5 * a) + 0.15 * max(0, cos(10 * a)) ** 2 * (1 if i % 2 else 0.2)) * (0 < i < 9)
 p.add(lathe([(0.12, -0.16), (0.34, -0.14), (0.46, -0.05), (0.51, 0.05), (0.52, 0.14), (0.49, 0.23), (0.43, 0.31), (0.34, 0.38), (0.23, 0.42), (0.12, 0.44), (0.07, 0.4), (0, 0.36)], 40, wave=knobs), "tint", smooth=24)
 p.done()
 
-# A petal for the flower of a note, 1 long, from the middle outwards along x: a narrow
-# claw, a cupped blade and a ruffled rim with a notch.
+# The petals, 1 long, from the middle outwards along x, one for each kind of sound. This
+# one is for harmonics: a narrow claw, a cupped blade and a rim with a deep ruffle.
 def petal(u, v):
     q = 2 * v - 1
-    w = 0.035 + 0.31 * sin(pi * min(1, 0.03 + 0.8 * u)) ** 1.15
+    w = 0.035 + 0.25 * sin(pi * min(1, 0.03 + 0.84 * u)) ** 1.15
     rim = u ** 3 * abs(q) ** 1.5
     x = u - 0.1 * u ** 6 * (1 - abs(q)) ** 2 - 0.13 * u ** 4 * q * q
-    z = 0.24 * u * u - 0.12 * u ** 5 + 0.17 * q * q * sin(pi * min(1, u * 1.05)) + 0.055 * rim * sin(9 * q + 3 * u) + 0.03 * u ** 6 * cos(11 * q)
+    z = 0.24 * u * u - 0.12 * u ** 5 + 0.17 * q * q * sin(pi * min(1, u * 1.05)) + 0.12 * rim * sin(13 * q + 3 * u) + 0.03 * u ** 6 * cos(11 * q)
     return (x, w * q, z)
 
 
-p = Part("petal")
-p.add(sheet(10, 8, petal), "petal", smooth=80)
-p.add(tube([Vector((t, 0, 0.24 * t * t - 0.12 * t ** 5 - 0.012)) for t in (i / 7 for i in range(7))], lambda t: 0.026 * (1 - 0.85 * t), 5), "petal", smooth=60)
-p.done()
+
+
+def lance(u, v):
+    """For a clear tone: long, smooth, and hooked at its tip."""
+    q = 2 * v - 1
+    w = 0.03 + 0.2 * sin(pi * min(1, 0.05 + 0.93 * u)) ** 0.8 * (1 - 0.25 * u)
+    return (u - 0.04 * q * q * u, w * q, 0.3 * u * u - 0.26 * u ** 6 + 0.13 * q * q * sin(pi * u))
+
+
+def toothed(u, v):
+    """For pulses: thick and hollow, with a row of teeth down each side."""
+    q = 2 * v - 1
+    teeth = 1 - 0.3 * abs(q) ** 4 * (u * 8 % 1)
+    w = (0.05 + 0.2 * sin(pi * min(1, 0.06 + 0.9 * u)) ** 0.9) * teeth
+    return (0.94 * u - 0.12 * u ** 3 * q * q, w * q, 0.2 * u * u + 0.02 * u ** 6 + 0.2 * q * q * sin(pi * min(1, 0.1 + 0.8 * u)))
+
+
+def fringed(u, v):
+    """For noise: torn into threads from the middle to the rim."""
+    q = 2 * v - 1
+    thread = int(round(v * 18)) % 2
+    w = 0.03 + 0.36 * u ** 0.8
+    torn = max(0, (u - 0.5) / 0.5) if thread else 0
+    long = u - 0.42 * torn - 0.16 * u ** 3 * q * q - 0.09 * u ** 6 * (1 + cos(23 * q))
+    return (long, w * q * (1 + 0.1 * u ** 4), 0.26 * u * u - 0.1 * u ** 5 + 0.1 * q * q * u + 0.05 * u ** 4 * sin(17 * q))
+
+
+for name, make, nu, nv in (("petal_tone", lance, 12, 6), ("petal_stack", petal, 12, 14), ("petal_pulses", toothed, 24, 6), ("petal_noise", fringed, 9, 18)):
+    p = Part(name)
+    p.add(sheet(nu, nv, make), "petal", smooth=80)
+    p.add(tube([Vector(make(t, 0.5)) - Vector((0, 0, 0.012)) for t in (i / 8 * 0.8 for i in range(9))], lambda t: 0.024 * (1 - 0.85 * t), 5), "petal", smooth=60)
+    p.done()
 
 # A leaflet of a fern, 1 long along x: lobes down both sides, and the tip hooks over.
 p = Part("leaf")
@@ -197,60 +245,77 @@ def leaflet(u, v):
 p.add(sheet(14, 2, leaflet), "petal", smooth=80)
 p.done()
 
-# ---- the voice: an iris of 9 blades in a frame, radius 1, with bristles round it --------------
+# ---- what grows in each water (viewer/places.js), 1 high or 1 in radius ----------------------------
 
-p = Part("frame")
-p.add(lathe([(0.98, -0.06), (1.12, -0.06), (1.16, 0), (1.12, 0.07), (1.02, 0.09), (0.98, 0.06), (0.98, -0.06)], 64), "dark")
-p.add(ring(1.07, 0.02, 64, 6), "brass", at=(0, 0, 0.085))
-around(9, lambda i, m: screw(p, m @ Vector((1.07, 0, 0.08)), 0.036, slot=i), 0.17)
-p.done()
-# A blade turns about its pin at (1, 0). Shut, its edge is at the middle.
-p = Part("blade")
-edge = [(cos(a), sin(a)) for a in (0.85 * i / 10 for i in range(11))]
-bow = lambda a, b, h: [(a[0] + (b[0] - a[0]) * t - (b[1] - a[1]) * h * sin(pi * t), a[1] + (b[1] - a[1]) * t + (b[0] - a[0]) * h * sin(pi * t)) for t in (i / 10 for i in range(1, 10))]
-tip = (-0.05, -0.02)
-p.add(flat(edge + bow(edge[-1], tip, 0.16) + [tip] + bow(tip, edge[0], -0.16), [], 0.014), "tint", at=(-1, 0, 0), smooth=10)
-p.add(lathe([(0.04, 0), (0.04, 0.02), (0, 0.032)], 10), "brass")
-p.done()
-p = Part("bristle")
-p.add(tube([Vector((t, 0, 0.12 * t * t)) for t in (0, 0.4, 0.75, 1)], lambda t: 0.03 * (1 - 0.6 * t), 5), "steel")
-p.add(lathe([(0, -0.04), (0.04, 0), (0, 0.05)], 6), "tint", turn=Matrix.Translation((1, 0, 0.12)) @ X)
+# Lily pond: a pad with a slit, a turned-up rim and ribs.
+p = Part("pad")
+def pad(u, v):
+    a, r = 0.13 + v * (tau - 0.26), 0.03 + 0.97 * u
+    r *= 1 + 0.03 * u * sin(5 * a) + 0.015 * u * sin(13 * a)
+    return (r * cos(a), r * sin(a), 0.02 + 0.11 * u ** 9 + 0.018 * u * abs(cos(8 * a)) + 0.02 * u * sin(3 * a))
+p.add(sheet(7, 48, pad), "petal", smooth=60)
 p.done()
 
-# ---- the beat: wheels that mesh, of 48, 24 and 12 teeth, and a crank with its rod -------------
-
-wheel("wheel0", 48, 1.0, 0.09, 6, 0.16)
-wheel("wheel1", 24, 0.5, 0.09, 5, 0.1)
-wheel("wheel2", 12, 0.25, 0.1, 3, 0.06)
-p = Part("crank")
-p.add(lathe([(0.24, -0.05), (0.26, 0), (0.24, 0.05), (0.08, 0.06), (0.08, 0.1), (0, 0.1)], 32), "steel")
-p.add(lathe([(0.05, 0.04), (0.05, 0.18), (0.03, 0.2), (0, 0.2)], 12), "brass", at=(0.18, 0, 0))
-p.done()
-p = Part("rod")
-p.add(ring(0.07, 0.025, 20, 6), "steel")
-p.add(tube([Vector((0.08, 0, 0)), Vector((0.92, 0, 0))], lambda t: 0.032 - 0.01 * sin(pi * t), 8), "steel")
-p.add(lathe([(0.1, -0.07), (0.12, 0), (0.1, 0.07)], 16), "tint", at=(1, 0, 0))
-p.done()
-
-# ---- the pitch: a rack bent to a part of a circle, and what runs on it --------------------------
-
-p = Part("rack")
-for r, w in ((1.0, 0.022), (0.86, 0.016)):
-    p.add(tube([Vector((r * sin(a), 0, r * cos(a) - 1)) for a in (-1.15 + 2.3 * i / 40 for i in range(41))], lambda t, w=w: w, 8), "brass")
-for i in range(41):
-    a = -1.15 + 2.3 * i / 40
-    p.add(box(0.014, 0.03, 0.14 if i % 5 else 0.2), "steel", turn=Matrix.Translation((0, 0, -1)) @ R(a, 4, "Y") @ Matrix.Translation((0, 0, 0.93)))
-p.done()
-p = Part("runner")
-p.add(lathe([(0, -0.16), (0.1, -0.12), (0.15, 0), (0.1, 0.12), (0, 0.16)], 16), "tint", turn=X)
-p.add(ring(0.155, 0.024, 24, 6), "brass", turn=X)
-for s in (-1, 1):
-    p.add(tube([Vector((0, 0, 0)), Vector((s * 0.34, 0, 0.05)), Vector((s * 0.62, 0, 0.02))], lambda t: 0.045 * (1 - 0.85 * t), 6), "steel")
+# Peat bog: a tuft of sedge on a hummock, with two spikes of seed.
+p = Part("sedge")
+p.add(lathe([(0.3, 0), (0.27, 0.05), (0.17, 0.1), (0, 0.13)], 12, wave=lambda a, i: 1 + 0.14 * cos(3 * a + i) + 0.07 * sin(7 * a)), "tint", smooth=60)
+for k in range(15):
+    a, h, out = k * 2.4, 0.55 + 0.43 * abs(cos(k * 1.7)), 0.12 + 0.24 * (k / 15)
+    def blade(u, v, a=a, h=h, out=out):
+        q, w = 2 * v - 1, 0.016 * (1 - u ** 3) + 0.001
+        r = 0.05 + out * u ** 2.1
+        return (r * cos(a) - q * w * sin(a), r * sin(a) + q * w * cos(a), 0.05 + h * (u - 0.2 * out * 4 * u ** 3) + 0.004 * abs(q))
+    p.add(sheet(7, 2, blade), "tint", smooth=60)
+for k in (0, 1):
+    stem = [Vector(((0.03 + 0.1 * t * t) * (1 if k else -1), 0.05 * t, 0.05 + (0.92 - 0.14 * k) * t)) for t in (i / 6 for i in range(7))]
+    p.add(tube(stem, lambda t: 0.008, 5), "tint", smooth=60)
+    p.add(lathe([(0, -0.09), (0.02, -0.08), (0.027, 0), (0.02, 0.07), (0.005, 0.1), (0, 0.13)], 8), "tint", at=stem[-1], smooth=60)
 p.done()
 
-# An arm that carries a machine, from 0 to 1 along x, with a socket at each end.
-p = Part("carrier")
-p.add(lathe(turned(("line", 0, 0), ("bead", 0.03, 0.0, 0.1, 0.035), ("cove", 0.045, 0.022, 0.1, 0.24), ("line", 0.018, 0.5), ("cove", 0.022, 0.045, 0.76, 0.9), ("bead", 0.03, 0.9, 1.0, 0.035), ("line", 0, 1.0)), 16), "dark", turn=X)
+# Flooded forest: a trunk with buttress roots and the stubs of branches.
+p = Part("trunk")
+butt = lambda a, i: 1 + (0.42 * max(0, cos(5 * a + 0.4 * sin(2 * a))) ** 1.5 * max(0, 1 - i / 5)) + 0.07 * sin(9 * a + i * 0.6)
+p.add(lathe([(0.13, -0.02), (0.105, 0.02), (0.08, 0.05), (0.062, 0.1), (0.052, 0.17), (0.047, 0.3), (0.045, 0.45), (0.04, 0.6), (0.036, 0.75), (0.032, 0.9), (0.03, 1.0)], 30, wave=butt), "tint", smooth=60)
+for h, a, l in ((0.34, 0.6, 0.12), (0.47, 3.4, 0.2), (0.58, 5.0, 0.15), (0.7, 1.9, 0.24), (0.8, 4.2, 0.2)):
+    d = Vector((cos(a), sin(a), 0))
+    p.add(tube([d * (0.03 + l * t) + Vector((0, 0, h + 0.1 * t * t - 0.02 * sin(5 * t))) for t in (0, 0.25, 0.5, 0.75, 1)], lambda t: 0.013 * (1 - 0.8 * t), 6), "tint", smooth=60)
+p.done()
+
+# Hot spring: basins of sinter in steps, with scalloped rims and dripstone under them.
+p = Part("terrace")
+for k, (x, y, r, h) in enumerate(((0, 0, 0.62, 1.0), (0.42, -0.34, 0.5, 0.68), (-0.45, -0.3, 0.46, 0.56), (0.02, -0.68, 0.42, 0.34), (0.7, -0.6, 0.3, 0.26))):
+    rim = lambda a, i, k=k: 1 + (0.075 * abs(cos(4.5 * a + k)) + 0.03 * sin(5 * a + k)) * (1 if i < 7 else 0.6) + 0.02 * cos(26 * a) * (i < 4)
+    p.add(lathe([(r * 0.7, 0), (r * 0.76, h * 0.35), (r * 0.86, h * 0.7), (r * 0.98, h * 0.88), (r * 1.04, h * 0.96), (r * 1.01, h), (r * 0.94, h * 0.99), (r * 0.9, h * 0.9), (0, h * 0.88)], 44, wave=rim), "tint", at=(x, y, 0), smooth=50)
+p.done()
+
+# Tide pool: an anemone, a ridged foot and two circles of tentacles.
+p = Part("anemone")
+p.add(lathe([(0.36, 0), (0.27, 0.07), (0.23, 0.25), (0.25, 0.42), (0.31, 0.5), (0.27, 0.53), (0.12, 0.47), (0, 0.45)], 24, wave=lambda a, i: 1 + 0.06 * cos(12 * a)), "tint", smooth=60)
+for ringr, n, l, up in ((0.27, 17, 0.5, 0.34), (0.17, 11, 0.4, 0.47)):
+    for k in range(n):
+        a = k / n * tau + ringr * 7
+        d = Vector((cos(a), sin(a), 0))
+        s_ = Vector((-sin(a), cos(a), 0))
+        p.add(tube([d * (ringr + l * t * (1 - 0.25 * t)) + s_ * 0.05 * sin(4 * t + k) + Vector((0, 0, 0.48 + up * sin(2.3 * t) * (0.9 + 0.2 * cos(k * 2)))) for t in (0, 0.25, 0.5, 0.75, 1)], lambda t: 0.034 * (1 - 0.55 * t) + (0.012 if t > 0.9 else 0), 5), "tint", smooth=70)
+p.done()
+
+# Spawning pond: a clump of eggs, each drawn in where it touches the next, with a curled
+# young one in it.
+p = Part("spawn")
+eggs = [(0, 0, 0.2)] + [(0.34 * cos(a), 0.34 * sin(a), 0.14 + 0.05 * cos(3 * a)) for a in (i / 6 * tau for i in range(6))] + [(0.68 * cos(a), 0.68 * sin(a), 0.07 + 0.05 * sin(4 * a)) for a in (i / 11 * tau + 0.2 for i in range(11))]
+for k, (x, y, z) in enumerate(eggs):
+    r = 0.185 + 0.03 * cos(k * 2.1)
+    p.add(lathe([(0, -r * 0.8), (r * 0.7, -r * 0.55), (r, 0), (r * 0.86, r * 0.52), (r * 0.45, r * 0.86), (r * 0.14, r * 0.9), (0, r * 0.82)], 12, wave=lambda a, i, k=k: 1 + 0.07 * cos(6 * a + k)), "tint", at=(x, y, z), smooth=70)
+    p.add(tube([Vector((x + 0.075 * cos(t * 4.4 + k), y + 0.075 * sin(t * 4.4 + k), z + r * 0.93 + 0.012 * sin(t * 3))) for t in (0, 0.2, 0.4, 0.6, 0.8, 1)], lambda t: 0.036 * (1 - 0.8 * t), 5), "dark", smooth=70)
+p.done()
+
+# Frozen pond: a plate of ice with broken edges and a ridge where it was pushed up.
+p = Part("ice")
+def plate_of_ice(u, v):
+    a = v * tau
+    r = u * (0.86 + 0.13 * cos(3 * a + 1) + 0.09 * cos(5 * a) + 0.05 * (int(v * 11) % 2))
+    return (r * cos(a), r * sin(a), 0.05 + 0.03 * sin(4 * r * cos(a) + 1) * u + 0.13 * max(0, 1 - abs(r * cos(a) * 0.8 + r * sin(a) - 0.35) * 9))
+p.add(sheet(8, 33, plate_of_ice, 0.09), "tint", smooth=25)
 p.done()
 
 save()

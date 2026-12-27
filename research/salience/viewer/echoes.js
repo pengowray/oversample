@@ -33,16 +33,20 @@
 // has the same picture.
 import * as T3 from './vendor/three-0.188.min.js'
 import {Bar, Copies} from './bodies.js'
+import {Places} from './places.js'
 import {Water, at, hold, nameUnder, since} from './hall.js'
+import {icon} from './icons.js'
 import {RATE, ROWS, clamp, lerp} from './loom.js'
 
 const TAU = Math.PI * 2, KEYS = NOTES.keys, OUT = 15, LABELS = 192, STEPS = 64, FINE = 700
 const KINDS = ['tone', 'stack', 'pulses', 'noise'], TRAIL = 130, TRAIL_S = 2.6, ARCHES = 9, ARCH_S = 6
 // How high the 4 kinds usually are when that is the kind of the sound, as in bodies.js.
 const USUAL = [.12, .75, .19, .3]
+// The part of a ring for each kind, when the sound is low and when it is high.
+const PARTS = [['tone', 'tone_high'], ['stack_low', 'stack'], ['pulses', 'pulses_high'], ['noise', 'noise_high']]
 const V = (x = 0, y = 0, z = 0) => new T3.Vector3(x, y, z)
 const mirror = x => 1 - Math.abs(2 * (x - Math.floor(x)) - 1)
-const high = p => .55 + 4.6 * p
+const high = p => .55 + 3.9 * p
 
 // The mood of each of BirdNET's 10 kinds of recording: the top of the sky, the horizon,
 // the light and its strength, and how far away the view is.
@@ -72,7 +76,10 @@ vec3 bumped(vec3 n, vec3 at, float h, float face){ vec3 sx = dFdx(at), sy = dFdy
 // grain along the way they grow.
 const GRAIN = {
   tone: [[5, 24, 24], .05, 0, [.1, .7]], stack: [[30, 3.5, 30], .06, 0, [.1, .75]], pulses: [[13, 26, 13], .06, 0, [.1, .55]], noise: [[44, 3, 44], .05, 0, [.05, .7]], shard: [[11, 30, 11], .05],
-  link: [[9, 4, 4], .16], twig: [[7, 5, 5], .2], cap: [[26, 26, 26], .05], petal: [[5, 3, 46], .03, 1, [.02, .42]], leaf: [[6, 3, 40], .04, 1],
+  link: [[9, 4, 4], .16], twig: [[7, 5, 5], .2], cap: [[26, 26, 26], .05], core: [[16, 9, 16], .06, 0, [0, .3]],
+  tone_high: [[3, 22, 3], .03, 0, [0, .3]], stack_low: [[7, 26, 7], .06, 0, [0, .8]], pulses_high: [[22, 22, 22], .05, 0, [0, .5]], noise_high: [[24, 5, 24], .06, 0, [0, .5]], wing: [[5, 5, 34], .03],
+  pad: [[7, 3, 7], .02, 1], sedge: [[30, 4, 30], .04, 0, [0, .16]], trunk: [[60, 9, 60], .3, 0, [-2, -1]], terrace: [[7, 22, 7], .05, 0, [-2, -1]], anemone: [[13, 5, 13], .05, 0, [0, .5]], spawn: [[8, 8, 8], .03, 0, [-2, -1]], ice: [[3, 3, 3], .04, 0, [-2, -1]],
+  petal_tone: [[4, 3, 60], .025, 1, [0, .24]], petal_stack: [[5, 3, 46], .03, 1, [0, .24]], petal_pulses: [[22, 3, 30], .05, 0, [0, .24]], petal_noise: [[3, 3, 70], .04, 1, [0, .2]], leaf: [[6, 3, 40], .04, 1],
 }
 const surface = (name, leaf) => {
   const [f, deep, veins = 0, bare = [-2, -1]] = GRAIN[name], m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: leaf ? .5 : .46, metalness: 0, clearcoat: leaf ? .25 : .35, clearcoatRoughness: .35, sheen: leaf ? .5 : 0, vertexColors: true, side: leaf ? T3.DoubleSide : T3.FrontSide})
@@ -128,7 +135,8 @@ class Frond {
     for (let i = 0; i < this.points; i++) {
       d.subVectors(P[Math.min(this.points - 1, i + 1)], P[Math.max(0, i - 1)]).normalize()
       // It turns over slowly along its length.
-      a.set(0, 1, 0).cross(d).normalize(); b.crossVectors(d, a)
+      // Its flat side is to the view.
+      a.set(0, 0, 1).cross(d).normalize(); b.crossVectors(d, a)
       const t = .5 * Math.sin(Q[i].time * 1.7), ct = Math.cos(t), st = Math.sin(t), r = wide(i), wave = Q[i].time * (5 + 13 * Q[i].p)
       dye(i, c)
       for (let j = 0; j <= WIDTH; j++, k += 3, h += 2) {
@@ -238,8 +246,8 @@ export class Echoes {
     this.arches = Array.from({length: ARCHES * 2}, () => ({bar: new Bar(S, 56, 7), P: Array.from({length: 56}, () => V())}))
     this.tags = []
     this.trails = []
-    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal: 330, cap: 400, shard: 1200, twig: 2400, leaf: 2600}
-    this.ready = new T3.GLTFLoader().loadAsync('echo.glb').then(g => { this.kit = Object.fromEntries(g.scene.children.filter(o => most[o.name]).map(o => [o.name, new Copies(S, o, most[o.name], {tint: surface(o.name, false), petal: surface(o.name, true)})])) })
+    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal_tone: 330, petal_stack: 330, petal_pulses: 330, petal_noise: 330, core: 12, cap: 500, shard: 2200, wing: 1600, twig: 2400, leaf: 3000, tone_high: 1600, stack_low: 1600, pulses_high: 1600, noise_high: 1600}
+    this.ready = new T3.GLTFLoader().loadAsync('echo.glb').then(g => { this.kit = Object.fromEntries(g.scene.children.filter(o => most[o.name]).map(o => [o.name, new Copies(S, o, most[o.name], {tint: surface(o.name, false), petal: surface(o.name, true)})])); this.places = new Places(S, g.scene.children, surface) })
   }
 
   async open(D, dyes) {
@@ -280,7 +288,7 @@ export class Echoes {
       const loud = (j, t) => { const c = part[j] * (KEYS - 1), w = KEYS / own / 2 + .5; let m = 0; for (let k = Math.max(0, Math.ceil(c - w)); k <= Math.min(KEYS - 1, c + w); k++) m = Math.max(m, K[k * S + t]); return m }
       const band = part.map(p => { const f = 440 * 2 ** ((NOTES.low + p * (KEYS - 1) - 69) / 12); return f < 500 ? 0 : f < 2000 ? 1 : f < 6000 ? 2 : 3 })
       const kindAt = (j, sec) => { const m = Math.min(D.T - 1, Math.floor(sec * D.fps)); let b = 0, top = -1; for (let k = 0; k < 4; k++) { const v = (kinds[k][band[j]](sec) + (s[KINDS[k]][m] || 0) / 255) / USUAL[k]; if (v > top) { top = v; b = k } } return b }
-      const [x, z] = P[i], dye = dyes[i] || new T3.Color('#b8c4d8'), hsl = dye.getHSL({}), tag = loom_tag(this.loom, s.name, dye)
+      const [x, z] = P[i], dye = dyes[i] || new T3.Color('#b8c4d8'), hsl = dye.getHSL({}), tag = loom_tag(this.loom, s, dye)
       this.tags.push(tag)
       const line = this.follow(K, S), frond = new Frond(this.scene, TRAIL)
       this.trails.push(frond)
@@ -289,6 +297,7 @@ export class Echoes {
     this.tags = this.tags.filter(t => this.all.some(b => b.tag === t) || t.remove())
     this.salience(D, S)
     this.moods(D, S)
+    this.places.open(D, S, this.mood, this.all, this.events)
     this.D = D
   }
 
@@ -360,6 +369,17 @@ export class Echoes {
       }
       all.push(...b.events)
     }
+    // The shape of the petals of each register: the kind of sound of the last start there.
+    for (const b of this.all) {
+      let was = [0, 0, 0]
+      for (const e of b.events) {
+        const votes = [0, 1, 2].map(() => [0, 0, 0, 0])
+        if (!e.soft) b.part.forEach((p, j) => votes[Math.min(2, Math.floor(p * (KEYS - 1) / 36))][e.kind[j]] += e.L[j])
+        e.petals = was = votes.map((v, r) => { const m = Math.max(...v); return m > .2 ? v.indexOf(m) : was[r] })
+      }
+      // How loud the source is in each register, of any kind of sound.
+      b.level = [0, 1, 2].map(r => { const f = 440 * 2 ** ((NOTES.low + r * 36 + 18 - 69) / 12), k = f < 500 ? 0 : f < 2000 ? 1 : f < 6000 ? 2 : 3; return hold(Float32Array.from({length: S}, (_, i) => (D.bands[k][Math.min(D.bands[k].length - 1, i)] || 0) * (b.s.quick[Math.min(b.s.quick.length - 1, i)] || 0)), .12) })
+    }
     // Next to the strongest of the last seconds, of any source.
     all.sort((a, b) => a.t - b.t)
     let top = .35, time = 0
@@ -424,18 +444,32 @@ export class Echoes {
     since(this.events, s, 1.8, (age, [, sal, e]) => { const low = clamp(1 - e.place * 2.6); if (low * sal > .05 && swells.length < 5) swells.push([e.b.x, e.b.z, age * 6.5, low * sal * 1.1 * Math.exp(-age * 1.9)]) })
     this.swell = (x, z) => { let y = 0; for (const [a, b, r, p] of swells) { const d = (Math.hypot(x - a, z - b) - r) / 1.3; if (d < 3 && d > -3) y += p * Math.exp(-d * d) } return y }
     const big = this.big.findLast(b => b[0] <= s), after = big ? s - big[0] : 99
+    this.water.body.copy(this.places.mix(s).body).multiplyScalar(.55)
     this.place(s, t, big, after)
+    // The wave as it is now, from where it last went up through 0. Its highest point is 1.
+    const from = this.trigger(D, s), most = Math.max(.02, this.peak(D, from, 512)), wave = this.now ||= new Float32Array(512)
+    for (let i = 0; i < 512; i++) wave[i] = (D.wave[from + i] || 0) / most
+    // The same as a smooth line of `n` points over some cycles of a source's pitch.
+    const near = x => { const i = Math.floor(x), f = x - i, W = D.wave, a = W[i - 1] || 0, b = W[i] || 0, c = W[i + 1] || 0, d = W[i + 2] || 0; return b + .5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a))) }
+    const line = (out, n, hz, cycles) => { const w = cycles * D.waveRate / hz / n; for (let i = 0; i < n; i++) { let v = 0; for (let k = -2; k <= 2; k++) v += near(from + (i + k * .4) * w); out[i] = v / 5 / most } }
     for (const b of this.all) {
       const here = b.s.here[t] / 255, focus = b.focus[now]
-      since(b.hits, s, 5, (age, [, sal, e]) => { this.ring(b, e, sal, age); this.shape(b, e, sal, age); this.spray(b, e, sal, age) })
+      b.loudNow = at(b.quick, s)
+      b.live ||= new Float32Array(b.count)
+      for (let j = 0; j < b.count; j++) b.live[j] = b.loud(j, now)
+      const key = Math.max(0, b.line.key[now]), hz = Math.min(D.waveRate / 5, 440 * 2 ** ((NOTES.low + key - 69) / 12))
+      line(b.shake ||= new Float32Array(b.count / b.fold + 1), b.count / b.fold + 1, hz, 2)
+      line(b.run ||= new Float32Array(TRAIL), TRAIL, hz, 9)
+      since(b.hits, s, 5, (age, [, sal, e]) => { this.ring(b, e, sal, age, s); this.shape(b, e, sal, age, s, now); this.spray(b, e, sal, age, s) })
       this.flower(b, s, now, here, focus)
       this.ribbon(b, s, focus)
       const l = this.lights[b.i]
       if (l) { l.position.set(b.x, 2.6, b.z + 1.6); l.color.copy(b.dye); const q = at(b.quick, s); l.intensity = 17 * q * q * focus }
     }
     for (let k = this.all.length; k < 4; k++) this.lights[k].intensity = 0
-    this.arch(big, after)
+    this.arch(big, after, s, now)
     this.night(s)
+    this.places.draw(s, wave, this.swell)
     for (const k in K) K[k].done()
     // A name is there for 3 s after its source comes in.
     nameUnder(this.all, L, D, s, 1.2)
@@ -448,11 +482,21 @@ export class Echoes {
     this.render()
   }
 
+  // How far later starts of the same source have pushed what start `e` made. Each pushes at
+  // once and then lets go.
+  push(b, t, s) {
+    let q = 0
+    since(b.hits, s, s - t - .001, (age, [, sal, o]) => { if (!o.soft) q += sal * (1 - Math.exp(-age * 11)) })
+    return q
+  }
+
   // What one start sends out: a ring that goes out fast, slows down, and sinks.
-  ring(b, e, sal, age) {
-    const life = 1 - age / (.9 + 3.6 * sal)
+  // Later starts push it on, so that few are left in fast music. Its parts rise where the
+  // source has sound now, and its line shakes with the wave.
+  ring(b, e, sal, age, s) {
+    const pushed = this.push(b, e.t, s), old = age + .42 * pushed, life = 1 - old / (.9 + 3.6 * sal)
     if (life <= 0) return
-    const K = this.kit, N = b.count, pts = this.pts ||= new Float32Array(97 * 4), q = [0, 0], u0 = (.1 + .5 * sal) * (1 - Math.exp(-age * 6.5)) + .012 * age, spin = .1 + e.place * .45 + e.turn * .09 * (1 - Math.exp(-age * 1.6))
+    const K = this.kit, N = b.count, pts = this.pts ||= new Float32Array(97 * 4), q = [0, 0], u0 = (.1 + .5 * sal) * (1 - Math.exp(-age * 6.5)) + .012 * age + .05 * pushed, spin = .1 + e.place * .45 + e.turn * .09 * (1 - Math.exp(-age * 1.6))
     const span = (2 + e.place * 7) * this.D.waveRate / (100 * 150 ** e.place), top = 1 / Math.max(.02, this.peak(this.D, e.wave, span)), sway = b.size * .16 * (.3 + sal), wave = this.D.wave
     const rise = 1 + .35 * Math.exp(-age * 8) * Math.cos(age * 26), sink = clamp(life * 1.7) ** 1.5, fire = Math.exp(-age * 5)
     for (let j = 0; j <= N; j++) {
@@ -464,43 +508,55 @@ export class Echoes {
       this.go(b.i, a + spin, u0, q)
       const dx = q[0] - b.x, dz = q[1] - b.z, d = Math.hypot(dx, dz) || 1, k = j * 4
       pts[k] = q[0] + dx / d * v; pts[k + 2] = q[1] + dz / d * v
-      pts[k + 1] = .03 + this.swell(q[0], q[1])
+      pts[k + 1] = .03 + this.swell(q[0], q[1]) + b.size * .5 * b.loudNow * (.25 + sal) * (.5 + .5 * b.shake[Math.round(mirror((j % N) / N * b.fold) * (b.shake.length - 1))]) * sink
       pts[k + 3] = e.L[j % N]
     }
-    const near = 3.2 * TAU * b.size / N * (1 + 3.4 * u0), thick = (.012 + .035 * sal) * sink
+    // Each point goes a little towards the middle of its neighbours, so that the line has
+    // no corners.
+    for (let turn = 0; turn < 4; turn++) for (let q = 0; q < 3; q++) {
+      let was = pts[(N - 1) * 4 + q]
+      const start = pts[q]
+      for (let j = 0; j < N; j++) { const k = j * 4 + q, v = pts[k], next = j === N - 1 ? start : pts[k + 4], d = (was + next) / 2 - v; was = v; if (Math.abs(was - next) < 2.2 && Math.abs(d) < 1) pts[k] = v + d * .5 }
+      pts[N * 4 + q] = pts[q]
+    }
+    const near = 3.2 * TAU * b.size / N * (1 + 3.4 * u0), thick = (.012 + .035 * sal) * sink * (.8 + .7 * b.loudNow)
     for (let j = 0; j < N; j++) {
       const k = j * 4, x = pts[k], y = pts[k + 1], z = pts[k + 2], v = pts[k + 3], tx = pts[k + 4] - x, ty = pts[k + 5] - y, tz = pts[k + 6] - z, long = Math.hypot(tx, ty, tz)
       if (long > near || long < 1e-4) continue
       const ix = tx / long, iy = ty / long, iz = tz / long, ol = Math.hypot(ix, iz) || 1, nx = -iz / ol, nz = ix / ol, ux = -nz * iy, uy = nz * ix - nx * iz, uz = nx * iy, p = b.part[j]
       let c = this.tint(b, p, .2)
-      K.link.raw(tx, ty, tz, ux * thick, uy * thick, uz * thick, nx * thick, 0, nz * thick, x, y, z, c.r, c.g, c.b, (.1 + 1.2 * fire) * sal)
+      K.link.raw(tx, ty, tz, ux * thick, uy * thick, uz * thick, nx * thick, 0, nz * thick, x, y, z, c.r, c.g, c.b, (.1 + 1.2 * fire + .9 * b.live[j]) * sal)
       if (v < .08 || e.soft) continue
       // Low parts are wide and heavy, high ones thin.
-      const kind = e.kind[j], h = b.size * (.12 + 1.15 * v) * (.12 + 1.05 * sal) * sink * rise * (1 - .5 * clamp((z - b.z - 1) / 2.5)), wide = Math.min(long * .98, .7) * (1.05 - .35 * p), flat = kind === 0 ? Math.min(h, wide * 1.4) : h, deep = kind === 0 ? flat : wide
+      const kind = e.kind[j], h = b.size * (.12 + 1.15 * v) * (.12 + 1.05 * sal) * sink * rise * (.4 + .8 * Math.max(fire, b.live[j])) * (1 - .5 * clamp((z - b.z - 1) / 2.5)), wide = Math.min(long * .98, .7) * (1.05 - .35 * p), flat = kind === 0 ? Math.min(h, wide * 1.4) : kind === 2 && p > .5 ? Math.min(h, long * 1.5) : h, deep = kind === 0 ? flat : wide
       const jump = kind === 2 ? b.size * .8 * sal * v * Math.max(0, age * 3.4 - age * age * 5.6) : 0
       c = this.tint(b, p, v)
       const lean = kind === 1 || kind === 3 ? clamp((e.L[(j + N - 1) % N] - e.L[(j + 1) % N]) * 1.6, -.45, .45) * h : 0, out = kind === 1 || kind === 3 ? (v - .5) * .5 * h : 0
-      const w = kind === 1 ? Math.min(h * .85, long * 2.2) : kind === 2 ? Math.min(h * 1.05, long * 2.4) : kind === 3 ? Math.min(h, long * 1.5) : wide, broad = kind === 0 ? wide : w
-      K[KINDS[kind]].raw(ix * w, iy * w, iz * w, ux * flat + ix * lean + nx * out, uy * flat + iy * lean, uz * flat + iz * lean + nz * out, nx * (kind ? broad : deep), 0, nz * (kind ? broad : deep), x + tx / 2, y + ty / 2 + jump, z + tz / 2, c.r, c.g, c.b, .02 + .6 * v * sal * fire)
+      const w = kind === 1 ? Math.min(h * .85, long * 1.9) : kind === 2 ? Math.min(h * 1.05, long * (p > .5 ? 1.25 : 2.4)) : kind === 3 ? Math.min(h, long * 1.5) : wide, broad = kind === 0 ? wide : w
+      K[PARTS[kind][p > .5 ? 1 : 0]].raw(ix * w, iy * w, iz * w, ux * flat + ix * lean + nx * out, uy * flat + iy * lean, uz * flat + iz * lean + nz * out, nx * (kind ? broad : deep), 0, nz * (kind ? broad : deep), x + tx / 2, y + ty / 2 + jump, z + tz / 2, c.r, c.g, c.b, .02 + .6 * v * sal * Math.max(fire, .8 * b.live[j] ** 2))
     }
   }
 
   // Notes that sound together: a stamen for each, which bends out of the flower to the
   // side of its note, as high as its pitch. They sway over and shrink as they fade.
-  shape(b, e, sal, age) {
-    if (e.main === 3 || !e.notes.length || sal < .1 || age > 2.6) return
-    const fade = clamp((2.6 - age) / 1.7), K = this.kit, light = .05 + .6 * sal * Math.exp(-age * 3), swing = 1 + .12 * Math.exp(-age * 5) * Math.cos(age * 30)
+  // It stands up again, and its head swells, each time its note sounds.
+  shape(b, e, sal, age, s, now) {
+    if (e.main === 3 || !e.notes.length || sal < .1) return
+    const old = age + .5 * this.push(b, e.t, s)
+    if (old > 2.6) return
+    const fade = clamp((2.6 - old) / 1.7), K = this.kit, light = .05 + .6 * sal * Math.exp(-age * 3), swing = 1 + .12 * Math.exp(-age * 5) * Math.cos(age * 30)
     for (const [k, v] of e.notes) {
-      const p = k / KEYS, a = (k % 12 + Math.floor(k / 12 % 3) / 3) / 12 * TAU, r = b.size * (.5 + .75 * sal) * (.8 + .35 * (1 - Math.exp(-age * 2))) * swing, top = (.35 + high(p) * .62 * (.5 + .5 * sal)) * (1 - .3 * (1 - fade)), w = b.size * (.018 + .05 * sal * v) * (1.25 - .6 * p) * fade ** .6, ca = Math.cos(a), sa = Math.sin(a), c = this.tint(b, p, .35)
+      const on = Math.max(b.K[k * b.S + now], Math.exp(-age * 8)), shake = b.size * .3 * on * b.loudNow,
+        p = k / KEYS, a = (k % 12 + Math.floor(k / 12 % 3) / 3) / 12 * TAU, r = b.size * (.5 + .75 * sal) * (.8 + .35 * (1 - Math.exp(-age * 2))) * swing, top = (.35 + high(p) * .62 * (.5 + .5 * sal)) * (.62 + .43 * on), w = b.size * (.018 + .05 * sal * v) * (1.25 - .6 * p) * fade ** .6, ca = Math.cos(a), sa = Math.sin(a), c = this.tint(b, p, .35)
       let x = b.x, y = .12, z = b.z
       for (let i = 1; i <= 6; i++) {
         // Up first, then out, and over at the end.
-        const t = i / 6, o = r * t * t * (1.25 - .25 * t), X = b.x + ca * o, Y = .12 + top * Math.sin(t * (1.75 + .5 * (1 - fade))), Z = b.z + sa * o
-        this.limb(K.twig, x, y, z, X, Y, Z, w * (1.35 - .8 * t), c.r, c.g, c.b, light * (.3 + .7 * t))
+        const t = i / 6, o = r * t * t * (1.25 - .25 * t), bend = shake * this.now[(i * 37 + k * 5) % 512] * t, X = b.x + ca * o - sa * bend, Y = .12 + top * Math.sin(t * (1.75 + .5 * (1 - fade))), Z = b.z + sa * o + ca * bend
+        this.limb(K.twig, x, y, z, X, Y, Z, w * (1.35 - .8 * t), c.r, c.g, c.b, (light + .25 * sal * on) * (.3 + .7 * t))
         x = X; y = Y; z = Z
       }
-      const q = b.size * (.05 + .2 * sal * v) * (1.3 - .7 * p) * fade ** .6, d = this.accent(b, p, .5), tip = 1.1, st = Math.sin(tip), ct = Math.cos(tip)
-      K.cap.raw(ca * ct * q, -st * q, sa * ct * q, ca * st * q, ct * q, sa * st * q, -sa * q, 0, ca * q, x, y, z, d.r, d.g, d.b, light * 1.3)
+      const q = b.size * (.05 + .2 * sal * v) * (1.3 - .7 * p) * fade ** .6 * (.6 + .65 * on), d = this.accent(b, p, .5), tip = 1.1, st = Math.sin(tip), ct = Math.cos(tip)
+      K.cap.raw(ca * ct * q, -st * q, sa * ct * q, ca * st * q, ct * q, sa * st * q, -sa * q, 0, ca * q, x, y, z, d.r, d.g, d.b, (light + .3 * sal * on) * 1.3)
     }
   }
 
@@ -512,30 +568,56 @@ export class Echoes {
     kit.raw(dx, dy, dz, ux * w, uy * w, uz * w, sx * w, 0, sz * w, x, y, z, r, g, b, light)
   }
 
-  // Noise throws splinters, each as far as a sample of the sound is high.
-  spray(b, e, sal, age) {
-    if (e.soft || e.main !== 3 && e.main !== 2 || age > 1.5) return
-    const n = Math.round((e.main === 3 ? 110 : 24) * (.25 + sal)), a0 = Math.floor(e.t * this.D.waveRate) + 30, top = Math.max(.02, this.peak(this.D, a0, 1400)), q = [0, 0]
+  // Pulses and noise throw pieces, each as far as a sample of the sound is high: shell
+  // when low, wings when high. A later start of any source pushes them up again and away
+  // from it, in the air or on the water.
+  spray(b, e, sal, age, s) {
+    if (e.soft || e.main !== 3 && e.main !== 2 || age > 3.6) return
+    const kicks = []
+    since(this.events, s, Math.max(0, age - .04), (a, [, p, o]) => { if (!o.soft && p > .12 && kicks.length < 7) kicks.push([a, p, o.b.x, o.b.z]) })
+    kicks.reverse()
+    const n = Math.round((e.main === 3 ? 100 : 26) * (.25 + sal)), a0 = Math.floor(e.t * this.D.waveRate) + 30, top = Math.max(.02, this.peak(this.D, a0, 1400)), kit = e.place > .5 ? this.kit.wing : this.kit.shard, go = clamp((3.6 - age) / 1.2)
     for (let i = 0; i < n; i++) {
-      const w = Math.abs(this.D.wave[a0 + i * 29] || 0) / top, up = b.size * (1.2 + 4.2 * w) * (.35 + .9 * sal), y = .15 + up * age - 4.6 * age * age
-      if (y < 0) continue
-      const a = i * .381966, out = (.25 + 1.5 * w) * age * b.size * (.5 + sal), x = b.x + Math.cos(a * TAU) * (b.size * .3 + out), z = b.z + Math.sin(a * TAU) * (b.size * .3 + out), h = b.size * (.045 + .13 * w) * (.4 + sal), r = age * (5 + 9 * w) + i, cr = Math.cos(r), sr = Math.sin(r), co = Math.cos(r * .7), si = Math.sin(r * .7), c = this.tint(b, .4 + .6 * w, .5)
-      this.kit.shard.raw(cr * h * 1.15, sr * h * 1.15 * co, sr * h * 1.15 * si, -sr * h * 1.15, cr * h * 1.15 * co, cr * h * 1.15 * si, 0, -si * h * 1.15, co * h * 1.15, x, y, z, c.r, c.g, c.b, .16 * sal * Math.exp(-age * 3))
+      const w = Math.abs(this.D.wave[a0 + i * 29] || 0) / top, a = i * .381966, wing = e.place > .5, G = wing ? 5.5 : 9.2
+      let vy = b.size * (1.2 + 4.2 * w) * (.35 + .9 * sal), y = .15, vx = Math.cos(a * TAU) * (.25 + 1.5 * w) * b.size * (.5 + sal), vz = Math.sin(a * TAU) * (.25 + 1.5 * w) * b.size * (.5 + sal), x = b.x + Math.cos(a * TAU) * b.size * .3, z = b.z + Math.sin(a * TAU) * b.size * .3, left = age, turns = age * (5 + 9 * w), hit = 0
+      // From one push to the next.
+      for (let k = 0; k <= kicks.length; k++) {
+        const t = left - (k < kicks.length ? kicks[k][0] : 0), lands = (vy + Math.sqrt(vy * vy + 2 * G * y)) / G, air = Math.min(t, lands), drag = (1 - Math.exp(-1.4 * Math.max(0, t - air))) / 1.4 * .35
+        x += vx * (air + drag); z += vz * (air + drag); y = t < lands ? Math.max(0, y + vy * t - G / 2 * t * t) : 0
+        if (t < lands) vy -= G * t; else { vy = 0; vx *= .3 * Math.exp(-1.4 * (t - air)); vz *= .3 * Math.exp(-1.4 * (t - air)) }
+        left -= t
+        if (k === kicks.length) break
+        const [ago, p, kx, kz] = kicks[k], dx = x - kx, dz = z - kz, d = Math.hypot(dx, dz) || 1, f = p * (.35 + w) * 4.2 / (1 + .3 * d)
+        vy = Math.max(vy, 0) + f; vx += dx / d * f * .55; vz += dz / d * f * .55; hit = Math.max(hit, p * Math.exp(-ago * 5))
+      }
+      y += this.swell(x, z) + .03
+      const h = Math.min(.26, b.size * (.05 + .12 * w) * (.4 + sal)) * go * (1 + .4 * hit) * (wing ? 1.35 : 1) * clamp((b.z + 6.5 - z) / 2.5), flat = clamp(y * 2.5), r = turns * flat + i, cr = Math.cos(r * flat), sr = Math.sin(r * flat), q = wing ? i + .9 * Math.sin(age * (22 + 20 * w)) * flat : r * .7, co = Math.cos(q), si = Math.sin(q), c = this.tint(b, .4 + .6 * w, .4 + .4 * hit)
+      kit.raw(cr * h, sr * h * co, sr * h * si, -sr * h, cr * h * co, cr * h * si, 0, -si * h, co * h, x, y, z, c.r, c.g, c.b, .16 * sal * Math.exp(-age * 3) + .5 * hit * w)
     }
   }
 
-  // The flower of a source: 12 note names round it, and 3 registers from the outside in.
+  // The flower of a source. Its 12 directions are the note names, its 3 circles the
+  // registers, low outside. A petal lies open and is long while its note sounds, and the
+  // ones beside it come a little way with it. A sound without notes opens the whole
+  // circle of its register. All of them shake with the wave. Smooth petals are clear
+  // tones, ruffled ones harmonics, toothed ones pulses, fringed ones noise.
   flower(b, s, now, here, focus) {
     if (here < .04) return
-    const size = b.size * (.44 + .44 * focus) * clamp(here * 1.5), K = this.kit.petal, y0 = .05 + this.swell(b.x, b.z)
-    for (let r = 0; r < 3; r++) for (let n = 0; n < 12; n++) {
-      let v = 0
-      for (let k = n + r * 36; k < Math.min(KEYS, (r + 1) * 36); k += 12) v = Math.max(v, b.K[k * b.S + now])
-      if (n % 2 && v < .12 && r) continue
-      // Shut it stands up. Its note lays it open and makes it longer.
-      const a = (n + r / 3) / 12 * TAU, open = [.95, .6, .28][r] + (1.35 - [.95, .6, .28][r]) * Math.min(1, v * 1.5), long = size * (.95 - .12 * r) * (.62 + .95 * v), wide = size * (.62 - .12 * r) * (.7 + .5 * v), ca = Math.cos(a), sa = Math.sin(a), so = Math.sin(open), co = Math.cos(open), c = this.tint(b, .2 + r * .3, .15 + .8 * v)
-      K.raw(ca * so * long, co * long, sa * so * long, -ca * co * size, so * size, -sa * co * size, -sa * wide, 0, ca * wide, b.x + ca * size * .08, y0, b.z + sa * size * .08, c.r, c.g, c.b, .03 + .7 * v * v * (.3 + .7 * focus))
+    const loud = at(b.quick, s), size = b.size * (.46 + .42 * focus + .1 * loud) * clamp(here * 1.5), foot = .06 + this.swell(b.x, b.z), kinds = (b.events.findLast(e => e.t <= s) || {petals: [0, 0, 0]}).petals, v = this.v ||= new Float32Array(12)
+    for (let r = 0; r < 3; r++) {
+      const K = this.kit['petal_' + KINDS[kinds[r]]], all = clamp(b.level[r][now] * 1.5)
+      for (let n = 0; n < 12; n++) { v[n] = 0; for (let k = n + r * 36; k < Math.min(KEYS, (r + 1) * 36); k += 12) v[n] = Math.max(v[n], b.K[k * b.S + now]) }
+      for (let n = 0; n < 12; n++) {
+        const own = v[n], w = clamp(Math.max(own, .4 * v[(n + 1) % 12], .4 * v[(n + 11) % 12], .15 * v[(n + 2) % 12], .15 * v[(n + 10) % 12], .6 * all)), shake = this.now[(n * 23 + r * 101) % 512] * loud
+        // Shut it stands up. It never hangs lower than the water allows.
+        const rest = [.74, .5, .24][r], open = Math.min(1.3 - .22 * r, rest + (1.3 - .22 * r - rest) * w ** .7 + .16 * shake), long = size * (.98 - .15 * r) * (.66 + .5 * w + .5 * own), wide = size * (.9 - .14 * r) * (.72 + .25 * w + .3 * own)
+        const a = (n + r / 3) / 12 * TAU + .1 * shake, ca = Math.cos(a), sa = Math.sin(a), so = Math.sin(open), co = Math.cos(open), c = this.tint(b, .12 + r * .3 + .12 * own, (n % 2 ? 0 : .22) + .55 * own + .15 * w)
+        K.raw(ca * so * long, co * long, sa * so * long, -ca * co * size, so * size, -sa * co * size, -sa * wide, 0, ca * wide, b.x + ca * size * .1, foot + size * .06 * r, b.z + sa * size * .1, c.r, c.g, c.b, .03 + .5 * own * own * (.35 + .65 * focus))
+      }
     }
+    // The seed pod in the middle swells with the loudness.
+    const c = this.accent(b, .3, .2 + .5 * loud), q = size * (.36 + .3 * loud), h = size * (.62 + .34 * loud)
+    this.kit.core.raw(q, 0, 0, 0, h, 0, 0, 0, q, b.x, foot, b.z, c.r, c.g, c.b, .04 + .5 * loud * loud * focus)
   }
 
   // The pitch, as strokes that are drawn at their head and drift away. A stroke is one
@@ -562,15 +644,98 @@ export class Echoes {
     b.frond.o.visible = any
     if (!any) return
     // Fast at the head, so that a short note is a long stroke.
-    Q.forEach((q, i) => { const out = b.size * .25 + 3.4 * (1 - Math.exp(-q.age * 1.5)) + .5 * q.age, a = .5 * q.age; P[i].set(b.x + side * Math.cos(a) * out, high(q.p) + .1 * q.age, b.z - Math.sin(a) * out * .9) })
-    b.frond.set(P, Q, i => { const q = Q[i]; return q.w * b.size * (.02 + .17 * q.v * (1.3 - .85 * q.p)) * (.35 + .9 * q.f) * (1 - i / TRAIL) ** .8 }, (i, c) => { const q = Q[i]; c.copy(this.tint(b, q.p, .3 + .5 * q.v)).multiplyScalar(.45 + 1.5 * q.v * Math.exp(-q.age * 2) * (.3 + .7 * q.f)) })
+    // What is drawn already goes on: each start pushes it out, the wave runs along it, and
+    // it is wide again where its pitch sounds now.
+    const kicks = []
+    since(b.hits, s, TRAIL_S, (age, [t, sal, e]) => { if (!e.soft) kicks.push([t, sal * (1 - Math.exp(-age * 11)) * Math.exp(-age * 1.1)]) })
+    Q.forEach((q, i) => {
+      let kick = 0
+      for (const [t, f] of kicks) if (t > q.time + .02) kick += f
+      q.on = b.K[Math.min(KEYS - 1, Math.round(q.p * KEYS)) * b.S + now]
+      const out = b.size * .25 + 3.4 * (1 - Math.exp(-q.age * 1.5)) + .5 * q.age + .55 * kick, a = .5 * q.age, wave = b.run[i] * b.loudNow * b.size * .26 * clamp(q.age * 5)
+      P[i].set(b.x + side * Math.cos(a) * out, high(q.p) + .1 * q.age + .22 * kick + wave, b.z - Math.sin(a) * out * .9)
+    })
+    // A smooth way through its points, and a smooth width.
+    const V3 = this.v3 ||= V()
+    for (let k = 0; k < 5; k++) for (let i = 1; i < TRAIL - 1; i++) {
+      if (Q[i - 1].from !== Q[i].from || Q[i + 1].from !== Q[i].from) continue
+      P[i].lerp(V3.addVectors(P[i - 1], P[i + 1]).multiplyScalar(.5), .5)
+      Q[i].v += ((Q[i - 1].v + Q[i + 1].v) / 2 - Q[i].v) * .5; Q[i].on += ((Q[i - 1].on + Q[i + 1].on) / 2 - Q[i].on) * .5
+    }
+    b.frond.set(P, Q, i => { const q = Q[i]; return q.w * b.size * (.02 + .17 * q.v * (1.3 - .85 * q.p)) * (.35 + .9 * q.f) * (.7 + .75 * q.on) * (1 - i / TRAIL) ** .8 }, (i, c) => { const q = Q[i]; c.copy(this.tint(b, q.p, .3 + .5 * q.v)).multiplyScalar(.45 + 1.1 * q.v * Math.max(Math.exp(-q.age * 2), .7 * q.on) * (.3 + .7 * q.f)) })
   }
 
-  // A big moment: ferns as high as the sky stand up on both sides and meet over the
-  // scene, low sounds in the largest pair. Their leaflets are as long as the sound's
+  // A big moment, by its kind of sound: ferns for harmonics, a fan of feathers for a clear
+  // tone, ribs that shut over the scene for pulses, and a swarm for noise.
+  arch(big, age, s, now) {
+    const kind = big ? big[2].main : 1, on = big && age < ARCH_S
+    if (!on || kind !== 1) for (const {bar} of this.arches) bar.o.visible = false
+    if (!on) return
+    if (kind === 1) this.ferns(big, age)
+    else [this.fan, 0, this.ribs, this.swarm][kind].call(this, big, age, s, now)
+  }
+
+  // The loudness now of a ninth of the scale.
+  ninth(n, now) { let m = 0; for (const b of this.all) for (let k = Math.floor(n / ARCHES * KEYS); k < (n + 1) / ARCHES * KEYS; k += 2) m = Math.max(m, b.K[k * b.S + now]); return m }
+
+  // Feathers spread from behind the source, low sounds at the sides. Each has an eye.
+  fan(big, age, s, now) {
+    const b = big[2].b, fade = clamp((ARCH_S - age) / 2.2), g = this.kit.leaf, spread = (1 - Math.exp(-age * 8)) * (.35 + .65 * fade)
+    this.arches.forEach(({bar, P}, i) => {
+      const at = (i - (ARCHES * 2 - 1) / 2) / ARCHES, n = Math.min(ARCHES - 1, Math.floor((1 - Math.abs(at)) * ARCHES)), v = big[3][n], live = this.ninth(n, now), size = big[1] * (.5 + .5 * v) * fade ** .6
+      bar.o.visible = size > .06
+      if (!bar.o.visible) return
+      const L = (6 + 5.5 * v + 1.2 * live) * (.3 + .7 * fade), ds = L / (P.length - 1), p = n / ARCHES, light = .25 + .8 * v * Math.exp(-age * 1.4) + .5 * live
+      let x = b.x * .5 + at * 1.2, y = -.1
+      P.forEach((q, k) => { const u = k / (P.length - 1), h = at * spread * (1.05 + .55 * u * u) + .05 * live * this.now[(i * 29 + k * 3) % 512] * u; q.set(x, y, b.z * .3 - 5.5 - .06 * Math.abs(i - 8.5) * u); x += Math.sin(h) * ds; y += Math.cos(h) * ds })
+      bar.set(P, k => (.075 - .06 * k / P.length) * size, (k, c) => c.setRGB(.8, .7, .5).multiplyScalar(.5 + .3 * light))
+      const c = this.tint(b, p, .45).clone(), e = this.accent(b, p, .5).clone(), a0 = Math.floor(big[2].wave)
+      for (let k = 10; k < P.length - 1; k++) {
+        const u = k / (P.length - 1), q = P[k], o = P[k + 1], l = Math.hypot(o.x - q.x, o.y - q.y) || 1, ax = (o.x - q.x) / l, ay = (o.y - q.y) / l, w = Math.abs(this.D.wave[a0 + k * 11] || 0), long = (.25 + .75 * Math.sin(Math.PI * clamp(u * .8 + .16)) ** 1.5) * (.8 + .5 * live) * size * (.85 + .3 * w), d = u > .86 ? e : c
+        for (const m of [1, -1]) { const lx = (ax * .82 - ay * .57 * m) * long, ly = (ay * .82 + ax * .57 * m) * long, r = long * .62; g.raw(lx, ly, .12 * long, 0, 0, r, ly / long * r * 1.25, -lx / long * r * 1.25, 0, q.x, q.y, q.z, d.r, d.g, d.b, light * (.1 + .4 * u)) }
+      }
+      const q = P[P.length - 4], r = (.24 + .2 * v + .2 * live) * size
+      this.kit.cap.raw(r, 0, 0, 0, 0, r * .6, 0, -r, 0, q.x, q.y, q.z + .06, e.r, e.g, e.b, light)
+    })
+  }
+
+  // Ribs in pairs from the back to the front. Each new start shuts them a little more.
+  ribs(big, age, s, now) {
+    const b = big[2].b, fade = clamp((ARCH_S - age) / 2)
+    let shut = 0
+    since(this.events, s, Math.min(age + .01, 1.2), (a, [, sal, e]) => { if (!e.soft) shut += sal * Math.exp(-a * 5) })
+    shut = Math.min(1, shut)
+    this.arches.forEach(({bar, P}, i) => {
+      const n = i >> 1, side = i % 2 ? 1 : -1, v = big[3][n], live = this.ninth(n, now), size = big[1] * (.55 + .45 * v) * fade ** .5
+      bar.o.visible = size > .06
+      if (!bar.o.visible) return
+      const p = n / ARCHES, R = 9.2 - 4.2 * p, L = R * (1.62 + .1 * shut) * (.4 + .6 * fade), ds = L / (P.length - 1), z = -10 + n * 1.25, light = .12 + .5 * v * Math.exp(-age * 2) + .5 * live
+      let x = side * R, y = -.4
+      P.forEach((q, k) => { const u = k / (P.length - 1), h = Math.PI / 2 - side * .28 + side * (1.35 + .5 * shut + .12 * live) * u ** 1.15; q.set(x, y, z + .7 * Math.sin(u * 2)); x += Math.cos(h) * ds; y += Math.sin(h) * ds })
+      const c = this.tint(b, p * .5, .3).clone()
+      bar.set(P, k => { const u = k / (P.length - 1); return (.3 - .1 * p) * size * (1 - .75 * u ** 1.5) * (1 + .25 * Math.exp(-u * 14)) }, (k, o) => { const u = k / (P.length - 1); o.setRGB(.82, .74, .58).lerp(c, .15 + .75 * u).multiplyScalar(.35 + light) })
+      if (side > 0) { const r = 1.15 * size, q = P[P.length - 1]; this.kit.tone.raw(0, 0, r * 1.1, 0, r, 0, -r, 0, 0, 0, q.y + .25, q.z, c.r, c.g, c.b, light * .4) }
+    })
+  }
+
+  // A swarm of shells and wings turns over the source, low ones far out and near the water.
+  // Loud sound throws it wider.
+  swarm(big, age, s, now) {
+    const b = big[2].b, fade = clamp((ARCH_S - 1 - age) / 2.2), a0 = Math.floor(big[2].t * this.D.waveRate), top = Math.max(.02, this.peak(this.D, a0, 6000)), turn = at(this.places.gone, s) - at(this.places.gone, big[2].t), live = Array.from({length: ARCHES}, (_, n) => this.ninth(n, now)), grown = 1 - Math.exp(-age * 5), n = fade ? Math.round(620 * big[1]) : 0
+    for (let i = 0; i < n; i++) {
+      const j1 = (this.D.wave[a0 + i * 13] || 0) / top, j2 = (this.D.wave[a0 + i * 17 + 5] || 0) / top, p = clamp((i + .5) / n + .16 * j2), m = Math.min(ARCHES - 1, Math.floor(p * ARCHES)), w = Math.abs(this.D.wave[a0 + i * 7] || 0) / top, v = .3 + .7 * big[3][m], wing = i % 3 === 0
+      const a = p * 19 + (i % 3) * 2.09 + j1 * .9 + turn * (2.3 - 1.2 * p), r = (1.1 + 5.2 * p ** 1.3 + 1.1 * j2) * (.35 + .65 * grown) * (1 + .3 * live[m] * w + .7 * (1 - fade)), y = (.3 + 9.5 * p ** .85) * grown * (.75 + .3 * v) * (.35 + .65 * fade) + .8 * w * live[m] + .4 * Math.sin(a * 2 + turn)
+      const x = b.x * .7 + Math.cos(a) * r, z = b.z * .5 - 3 + Math.sin(a) * r * .7, h = (.08 + .24 * w) * (.5 + .6 * v) * fade ** .5 * (1 + .5 * live[m]) * (1.25 - .5 * p), f = Math.sin(turn * 9 + i) * (wing ? .9 : .4), ca = Math.cos(a), sa = Math.sin(a), cf = Math.cos(f), sf = Math.sin(f), c = this.tint(b, .15 + .75 * p, .2 + .5 * live[m])
+      // Along the way it goes, and beating.
+      ;(wing ? this.kit.wing : this.kit.shard).raw(-sa * h * 1.4, 0, ca * h * 1.4, ca * sf * h, cf * h, sa * sf * h, -ca * cf * h, sf * h, -sa * cf * h, x, y, z, c.r, c.g, c.b, .1 * v * Math.exp(-age * 2) + .5 * live[m] ** 2 * w)
+    }
+  }
+
+  // Ferns as high as the sky stand up on both sides and meet over the scene, low
+  // sounds in the largest pair. Their leaflets are as long as the sound's
   // wave was high at that moment. They uncoil, and coil up again when they go.
-  arch(big, age) {
-    const on = big && age < ARCH_S
+  ferns(big, age) {
+    const on = true
     this.arches.forEach(({bar, P}, i) => {
       const n = i >> 1, side = i % 2 ? 1 : -1, v = on ? big[3][n] : 0
       bar.o.visible = v > .08
@@ -626,6 +791,13 @@ export class Echoes {
     since(this.events, s, 1.2, (age, [, sal, e]) => { const v = sal * sal * Math.exp(-age * 4.5) * (.08 + .42 * clamp(1 - e.place * 2.6)); glow.r += e.b.dye.r * v; glow.g += e.b.dye.g * v; glow.b += e.b.dye.b * v; if (v > wide) { wide = v; x = e.b.x } })
     const flood = big ? big[1] * Math.exp(-after * .75) * (1 - Math.exp(-after * 60)) : 0
     if (flood > .01) { const d = big[2].b.dye; glow.r += d.r * flood * .34; glow.g += d.g * flood * .34; glow.b += d.b * flood * .34 }
+    // Dark and blue while the sound is low, light while it is high.
+    const day = this.places.day[t], water = this.places.water, loud = Math.max(...this.D.bands.slice(0, 2).map(b => b[Math.min(b.length - 1, Math.floor(s * RATE))] || 0))
+    light *= .6 + .65 * day
+    U.top.value.multiplyScalar(.6 + .7 * day); U.low.value.multiplyScalar(.7 + .5 * day)
+    Object.assign(this.water.mesh.material.uniforms.rough, {value: water.rough * (.35 + .9 * loud)})
+    this.water.mesh.material.uniforms.ice.value = water.ice
+    this.water.mesh.material.uniforms.time.value = at(this.places.gone, s) * 1.4
     U.from.value.set(x * .08, 0, -1).normalize()
     U.time.value = s
     U.cloud.value = clamp(.25 + .6 * (m[2][t] + m[3][t]) / sum + .3 * m[6][t] / sum)
@@ -676,8 +848,9 @@ export class Echoes {
   }
 }
 
-function loom_tag(loom, name, dye) {
-  const t = loom.tag(name, false, dye)
+function loom_tag(loom, s, dye) {
+  const t = loom.tag(s.name, false, dye)
+  t.insertAdjacentHTML('afterbegin', icon(s))
   t.classList.add('echo')
   return t
 }

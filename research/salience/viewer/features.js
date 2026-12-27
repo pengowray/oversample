@@ -1,5 +1,6 @@
 // The page of build_features.py's results: the features ranked by how rare their
 // last change was, the sources, a picture of the sound, and the loom.
+import {icon} from './icons.js'
 import {Loom, dyesOf} from './loom.js'
 import {Bodies} from './bodies.js'
 import {Echoes} from './echoes.js'
@@ -143,7 +144,7 @@ function sources(t, fresh) {
       const el = document.createElement('div')
       el.className = 'src'
       el.innerHTML = `<b></b><span></span><div class="m"><i></i></div><em></em>`
-      el.children[0].innerHTML = `<i class="dye" style="background:#${dyes[k].getHexString()}"></i>`
+      el.children[0].innerHTML = `<i class="dye" style="background:#${dyes[k].getHexString()}"></i>${icon(s)}`
       el.children[0].append(s.name)
       el.children[1].textContent = el.children[1].title = s.group && s.group !== s.name && D.clip.slower === 1 ? s.group : ''
       $('sources').append(el)
