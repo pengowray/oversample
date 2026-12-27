@@ -127,7 +127,7 @@ pub mod keys {
     /// "Quality" under the source layers' checkboxes (`source_layers::Quality::key`). Unset
     /// means fast.
     pub const SOURCE_LAYERS_QUALITY: &str = "oversample_source_layers_quality";
-    /// "Detail" under the source layers' checkboxes
+    /// "Sharpen when zoomed in" under the source layers' checkboxes
     /// (`source_layers::DetailFrom::key`). Unset means spectrogram.
     pub const SOURCE_LAYERS_DETAIL: &str = "oversample_source_layers_detail";
     /// The Noise menu's Denoised copy Strength: "normal" or "heavy".

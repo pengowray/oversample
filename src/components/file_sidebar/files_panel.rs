@@ -196,7 +196,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
             .filter_map(|i| file_list.get(i))
             .map(Source::Web)
             .collect();
-        open_files(state_for_upload, sources, OpenedFrom::Picker);
+        open_files(state_for_upload, sources, OpenedFrom::Files);
 
         // Reset the input so the same file can be re-selected
         input.set_value("");

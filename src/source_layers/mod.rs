@@ -39,8 +39,8 @@
 //! tiles gets only the middle ones, with a note to zoom in.
 //!
 //! Zoomed in, where a network column is several pixels wide, the layers take
-//! their detail from the spectrogram's own tiles ([`detail`]), unless "Detail"
-//! in the View menu is set to Model ([`DetailFrom`]).
+//! their detail from the spectrogram's own tiles ([`detail`]), unless "Sharpen
+//! when zoomed in" in the View menu is off ([`DetailFrom`]).
 //!
 //! An MP4 export can draw the layers too ([`export`]): it computes every
 //! tile its frames need, with no limit, through the same workers and ahead of
@@ -206,8 +206,8 @@ pub enum Status {
     ZoomedOut(f64),
 }
 
-/// "Detail" under the layers' checkboxes: what the layers are drawn from when
-/// they are zoomed in so far that the spectrogram's columns are finer than the
+/// "Sharpen when zoomed in" under the layers' checkboxes (on: `Spectrogram`,
+/// off: `Model`): what the layers are drawn from when they are zoomed in so far that the spectrogram's columns are finer than the
 /// network's. Further out the two choices look the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum DetailFrom {
@@ -219,15 +219,6 @@ pub enum DetailFrom {
 }
 
 impl DetailFrom {
-    pub const ALL: [DetailFrom; 2] = [Self::Model, Self::Spectrogram];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Model => "Model",
-            Self::Spectrogram => "Spectrogram",
-        }
-    }
-
     pub fn key(self) -> &'static str {
         match self {
             Self::Model => "model",
@@ -268,7 +259,7 @@ pub struct SourceLayersState {
     pub enabled: bool,
     /// Which of [`Layer::ALL`] are drawn.
     pub shown: [bool; SOURCE_LAYERS_COUNT],
-    /// "Detail": kept from one visit to the next.
+    /// "Sharpen when zoomed in": kept from one visit to the next.
     pub detail_from: DetailFrom,
     pub status: Status,
     /// Why the model could not be loaded, after the switch turned itself

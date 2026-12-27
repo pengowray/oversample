@@ -21,7 +21,7 @@
 //!   columns earlier. The network's echo starts about a column before the
 //!   sound it belongs to, and the thinner line no longer hides that.
 //!
-//! "Detail" in the View menu ([`super::DetailFrom`]) turns all of it off.
+//! "Sharpen when zoomed in" in the View menu ([`super::DetailFrom`]) turns all of it off.
 //!
 //! The numbers were chosen on pictures of bat calls of 5 species.
 

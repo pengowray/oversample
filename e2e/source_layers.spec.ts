@@ -291,7 +291,7 @@ self.onmessage = (ev) => {
   self.postMessage({ type: "done", req, ms: 1, layers }, [layers.buffer]);
 };`;
 
-test("zoomed in, a sweep has the spectrogram's detail, or the model's columns with Detail on Model", async ({ page }) => {
+test("zoomed in, a sweep has the spectrogram's detail, or the model's columns with \"Sharpen when zoomed in\" off", async ({ page }) => {
   const { errors } = await open(page, sweepWav(), SWEEP_WORKER);
   // How opaque the layers are, 0 to 1, at samples counted from the moment
   // the sweep passes 48 kHz, in the middle of the picture's height. The
@@ -332,17 +332,17 @@ test("zoomed in, a sweep has the spectrogram's detail, or the model's columns wi
   };
   await expect.poll(detailed, { timeout: 20_000 }).toBe(true);
 
-  const choose = async (name: string) => {
+  const sharpen = async (on: boolean) => {
     await specButton(page).click();
-    const choice = page.getByRole("group", { name: "Source layers detail" }).getByRole("button", { name });
-    await choice.click();
-    await expect(choice).toHaveAttribute("aria-pressed", "true");
+    const box = page.getByRole("checkbox", { name: "Sharpen when zoomed in" });
+    await expect(box).toBeChecked({ checked: !on });
+    await box.setChecked(on);
     await closeMenu(page);
   };
-  await choose("Model");
+  await sharpen(false);
   await expect.poll(plain).toBe(true);
   expect(await page.evaluate(() => localStorage.getItem("oversample_source_layers_detail"))).toBe("model");
-  await choose("Spectrogram");
+  await sharpen(true);
   await expect.poll(detailed).toBe(true);
   expect(errors).toEqual([]);
 });

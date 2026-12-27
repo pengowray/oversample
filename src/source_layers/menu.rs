@@ -1,6 +1,6 @@
 //! The overlay's switch in the View menu: "Source layers (beta)", and when
-//! it is on, a checkbox for each layer with its colour, the "Quality" and "Detail" choices,
-//! and what the overlay is doing. "Best" quality is a download: its size is on the button until
+//! it is on, a checkbox for each layer with its colour, the "Quality" choice, the "Sharpen when
+//! zoomed in" checkbox ([`DetailFrom`]), and what the overlay is doing. "Best" quality is a download: its size is on the button until
 //! the model is on this device, its progress is under the choice, and once it is stored there is
 //! a line with Delete.
 
@@ -90,12 +90,15 @@ fn QualityRow() -> impl IntoView {
         _ => choice.label().to_string(),
     };
     let title = move |choice: Quality| match choice {
-        Quality::Fast => "Drawn while the recording plays.".to_string(),
+        Quality::Fast => "Less accurate, but also drawn while the recording plays.".to_string(),
         Quality::Best if super::best_ready(state) => BEST_TITLE.to_string(),
-        Quality::Best => format!("{BEST_TITLE} Downloads a model ({}).", model_size()),
+        Quality::Best => format!(
+            "Downloads {} once. More accurate, but drawn only while playback is stopped.",
+            model_size()
+        ),
     };
     view! {
-        <div class="source-layers-detail">
+        <div class="source-layers-quality">
             <span>"Quality"</span>
             <div class="psd-btn-group" role="group" aria-label="Source layers quality">
                 {Quality::ALL.into_iter().map(|choice| view! {
@@ -145,9 +148,12 @@ fn QualityRow() -> impl IntoView {
     }
 }
 
-/// What "Best" does.
+/// What "Best" does, once its model is stored.
 const BEST_TITLE: &str =
-    "More accurate, but takes seconds for each part of the view. Drawn when playback stops.";
+    "More accurate, but takes a few seconds and is drawn only while playback is stopped.";
+
+const SHARPEN_TITLE: &str =
+    "Fits the colours to sounds that change pitch. When off, the colours can look like blocks.";
 
 #[component]
 pub fn SourceLayersOption() -> impl IntoView {
@@ -183,28 +189,18 @@ pub fn SourceLayersOption() -> impl IntoView {
                             }
                         }).collect_view()}
                         {super::best_offered(state).then(|| view! { <QualityRow/> })}
-                        <div class="source-layers-detail">
-                            <span
-                                title="How detailed the source layers are in time. The two choices look different only when zoomed in."
-                            >"Detail"</span>
-                            <div class="psd-btn-group" role="group" aria-label="Source layers detail">
-                                {DetailFrom::ALL.into_iter().map(|choice| view! {
-                                    <button
-                                        class=move || if sl.detail_from().get() == choice { "psd-btn psd-btn-active" } else { "psd-btn" }
-                                        aria-pressed=move || (sl.detail_from().get() == choice).to_string()
-                                        title=match choice {
-                                            DetailFrom::Model => "Layers as the model gives them. Zoomed in, sweeping calls have visible steps.",
-                                            DetailFrom::Spectrogram => "Zoomed in, sweeping calls in Lines and Transients have the spectrogram's detail. Echo is reduced just before these calls.",
-                                        }
-                                        on:click=move |ev: web_sys::MouseEvent| {
-                                            ev.stop_propagation();
-                                            sl.detail_from().set(choice);
-                                            crate::settings::set_raw(crate::settings::keys::SOURCE_LAYERS_DETAIL, choice.key());
-                                        }
-                                    >{choice.label()}</button>
-                                }).collect_view()}
-                            </div>
-                        </div>
+                        <label class="source-layers-layer source-layers-sharpen" title=SHARPEN_TITLE>
+                            <input
+                                type="checkbox"
+                                prop:checked=move || sl.detail_from().get() == DetailFrom::Spectrogram
+                                on:change=move |ev: web_sys::Event| {
+                                    let from = if checked(&ev) { DetailFrom::Spectrogram } else { DetailFrom::Model };
+                                    sl.detail_from().set(from);
+                                    crate::settings::set_raw(crate::settings::keys::SOURCE_LAYERS_DETAIL, from.key());
+                                }
+                            />
+                            "Sharpen when zoomed in"
+                        </label>
                         {move || status_text(sl.status().get()).map(|text| view! {
                             <div class="source-layers-status">{text}</div>
                         })}

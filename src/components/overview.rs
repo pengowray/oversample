@@ -1,6 +1,7 @@
 use crate::canvas::waveform_renderer::draw_not_read;
 use crate::components::icons::Icon;
 use crate::file_status::FileStatus;
+use crate::components::track_size::track_size;
 use crate::state::store_fields::*;
 use crate::state::{AppState, OverviewView};
 use crate::types::PreviewImage;
@@ -1118,6 +1119,28 @@ fn size_canvas_to_display(canvas: &HtmlCanvasElement) -> Option<(u32, u32)> {
     Some((w, h))
 }
 
+/// Size the overlay canvas to the screen's pixels, so that its text is sharp at
+/// any display scale and browser zoom, and clear it. Returns its size in CSS
+/// px, which is what `ctx` draws in.
+fn start_overlay(canvas: &HtmlCanvasElement, ctx: &CanvasRenderingContext2d) -> Option<(f64, f64)> {
+    let (w, h) = (canvas.client_width(), canvas.client_height());
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let (w, h) = (f64::from(w), f64::from(h));
+    let dpr = web_sys::window()
+        .map_or(1.0, |w| w.device_pixel_ratio())
+        .max(1.0);
+    let (pw, ph) = ((w * dpr).round(), (h * dpr).round());
+    if canvas.width() != pw as u32 || canvas.height() != ph as u32 {
+        canvas.set_width(pw as u32);
+        canvas.set_height(ph as u32);
+    }
+    let _ = ctx.set_transform(pw / w, 0.0, 0.0, ph / h, 0.0, 0.0);
+    ctx.clear_rect(0.0, 0.0, w, h);
+    Some((w, h))
+}
+
 // ── Main OverviewPanel component ──────────────────────────────────────────────
 
 #[component]
@@ -1125,6 +1148,11 @@ pub fn OverviewPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let overlay_ref = NodeRef::<leptos::html::Canvas>::new();
+    let strip_size = RwSignal::new((0.0, 0.0));
+    track_size(
+        move || overlay_ref.get().map(|c| (*c).clone().into()),
+        strip_size,
+    );
 
     // Dragging state: (is_dragging, initial_client_x, initial_scroll)
     let drag_active = RwSignal::new(false);
@@ -1165,6 +1193,7 @@ pub fn OverviewPanel() -> impl IntoView {
         } else {
             state.gain.db().get()
         };
+        strip_size.track();
         // Re-read canvas dimensions when sidebar layout changes
         let _sidebar = state.panels.left_collapsed().get();
         let _sidebar_width = state.panels.left_width().get();
@@ -1590,6 +1619,7 @@ pub fn OverviewPanel() -> impl IntoView {
         let band_ff_hi_hz = state.filter.band_ff_freq_hi().get();
         let band_ff_mark_hz = state.filter.band_ff_mark().get();
         let overview_view = state.viewmode.overview_view().get();
+        strip_size.track();
         // Re-sync overlay dimensions when sidebar layout changes
         let _sidebar = state.panels.left_collapsed().get();
         let _sidebar_width = state.panels.left_width().get();
@@ -1609,21 +1639,16 @@ pub fn OverviewPanel() -> impl IntoView {
         };
         let canvas: &HtmlCanvasElement = canvas_el.as_ref();
 
-        let Some((w, h)) = size_canvas_to_display(canvas) else {
-            return;
-        };
-
         let Some(ctx) = get_canvas_ctx(canvas) else {
             return;
         };
-        ctx.clear_rect(0.0, 0.0, w as f64, h as f64);
+        let Some((cw, ch)) = start_overlay(canvas, &ctx) else {
+            return;
+        };
 
         if clean_view {
             return;
         }
-
-        let cw = w as f64;
-        let ch = h as f64;
 
         let timeline = state.timeline.active().get_untracked();
 
@@ -1761,7 +1786,7 @@ pub fn OverviewPanel() -> impl IntoView {
                             marks,
                             axis_start,
                             total_duration,
-                            w,
+                            cw as u32,
                         );
                     }
                 });
@@ -2107,7 +2132,7 @@ pub fn OverviewPanel() -> impl IntoView {
                 style=move || {
                     let ta = if state.status.viewport_zoomed().get() { "pinch-zoom" } else { "none" };
                     let pe = if state.status.viewport_zoomed().get() { "none" } else { "auto" };
-                    format!("position: absolute; top: 0; left: 0; cursor: crosshair; touch-action: {ta}; pointer-events: {pe};")
+                    format!("position: absolute; top: 0; left: 0; image-rendering: auto; cursor: crosshair; touch-action: {ta}; pointer-events: {pe};")
                 }
             />
 

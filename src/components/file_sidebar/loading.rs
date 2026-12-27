@@ -17,10 +17,9 @@ use web_sys::{File, FileReader};
 use crate::audio::streaming_source::FileHandle;
 
 use super::streaming_load::{
-    build_streaming_overview, head_silence_check, try_streaming_flac, try_streaming_flac_handle,
-    try_streaming_m4a, try_streaming_m4a_handle, try_streaming_mp3, try_streaming_mp3_handle,
-    try_streaming_ogg, try_streaming_ogg_handle, try_streaming_wav, try_streaming_wav_handle,
-    SilenceCheck,
+    build_streaming_overview, head_silence_check, try_streaming_flac_handle,
+    try_streaming_m4a_handle, try_streaming_mp3_handle, try_streaming_ogg_handle,
+    try_streaming_wav_handle, NotStreamed, SilenceCheck,
 };
 
 /// Maximum file size the browser can handle for full in-memory decode (~2 GB).
@@ -71,56 +70,18 @@ pub(crate) async fn read_and_load_file(
         );
     };
 
-    // Always attempt the streaming path — each try_streaming_* probes only
-    // the format header (a few dozen KB) and bails fast via the decoded-size
-    // threshold if in-memory would fit. This catches heavily-compressed audio
-    // (HE-AAC audiobooks, low-bitrate MP3) where compressed size is small but
-    // decoded PCM runs into the gigabytes.
+    // Always attempt the streaming path. Each format's check reads only the
+    // start of the file, or for M4A its index, and stops when the decoded
+    // sound would fit in memory. This catches heavily compressed audio
+    // (audiobooks, low-bitrate MP3), where the file is small but the decoded
+    // samples run into gigabytes.
     state.loading_update(load_id, crate::state::LoadingStage::Streaming);
-    match try_streaming_wav(&file, &name, state, force_streaming, load_id).await {
-        Ok(file_id) => {
-            finalize_loaded_file(file_id);
-            return Ok(());
-        }
-        Err(e) => {
-            log::info!("WAV streaming not applicable for {}: {}", name, e);
-        }
-    }
-    match try_streaming_flac(&file, &name, state, force_streaming, load_id).await {
-        Ok(file_id) => {
-            finalize_loaded_file(file_id);
-            return Ok(());
-        }
-        Err(e) => {
-            log::info!("FLAC streaming not applicable for {}: {}", name, e);
-        }
-    }
-    match try_streaming_mp3(&file, &name, state, force_streaming, load_id).await {
-        Ok(file_id) => {
-            finalize_loaded_file(file_id);
-            return Ok(());
-        }
-        Err(e) => {
-            log::info!("MP3 streaming not applicable for {}: {}", name, e);
-        }
-    }
-    match try_streaming_ogg(&file, &name, state, force_streaming, load_id).await {
-        Ok(file_id) => {
-            finalize_loaded_file(file_id);
-            return Ok(());
-        }
-        Err(e) => {
-            log::info!("OGG streaming not applicable for {}: {}", name, e);
-        }
-    }
-    match try_streaming_m4a(&file, &name, state, force_streaming, load_id).await {
-        Ok(file_id) => {
-            finalize_loaded_file(file_id);
-            return Ok(());
-        }
-        Err(e) => {
-            log::info!("M4A streaming not applicable for {}: {}", name, e);
-        }
+    let handle = FileHandle::WebFile(file.clone());
+    let opened =
+        try_streaming_any(&handle, size as u64, &name, state, force_streaming, load_id).await?;
+    if let Some(file_id) = opened {
+        finalize_loaded_file(file_id);
+        return Ok(());
     }
     // Streaming didn't apply — fall through to full decode
     state.loading_update(load_id, crate::state::LoadingStage::Decoding);
@@ -155,9 +116,14 @@ fn too_large_message(size: f64) -> String {
     )
 }
 
-/// Try the streamed opens in turn (WAV, FLAC, MP3, OGG, M4A), the same order
-/// [`read_and_load_file`] uses. Returns the file's id when one of them opened it.
-/// Each one reads only the start of the file before it rejects another format.
+/// Largest decoded size, in bytes of samples, for which a file that could not
+/// be streamed is decoded into memory after all. The decoding needs about
+/// three times this, and a browser tab has 4 GB.
+const MAX_DECODED_AFTER_FAILURE: u64 = 1_000_000_000;
+
+/// Try the streamed opens in turn (WAV, FLAC, MP3, OGG, M4A). `Some`: the
+/// file's id. `None`: decode the file into memory. An error: the file should
+/// have been streamed, that failed, and it is too long to decode into memory.
 async fn try_streaming_any(
     handle: &FileHandle,
     size: u64,
@@ -165,38 +131,33 @@ async fn try_streaming_any(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Option<u64> {
-    match try_streaming_wav_handle(handle.clone(), size, name, state, force_streaming, load_id)
-        .await
-    {
-        Ok(file_id) => return Some(file_id),
-        Err(e) => log::info!("WAV streaming not applicable for {name}: {e}"),
+) -> Result<Option<u64>, String> {
+    macro_rules! attempt {
+        ($format:literal, $open:ident) => {
+            match $open(handle.clone(), size, name, state, force_streaming, load_id).await {
+                Ok(file_id) => return Ok(Some(file_id)),
+                Err(NotStreamed::NotForStreaming(reason)) => {
+                    log::info!("{} streaming not applicable for {name}: {reason}", $format)
+                }
+                Err(NotStreamed::Failed {
+                    error,
+                    decoded_bytes,
+                }) => {
+                    log::warn!("{} streaming failed for {name}: {error}", $format);
+                    if decoded_bytes > MAX_DECODED_AFTER_FAILURE {
+                        return Err(error);
+                    }
+                    return Ok(None);
+                }
+            }
+        };
     }
-    match try_streaming_flac_handle(handle.clone(), size, name, state, force_streaming, load_id)
-        .await
-    {
-        Ok(file_id) => return Some(file_id),
-        Err(e) => log::info!("FLAC streaming not applicable for {name}: {e}"),
-    }
-    match try_streaming_mp3_handle(handle.clone(), size, name, state, force_streaming, load_id)
-        .await
-    {
-        Ok(file_id) => return Some(file_id),
-        Err(e) => log::info!("MP3 streaming not applicable for {name}: {e}"),
-    }
-    match try_streaming_ogg_handle(handle.clone(), size, name, state, force_streaming, load_id)
-        .await
-    {
-        Ok(file_id) => return Some(file_id),
-        Err(e) => log::info!("OGG streaming not applicable for {name}: {e}"),
-    }
-    match try_streaming_m4a_handle(handle.clone(), size, name, state, force_streaming, load_id)
-        .await
-    {
-        Ok(file_id) => return Some(file_id),
-        Err(e) => log::info!("M4A streaming not applicable for {name}: {e}"),
-    }
-    None
+    attempt!("WAV", try_streaming_wav_handle);
+    attempt!("FLAC", try_streaming_flac_handle);
+    attempt!("MP3", try_streaming_mp3_handle);
+    attempt!("OGG", try_streaming_ogg_handle);
+    attempt!("M4A", try_streaming_m4a_handle);
+    Ok(None)
 }
 
 /// Starts computing the identity hashes of a file that was just opened.
@@ -243,7 +204,7 @@ async fn load_native_file_sized(
     state.loading_update(load_id, crate::state::LoadingStage::Streaming);
     let handle = FileHandle::TauriPath(path.clone());
     let opened =
-        try_streaming_any(&handle, size, &name, state, force_streaming, load_id).await;
+        try_streaming_any(&handle, size, &name, state, force_streaming, load_id).await?;
     let Some(file_id) = opened else {
         if size as f64 > MAX_FILE_SIZE {
             return Err(too_large_message(size as f64));

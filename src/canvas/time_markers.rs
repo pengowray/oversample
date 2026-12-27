@@ -3,16 +3,44 @@ use web_sys::CanvasRenderingContext2d;
 
 // ── Time scale ────────────────────────────────────────────────────────────
 
-/// Nice 1-2-5 progression of tick intervals in seconds, from 0.1 ms to 10 min.
-const TICK_INTERVALS: &[f64] = &[
-    0.0001, 0.0002, 0.0005, // sub-ms
-    0.001, 0.002, 0.005, // 1–5 ms
-    0.01, 0.02, 0.05, // 10–50 ms
-    0.1, 0.2, 0.5, // 100–500 ms
-    1.0, 2.0, 5.0, // 1–5 s
-    10.0, 30.0, 60.0, // 10 s – 1 min
-    120.0, 300.0, 600.0, // 2–10 min
+/// Seconds between labelled ticks, and between the small ticks that divide
+/// them into round parts.
+const TICK_INTERVALS: &[(f64, f64)] = &[
+    (0.0001, 0.00002),
+    (0.0002, 0.00005),
+    (0.0005, 0.0001),
+    (0.001, 0.0002),
+    (0.002, 0.0005),
+    (0.005, 0.001),
+    (0.01, 0.002),
+    (0.02, 0.005),
+    (0.05, 0.01),
+    (0.1, 0.02),
+    (0.2, 0.05),
+    (0.5, 0.1),
+    (1.0, 0.2),
+    (2.0, 0.5),
+    (5.0, 1.0),
+    (10.0, 2.0),
+    (30.0, 5.0),
+    (MINUTE, 10.0),
+    (2.0 * MINUTE, 30.0),
+    (5.0 * MINUTE, MINUTE),
+    (10.0 * MINUTE, 2.0 * MINUTE),
+    (30.0 * MINUTE, 5.0 * MINUTE),
+    (HOUR, 10.0 * MINUTE),
+    (2.0 * HOUR, 30.0 * MINUTE),
+    (6.0 * HOUR, HOUR),
+    (12.0 * HOUR, 2.0 * HOUR),
+    (24.0 * HOUR, 6.0 * HOUR),
 ];
+
+const MINUTE: f64 = 60.0;
+const HOUR: f64 = 3600.0;
+
+/// Least distance between labelled ticks, px. The widest usual label
+/// ("10h30m00s") is about 55 px.
+const LABEL_SPACING_PX: f64 = 100.0;
 
 /// Configuration for clock-time display on the timeline.
 #[derive(Clone, Copy, Debug)]
@@ -81,7 +109,7 @@ fn key_interval_for(interval: f64) -> f64 {
     let min_key = (interval * 5.0).max(1.0);
     TICK_INTERVALS
         .iter()
-        .copied()
+        .map(|t| t.0)
         .find(|&i| i >= min_key)
         .unwrap_or(interval)
 }
@@ -149,15 +177,19 @@ impl Default for TimeLabelStyle {
     }
 }
 
-/// Seconds between labelled ticks: the smallest nice interval that keeps
-/// labels at least 100 px apart.
-fn label_interval(px_per_sec: f64) -> f64 {
-    let min_interval = 100.0 / px_per_sec;
+/// Seconds between labelled ticks and between small ticks: the smallest nice
+/// intervals that keep labels at least [`LABEL_SPACING_PX`] apart.
+fn tick_intervals(px_per_sec: f64) -> (f64, f64) {
+    let min_interval = LABEL_SPACING_PX / px_per_sec;
     TICK_INTERVALS
         .iter()
         .copied()
-        .find(|&i| i >= min_interval)
-        .unwrap_or(*TICK_INTERVALS.last().unwrap())
+        .find(|t| t.0 >= min_interval)
+        .unwrap_or_else(|| {
+            let day = 24.0 * HOUR;
+            let days = (min_interval / day).ceil();
+            (days * day, day)
+        })
 }
 
 /// The x of each labelled tick that [`draw_time_markers`] draws, for lines
@@ -173,7 +205,7 @@ pub fn labelled_ticks_x(
         return Vec::new();
     }
     let px_per_sec = canvas_width / (visible_time * time_scale);
-    let interval = label_interval(px_per_sec);
+    let (interval, _) = tick_intervals(px_per_sec);
     let start = scroll_offset * time_scale;
     let end = ((scroll_offset + visible_time).min(duration)) * time_scale;
     let first = (start / interval).ceil().max(0.0) as u64;
@@ -212,7 +244,7 @@ pub fn draw_time_markers_styled(
 
     let px_per_sec = canvas_width / scaled_visible;
 
-    let interval = label_interval(px_per_sec);
+    let (interval, minor_interval) = tick_intervals(px_per_sec);
 
     let end_time = (scaled_scroll + scaled_visible).min(scaled_duration);
 
@@ -234,7 +266,6 @@ pub fn draw_time_markers_styled(
     };
 
     // ── Minor ticks (no labels) ──
-    let minor_interval = interval / 5.0;
     let minor_px = minor_interval * px_per_sec;
     if minor_px >= 4.0 {
         let first_minor = (scaled_scroll / minor_interval).ceil() * minor_interval;
@@ -379,4 +410,31 @@ const LABEL_H: f64 = 12.0;
 /// key tick would otherwise be cut off.
 fn label_top(canvas_height: f64, tick_h: f64) -> f64 {
     (canvas_height - tick_h - LABEL_H).max(0.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_have_room_at_any_length() {
+        // 10 ms to 60 days, in a strip 1850 px wide and one 360 px wide.
+        for width in [1850.0, 360.0] {
+            let mut secs = 0.01;
+            while secs < 60.0 * 24.0 * HOUR {
+                let (label, small) = tick_intervals(width / secs);
+                assert!(label * width / secs >= LABEL_SPACING_PX, "{secs} s");
+                let parts = label / small;
+                assert!((parts - parts.round()).abs() < 1e-6 && parts >= 1.0);
+                secs *= 1.3;
+            }
+        }
+    }
+
+    #[test]
+    fn a_ten_hour_file_has_a_label_each_hour() {
+        let file = 10.5 * HOUR;
+        assert_eq!(tick_intervals(1850.0 / file).0, HOUR);
+        assert_eq!(labelled_ticks_x(0.0, file, 1850.0, file, 1.0).len(), 11);
+    }
 }

@@ -7,6 +7,7 @@ pub mod guano_edit;
 pub mod live_schedule;
 pub mod loader;
 pub mod loss_clock;
+pub mod mp4_index;
 pub mod source;
 pub mod stereo;
 pub mod usb_alt;
