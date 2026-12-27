@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import * as fs from "node:fs";
+import { madeBy, openTab, recordOf, regeneratesTheSame } from "./kept_util";
 import { xformSwitch } from "./xform_util";
 
 /**
@@ -415,6 +416,67 @@ test("voice: the pauses are found again when the speech network's file arrives l
   await expect(pauses).toHaveAttribute("title", /because the speech detector couldn't be loaded\.$/, { timeout: 40_000 });
   arrive();
   await expect(pauses).toHaveAttribute("title", /Found with the Silero speech detector\.$/, { timeout: 30_000 });
+});
+
+test("voice: Keep saves the pitch, formants and pauses, and Regenerate gives the same again", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await openVoice(page, vowelWav(2, syllables));
+  await expect(value(page, "Pauses")).toHaveText(/^1 /, { timeout: 30_000 });
+  await page.locator(".part-name").click();
+  await page.locator(".part-menu .part-opt", { hasText: "Whole file" }).last().click();
+  const keep = page.getByRole("button", { name: "Keep as annotations" });
+  await expect(keep).not.toHaveAttribute("aria-disabled", "true", { timeout: 30_000 });
+  await keep.click();
+  await expect.poll(() => madeBy(page, "voice-1"), { timeout: 10_000 }).not.toHaveLength(0);
+  const kept = await madeBy(page, "voice-1");
+  const named = (start: string) => kept.filter((a) => a.replace(/^['"]/, "").startsWith(start));
+  expect(named("Pitch 1"), kept.join("\n")).toHaveLength(1);
+  expect(named("F1 ")).toHaveLength(1);
+  // The label has a unit after a no-break space: the times and band are last.
+  const [from, to, low, high] = named("F1 ")[0].split(" ").slice(-4).map(Number);
+  expect([from, to]).toEqual([0, 2]);
+  expect((low + high) / 2).toBeGreaterThan(600);
+  expect((low + high) / 2).toBeLessThan(800);
+  const pause = named("Pause ");
+  expect(pause).toHaveLength(1);
+  expect(pause[0]).toMatch(/^.*Pause 0\.[45]\d\ss.? 0\.\d+ 1\.\d+ {2}$/);
+  const record = await recordOf(page, "voice-1");
+  expect(record).toContain("speech_detector: silero-vad-6.3");
+  expect(record).toContain("shortest_pause_s: 0.3\n");
+  await regeneratesTheSame(page, "voice-1");
+
+  // Kept again, the set replaces the one before.
+  await openTab(page, "Voice");
+  await expect(keep).toHaveAttribute("title", /^Replaces? /);
+  expect(errors).toEqual([]);
+});
+
+test("voice: Regenerate fetches the speech network again after a failed fetch", async ({ page }) => {
+  await openVoice(page, vowelWav(2, syllables));
+  const keep = page.getByRole("button", { name: "Keep as annotations" });
+  await expect(keep).not.toHaveAttribute("aria-disabled", "true", { timeout: 30_000 });
+  await keep.click();
+  await expect.poll(() => madeBy(page, "voice-1"), { timeout: 10_000 }).not.toHaveLength(0);
+
+  const file = "**/silero-vad-*.bin";
+  await page.route(file, (route) => route.abort());
+  await openVoice(page, vowelWav(2, syllables));
+  await expect(row(page, "Pauses")).toHaveAttribute("title", /couldn't be loaded\.$/, { timeout: 30_000 });
+  await page.unroute(file);
+  await regeneratesTheSame(page, "voice-1");
+});
+
+test("voice: Keep names what it adds, and without a voice it says why not", async ({ page }) => {
+  await openVoice(page, vowelWav(2, () => 0, 0.02));
+  const keep = page.getByRole("button", { name: "Keep as annotations" });
+  await expect(keep).toHaveAttribute("title", /No voiced sound was found in this part/, { timeout: 30_000 });
+  await openVoice(page, vowelWav(2, syllables, 0, 600));
+  await expect(keep).toHaveAttribute("title", /^Add annotations for .*, the bandwidth of each formant and each pause$/, { timeout: 30_000 });
+  // A bird's voice has no formants.
+  await page.locator("#voice-of").click();
+  await page.locator(".voice-of-menu [role=option]", { hasText: "Bird" }).click();
+  await expect(keep).toHaveAttribute("title", "Add annotations for the pitch range and each pause", { timeout: 30_000 });
 });
 
 /** The columns of the pitch strip's canvas that have the pitch line. */

@@ -141,6 +141,27 @@ has newer left and right channels. A panel that reads those tracks
 
 `ahead` measures the pieces in view and then the ones after it.
 
+### In a worker
+
+A measure with a `WIRE` can have its pieces measured in a worker, so that the page
+keeps its time for drawing. `Pulses` and `PulsePictures` have one. The worker
+(`src/measure/worker.rs`, `js/measure-worker.js`) runs the app's own WebAssembly
+module, which the page sends to it compiled, with a memory of its own (about
+9 MB). It ends after a minute without a piece.
+
+- A piece never waits for the worker to start. While it starts, where it can't,
+  and for a minute after it crashed or gave no answer for 10 s, the page measures
+  the piece itself. The result is the same.
+- A piece from the worker is stored as soon as it comes, also while the page
+  measures another one.
+- To add a measure: serde derives on its `Settings` and `Piece`,
+  `const WIRE: Option<Wire<Self>> = Some(Wire::new())`, and a line in `answer`
+  (`oversample-core/src/measure/worker.rs`). It is worth it for pieces that take
+  a few milliseconds or more and are needed while sound plays. The samples are
+  copied to the worker, and the piece is copied back.
+- A measure whose settings hold much data, such as a network, can't use it as it
+  is: the settings go with each piece.
+
 ### Picture-in-picture boxes
 
 The Formants and Pulse close-up boxes use the kept pieces of a recording
@@ -149,7 +170,8 @@ The Formants and Pulse close-up boxes use the kept pieces of a recording
 measures for a box: up to 10 s round the pointer and in view, or the next few seconds
 while the recording plays. While a piece is missing, the box measures the moment
 itself, and shows the kept result when it is there. In live sound, and in a
-recording that is not complete yet, a box always measures the moment itself.
+recording that is not complete yet, a box always measures the moment itself (the
+picture of a live pulse is made in the worker too).
 
 - `measure::stored` gives the pieces of a part when all are there, and measures
   nothing. `measure::pieces` waits for the missing ones: an MP4 export uses it,
@@ -255,6 +277,7 @@ be made again after a reload or on another computer.
 | `TITLE` | The name in the Annotations tab |
 | `Saved`, `save`, `load` | The settings as they are in the file. `load` can refuse, with the reason |
 | `rows` | The settings with names and units |
+| `Extra`, `extra` | What the annotations need from another measure, and how Regenerate makes it again. The voice needs to know where there is speech. `()` for nothing |
 | `annotate` | The result as annotations |
 
 With a line in `PROGRAMS` it then has the record, undo, replacing an earlier
@@ -265,7 +288,8 @@ merge of two copies of the file. The tab's button calls
 A recording has one set for each part. The tag has the part's samples after
 the id (`auto=power-peaks-1@480000-1113600`), and the id alone for the whole
 file. The record's `samples` has them too. The record is in section 2.1 of
-`scenes-format-draft.md`. `src/power_spectrum.rs` has an example.
+`scenes-format-draft.md`. `src/power_spectrum.rs` has an
+example, and `src/voice/keep.rs` one with an `Extra`.
 
 `part_of::part_of` is the only code that decides whether samples are the whole
 file. Use it when you make a part and when you join parts, so that a part from

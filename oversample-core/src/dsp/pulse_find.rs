@@ -37,8 +37,10 @@
 //! sound in the recording.
 
 use super::fft::{hann_window, plan_fft_forward};
+use crate::measure::worker::Wire;
 use crate::measure::{Cut, Edges, Measure, Pace, PieceSound, Pieces};
 use realfft::num_complex::Complex;
+use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
 /// Column spacing and the bin width the FFT size is chosen for, as in
@@ -82,7 +84,7 @@ fn gap_s(peak_hz: f32) -> f64 {
 }
 
 /// One pulse. Times in seconds from the recording's first sample.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Pulse {
     pub start_s: f64,
     pub end_s: f64,
@@ -101,7 +103,7 @@ pub struct Pulse {
 pub struct Pulses;
 
 /// The band pulses are looked for in, Hz.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PulseBand {
     pub lo_hz: f32,
     pub hi_hz: f32,
@@ -112,6 +114,7 @@ const COLUMNS_PER_REST: usize = 32;
 
 impl Measure for Pulses {
     const NAME: &'static str = "pulses";
+    const WIRE: Option<Wire<Self>> = Some(Wire::new());
     type Settings = PulseBand;
     type Join = ();
     type Piece = Vec<Pulse>;
@@ -460,7 +463,7 @@ pub fn matched_window_s(length_s: f64, bandwidth_hz: f64) -> f64 {
 }
 
 /// A spectrogram picture of a short stretch.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Picture {
     pub cols: usize,
     pub rows: usize,

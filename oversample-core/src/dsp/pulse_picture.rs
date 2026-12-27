@@ -8,7 +8,9 @@
 use super::column_pool::pool_db_columns;
 use super::pulse_find::{Frame, Picture, LOWEST_DB};
 use super::two_size::{margin_cols, short_size_for_hop, Advance, TwoSizeColumns, LONG};
+use crate::measure::worker::Wire;
 use crate::measure::{Cut, Edges, Measure, Pace, PieceSound, Pieces};
+use serde::{Deserialize, Serialize};
 
 /// Columns closer than this many samples are all but equal: the short window
 /// has 256 samples.
@@ -18,7 +20,7 @@ const LEAST_HOP: usize = 16;
 const MOST_HOP: usize = 512;
 
 /// Which picture. The app keeps one for each set of these.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PulsePicture {
     /// The sample at the picture's left edge. Negative when the picture begins
     /// before the sound.
@@ -104,6 +106,7 @@ pub struct PulsePictures;
 
 impl Measure for PulsePictures {
     const NAME: &'static str = "pulse pictures";
+    const WIRE: Option<Wire<Self>> = Some(Wire::new());
     type Settings = PulsePicture;
     type Join = ();
     type Piece = Picture;

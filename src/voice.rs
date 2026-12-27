@@ -30,7 +30,9 @@ use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
 
 pub mod fit;
+mod keep;
 mod settings;
+pub mod text;
 pub use settings::{VoiceGroup, VoicePreset, VoiceSettings, FORMANTS_HZ, PAUSE_S};
 
 /// Seconds with enough decimals for the length, as the Stereo image tab
@@ -247,7 +249,10 @@ pub fn install(state: AppState) {
             return live_sounds::voice(state);
         }
         let mut pieces = measured.pieces.get();
-        if let Some(key) = sound.with(|s| s.as_ref().map(|s| s.key)).filter(|_| pitch_shown()) {
+        if let Some(key) = sound
+            .with(|s| s.as_ref().map(|s| s.key))
+            .filter(|_| pitch_shown())
+        {
             let spans: Vec<Span> = pieces.iter().map(|(span, _)| *span).collect();
             live_sounds::fill_voice(key, spans.into_iter(), &mut pieces);
         }
@@ -313,6 +318,27 @@ pub async fn speech_net(state: AppState) -> Option<SpeechNet> {
             SpeechFile::Expected => crate::web_util::sleep_ms(50).await,
             SpeechFile::NotLoaded | SpeechFile::Missing => return None,
         }
+    }
+}
+
+/// The same for something that the user asked for while `alive`: fetches the
+/// weights again also right after a failure, and waits for a fetch that takes
+/// long.
+pub async fn speech_net_asked(state: AppState, alive: &dyn Fn() -> bool) -> Option<SpeechNet> {
+    FETCH.with_borrow_mut(|f| {
+        f.take_if(|(_, failed)| failed.is_some());
+    });
+    load_speech_file(state);
+    let began = js_sys::Date::now();
+    loop {
+        if let SpeechFile::Loaded(net) = state.voice.speech_file().try_get_untracked()? {
+            return Some(net);
+        }
+        let on_its_way = FETCH.with_borrow(|f| matches!(f, Some((_, None))));
+        if !on_its_way || !alive() || js_sys::Date::now() - began > SPEECH_MODEL_LOST_MS {
+            return None;
+        }
+        crate::web_util::sleep_ms(50).await;
     }
 }
 

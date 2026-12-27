@@ -126,7 +126,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
             Some(m) if m.part.sound.key.file.is_none() => Some(off::Off::StopListening),
             Some(m) if m.out.peaks.is_empty() => Some(off::Off::NoPeaks),
             Some(m) if m.complete && !measured.is_old() => None,
-            _ => Some(off::Off::NotAllMeasured),
+            _ => Some(off::not_all_measured(state)),
         })
     });
     let keep_title = Signal::derive(move || {
@@ -301,7 +301,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
                                 off=keep_off
                                 on_press=Callback::new(move |_| {
                                     if let Some(m) = spectrum.get_untracked() {
-                                        measured::keep_shown(state, &m);
+                                        measured::keep_shown(state, &m, &());
                                     }
                                 })
                             >"Keep peaks as annotations"</OffButton>

@@ -1308,7 +1308,8 @@ details.da-row > summary:focus-visible {
 
 .voice-actions {
     display: flex;
-    justify-content: flex-end;
+    justify-content: space-between;
+    gap: 8px;
     padding: 8px 12px;
 }
 .voice-actions .copy-report-btn,

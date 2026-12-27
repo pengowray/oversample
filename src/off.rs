@@ -19,6 +19,7 @@
 
 use crate::audio::playback;
 use crate::live_state::{EntryPart, Live};
+use crate::region::Work;
 use crate::state::store_fields::*;
 use crate::state::{
     ActiveFocus, AppState, BandpassMode, LeftSidebarTab, MainView, MicStrategy, PlaybackMode,
@@ -75,8 +76,12 @@ pub enum Off {
     NoPartBand,
     /// Its "Keep peaks as annotations": there are none.
     NoPeaks,
+    /// The Voice tab's Keep: no pitch was found.
+    NoVoice,
     /// Keep, while the part is still being measured.
     NotAllMeasured,
+    /// Keep, while measuring is paused after a minute of work.
+    MeasuringPaused,
     /// Mic menu, "Selected": no mic picked in the Choose Microphone window is
     /// in use.
     NoMicPicked,
@@ -221,7 +226,9 @@ impl Off {
                 "This part has no frequency range. A selection or a pulse has one.".into()
             }
             Off::NoPeaks => "No peaks were found in this part.".into(),
+            Off::NoVoice => "No voiced sound was found in this part.".into(),
             Off::NotAllMeasured => "Wait until the whole part is measured.".into(),
+            Off::MeasuringPaused => format!("{press} \"Measure the rest\" first."),
             Off::NoMicPicked => format!("{press} the mic button to choose a mic."),
             Off::BrowserMic => "\"Browser\" works only on the Oversample website.".into(),
             Off::ToFile => "\"To file\" works only in the desktop and Android apps.".into(),
@@ -685,6 +692,14 @@ pub fn psd_band(state: AppState) -> Option<Off> {
     unless_on(state, state.viewmode.hfr_enabled().get(), Off::HfrOff)
 }
 
+/// Keep, for a part that is not measured to its end.
+pub fn not_all_measured(state: AppState) -> Off {
+    match state.region.work().get() {
+        Work::Paused(_) => Off::MeasuringPaused,
+        _ => Off::NotAllMeasured,
+    }
+}
+
 /// "Peak from: Sel".
 pub fn peak_selection(state: AppState) -> Option<Off> {
     state
@@ -834,7 +849,9 @@ mod tests {
             | Off::NoBandSelection
             | Off::NoPartBand
             | Off::NoPeaks
+            | Off::NoVoice
             | Off::NotAllMeasured
+            | Off::MeasuringPaused
             | Off::NoMicPicked
             | Off::BrowserMic
             | Off::ToFile
@@ -901,7 +918,9 @@ mod tests {
             Off::NoBandSelection,
             Off::NoPartBand,
             Off::NoPeaks,
+            Off::NoVoice,
             Off::NotAllMeasured,
+            Off::MeasuringPaused,
             Off::NoMicPicked,
             Off::BrowserMic,
             Off::ToFile,

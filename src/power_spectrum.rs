@@ -9,7 +9,7 @@ use crate::dsp::psd::{Psd, PsdResult, PsdSum};
 use crate::dsp::spectral_sub::{apply_spectral_subtraction, NoiseFloor};
 use crate::format_units::khz_range;
 use crate::kept::makers::Row;
-use crate::kept::measured::{KeptMeasure, NewSet};
+use crate::kept::measured::{Again, KeptMeasure, Measured, NewSet};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -234,8 +234,13 @@ impl KeptMeasure for PowerSpectrum {
     const ID: &'static str = "power-peaks-1";
     const TITLE: &'static str = "Power spectrum peaks";
     type Saved = Saved;
+    type Extra = ();
 
-    fn save(s: &Settings, range: &Self::Join) -> Saved {
+    async fn extra(_: &Saved, _: &Again, _: &Measured, _: impl Fn(f64)) -> Option<()> {
+        Some(())
+    }
+
+    fn save(s: &Settings, range: &Self::Join, _: &()) -> Saved {
         Saved {
             nfft: s.nfft,
             peaks_in_hz: *range,
@@ -279,7 +284,7 @@ impl KeptMeasure for PowerSpectrum {
     }
 
     /// For each peak a line at its frequency, and its two bandwidths.
-    fn annotate(psd: &PsdResult, set: &mut NewSet) {
+    fn annotate(psd: &PsdResult, _: &(), set: &mut NewSet) {
         if psd.peaks.is_empty() {
             return;
         }
@@ -328,7 +333,8 @@ mod tests {
             }),
         };
         let range = Some((15_000.0, 96_000.0));
-        let value = crate::kept::record::to_file_value(&PowerSpectrum::save(&settings, &range));
+        let value =
+            crate::kept::record::to_file_value(&PowerSpectrum::save(&settings, &range, &()));
         let back: Saved = crate::kept::makers::read(&value).unwrap();
         assert_eq!(PowerSpectrum::load(back), Ok((settings, range)));
         let old: Saved = yaml_serde::from_str("nfft: 512").unwrap();

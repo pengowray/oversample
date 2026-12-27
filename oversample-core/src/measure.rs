@@ -18,6 +18,8 @@
 //! the same to the last bit. The app does the same things for it, and keeps
 //! its result as a whole.
 
+pub mod worker;
+
 use crate::audio::source::ChannelView;
 use std::future::Future;
 use std::pin::pin;
@@ -201,9 +203,12 @@ impl<P> Pieces<'_, P> {
 }
 
 /// A calculation on a part of a sound.
-pub trait Measure: 'static {
-    /// Name in logs and tests. Each measure has another one.
+pub trait Measure: Sized + 'static {
+    /// Name in logs and tests, and for the worker. Each measure has another one.
     const NAME: &'static str;
+
+    /// For a measure that a worker can do beside the page: see [`worker`].
+    const WIRE: Option<worker::Wire<Self>> = None;
 
     /// What the pieces depend on besides the sound, for example the FFT size.
     /// A piece is used again only for equal settings.

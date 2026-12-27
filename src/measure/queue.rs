@@ -11,13 +11,14 @@
 //! as one of them needs it, so nothing is measured twice.
 //!
 //! A piece that a worker works out passes the turn on while it waits
-//! ([`Pace::lend`]). Tasks that need the same piece go on waiting for it.
+//! ([`Pace::lend`], and [`Slices::give`] when the worker makes all of it).
+//! Tasks that need the same piece go on waiting for it.
 //!
 //! The scans of a whole recording take turns in the same way, but not with
 //! the pieces ([`Line`]).
 
 use super::clock::{next_other_slice, next_scan_slice, now_ms};
-use super::Ended;
+use super::{Ended, Worked};
 use futures_channel::oneshot;
 use oversample_core::measure::Pace;
 use std::any::Any;
@@ -410,6 +411,27 @@ impl Task<'_> {
         let lent = Lent::new(self.line, &self.piece);
         pass_on(self.line);
         let done = work.await;
+        self.take_back(lent).await;
+        done
+    }
+
+    /// Passes the turn on until `work` is done. When it gives the piece, this
+    /// task needs no other turn: it doesn't wait for the one that is measured
+    /// now. When it gives `None`, the turn is back, to measure the piece here.
+    async fn give<T>(&self, work: impl Future<Output = Option<T>>) -> Option<T> {
+        if !self.held.replace(false) {
+            return work.await;
+        }
+        let lent = Lent::new(self.line, &self.piece);
+        pass_on(self.line);
+        let done = work.await;
+        if done.is_none() {
+            self.take_back(lent).await;
+        }
+        done
+    }
+
+    async fn take_back(&self, lent: Lent<'_>) {
         // This task's place comes before the others that wait for the piece.
         let mut back = std::pin::pin!(wait(self, 0, &|| true));
         let mut lent = Some(lent);
@@ -420,7 +442,6 @@ impl Task<'_> {
         })
         .await;
         self.held.set(true);
-        done
     }
 }
 
@@ -460,7 +481,7 @@ pub(super) struct Slices<'a> {
     /// How long the slice may last.
     slice_ms: Cell<f64>,
     end_ms: Cell<f64>,
-    worked_ms: Cell<f64>,
+    worked: Cell<Worked>,
 }
 
 impl<'a> Slices<'a> {
@@ -482,13 +503,26 @@ impl<'a> Slices<'a> {
             began_ms: Cell::new(0.0),
             slice_ms: Cell::new(0.0),
             end_ms: Cell::new(f64::NEG_INFINITY),
-            worked_ms: Cell::new(0.0),
+            worked: Cell::default(),
         }
     }
 
-    /// Milliseconds of work done in all slices.
+    /// Milliseconds of work done in all slices, and in the worker.
     pub fn worked_ms(&self) -> f64 {
-        self.worked_ms.get()
+        let Worked { page_ms, worker_ms } = self.worked.get();
+        page_ms + worker_ms
+    }
+
+    pub fn worked(&self) -> Worked {
+        self.worked.get()
+    }
+
+    pub fn add_worker_ms(&self, ms: f64) {
+        let worked = self.worked.get();
+        self.worked.set(Worked {
+            worker_ms: worked.worker_ms + ms,
+            ..worked
+        });
     }
 
     /// A piece is done. The wait for the next turn, and reading the file, are
@@ -537,8 +571,37 @@ impl<'a> Slices<'a> {
     fn count(&self, now: f64) {
         if self.end_ms.get() > 0.0 {
             // A slice can go far past its end when the page was suspended.
-            let worked = (now - self.began_ms.get()).clamp(0.0, 1000.0);
-            self.worked_ms.set(self.worked_ms.get() + worked);
+            let ms = (now - self.began_ms.get()).clamp(0.0, 1000.0);
+            let worked = self.worked.get();
+            self.worked.set(Worked {
+                page_ms: worked.page_ms + ms,
+                ..worked
+            });
+        }
+    }
+}
+
+impl Slices<'_> {
+    /// The piece this task has the turn for.
+    fn task(&self) -> Option<Task<'_>> {
+        Some(Task {
+            line: self.line,
+            piece: self.piece.borrow().clone()?,
+            urgency: &self.urgency,
+            wanted: self.wanted,
+            held: &self.held,
+        })
+    }
+
+    /// Lets other tasks measure while `work`, in a worker, makes the piece.
+    /// With `None` from it, the piece is measured here after this. Whoever
+    /// waits for the piece looks for it in the store when `work` ends.
+    pub async fn give<T>(&self, work: impl Future<Output = Option<T>>) -> Option<T> {
+        // Waiting is not work, and the next slice starts after it.
+        self.end();
+        match self.task() {
+            Some(task) => task.give(work).await,
+            None => work.await,
         }
     }
 }
@@ -550,14 +613,7 @@ impl Pace for Slices<'_> {
             return Some(());
         }
         self.count(now);
-        let piece = self.piece.borrow().clone();
-        let task = piece.map(|piece| Task {
-            line: self.line,
-            piece,
-            urgency: &self.urgency,
-            wanted: self.wanted,
-            held: &self.held,
-        });
+        let task = self.task();
         if let Some(task) = &task {
             if !task.give_way().await {
                 self.end_ms.set(f64::NEG_INFINITY);
@@ -573,18 +629,10 @@ impl Pace for Slices<'_> {
     async fn lend<T>(&self, work: impl Future<Output = T>) -> T {
         // Waiting is not work, and the next slice starts after it.
         self.end();
-        let piece = self.piece.borrow().clone();
-        let Some(piece) = piece else {
-            return work.await;
-        };
-        let task = Task {
-            line: self.line,
-            piece,
-            urgency: &self.urgency,
-            wanted: self.wanted,
-            held: &self.held,
-        };
-        task.lend(work).await
+        match self.task() {
+            Some(task) => task.lend(work).await,
+            None => work.await,
+        }
     }
 }
 
@@ -880,6 +928,64 @@ mod tests {
             ["sent", "other", "other", "strip: x", "tab: x", "late: x"]
         );
         assert!(PIECES.with(|line| line.lent.borrow().is_empty()));
+    }
+
+    /// A piece that a worker makes: `answer` says whether it could.
+    async fn given(
+        name: &'static str,
+        answer: oneshot::Receiver<bool>,
+        urgency: Urgency,
+        log: Log,
+    ) {
+        let held = Cell::new(false);
+        let wanted = always();
+        let task = || Task {
+            line: &PIECES,
+            piece: PieceKey::new(name),
+            urgency: &urgency,
+            wanted: &*wanted,
+            held: &held,
+        };
+        let _turn = turn(task()).await;
+        log.borrow_mut().push("sent");
+        let work = async { answer.await.unwrap().then_some(()) };
+        let made = task().give(work).await;
+        assert_eq!(held.get(), made.is_none());
+        log.borrow_mut().push(name);
+    }
+
+    /// The log when a worker answers `made` while another piece, just as
+    /// urgent, has 4 of its slices to go.
+    fn answer_during_another_piece(made: bool) -> Vec<&'static str> {
+        let log = Log::default();
+        let (answer, wait) = oneshot::channel();
+        let ahead = || Urgency::new(Priority::Ahead);
+        let mut tasks: Vec<Running> = vec![
+            Box::pin(given("picture", wait, ahead(), log.clone())),
+            Box::pin(piece("pitch", 5, ahead(), always(), log.clone())),
+        ];
+        poll(&mut tasks, 1);
+        assert_eq!(*log.borrow(), ["sent", "pitch"]);
+        answer.send(made).unwrap();
+        let order = finish(tasks, &log);
+        assert!(PIECES.with(|line| line.lent.borrow().is_empty()));
+        order
+    }
+
+    #[test]
+    fn a_piece_from_a_worker_does_not_wait_for_the_one_measured_now() {
+        assert_eq!(
+            answer_during_another_piece(true),
+            ["sent", "pitch", "picture", "pitch", "pitch", "pitch", "pitch"]
+        );
+    }
+
+    #[test]
+    fn a_piece_that_a_worker_could_not_make_waits_for_its_turn() {
+        assert_eq!(
+            answer_during_another_piece(false),
+            ["sent", "pitch", "pitch", "pitch", "pitch", "pitch", "picture"]
+        );
     }
 
     #[test]

@@ -11,6 +11,9 @@ claxon = "0.4"
 lewton = "0.10"
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "ogg", "vorbis", "isomp4", "aac", "alac", "all-meta"] }
 serde = { version = "1", features = ["derive"] }
+# What a measure's settings and pieces are written as on the way to a worker and
+# back (src/measure/worker.rs).
+postcard = { version = "1", default-features = false, features = ["alloc"] }
 log = "0.4"
 # Implementation of Alexandre François's Resonate algorithm.
 # https://github.com/jhartquist/resonators (MIT OR Apache-2.0)
