@@ -21,6 +21,9 @@ const FPS = 25, STEP = STEP_S * FPS, COLS = PIECE_S * RATE, WAVE_RATE = 32000
 // more, of which these are uncommon sounds (`MARKS` in oversample-ipc/src/moments.rs).
 // Columns after a live part that it looks at.
 const LOOKS = 2
+// Live: BirdNET is less sure of the first and last moments of its window, so this is the
+// newest one that counts for what comes after it.
+const SURE_STEP = 6
 const THIRDS = 3, DETAILS = 58, MARK = {talking: 32 + 4, machines: 32 + 8, water: 32 + 12, frogs: 32 + 19, wind: 32 + 23}
 // Of the classes of a window (oversample-ipc/src/who.rs), and the textures of a moment
 // (oversample-ipc/src/layers.rs): stack, pulses, noise, start.
@@ -114,7 +117,7 @@ export class Listen {
   // is among the middle of.
   reading(m, details, textures, window) {
     this.readings.set(m, {details, textures}); this.from.set(m, window)
-    if (!this.newest || m >= this.newest.m) this.newest = {m, r: this.readings.get(m), w: window}
+    if (m === window + SURE_STEP && !(m < this.newest?.m)) this.newest = {m, r: this.readings.get(m), w: window}
   }
   // What is before `s` seconds isn't needed any more.
   forget(s) {
@@ -339,8 +342,8 @@ export class Listen {
     const r = this.near(m), w = this.from.get(m) ?? this.held?.w, W = this.windows.get(w), until = Math.max(m, FIRST)
     if (!r || this.sources.some(s => s.at.has(m)) || this.looked === m) return
     this.looked = m
-    // In live sound the last second of the newest window counts for now.
-    const found = [], last = clamp(m - w, 0, STEPS - 1), step = this.live ? Math.max(0, last - 2) : last, then = clamp(until - w, last, STEPS - 1)
+    // In live sound the last 1.7 s of the newest window count for now.
+    const found = [], last = clamp(m - w, 0, STEPS - 1), step = this.live ? Math.max(0, last - 4) : last, then = clamp(until - w, last, STEPS - 1)
     for (let i = 0; W && this.classes && i < TOP; i++) {
       const at = i * VALUES, c = W.who[at]
       if (c < 0) break
@@ -353,7 +356,7 @@ export class Listen {
       const of = found.filter(q => q.k === k), own = this.sources.filter(s => s.k === k), now = m / THIRDS
       // One moment alone can sound like anything, more so when BirdNET hears nothing of the group.
       let also = 0
-      for (let q = m; q <= until; q++) also = Math.max(also, [q - 1, q, q + 1].reduce((sum, n) => sum + ALSO[k]((this.near(n) || r).details), 0) / (of.length ? 3 : 6))
+      for (let q = this.live ? w + 2 : m; q <= (this.live ? w + SURE_STEP : until); q++) also = Math.max(also, [q - 1, q, q + 1].reduce((sum, n) => sum + ALSO[k]((this.near(n) || r).details), 0) / (of.length ? 3 : 6))
       let live = own.filter(s => now - Math.max(s.last, s.born) < GONE_S)
       const back = s => { s.born = now; if (!live.includes(s)) live.push(s) }
       // A species that is surer than a half gets the source of its group when that has no name yet.
