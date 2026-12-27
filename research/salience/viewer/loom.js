@@ -555,7 +555,7 @@ export class Loom {
       o.m.emissiveIntensity = .7 * Math.max(0, D.change[h.i * T + t] / 127)
       const row = clamp(Math.round((h.x + 4) * 12), 0, ROWS - 1)
       this.string(o.line, p.set(o.group.position.x, 2.75 - r, HEDDLES + .42 + r * .6), q.set(h.x, 2.05, HEDDLES + .1))
-      const text = this.label(h.i).split(',')[0]
+      const text = (f.band ? D.name(h.i).split(',')[0] : D.name(h.i)).replace(/ \(.*$/, '')
       if (n.text !== text) n.e.textContent = n.text = text
       n.come = .7 + .3 * come
     })
