@@ -125,8 +125,11 @@ export class Plants {
     let pop = 0
     since(b.hits, s, .7, (age, [, sal, e]) => { if (!e.soft) pop += sal * Math.exp(-age * 8) })
     const key = b.line.loud[now] > .1 ? b.line.key[now] : b.usual
-    Object.assign(this, {b, s, now, loud, focus, wave, pop: Math.min(1, pop), size: b.size * (this.e.all.length > 3 ? 1.4 : 1) * (.5 + .4 * focus + .1 * loud) * clamp(here * 1.5), lean: clamp((key - b.usual) / 30, -.5, .5) * loud})
+    Object.assign(this, {b, s, now, loud, focus, wave, pop: Math.min(1, pop), size: b.size * (this.e.all.length > 3 ? 1.4 : 1) * (this.e.all.length > 1 ? .36 + .62 * focus + .08 * loud : .5 + .42 * focus + .1 * loud) * clamp(here * 1.5), lean: clamp((key - b.usual) / 30, -.5, .5) * loud})
     this[b.form]()
+    // Where the ribbon of its pitch comes out.
+    const o = this.roots[b.form === 'agave' ? 1 : 0].o, y = {lotus: .6, passion: .3, hibiscus: .9, umbel: .5, bat: .1, arum: .5}[b.form] || 0
+    b.head = [o[0], o[1] + y * this.size, o[2]]
   }
 
   // How far a note of a register is on, with a part of the notes beside it and of a noise.

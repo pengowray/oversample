@@ -119,7 +119,7 @@ strength, less when the same source did the same a moment ago, more after a sile
 
 | Sound | What it makes |
 |---|---|
-| Pitch | A ribbon of kelp in the air, as high as the pitch |
+| Pitch | A vine out of the head of the plant, as high as the pitch. It has a leaf every 0.1 s, as large as it was loud, and larger with harmonics. When the note ends, the vine lets go and its old end winds up |
 | Pure tone | In the ring that the start sends out: vertebrae (low) or crystals (high) |
 | Harmonics | Horns (low) or antlers (high) in the ring |
 | Pulses | Barnacles (low) or poppy seed heads (high) in the ring |
@@ -153,28 +153,36 @@ In fast music and speech, starts that stand out little make a plain line on the 
 without parts.
 
 **Parts go on reacting** after they are made. Later starts push rings outwards, and kick
-the kelp and the bits of shell that float on the water. Rings and kelp have the shape of
+the vines and the bits of shell that float on the water. Rings and vines have the shape of
 the sound's wave at that moment.
 
 **Big moments** by kind of sound: ferns for harmonics, a fan of feathers for a tone, pairs of
 ribs that shut with each start for pulses, a swarm of shells and wings for noise.
 
-**Seven waters** (`viewer/places.js`) are mixed by BirdNET's 10 kinds of recording:
+**What stands out.** The source with the strongest starts now has the largest plant, the
+brightest colours and a light of its own. The others, their rings and the plants in the
+water get darker, down to about half.
 
-| Water | Kind of recording |
-|---|---|
-| Peat bog | insects |
-| Hot spring | music, motors |
-| Flooded forest | rain, thunder |
-| Tide pool | separate animal calls, clicks |
-| Lily pond | dawn birdsong |
-| Spawning pond | crowds |
-| Frozen pond | quiet outdoors |
+**Eight waters** (`viewer/places.js`) are mixed by BirdNET's 10 kinds of recording and by the
+kinds of source, so that a voice, music and an engine do not stand in the same water:
 
-Each plant in the water has one frequency, low at the left and high at the right. It is as
-large as that frequency was loud in the last seconds, and moves when it sounds. The season is
-how much has happened lately: bare when little has, in full colour when much has. The time of
-day is how high the sound is: night when it is low, noon when it is high.
+| Water | Kind of recording | What is in it |
+|---|---|---|
+| Peat bog | insects | Sedge, cotton grass, pitcher plants |
+| Hot spring | music | Travertine basins in 3 shapes, geysers |
+| Lava shore | motors, machines | Columns of basalt, upright or leaning, and lava in lobes. They glow when their frequency sounds |
+| Flooded forest | rain, thunder | Trunks (single, double, broken), cypress knees |
+| Tide pool | separate animal calls, clicks | Anemones, fan worms, sea fans, sea lettuce |
+| Lily pond | dawn birdsong | Pads (one large, or three small), lilies, arrowhead |
+| Spawning pond | crowds | Eggs of frogs, strings of toad eggs, starwort |
+| Frozen pond | quiet outdoors | Plates of ice (flat, or pushed over each other), crystals, frosted reeds |
+
+Everything in the water has one frequency, low at the left and high at the right. It is as
+large as that frequency was loud in the last seconds, and moves when it sounds. Neighbouring
+bands of frequency have different things, which stand in threes, a large one and two smaller
+ones: when all were copies of one, the user found them strange. The season is how much has
+happened lately: bare when little has, in full colour when much has. The time of day is how
+high the sound is: night when it is low, noon when it is high.
 
 The mouse wheel moves the view nearer or further away in all three scenes.
 
@@ -193,24 +201,30 @@ How many times more the picture changes in the frame of a start than when nothin
 
 | Recording | Times |
 |---|---|
-| Car starting (2 starts) | 17.7 |
-| Small river (2 starts) | 10.6 |
-| Canyon bat | 6.8 |
-| Thunder | 5.2 |
-| Crowd | 4.4 |
-| Red deer | 4.1 |
-| Typewriter | 3.6 |
+| Car starting (2 starts) | 46 |
+| Small river (2 starts) | 13.8 |
+| Canyon bat | 9.2 |
+| Thunder | 5.5 |
+| Crowd | 4.6 |
+| Red deer | 4.4 |
 | Dawn | 3.5 |
-| Red squirrel | 2.6 |
-| Story, cricket, mix, bullfrog, Mountain King | 1.7 |
+| Red squirrel | 3.1 |
+| Typewriter | 2.8 |
+| Bullfrog | 2.2 |
+| Mix | 2.0 |
+| Mountain King | 1.8 |
+| Story, cricket | 1.6 |
 | Bach, where a note starts every 0.2 s | 1.3 |
+
+A frame takes 7 to 10 ms to draw (median), 15 ms for the slowest twentieth in Bach, on the
+desktop computer. Not measured on a phone or a laptop.
 
 The names of the sources are often wrong in the newer recordings: BirdNET calls the red deer a
 roe deer, and hears a parrotlet in the bullfrog recording and music in the typewriter.
 A jaguar, a spider monkey and a hammer-headed fruit bat were tried too, and left out because
 they were taken for machines, birds and people.
 
-**For the app** (the user's request, not started): Echoes as a box in Oversample's
+**For the app** (the user's request, not started; steps in `app-plan.md`): Echoes as a box in Oversample's
 picture-in-picture, with a control that expands it or makes it fullscreen, and one that brings
 the box back.
 

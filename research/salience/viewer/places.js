@@ -1,8 +1,9 @@
-// The waters of the scene in echoes.js. BirdNET's 10 kinds of recording choose between
-// seven of them, and a recording between two kinds is in a mix of two waters:
+// The waters of the scene in echoes.js. BirdNET's 10 kinds of recording and the sources
+// choose between eight of them, and a recording between two kinds is in a mix of two waters:
 //
 //   peat bog         insects               brown water, sedge, cotton grass, pitcher plants, fireflies
-//   hot spring       music, motors         turquoise water, basins of travertine, geysers, steam
+//   hot spring       music                 turquoise water, basins of travertine, geysers, steam
+//   lava shore       motors, machines      black water, columns of basalt that glow, sparks
 //   flooded forest   rain, thunder         rough water, trunks, knees of cypress, moss, rain
 //   tide pool        separate calls,       clear green water, anemones and fan worms that open
 //                    clicks                sea fans, sea lettuce
@@ -26,11 +27,13 @@ const TAU = Math.PI * 2, C = c => new T3.Color(c)
 // `from`: the weight of each kind of recording. `dye`: the plants in the 4 seasons.
 // `parts`: what grows there: its size, height, change of colour (hue, light), and how it moves.
 // Each band of frequency has the next one of them, so neighbours differ.
+// `glow`: how much they shine when their frequency sounds.
 // `spots`: how many, nearest and furthest, all round or only behind, and the room each needs.
 // `air`: how many, how fast up and to the side, size, a streak or a soft spot, colour.
 export const WATERS = [
   {name: 'Peat bog', from: {0: 1}, parts: [['sedge', 3.4, 3.1], ['cotton', 2.7, 2.9, .02, .22], ['sedge', 2.5, 2.3, -.03], ['pitcher', 1.9, 1.9, -.12, .04]], body: C('#1a0c03'), rough: .03, ice: 0, dye: ['#6d6350', '#8a4d1c', '#5d7a26', '#8fae3a'], spots: [44, 5.2, 17, 1, 3.0], air: [70, .1, .12, .1, 0, '#e4ff8a', 1]},
-  {name: 'Hot spring', from: {1: 1, 5: 1}, parts: [['terrace', 3.2, 1.35, 0, 0, 'still'], ['shelf', 3.6, 1.1, .02, .04, 'still'], ['geyser', 1.6, 1.8, -.02, .05, 'still'], ['stair', 2.7, 1.9, -.015, -.03, 'still']], body: C('#0b6f78'), rough: .1, ice: 0, dye: ['#b9ada0', '#c98a55', '#e2b98a', '#ffd9b0'], spots: [21, 9, 22, 1, 3.4], air: [46, .95, .2, 2.4, 0, '#fff4ea', .055]},
+  {name: 'Hot spring', from: {1: 1}, parts: [['terrace', 3.2, 1.35, 0, 0, 'still'], ['shelf', 3.6, 1.1, .02, .04, 'still'], ['geyser', 1.6, 1.8, -.02, .05, 'still'], ['stair', 2.7, 1.9, -.015, -.03, 'still']], body: C('#0b6f78'), rough: .1, ice: 0, dye: ['#b9ada0', '#c98a55', '#e2b98a', '#ffd9b0'], spots: [21, 9, 22, 1, 3.4], air: [46, .95, .2, 2.4, 0, '#fff4ea', .055]},
+  {name: 'Lava shore', from: {5: 1}, parts: [['basalt', 2.6, 3.4, 0, 0, 'still'], ['pillows', 2.5, 1.7, .01, .02, 'still'], ['leaning', 2.4, 2.9, -.01, .01, 'still'], ['pillows', 1.6, 1.0, .02, -.02, 'still']], body: C('#0d0807'), rough: .16, ice: 0, dye: ['#3a3432', '#46302a', '#5a3022', '#7a3216'], spots: [33, 6, 19, 1, 2.4], air: [110, 1.0, .3, .05, 0, '#ff9a40', 1], glow: 1.5},
   {name: 'Flooded forest', from: {2: 1, 3: 1}, parts: [['trunk', 9, 13, 0, 0, 'still'], ['knees', 1.7, 2.3, .02, 0, 'still'], ['snag', 5.5, 6.5, -.02, .05, 'still'], ['twin', 8.5, 11, .02, .03, 'still']], body: C('#04130f'), rough: .42, ice: 0, dye: ['#3b4145', '#4d4036', '#3f4d3a', '#56694a'], spots: [36, 8, 27, 1, 5], air: [380, -13, -1.6, .95, 1, '#cfe2ee', .34]},
   {name: 'Tide pool', from: {4: 1, 7: 1}, parts: [['anemone', 1.15, 1.1, 0, 0, 'opens'], ['seafan', 2.0, 2.0, .09, .05], ['fanworm', 1.3, 1.5, -.13, .12, 'opens'], ['lettuce', 1.0, 1.0, .3, -.05]], body: C('#04383a'), rough: .2, ice: 0, dye: ['#8c8f94', '#a8553f', '#4fa58c', '#ff7d92'], spots: [42, 4, 14, 0, 1.0], air: [40, .35, .3, .045, 0, '#dffcff', .4]},
   {name: 'Lily pond', from: {6: 1}, parts: [['pad', 1.0, 1, 0, 0, 'flat'], ['lily', 1.0, 1.0, -.2, .26], ['pads', 1.05, 1, .02, .03, 'flat'], ['arrowhead', 1.1, 1.25, .03, .02]], body: C('#08150a'), rough: .05, ice: 0, dye: ['#8c8456', '#a8642c', '#4f8a3c', '#6fc24e'], spots: [66, 3, 19, 0, .9], air: [120, .16, .2, .042, 0, '#fff0b8', .8]},
@@ -43,6 +46,8 @@ export class Places {
   constructor(scene, parts, surface) {
     this.kit = WATERS.map(w => w.parts.map(([name]) => new Copies(scene, parts.find(o => o.name === name), w.spots[0], {tint: surface(name, false), petal: surface(name, true), dark: new T3.MeshStandardMaterial({color: '#120a08', roughness: .4}), pool: new T3.MeshPhysicalMaterial({color: '#2fb4bd', roughness: .06, emissive: '#0b3a40'}), jelly: new T3.MeshPhysicalMaterial({color: '#eef2d6', roughness: .06, transparent: true, opacity: .34, depthWrite: false, clearcoat: 1})})))
     this.water = {body: C('#000'), rough: 0, ice: 0}
+    // How light the plants are: less while a source stands out.
+    this.calm = 1
     this.w = new Float32Array(WATERS.length)
     this.c = C('#000'); this.d = C('#000')
     // The air: one cloud of squares that face the view, for all waters.
@@ -131,8 +136,8 @@ export class Places {
             // The basins look towards the view.
             way = w.parts[0][0] === 'terrace' ? .7 * Math.sin(q.turn) : q.turn, ca = Math.cos(way), sa = Math.sin(way)
           // Wider when it opens, taller when it sounds.
-          const wide = size * grown * (opens ? .6 + 1.0 * now : flat ? 1 + .1 * now : still ? 1 : 1 + .16 * now), up = high * grown * (still ? 1 + .08 * now : flat ? .7 + 1.5 * now : opens ? .75 + .5 * now : .85 + .4 * now), y = swell(q.x, q.z) - (flat ? .02 : .06) + (flat ? .16 * now : 0), k = .65 + .55 * was + .7 * now
-          kit[q.kind].raw(ca * wide, flat ? sway * wide : 0, sa * wide, sway * up, up, sway * up * .5, -sa * wide, flat ? -sway * wide : 0, ca * wide, q.x, y, q.z, d.r * k, d.g * k, d.b * k, (name === 'trunk' || name === 'twin' ? .05 : .28) * now * now)
+          const wide = size * grown * (opens ? .6 + 1.0 * now : flat ? 1 + .1 * now : still ? 1 : 1 + .16 * now), up = high * grown * (still ? 1 + .08 * now : flat ? .7 + 1.5 * now : opens ? .75 + .5 * now : .85 + .4 * now), y = swell(q.x, q.z) - (flat ? .02 : .06) + (flat ? .16 * now : 0), k = (.65 + .55 * was + .7 * now) * this.calm
+          kit[q.kind].raw(ca * wide, flat ? sway * wide : 0, sa * wide, sway * up, up, sway * up * .5, -sa * wide, flat ? -sway * wide : 0, ca * wide, q.x, y, q.z, d.r * k, d.g * k, d.b * k, (name === 'trunk' || name === 'twin' ? .05 : w.glow || .28) * now * now)
         })
       }
       for (const K of kit) K.done()

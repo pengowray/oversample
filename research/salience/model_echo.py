@@ -340,6 +340,18 @@ def leaflet(u, v):
 p.add(sheet(14, 2, leaflet), "petal", smooth=80)
 p.done()
 
+# A leaf of the vine that shows pitch, 1 long along x: a short stalk, then a heart with a
+# fold along its middle and a point that hangs.
+p = Part("heart")
+def heart(u, v):
+    q = 2 * v - 1
+    t = max(0, (u - 0.16) / 0.84)
+    w = 0.018 + 0.44 * (sin(pi * min(1, t ** 0.52)) ** 0.8 if 0 < t < 1 else 0)
+    back = 0.15 * (1 - t) ** 5 * abs(q) * (1 if t > 0 else 0)
+    return (u - back, w * q, 0.13 * abs(q) ** 1.3 * min(1, 4 * t) - 0.24 * t ** 2.2 + 0.02 * sin(9 * t) * abs(q))
+p.add(sheet(12, 6, heart), "petal", smooth=80)
+p.done()
+
 # ---- what grows in each water (viewer/places.js), 1 high or 1 in radius ----------------------------
 
 # Lily pond: a pad with a slit, a turned-up rim and ribs.
@@ -602,6 +614,30 @@ for k, (x, y, r, tilt, way) in enumerate(((0, 0, 0.5, 0.12, 0), (0.45, 0.2, 0.36
         px *= cos(tilt)
         return (x + px * cos(way) - py * sin(way), y + px * sin(way) + py * cos(way), z)
     p.add(sheet(3, 35, floe, 0.05), "tint", smooth=25)
+p.done()
+
+# Lava shore: columns of basalt with six sides, broken off at different heights, in a
+# cliff and in a low group that leans; and lava that set in lobes like pillows.
+def columns(name, spots, lean):
+    p = Part(name)
+    for k, (x, y, r, h) in enumerate(spots):
+        bend = Vector((lean * h * h, 0, 0))
+        way = [Vector((x, y, -0.03)) + bend * t * t + Vector((0, 0, (h + 0.03) * t)) for t in (0, 0.3, 0.31, 0.62, 0.63, 0.96, 1)]
+        p.add(tube(way, lambda t, r=r, k=k: r * (0.985 if 0.302 < t < 0.33 or 0.622 < t < 0.65 else 1.0) * (0.9 if t > 0.99 else 1), 6), "tint", smooth=15)
+    p.done()
+
+def hexes(n, r):
+    for q in range(-n, n + 1):
+        for w in range(-n, n + 1):
+            if abs(q + w) <= n:
+                yield 1.76 * r * (q + w / 2), 1.52 * r * w
+columns("basalt", [(x, y, 0.1, max(0.06, (0.55 + 0.5 * cos(2.1 * x + 1.2) * cos(1.3 * y)) * (1 - 0.35 * (x * x + y * y)) + 0.09 * sin(k * 2.4))) for k, (x, y) in enumerate(hexes(4, 0.1)) if x * x + y * y < 0.62 + 0.16 * sin(k * 1.9)], 0.0)
+columns("leaning", [(x * 1.25, y * 0.8, 0.12, max(0.06, 0.62 - 0.42 * abs(x + 0.35) + 0.1 * sin(k * 1.7))) for k, (x, y) in enumerate(hexes(3, 0.12)) if x * x + y * y < 0.4 + 0.12 * cos(k * 2.3)], 0.55)
+p = Part("pillows")
+for k in range(13):
+    a, d = k * 2.39996, 0.85 * ((k + 0.3) / 13) ** 0.55
+    r, h = 0.3 - 0.13 * d + 0.03 * sin(k * 2.2), 0.36 * (1 - d) + 0.14
+    p.add(lathe([(r * 0.9, -0.03), (r * 1.06, h * 0.3), (r * 1.02, h * 0.6), (r * 0.8, h * 0.86), (r * 0.45, h * 0.98), (0, h)], 26, wave=lambda t, i, k=k: 1 + 0.12 * sin(2 * t + k) + 0.03 * sin(9 * t + 1.6 * i + k)), "tint", at=(d * cos(a), d * sin(a), 0), smooth=70)
 p.done()
 
 # Frozen pond: a rosette of long crystals of ice, and reeds with a coat of frost.
