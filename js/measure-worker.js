@@ -23,9 +23,17 @@ let app;
 const pieces = new Map();
 let told = 0;
 
-/** Each message starts one paused piece again. */
+/** A message to this port starts the most urgent paused piece again. Only one is
+ * under way, so that a message of the page waits for one slice at most. */
 const { port1, port2 } = new MessageChannel();
+let due = false;
+function goOnSoon() {
+  if (due) return;
+  due = true;
+  port2.postMessage(0);
+}
 port1.onmessage = () => {
+  due = false;
   const now = performance.now();
   if (now - told > ALIVE_MS) {
     told = now;
@@ -50,7 +58,7 @@ function rest(piece) {
   piece.ms += now - piece.began;
   return new Promise((goOn) => {
     piece.goOn = goOn;
-    port2.postMessage(0);
+    goOnSoon();
   });
 }
 
@@ -59,7 +67,7 @@ function crashed(why) {
   self.postMessage({ ready: false, why: String(why) });
 }
 
-// A crash after a pause is in no call of this script.
+// `measure_piece` is async, so a crash in it is no error of the call.
 self.onerror = (why) => {
   crashed(why);
   return true;
@@ -90,6 +98,8 @@ self.onmessage = async ({ data }) => {
     const ms = piece.ms + performance.now() - piece.began;
     pieces.delete(id);
     self.postMessage({ id, piece: made, ms }, made ? [made.buffer] : []);
+    // For those that paused before this one.
+    goOnSoon();
   } catch (e) {
     crashed(e);
   }

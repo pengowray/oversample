@@ -101,7 +101,7 @@ on which part was asked for, except through `PieceSound::alone`.
 
 ### Running
 
-One piece is measured at a time, in slices after the tiles of the main view:
+The page measures one piece at a time, in slices after the tiles of the main view:
 8 ms while the view is still, up to 5 ms after each frame while it moves or
 sound plays, less when tiles are missing. A device that draws few frames gives
 it at least 15% of the time. While even the coarsest tiles in view are missing,
@@ -147,13 +147,14 @@ A measure with a `WIRE` can have its pieces measured in a worker, so that the pa
 keeps its time for drawing. `Pulses`, `PulsePictures`, `VoiceOfPart`,
 `SpeechOfPart` and `VoiceTrials` have one. The worker
 (`src/measure/worker.rs`, `js/measure-worker.js`) runs the app's own WebAssembly
-module, which the page sends to it compiled, with a memory of its own (about
-9 MB). It ends after a minute without a piece.
+module, which the page sends to it compiled, with a memory of its own: about 9 MB,
+and the samples of the pieces it has (17 MB for a voice piece at 256 kHz). It ends
+after a minute without a piece.
 
 - A `Wire::short()` piece takes up to some 50 ms and is made in one go. A
   `Wire::long()` piece, such as 6.4 s of a voice, can take a second or more. It
   pauses every 10 ms, so that a short piece goes first, and so does a long one that
-  is more urgent (`Priority`).
+  is more urgent (`Priority`). The worker can have one piece from each task.
 - While the worker starts, the page measures short pieces itself, and long ones
   wait. Where it can't start, and for a minute after it crashed or was silent for
   10 s, the page measures all of them. The result is the same.

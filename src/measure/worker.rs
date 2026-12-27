@@ -16,6 +16,7 @@ use js_sys::{Array, Float32Array, Float64Array, Function, Object, Promise, Refle
 use oversample_core::measure::{worker, Measure, Pace, PieceSound, Span};
 use std::cell::{Cell, RefCell};
 use std::future::Future;
+use std::marker::PhantomData;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::{spawn_local, JsFuture};
@@ -248,21 +249,49 @@ async fn wait_for<T>(
     }
 }
 
-/// Measures a piece in the worker, before those that are less urgent. `needed`
-/// gives how urgent it is now, or `None` when nobody needs it any more.
-pub async fn piece<M: Measure>(
+/// A piece that the worker has been asked for.
+pub struct Asked<M> {
+    id: u32,
+    answer: oneshot::Receiver<Answer>,
+    urgent: Priority,
+    of: PhantomData<M>,
+}
+
+/// Asks the worker for a piece, once it has started. The samples are not needed
+/// after this. The worker does the most urgent piece first: `needed` gives how
+/// urgent this one is now, or `None` when nobody needs it any more.
+pub async fn ask<M: Measure>(
     settings: &M::Settings,
     sound: &PieceSound<'_>,
     needed: &dyn Fn() -> Option<Priority>,
-) -> Result<Made<M::Piece>, NotMade> {
+) -> Result<Asked<M>, NotMade> {
     let started = async {
         while starting() {
             sleep_ms(START_LOOK_MS).await;
         }
     };
     wait_for(started, || needed().is_some(), START_MS).await?;
-    let mut urgent = needed().ok_or(NotMade::NotNeeded)?;
+    let urgent = needed().ok_or(NotMade::NotNeeded)?;
     let (id, answer) = send::<M>(settings, sound, urgent).ok_or(NotMade::NoWorker)?;
+    Ok(Asked {
+        id,
+        answer,
+        urgent,
+        of: PhantomData,
+    })
+}
+
+/// The piece, when the worker has made it. `needed`: as for [`ask`].
+pub async fn answer<M: Measure>(
+    asked: Asked<M>,
+    needed: &dyn Fn() -> Option<Priority>,
+) -> Result<Made<M::Piece>, NotMade> {
+    let Asked {
+        id,
+        answer,
+        mut urgent,
+        ..
+    } = asked;
     let look = || {
         let now = needed();
         if now != Some(urgent) {
@@ -368,9 +397,10 @@ pub async fn measure_piece(
     let &[rate, total, start, end, from, to] = &numbers[..] else {
         return None;
     };
-    let views: Vec<Vec<f32>> = views
-        .iter()
-        .map(|v| v.unchecked_into::<Float32Array>().to_vec())
+    // Taken out of the array: a long piece can have 17 MB of samples, and the
+    // script still has the array while it is measured.
+    let samples: Vec<Vec<f32>> = (0..views.length())
+        .map(|_| views.shift().unchecked_into::<Float32Array>().to_vec())
         .collect();
     let sound = PieceSound {
         rate: rate as u32,
@@ -382,7 +412,7 @@ pub async fn measure_piece(
             to: to as u64,
         },
         alone,
-        views: &views,
+        views: &samples,
     };
     let piece = worker::answer(&name, &settings, &sound, &WorkerPace(rest)).await?;
     Some(Uint8Array::from(&piece[..]))

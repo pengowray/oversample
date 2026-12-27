@@ -352,9 +352,21 @@ test("parts: the bar's times follow playback at a pace that can be read", async 
   );
   expect(changes).toBeGreaterThan(3);
   expect(changes).toBeLessThan(13);
-  // The user's own choice shows at once.
-  await picks(page, "Whole file");
-  await expect(times).toContainText("12.0s", { timeout: 250 });
+  // The user's own choice shows at once, also just after the times have changed.
+  await page.locator(".part-button").click();
+  const shown = await times.evaluate(
+    (el) =>
+      new Promise<string>((done) => {
+        const options = [...document.querySelectorAll<HTMLElement>(".part-menu .part-opt")];
+        const seen = new MutationObserver(() => {
+          seen.disconnect();
+          options.filter((o) => o.textContent!.includes("Whole file")).at(-1)!.click();
+          requestAnimationFrame(() => requestAnimationFrame(() => done(el.textContent!)));
+        });
+        seen.observe(el, { characterData: true, childList: true, subtree: true });
+      }),
+  );
+  expect(shown).toContain("12.0s");
   await page.keyboard.press("Space");
 });
 

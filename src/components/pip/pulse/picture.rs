@@ -468,10 +468,11 @@ pub(super) async fn of_live(s: &Shot, asked: &PulsePicture) -> Option<Picture> {
         views: &[own],
     };
     if worker::takes::<PulsePictures>() {
-        if let Ok(made) =
-            worker::piece::<PulsePictures>(&asked, &sound, &|| Some(Priority::InView)).await
-        {
-            return Some(made.piece);
+        let needed = || Some(Priority::InView);
+        if let Ok(sent) = worker::ask::<PulsePictures>(&asked, &sound, &needed).await {
+            if let Ok(made) = worker::answer(sent, &needed).await {
+                return Some(made.piece);
+            }
         }
     }
     PulsePictures::piece(&asked, &sound, &Turns::default()).await

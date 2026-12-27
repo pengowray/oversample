@@ -1,7 +1,7 @@
 //! Whose turn it is to measure, and for how long.
 //!
-//! One piece is measured at a time, so that several measures together take no
-//! more of each frame than one. Between two slices of its work a piece lets a
+//! The page measures one piece at a time, so that several measures together take
+//! no more of each frame than one. Between two slices of its work a piece lets a
 //! more urgent one go first: while audio plays, a piece of the pitch strip
 //! takes seconds, and the open tab's numbers would wait for it.
 //!

@@ -14,8 +14,9 @@
 //!   recording that is opened. [`look`] gives what there is of its result, and
 //!   [`going`] how far it is.
 //!
-//! One piece is measured at a time ([`queue`]), between the frames the main
-//! view draws, or in a [`worker`] if its measure can be done there. Pieces are kept in one [`store`] for all measures.
+//! The page measures one piece at a time ([`queue`]), between the frames the main
+//! view draws. A [`worker`] measures the pieces of some measures. Pieces are kept in
+//! one [`store`] for all measures.
 //! [`forget_file`] drops those of a file that was closed, or whose sound
 //! changed, with the results of its scans. Pieces of another sound, rate, channel choice or setting have
 //! another key, so an old result is never shown for new sound.
@@ -107,21 +108,33 @@ async fn measured_now<M: Measure>(
     keep: impl Fn(&Arc<M::Piece>),
 ) -> Result<Arc<M::Piece>, Ended> {
     let views = M::views(settings, sound.key.view, sound.channels);
-    let read = sound
-        .read(state, &views, span.from, span.to)
-        .await
-        .ok_or(Ended::Unreadable)?;
-    let input = PieceSound {
-        rate: sound.key.rate,
-        total: sound.total,
-        span,
-        alone,
-        views: &read,
+    let read = || async {
+        let read = sound.read(state, &views, span.from, span.to).await;
+        read.ok_or(Ended::Unreadable)
     };
+    fn input<'a>(sound: &Sound, span: Span, alone: bool, views: &'a [Vec<f32>]) -> PieceSound<'a> {
+        PieceSound {
+            rate: sound.key.rate,
+            total: sound.total,
+            span,
+            alone,
+            views,
+        }
+    }
+    let mut samples = read().await?;
     if worker::takes::<M>() {
         slices.rest().await.ok_or(Ended::NotWanted)?;
         let in_worker = async {
-            match worker::piece::<M>(settings, &input, &|| slices.needed_as()).await {
+            let needed = || slices.needed_as();
+            let sent = input(sound, span, alone, &samples);
+            let sent = worker::ask::<M>(settings, &sent, &needed).await;
+            // Several long pieces can be in the worker, for a second or more.
+            samples = Vec::new();
+            let made = match sent {
+                Ok(sent) => worker::answer(sent, &needed).await,
+                Err(why) => Err(why),
+            };
+            match made {
                 Ok(made) => {
                     let piece = Arc::new(made.piece);
                     keep(&piece);
@@ -135,7 +148,9 @@ async fn measured_now<M: Measure>(
         if let Some(done) = slices.give(in_worker).await {
             return done;
         }
+        samples = read().await?;
     }
+    let input = input(sound, span, alone, &samples);
     let made = M::piece(settings, &input, slices).await;
     slices.end();
     let made = Arc::new(made.ok_or(Ended::NotWanted)?);

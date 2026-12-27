@@ -194,7 +194,9 @@ test("the worker measures the voice, the same as the page", async ({ page, brows
   expect(numbers[0].join()).toMatch(/Pitch\s+\d+\sHz/);
   expect(numbers[0]).toEqual(numbers[1]);
   const m = await measured(page);
-  const sent = m.told.map((t) => t.sent);
+  // Not only sent: without an answer the page measures the piece itself.
+  const made = m.told.filter((t) => t.answered === "piece").map((t) => t.id);
+  const sent = m.told.filter((t) => t.sent && made.includes(t.id)).map((t) => t.sent);
   expect(sent).toContain("voice");
   expect(sent).toContain("speech");
   expect(m.failed).toBe(0);

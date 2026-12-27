@@ -8,9 +8,9 @@
 //!   or `Wire::long()`;
 //! - its name in [`answer`].
 //!
-//! The app does the rest (`src/measure/worker.rs` there). It measures a piece
-//! on the page while the worker is starting, and when there is none, so the
-//! result must be the same in both places.
+//! The app does the rest (`src/measure/worker.rs` there). It measures short
+//! pieces on the page while the worker is starting, and all of them when there is
+//! none, so the result must be the same in both places.
 
 use super::{Measure, NoPause, Pace, PieceSound};
 use crate::dsp::pulse_find::Pulses;
