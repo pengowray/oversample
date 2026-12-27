@@ -458,7 +458,7 @@ pub const LEFT_OUT_ELSEWHERE: &[(&str, &str)] = &[
         "an Effect saves it in localStorage whenever it changes, so a write from the table would replace the user's saved choice; with \"Best\" quality it can also start a model download",
     ),
     (
-        "source_layers.shown, source_layers.quality, source_layers.detail_from (its layers, Quality and Detail)",
+        "source_layers.shown, source_layers.quality, source_layers.detail_from (its layers, Quality and Sharpen when zoomed in)",
         "settings of the Source layers overlay, which the table leaves out",
     ),
     (

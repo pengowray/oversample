@@ -1,6 +1,6 @@
 //! The overlay's switch in the View menu: "Source layers (beta)", and when
-//! it is on, a checkbox for each layer with its colour, the "Quality" and "Detail" choices,
-//! and what the overlay is doing. "Best" quality is a download: its size is on the button until
+//! it is on, a checkbox for each layer with its colour, the "Quality" choice, the "Sharpen when
+//! zoomed in" checkbox ([`DetailFrom`]), and what the overlay is doing. "Best" quality is a download: its size is on the button until
 //! the model is on this device, its progress is under the choice, and once it is stored there is
 //! a line with Delete.
 
@@ -98,7 +98,7 @@ fn QualityRow() -> impl IntoView {
         ),
     };
     view! {
-        <div class="source-layers-detail">
+        <div class="source-layers-quality">
             <span>"Quality"</span>
             <div class="psd-btn-group" role="group" aria-label="Source layers quality">
                 {Quality::ALL.into_iter().map(|choice| view! {
@@ -152,6 +152,9 @@ fn QualityRow() -> impl IntoView {
 const BEST_TITLE: &str =
     "More accurate, but takes a few seconds and is drawn only while playback is stopped.";
 
+const SHARPEN_TITLE: &str =
+    "Fits the colours to sounds that change pitch. When off, the colours can look like blocks.";
+
 #[component]
 pub fn SourceLayersOption() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -186,28 +189,18 @@ pub fn SourceLayersOption() -> impl IntoView {
                             }
                         }).collect_view()}
                         {super::best_offered(state).then(|| view! { <QualityRow/> })}
-                        <div class="source-layers-detail">
-                            <span
-                                title="How the layer colours are drawn when you zoom in far"
-                            >"Detail"</span>
-                            <div class="psd-btn-group" role="group" aria-label="Source layers detail">
-                                {DetailFrom::ALL.into_iter().map(|choice| view! {
-                                    <button
-                                        class=move || if sl.detail_from().get() == choice { "psd-btn psd-btn-active" } else { "psd-btn" }
-                                        aria-pressed=move || (sl.detail_from().get() == choice).to_string()
-                                        title=match choice {
-                                            DetailFrom::Model => "Zoomed in far, the colours can look like blocks, wider than the sound under them.",
-                                            DetailFrom::Spectrogram => "Zoomed in far, the colours follow the shape of sounds that change pitch.",
-                                        }
-                                        on:click=move |ev: web_sys::MouseEvent| {
-                                            ev.stop_propagation();
-                                            sl.detail_from().set(choice);
-                                            crate::settings::set_raw(crate::settings::keys::SOURCE_LAYERS_DETAIL, choice.key());
-                                        }
-                                    >{choice.label()}</button>
-                                }).collect_view()}
-                            </div>
-                        </div>
+                        <label class="source-layers-layer source-layers-sharpen" title=SHARPEN_TITLE>
+                            <input
+                                type="checkbox"
+                                prop:checked=move || sl.detail_from().get() == DetailFrom::Spectrogram
+                                on:change=move |ev: web_sys::Event| {
+                                    let from = if checked(&ev) { DetailFrom::Spectrogram } else { DetailFrom::Model };
+                                    sl.detail_from().set(from);
+                                    crate::settings::set_raw(crate::settings::keys::SOURCE_LAYERS_DETAIL, from.key());
+                                }
+                            />
+                            "Sharpen when zoomed in"
+                        </label>
                         {move || status_text(sl.status().get()).map(|text| view! {
                             <div class="source-layers-status">{text}</div>
                         })}

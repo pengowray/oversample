@@ -159,7 +159,7 @@ for all of them. The Overlays menu row is `src/components/overlay_row.rs:121`.
 | "Music notes" (`src/overlays.rs`) | `chroma.notes` `src/state.rs` | bool | true | memory (app-wide) | `show.overlays.notes` | The notes that a small network hears, over the Chromagram. Not over live sound, or a view of more than 5 minutes |
 | "Loudest-frequency line" (also View menu, `src/components/view_button.rs:309`) | `spect.loudest_freq_line` `src/state.rs:2829` | bool | false | memory (app-wide) | `show.overlays.loudest_line` | Spectrogram view only. |
 | "Source layers (beta)" | `source_layers.enabled` `src/source_layers/mod.rs:160` | bool; plus `shown` per layer `src/source_layers/mod.rs:162` | false | LS `oversample_source_layers_on` (`src/source_layers/mod.rs:589`) | `show.overlays.source_layers` | |
-| "Detail" under the source layers | `source_layers.detail_from` `src/source_layers/mod.rs` | `DetailFrom`: Model, Spectrogram | Spectrogram | LS `oversample_source_layers_detail` | `show.source_layers.detail`: `model`, `spectrogram` | Shows only while the overlay is on. The choices look different only when a spectrogram hop is under 128 samples. |
+| "Sharpen when zoomed in" under the source layers (on: Spectrogram, off: Model) | `source_layers.detail_from` `src/source_layers/mod.rs` | `DetailFrom`: Model, Spectrogram | Spectrogram | LS `oversample_source_layers_detail` | `show.source_layers.detail`: `model`, `spectrogram` | Shows only while the overlay is on. The choices look different only when a spectrogram hop is under 128 samples. |
 | "Quality" under the source layers | `source_layers.quality` `src/source_layers/mod.rs` | `Quality`: Fast, Best | Fast | LS `oversample_source_layers_quality` | none yet | Desktop web browsers only; elsewhere always Fast. Best downloads a model. |
 | "Bat book" switch (`src/components/bat_book_menu.rs:331`) | `bat_book.open` `src/state.rs:2452` | bool | false | memory (app-wide) | `show.overlays.bat_book` | Turning it on can open the species menu (`src/components/bat_book_menu.rs:271`). |
 | species chosen in the Bat book menu | `bat_book.selected_ids` `src/state.rs:2462` | list of species ids | none | memory (app-wide) | `show.bat_book.species` | Choosing one also sets `open` and can push an HFR band override (section 4.3). |
@@ -488,7 +488,7 @@ states:
 - The PASS quality, band count and dB controls switch Auto to On; the Gain slider sets Manual; the
   Noise switches run Detect or Learn first (`src/components/noise_button.rs:257`, `:269`).
 - The controls for 3D, FFT Size, Smear, the Wave view, "Waveform below", the picture-in-picture
-  boxes, the source layers' "Detail" and the playhead position write localStorage. A scene applied
+  boxes, the source layers' "Sharpen when zoomed in" and the playhead position write localStorage. A scene applied
   through them would replace the user's saved preferences (`src/view_3d.rs:447`,
   `PipBox::set_shown` in `src/pip/mod.rs`).
 - Turning on the source layers downloads their model (55 MB) when it is not on the device. Turning
