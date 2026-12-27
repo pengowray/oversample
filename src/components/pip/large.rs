@@ -208,7 +208,19 @@ pub(super) fn Bars(size: RwSignal<Size>) -> impl IntoView {
     let key = keys.as_ref().unchecked_ref::<js_sys::Function>().clone();
     let _ = window().add_event_listener_with_callback_and_bool("keydown", &key, true);
     let kept = StoredValue::new_local(Some((keys, key)));
+    // A clicked slider or button would keep the focus, and the next key would then show a
+    // focus ring and keep the bars on the screen. The Tab key still moves the focus there.
+    let clicked = window_event_listener(leptos::ev::click, move |ev| {
+        if !large.try_get_untracked().unwrap_or(false) || ev.detail() == 0 {
+            return;
+        }
+        let at = document().active_element();
+        if let Some(el) = at.filter(|el| el.closest(".pip-box.large").ok().flatten().is_some()) {
+            let _ = el.unchecked_into::<web_sys::HtmlElement>().blur();
+        }
+    });
     on_cleanup(move || {
+        clicked.remove();
         if let Some((_keys, key)) = kept.try_update_value(Option::take).flatten() {
             let _ = window().remove_event_listener_with_callback_and_bool("keydown", &key, true);
         }

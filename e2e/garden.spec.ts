@@ -115,6 +115,11 @@ test.describe("garden", () => {
     await slider.fill("170");
     await expect(box(page).locator(".pip-play-time").first()).toHaveText("2m50s");
     await page.screenshot({ path: "test-results/garden-window.png" });
+    // A clicked slider doesn't keep the bars on the screen while the sound plays.
+    const at2 = (await slider.boundingBox())!;
+    await page.mouse.click(at2.x + at2.width * 0.2, at2.y + at2.height / 2);
+    await page.keyboard.press("Space");
+    await expect(box(page).locator(".pip-play-bar")).toHaveCSS("opacity", "0", { timeout: 20_000 });
     await page.keyboard.press("Escape");
     await expect.poll(async () => await box(page).boundingBox()).toEqual(small);
     await expect(box(page).locator(".pip-play-bar")).toHaveCount(0);
