@@ -60,13 +60,14 @@ const LIT = {
 
 // All copies of one part.
 export class Copies {
-  constructor(scene, part, n) {
+  // `dress`: materials by name that are used in place of the ones here.
+  constructor(scene, part, n, dress = {}) {
     this.n = 0
     this.most = n
     this.all = []
     part.traverse(m => {
       if (!m.isMesh) return
-      const own = LIT[m.material.name], o = new T3.InstancedMesh(m.geometry.clone(), own || MATERIAL[m.material.name], n)
+      const own = dress[m.material.name] || LIT[m.material.name], o = new T3.InstancedMesh(m.geometry.clone(), own || MATERIAL[m.material.name], n)
       o.castShadow = o.receiveShadow = true
       o.frustumCulled = false
       o.count = 0

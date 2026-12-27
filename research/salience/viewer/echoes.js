@@ -6,12 +6,13 @@
 // size, light and life of what it makes. The rest stays calm.
 //
 // A kind of sound looks and moves in one way, in every recording:
-//   a pitch      a ribbon of light in the air, as high as the pitch, drawn as it is heard
-//   harmonics    reeds that stand up, and a ribbon of several strands
-//   pulses       studs that jump up
-//   noise        splinters that fly and fall
+//   a pitch      a blade of kelp in the air, as high as the pitch, drawn as it is heard;
+//                it has a vertebra for each part of its ring
+//   harmonics    antlers that stand up, and a deeper ruffle in the blade
+//   pulses       barnacles that jump up
+//   noise        sea urchin spines, and bits of shell that fly and fall
 //   a low start  a swell that lifts everything, and light in the sky
-//   notes at the same time   a shape with a corner for each note, which floats up
+//   notes at the same time   a stamen for each, which bends out of the flower
 // Low is wide, dark and near the water. High is thin, pale and up in the air. The
 // colour is the kind of source: gold birds, coral people, violet music, green insects,
 // blue weather.
@@ -23,7 +24,10 @@
 //   in three registers. A petal is out while its note sounds.
 // - The sky, the light, the haze and how near the view is come from BirdNET's 10 kinds
 //   of recording. Each past start leaves a star, as high as its pitch.
-// - Rarely, a start far over what came before it raises arches over the whole scene.
+// - Rarely, a start far over what came before it raises ferns over the whole scene.
+//
+// The parts have the shapes and the grain of things that grow. Some are pieces cut out of
+// earlier models (../model_echo.py), and the grain is made here, in `surface`.
 //
 // Everything is worked out from the sound up to the moment shown, and a moment always
 // has the same picture.
@@ -44,16 +48,101 @@ const high = p => .55 + 4.6 * p
 // the light and its strength, and how far away the view is.
 const MOOD = [
   ['#04070d', '#0f3029', '#bfe8c4', .8, .8], // insects: a warm night, near
-  ['#120a34', '#9a6a38', '#ffdfae', 1.7, 1], // music: gold under violet
+  ['#17114a', '#c99a62', '#ffdfae', 1.7, 1], // music: gold under violet
   ['#060b12', '#22394a', '#b9d6e6', .9, 1.1], // rain or hiss: grey blue
   ['#020308', '#171c36', '#9db2ff', .6, 1.3], // low rumble: dark and wide
   ['#0b0b10', '#3b3440', '#e6dccf', .9, .85], // clicks and rustles
   ['#120b08', '#6b3a1c', '#ffc890', 1, 1], // motors: rust
   ['#0d1740', '#a8553f', '#ffc894', 1.5, 1.1], // dawn birdsong: sunrise
   ['#091a2e', '#2f6670', '#fff1d4', 1.3, 1], // separate calls: clear morning
-  ['#1b0b12', '#8e3c30', '#ffcda2', 1.2, .8], // crowd and voices: a warm room
+  ['#160c1a', '#7a4030', '#ffcda2', 1.2, .8], // crowd and voices: a warm room
   ['#060c16', '#1d3a48', '#d3e4ea', .9, 1.05], // quiet outdoors
 ].map(([a, b, c, light, far]) => ({top: new T3.Color(a), low: new T3.Color(b), sun: new T3.Color(c), light, far}))
+
+// ---- surfaces ----------------------------------------------------------------------------
+
+const NOISE = `
+float seed(vec3 p){ p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+float grainAt(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f);
+  return mix(mix(mix(seed(i), seed(i + vec3(1,0,0)), f.x), mix(seed(i + vec3(0,1,0)), seed(i + vec3(1,1,0)), f.x), f.y), mix(mix(seed(i + vec3(0,0,1)), seed(i + vec3(1,0,1)), f.x), mix(seed(i + vec3(0,1,1)), seed(i + vec3(1,1,1)), f.x), f.y), f.z); }`
+const BUMP = `
+vec3 bumped(vec3 n, vec3 at, float h, float face){ vec3 sx = dFdx(at), sy = dFdy(at), r1 = cross(sy, n), r2 = cross(n, sx); float det = dot(sx, r1) * face; return normalize(abs(det) * n - sign(det) * (dFdx(h) * r1 + dFdy(h) * r2)); }`
+// How the surface of each part is grained: how fine along x, y and z of the part, how
+// deep, whether it has the veins of a leaf, and where its bare foot ends. Bone, horn, shell and leaf have their
+// grain along the way they grow.
+const GRAIN = {
+  tone: [[5, 24, 24], .05, 0, [.1, .7]], stack: [[30, 3.5, 30], .06, 0, [.1, .75]], pulses: [[7, 40, 7], .05, 0, [.1, .55]], noise: [[44, 3, 44], .05, 0, [.05, .7]], shard: [[34, 7, 20], .06],
+  link: [[9, 4, 4], .16], twig: [[7, 5, 5], .2], cap: [[26, 26, 26], .05], petal: [[5, 3, 46], .03, 1, [.02, .42]], leaf: [[6, 3, 40], .04, 1],
+}
+const surface = (name, leaf) => {
+  const [f, deep, veins = 0, bare = [-2, -1]] = GRAIN[name], m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: leaf ? .5 : .46, metalness: 0, clearcoat: leaf ? .25 : .35, clearcoatRoughness: .35, sheen: leaf ? .5 : 0, vertexColors: true, side: leaf ? T3.DoubleSide : T3.FrontSide})
+  m.onBeforeCompile = s => {
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float light; varying float vLight, vBig; varying vec3 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLight = light; vOn = position; vBig = min(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));')
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vLight, vBig; varying vec3 vOn; float gGrain, gFine;${NOISE}${BUMP}`)
+      .replace('#include <color_fragment>', `#include <color_fragment>
+        vec3 g = vOn * vec3(${f.map(x => x.toFixed(2)).join()});
+        // Grain finer than a pixel is left out, or it flickers.
+        gFine = 1. - smoothstep(.35, 1.1, length(fwidth(g)));
+        gGrain = mix(.5, .65 * grainAt(g) + .35 * grainAt(g * 2.3), gFine);
+        ${veins ? 'float vein = pow(1. - abs(fract((vOn.x - abs(vOn.z) * 1.2) * 8.) - .5) * 2., 5.) * smoothstep(.0, .05, abs(vOn.z)) + smoothstep(.03, .0, abs(vOn.z)); gGrain = clamp(gGrain * .7 + .5 * vein * gFine, 0., 1.);' : ''}
+        // The colour of the source comes in towards the tips. The foot is bare horn, bone or shell.
+        float foot = 1. - smoothstep(${bare[0].toFixed(2)}, ${bare[1].toFixed(2)}, vOn.${leaf ? 'x' : 'y'});
+        diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.86, .7, .47) * (.25 + .75 * max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b))), foot * .72);
+        diffuseColor.rgb *= mix(.42, 1.35, gGrain);`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\nnormal = bumped(normal, -vViewPosition, gGrain * ${deep.toFixed(3)} * vBig * gFine, faceDirection);`)
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vColor.rgb * vLight * (1. - .8 * foot) * mix(.35, 1.45, gGrain);')
+  }
+  m.customProgramCacheKey = () => 'surface ' + name + leaf
+  return m
+}
+
+// A blade of kelp whose points are given again for each frame: a thick rib in the
+// middle and thin sides with a ruffle.
+const WIDTH = 10
+class Frond {
+  constructor(scene, points) {
+    this.points = points
+    const n = points * (WIDTH + 1), g = this.g = new T3.BufferGeometry(), index = []
+    for (const [k, w] of [['position', 3], ['normal', 3], ['color', 3], ['on', 2]]) g.setAttribute(k, new T3.BufferAttribute(new Float32Array(n * w), w))
+    for (let i = 0; i < points - 1; i++) for (let j = 0; j < WIDTH; j++) { const a = i * (WIDTH + 1) + j, b = a + WIDTH + 1; index.push(a, b, a + 1, a + 1, b, b + 1) }
+    g.setIndex(index)
+    const m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: .42, clearcoat: .5, clearcoatRoughness: .3, vertexColors: true, side: T3.DoubleSide})
+    m.onBeforeCompile = s => {
+      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec2 on; varying vec2 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvOn = on;')
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying vec2 vOn; float gGrain;${NOISE}${BUMP}`)
+        .replace('#include <color_fragment>', `#include <color_fragment>
+          float side = abs(vOn.y); gGrain = .55 * grainAt(vec3(vOn.x * 5. - side * 1.4, vOn.y * 15., 1.)) + .45 * pow(1. - abs(fract(vOn.x * 7. - side * 1.5) - .5) * 2., 4.) + .5 * smoothstep(.16, .04, side);
+          diffuseColor.rgb *= mix(.4, 1.25, gGrain);`)
+        .replace('#include <normal_fragment_maps>', '#include <normal_fragment_maps>\nnormal = bumped(normal, -vViewPosition, gGrain * .012, faceDirection);')
+        .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += max(vec3(0.), vColor.rgb - .2) * mix(.25, 1.3, gGrain);')
+    }
+    this.o = new T3.Mesh(g, m)
+    this.o.frustumCulled = false
+    this.o.castShadow = true
+    scene.add(this.o)
+  }
+  // `P`: points, each `Q` with its time, half width w, ruffle o, and pitch p.
+  set(P, Q, wide, dye) {
+    const A = this.g.attributes, p = A.position.array, q = A.color.array, u = A.on.array, c = this.c ||= new T3.Color(), d = this.d ||= V(), a = this.a ||= V(), b = this.b ||= V()
+    let k = 0, h = 0
+    for (let i = 0; i < this.points; i++) {
+      d.subVectors(P[Math.min(this.points - 1, i + 1)], P[Math.max(0, i - 1)]).normalize()
+      // It turns over slowly along its length.
+      a.set(0, 1, 0).cross(d).normalize(); b.crossVectors(d, a)
+      const t = .5 * Math.sin(Q[i].time * 1.7), ct = Math.cos(t), st = Math.sin(t), r = wide(i), wave = Q[i].time * (5 + 13 * Q[i].p)
+      dye(i, c)
+      for (let j = 0; j <= WIDTH; j++, k += 3, h += 2) {
+        const v = j / WIDTH * 2 - 1, e = Math.abs(v), x = v * r, y = r * (.5 * e * e * Math.sin(wave * Math.PI + v * 1.2) * (.3 + .8 * Q[i].o) - .2 * v * v), X = x * ct - y * st, Y = x * st + y * ct
+        p[k] = P[i].x + a.x * X + b.x * Y; p[k + 1] = P[i].y + a.y * X + b.y * Y; p[k + 2] = P[i].z + a.z * X + b.z * Y
+        const l = 1.15 - .5 * e
+        q[k] = c.r * l; q[k + 1] = c.g * l; q[k + 2] = c.b * l
+        u[h] = Q[i].time; u[h + 1] = v
+      }
+    }
+    for (const x of ['position', 'color', 'on']) A[x].needsUpdate = true
+    this.g.computeVertexNormals()
+  }
+}
 
 // ---- where the rings go ----------------------------------------------------------------
 
@@ -115,15 +204,20 @@ export class Echoes {
     S.add(sun, sun.target, front)
     this.sky = new T3.Mesh(new T3.SphereGeometry(58, 48, 32), new T3.ShaderMaterial({
       side: T3.BackSide, depthWrite: false, fog: false,
-      uniforms: {top: {value: new T3.Color()}, low: {value: new T3.Color()}, glow: {value: new T3.Color()}, from: {value: V(0, 0, -1)}, wide: {value: 0}},
+      uniforms: {top: {value: new T3.Color()}, low: {value: new T3.Color()}, glow: {value: new T3.Color()}, from: {value: V(0, 0, -1)}, wide: {value: 0}, cloud: {value: 0}, time: {value: 0}},
       vertexShader: 'varying vec3 way; void main(){ way = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-      fragmentShader: `uniform vec3 top, low, glow, from; uniform float wide; varying vec3 way;
+      fragmentShader: `uniform vec3 top, low, glow, from; uniform float wide, cloud, time; varying vec3 way;${NOISE}
+        float bank(vec3 p){ float a = 0., k = .55; for (int i = 0; i < 5; i++) { a += k * grainAt(p); p = p * 2.07 + 3.1; k *= .5; } return a; }
         void main(){
           vec3 d = normalize(way); float h = max(0., d.y);
           vec3 c = mix(low, top, 1. - exp(-h * 5.2));
           // Light over the source, and all along the horizon.
           float a = max(0., dot(normalize(vec3(d.x, 0., d.z)), from));
-          c += glow * (exp(-h * mix(9., 2.2, wide)) * (.25 + .75 * pow(a, 6.)));
+          // Cloud in long banks, lit from below by the horizon and by the sound.
+          vec3 p = vec3(d.x, 0., d.z) / (h + .16) * vec3(1.1, 1., 1.5) + vec3(time * .012, time * .006, 0.);
+          float lump = bank(p + .7 * bank(p * 1.7)), thick = smoothstep(.72 - .34 * cloud, 1.02 - .2 * cloud, lump) * smoothstep(0., .1, h);
+          c = mix(c, mix(low * 1.25, top * .55, smoothstep(.55, 1.05, lump)) + glow * .5, thick * .8);
+          c += glow * (exp(-h * mix(9., 2.2, wide)) * (.25 + .75 * pow(a, 6.))) * (1. + .8 * thick);
           // A dither, or dark skies have steps.
           c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) * .004;
           gl_FragColor = vec4(max(c, 0.), 1.);
@@ -137,11 +231,11 @@ export class Echoes {
     this.stars.setColorAt(0, new T3.Color('#fff'))
     S.add(this.stars)
     this.lights = Array.from({length: 4}, () => { const l = new T3.PointLight('#fff', 0, 14, 1.3); S.add(l); return l })
-    this.arches = Array.from({length: ARCHES}, () => ({bar: new Bar(S, 128, 7), P: Array.from({length: 128}, () => V())}))
+    this.arches = Array.from({length: ARCHES * 2}, () => ({bar: new Bar(S, 56, 7), P: Array.from({length: 56}, () => V())}))
     this.tags = []
     this.trails = []
-    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal: 330, cap: 400, shard: 1200}
-    this.ready = new T3.GLTFLoader().loadAsync('echo.glb').then(g => { this.kit = Object.fromEntries(g.scene.children.filter(o => most[o.name]).map(o => [o.name, new Copies(S, o, most[o.name])])) })
+    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal: 330, cap: 400, shard: 1200, twig: 2400, leaf: 2600}
+    this.ready = new T3.GLTFLoader().loadAsync('echo.glb').then(g => { this.kit = Object.fromEntries(g.scene.children.filter(o => most[o.name]).map(o => [o.name, new Copies(S, o, most[o.name], {tint: surface(o.name, false), petal: surface(o.name, true)})])) })
   }
 
   async open(D, dyes) {
@@ -184,8 +278,9 @@ export class Echoes {
       const kindAt = (j, sec) => { const m = Math.min(D.T - 1, Math.floor(sec * D.fps)); let b = 0, top = -1; for (let k = 0; k < 4; k++) { const v = (kinds[k][band[j]](sec) + (s[KINDS[k]][m] || 0) / 255) / USUAL[k]; if (v > top) { top = v; b = k } } return b }
       const [x, z] = P[i], dye = dyes[i] || new T3.Color('#b8c4d8'), hsl = dye.getHSL({}), tag = loom_tag(this.loom, s.name, dye)
       this.tags.push(tag)
-      const line = this.follow(K, S), strands = Array.from({length: 3}, () => { const b = new Bar(this.scene, TRAIL, 6); this.trails.push(b); return b })
-      return {s, i, x, z, size: radius[i], K, S, count, fold, part, loud, band, kindAt, hsl, dye, tag, line, strands, quick: hold(s.quick, .14), o: {position: V(x, 0, z)}, points: Array.from({length: TRAIL}, () => V()), side: x < -.5 ? Math.PI : x > .5 ? 0 : i % 2 ? 0 : Math.PI}
+      const line = this.follow(K, S), frond = new Frond(this.scene, TRAIL)
+      this.trails.push(frond)
+      return {s, i, x, z, size: radius[i], K, S, count, fold, part, loud, band, kindAt, hsl, dye, tag, line, frond, quick: hold(s.quick, .14), o: {position: V(x, 0, z)}, points: Array.from({length: TRAIL}, () => V()), side: x < -.5 ? Math.PI : x > .5 ? 0 : i % 2 ? 0 : Math.PI}
     })
     this.tags = this.tags.filter(t => this.all.some(b => b.tag === t) || t.remove())
     this.salience(D, S)
@@ -278,7 +373,7 @@ export class Echoes {
       if (e.soft || e.t < 1.5) continue
       const i = Math.min(S - 1, Math.ceil(e.t * RATE)), peak = Math.max(...loud.slice(i, i + 12)), jump = peak - mean[i], gap = e.t - (this.big.at(-1)?.[0] ?? -9)
       const score = jump * (.4 + .6 * e.sal)
-      if (score > .39 && gap > 6 && score > .8 * (this.big.at(-1)?.[1] ?? 0) * Math.exp(-gap / 14)) this.big.push([e.t, clamp(score * 1.6), e, Array.from({length: ARCHES}, (_, a) => { let m = 0; for (let k = Math.floor(a / ARCHES * KEYS); k < (a + 1) / ARCHES * KEYS; k++) for (const q of this.all) m = Math.max(m, q.K[k * S + Math.min(S - 1, i + 4)]); return m })])
+      if (score > .5 && gap > 6 && score > .8 * (this.big.at(-1)?.[1] ?? 0) * Math.exp(-gap / 14)) this.big.push([e.t, clamp(score * 1.6), e, Array.from({length: ARCHES}, (_, a) => { let m = 0; for (let k = Math.floor(a / ARCHES * KEYS); k < (a + 1) / ARCHES * KEYS; k++) for (const q of this.all) m = Math.max(m, q.K[k * S + Math.min(S - 1, i + 4)]); return m })])
     }
   }
 
@@ -310,7 +405,7 @@ export class Echoes {
   }
 
   // A colour of a source: low is dark and full, high is pale.
-  tint(b, p, v) { return this.c.setHSL((b.hsl.h + (p - .5) * .09 + 1) % 1, clamp(b.hsl.s * (1.12 - .35 * p)), clamp(.2 + .26 * p + .22 * v)) }
+  tint(b, p, v) { return this.c.setHSL((b.hsl.h + (p - .4) * .16 + 1) % 1, clamp(b.hsl.s * (1.12 - .35 * p)), clamp(.2 + .26 * p + .22 * v)) }
 
   draw(s) {
     const D = this.D, L = this.loom, K = this.kit
@@ -371,19 +466,38 @@ export class Echoes {
       if (v < .08 || e.soft) continue
       // Low parts are wide and heavy, high ones thin.
       const kind = e.kind[j], h = b.size * (.12 + 1.15 * v) * (.12 + 1.05 * sal) * sink * rise, wide = Math.min(long * .98, .7) * (1.05 - .35 * p), flat = kind === 0 ? Math.min(h, wide * 1.4) : h, deep = kind === 0 ? flat : wide
-      const jump = kind === 2 ? b.size * 1.5 * sal * v * Math.max(0, age * 3.4 - age * age * 5.6) : 0
+      const jump = kind === 2 ? b.size * .8 * sal * v * Math.max(0, age * 3.4 - age * age * 5.6) : 0
       c = this.tint(b, p, v)
-      K[KINDS[kind]].raw(ix * wide, iy * wide, iz * wide, ux * flat, uy * flat, uz * flat, nx * deep, 0, nz * deep, x + tx / 2, y + ty / 2 + jump, z + tz / 2, c.r, c.g, c.b, .02 + .85 * v * sal * fire)
+      const w = kind === 1 ? Math.min(h * .85, long * 2.2) : kind === 2 ? Math.min(h * 1.05, long * 2.4) : kind === 3 ? Math.min(h, long * 1.5) : wide, broad = kind === 0 ? wide : w
+      K[KINDS[kind]].raw(ix * w, iy * w, iz * w, ux * flat, uy * flat, uz * flat, nx * (kind ? broad : deep), 0, nz * (kind ? broad : deep), x + tx / 2, y + ty / 2 + jump, z + tz / 2, c.r, c.g, c.b, .02 + .85 * v * sal * fire)
     }
   }
 
-  // Notes that sound together: a corner for each, which floats up from the flower.
+  // Notes that sound together: a stamen for each, which bends out of the flower to the
+  // side of its note, as high as its pitch. They sway over and shrink as they fade.
   shape(b, e, sal, age) {
-    if (e.main === 3 || e.notes.length < 2 || sal < .12 || age > 2.8) return
-    const fade = clamp((2.8 - age) / 1.6), r = b.size * (.55 + .5 * sal + .55 * (1 - Math.exp(-age * 1.8))), P = e.notes.map(([k]) => { const a = k % 12 / 12 * TAU + e.turn * .5 * age; return V(b.x + Math.cos(a) * r, high(k / KEYS) * .55 + .5 * age, b.z + Math.sin(a) * r) })
-    const w = b.size * (.012 + .05 * sal) * fade, light = .1 + 1.5 * sal * Math.exp(-age * 3)
-    P.forEach((q, i) => { const c = this.tint(b, e.notes[i][0] / KEYS, .8), z = b.size * (.05 + .16 * sal * e.notes[i][1]) * fade; this.kit.cap.raw(z, 0, 0, 0, z, 0, 0, 0, z, q.x, q.y - z * .2, q.z, c.r, c.g, c.b, light * 1.3) })
-    for (let i = 0; i < (P.length > 2 ? P.length : 1); i++) { const c = this.tint(b, e.notes[i][0] / KEYS, .6); this.bar(this.kit.link, P[i], P[(i + 1) % P.length], w, c.r, c.g, c.b, light) }
+    if (e.main === 3 || !e.notes.length || sal < .1 || age > 2.6) return
+    const fade = clamp((2.6 - age) / 1.7), K = this.kit, light = .06 + 1.1 * sal * Math.exp(-age * 3), swing = 1 + .12 * Math.exp(-age * 5) * Math.cos(age * 30)
+    for (const [k, v] of e.notes) {
+      const p = k / KEYS, a = (k % 12 + Math.floor(k / 12 % 3) / 3) / 12 * TAU, r = b.size * (.5 + .75 * sal) * (.8 + .35 * (1 - Math.exp(-age * 2))) * swing, top = (.35 + high(p) * .62 * (.5 + .5 * sal)) * (1 - .3 * (1 - fade)), w = b.size * (.018 + .05 * sal * v) * (1.25 - .6 * p) * fade ** .6, ca = Math.cos(a), sa = Math.sin(a), c = this.tint(b, p, .35)
+      let x = b.x, y = .12, z = b.z
+      for (let i = 1; i <= 6; i++) {
+        // Up first, then out, and over at the end.
+        const t = i / 6, o = r * t * t * (1.25 - .25 * t), X = b.x + ca * o, Y = .12 + top * Math.sin(t * (1.75 + .5 * (1 - fade))), Z = b.z + sa * o
+        this.limb(K.twig, x, y, z, X, Y, Z, w * (1.35 - .8 * t), c.r, c.g, c.b, light * (.3 + .7 * t))
+        x = X; y = Y; z = Z
+      }
+      const q = b.size * (.05 + .2 * sal * v) * (1.3 - .7 * p) * fade ** .6, d = this.tint(b, p, .8), tip = 1.1, st = Math.sin(tip), ct = Math.cos(tip)
+      K.cap.raw(ca * ct * q, -st * q, sa * ct * q, ca * st * q, ct * q, sa * st * q, -sa * q, 0, ca * q, x, y, z, d.r, d.g, d.b, light * 1.3)
+    }
+  }
+
+  // A part that is 1 long along x, from one point to another.
+  limb(kit, x, y, z, X, Y, Z, w, r, g, b, light) {
+    const dx = X - x, dy = Y - y, dz = Z - z, l = Math.hypot(dx, dy, dz) || 1, h = Math.hypot(dx, dz)
+    // Its other two sides: one level, and one upright.
+    const sx = h > 1e-4 ? -dz / h : 0, sz = h > 1e-4 ? dx / h : 1, ux = -(sz * dy) / l, uy = (sz * dx - sx * dz) / l, uz = sx * dy / l
+    kit.raw(dx, dy, dz, ux * w, uy * w, uz * w, sx * w, 0, sz * w, x, y, z, r, g, b, light)
   }
 
   // Noise throws splinters, each as far as a sample of the sound is high.
@@ -393,8 +507,8 @@ export class Echoes {
     for (let i = 0; i < n; i++) {
       const w = Math.abs(this.D.wave[a0 + i * 29] || 0) / top, up = b.size * (1.2 + 4.2 * w) * (.35 + .9 * sal), y = .15 + up * age - 4.6 * age * age
       if (y < 0) continue
-      const a = i * .381966, out = (.25 + 1.5 * w) * age * b.size * (.5 + sal), x = b.x + Math.cos(a * TAU) * (b.size * .3 + out), z = b.z + Math.sin(a * TAU) * (b.size * .3 + out), h = b.size * (.05 + .2 * w) * (.4 + sal), r = age * (5 + 9 * w) + i, cr = Math.cos(r), sr = Math.sin(r), c = this.tint(b, .4 + .6 * w, .5)
-      this.kit.shard.raw(cr * h * .75, sr * h * .75, 0, -sr * h * 1.7, cr * h * 1.7, 0, 0, 0, h * .75, x, y, z, c.r, c.g, c.b, .7 * sal * Math.exp(-age * 2.5))
+      const a = i * .381966, out = (.25 + 1.5 * w) * age * b.size * (.5 + sal), x = b.x + Math.cos(a * TAU) * (b.size * .3 + out), z = b.z + Math.sin(a * TAU) * (b.size * .3 + out), h = b.size * (.05 + .2 * w) * (.4 + sal), r = age * (5 + 9 * w) + i, cr = Math.cos(r), sr = Math.sin(r), co = Math.cos(r * .7), si = Math.sin(r * .7), c = this.tint(b, .4 + .6 * w, .5)
+      this.kit.shard.raw(cr * h * 1.15, sr * h * 1.15 * co, sr * h * 1.15 * si, -sr * h * 1.15, cr * h * 1.15 * co, cr * h * 1.15 * si, 0, -si * h * 1.15, co * h * 1.15, x, y, z, c.r, c.g, c.b, .32 * sal * Math.exp(-age * 2.5))
     }
   }
 
@@ -428,31 +542,39 @@ export class Echoes {
       q.o = b.s.stack.length ? b.s.stack[Math.min(this.D.T - 1, Math.floor(t / RATE * this.D.fps))] / 255 : 0
       any ||= q.w > 0
       q.time = time
+      q.from = from[t]
+      // Two strokes are never joined.
+      if (i && Q[i - 1].from !== q.from) Q[i - 1].w = q.w = 0
     }
     const side = Math.cos(b.side) > 0 ? 1 : -1
-    for (const [n, bar] of b.strands.entries()) {
-      bar.o.visible = any
-      if (!any) continue
-      Q.forEach((q, i) => {
-        // Fast at the head, so that a short note is a long stroke.
-        const out = b.size * .25 + 3.4 * (1 - Math.exp(-q.age * 1.5)) + .5 * q.age, a = .5 * q.age, tw = n * TAU / 3 + q.time * 16, o = (.03 + .1 * q.o) * b.size * (n || q.o > .25 ? 1 : 0)
-        P[i].set(b.x + side * Math.cos(a) * out + Math.cos(tw) * o * .5, high(q.p) + .1 * q.age + Math.sin(tw) * o, b.z - Math.sin(a) * out * .9 + Math.cos(tw) * o)
-      })
-      bar.set(P, i => { const q = Q[i]; return (n && q.o < .25 ? 0 : 1) * q.w * b.size * (.008 + .055 * q.v * (1.3 - .85 * q.p)) * (.35 + .9 * q.f) * (1 - i / TRAIL) ** .8 * (n ? .6 : 1) }, (i, c) => { const q = Q[i]; c.copy(this.tint(b, q.p, .35 + .55 * q.v)).multiplyScalar(.45 + 1.7 * q.v * Math.exp(-q.age * 2) * (.3 + .7 * q.f)) })
-    }
+    b.frond.o.visible = any
+    if (!any) return
+    // Fast at the head, so that a short note is a long stroke.
+    Q.forEach((q, i) => { const out = b.size * .25 + 3.4 * (1 - Math.exp(-q.age * 1.5)) + .5 * q.age, a = .5 * q.age; P[i].set(b.x + side * Math.cos(a) * out, high(q.p) + .1 * q.age, b.z - Math.sin(a) * out * .9) })
+    b.frond.set(P, Q, i => { const q = Q[i]; return q.w * b.size * (.02 + .17 * q.v * (1.3 - .85 * q.p)) * (.35 + .9 * q.f) * (1 - i / TRAIL) ** .8 }, (i, c) => { const q = Q[i]; c.copy(this.tint(b, q.p, .3 + .5 * q.v)).multiplyScalar(.45 + 1.5 * q.v * Math.exp(-q.age * 2) * (.3 + .7 * q.f)) })
   }
 
-  // A big moment: arches over everything, low sounds in the widest one. Each is a string
-  // with the shape of the sound at that moment.
+  // A big moment: ferns as high as the sky stand up on both sides and meet over the
+  // scene, low sounds in the largest pair. Their leaflets are as long as the sound's
+  // wave was high at that moment. They uncoil, and coil up again when they go.
   arch(big, age) {
     const on = big && age < ARCH_S
     this.arches.forEach(({bar, P}, i) => {
-      const v = on ? big[3][i] : 0
+      const n = i >> 1, side = i % 2 ? 1 : -1, v = on ? big[3][n] : 0
       bar.o.visible = v > .08
       if (!bar.o.visible) return
-      const b = big[2].b, p = i / ARCHES, r = (15 - 9.5 * p) * (.8 + .2 * (1 - Math.exp(-age * 7)) + .035 * age), span = (3 + 16 * p) * this.D.waveRate / (130 * 60 ** p), high = 1 / Math.max(.02, this.peak(this.D, big[2].wave, span)), shake = (.25 + .9 * v) * (1 - .6 * p) * Math.exp(-age * .8), fade = clamp((ARCH_S - age) / 4) ** 1.4, w = (1 - .75 * Math.exp(-age * 40)) * (.05 + .42 * v * (1.2 - .8 * p)) * big[1] * fade
-      P.forEach((q, k) => { const u = k / 127, a = Math.PI * u, w = (this.D.wave[Math.floor(big[2].wave + u * span)] || 0) * high * shake * Math.sin(a) ** .6, d = r + w; q.set(b.x * .4 + Math.cos(a) * d, Math.sin(a) * d * .72 - .1, -7 - 3 * (1 - p) - .3 * age) })
-      bar.set(P, k => w * Math.sin(Math.PI * (.04 + .92 * k / 127)) ** .2, (k, c) => c.copy(this.tint(b, p, .8)).multiplyScalar(.35 + 1.1 * v * Math.exp(-age * 1.1)))
+      const b = big[2].b, p = n / ARCHES, r = 14.5 - 9.3 * p, fade = clamp((ARCH_S - age) / 3), size = big[1] * (.45 + .55 * v), L = r * 1.32 * (.86 + .14 * (1 - Math.exp(-age * 9))), curl = 5.5 * Math.exp(-age * 1.7) + 6 * (1 - fade) ** 2 + .7, ds = L / (P.length - 1), a0 = Math.floor(big[2].wave), span = (3 + 16 * p) * this.D.waveRate / (130 * 60 ** p), top = 1 / Math.max(.02, this.peak(this.D, a0, span)), light = .3 + .9 * v * Math.exp(-age * 1.2)
+      let x = b.x * .4 + side * r, y = -.2, z = -5.5 - 3.5 * (1 - p), h = Math.PI / 2
+      P.forEach((q, k) => { const u = k / (P.length - 1); q.set(x, y, z); h = Math.PI / 2 + side * (1.35 * u + curl * u ** 5); x += Math.cos(h) * ds; y += Math.sin(h) * ds; z += .02 * ds })
+      const thick = (.05 + .16 * (1 - p)) * size * fade ** .7
+      bar.set(P, k => { const u = k / (P.length - 1); return thick * (1 - .82 * u) * (1 + .13 * Math.cos(k * 2.1)) }, (k, c) => c.copy(this.tint(b, p, .25)).multiplyScalar(.5 + .5 * light))
+      const c = this.tint(b, p, .45), g = this.kit.leaf
+      for (let k = 6; k < P.length - 2; k++) {
+        const u = k / (P.length - 1), q = P[k], o = P[k + 1], tx = o.x - q.x, ty = o.y - q.y, tl = Math.hypot(tx, ty) || 1, ax = tx / tl, ay = ty / tl, w = Math.abs(this.D.wave[Math.floor(a0 + u * span)] || 0) * top
+        const long = r * (.05 + .17 * w) * Math.sin(Math.PI * clamp(u * .92 + .06)) ** .7 * size * fade ** .6 / (1 + .25 * curl * u ** 3), m = long * 1.1
+        // Out from the stem to both sides, and a little forward.
+        for (const s of [1, -1]) { const lx = (ax * .5 - ay * .8 * s) * long, ly = (ay * .5 + ax * .8 * s) * long, lz = .35 * long, ll = Math.hypot(lx, ly, lz), nx = -lz * lx / ll / ll, ny = -lz * ly / ll / ll, nz = (lx * lx + ly * ly) / ll / ll, nl = Math.hypot(nx, ny, nz), X = lx / ll, Y = ly / ll, Z = lz / ll, A = nx / nl, B = ny / nl, C = nz / nl; g.raw(lx, ly, lz, A * m, B * m, C * m, (Y * C - Z * B) * m * 1.5, (Z * A - X * C) * m * 1.5, (X * B - Y * A) * m * 1.5, q.x, q.y, q.z, c.r, c.g, c.b, light * (.12 + .5 * w)) }
+      }
     })
   }
 
@@ -488,6 +610,8 @@ export class Echoes {
     const flood = big ? big[1] * Math.exp(-after * .75) * (1 - Math.exp(-after * 60)) : 0
     if (flood > .01) { const d = big[2].b.dye; glow.r += d.r * flood * .34; glow.g += d.g * flood * .34; glow.b += d.b * flood * .34 }
     U.from.value.set(x * .08, 0, -1).normalize()
+    U.time.value = s
+    U.cloud.value = clamp(.25 + .6 * (m[2][t] + m[3][t]) / sum + .3 * m[6][t] / sum)
     U.wide.value = clamp(wide * 1.6 + flood)
     this.sun.intensity = 2.1 * light * (1 + .5 * flood)
     this.front.intensity = .75 * light
