@@ -392,7 +392,8 @@ fn view_tiles(state: AppState, t: &Target) -> Vec<u64> {
     tiles_for(scroll * rate, (scroll + visible) * rate, t.total)
 }
 
-/// Why nothing is drawn although the switch is on, as a note for the user.
+/// Why nothing is drawn on the Spectrogram view although the switch is on, as a
+/// note for the user.
 /// `None` when the layers can be drawn. Reads without tracking.
 pub fn blocked_note(state: AppState) -> Option<&'static str> {
     if state.sound_in_untracked() {
@@ -401,8 +402,6 @@ pub fn blocked_note(state: AppState) -> Option<&'static str> {
         Some("Echo separation is off in a timeline")
     } else if PictureXform::of_tiles_now(state).on {
         Some("Echo separation is off while XForm is on")
-    } else if state.viewmode.main_view().get_untracked() != crate::state::MainView::Spectrogram {
-        Some("Echo separation works in the Spec view only")
     } else {
         None
     }

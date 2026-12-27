@@ -137,11 +137,10 @@ impl Overlay {
                     && crate::voice::has_sound(state)
             }
             Overlay::NotchBands => state.notch.bands().with(|b| !b.is_empty()),
-            Overlay::LoudestLine => {
+            Overlay::LoudestLine | Overlay::SourceLayers => {
                 state.current_file_id_tracked().is_some()
                     && state.viewmode.main_view().get() == MainView::Spectrogram
             }
-            Overlay::SourceLayers => state.current_file_id_tracked().is_some(),
             Overlay::BatBook => true,
         }
     }

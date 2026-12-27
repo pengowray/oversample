@@ -613,3 +613,25 @@ test("a selection is drawn over Source layers", async ({ page }) => {
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/selection.png` });
   expect(errors).toEqual([]);
 });
+
+test("only the Spectrogram view is grey under Source layers", async ({ page }) => {
+  const { errors } = await open(page);
+  const filter = () =>
+    page
+      .locator(".main-view .chart-stage > canvas")
+      .first()
+      .evaluate((el) => getComputedStyle(el).filter);
+  const view = page.locator(".view-radio-group button").first();
+  await expect.poll(filter).toContain("grayscale");
+  for (const name of ["Abstract", "Flow", "Resonators"]) {
+    await view.click();
+    await page.locator(".layer-panel").getByText(name, { exact: true }).click();
+    await view.click();
+    await expect(view).toContainText(name.slice(0, 4));
+    await expect.poll(filter, name).toBe("none");
+  }
+  await view.click();
+  await page.locator(".layer-panel").getByText("Spectrogram", { exact: true }).click();
+  await expect.poll(filter).toContain("grayscale");
+  expect(errors).toEqual([]);
+});

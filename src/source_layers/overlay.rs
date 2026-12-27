@@ -307,7 +307,8 @@ pub(super) fn compose(
     out
 }
 
-/// Whether the switch is on. Tracks.
+/// Whether the main view has layers: the switch is on, and it is the
+/// Spectrogram view. The others keep their colours. Tracks.
 ///
 /// The spectrogram under the layers is then grey and dimmed, so that the only
 /// colours in the picture are the layers' own: by a CSS filter in the flat
@@ -315,6 +316,7 @@ pub(super) fn compose(
 /// export with the layers does it with a canvas filter.
 pub fn on(state: AppState) -> bool {
     state.source_layers.enabled().get()
+        && state.viewmode.main_view().get() == crate::state::MainView::Spectrogram
 }
 
 /// A colour of a spectrogram that is drawn without a CSS filter, as [`on`]
