@@ -542,6 +542,7 @@ impl Session {
                 req,
                 source_rate,
                 at,
+                who,
             } => {
                 let Some(AudioModel::BirdNetV3(model)) = self.audio.as_ref().map(|(_, m)| m) else {
                     out.send(
@@ -558,21 +559,32 @@ impl Session {
                 let window = live_window_at(samples, source_rate, Method::BirdNetV3, at as usize);
                 let quiet = v3::steps_without_sound(&window);
                 let steps = if quiet == [true; V3_STEPS] {
-                    Ok(vec![0.0; V3_STEPS * V3_EMBEDDING_LEN])
+                    let mut steps = vec![0.0; V3_STEPS * V3_EMBEDDING_LEN];
+                    if who {
+                        steps.extend(oversample_ipc::who::flat(&[], &[]));
+                    }
+                    Ok(steps)
                 } else {
-                    model.run_steps(&window).map(|(_, mut steps, layers)| {
+                    model.run_steps(&window, who).map(|out| {
+                        let v3::StepsOut {
+                            mut steps,
+                            layers,
+                            who,
+                            ..
+                        } = out;
                         for (step, _) in (steps.chunks_exact_mut(V3_EMBEDDING_LEN))
                             .zip(quiet)
                             .filter(|&(_, q)| q)
                         {
                             step.fill(0.0);
                         }
+                        steps.extend(who.into_iter().flatten());
                         steps.extend(layers.flat());
                         steps
                     })
                 };
                 match steps {
-                    Ok(steps) => out.send(FromWorker::Steps { req }, Some(&steps)),
+                    Ok(steps) => out.send(FromWorker::Steps { req, who }, Some(&steps)),
                     Err(e) => out.send(inference_error(req, format!("{e:#}")), None),
                 }
             }

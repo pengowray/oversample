@@ -24,6 +24,7 @@ pub mod pack;
 pub mod plugins;
 pub mod sound_models;
 pub mod source_layers;
+pub mod who;
 pub mod xc;
 
 /// Hash data extracted from an XC sidecar JSON file (stored under the `_app`

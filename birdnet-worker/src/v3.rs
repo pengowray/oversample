@@ -24,6 +24,7 @@ use oversample_ipc::classifier::{
     Score, V3_BANDS_HZ, V3_EMBEDDING_LEN, V3_STEPS, V3_WINDOW_SAMPLES,
 };
 use oversample_ipc::layers::{self, Layers};
+use oversample_ipc::who::{self, Heard};
 use std::collections::{HashMap, HashSet};
 use tract_onnx::pb::{ModelProto, TensorProto};
 use tract_onnx::prelude::*;
@@ -274,6 +275,15 @@ pub struct ModelOut {
     pub top: Vec<Score>,
 }
 
+/// What [`Model::run_steps`] gives.
+pub struct StepsOut {
+    pub embedding: Vec<f32>,
+    pub steps: Vec<f32>,
+    pub layers: Layers,
+    /// `oversample_ipc::who`'s flat list, when it was asked for.
+    pub who: Option<Vec<f32>>,
+}
+
 fn values(t: &TValue) -> TractResult<Vec<f32>> {
     let t = t.cast_to::<f32>()?;
     Ok(t.to_plain_array_view::<f32>()?.iter().copied().collect())
@@ -357,17 +367,47 @@ impl Model {
 
     /// The window's embedding, the reading of each 1/3 s of it (the
     /// [`V3_STEPS`] steps one after another, [`V3_EMBEDDING_LEN`] values
-    /// each), and what the earlier layers have of it.
-    pub fn run_steps(&self, window: &[f32]) -> TractResult<(Vec<f32>, Vec<f32>, Layers)> {
+    /// each), and what the earlier layers have of it. `who`: also the classes it hears,
+    /// which takes two runs of the last layer.
+    pub fn run_steps(&self, window: &[f32], who: bool) -> TractResult<StepsOut> {
         let (embedding, grids) = self.run_grids(window)?;
-        let steps = steps_of(grids[0].shape(), &values(&grids[0])?)?;
+        let grid = values(&grids[0])?;
+        let steps = steps_of(grids[0].shape(), &grid)?;
+        let textures = values(&grids[2])?;
         let layers = (self.layers)
-            .read(&values(&grids[1])?, &values(&grids[2])?)
+            .read(&values(&grids[1])?, &textures)
             .ok_or_else(|| {
                 let shapes = (grids[1].shape(), grids[2].shape());
                 TractError::msg(format!("the earlier layers have the shapes {shapes:?}"))
             })?;
-        Ok((embedding, steps, layers))
+        let who = if who {
+            let quiet = steps_without_sound(window);
+            let all = self.run_head([&embedding[..], &steps[..]].concat())?;
+            let classes = all.len() / ROWS;
+            let bands = self.run_head(bands_of(grids[0].shape(), &grid, !0)?)?;
+            let mut top: Vec<usize> = (0..classes).filter(|&c| all[c] >= who::LEAST).collect();
+            top.sort_unstable_by(|&a, &b| all[b].total_cmp(&all[a]));
+            top.truncate(who::TOP);
+            let score = |v: &[f32], row: usize, c: usize| before_sigmoid(v[row * classes + c]);
+            let heard: Vec<Heard> = (top.into_iter())
+                .map(|c| Heard {
+                    class: c,
+                    confidence: all[c],
+                    steps: std::array::from_fn(|k| (!quiet[k]).then(|| score(&all, 1 + k, c))),
+                    bands: std::array::from_fn(|b| score(&bands, b, c)),
+                })
+                .collect();
+            let tones = self.layers.read_tones(&textures).unwrap_or_default();
+            Some(who::flat(&heard, &tones))
+        } else {
+            None
+        };
+        Ok(StepsOut {
+            embedding,
+            steps,
+            layers,
+            who,
+        })
     }
 
     fn run_grids(&self, window: &[f32]) -> TractResult<(Vec<f32>, TVec<TValue>)> {

@@ -65,6 +65,9 @@ struct Readings {
     layers: BTreeMap<u32, (Centred, Rc<Layers>)>,
     /// Windows read whose layers were dropped: read again when they are wanted.
     bare: HashSet<u32>,
+    /// Which classes the model hears in each window (`oversample_ipc::who`), of
+    /// those that were read while the Garden was open.
+    who: BTreeMap<u32, Rc<[f32]>>,
 }
 
 /// The most moments whose layers are kept, and how many of them stay when there
@@ -130,6 +133,7 @@ impl Readings {
         let (from, to) = (now.saturating_sub(LAYERS_KEPT / 2), now + LAYERS_KEPT / 2);
         self.layers.retain(|m, _| (from..=to).contains(m));
         let whole = |w: &&u32| **w >= from && **w + V3_STEPS as u32 <= to + 1;
+        self.who.retain(|w, _| (from..=to).contains(w));
         self.bare = self.windows.iter().filter(|w| !whole(w)).copied().collect();
     }
 
@@ -203,6 +207,7 @@ thread_local! {
     static TABLE: RefCell<Option<Rc<Table>>> = const { RefCell::new(None) };
     static NEXT_REQ: Cell<u32> = const { Cell::new(0) };
     static USERS: Cell<u32> = const { Cell::new(0) };
+    static WHO_USERS: Cell<u32> = const { Cell::new(0) };
     /// Goes up with each new user, so that the wait after an earlier last user
     /// stops nothing.
     static USES: Cell<u32> = const { Cell::new(0) };
@@ -277,6 +282,23 @@ impl Drop for InUse {
     }
 }
 
+/// Kept by the Garden: while there is one, each window that is read also gives the
+/// classes the model hears in it ([`who`]).
+pub struct WhoInUse(());
+
+impl WhoInUse {
+    pub fn new() -> Self {
+        WHO_USERS.set(WHO_USERS.get() + 1);
+        Self(())
+    }
+}
+
+impl Drop for WhoInUse {
+    fn drop(&mut self) {
+        WHO_USERS.set(WHO_USERS.get() - 1);
+    }
+}
+
 /// The moment `s` seconds from a sound's start is in.
 pub fn moment_at(s: f64) -> u32 {
     (s.max(0.0) * f64::from(PER_SECOND)) as u32
@@ -342,6 +364,37 @@ pub fn wanted_between(focus: &Focus, start: u32, from: u32, to: u32) -> Option<u
     })
 }
 
+/// The same for the Garden, which also needs the classes heard in each window.
+pub fn wanted_with_who(focus: &Focus, start: u32, from: u32, to: u32) -> Option<u32> {
+    let last = last_start(focus);
+    READINGS.with(|r| {
+        let r = r.borrow();
+        let of_sound = r.iter().find(|(k, _)| *k == focus.key);
+        (start..=to)
+            .chain((from..start).rev())
+            .map(|m| window_with(m, 0).min(last))
+            .find(|w| of_sound.is_none_or(|(_, r)| !r.who.contains_key(w)))
+    })
+}
+
+/// The windows that have the moments `from..=to` among their middle steps, or all there
+/// is of them at the sound's ends.
+pub fn windows_of(focus: &Focus, from: u32, to: u32) -> Vec<u32> {
+    let last = last_start(focus);
+    let mut all: Vec<u32> = (from..=to).map(|m| window_with(m, 0).min(last)).collect();
+    all.dedup();
+    all
+}
+
+/// Which classes the model hears in the window of the sound `key` that starts at moment
+/// `window`, as `oversample_ipc::who` writes it. `None` when it is not read yet.
+pub fn who(key: SoundKey, window: u32) -> Option<Rc<[f32]>> {
+    READINGS.with(|r| {
+        let r = r.borrow();
+        (r.iter().find(|(k, _)| *k == key)?.1.who.get(&window)).cloned()
+    })
+}
+
 /// The start of the last window that can be read.
 fn last_start(focus: &Focus) -> u32 {
     match focus.key.file {
@@ -400,7 +453,9 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
         n.set(n.get().wrapping_add(1));
         n.get()
     });
-    let Reply::Steps(steps) = worker::wait(worker::steps(req, rate, skip, &samples)?).await? else {
+    let asked = WHO_USERS.get() > 0;
+    let waiter = worker::steps(req, rate, skip, asked, &samples)?;
+    let Reply::Steps(steps, with_who) = worker::wait(waiter).await? else {
         return Ok(false);
     };
     let Some(table) = TABLE.with(|t| t.borrow().clone()) else {
@@ -410,7 +465,7 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
         return Ok(false);
     }
     // The box on screen and a video may ask for the same window.
-    if has_window(focus, window) {
+    if has_window(focus, window) && !(with_who && who(focus.key, window).is_none()) {
         return Ok(true);
     }
     READINGS.with(|r| {
@@ -421,6 +476,13 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
         let first = of_sound.1.windows.insert(window);
         of_sound.1.bare.remove(&window);
         let (readings, layers) = steps.split_at(steps.len().min(V3_STEPS * V3_EMBEDDING_LEN));
+        let layers = if with_who {
+            let (who, layers) = layers.split_at(layers.len().min(oversample_ipc::who::LEN));
+            of_sound.1.who.insert(window, who.into());
+            layers
+        } else {
+            layers
+        };
         let layers = Layers::of(layers);
         for (k, reading) in readings.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
             let place = table.place(k, reading);

@@ -911,8 +911,14 @@ pub enum ToWorker {
     },
     /// BirdNET+ V3.0's reading of each 1/3 s of one window, cut out of a
     /// recording as for `Live`: the model must be in the audio slot. Answered
-    /// by `Steps`. It leaves any run alone.
-    Steps { req: u32, source_rate: u32, at: u32 },
+    /// by `Steps`. It leaves any run alone. `who`: also which classes it hears.
+    Steps {
+        req: u32,
+        source_rate: u32,
+        at: u32,
+        #[serde(default)]
+        who: bool,
+    },
     /// Build one of the small networks from [`attach::BYTES`]. It has a place of
     /// its own. Answered by `Loaded`, with [`SoundModel::file`] as the key.
     LoadSound { model: SoundModel },
@@ -1012,8 +1018,13 @@ pub enum FromWorker {
     /// [`V3_STEPS`] readings of [`V3_EMBEDDING_LEN`] values, in time order,
     /// all zeros for a window of digital silence. `crate::moments` says what
     /// they mean. After them comes what the model's earlier layers have of the
-    /// window, as `crate::layers` writes it.
-    Steps { req: u32 },
+    /// window, as `crate::layers` writes it. With `who`, the [`crate::who::LEN`]
+    /// values of `crate::who` are between the two.
+    Steps {
+        req: u32,
+        #[serde(default)]
+        who: bool,
+    },
     /// The answer to `Hear`: [`attach::EMBEDDING`] has the readings of all the
     /// windows in time order, [`SoundModel::frames`] of
     /// [`SoundModel::values`] numbers for each. All zeros for a window of digital

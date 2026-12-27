@@ -192,6 +192,16 @@ impl Table {
     }
 
     fn read_textures(&self, grid: &[f32]) -> Vec<f32> {
+        self.textures_of(grid, 2..TEXTURE_OUT)
+    }
+
+    /// How much each cell is a tone, which [`Layers::textures`] doesn't have:
+    /// [`BANDS`] values for each column of the texture grid.
+    pub fn read_tones(&self, grid: &[f32]) -> Option<Vec<f32>> {
+        (grid.len() == TEXTURE_GRID.1.iter().product::<usize>()).then(|| self.textures_of(grid, 1..2))
+    }
+
+    fn textures_of(&self, grid: &[f32], outs: std::ops::Range<usize>) -> Vec<f32> {
         let shape @ [_, rows, cols] = TEXTURE_GRID.1;
         let mut k = weigh(&self.textures, TEXTURE_OUT, grid, shape);
         shares(&mut k, 5);
@@ -209,9 +219,9 @@ impl Table {
                 .unwrap_or(self.axis.len());
             (under.saturating_sub(1) / in_row).min(rows - 1)
         };
-        let mut out = Vec::with_capacity(cols * TEXTURES * BANDS);
+        let mut out = Vec::with_capacity(cols * outs.len() * BANDS);
         for col in 0..cols {
-            for texture in &k[2..] {
+            for texture in &k[outs.clone()] {
                 out.extend((0..BANDS).map(|b| texture[row(b) * cols + col]));
             }
         }

@@ -60,7 +60,8 @@ pub enum Reply {
     /// The Geomodel's score for each of its species.
     Occurrence(Vec<f32>),
     /// BirdNET+ V3.0's readings of a window's 1/3 s steps, back to back.
-    Steps(Vec<f32>),
+    /// The readings, and whether `oversample_ipc::who`'s values are among them.
+    Steps(Vec<f32>, bool),
 }
 
 pub type Waiter = oneshot::Receiver<Result<Reply, ClassifierError>>;
@@ -434,13 +435,13 @@ fn on_message(lane: Lane, ev: MessageEvent) {
             FromWorker::Occurrence { req, scores } => {
                 client.resolve(&Wait::Occurrence(req), Ok(Reply::Occurrence(scores)));
             }
-            FromWorker::Steps { req } => {
+            FromWorker::Steps { req, who } => {
                 let steps = js_sys::Reflect::get(&data, &attach::EMBEDDING.into())
                     .ok()
                     .and_then(|v| v.dyn_into::<js_sys::Float32Array>().ok())
                     .map(|a| a.to_vec())
                     .unwrap_or_default();
-                client.resolve(&Wait::Steps(req), Ok(Reply::Steps(steps)));
+                client.resolve(&Wait::Steps(req), Ok(Reply::Steps(steps, who)));
             }
             // The denoiser's answers go to its own worker's client
             // (`crate::denoise`), never to this one.
@@ -848,7 +849,14 @@ pub fn occurrence(
 /// steps: the window that starts `at` model samples into `samples`
 /// (`oversample_ipc::classifier::live_cut`). `Superseded` while no model has
 /// been sent to the worker: one that is starting drops what it is asked.
-pub fn steps(req: u32, source_rate: u32, at: u32, samples: &[f32]) -> Result<Waiter, Stopped> {
+/// `who`: also which classes the model hears.
+pub fn steps(
+    req: u32,
+    source_rate: u32,
+    at: u32,
+    who: bool,
+    samples: &[f32],
+) -> Result<Waiter, Stopped> {
     slot(Lane::Drawing).with(|c| {
         let mut c = c.borrow_mut();
         // `family` is set when the model is posted, and the worker takes messages
@@ -863,6 +871,7 @@ pub fn steps(req: u32, source_rate: u32, at: u32, samples: &[f32]) -> Result<Wai
                 req,
                 source_rate,
                 at,
+                who,
             },
             Some((attach::SAMPLES, &arr)),
             Some(&buf),

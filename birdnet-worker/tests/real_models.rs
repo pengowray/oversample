@@ -1079,7 +1079,8 @@ fn birdnet_v3_moments_for_the_python_check() {
     ] {
         let (samples, rate) = load(&sounds_dir().join(name), 6.0);
         let window = birdnet_worker::session::live_window(&samples, rate, Method::BirdNetV3);
-        let (_, steps, layers) = model.run_steps(&window).unwrap();
+        let birdnet_worker::v3::StepsOut { steps, layers, .. } =
+            model.run_steps(&window, false).unwrap();
         for (k, reading) in steps.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
             let place = table.place(k, reading).unwrap();
             places.extend(place);
