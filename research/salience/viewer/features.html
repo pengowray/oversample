@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Features and orrery</title>
+<style>
+:root{color-scheme:dark;--bg:#111;--ink:#e0e0e0;--soft:#a0a0a0;--on:#354a85;--onink:#e6ecff;--focus:#6ea8fe;--up:#ffb45a;--down:#4f9bdc}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 "Segoe UI",system-ui,-apple-system,sans-serif}
+main{max-width:1600px;margin:0 auto;padding:12px 16px}
+a{color:#9cc2ff;text-decoration:none}a:hover{text-decoration:underline}
+button{font:inherit;color:inherit;background:#2a2a2a;border:0;border-radius:6px;padding:5px 11px;cursor:pointer}
+button:hover{background:#353535}button[aria-pressed=true]{background:var(--on);color:var(--onink)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.bar{display:flex;flex-wrap:wrap;gap:6px 24px;align-items:center;margin-bottom:10px}
+.set{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.set>span{color:var(--soft);margin-right:4px}
+#play{width:80px;background:#e0e0e0;color:#111;font-weight:600}#play:hover{background:#fff}
+#page{display:grid;grid-template-columns:minmax(0,1fr) 520px;gap:20px;align-items:start}
+#sky{position:relative;height:calc(100vh - 330px);min-height:320px;background:#0b0c10;border-radius:8px 8px 0 0;overflow:hidden}
+#sky canvas{display:block;width:100%;height:100%;touch-action:none}
+.tag{position:absolute;left:0;top:0;font-size:13px;color:#fff;text-shadow:0 0 4px #000,0 0 4px #000;pointer-events:none;white-space:nowrap}.tag.small{font-size:12px;color:#c8c8c8}
+#strip{position:relative;height:130px;background:#000;cursor:pointer;overflow:hidden}#strip canvas{display:block;width:100%;height:100%}
+.line{position:absolute;top:0;bottom:0;left:0;width:1px;background:#fff;pointer-events:none}
+#shows{margin:8px 0 0}#key{color:var(--soft);font-size:14px;min-height:24px;margin-top:4px}
+.key{display:inline-block;width:10px;height:10px;border-radius:2px;margin:0 4px 0 10px}
+h2{font-size:16px;font-weight:600;margin:0 0 4px}
+.head{display:flex;justify-content:space-between;align-items:center;margin-bottom:4px}
+.cols,.row{display:grid;grid-template-columns:minmax(0,1fr) 84px 84px 74px;gap:10px;align-items:center}
+.cols{font-size:13px;color:var(--soft);padding:0 6px 2px}
+#list{position:relative;height:456px;overflow:hidden}
+.row{position:absolute;left:0;right:0;top:0;height:36px;padding:0 6px;border-radius:4px;transition:transform .1s ease-out,opacity .1s;opacity:0}
+.row.on{opacity:1}.row b{display:block;font-weight:600;line-height:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.row small{display:block;font-size:12px;line-height:15px;color:var(--soft);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row em{font-style:normal;font-variant-numeric:tabular-nums;font-size:13px;text-align:right;white-space:nowrap}
+.m{height:8px;background:#262626;border-radius:2px;overflow:hidden;position:relative}.m i{position:absolute;inset:0;background:#c8c8c8;transform-origin:0 0;transform:scaleX(0)}
+.m.c i{left:50%;background:var(--up)}.m.c i.d{background:var(--down)}.m.c::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:#777}
+#here{margin-top:14px}.src{display:grid;grid-template-columns:140px minmax(0,1fr) 84px 74px;gap:10px;align-items:center;height:26px;padding:0 6px}.src b{font-weight:600}.src span{color:var(--soft);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.src em{font-style:normal;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
+.src.off b,.src.off em{color:#8a8a8a;font-weight:400}
+#credit{color:var(--soft);font-size:14px;margin:8px 0 0}
+@media(max-width:1100px){#page{grid-template-columns:minmax(0,1fr)}#sky{height:46vh}}
+@media(max-width:600px){.cols,.row{grid-template-columns:minmax(0,1fr) 54px 54px 62px;gap:6px}.src{grid-template-columns:minmax(0,1fr) 54px 62px}.src span{display:none}}
+</style>
+</head>
+<body>
+<main>
+<div class="bar">
+  <button id="play">Play</button>
+  <div class="set" id="clips" role="group" aria-label="Recording"></div>
+  <a href="index.html">Salience maps</a>
+</div>
+<div id="page">
+  <div>
+    <div id="sky"></div>
+    <div id="strip"><canvas></canvas><div class="line"></div></div>
+    <div class="set" id="shows" role="group" aria-label="Picture"></div>
+    <div id="key"></div>
+    <p id="credit"></p>
+  </div>
+  <div>
+    <div class="head"><h2>Features</h2><div class="set" id="orders" role="group" aria-label="Order"></div></div>
+    <div class="cols"><span></span><span>Amount</span><span>Change</span><span></span></div>
+    <div id="list"></div>
+    <div id="here"><h2>Sources</h2><div id="sources"></div></div>
+  </div>
+</div>
+<audio id="audio" preload="auto"></audio>
+</main>
+<script src="clips/recordings.js"></script>
+<script src="clips/features.js"></script>
+<script type="module" src="features.js"></script>
+</body>
+</html>

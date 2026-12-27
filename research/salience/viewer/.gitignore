@@ -1,1 +1,3 @@
 clips/
+# Made by ../model_*.py
+*.glb
