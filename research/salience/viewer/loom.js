@@ -33,7 +33,10 @@ const SPOOLS = 9, THROW_S = .15, FOOT = -2.35, REST = -2.02
 export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, t) => a + (b - a) * t
 
 // Dyes, one for each source, as far apart as they get on a dark ground.
-export const DYES = ['#e5553a', '#f0b83c', '#4a78e0', '#35b58c', '#e87fae', '#9a6be0', '#8fc7ea', '#b5c94a']
+// A kind of source has the same colour in every recording. Sources of one kind differ
+// a little.
+const HUE = {Birds: .125, People: .015, Music: .75, Insects: .37, 'Weather and water': .58, Machines: .065}
+export const dyesOf = sources => { const n = {}; return sources.map(s => { const k = n[s.group] = (n[s.group] || 0) + 1; return new T3.Color().setHSL(((HUE[s.group] ?? .48) + [0, .05, -.035, .09, .13][(k - 1) % 5] + 1) % 1, .78, .57) }) }
 export const xOf = hz => (Math.log(hz / LOW) / Math.log(HIGH / LOW) - .5) * WIDTH
 
 // ---- materials ---------------------------------------------------------------
@@ -337,7 +340,7 @@ export class Loom {
     this.box.querySelectorAll('.tag').forEach(e => e.remove())
     this.D = D
     this.label = label
-    this.dyes = D.sources.map((s, k) => new T3.Color(DYES[k % DYES.length]))
+    this.dyes = dyesOf(D.sources)
     this.cloth()
     this.shuttles = D.sources.map((s, k) => {
       const m = yarn()

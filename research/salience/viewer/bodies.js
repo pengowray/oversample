@@ -99,7 +99,7 @@ export class Copies {
 }
 
 // A round bar whose points, width and colour are given again for each frame.
-class Bar {
+export class Bar {
   constructor(scene, points, sides) {
     this.points = points
     this.sides = sides

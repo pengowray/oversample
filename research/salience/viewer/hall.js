@@ -82,7 +82,9 @@ export function skin(m) {
 
 // It mirrors the hall, but not the loom's threads: those are on layer 1.
 export class Water {
-  constructor(scene) {
+  constructor(scene, y = WATER) {
+    this.y = y
+    this.haze = new T3.Color(.0044, .0048, .0075)
     this.rings = Array.from({length: RINGS}, () => new T3.Vector4(0, 0, 9, 0))
     this.dyes = Array.from({length: RINGS}, () => new T3.Color())
     this.tones = new Float32Array(RINGS)
@@ -90,10 +92,10 @@ export class Water {
     this.target = new T3.WebGLRenderTarget(4, 4, {type: T3.HalfFloatType, samples: 2})
     this.through = new T3.Matrix4()
     this.mesh = new T3.Mesh(new T3.CircleGeometry(60, 96).rotateX(-Math.PI / 2), new T3.ShaderMaterial({
-      uniforms: {mirror: {value: this.target.texture}, through: {value: this.through}, rings: {value: this.rings}, dyes: {value: this.dyes}, tones: {value: this.tones}, fog: {value: new T3.Vector4()}},
+      uniforms: {mirror: {value: this.target.texture}, through: {value: this.through}, rings: {value: this.rings}, dyes: {value: this.dyes}, tones: {value: this.tones}, fog: {value: new T3.Vector4()}, haze: {value: this.haze}, glow: {value: this.glow = new T3.Color(0, 0, 0)}, from: {value: this.from = V(0, 0, -1)}},
       vertexShader: 'varying vec3 at; void main(){ vec4 w = modelMatrix * vec4(position, 1.); at = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
       fragmentShader: `
-        uniform sampler2D mirror; uniform mat4 through; uniform vec4 rings[${RINGS}]; uniform vec3 dyes[${RINGS}]; uniform float tones[${RINGS}]; uniform vec4 fog; varying vec3 at;
+        uniform sampler2D mirror; uniform mat4 through; uniform vec4 rings[${RINGS}]; uniform vec3 dyes[${RINGS}]; uniform float tones[${RINGS}]; uniform vec4 fog; uniform vec3 haze, glow, from; varying vec3 at;
         void main(){
           vec2 slope = vec2(0.); vec3 lit = vec3(0.);
           for (int i = 0; i < ${RINGS}; i++) {
@@ -111,11 +113,11 @@ export class Water {
           gl_FragColor = vec4(c, 1.);
           #include <tonemapping_fragment>
           // The background's colour, which has no tone mapping.
-          gl_FragColor.rgb = mix(gl_FragColor.rgb, vec3(.0044, .0048, .0075), far);
+          gl_FragColor.rgb = mix(gl_FragColor.rgb, haze + glow * (.25 + .75 * pow(max(0., dot(normalize(vec3(at.x - cameraPosition.x, 0., at.z - cameraPosition.z)), from)), 6.)), far);
           #include <colorspace_fragment>
         }`,
     }))
-    this.mesh.position.y = WATER
+    this.mesh.position.y = y
     scene.add(this.mesh)
   }
 
@@ -124,13 +126,13 @@ export class Water {
     const e = this.eye, w = Math.max(4, Math.floor(r.domElement.width * .6)), h = Math.max(4, Math.floor(r.domElement.height * .6))
     if (this.target.width !== w || this.target.height !== h) this.target.setSize(w, h)
     const to = cam.getWorldDirection(this.d ||= V()).add(cam.position)
-    e.position.set(cam.position.x, 2 * WATER - cam.position.y, cam.position.z)
+    e.position.set(cam.position.x, 2 * this.y - cam.position.y, cam.position.z)
     e.up.set(0, -1, 0)
-    e.lookAt(to.x, 2 * WATER - to.y, to.z)
+    e.lookAt(to.x, 2 * this.y - to.y, to.z)
     e.updateMatrixWorld()
     e.projectionMatrix.copy(cam.projectionMatrix)
     this.through.set(.5, 0, 0, .5, 0, .5, 0, .5, 0, 0, .5, .5, 0, 0, 0, 1).multiply(e.projectionMatrix).multiply(e.matrixWorldInverse)
-    const p = (this.p ||= new T3.Plane()).set(V(0, 1, 0), -WATER).applyMatrix4(e.matrixWorldInverse), c = new T3.Vector4(p.normal.x, p.normal.y, p.normal.z, p.constant), m = e.projectionMatrix.elements
+    const p = (this.p ||= new T3.Plane()).set(V(0, 1, 0), -this.y).applyMatrix4(e.matrixWorldInverse), c = new T3.Vector4(p.normal.x, p.normal.y, p.normal.z, p.constant), m = e.projectionMatrix.elements
     const q = new T3.Vector4((Math.sign(c.x) + m[8]) / m[0], (Math.sign(c.y) + m[9]) / m[5], -1, (1 + m[10]) / m[14])
     c.multiplyScalar(2 / c.dot(q))
     m[2] = c.x; m[6] = c.y; m[10] = c.z + 1; m[14] = c.w

@@ -50,6 +50,12 @@ for x, y, h, w, a, b in ((-0.3, 0.06, 0.7, 0.13, -0.35, 0.2), (-0.05, -0.05, 1.0
     p.add(lathe([(w * 0.6, 0), (w, h * 0.45), (w * 0.55, h * 0.8), (0, h)], 5), "tint", turn=Matrix.Translation((x, y, 0)) @ R(a, 4, "Y") @ R(b, 4, "X"), smooth=1)
 p.done()
 
+# One loose splinter, which flies: cut to 4 long faces, with a brass band where it broke off.
+p = Part("shard")
+p.add(lathe([(0.0, -0.42), (0.16, -0.3), (0.24, 0.02), (0.13, 0.5), (0.0, 1.0)], 4), "tint", turn=Matrix.Diagonal((1, 0.42, 1, 1)))
+p.add(lathe([(0.17, -0.31), (0.2, -0.29), (0.215, -0.22), (0.19, -0.2)], 4), "brass", turn=Matrix.Diagonal((1.06, 0.48, 1, 1)))
+p.done()
+
 # What joins them: a bar with an eye at each end, from x = 0 to 1.
 p = Part("link")
 p.add(lathe([(0.5, 0.0), (0.38, 0.1), (0.38, 0.9), (0.5, 1.0)], 8), "tint", turn=X)
