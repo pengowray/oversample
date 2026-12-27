@@ -126,11 +126,11 @@ def flake(u, v):
     q = 2 * v - 1
     long = 0.98 + 0.07 * abs(cos(3 * pi * v)) - 0.4 * max(0, v - 0.62)
     r, a = 0.12 + u * long, 0.62 * q
-    return (r * sin(a), 0.3 * sin(pi * min(1, 0.12 + 0.7 * u)) * cos(1.1 * q) + 0.035 * u * abs(cos(3 * pi * v)) + 0.02 * sin(9 * u), r * cos(a) - 0.55)
+    return (r * sin(a), 0.42 * sin(pi * min(1, 0.12 + 0.72 * u)) * cos(1.25 * q) + 0.085 * u * abs(cos(3 * pi * v)) + 0.03 * sin(9 * u + q), r * cos(a) - 0.55)
 
 
 p = Part("shard")
-p.add(sheet(5, 12, flake, 0.03), "tint", smooth=50)
+p.add(sheet(6, 18, flake, 0.05), "tint", smooth=50)
 p.done()
 
 # What joins them, from x = 0 to 1: a sinew of three strands.

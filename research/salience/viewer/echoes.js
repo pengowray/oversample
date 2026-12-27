@@ -71,7 +71,7 @@ vec3 bumped(vec3 n, vec3 at, float h, float face){ vec3 sx = dFdx(at), sy = dFdy
 // deep, whether it has the veins of a leaf, and where its bare foot ends. Bone, horn, shell and leaf have their
 // grain along the way they grow.
 const GRAIN = {
-  tone: [[5, 24, 24], .05, 0, [.1, .7]], stack: [[30, 3.5, 30], .06, 0, [.1, .75]], pulses: [[7, 40, 7], .05, 0, [.1, .55]], noise: [[44, 3, 44], .05, 0, [.05, .7]], shard: [[34, 7, 20], .06],
+  tone: [[5, 24, 24], .05, 0, [.1, .7]], stack: [[30, 3.5, 30], .06, 0, [.1, .75]], pulses: [[13, 26, 13], .06, 0, [.1, .55]], noise: [[44, 3, 44], .05, 0, [.05, .7]], shard: [[11, 30, 11], .05],
   link: [[9, 4, 4], .16], twig: [[7, 5, 5], .2], cap: [[26, 26, 26], .05], petal: [[5, 3, 46], .03, 1, [.02, .42]], leaf: [[6, 3, 40], .04, 1],
 }
 const surface = (name, leaf) => {
@@ -224,13 +224,17 @@ export class Echoes {
         }`,
     }))
     this.sky.renderOrder = -1
+    this.sky.frustumCulled = false
+    // Larger than the water, or the water far away has no sky to reflect.
+    this.sky.scale.setScalar(16)
     S.add(this.sky)
     this.water = new Water(S, 0)
+    this.water.mesh.scale.set(16, 1, 16)
     this.stars = new T3.InstancedMesh(new T3.SphereGeometry(1, 8, 6), new T3.MeshBasicMaterial({fog: false}), 400)
     this.stars.frustumCulled = false
     this.stars.setColorAt(0, new T3.Color('#fff'))
     S.add(this.stars)
-    this.lights = Array.from({length: 4}, () => { const l = new T3.PointLight('#fff', 0, 14, 1.3); S.add(l); return l })
+    this.lights = Array.from({length: 4}, () => { const l = new T3.PointLight('#fff', 0, 12, 1.1); S.add(l); return l })
     this.arches = Array.from({length: ARCHES * 2}, () => ({bar: new Bar(S, 56, 7), P: Array.from({length: 56}, () => V())}))
     this.tags = []
     this.trails = []
@@ -407,6 +411,9 @@ export class Echoes {
   // A colour of a source: low is dark and full, high is pale.
   tint(b, p, v) { return this.c.setHSL((b.hsl.h + (p - .4) * .16 + 1) % 1, clamp(b.hsl.s * (1.12 - .35 * p)), clamp(.2 + .26 * p + .22 * v)) }
 
+  // The other colour of a source, across the wheel, for the heads of its stamens.
+  accent(b, p, v) { return this.c.setHSL((b.hsl.h + .4 + p * .14) % 1, clamp(b.hsl.s * .72), clamp(.3 + .16 * p + .22 * v)) }
+
   draw(s) {
     const D = this.D, L = this.loom, K = this.kit
     if (!D) return
@@ -424,7 +431,7 @@ export class Echoes {
       this.flower(b, s, now, here, focus)
       this.ribbon(b, s, focus)
       const l = this.lights[b.i]
-      if (l) { l.position.set(b.x, 1.6, b.z + .4); l.color.copy(b.dye); const q = at(b.quick, s); l.intensity = 46 * q * q * focus }
+      if (l) { l.position.set(b.x, 2.6, b.z + 1.6); l.color.copy(b.dye); const q = at(b.quick, s); l.intensity = 17 * q * q * focus }
     }
     for (let k = this.all.length; k < 4; k++) this.lights[k].intensity = 0
     this.arch(big, after)
@@ -445,11 +452,15 @@ export class Echoes {
   ring(b, e, sal, age) {
     const life = 1 - age / (.9 + 3.6 * sal)
     if (life <= 0) return
-    const K = this.kit, N = b.count, pts = this.pts ||= new Float32Array(97 * 4), q = [0, 0], u0 = (.1 + .5 * sal) * (1 - Math.exp(-age * 3.6)) + .012 * age, spin = e.turn * .09 * (1 - Math.exp(-age * 1.6))
+    const K = this.kit, N = b.count, pts = this.pts ||= new Float32Array(97 * 4), q = [0, 0], u0 = (.1 + .5 * sal) * (1 - Math.exp(-age * 6.5)) + .012 * age, spin = .1 + e.place * .45 + e.turn * .09 * (1 - Math.exp(-age * 1.6))
     const span = (2 + e.place * 7) * this.D.waveRate / (100 * 150 ** e.place), top = 1 / Math.max(.02, this.peak(this.D, e.wave, span)), sway = b.size * .16 * (.3 + sal), wave = this.D.wave
-    const rise = 1 + .35 * Math.exp(-age * 8) * Math.cos(age * 26), sink = clamp(life * 1.7) ** 1.5, fire = Math.exp(-age * 3.2)
+    const rise = 1 + .35 * Math.exp(-age * 8) * Math.cos(age * 26), sink = clamp(life * 1.7) ** 1.5, fire = Math.exp(-age * 5)
     for (let j = 0; j <= N; j++) {
-      const a = (j % N) / N, x = e.wave + mirror(a) * span, x0 = Math.floor(x), v = ((wave[x0] || 0) + ((wave[x0 + 1] || 0) - (wave[x0] || 0)) * (x - x0)) * top * sway
+      const a = (j % N) / N, x0 = Math.floor(e.wave + mirror(a) * span), m = Math.max(1, Math.round(span * 2 / N / 4))
+      // The mean of the samples round it, or the line has corners.
+      let v = 0
+      for (let i = -3; i <= 3; i++) v += (wave[x0 + i * m] || 0) * (4 - Math.abs(i)) / 16
+      v *= top * sway * (1 - Math.exp(-age * 60) * .2)
       this.go(b.i, a + spin, u0, q)
       const dx = q[0] - b.x, dz = q[1] - b.z, d = Math.hypot(dx, dz) || 1, k = j * 4
       pts[k] = q[0] + dx / d * v; pts[k + 2] = q[1] + dz / d * v
@@ -465,11 +476,12 @@ export class Echoes {
       K.link.raw(tx, ty, tz, ux * thick, uy * thick, uz * thick, nx * thick, 0, nz * thick, x, y, z, c.r, c.g, c.b, (.1 + 1.2 * fire) * sal)
       if (v < .08 || e.soft) continue
       // Low parts are wide and heavy, high ones thin.
-      const kind = e.kind[j], h = b.size * (.12 + 1.15 * v) * (.12 + 1.05 * sal) * sink * rise, wide = Math.min(long * .98, .7) * (1.05 - .35 * p), flat = kind === 0 ? Math.min(h, wide * 1.4) : h, deep = kind === 0 ? flat : wide
+      const kind = e.kind[j], h = b.size * (.12 + 1.15 * v) * (.12 + 1.05 * sal) * sink * rise * (1 - .5 * clamp((z - b.z - 1) / 2.5)), wide = Math.min(long * .98, .7) * (1.05 - .35 * p), flat = kind === 0 ? Math.min(h, wide * 1.4) : h, deep = kind === 0 ? flat : wide
       const jump = kind === 2 ? b.size * .8 * sal * v * Math.max(0, age * 3.4 - age * age * 5.6) : 0
       c = this.tint(b, p, v)
+      const lean = kind === 1 || kind === 3 ? clamp((e.L[(j + N - 1) % N] - e.L[(j + 1) % N]) * 1.6, -.45, .45) * h : 0, out = kind === 1 || kind === 3 ? (v - .5) * .5 * h : 0
       const w = kind === 1 ? Math.min(h * .85, long * 2.2) : kind === 2 ? Math.min(h * 1.05, long * 2.4) : kind === 3 ? Math.min(h, long * 1.5) : wide, broad = kind === 0 ? wide : w
-      K[KINDS[kind]].raw(ix * w, iy * w, iz * w, ux * flat, uy * flat, uz * flat, nx * (kind ? broad : deep), 0, nz * (kind ? broad : deep), x + tx / 2, y + ty / 2 + jump, z + tz / 2, c.r, c.g, c.b, .02 + .85 * v * sal * fire)
+      K[KINDS[kind]].raw(ix * w, iy * w, iz * w, ux * flat + ix * lean + nx * out, uy * flat + iy * lean, uz * flat + iz * lean + nz * out, nx * (kind ? broad : deep), 0, nz * (kind ? broad : deep), x + tx / 2, y + ty / 2 + jump, z + tz / 2, c.r, c.g, c.b, .02 + .6 * v * sal * fire)
     }
   }
 
@@ -477,7 +489,7 @@ export class Echoes {
   // side of its note, as high as its pitch. They sway over and shrink as they fade.
   shape(b, e, sal, age) {
     if (e.main === 3 || !e.notes.length || sal < .1 || age > 2.6) return
-    const fade = clamp((2.6 - age) / 1.7), K = this.kit, light = .06 + 1.1 * sal * Math.exp(-age * 3), swing = 1 + .12 * Math.exp(-age * 5) * Math.cos(age * 30)
+    const fade = clamp((2.6 - age) / 1.7), K = this.kit, light = .05 + .6 * sal * Math.exp(-age * 3), swing = 1 + .12 * Math.exp(-age * 5) * Math.cos(age * 30)
     for (const [k, v] of e.notes) {
       const p = k / KEYS, a = (k % 12 + Math.floor(k / 12 % 3) / 3) / 12 * TAU, r = b.size * (.5 + .75 * sal) * (.8 + .35 * (1 - Math.exp(-age * 2))) * swing, top = (.35 + high(p) * .62 * (.5 + .5 * sal)) * (1 - .3 * (1 - fade)), w = b.size * (.018 + .05 * sal * v) * (1.25 - .6 * p) * fade ** .6, ca = Math.cos(a), sa = Math.sin(a), c = this.tint(b, p, .35)
       let x = b.x, y = .12, z = b.z
@@ -487,7 +499,7 @@ export class Echoes {
         this.limb(K.twig, x, y, z, X, Y, Z, w * (1.35 - .8 * t), c.r, c.g, c.b, light * (.3 + .7 * t))
         x = X; y = Y; z = Z
       }
-      const q = b.size * (.05 + .2 * sal * v) * (1.3 - .7 * p) * fade ** .6, d = this.tint(b, p, .8), tip = 1.1, st = Math.sin(tip), ct = Math.cos(tip)
+      const q = b.size * (.05 + .2 * sal * v) * (1.3 - .7 * p) * fade ** .6, d = this.accent(b, p, .5), tip = 1.1, st = Math.sin(tip), ct = Math.cos(tip)
       K.cap.raw(ca * ct * q, -st * q, sa * ct * q, ca * st * q, ct * q, sa * st * q, -sa * q, 0, ca * q, x, y, z, d.r, d.g, d.b, light * 1.3)
     }
   }
@@ -503,31 +515,31 @@ export class Echoes {
   // Noise throws splinters, each as far as a sample of the sound is high.
   spray(b, e, sal, age) {
     if (e.soft || e.main !== 3 && e.main !== 2 || age > 1.5) return
-    const n = Math.round((e.main === 3 ? 80 : 20) * (.25 + sal)), a0 = Math.floor(e.t * this.D.waveRate) + 30, top = Math.max(.02, this.peak(this.D, a0, 1400)), q = [0, 0]
+    const n = Math.round((e.main === 3 ? 110 : 24) * (.25 + sal)), a0 = Math.floor(e.t * this.D.waveRate) + 30, top = Math.max(.02, this.peak(this.D, a0, 1400)), q = [0, 0]
     for (let i = 0; i < n; i++) {
       const w = Math.abs(this.D.wave[a0 + i * 29] || 0) / top, up = b.size * (1.2 + 4.2 * w) * (.35 + .9 * sal), y = .15 + up * age - 4.6 * age * age
       if (y < 0) continue
-      const a = i * .381966, out = (.25 + 1.5 * w) * age * b.size * (.5 + sal), x = b.x + Math.cos(a * TAU) * (b.size * .3 + out), z = b.z + Math.sin(a * TAU) * (b.size * .3 + out), h = b.size * (.05 + .2 * w) * (.4 + sal), r = age * (5 + 9 * w) + i, cr = Math.cos(r), sr = Math.sin(r), co = Math.cos(r * .7), si = Math.sin(r * .7), c = this.tint(b, .4 + .6 * w, .5)
-      this.kit.shard.raw(cr * h * 1.15, sr * h * 1.15 * co, sr * h * 1.15 * si, -sr * h * 1.15, cr * h * 1.15 * co, cr * h * 1.15 * si, 0, -si * h * 1.15, co * h * 1.15, x, y, z, c.r, c.g, c.b, .32 * sal * Math.exp(-age * 2.5))
+      const a = i * .381966, out = (.25 + 1.5 * w) * age * b.size * (.5 + sal), x = b.x + Math.cos(a * TAU) * (b.size * .3 + out), z = b.z + Math.sin(a * TAU) * (b.size * .3 + out), h = b.size * (.045 + .13 * w) * (.4 + sal), r = age * (5 + 9 * w) + i, cr = Math.cos(r), sr = Math.sin(r), co = Math.cos(r * .7), si = Math.sin(r * .7), c = this.tint(b, .4 + .6 * w, .5)
+      this.kit.shard.raw(cr * h * 1.15, sr * h * 1.15 * co, sr * h * 1.15 * si, -sr * h * 1.15, cr * h * 1.15 * co, cr * h * 1.15 * si, 0, -si * h * 1.15, co * h * 1.15, x, y, z, c.r, c.g, c.b, .16 * sal * Math.exp(-age * 3))
     }
   }
 
   // The flower of a source: 12 note names round it, and 3 registers from the outside in.
   flower(b, s, now, here, focus) {
     if (here < .04) return
-    const size = b.size * (.34 + .5 * focus) * clamp(here * 1.5), K = this.kit.petal, y0 = .05 + this.swell(b.x, b.z)
+    const size = b.size * (.44 + .44 * focus) * clamp(here * 1.5), K = this.kit.petal, y0 = .05 + this.swell(b.x, b.z)
     for (let r = 0; r < 3; r++) for (let n = 0; n < 12; n++) {
       let v = 0
       for (let k = n + r * 36; k < Math.min(KEYS, (r + 1) * 36); k += 12) v = Math.max(v, b.K[k * b.S + now])
       if (n % 2 && v < .12 && r) continue
       // Shut it stands up. Its note lays it open and makes it longer.
-      const a = (n + r / 3) / 12 * TAU, open = (.32 - .08 * r) + 1.0 * Math.min(1, v * 1.5), long = size * (1.05 - .2 * r) * (.55 + 1.05 * v), wide = size * (.62 - .12 * r) * (.7 + .5 * v), ca = Math.cos(a), sa = Math.sin(a), so = Math.sin(open), co = Math.cos(open), c = this.tint(b, .2 + r * .3, .15 + .8 * v)
-      K.raw(ca * so * long, co * long, sa * so * long, -ca * co * size, so * size, -sa * co * size, -sa * wide, 0, ca * wide, b.x + ca * size * .08, y0, b.z + sa * size * .08, c.r, c.g, c.b, .03 + 1.5 * v * v * (.3 + .7 * focus))
+      const a = (n + r / 3) / 12 * TAU, open = [.95, .6, .28][r] + (1.35 - [.95, .6, .28][r]) * Math.min(1, v * 1.5), long = size * (.95 - .12 * r) * (.62 + .95 * v), wide = size * (.62 - .12 * r) * (.7 + .5 * v), ca = Math.cos(a), sa = Math.sin(a), so = Math.sin(open), co = Math.cos(open), c = this.tint(b, .2 + r * .3, .15 + .8 * v)
+      K.raw(ca * so * long, co * long, sa * so * long, -ca * co * size, so * size, -sa * co * size, -sa * wide, 0, ca * wide, b.x + ca * size * .08, y0, b.z + sa * size * .08, c.r, c.g, c.b, .03 + .7 * v * v * (.3 + .7 * focus))
     }
   }
 
   // The pitch, as strokes that are drawn at their head and drift away. A stroke is one
-  // note or one glide. Sound with harmonics has 3 strands wound round each other.
+  // note or one glide. Sound with harmonics has a deeper ruffle.
   ribbon(b, s, focus) {
     const {key, loud, from, to} = b.line, P = b.points, now = Math.min(b.S - 1, Math.floor(s * RATE)), first = Math.ceil(s * 50 - .01), Q = this.at ||= Array.from({length: TRAIL}, () => ({age: 0, v: 0, p: 0, w: 0, f: 0, o: 0}))
     let any = false
@@ -563,14 +575,19 @@ export class Echoes {
       const n = i >> 1, side = i % 2 ? 1 : -1, v = on ? big[3][n] : 0
       bar.o.visible = v > .08
       if (!bar.o.visible) return
-      const b = big[2].b, p = n / ARCHES, r = 14.5 - 9.3 * p, fade = clamp((ARCH_S - age) / 3), size = big[1] * (.45 + .55 * v), L = r * 1.32 * (.86 + .14 * (1 - Math.exp(-age * 9))), curl = 5.5 * Math.exp(-age * 1.7) + 6 * (1 - fade) ** 2 + .7, ds = L / (P.length - 1), a0 = Math.floor(big[2].wave), span = (3 + 16 * p) * this.D.waveRate / (130 * 60 ** p), top = 1 / Math.max(.02, this.peak(this.D, a0, span)), light = .3 + .9 * v * Math.exp(-age * 1.2)
+      const b = big[2].b, p = n / ARCHES, r = 14.5 - 9.3 * p, fade = clamp((ARCH_S - age) / 3), size = big[1] * (.45 + .55 * v), L0 = r * 1.32 * (.86 + .14 * (1 - Math.exp(-age * 9))), curl = 5.5 * Math.exp(-age * 1.7) + 6 * (1 - fade) ** 2 + .7, a0 = Math.floor(big[2].wave), span = (3 + 16 * p) * this.D.waveRate / (130 * 60 ** p), top = 1 / Math.max(.02, this.peak(this.D, a0, span)), light = .3 + .9 * v * Math.exp(-age * 1.2)
+      // On the right what is above 0 in the wave, on the left what is below.
+      let own = 0
+      for (let k = 0; k < 40; k++) own += Math.max(0, side * (this.D.wave[Math.floor(a0 + k / 40 * span)] || 0)) * top / 40
+      own = clamp(own * 3)
+      const L = L0 * (.72 + .42 * own), ds = L / (P.length - 1), bend = 1.6 - .55 * own
       let x = b.x * .4 + side * r, y = -.2, z = -5.5 - 3.5 * (1 - p), h = Math.PI / 2
-      P.forEach((q, k) => { const u = k / (P.length - 1); q.set(x, y, z); h = Math.PI / 2 + side * (1.35 * u + curl * u ** 5); x += Math.cos(h) * ds; y += Math.sin(h) * ds; z += .02 * ds })
+      P.forEach((q, k) => { const u = k / (P.length - 1); q.set(x, y, z); h = Math.PI / 2 + side * (bend * u + curl * u ** 5); x += Math.cos(h) * ds; y += Math.sin(h) * ds; z += .02 * ds })
       const thick = (.05 + .16 * (1 - p)) * size * fade ** .7
-      bar.set(P, k => { const u = k / (P.length - 1); return thick * (1 - .82 * u) * (1 + .13 * Math.cos(k * 2.1)) }, (k, c) => c.copy(this.tint(b, p, .25)).multiplyScalar(.5 + .5 * light))
+      bar.set(P, k => { const u = k / (P.length - 1); return thick * (1 - .82 * u) * (1 + .13 * Math.cos(k * 2.1)) }, (k, c) => c.copy(this.tint(b, p * .5, .05)).multiplyScalar(.5 + .4 * light))
       const c = this.tint(b, p, .45), g = this.kit.leaf
       for (let k = 6; k < P.length - 2; k++) {
-        const u = k / (P.length - 1), q = P[k], o = P[k + 1], tx = o.x - q.x, ty = o.y - q.y, tl = Math.hypot(tx, ty) || 1, ax = tx / tl, ay = ty / tl, w = Math.abs(this.D.wave[Math.floor(a0 + u * span)] || 0) * top
+        const u = k / (P.length - 1), q = P[k], o = P[k + 1], tx = o.x - q.x, ty = o.y - q.y, tl = Math.hypot(tx, ty) || 1, ax = tx / tl, ay = ty / tl, w = Math.max(0, side * (this.D.wave[Math.floor(a0 + u * span)] || 0), side * (this.D.wave[Math.floor(a0 + u * span * .5)] || 0) * .7) * top
         const long = r * (.05 + .17 * w) * Math.sin(Math.PI * clamp(u * .92 + .06)) ** .7 * size * fade ** .6 / (1 + .25 * curl * u ** 3), m = long * 1.1
         // Out from the stem to both sides, and a little forward.
         for (const s of [1, -1]) { const lx = (ax * .5 - ay * .8 * s) * long, ly = (ay * .5 + ax * .8 * s) * long, lz = .35 * long, ll = Math.hypot(lx, ly, lz), nx = -lz * lx / ll / ll, ny = -lz * ly / ll / ll, nz = (lx * lx + ly * ly) / ll / ll, nl = Math.hypot(nx, ny, nz), X = lx / ll, Y = ly / ll, Z = lz / ll, A = nx / nl, B = ny / nl, C = nz / nl; g.raw(lx, ly, lz, A * m, B * m, C * m, (Y * C - Z * B) * m * 1.5, (Z * A - X * C) * m * 1.5, (X * B - Y * A) * m * 1.5, q.x, q.y, q.z, c.r, c.g, c.b, light * (.12 + .5 * w)) }
@@ -626,11 +643,14 @@ export class Echoes {
     const room = this.all.length < 2 ? 4.4 : this.all.length === 2 ? 5.6 : 7, d = Math.max(room * .85 / half, room / half / cam.aspect) * (L.follow ? far : 1) * (1 - f.near) * (1 + pull), up = clamp(.27 + (L.lift - .3) + .1 * pull, .05, 1.5), turn = L.turn + f.x * .02
     cam.position.set(f.x + Math.sin(turn) * Math.cos(up) * d, Math.sin(up) * d + .3, f.z + Math.cos(turn) * Math.cos(up) * d)
     cam.lookAt(f.x, 1.9 + 1.4 * pull, f.z)
+    // As far as the water goes, or the horizon is cut off.
+    if (cam.far !== 1000) { cam.far = 1000; cam.updateProjectionMatrix() }
     cam.updateMatrixWorld()
     this.sky.position.set(cam.position.x, 0, cam.position.z)
+    this.stars.position.set(cam.position.x, cam.position.y, cam.position.z)
     this.scene.fog.near = d + 2
     this.scene.fog.far = d + 34
-    this.water.mesh.material.uniforms.fog.value.set(d + 4, 60, 0, 0)
+    this.water.mesh.material.uniforms.fog.value.set(d + 10, 170, 0, 0)
   }
 
   peak(D, a, span) { let m = 0; const step = Math.max(1, Math.floor(span / 60)); for (let i = a; i < a + span; i += step) m = Math.max(m, Math.abs(D.wave[i] || 0)); return m }
@@ -647,7 +667,7 @@ export class Echoes {
       this.show = new T3.EffectComposer(r, new T3.WebGLRenderTarget(w, h, {type: T3.HalfFloatType, samples: 4}))
       this.show.setPixelRatio(1)
       this.show.addPass(new T3.RenderPass(this.scene, this.loom.camera))
-      this.show.addPass(this.bloom = new T3.UnrealBloomPass(new T3.Vector2(w, h), .2, .4, 1))
+      this.show.addPass(this.bloom = new T3.UnrealBloomPass(new T3.Vector2(w, h), .16, .35, 1))
       this.show.addPass(new T3.OutputPass())
     }
     if (this.w !== w || this.h !== h) { this.w = w; this.h = h; this.show.setSize(w, h) }

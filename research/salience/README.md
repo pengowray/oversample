@@ -110,7 +110,33 @@ the surer one gets most of it.
 
 ## The hall and the loom
 
-The page has two scenes, "Bodies" and "Hall".
+The page has three scenes, "Echoes", "Bodies" and "Hall".
+
+Echoes (`viewer/echoes.js`, parts by `model_echo.py`, notes by `notes.py`): a dark water
+under a sky. The sound that stands out most at a moment makes the largest and brightest
+thing at that moment, and the rest stays calm. How much a start stands out comes from its
+strength, less when the same source did the same a moment ago, more after a silence.
+
+| Sound | What it makes |
+|---|---|
+| Pitch | A blade of kelp in the air, as high as the pitch |
+| Pure tone | Vertebrae in the ring that the start sends out |
+| Harmonics | Antlers in the ring |
+| Pulses | Barnacles that jump up |
+| Noise | Sea urchin spines, and bits of shell that fly |
+| Notes at the same time | A stamen for each, out of the source's flower |
+| Low start | A swell in the water, and light in the sky |
+| Far louder than the last seconds | Ferns over the whole scene (0 to 2 in each example) |
+
+A kind of source has one colour in all recordings. The sky, light and haze come from
+BirdNET's 10 kinds of recording. The antler and the sea urchin spines are pieces cut out of
+earlier models in the `orca-gen` project (`DONORS` in `model_echo.py`); the other parts are
+modelled. The grain of all surfaces is made in the shader.
+
+A reviewer who saw one still of each of 7 recordings, without names, matched all 7, mostly
+at 35 to 50% certainty, knowing the list of 7. How many times more the picture changes in the
+frame of a start than when nothing starts: 6.7 thunder, 3.4 dawn, 1.9 cricket, 1.5 story,
+1.2 Bach, where a note starts every 0.2 s.
 
 Bodies (`viewer/bodies.js`, parts by `model_bodies.py`): each source grows one large
 body of parts that plug into each other. A start plugs in a part at the collar of its
@@ -124,7 +150,7 @@ moving part is driven by the recording. In the middle, each source has a vat of 
 with a form over it: 24 rings by frequency, each as wide as the source is loud there.
 Tone, harmonics, pulses and noise (from BirdNET's 4th stage) change what the rings are
 made of. Over them hangs a mobile, whose emblems drop when a feature changes much. The top of each file says what each part shows. Their parts
-are modelled in Blender by `model_hall.py`, `model_loom.py` and `model_bodies.py` (shared code in
+are modelled in Blender by `model_hall.py`, `model_loom.py`, `model_bodies.py` and `model_echo.py` (shared code in
 `parts.py`), and the `.glb` files are not in git. An earlier orrery is in commit
 cb1d6865: it left most of the frame empty. A larger loom, with bells, is in c8be9998.
 
