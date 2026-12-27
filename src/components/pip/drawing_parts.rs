@@ -18,10 +18,10 @@ use wasm_bindgen::JsCast;
 const NARROW: f64 = 235.0;
 
 // As STROKES in js/line-parts.js.
-const RISING: &str = "#ffb347";
-const FALLING: &str = "#5cc8ff";
+const RISING: &str = "#ff5fbe";
+const FALLING: &str = "#00e5ff";
 const LEVEL: &str = "#ececf0";
-const CLICK: &str = "#ff6b8b";
+const CLICK: &str = "#ffcd32";
 /// For parts that have the colour of the kind of sound.
 const LINE: &str = "#b9bdc9";
 
@@ -325,5 +325,33 @@ pub(super) fn PartsMenu() -> impl IntoView {
                 >"Show all"</button>
             </MenuButton>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::source_layers::overlay::STYLE;
+    use crate::source_layers::Layer;
+
+    fn rgb(hex: &str) -> [u8; 3] {
+        std::array::from_fn(|i| u8::from_str_radix(&hex[1 + 2 * i..3 + 2 * i], 16).unwrap())
+    }
+
+    /// The menu is the key of the drawing, and clicks and falling strokes have
+    /// the colours of Clicks and Tones in Echo separation.
+    #[test]
+    fn the_strokes_have_the_same_colours_everywhere() {
+        let [up, down, level, click] = [RISING, FALLING, LEVEL, CLICK].map(rgb);
+        let script = include_str!("../../../js/line-parts.js");
+        let strokes = format!(
+            "STROKES = {{ up: {up:?}, down: {down:?}, level: {level:?}, click: {click:?} }}"
+        );
+        assert!(
+            script.contains(&strokes),
+            "js/line-parts.js has no {strokes}"
+        );
+        assert_eq!(down, STYLE[Layer::Lines.index()].0);
+        assert_eq!(click, STYLE[Layer::Transients.index()].0);
     }
 }

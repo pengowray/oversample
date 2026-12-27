@@ -18,7 +18,9 @@
 
   // ---- strokes ----------------------------------------------------------
   // By direction. Under an octave in a second is level.
-  const STROKES = { up: [255, 179, 71], down: [92, 200, 255], level: [236, 236, 240], click: [255, 107, 139] };
+  // Clicks and falling strokes have the colours of Clicks and Tones in Echo separation (`STYLE` in
+  // source_layers/overlay.rs). Rising ones are not violet, because that is the colour of echo there.
+  const STROKES = { up: [255, 95, 190], down: [0, 229, 255], level: [236, 236, 240], click: [255, 205, 50] };
   const strokeKind = (s) => (s.click ? 'click' : s.rise > 0.14 ? 'up' : s.rise < -0.14 ? 'down' : 'level');
   // `xy` places a time and a frequency, `look` gives a stroke's colour and width.
   // Joined strokes are one curve with the slope of each at its middle.
