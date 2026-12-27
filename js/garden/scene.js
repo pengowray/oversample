@@ -293,7 +293,7 @@ export class Garden extends Follow {
     for (const k in K) K[k].done()
     // A name is there for 3 s after its source comes in.
     for (const b of this.all) { let n = 0; while (n < 3.4 * FPS && t - n >= 0 && b.s.here[t - n] > 127) n++; b.named = !n || !b.s.name ? 0 : t - n >= 0 ? clamp(3.4 - n / FPS) : clamp(4 - s - D.base) }
-    L.names(this.all, 1.2)
+    L.names(this.all, .3)
     const W = this.water
     let r = 0
     since(this.events, s, 4, (age, [, sal, e]) => { if (r >= W.rings.length || sal < .04) return; W.rings[r].set(e.b.x, e.b.z, age, 1.5 * sal); W.tones[r] = clamp(e.tonal * 1.5); W.dyes[r++].copy(e.b.dye).multiplyScalar(.8) })
@@ -346,10 +346,16 @@ export class Garden extends Follow {
       for (let j = 0; j < N; j++) { const k = j * 4 + q, v = pts[k], next = j === N - 1 ? start : pts[k + 4], d = (was + next) / 2 - v; was = v; if (Math.abs(was - next) < 2.2 && Math.abs(d) < 1) pts[k] = v + d * .5 }
       pts[N * 4 + q] = pts[q]
     }
-    const near = 3.2 * TAU * b.size / N * (1 + 3.4 * u0), thick = (.012 + .035 * sal) * sink * (.8 + .7 * b.loudNow)
+    const near = 3.2 * TAU * b.size / N * (1 + 3.4 * u0), full = (.02 + .045 * sal) * sink * (.8 + .7 * b.loudNow)
+    // How many parts of the line there are to its next end. It comes to a point there.
+    const ends = this.ends_ ||= new Uint8Array(97), cam = this.stage.camera.position, px = this.stage.pixel
+    for (let j = 0; j < N; j++) { const k = j * 4; ends[j] = Math.hypot(pts[k + 4] - pts[k], pts[k + 5] - pts[k + 1], pts[k + 6] - pts[k + 2]) > near ? 0 : 9 }
+    for (let j = 1; j < 2 * N; j++) { const p = (j - 1) % N, q = j % N, P = (2 * N - j) % N, Q = (2 * N - j - 1) % N; ends[q] = Math.min(ends[q], ends[p] + 1); ends[Q] = Math.min(ends[Q], ends[P] + 1) }
     for (let j = 0; j < N; j++) {
       const k = j * 4, x = pts[k], y = pts[k + 1], z = pts[k + 2], v = pts[k + 3], tx = pts[k + 4] - x, ty = pts[k + 5] - y, tz = pts[k + 6] - z, long = Math.hypot(tx, ty, tz)
-      if (long > near || long < 1e-4) continue
+      if (!ends[j] || long < 1e-4) continue
+      // At least 2 pixels wide while it is there, however far away.
+      const thick = Math.max(full, 1.8 * px * Math.hypot(x - cam.x, y - cam.y, z - cam.z) * clamp(sink * 4)) * clamp((ends[j] - .4) / 7) ** .8
       const ix = tx / long, iy = ty / long, iz = tz / long, ol = Math.hypot(ix, iz) || 1, nx = -iz / ol, nz = ix / ol, ux = -nz * iy, uy = nz * ix - nx * iz, uz = nx * iy, p = b.part[j]
       let c = this.tint(b, p, .2)
       K.link.raw(tx, ty, tz, ux * thick, uy * thick, uz * thick, nx * thick, 0, nz * thick, x, y, z, c.r, c.g, c.b, (.1 + 1.2 * fire + .9 * b.live[j]) * sal)

@@ -48,6 +48,8 @@ export class Stage {
     this.r.setSize(w, h, false)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
+    // A pixel of the page, for something 1 away.
+    this.pixel = 2 * Math.tan(this.camera.fov * Math.PI / 360) / h
     this.moved = true
     // A larger box can be too much, and a smaller one no longer.
     this.gaps = []
@@ -91,22 +93,28 @@ export class Stage {
     e.insertAdjacentHTML('afterbegin', icon(s))
   }
 
-  // The names under the plants, each moved down until it covers no other. `b.named`: how
-  // much of it is there. A small box has no room for them.
+  // The names at the feet of the plants. One that would cover another goes to the nearest
+  // free place, below or beside it. `b.named`: how much of it is there. A small box has no
+  // room for them.
   names(all, front) {
     const w = this.box.clientWidth, h = this.box.clientHeight, used = [], small = w < 260
     for (const b of all) {
       const e = b.tag
-      if (e.name_ !== b.s.name) { this.write(e, b.s); b.tagWide = 0 }
+      if (e.name_ !== b.s.name || b.tagFor !== w) { this.write(e, b.s); b.tagWide = b.tagHigh = 0; b.tagFor = w }
       if (small || b.named <= 0) { e.style.opacity = 0; continue }
-      const q = spot.set(b.x, -.12, b.z + front * b.size).project(this.camera)
+      const q = spot.set(b.x, 0, b.z + front * b.size).project(this.camera)
       if (Math.abs(q.x) > 1.02) { e.style.opacity = 0; continue }
-      const wide = (b.tagWide ||= e.offsetWidth) + 10, x = clamp((q.x + 1) / 2 * w, wide / 2, Math.max(wide / 2, w - wide / 2)), y = Math.min((1 - q.y) / 2 * h + 4, h - 24)
-      let down = 0
-      while (used.some(u => Math.abs(u.x - x) < (u.wide + wide) / 2 && Math.abs(u.y - y - down) < 17)) down += 3
-      used.push({x, y: y + down, wide})
-      e.style.opacity = y + down > h - 14 ? 0 : b.named
-      e.style.transform = `translate(${x.toFixed(1)}px, ${(y + down).toFixed(1)}px) translateX(-50%)`
+      const wide = (b.tagWide ||= e.offsetWidth) + 6, high = (b.tagHigh ||= e.offsetHeight) + 3, X = (q.x + 1) / 2 * w, Y = (1 - q.y) / 2 * h
+      let x = X, y = Y, far = Infinity
+      // Beside each name that is there already, or under it.
+      for (const [u, v] of [[X, Y], ...used.flatMap(u => [[X, u.y + u.high], [u.x - (u.wide + wide) / 2, Y], [u.x + (u.wide + wide) / 2, Y]])]) {
+        const x1 = clamp(u, wide / 2, Math.max(wide / 2, w - wide / 2)), y1 = Math.min(v, h - high), d = Math.hypot(x1 - X, y1 - Y)
+        if (d < far && !used.some(q => Math.abs(q.x - x1) < (q.wide + wide) / 2 - .5 && Math.abs(q.y - y1) < high - .5)) { x = x1; y = y1; far = d }
+      }
+      if (far > 90) { e.style.opacity = 0; continue }
+      used.push({x, y, wide, high})
+      e.style.opacity = b.named
+      e.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translateX(-50%)`
     }
   }
 
