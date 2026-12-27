@@ -1,12 +1,25 @@
 import { test, expect, type Page } from "@playwright/test";
 import { stayLocal } from "./fake_classifier";
+import path from "node:path";
 import zlib from "zlib";
 
 /**
  * The Garden box (src/components/pip/garden.rs, js/garden/) without its model: the picture
  * is there and changes with the sound, and the box fills the window with a play bar of its
- * own. What is drawn is checked by eye, on real recordings.
+ * own. The same for the sound of a microphone. What is drawn is checked by eye, on real
+ * recordings.
  */
+
+// The fake microphone plays 2 s of a piano and 2 s of speech, over and over.
+test.use({
+  launchOptions: {
+    args: [
+      "--use-fake-device-for-media-stream",
+      "--use-fake-ui-for-media-stream",
+      `--use-file-for-fake-audio-capture=${path.resolve("research/small-models/app/test.wav")}`,
+    ],
+  },
+});
 
 const RATE = 32_000;
 // Long, because a second of the picture takes several seconds to draw here.
@@ -123,6 +136,62 @@ test.describe("garden", () => {
     await page.keyboard.press("Escape");
     await expect.poll(async () => await box(page).boundingBox()).toEqual(small);
     await expect(box(page).locator(".pip-play-bar")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("live sound is drawn as it comes in, and its recording after it", async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (e) => errors.push(String(e)));
+    await stayLocal(page);
+    await page.addInitScript(() => localStorage.setItem("oversample_pip_garden", "true"));
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    const drawn = async () => {
+      await expect(box(page).locator(".pip-garden-host canvas")).toBeVisible({ timeout: 30_000 });
+      await expect(box(page).locator(".pip-empty")).toHaveCount(0, { timeout: 60_000 });
+    };
+    const shown = () => page.evaluate(() => (window as any).__oversample_garden.shown as number);
+
+    await page.keyboard.press("l");
+    await drawn();
+    const [first, before] = [await shown(), await picture(page)];
+    expect(before.size).toBeGreaterThan(20_000);
+    await expect.poll(shown, { timeout: 30_000 }).toBeGreaterThan(first + 1);
+    expect((await picture(page)).png).not.toBe(before.png);
+    // The newest sound is shown, not older sound that was waiting.
+    const late = () =>
+      page.evaluate(() => {
+        const g = (window as any).__oversample_garden;
+        return (g.listen.cols / 100 - g.shown) as number;
+      });
+    await expect.poll(late, { timeout: 30_000 }).toBeLessThan(0.6);
+
+    // In place of the play bar there is a button that stops the microphone.
+    await box(page).getByRole("button", { name: "Fill the window" }).click();
+    await expect(box(page).locator(".pip-play-bar")).toHaveText("Listening");
+    await expect(box(page).getByRole("slider")).toHaveCount(0);
+    await box(page).getByRole("button", { name: "Stop listening (Space)" }).click();
+    await expect(box(page).locator(".pip-empty")).toHaveText("No sound", { timeout: 30_000 });
+
+    await page.keyboard.press("r");
+    // The first recording asks which mic to use, or to confirm it.
+    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+    await expect
+      .poll(async () => {
+        if (await confirm.isVisible()) await confirm.click().catch(() => {});
+        return (await snap(page)).recording;
+      }, { timeout: 25_000 })
+      .toBe(true);
+    await drawn();
+    await page.waitForTimeout(3000);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 25_000 }).toBe(false);
+    // The box goes on with the recording.
+    await expect
+      .poll(() => page.evaluate(() => (window as any).__oversample_garden.live as boolean), { timeout: 60_000 })
+      .toBe(false);
+    await drawn();
+    expect((await picture(page)).size).toBeGreaterThan(20_000);
     expect(errors).toEqual([]);
   });
 });

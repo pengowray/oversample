@@ -1,6 +1,6 @@
 //! A picture-in-picture box that fills the window or the screen.
 
-use crate::audio::playback;
+use crate::audio::{microphone, playback};
 use crate::components::icons::Icon;
 use crate::format_time::format_duration;
 use crate::off;
@@ -36,10 +36,11 @@ extern "C" {
     fn fill_screen(this: &Popover) -> Result<js_sys::Promise, JsValue>;
 }
 
-/// With the pointer still for this long while a large box plays, its bars are hidden.
+/// With the pointer still for this long while a large box plays or shows live sound, its
+/// bars are hidden.
 const BARS_MS: u64 = 2500;
 
-/// Whether the bars over a large box are hidden: the sound plays, and nobody has moved the
+/// Whether the bars over a large box are hidden: the sound plays or is live, and nobody has moved the
 /// pointer or pressed a key for [`BARS_MS`].
 pub(super) fn bars_hidden(state: AppState, size: RwSignal<Size>) -> Memo<bool> {
     let still = RwSignal::new(false);
@@ -70,7 +71,11 @@ pub(super) fn bars_hidden(state: AppState, size: RwSignal<Size>) -> Memo<bool> {
         window_event_listener(leptos::ev::keyup, move |_| moved()),
     ];
     on_cleanup(move || listeners.into_iter().for_each(|l| l.remove()));
-    Memo::new(move |_| size.get() != Size::Box && still.get() && state.playback.is_playing().get())
+    Memo::new(move |_| {
+        size.get() != Size::Box
+            && still.get()
+            && (state.playback.is_playing().get() || state.sound_in())
+    })
 }
 
 /// Makes the box `el` as large as `size` says. `size` goes back to `Box` when the user
@@ -169,8 +174,19 @@ pub(super) fn SizeButtons(size: RwSignal<Size>) -> impl IntoView {
     }
 }
 
-/// Play or pause at the play position, which stays where it is.
+/// Play or pause at the play position, which stays where it is. While the microphone is on,
+/// stop the recording or the listening, as Space does everywhere in the app.
 fn play_or_pause(state: AppState) {
+    if state.sound_in_untracked() {
+        leptos::task::spawn_local(async move {
+            if state.recording_now_untracked() {
+                microphone::toggle_record(&state).await;
+            } else {
+                microphone::toggle_listen(&state).await;
+            }
+        });
+        return;
+    }
     if state.playback.is_playing().get_untracked() {
         playback::stop(&state);
         return;
@@ -185,7 +201,7 @@ fn play_or_pause(state: AppState) {
     playback::play_on_from(&state, if at >= end - 0.05 { 0.0 } else { at });
 }
 
-/// The play bar of a box that hides the app's own, and its keys: Space plays and pauses,
+/// The play bar of a box that hides the app's own, and its keys: Space plays, pauses and stops,
 /// Escape makes the box small again.
 #[component]
 pub(super) fn Bars(size: RwSignal<Size>) -> impl IntoView {
@@ -227,8 +243,31 @@ pub(super) fn Bars(size: RwSignal<Size>) -> impl IntoView {
     });
     view! {
         <Show when=move || large.get()>
-            <PlayBar/>
+            <Show when=move || state.sound_in() fallback=|| view! { <PlayBar/> }>
+                <LiveBar/>
+            </Show>
         </Show>
+    }
+}
+
+/// In place of the play bar while the microphone is on.
+#[component]
+fn LiveBar() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let name = move || {
+        if state.recording_now() {
+            "Stop recording (Space)"
+        } else {
+            "Stop listening (Space)"
+        }
+    };
+    view! {
+        <div class="pip-play-bar live">
+            <button class="pip-play" title=name aria-label=name on:click=move |_| play_or_pause(state)>
+                <Icon kind=Icon::Stop/>
+            </button>
+            <span>{move || if state.recording_now() { "Recording" } else { "Listening" }}</span>
+        </div>
     }
 }
 

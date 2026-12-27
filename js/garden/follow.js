@@ -25,10 +25,15 @@ export const HELD_S = 40, FPS = 25, T = HELD_S * FPS, S = HELD_S * RATE, WAVE_RA
 const BEHIND_S = 10
 // A start is looked at when this much of the sound after it is there.
 const LAG_S = .16
+// The same in live sound, which can't wait: a start can then come with a later part, and what
+// it makes begins at once.
+const LIVE_LAG_S = .02
 // A source has its place in the water until it has not been heard for this long.
 const LEAVES_S = 15
 // How long the sources take to go to other places when one has come or gone.
 const MOVES_S = 1.4
+// Live, they go this much after it. A new source is not drawn before that.
+const SOON_S = .5
 const KINDS = ['tone', 'stack', 'pulses', 'noise'], CURVES = ['here', 'stand', 'place', ...KINDS]
 // How high the 4 kinds usually are when that is the kind of the sound.
 const USUAL = [.12, .75, .19, .3]
@@ -99,7 +104,9 @@ export class Follow {
   // Forget all sound. The next part begins `base` seconds into the sound. `slower`: how many
   // times slower than it was the sound is, for bats. `same`: it is the sound from before, so
   // the sources keep their places and colours.
-  reset(base = 0, slower = 1, same = false) {
+  // `live`: the sound comes in now.
+  reset(base = 0, slower = 1, same = false, live = false) {
+    this.lag = live ? LIVE_LAG_S : LAG_S
     for (const b of this.all || []) this.leave(b)
     if (!same || !this.known) this.known = new Map()
     this.held = []
@@ -180,7 +187,7 @@ export class Follow {
     this.end = b
     for (const q of [...this.all]) if (b / FPS - q.heardAt > LEAVES_S) { this.all.splice(this.all.indexOf(q), 1); this.leave(q); this.changed(a / FPS) }
     this.notes(a * 4, b * 4)
-    const done = Math.max(this.done, Math.floor((b / FPS - LAG_S) * RATE))
+    const done = Math.max(this.done, Math.floor((b / FPS - this.lag) * RATE))
     this.stand(done)
     this.moods(a, b)
     this.look(this.done, done)
@@ -228,6 +235,8 @@ export class Follow {
   changed(at) {
     const all = this.all, n = all.length
     if (!n) return
+    // The lines of a layout take some time to work out. Live, it is needed at once.
+    if (this.lag < LAG_S && this.drawn) at += SOON_S
     // What is heard most has the most room. One that has just come has less than the others.
     const heard = all.map(b => { let q = 0, m = 0; for (let t = 0; t < this.end; t++) if (b.s.here[t] > 127) { q += b.s.quick[t * 4]; m++ } return m > FPS ? .04 + q / this.end : 0 }), mean = heard.reduce((a, v) => a + v, 0) / (heard.filter(v => v).length || 1) || 1, share = heard.map(v => v || .6 * mean), sum = share.reduce((a, v) => a + v, 0), W = share.map(v => v / sum), P = places(n)
     for (const k of [0, 1]) { const mid = P.reduce((a, p) => a + p[k], 0) / n; P.forEach(p => p[k] -= mid) }
@@ -375,7 +384,7 @@ export class Follow {
       // A sound that goes on without a new start sends out a faint ring every 0.6 s.
       for (; b.next < done; b.next += 2) {
         const t = b.next / RATE, m = b.next >> 2
-        while (b.todo.length && b.todo[0][0] <= t) { const [h, p, place, tonal] = b.todo.shift(); if (h >= 0) fresh.push(this.start(b, h, p, place, tonal, false)); b.was = h }
+        while (b.todo.length && b.todo[0][0] <= t) { const [h, p, place, tonal] = b.todo.shift(); if (h >= 0) fresh.push(this.start(b, h, p, place, tonal, false)); b.was = Math.max(b.was, h) }
         if (t - b.was > .6 && b.s.here[m] > 150 && b.s.quick[b.next] > .22) { fresh.push(this.start(b, t, .3, b.s.place[m] / 255, 0, true)); b.was = t }
       }
     }
@@ -385,7 +394,7 @@ export class Follow {
       W.top = Math.max(.35, W.top * Math.exp(-Math.max(0, e.t - W.time) / 6)); W.time = e.t
       e.sal = e.soft ? .1 : clamp(.16 * e.p + clamp(e.raw / Math.max(W.top, e.raw)) ** 1.35 * clamp(.4 + e.raw) * .9)
       W.top = Math.max(W.top, e.raw)
-      const one = [e.t, e.sal, e], i = clamp(Math.ceil(e.t * RATE), 0, S - 1)
+      const one = [e.t, e.sal, e], i = clamp(Math.max(this.done, Math.ceil(e.t * RATE)), 0, S - 1)
       this.events.push(one); e.b.hits.push(one)
       e.b.mark[i] = Math.max(e.b.mark[i], e.sal)
       if (!e.soft && e.sal >= .1) { this.seen.push({at: D.base + e.t, sal: e.sal, place: e.place, tonal: e.tonal, note: e.notes[0]?.[0] ?? 6, x: e.b.goal.x, dye: e.b.dye, b: e.b}); if (this.seen.length > 400) this.seen.shift() }

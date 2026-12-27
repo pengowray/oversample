@@ -6,10 +6,14 @@
 //! The script says what it is missing (`Missing`), and gets it from the stores of both, so
 //! nothing here has to remember what was sent.
 //!
+//! Live sound is measured here as it comes in ([`Hearing`]), about 0.1 s behind it, and the
+//! script shows the newest of it. What BirdNET hears in it comes when the model has it.
+//!
 //! The box can also fill the window or the screen (`super::large`).
 
 use super::large::{Bars, Size, SizeButtons};
 use super::{now_ms, Frame, PipFrame};
+use crate::audio::mic_backend::with_live_samples;
 use crate::classifier::moments::{self, Status};
 use crate::line_feed::{is_partial, TICK_MS};
 use crate::measure::StripWanted;
@@ -19,7 +23,8 @@ use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::web_util::{every, next_frame};
 use leptos::prelude::*;
-use oversample_core::dsp::garden::{Bed, Beds, PIECE_S};
+use oversample_core::dsp::garden::{Bed, Beds, Fresh, LiveBeds, PER_SECOND as COLUMNS, PIECE_S};
+use oversample_ipc::classifier::V3_STEPS;
 use oversample_ipc::moments::PER_SECOND;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -52,6 +57,19 @@ extern "C" {
     type Garden;
     #[wasm_bindgen(method)]
     fn sound(this: &Garden, ends_s: f64, slower: u32);
+    /// Live sound, which `fresh` gives from `from_s` on.
+    #[wasm_bindgen(method)]
+    fn hear(this: &Garden, from_s: f64, slower: u32);
+    #[wasm_bindgen(method)]
+    fn fresh(
+        this: &Garden,
+        first: usize,
+        cols: usize,
+        level: &[u8],
+        keys: &[u8],
+        starts: &[f32],
+        wave: js_sys::Int16Array,
+    );
     /// Numbers of pieces of sound, -1, then moments of the model.
     #[wasm_bindgen(method)]
     fn missing(this: &Garden, at_s: f64) -> Vec<i32>;
@@ -101,7 +119,8 @@ enum Said {
     /// The scripts and models are not loaded yet.
     Opening,
     Analysing,
-    Live,
+    /// A live entry before Listen or Record is pressed, or after listening.
+    NoSound,
     Saving,
     /// The picture is there.
     Nothing,
@@ -127,10 +146,7 @@ fn shown_now(
     still: &Cell<(f64, f64)>,
 ) -> Option<Shown> {
     let mut focus = Focus::now(state)?;
-    if focus.why == Why::Live {
-        return None;
-    }
-    if large && focus.why != Why::Playing {
+    if large && !matches!(focus.why, Why::Playing | Why::Live) {
         let at = state.playback.playhead_time().get_untracked();
         focus = Focus::at(state, Why::Rest, at)?;
     }
@@ -189,6 +205,12 @@ impl Near {
 /// Gives the script what it is missing of the sound around `at_s` that there is.
 fn give(garden: &Garden, focus: &Focus, with_model: bool) {
     let Some(sound) = focus.recording() else {
+        // Live: all of the newest window.
+        if let Some(window) = moments::newest_who(focus.key).filter(|_| with_model) {
+            for m in window..window + V3_STEPS as u32 {
+                give_reading(garden, focus, m, window);
+            }
+        }
         return;
     };
     let missing = garden.missing(focus.at_s);
@@ -204,23 +226,9 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
         else {
             continue;
         };
-        let Bed {
-            cols,
-            level,
-            keys,
-            starts,
-            wave,
-        } = &*bed;
         let begins = f64::from(k) * PIECE_S as f64;
-        let starts: Vec<f32> = starts
-            .iter()
-            .flat_map(|s| {
-                let at = (s.at_s - begins) as f32;
-                [at, s.strength, s.place, s.tonal, s.band as f32]
-            })
-            .collect();
-        let wave = js_sys::Int16Array::from(&wave[..]);
-        garden.bed(k as u32, *cols, level, keys, &starts, wave);
+        let (starts, wave) = of_bed(&bed, begins);
+        garden.bed(k as u32, bed.cols, &bed.level, &bed.keys, &starts, wave);
     }
     if !with_model {
         return;
@@ -230,25 +238,96 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
         let Some(&window) = moments::windows_of(focus, m, m).first() else {
             continue;
         };
-        let (Some(who), Some(details)) = (
-            moments::who(focus.key, window),
-            moments::details(focus.key, m),
-        ) else {
-            continue;
-        };
-        // There are none where there is no sound.
-        let textures = match moments::layers(focus.key, m, None) {
-            Some((_, layers)) => js_sys::Float32Array::from(&layers.textures[..]),
-            None => js_sys::Float32Array::new_with_length(0),
-        };
-        let details = js_sys::Float32Array::from(&details[..]);
-        garden.reading(
-            m,
-            details,
-            textures,
-            window,
-            js_sys::Float32Array::from(&who[..]),
-        );
+        give_reading(garden, focus, m, window);
+    }
+}
+
+/// The starts, their times from `begins`, and the wave of `bed` as the script takes them.
+fn of_bed(bed: &Bed, begins: f64) -> (Vec<f32>, js_sys::Int16Array) {
+    let starts = bed.starts.iter().flat_map(|s| {
+        let at = (s.at_s - begins) as f32;
+        [at, s.strength, s.place, s.tonal, s.band as f32]
+    });
+    (starts.collect(), js_sys::Int16Array::from(&bed.wave[..]))
+}
+
+/// Gives the script what the model has of moment `m`, one of those of `window`, if it is
+/// read.
+fn give_reading(garden: &Garden, focus: &Focus, m: u32, window: u32) {
+    let (Some(who), Some(details)) = (
+        moments::who(focus.key, window),
+        moments::details(focus.key, m),
+    ) else {
+        return;
+    };
+    // There are none where there is no sound.
+    let textures = match moments::layers(focus.key, m, None) {
+        Some((_, layers)) => js_sys::Float32Array::from(&layers.textures[..]),
+        None => js_sys::Float32Array::new_with_length(0),
+    };
+    garden.reading(
+        m,
+        js_sys::Float32Array::from(&details[..]),
+        textures,
+        window,
+        js_sys::Float32Array::from(&who[..]),
+    );
+}
+
+/// The microphone's sound, measured as it comes in.
+struct Hearing {
+    beds: LiveBeds,
+    /// The next sample to measure.
+    next: u64,
+}
+
+impl Hearing {
+    /// Sound from before the garden was opened that it begins with, s.
+    const BACK_S: f64 = 10.0;
+    /// Work in one frame, ms. More than this only comes at the start, or on a slow device.
+    const SLICE_MS: f64 = 8.0;
+    /// Sound measured between two looks at the time, s.
+    const STEP_S: f64 = 0.1;
+
+    /// Begins with the last seconds of the sound that `focus` is the newest moment of.
+    fn begin(garden: &Garden, focus: &Focus) -> Self {
+        let rate = f64::from(focus.key.rate);
+        // The script's frames are of 1/25 s.
+        let oldest = (focus.first() as f64 / rate * 25.0).ceil();
+        let from_s = oldest.max(((focus.at_s - Self::BACK_S) * 25.0).floor()) / 25.0;
+        garden.hear(from_s, focus.slow);
+        Self {
+            beds: LiveBeds::new(focus.key.rate, if focus.slow > 1 { 4 } else { 1 }),
+            next: (from_s * rate).round() as u64,
+        }
+    }
+
+    /// Measures what has come in. False when some of it is no longer there, or is so much
+    /// that it is better to begin again: the page was in the background.
+    fn go_on(&mut self, state: AppState, garden: &Garden, focus: &Focus) -> bool {
+        let rate = f64::from(focus.key.rate);
+        let most = (2.0 * Self::BACK_S * rate) as u64;
+        if self.next < focus.first() || self.next + most < focus.end {
+            return false;
+        }
+        let began = now_ms();
+        while self.next < focus.end && now_ms() - began < Self::SLICE_MS {
+            let to = (self.next + (Self::STEP_S * rate) as u64 + 1).min(focus.end);
+            let first = focus.first();
+            let fresh = with_live_samples(state.is_tauri, |s| {
+                let new = s.get((self.next - first) as usize..(to - first) as usize)?;
+                Some(self.beds.push(new))
+            });
+            let Some(fresh) = fresh else {
+                return false;
+            };
+            self.next = to;
+            if let Some(Fresh { first, bed }) = fresh {
+                let (starts, wave) = of_bed(&bed, first as f64 / COLUMNS as f64);
+                garden.fresh(first, bed.cols, &bed.level, &bed.keys, &starts, wave);
+            }
+        }
+        true
     }
 }
 
@@ -337,6 +416,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                 *garden.borrow_mut() = Some(g.clone());
                 let still = Cell::new((-1.0, 0.0));
                 let mut sound = None::<SoundId>;
+                let mut hearing = None::<Hearing>;
                 loop {
                     next_frame().await;
                     if gone.get() {
@@ -346,21 +426,42 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                     let next = shown_now(state, shown.borrow().as_ref(), large, &still);
                     let Some(m) = &next else {
                         shown.replace(None);
-                        let live = Focus::now(state).is_some_and(|f| f.why == Why::Live);
-                        say(if live { Said::Live } else { Said::Analysing });
+                        say(Said::Analysing);
                         continue;
                     };
+                    let live = m.focus.why == Why::Live;
+                    if !live && untrack(|| crate::off::nothing_recorded(state)) {
+                        shown.replace(None);
+                        say(Said::NoSound);
+                        continue;
+                    }
                     if is_partial(state, &m.focus) {
                         shown.replace(None);
-                        say(Said::Saving);
+                        // The last live picture stays while the recording is saved.
+                        if hearing.is_none() {
+                            say(Said::Saving);
+                        }
                         continue;
                     }
                     let id = m.focus.sound();
-                    if sound.as_ref() != Some(&id) {
+                    if live {
+                        let same = sound.as_ref() == Some(&id);
+                        let on = hearing.as_mut().filter(|_| same);
+                        if !on.is_some_and(|h| h.go_on(state, &g, &m.focus)) {
+                            if !same {
+                                say(Said::Analysing);
+                            }
+                            hearing = Some(Hearing::begin(&g, &m.focus));
+                            sound = Some(id);
+                        }
+                    } else if sound.as_ref() != Some(&id) {
                         let ends = m.focus.end as f64 / f64::from(m.focus.key.rate);
                         g.sound(ends, m.focus.slow);
                         sound = Some(id);
-                        say(Said::Analysing);
+                        // After live sound its last picture stays until there is a new one.
+                        if hearing.take().is_none() {
+                            say(Said::Analysing);
+                        }
                     }
                     match g.frame(m.focus.at_s, m.playing()) {
                         Ok(0) => {}
@@ -406,14 +507,14 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
         let text = match said.get() {
             Said::Opening => "Loading the Garden\u{2026}",
             Said::Analysing => "Analysing the sound\u{2026}",
-            Said::Live => "The Garden shows recordings only, not live sound",
+            Said::NoSound => "No sound",
             Said::Saving => crate::off::BEING_SAVED,
             Said::Nothing => return None,
         };
         Some(text.to_string())
     };
     // Not offered for sound that the box can't show.
-    let of_use = Memo::new(move |_| !matches!(said.get(), Said::Live | Said::Saving));
+    let of_use = Memo::new(move |_| !matches!(said.get(), Said::NoSound | Said::Saving));
     let missing = move || {
         of_use.get().then(|| {
             crate::components::line_model::missing(

@@ -370,6 +370,14 @@ pub fn wanted_with_who(focus: &Focus, start: u32, from: u32, to: u32) -> Option<
     READINGS.with(|r| {
         let r = r.borrow();
         let of_sound = r.iter().find(|(k, _)| *k == focus.key);
+        if focus.why == Why::Live {
+            // Only the newest window. In slow sound a new one begins every few hundredths
+            // of a second, so there one near it is enough.
+            let near = if focus.slow > 1 { focus.slow / 2 } else { 1 };
+            let read = |w| of_sound.is_some_and(|(_, r)| r.who.contains_key(&w));
+            let new = !(last.saturating_sub(near - 1)..=last).any(read);
+            return (new && end_s(focus) >= Method::BirdNetV3.window_secs()).then_some(last);
+        }
         (start..=to)
             .chain((from..start).rev())
             .map(|m| window_with(m, 0).min(last))
@@ -392,6 +400,14 @@ pub fn who(key: SoundKey, window: u32) -> Option<Rc<[f32]>> {
     READINGS.with(|r| {
         let r = r.borrow();
         (r.iter().find(|(k, _)| *k == key)?.1.who.get(&window)).cloned()
+    })
+}
+
+/// The newest window whose classes have been read.
+pub fn newest_who(key: SoundKey) -> Option<u32> {
+    READINGS.with_borrow(|r| {
+        let (_, r) = r.iter().find(|(k, _)| *k == key)?;
+        r.who.keys().max().copied()
     })
 }
 

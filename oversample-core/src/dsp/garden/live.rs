@@ -14,7 +14,7 @@ const AFTER: usize = FFT / 2;
 /// [`when`](super::when) reads.
 const KEPT_COLS: usize = 40;
 /// The background of a row comes from this many columns, and is looked at again after
-/// [`LOOK_COLS`].
+/// [`LOOK_COLS`], or that many times [`LiveBeds::every`].
 const BACK_COLS: usize = 300;
 const LOOK_COLS: usize = 25;
 /// Columns after one that is a start.
@@ -45,6 +45,9 @@ pub struct LiveBeds {
     back: Vec<(f32, f32)>,
     rows: Rows,
     keys: Keys,
+    /// The semitones are measured in one of this many columns. They are most of the work.
+    every: usize,
+    keys_now: [u8; KEYS],
     bands: Vec<Band>,
     /// When the last start in each band was, s.
     last: [f64; BANDS.len()],
@@ -52,8 +55,10 @@ pub struct LiveBeds {
 }
 
 impl LiveBeds {
-    /// `rate`: the sound's sample rate.
-    pub fn new(rate: u32) -> Self {
+    /// `rate`: the sound's sample rate. `every`: how many columns have the same
+    /// semitones, 1 for each its own. More for sound that is given slower than it is, whose
+    /// columns come faster.
+    pub fn new(rate: u32, every: usize) -> Self {
         Self {
             resampler: Resampler::new(rate),
             // Silence before the sound, as in a recording.
@@ -68,6 +73,8 @@ impl LiveBeds {
             back: vec![(0.0, 0.0); ROWS],
             rows: Rows::new(),
             keys: Keys::new(),
+            every: every.max(1),
+            keys_now: [0; KEYS],
             bands: (0..BANDS.len()).map(Band::new).collect(),
             last: [f64::NEG_INFINITY; BANDS.len()],
             ffts: Ffts::default(),
@@ -100,8 +107,10 @@ impl LiveBeds {
             for (row, v) in self.level.iter_mut().zip(db) {
                 row.push(v);
             }
-            let all = self.keys.levels(&self.x, middle, AFTER, &mut self.ffts);
-            for (k, v) in all.into_iter().enumerate() {
+            if c % self.every == 0 {
+                self.keys_now = self.keys.levels(&self.x, middle, AFTER, &mut self.ffts);
+            }
+            for (k, v) in self.keys_now.into_iter().enumerate() {
                 keys[k * cols + c - first] = v;
             }
             self.next = c + 1;
@@ -130,7 +139,7 @@ impl LiveBeds {
     fn find(&mut self, starts: &mut Vec<Start>) {
         let c = self.next - 1 - self.from;
         // The first second of a sound has little before it.
-        if (self.next - 1) % LOOK_COLS == 0 || self.next < LOOK_COLS {
+        if (self.next - 1) % (LOOK_COLS * self.every) == 0 || self.next < LOOK_COLS {
             for (back, row) in self.back.iter_mut().zip(&self.level) {
                 let mut near = row[(c + 1).saturating_sub(BACK_COLS)..=c].to_vec();
                 *back = (quantile(&mut near, 0.1), quantile(&mut near, 0.35));
@@ -270,7 +279,7 @@ mod tests {
     /// The sound in blocks of 80 ms, as a browser gives it, and how much there was when
     /// each start was found, s.
     fn run(rate: u32, x: &[f32], block_s: f64) -> (Vec<Fresh>, Vec<(Start, f64)>) {
-        let mut live = LiveBeds::new(rate);
+        let mut live = LiveBeds::new(rate, 1);
         let (mut all, mut starts) = (Vec::new(), Vec::new());
         let mut given = 0;
         for block in x.chunks((block_s * f64::from(rate)) as usize) {
@@ -357,7 +366,10 @@ mod tests {
             }
         }
         assert!(next > 990, "{next} columns");
-        assert!(far < 1.5, "the level of (row, column) {at:?} is {far} dB off");
+        assert!(
+            far < 1.5,
+            "the level of (row, column) {at:?} is {far} dB off"
+        );
         println!("{far} dB at {at:?}, semitones {} dB", keys_far / n);
         assert!(keys_far / n < 6.0, "semitones are {} dB off", keys_far / n);
     }

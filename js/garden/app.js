@@ -14,7 +14,36 @@ class Box {
   get ahead() { return AHEAD_S * Math.min(3, this.slower) }
 
   // Another sound, `ends` s long. `slower`: how many times slower than it was it is given.
-  sound(ends, slower) { this.ends = ends; this.slower = slower; this.first = null; this.known = false }
+  sound(ends, slower) { this.live = false; this.ends = ends; this.slower = slower; this.first = null; this.known = false }
+
+  // Sound from the microphone, which `fresh` gives from `from` seconds on, a whole number of
+  // 1/25 s. `frame` then shows the newest of it.
+  hear(from, slower) {
+    this.live = true; this.ends = Infinity; this.slower = slower; this.known = false; this.first = from
+    this.listen.reset(from, slower, false, true)
+    this.g.reset(from, slower, false, true)
+    this.shown = null
+  }
+  // `first`: the first column, 100 a second, from `from`.
+  fresh(first, cols, level, keys, starts, wave) { this.listen.fresh(Math.round(this.first * 100) + first, cols, level, keys, starts, wave) }
+
+  // The newest live sound. It comes in blocks, and the picture goes on at an even speed: just
+  // so far behind that it seldom has to wait for a block.
+  newest() {
+    const {g, listen, slower} = this, t0 = performance.now(), dt = this.shown === null ? 0 : (t0 - this.when) / 1000 * slower
+    for (let part; (part = listen.soon());) { g.add(part, this.shown ?? g.ready); if (performance.now() - t0 > (this.shown === null ? 60 : 12)) break }
+    if (g.ready < this.first + .3 || this.shown === null && listen.cols / 100 - g.ready > .5) return 0
+    this.when = t0
+    let s = (this.shown ?? g.ready) + dt, room = g.ready - s
+    if (room < 0 || room > .5 * slower) { s = g.ready; room = 0 }
+    // The least that there was in about the last second.
+    this.room = Math.min((this.room || 0) + dt * .06, room)
+    s += this.room * .08
+    this.shown = s
+    listen.forget(s - BEFORE_S - 3)
+    g.draw(s, true)
+    return 2
+  }
 
   // Goes to `s` seconds: the parts before it are made again.
   begin(s) {
@@ -30,6 +59,7 @@ class Box {
   // What is not here yet of what the picture at `s` and the next ones need: numbers of
   // pieces of sound, -1, then moments of BirdNET. The first is needed first.
   missing(s) {
+    if (this.live) return Int32Array.of(-1)
     this.at(s)
     const l = this.listen, a = l.at, b = Math.min(this.ends, Math.max(a, s + this.ahead)), out = []
     for (let k = Math.max(0, Math.floor((a - .1) / PIECE_S)); k <= Math.floor((b + .5) / PIECE_S) && k * PIECE_S < this.ends; k++) if (!l.beds.has(k)) out.push(k)
@@ -63,6 +93,7 @@ class Box {
   // Draws the moment `s`. Returns 0 while the sound is not here yet, 1 when the picture is
   // made without BirdNET, 2 when it has all.
   frame(s, playing) {
+    if (this.live) return this.newest()
     if (!this.ends) return 0
     s = Math.min(s, this.ends)
     this.at(s)

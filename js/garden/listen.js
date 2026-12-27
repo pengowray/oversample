@@ -7,6 +7,10 @@
 // measuring has got, so a moment looks the same each time. (Until about 10 s after the
 // place where it began, how loud "loud" is comes from less sound.)
 //
+// Live sound is given with `fresh` as it comes in, and `soon` gives parts of 0.04 s or more
+// of it. They can't wait for what is after them, so a start can come with a later part than
+// the one it is in, and who is heard is what BirdNET heard last.
+//
 // How it was tried out, on whole recordings: sources.py, maps.py, events.py and notes.py in
 // research/salience/.
 import {KEYS, RATE, ROWS, clamp} from './kit.js'
@@ -15,6 +19,8 @@ export const PIECE_S = 2, STEP_S = .32
 const FPS = 25, STEP = STEP_S * FPS, COLS = PIECE_S * RATE, WAVE_RATE = 32000
 // Moments of BirdNET in a second, and what it gives of each: 10 kinds of recording, then
 // more, of which these are uncommon sounds (`MARKS` in oversample-ipc/src/moments.rs).
+// Columns after a live part that it looks at.
+const LOOKS = 2
 const THIRDS = 3, DETAILS = 58, MARK = {talking: 32 + 4, machines: 32 + 8, water: 32 + 12, frogs: 32 + 19, wind: 32 + 23}
 // Of the classes of a window (oversample-ipc/src/who.rs), and the textures of a moment
 // (oversample-ipc/src/layers.rs): stack, pulses, noise, start.
@@ -50,7 +56,8 @@ const quantile = (list, q) => { const a = [...list].sort((x, y) => x - y), i = q
 
 export class Listen {
   // As `reset` in follow.js. `base` has to be at one of the parts: a multiple of STEP_S.
-  reset(base = 0, slower = 1, same = false) {
+  // `live`: parts come from `soon`, and `base` can be any 1/25 s.
+  reset(base = 0, slower = 1, same = false, live = false) {
     if (!same || !this.usual) {
       this.beds = new Map(); this.windows = new Map(); this.readings = new Map(); this.from = new Map()
       // How loud things are in this sound.
@@ -59,9 +66,16 @@ export class Listen {
       this.nameless = {id: 0, name: '', group: '', seen: new Seen(400, 1)}
       this.ids = 1
     }
-    for (const s of this.sources) { s.on = false; s.last = s.born = -99; s.at = new Map() }
+    for (const s of this.sources) { s.on = false; s.sent = -9; s.last = s.born = -99; s.at = new Map() }
     this.slower = slower
-    this.i = Math.round(base / STEP_S)
+    // The frame that the next part begins with.
+    this.i = Math.round(base * FPS)
+    this.live = live
+    // Live: up to which column there is sound, the starts, and those that a part had.
+    this.cols = this.i * 4
+    this.found = []
+    this.sent = new Map()
+    this.newest = this.held = null
     this.floor = null
     this.owned = new Map()
     this.spill = []
@@ -72,6 +86,25 @@ export class Listen {
   // times from the piece's start, `wave` whole numbers up to 32767. The last piece of a
   // sound can be shorter.
   bed(k, cols, level, keys, starts, wave) { this.beds.set(k, {cols, level, keys, starts, wave}) }
+  // Live sound: the columns from `first` on, of any length, in the form of a piece. The times
+  // of its starts are from the first column.
+  fresh(first, cols, level, keys, starts, wave) {
+    for (let c = 0; c < cols;) {
+      const k = Math.floor((first + c) / COLS), at = first + c - k * COLS, n = Math.min(cols - c, COLS - at)
+      let b = this.beds.get(k)
+      if (!b) this.beds.set(k, b = {cols: 0, wide: COLS, level: new Uint8Array(ROWS * COLS), keys: new Uint8Array(KEYS * COLS), wave: new Int16Array(COLS * WAVE_RATE / RATE)})
+      for (let r = 0; r < ROWS; r++) b.level.set(level.subarray(r * cols + c, r * cols + c + n), r * COLS + at)
+      for (let r = 0; r < KEYS; r++) b.keys.set(keys.subarray(r * cols + c, r * cols + c + n), r * COLS + at)
+      b.wave.set(wave.subarray(c * WAVE_RATE / RATE, (c + n) * WAVE_RATE / RATE), at * WAVE_RATE / RATE)
+      b.cols = at + n
+      c += n
+    }
+    for (let i = 0; i < starts.length; i += 5) {
+      const t = first / RATE + starts[i], key = Math.floor(t / PIECE_S) * 4096 + (this.count = ((this.count || 0) + 1) % 4096)
+      this.found.push({key, t, strength: starts[i + 1], place: starts[i + 2], tonal: starts[i + 3], band: starts[i + 4]})
+    }
+    this.cols = first + cols
+  }
   // The model's classes, from birdnet-v3-labels.tsv: number, scientific name, English name
   // and group, with tabs between them. Without them there are only sources without a name.
   set labels(text) { this.classes = text.trim().split('\n').map(l => { const f = l.split('\t'); return {name: f[2]?.trim() || f[1], group: f[3]?.trim()} }) }
@@ -79,16 +112,20 @@ export class Listen {
   window(w, who) { this.windows.set(w, {who}) }
   // What there is of moment `m`: DETAILS values, and the textures. `window`: the one that it
   // is among the middle of.
-  reading(m, details, textures, window) { this.readings.set(m, {details, textures}); this.from.set(m, window) }
+  reading(m, details, textures, window) {
+    this.readings.set(m, {details, textures}); this.from.set(m, window)
+    if (!this.newest || m >= this.newest.m) this.newest = {m, r: this.readings.get(m), w: window}
+  }
   // What is before `s` seconds isn't needed any more.
   forget(s) {
     for (const k of this.beds.keys()) if ((k + 1) * PIECE_S < s) this.beds.delete(k)
     for (const m of this.readings.keys()) if ((m + 2) / THIRDS < s) { this.readings.delete(m); this.from.delete(m) }
-    for (const w of this.windows.keys()) if (w / THIRDS + 4 < s) this.windows.delete(w)
+    for (const w of this.windows.keys()) if (w / THIRDS + 4 < s && w !== this.newest?.w) this.windows.delete(w)
+    this.found = this.found.filter(e => e.t > s)
   }
 
   // Where the next part begins.
-  get at() { return this.i * STEP_S }
+  get at() { return this.i / FPS }
   // Which pieces and moments the next part needs.
   get needs() { const a = this.at, b = a + STEP_S; return {pieces: [Math.max(0, Math.floor((a - .1) / PIECE_S)), Math.floor((b + .12) / PIECE_S)], moments: [Math.max(0, Math.floor(a * THIRDS - .5)), Math.max(FIRST + 1, Math.floor(b * THIRDS + .5))]} }
   // `ends`: where the sound ends. 'sound' or 'readings' when these are missing, or a part.
@@ -96,15 +133,23 @@ export class Listen {
     const {pieces: [p, q], moments: [m, n]} = this.needs
     for (let k = p; k <= q; k++) if (!this.beds.has(k) && k * PIECE_S < ends - 1e-6) return 'sound'
     if (!without) for (let k = m; k <= n; k++) if (!this.readings.has(k) && k / THIRDS < ends - .34) return 'readings'
-    return this.part()
+    return this.part(STEP)
+  }
+  // Live: a part of what has come in since the last one, or null. The first is 0.32 s long.
+  soon() {
+    const n = Math.min(STEP, Math.floor((this.cols - LOOKS) / 4) - this.i)
+    if (n < (this.floor ? 1 : STEP)) return null
+    if (this.newest) this.held = this.newest
+    return this.part(n)
   }
 
   // The value of a column, `t` of 100 a second. Before and after the sound it is silent.
-  cell(what, row, t) { const b = this.beds.get(Math.floor(t / COLS)), c = t - Math.floor(t / COLS) * COLS; return b && t >= 0 && c < b.cols ? b[what][row * b.cols + c] : 0 }
+  cell(what, row, t) { const b = this.beds.get(Math.floor(t / COLS)), c = t - Math.floor(t / COLS) * COLS; return b && t >= 0 && c < b.cols ? b[what][row * (b.wide || b.cols) + c] : 0 }
   near(m) { return this.readings.get(m) || (this.held && m > this.held.m ? this.held.r : null) }
 
-  part() {
-    const a = this.i * STEP * 4, n = STEP, N = n * 4, U = this.usual, AHEAD = 8
+  // The next `n` frames.
+  part(n) {
+    const a = this.i * 4, N = n * 4, U = this.usual, AHEAD = this.live ? LOOKS : 8
     // ---- the level of each row, and how far it is over the sound before ----
     const L = new Float32Array(ROWS * (N + AHEAD))
     for (let r = 0; r < ROWS; r++) for (let t = 0; t < N + AHEAD; t++) L[r * (N + AHEAD) + t] = this.cell('level', r, a + t) / 2
@@ -137,7 +182,7 @@ export class Listen {
     for (let k = 0; k < KEYS; k++) for (let t = 0; t < N; t++) { const v = keys[k * N + t] = this.cell('keys', k, a + t); loudest[t] = Math.max(loudest[t], v); U.keys[k].add(v) }
     for (let t = 0; t < N; t++) U.top.add(loudest[t])
     for (let r = 0; r < ROWS; r += 2) for (let t = 0; t < N; t += 2) U.all.add(L[r * W + t] * 2)
-    U.heard += STEP_S
+    U.heard += n / FPS
     if (U.heard > 20) { for (const s of [U.all, U.top, ...U.keys, ...U.bands, this.nameless.seen, ...this.sources.map(s => s.seen)]) s.fade(); U.heard = 10; }
     // Half dB. A tone that goes on from the sound's start is not what is usual yet.
     const low = U.all.at(.1) / 2, high = Math.max(U.all.at(.9998) / 2, low + 25), top = U.top.at(.99), old = clamp((U.heard - 2) / 8)
@@ -154,7 +199,7 @@ export class Listen {
     for (let t = 0; t < N; t++) { const b = this.beds.get(Math.floor((a + t) / COLS)), c = ((a + t) % COLS) * 320; if (b && c < b.wave.length) for (let i = 0; i < 320; i++) wave[t * 320 + i] = (b.wave[c + i] || 0) / 32768 }
 
     // ---- what BirdNET says ----
-    const mid = f => (this.i * STEP + f + .5) / FPS * THIRDS - .5
+    const mid = f => (this.i + f + .5) / FPS * THIRDS - .5
     const between = (of, f) => { const x = Math.max(0, mid(f)), m = Math.floor(x); return of(m) * (1 - x + m) + of(m + 1) * (x - m) }
     const regions = Array.from({length: 10}, (_, i) => Float32Array.from({length: n}, (_, f) => between(m => this.near(m)?.details[i] || 0, f)))
     // Tone, stack, pulses, noise of each of 12 rows, 6 times a second.
@@ -164,13 +209,13 @@ export class Listen {
       const w = this.from.get(m) ?? this.held?.w, who = this.windows.get(w)?.who
       return who?.[TOP * VALUES + clamp((m - w) * IN_STEP + at, 0, 17) * TROWS + y] || 0
     }
-    const cells = [0, 1, 2, 3].map(k => { const o = new Float32Array(TROWS * n); for (let f = 0; f < n; f++) { const x = Math.max(0, (this.i * STEP + f + .5) / FPS * 6 - .5), c = Math.floor(x); for (let y = 0; y < TROWS; y++) o[y * n + f] = texture(k, y, c) * (1 - x + c) + texture(k, y, c + 1) * (x - c) } return o })
+    const cells = [0, 1, 2, 3].map(k => { const o = new Float32Array(TROWS * n); for (let f = 0; f < n; f++) { const x = Math.max(0, (this.i + f + .5) / FPS * 6 - .5), c = Math.floor(x); for (let y = 0; y < TROWS; y++) o[y * n + f] = texture(k, y, c) * (1 - x + c) + texture(k, y, c + 1) * (x - c) } return o })
     const kinds = cells.map(c => SHARE.map(w => Float32Array.from({length: n}, (_, f) => w.reduce((s, v, y) => s + v * c[y * n + f], 0))))
     const m0 = Math.max(0, Math.floor(mid(0)))
     for (let m = m0; m <= Math.floor(mid(n - 1)) + 1; m++) this.moment(m)
 
     // ---- the sources ----
-    const here = this.sources.map(s => { const o = new Uint8Array(n); for (let f = 0; f < n; f++) { const v = between(m => s.at.get(m)?.sure || 0, f); this.hold(s, v, (this.i * STEP + f) / FPS); o[f] = s.on ? 255 : 0; s.now[f] = v } return o })
+    const here = this.sources.map(s => { const o = new Uint8Array(n); for (let f = 0; f < n; f++) { const v = between(m => s.at.get(m)?.sure || 0, f); this.hold(s, v, (this.i + f) / FPS); o[f] = s.on ? 255 : 0; s.now[f] = v } return o })
     const active = this.sources.filter((s, i) => here[i].some(v => v)), all = [...active, this.nameless], H = [...active.map(s => here[this.sources.indexOf(s)]), Uint8Array.from({length: n}, (_, f) => here.some(h => h[f]) ? 0 : 255)]
     const share = all.map(() => new Float32Array(ROWS * n))
     for (let f = 0; f < n; f++) {
@@ -179,7 +224,7 @@ export class Listen {
       active.forEach((s, i) => { for (let r = 0; r < ROWS; r++) share[i][r * n + f] /= sum[r] })
       if (H.at(-1)[f]) for (let r = 0; r < ROWS; r++) share.at(-1)[r * n + f] = 1
     }
-    const starts = this.starts(a, N + AHEAD), bands = BANDS.map((rows, b) => this.quick(U.bands[b], starts.filter(e => e.band === b), N, W, a, t => { let s = 0; for (const r of rows) s += late(r, t); return s / rows.length }))
+    const starts = this.live ? this.late(a, N + AHEAD) : this.starts(a, N + AHEAD), bands = BANDS.map((rows, b) => this.quick(U.bands[b], starts.filter(e => e.band === b), N, W, a, t => { let s = 0; for (const r of rows) s += late(r, t); return s / rows.length }))
     // Each start is of the source with the most of the sound at its frequency.
     const mine = all.map(() => [])
     for (const e of starts) {
@@ -190,6 +235,12 @@ export class Listen {
       this.owned.set(e.key, best)
       // The same start in two bands is one, the stronger.
       const list = mine[all.indexOf(best)], old = list.at(-1)
+      if (this.live && e.t * RATE < a + N) {
+        const last = best.sent ?? -9
+        this.sent.set(e.key, e.t)
+        if (Math.abs(e.t - last) < .04) continue
+        best.sent = e.t
+      }
       if (!old || e.t - old.t > .04) list.push(e)
       else if (e.p > old.p && old.t * RATE >= a) list[list.length - 1] = {...e, t: old.t}
     }
@@ -216,15 +267,15 @@ export class Listen {
         ;['tone', 'stack', 'pulses', 'noise'].forEach((k, j) => o[k][f] = 255 * clamp(k4[j] / sum))
       }
       o.quick = this.quick(s.seen, hits, N, W, a, t => { const f = Math.min(n - 1, t >> 2); if (!H[i][f]) return 0; let v = 0; for (let r = 0; r < ROWS; r++) v += late(r, t) * share[i][r * n + f]; return v / ROWS })
-      o.hits = hits.filter(e => e.t * RATE >= a && e.t * RATE < a + N).map(e => [e.t, e.p, e.place, e.tonal])
+      o.hits = hits.filter(e => (this.live || e.t * RATE >= a) && e.t * RATE < a + N).map(e => [e.t, e.p, e.place, e.tonal])
       return o
     }).filter(o => o.here.some(v => v))
 
     this.before = new Float32Array(ROWS * 2)
     for (let r = 0; r < ROWS; r++) for (let t = 0; t < 2; t++) this.before[r * 2 + t] = P[r * W + N - 2 + t]
     const last = Math.floor(mid(n - 1))
-    if (this.readings.has(last)) this.held = {m: last, r: this.readings.get(last), w: this.from.get(last)}
-    this.i++
+    if (!this.live && this.readings.has(last)) this.held = {m: last, r: this.readings.get(last), w: this.from.get(last)}
+    this.i += n
     return {n, wave, level, keys, bands, regions, low: new Float32Array(n), kinds, sources}
   }
 
@@ -234,16 +285,24 @@ export class Listen {
     for (let k = Math.max(0, Math.floor((a - 6) / COLS)); k * COLS < a + n; k++) {
       const s = this.beds.get(k)?.starts || []
       for (let i = 0; i < s.length; i += 5) {
-        const t = k * PIECE_S + s[i], key = k * 4096 + i, band = s[i + 4]
-        if (t * RATE < a - 6 || t * RATE >= a + n) continue
-        // A full start is as strong as the strongest of the last ones in its band.
-        const list = this.usual.strong[band]
-        if (!list.some(q => q[0] === key)) { list.push([key, s[i + 1]]); if (list.length > 40) list.shift() }
-        out.push({key, t, band, place: s[i + 2], tonal: s[i + 3], p: clamp(s[i + 1] / Math.max(1, quantile(list.filter(q => q[0] <= key).map(q => q[1]), .9)))})
+        const t = k * PIECE_S + s[i]
+        if (t * RATE >= a - 6 && t * RATE < a + n) out.push(this.start({key: k * 4096 + i, t, strength: s[i + 1], place: s[i + 2], tonal: s[i + 3], band: s[i + 4]}))
       }
     }
     for (const k of this.owned.keys()) if (k < (Math.floor(a / COLS) - 1) * 4096) this.owned.delete(k)
     return out.sort((p, q) => p.t - q.t)
+  }
+  // Live: those from 0.4 s before column `a` that no part had.
+  late(a, n) {
+    for (const [k, t] of this.sent) if (t * RATE < a - 100) this.sent.delete(k)
+    for (const k of this.owned.keys()) if (k < (Math.floor(a / COLS) - 1) * 4096) this.owned.delete(k)
+    return this.found.filter(e => e.t * RATE >= a - 40 && e.t * RATE < a + n && !this.sent.has(e.key)).map(e => this.start(e)).sort((p, q) => p.t - q.t)
+  }
+  // A full start is as strong as the strongest of the last ones in its band.
+  start({key, t, strength, place, tonal, band}) {
+    const list = this.usual.strong[band]
+    if (!list.some(q => q[0] === key)) { list.push([key, strength]); if (list.length > 40) list.shift() }
+    return {key, t, band, place, tonal, p: clamp(strength / Math.max(1, quantile(list.filter(q => q[0] <= key).map(q => q[1]), .9)))}
   }
 
   // How loud something is, 100 times a second, next to how loud it usually gets. At a start
@@ -280,7 +339,8 @@ export class Listen {
     const r = this.near(m), w = this.from.get(m) ?? this.held?.w, W = this.windows.get(w), until = Math.max(m, FIRST)
     if (!r || this.sources.some(s => s.at.has(m)) || this.looked === m) return
     this.looked = m
-    const found = [], step = clamp(m - w, 0, STEPS - 1), then = clamp(until - w, step, STEPS - 1)
+    // In live sound the last second of the newest window counts for now.
+    const found = [], last = clamp(m - w, 0, STEPS - 1), step = this.live ? Math.max(0, last - 2) : last, then = clamp(until - w, last, STEPS - 1)
     for (let i = 0; W && this.classes && i < TOP; i++) {
       const at = i * VALUES, c = W.who[at]
       if (c < 0) break

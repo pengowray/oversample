@@ -275,6 +275,7 @@ export class Garden extends Follow {
       const key = Math.max(0, b.line.key[now]), hz = Math.min(WAVE_RATE / 5, hzOfKey(key))
       line(b.shake ||= new Float32Array(b.count / b.fold + 1), b.count / b.fold + 1, hz, 2)
       line(b.run ||= new Float32Array(TRAIL), TRAIL, hz, 9)
+      if (!b.table) continue
       this.dim = lerp(1, .5 + .5 * clamp(focus * 1.6), clamp(this.count - 1))
       since(b.hits, s, 5, (age, [, sal, e]) => { this.ring(b, e, sal, age, s); this.spray(b, e, sal, age, s) })
       this.plants.draw(b, s, now, here, focus, wave)
