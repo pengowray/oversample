@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+mod live;
+pub use live::{Fresh, LiveBeds};
+
 /// The sound is brought to this rate first.
 pub const RATE: usize = 32_000;
 /// Columns a second.
@@ -189,9 +192,10 @@ fn to_rate(mut x: Vec<f32>, secs: usize) -> Vec<f32> {
     out
 }
 
-/// FFTs of some lengths with a Hann window.
+/// FFTs with a Hann window, by length and by how many samples after its middle the
+/// window has.
 #[derive(Default)]
-struct Ffts(BTreeMap<usize, OneFft>);
+struct Ffts(BTreeMap<(usize, usize), OneFft>);
 
 struct OneFft {
     plan: Arc<dyn RealToComplex<f32>>,
@@ -204,15 +208,17 @@ struct OneFft {
 impl Ffts {
     /// The spectrum of the `n` samples around sample `middle`.
     fn run(&mut self, x: &[f32], middle: usize, n: usize) -> &[Complex<f32>] {
-        let f = self.0.entry(n).or_insert_with(|| {
+        self.run_to(x, middle, n, n / 2)
+    }
+
+    /// The same with only `after` samples after the middle. The window is as high at the
+    /// middle, and comes down faster there. A steady tone has the same level with any
+    /// `after`.
+    fn run_to(&mut self, x: &[f32], middle: usize, n: usize, after: usize) -> &[Complex<f32>] {
+        let f = self.0.entry((n, after)).or_insert_with(|| {
             let plan = RealFftPlanner::<f32>::new().plan_fft_forward(n);
             OneFft {
-                window: (0..n)
-                    .map(|i| {
-                        let turn = std::f64::consts::TAU * i as f64 / (n - 1) as f64;
-                        (0.5 - 0.5 * turn.cos()) as f32
-                    })
-                    .collect(),
+                window: window(n, after),
                 input: plan.make_input_vec(),
                 out: plan.make_output_vec(),
                 scratch: plan.make_scratch_vec(),
@@ -230,109 +236,142 @@ impl Ffts {
     }
 }
 
-/// The level of each row in dB, `[ROWS][columns]`.
-async fn levels(x: &[f32], ffts: &mut Ffts, pace: &impl Pace) -> Option<Vec<Vec<f32>>> {
-    let cols = x.len() / HOP;
-    let bin = RATE as f64 / FFT as f64;
-    // Each row is a triangle at least as wide as two bins.
-    let step = (HIGH_HZ / LOW_HZ).powf(1.0 / ROWS as f64) - 1.0;
-    let rows: Vec<(usize, Vec<f32>)> = (0..ROWS)
-        .map(|r| {
-            let (hz, half) = (row_hz(r), (row_hz(r) * step).max(bin));
-            let first = ((hz - half) / bin).ceil().max(0.0) as usize;
-            let mut w: Vec<f32> = (first..=FFT / 2)
-                .map(|b| 1.0 - (b as f64 * bin - hz).abs() / half)
-                .take_while(|&w| w > -1e-9)
-                .map(|w| w as f32)
-                .collect();
-            let sum: f32 = w.iter().sum();
-            w.iter_mut().for_each(|w| *w /= sum);
-            (first, w)
+/// See [`Ffts::run_to`].
+fn window(n: usize, after: usize) -> Vec<f32> {
+    let hann = |i: f64, n: f64| 0.5 - 0.5 * (std::f64::consts::TAU * i / n).cos();
+    if after >= n / 2 {
+        return (0..n)
+            .map(|i| hann(i as f64, (n - 1) as f64) as f32)
+            .collect();
+    }
+    let half = n / 2;
+    let all: Vec<f64> = (0..n)
+        .map(|i| match i.checked_sub(half) {
+            None => hann(i as f64, n as f64),
+            Some(i) if i < after => hann((after + i) as f64, 2.0 * after as f64),
+            Some(_) => 0.0,
         })
         .collect();
-    let window: f32 = (0..FFT)
-        .map(|i| {
-            let turn = std::f64::consts::TAU * i as f64 / (FFT - 1) as f64;
-            (0.5 - 0.5 * turn.cos()).powi(2) as f32
-        })
-        .sum();
-    let mut raw = vec![vec![0.0f32; cols]; ROWS];
-    for c in 0..cols {
-        if c % 16 == 0 {
-            pace.rest().await?;
+    let sum: f64 = all.iter().sum();
+    all.iter().map(|w| (w * half as f64 / sum) as f32).collect()
+}
+
+/// The rows of the levels: which bins of the FFT each has, and how much of them.
+struct Rows {
+    of: Vec<(usize, Vec<f32>)>,
+    /// The sum of the window's squares.
+    window: f32,
+}
+
+impl Rows {
+    fn new() -> Self {
+        let bin = RATE as f64 / FFT as f64;
+        // Each row is a triangle at least as wide as two bins.
+        let step = (HIGH_HZ / LOW_HZ).powf(1.0 / ROWS as f64) - 1.0;
+        let of = (0..ROWS)
+            .map(|r| {
+                let (hz, half) = (row_hz(r), (row_hz(r) * step).max(bin));
+                let first = ((hz - half) / bin).ceil().max(0.0) as usize;
+                let mut w: Vec<f32> = (first..=FFT / 2)
+                    .map(|b| 1.0 - (b as f64 * bin - hz).abs() / half)
+                    .take_while(|&w| w > -1e-9)
+                    .map(|w| w as f32)
+                    .collect();
+                let sum: f32 = w.iter().sum();
+                w.iter_mut().for_each(|w| *w /= sum);
+                (first, w)
+            })
+            .collect();
+        Self {
+            of,
+            window: window(FFT, FFT / 2).iter().map(|w| w * w).sum(),
         }
-        let bins = ffts.run(x, c * HOP, FFT);
-        for (row, (first, w)) in raw.iter_mut().zip(&rows) {
+    }
+
+    /// The power of each row around sample `middle`.
+    fn power(&self, x: &[f32], middle: usize, ffts: &mut Ffts) -> [f32; ROWS] {
+        let bins = ffts.run(x, middle, FFT);
+        let mut out = [0.0; ROWS];
+        for (v, (first, w)) in out.iter_mut().zip(&self.of) {
             let sum: f32 = w
                 .iter()
                 .zip(&bins[*first..])
                 .map(|(w, b)| w * b.norm_sqr())
                 .sum();
-            row[c] = sum / window;
+            *v = sum / self.window;
         }
+        out
     }
-    // Noise has less speckle when the power is averaged over 30 ms and 3 rows.
-    let near = |i: usize, n: usize| [i.saturating_sub(1), i, (i + 1).min(n - 1)];
-    let wide: Vec<Vec<f32>> = (0..ROWS)
-        .map(|r| {
-            let [a, b, d] = near(r, ROWS);
-            (0..cols)
-                .map(|c| raw[a][c] + raw[b][c] + raw[d][c])
-                .collect()
-        })
-        .collect();
-    Some(
-        wide.iter()
-            .map(|row| {
-                (0..cols)
-                    .map(|c| near(c, cols).iter().map(|&c| row[c]).sum::<f32>() / 9.0)
-                    .map(|p| 10.0 * (p + 1e-9).log10())
-                    .collect()
-            })
-            .collect(),
-    )
 }
 
-/// The level of each semitone in columns `from..from + cols`, as bytes, `[KEYS][cols]`.
+/// The levels of a column in dB, from the powers of the column before it, its own and the
+/// next one's. Noise has less speckle when the power is averaged over 30 ms and 3 rows.
+fn smooth(near: [&[f32; ROWS]; 3]) -> [f32; ROWS] {
+    std::array::from_fn(|r| {
+        let rows = [r.saturating_sub(1), r, (r + 1).min(ROWS - 1)];
+        let sum: f32 = near.iter().flat_map(|c| rows.map(|r| c[r])).sum();
+        10.0 * (sum / 9.0 + 1e-9).log10()
+    })
+}
+
+/// The level of each row in dB, `[ROWS][columns]`.
+async fn levels(x: &[f32], ffts: &mut Ffts, pace: &impl Pace) -> Option<Vec<Vec<f32>>> {
+    let cols = x.len() / HOP;
+    let rows = Rows::new();
+    let mut raw = Vec::with_capacity(cols);
+    for c in 0..cols {
+        if c % 16 == 0 {
+            pace.rest().await?;
+        }
+        raw.push(rows.power(x, c * HOP, ffts));
+    }
+    let mut out = vec![Vec::with_capacity(cols); ROWS];
+    for c in 0..cols {
+        let near = [c.saturating_sub(1), c, (c + 1).min(cols - 1)];
+        for (row, db) in out.iter_mut().zip(smooth(near.map(|c| &raw[c]))) {
+            row.push(db);
+        }
+    }
+    Some(out)
+}
+
+/// The semitones, by the lengths of window that are used for them.
 ///
 /// Two windows are used for each octave, a long one that tells semitones apart and a short
 /// one that has the right time, and the lower of the two levels is kept.
-async fn semitones(
-    x: &[f32],
-    from: usize,
-    cols: usize,
-    ffts: &mut Ffts,
-    pace: &impl Pace,
-) -> Option<Vec<u8>> {
-    let hz: Vec<f64> = (0..KEYS)
-        .map(|k| 440.0 * 2f64.powf(((LOW_KEY + k) as f64 - 69.0) / 12.0))
-        .collect();
-    let mut out = vec![0u8; KEYS * cols];
-    // The keys that use each length of window, and their bins: the loudest one counts.
-    let mut uses: BTreeMap<usize, Vec<(usize, std::ops::Range<usize>)>> = BTreeMap::new();
-    for (k, &f) in hz.iter().enumerate() {
-        let lowest = hz[k / 12 * 12];
-        let long = ((34.0 * RATE as f64 / lowest).log2().ceil().exp2() as usize).min(8192);
-        for n in [long.max(1024), (long / 4).clamp(512, 2048)] {
-            let bin = RATE as f64 / n as f64;
-            let half = 2f64.powf(1.0 / 24.0);
-            let (a, b) = (
-                (f / half / bin).ceil() as usize,
-                (f * half / bin).ceil() as usize,
-            );
-            let near = (f / bin).round() as usize;
-            let bins = if b > a { a..b } else { near..near + 1 };
-            uses.entry(n).or_default().push((k, bins));
+struct Keys(BTreeMap<usize, Vec<(usize, std::ops::Range<usize>)>>);
+
+impl Keys {
+    fn new() -> Self {
+        let hz: Vec<f64> = (0..KEYS)
+            .map(|k| 440.0 * 2f64.powf(((LOW_KEY + k) as f64 - 69.0) / 12.0))
+            .collect();
+        // The keys that use each length, and their bins: the loudest one counts.
+        let mut uses: BTreeMap<usize, Vec<(usize, std::ops::Range<usize>)>> = BTreeMap::new();
+        for (k, &f) in hz.iter().enumerate() {
+            let lowest = hz[k / 12 * 12];
+            let long = ((34.0 * RATE as f64 / lowest).log2().ceil().exp2() as usize).min(8192);
+            for n in [long.max(1024), (long / 4).clamp(512, 2048)] {
+                let bin = RATE as f64 / n as f64;
+                let half = 2f64.powf(1.0 / 24.0);
+                let (a, b) = (
+                    (f / half / bin).ceil() as usize,
+                    (f * half / bin).ceil() as usize,
+                );
+                let near = (f / bin).round() as usize;
+                let bins = if b > a { a..b } else { near..near + 1 };
+                uses.entry(n).or_default().push((k, bins));
+            }
         }
+        Self(uses)
     }
-    let mut db = [f32::MAX; KEYS];
-    for c in 0..cols {
-        if c % 4 == 0 {
-            pace.rest().await?;
-        }
-        db.fill(f32::MAX);
-        for (&n, keys) in &uses {
-            let spectrum = ffts.run(x, (from + c) * HOP, n);
+
+    /// The level of each around sample `middle`, as bytes, from at most `after` samples
+    /// after it.
+    fn levels(&self, x: &[f32], middle: usize, after: usize, ffts: &mut Ffts) -> [u8; KEYS] {
+        let mut db = [f32::MAX; KEYS];
+        for (&n, keys) in &self.0 {
+            let spectrum = ffts.run_to(x, middle, n, after.min(n / 2));
             for (k, bins) in keys {
                 let top = spectrum[bins.start..bins.end.min(spectrum.len())]
                     .iter()
@@ -342,8 +381,27 @@ async fn semitones(
                 db[*k] = db[*k].min(level);
             }
         }
-        for (k, &v) in db.iter().enumerate() {
-            out[k * cols + c] = byte(v, KEY_FROM_DB);
+        db.map(|v| byte(v, KEY_FROM_DB))
+    }
+}
+
+/// The level of each semitone in columns `from..from + cols`, as bytes, `[KEYS][cols]`.
+async fn semitones(
+    x: &[f32],
+    from: usize,
+    cols: usize,
+    ffts: &mut Ffts,
+    pace: &impl Pace,
+) -> Option<Vec<u8>> {
+    let keys = Keys::new();
+    let mut out = vec![0u8; KEYS * cols];
+    for c in 0..cols {
+        if c % 4 == 0 {
+            pace.rest().await?;
+        }
+        let all = keys.levels(x, (from + c) * HOP, usize::MAX, ffts);
+        for (k, v) in all.into_iter().enumerate() {
+            out[k * cols + c] = v;
         }
     }
     Some(out)
@@ -359,6 +417,19 @@ fn quantile(values: &mut [f32], q: f64) -> f32 {
     let (i, f) = (at as usize, at.fract() as f32);
     let next = values[(i + 1).min(values.len() - 1)];
     values[i] + (next - values[i]) * f
+}
+
+/// [`rise`] of row `r` in column `c`, 5 or later. `(low, mid)`: its background, which it is
+/// under for a tenth and a third of the time.
+fn rise_at(level: &[Vec<f32>], r: usize, c: usize, (low, mid): (f32, f32)) -> f32 {
+    let over = level[r][c] - mid - (2.2 * (mid - low)).clamp(3.0, 9.0);
+    if over <= 0.0 {
+        return 0.0;
+    }
+    let before = (r.saturating_sub(1)..=(r + 1).min(ROWS - 1))
+        .flat_map(|r| level[r][c - 4..=c - 2].iter())
+        .fold(f32::MIN, |a, &b| a.max(b));
+    (level[r][c] - before).clamp(0.0, 20.0) * (over / 6.0).min(1.0)
 }
 
 /// How much each cell is over its highest level 20 to 40 ms before, in dB, where it is
@@ -387,90 +458,112 @@ fn rise(level: &[Vec<f32>]) -> Vec<Vec<f32>> {
                     }
                     let (i, f) = (c / STEP, (c % STEP) as f32 / STEP as f32);
                     let (a, b) = (marks[i], marks[(i + 1).min(marks.len() - 1)]);
-                    let (low, mid) = (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f);
-                    let over = level[r][c] - mid - (2.2 * (mid - low)).clamp(3.0, 9.0);
-                    if over <= 0.0 {
-                        return 0.0;
-                    }
-                    let before = (r.saturating_sub(1)..=(r + 1).min(ROWS - 1))
-                        .flat_map(|r| level[r][c - 4..=c - 2].iter())
-                        .fold(f32::MIN, |a, &b| a.max(b));
-                    (level[r][c] - before).clamp(0.0, 20.0) * (over / 6.0).min(1.0)
+                    rise_at(level, r, c, (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f))
                 })
                 .collect()
         })
         .collect()
 }
 
-/// The starts in one band, their times from the start of `x`.
-fn starts_in(x: &[f32], level: &[Vec<f32>], rise: &[Vec<f32>], band: usize) -> Vec<Start> {
-    let (lo, hi) = BANDS[band];
-    let rows: Vec<usize> = (0..ROWS)
-        .filter(|&r| (lo..hi).contains(&row_hz(r)))
-        .collect();
-    let cols = level[0].len();
-    // A low row is narrower than a bin of the FFT, so several rows say the same thing.
-    let wide = |r: usize| {
-        let step = (row_hz(r + 1) - row_hz(r.saturating_sub(1))) / if r > 0 { 2.0 } else { 1.0 };
-        (step / (RATE as f64 / FFT as f64)).clamp(0.12, 1.0) as f32
-    };
-    let wide: Vec<f32> = rows.iter().map(|&r| wide(r)).collect();
-    // As much as 3 rows that rise by 10 dB, for a full one 20 dB.
-    let much: Vec<f32> = (0..cols)
-        .map(|c| {
-            let mut v: Vec<f32> = rows
-                .iter()
-                .zip(&wide)
-                .map(|(&r, w)| (rise[r][c] - 3.0).clamp(0.0, 20.0) * w)
-                .collect();
-            v.sort_unstable_by(|a, b| b.total_cmp(a));
-            v.iter().take(12).sum::<f32>() / 30.0
-        })
-        .collect();
-    let mut out: Vec<Start> = Vec::new();
-    for c in 4..cols.saturating_sub(4) {
+/// One of the [`BANDS`].
+struct Band {
+    number: usize,
+    rows: Vec<usize>,
+    /// How much each row counts. A low row is narrower than a bin of the FFT, so several
+    /// rows say the same thing.
+    wide: Vec<f32>,
+}
+
+impl Band {
+    fn new(number: usize) -> Self {
+        let (lo, hi) = BANDS[number];
+        let rows: Vec<usize> = (0..ROWS)
+            .filter(|&r| (lo..hi).contains(&row_hz(r)))
+            .collect();
+        let wide = |&r: &usize| {
+            let step =
+                (row_hz(r + 1) - row_hz(r.saturating_sub(1))) / if r > 0 { 2.0 } else { 1.0 };
+            (step / (RATE as f64 / FFT as f64)).clamp(0.12, 1.0) as f32
+        };
+        Self {
+            number,
+            wide: rows.iter().map(wide).collect(),
+            rows,
+        }
+    }
+
+    /// How much starts in column `c`. 1 is as much as 3 rows that rise by 10 dB, for a full
+    /// one 20 dB.
+    fn much(&self, rise: &[Vec<f32>], c: usize) -> f32 {
+        let mut v: Vec<f32> = (self.rows.iter().zip(&self.wide))
+            .map(|(&r, w)| (rise[r][c] - 3.0).clamp(0.0, 20.0) * w)
+            .collect();
+        v.sort_unstable_by(|a, b| b.total_cmp(a));
+        v.iter().take(12).sum::<f32>() / 30.0
+    }
+
+    /// Something starts in column `c`, 4 or later with 3 or more after it: `much` has a
+    /// peak there, which is also one next to the columns `near`.
+    fn has_start(much: &[f32], c: usize, near: std::ops::Range<usize>) -> bool {
         let here = much[c];
         if here < 0.3 || much[c - 3..c + 4].iter().any(|&v| v > here) {
-            continue;
+            return false;
         }
-        let mut near: Vec<f32> = (c.saturating_sub(25)..(c + 26).min(cols))
-            .step_by(2)
-            .map(|c| much[c])
-            .collect();
-        if here < 0.3 * quantile(&mut near, 0.9) {
-            continue;
-        }
-        let Some(&top) = rows
-            .iter()
-            .max_by(|&&a, &&b| rise[a][c].total_cmp(&rise[b][c]))
-        else {
-            continue;
-        };
-        let at_s = when(x, (c + 2) as f64 / PER_SECOND as f64, row_hz(top));
-        if let Some(last) = out.last_mut().filter(|l| at_s - l.at_s < GAP_S) {
-            last.strength = last.strength.max(here);
-            continue;
-        }
-        let after = (c + 3).min(cols - 1);
+        let mut near: Vec<f32> = near.step_by(2).map(|c| much[c]).collect();
+        here >= 0.3 * quantile(&mut near, 0.9)
+    }
+
+    /// What starts in column `c`, its time from the start of `x`.
+    fn start(
+        &self,
+        x: &[f32],
+        level: &[Vec<f32>],
+        rise: &[Vec<f32>],
+        c: usize,
+        strength: f32,
+    ) -> Option<Start> {
+        let top = (self.rows.iter()).max_by(|&&a, &&b| rise[a][c].total_cmp(&rise[b][c]))?;
+        let at_s = when(x, (c + 2) as f64 / PER_SECOND as f64, row_hz(*top));
+        let after = (c + 3).min(level[0].len() - 1);
         let mut power: Vec<f32> = vec![0.0; ROWS];
-        for &r in &rows {
+        for &r in &self.rows {
             power[r] = 10f32.powf(level[r][after] / 10.0);
         }
         power.sort_unstable_by(|a, b| b.total_cmp(a));
         let mean = power[..24].iter().sum::<f32>() / 24.0;
         let (mut sum, mut all) = (0.0, 0.0);
-        for &r in &rows {
+        for &r in &self.rows {
             let w = rise[r][c].powi(2);
             sum += w * r as f32;
             all += w;
         }
-        out.push(Start {
+        Some(Start {
             at_s,
-            strength: here,
+            strength,
             place: sum / all.max(1e-9) / (ROWS - 1) as f32,
             tonal: ((power[0] / (mean + 1e-12) - 3.0) / 9.0).clamp(0.0, 1.0),
-            band: band as u8,
-        });
+            band: self.number as u8,
+        })
+    }
+}
+
+/// The starts in one band, their times from the start of `x`.
+fn starts_in(x: &[f32], level: &[Vec<f32>], rise: &[Vec<f32>], band: usize) -> Vec<Start> {
+    let band = Band::new(band);
+    let cols = level[0].len();
+    let much: Vec<f32> = (0..cols).map(|c| band.much(rise, c)).collect();
+    let mut out: Vec<Start> = Vec::new();
+    for c in 4..cols.saturating_sub(4) {
+        if !Band::has_start(&much, c, c.saturating_sub(25)..(c + 26).min(cols)) {
+            continue;
+        }
+        let Some(start) = band.start(x, level, rise, c, much[c]) else {
+            continue;
+        };
+        match out.last_mut().filter(|l| start.at_s - l.at_s < GAP_S) {
+            Some(last) => last.strength = last.strength.max(start.strength),
+            None => out.push(start),
+        }
     }
     out
 }
@@ -561,7 +654,7 @@ fn tails(k: f64, n: f64) -> [f64; 2] {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::measure::testing;
 
@@ -576,7 +669,7 @@ mod tests {
     }
 
     /// Tones over noise, one every 0.4 s, and when they start.
-    fn tones(rate: u32, secs: usize) -> (Vec<f32>, Vec<f64>) {
+    pub(super) fn tones(rate: u32, secs: usize) -> (Vec<f32>, Vec<f64>) {
         let mut x = noise(secs * rate as usize, 0.003);
         let mut at = Vec::new();
         for (i, k) in (2..secs * 5 - 2).step_by(2).enumerate() {
@@ -593,7 +686,7 @@ mod tests {
         (x, at)
     }
 
-    fn pieces_of(rate: u32, x: &[f32]) -> Vec<(Span, Arc<Bed>)> {
+    pub(super) fn pieces_of(rate: u32, x: &[f32]) -> Vec<(Span, Arc<Bed>)> {
         testing::run::<Beds>(&(), &(), &[x.to_vec()], rate, (0, x.len() as u64))
     }
 
