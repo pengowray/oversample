@@ -70,9 +70,7 @@ pub(super) fn bars_hidden(state: AppState, size: RwSignal<Size>) -> Memo<bool> {
         window_event_listener(leptos::ev::keyup, move |_| moved()),
     ];
     on_cleanup(move || listeners.into_iter().for_each(|l| l.remove()));
-    Memo::new(move |_| {
-        size.get() != Size::Box && still.get() && state.playback.is_playing().get()
-    })
+    Memo::new(move |_| size.get() != Size::Box && still.get() && state.playback.is_playing().get())
 }
 
 /// Makes the box `el` as large as `size` says. `size` goes back to `Box` when the user
@@ -130,9 +128,8 @@ pub(super) fn SizeButtons(size: RwSignal<Size>) -> impl IntoView {
     let quiet = |ev: web_sys::PointerEvent| ev.stop_propagation();
     let window = move || size.get() == Size::Window;
     let screen = move || size.get() == Size::Screen;
-    let toggle = move |to: Size| {
-        move |_| size.update(|s| *s = if *s == to { Size::Box } else { to })
-    };
+    let toggle =
+        move |to: Size| move |_| size.update(|s| *s = if *s == to { Size::Box } else { to });
     let window_name = move || {
         if window() {
             "Back to a small box (Esc)"
@@ -240,7 +237,13 @@ fn PlayBar() -> impl IntoView {
         move |_, _| state.playback.is_playing().get_untracked(),
     );
     let at = move || held.get().unwrap_or_else(|| position.get());
-    let name = move || if playing() { "Pause (Space)" } else { "Play (Space)" };
+    let name = move || {
+        if playing() {
+            "Pause (Space)"
+        } else {
+            "Play (Space)"
+        }
+    };
     let value = |ev: &web_sys::Event| event_target_value(ev).parse::<f64>().ok();
     view! {
         <div class="pip-play-bar">

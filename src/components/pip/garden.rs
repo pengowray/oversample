@@ -146,8 +146,7 @@ fn shown_now(
             at != view_s || now_ms() - since < STILL_MS
         }
         Why::Rest => {
-            !large
-                && visible_range(state).is_some_and(|(from, to)| (from..=to).contains(&b.view_s))
+            !large && visible_range(state).is_some_and(|(from, to)| (from..=to).contains(&b.view_s))
         }
         Why::Playing | Why::Live => false,
     };
@@ -231,9 +230,10 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
         let Some(&window) = moments::windows_of(focus, m, m).first() else {
             continue;
         };
-        let (Some(who), Some(details)) =
-            (moments::who(focus.key, window), moments::details(focus.key, m))
-        else {
+        let (Some(who), Some(details)) = (
+            moments::who(focus.key, window),
+            moments::details(focus.key, m),
+        ) else {
             continue;
         };
         // There are none where there is no sound.
@@ -242,7 +242,13 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
             None => js_sys::Float32Array::new_with_length(0),
         };
         let details = js_sys::Float32Array::from(&details[..]);
-        garden.reading(m, details, textures, window, js_sys::Float32Array::from(&who[..]));
+        garden.reading(
+            m,
+            details,
+            textures,
+            window,
+            js_sys::Float32Array::from(&who[..]),
+        );
     }
 }
 
@@ -383,7 +389,11 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                     near.set(new);
                 }
                 if let (Some(m), Some(g)) = (moment, garden) {
-                    give(&g, &m.focus, status.try_get_untracked() == Some(Status::Ready));
+                    give(
+                        &g,
+                        &m.focus,
+                        status.try_get_untracked() == Some(Status::Ready),
+                    );
                 }
             }
         }
@@ -402,12 +412,16 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
         };
         Some(text.to_string())
     };
+    // Not offered for sound that the box can't show.
+    let of_use = Memo::new(move |_| !matches!(said.get(), Said::Live | Said::Saving));
     let missing = move || {
-        crate::components::line_model::missing(
-            state,
-            status,
-            "Needs an AI model to tell sounds apart. Without it, all sound is one plant.",
-        )
+        of_use.get().then(|| {
+            crate::components::line_model::missing(
+                state,
+                status,
+                "Needs an AI model to tell sounds apart. Without it, all sound is one plant.",
+            )
+        })?
     };
     let detail = Signal::derive(move || match status.get() {
         Status::Loading => "Loading BirdNET+ V3.0\u{2026}".to_string(),
@@ -421,7 +435,8 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
             size=size
         >
             <div class="pip-picture pip-garden">
-                <div class="pip-garden-host" node_ref=host></div>
+                // The canvas is white until its first picture, and has that of another file later.
+                <div class="pip-garden-host" class:blank=move || over().is_some() node_ref=host></div>
                 {move || over().map(|v| view! { <div class="pip-empty">{v}</div> })}
             </div>
             {move || missing().map(|v| view! { <div class="pip-garden-model">{v}</div> })}

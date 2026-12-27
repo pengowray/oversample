@@ -12,6 +12,9 @@
 .pip-body:has(> .pip-garden) {
     position: relative;
 }
+.pip-garden-host.blank {
+    visibility: hidden;
+}
 .pip-garden-host canvas {
     display: block;
     width: 100%;
@@ -176,6 +179,7 @@
     color: #ccc;
 }
 .pip-play-slider {
+    height: 24px;
     flex: 1 1 0;
     min-width: 0;
     accent-color: #9cc4a0;

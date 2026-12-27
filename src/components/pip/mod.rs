@@ -46,7 +46,7 @@ fn note(b: PipBox) -> &'static str {
         PipBox::Map => "Birds that sound like the last 3\u{a0}s of audio",
         PipBox::Formants => "Resonances of a voice: F1 against F2",
         PipBox::Drawing => "Shape and colour show the kind of sound",
-        PipBox::Garden => "Plants that grow and move with each sound",
+        PipBox::Garden => "Plants that move with the sound",
     }
 }
 
