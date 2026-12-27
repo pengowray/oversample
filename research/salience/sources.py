@@ -131,7 +131,7 @@ def find(V, more, L, both, split=True):
         hits = [t for t in range(1, n - 1) if d[t] > 0.25 and d[t] >= d[max(0, t - 2) : t + 3].max()]
         mk = np.einsum("krt,rt->kt", kinds[:, y], mine) / (mine.sum(0) + 1e-3)
         name = NAMES[k] if one is None else rows[one][2] or rows[one][1]
-        out.append(dict(name=name, group=NAMES[k], id=k, sure=sure[i], here=h, place=place, loud=np.clip(loud, 0, 1), stand=np.clip(stand / 1.5, 0, 1), hits=hits, hit=[float(min(1, d[t])) for t in hits], kinds=mk, mine=mine))
+        out.append(dict(name=name, group=NAMES[k], id=k, sure=sure[i], here=h, place=place, loud=np.clip(loud, 0, 1), stand=np.clip(stand / 1.5, 0, 1), hits=hits, hit=[float(min(1, d[t])) for t in hits], kinds=mk, mine=mine, share=share[i]))
     return out
 
 

@@ -26,6 +26,10 @@ async function read(clip) {
     at += ROWS * T
     return o
   })
+  // At 100 a second: how loud each source is, and each of 4 bands.
+  const L = (buf.byteLength - at) / (sources.length + 4)
+  const quick = Array.from({length: sources.length + 4}, (_, i) => Float32Array.from(new Uint8Array(buf, at + i * L, L), v => v / 255))
+  sources.forEach((s, i) => s.quick = quick[i])
   // How rare the last change was, falling as time passes. A feature that went
   // away counts for less than one that came.
   const heat = new Float32Array(N * T), k = Math.exp(-1 / fps / FADE_S)
@@ -34,7 +38,7 @@ async function read(clip) {
     h = Math.max(h * k, c >= 0 ? c : -c * .6)
     heat[i * T + t] = h
   }
-  const d = {clip, about, T, here, change, value, sources, heat, level: await levels(clip, T, 'level'), stands: await levels(clip, T, 'both-1')}
+  const d = {clip, about, T, fps: T / clip.seconds, starts: about.starts, bands: quick.slice(sources.length), here, change, value, sources, heat, level: await levels(clip, T, 'level'), stands: await levels(clip, T, 'both-1')}
   d.name = i => /^species\d/.test(features[i].id) ? about.species[+features[i].id.slice(7)] : features[i].name
   // The features at the top 5 times a second. One that usually changes together
   // with a higher one is given with it, so 12 rows are 12 different things.
@@ -188,9 +192,22 @@ $('strip').onclick = e => {
 
 const loom = new Loom($('sky'), features)
 let shown = -1
+// The sound's time goes on in steps of some ms, so the time between them is counted
+// here. A picture is seen about a frame after it is drawn.
+const FRAME_S = 1 / 60
+let was = [0, 0]
+function clock() {
+  const now = performance.now() / 1000, t = audio.currentTime
+  if (audio.paused || audio.seeking) { was = [t, now]; return t }
+  let s = was[0] + (now - was[1]) * audio.playbackRate
+  const off = t - s
+  s = Math.abs(off) > .08 ? t : s + off * .05
+  was = [s, now]
+  return s + FRAME_S
+}
 function draw() {
   if (!D) return
-  const s = Math.min(audio.currentTime, D.clip.seconds - .001), t = Math.min(D.T - 1, Math.floor(s * fps))
+  const s = Math.min(clock(), D.clip.seconds - .001), t = Math.min(D.T - 1, Math.floor(s * fps))
   loom.draw(s)
   $('strip').querySelector('.line').style.left = `${s / D.clip.seconds * 100}%`
   if (t !== shown) { shown = t; list(t); sources(t) }

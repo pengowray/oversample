@@ -108,11 +108,30 @@ the surer one gets most of it.
 - One stage down, channel 79 rests on lines: it loses 21 to 50% without them.
 - People, music and machines have only 8 to 12 windows each.
 
-## The loom
+## The hall and the loom
 
-`viewer/loom.js` weaves the recording, and the top of the file says what each part
-shows. Its parts are modelled in Blender by `model_loom.py`, and `loom.glb` is not in
-git. An earlier orrery is in commit cb1d6865: it left most of the frame empty.
+`viewer/hall.js` and `viewer/loom.js` draw a scene in which every moving part is
+driven by the recording. The top of each file says what each part shows. Their parts
+are modelled in Blender by `model_hall.py` and `model_loom.py` (shared code in
+`parts.py`), and the `.glb` files are not in git. An earlier orrery is in commit
+cb1d6865: it left most of the frame empty.
+
+**Timing.** What a sound hits moves in the first frame after it. What hangs on that or
+is thrown by it (swinging bells and lanterns, drops, beads, rings on the water, the
+outer leaves of the fans) goes on afterwards. This needs exact times, and the features
+have only 25 values a second. So `events.py` finds the start of each sound in the
+spectrogram and times it in the waveform. For tones with known starts in noise
+(`python events.py test`):
+
+| Tone over the noise in its band | Found | Error, 90% within |
+|---|---|---|
+| 30 dB | 86 of 86, 0 false | 0.6 ms |
+| 15 dB | 78 of 79, 1 false | 1.7 ms |
+| 6 dB | 0 of 78 | |
+
+Steady noise gives no starts. Faint sounds and slow fades have none either, so they
+only show in the parts that follow loudness. A start goes to the source that has most
+of the sound at its frequency.
 
 ## Running it
 
@@ -128,4 +147,4 @@ Python: `~/.cache/oversample-research/small-models/venv/bin/python`, with
 | `features.py reference` | how high and how changeable each feature usually is, about 15 minutes |
 | `tracing.py cut`, `tracing.py > trace.txt` | the model cut at its 4th stage, and the tables above |
 | `build_features.py` | the features and sources of the clips, after the three above |
-| `model_loom.py` | the loom's parts, with Blender: the command is at the top of the file |
+| `model_loom.py`, `model_hall.py` | the parts, with Blender: the command is at the top of each file |

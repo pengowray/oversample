@@ -5,7 +5,8 @@
 //   edge of the cloth is now, and the cloth is 6 s long.
 // - A source (a species, people, music ...) has a colour and a shuttle. Each hit
 //   of the source throws the shuttle to the other side. In the source's pauses the
-//   shuttle waits in its box, and when the source has left it is dull.
+//   shuttle waits in its box, and when the source has left it is dull. The names
+//   are on the lanterns of the hall (hall.js).
 // - In the cloth, a source's thread lies on top where its sound is, for as long as
 //   it is there. It stands up from the cloth only where the sound stands out.
 //   Tone makes it shine, noise makes it dull, harmonics give a diagonal weave, and
@@ -20,18 +21,21 @@
 // - When a feature changes much, its spool drops a charm on the cloth, at the
 //   frequency and the moment of the change.
 //
+// A hit moves things in the frame after it. What follows from that comes later.
 // All movement is worked out for the whole recording when it is opened, so a
 // moment always has the same picture.
 import * as T3 from './vendor/three-0.188.min.js'
 
-const TAU = Math.PI * 2, RATE = 100, ROWS = 96
+import {Hall, since} from './hall.js'
+
+export const RATE = 100, ROWS = 96
+const TAU = Math.PI * 2
 const LOW = 100, HIGH = 15000
 // As in model_loom.py.
 const LENGTH = 4.6, ROLL = .34, HEDDLES = -2.9, BACK = -6.2, WIDTH = 8
 const PICK_FRAMES = 2, PICKS = 75, STEP = LENGTH / PICKS, SHOWN_PICKS = 88
-const SPOOLS = 9, FALL_S = .32, FOOT = -2.35, REST = -2.02
-const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, t) => a + (b - a) * t
-const smooth = t => t * t * (3 - 2 * t)
+const SPOOLS = 9, THROW_S = .15, FOOT = -2.35, REST = -2.02
+export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, t) => a + (b - a) * t
 
 // Dyes, one for each source, as far apart as they get on a dark ground.
 export const DYES = ['#e5553a', '#f0b83c', '#4a78e0', '#35b58c', '#e87fae', '#9a6be0', '#8fc7ea', '#b5c94a']
@@ -62,12 +66,12 @@ function wood(along) {
   m.customProgramCacheKey = () => 'wood' + along
   return m
 }
-const MATERIAL = {
+export const MATERIAL = {
   brass: metal('#d9a653', .27), steel: metal('#b9bfca', .24), dark: metal('#30333c', .42),
   yarn: new T3.MeshStandardMaterial({color: '#9b917e', roughness: .9, vertexColors: true}),
   'wood-x': wood('x'), 'wood-y': wood('y'), 'wood-z': wood('z'),
 }
-const tint = () => new T3.MeshPhysicalMaterial({color: '#fff', metalness: .1, roughness: .2, clearcoat: 1, clearcoatRoughness: .1, vertexColors: true})
+export const tint = () => new T3.MeshPhysicalMaterial({color: '#fff', metalness: .1, roughness: .2, clearcoat: 1, clearcoatRoughness: .1, vertexColors: true})
 const yarn = () => new T3.MeshStandardMaterial({color: '#fff', metalness: 0, roughness: .75, vertexColors: true})
 
 // The room that the metal and the varnish reflect: dark, with a few long lamps.
@@ -154,7 +158,7 @@ float pickOf(){ return floor(now) - float(gl_InstanceID); }
 vec3 middle(float u){
   float col = u * ${ROWS}. - .5, k = pickOf(), age = now - k;
   vec4 d = dyeAt(col, k), w = weaveAt(col, k);
-  float top = onTop(d), born = smoothstep(0., 1.6, age);
+  float top = onTop(d), born = smoothstep(-.6, .5, age);
   float y = mix(.018 * cross_(col, k, 0.), .03 + .012 * cross_(col, k, w.b), top) + (.27 * w.r * w.r) * top * born;
   return vec3((u - .5) * ${WIDTH.toFixed(1)}, y, (age - .5) * ${STEP.toFixed(5)});
 }
@@ -215,30 +219,29 @@ export class Loom {
     r.setPixelRatio(Math.min(2, devicePixelRatio))
     r.toneMapping = T3.ACESFilmicToneMapping
     r.shadowMap.enabled = true
+    r.shadowMap.autoUpdate = false
     r.setClearColor('#0e0f15')
     box.append(r.domElement)
     this.scene = new T3.Scene()
     this.scene.fog = new T3.Fog('#0e0f15', 13, 26)
     this.scene.environment = room(r)
-    this.scene.environmentIntensity = .7
-    this.camera = new T3.PerspectiveCamera(34, 1, .1, 80)
-    const sun = new T3.DirectionalLight('#fff0d8', 2.6)
-    sun.position.set(-5, 8, 4.5)
+    this.scene.environmentIntensity = .5
+    this.camera = new T3.PerspectiveCamera(34, 1, 1, 120)
+    this.camera.layers.enable(1)
+    const sun = new T3.DirectionalLight('#ffe9cc', 1.7)
+    sun.position.set(-10, 16, 9)
     sun.target.position.set(0, 0, 0)
     sun.castShadow = true
     sun.shadow.mapSize.set(4096, 4096)
-    Object.assign(sun.shadow.camera, {left: -7, right: 7, top: 7, bottom: -7, near: 1, far: 24})
+    Object.assign(sun.shadow.camera, {left: -12, right: 12, top: 12, bottom: -12, near: 1, far: 40})
     sun.shadow.bias = -.0004
     sun.shadow.normalBias = .012
     this.scene.add(sun, sun.target)
     this.lamp = new T3.PointLight('#ffc98a', 10, 12, 1.6)
     this.lamp.position.set(0, 1.7, -.6)
     this.scene.add(this.lamp)
-    const ground = new T3.Mesh(new T3.CircleGeometry(40, 48).rotateX(-Math.PI / 2), new T3.MeshStandardMaterial({color: '#171922', roughness: .7}))
-    ground.position.y = -2.6
-    ground.receiveShadow = true
-    this.scene.add(ground)
-    const threads = (g, m, n, shadow = true) => { const o = new T3.InstancedMesh(g, m, n), i = new T3.Matrix4(); for (let k = 0; k < n; k++) o.setMatrixAt(k, i); o.frustumCulled = false; o.receiveShadow = shadow; this.scene.add(o); return o }
+    this.hall = new Hall(this)
+    const threads = (g, m, n, shadow = true) => { const o = new T3.InstancedMesh(g, m, n), i = new T3.Matrix4(); for (let k = 0; k < n; k++) o.setMatrixAt(k, i); o.frustumCulled = false; o.receiveShadow = shadow; o.layers.set(1); this.scene.add(o); return o }
     threads(tube(ROWS * 4, 6), WEFT, SHOWN_PICKS)
     threads(tube(SHOWN_PICKS * 3, 5), WARP, ROWS)
     threads(tube(90, 5), SHED, ROWS * 2)
@@ -246,7 +249,7 @@ export class Loom {
     WEFT.own.lifts.value = this.lifts
     // The view turns a little with a drag.
     this.turn = 0
-    this.lift = .56
+    this.lift = .3
     let from
     r.domElement.onpointerdown = e => { from = [e.clientX, e.clientY, this.turn, this.lift]; r.domElement.setPointerCapture(e.pointerId) }
     r.domElement.onpointermove = e => { if (from && e.buttons) { this.turn = clamp(from[2] - (e.clientX - from[0]) / 300, -1.2, 1.2); this.lift = clamp(from[3] + (e.clientY - from[1]) / 300, .08, 1.4) } }
@@ -343,6 +346,7 @@ export class Loom {
     })
     this.move()
     this.choose()
+    await this.hall.open(D, this.dyes)
   }
 
   tag(text, small, dye) {
@@ -358,7 +362,7 @@ export class Loom {
   // with how much of it is there, how it is woven, and all sound.
   cloth() {
     const D = this.D, P = Math.ceil(D.T / PICK_FRAMES), a = new Float32Array(ROWS * P * 4), b = new Float32Array(ROWS * P * 4), g = new Float32Array(ROWS * P * 4)
-    const hit = D.sources.map(s => { const h = new Float32Array(P); s.hits.forEach(([t, p]) => { const k = Math.floor(t / PICK_FRAMES); h[k] = Math.max(h[k], p) }); return h })
+    const hit = D.sources.map(s => { const h = new Float32Array(P); s.hits.forEach(([t, p]) => { const k = Math.floor(t * D.fps / PICK_FRAMES); h[k] = Math.max(h[k], p) }); return h })
     for (let r = 0; r < ROWS; r++) for (let p = 0; p < P; p++) {
       let own = -1, most = 0, out = 0, all = 0
       for (let q = 0; q < PICK_FRAMES; q++) {
@@ -389,36 +393,29 @@ export class Loom {
     for (const a of this.shuttles) {
       a.throws = []
       let free = -1
-      a.s.hits.forEach(([t, p]) => { const at = t / fps; if (at >= free && a.s.sure[t] > 38) { a.throws.push({at, p}); free = at + .24 } })
+      a.s.hits.forEach(([at, p]) => { if (at >= free) { a.throws.push({at, p}); free = at + THROW_S } })
     }
-    // The beats: of music while it is there, or the hits of the loudest source.
-    const beat = this.features.findIndex(f => f.id === 'beat'), music = D.sources.find(s => s.id === 5), push = new Float32Array(S)
+    // The beats: of music while it is there, or the hits of the loudest source. A
+    // beat of the model is read 25 times a second, so it takes the time of the start
+    // beside it.
+    const beat = this.features.findIndex(f => f.id === 'beat'), music = D.sources.find(s => s.id === 5), knocks = []
+    const all = D.starts.flat().map(e => e[0]).sort((x, y) => x - y)
+    this.near = (at, far) => { let best = at, d = far; for (const q of all) if (Math.abs(q - at) < d) { d = Math.abs(q - at); best = q } return best }
     for (let t = 1; t < D.T - 1; t++) {
       const v = j => D.value[beat * D.T + j]
-      let p = 0
-      if (music && music.here[t] > 127) { if (v(t) > .4 && v(t) >= v(t - 1) && v(t) > v(t + 1)) p = .85 }
-      else if (D.sources.length) { const s = D.sources.reduce((x, y) => y.stand[t] > x.stand[t] ? y : x), h = s.hits.find(h => h[0] === t); if (h) p = .45 + .55 * h[1] }
-      // The batten comes after the shuttle has passed.
-      const i = Math.round((t / fps + .2) * RATE)
-      if (p && i < S) push[i] = p
+      if (music && music.here[t] > 127 && v(t) > .4 && v(t) >= v(t - 1) && v(t) > v(t + 1)) knocks.push([this.near(t / fps, .08), .85])
     }
-    this.beat = new Float32Array(S)
-    this.shake = new Float32Array(S)
-    for (let i = 0, x = 0, v = 0, y = 0, w = 0, to = 0; i < S; i++) {
-      if (push[i]) to = push[i]
-      v += ((to - x) * 900 - v * 42) * dt
-      x += v * dt
-      if (x > to * .96 && to) { w += to * .35; to = 0 }
-      w += (-y * 260 - w * 9) * dt
-      y += w * dt
-      this.beat[i] = clamp(x, -.08, 1)
-      this.shake[i] = y
+    for (const s of D.sources) if (s !== music) for (const [at, p] of s.hits) {
+      const t = Math.min(D.T - 1, Math.floor(at * fps))
+      if (!(music && music.here[t] > 127) && D.sources.every(o => o.stand[t] <= s.stand[t])) knocks.push([at, .4 + .6 * p])
     }
-    // How far each frequency's cord is lifted: quickly up, slowly down, on a spring.
+    this.knocks = knocks.sort((x, y) => x[0] - y[0])
+    // How far each frequency's cord is lifted: at once up, slowly down, on a spring.
     this.up = new Float32Array(ROWS * S)
     for (let r = 0; r < ROWS; r++) for (let i = 0, x = 0, v = 0, held = 0; i < S; i++) {
       const j = r * D.T + Math.min(D.T - 1, Math.floor(i / RATE * fps)), now = (D.level[j] / 255) * (.35 + .65 * D.stands[j] / 255)
       held = Math.max(now, held * Math.exp(-dt / .22))
+      if (now > x) { x = now; v = Math.max(v, 0) }
       v += ((held - x) * 420 - v * 19) * dt
       x += v * dt
       this.up[r * S + i] = x
@@ -473,7 +470,7 @@ export class Loom {
       const c = q => D.change[h.i * T + q] / 127, v = c(t)
       if (v < .5 || v < c(t - 1) || v <= c(t + 1) || t - (last.get(h.i) ?? -99) < 38) continue
       last.set(h.i, t)
-      const p = place(h.i, t), at = t * D.clip.seconds / T
+      const p = place(h.i, t), at = this.near(t * D.clip.seconds / T, .14)
       // One without a frequency has no place on the cloth.
       if (p.k < 0 && !F[h.i].band) continue
       if (this.charms.some(e => Math.abs(e.at - at) < .12 || Math.abs(e.at - at) < .6 && Math.abs(e.x - p.x) < .5)) continue
@@ -490,28 +487,36 @@ export class Loom {
   draw(s) {
     const D = this.D
     if (!D || !this.names) return
-    const T = D.T, fps = T / D.clip.seconds, i = Math.min(this.S - 1, Math.round(s * RATE)), t = Math.min(T - 1, Math.floor(s * fps))
-    const cam = this.camera, half = Math.tan(cam.fov / 2 * Math.PI / 180), d = Math.max(4.35 / half, 5.95 / (half * cam.aspect)), mid = .28
-    cam.position.set(Math.sin(this.turn) * Math.cos(this.lift) * d, mid + Math.sin(this.lift) * d, -.2 + Math.cos(this.turn) * Math.cos(this.lift) * d)
-    cam.lookAt(0, mid, -.2)
+    const T = D.T, fps = D.fps, i = Math.min(this.S - 1, Math.round(s * RATE)), t = Math.min(T - 1, Math.floor(s * fps))
+    // All of the hall in a wide picture. In a narrow one its sides are cut off.
+    const cam = this.camera, half = Math.tan(cam.fov / 2 * Math.PI / 180), d = Math.max(7.4 / half, 11.3 / (half * cam.aspect)) + 2, mid = 1.6
+    cam.position.set(Math.sin(this.turn) * Math.cos(this.lift) * d, mid + Math.sin(this.lift) * d, Math.cos(this.turn) * Math.cos(this.lift) * d)
+    cam.lookAt(0, mid, 0)
     cam.updateMatrixWorld()
-    this.scene.fog.near = d + 3
-    this.scene.fog.far = d + 16
+    this.scene.fog.near = d + 8
+    this.scene.fog.far = d + 34
+    this.hall.water.mesh.material.uniforms.fog.value.set(d + 6, d + 34, 0, 0)
     const own = WEFT.own, now = s * fps / PICK_FRAMES
     own.now.value = now
     own.seconds.value = s
     const loud = D.here[t] / 255
-    this.lamp.intensity = 3 + 16 * loud
+    this.lamp.intensity = 6 + 20 * loud
     // The cloth moves on, and the roll and its wheels with it.
     const turn = now * STEP / ROLL
     this.roll.rotation.x = turn
     this.wheels.forEach(({o, teeth, way}, k) => o.rotation.y = k ? way + Math.PI - TAU / teeth * (.5 - 60 * (way + turn) / TAU) : -turn)
+    // The batten is at the cloth in the frame of the hit, then falls back and rocks.
+    let knock = 0, shake = 0
+    since(this.knocks, s, 1.2, (age, [, p]) => {
+      knock = Math.max(knock, p * (age < .03 ? 1 : Math.exp(-(age - .03) * 9)))
+      shake += .05 * p * Math.sin(age * 34 + .6) * Math.exp(-age * 5)
+    })
     const reach = Math.atan2(-REST - .02, -FOOT)
-    this.batten.rotation.x = this.beat[i] * reach * .93
+    this.batten.rotation.x = (knock + shake * .5) * reach * .93
     const up = this.lifts.image.data, m4 = this.m4 ||= new T3.Matrix4(), c = this.c ||= new T3.Color()
     for (let r = 0; r < ROWS; r++) {
       const v = up[r] = this.up[r * this.S + i]
-      m4.makeTranslation((r + .5) / 12 - 4, v * 1.3 - .07 + this.shake[i] * .12, HEDDLES)
+      m4.makeTranslation((r + .5) / 12 - 4, v * 1.3 - .07 + shake, HEDDLES)
       const p = Math.min(own.picks.value - 1, Math.floor(now)), j = (p * ROWS + r) * 4, a = own.cloth.value.image.data
       c.setRGB(a[j], a[j + 1], a[j + 2]).multiplyScalar(.12 + 1.6 * clamp(v))
       for (const q of this.cords) { q.setMatrixAt(r, m4); if (q.own) q.setColorAt(r, c) }
@@ -524,9 +529,10 @@ export class Loom {
       let n = 0
       while (n < a.throws.length && a.throws[n].at <= s) n++
       const e = a.throws[n - 1], side = (a.k + n) % 2 ? 1 : -1, far = 4.95, here = a.s.here[t] / 255
-      const w = e ? clamp((s - e.at) / .22) : 1, x = lerp(-side, side, n ? w * (1.35 - .35 * w) : 1) * far
+      // It has left its box in the first frame, and is half way after 15 ms.
+      const w = e ? 1 - .7 * (1 - clamp((s - e.at) / THROW_S)) ** 3 : 1, x = lerp(-side, side, n ? w : 1) * far
       // It knocks on the end of its box.
-      const rest = e ? s - e.at - .22 : 9, back = rest > 0 && n ? .16 * Math.exp(-rest * 9) * Math.abs(Math.cos(rest * 26)) : 0
+      const rest = e ? s - e.at - THROW_S : 9, back = rest > 0 && n ? .16 * Math.exp(-rest * 9) * Math.abs(Math.sin(rest * 26)) : 0
       const z = -.31 - .22 * a.k
       a.o.position.set(x - side * back, -.02 + .1 * Math.sin(Math.PI * w) + .006 * Math.sin(rest * 60) * Math.exp(-Math.max(0, rest) * 8), z)
       a.o.rotation.set(0, side * .05 * Math.sin(Math.PI * w), 0)
@@ -535,12 +541,7 @@ export class Loom {
       a.m.emissiveIntensity = .55 * a.s.stand[t] / 255 * here
       // Its thread, to the side of the cloth that it left.
       this.string(a.line, p.set(-side * 4 * (n && w < 1 ? 1 : -1), .01, .02), q.set(a.o.position.x + (w < 1 ? -side * .2 : 0), a.o.position.y + .05, z + .08))
-      a.side = side
-      a.shown = .72 + .28 * here
     }
-    // The names stand over each side's box, the nearest shuttle's lowest.
-    for (const side of [-1, 1]) this.shuttles.filter(a => a.side === side).forEach((a, n) => this.put(a.tag, p.set(side * 5.1, .22, -1.2), a.shown, -17 * n))
-
     const pegs = this.pegs[Math.min(this.pegs.length - 1, Math.floor(t / 5))]
     this.spools.forEach((o, k) => {
       const h = pegs[k], n = this.names[k], f = h && this.features[h.i]
@@ -548,7 +549,7 @@ export class Loom {
       o.line.visible = !!h
       o.reel.rotation.x = this.spin[k * T + t]
       if (!h) { n.e.style.opacity = 0; return }
-      const v = f.kind === 'value' ? .5 : D.here[h.i * T + t] / 255, come = clamp((t - h.from + 1) / 5), r = lerp(.062, .15, Math.sqrt(v)) * smooth(come) + .001
+      const v = f.kind === 'value' ? .5 : D.here[h.i * T + t] / 255, come = clamp((t - h.from + 1) / 2), r = lerp(.062, .15, Math.sqrt(v)) * come + .001
       o.pack.scale.set(1, r, r)
       o.m.color.copy(h.k < 0 ? c.set('#b8ab92') : this.dyes[h.k])
       o.m.emissive.copy(o.m.color)
@@ -564,25 +565,33 @@ export class Loom {
     for (const {i: f} of D.tops.changed[Math.floor(t / 5)] || []) {
       const k = pegs.findIndex(h => h?.i === f)
       if (k < 0) continue
-      const x = this.spools[k].group.position.x, wide = this.names[k].e.offsetWidth / this.box.clientWidth * 15
+      const x = this.spools[k].group.position.x, wide = this.names[k].e.offsetWidth / this.box.clientWidth * 31
       const row = [0, 1].find(n => !used.some(u => u.row === n && Math.abs(u.x - x) < (u.wide + wide) / 2))
-      if (row === undefined) { this.names[k].e.style.opacity = 0; continue }
+      // On a phone they would cover the names of the sources.
+      if (row === undefined || this.box.clientWidth < 700) { this.names[k].e.style.opacity = 0; continue }
       used.push({row, x, wide})
       this.put(this.names[k].e, p.set(x, 3, HEDDLES + .42), this.names[k].come, -16 * row)
     }
 
+    // A charm is on the cloth at the moment of the change. Then it hops and swings
+    // until it lies still.
     for (const o of this.charms) {
       const age = s - o.at, z = age * fps / PICK_FRAMES * STEP
       o.o.visible = age >= 0 && z < LENGTH + .5
       if (!o.o.visible) continue
-      const w = clamp(age / FALL_S), over = Math.max(0, z - LENGTH) / ROLL, settle = Math.max(0, age - FALL_S), hop = .12 * Math.exp(-settle * 7) * Math.abs(Math.sin(settle * 16))
-      const x0 = this.spools[o.k].group.position.x, y = lerp(2.6, o.size * .95 + .1, w * w) + (w >= 1 ? hop : 0)
-      o.o.position.set(lerp(x0, o.x, smooth(w)), over ? (ROLL + o.size + .1) * Math.cos(over) - ROLL : y, over ? LENGTH + (ROLL + o.size + .1) * Math.sin(over) : lerp(HEDDLES + .45, z, w))
-      // It swings until it lies still.
-      o.o.rotation.set(.5 + over + .5 * Math.exp(-settle * 2.2) * Math.sin(settle * 11), 6 * (1 - w) + .7 * Math.exp(-settle * 1.6) * Math.sin(settle * 8), .4 * Math.exp(-settle * 2) * Math.cos(settle * 9))
-      o.o.scale.setScalar(o.size * (.4 + .6 * w))
-      o.m.emissiveIntensity = .12 + 1.1 * o.v * Math.exp(-age * 1.6)
+      const over = Math.max(0, z - LENGTH) / ROLL, hop = .55 * o.v * Math.exp(-age * 4.5) * Math.abs(Math.sin(age * 9 + .25)), lie = o.size * .95 + .1
+      o.o.position.set(o.x, over ? (ROLL + lie) * Math.cos(over) - ROLL : lie + hop, over ? LENGTH + (ROLL + lie) * Math.sin(over) : z)
+      o.o.rotation.set(.5 + over + .9 * Math.exp(-age * 2.2) * Math.sin(age * 11), .9 * Math.exp(-age * 1.6) * Math.sin(age * 8), .6 * Math.exp(-age * 2) * Math.cos(age * 9))
+      o.o.scale.setScalar(o.size * (1 + .9 * Math.exp(-age * 12)))
+      o.m.emissiveIntensity = .12 + 2.4 * o.v * Math.exp(-age * 5)
     }
+    this.hall.draw(s)
+    this.shuttles.forEach(a => {
+      const post = this.hall.posts?.[a.k]
+      if (post) this.put(a.tag, p.copy(post.place).setY(post.place.y + 1.35), a.shown)
+    })
+    this.hall.water.mirror(this.r, this.scene, cam)
+    this.r.shadowMap.needsUpdate = true
     this.r.render(this.scene, cam)
   }
 

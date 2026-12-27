@@ -5,7 +5,9 @@
 
 A .bin has, for each feature and moment: here (0 to 255), change (-127 to 127)
 and the value itself (float32). Then for each source: its curves (0 to 255) and
-its own part of the spectrogram [96, moments]. features.js says what is where.
+its own part of the spectrogram [96, moments]. Last, at 100 a second, how loud each
+source and each of 4 frequency bands is. features.js says what is where, and has the
+starts of sounds (events.py).
 """
 
 import json
@@ -16,6 +18,7 @@ import numpy as np
 from PIL import Image
 
 import build
+import events
 import features as F
 import maps
 import sources
@@ -91,10 +94,28 @@ def main():
         src = [q for q in src if cut(q["here"]).mean() > 0.05]
         for q in src:
             blob += u8(np.stack([q["sure"], q["here"], q["place"], q["loud"], q["stand"], *q["kinds"]])) + u8(q["mine"])
+        # What must move with the sound. The maps' windows see a sound 20 ms before
+        # it starts, so the levels are moved by that.
+        P = maps.presence(L)
+        near = np.minimum(np.arange(P.shape[1]) * F.FPS // maps.FPS, V.shape[1] - 1)
+
+        def quick(m):
+            m = np.roll(m, 2)[a:b]
+            return np.round(np.clip(m / (np.quantile(m, 0.98) + 1e-6), 0, 1) * 255).astype(np.uint8).tobytes()
+
+        cut_events = lambda E: [[round(t - a / maps.FPS, 4), round(p, 2), round(y, 3), round(q, 2)] for t, p, y, q in E if 0 <= t - a / maps.FPS < (b - a) / maps.FPS]
+        for q in src:
+            share = q["share"][:, near] * (q["here"][near] > 0.5)
+            blob += quick((P * share).mean(0))
+        E = events.bands(x, L)
+        shares = np.stack([q["share"][:, near] for q in src]) if src else np.zeros((0, 96, len(near)))
+        there = np.stack([(q["here"][near] > 0.5) * 1.0 for q in src]) if src else np.zeros((0, len(near)))
+        starts = [cut_events(e) for e in events.owners(E, shares, there)]
+        for lo_, hi_ in events.BANDS:
+            blob += quick(P[(maps.HZ >= lo_) & (maps.HZ < hi_)].mean(0))
         open(f"{OUT}/clips/{k}-features.bin", "wb").write(blob)
         list_ = []
-        for q in src:
-            h = [(i - lo, round(p, 2)) for i, p in zip(q["hits"], q["hit"]) if lo <= i < hi]
+        for q, h in zip(src, starts):
             list_.append(dict(id=q["id"], name=q["name"], group=q["group"], hits=h))
         # What the 4th stage says is in each cell.
         kinds = more["kinds"]
@@ -118,8 +139,9 @@ def main():
                 w[p : p + 18] += g
             m = np.clip(total / w / 1.5, 0, 1)[y][::-1]
             Image.fromarray((m[:, c0:c1] * 255).astype(np.uint8)).save(f"{OUT}/clips/{k}-why{j}.png")
-        about["recordings"][k] = dict(moments=hi - lo, species=more["names"], sure=[round(float(W3[:, c].max()), 2) for c in np.argsort(-W3.max(0))[: F.SPECIES]], sources=list_)
+        about["recordings"][k] = dict(moments=hi - lo, species=more["names"], sure=[round(float(W3[:, c].max()), 2) for c in np.argsort(-W3.max(0))[: F.SPECIES]], sources=list_, starts=[cut_events(e) for e in E])
         print(k, more["names"], about["recordings"][k]["sure"])
+        print("   starts:", {q["name"]: len(h) for q, h in zip(src, starts)}, [len(e) for e in about["recordings"][k]["starts"]])
         for q in src:
             h = cut(q["here"])
             e = np.flatnonzero(np.diff(np.r_[0, h > 0.5, 0].astype(int))) / F.FPS
