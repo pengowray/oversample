@@ -23,17 +23,18 @@ use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 ///
 /// The spectrogram under the layers is grey with every colour map ([`on`]), so
 /// the layers have strong colours: white lines looked like loud parts of the
-/// spectrogram. Green lines were tried too, and over the amber of echo they
-/// were the yellow-green of the boxes round detected animals.
+/// spectrogram. Clicks and echo are often side by side, so their colours are
+/// far apart in hue and lightness, also for colour-blind people. (Magenta
+/// clicks on amber echo were hard to tell apart.)
 pub const STYLE: [([u8; 3], f32, f32); SOURCE_LAYERS_COUNT] = [
     ([0, 229, 255], 1.0, 0.6),  // Lines: cyan
-    ([255, 70, 215], 0.9, 0.6), // Transients: magenta
-    ([255, 166, 50], 0.7, 0.6), // Echo: amber
+    ([255, 205, 50], 0.9, 0.6), // Transients: gold
+    ([140, 84, 255], 0.7, 0.6), // Echo: violet
 ];
 
 /// Where lines or transients are over echo, their share of the pixel's colour
 /// is this many times what usual alpha blending gives, up to all of it. With
-/// usual blending a half opaque cyan line over amber is grey.
+/// usual blending a half opaque gold click over violet is grey.
 const OVER_ECHO: f32 = 2.0;
 
 /// How long, in ms, one redraw of the overlay may spend making tiles'

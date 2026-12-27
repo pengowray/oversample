@@ -21,8 +21,13 @@ pictures of real recordings, and by their speed on a phone. The one here:
 - has separable convolutions, and a first layer that joins 2 rows and 4 columns.
 - needs 1.5 million multiplications for each column. The large network needs 155 million.
 
-What it does worse than the large network: it draws some faint lines in background noise, and shows
-less of the echo in noise.
+On 2026-12-28 it was trained for 80,000 more steps (`noise_q1` in `batchi-extras/synth-scenes`,
+`fast/night.sh`), on scenes whose background noise has an uneven spectrum, like real recordings, and
+on some scenes that went through MP3, Ogg or AAC. It draws far fewer false lines in background noise
+than the large network and than its own first version, and 64k MP3s no longer fill with false lines.
+
+What it does worse than the large network: long echo tails end early, and it shows less of the echo
+in noise. Loud noise at the bottom of a recording is still sometimes drawn as lines.
 
 ## Training data
 
