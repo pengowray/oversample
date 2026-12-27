@@ -402,7 +402,7 @@ export class Bodies {
     const cam = L.camera, half = Math.tan(cam.fov / 2 * Math.PI / 180), [x0, x1] = L.follow ? this.way.way.map(q => at(q, s)) : this.way.whole
     // As near as the height of a body and the width of those in view let it be.
     const x = (x0 + x1) / 2, high = TALL * this.fit + 3.7, wide = Math.max(high / 2 / half, (x1 - x0) / 2 / (half * cam.aspect)) + 1.6
-    const d = wide, turn = L.turn - x * .02, lift = L.lift * .62, mid = WATER + high / 2 - .85
+    const d = wide * L.zoom(), turn = L.turn - x * .02, lift = L.lift * .62, mid = WATER + high / 2 - .85
     cam.position.set(x + Math.sin(turn) * Math.cos(lift) * d, mid + Math.sin(lift) * d, Math.cos(turn) * Math.cos(lift) * d)
     cam.lookAt(x, mid, 0)
     cam.updateMatrixWorld()

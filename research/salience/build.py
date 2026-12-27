@@ -20,7 +20,7 @@ import tracks  # noqa: E402  (in ../latent-decode, on the path through maps)
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "viewer")
 LEN, AROUND = 20, 3  # s shown, and s of sound before and after for the maps
 NC, SA = "https://creativecommons.org/licenses/by-nc-sa/4.0/", "https://creativecommons.org/licenses/by-sa/4.0/"
-C = {k: tracks.CLIPS[k] for k in ("dawn", "people", "cricket", "thunder")}
+C = {k: tracks.CLIPS[k] for k in ("dawn", "people", "cricket", "thunder", "bullfrog", "river")}
 # id: (file, name, start in s, slower, by, source, licence's name, its address)
 CLIPS = {
     "dawn": (*C["dawn"], 1, "Chronister, Rhinehart, Place and Kitzes (2021)", "Dryad", "CC0", ""),
@@ -31,6 +31,13 @@ CLIPS = {
     "story": (f"{tracks.X}/talking-clips/audio/inat_279166410_0.m4a", "Story about a pill bug", 0, 1, "Iso Lainey", "iNaturalist 279166410", "licence not checked", ""),
     "mix": ("", "Mix of four", 0, 1, "Cricket, dawn chorus, story and music, as above", "", "", ""),
     "bat": (f"{tracks.BD}/XC1014596 - Canyon Bat - Parastrellus hesperus.wav", "Canyon bat, 10 times slower", 10, 10, "Alejandro Tepatlan Vargas", "XC1014596", "CC BY-NC-SA 4.0", NC),
+    "king": (f"{maps.CACHE}/king.wav", "Mountain King, orchestra", 0, 1, "Edvard Grieg, In the Hall of the Mountain King, made with FluidSynth", "", "", ""),
+    "frog": (*C["bullfrog"][:2], 4, 1, "Carlos Delgado JUMABITA", "XC1083971", "CC BY-NC-SA 4.0", NC),
+    "deer": (f"{tracks.NB}/XC818790 - Western Red Deer - Cervus elaphus.wav", "Red deer", 0, 1, "Cedric Mroczko", "XC818790", "CC BY-NC-SA 4.0", NC),
+    "squirrel": (f"{tracks.NB}/XC1180736 - Eurasian Red Squirrel - Sciurus vulgaris.wav", "Red squirrel", 0, 1, "brickegickel", "XC1180736", "CC BY-NC-SA 4.0", NC),
+    "car": (f"{tracks.NB}/Sonniss - FFPA 23 Car Ford Fusion Petrol 1.6 Duratec Turn Key And Start Engine Rev In Neutral Stereo Rode NT5 ORTF MCU.wav", "Car starting", 4, 1, "Sonniss GDC audio bundle", "", "Sonniss GDC licence", ""),
+    "typewriter": (f"{tracks.NB}/Sonniss - SBttp_Typewriter 001.wav", "Typewriter", 2, 1, "Sonniss GDC audio bundle", "", "Sonniss GDC licence", ""),
+    "river": (*C["river"][:2], 0, 1, "stephan", "Wikimedia Commons", "Public domain", ""),
 }
 # Recordings of the mix: from and to in s, and how loud. So it is known who is there when.
 MIX = {"cricket": (0, 17, 0.25), "dawn": (5, 26, 0.7), "story": (11, 21, 1.0), "prelude": (19, 30, 0.8)}

@@ -46,16 +46,22 @@ def main():
         if b >= 2:
             note(1, n[0] - 12, t, 15.6 * s, 58 + 2 * b)
         t += 16 * s
+    write(ev, "prelude")
+    print(round(t, 1), "s")
+
+
+def write(ev, name, gain=0.6):
+    """Plays events of (s, MIDI message) into CACHE/<name>.wav."""
     data, last = b"\0\xff\x51\x03" + (1_000_000).to_bytes(3, "big"), 0
     for at, e in sorted(ev, key=lambda q: q[0]):
         data += length(round(at * 1000) - last) + e
         last = round(at * 1000)
     data += length(1500) + b"\xff\x2f\0"
-    mid, wav = f"{CACHE}/prelude.mid", f"{CACHE}/prelude.wav"
+    mid, wav = f"{CACHE}/{name}.mid", f"{CACHE}/{name}.wav"
     with open(mid, "wb") as f:
         f.write(b"MThd" + struct.pack(">IHHH", 6, 0, 1, 1000) + b"MTrk" + struct.pack(">I", len(data)) + data)
-    subprocess.run(["fluidsynth", "-ni", "-q", "-g", "0.6", "-r", "48000", "-F", wav, SOUNDS, mid], check=True, stdout=subprocess.DEVNULL)
-    print(wav, round(t, 1), "s")
+    subprocess.run(["fluidsynth", "-ni", "-q", "-g", str(gain), "-r", "48000", "-F", wav, SOUNDS, mid], check=True, stdout=subprocess.DEVNULL)
+    print(wav)
 
 
 SOUNDS = "/usr/share/sounds/sf2/FluidR3_GM.sf2"

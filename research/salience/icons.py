@@ -25,7 +25,7 @@ def under(comment):
 
 GROUPS = {
     "Birds": named("BIRD"), "Insects": under("insects"), "Frogs": under("trilling frogs"), "Mammals": under("animal calls"),
-    "People": under("people talking"), "Music": named("MUSIC"), "Weather": under("rain"), "Machines": under("a motor"),
+    "People": under("people talking"), "Music": named("MUSIC"), "Weather and water": under("rain"), "Machines": under("a motor"),
 }
 NAMES = {"[Tt]hunder": under("a low rumble"), "[Ww]ind": under("wind"), "[Cc]ricket": named("CRICKET")}
 

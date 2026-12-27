@@ -6,7 +6,7 @@ not the NMI score of Nolasco et al. 2026 (arXiv 2606.14662), which is one number
 for a feature over a whole labelled data set.
 
 `viewer/` has two pages (`.claude/launch.json`: `salience-maps`, port 21362):
-`index.html` plays eight recordings with their maps, and `features.html` has the
+`index.html` plays 15 recordings with their maps, and `features.html` has the
 ranked features, the sources and the loom. The clips are not in git, because of
 their licences: `python build.py` makes them.
 
@@ -122,16 +122,35 @@ strength, less when the same source did the same a moment ago, more after a sile
 | Pitch | A ribbon of kelp in the air, as high as the pitch |
 | Pure tone | In the ring that the start sends out: vertebrae (low) or crystals (high) |
 | Harmonics | Horns (low) or antlers (high) in the ring |
-| Pulses | Barnacles (low) or crab claws (high) in the ring |
+| Pulses | Barnacles (low) or poppy seed heads (high) in the ring |
 | Noise | Sea urchin spines (low) or moth feelers (high) in the ring, and bits of shell (low) or wings (high) that fly |
-| Notes at the same time | A stamen for each, out of the source's flower |
+| Notes at the same time | In music, an arm with a round end for each, out of the middle of the flower |
 | Low start | A swell in the water, and light in the sky |
 | Far louder than the last seconds | A big moment over the whole scene (0 to 2 in each example), see below |
 
-**The flower** of a source has 36 petals: the 12 notes, in three circles from low (outside)
-to high (inside). A petal opens and gets longer when its note sounds. The shape of a circle's
-petals is the kind of sound there: smooth for a tone, ruffled for harmonics, toothed for
-pulses, fringed for noise. Noise opens a whole circle.
+**Plants** (`viewer/plants.js`). A source has a plant in the water, another one for each kind:
+
+| Source | Plant | Its notes |
+|---|---|---|
+| Bird | Spike with 3 stems, one for each register | 12 flowers up each stem |
+| People | Hibiscus | 12 wide petals, and anthers up a column as long as the voice is loud |
+| Music | Passion flower | 24 petals, and 36 pairs of threads |
+| Insects | Umbel | 36 rays that end in tufts |
+| Weather and water | Agave | 36 thorny leaves, and a spire as high as the sound is loud |
+| Mammals, and animals in a slowed recording | Bat flower | 36 whiskers, low at the left, under wings that beat with each start |
+| Frogs | 3 arums, one for each register | They swell with the sound |
+| Machines | Screw pine | 72 leaves on a spiral that turns, faster when it is louder |
+
+A part opens, grows and shines while its note sounds. Everything on a plant hangs on its
+stem, which shakes with the wave, jumps with a start and leans with the pitch. Where a plant
+has petals, their shape is the kind of sound: smooth for a tone, ruffled for harmonics,
+toothed for pulses, fringed for noise.
+
+In a dawn chorus or a crowd, up to 90 small plants stand round these. Each has one frequency,
+is as tall as that was loud lately, and opens when it sounds.
+
+In fast music and speech, starts that stand out little make a plain line on the water,
+without parts.
 
 **Parts go on reacting** after they are made. Later starts push rings outwards, and kick
 the kelp and the bits of shell that float on the water. Rings and kelp have the shape of
@@ -157,26 +176,43 @@ large as that frequency was loud in the last seconds, and moves when it sounds. 
 how much has happened lately: bare when little has, in full colour when much has. The time of
 day is how high the sound is: night when it is low, noon when it is high.
 
+The mouse wheel moves the view nearer or further away in all three scenes.
+
 A kind of source has one colour in all recordings. The icons before the names are the app's
 own (`icons.py` copies them from `src/components/pip/sound_icons.rs`). Some parts are pieces
 cut out of earlier models in the `orca-gen` project (`DONORS` in `model_echo.py`); the others
 are modelled. The grain of all surfaces is made in the shader.
 
-A reviewer who saw one still of each of 7 recordings, without names, matched 5, mostly at 25
-to 60% certainty, knowing the list of 7. They swapped the crowd and the story.
+A reviewer who saw one still of each of 7 recordings, knowing the list of 7, matched 4: bat,
+insect, river and dawn, at 80 to 90% certainty (the insect was partly given away by a label in
+another still). They mixed up the story, Bach and the car, at 40 to 55%. They saw the main
+plants as different species. The music and machine plants, the basins, the petals of the voice
+and the lights were changed after that, and not reviewed again.
 
 How many times more the picture changes in the frame of a start than when nothing starts:
 
 | Recording | Times |
 |---|---|
-| Canyon bat | 4.7 |
-| Thunder | 4.6 |
-| Crowd | 4.6 |
-| Dawn | 4.5 |
-| Mix of four | 1.8 |
-| Cricket | 1.7 |
-| Story | 1.6 |
+| Car starting (2 starts) | 17.7 |
+| Small river (2 starts) | 10.6 |
+| Canyon bat | 6.8 |
+| Thunder | 5.2 |
+| Crowd | 4.4 |
+| Red deer | 4.1 |
+| Typewriter | 3.6 |
+| Dawn | 3.5 |
+| Red squirrel | 2.6 |
+| Story, cricket, mix, bullfrog, Mountain King | 1.7 |
 | Bach, where a note starts every 0.2 s | 1.3 |
+
+The names of the sources are often wrong in the newer recordings: BirdNET calls the red deer a
+roe deer, and hears a parrotlet in the bullfrog recording and music in the typewriter.
+A jaguar, a spider monkey and a hammer-headed fruit bat were tried too, and left out because
+they were taken for machines, birds and people.
+
+**For the app** (the user's request, not started): Echoes as a box in Oversample's
+picture-in-picture, with a control that expands it or makes it fullscreen, and one that brings
+the box back.
 
 Bodies (`viewer/bodies.js`, parts by `model_bodies.py`): each source grows one large
 body of parts that plug into each other. A start plugs in a part at the collar of its
@@ -220,10 +256,11 @@ Python: `~/.cache/oversample-research/small-models/venv/bin/python`, with
 |---|---|
 | `maps.py reference` | the usual values of each cell, from 367 recordings; run it first |
 | `odd.py > odd.txt` | the test above, about 5 minutes |
-| `make_prelude.py` | the music, before `build.py` |
+| `make_prelude.py`, `make_king.py` | the music, before `build.py` |
 | `build.py` | the clips and maps |
 | `icons.py` | `viewer/icons.js`, the icons before the names |
 | `features.py reference` | how high and how changeable each feature usually is, about 15 minutes |
 | `tracing.py cut`, `tracing.py > trace.txt` | the model cut at its 4th stage, and the tables above |
 | `build_features.py` | the features and sources of the clips, after the three above |
-| `model_loom.py`, `model_hall.py` | the parts, with Blender: the command is at the top of each file |
+| `notes.py` | the level of each semitone, after `build_features.py` |
+| `model_loom.py`, `model_hall.py`, `model_bodies.py`, `model_echo.py` | the parts, with Blender: the command is at the top of each file |

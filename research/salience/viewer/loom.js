@@ -254,8 +254,11 @@ export class Loom {
     this.turn = 0
     this.follow = !matchMedia('(prefers-reduced-motion: reduce)').matches
     this.lift = .3
+    // How far away the view is, 1 is usual. The wheel sets where it goes to.
+    this.zoomTo = this.zoomAt = 1
     let from
     r.domElement.onpointerdown = e => { from = [e.clientX, e.clientY, this.turn, this.lift]; r.domElement.setPointerCapture(e.pointerId) }
+    r.domElement.addEventListener('wheel', e => { e.preventDefault(); this.zoomTo = clamp(this.zoomTo * Math.exp(clamp(e.deltaY * [1, 33, 400][e.deltaMode], -120, 120) * (e.ctrlKey ? .008 : .0012)), .5, 1.5) }, {passive: false})
     r.domElement.onpointermove = e => { if (from && e.buttons) { this.turn = clamp(from[2] - (e.clientX - from[0]) / 300, -1.2, 1.2); this.lift = clamp(from[3] + (e.clientY - from[1]) / 300, .08, 1.4) } }
     new ResizeObserver(() => this.size()).observe(box)
     this.size()
@@ -350,6 +353,13 @@ export class Loom {
     this.move()
     this.choose()
     await this.hall.open(D, this.dyes, this.features)
+  }
+
+  // The view gets to its new distance in about a quarter of a second.
+  zoom() {
+    const now = performance.now(), dt = Math.min(.1, (now - (this.zoomed || now)) / 1000)
+    this.zoomed = now
+    return this.zoomAt += (this.zoomTo - this.zoomAt) * (1 - Math.exp(-dt * 14))
   }
 
   tag(text, small, dye) {
@@ -482,7 +492,7 @@ export class Loom {
     // All of the hall in a wide picture. In a narrow one its sides are cut off. The
     // hall says where to look, and how near.
     const cam = this.camera, half = Math.tan(cam.fov / 2 * Math.PI / 180), wide = Math.max(7.4 / half, 11 / (half * cam.aspect)) + 2, mid = 1.6
-    const f = this.follow ? this.hall.look(s) : {x: 0, y: 0, z: 0, near: 0, turn: 0}, d = wide * (1 - f.near), turn = this.turn + f.turn
+    const f = this.follow ? this.hall.look(s) : {x: 0, y: 0, z: 0, near: 0, turn: 0}, d = wide * (1 - f.near) * this.zoom(), turn = this.turn + f.turn
     cam.position.set(f.x + Math.sin(turn) * Math.cos(this.lift) * d, mid + f.y + Math.sin(this.lift) * d, f.z + Math.cos(turn) * Math.cos(this.lift) * d)
     cam.lookAt(f.x, mid + f.y, f.z)
     cam.updateMatrixWorld()

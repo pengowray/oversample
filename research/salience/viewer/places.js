@@ -28,18 +28,18 @@ const TAU = Math.PI * 2, C = c => new T3.Color(c)
 // `air`: how many, how fast up and to the side, size, a streak or a soft spot, colour.
 export const WATERS = [
   {name: 'Peat bog', from: {0: 1}, part: 'sedge', body: C('#1a0c03'), rough: .03, ice: 0, dye: ['#6d6350', '#8a4d1c', '#5d7a26', '#8fae3a'], spots: [44, 5.2, 17, 1, 3.4, 3.1], air: [70, .1, .12, .1, 0, '#e4ff8a', 1]},
-  {name: 'Hot spring', from: {1: 1, 5: 1}, part: 'terrace', body: C('#0b6f78'), rough: .1, ice: 0, dye: ['#b9ada0', '#c98a55', '#e2b98a', '#ffd9b0'], spots: [15, 8, 19, 1, 1.9, 1.0], air: [46, .95, .2, 2.4, 0, '#fff4ea', .055]},
+  {name: 'Hot spring', from: {1: 1, 5: 1}, part: 'terrace', body: C('#0b6f78'), rough: .1, ice: 0, dye: ['#b9ada0', '#c98a55', '#e2b98a', '#ffd9b0'], spots: [13, 9, 21, 1, 3.3, 1.25], air: [46, .95, .2, 2.4, 0, '#fff4ea', .055]},
   {name: 'Flooded forest', from: {2: 1, 3: 1}, part: 'trunk', body: C('#04130f'), rough: .42, ice: 0, dye: ['#3b4145', '#4d4036', '#3f4d3a', '#56694a'], spots: [22, 9, 27, 1, 9, 13], air: [380, -13, -1.6, .95, 1, '#cfe2ee', .34]},
   {name: 'Tide pool', from: {4: 1, 7: 1}, part: 'anemone', body: C('#04383a'), rough: .2, ice: 0, dye: ['#8c8f94', '#a8553f', '#4fa58c', '#ff7d92'], spots: [34, 4, 13, 0, 1.15, 1.3], air: [40, .35, .3, .045, 0, '#dffcff', .4]},
   {name: 'Lily pond', from: {6: 1}, part: 'pad', body: C('#08150a'), rough: .05, ice: 0, dye: ['#8c8456', '#a8642c', '#4f8a3c', '#6fc24e'], spots: [54, 3, 19, 0, .95, 1], air: [120, .16, .2, .042, 0, '#fff0b8', .8]},
-  {name: 'Spawning pond', from: {8: 1}, part: 'spawn', body: C('#1c1b06'), rough: .16, ice: 0, dye: ['#a39e8a', '#c08a4a', '#b9b56a', '#ffd48a'], spots: [30, 3.6, 13, 0, .85, .8], air: [130, .05, .1, .04, 0, '#ffe2b0', .7]},
+  {name: 'Spawning pond', from: {8: 1}, part: 'spawn', body: C('#1c1b06'), rough: .16, ice: 0, dye: ['#c9ccc0', '#d8cdae', '#dfe6c0', '#f6f0cc'], spots: [30, 3.6, 13, 0, 1.0, .9], air: [130, .05, .1, .04, 0, '#ffe2b0', .7]},
   {name: 'Frozen pond', from: {9: 1}, part: 'ice', body: C('#2c4a5e'), rough: 0, ice: 1, dye: ['#dcecf5', '#b8d4e6', '#a9dcd8', '#e6fbff'], spots: [34, 4, 21, 0, 1.5, 1.3], air: [170, -.55, .25, .05, 0, '#ffffff', .9]},
 ]
 const FAR = 16, HIGH = 10
 
 export class Places {
   constructor(scene, parts, surface) {
-    this.kit = WATERS.map(w => new Copies(scene, parts.find(o => o.name === w.part), w.spots[0], {tint: surface(w.part, false), petal: surface(w.part, true), dark: new T3.MeshStandardMaterial({color: '#120a08', roughness: .4})}))
+    this.kit = WATERS.map(w => new Copies(scene, parts.find(o => o.name === w.part), w.spots[0], {tint: surface(w.part, false), petal: surface(w.part, true), dark: new T3.MeshStandardMaterial({color: '#120a08', roughness: .4}), pool: new T3.MeshPhysicalMaterial({color: '#2fb4bd', roughness: .06, emissive: '#0b3a40'}), jelly: new T3.MeshPhysicalMaterial({color: '#eef2d6', roughness: .06, transparent: true, opacity: .34, depthWrite: false, clearcoat: 1})}))
     this.water = {body: C('#000'), rough: 0, ice: 0}
     this.w = new Float32Array(WATERS.length)
     this.c = C('#000'); this.d = C('#000')
@@ -122,7 +122,9 @@ export class Places {
       if (own > .01) {
         d.set(w.dye[turn]).lerp(c.set(w.dye[turn + 1]), part)
         this.spots[i].forEach((q, n) => {
-          const now = level(q.p, D.level, 1 / this.top), was = clamp(level(q.p, this.slow, 1 / this.most)), grown = own ** .5 * (.5 + .75 * was), sway = (flat ? .1 : .16) * now * wave[(n * 41) % 512] + .05 * was * Math.sin(this.gone[Math.min(this.gone.length - 1, Math.floor(s * RATE))] * 2 + q.x), ca = Math.cos(q.turn), sa = Math.sin(q.turn)
+          const now = level(q.p, D.level, 1 / this.top), was = clamp(level(q.p, this.slow, 1 / this.most)), grown = own ** .5 * (.5 + .75 * was), sway = (flat ? .1 : .16) * now * wave[(n * 41) % 512] + .05 * was * Math.sin(this.gone[Math.min(this.gone.length - 1, Math.floor(s * RATE))] * 2 + q.x), 
+            // The basins look towards the view.
+            turn = w.part === 'terrace' ? .5 * Math.sin(q.turn) : q.turn, ca = Math.cos(turn), sa = Math.sin(turn)
           // Wider when it opens, taller when it sounds.
           const wide = size * grown * (opens ? .6 + 1.0 * now : flat ? 1 + .1 * now : w.part === 'trunk' ? 1 : 1 + .16 * now), up = high * grown * (w.part === 'trunk' ? 1 : flat ? .7 + 1.5 * now : opens ? .75 + .5 * now : .85 + .4 * now), y = swell(q.x, q.z) - (flat ? .02 : .06) + (flat ? .16 * now : 0), k = .65 + .55 * was + .7 * now
           K.raw(ca * wide, flat ? sway * wide : 0, sa * wide, sway * up, up, sway * up * .5, -sa * wide, flat ? -sway * wide : 0, ca * wide, q.x, y, q.z, d.r * k, d.g * k, d.b * k, (w.part === 'trunk' ? .05 : .28) * now * now)
@@ -140,7 +142,7 @@ export class Places {
         const a = (k * .754878) % 1, b = (k * .569840) % 1, e = (k * .819173) % 1, fast = .7 + .6 * e, now = own > .02 ? level(b, D.level, 1 / this.top) : 0
         const y = (((a * HIGH + rise * fast * gone) % HIGH) + HIGH) % HIGH, x = ((b * 2 * FAR + side * fast * gone + (line ? 0 : .5 * Math.sin(gone * 1.3 * fast + k))) % (2 * FAR) + 2 * FAR) % (2 * FAR) - FAR
         // Each has a frequency too, and shines when that sounds. It fades at the top and the water.
-        const v = own < .02 ? 0 : clamp(own * 1.4) * bright * (line ? .12 + .7 * now : size > 1 ? .35 + .9 * now : .1 + 1.3 * now) * clamp(line ? 1 : y * 1.5) * clamp((HIGH - y) * .6)
+        const v = own < .02 ? 0 : clamp(own * 1.4) * bright * (line ? .08 + .5 * now : size > 1 ? .35 + .9 * now : .1 + 1.3 * now) * clamp(line ? 1 : y * 1.5) * clamp((HIGH - y) * .6)
         const wide = v > .002 ? size * (line ? .6 + 1.1 * now : .7 + .9 * now) * (size > 1 ? .6 + .12 * y : 1) : 0, k0 = 1 + 1.5 * now, z = e * 20 - 17
         for (let q = m * 4; q < m * 4 + 4; q++) { P[q * 3] = x; P[q * 3 + 1] = y; P[q * 3 + 2] = z; Q[q * 4] = c.r * k0; Q[q * 4 + 1] = c.g * k0; Q[q * 4 + 2] = c.b * k0; Q[q * 4 + 3] = v; F[q * 2] = wide; F[q * 2 + 1] = line }
       }
