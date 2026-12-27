@@ -169,6 +169,8 @@ export class Follow {
     c.kinds.forEach((k, i) => k.forEach((q, j) => D.kinds[i][j].set(q, a)))
     for (const s of c.sources) {
       const q = this.all.find(q => q.s.id === s.id) || this.come(s, a)
+      // BirdNET can become surer of a name.
+      q.s.name = s.name
       for (const k of CURVES) q.s[k].set(s[k], a)
       put(q.s.mine, s.mine, ROWS, T, a, n)
       q.s.quick.set(s.quick, a * 4)

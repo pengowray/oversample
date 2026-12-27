@@ -1,0 +1,88 @@
+// The garden in Oversample's Garden box (src/components/pip/garden.rs). The app asks what is
+// missing, gives it, and calls `frame` in each of the browser's frames.
+import {openGarden} from './garden.js'
+import {Listen, PIECE_S, STEP_S} from './listen.js'
+
+// How much sound before a moment its picture is made from, and how far ahead of it the
+// parts are made. Sound that is given slower comes faster than it would be heard.
+const BEFORE_S = 9.6, AHEAD_S = 5
+// Work on parts in one frame, ms, once there is a picture. A part takes a few ms.
+const SLICE_MS = 7
+
+class Box {
+  constructor(garden, labels) { this.g = garden; this.listen = new Listen(); if (labels) this.listen.labels = labels; this.ends = 0; this.first = null }
+  get ahead() { return AHEAD_S * Math.min(3, this.slower) }
+
+  // Another sound, `ends` s long. `slower`: how many times slower than it was it is given.
+  sound(ends, slower) { this.ends = ends; this.slower = slower; this.first = null; this.known = false }
+
+  // Goes to `s` seconds: the parts before it are made again.
+  begin(s) {
+    this.first = Math.max(0, Math.floor((s - BEFORE_S) / STEP_S)) * STEP_S
+    this.listen.reset(this.first, this.slower, this.known)
+    this.g.reset(this.first, this.slower, this.known)
+    this.known = true
+    // From where to where the parts were made without what BirdNET hears.
+    this.without = null
+  }
+
+  // What is not here yet of what the picture at `s` and the next ones need: numbers of
+  // pieces of sound, -1, then moments of BirdNET. The first is needed first.
+  missing(s) {
+    this.at(s)
+    const l = this.listen, a = l.at, b = Math.min(this.ends, Math.max(a, s + this.ahead)), out = []
+    for (let k = Math.max(0, Math.floor((a - .1) / PIECE_S)); k <= Math.floor((b + .5) / PIECE_S) && k * PIECE_S < this.ends; k++) if (!l.beds.has(k)) out.push(k)
+    out.push(-1)
+    const from = this.without ? this.without[0] : a
+    for (let m = Math.max(0, Math.floor(from * 3 - .5)); m <= Math.floor(b * 3 + .5) && m / 3 < this.ends - .34; m++) if (!l.readings.has(m)) out.push(m)
+    return Int32Array.from(out)
+  }
+  bed(k, cols, level, keys, starts, wave) { this.listen.bed(k, cols, level, keys, starts, wave) }
+  // `who` is of the window that starts at moment `window`.
+  reading(m, details, textures, window, who) {
+    if (!this.listen.windows.has(window)) this.listen.window(window, who)
+    this.listen.reading(m, details, textures, window)
+  }
+
+  at(s) {
+    const {g} = this
+    if (this.first === null || s > Math.max(g.end, this.listen.at) + 3 * this.slower || this.first > 0 && s < g.base + 3) this.begin(s)
+    // What BirdNET hears has come for parts that were made without it.
+    else if (this.without) {
+      // Parts that are no longer in the picture stay as they are.
+      const [a, b] = this.without = [Math.max(this.without[0], s - BEFORE_S), this.without[1]]
+      if (a >= b) { this.without = null; return }
+      let all = true
+      for (let m = Math.max(0, Math.floor(a * 3 - .5)); m <= Math.floor(b * 3 + .5) && m / 3 < this.ends - .34; m++) all &&= this.listen.readings.has(m)
+      if (all) this.begin(s)
+    }
+  }
+
+  // Draws the moment `s`. Returns 0 while the sound is not here yet, 1 when the picture is
+  // made without BirdNET, 2 when it has all.
+  frame(s, playing) {
+    if (!this.ends) return 0
+    s = Math.min(s, this.ends)
+    this.at(s)
+    const {g, listen} = this, t0 = performance.now(), need = Math.min(s + .1, this.ends + .2)
+    while (listen.at < s + this.ahead && listen.at < this.ends + .4) {
+      if (g.ready > need && performance.now() - t0 > SLICE_MS || performance.now() - t0 > 60) break
+      let part = listen.next(this.ends)
+      if (part === 'readings' && g.ready < s + .35) { const a = listen.at; part = listen.next(this.ends, true); if (typeof part !== 'string') this.without = [this.without?.[0] ?? a, a + STEP_S] }
+      if (typeof part === 'string') break
+      g.add(part, s)
+    }
+    // Enough stays to make the parts of this moment again.
+    listen.forget(Math.min(listen.at, s, this.without?.[0] ?? s) - BEFORE_S - 3)
+    if (g.ready < Math.min(need, this.ends) - .3) return 0
+    g.draw(Math.min(s, g.ready), playing)
+    return this.without ? 1 : 2
+  }
+
+  // The view as it was at the start.
+  view() { const s = this.g.stage; s.turn = 0; s.lift = .3; s.zoomTo = 1; s.moved = true }
+  dispose() { this.g.dispose() }
+}
+
+const labels = () => fetch('birdnet-v3-labels.tsv').then(r => r.ok ? r.text() : '', () => '')
+export const openBox = async el => { const [garden, text] = await Promise.all([openGarden(el), labels()]); return new Box(garden, text) }

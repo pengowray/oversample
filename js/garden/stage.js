@@ -77,10 +77,14 @@ export class Stage {
     const e = document.createElement('div')
     e.className = 'garden-name'
     e.style.color = `#${dye.clone().lerp(new T3.Color('#fff'), .35).getHexString()}`
-    e.textContent = s.name
-    e.insertAdjacentHTML('afterbegin', icon(s))
+    this.write(e, s)
     this.names_.append(e)
     return e
+  }
+
+  write(e, s) {
+    e.textContent = e.name_ = s.name
+    e.insertAdjacentHTML('afterbegin', icon(s))
   }
 
   // The names under the plants, each moved down until it covers no other. `b.named`: how
@@ -89,6 +93,7 @@ export class Stage {
     const w = this.box.clientWidth, h = this.box.clientHeight, used = [], small = w < 260
     for (const b of all) {
       const e = b.tag
+      if (e.name_ !== b.s.name) { this.write(e, b.s); b.tagWide = 0 }
       if (small || b.named <= 0) { e.style.opacity = 0; continue }
       const q = spot.set(b.x, -.12, b.z + front * b.size).project(this.camera)
       if (Math.abs(q.x) > 1.02) { e.style.opacity = 0; continue }

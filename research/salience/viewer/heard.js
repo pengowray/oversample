@@ -1,0 +1,36 @@
+// The same measurements as the app takes, for a recording of this page: what the programs
+// garden_dump (oversample-core/examples) and garden_who (birdnet-worker/examples) wrote for
+// its sound, given to js/garden/listen.js as the app gives them.
+import {KEYS, ROWS} from './garden/kit.js'
+
+const LEN = 24 * 18 + 18 * 12, DETAILS = 58, TEXTURES = 2 * 4 * 12, STEPS = 9
+export const EACH = 1 + LEN + STEPS * (DETAILS + TEXTURES)
+
+// `beds`, `who`: the two files. `labels`: birdnet-v3-labels.tsv. Returns the end in s.
+export function give(listen, beds, who, labels) {
+  const v = new DataView(beds)
+  listen.labels = labels
+  let i = 0, k = 0, cols = 0
+  for (; i < beds.byteLength; k++) {
+    const n = v.getUint32(i, true), e = v.getUint32(i + 4, true)
+    i += 8
+    const take = m => new Uint8Array(beds.slice(i, i += m)), level = take(ROWS * n), keys = take(KEYS * n), starts = new Float32Array(beds.slice(i, i += 20 * e)), wave = new Int16Array(beds.slice(i, i += 640 * n))
+    listen.bed(k, n, level, keys, starts, wave)
+    cols += n
+  }
+  const w = new Float32Array(who), count = w.length / EACH, last = (count - 1), at = j => w[j * EACH]
+  // As the app does: a moment is read from the window that has it among its middle.
+  const middle = new Map()
+  for (let j = 0; j < count; j++) {
+    const m = at(j), heard = w.slice(j * EACH + 1, j * EACH + 1 + LEN)
+    listen.window(m, heard)
+    for (let s = 0; s < STEPS; s++) {
+      const off = Math.abs(s - 4), old = middle.get(m + s)
+      if (old && old.off <= off) continue
+      middle.set(m + s, {off})
+      const p = j * EACH + 1 + LEN + s * (DETAILS + TEXTURES)
+      listen.reading(m + s, w.slice(p, p + DETAILS), w.slice(p + DETAILS, p + DETAILS + TEXTURES), m)
+    }
+  }
+  return cols / 100
+}
