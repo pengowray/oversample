@@ -419,7 +419,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
             crate::components::line_model::missing(
                 state,
                 status,
-                "Needs an AI model to tell sounds apart. Without it, all sound is one plant.",
+                "With this AI model, each kind of sound gets its own plant.",
             )
         })?
     };

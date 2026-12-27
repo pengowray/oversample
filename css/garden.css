@@ -11,6 +11,7 @@
 }
 .pip-body:has(> .pip-garden) {
     position: relative;
+    container-type: size;
 }
 .pip-garden-host.blank {
     visibility: hidden;
@@ -76,6 +77,18 @@
 }
 .pip-garden-model .psd-btn {
     padding: 3px 9px;
+    font-family: inherit;
+    color: #eee;
+}
+/* In a low box the button alone, or the strip covers the plant. */
+@container (max-height: 200px) {
+    .pip-garden-model:has(.psd-btn) {
+        padding: 4px 8px;
+        font-size: 0;
+    }
+    .pip-garden-model .psd-btn {
+        font-size: 11px;
+    }
 }
 .pip-box.large .pip-garden-model {
     bottom: 48px;
@@ -197,7 +210,8 @@
     background: linear-gradient(rgba(8, 8, 8, 0.7), rgba(8, 8, 8, 0));
 }
 .pip-box.large .pip-head,
-.pip-play-bar {
+.pip-play-bar,
+.pip-box.large .pip-garden-model {
     transition: opacity 0.25s;
 }
 .pip-box.bars-hidden,
@@ -205,6 +219,7 @@
     cursor: none;
 }
 .pip-box.bars-hidden .pip-head,
+.pip-box.bars-hidden .pip-garden-model,
 .pip-box.bars-hidden .pip-play-bar {
     opacity: 0;
 }

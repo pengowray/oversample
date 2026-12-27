@@ -1,10 +1,10 @@
 # Plan: Echoes in Oversample
 
 Echoes becomes a box in "Picture in picture", with a button that makes it fill the window or
-the screen. The user agreed to steps 1 to 5 on 2026-12-27, and to
-the name "Garden".
+the screen. The user agreed to steps 1 to 5 on 2026-12-27, and to the name "Garden". Those are
+done (`src/components/pip/garden.rs`, `js/garden/`). Steps 6 and 7 are open.
 
-## What is in the way
+## What was in the way
 
 - Echoes reads a whole prepared recording before it draws. The app has the sound around the
   play position only, and in live sound nothing after it.
@@ -41,7 +41,7 @@ the name "Garden".
 
 Steps 1 to 5 give a first version. Steps 6 and 7 can follow after it is in use.
 
-## To decide
+## Models
 
-- **The models.** `echo.glb` is 2.1 MB compressed and is not in git. It must be committed or put
-  beside the app's other downloads. Four of its parts come from the user's `orca-gen` models.
+`js/garden/parts.glb` (3.56 MB) has the models and is in git. Four of its parts come from the
+user's `orca-gen` models.

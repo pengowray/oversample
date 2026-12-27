@@ -49,7 +49,7 @@ const MOOD = [
   ['#04070d', '#0f3029', '#bfe8c4', .8, .8], // insects: a warm night, near
   ['#17114a', '#c99a62', '#ffdfae', 1.7, 1], // music: gold under violet
   ['#060b12', '#22394a', '#b9d6e6', .9, 1.1], // rain or hiss: grey blue
-  ['#020308', '#171c36', '#9db2ff', .6, 1.3], // low rumble: dark and wide
+  ['#070b1f', '#2b3767', '#a9bbff', 1.15, 1.2], // low rumble: a deep blue night, wide
   ['#0b0b10', '#3b3440', '#e6dccf', .9, .85], // clicks and rustles
   ['#120b08', '#6b3a1c', '#ffc890', 1, 1], // motors: rust
   ['#0d1740', '#a8553f', '#ffc894', 1.5, 1.1], // dawn birdsong: sunrise
@@ -298,7 +298,10 @@ export class Garden extends Follow {
     let r = 0
     since(this.events, s, 4, (age, [, sal, e]) => { if (r >= W.rings.length || sal < .04) return; W.rings[r].set(e.b.x, e.b.z, age, 1.5 * sal); W.tones[r] = clamp(e.tonal * 1.5); W.dyes[r++].copy(e.b.dye).multiplyScalar(.8) })
     for (; r < W.rings.length; r++) W.rings[r].w = 0
+    // A star over the top of the picture would be a pale spot in the water, from nowhere.
+    this.stars.visible = false
     W.mirror(L.r, this.scene, L.camera)
+    this.stars.visible = true
     this.render()
   }
 
@@ -522,8 +525,8 @@ export class Garden extends Follow {
       const n = i >> 1, side = i % 2 ? 1 : -1, v = big[3][n], live = this.ninth(n, now), size = big[1] * (.55 + .45 * v) * fade ** .5
       bar.o.visible = size > .06
       if (!bar.o.visible) return
-      const p = n / ARCHES, R = 9.2 - 4.2 * p, L = R * (1.62 + .1 * shut) * (.4 + .6 * fade), ds = L / (P.length - 1), z = -10 + n * 1.25, light = .12 + .5 * v * Math.exp(-age * 2) + .5 * live
-      let x = side * R, y = -.4
+      const p = n / ARCHES, R = 9.2 - 4.2 * p, L = R * (1.62 + .1 * shut) * (.4 + .6 * fade) + 1.3, ds = L / (P.length - 1), z = -10 + n * 1.25, light = .12 + .5 * v * Math.exp(-age * 2) + .5 * live
+      let x = side * R, y = -1.7
       P.forEach((q, k) => { const u = k / (P.length - 1), h = Math.PI / 2 - side * .28 + side * (1.35 + .5 * shut + .12 * live) * u ** 1.15; q.set(x, y, z + .7 * Math.sin(u * 2)); x += Math.cos(h) * ds; y += Math.sin(h) * ds })
       const c = this.tint(b, p * .5, .3).clone()
       bar.set(P, k => { const u = k / (P.length - 1); return (.3 - .1 * p) * size * (1 - .75 * u ** 1.5) * (1 + .25 * Math.exp(-u * 14)) }, (k, o) => { const u = k / (P.length - 1); o.setRGB(.82, .74, .58).lerp(c, .15 + .75 * u).multiplyScalar(.35 + light) })
@@ -606,7 +609,8 @@ export class Garden extends Follow {
     if (flood > .01) { const d = big[2].b.dye; glow.r += d.r * flood * .34; glow.g += d.g * flood * .34; glow.b += d.b * flood * .34 }
     // Dark and blue while the sound is low, light while it is high.
     const day = this.places.day[t], water = this.places.water, loud = Math.max(...this.D.bands.slice(0, 2).map(b => b[Math.floor(s * RATE)]))
-    light *= .6 + .65 * day
+    // What is lit must be seen, also at night.
+    light = Math.max(.7, light * (.6 + .65 * day))
     U.top.value.multiplyScalar(.6 + .7 * day); U.low.value.multiplyScalar(.7 + .5 * day)
     Object.assign(this.water.mesh.material.uniforms.rough, {value: water.rough * (.35 + .9 * loud)})
     this.water.mesh.material.uniforms.ice.value = water.ice
