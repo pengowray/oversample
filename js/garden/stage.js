@@ -111,7 +111,7 @@ export class Stage {
         const x1 = clamp(u, wide / 2, Math.max(wide / 2, w - wide / 2)), y1 = Math.min(v, h - high), d = Math.hypot(x1 - X, y1 - Y)
         if (d < far && !used.some(q => Math.abs(q.x - x1) < (q.wide + wide) / 2 - .5 && Math.abs(q.y - y1) < high - .5)) { x = x1; y = y1; far = d }
       }
-      if (far > 90) { e.style.opacity = 0; continue }
+      if (far > 55) { e.style.opacity = 0; continue }
       used.push({x, y, wide, high})
       e.style.opacity = b.named
       e.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translateX(-50%)`

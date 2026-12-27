@@ -175,6 +175,7 @@
 }
 .pip-play-bar.live {
     width: auto;
+    padding-left: 5px;
     color: #ccc;
 }
 .pip-play {
@@ -190,6 +191,11 @@
     color: #eee;
     font-size: 17px;
     cursor: pointer;
+}
+/* Without the outline the white square looks like a sign for the state, not a button. */
+.pip-play-bar.live .pip-play {
+    height: 28px;
+    border: 1px solid #888;
 }
 .pip-play:hover {
     background: rgba(255, 255, 255, 0.14);
