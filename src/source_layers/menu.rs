@@ -90,9 +90,12 @@ fn QualityRow() -> impl IntoView {
         _ => choice.label().to_string(),
     };
     let title = move |choice: Quality| match choice {
-        Quality::Fast => "Drawn while the recording plays.".to_string(),
+        Quality::Fast => "Less accurate, but also drawn while the recording plays.".to_string(),
         Quality::Best if super::best_ready(state) => BEST_TITLE.to_string(),
-        Quality::Best => format!("{BEST_TITLE} Downloads a model ({}).", model_size()),
+        Quality::Best => format!(
+            "Downloads {} once. More accurate, but drawn only while playback is stopped.",
+            model_size()
+        ),
     };
     view! {
         <div class="source-layers-detail">
@@ -145,9 +148,9 @@ fn QualityRow() -> impl IntoView {
     }
 }
 
-/// What "Best" does.
+/// What "Best" does, once its model is stored.
 const BEST_TITLE: &str =
-    "More accurate, but takes seconds for each part of the view. Drawn when playback stops.";
+    "More accurate, but takes a few seconds and is drawn only while playback is stopped.";
 
 #[component]
 pub fn SourceLayersOption() -> impl IntoView {
@@ -185,7 +188,7 @@ pub fn SourceLayersOption() -> impl IntoView {
                         {super::best_offered(state).then(|| view! { <QualityRow/> })}
                         <div class="source-layers-detail">
                             <span
-                                title="How detailed the source layers are in time. The two choices look different only when zoomed in."
+                                title="How the layer colours are drawn when you zoom in far"
                             >"Detail"</span>
                             <div class="psd-btn-group" role="group" aria-label="Source layers detail">
                                 {DetailFrom::ALL.into_iter().map(|choice| view! {
@@ -193,8 +196,8 @@ pub fn SourceLayersOption() -> impl IntoView {
                                         class=move || if sl.detail_from().get() == choice { "psd-btn psd-btn-active" } else { "psd-btn" }
                                         aria-pressed=move || (sl.detail_from().get() == choice).to_string()
                                         title=match choice {
-                                            DetailFrom::Model => "Layers as the model gives them. Zoomed in, sweeping calls have visible steps.",
-                                            DetailFrom::Spectrogram => "Zoomed in, sweeping calls in Lines and Transients have the spectrogram's detail. Echo is reduced just before these calls.",
+                                            DetailFrom::Model => "Zoomed in far, the colours can look like blocks, wider than the sound under them.",
+                                            DetailFrom::Spectrogram => "Zoomed in far, the colours follow the shape of sounds that change pitch.",
                                         }
                                         on:click=move |ev: web_sys::MouseEvent| {
                                             ev.stop_propagation();
