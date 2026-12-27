@@ -110,12 +110,21 @@ the surer one gets most of it.
 
 ## The hall and the loom
 
-`viewer/hall.js`, `viewer/forms.js` and `viewer/loom.js` draw a scene in which every
+The page has two scenes, "Bodies" and "Hall".
+
+Bodies (`viewer/bodies.js`, parts by `model_bodies.py`): each source grows one large
+body of parts that plug into each other. A start plugs in a part at the collar of its
+frequency: a fan for harmonics, turning rings for a tone, a drum for pulses, a burr for
+noise, wings for a small slide in pitch. Parts of a branch pass a hit on to the next
+after 45 ms. The stem leans with the pitch. Rings on the water and cords carry a hit
+from one body to the others. A branch without sound for 7 s is drawn in again.
+
+Hall: `viewer/hall.js`, `viewer/forms.js` and `viewer/loom.js` draw a scene in which every
 moving part is driven by the recording. In the middle, each source has a vat of dye
 with a form over it: 24 rings by frequency, each as wide as the source is loud there.
 Tone, harmonics, pulses and noise (from BirdNET's 4th stage) change what the rings are
 made of. Over them hangs a mobile, whose emblems drop when a feature changes much. The top of each file says what each part shows. Their parts
-are modelled in Blender by `model_hall.py` and `model_loom.py` (shared code in
+are modelled in Blender by `model_hall.py`, `model_loom.py` and `model_bodies.py` (shared code in
 `parts.py`), and the `.glb` files are not in git. An earlier orrery is in commit
 cb1d6865: it left most of the frame empty. A larger loom, with bells, is in c8be9998.
 

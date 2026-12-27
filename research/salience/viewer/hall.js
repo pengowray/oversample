@@ -50,15 +50,15 @@ export function hold(q, release) {
   for (let i = 0, h = 0; i < q.length; i++) out[i] = h = Math.max(q[i], h * k)
   return out
 }
-const at = (a, s) => { const x = clamp(s * RATE, 0, a.length - 1.001), i = Math.floor(x); return a[i] + (a[i + 1] - a[i]) * (x - i) }
+export const at = (a, s) => { const x = clamp(s * RATE, 0, a.length - 1.001), i = Math.floor(x); return a[i] + (a[i + 1] - a[i]) * (x - i) }
 // A swing that is already out when it begins.
-const swing = (age, turns, fade) => Math.cos(age * turns * TAU - .5) * Math.exp(-age / fade)
+export const swing = (age, turns, fade) => Math.cos(age * turns * TAU - .5) * Math.exp(-age / fade)
 
 // ---- skins and dye ---------------------------------------------------------------
 
 // A round surface of radius 1 whose heights come from uniforms: a dent, a wobble in
 // the shape of a drum's skin, and rings that run out from the middle.
-function skin(m) {
+export function skin(m) {
   const own = {dent: {value: 0}, wobble: {value: 0}, rings: {value: [new T3.Vector4(), new T3.Vector4(), new T3.Vector4()]}}
   m.onBeforeCompile = s => {
     Object.assign(s.uniforms, own)
@@ -81,7 +81,7 @@ function skin(m) {
 // ---- the water --------------------------------------------------------------------
 
 // It mirrors the hall, but not the loom's threads: those are on layer 1.
-class Water {
+export class Water {
   constructor(scene) {
     this.rings = Array.from({length: RINGS}, () => new T3.Vector4(0, 0, 9, 0))
     this.dyes = Array.from({length: RINGS}, () => new T3.Color())
@@ -140,6 +140,47 @@ class Water {
     r.render(scene, e)
     r.setRenderTarget(null)
     this.mesh.visible = true
+  }
+}
+
+// ---- what both scenes use ------------------------------------------------------------
+
+// Where the view goes: to the source that stands out most, for 2.5 s at least, on a
+// slow spring. When several do, it stays wide. `from`: each source and its x.
+export function path(D, from, close) {
+  const S = Math.ceil(D.clip.seconds * RATE) + 1, dt = 1 / RATE, keys = ['x', 'near', 'turn'], still = {x: 0, near: 0, turn: 0}
+  const way = Object.fromEntries(keys.map(k => [k, new Float32Array(S)])), now = {...still}, speed = {...still}, heat = from.map(() => 0)
+  let to = still, set = -9
+  for (let i = 0; i < S; i++) {
+    const s = i / RATE, t = Math.min(D.T - 1, Math.floor(s * D.fps))
+    from.forEach((v, k) => heat[k] += (v.s.stand[t] / 255 * v.s.here[t] / 255 - heat[k]) * dt / .5)
+    const order = heat.map((h, k) => [h, k]).sort((a, b) => b[0] - a[0])
+    if (s - set > 2.5 && order.length) {
+      const [h, k] = order[0], alone = h - .6 * (order[1]?.[0] || 0), x = from[k].x
+      const next = h < .12 || alone < .06 ? still : {x, near: close, turn: -x * .075}
+      if (next.x !== to.x || next.near !== to.near) { to = next; set = s }
+    }
+    for (const k of keys) { speed[k] += ((to[k] - now[k]) * 3.2 - speed[k] * 3.6) * dt; now[k] += speed[k] * dt; way[k][i] = now[k] }
+  }
+  return way
+}
+
+// The names under the vats, each moved down until it covers no other. On a phone
+// there is room only for the sources that are there now.
+const spot = V()
+export function nameUnder(vats, loom, D, s, front) {
+  const w = loom.box.clientWidth, h = loom.box.clientHeight, used = [], t = Math.min(D.T - 1, Math.floor(s * D.fps))
+  for (const v of vats) {
+    if (w < 700 && v.s.here[t] < 128) { v.tag.style.opacity = 0; continue }
+    spot.copy(v.o.position)
+    spot.z += front * v.size
+    spot.y -= .12
+    const p = spot.clone(), q = spot.project(loom.camera), wide = (v.tag.wide ||= v.tag.offsetWidth) + 10, x = clamp((q.x + 1) / 2 * w, wide / 2, w - wide / 2), y = Math.min((1 - q.y) / 2 * h + 4, h - 30)
+    if (Math.abs(q.x) > 1.02) { v.tag.style.opacity = 0; continue }
+    let down = 0
+    while (used.some(u => Math.abs(u.x - x) < (u.wide + wide) / 2 && Math.abs(u.y - y - down) < 17)) down += 3
+    used.push({x, y: y + down, wide})
+    loom.put(v.tag, p, y + down > h - 8 ? 0 : .55 + .45 * v.s.here[t] / 255, y + down - (1 - q.y) / 2 * h)
   }
 }
 
@@ -292,7 +333,7 @@ export class Hall {
     await this.forms.open(D, this.vats, dyes, fit)
     this.mobile = new Mobile(this.loom, this.arms.map(a => (a.clear(), a)))
     this.mobile.open(D, features, D.together)
-    this.path()
+    this.way = path(D, this.vats.map(v => ({s: v.s, x: v.top.x * .6})), .24)
     this.bandUp = D.bands.map(b => hold(b, .12))
     const loud = new Float32Array(D.bands[0].length)
     D.bands.forEach(b => b.forEach((v, i) => loud[i] = Math.max(loud[i], v)))
@@ -307,45 +348,8 @@ export class Hall {
     this.pieces.forEach(p => p.up = rise(p.row))
   }
 
-  // Where the view goes: to the source that stands out most, for 2.5 s at least, on a
-  // slow spring. When several do, it stays wide.
-  path() {
-    const D = this.D, S = Math.ceil(D.clip.seconds * RATE) + 1, dt = 1 / RATE, keys = ['x', 'near', 'turn']
-    this.way = Object.fromEntries(keys.map(k => [k, new Float32Array(S)]))
-    const now = {x: 0, near: 0, turn: 0}, speed = {x: 0, near: 0, turn: 0}, heat = this.vats.map(() => 0)
-    let to = {x: 0, near: 0, turn: 0}, since_ = -9
-    for (let i = 0; i < S; i++) {
-      const s = i / RATE, t = Math.min(D.T - 1, Math.floor(s * D.fps))
-      this.vats.forEach((v, k) => heat[k] += (v.s.stand[t] / 255 * v.s.here[t] / 255 - heat[k]) * dt / .5)
-      const order = heat.map((h, k) => [h, k]).sort((a, b) => b[0] - a[0])
-      if (s - since_ > 2.5 && order.length) {
-        const [h, k] = order[0], alone = h - .6 * (order[1]?.[0] || 0), x = this.vats[k].top.x
-        const next = h < .12 || alone < .06 ? {x: 0, near: 0, turn: 0} : {x: x * .6, near: .24, turn: -x * .045}
-        if (next.x !== to.x || next.near !== to.near) { to = next; since_ = s }
-      }
-      for (const k of keys) { speed[k] += ((to[k] - now[k]) * 3.2 - speed[k] * 3.6) * dt; now[k] += speed[k] * dt; this.way[k][i] = now[k] }
-    }
-  }
-
   look(s) {
     return this.way ? {x: at(this.way.x, s), y: -.9 * at(this.way.near, s) / .24, z: 0, near: at(this.way.near, s), turn: at(this.way.turn, s)} : {x: 0, y: 0, z: 0, near: 0, turn: 0}
-  }
-
-  // The names under the vats, each moved down until it covers no other.
-  label() {
-    const p = this.v3 ||= V(), box = this.loom.box, w = box.clientWidth, h = box.clientHeight, used = [], t = Math.min(this.D.T - 1, Math.floor((this.s || 0) * this.D.fps))
-    for (const v of this.vats) {
-      // On a phone there is room only for the sources that are there now.
-      if (w < 700 && v.s.here[t] < 128) { v.tag.style.opacity = 0; continue }
-      p.copy(v.o.position)
-      p.z += .75 * v.size
-      p.y -= .12
-      const q = p.clone().project(this.loom.camera), wide = (v.tag.wide ||= v.tag.offsetWidth) + 10, x = clamp((q.x + 1) / 2 * w, wide / 2, w - wide / 2), y = (1 - q.y) / 2 * h + 4
-      let down = 0
-      while (used.some(u => Math.abs(u.x - x) < (u.wide + wide) / 2 && Math.abs(u.y - y - down) < 17)) down += 3
-      used.push({x, y: y + down, wide})
-      this.loom.put(v.tag, p, y + down > h - 8 ? 0 : .55 + .45 * v.s.here[t] / 255, 4 + down)
-    }
   }
 
   // The colour of what sounds now: each source's, by how loud it is.
@@ -359,10 +363,9 @@ export class Hall {
   draw(s) {
     const D = this.D
     if (!D || !this.way) return
-    this.s = s
     this.forms.draw(s, since)
     this.mobile.draw(s)
-    this.label()
+    nameUnder(this.vats, this.loom, D, s, .75)
     const t = Math.min(D.T - 1, Math.floor(s * D.fps)), hue = this.colour(s, this.hue ||= new T3.Color()), m4 = this.m4 ||= new T3.Matrix4(), c = this.c ||= new T3.Color(), o3 = this.o3 ||= new T3.Object3D()
     const row = (r, j) => D.level[r * D.T + Math.min(D.T - 1, j)] / 255
 

@@ -20,7 +20,7 @@ import {ABOUT, MATERIAL, ROWS, clamp, lerp, shapeOf, tint} from './loom.js'
 
 const TAU = Math.PI * 2
 // The top tenth of each kind in the recordings here: tone, harmonics, pulses, noise.
-const USUAL = [.1, .85, .3, .5]
+export const USUAL = [.1, .85, .3, .5]
 const RINGS = 24, PIECES = 132, BACK_S = .32, WAVE = 512
 export const ARMS = 8, DROP_S = .06, STAY_S = 5
 
@@ -32,7 +32,7 @@ const piece = () => {
   return g
 }
 const VERTEX = `
-uniform sampler2D mine, quick, wave; uniform vec4 kinds; uniform vec3 hits[4]; uniform vec3 dye; uniform float now, seconds, here;
+uniform sampler2D mine, quick, wave; uniform vec4 kinds; uniform vec3 hits[4]; uniform vec3 dye; uniform float now, seconds, here, bold, lobes; uniform vec3 stem[13];
 varying vec3 vDye; varying float vGlow, vShine;
 float quickAt(float t){ return texture2D(quick, vec2(clamp(t / seconds, 0., 1.), .5)).r; }
 float loudAt(float row, float t){
@@ -52,6 +52,9 @@ void build(vec3 p, vec3 n){
   float tone = kinds.x, stack = kinds.y, pulses = kinds.z, noise = kinds.w;
   float r = .1 + 1.15 * v + .4 * min(1., kick) * (.25 + v);
   r += noise * w * (.12 + .5 * v);
+  // In the bodies the rings are wider, and harmonics fold them into lobes that turn
+  // from ring to ring.
+  r *= 1. + bold * (.22 + .42 * stack * cos(angle * lobes + row * 7.) * smoothstep(.1, .5, v));
   float len = r * 3.14159265 / ${PIECES}. * mix(1.05, 1.9, tone), thick = (.028 + .05 * v) * here;
   // A bead is round, and a gap has nothing in it.
   float bead = pulses * smoothstep(.1, .5, v), gap = mix(1., smoothstep(.12, .4, v), pulses * step(.02, v + kick));
@@ -60,7 +63,10 @@ void build(vec3 p, vec3 n){
   mat3 turned = lean(odd * stack * 1.0 * (1. - tone * .3), noise * (.5 + w) * 1.3);
   vec3 q = turned * (p * size), m = normalize(turned * (n / vec3(1., .62, .3) * vec3(1. / max(size.x, 1e-4), 1. / max(size.y, 1e-4), 1. / max(size.z, 1e-4))));
   vec3 out_ = vec3(sin(angle), 0., cos(angle)), along = vec3(cos(angle), 0., -sin(angle));
-  at_ = out_ * (r + q.z) + along * q.x + vec3(0., .22 + row * 4.1 + q.y, 0.);
+  float g = row * 12., i0 = min(11., floor(g));
+  vec3 s0 = stem[int(i0)], s1 = stem[int(i0) + 1], way = normalize(s1 - s0), flat_ = out_ * (r + q.z) + along * q.x;
+  // Each ring lies across the stem.
+  at_ = mix(s0, s1, g - i0) + flat_ + vec3(0., q.y - dot(flat_.xz, way.xz) / max(.3, way.y), 0.);
   normal_ = normalize(out_ * m.z + along * m.x + vec3(0., m.y, 0.));
   float fresh = exp(-age * 5.);
   vDye = mix(dye * (.4 + .6 * row), mix(dye, vec3(1.), .04), clamp(v * .8 + kick * .4, 0., 1.) * (.35 + .65 * row)) * mix(.32, 1., smoothstep(.02, .3, v));
@@ -69,7 +75,7 @@ void build(vec3 p, vec3 n){
 }`
 
 export class Forms {
-  constructor(scene) { this.scene = scene; this.all = []; this.g = piece() }
+  constructor(scene, bold = false) { this.scene = scene; this.bold = bold; this.all = []; this.g = piece() }
 
   async open(D, vats, dyes, scale) {
     this.all.forEach(f => { f.o.removeFromParent(); f.o.material.dispose(); f.own.mine.value.dispose(); f.own.quick.value.dispose() })
@@ -78,7 +84,7 @@ export class Forms {
     this.waves ||= new Float32Array(WAVE)
     this.wave ||= data(this.waves, WAVE, 1, T3.FloatType)
     this.all = D.sources.map((s, k) => {
-      const own = {mine: {value: data(new Uint8Array(s.mine), D.T, ROWS, T3.UnsignedByteType)}, quick: {value: data(Float32Array.from(s.quick), s.quick.length, 1, T3.FloatType)}, wave: {value: this.wave}, kinds: {value: new T3.Vector4()}, hits: {value: Array.from({length: 4}, () => new T3.Vector3())}, dye: {value: dyes[k]}, now: {value: 0}, seconds: {value: D.clip.seconds}, here: {value: 0}}
+      const own = {mine: {value: data(new Uint8Array(s.mine), D.T, ROWS, T3.UnsignedByteType)}, quick: {value: data(Float32Array.from(s.quick), s.quick.length, 1, T3.FloatType)}, wave: {value: this.wave}, kinds: {value: new T3.Vector4()}, hits: {value: Array.from({length: 4}, () => new T3.Vector3())}, dye: {value: dyes[k]}, now: {value: 0}, seconds: {value: D.clip.seconds}, here: {value: 0}, bold: {value: this.bold ? 1 : 0}, lobes: {value: 3}, stem: {value: Array.from({length: 13}, (_, i) => new T3.Vector3(0, .22 + i / 12 * 4.1, 0))}}
       const m = new T3.MeshStandardMaterial({color: '#fff', roughness: .5, metalness: 0})
       m.onBeforeCompile = q => {
         Object.assign(q.uniforms, own)
@@ -104,7 +110,8 @@ export class Forms {
     })
   }
 
-  draw(s, since) {
+  // `bodies`: the stems that the forms go round, or none.
+  draw(s, since, bodies) {
     const D = this.D, x = clamp(s * D.fps, 0, D.T - 1.001), t = Math.floor(x), f = x - t, get = a => lerp(a[t], a[t + 1], f) / 255
     // The wave just before now, as high as it was loud.
     if (D.wave) {
@@ -114,7 +121,9 @@ export class Forms {
       for (let i = 0; i < WAVE; i++) this.waves[i] /= top
       this.wave.needsUpdate = true
     }
-    for (const {s: q, o, own} of this.all) {
+    for (const [n, {s: q, o, own}] of this.all.entries()) {
+      if (bodies) own.stem.value.forEach((p, i) => p.copy(bodies[n].stem[i]).sub(o.position).divideScalar(o.scale.x))
+      own.lobes.value = 2 + Math.round(q.place[t] / 255 * 6)
       const here = get(q.here)
       o.visible = here > .02
       own.now.value = s
