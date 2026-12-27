@@ -1,5 +1,5 @@
 // Re-export modules from oversample-core.
-pub use oversample_core::audio::{channel_layout, guano, loader, source, wamd, wav};
+pub use oversample_core::audio::{channel_layout, guano, loader, mp4_index, source, wamd, wav};
 
 pub mod browser_decode;
 pub mod chunk_params;

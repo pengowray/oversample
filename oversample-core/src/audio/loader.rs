@@ -1,4 +1,5 @@
 use crate::audio::channel_layout::{flac_channel_mask_tag, ChannelLayout};
+use crate::audio::mp4_index;
 use crate::audio::guano::{self, parse_guano, GuanoMetadata};
 use crate::audio::source::decoded_source;
 use crate::types::{AudioData, AudioFormat, FileMetadata, WavMarker};
@@ -1040,23 +1041,46 @@ pub struct M4aHeader {
     pub chapters: Vec<WavMarker>,
 }
 
-/// Parse MP4 tags and chapters from the full file bytes.
-/// `sample_rate` is used to convert chapter times (seconds) to sample positions.
+/// The chapters of an M4A file, given all its bytes: those of its chapter
+/// track, or else its Nero chapter list. `sample_rate` is used to convert
+/// chapter times (seconds) to sample positions.
 pub fn parse_m4a_chapters(bytes: &[u8], sample_rate: u32) -> Vec<WavMarker> {
-    find_chpl_chapters(bytes)
-        .map(|entries| {
-            entries
-                .into_iter()
-                .enumerate()
-                .map(|(i, (secs, title))| WavMarker {
-                    id: (i + 1) as u32,
-                    position: (secs * sample_rate as f64).max(0.0) as u64,
-                    label: if title.is_empty() { None } else { Some(title) },
-                    note: None,
-                })
-                .collect()
+    let Some(moov) = find_top_level_atom(bytes, *b"moov") else {
+        return Vec::new();
+    };
+    let track: Vec<(f64, String)> = mp4_index::chapter_entries(moov)
+        .iter()
+        .map(|c| {
+            let start = c.title.offset.min(bytes.len() as u64) as usize;
+            let end = start.saturating_add(c.title.len as usize).min(bytes.len());
+            (c.start_secs, mp4_index::chapter_title(&bytes[start..end]))
         })
-        .unwrap_or_default()
+        .collect();
+    chapter_markers(moov, track, sample_rate)
+}
+
+/// Markers for the chapters `track` (start in seconds and title) of a chapter
+/// track, or when it is empty, for the Nero chapter list (`chpl`) in `moov`.
+pub fn chapter_markers(
+    moov: &[u8],
+    track: Vec<(f64, String)>,
+    sample_rate: u32,
+) -> Vec<WavMarker> {
+    let chapters = if track.is_empty() {
+        find_chpl_chapters(moov).unwrap_or_default()
+    } else {
+        track
+    };
+    chapters
+        .into_iter()
+        .enumerate()
+        .map(|(i, (secs, title))| WavMarker {
+            id: (i + 1) as u32,
+            position: (secs * sample_rate as f64).max(0.0).round() as u64,
+            label: (!title.is_empty()).then_some(title),
+            note: None,
+        })
+        .collect()
 }
 
 /// Read the audio track's duration (in timescale units) from `mdhd`.
@@ -1417,10 +1441,9 @@ fn render_fourcc(bytes: &[u8]) -> String {
     s
 }
 
-/// Walk ISO BMFF atoms to find `moov/udta/chpl` (Nero chapter list).
+/// Find the Nero chapter list, `udta/chpl`, in `moov` (the box's contents).
 /// Returns `Vec<(start_time_seconds, title)>` or `None` if not found.
-fn find_chpl_chapters(bytes: &[u8]) -> Option<Vec<(f64, String)>> {
-    let moov = find_top_level_atom(bytes, *b"moov")?;
+fn find_chpl_chapters(moov: &[u8]) -> Option<Vec<(f64, String)>> {
     let udta = find_child_atom(moov, *b"udta")?;
     let chpl = find_child_atom(udta, *b"chpl")?;
     parse_chpl_atom(chpl)
@@ -1500,7 +1523,7 @@ fn find_top_level_atom(bytes: &[u8], fourcc: [u8; 4]) -> Option<&[u8]> {
 /// Find a child atom within a parent's body. Most container atoms start their
 /// children immediately; `meta` is the exception — it has a 4-byte full-box
 /// header (version+flags) before its children.
-fn find_child_atom(parent: &[u8], fourcc: [u8; 4]) -> Option<&[u8]> {
+pub(super) fn find_child_atom(parent: &[u8], fourcc: [u8; 4]) -> Option<&[u8]> {
     let mut pos = 0usize;
     while pos + 8 <= parent.len() {
         let size = u32::from_be_bytes(parent[pos..pos + 4].try_into().ok()?) as u64;
@@ -1516,13 +1539,13 @@ fn find_child_atom(parent: &[u8], fourcc: [u8; 4]) -> Option<&[u8]> {
 
 /// Given an atom header at `pos` with declared `size`, return (body_start, body_end).
 /// Handles size==1 (64-bit extended size) and size==0 (extends to end of container).
-fn mp4_box_body_range(container: &[u8], pos: usize, size: u64) -> Option<(usize, usize)> {
+pub(super) fn mp4_box_body_range(container: &[u8], pos: usize, size: u64) -> Option<(usize, usize)> {
     let end = if size == 1 {
         if pos + 16 > container.len() {
             return None;
         }
         let large = u64::from_be_bytes(container[pos + 8..pos + 16].try_into().ok()?);
-        pos as u64 + large
+        (pos as u64).saturating_add(large)
     } else if size == 0 {
         container.len() as u64
     } else {

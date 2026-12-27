@@ -94,18 +94,13 @@ impl Source {
     }
 }
 
-/// Where the files to open came from, which decides how a file that cannot
-/// be opened is reported.
+/// Where the files to open came from.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum OpenedFrom {
-    /// The browser's file picker: errors go to the log.
-    Picker,
-    /// Files dropped on the list, or the desktop app's file dialog: errors
-    /// are shown.
+    /// Files the user picked, or dropped on the list.
     Files,
-    /// The files in a dropped folder: errors are shown, and a `.bin` file
-    /// that is not an X8 project file is skipped like the folder's other
-    /// files.
+    /// The files in a dropped folder: a `.bin` file that is not an X8 project
+    /// file is skipped like the folder's other files.
     Folder,
 }
 
@@ -139,7 +134,7 @@ pub(super) fn open_files(state: AppState, sources: Vec<Source>, from: OpenedFrom
         .collect();
     if bins.is_empty() {
         for (load_id, source) in others {
-            spawn_local(open_one(state, source, load_id, None, from));
+            spawn_local(open_one(state, source, load_id, None));
         }
         return;
     }
@@ -154,7 +149,7 @@ pub(super) fn open_files(state: AppState, sources: Vec<Source>, from: OpenedFrom
                 // Not an X8 project file: reported like any other file that
                 // is not audio.
                 let load_id = state.loading_start(&name);
-                spawn_local(open_one(state, bin, load_id, None, from));
+                spawn_local(open_one(state, bin, load_id, None));
             }
         }
         let mut unused: Vec<String> = projects.keys().cloned().collect();
@@ -163,7 +158,7 @@ pub(super) fn open_files(state: AppState, sources: Vec<Source>, from: OpenedFrom
             let stems = x8_project_stems(&source.name());
             unused.retain(|stem| !stems.contains(stem));
             let project = stems.iter().find_map(|s| projects.get(s)).cloned();
-            spawn_local(open_one(state, source, load_id, project, from));
+            spawn_local(open_one(state, source, load_id, project));
         }
         for stem in unused {
             if !set_on_open_files(state, &stem, &projects[&stem]) && only_projects {
@@ -181,7 +176,6 @@ async fn open_one(
     source: Source,
     load_id: u64,
     project: Option<X8Project>,
-    from: OpenedFrom,
 ) {
     let name = source.name();
     match source.load(state, load_id).await {
@@ -195,9 +189,7 @@ async fn open_one(
         Ok(()) => {}
         Err(e) => {
             log::error!("Failed to load {name}: {e}");
-            if from != OpenedFrom::Picker {
-                state.show_error_toast(format!("Couldn't open {name}: {e}"));
-            }
+            state.show_error_toast(format!("Couldn't open {name}: {e}"));
         }
     }
     state.loading_done(load_id);

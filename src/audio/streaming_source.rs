@@ -6,7 +6,7 @@
 //! samples are decoded on demand into an LRU chunk cache.
 //!
 //! - `StreamingWavSource`: random-access PCM via `File.slice()` byte ranges
-//! - MP3, Ogg, FLAC and M4A have their own modules; MP3, Ogg and FLAC are
+//! - MP3, Ogg, FLAC and M4A have their own modules and are
 //!   [`super::streaming_chunks::ChunkedSource`]s
 //!
 //! `read_samples()` is sync and returns silence for frames that aren't cached,
@@ -133,6 +133,7 @@ impl ChunkCache {
     }
 
     /// Insert a chunk, evicting oldest entries if over budget.
+    #[cfg(test)]
     pub(crate) fn insert(&mut self, chunk_idx: u64, chunk: CachedChunk) {
         self.insert_rc(chunk_idx, Rc::new(chunk));
     }
@@ -857,6 +858,9 @@ pub fn clear_stream_cache(source: &dyn AudioSource) -> bool {
         s.clear_cache();
         true
     } else if let Some(s) = any.downcast_ref::<StreamingFlacSource>() {
+        s.clear_cache();
+        true
+    } else if let Some(s) = any.downcast_ref::<StreamingM4aSource>() {
         s.clear_cache();
         true
     } else {

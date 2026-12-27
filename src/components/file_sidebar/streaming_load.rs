@@ -1,11 +1,10 @@
-use crate::audio::channel_layout::ChannelLayout;
 use crate::audio::loader::{
-    id3v2_tag_size, is_m4a, is_mp3, is_ogg, parse_flac_header, parse_m4a_chapters,
-    parse_mp3_header, parse_ogg_header, parse_wav_header_with_file_size,
+    id3v2_tag_size, is_m4a, is_mp3, is_ogg, parse_flac_header, parse_mp3_header,
+    parse_ogg_header, parse_wav_header_with_file_size,
 };
-use crate::audio::streaming_source::{
-    too_long_to_show, FileHandle, StreamingM4aSource, StreamingWavSource,
-};
+use crate::audio::source::AudioSource;
+use crate::audio::streaming_m4a::{open_m4a, M4aIndex};
+use crate::audio::streaming_source::{too_long_to_show, FileHandle, StreamingWavSource};
 use crate::dsp::fft::compute_preview;
 use crate::file_status::FileStatus;
 use crate::state::store_fields::*;
@@ -14,7 +13,6 @@ use crate::types::{AudioData, SpectrogramData};
 use crate::web_util::sleep_ms;
 use leptos::prelude::*;
 use std::sync::Arc;
-use web_sys::File;
 
 pub(super) enum SilenceCheck {
     Silent,
@@ -40,6 +38,40 @@ fn streaming_threshold() -> u64 {
     TEST_THRESHOLD
         .with(|t| t.get())
         .unwrap_or(STREAMING_DECODED_THRESHOLD)
+}
+
+/// Why a file was not opened as a streamed file.
+pub(super) enum NotStreamed {
+    /// It has another format, or it is small enough to decode into memory.
+    NotForStreaming(String),
+    /// It should be streamed, and that went wrong.
+    Failed {
+        error: String,
+        /// What it would take in memory, estimated.
+        decoded_bytes: u64,
+    },
+}
+
+impl NotStreamed {
+    /// For `map_err` on the steps after the size check.
+    fn failed(decoded_bytes: u64) -> impl Fn(String) -> NotStreamed {
+        move |error| NotStreamed::Failed {
+            error,
+            decoded_bytes,
+        }
+    }
+}
+
+impl From<String> for NotStreamed {
+    fn from(reason: String) -> Self {
+        NotStreamed::NotForStreaming(reason)
+    }
+}
+
+impl From<&str> for NotStreamed {
+    fn from(reason: &str) -> Self {
+        reason.to_string().into()
+    }
 }
 
 fn should_stream_from_decoded_size(
@@ -187,29 +219,9 @@ pub(super) fn finish_streaming_file(state: AppState, file_id: u64, name: &str, t
     wasm_bindgen_futures::spawn_local(build_streaming_overview(state, file_id, name.to_string()));
 }
 
-/// Attempt to open a large WAV file using the streaming path.
-/// Returns the new file's id, or Err if the file is not suitable for streaming
-/// (not WAV, decoded size below threshold, unsupported format).
-pub(super) async fn try_streaming_wav(
-    file: &File,
-    name: &str,
-    state: AppState,
-    force_streaming: bool,
-    load_id: u64,
-) -> Result<u64, String> {
-    try_streaming_wav_handle(
-        FileHandle::WebFile(file.clone()),
-        file.size() as u64,
-        name,
-        state,
-        force_streaming,
-        load_id,
-    )
-    .await
-}
-
-/// [`try_streaming_wav`] for a file of `file_size` bytes behind any handle: a
-/// file the browser gave, or a path on disk that Tauri reads.
+/// Open a large WAV file of `file_size` bytes as a streamed file. `handle` is a
+/// file the browser gave, or a path on disk that Tauri reads. Returns the new
+/// file's id.
 pub(super) async fn try_streaming_wav_handle(
     handle: FileHandle,
     file_size: u64,
@@ -217,7 +229,7 @@ pub(super) async fn try_streaming_wav_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<u64, String> {
+) -> Result<u64, NotStreamed> {
     // Read first 64KB for header parsing
     let header_size = 65536u64.min(file_size);
     let header_bytes = handle.read_range(0, header_size).await?;
@@ -436,28 +448,9 @@ pub(super) async fn try_streaming_wav_handle(
     Ok(file_id)
 }
 
-/// Attempt to open a large FLAC file using the streaming path.
-/// Returns the new file's id, or Err if the file is not suitable for streaming.
-pub(super) async fn try_streaming_flac(
-    file: &File,
-    name: &str,
-    state: AppState,
-    force_streaming: bool,
-    load_id: u64,
-) -> Result<u64, String> {
-    try_streaming_flac_handle(
-        FileHandle::WebFile(file.clone()),
-        file.size() as u64,
-        name,
-        state,
-        force_streaming,
-        load_id,
-    )
-    .await
-}
-
-/// [`try_streaming_flac`] for a file of `file_size` bytes behind any handle: a
-/// file the browser gave, or a path on disk that Tauri reads.
+/// Open a large FLAC file of `file_size` bytes as a streamed file. `handle` is a
+/// file the browser gave, or a path on disk that Tauri reads. Returns the new
+/// file's id.
 pub(super) async fn try_streaming_flac_handle(
     handle: FileHandle,
     file_size: u64,
@@ -465,7 +458,7 @@ pub(super) async fn try_streaming_flac_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<u64, String> {
+) -> Result<u64, NotStreamed> {
     // Read first 64KB for header parsing
     let header_size = 65536u64.min(file_size);
     let header_bytes = handle.read_range(0, header_size).await?;
@@ -505,7 +498,9 @@ pub(super) async fn try_streaming_flac_handle(
         ));
     }
 
-    let (source, info) = crate::audio::streaming_flac::open_flac(&handle, file_size).await?;
+    let (source, info) = crate::audio::streaming_flac::open_flac(&handle, file_size)
+        .await
+        .map_err(NotStreamed::failed(decoded_bytes))?;
     let source = Arc::new(source);
     let metadata = crate::types::FileMetadata {
         file_size,
@@ -520,31 +515,12 @@ pub(super) async fn try_streaming_flac_handle(
         wav: None,
     };
     let head = source.head_mono();
-    Ok(push_chunked_file(state, handle, name, load_id, source, head, metadata).await)
+    Ok(push_chunked_file(state, handle, name, load_id, source, head, metadata, Vec::new()).await)
 }
 
-/// Attempt to open a large MP3 file using the streaming path.
-/// Returns the new file's id, or Err if the file is not suitable for streaming.
-pub(super) async fn try_streaming_mp3(
-    file: &File,
-    name: &str,
-    state: AppState,
-    force_streaming: bool,
-    load_id: u64,
-) -> Result<u64, String> {
-    try_streaming_mp3_handle(
-        FileHandle::WebFile(file.clone()),
-        file.size() as u64,
-        name,
-        state,
-        force_streaming,
-        load_id,
-    )
-    .await
-}
-
-/// [`try_streaming_mp3`] for a file of `file_size` bytes behind any handle: a
-/// file the browser gave, or a path on disk that Tauri reads.
+/// Open a large MP3 file of `file_size` bytes as a streamed file. `handle` is a
+/// file the browser gave, or a path on disk that Tauri reads. Returns the new
+/// file's id.
 pub(super) async fn try_streaming_mp3_handle(
     handle: FileHandle,
     file_size: u64,
@@ -552,7 +528,7 @@ pub(super) async fn try_streaming_mp3_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<u64, String> {
+) -> Result<u64, NotStreamed> {
     // Read first 64KB for initial detection
     let initial_size = 65536u64.min(file_size);
     let initial_bytes = handle.read_range(0, initial_size).await?;
@@ -599,7 +575,11 @@ pub(super) async fn try_streaming_mp3_handle(
         ));
     }
 
-    let source = Arc::new(crate::audio::streaming_mp3::open_mp3(&handle, file_size).await?);
+    let source = Arc::new(
+        crate::audio::streaming_mp3::open_mp3(&handle, file_size)
+            .await
+            .map_err(NotStreamed::failed(decoded_bytes))?,
+    );
     let data_offset = header.data_offset;
     let metadata = crate::types::FileMetadata {
         file_size,
@@ -614,7 +594,7 @@ pub(super) async fn try_streaming_mp3_handle(
         wav: None,
     };
     let head = source.head_mono();
-    Ok(push_chunked_file(state, handle, name, load_id, source, head, metadata).await)
+    Ok(push_chunked_file(state, handle, name, load_id, source, head, metadata, Vec::new()).await)
 }
 
 /// The silent or quiet-file note for a file just opened, and the peak of the
@@ -653,7 +633,7 @@ pub(super) fn head_silence_check(
 }
 
 /// Add a streamed file whose source decodes any chunk when it is read (MP3,
-/// Ogg, FLAC), select it, and load what the first view shows. There is no
+/// Ogg, FLAC, M4A), select it, and load what the first view shows. There is no
 /// decode in the background: the level pass, tiles, overview and playback
 /// load the chunks they read. Returns the file's id.
 async fn push_chunked_file(
@@ -664,6 +644,7 @@ async fn push_chunked_file(
     source: Arc<dyn crate::audio::source::AudioSource>,
     head_mono: Arc<Vec<f32>>,
     metadata: crate::types::FileMetadata,
+    markers: Vec<crate::types::WavMarker>,
 ) -> u64 {
     let sample_rate = source.sample_rate();
     let total_frames = source.total_samples();
@@ -702,7 +683,7 @@ async fn push_chunked_file(
             spectrogram,
             preview,
             cached_peak_db,
-            wav_markers: Vec::new(),
+            wav_markers: markers,
             handle,
             load_id,
             total_cols,
@@ -718,28 +699,9 @@ async fn push_chunked_file(
     file_id
 }
 
-/// Attempt to open a large OGG file using the streaming path.
-/// Returns the new file's id, or Err if the file is not suitable for streaming.
-pub(super) async fn try_streaming_ogg(
-    file: &File,
-    name: &str,
-    state: AppState,
-    force_streaming: bool,
-    load_id: u64,
-) -> Result<u64, String> {
-    try_streaming_ogg_handle(
-        FileHandle::WebFile(file.clone()),
-        file.size() as u64,
-        name,
-        state,
-        force_streaming,
-        load_id,
-    )
-    .await
-}
-
-/// [`try_streaming_ogg`] for a file of `file_size` bytes behind any handle: a
-/// file the browser gave, or a path on disk that Tauri reads.
+/// Open a large OGG file of `file_size` bytes as a streamed file. `handle` is a
+/// file the browser gave, or a path on disk that Tauri reads. Returns the new
+/// file's id.
 pub(super) async fn try_streaming_ogg_handle(
     handle: FileHandle,
     file_size: u64,
@@ -747,7 +709,7 @@ pub(super) async fn try_streaming_ogg_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<u64, String> {
+) -> Result<u64, NotStreamed> {
     // Read first 64KB for header probing
     let header_size = 65536u64.min(file_size);
     let header_bytes = handle.read_range(0, header_size).await?;
@@ -794,7 +756,11 @@ pub(super) async fn try_streaming_ogg_handle(
         ));
     }
 
-    let source = Arc::new(crate::audio::streaming_ogg::open_ogg(&handle, file_size).await?);
+    let source = Arc::new(
+        crate::audio::streaming_ogg::open_ogg(&handle, file_size)
+            .await
+            .map_err(NotStreamed::failed(decoded_bytes))?,
+    );
     let metadata = crate::types::FileMetadata {
         file_size,
         format: crate::types::AudioFormat::Ogg,
@@ -808,7 +774,7 @@ pub(super) async fn try_streaming_ogg_handle(
         wav: None,
     };
     let head = source.head_mono();
-    Ok(push_chunked_file(state, handle, name, load_id, source, head, metadata).await)
+    Ok(push_chunked_file(state, handle, name, load_id, source, head, metadata, Vec::new()).await)
 }
 
 /// Build the whole-file Spectrogram overview image of a file in the background.
@@ -985,29 +951,9 @@ pub(crate) fn scan_tail_for_guano(
     crate::audio::guano::parse_guano_after_data(tail_bytes, data_size)
 }
 
-/// Attempt to open a large M4A file using the streaming path.
-/// Unlike MP3/OGG, M4A streaming requires the full compressed bytes in RAM
-/// (moov sample table). Refuses files larger than ~1.5 GB compressed.
-pub(super) async fn try_streaming_m4a(
-    file: &File,
-    name: &str,
-    state: AppState,
-    force_streaming: bool,
-    load_id: u64,
-) -> Result<u64, String> {
-    try_streaming_m4a_handle(
-        FileHandle::WebFile(file.clone()),
-        file.size() as u64,
-        name,
-        state,
-        force_streaming,
-        load_id,
-    )
-    .await
-}
-
-/// [`try_streaming_m4a`] for a file of `file_size` bytes behind any handle: a
-/// file the browser gave, or a path on disk that Tauri reads.
+/// Open an M4A or M4B file of `file_size` bytes as a streamed file. Reads its
+/// list of packets, and then only the audio that is played, drawn or
+/// measured.
 pub(super) async fn try_streaming_m4a_handle(
     handle: FileHandle,
     file_size: u64,
@@ -1015,103 +961,32 @@ pub(super) async fn try_streaming_m4a_handle(
     state: AppState,
     force_streaming: bool,
     load_id: u64,
-) -> Result<u64, String> {
-    // Check the `ftyp` box from the first bytes before the larger probe below,
-    // so a file of another format costs one small read.
+) -> Result<u64, NotStreamed> {
     let magic_bytes = handle.read_range(0, 64u64.min(file_size)).await?;
     if !is_m4a(&magic_bytes) {
         return Err("Not an M4A file".into());
     }
-
-    // Fast-path probe: read up to 2 MB to find moov at the start of the file.
-    // If we can estimate decoded size and it's below the streaming threshold
-    // (and we aren't being forced), bail out without reading the whole file.
-    // For Audible/ffmpeg moov-at-end files moov won't be in this peek; we
-    // fall through to the full-file read and the same check happens there.
-    let peek_size = (2 * 1024 * 1024u64).min(file_size);
-    let peek_bytes = handle.read_range(0, peek_size).await?;
-    if let Some(est_decoded) = crate::audio::loader::estimate_m4a_decoded_bytes(&peek_bytes) {
-        should_stream_from_decoded_size(est_decoded, force_streaming)?;
-    }
-
-    // Cap compressed size to stay within WASM's 4 GB address space (we keep
-    // the full compressed file in RAM for the streaming reader).
-    const MAX_COMPRESSED: u64 = 1_500_000_000;
-    if file_size > MAX_COMPRESSED {
-        return Err(format!(
-            "M4A too large to stream in WASM: {:.1} GB > {:.1} GB cap",
-            file_size as f64 / 1_073_741_824.0,
-            MAX_COMPRESSED as f64 / 1_073_741_824.0,
-        ));
-    }
-
-    // Load the whole compressed file.
-    let all_bytes = handle.read_range(0, file_size).await?;
-
-    use symphonia::core::audio::Channels;
-    use symphonia::core::codecs::audio::AudioDecoderOptions;
-    use symphonia::core::formats::{probe::Hint, FormatOptions, TrackType};
-    use symphonia::core::io::MediaSourceStream;
-    use symphonia::core::meta::MetadataOptions;
-
-    let cursor = std::io::Cursor::new(all_bytes.clone());
-    let mss = MediaSourceStream::new(Box::new(cursor), Default::default());
-    let mut hint = Hint::new();
-    hint.with_extension("m4a");
-    let mut format = symphonia::default::get_probe()
-        .probe(
-            &hint,
-            mss,
-            FormatOptions::default(),
-            MetadataOptions::default(),
-        )
-        .map_err(|e| format!("M4A probe error: {e}"))?;
-
-    let track = format
-        .default_track(TrackType::Audio)
-        .ok_or("No audio track in M4A")?;
-    let track_audio = track
-        .codec_params
-        .as_ref()
-        .and_then(|cp| cp.audio())
-        .ok_or("M4A missing audio codec parameters")?;
-
-    // Some ffmpeg/Audible-encoded files leave symphonia's codec_params.channels
-    // (and sometimes sample_rate) unset. Fall back to reading the mp4a sample
-    // entry directly so we can still stream them.
-    let atom_entry = crate::audio::loader::parse_m4a_audio_entry(&all_bytes);
-    let sample_rate = track_audio
-        .sample_rate
-        .or_else(|| atom_entry.map(|(_, sr)| sr).filter(|&sr| sr > 0))
-        .or_else(|| crate::audio::loader::parse_m4a_sample_rate(&all_bytes))
-        .ok_or("M4A missing sample rate")?;
-    let channels = match track_audio.channels.as_ref() {
-        Some(c) => c.count(),
-        None => atom_entry
-            .map(|(c, _)| c as usize)
-            .filter(|&c| c >= 1 && c <= 8)
-            .ok_or("M4A missing channel info (not in codec_params nor mp4a atom)")?,
-    };
-    let track_id = track.id;
-    let total_frames = track
-        .num_frames
-        .ok_or("M4A missing total frame count (sample table incomplete)")?;
-
-    // Decoded size check — only stream if the decoded PCM would be large.
-    let decoded_bytes = total_frames * channels as u64 * 4;
+    // Without the index the length is unknown: about 10 times the file's size
+    // is between the usual figures for ALAC and AAC.
+    let index = M4aIndex::read(&handle, file_size)
+        .await
+        .map_err(NotStreamed::failed(file_size.saturating_mul(10)))?;
+    let decoded_bytes = index.decoded_bytes();
     should_stream_from_decoded_size(decoded_bytes, force_streaming)?;
 
-    log::info!(
-        "Streaming M4A: {} — {} frames, {} ch, {} Hz, {:.1}s, decoded {:.0} MB",
-        name,
-        total_frames,
-        channels,
-        sample_rate,
-        total_frames as f64 / sample_rate as f64,
-        decoded_bytes as f64 / 1_048_576.0,
-    );
+    let opened = open_m4a(&handle, &index)
+        .await
+        .map_err(NotStreamed::failed(decoded_bytes))?;
+    let source = Arc::new(opened.source);
+    let sample_rate = source.sample_rate();
 
-    if force_streaming && decoded_bytes < streaming_threshold() {
+    if let Some(rate) = opened.he_aac_rate {
+        state.show_info_toast(format!(
+            "HE-AAC detected: decoded at {} kHz without SBR (container reports {} kHz).",
+            sample_rate / 1000,
+            rate / 1000,
+        ));
+    } else if force_streaming && decoded_bytes < streaming_threshold() {
         state.show_info_toast(format!(
             "Streaming M4A to keep total open files under control ({:.0} MB)",
             file_size as f64 / 1_000_000.0
@@ -1123,296 +998,27 @@ pub(super) async fn try_streaming_m4a_handle(
         ));
     }
 
-    // Collect tags for the metadata panel — same path the in-memory decode
-    // takes, so streaming and non-streaming M4A files show the same
-    // iTunes-style keys (Title/Artist/Album/etc.) and any Nero chapters live
-    // under the same "Audio file metadata" heading.
+    // Title, artist and so on, as for a file decoded into memory.
     let mut tags = crate::audio::guano::GuanoMetadata::new();
-    for (k, v) in crate::audio::loader::parse_m4a_tags(&all_bytes) {
+    for (k, v) in crate::audio::loader::parse_m4a_tags(index.moov_box()) {
         tags.add(&k, &v);
     }
-
-    // If symphonia's codec_params are missing channels/sample_rate (Audible,
-    // some ffmpeg outputs), inject our mp4a-parsed values before creating the
-    // decoder — many AAC decoder implementations refuse to initialize without.
-    let mut audio_params = track_audio.clone();
-    if audio_params.channels.is_none() {
-        audio_params.channels = Some(Channels::Discrete(channels as u16));
-    }
-    if audio_params.sample_rate.is_none() {
-        audio_params.sample_rate = Some(sample_rate);
-    }
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
-        .map_err(|e| format!("M4A decoder error: {e}"))?;
-
-    // Decode head (first ~30s).
-    use crate::audio::source::DEFAULT_ANALYSIS_WINDOW_SECS;
-    let head_target_frames =
-        ((DEFAULT_ANALYSIS_WINDOW_SECS * sample_rate as f64) as u64).min(total_frames);
-
-    use symphonia::core::errors::Error as SymphoniaError;
-
-    let mut head_interleaved: Vec<f32> = Vec::new();
-    let mut head_frame_count: u64 = 0;
-    let mut next_frame: u64 = 0;
-    let mut frames_since_yield: u64 = 0;
-    let mut scratch: Vec<f32> = Vec::new();
-    // Authoritative spec filled in from the first successful packet — the
-    // mp4a atom sometimes reports pre-SBR / pre-PS values that don't match
-    // what symphonia's AAC decoder actually outputs.
-    let mut actual_rate: Option<u32> = None;
-    let mut actual_channels: Option<usize> = None;
-    let mut layout: Option<ChannelLayout> = None;
-
-    loop {
-        let packet = match format.next_packet() {
-            Ok(Some(p)) => p,
-            Ok(None) => break,
-            Err(SymphoniaError::ResetRequired) => {
-                decoder.reset();
-                continue;
-            }
-            Err(_) => break,
-        };
-        if packet.track_id != track_id {
-            continue;
-        }
-        match decoder.decode(&packet) {
-            Ok(decoded) => {
-                if actual_rate.is_none() {
-                    let spec = decoded.spec();
-                    let dec_ch = spec.channels().count();
-                    if spec.rate() != sample_rate as u32 || dec_ch != channels {
-                        log::info!(
-                            "M4A spec mismatch — container said {} ch @ {} Hz, decoder outputs {} ch @ {} Hz",
-                            channels, sample_rate, dec_ch, spec.rate(),
-                        );
-                    }
-                    actual_rate = Some(spec.rate());
-                    actual_channels = Some(dec_ch);
-                    layout = ChannelLayout::symphonia(spec.channels());
-                }
-                let ch = actual_channels.unwrap();
-                decoded.copy_to_vec_interleaved(&mut scratch);
-                let n_frames = scratch.len() / ch;
-                head_interleaved.extend_from_slice(&scratch);
-                head_frame_count += n_frames as u64;
-                next_frame += n_frames as u64;
-                frames_since_yield += n_frames as u64;
-
-                if frames_since_yield >= 65_536 {
-                    frames_since_yield = 0;
-                    crate::canvas::tile_cache::yield_to_browser().await;
-                }
-                if head_frame_count >= head_target_frames {
-                    break;
-                }
-            }
-            Err(SymphoniaError::DecodeError(_)) => continue,
-            Err(_) => break,
-        }
-    }
-
-    if head_frame_count == 0 {
-        return Err("No M4A frames decoded".into());
-    }
-
-    // Authoritative values from the decoder, now that we've seen real output.
-    // If the container reported a different rate (e.g. mp4a sample_rate of
-    // 22050 for a file the decoder outputs at 44100, or vice versa), scale
-    // total_frames to match actual_rate so duration and seeking stay consistent.
-    let pre_decode_rate = sample_rate;
-    let sample_rate = actual_rate.unwrap_or(sample_rate);
-    let channels = actual_channels.unwrap_or(channels);
-    if pre_decode_rate > sample_rate && pre_decode_rate == sample_rate * 2 {
-        // Container rate is twice the decoder's output rate — classic HE-AAC
-        // SBR signature. symphonia doesn't implement SBR, so content above
-        // ~sample_rate/2 is missing. For voice/audiobooks this is mostly OK.
-        state.show_info_toast(format!(
-            "HE-AAC detected: decoded at {} kHz without SBR (container reports {} kHz).",
-            sample_rate / 1000,
-            pre_decode_rate / 1000,
-        ));
-    }
-    let total_frames = if pre_decode_rate > 0 && pre_decode_rate != sample_rate {
-        ((total_frames as u128 * sample_rate as u128) / pre_decode_rate as u128) as u64
-    } else {
-        total_frames
-    };
-
-    let actual_head_frames = head_frame_count.min(head_target_frames) as usize;
-    head_interleaved.truncate(actual_head_frames * channels);
-
-    let (head_mono, head_raw) = if channels == 1 {
-        (head_interleaved, None)
-    } else {
-        let mono: Vec<f32> = head_interleaved
-            .chunks_exact(channels)
-            .map(|frame| frame.iter().sum::<f32>() / channels as f32)
-            .collect();
-        (mono, Some(head_interleaved))
-    };
-
-    // Parse Nero chapters from the compressed bytes.
-    let wav_markers = parse_m4a_chapters(&all_bytes, sample_rate);
-
-    let head_mono = Arc::new(head_mono);
-    let source = Arc::new(StreamingM4aSource::new(
-        handle.clone(),
-        format,
-        decoder,
-        track_id,
-        sample_rate,
-        channels as u32,
-        layout,
-        total_frames,
+    let chapters = index.chapters(&handle, sample_rate).await;
+    let metadata = crate::types::FileMetadata {
         file_size,
-        head_mono.clone(),
-        head_raw,
-        next_frame,
-    ));
-
-    let duration_secs = total_frames as f64 / sample_rate as f64;
-    let samples = head_mono;
-
-    let audio = AudioData {
-        samples,
-        source: source.clone(),
-        sample_rate,
-        channels: channels as u32,
-        duration_secs,
-        metadata: crate::types::FileMetadata {
-            file_size,
-            format: crate::types::AudioFormat::M4a,
-            bits_per_sample: crate::audio::loader::symphonia_pcm_bits(&audio_params),
-            is_float: false,
-            guano: if tags.fields.is_empty() {
-                None
-            } else {
-                Some(tags)
-            },
-            data_offset: None,
-            data_size: None,
-            zc_data: None,
-            time_expansion: None,
-            wav: None,
-        },
+        format: crate::types::AudioFormat::M4a,
+        bits_per_sample: opened.bits_per_sample,
+        is_float: false,
+        guano: (!tags.fields.is_empty()).then_some(tags),
+        data_offset: None,
+        data_size: None,
+        zc_data: None,
+        time_expansion: None,
+        wav: None,
     };
-
-    let display_dc = crate::canvas::display_dc::head_offset(&audio);
-    let preview = compute_preview(&audio, 256, 128, display_dc);
-
-    let (silence_check, cached_peak_db) = head_silence_check(state, &audio);
-
-    const HOP_SIZE: usize = 512;
-    let fft_size: usize = state
-        .spect
-        .fft_mode()
-        .get_untracked()
-        .fft_for_lod(crate::canvas::tile_cache::LOD_BASELINE);
-    let total_len = total_frames as usize;
-    let total_cols = crate::dsp::fft::display_column_count(total_len, HOP_SIZE);
-
-    let spectrogram = SpectrogramData {
-        columns: Arc::new(Vec::new()),
-        total_columns: total_cols,
-        freq_resolution: sample_rate as f64 / fft_size as f64,
-        time_resolution: HOP_SIZE as f64 / sample_rate as f64,
-        max_freq: sample_rate as f64 / 2.0,
-        sample_rate,
-    };
-
-    let file_id = push_streaming_file(
-        state,
-        NewStreamingFile {
-            name: name.to_string(),
-            audio,
-            spectrogram,
-            preview,
-            cached_peak_db,
-            wav_markers,
-            handle: handle.clone(),
-            load_id,
-            total_cols,
-            fft_size,
-            silence_check,
-            display_dc,
-        },
-    );
-
-    let (start_sample, count) = prefetch_window(state, sample_rate, fft_size);
-    source.prefetch_region(start_sample, count).await;
-    finish_streaming_file(state, file_id, name, total_cols);
-
-    // Background progressive decode of the remaining chunks.
-    wasm_bindgen_futures::spawn_local(background_m4a_decode(
-        state,
-        file_id,
-        name.to_string(),
-        source.clone(),
-    ));
-
-    Ok(file_id)
-}
-
-/// Progressively decode remaining chunks of a streaming M4A in the background.
-async fn background_m4a_decode(
-    state: AppState,
-    file_id: u64,
-    expected_name: String,
-    source: Arc<StreamingM4aSource>,
-) {
-    use crate::canvas::tile_cache::{self, TILE_COLS};
-
-    // Initial delay.
-    sleep_ms(200).await;
-
-    let hop_size = 512usize;
-    let tile_samples = TILE_COLS * hop_size;
-    let mut last_tile_scheduled: Option<usize> = None;
-    // Local cursor — advances regardless of whether prefetch_region actually
-    // decoded (it may be a no-op if the range is already cached, or bail out
-    // because another task is mid-decode). Using source.decode_frame_cursor
-    // as a "still making progress" signal caused bg to give up permanently
-    // the first time a viewport prefetch raced it.
-    use crate::audio::source::AudioSource;
-    let total_frames = source.total_samples();
-    let mut bg_cursor: u64 = source.decode_frame_cursor_value();
-
-    while bg_cursor < total_frames && !source.is_fully_decoded() {
-        if state.file_idx_for_id(file_id).is_none() {
-            return;
-        }
-
-        let is_busy = state.playback.is_playing().get_untracked() || state.is_opening_file();
-        if is_busy {
-            sleep_ms(500).await;
-            continue;
-        }
-
-        let cursor_before = bg_cursor;
-        source.prefetch_region(bg_cursor, 262_144).await;
-        bg_cursor = (bg_cursor + 262_144).min(total_frames);
-
-        if tile_samples > 0 && bg_cursor > cursor_before {
-            let first_tile = cursor_before as usize / tile_samples;
-            let last_tile = (bg_cursor - 1) as usize / tile_samples;
-            let start = last_tile_scheduled.map(|t| t + 1).unwrap_or(first_tile);
-            if start <= last_tile {
-                for t in start..=last_tile {
-                    tile_cache::schedule_tile_on_demand(state, file_id, t);
-                }
-                last_tile_scheduled = Some(last_tile);
-                state
-                    .viewmode
-                    .tile_ready_signal()
-                    .update(|n| *n = n.wrapping_add(1));
-            }
-        }
-
-        sleep_ms(20).await;
-    }
-
-    log::info!("Background M4A decode complete for {}", expected_name);
+    let head = source.head_mono();
+    Ok(push_chunked_file(
+        state, handle, name, load_id, source, head, metadata, chapters,
+    )
+    .await)
 }
