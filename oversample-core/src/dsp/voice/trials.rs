@@ -4,6 +4,7 @@
 use super::part::{VoiceOfPart, VoicePiece, VoicePieceSettings};
 use super::summary::percentile;
 use super::{summarize_voice, VoiceParams, VoiceRhythm, VoiceSummary};
+use crate::measure::worker::Wire;
 use crate::measure::{Cut, Edges, Measure, Pace, PieceSound, Pieces, Span};
 use std::sync::Arc;
 
@@ -51,6 +52,7 @@ fn of_piece(params: &VoiceParams) -> VoicePieceSettings {
 
 impl Measure for VoiceTrials {
     const NAME: &'static str = "voice trials";
+    const WIRE: Option<Wire<Self>> = Some(Wire::long());
     type Settings = Vec<VoiceParams>;
     type Join = ();
     type Piece = Vec<Arc<VoicePiece>>;

@@ -121,14 +121,19 @@ async fn measured_now<M: Measure>(
     if worker::takes::<M>() {
         slices.rest().await.ok_or(Ended::NotWanted)?;
         let in_worker = async {
-            let made = worker::piece::<M>(settings, &input).await?;
-            let piece = Arc::new(made.piece);
-            keep(&piece);
-            Some((piece, made.ms))
+            match worker::piece::<M>(settings, &input, &|| slices.needed_as()).await {
+                Ok(made) => {
+                    let piece = Arc::new(made.piece);
+                    keep(&piece);
+                    slices.add_worker_ms(made.ms);
+                    Some(Ok(piece))
+                }
+                Err(worker::NotMade::NotNeeded) => Some(Err(Ended::NotWanted)),
+                Err(worker::NotMade::NoWorker) => None,
+            }
         };
-        if let Some((piece, ms)) = slices.give(in_worker).await {
-            slices.add_worker_ms(ms);
-            return Ok(piece);
+        if let Some(done) = slices.give(in_worker).await {
+            return done;
         }
     }
     let made = M::piece(settings, &input, slices).await;

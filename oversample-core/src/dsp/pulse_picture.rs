@@ -106,7 +106,7 @@ pub struct PulsePictures;
 
 impl Measure for PulsePictures {
     const NAME: &'static str = "pulse pictures";
-    const WIRE: Option<Wire<Self>> = Some(Wire::new());
+    const WIRE: Option<Wire<Self>> = Some(Wire::short());
     type Settings = PulsePicture;
     type Join = ();
     type Piece = Picture;

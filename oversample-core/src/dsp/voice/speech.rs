@@ -82,6 +82,8 @@ impl Conv {
 
 /// The network's weights.
 pub struct SpeechModel {
+    /// The file they are from.
+    file: Vec<u8>,
     /// The Fourier transform's window x cosine and window x sine, a row of
     /// [`WINDOW`] values for each bin.
     cos: Vec<f32>,
@@ -134,6 +136,7 @@ impl SpeechModel {
                 .collect()
         };
         Some(Self {
+            file: bytes.to_vec(),
             cos: table(f64::cos),
             sin: table(f64::sin),
             convs,
@@ -147,6 +150,11 @@ impl SpeechModel {
             last_weights,
             last_bias,
         })
+    }
+
+    /// What [`Self::from_bytes`] was given.
+    pub(super) fn file(&self) -> &[u8] {
+        &self.file
     }
 
     /// The result for the next `samples`, at most [`STEP`] of them. Fewer are

@@ -593,6 +593,19 @@ impl Slices<'_> {
         })
     }
 
+    /// How urgent the piece is that this task has the turn for: for this task, or
+    /// for one that waits for it. `None`: nobody needs it any more.
+    pub fn needed_as(&self) -> Option<Priority> {
+        let Some(task) = self.task() else {
+            return (self.wanted)().then(|| self.urgency.get());
+        };
+        let as_urgent = || {
+            let line = task.line;
+            line.with(|line| most_urgent(&line.waiters.borrow(), &self.urgency, &task.piece))
+        };
+        task.needed().then(as_urgent)
+    }
+
     /// Lets other tasks measure while `work`, in a worker, makes the piece.
     /// With `None` from it, the piece is measured here after this. Whoever
     /// waits for the piece looks for it in the store when `work` ends.

@@ -144,23 +144,30 @@ has newer left and right channels. A panel that reads those tracks
 ### In a worker
 
 A measure with a `WIRE` can have its pieces measured in a worker, so that the page
-keeps its time for drawing. `Pulses` and `PulsePictures` have one. The worker
+keeps its time for drawing. `Pulses`, `PulsePictures`, `VoiceOfPart`,
+`SpeechOfPart` and `VoiceTrials` have one. The worker
 (`src/measure/worker.rs`, `js/measure-worker.js`) runs the app's own WebAssembly
 module, which the page sends to it compiled, with a memory of its own (about
 9 MB). It ends after a minute without a piece.
 
-- A piece never waits for the worker to start. While it starts, where it can't,
-  and for a minute after it crashed or gave no answer for 10 s, the page measures
-  the piece itself. The result is the same.
+- A `Wire::short()` piece takes up to some 50 ms and is made in one go. A
+  `Wire::long()` piece, such as 6.4 s of a voice, can take a second or more. It
+  pauses every 10 ms, so that a short piece goes first, and so does a long one that
+  is more urgent (`Priority`).
+- While the worker starts, the page measures short pieces itself, and long ones
+  wait. Where it can't start, and for a minute after it crashed or was silent for
+  10 s, the page measures all of them. The result is the same.
+- The page looks every 100 ms whether a piece is still needed. If not, the worker
+  ends it at its next pause.
 - A piece from the worker is stored as soon as it comes, also while the page
   measures another one.
 - To add a measure: serde derives on its `Settings` and `Piece`,
-  `const WIRE: Option<Wire<Self>> = Some(Wire::new())`, and a line in `answer`
+  `const WIRE: Option<Wire<Self>> = Some(Wire::short())`, and a line in `answer`
   (`oversample-core/src/measure/worker.rs`). It is worth it for pieces that take
   a few milliseconds or more and are needed while sound plays. The samples are
   copied to the worker, and the piece is copied back.
-- A measure whose settings hold much data, such as a network, can't use it as it
-  is: the settings go with each piece.
+- The settings go with each piece. Those of `SpeechOfPart` are the file of its
+  network (0.5 MB), which the worker reads again each time.
 
 ### Picture-in-picture boxes
 

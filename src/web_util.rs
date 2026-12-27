@@ -7,9 +7,12 @@
 //! single seam if we ever want to switch to e.g. `requestAnimationFrame`
 //! or `queueMicrotask`.
 
+use crate::canvas::tile_work::now_ms;
 use leptos::prelude::*;
+use std::cell::Cell;
 use std::future::{poll_fn, Future};
 use std::pin::pin;
+use std::rc::Rc;
 use std::task::Poll;
 use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
@@ -99,6 +102,40 @@ pub fn call_js(object: &str, name: &str, args: &[&JsValue]) -> Option<JsValue> {
         .ok()?;
     f.apply(&api, &args.iter().copied().collect::<js_sys::Array>())
         .ok()
+}
+
+/// While audio plays, numbers that follow it change this often. With each frame
+/// nobody could read them, and the browser would lay out the page again for each.
+pub const NUMBERS_MS: f64 = 300.0;
+
+/// `newest`, but a change for which `slowly` (what is shown, the newest) is true
+/// comes [`NUMBERS_MS`] after the last one or later.
+pub fn at_reading_pace<T: 'static>(
+    newest: impl Fn() -> T + 'static,
+    slowly: impl Fn(&T, &T) -> bool + 'static,
+) -> ReadSignal<T, LocalStorage> {
+    let (shown, set_shown) = signal_local(untrack(&newest));
+    let look_again = RwSignal::new(0u32);
+    let shown_ms = Cell::new(f64::NEG_INFINITY);
+    let waits = Rc::new(Cell::new(false));
+    Effect::new(move |_| {
+        look_again.track();
+        let newest = newest();
+        let now = now_ms();
+        let left = shown_ms.get() + NUMBERS_MS - now;
+        if left <= 0.0 || !shown.with_untracked(|shown| slowly(shown, &newest)) {
+            shown_ms.set(now);
+            set_shown.set(newest);
+        } else if !waits.replace(true) {
+            let waits = waits.clone();
+            leptos::task::spawn_local(async move {
+                sleep_ms(left.ceil() as i32).await;
+                waits.set(false);
+                look_again.try_update(|n| *n = n.wrapping_add(1));
+            });
+        }
+    });
+    shown
 }
 
 /// Percent-encode for use as a query-string value. Everything outside the

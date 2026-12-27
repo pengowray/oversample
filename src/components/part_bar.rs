@@ -15,6 +15,7 @@ use crate::region::text::{facts, so_far, why_auto};
 use crate::region::{self, Auto, Channels, Found, Kind, Needs, Pick, Why, Work};
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState};
+use crate::web_util::at_reading_pace;
 use leptos::prelude::*;
 
 /// Why `kind` cannot be chosen now. Tracked.
@@ -423,7 +424,7 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
     let work = move || state.region.work().get();
 
     let title = move || kind.get().map_or("Auto", Kind::label);
-    let line = move || match found.get() {
+    let newest_line = move || match found.get() {
         Ok(f) if f.auto && f.part.kind != Kind::Microphone => {
             format!(
                 "Auto\u{a0}\u{b7} {}",
@@ -433,6 +434,13 @@ pub fn PartBar(needs: &'static Needs) -> impl IntoView {
         Ok(f) => facts(&f.part, (needs.uses_band)(state)),
         Err(why) => why.text().to_string(),
     };
+    let line = at_reading_pace(
+        move || (kind.get(), locked.get(), newest_line()),
+        move |shown, newest| {
+            (shown.0, shown.1) == (newest.0, newest.1) && state.playback.is_playing().get()
+        },
+    );
+    let line = move || line.with(|l| l.2.clone());
     let is_slow = slow_work(state);
     // On the second line, in place of the facts that don't fit on the first.
     let note = move || {

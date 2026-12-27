@@ -5,18 +5,20 @@
 //! `oversample_core::measure::worker`.
 //!
 //! It starts when the first piece could go there, and stops when it has had none
-//! for a minute. A piece never waits for it: while it starts, and where it
-//! can't, [`piece`] gives `None` and the page measures the piece itself.
+//! for a minute. While it starts, the page measures short pieces itself, and long
+//! ones wait. Where it can't start, the page measures all of them.
 
 use super::now_ms;
-use crate::web_util::within;
+use super::queue::Priority;
+use crate::web_util::{sleep_ms, within};
 use futures_channel::oneshot;
-use js_sys::{Array, Float32Array, Float64Array, Object, Reflect, Uint8Array};
-use oversample_core::measure::{worker, Measure, PieceSound, Span};
+use js_sys::{Array, Float32Array, Float64Array, Function, Object, Promise, Reflect, Uint8Array};
+use oversample_core::measure::{worker, Measure, Pace, PieceSound, Span};
 use std::cell::{Cell, RefCell};
+use std::future::Future;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen::JsCast;
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen_futures::{spawn_local, JsFuture};
 use web_sys::{MessageEvent, Worker};
 
 const SCRIPT: &str = include_str!("../../js/measure-worker.js");
@@ -24,9 +26,15 @@ const SCRIPT: &str = include_str!("../../js/measure-worker.js");
 const IDLE_MS: i32 = 60_000;
 /// After it failed, it is not started again before this long.
 const RETRY_MS: f64 = 60_000.0;
-/// A worker that has not answered for this long is taken for lost: a phone can
-/// end one without an error. A piece takes well under a second.
-const ANSWER_MS: i32 = 10_000;
+/// A worker with a piece that has sent nothing for this long is taken for lost:
+/// a phone can end one without an error. It sends something every second.
+const SILENT_MS: i32 = 10_000;
+/// One that has not started after this long too.
+const START_MS: i32 = 5_000;
+const START_LOOK_MS: i32 = 10;
+/// While a piece is in the worker, the page looks this often whether it still
+/// needs it.
+const LOOK_MS: i32 = 100;
 
 /// A piece that the worker measured, and the time it took, ms.
 pub struct Made<P> {
@@ -57,6 +65,8 @@ impl Drop for Client {
 thread_local! {
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
     static NEXT_ID: Cell<u32> = const { Cell::new(0) };
+    /// How many messages came from it.
+    static HEARD: Cell<u32> = const { Cell::new(0) };
     /// When it last failed.
     static FAILED_MS: Cell<f64> = const { Cell::new(f64::NEG_INFINITY) };
 }
@@ -128,6 +138,7 @@ fn failed(why: &str) {
 }
 
 fn on_message(ev: MessageEvent) {
+    HEARD.set(HEARD.get().wrapping_add(1));
     let data = ev.data();
     let ready = field(&data, "ready");
     if ready.is_falsy() && !ready.is_undefined() {
@@ -189,19 +200,109 @@ fn stop_when_idle() {
     });
 }
 
-/// Whether [`piece`] can give the pieces of `M` now. Starts the worker if not.
+/// Whether [`piece`] can give the pieces of `M`: now, or soon for long ones.
+/// Starts the worker if there is none.
 pub fn takes<M: Measure>() -> bool {
-    M::WIRE.is_some() && ready()
+    let Some(wire) = M::WIRE else {
+        return false;
+    };
+    ready() || wire.is_long() && starting()
 }
 
-/// Measures a piece in the worker. `None`: it was not measured there, and has to
-/// be measured here.
+fn starting() -> bool {
+    CLIENT.with(|c| c.borrow().as_ref().is_some_and(|c| !c.ready))
+}
+
+/// Why the worker did not make a piece.
+pub enum NotMade {
+    /// It has to be measured here.
+    NoWorker,
+    /// Nobody needs it any more.
+    NotNeeded,
+}
+
+/// Waits for `done`, looking every [`LOOK_MS`] whether the piece is still
+/// `needed` and the worker still there.
+async fn wait_for<T>(
+    done: impl Future<Output = T>,
+    mut needed: impl FnMut() -> bool,
+    silent_ms: i32,
+) -> Result<T, NotMade> {
+    let mut done = std::pin::pin!(done);
+    let mut heard = HEARD.get();
+    let mut silent = 0;
+    loop {
+        if let Some(done) = within(LOOK_MS, done.as_mut()).await {
+            return Ok(done);
+        }
+        if !needed() {
+            return Err(NotMade::NotNeeded);
+        }
+        // Counted in looks, not in time: a page that was asleep looks once.
+        silent = if HEARD.get() == heard { silent + 1 } else { 0 };
+        heard = HEARD.get();
+        if silent * LOOK_MS >= silent_ms {
+            failed("no answer");
+            return Err(NotMade::NoWorker);
+        }
+    }
+}
+
+/// Measures a piece in the worker, before those that are less urgent. `needed`
+/// gives how urgent it is now, or `None` when nobody needs it any more.
 pub async fn piece<M: Measure>(
     settings: &M::Settings,
     sound: &PieceSound<'_>,
-) -> Option<Made<M::Piece>> {
-    let wire = M::WIRE?;
-    let settings = wire.settings(settings)?;
+    needed: &dyn Fn() -> Option<Priority>,
+) -> Result<Made<M::Piece>, NotMade> {
+    let started = async {
+        while starting() {
+            sleep_ms(START_LOOK_MS).await;
+        }
+    };
+    wait_for(started, || needed().is_some(), START_MS).await?;
+    let mut urgent = needed().ok_or(NotMade::NotNeeded)?;
+    let (id, answer) = send::<M>(settings, sound, urgent).ok_or(NotMade::NoWorker)?;
+    let look = || {
+        let now = needed();
+        if now != Some(urgent) {
+            tell(id, now);
+            urgent = now.unwrap_or(urgent);
+        }
+        now.is_some()
+    };
+    let answer = wait_for(answer, look, SILENT_MS).await;
+    stop_when_idle();
+    let read = |Made { piece, ms }: Made<Vec<u8>>| {
+        let piece = M::WIRE?.piece(&piece)?;
+        Some(Made { piece, ms })
+    };
+    // An error: the worker was ended.
+    let made = answer?.ok().flatten().and_then(read);
+    made.ok_or(NotMade::NoWorker)
+}
+
+/// Tells the worker how urgent a piece is now. `None`: nobody needs it.
+fn tell(id: u32, urgent: Option<Priority>) {
+    CLIENT.with(|c| {
+        if let Some(client) = c.borrow_mut().as_mut() {
+            if urgent.is_none() {
+                client.asked.retain(|(of, _)| *of != id);
+            }
+            let rank = urgent.map_or(-1, |p| p as i32);
+            let message = object(&[("change", &id.into()), ("rank", &rank.into())]);
+            let _ = client.worker.post_message(&message);
+        }
+    });
+}
+
+/// Sends a piece to the worker. `None`: there is none, or it can't be sent.
+fn send<M: Measure>(
+    settings: &M::Settings,
+    sound: &PieceSound<'_>,
+    urgent: Priority,
+) -> Option<(u32, oneshot::Receiver<Answer>)> {
+    let settings = M::WIRE?.settings(settings)?;
     let views = Array::new();
     let transfer = Array::new();
     for view in sound.views {
@@ -221,13 +322,14 @@ pub async fn piece<M: Measure>(
     NEXT_ID.set(id);
     let message = object(&[
         ("id", &id.into()),
+        ("rank", &(urgent as i32).into()),
         ("name", &M::NAME.into()),
         ("settings", &Uint8Array::from(&settings[..])),
         ("numbers", &Float64Array::from(&numbers[..])),
         ("alone", &sound.alone.into()),
         ("views", &views),
     ]);
-    let answer = CLIENT.with(|c| {
+    CLIENT.with(|c| {
         let mut c = c.borrow_mut();
         let client = c.as_mut().filter(|c| c.ready)?;
         (client.worker)
@@ -235,29 +337,35 @@ pub async fn piece<M: Measure>(
             .ok()?;
         let (tx, rx) = oneshot::channel();
         client.asked.push((id, tx));
-        Some(rx)
-    })?;
-    let Some(made) = within(ANSWER_MS, answer).await else {
-        failed("no answer");
-        return None;
-    };
-    stop_when_idle();
-    let Made { piece, ms } = made.ok()??;
-    let piece = wire.piece(&piece)?;
-    Some(Made { piece, ms })
+        Some((id, rx))
+    })
+}
+
+/// The pauses of a piece in the worker: `rest` in `js/measure-worker.js`.
+struct WorkerPace(Function);
+
+impl Pace for WorkerPace {
+    async fn rest(&self) -> Option<()> {
+        let pause = self.0.call0(&JsValue::NULL).ok()?;
+        match pause.dyn_into::<Promise>() {
+            Ok(pause) => JsFuture::from(pause).await.ok()?.is_truthy().then_some(()),
+            Err(_) => Some(()),
+        }
+    }
 }
 
 /// Runs in the worker: one piece for the measure `name`. `numbers`: the sample
 /// rate, the samples in the whole sound, and the piece's [`Span`].
 #[wasm_bindgen]
-pub fn measure_piece(
-    name: &str,
-    settings: &[u8],
-    numbers: &[f64],
+pub async fn measure_piece(
+    name: String,
+    settings: Vec<u8>,
+    numbers: Vec<f64>,
     alone: bool,
     views: Array,
-) -> Option<Vec<u8>> {
-    let &[rate, total, start, end, from, to] = numbers else {
+    rest: Function,
+) -> Option<Uint8Array> {
+    let &[rate, total, start, end, from, to] = &numbers[..] else {
         return None;
     };
     let views: Vec<Vec<f32>> = views
@@ -276,5 +384,6 @@ pub fn measure_piece(
         alone,
         views: &views,
     };
-    worker::answer(name, settings, &sound)
+    let piece = worker::answer(&name, &settings, &sound, &WorkerPace(rest)).await?;
+    Some(Uint8Array::from(&piece[..]))
 }

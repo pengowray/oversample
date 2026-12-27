@@ -114,7 +114,7 @@ const COLUMNS_PER_REST: usize = 32;
 
 impl Measure for Pulses {
     const NAME: &'static str = "pulses";
-    const WIRE: Option<Wire<Self>> = Some(Wire::new());
+    const WIRE: Option<Wire<Self>> = Some(Wire::short());
     type Settings = PulseBand;
     type Join = ();
     type Piece = Vec<Pulse>;

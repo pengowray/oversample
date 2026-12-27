@@ -14,13 +14,16 @@ use super::{
     decimation_factor, Cycle, Reference, Run, Setup, Speech, SpeechModel, VoiceCycles, VoiceFrame,
     VoiceParams, VoiceTrack, Windows, REFERENCE_S, VITERBI_BLOCK, VITERBI_MARGIN,
 };
+use crate::measure::worker::Wire;
 use crate::measure::{Cut, Edges, Measure, Pace, PieceSound, Pieces, Span};
+use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
 
 /// About how long a piece is, seconds. It is a whole number of path blocks.
 const PIECE_S: f64 = 6.4;
 
 /// The decimated signal is dropped with [`Run`], so a piece is only this.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VoicePiece {
     /// Times from the recording's start.
     frames: Vec<VoiceFrame>,
@@ -48,7 +51,7 @@ impl VoicePiece {
 }
 
 /// What [`VoiceOfPart`]'s pieces depend on.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VoicePieceSettings {
     /// `min_pause_s` changes nothing in a piece. Leave it at its default, and
     /// give the shortest pause when joining.
@@ -79,6 +82,7 @@ fn frames_in(setup: &Setup, span: &Span, rate: u32) -> (usize, usize) {
 
 impl Measure for VoiceOfPart {
     const NAME: &'static str = "voice";
+    const WIRE: Option<Wire<Self>> = Some(Wire::long());
     type Settings = VoicePieceSettings;
     type Join = f32;
     type Piece = VoicePiece;
@@ -201,6 +205,31 @@ impl PartialEq for SpeechNet {
     }
 }
 
+impl Serialize for SpeechNet {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_bytes(self.0.file())
+    }
+}
+
+impl<'de> Deserialize<'de> for SpeechNet {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct File;
+        impl de::Visitor<'_> for File {
+            type Value = SpeechNet;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("the speech network's file")
+            }
+            fn visit_bytes<E: de::Error>(self, bytes: &[u8]) -> Result<SpeechNet, E> {
+                let model = SpeechModel::from_bytes(bytes);
+                model
+                    .map(|m| SpeechNet(Arc::new(m)))
+                    .ok_or_else(|| E::invalid_length(bytes.len(), &self))
+            }
+        }
+        from.deserialize_bytes(File)
+    }
+}
+
 /// Where a part has speech.
 pub struct SpeechOfPart;
 
@@ -225,6 +254,7 @@ pub fn speech_near(pieces: &[(Span, Arc<Vec<f32>>)], rate: u32, t: f64, near_s: 
 
 impl Measure for SpeechOfPart {
     const NAME: &'static str = "speech";
+    const WIRE: Option<Wire<Self>> = Some(Wire::long());
     type Settings = SpeechNet;
     type Join = ();
     type Piece = Vec<f32>;

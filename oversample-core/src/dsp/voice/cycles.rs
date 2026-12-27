@@ -32,6 +32,7 @@
 
 use super::signal::{Signal, Sound};
 use super::{Setup, VoiceFrame, VoiceTrack};
+use serde::{Deserialize, Serialize};
 use std::f64::consts::{PI, TAU};
 
 /// Width of the Hann window put round each cycle, in periods.
@@ -110,7 +111,7 @@ impl VoiceCycles {
 }
 
 /// How one cycle of the voice differs from its two neighbours.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Cycle {
     /// Seconds from the recording's start.
     pub time_s: f64,

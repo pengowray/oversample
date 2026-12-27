@@ -14,7 +14,7 @@ use crate::components::species_panel::{
 use crate::dsp::pulse_find::{measure, picture, start_along, Frame as PictureFrame, Picture};
 use crate::dsp::pulse_picture::{PulsePicture, PulsePictures};
 use crate::live_sounds::Turns;
-use crate::measure::worker;
+use crate::measure::{worker, Priority};
 use crate::pip::scale::Scale;
 use crate::pip::Marked;
 use crate::source_layers::inset::Inset;
@@ -468,7 +468,9 @@ pub(super) async fn of_live(s: &Shot, asked: &PulsePicture) -> Option<Picture> {
         views: &[own],
     };
     if worker::takes::<PulsePictures>() {
-        if let Some(made) = worker::piece::<PulsePictures>(&asked, &sound).await {
+        if let Ok(made) =
+            worker::piece::<PulsePictures>(&asked, &sound, &|| Some(Priority::InView)).await
+        {
             return Some(made.piece);
         }
     }

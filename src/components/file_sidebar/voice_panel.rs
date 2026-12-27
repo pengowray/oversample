@@ -15,6 +15,7 @@ use crate::state::store_fields::*;
 use crate::state::{AppState, RightSidebarTab};
 use crate::voice::text::{grouped, hz, hz_value, khz_text, pitch_text, secs_text};
 use crate::voice::{fit, SpeechFile, VoiceResult, VoiceSettings};
+use crate::web_util::at_reading_pace;
 use leptos::prelude::*;
 use std::sync::Arc;
 
@@ -729,9 +730,21 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             .with(|files| files.get(index).map(|f| f.audio.sample_rate))
     });
 
+    // The result in the table. The pitch strip's marks use the newest.
+    let shown = at_reading_pace(
+        move || state.voice.result().get(),
+        move |shown, newest| match (shown, newest) {
+            (Some(a), Some(b)) => {
+                let same = a.part.kind == b.part.kind && a.part.sound == b.part.sound;
+                same && a.settings == b.settings && state.playback.is_playing().get()
+            }
+            _ => false,
+        },
+    );
+
     // One line above the table when the numbers need it.
     let message = move || -> Option<String> {
-        let r = state.voice.result().get()?;
+        let r = shown.get()?;
         if r.track.frames.is_empty() {
             return Some("Too short to measure.".to_string());
         }
@@ -805,7 +818,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
     });
 
     let copy = move |_| {
-        let result = state.voice.result().get_untracked();
+        let result = shown.get_untracked();
         // The setting that the values are from: a measurement with a new one
         // may still be running.
         let settings = result
@@ -887,7 +900,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
     };
 
     let table = move || {
-        let result = state.voice.result().get();
+        let result = shown.get();
         let blank = result.as_deref().map_or(Blank::None, Blank::of);
         let rows = rows(result.as_deref());
         // Before the first result the value cells are empty. Afterwards a

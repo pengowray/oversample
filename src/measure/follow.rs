@@ -515,7 +515,8 @@ async fn moment<M: Measure>(r: &Runner<M>, want: &Wanted<M>) {
         to: p.end,
     };
     let wanted = || !r.gone.get();
-    let slices = Slices::new(r.urgency.clone(), &wanted);
+    // It is old soon, so in the worker it goes before the pieces in view.
+    let slices = Slices::new(Urgency::new(Priority::Asked), &wanted);
     let made = measured_now::<M>(
         r.state,
         &p.sound,

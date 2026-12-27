@@ -328,6 +328,36 @@ test("parts: results keep coming while the view follows playback", async ({ page
   expect(old).toBeLessThan(0.5);
 });
 
+// A change with each frame can't be read, and costs a layout of the page.
+test("parts: the bar's times follow playback at a pace that can be read", async ({ page }) => {
+  await opens(page, "Power spectrum", wav([LEFT], 4, 12));
+  await picks(page, "In view");
+  const plus = page.locator(".main-view .zoom-half-time button");
+  const half = (await plus.boundingBox())!;
+  await page.mouse.move(half.x + half.width / 2, half.y + half.height / 2);
+  for (let i = 0; i < 4; i++) await page.mouse.wheel(0, -100);
+  await page.mouse.move(2, 2);
+  const times = page.locator(".part-times");
+  await page.keyboard.press("Space");
+  const before = await times.innerText();
+  await expect(times).not.toHaveText(before);
+  const changes = await times.evaluate(
+    (el) =>
+      new Promise<number>((done) => {
+        let n = 0;
+        const seen = new MutationObserver(() => n++);
+        seen.observe(el, { characterData: true, childList: true, subtree: true });
+        setTimeout(() => done(n), 3000);
+      }),
+  );
+  expect(changes).toBeGreaterThan(3);
+  expect(changes).toBeLessThan(13);
+  // The user's own choice shows at once.
+  await picks(page, "Whole file");
+  await expect(times).toContainText("12.0s", { timeout: 250 });
+  await page.keyboard.press("Space");
+});
+
 test("parts: the keyboard reaches every line of the menu", async ({ page }) => {
   await opens(page, "Power spectrum");
   await page.locator(".part-button").focus();
