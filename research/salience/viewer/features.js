@@ -30,6 +30,11 @@ async function read(clip) {
   const L = (buf.byteLength - at) / (sources.length + 4)
   const quick = Array.from({length: sources.length + 4}, (_, i) => Float32Array.from(new Uint8Array(buf, at + i * L, L), v => v / 255))
   sources.forEach((s, i) => s.quick = quick[i])
+  // The spectrogram's windows are 32 ms long, so a level needs some steps to rise.
+  // At a start it has at once the height that it gets to in the next 60 ms.
+  const snap = (q, starts) => starts.forEach(([at]) => { const i = Math.ceil(at * 100), top = Math.max(...q.slice(i, i + 7)); for (let j = i; j < Math.min(q.length, i + 6); j++) q[j] = Math.max(q[j], top) })
+  sources.forEach(s => snap(s.quick, s.hits))
+  about.starts.forEach((e, b) => snap(quick[sources.length + b], e))
   // How rare the last change was, falling as time passes. A feature that went
   // away counts for less than one that came.
   const heat = new Float32Array(N * T), k = Math.exp(-1 / fps / FADE_S)
@@ -38,7 +43,7 @@ async function read(clip) {
     h = Math.max(h * k, c >= 0 ? c : -c * .6)
     heat[i * T + t] = h
   }
-  const d = {clip, about, T, fps: T / clip.seconds, starts: about.starts, bands: quick.slice(sources.length), here, change, value, sources, heat, level: await levels(clip, T, 'level'), stands: await levels(clip, T, 'both-1')}
+  const d = {clip, about, T, together, fps: T / clip.seconds, starts: about.starts, bands: quick.slice(sources.length), here, change, value, sources, heat, level: await levels(clip, T, 'level'), stands: await levels(clip, T, 'both-1')}
   d.name = i => /^species\d/.test(features[i].id) ? about.species[+features[i].id.slice(7)] : features[i].name
   // The features at the top 5 times a second. One that usually changes together
   // with a higher one is given with it, so 12 rows are 12 different things.
@@ -232,6 +237,10 @@ async function open(clip) {
   wanted = clip
   mark()
   const [d, b] = await Promise.all([read(clip), fetch(`clips/${clip.id}.mp3`).then(r => r.blob())])
+  // The wave itself, for the noise in the forms.
+  const sound = await new OfflineAudioContext(1, 1, 32000).decodeAudioData(await b.arrayBuffer())
+  d.wave = sound.getChannelData(0)
+  d.waveRate = sound.sampleRate
   if (wanted !== clip) return
   D = d
   URL.revokeObjectURL(audio.src)
@@ -255,6 +264,8 @@ $('play').onclick = () => audio.paused ? audio.play() : audio.pause()
 addEventListener('keydown', e => { if (e.code === 'Space' && e.target.tagName !== 'BUTTON') { e.preventDefault(); $('play').click() } })
 choices('clips', RECORDINGS.filter(r => recordings[r.id]).map(r => [r, r.name]), v => wanted === v, open)
 choices('orders', [['changed', 'Just changed'], ['telling', 'Tells the kind of sound']], v => state.order === v, v => { state.order = v; shown = -1 })
+$('follow').onclick = () => { loom.follow = !loom.follow; $('follow').setAttribute('aria-pressed', loom.follow) }
+$('follow').setAttribute('aria-pressed', loom.follow)
 window.page = {audio, loom, get data() { return D }}
 open(RECORDINGS.find(r => recordings[r.id]))
 loop()

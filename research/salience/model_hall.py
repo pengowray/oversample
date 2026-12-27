@@ -81,23 +81,11 @@ around(20, p, lace)
 around(4, p, lambda p, i, m: p.add(tube([Vector((0.75 + 0.34 * t * t, 0, -0.5 - 0.75 * t)) for t in (j / 10 for j in range(11))], lambda t: 0.06 - 0.025 * t, 12), "wood-y", turn=m), 0.6)
 p.done()
 
-# ---- a bell of radius 1 that hangs from 0, and the hoop for twelve -----------------------
+# ---- the hoop of the mobile ----------------------------------------------------------------
 
-p = Part("bell")
-wall = [(0.0, -0.42), (0.3, -0.43), (0.47, -0.5), (0.56, -0.64), (0.6, -0.9), (0.64, -1.25), (0.72, -1.55), (0.86, -1.82), (1.0, -2.0), (1.0, -2.06), (0.93, -2.06), (0.8, -1.85), (0.66, -1.55), (0.58, -1.25), (0.52, -0.7), (0.0, -0.55)]
-p.add(lathe(wall, 72), "bell")
-for r, z in ((0.585, -0.75), (0.6, -0.8), (0.685, -1.42), (0.7, -1.47), (0.945, -1.93)):
-    p.add(ring(r, 0.018, 72, 8), "brass", at=(0, 0, z))
-around(16, p, lambda p, i, m: p.add(lathe([(0.03, 0), (0.026, 0.02), (0, 0.032)], 12), "brass", turn=m @ Matrix.Translation((0.625, 0, -1.08)) @ X))
-p.add(ring(0.16, 0.045, 36, 10), "brass", turn=Matrix.Translation((0, 0, -0.3)) @ Matrix.Rotation(pi / 2, 4, "X"))
-p.add(lathe([(0.022, -0.2), (0.022, 0.0)], 10), "steel")
-p.done()
-p = Part("clapper")
-p.add(lathe(turned(("line", 0, -2.32), ("bead", 0.05, -2.32, -2.0, 0.13), ("line", 0.03, -1.95), ("line", 0.025, -0.6), ("line", 0, -0.55)), 24), "steel")
-p.done()
 p = Part("hoop")  # of radius 1
 p.add(lathe([(0.985, -0.02), (1.0, -0.024), (1.015, -0.02), (1.018, 0.02), (1.0, 0.026), (0.982, 0.02), (0.985, -0.02)], 144), "brass", smooth=20)
-around(12, p, lambda p, i, m: p.add(lathe(turned(("line", 0, -0.055), ("bead", 0.012, -0.055, -0.025, 0.012), ("line", 0.02, -0.02), ("line", 0.02, 0.028), ("cove", 0.02, 0.006, 0.03, 0.06), ("bead", 0.006, 0.06, 0.085, 0.009), ("line", 0, 0.085)), 20), "steel", turn=m @ Matrix.Translation((1, 0, 0))))
+around(8, p, lambda p, i, m: p.add(lathe(turned(("line", 0, -0.055), ("bead", 0.012, -0.055, -0.025, 0.012), ("line", 0.02, -0.02), ("line", 0.02, 0.028), ("cove", 0.02, 0.006, 0.03, 0.06), ("bead", 0.006, 0.06, 0.085, 0.009), ("line", 0, 0.085)), 20), "steel", turn=m @ Matrix.Rotation(pi / 8, 4, "Z") @ Matrix.Translation((1, 0, 0))))
 around(3, p, lambda p, i, m: p.add(tube([Vector((1 - t, 0, 0.02 + 0.75 * t + 0.1 * sin(pi * t))) for t in (j / 24 for j in range(25))], lambda t: 0.008, 8), "steel", turn=m), pi / 12)
 p.done()
 

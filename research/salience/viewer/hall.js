@@ -1,34 +1,40 @@
 // The hall around the loom. Its parts are modelled by ../model_hall.py.
 //
 // What each part shows:
-// - Lanterns, one for each source, in its colour: as bright as the source is loud
-//   now, and dim but lit while it is there and quiet.
-// - Vats of dye, one for each source: each start of the source throws dye up. The
-//   drops leave in a ring, and each is thrown as high as the sound at its frequency.
+// - A vat of dye for each source, with its name. The source's sound lifts the dye
+//   into a form over the vat, and each start throws up drops, each as high as the
+//   sound at its frequency.
+// - The mobile over the vats: the features that just changed much. Both are abstract
+//   and described in forms.js.
+// - Lanterns around the hall, one for each source, in its colour: as bright as it is
+//   loud now.
 // - Drums, one for each of 4 bands of frequency, the lowest the largest. Each start
-//   in the band hits the skin, and the beads on it jump.
-// - Bells, low to high around the hoop: struck by a start with a clear tone.
+//   in the band hits the skin, and the beads on it jump. After a tone they land in a
+//   figure, with more arms the higher it is. After a noise they land spread out.
 // - The stone: a piece moves out as the sound at its height does (low at the
-//   bottom), and all near a start are pushed out by it.
+//   bottom). A start pushes out all near it: a tone straight, a noise tumbling.
 // - Fans: how loud the two lower bands (left) and the two higher ones (right) are.
 //   Each leaf is a frequency.
 // - The concertina: how loud the loudest band is, and each start pulls it out.
-// - Rings on the water: every start, low at the left.
+// - Rings on the water: every start, low at the left. Fine rings for a tone, one
+//   broad wave for a noise.
+// - The view goes slowly to the source that stands out (`look`).
 //
 // Timing. What a start hits moves in the first frame after it, to its full extent
 // or near it. What hangs on that, or was thrown by it, goes on afterwards: swings,
 // drops, beads, rings, the outer leaves and the pleats. Everything is a function of
 // the time since the starts, so a moment always has the same picture.
 import * as T3 from './vendor/three-0.188.min.js'
+import {ARMS, Forms, Mobile} from './forms.js'
 import {MATERIAL, RATE, ROWS, clamp, lerp, tint} from './loom.js'
 
 const TAU = Math.PI * 2, FLOOR = -2.6, WATER = -3.45
-const BELLS = 12, LEAVES = 24, FOLDS = 18, DROPS = 28, BEADS = 44, RINGS = 28, LIGHTS = 4
+const LEAVES = 24, FOLDS = 18, DROPS = 28, BEADS = 44, RINGS = 28, LIGHTS = 4
 const V = (x, y, z) => new T3.Vector3(x, y, z)
 
 // Where the lantern of each source stands, and which way its hook points.
 const POSTS = [[-6.6, -8.2, 1.1], [6.6, -8.2, 1.1], [10.4, 1.4, 1], [-12.6, -3.6, 1], [12.6, -1.6, 1], [-9.3, 5.3, .78], [9.5, 5.5, .78], [0, -12, 1.9]]
-const DRUMS = [[6.95, 1.0, 1.32], [6.55, 3.85, .95], [-6.75, 1.2, .8], [-6.35, 3.3, .6]]
+const DRUMS = [[6.75, .1, 1.05], [6.95, 2.6, .8], [-7.0, 1.0, .7], [-6.8, 2.75, .55]]
 
 // ---- time -----------------------------------------------------------------------
 
@@ -79,21 +85,22 @@ class Water {
   constructor(scene) {
     this.rings = Array.from({length: RINGS}, () => new T3.Vector4(0, 0, 9, 0))
     this.dyes = Array.from({length: RINGS}, () => new T3.Color())
+    this.tones = new Float32Array(RINGS)
     this.eye = new T3.PerspectiveCamera()
     this.target = new T3.WebGLRenderTarget(4, 4, {type: T3.HalfFloatType, samples: 2})
     this.through = new T3.Matrix4()
     this.mesh = new T3.Mesh(new T3.CircleGeometry(60, 96).rotateX(-Math.PI / 2), new T3.ShaderMaterial({
-      uniforms: {mirror: {value: this.target.texture}, through: {value: this.through}, rings: {value: this.rings}, dyes: {value: this.dyes}, fog: {value: new T3.Vector4()}},
+      uniforms: {mirror: {value: this.target.texture}, through: {value: this.through}, rings: {value: this.rings}, dyes: {value: this.dyes}, tones: {value: this.tones}, fog: {value: new T3.Vector4()}},
       vertexShader: 'varying vec3 at; void main(){ vec4 w = modelMatrix * vec4(position, 1.); at = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
       fragmentShader: `
-        uniform sampler2D mirror; uniform mat4 through; uniform vec4 rings[${RINGS}]; uniform vec3 dyes[${RINGS}]; uniform vec4 fog; varying vec3 at;
+        uniform sampler2D mirror; uniform mat4 through; uniform vec4 rings[${RINGS}]; uniform vec3 dyes[${RINGS}]; uniform float tones[${RINGS}]; uniform vec4 fog; varying vec3 at;
         void main(){
           vec2 slope = vec2(0.); vec3 lit = vec3(0.);
           for (int i = 0; i < ${RINGS}; i++) {
             float age = rings[i].z, p = rings[i].w; if (p <= 0.) continue;
             vec2 d = at.xz - rings[i].xy; float r = length(d), edge = .35 + age * 3.4, x = r - edge;
-            float w = p * exp(-age * 1.1) * exp(-x * x * (x > 0. ? 9. : 1.6)) / (1. + .22 * edge);
-            slope += d / max(r, .05) * sin(x * 9.) * w;
+            float w = p * exp(-age * 1.1) * exp(-x * x * (x > 0. ? 9. : mix(5., .9, tones[i]))) / (1. + .22 * edge);
+            slope += d / max(r, .05) * sin(x * mix(5., 15., tones[i])) * w;
             lit += dyes[i] * w * (.35 * exp(-x * x * 14.) + 2.2 * exp(-age * 14.) * exp(-r * r * 3.));
           }
           vec3 eye = normalize(cameraPosition - at), n = normalize(vec3(-slope.x, 3.2, -slope.y));
@@ -194,20 +201,17 @@ export class Hall {
     this.beads.frustumCulled = false
     S.add(this.beads)
 
-    this.hoop = group(0, 6.1, -2.6)
-    this.part('hoop', this.hoop).scale.setScalar(4.3)
-    this.bells = Array.from({length: BELLS}, (_, i) => {
-      // Low at the left, round the back to the right, and the front ones between.
-      const a = i / BELLS * TAU + Math.PI, k = lerp(.62, .25, (i / (BELLS - 1)) ** .8), hang = new T3.Group(), m = new T3.MeshPhysicalMaterial({color: '#b98548', metalness: 1, roughness: .24, clearcoat: .5, vertexColors: true, emissive: '#000'})
-      hang.position.set(Math.cos(a) * 4.3, -.2, Math.sin(a) * 4.3)
+    this.hoop = group(0, 7.6, -.4)
+    this.part('hoop', this.hoop).scale.setScalar(4.1)
+    this.arms = Array.from({length: ARMS}, (_, i) => {
+      const a = (i + .5) / ARMS * TAU, hang = new T3.Group()
+      hang.position.set(Math.cos(a) * 4.1, -.2, Math.sin(a) * 2.6)
       this.hoop.add(hang)
-      const bell = this.part('bell', hang, {bell: m}), tongue = this.part('clapper', hang)
-      bell.scale.setScalar(k)
-      tongue.scale.setScalar(k)
-      return {hang, bell, tongue, m, k, a}
+      return hang
     })
+    this.forms = new Forms(S)
 
-    this.stone = group(0, 6.3, -2.6, 1.35)
+    this.stone = group(4.9, .7, -4.6, 1.75)
     this.stoneMat = new T3.MeshPhysicalMaterial({color: '#7d8190', roughness: .5, metalness: .15, clearcoat: .4, clearcoatRoughness: .35, vertexColors: true, flatShading: true})
     this.pieces = Object.keys(this.parts).filter(n => n.startsWith('piece-')).map(n => {
       const c = this.parts[n].position.clone(), o = this.part(n, this.stone, {stone: this.stoneMat})
@@ -247,8 +251,8 @@ export class Hall {
     S.add(this.drops)
   }
 
-  async open(D, dyes) {
-    await this.ready
+  async open(D, dyes, features) {
+    await Promise.all([this.ready, this.loom.ready])
     this.D = D
     this.dyes = dyes
     this.mine.forEach(o => o.removeFromParent())
@@ -272,17 +276,23 @@ export class Hall {
       lamp.scale.setScalar(1.12)
       return {s, k, hang, m, post, quick: hold(s.quick, .16), place: V(x, WATER + 4.5 * size - .9 * size, z)}
     })
+    // As many as there are fit between the drums.
+    const gap = N < 2 ? 0 : Math.min(.47, 1.95 / (N - 1)), fit = clamp(gap ? gap * 5.6 / 2.45 : 1.15, .7, 1.15)
     this.vats = D.sources.map((s, k) => {
-      const a = (k - (N - 1) / 2) * Math.min(.21, 1.35 / N), size = .84, o = keep(new T3.Group())
-      o.position.set(Math.sin(a) * 7.15, FLOOR, Math.cos(a) * 7.15)
+      const a = (k - (N - 1) / 2) * gap, size = 1.05 * fit, o = keep(new T3.Group())
+      o.position.set(Math.sin(a) * 5.6, FLOOR, -1.9 + Math.cos(a) * 5.6)
       o.scale.setScalar(size)
       this.part('vat', o)
       const m = new T3.MeshPhysicalMaterial({color: dyes[k].clone().multiplyScalar(.55), roughness: .08, clearcoat: 1, emissive: dyes[k].clone(), emissiveIntensity: .1}), dye = skin(m)
       dye.scale.set(.6, .6, .6)
       dye.position.y = .8
       o.add(dye)
-      return {s, k, o, dye, m, size, top: V(o.position.x, FLOOR + .8 * size, o.position.z)}
+      return {s, k, o, dye, m, size, top: V(o.position.x, FLOOR + .8 * size, o.position.z), tag: this.loom.tag(s.name, false, dyes[k])}
     })
+    await this.forms.open(D, this.vats, dyes, fit)
+    this.mobile = new Mobile(this.loom, this.arms.map(a => (a.clear(), a)))
+    this.mobile.open(D, features, D.together)
+    this.path()
     this.bandUp = D.bands.map(b => hold(b, .12))
     const loud = new Float32Array(D.bands[0].length)
     D.bands.forEach(b => b.forEach((v, i) => loud[i] = Math.max(loud[i], v)))
@@ -297,6 +307,45 @@ export class Hall {
     this.pieces.forEach(p => p.up = rise(p.row))
   }
 
+  // Where the view goes: to the source that stands out most, for 2.5 s at least, on a
+  // slow spring. When several do, it stays wide.
+  path() {
+    const D = this.D, S = Math.ceil(D.clip.seconds * RATE) + 1, dt = 1 / RATE, keys = ['x', 'near', 'turn']
+    this.way = Object.fromEntries(keys.map(k => [k, new Float32Array(S)]))
+    const now = {x: 0, near: 0, turn: 0}, speed = {x: 0, near: 0, turn: 0}, heat = this.vats.map(() => 0)
+    let to = {x: 0, near: 0, turn: 0}, since_ = -9
+    for (let i = 0; i < S; i++) {
+      const s = i / RATE, t = Math.min(D.T - 1, Math.floor(s * D.fps))
+      this.vats.forEach((v, k) => heat[k] += (v.s.stand[t] / 255 * v.s.here[t] / 255 - heat[k]) * dt / .5)
+      const order = heat.map((h, k) => [h, k]).sort((a, b) => b[0] - a[0])
+      if (s - since_ > 2.5 && order.length) {
+        const [h, k] = order[0], alone = h - .6 * (order[1]?.[0] || 0), x = this.vats[k].top.x
+        const next = h < .12 || alone < .06 ? {x: 0, near: 0, turn: 0} : {x: x * .6, near: .24, turn: -x * .045}
+        if (next.x !== to.x || next.near !== to.near) { to = next; since_ = s }
+      }
+      for (const k of keys) { speed[k] += ((to[k] - now[k]) * 3.2 - speed[k] * 3.6) * dt; now[k] += speed[k] * dt; this.way[k][i] = now[k] }
+    }
+  }
+
+  look(s) {
+    return this.way ? {x: at(this.way.x, s), y: -.9 * at(this.way.near, s) / .24, z: 0, near: at(this.way.near, s), turn: at(this.way.turn, s)} : {x: 0, y: 0, z: 0, near: 0, turn: 0}
+  }
+
+  // The names under the vats, each moved down until it covers no other.
+  label() {
+    const p = this.v3 ||= V(), box = this.loom.box, w = box.clientWidth, h = box.clientHeight, used = [], t = Math.min(this.D.T - 1, Math.floor((this.s || 0) * this.D.fps))
+    for (const v of this.vats) {
+      p.copy(v.o.position)
+      p.z += .75 * v.size
+      p.y -= .12
+      const q = p.clone().project(this.loom.camera), wide = (v.tag.wide ||= v.tag.offsetWidth) + 10, x = clamp((q.x + 1) / 2 * w, wide / 2, w - wide / 2), y = (1 - q.y) / 2 * h + 4
+      let down = 0
+      while (used.some(u => Math.abs(u.x - x) < (u.wide + wide) / 2 && Math.abs(u.y - y - down) < 17)) down += 3
+      used.push({x, y: y + down, wide})
+      this.loom.put(v.tag, p, .55 + .45 * v.s.here[t] / 255, 4 + down)
+    }
+  }
+
   // The colour of what sounds now: each source's, by how loud it is.
   colour(s, to) {
     let sum = .02
@@ -307,7 +356,11 @@ export class Hall {
 
   draw(s) {
     const D = this.D
-    if (!D || !this.posts) return
+    if (!D || !this.way) return
+    this.s = s
+    this.forms.draw(s, since)
+    this.mobile.draw(s)
+    this.label()
     const t = Math.min(D.T - 1, Math.floor(s * D.fps)), hue = this.colour(s, this.hue ||= new T3.Color()), m4 = this.m4 ||= new T3.Matrix4(), c = this.c ||= new T3.Color(), o3 = this.o3 ||= new T3.Object3D()
     const row = (r, j) => D.level[r * D.T + Math.min(D.T - 1, j)] / 255
 
@@ -372,18 +425,30 @@ export class Hall {
       d.m.emissive.copy(hue).multiplyScalar(.9 * Math.min(1, flash))
       d.o.position.y = FLOOR + 1.27 * d.k - .06 * d.k * Math.min(1, flash)
       // Each bead is a frequency of the band, and jumps as high as that was loud.
-      const lo = [0, 31, 57, 78][b], hi = [31, 57, 78, 96][b]
+      const lo = [0, 31, 57, 78][b], hi = [31, 57, 78, 96][b], prior = []
+      since(D.starts[b], s, 1e9, (age, e) => { if (prior.length < 2) prior.push(e) })
+      // Where a bead lies after a start: on the still lines of a skin that sounds
+      // with that tone, or where it was spread to.
+      const lies = (e, r, a, k) => {
+        if (!e) return [r, a]
+        const tone = clamp((e[3] - .1) * 2.2), arms = 2 + Math.round(clamp((e[2] * 95 - lo) / (hi - lo)) * 5), near = Math.round(a / TAU * arms) / arms * TAU
+        const ring = k % 3 === 0
+        return [lerp(r, ring ? .55 : r, tone), lerp(a, ring ? a : near, tone)]
+      }
       for (let k = 0; k < BEADS; k++) {
-        const r = .84 * Math.sqrt((k + .5) / BEADS), a = k * 2.39996, size = .034 + .014 * (k % 3) / 2
-        let y = 0
+        const r0 = .84 * Math.sqrt((k + .5) / BEADS), a0 = (k * 2.39996) % TAU, size = .034 + .014 * (k % 3) / 2
+        const to = lies(prior[0], r0, a0, k), from = lies(prior[1], r0, a0, k)
+        let y = 0, w = 1
         if (last) {
-          const [age, e] = last, j = Math.floor(e[0] * D.fps), v = Math.max(row(lo + Math.floor(k / BEADS * (hi - lo)), j), row(lo + Math.floor(k / BEADS * (hi - lo)), j + 1))
+          const [age, e] = last, j = Math.floor(e[0] * D.fps), q_ = lo + Math.floor(k / BEADS * (hi - lo)), v = Math.max(row(q_, j), row(q_, j + 1))
           // It jumps, and lands twice more, each time with a third of the speed.
-          let up = (1.4 + 3.4 * v) * Math.sqrt(e[1]) * (1.1 - .5 * r), a_ = age
+          let up = (1.4 + 3.4 * v) * Math.sqrt(e[1]) * (1.1 - .5 * r0), a_ = age
+          w = clamp(age / (2 * up / G))
           for (let q = 0; q < 3; q++) { const long = 2 * up / G; if (a_ < long) { y = Math.max(0, up * a_ - G / 2 * a_ * a_) + (q ? 0 : .05); break } a_ -= long; up *= .36 }
         }
-        const base = -d.s.own.dent.value * (1 - r * r) * (y ? 0 : 1)
-        o3.position.set(d.o.position.x + Math.cos(a) * r * d.k * .92, d.o.position.y + (.9 + size + base) * d.k + y * .75, d.o.position.z + Math.sin(a) * r * d.k * .92)
+        const x = lerp(Math.cos(from[1]) * from[0], Math.cos(to[1]) * to[0], w), z = lerp(Math.sin(from[1]) * from[0], Math.sin(to[1]) * to[0], w)
+        const base = -d.s.own.dent.value * (1 - x * x - z * z) * (y ? 0 : 1)
+        o3.position.set(d.o.position.x + x * d.k * .92, d.o.position.y + (.9 + size + base) * d.k + y * .75, d.o.position.z + z * d.k * .92)
         o3.rotation.set(0, 0, 0)
         o3.scale.setScalar(size * Math.max(.75, d.k))
         o3.updateMatrix()
@@ -392,33 +457,13 @@ export class Hall {
     })
     this.beads.instanceMatrix.needsUpdate = true
 
-    let tilt = 0, roll = 0
-    this.bells.forEach((b, i) => {
-      let x = 0, y = 0, flash = 0
-      since(this.starts, s, 6, (age, e) => {
-        if (e[3] < .25 || Math.min(BELLS - 1, Math.floor(e[2] * BELLS)) !== i) return
-        const p = Math.sqrt(e[1]) * (.5 + .5 * e[3]), f = .75 + .055 * i
-        x += .5 * p * swing(age, f, 1.5)
-        y += .62 * p * Math.sin(age * f * TAU - .2) * Math.exp(-age / 1.1)
-        flash += p * Math.exp(-age * 5)
-      })
-      x = clamp(x, -.9, .9)
-      b.hang.rotation.set(0, -b.a, 0)
-      b.bell.rotation.z = x
-      b.tongue.rotation.z = clamp(y, x - .3, x + .3)
-      b.m.emissive.copy(hue).multiplyScalar(1.5 * Math.min(1, flash))
-      tilt += x * Math.cos(b.a) * b.k
-      roll += x * Math.sin(b.a) * b.k
-    })
-    this.hoop.rotation.set(roll * .05, 0, -tilt * .05)
-
     this.pieces.forEach(p => {
-      let push = 0
-      since(this.starts, s, 1.5, (age, e) => { const d = (p.row / (ROWS - 1) - e[2]) / .2; push += e[1] * Math.exp(-d * d) * Math.exp(-age * 3.6) })
-      const u = at(p.up, s), far = .75 * u * u + .8 * Math.min(1.2, push)
+      let push = 0, tumble = 0
+      since(this.starts, s, 1.8, (age, e) => { const d = (p.row / (ROWS - 1) - e[2]) / .2, v = e[1] * Math.exp(-d * d) * Math.exp(-age * 3.2), tone = clamp(e[3] * 1.6); push += v; tumble += v * (1 - tone) })
+      const u = at(p.up, s), far = .6 * u * u + .7 * Math.min(1.2, push)
       p.o.position.copy(p.c).addScaledVector(p.out, far)
       // It turns away as it goes, about an axis across its way out.
-      const a = far * 1.1
+      const a = 2.2 * Math.min(1.2, tumble)
       p.o.rotation.set(p.out.z * a, a * .5 * p.out.y, -p.out.x * a)
     })
     const g = at(this.glowing, s)
@@ -473,6 +518,7 @@ export class Hall {
       if (r >= RINGS) return
       const a = lerp(1.35, -1.35, e[2])
       this.water.rings[r].set(-Math.sin(a) * 10.2, Math.cos(a) * 9.6 + .6, age, e[1])
+      this.water.tones[r] = clamp(e[3] * 1.6)
       this.water.dyes[r++].copy(this.colour(e[0] + .03, c))
     })
     for (; r < RINGS; r++) this.water.rings[r].w = 0

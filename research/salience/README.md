@@ -110,14 +110,17 @@ the surer one gets most of it.
 
 ## The hall and the loom
 
-`viewer/hall.js` and `viewer/loom.js` draw a scene in which every moving part is
-driven by the recording. The top of each file says what each part shows. Their parts
+`viewer/hall.js`, `viewer/forms.js` and `viewer/loom.js` draw a scene in which every
+moving part is driven by the recording. In the middle, each source has a vat of dye
+with a form over it: 24 rings by frequency, each as wide as the source is loud there.
+Tone, harmonics, pulses and noise (from BirdNET's 4th stage) change what the rings are
+made of. Over them hangs a mobile, whose emblems drop when a feature changes much. The top of each file says what each part shows. Their parts
 are modelled in Blender by `model_hall.py` and `model_loom.py` (shared code in
 `parts.py`), and the `.glb` files are not in git. An earlier orrery is in commit
-cb1d6865: it left most of the frame empty.
+cb1d6865: it left most of the frame empty. A larger loom, with bells, is in c8be9998.
 
 **Timing.** What a sound hits moves in the first frame after it. What hangs on that or
-is thrown by it (swinging bells and lanterns, drops, beads, rings on the water, the
+is thrown by it (swinging emblems and lanterns, drops, beads, rings on the water, the
 outer leaves of the fans) goes on afterwards. This needs exact times, and the features
 have only 25 values a second. So `events.py` finds the start of each sound in the
 spectrogram and times it in the waveform. For tones with known starts in noise

@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Features and loom</title>
+<title>Features and hall</title>
 <style>
 :root{color-scheme:dark;--bg:#111;--ink:#e0e0e0;--soft:#a0a0a0;--on:#354a85;--onink:#e6ecff;--focus:#6ea8fe;--up:#ffb45a;--down:#4f9bdc}
 *{box-sizing:border-box;min-width:0}
@@ -18,6 +18,7 @@ button:hover{background:#353535}button[aria-pressed=true]{background:var(--on);c
 #play{width:80px;background:#e0e0e0;color:#111;font-weight:600}#play:hover{background:#fff}
 #page{display:grid;grid-template-columns:minmax(0,1fr) 520px;gap:20px;align-items:start}
 #sky{position:relative;height:calc(100vh - 320px);min-height:380px;background:#0b0c10;border-radius:8px 8px 0 0;overflow:hidden}
+#follow{position:absolute;right:10px;top:10px;z-index:1;font-size:13px;padding:3px 9px}
 #sky canvas{display:block;width:100%;height:100%;touch-action:none}
 .tag{position:absolute;left:0;top:0;font-size:13px;color:#fff;text-shadow:0 0 4px #000,0 0 4px #000;pointer-events:none;white-space:nowrap}.tag.small{font-size:12px;color:#c8c8c8}
 #strip{position:relative;height:130px;background:#000;cursor:pointer;overflow:hidden}#strip canvas{display:block;width:100%;height:100%}
@@ -51,7 +52,7 @@ h2{font-size:16px;font-weight:600;margin:0 0 4px}
 </div>
 <div id="page">
   <div>
-    <div id="sky"></div>
+    <div id="sky"><button id="follow">Camera follows the sound</button></div>
     <div id="strip"><canvas></canvas><div class="line"></div></div>
     <div class="set" id="shows" role="group" aria-label="Picture"></div>
     <div id="key"></div>
