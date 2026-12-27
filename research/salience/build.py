@@ -25,7 +25,7 @@ C = {k: tracks.CLIPS[k] for k in ("dawn", "people", "cricket", "thunder")}
 CLIPS = {
     "dawn": (*C["dawn"], 1, "Chronister, Rhinehart, Place and Kitzes (2021)", "Dryad", "CC0", ""),
     "people": (C["people"][0], "Crowd talking", C["people"][2], 1, "ezwa", "Wikimedia Commons", "Public domain", ""),
-    "prelude": (f"{maps.CACHE}/prelude.wav", "Bach on harp and cello", 0, 1, "J. S. Bach, Prelude in C major, BWV 846, played by make_prelude.py", "", "", ""),
+    "prelude": (f"{maps.CACHE}/prelude.wav", "Bach on harp and cello", 0, 1, "J. S. Bach, Prelude in C major, BWV 846, made with FluidSynth", "", "", ""),
     "cricket": (*C["cricket"], 1, "CESARE_BRIZIO", "XC1184660", "CC BY-NC-SA 4.0", NC),
     "thunder": (*C["thunder"], 1, "Serg Childed", "Wikimedia Commons", "CC BY-SA 4.0", SA),
     "story": (f"{tracks.X}/talking-clips/audio/inat_279166410_0.m4a", "Story about a pill bug", 0, 1, "Iso Lainey", "iNaturalist 279166410", "licence not checked", ""),

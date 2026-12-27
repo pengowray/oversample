@@ -5,9 +5,10 @@ what catches attention: sound that differs from the sound just before it. It is
 not the NMI score of Nolasco et al. 2026 (arXiv 2606.14662), which is one number
 for a feature over a whole labelled data set.
 
-`viewer/` plays six recordings with their maps (`.claude/launch.json`:
-`salience-maps`, port 21362). Its clips are not in git, because of their
-licences: `python build.py` makes them.
+`viewer/` has two pages (`.claude/launch.json`: `salience-maps`, port 21362):
+`index.html` plays eight recordings with their maps, and `features.html` has the
+ranked features, the sources and the loom. The clips are not in git, because of
+their licences: `python build.py` makes them.
 
 ## The maps
 
@@ -45,8 +46,73 @@ one: 0.50 is guessing. 60 sequences for each change, so differences under about
   2nd stage is worse at that.
 - Surprise times Novelty was worse than the sum (0.75 for a changed direction and
   for noise), because such a note has a normal level.
-- No map notices a missing note well. That needs a prediction of the rhythm.
-- In speech every syllable stands out, so the maps say little about which one matters.
+- For a missing note the 4th stage has a weak but real signal: 0.67, and 0.64 in a
+  first run with other sequences. It is lost in the combined map, which needs a
+  sound to be there. A prediction of the rhythm would do better.
+- In the crowd recording nothing stands out for long. That is right: it is many
+  people talking at once, and no voice is clear.
+
+## Features of all models
+
+`features.py` reads 127 features at 25 a second: the signal itself (16), BirdNET's
+4th stage in 4 frequency bands (24: novelty, tone, harmonics, pulses, noise,
+starts), its 2nd stage (4) and last layer (40), Silero (speech), Whisper's first
+layer (speech sounds), Basic Pitch (notes), Beat This! (beats), EfficientAT (25
+AudioSet tags) and the Source layers network (3). Each has two scores:
+
+- **Amount**: how much of it there is now, from 0 to 1. It stays up as long as the
+  sound goes on.
+- **Change**: how rare the change of the last moments is, compared with 165
+  excerpts of 10 kinds of recording. 0.33 is the top 10% of changes, 0.67 the top
+  1% and 1 the top 0.1%.
+
+The list is in the order of the last change, which fades over 2.5 s. Features that
+usually change together share a row. "Tells the kind of sound" is the measure of
+the paper: the normalised mutual information of a feature's mean in an excerpt with
+the kind of recording. The highest are BirdNET's insect region (0.30), its region
+of separate calls (0.28) and EfficientAT's Cricket (0.28). With 165 excerpts, a score
+is only good to about 0.05. Loudness scores high too (0.21 to 0.24), which may come
+from how each collection was recorded.
+
+## Sources
+
+`sources.py` finds who is sounding: each animal species that BirdNET is over half
+sure of, and otherwise the group (people, music, weather and water, machines). A
+source stays through its own pauses, 2 to 8 s. In the recording mixed from four
+others the true times are known:
+
+| Sound | True | Found |
+|---|---|---|
+| Cricket | 0 to 17 s | 0 to 16.7 s |
+| Birds | 5 to 26 s | 5.7 to 30 s, 4 species |
+| Speech | 11 to 21 s | 10.8 to 28.9 s |
+| Music | 19 to 30 s | 20.2 to 30 s, and wrongly 14 to 17.6 s |
+
+So sources are found quickly, and end late. In a slowed bat recording the names mean
+nothing, so the page says "Like birds". Where two sources sound in the same band,
+the surer one gets most of it.
+
+## What BirdNET's answers rest on
+
+`tracing.py` hides parts of the 4th stage and measures how far the score falls
+(`trace.txt`, 176 windows in which the model is sure):
+
+- Taking out a named kind of sound hurts the groups one would expect: pulses for
+  insects (0.57, against 0.07 for the worst of 20 random directions), harmonics for
+  people (0.56) and music (0.40), starts (0.46) and noise (0.35) for mammals.
+- Tone matters little to birds (0.02), although it is easy to read there.
+- The answers are spread out: single channels matter little, 0.1 to 0.7. Channel 79
+  is among the first two for all groups but machines. The same channels are
+  only partly found from one half of the windows to the other (correlation 0.25 to
+  0.58), so don't build on a single channel.
+- One stage down, channel 79 rests on lines: it loses 21 to 50% without them.
+- People, music and machines have only 8 to 12 windows each.
+
+## The loom
+
+`viewer/loom.js` weaves the recording, and the top of the file says what each part
+shows. Its parts are modelled in Blender by `model_loom.py`, and `loom.glb` is not in
+git. An earlier orrery is in commit cb1d6865: it left most of the frame empty.
 
 ## Running it
 
@@ -57,4 +123,9 @@ Python: `~/.cache/oversample-research/small-models/venv/bin/python`, with
 |---|---|
 | `maps.py reference` | the usual values of each cell, from 367 recordings; run it first |
 | `odd.py > odd.txt` | the test above, about 5 minutes |
-| `build.py` | the viewer's clips and maps |
+| `make_prelude.py` | the music, before `build.py` |
+| `build.py` | the clips and maps |
+| `features.py reference` | how high and how changeable each feature usually is, about 15 minutes |
+| `tracing.py cut`, `tracing.py > trace.txt` | the model cut at its 4th stage, and the tables above |
+| `build_features.py` | the features and sources of the clips, after the three above |
+| `model_loom.py` | the loom's parts, with Blender: the command is at the top of the file |

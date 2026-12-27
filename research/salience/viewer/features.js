@@ -1,6 +1,6 @@
 // The page of build_features.py's results: the features ranked by how rare their
-// last change was, the sources, a picture of the sound, and the orrery.
-import {Orrery} from './orrery.js'
+// last change was, the sources, a picture of the sound, and the loom.
+import {Loom, DYES} from './loom.js'
 
 const $ = id => document.getElementById(id), audio = $('audio')
 const {fps, curves, features, together, recordings} = FEATURES, N = features.length, ROWS = 96
@@ -34,7 +34,7 @@ async function read(clip) {
     h = Math.max(h * k, c >= 0 ? c : -c * .6)
     heat[i * T + t] = h
   }
-  const d = {clip, about, T, here, change, value, sources, heat, level: await levels(clip, T)}
+  const d = {clip, about, T, here, change, value, sources, heat, level: await levels(clip, T, 'level'), stands: await levels(clip, T, 'both-1')}
   d.name = i => /^species\d/.test(features[i].id) ? about.species[+features[i].id.slice(7)] : features[i].name
   // The features at the top 5 times a second. One that usually changes together
   // with a higher one is given with it, so 12 rows are 12 different things.
@@ -61,9 +61,9 @@ async function read(clip) {
   return d
 }
 
-// The spectrogram's picture as levels [ROWS, T], low frequencies first.
-async function levels(clip, T) {
-  const im = await picture(`clips/${clip.id}-level.png`), c = document.createElement('canvas'), g = c.getContext('2d')
+// A picture of build.py as levels [ROWS, T], low frequencies first.
+async function levels(clip, T, map) {
+  const im = await picture(`clips/${clip.id}-${map}.png`), c = document.createElement('canvas'), g = c.getContext('2d', {willReadFrequently: true})
   c.width = im.width
   c.height = im.height
   g.drawImage(im, 0, 0)
@@ -127,11 +127,12 @@ function list(t) {
 function sources(t, fresh) {
   if (fresh) {
     $('sources').innerHTML = D.sources.length ? '' : '<span style="color:var(--soft)">No source over 30% in this recording</span>'
-    D.sources.forEach(s => {
+    D.sources.forEach((s, k) => {
       const el = document.createElement('div')
       el.className = 'src'
       el.innerHTML = `<b></b><span></span><div class="m"><i></i></div><em></em>`
-      el.children[0].textContent = s.name
+      el.children[0].innerHTML = `<i class="dye" style="background:${DYES[k % DYES.length]}"></i>`
+      el.children[0].append(s.name)
       el.children[1].textContent = el.children[1].title = s.group && s.group !== s.name && D.clip.slower === 1 ? s.group : ''
       $('sources').append(el)
       s.el = el
@@ -142,12 +143,12 @@ function sources(t, fresh) {
     let q = 0
     while (t - q >= 0 && s.sure[t - q] < 77) q++
     s.el.classList.toggle('off', !on)
-    s.el.querySelector('i').style.transform = `scaleX(${sure})`
+    s.el.querySelector('.m i').style.transform = `scaleX(${sure})`
     s.el.lastChild.textContent = !on ? '' : q / fps < .5 ? 'now' : `quiet ${(q / fps).toFixed(0)} s`
   })
 }
 
-// ---- the picture under the orrery -------------------------------------------
+// ---- the picture under the loom -------------------------------------------
 
 const mix = (stops, v) => {
   const x = v * (stops.length - 1), i = Math.min(stops.length - 2, Math.floor(x))
@@ -185,12 +186,12 @@ $('strip').onclick = e => {
 
 // ---- the page ----------------------------------------------------------------
 
-const orrery = new Orrery($('sky'), features)
+const loom = new Loom($('sky'), features)
 let shown = -1
 function draw() {
   if (!D) return
   const s = Math.min(audio.currentTime, D.clip.seconds - .001), t = Math.min(D.T - 1, Math.floor(s * fps))
-  orrery.draw(s)
+  loom.draw(s)
   $('strip').querySelector('.line').style.left = `${s / D.clip.seconds * 100}%`
   if (t !== shown) { shown = t; list(t); sources(t) }
 }
@@ -221,7 +222,7 @@ async function open(clip) {
   rows.forEach(r => r.el.remove())
   rows.clear()
   shown = -1
-  orrery.open(D, label)
+  loom.open(D, label)
   sources(0, true)
   choices('shows', shows(), v => state.show === v, v => { state.show = v; strip() })
   strip().then(mark)
@@ -237,6 +238,6 @@ $('play').onclick = () => audio.paused ? audio.play() : audio.pause()
 addEventListener('keydown', e => { if (e.code === 'Space' && e.target.tagName !== 'BUTTON') { e.preventDefault(); $('play').click() } })
 choices('clips', RECORDINGS.filter(r => recordings[r.id]).map(r => [r, r.name]), v => wanted === v, open)
 choices('orders', [['changed', 'Just changed'], ['telling', 'Tells the kind of sound']], v => state.order === v, v => { state.order = v; shown = -1 })
-window.page = {audio, orrery, get data() { return D }}
+window.page = {audio, loom, get data() { return D }}
 open(RECORDINGS.find(r => recordings[r.id]))
 loop()

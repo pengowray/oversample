@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Features and orrery</title>
+<title>Features and loom</title>
 <style>
 :root{color-scheme:dark;--bg:#111;--ink:#e0e0e0;--soft:#a0a0a0;--on:#354a85;--onink:#e6ecff;--focus:#6ea8fe;--up:#ffb45a;--down:#4f9bdc}
 *{box-sizing:border-box;min-width:0}
@@ -17,7 +17,7 @@ button:hover{background:#353535}button[aria-pressed=true]{background:var(--on);c
 .set{display:flex;flex-wrap:wrap;gap:4px;align-items:center}.set>span{color:var(--soft);margin-right:4px}
 #play{width:80px;background:#e0e0e0;color:#111;font-weight:600}#play:hover{background:#fff}
 #page{display:grid;grid-template-columns:minmax(0,1fr) 520px;gap:20px;align-items:start}
-#sky{position:relative;height:calc(100vh - 330px);min-height:320px;background:#0b0c10;border-radius:8px 8px 0 0;overflow:hidden}
+#sky{position:relative;height:calc(100vh - 320px);min-height:380px;background:#0b0c10;border-radius:8px 8px 0 0;overflow:hidden}
 #sky canvas{display:block;width:100%;height:100%;touch-action:none}
 .tag{position:absolute;left:0;top:0;font-size:13px;color:#fff;text-shadow:0 0 4px #000,0 0 4px #000;pointer-events:none;white-space:nowrap}.tag.small{font-size:12px;color:#c8c8c8}
 #strip{position:relative;height:130px;background:#000;cursor:pointer;overflow:hidden}#strip canvas{display:block;width:100%;height:100%}
@@ -34,10 +34,11 @@ h2{font-size:16px;font-weight:600;margin:0 0 4px}
 .row em{font-style:normal;font-variant-numeric:tabular-nums;font-size:13px;text-align:right;white-space:nowrap}
 .m{height:8px;background:#262626;border-radius:2px;overflow:hidden;position:relative}.m i{position:absolute;inset:0;background:#c8c8c8;transform-origin:0 0;transform:scaleX(0)}
 .m.c i{left:50%;background:var(--up)}.m.c i.d{background:var(--down)}.m.c::after{content:"";position:absolute;left:50%;top:0;bottom:0;width:1px;background:#777}
-#here{margin-top:14px}.src{display:grid;grid-template-columns:140px minmax(0,1fr) 84px 74px;gap:10px;align-items:center;height:26px;padding:0 6px}.src b{font-weight:600}.src span{color:var(--soft);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.src em{font-style:normal;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
+.dye{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:7px;vertical-align:-1px}#here{margin-top:14px}.src{display:grid;grid-template-columns:230px minmax(0,1fr) 84px 74px;gap:10px;align-items:center;min-height:26px;padding:0 6px}.src b{font-weight:600}.src span{color:var(--soft);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.src em{font-style:normal;font-size:13px;text-align:right;font-variant-numeric:tabular-nums}
 .src.off b,.src.off em{color:#8a8a8a;font-weight:400}
 #credit{color:var(--soft);font-size:14px;margin:8px 0 0}
-@media(max-width:1100px){#page{grid-template-columns:minmax(0,1fr)}#sky{height:46vh}}
+@media(max-width:1350px){#page{grid-template-columns:minmax(0,1fr)}#sky{height:auto;min-height:0;aspect-ratio:3/2;max-height:72vh}#lists{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,2fr);gap:20px}#here{margin:0}#lists .src{grid-template-columns:minmax(0,1fr) 84px 60px}#lists .src span{display:none}}
+@media(max-width:800px){#lists{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.cols,.row{grid-template-columns:minmax(0,1fr) 54px 54px 62px;gap:6px}.src{grid-template-columns:minmax(0,1fr) 54px 62px}.src span{display:none}}
 </style>
 </head>
@@ -56,10 +57,10 @@ h2{font-size:16px;font-weight:600;margin:0 0 4px}
     <div id="key"></div>
     <p id="credit"></p>
   </div>
-  <div>
-    <div class="head"><h2>Features</h2><div class="set" id="orders" role="group" aria-label="Order"></div></div>
+  <div id="lists">
+    <div><div class="head"><h2>Features</h2><div class="set" id="orders" role="group" aria-label="Order"></div></div>
     <div class="cols"><span></span><span>Amount</span><span>Change</span><span></span></div>
-    <div id="list"></div>
+    <div id="list"></div></div>
     <div id="here"><h2>Sources</h2><div id="sources"></div></div>
   </div>
 </div>
