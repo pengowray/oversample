@@ -80,7 +80,7 @@ const GRAIN = {
   link: [[9, 4, 4], .16], twig: [[7, 5, 5], .2], cap: [[26, 26, 26], .05], core: [[16, 9, 16], .06, 0, [0, .3]],
   tone_high: [[3, 22, 3], .03, 0, [0, .3]], stack_low: [[7, 26, 7], .06, 0, [0, .8]], pulses_high: [[22, 22, 22], .05, 0, [0, .5]], noise_high: [[24, 5, 24], .06, 0, [0, .5]], wing: [[5, 5, 34], .03],
   pad: [[7, 3, 7], .02, 1], sedge: [[30, 4, 30], .04, 0, [0, .16]], trunk: [[60, 9, 60], .3, 0, [-2, -1]], terrace: [[7, 22, 7], .05, 0, [-2, -1]], anemone: [[13, 5, 13], .03, 0, [.05, .4]], fanworm: [[9, 24, 9], .03, 0, [.1, .5]], seafan: [[26, 14, 26], .05, 0, [0, .3]], lettuce: [[5, 5, 5], .025], cotton: [[20, 20, 20], .02, 0, [.1, .6]], pitcher: [[22, 5, 22], .03], knees: [[12, 5, 12], .12, 0, [-2, -1]], snag: [[26, 7, 26], .16, 0, [-2, -1]], basalt: [[9, 22, 9], .1, 0, [-2, -1]], leaning: [[9, 22, 9], .1, 0, [-2, -1]], pillows: [[8, 14, 8], .12, 0, [-2, -1]], lily: [[7, 7, 7], .02], arrowhead: [[7, 7, 7], .02], strings: [[8, 8, 8], .02, 0, [-2, -1]], starwort: [[9, 9, 9], .02], crystals: [[5, 3, 5], .03, 0, [-2, -1]], rime: [[14, 14, 14], .03, 0, [-2, -1]], geyser: [[9, 16, 9], .06, 0, [-2, -1]], shelf: [[7, 26, 7], .05, 0, [-2, -1]], stair: [[7, 22, 7], .05, 0, [-2, -1]], twin: [[50, 8, 50], .26, 0, [-2, -1]], pads: [[8, 3, 8], .02], floes: [[3, 3, 3], .04, 0, [-2, -1]], spawn: [[8, 8, 8], .03, 0, [-2, -1]], ice: [[3, 3, 3], .04, 0, [-2, -1]],
-  petal_tone: [[4, 3, 60], .025, 1, [0, .24]], petal_stack: [[5, 3, 46], .03, 1, [0, .24]], petal_pulses: [[22, 3, 30], .05, 0, [0, .24]], petal_noise: [[3, 3, 70], .04, 1, [0, .2]], leaf: [[6, 3, 40], .04, 1], heart: [[5, 3, 26], .03, 1],
+  petal_tone: [[4, 3, 60], .025, 1, [0, .24]], petal_stack: [[5, 3, 46], .03, 1, [0, .24]], petal_pulses: [[22, 3, 30], .05, 0, [0, .24]], petal_noise: [[3, 3, 70], .04, 1, [0, .2]], broad_tone: [[3, 3, 34], .02, 1, [0, .22]], broad_stack: [[3, 3, 34], .025, 1, [0, .22]], broad_pulses: [[9, 3, 26], .03, 1, [0, .22]], broad_noise: [[2.4, 3, 46], .03, 1, [0, .2]], leaf: [[6, 3, 40], .04, 1], heart: [[5, 3, 26], .03, 1],
   stem: [[5, 9, 9], .04, 0, [-2, -1]], floret: [[5, 26, 26], .025, 0, [0, .3]], tuft: [[9, 9, 9], .02], sword: [[5, 5, 46], .05, 0, [0, .14]], bract: [[4, 3, 34], .035, 1, [0, .1]], spathe: [[26, 4, 26], .03], club: [[26, 40, 26], .06, 0, [-2, -1]], anther: [[9, 26, 26], .05, 0, [-2, -1]], cup: [[22, 4, 22], .03],
 }
 const surface = (name, leaf) => {
@@ -244,7 +244,7 @@ export class Echoes {
     this.arches = Array.from({length: ARCHES * 2}, () => ({bar: new Bar(S, 56, 7), P: Array.from({length: 56}, () => V())}))
     this.tags = []
     this.trails = []
-    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal_tone: 330, petal_stack: 330, petal_pulses: 330, petal_noise: 330, core: 12, cap: 900, shard: 2200, wing: 1600, twig: 2400, leaf: 3000, heart: 400, tone_high: 1600, stack_low: 1600, pulses_high: 1600, noise_high: 1600, ...MOST}
+    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal_tone: 330, petal_stack: 330, petal_pulses: 330, petal_noise: 330, broad_tone: 60, broad_stack: 60, broad_pulses: 60, broad_noise: 60, core: 12, cap: 900, shard: 2200, wing: 1600, twig: 2400, leaf: 3000, heart: 400, tone_high: 1600, stack_low: 1600, pulses_high: 1600, noise_high: 1600, ...MOST}
     this.ready = new T3.GLTFLoader().loadAsync('echo.glb').then(g => { this.kit = Object.fromEntries(g.scene.children.filter(o => most[o.name]).map(o => [o.name, new Copies(S, o, most[o.name], {tint: surface(o.name, false), petal: surface(o.name, true), pollen: new T3.MeshStandardMaterial({color: '#ffd76a', roughness: .8, emissive: '#5a3a08'})})])); this.places = new Places(S, g.scene.children, surface); this.plants = new Plants(this) })
   }
 
@@ -415,7 +415,7 @@ export class Echoes {
     let to = {...p}, set = -9
     const heat = this.all.map(() => 0)
     for (let i = 0; i < S; i++) {
-      this.all.forEach((b, k) => heat[k] += (b.focus[i] - heat[k]) * dt / .5)
+      this.all.forEach((b, k) => { heat[k] += (b.focus[i] - heat[k]) * dt / .5; (b.heat ||= new Float32Array(S))[i] = heat[k] })
       if (i * dt - set > 2.2) { const k = heat.indexOf(Math.max(...heat)), h = heat[k], b = this.all[k], next = h < .15 ? {x: 0, z: 0, near: 0} : {x: b.x * .88 * h ** .35, z: b.z * .6 * h ** .5, near: (this.all.length > 3 ? .34 : .2) * h}; if (Math.hypot(next.x - to.x, next.z - to.z) > .6 || Math.abs(next.near - to.near) > .1) { to = next; set = i * dt } }
       for (const k of keys) { v[k] += ((to[k] - p[k]) * 2.6 - v[k] * 3.2) * dt; p[k] += v[k] * dt; way[k][i] = p[k] }
     }
@@ -510,7 +510,7 @@ export class Echoes {
     // In fast music and speech only the starts that stand out carry parts. The others are lines.
     let many = 0
     since(b.hits, e.t + .001, 2, (_, q) => { if (!q[2].soft) many++ })
-    const bare = e.soft || sal < .3 * clamp((many / 2 - 2) / 3)
+    const bare = e.soft || sal < (b.s.group === 'People' ? .6 : .3) * clamp((many / 2 - (b.s.group === 'People' ? 1 : 2)) / 3)
     const K = this.kit, N = b.count, pts = this.pts ||= new Float32Array(97 * 4), q = [0, 0], u0 = (.1 + .5 * sal) * (1 - Math.exp(-age * 6.5)) + .012 * age + .05 * pushed, spin = .1 + e.place * .45 + e.turn * .09 * (1 - Math.exp(-age * 1.6))
     const span = (2 + e.place * 7) * this.D.waveRate / (100 * 150 ** e.place), top = 1 / Math.max(.02, this.peak(this.D, e.wave, span)), sway = b.size * .16 * (.3 + sal), wave = this.D.wave
     const rise = 1 + .35 * Math.exp(-age * 8) * Math.cos(age * 26), sink = clamp(life * 1.7) ** 1.5, fire = Math.exp(-age * 5)
@@ -816,7 +816,15 @@ export class Echoes {
     this.water.glow.copy(glow)
     this.water.from.copy(U.from.value)
     const half = Math.tan(cam.fov / 2 * Math.PI / 180), w = this.way, f = L.follow ? {x: at(w.x, s), z: at(w.z, s), near: at(w.near, s)} : {x: 0, z: 0, near: 0}, pull = L.follow && big ? .3 * big[1] * (1 - Math.exp(-after / .6)) * Math.exp(-after / 3) : 0
-    const room = this.all.length < 2 ? 4.6 : this.all.length === 2 ? 5.6 : 6.2, d = Math.max(room * .85 / half, room / half / cam.aspect) * (L.follow ? far : 1) * (1 - f.near) * (1 + pull) * L.zoom(), up = clamp(.27 + (L.lift - .3) + .1 * pull, .05, 1.5), turn = L.turn + f.x * .02
+    let d
+    const room = this.all.length < 2 ? 4.6 : this.all.length === 2 ? 5.6 : 6.2, d0 = Math.max(room * .85 / half, room / half / cam.aspect) * (L.follow ? far : 1) * (1 - f.near) * (1 + pull), up = clamp(.27 + (L.lift - .3) + .1 * pull, .05, 1.5), turn = L.turn + f.x * .02
+    // Further away while a source that stands out would be cut off at the side.
+    d = d0
+    if (L.follow) for (const b of this.all) {
+      const need = (Math.abs(b.x - f.x) + b.size * 1.05) / (half * cam.aspect * .94) + (b.z - f.z) * Math.cos(up)
+      d = Math.max(d, lerp(d0, need, clamp(at(b.heat, s) * 6)))
+    }
+    d *= L.zoom()
     cam.position.set(f.x + Math.sin(turn) * Math.cos(up) * d, Math.sin(up) * d + .3, f.z + Math.cos(turn) * Math.cos(up) * d)
     cam.lookAt(f.x, 1.9 + 1.4 * pull, f.z)
     // As far as the water goes, or the horizon is cut off.

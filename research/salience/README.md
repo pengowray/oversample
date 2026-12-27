@@ -133,7 +133,7 @@ strength, less when the same source did the same a moment ago, more after a sile
 | Source | Plant | Its notes |
 |---|---|---|
 | Bird | Spike with 3 stems, one for each register | 12 flowers up each stem |
-| People | Hibiscus | 12 wide petals, and anthers up a column as long as the voice is loud |
+| People | Hibiscus | 12 wide petals in 2 circles, which overlap, and anthers up a column as long as the voice is loud |
 | Music | Passion flower | 24 petals, and 36 pairs of threads |
 | Insects | Umbel | 36 rays that end in tufts |
 | Weather and water | Agave | 36 thorny leaves, and a spire as high as the sound is loud |
@@ -196,9 +196,9 @@ A reviewer who saw one or two stills of each of 7 recordings, knowing the list o
 and the car. (An earlier reviewer matched 4 of a slightly different 7.) They called the vine
 "plastic tubing" and the pods on the rings copies. After that the vine got the colour of the
 stem, knots and a sag, and a part on a ring is large only where its frequency is louder than
-those beside it. Not reviewed again. Open faults they named: the petals of the voice cut
-through each other and look like cloth when near, the story has much in view at once, and in
-the bullfrog recording the loudest plant can be cut off at the edge.
+those beside it. Not reviewed again. The petals of the voice (they cut through each other), the
+parts on the rings of speech and the distance of the view (it cut off a loud plant at the
+edge) were changed after that too.
 
 How many times more the picture changes in the frame of a start than when nothing starts:
 

@@ -238,6 +238,31 @@ for name, make, nu, nv in (("petal_tone", lance, 12, 6), ("petal_stack", petal, 
     p.add(tube([Vector(make(t, 0.5)) - Vector((0, 0, 0.012)) for t in (i / 8 * 0.8 for i in range(9))], lambda t: 0.024 * (1 - 0.85 * t), 5), "petal", smooth=60)
     p.done()
 
+# The wide petals of the flower for voices. One edge is higher than the other, so that each
+# lies over the next like a roof tile and none cuts through another. The rim is the kind of
+# sound: smooth, ruffled, toothed or fringed.
+def broad(kind):
+    def f(u, v):
+        q = 2 * v - 1
+        w = 0.05 + 0.5 * sin(pi * (0.02 + 0.6 * u)) ** 1.5
+        x = u - 0.3 * u ** 3 * abs(q) ** 2.6 + 0.03 * u ** 6 * cos(5 * q)
+        z = 0.1 * u * u - 0.16 * u ** 5 + 0.2 * q * u ** 0.8 + 0.05 * (1 - abs(q)) ** 3 * (1 - u) * u - 0.012 * u * abs(sin(7.5 * q))
+        rim = u ** 5 + 0.6 * u ** 2 * abs(q) ** 6
+        if kind == "stack":
+            z += 0.05 * rim * sin(12 * q + 5 * u)
+        if kind == "pulses":
+            x -= 0.05 * u ** 8 * (0.5 + 0.5 * cos(2 * pi * 5.5 * q))
+            w *= 1 - 0.07 * abs(q) ** 4 * (0.5 + 0.5 * cos(2 * pi * 7 * u))
+        if kind == "noise":
+            x -= 0.16 * max(0, (u - 0.7) / 0.3) * (int(round(v * 22)) % 2)
+        return (x, w * q, z)
+    return f
+
+for name in ("tone", "stack", "pulses", "noise"):
+    p = Part("broad_" + name)
+    p.add(sheet(30 if name == "pulses" else 14, 22, broad(name)), "petal", smooth=80)
+    p.done()
+
 # ---- the plants of the kinds of source -----------------------------------------------------
 
 # A piece of a stem, from x = 0 to 1: four ribs, and a little thicker at both ends, so that

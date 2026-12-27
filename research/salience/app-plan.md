@@ -1,7 +1,8 @@
 # Plan: Echoes in Oversample
 
 Echoes becomes a box in "Picture in picture", with a button that makes it fill the window or
-the screen. It is planned, not started.
+the screen. The user agreed to steps 1 to 5 on 2026-12-27, and to
+the name "Garden".
 
 ## What is in the way
 
@@ -42,7 +43,5 @@ Steps 1 to 5 give a first version. Steps 6 and 7 can follow after it is in use.
 
 ## To decide
 
-- **The name.** "Echoes" is close to "Echo separation" in the Overlays menu. Suggestion:
-  "Garden".
 - **The models.** `echo.glb` is 2.1 MB compressed and is not in git. It must be committed or put
   beside the app's other downloads. Four of its parts come from the user's `orca-gen` models.

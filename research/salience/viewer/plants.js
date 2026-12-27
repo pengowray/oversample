@@ -135,7 +135,7 @@ export class Plants {
   // How far a note of a register is on, with a part of the notes beside it and of a noise.
   on(r, n) { const v = this.val[r]; return clamp(Math.max(v[n], .4 * v[(n + 1) % 12], .4 * v[(n + 11) % 12], .6 * this.all[r])) }
   shake(i) { return this.wave[(i * 23) % 512] * this.loud }
-  petal(r) { return this.e.kit['petal_' + KINDS[this.kinds[r]]] }
+  petal(r, kind = 'petal_') { return this.e.kit[kind + KINDS[this.kinds[r]]] }
 
   // The notes that sound together or did so just now: an arm for each, out of the
   // middle of the flower, with a round end. It fades in 2.6 s and stands up again with its note.
@@ -211,7 +211,15 @@ export class Plants {
     const G = aim(this.roots[1], 0, 1, 0)
     G.o[0] = b.x; G.o[1] = b.foot; G.o[2] = b.z
     for (let i = 0; i < 5; i++) this.put(e.kit.bract, G, i / 5 * TAU + .5, 1.25 + .08 * this.shake(i), 0, 0, size * (.8 + .3 * this.all[i % 3]), size * .75, size * .6, this.leafy(b, this.all[i % 3]), .02)
-    this.petals(F, 6, [1.12, .9, .62], [1.5, 1.2, .9], [.8, .6, .4], 1.42)
+    // Two circles of wide petals that overlap. A circle opens as one, so that its petals
+    // don't cut through each other. The longest petals are the notes that sound.
+    for (let r = 0; r < 2; r++) {
+      const R = r * 2, on = [0, 1, 2, 3, 4, 5].map(i => Math.max(this.on(R, i * 2), this.on(R, i * 2 + 1))), w = on.reduce((a, v) => a + v, 0) / 6, open = [1.12, .7][r] + [.3, .34][r] * Math.max(w, this.all[R]) ** .7 + .05 * this.shake(r * 7)
+      for (let i = 0; i < 6; i++) {
+        const own = Math.max(this.val[R][i * 2], this.val[R][i * 2 + 1])
+        this.put(this.petal(R, 'broad_'), F, (i + r * .5) / 6 * TAU, open, size * .06, size * .07 * r, size * [1.12, .8][r] * (.76 + .14 * w + .24 * own), size * [1.12, .84][r] * (.85 + .15 * w), size * .9, e.tint(b, .1 + .26 * r + .12 * own, .12 + .06 * (i % 2) + .42 * own + .12 * on[i]), .03 + .26 * own * own * (.35 + .65 * focus))
+      }
+    }
     // The column is as long as the voice is loud, and bends with its wave.
     const L = size * (.85 + .65 * loud), P = this.T ||= new Float32Array(3 * 12), bend = u => size * .16 * this.wave[Math.floor(u * 170)] * loud * u
     for (let i = 0; i < 9; i++) { const u = i / 8; this.at(F, bend(u), L * u, size * .12 * u * u, this.p); P[i * 3] = this.p[0]; P[i * 3 + 1] = this.p[1]; P[i * 3 + 2] = this.p[2] }
