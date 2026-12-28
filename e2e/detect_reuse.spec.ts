@@ -321,13 +321,13 @@ test("the paused reading of a stored window says so", async ({ page }) => {
   await runDone(page);
   const times = page.locator(".live-emb .cd-head-fact");
   await expect(times).toHaveText(/^0\.?0?s to 3\.?0?s$/);
-  await expect(times).toHaveAttribute("title", "The 3 s from where Play starts (blue triangle on the map)");
+  await expect(times).toHaveAttribute("title", "The 3 s from where Play starts");
   // The start of the view is where Play starts.
   await scrubTo(page, 6);
   await expect(times).toHaveText(/^3\.?0?s to 6\.?0?s$/);
   await expect(times).toHaveAttribute(
     "title",
-    "The analysed window nearest to where Play starts (blue triangle on the map)",
+    "The analysed window nearest to where Play starts",
   );
 });
 
@@ -537,10 +537,10 @@ test("the latent space box alone loads its model once while paused", async ({ pa
   await open(page, [...V3, ...V2]);
   await toggleBox(page);
   await expect(box(page)).toContainText("Loading BirdNET");
-  await expect(box(page)).toContainText("Press Play, or listen with the microphone", { timeout: 20_000 });
+  await expect(box(page)).toContainText("Press Play, or turn on Monitor to use the live mic", { timeout: 20_000 });
   await watch(page, "box", '.pip-box[data-pip="map"] .pip-empty');
   await page.waitForTimeout(3000);
-  expect(await seen(page, "box")).toEqual(["Press Play, or listen with the microphone"]);
+  expect(await seen(page, "box")).toEqual(["Press Play, or turn on Monitor to use the live mic"]);
   expect(workers).toBe(1);
 });
 
