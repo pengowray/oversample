@@ -194,7 +194,7 @@ fn run_learn(state: AppState) {
     }
     // While live, source samples from the circular capture buffer rather
     // than the file (which lags the buffer by the periodic snapshot
-    // interval, and is short on history right after Listen starts).
+    // interval, and is short on history right after Monitor starts).
     let is_live = state.sound_in_untracked();
     if is_live {
         let is_tauri = state.is_tauri;

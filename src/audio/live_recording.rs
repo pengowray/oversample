@@ -42,7 +42,7 @@ const LIVE_HOP: usize = 256;
 type ResoKey = (u32, usize, usize, u32, u8, u32, u8, Option<(u32, u32)>, u32);
 
 /// What a save needs to know about the recording that has just stopped, read
-/// from the app's state at the stop. Listen or Record pressed during the save can
+/// from the app's state at the stop. Monitor or Record pressed during the save can
 /// change all of it there.
 pub(crate) struct StoppedRecording {
     /// Id of the recording's entry in the file list. `None`: it has no entry.
@@ -433,7 +433,7 @@ pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize 
 
 /// Create an empty "armed" live document — mic is open and ready, but no
 /// streaming has started yet. Lets the user configure HFR mode/range/bandpass
-/// before they press Listen or Record. The file persists in the list until
+/// before they press Monitor or Record. The file persists in the list until
 /// closed, listened-to, or recorded-into. Returns the file index.
 pub(crate) fn start_live_armed(state: &AppState, sample_rate: u32) -> usize {
     let file_index = add_live_entry(state, empty_entry_name(), sample_rate, FileStatus::Empty);
@@ -449,7 +449,7 @@ pub(crate) fn start_live_armed(state: &AppState, sample_rate: u32) -> usize {
 pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32) -> usize {
     add_live_entry(
         state,
-        "Listening".to_string(),
+        "Live mic".to_string(),
         sample_rate,
         FileStatus::Listening,
     )
@@ -477,7 +477,7 @@ pub(crate) fn is_empty_live_placeholder(f: &crate::state::LoadedFile) -> bool {
 
 /// True when the file at `idx` is a reusable live-mic placeholder — an armed
 /// (idle, empty) doc OR a stale listen entry with no sound. Used to
-/// decide whether Listen/Record/+New can reuse the existing live entry rather
+/// decide whether Monitor/Record/+New can reuse the existing live entry rather
 /// than spawning a second one.
 pub(crate) fn is_reusable_live_doc(state: &AppState, idx: usize) -> bool {
     state
@@ -489,7 +489,7 @@ pub(crate) fn is_reusable_live_doc(state: &AppState, idx: usize) -> bool {
 /// Remove stale, empty live-mic placeholders from the file list, keeping at
 /// most the one at `keep_idx` (the active live entry / reuse candidate). This
 /// stops the list from accumulating more than one empty "Live mic" / stopped
-/// "Listening" entry. Real recordings and loaded files are never touched
+/// "Live mic" entry. Real recordings and loaded files are never touched
 /// (they have samples or a backing file). `current_file_index` is fixed up
 /// for the removals, and a removed live entry is no longer live.
 pub(crate) fn prune_empty_live_placeholders(state: &AppState, keep_idx: Option<usize>) {
@@ -591,7 +591,7 @@ fn is_listening_entry(state: &AppState, idx: usize) -> bool {
 /// Convert the transient listening file into an empty "armed" live doc.
 /// Keeps the entry in the file list (so the user isn't dropped back into "no
 /// file") and resets it to the same shape `start_live_armed` produces, so a
-/// subsequent Listen/Record can reuse it via the armed-doc promotion path.
+/// subsequent Monitor/Record can reuse it via the armed-doc promotion path.
 /// No-op if there's no live file or the file isn't a listen entry.
 pub(crate) fn convert_listen_to_armed(state: &AppState) {
     let Some(idx) = state.live_index_untracked() else {
@@ -669,7 +669,7 @@ pub(crate) fn cleanup_listen_file(state: &AppState) {
 /// sidecar/.wav.part filename and any shared-storage MediaStore entry (built
 /// by `build_start_recording_args` / `try_create_shared_fd` from the live
 /// entry) pick up the new name. If we wait until after the
-/// IPC, the MediaStore entry ends up with `DISPLAY_NAME="Listening"` (no
+/// IPC, the MediaStore entry ends up with `DISPLAY_NAME="Live mic"` (no
 /// `.wav`) which Android either rejects outright or hides from file managers
 /// — surfacing as "record succeeded but no file appeared".
 ///
@@ -1264,7 +1264,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
             // WASM would blow the heap for long / high-SR captures.
             //
             // A recording that needs the full buffer in WASM RAM is not trimmed,
-            // also when Listen is turned on during it:
+            // also when Monitor is turned on during it:
             //   - In the browser, where this buffer IS the recording. A long one
             //     loses the sound that is in pieces (`long_recording`).
             //   - To-memory mode: user explicitly opted out of disk writes.

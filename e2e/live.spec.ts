@@ -220,7 +220,7 @@ test("Speed and Frequency say what live audio gets: no time expansion", async ({
   };
   const result = page.locator(".mode-result dd");
   await open("TE");
-  await expect(result).toHaveText(["unchanged for live listening", "unchanged for live listening"]);
+  await expect(result).toHaveText(["unchanged for the live mic", "unchanged for the live mic"]);
   // TE's own settings do not change live audio: its diagram has no handles.
   const head = page.locator(".fine-out-head");
   if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
@@ -233,7 +233,7 @@ test("Speed and Frequency say what live audio gets: no time expansion", async ({
   await open("ZC");
   await page.locator("#after-te").fill("2");
   await page.locator("#after-te").press("Enter");
-  await expect(result).toHaveText(["unchanged for live listening", "8× lower for live listening"]);
+  await expect(result).toHaveText(["unchanged for the live mic", "8× lower for the live mic"]);
   // The diagram also divides by 8 only.
   if ((await head.getAttribute("aria-expanded")) !== "true") await head.click();
   await expect(page.locator(".fine-out-handle").first()).toBeVisible();
@@ -306,7 +306,7 @@ test.describe("one sound at a time", () => {
   test("while listening, Play is off and Space stops listening", async ({ page }) => {
     await startListening(page);
     await expect(page.locator(".play-main-btn")).toHaveClass(/\bdisabled\b/);
-    await expect(page.locator(".play-main-btn")).toHaveAttribute("title", /\nCan't play while "Listen" is on\. Press L to turn it off\.$/);
+    await expect(page.locator(".play-main-btn")).toHaveAttribute("title", /\nCan't play while "Monitor" is on\. Press L to turn it off\.$/);
     // The tooltip shows on hover only if the button still takes the pointer.
     expect(await page.locator(".play-main-btn").evaluate((el) => getComputedStyle(el).pointerEvents)).not.toBe("none");
     await page.keyboard.press(" ");
@@ -332,7 +332,7 @@ test.describe("one sound at a time", () => {
     expect(((await snapshot(page)) as Snap & { isPlaying: boolean }).isPlaying).toBe(false);
   });
 
-  test("while recording with Listen off, Play is off for every file and Stop ends the recording", async ({ page }) => {
+  test("while recording with Monitor off, Play is off for every file and Stop ends the recording", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
     await page.locator('input[type="file"]').first().setInputFiles(wavPath);
@@ -375,7 +375,7 @@ test.describe("one sound at a time", () => {
   test("the Stop button ends listening", async ({ page }) => {
     await startListening(page);
     const stop = page.locator(".stop-btn");
-    await expect(stop).toHaveAttribute("title", "Stop listening (Space)");
+    await expect(stop).toHaveAttribute("title", "Stop monitoring (Space)");
     await stop.click();
     await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
   });
@@ -418,7 +418,7 @@ test("the live view keeps running when a recording stops while listening", async
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
 
-  // Record first, then turn on Listen during the recording.
+  // Record first, then turn on Monitor during the recording.
   const record = page.locator(".rec-btn");
   const listen = page.locator(".listen-btn");
   await record.click();

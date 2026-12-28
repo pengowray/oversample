@@ -5,7 +5,7 @@ Desktop builds of Oversample. The web app at https://app.oversample.com needs no
 | Windows 10 and 11 | `Oversample_*_x64-setup.exe` |
 | Linux, any distribution | `Oversample_*_amd64.AppImage` |
 | Debian, Ubuntu, Mint | `Oversample_*_amd64.deb` |
-| Fedora, openSUSE | `oversample-*.x86_64.rpm` |
+| Fedora, openSUSE | `Oversample-*.x86_64.rpm` |
 | macOS (untested) | `Oversample_*_universal.dmg` |
 
 **Windows:** the installer is not code-signed. If Windows shows "Windows protected your PC", choose More info, then Run anyway.

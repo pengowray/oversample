@@ -168,9 +168,9 @@ test.describe("garden", () => {
 
     // In place of the play bar there is a button that stops the microphone.
     await box(page).getByRole("button", { name: "Fill the window" }).click();
-    await expect(box(page).locator(".pip-play-bar")).toHaveText("Listening");
+    await expect(box(page).locator(".pip-play-bar")).toHaveText("Monitoring live mic");
     await expect(box(page).getByRole("slider")).toHaveCount(0);
-    await box(page).getByRole("button", { name: "Stop listening (Space)" }).click();
+    await box(page).getByRole("button", { name: "Stop monitoring (Space)" }).click();
     await expect(box(page).locator(".pip-empty")).toHaveText("No sound", { timeout: 30_000 });
 
     await page.keyboard.press("r");

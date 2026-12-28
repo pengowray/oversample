@@ -23,7 +23,7 @@ pub enum RecordTo {
     /// Google Drive. The apps keep the recording as a file on the device too: the
     /// upload can go on after a restart, and Drive can be full or out of reach.
     Drive,
-    /// "Listen only": Record is off.
+    /// "Monitor only": Record is off.
     Nowhere,
 }
 

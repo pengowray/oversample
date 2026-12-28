@@ -172,13 +172,13 @@ test.describe("HFR card and tutorial", () => {
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
     const card = page.locator(".hfr-nudge");
     await expect(card).toBeVisible({ timeout: 25_000 });
-    await expect(card).toContainText("Listening 1:1");
+    await expect(card).toContainText("Live mic at 1:1");
     // The tutorial ends on pressing Play, so it is unavailable while listening.
     await expect(card.getByRole("button", { name: "HFR tutorial" })).toHaveCount(0);
     await openSettings(page);
     const tutorial = page.locator(".setting-button", { hasText: "HFR tutorial" });
     await expect(tutorial).toBeDisabled();
-    await expect(tutorial).toHaveAttribute("title", "Stop listening first.");
+    await expect(tutorial).toHaveAttribute("title", "Stop monitoring first.");
     await closeSettings(page);
 
     await card.getByRole("button", { name: "Turn on HFR" }).click();
@@ -209,7 +209,7 @@ test.describe("HFR card and tutorial", () => {
     await expect(page.locator(".hfr-nudge")).toHaveCount(0);
     // Not shown yet this session, so a mic with ultrasound still gets it.
     await start("pulses");
-    await expect(page.locator(".hfr-nudge")).toContainText("Listening 1:1");
+    await expect(page.locator(".hfr-nudge")).toContainText("Live mic at 1:1");
   });
 
   test("no card for a 48 kHz recording", async ({ page }) => {

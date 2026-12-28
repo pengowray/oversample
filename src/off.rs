@@ -35,7 +35,7 @@ pub enum Off {
     /// Nothing to play or show: no recording and no timeline is open.
     NoRecording,
     /// Live listening plays, and one sound plays at a time. `muted`: the
-    /// Listen button reads "Muted".
+    /// Monitor button reads "Muted".
     Listening {
         muted: bool,
     },
@@ -44,7 +44,7 @@ pub enum Off {
     BeingSaved,
     /// The Mic menu is set to "No microphone".
     MicOff,
-    /// The Record menu is set to "Listen only".
+    /// The Record menu is set to "Monitor only".
     ListenOnly,
     /// XForm in the Dots view. Holds the kind of spectrogram that the View
     /// bar's first button names, as does the one in ZC mode.
@@ -182,18 +182,18 @@ impl Off {
             }
             Off::NoRecording => format!("No recording is open. {press} \"Open files\"."),
             Off::Listening { muted } if touch => format!(
-                "Can't play while \"Listen\" is on. Tap \"{}\" to turn it off.",
-                if muted { "Muted" } else { "Listen" }
+                "Can't play while \"Monitor\" is on. Tap \"{}\" to turn it off.",
+                if muted { "Muted" } else { "Monitor" }
             ),
             Off::Listening { .. } => {
-                "Can't play while \"Listen\" is on. Press L to turn it off.".into()
+                "Can't play while \"Monitor\" is on. Press L to turn it off.".into()
             }
             Off::BeingSaved => BEING_SAVED.into(),
             Off::MicOff => {
                 format!("The mic is off. {press} \"Mic off\" to choose a mic.")
             }
             Off::ListenOnly => {
-                "The Record menu is set to \"Listen only\". Choose another option.".into()
+                "The Record menu is set to \"Monitor only\". Choose another option.".into()
             }
             Off::XformView(first) => format!(
                 "XForm doesn't work in the Dots view. {press} \"{}\".",
@@ -242,7 +242,7 @@ impl Off {
             Off::Timeline => {
                 format!("Not available for timelines. {press} a recording in the Files list.")
             }
-            Off::StopListening => "Stop listening first.".into(),
+            Off::StopListening => "Stop monitoring first.".into(),
             Off::Recording => "Stop recording first.".into(),
             Off::TutorialTimeline => Off::Timeline.text(touch, files_hidden),
             Off::PassOff => "Turn on PASS first.".into(),
@@ -494,7 +494,7 @@ pub fn sound_is_partial(state: AppState) -> bool {
     (open.is_some() && state.live_index() == open) || being_saved(state)
 }
 
-/// The open recording's entry is empty: it waits for Listen or Record. Tracked.
+/// The open recording's entry is empty: it waits for Monitor or Record. Tracked.
 pub fn nothing_recorded(state: AppState) -> bool {
     matches!(state.mic.live().get(), Live::Armed { entry }
         if state.current_file_id_tracked() == Some(entry) && !state.being_saved(entry))
@@ -555,7 +555,7 @@ pub fn record(state: AppState) -> Option<Off> {
     }
 }
 
-/// Listen. Off only while the mic is not in use: listening can always be
+/// Monitor. Off only while the mic is not in use: listening can always be
 /// stopped, and during a recording the button turns its sound on and off.
 pub fn listen(state: AppState) -> Option<Off> {
     let live = state.sound_in();

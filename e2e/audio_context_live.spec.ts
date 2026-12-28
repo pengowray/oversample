@@ -46,7 +46,7 @@ function watchContexts(stall: boolean) {
 type Snap = { listening: boolean; liveActive: boolean; liveTotalTime: number };
 
 for (const stall of [false, true]) {
-  test(`Listen starts when the mic-rate context ${stall ? "never starts" : "starts"}`, async ({
+  test(`Monitor starts when the mic-rate context ${stall ? "never starts" : "starts"}`, async ({
     page,
   }) => {
     const warnings: string[] = [];
@@ -86,7 +86,7 @@ for (const stall of [false, true]) {
   });
 }
 
-test("a mic that reports 500 kHz gets a context at 384 kHz, and Listen starts", async ({ page }) => {
+test("a mic that reports 500 kHz gets a context at 384 kHz, and Monitor starts", async ({ page }) => {
   await page.addInitScript(watchContexts, false);
   // The fake mic runs at the browser's own rate. Its reported rate is what
   // the app asks the context for.

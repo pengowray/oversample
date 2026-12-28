@@ -99,7 +99,7 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
             _ if readout.with(Option::is_some) => return None,
             LiveStatus::Loading => format!("Loading {name}\u{2026}"),
             _ if sound_on() => format!("Starting {name}\u{2026}"),
-            _ => "Press Play, or listen with the microphone".to_string(),
+            _ => "Press Play, or turn on Monitor to use the live mic".to_string(),
         };
         Some(view! { <span>{text}</span> }.into_any())
     };

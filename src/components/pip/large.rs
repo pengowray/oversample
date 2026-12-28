@@ -254,7 +254,7 @@ fn LiveBar() -> impl IntoView {
         if state.recording_now() {
             "Stop recording (Space)"
         } else {
-            "Stop listening (Space)"
+            "Stop monitoring (Space)"
         }
     };
     view! {
@@ -262,7 +262,7 @@ fn LiveBar() -> impl IntoView {
             <button class="pip-play" title=name aria-label=name on:click=move |_| play_or_pause(state)>
                 <Icon kind=Icon::Stop/>
             </button>
-            <span>{move || if state.recording_now() { "Recording" } else { "Listening" }}</span>
+            <span>{move || if state.recording_now() { "Recording" } else { "Monitoring live mic" }}</span>
         </div>
     }
 }

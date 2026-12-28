@@ -119,7 +119,7 @@ enum Said {
     /// The scripts and models are not loaded yet.
     Opening,
     Analysing,
-    /// A live entry before Listen or Record is pressed, or after listening.
+    /// A live entry before Monitor or Record is pressed, or after listening.
     NoSound,
     Saving,
     /// The picture is there.

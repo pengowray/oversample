@@ -2266,7 +2266,7 @@ fn MainArea() -> impl IntoView {
                 view! {
                     <Modal title="Background audio was interrupted" on_close=move |_| dismiss_background_hint(&state) class="modal-prompt">
                         <div class="modal-body">
-                            "Android paused audio while the app was in the background. To keep listening and recording running when you switch apps or the screen turns off, allow unrestricted background activity for Oversample."
+                            "Android paused audio while the app was in the background. To keep monitoring and recording when you switch apps or the screen turns off, allow unrestricted background activity for Oversample."
                         </div>
                         <div class="modal-actions">
                             <button class="setting-btn" on:click=move |_: web_sys::MouseEvent| dismiss_background_hint(&state)>"Not now"</button>
@@ -2282,7 +2282,7 @@ fn MainArea() -> impl IntoView {
                 view! {
                     <Modal title="Allow notifications?" on_close=move |_| dismiss_notif_rationale(&state, false) class="modal-prompt">
                         <div class="modal-body">
-                            "While listening or recording, Oversample shows an ongoing notification so Android keeps capturing audio when the app is in the background or the screen is off. Next, Android will ask permission to show it — this app never sends promotional messages."
+                            "While monitoring the mic or recording, Oversample shows an ongoing notification so Android keeps capturing audio when the app is in the background or the screen is off. Next, Android will ask permission to show it — this app never sends promotional messages."
                         </div>
                         <div class="modal-actions">
                             <button class="setting-btn" on:click=move |_: web_sys::MouseEvent| dismiss_notif_rationale(&state, false)>"Not now"</button>

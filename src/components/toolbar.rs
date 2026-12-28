@@ -373,13 +373,13 @@ pub fn Toolbar() -> impl IntoView {
             }
         } else if listening {
             // The benchmark + synthetic-signal test modes drive the real listen
-            // pipeline; title them as what they are rather than "Listening...".
+            // pipeline; title them as what they are rather than "Monitoring live mic".
             if crate::audio::synth_bench::is_running() {
                 "Benchmarking...".to_string()
             } else if let Some(sig) = crate::audio::synthetic_mic::active_label() {
                 format!("Test signal: {sig}")
             } else {
-                "Listening...".to_string()
+                "Monitoring live mic".to_string()
             }
         } else {
             file_name.get().unwrap_or_default()
@@ -407,7 +407,7 @@ pub fn Toolbar() -> impl IntoView {
             } else if let Some(sig) = crate::audio::synthetic_mic::active_label() {
                 format!("Test signal: {sig}")
             } else {
-                "Listening...".to_string()
+                "Monitoring live mic".to_string()
             };
             match (prefix.as_deref(), listening, name.as_deref()) {
                 (Some(pfx), true, _) => format!("{} {} - Oversample", pfx, listen_label),

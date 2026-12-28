@@ -166,7 +166,9 @@ pub(super) fn LiveView(
         LiveStatus::Ready { .. } if readout.with(Option::is_some) => None,
         LiveStatus::Ready { .. } if sound_on() => Some("Starting\u{2026}".to_string()),
         LiveStatus::Ready { .. } if current_file.get().is_some() => None,
-        LiveStatus::Ready { .. } => Some("Play a file or listen with the microphone.".to_string()),
+        LiveStatus::Ready { .. } => {
+            Some("Play a file, or turn on Monitor to use the live mic.".to_string())
+        }
     };
     // A reading is there or on its way, so it has its room.
     let coming = Memo::new(move |_| {

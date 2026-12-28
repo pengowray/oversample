@@ -1,9 +1,9 @@
 // The bottom bar: playback at the left, the mic and recording at the right.
 //
 //   [Play in other modes] [Play] [To start] [Stop] [Mark] [time] [Channel] [Order]
-//   ... [Listen] [Record]
+//   ... [Monitor] [Record]
 //
-// Play, To start, Mark, Listen and Record are `ActionButton`s: what they do is in the top
+// Play, To start, Mark, Monitor and Record are `ActionButton`s: what they do is in the top
 // row, and the options are in a menu under it. The overview is over this bar
 // (`overview.rs`), so that the marks and the play position are beside the controls.
 //
@@ -375,7 +375,7 @@ pub fn BottomToolbar() -> impl IntoView {
             // ── A2O clip: add the audio before or after it ──
             <crate::components::a2o_add::A2oAddButtons/>
 
-            // Listen and Record at the right end, each with its menu under it.
+            // Monitor and Record at the right end, each with its menu under it.
             <div class="capture-group">
                 <ListenButton/>
                 <RecordButton/>
@@ -431,7 +431,7 @@ fn RecordButton() -> impl IntoView {
             title=Signal::derive(move || if recording.get() {
                 "Stop recording (R)"
             } else {
-                "Record (R). Hold while listening to include the seconds before."
+                "Record (R). Hold while monitoring to include the seconds before."
             }.to_string())
             press=press
             hold=hold
@@ -440,7 +440,7 @@ fn RecordButton() -> impl IntoView {
                 RecordTo::File => "To file",
                 RecordTo::Memory => "To memory",
                 RecordTo::Drive => "To Drive",
-                RecordTo::Nowhere => "Listen only",
+                RecordTo::Nowhere => "Monitor only",
             }.to_string())
             value_mark=ViewFn::from(move || drive_blocked.get().then(|| view! {
                 <span class="icon-warning"><Icon kind=Icon::CloudOff/></span>

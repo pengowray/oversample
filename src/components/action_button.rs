@@ -1,5 +1,5 @@
 //! Action button: the bar control for something to do that has options (Play, Mark,
-//! Listen, Record).
+//! Monitor, Record).
 //!
 //!   ┌───────────────┐
 //!   │ ▶ Play        │  top row: the action.

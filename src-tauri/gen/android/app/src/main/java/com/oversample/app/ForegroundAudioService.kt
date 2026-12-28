@@ -121,7 +121,7 @@ class ForegroundAudioService : Service() {
     }
 
     private fun buildNotification(mode: String): Notification {
-        val label = if (mode == "listening") "Listening (live)" else "Recording audio"
+        val label = if (mode == "listening") "Monitoring live mic" else "Recording audio"
         // Tap → resurface MainActivity (singleTask, so it just comes forward).
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_NEW_TASK

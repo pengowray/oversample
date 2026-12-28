@@ -245,7 +245,7 @@ test("listening goes on while the phone is turned", async ({ page }) => {
   expect((await snap(page)).listening).toBe(true);
   // The button has its whole word.
   const label = listen.locator(".action-btn-name");
-  await expect(label).toHaveText("Listen");
+  await expect(label).toHaveText("Monitor");
   expect(await label.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
   await listen.tap();
   await expect.poll(async () => (await snap(page)).listening).toBe(false);

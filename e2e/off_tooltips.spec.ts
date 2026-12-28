@@ -152,7 +152,7 @@ test("options that use the selection stay on when it loses the focus, and give i
   await expect(part).not.toHaveClass(/\bpsd-btn-dimmed\b/);
 });
 
-test("the R and L keys do nothing while Record and Listen are off, and say why", async ({ page }) => {
+test("the R and L keys do nothing while Record and Monitor are off, and say why", async ({ page }) => {
   await start(page);
   const bubble = page.locator(".off-bubble.shown");
   const mic = () =>
@@ -162,10 +162,10 @@ test("the R and L keys do nothing while Record and Listen are off, and say why",
     });
 
   await page.locator(".record-to-btn").first().click();
-  await page.locator(".layer-panel-opt", { hasText: "Listen only" }).click();
+  await page.locator(".layer-panel-opt", { hasText: "Monitor only" }).click();
   await page.keyboard.press("Escape");
   await page.keyboard.press("r");
-  await expect(bubble).toHaveText('The Record menu is set to "Listen only". Choose another option.');
+  await expect(bubble).toHaveText('The Record menu is set to "Monitor only". Choose another option.');
   // The bubble is beside the Record button.
   const at = (await bubble.boundingBox())!;
   const button = (await page.locator(".rec-btn").boundingBox())!;

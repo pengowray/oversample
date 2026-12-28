@@ -170,7 +170,7 @@ pub fn WideChannelRow(
 
     view! {
         <div class="layer-panel-slider-row het-text-row">
-            <label style="font-size: 11px;" title="Channels used for listening and recording. The live spectrogram shows left and right averaged.">"Channels"</label>
+            <label style="font-size: 11px;" title="Channels used for monitoring and recording. The live spectrogram shows left and right averaged.">"Channels"</label>
             <div node_ref=anchor class="channel-menu-anchor">
                 <button
                     class=move || if open.get() { "channel-menu-btn open" } else { "channel-menu-btn" }

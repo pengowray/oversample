@@ -117,28 +117,28 @@ test("with a recording open, Ch, 3D, XForm and the Play menu say what they need"
   await saysWhy(page, xform, 'XForm doesn\'t work in the Dots view. Tap "Spec".');
 });
 
-test("Record says why it is off, and Listen stops with the mic set to None", async ({ page }) => {
+test("Record says why it is off, and Monitor stops with the mic set to None", async ({ page }) => {
   test.setTimeout(90_000);
   await start(page);
 
-  // Record menu on "Listen only".
+  // Record menu on "Monitor only".
   await page.locator(".record-to-btn").first().tap();
   await saysWhy(
     page,
     page.locator(".layer-panel-opt", { hasText: "To file" }),
     '"To file" works only in the desktop and Android apps.',
   );
-  await page.locator(".layer-panel-opt", { hasText: "Listen only" }).tap();
+  await page.locator(".layer-panel-opt", { hasText: "Monitor only" }).tap();
   await page.locator(".record-to-btn").first().tap();
   await expect(page.locator(".layer-panel")).toHaveCount(0);
   await expect(record(page)).toHaveClass(/\bdisabled\b/);
-  await saysWhy(page, record(page), 'The Record menu is set to "Listen only". Choose another option.');
+  await saysWhy(page, record(page), 'The Record menu is set to "Monitor only". Choose another option.');
   expect((await snap(page)).recording).toBe(false);
 
   // Listening: Play is off.
   await listen(page).tap();
   await expect.poll(async () => (await snap(page)).listening, { timeout: 25_000 }).toBe(true);
-  await saysWhy(page, play(page), 'Can\'t play while "Listen" is on. Tap "Listen" to turn it off.');
+  await saysWhy(page, play(page), 'Can\'t play while "Monitor" is on. Tap "Monitor" to turn it off.');
 
   // Choosing None stops the listening.
   const micOptions = page.locator(".mic-options-btn");
@@ -148,7 +148,7 @@ test("Record says why it is off, and Listen stops with the mic set to None", asy
   await expect(page.locator(".layer-panel")).toHaveCount(0);
   await expect.poll(async () => (await snap(page)).listening).toBe(false);
 
-  // Now Listen and Record are off.
+  // Now Monitor and Record are off.
   const micOff = 'The mic is off. Tap "Mic off" to choose a mic.';
   await saysWhy(page, listen(page), micOff);
   await saysWhy(page, record(page), micOff);

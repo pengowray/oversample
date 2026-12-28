@@ -19,7 +19,7 @@ pub fn start(state: AppState) {
     if !state.is_tauri {
         return;
     }
-    // A Listen or Record pressed now waits for this turn.
+    // A Monitor or Record pressed now waits for this turn.
     let turn = mic_backend::queue_turn(&state);
     wasm_bindgen_futures::spawn_local(async move {
         let turn = turn.await;

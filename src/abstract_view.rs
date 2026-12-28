@@ -230,7 +230,7 @@ impl Clip {
     }
 
     /// The moments that the picture in view needs, without those that have no
-    /// reading yet or never get one. None in an entry that has no sound: it waits for Listen or Record.
+    /// reading yet or never get one. None in an entry that has no sound: it waits for Monitor or Record.
     fn moments(&self) -> Option<(u32, u32)> {
         if self.focus.end == 0 {
             return None;

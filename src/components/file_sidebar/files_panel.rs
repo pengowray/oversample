@@ -665,7 +665,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                 {(state.mic.strategy().get() != crate::state::MicStrategy::None).then(|| view! {
                                     <button
                                         class="upload-btn add-files-btn"
-                                        title="Open the mic and create an empty live document. Adjust HFR mode/range/bandpass before pressing Listen or Record."
+                                        title="Open the mic and create an empty live document. Adjust HFR mode/range/bandpass before pressing Monitor or Record."
                                         on:click=move |_| {
                                             spawn_local(async move {
                                                 crate::audio::microphone::arm_live_doc(&state).await;

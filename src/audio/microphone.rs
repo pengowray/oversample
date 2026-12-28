@@ -393,7 +393,7 @@ pub async fn handle_mic_disconnected(state: &AppState) {
     query_mic_info(state).await;
 }
 
-/// The mic in use is gone: the mic button no longer shows it, and the next Listen or
+/// The mic in use is gone: the mic button no longer shows it, and the next Monitor or
 /// Record asks which mic to use.
 fn forget_mic(state: &AppState) {
     state.mic.backend().set(None);
@@ -471,7 +471,7 @@ async fn check_capture_notification(state: &AppState) {
 
 /// Android's foreground audio service, which keeps the app running in the
 /// background, is needed: for listening, for a recording, until that is saved, and
-/// for a Listen or Record that is under way.
+/// for a Monitor or Record that is under way.
 pub(crate) fn foreground_service_needed(state: &AppState) -> bool {
     state.sound_in()
         || state.saves_running()
@@ -524,7 +524,7 @@ async fn maybe_prompt_notifications(state: &AppState) {
     .await
     {
         Ok(v) => v,
-        Err(_) => return, // plugin unavailable — leave the Listen-time path as-is
+        Err(_) => return, // plugin unavailable — leave the Monitor-time path as-is
     };
     if !status.runtime_required || status.granted {
         // Older Android (no runtime permission) or already granted — nothing to
@@ -856,15 +856,15 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
         state.mic.preroll_samples().set(0);
         crate::live_state::set_hearing(state, false);
     } else {
-        // Listen→record: listening stays on during the await so the
+        // Monitor→record: listening stays on during the await so the
         // processing loop doesn't exit (it stops when no sound comes in).
         // `live_state::recording_on` turns it off as the recording starts.
         crate::canvas::tile_cache::clear_all_caches();
-        // Rename the listening file from its placeholder ("Listening") to the
+        // Rename the listening file from its placeholder ("Live mic") to the
         // proper batcap_*.wav name BEFORE start_recording — the recovery
         // sidecar/.wav.part and the Android MediaStore entry are both built
         // from the live entry's current name. With the placeholder, the
-        // MediaStore entry ends up `DISPLAY_NAME=Listening` against MIME
+        // MediaStore entry ends up `DISPLAY_NAME="Live mic"` against MIME
         // `audio/wav`, which Android either rejects or saves invisibly.
         let sr = state.mic.sample_rate().get_untracked();
         rename_listen_to_recording(state, sr);
@@ -1064,7 +1064,7 @@ struct Stopping {
     web: Option<mic_backend::StoppedWebSound>,
 }
 
-/// Counts a press of Listen or Record in `MicState::starts_under_way` until it is
+/// Counts a press of Monitor or Record in `MicState::starts_under_way` until it is
 /// dropped.
 struct StartUnderWay(AppState);
 
@@ -1174,7 +1174,7 @@ async fn do_stop_recording(state: &AppState, backend: MicBackend, at_stop: AtSto
     let was_listening = state.hearing_live_untracked();
     let stopping = recording_off(state, at_stop);
 
-    // Until this returns: Listen or Record pressed while the recording is saved
+    // Until this returns: Monitor or Record pressed while the recording is saved
     // waits, so that the recording goes to its own file in the list.
     let _turn = mic_backend::queue_turn(state).await;
     stop_and_save(state, Some(backend), stopping).await;
@@ -1184,14 +1184,14 @@ async fn do_stop_recording(state: &AppState, backend: MicBackend, at_stop: AtSto
         return;
     }
     if was_listening && state.hearing_live_untracked() {
-        // Listen overlay was active during the recording. finalize_recording
+        // Monitor overlay was active during the recording. finalize_recording
         // cleared the live entry, which causes the processing loop to exit
         // and leaves listening "on" but with no live file or waterfall. Kick
         // off a fresh listen session to restore the live visualization.
         // (do_start_listening re-issues the foreground service as "listening".)
         do_start_listening(state, backend).await;
     } else {
-        // In the browser, Listen or Record may have started meanwhile.
+        // In the browser, Monitor or Record may have started meanwhile.
         let in_use = state.sound_in_untracked() || state.mic.starting_recording().get_untracked();
         if !in_use {
             backend.close(state).await;
@@ -1238,7 +1238,7 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
     // Reuse the existing live placeholder — an armed doc OR a stale listen
     // entry that wasn't cleanly converted — if one is present; otherwise
     // create a new transient listening file. The reuse path lets the user
-    // pre-configure HFR settings before pressing Listen, without spawning a
+    // pre-configure HFR settings before pressing Monitor, without spawning a
     // second file.
     let reuse = state
         .live_index_untracked()
@@ -1261,7 +1261,7 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
 }
 
 /// Stop listening. Leaves the live file in place as an empty "armed" doc
-/// (mic stays open) so the user can adjust HFR / band and press Listen or
+/// (mic stays open) so the user can adjust HFR / band and press Monitor or
 /// Record again without re-acquiring the mic or creating a new entry.
 async fn do_stop_listening(state: &AppState, backend: MicBackend) {
     crate::live_state::set_hearing(state, false);
@@ -1311,7 +1311,7 @@ pub async fn toggle_listen(state: &AppState) {
     // live file, and processing loop untouched. Otherwise calling
     // do_start_listening / do_stop_listening here would clear_buffer() (wiping
     // in-progress recording samples) and replace the live entry with a new
-    // "Listening" entry — corrupting the file list.
+    // "Live mic" entry — corrupting the file list.
     if state.recording_now_untracked() {
         if let Some(backend) = resolve_active_backend(state) {
             let enabling = !state.hearing_live_untracked();
@@ -1400,7 +1400,7 @@ fn warn_if_te_for_live(state: &AppState) {
 
 /// Open the mic and create an empty live document — but don't start listening
 /// or recording. Lets the user adjust HFR mode/range/bandpass first, then
-/// press Listen or Record on the armed doc. If a non-empty live doc already
+/// press Monitor or Record on the armed doc. If a non-empty live doc already
 /// exists, this is a no-op (we don't want to discard in-progress audio).
 ///
 /// Triggered from the file panel's "New live recording" button.
@@ -1434,7 +1434,7 @@ pub async fn arm_live_doc(state: &AppState) {
             return;
         }
     };
-    // Listen or Record, pressed while the mic opened, has a live file of its own.
+    // Monitor or Record, pressed while the mic opened, has a live file of its own.
     if state.sound_in_untracked() || state.mic.starting_recording().get_untracked() {
         return;
     }
@@ -1446,7 +1446,7 @@ pub async fn arm_live_doc(state: &AppState) {
 
     // Reset DSP state and tile caches so the empty doc starts clean. A stopped
     // recording's entry that still shows the live view keeps the buffer: the
-    // next Listen or Record clears it.
+    // next Monitor or Record clears it.
     if !state.live_picture_kept() {
         backend.clear_buffer();
     }
@@ -1600,8 +1600,8 @@ pub async fn toggle_record(state: &AppState) {
     }
 }
 
-/// Record menu, "Listen only" during a recording: ends the recording and goes on
-/// listening. `at_stop`: the menu's choice before "Listen only".
+/// Record menu, "Monitor only" during a recording: ends the recording and goes on
+/// listening. `at_stop`: the menu's choice before "Monitor only".
 pub(crate) async fn stop_recording_and_listen(state: &AppState, at_stop: AtStop) {
     let _under_way = StartUnderWay::new(state);
     let stops = mic_backend::stop_count();
@@ -1610,14 +1610,14 @@ pub(crate) async fn stop_recording_and_listen(state: &AppState, at_stop: AtStop)
             do_stop_recording(state, backend, at_stop).await;
         }
     }
-    // Listening goes on by itself when Listen was on during the recording. The mic
+    // Listening goes on by itself when Monitor was on during the recording. The mic
     // can have been stopped while the recording was saved.
     if !state.hearing_live_untracked() && mic_backend::stop_count() == stops {
         toggle_listen(state).await;
     }
 }
 
-/// Toggle recording via long-press while listening. (In "Listen only" the
+/// Toggle recording via long-press while listening. (In "Monitor only" the
 /// Record button is off, `off::record`, so it takes no long press.)
 /// Captures the current listen buffer as pre-roll and records the buffer length
 /// so a WAV cue marker can be written at finalization time.
@@ -1737,13 +1737,13 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
     // independent of the async close that follows.
     mic_backend::stop_het_playback();
 
-    // Off at the call: Listen or Record pressed while a recording is saved opens
+    // Off at the call: Monitor or Record pressed while a recording is saved opens
     // the mic again, and does not use the one that is about to close.
     let was_listening = state.hearing_live_untracked();
     crate::live_state::set_hearing(state, false);
 
     mic_backend::note_stop();
-    // Listen or Record pressed before this no longer starts.
+    // Monitor or Record pressed before this no longer starts.
     state.mic.start_after_save().set(false);
     let turn = mic_backend::queue_turn(state);
     let state = *state;
@@ -1778,7 +1778,7 @@ pub(crate) fn open_or_opening(state: &AppState) -> bool {
         || state.mic.acquisition_state().get_untracked() == MicAcquisitionState::Acquiring
 }
 
-/// Mic menu: "Ask" (choose the mic at the next Listen or Record), "Browser" or
+/// Mic menu: "Ask" (choose the mic at the next Monitor or Record), "Browser" or
 /// "None". As choosing another mic does, it stops a live mic, and a recording is
 /// kept. The mic chosen before is forgotten.
 pub async fn set_strategy(state: &AppState, strategy: MicStrategy) {
@@ -1786,7 +1786,7 @@ pub async fn set_strategy(state: &AppState, strategy: MicStrategy) {
         return;
     }
     let closing = open_or_opening(state).then(|| stopped(state));
-    // Cleared before the wait: Listen or Record pressed meanwhile follows the
+    // Cleared before the wait: Monitor or Record pressed meanwhile follows the
     // new choice.
     state.mic.strategy().set(strategy);
     state.mic.backend().set(None);

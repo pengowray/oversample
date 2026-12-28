@@ -328,7 +328,7 @@ test("a To memory recording started while listening is in the close warning", as
   await page.keyboard.press("Escape");
   await page.keyboard.press("l");
   await systemDefault(page).click();
-  await expect(page.locator(".file-item", { hasText: "Listening" })).toHaveCount(1, { timeout: 15_000 });
+  await expect(page.locator(".file-item", { hasText: "Live mic" })).toHaveCount(1, { timeout: 15_000 });
   await page.waitForTimeout(500);
   expect((await last())?.running ?? null).toBeNull();
   await page.keyboard.press("r");

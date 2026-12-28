@@ -14,7 +14,7 @@
 // • PASS (PassCombo in pass_menu.rs) is part of the band-affected group; the
 //   overline above its slot turns grey while it has a fixed band.
 //
-// The Listen button lives in the bottom toolbar's capture group alongside
+// The Monitor button lives in the bottom toolbar's capture group alongside
 // Record (and the Mic / New-recording bookends) — see `bottom_toolbar.rs`.
 
 use crate::components::layer_panel::{layer_opt_class, toggle_panel};

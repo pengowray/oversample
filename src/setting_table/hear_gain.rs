@@ -103,7 +103,7 @@ pub(super) fn entries() -> Vec<Entry> {
         ),
         Entry::new(
             "hear.gain.live_db",
-            "Live gain (the Boost slider while listening)",
+            "Live gain (the Boost slider while monitoring)",
             Stage::GainValue,
             plain!(gain.live_db, 0.0, 6.0),
         )

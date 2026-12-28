@@ -68,7 +68,7 @@ pub(crate) fn ModeSettingsBody() -> impl IntoView {
             <Show when=move || state.hearing_live() && state.mic.mute_output().get()>
                 <div style="padding: 6px 8px; background: rgba(255, 200, 0, 0.12); border: 1px solid rgba(255, 200, 0, 0.5); border-radius: 4px; margin: 0 4px 6px;">
                     <div style="font-size: 11px; color: #ffcc00; line-height: 1.3; margin-bottom: 4px;">
-                        "Listening output is muted (warm-up). Spectrogram still updates."
+                        "Live mic output is muted (warm-up). Spectrogram still updates."
                     </div>
                     <button class="layer-panel-opt"
                         style="width: 100%;"
@@ -489,7 +489,7 @@ fn AfterRows(mode: PlaybackMode) -> impl IntoView {
                 </div>
             })}
             <Show when=move || no_effect.get() && after().te != 1.0>
-                <div class="after-mode-note">"Applies to recordings only, not to live listening."</div>
+                <div class="after-mode-note">"Applies to recordings only, not to the live mic."</div>
             </Show>
         </div>
     }
@@ -540,7 +540,7 @@ fn ModeResult(mode: PlaybackMode) -> impl IntoView {
 }
 
 /// After a value of `ModeResult` that differs while listening live.
-const LIVE: &str = "for live listening";
+const LIVE: &str = "for the live mic";
 
 /// ["16× lower"], ["16× lower", "+1.0 kHz", "then 2× lower"],
 /// ["difference from nearest carrier", "then 2× lower"] or ["unchanged"], for the

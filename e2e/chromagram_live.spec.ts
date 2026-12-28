@@ -114,7 +114,7 @@ test("the live Chromagram fits its octaves and tuning to the notes heard so far"
 });
 
 for (const listenFirst of [false, true]) {
-  const how = listenFirst ? "Listen and then Record" : "Record";
+  const how = listenFirst ? "Monitor and then Record" : "Record";
   test(`the picture stays when a recording stops, after ${how}`, async ({ page }) => {
     test.setTimeout(90_000);
     await page.goto("/");

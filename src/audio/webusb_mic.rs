@@ -411,7 +411,7 @@ async fn select_if_known(state: AppState) {
         && !state.recording_now_untracked()
         && !state.mic.starting_recording().get_untracked()
         && !state.mic.show_chooser().get_untracked()
-        // Listen or Record was pressed and waits for the browser's permission.
+        // Monitor or Record was pressed and waits for the browser's permission.
         && state.mic.acquisition_state().get_untracked() != MicAcquisitionState::Acquiring
     {
         select(&state, device);
@@ -722,12 +722,12 @@ fn connection_ended(state: &AppState, error: Option<JsValue>) {
         );
     } else if listening {
         state.show_error_toast(
-            "Listening stopped: invalid data from the USB mic. Press Listen to start again.",
+            "Monitoring stopped: invalid data from the USB mic. Press Monitor to start again.",
         );
     }
 }
 
-/// Forget the unplugged mic. The next Listen or Record asks for a microphone,
+/// Forget the unplugged mic. The next Monitor or Record asks for a microphone,
 /// so that it does not record with the phone's own one without the user
 /// noticing.
 fn unplugged(state: &AppState) {

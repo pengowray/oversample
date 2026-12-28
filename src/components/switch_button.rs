@@ -7,7 +7,7 @@
 //   │ Peak +12 dB ▾ │  bottom row: the setting in use. Pressing it only
 //   └───────────────┘  opens the settings menu.
 //
-// Controls whose top row is an action, not an on/off state (Play, Listen,
+// Controls whose top row is an action, not an on/off state (Play, Monitor,
 // Record), have the same two rows and are an `ActionButton`.
 //
 // The control has a fixed width, and the bottom row keeps showing the setting

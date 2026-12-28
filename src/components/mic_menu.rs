@@ -1,4 +1,4 @@
-//! Listen, with the one menu for the mic: which one, its format, and the live sound's
+//! Monitor, with the one menu for the mic: which one, its format, and the live sound's
 //! output. The mic's name is only in the menu and the tooltip.
 
 use crate::audio::microphone;
@@ -39,7 +39,7 @@ pub fn ListenButton() -> impl IntoView {
         } else if muted() {
             "Muted"
         } else {
-            "Listen"
+            "Monitor"
         }
     };
     let icon = move || {
@@ -86,14 +86,14 @@ pub fn ListenButton() -> impl IntoView {
             icon=Signal::derive(icon)
             name=Signal::derive(move || name().to_string())
             on=armed
-            title="Hear the mic live (L)"
+            title="Monitor the live mic: hear it and see its spectrogram (L)"
             press=Callback::new(move |()| {
                 wasm_bindgen_futures::spawn_local(async move {
                     microphone::toggle_listen(&state).await;
                 });
             })
             off=Signal::derive(move || crate::off::listen(state))
-            value=Signal::derive(move || if mic_off() { "Mic off" } else { "Mic" }.to_string())
+            value=Signal::derive(move || if mic_off() { "Mic off" } else { "Live mic" }.to_string())
             value_mark=ViewFn::from(move || view! {
                 <span class=light aria-hidden="true"></span>
                 {move || state.mic.new_device_available().get().then(|| view! {
@@ -156,7 +156,7 @@ fn MicMenu() -> impl IntoView {
                 <div class="layer-panel-title">"Format"</div>
                 <MicFormat/>
                 <hr />
-                <div class="layer-panel-title">"Listen output"</div>
+                <div class="layer-panel-title">"Live mic output"</div>
                 <div class="mic-menu-output">
                     {output(false, "On", "Play the live sound through the speakers")}
                     {output(true, "Mute", "No sound from the speakers. The spectrogram still updates.")}

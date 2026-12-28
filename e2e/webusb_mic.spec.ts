@@ -574,7 +574,7 @@ test("a known mic is chosen when it is plugged in later", async ({ page }) => {
   expect((await control.stats(page)).requests).toBe(0);
 });
 
-test("a mic that cannot be opened when Listen is pressed opens the chooser, then Listen starts", async ({ page }) => {
+test("a mic that cannot be opened when Monitor is pressed opens the chooser, then Monitor starts", async ({ page }) => {
   await withMic(page);
   await control.set(page, { open: "busy" });
   await listenButton(page).click();
@@ -862,7 +862,7 @@ test("an impossible frame number stops listening with a message", async ({ page 
   await withMic(page);
   await listen(page);
   await control.jump(page, 6 * RATE);
-  await expect(toast(page, "Listening stopped: invalid data from the USB mic")).toBeVisible();
+  await expect(toast(page, "Monitoring stopped: invalid data from the USB mic")).toBeVisible();
   await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
   await expect.poll(() => control.opened(page)).toBe(false);
   // The mic is still chosen.
@@ -876,7 +876,7 @@ test("unplugging while listening stops it, and plugging in again chooses the mic
   await expect(toast(page, "USB mic disconnected")).toBeVisible();
   await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
   await expect(menuButton(page)).not.toHaveAttribute("title", MIC_IN_USE);
-  // Listen does not start with another microphone.
+  // Monitor does not start with another microphone.
   await listenButton(page).click();
   await expect(chooserTitle(page)).toBeVisible();
   await page.keyboard.press("Escape");

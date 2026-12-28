@@ -767,7 +767,7 @@ fn draw_overview_waveform(
 
 /// Status label + accent color for the live overview / status text. The
 /// benchmark and synthetic-signal test modes both drive the *real* listen
-/// pipeline, so without this they'd just read "Listening" — title them as what
+/// pipeline, so without this they'd just read "Monitoring live mic" — title them as what
 /// they actually are. `is_listen` distinguishes a plain listen from a recording.
 fn live_status_label(is_listen: bool) -> (String, &'static str) {
     if crate::audio::synth_bench::is_running() {
@@ -775,13 +775,13 @@ fn live_status_label(is_listen: bool) -> (String, &'static str) {
     } else if let Some(sig) = crate::audio::synthetic_mic::active_label() {
         (format!("Test signal: {sig}"), "#9c9")
     } else if is_listen {
-        ("Listening".to_string(), "#6af")
+        ("Monitoring live mic".to_string(), "#6af")
     } else {
         ("Recording".to_string(), "#f66")
     }
 }
 
-/// Draw the "● Recording/Listening …" status text + VU bar. Used in the live
+/// Draw the "● Recording/Monitoring …" status text + VU bar. Used in the live
 /// overview when there's no waterfall data to render yet.
 fn draw_live_status(
     ctx: &CanvasRenderingContext2d,

@@ -346,7 +346,7 @@ fn StopButton() -> impl IntoView {
         if state.recording_now() {
             "Stop recording (Space)"
         } else if state.sound_in() {
-            "Stop listening (Space)"
+            "Stop monitoring (Space)"
         } else {
             "Stop, and go back to where playback started"
         }

@@ -482,7 +482,7 @@ pub fn MainViewButton() -> impl IntoView {
                     </div>
                     <div class="setting-row" style="padding: 4px 8px;">
                         <span class="setting-label"
-                            title="Clean: removes the haze around loud calls and the smear after them.\nAdaptive: sharper steady tones and clicks. Slower while listening or recording.\nOff: resonators only.">
+                            title="Clean: removes the haze around loud calls and the smear after them.\nAdaptive: sharper steady tones and clicks. Slower while the mic is on.\nOff: resonators only.">
                             "Combine with FFT"
                         </span>
                         <select
@@ -522,7 +522,7 @@ pub fn MainViewButton() -> impl IntoView {
                         "Viewport zoom"
                     </label>
                     <label style="display:flex;align-items:center;gap:4px;cursor:pointer;padding:4px 8px;font-size:12px;"
-                        title="Live recording/listening only: automatically lower the resonator density when the device can't keep up (and raise it back when it can), capped at the density chosen above. Keeps the live waterfall smooth at high sample rates.">
+                        title="Live mic only: automatically lower the resonator density when the device can't keep up (and raise it back when it can), capped at the density chosen above. Keeps the live waterfall smooth at high sample rates.">
                         <input
                             type="checkbox"
                             prop:checked=move || state.resonator.auto_quality().get()

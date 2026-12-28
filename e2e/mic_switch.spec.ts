@@ -177,7 +177,7 @@ test.describe("in the apps", () => {
     await closesSlowly(page);
   }
 
-  test("Ask, Listen and the same USB mic again: it listens, though the mic was still closing", async ({ page }) => {
+  test("Ask, Monitor and the same USB mic again: it listens, though the mic was still closing", async ({ page }) => {
     await appWithMics(page);
     await usedUsb(page);
     await chooseInMenu(page, "Ask each time");
@@ -233,7 +233,7 @@ test.describe("in the apps", () => {
     expect(await listening(page)).toBe(false);
   });
 
-  test("Escape and Listen straight after: the mic opens again", async ({ page }) => {
+  test("Escape and Monitor straight after: the mic opens again", async ({ page }) => {
     await appWithMics(page);
     await page.keyboard.press("l");
     await usbRow(page).click();
@@ -271,7 +271,7 @@ test.describe("while a recording is being saved, in the apps", () => {
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
   }
 
-  test("Listen waits, and the recording gets a file of its own", async ({ page }) => {
+  test("Monitor waits, and the recording gets a file of its own", async ({ page }) => {
     await stopsRecording(page, false);
     await page.keyboard.press("l");
     await hearsAudio(page);
@@ -279,7 +279,7 @@ test.describe("while a recording is being saved, in the apps", () => {
     await expect(page.locator(".file-item")).toHaveCount(2);
   });
 
-  test("Listen turned off stays off", async ({ page }) => {
+  test("Monitor turned off stays off", async ({ page }) => {
     await stopsRecording(page, true);
     await page.keyboard.press("l");
     await expect.poll(() => listening(page)).toBe(false);
@@ -409,7 +409,7 @@ test.describe("a save that takes minutes, in the apps", () => {
   }
 
   for (const to of ["To memory", "To file"] as const) {
-    test(`Listen, pressed twice, waits for the whole save (${to})`, async ({ page }) => {
+    test(`Monitor, pressed twice, waits for the whole save (${to})`, async ({ page }) => {
       await opensApp(page);
       await records(page, to);
       await stops(page);
@@ -431,7 +431,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       expect(await lengthOf(page, "batcap_")).toBeCloseTo(1, 2);
     });
 
-    test(`a Listen that no longer waits leaves the recording its own file (${to})`, async ({ page }) => {
+    test(`a Monitor that no longer waits leaves the recording its own file (${to})`, async ({ page }) => {
       await opensApp(page);
       await records(page, to);
       await stops(page);
@@ -451,7 +451,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       // The sound that began during the save goes on, in a file of its own.
       await hearsAudio(page);
       await expect(files(page)).toHaveCount(2);
-      await expect(files(page).filter({ hasText: "Listening" })).toHaveCount(1);
+      await expect(files(page).filter({ hasText: "Live mic" })).toHaveCount(1);
       expect(await lengthOf(page, "batcap_")).toBeCloseTo(1, 2);
     });
 
@@ -664,7 +664,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
     const run = page.locator(".detection-primary-btn");
     await expect(run).toHaveText(/^Analyse/);
-    await expect(run).toHaveAttribute("title", "Stop listening first.");
+    await expect(run).toHaveAttribute("title", "Stop monitoring first.");
     await page.waitForTimeout(1000);
     expect(starts(asked)).toBe(0);
     // Record keeps the entry, and its file id.
@@ -994,7 +994,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
   });
 
-  test("Stop in Android's notification during a save: \"Listen only\" does not start listening", async ({ page }) => {
+  test("Stop in Android's notification during a save: \"Monitor only\" does not start listening", async ({ page }) => {
     await opensApp(page);
     await records(page, "To file");
     await page.evaluate(() => {
@@ -1002,7 +1002,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       w.__saveEnds = new Promise((r) => { w.__endSave = r; });
     });
     await page.locator(".record-to-btn").first().click();
-    await page.getByRole("button", { name: /^Listen only/ }).click();
+    await page.getByRole("button", { name: /^Monitor only/ }).click();
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
     await page.evaluate(() => { (window as any).__oversampleStopCapture(); });
     await saveEnds(page);
@@ -1012,7 +1012,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     expect(await page.evaluate(() => (window as any).__open)).toEqual({ usb: false, cpal: false });
   });
 
-  test("a USB mic unplugged while it listens: the mic is closed, and Listen asks for one", async ({ page }) => {
+  test("a USB mic unplugged while it listens: the mic is closed, and Monitor asks for one", async ({ page }) => {
     await appWithMics(page);
     await page.keyboard.press("l");
     await page.locator(".mic-chooser-device", { hasText: "Bat USB mic" }).click();
@@ -1253,11 +1253,11 @@ test.describe("a save that takes minutes, in the apps", () => {
     await shot(page, "save-375-after");
   });
 
-  test("Record with Listen on, then Stop: the live view stays until listening goes on in a new entry, and the times move once", async ({ page }) => {
+  test("Record with Monitor on, then Stop: the live view stays until listening goes on in a new entry, and the times move once", async ({ page }) => {
     await opensApp(page);
     await recordsFromListening(page, 2, "To file");
     await recordsNow(page);
-    // Listen on during the recording: listening goes on after it.
+    // Monitor on during the recording: listening goes on after it.
     await page.keyboard.press("l");
     await expect.poll(() => listening(page)).toBe(true);
     await page.waitForTimeout(2000);
@@ -1276,7 +1276,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect
       .poll(async () => {
         const s = await liveSnap(page);
-        return s.currentFile === "Listening" && s.liveViewShown && s.listening;
+        return s.currentFile === "Live mic" && s.liveViewShown && s.listening;
       }, { timeout: 10_000 })
       .toBe(true);
     const samples = await stopsSampling(page);
@@ -1339,7 +1339,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await opensApp(page);
     await recordsFromListening(page, 3, "To memory");
     const earlier = await annotates(page, 0.4, 0.5);
-    // Listen off: the entry stays, and Listen on again uses it.
+    // Monitor off: the entry stays, and Monitor on again uses it.
     await page.keyboard.press("l");
     await expect.poll(() => listening(page)).toBe(false);
     await page.keyboard.press("l");
@@ -1517,7 +1517,7 @@ test.describe("in the Android app", () => {
     });
   });
 
-  test("Android keeps the app running for a Listen that waits for the save", async ({ page }) => {
+  test("Android keeps the app running for a Monitor that waits for the save", async ({ page }) => {
     await recordsToFile(page);
     await page.keyboard.press("r");
     await expect.poll(() => calls(page)).toContain("stop_recording");
@@ -1531,7 +1531,7 @@ test.describe("in the Android app", () => {
     await expect.poll(() => calls(page)).toContain(STOPS);
   });
 
-  test("Android keeps the app running for a Listen pressed after Stop in the notification", async ({ page }) => {
+  test("Android keeps the app running for a Monitor pressed after Stop in the notification", async ({ page }) => {
     await recordsToFile(page);
     await page.evaluate(() => { (window as any).__oversampleStopCapture(); });
     await expect.poll(() => calls(page)).toContain("stop_recording");
@@ -1542,7 +1542,7 @@ test.describe("in the Android app", () => {
     expect(await calls(page)).not.toContain(STOPS);
   });
 
-  test("Android keeps the app running for a Record that waits for the save, with Listen turned off meanwhile", async ({ page }) => {
+  test("Android keeps the app running for a Record that waits for the save, with Monitor turned off meanwhile", async ({ page }) => {
     await recordsToFile(page);
     await page.keyboard.press("l");
     await expect.poll(() => listening(page)).toBe(true);
@@ -1593,10 +1593,10 @@ test.describe("in the Android app", () => {
     expect(after.indexOf(STOPS)).toBeGreaterThan(after.indexOf("plugin:media-store|finishExportEntry"));
   });
 
-  test("Android keeps the app running from a recording to \"Listen only\"", async ({ page }) => {
+  test("Android keeps the app running from a recording to \"Monitor only\"", async ({ page }) => {
     await recordsToFile(page);
     await page.locator(".record-to-btn").first().click();
-    await page.getByRole("button", { name: /^Listen only/ }).click();
+    await page.getByRole("button", { name: /^Monitor only/ }).click();
     await expect.poll(() => calls(page)).toContain("stop_recording");
     await page.waitForTimeout(300);
     await saveEnds(page);
@@ -1688,7 +1688,7 @@ test.describe("recordings that were not saved, at start-up", () => {
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
   });
 
-  test("a mic that the page before left open is closed before Listen opens one", async ({ page }) => {
+  test("a mic that the page before left open is closed before Monitor opens one", async ({ page }) => {
     await leftBefore(page, { open: { usb: true, cpal: true } });
     await appWithMics(page);
     await page.keyboard.press("l");
@@ -1894,7 +1894,7 @@ test.describe("in the browser", () => {
       .toBe(true);
   }
 
-  test("Listen turned on during a recording leaves the whole recording", async ({ page }) => {
+  test("Monitor turned on during a recording leaves the whole recording", async ({ page }) => {
     await recordsInBrowser(page);
     const began = Date.now();
     await page.waitForTimeout(3000);
@@ -1940,7 +1940,7 @@ test.describe("in the browser", () => {
     sameTimes(await regionsOf(page), [[inFile(during.timeStart, origin, length), inFile(during.timeEnd, origin, length)]]);
   });
 
-  test("Listen with a timeline open closes the timeline and shows the live view", async ({ page }) => {
+  test("Monitor with a timeline open closes the timeline and shows the live view", async ({ page }) => {
     await browserWithMics(page);
     await chooseInMenu(page, "Browser default");
     const wav = (hz: number) => {
@@ -1981,7 +1981,7 @@ test.describe("in the browser", () => {
     await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(true);
     const now = (await liveSnap(page)) as TimelineSnap;
     expect(now.timelineFiles).toBeUndefined();
-    expect(now.currentFile).toBe("Listening");
+    expect(now.currentFile).toBe("Live mic");
     await expect.poll(async () => (await liveSnap(page)).liveTotalTime).toBeGreaterThan(1);
   });
 
@@ -2037,7 +2037,7 @@ test.describe("in the browser", () => {
     expect(await liveStreams(page)).toHaveLength(1);
   });
 
-  test("two presses of Listen open one mic", async ({ page }) => {
+  test("two presses of Monitor open one mic", async ({ page }) => {
     await browserWithMics(page);
     await page.evaluate(() => { (window as any).__micDelay = 500; });
     await page.keyboard.press("l");

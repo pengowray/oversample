@@ -1507,7 +1507,7 @@ pub enum LayerPanel {
     Noise,
     /// Bandpass+EQ combo dropdown in the Hearing bar.
     Bandpass,
-    /// The mic menu under Listen: which mic, its format, and the live sound's output.
+    /// The mic menu under Monitor: which mic, its format, and the live sound's output.
     Mic,
     /// How the files of the open timeline are placed (Transport bar).
     TimelineFiles,
@@ -1876,7 +1876,7 @@ pub enum MicPendingAction {
     Listen,
     Record,
     /// Open the mic and create an empty live document, but don't start
-    /// streaming yet. The user adjusts HFR settings before pressing Listen
+    /// streaming yet. The user adjusts HFR settings before pressing Monitor
     /// or Record on the armed doc.
     Arm,
 }
@@ -3008,7 +3008,7 @@ pub struct MicState {
     pub backend: Option<MicBackend>,
     /// State of mic acquisition lifecycle.
     pub acquisition_state: MicAcquisitionState,
-    /// Pending mic action (Listen or Record).
+    /// Pending mic action (Monitor or Record).
     pub pending_action: Option<MicPendingAction>,
     /// Whether a recording is ready to begin.
     pub record_ready_state: RecordReadyState,
@@ -3019,7 +3019,7 @@ pub struct MicState {
     /// keeps the app running in the background, stays on until the file is
     /// saved. Changed only in `crate::live_state`.
     pub saves: Vec<crate::live_state::Save>,
-    /// How many presses of Listen or Record are under way: waiting for a save,
+    /// How many presses of Monitor or Record are under way: waiting for a save,
     /// for a permission or for the mic to open. Android's foreground service
     /// stays on for them too: it can't be started again while the app is in the
     /// background.
@@ -3034,7 +3034,7 @@ pub struct MicState {
     /// A recording has been saving for more than a second (the apps only):
     /// "Saving recording…" shows until the save ends. See `mic_backend::begin_save`.
     pub slow_save: bool,
-    /// Listen or Record was pressed during that save, and starts after it.
+    /// Monitor or Record was pressed during that save, and starts after it.
     pub start_after_save: bool,
     /// Whether the mic permission dialog has been shown.
     pub permission_dialog_shown: bool,

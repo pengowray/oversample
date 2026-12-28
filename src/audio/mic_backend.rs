@@ -629,7 +629,7 @@ const LIVE_ANALYSER_SECS: f64 = 0.05;
 
 /// Shown when Channels is set to Stereo but the mic has one channel.
 const MIC_IS_MONO_MESSAGE: &str =
-    "Live listening and recordings will be mono: this mic has 1 channel.";
+    "The live mic and recordings will be mono: this mic has 1 channel.";
 
 /// Crossfade length (samples) between consecutive output chunks to
 /// eliminate any residual boundary discontinuity after overlap-save.
@@ -1027,7 +1027,7 @@ fn is_saving() -> bool {
         .is_some_and(|began| js_sys::Date::now() - began < SAVE_WAIT_MS)
 }
 
-/// Waits for the turn of a Listen or Record that was just pressed. While a
+/// Waits for the turn of a Monitor or Record that was just pressed. While a
 /// recording is being saved, the notice about the save says that it comes first.
 pub async fn turn_to_start(state: &AppState) -> Option<Turn> {
     let turn = queue_turn(state);
@@ -2764,7 +2764,7 @@ async fn open_usb(state: &AppState) -> bool {
         // "detached" event from Android, before or after this, also stops it;
         // the second stop finds no recording and no open mic.
         crate::audio::microphone::stop_all(&state_err);
-        // The next Listen or Record asks which mic to use.
+        // The next Monitor or Record asks which mic to use.
         state_err.mic.usb_connected().set(false);
         state_err.mic.backend().set(None);
     });

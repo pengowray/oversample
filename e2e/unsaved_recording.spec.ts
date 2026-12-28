@@ -174,12 +174,12 @@ async function startsListening(page: Page) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press("l");
-  const confirm = page.locator('.modal-dialog button:text-is("Listen")').first();
+  const confirm = page.locator('.modal-dialog button:text-is("Monitor")').first();
   await expect
     .poll(
       async () => {
         if (await confirm.isVisible()) await confirm.click();
-        return page.locator(".file-item", { hasText: "Listening" }).count();
+        return page.locator(".file-item", { hasText: "Live mic" }).count();
       },
       { timeout: 25_000 },
     )

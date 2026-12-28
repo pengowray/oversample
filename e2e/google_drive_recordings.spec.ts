@@ -104,7 +104,7 @@ async function stops(page: Page): Promise<string> {
 }
 
 /** An option of the Record menu, also with a note about the running recording. */
-const option = (page: Page, name: "To file" | "To memory" | "To Google Drive" | "Listen only") =>
+const option = (page: Page, name: "To file" | "To memory" | "To Google Drive" | "Monitor only") =>
   page.locator(".layer-panel-opt", { hasText: name });
 
 /** Chooses an option of the Record menu, and closes the menu. */
@@ -119,12 +119,12 @@ async function chooses(page: Page, name: Parameters<typeof option>[1]) {
 /** The menu's second column, by option: where the running recording will be. */
 async function notes(page: Page) {
   await recordSettings(page).click();
-  await expect(option(page, "Listen only")).toBeVisible();
+  await expect(option(page, "Monitor only")).toBeVisible();
   await expect(page.getByText("This recording", { exact: true })).toHaveCount((await snap(page)).recording ? 1 : 0);
   const found = await page.locator(".rec-opt").evaluateAll((opts) =>
     opts.map((o) => [o.firstChild!.textContent, o.querySelector(".rec-opt-note")?.textContent ?? ""]));
   await page.keyboard.press("Escape");
-  await expect(option(page, "Listen only")).toHaveCount(0);
+  await expect(option(page, "Monitor only")).toHaveCount(0);
   return Object.fromEntries(found);
 }
 
@@ -941,11 +941,11 @@ test.describe("Recordings to Google Drive (browser)", () => {
     const drive = new MockDrive();
     await mockServer(page, drive);
     await openApp(page);
-    expect(await notes(page)).toEqual({ "To file": "", "To memory": "", "To Google Drive": "", "Listen only": "" });
+    expect(await notes(page)).toEqual({ "To file": "", "To memory": "", "To Google Drive": "", "Monitor only": "" });
 
     await startRecording(page);
     expect(await notes(page)).toEqual({
-      "To file": "", "To memory": "Memory only", "To Google Drive": "Drive", "Listen only": "Stops",
+      "To file": "", "To memory": "Memory only", "To Google Drive": "Drive", "Monitor only": "Stops",
     });
     await chooses(page, "To Google Drive");
     await page.waitForTimeout(RECORDS_MS);
@@ -964,12 +964,12 @@ test.describe("Recordings to Google Drive (browser)", () => {
     expect(drive.recordings().map((f) => f.name)).toEqual([first]);
     await expect(cloud(page, second)).toHaveCount(0);
 
-    // "Listen only" stops the recording. It was for Drive until then.
+    // "Monitor only" stops the recording. It was for Drive until then.
     await chooses(page, "To Google Drive");
     await startRecording(page);
     await page.waitForTimeout(RECORDS_MS);
     await recordSettings(page).click();
-    await option(page, "Listen only").click();
+    await option(page, "Monitor only").click();
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
     await uploaded(drive).toBe(2);
   });
@@ -1309,7 +1309,7 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     // File, then Drive: both.
     await startRecording(page);
     expect(await notes(page)).toEqual({
-      "To file": "File only", "To memory": "File only", "To Google Drive": "File and Drive", "Listen only": "Stops",
+      "To file": "File only", "To memory": "File only", "To Google Drive": "File and Drive", "Monitor only": "Stops",
     });
     await chooses(page, "To Google Drive");
     await page.waitForTimeout(RECORDS_MS);
@@ -1362,7 +1362,7 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
 
     await startRecording(page);
     expect(await notes(page)).toEqual({
-      "To file": "File only", "To memory": "Memory only", "To Google Drive": "File and Drive", "Listen only": "Stops",
+      "To file": "File only", "To memory": "Memory only", "To Google Drive": "File and Drive", "Monitor only": "Stops",
     });
     await chooses(page, "To Google Drive");
     await page.waitForTimeout(RECORDS_MS);
@@ -1384,7 +1384,7 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     await expect.poll(() => queue(page)).toMatchObject([{ name: third, source: { path: `/rec/${third}` } }]);
   });
 
-  test("a recording in memory gets its file when Listen only or closing it ends the recording", async ({ page }) => {
+  test("a recording in memory gets its file when Monitor only or closing it ends the recording", async ({ page }) => {
     const drive = new MockDrive();
     await app(page, drive);
     await page.evaluate(() => { (window as any).__toFile = false; });
@@ -1395,7 +1395,7 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     await chooses(page, "To file");
     await page.waitForTimeout(RECORDS_MS);
     await recordSettings(page).click();
-    await option(page, "Listen only").click();
+    await option(page, "Monitor only").click();
     await expect.poll(saved).toHaveLength(1);
     await expect(page.locator(".file-item .file-unsaved-asterisk")).toHaveCount(0);
 
@@ -1464,7 +1464,7 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     }
   });
 
-  test("Listen only chosen while the sign-in is open stays chosen", async ({ page }) => {
+  test("Monitor only chosen while the sign-in is open stays chosen", async ({ page }) => {
     const drive = new MockDrive();
     await app(page, drive, false);
     await page.evaluate(() => {
@@ -1477,10 +1477,10 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     await recordSettings(page).click();
     await toDrive(page).click();
     await expect(toDrive(page)).toContainText("Signing in");
-    await option(page, "Listen only").click();
+    await option(page, "Monitor only").click();
     await page.evaluate(() => (window as any).__signInEnds());
     await expect(toDrive(page)).not.toContainText("Sign");
-    await expect(option(page, "Listen only")).toHaveClass(CHOSEN);
+    await expect(option(page, "Monitor only")).toHaveClass(CHOSEN);
     await expect(toDrive(page)).not.toHaveClass(CHOSEN);
   });
 

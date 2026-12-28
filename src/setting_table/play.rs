@@ -36,7 +36,7 @@ pub(super) fn entries() -> Vec<Entry> {
         .unit(Unit::RecordingTimeAndHz),
         Entry::new(
             "play.hfr_nudge",
-            "Suggest HFR when playing or listening 1:1",
+            "Suggest HFR when playing or monitoring 1:1",
             Stage::Other,
             plain!(dialogs.hfr_nudge_enabled, true, false),
         )

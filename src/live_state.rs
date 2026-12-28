@@ -15,7 +15,7 @@ pub enum Live {
     #[default]
     Off,
     /// No sound comes in, and `entry` is the live entry: usually an empty
-    /// live document that waits for Listen or Record. Also a listen entry for
+    /// live document that waits for Monitor or Record. Also a listen entry for
     /// a moment while it is taken down, or an entry whose start failed. Do
     /// not read "empty" from it: check the entry.
     Armed { entry: u64 },
@@ -25,7 +25,7 @@ pub enum Live {
     Stopped { entry: u64 },
     /// Sound comes in and is heard, and is not recorded.
     Listening { entry: Option<u64> },
-    /// Sound is recorded. `monitor`: it is also heard (Listen on during a
+    /// Sound is recorded. `monitor`: it is also heard (Monitor on during a
     /// recording). `origin`: where the recording's first sample is in the live
     /// view's time.
     Recording {
@@ -527,7 +527,7 @@ pub(crate) fn set_hearing(state: &AppState, on: bool) {
 }
 
 /// A recording starts in the live entry, at `started_ms`, with its first sample
-/// at `origin` in the live view. Live sound is not heard until Listen is pressed
+/// at `origin` in the live view. Live sound is not heard until Monitor is pressed
 /// again.
 pub(crate) fn recording_on(state: &AppState, started_ms: f64, origin: Origin) {
     let to_memory = state.mic.last_to_memory().get_untracked();

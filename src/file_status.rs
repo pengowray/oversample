@@ -25,7 +25,7 @@ pub enum FileStatus {
     /// Sound from the mic that is heard and not recorded. When listening stops,
     /// the entry becomes [`FileStatus::Empty`] or is removed.
     Listening,
-    /// An empty entry ("Live mic (12:00:00)") that waits for Listen or Record.
+    /// An empty entry ("Live mic (12:00:00)") that waits for Monitor or Record.
     Empty,
 }
 

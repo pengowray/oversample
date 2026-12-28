@@ -56,7 +56,7 @@ const L_PROGRESS: &str = "{{current}} of {{total}}";
 
 // The card spells out "HFR (High Frequency Range)" once, so the name on the
 // HFR switch means something to a new user. The second sentence is D_HFR's.
-const NUDGE_TEXT_LIVE: &str = "Listening 1:1. Sound above 20\u{a0}kHz is too high to hear. \
+const NUDGE_TEXT_LIVE: &str = "Live mic at 1:1. Sound above 20\u{a0}kHz is too high to hear. \
     HFR (High Frequency Range) lowers the pitch of bat calls into the range you can hear.";
 const NUDGE_TEXT: &str = "Playing 1:1. Sound above 20\u{a0}kHz is too high to hear. \
     HFR (High Frequency Range) lowers the pitch of bat calls into the range you can hear.";
@@ -74,7 +74,7 @@ const NUDGE_NEVER: &str = "Don't show again";
 const NUDGE_NEVER_TIP: &str = "Turn back on in Settings > Playback";
 
 /// Settings > Playback checkbox that allows the card.
-pub const NUDGE_SETTING: &str = "Suggest HFR when playing or listening\u{a0}1:1";
+pub const NUDGE_SETTING: &str = "Suggest HFR when playing or monitoring\u{a0}1:1";
 
 // ── Steps ───────────────────────────────────────────────────────────────
 
@@ -541,7 +541,7 @@ pub fn HfrNudge() -> impl IntoView {
         }
     });
 
-    // Live listening: show when the speakers start getting the mic (Listen
+    // Live listening: show when the speakers start getting the mic (Monitor
     // pressed, or unmuted) and it gives sound above hearing range, once per
     // session; hide when that stops. The sample rate is part of the edge in
     // case it arrives after the flag.

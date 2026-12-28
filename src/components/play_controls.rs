@@ -48,7 +48,7 @@ pub fn ToastDisplay() -> impl IntoView {
                 let title = if recording {
                     "\u{201c}Recording audio\u{201d}"
                 } else {
-                    "\u{201c}Listening (live)\u{201d}"
+                    "\u{201c}Monitoring live mic\u{201d}"
                 };
                 let on_open = move |_: web_sys::MouseEvent| {
                     state.dialogs.notif_hidden_notice().set(false);

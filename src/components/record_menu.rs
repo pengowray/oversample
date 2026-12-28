@@ -76,7 +76,7 @@ pub fn RecordMenu() -> impl IntoView {
             class=move || format!("{} rec-opt", layer_opt_class(chosen.get() == RecordTo::Nowhere))
             on:click=move |_| record_to::choose(state, RecordTo::Nowhere)
         >
-            "Listen only"
+            "Monitor only"
             {note_view(RecordTo::Nowhere)}
         </button>
     }

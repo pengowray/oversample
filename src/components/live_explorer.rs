@@ -73,7 +73,9 @@ pub fn LiveExplorerPanel() -> impl IntoView {
         LiveStatus::NeedsDownload => None,
         LiveStatus::Loading => Some("Loading BirdNET\u{2026}".to_string()),
         LiveStatus::Failed(e) => Some(format!("BirdNET stopped: {e}")),
-        _ if !sound_on() => Some("Play a file or listen with the microphone.".to_string()),
+        _ if !sound_on() => {
+            Some("Play a file, or turn on Monitor to use the live mic.".to_string())
+        }
         LiveStatus::Ready { interval_ms, .. } if interval_ms > 0.0 => Some(format!(
             "BirdNET reads the last 3 s of audio every {:.2} s.",
             interval_ms / 1000.0

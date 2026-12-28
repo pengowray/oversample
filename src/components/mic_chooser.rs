@@ -115,7 +115,7 @@ struct BrowserDevice {
     is_default: bool,
 }
 
-/// The window that asks for a mic when Listen or Record needs one.
+/// The window that asks for a mic when Monitor or Record needs one.
 #[component]
 pub fn MicChooserModal() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -137,7 +137,7 @@ pub fn MicChooserModal() -> impl IntoView {
 }
 
 /// The mics that can be chosen, in the Mic menu and in `MicChooserModal`. A press on one
-/// chooses it, and then does what Listen or Record waited for.
+/// chooses it, and then does what Monitor or Record waited for.
 #[component]
 pub fn MicDeviceList() -> impl IntoView {
     let state = expect_context::<AppState>();

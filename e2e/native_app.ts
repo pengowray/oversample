@@ -73,7 +73,7 @@ export async function stubApp(page: Page) {
     w.__writtenWav = () => written;
     // Frames queued for the page since each mic opened, as the native side
     // counts them. A cpal mic queues frames while it listens or records, a USB
-    // mic always. The pre-roll ring holds the frames queued since Listen while
+    // mic always. The pre-roll ring holds the frames queued since Monitor while
     // nothing was recorded.
     w.__served = { cpal: 0, usb: 0 };
     w.__ring = { cpal: 0, usb: 0 };
