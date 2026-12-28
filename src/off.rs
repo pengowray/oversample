@@ -92,7 +92,7 @@ pub enum Off {
     Timeline,
     /// The HFR tutorial while listening, and Analyse for the live sound.
     StopListening,
-    /// The HFR tutorial while recording, and Analyse for the recording that is
+    /// Play while recording, the HFR tutorial while recording, and Analyse for the recording that is
     /// running.
     Recording,
     /// The HFR tutorial, on a timeline.
@@ -451,14 +451,14 @@ pub fn save_beside(state: AppState) -> Option<Off> {
     })
 }
 
-/// Starting playback, from any play control or with Space. Not off while
-/// recording without listening: the recording goes on and a play control plays
-/// the open file (Space stops the recording). Not off either for a stopped
-/// recording that has the sound received so far ([`EntryPart::Received`]):
+/// Starting playback, from any play control or with Space. Off while the mic is on,
+/// also for another file. Not off for a stopped recording that has the sound received so far ([`EntryPart::Received`]):
 /// playback waits at its end for the saved sound.
 pub fn start_playback(state: AppState) -> Option<Off> {
     if state.no_recording_open() {
         Some(Off::NoRecording)
+    } else if state.recording_now() {
+        Some(Off::Recording)
     } else if crate::heard_map::hearing_live(state) {
         Some(Off::Listening {
             muted: state.mic.mute_output().get(),

@@ -179,11 +179,7 @@ pub(super) fn SizeButtons(size: RwSignal<Size>) -> impl IntoView {
 fn play_or_pause(state: AppState) {
     if state.sound_in_untracked() {
         leptos::task::spawn_local(async move {
-            if state.recording_now_untracked() {
-                microphone::toggle_record(&state).await;
-            } else {
-                microphone::toggle_listen(&state).await;
-            }
+            microphone::stop_live(&state).await;
         });
         return;
     }

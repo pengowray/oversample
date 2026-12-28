@@ -881,6 +881,8 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
             state.mic.samples_recorded().set(0);
             let origin = recording_origin(state, backend, has_listen_file, first_frame);
             // Recording on and listening off in one write: the loop goes on.
+            // Play is off while recording (`off::start_playback`).
+            crate::audio::playback::stop_any(state);
             crate::live_state::recording_on(state, js_sys::Date::now(), origin);
             // Its entry changes with it, before any await: Stop can come during one.
             let sr = state.mic.sample_rate().get_untracked();
@@ -1290,6 +1292,16 @@ async fn do_stop_listening(state: &AppState, backend: MicBackend) {
 pub(crate) fn listening_on(state: &AppState) {
     crate::audio::playback::stop_any(state);
     crate::live_state::set_hearing(state, true);
+}
+
+/// Space and the Stop buttons while the mic is on: stops the recording, or else the
+/// listening. Never starts anything.
+pub async fn stop_live(state: &AppState) {
+    if state.recording_now_untracked() {
+        toggle_record(state).await;
+    } else if state.sound_in_untracked() {
+        toggle_listen(state).await;
+    }
 }
 
 /// Toggle live HET listening on/off.

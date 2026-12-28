@@ -1200,16 +1200,12 @@ pub fn App() -> impl IntoView {
             }
             // While recording or listening live, Space stops the recording, or
             // else the listening, and never starts playback (one sound at a
-            // time: Play is off while listening).
+            // time: Play is off while the mic is on).
             if ev.key() == " " && state_kb.sound_in_untracked() {
                 ev.prevent_default();
                 let st = state_kb;
                 wasm_bindgen_futures::spawn_local(async move {
-                    if st.recording_now_untracked() {
-                        microphone::toggle_record(&st).await;
-                    } else {
-                        microphone::toggle_listen(&st).await;
-                    }
+                    microphone::stop_live(&st).await;
                 });
             } else if ev.key() == " " {
                 ev.prevent_default();

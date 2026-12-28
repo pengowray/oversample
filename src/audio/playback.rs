@@ -5,7 +5,7 @@ use crate::audio::streaming_playback::{self, PlaybackParams};
 use crate::live_state::EntryPart;
 use crate::state::store_fields::*;
 use crate::state::{
-    ActiveFocus, AppState, GainMode, HeldPlayback, LoadedFile, PlaybackMode, PlayingItem, Selection,
+    ActiveFocus, AppState, GainMode, HeldPlayback, PlaybackMode, PlayingItem, Selection,
 };
 use crate::viewport;
 use leptos::prelude::*;
@@ -63,8 +63,8 @@ fn note_stream_info(params: &PlaybackParams, target: &PlaybackTarget, start: usi
     );
     STREAM_INFO.with(|c| {
         *c.borrow_mut() = Some(StreamInfo {
-            start_secs: target.starts_at + start as f64 / sr,
-            end_secs: target.starts_at + end as f64 / sr,
+            start_secs: start as f64 / sr,
+            end_secs: end as f64 / sr,
             mode: params.mode,
             het_freq: params.het_freq,
             te_factor: params.te_factor,
@@ -101,10 +101,7 @@ fn note_stream_source(target: &PlaybackTarget) {
 struct PlaybackTarget {
     source: Arc<dyn AudioSource>,
     sample_rate: u32,
-    /// The time of the source's first frame: later than 0 only for a recording that is
-    /// being made. A frame's number since the start of a long one may not fit `usize`.
-    starts_at: f64,
-    /// Where the sound ends, in the same seconds.
+    /// Where the sound ends, in seconds.
     duration_secs: f64,
     /// The file the source belongs to. `None` for a timeline.
     file_id: Option<u64>,
@@ -116,7 +113,7 @@ struct PlaybackTarget {
 impl PlaybackTarget {
     /// The source's frame at `secs`: its first or last for times outside it.
     fn frame(&self, secs: f64) -> usize {
-        let frame = (secs - self.starts_at) * f64::from(self.sample_rate);
+        let frame = secs * f64::from(self.sample_rate);
         (frame as usize).min(self.source.total_samples() as usize)
     }
 }
@@ -163,7 +160,6 @@ fn playback_target(state: &AppState) -> Option<PlaybackTarget> {
         return Some(PlaybackTarget {
             source,
             sample_rate: sr,
-            starts_at: 0.0,
             duration_secs: timeline.total_duration_secs,
             file_id: None,
             timeline_file_ids,
@@ -172,54 +168,13 @@ fn playback_target(state: &AppState) -> Option<PlaybackTarget> {
 
     let idx = state.library.current_index().get_untracked()?;
     let file = files.get(idx)?;
-    let sample_rate = file.audio.sample_rate;
-    let (source, starts_at, duration_secs) = match recording_so_far(state, file) {
-        Some((source, from)) => {
-            let secs = source.total_samples() as f64 / f64::from(sample_rate);
-            (source, from, from + secs)
-        }
-        None => (file.audio.source.clone(), 0.0, file.audio.duration_secs),
-    };
     Some(PlaybackTarget {
-        source,
-        sample_rate,
-        starts_at,
-        duration_secs,
+        source: file.audio.source.clone(),
+        sample_rate: file.audio.sample_rate,
+        duration_secs: file.audio.duration_secs,
         file_id: Some(file.id),
         timeline_file_ids: Vec::new(),
     })
-}
-
-/// The recording that is being made, when that is `file`: the live view's frame that
-/// the sound in memory begins with. Older sound is only in the recording's file.
-fn recording_in_memory_from(state: &AppState, file: &LoadedFile) -> Option<u64> {
-    use crate::audio::mic_backend::{live_ring_base, recording_is_long};
-    if !state.recording_now_untracked() || state.live_entry_untracked() != Some(file.id) {
-        return None;
-    }
-    Some(if recording_is_long() {
-        live_ring_base()
-    } else {
-        // The entry has a copy, after silence for the older sound.
-        let copy = file.audio.samples.len() as u64;
-        file.audio.source.total_samples().saturating_sub(copy)
-    })
-}
-
-/// The sound in memory of the recording that is being made, when that is `file`, and
-/// its start in the live view's seconds.
-fn recording_so_far(state: &AppState, file: &LoadedFile) -> Option<(Arc<dyn AudioSource>, f64)> {
-    use crate::audio::mic_backend::{recording_is_long, with_live_samples};
-    let rate = file.audio.sample_rate;
-    let from = recording_in_memory_from(state, file)? as f64 / f64::from(rate);
-    // The entry's copy of a long recording can be 40 s old.
-    let samples = if recording_is_long() {
-        Arc::new(with_live_samples(state.is_tauri, <[f32]>::to_vec))
-    } else {
-        file.audio.samples.clone()
-    };
-    let source = super::live_recording::live_view_source(samples, rate, 0);
-    Some((source, from))
 }
 
 /// Resolve the effective selection for playback, checking the focused
@@ -478,8 +433,7 @@ pub(crate) fn has_position(state: &AppState) -> bool {
 
 /// Where the open file starts, in the main view's seconds: 0, but later for a
 /// recording that was started while listening and does not have its saved sound
-/// yet. The live view that it still shows begins with the sound before it. While a
-/// recording is being made, the start of what is in memory.
+/// yet. The live view that it still shows begins with the sound before it.
 fn file_start(state: &AppState) -> f64 {
     if state.timeline.active().with_untracked(Option::is_some) {
         return 0.0;
@@ -488,23 +442,6 @@ fn file_start(state: &AppState) -> f64 {
         .current_file_id()
         .and_then(crate::live_times::recording_start)
         .map_or(0.0, |start| start.max(0.0))
-        .max(in_memory_from(state))
-}
-
-/// Where the sound that can be played begins, in the main view's seconds: later
-/// than 0 only for a recording that is being made.
-fn in_memory_from(state: &AppState) -> f64 {
-    let Some(idx) = state.library.current_index().get_untracked() else {
-        return 0.0;
-    };
-    state.library.files().with_untracked(|files| {
-        files
-            .get(idx)
-            .and_then(|file| Some((recording_in_memory_from(state, file)?, file)))
-            .map_or(0.0, |(from, f)| {
-                from as f64 / f64::from(f.audio.sample_rate)
-            })
-    })
 }
 
 /// Where a range that is played ends.
@@ -922,8 +859,6 @@ pub fn replay_live(state: &AppState) {
     let sel_end = selection
         .map(|s| s.time_end)
         .unwrap_or(target.duration_secs);
-    // The stream that played may have had sound that is no longer in memory.
-    let current_time = current_time.max(target.starts_at);
     let start_sample = target.frame(current_time);
     let end_sample = target.frame(sel_end);
 
@@ -1092,7 +1027,7 @@ fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Sel
     let end_secs = selection
         .map(|s| s.time_end)
         .unwrap_or(target.duration_secs);
-    let start_secs = start_secs.max(target.starts_at).min(end_secs);
+    let start_secs = start_secs.min(end_secs);
     let start_sample = target.frame(start_secs);
     let end_sample = target.frame(end_secs);
     if end_sample <= start_sample {
@@ -1185,9 +1120,7 @@ fn start_range(
 
     let params = snapshot_params_with(state, selection, sr, setting);
     let playback_speed = playback_speed(&params, sr);
-    let play_start_time = selection
-        .map_or(0.0, |s| s.time_start)
-        .max(target.starts_at);
+    let play_start_time = selection.map_or(0.0, |s| s.time_start);
     let play_duration = (end_sample - start_sample) as f64 / sr as f64;
     let channel_view = state.viewmode.channel_view().get_untracked();
 

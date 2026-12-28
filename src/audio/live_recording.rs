@@ -321,7 +321,7 @@ pub(crate) fn give_received_sound(state: &AppState) {
 /// A copy of the live buffer as a source with the times of the live view:
 /// `starts_at` is the place of the first sample there. The sound before it is no
 /// longer in the buffer, and reads as silence.
-pub(super) fn live_view_source(
+fn live_view_source(
     samples: Arc<Vec<f32>>,
     sample_rate: u32,
     starts_at: u64,

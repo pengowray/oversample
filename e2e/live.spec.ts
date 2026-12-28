@@ -332,6 +332,54 @@ test.describe("one sound at a time", () => {
     expect(((await snapshot(page)) as Snap & { isPlaying: boolean }).isPlaying).toBe(false);
   });
 
+  test("while recording with Listen off, Play is off for every file and Stop ends the recording", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await page.locator('input[type="file"]').first().setInputFiles(wavPath);
+    await expect(page.locator(".band-gutter").first()).toBeVisible({ timeout: 30_000 });
+    const playing = async () => ((await snapshot(page)) as Snap & { isPlaying: boolean }).isPlaying;
+    const play = page.locator(".play-main-btn");
+    await play.click();
+    await expect.poll(playing).toBe(true);
+
+    // The recording that plays stops when the new one starts.
+    await page.keyboard.press("r");
+    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+    await expect
+      .poll(async () => {
+        if (await confirm.isVisible()) await confirm.click().catch(() => {});
+        return (await snapshot(page)).recording;
+      })
+      .toBe(true);
+    expect((await snapshot(page)).listening).toBe(false);
+    await expect.poll(playing).toBe(false);
+
+    // Also with another file open.
+    for (const file of ["batcap_", "fake-audio"]) {
+      await page.locator(".file-item", { hasText: file }).first().click();
+      await expect.poll(async () => (await snapshot(page)).currentFile).toContain(file);
+      await expect(play).toHaveClass(/\bdisabled\b/);
+      await expect(play).toHaveAttribute("title", /\nStop recording first\.$/);
+      await play.click({ force: true });
+      await page.waitForTimeout(200);
+      expect(await playing()).toBe(false);
+    }
+    const stop = page.locator(".stop-btn");
+    await expect(stop).toBeEnabled();
+    await expect(stop).toHaveAttribute("title", "Stop recording (Space)");
+    await stop.click();
+    await expect.poll(async () => (await snapshot(page)).recording).toBe(false);
+    await expect(play).not.toHaveClass(/\bdisabled\b/);
+  });
+
+  test("the Stop button ends listening", async ({ page }) => {
+    await startListening(page);
+    const stop = page.locator(".stop-btn");
+    await expect(stop).toHaveAttribute("title", "Stop listening (Space)");
+    await stop.click();
+    await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
+  });
+
   test("starting to listen stops a recording that is playing", async ({ page }) => {
     await page.goto("/");
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
