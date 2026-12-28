@@ -6444,7 +6444,7 @@ a.open-link-btn {
     display: grid;
     place-items: center;
 }
-.layer-form.overlay-row-switch,
+.layer-row .layer-form,
 .layer-row .overlay-row-settings {
     flex: none;
     box-sizing: border-box;
@@ -6452,24 +6452,26 @@ a.open-link-btn {
     height: 32px;
     padding: 0;
     display: grid;
-    place-items: center;
+    place-content: center;
+    border-radius: 4px;
     font-size: 16px;
 }
-.layer-form.overlay-row-switch {
+.layer-row .layer-form {
+    cursor: pointer;
     border: 1px solid #444;
     background: #1a1a1a;
     color: #aaa;
 }
-.layer-form.overlay-row-switch:hover:not(.disabled) {
+.layer-row .layer-form:hover:not(.disabled) {
     border-color: #777;
     color: #eee;
 }
-.layer-form.overlay-row-switch.on {
+.layer-row .layer-form.on {
     background: #1d6b4d;
     border-color: #2f9a70;
     color: #fff;
 }
-.layer-form.overlay-row-switch.disabled {
+.layer-row .layer-form.disabled {
     opacity: 0.4;
     cursor: default;
 }
@@ -6513,6 +6515,16 @@ a.open-link-btn {
 .heard-list .detection-col-num {
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+}
+/* When it was heard, under the name. */
+.heard-when {
+    display: block;
+    font-size: 11px;
+    color: #999;
+    font-variant-numeric: tabular-nums;
+}
+.heard-section .cd-head .detection-link-btn {
+    font-size: 11px;
 }
 .heard-now .cd-name-line {
     color: #7fe0b4;
@@ -14017,6 +14029,19 @@ body.hfr-nudge-on .hfr-switch {
 }
 .live-emb-maphost.waiting {
     visibility: hidden;
+}
+/* Label over a menu as wide as the panel, for long names. */
+.cd-location-row,
+.latent-model-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 3px;
+}
+.cd-location-row .setting-select,
+.latent-model-row .setting-select {
+    flex: none;
+    max-width: none;
+    width: 100%;
 }
 .latent-line {
     display: flex;

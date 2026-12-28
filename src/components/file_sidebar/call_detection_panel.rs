@@ -26,7 +26,7 @@ mod parts;
 mod rows;
 pub(crate) use classifier_section::mb;
 pub(crate) use latent_space::LatentSpacePanel;
-pub(crate) use rows::{low_tag, save_strips, unlikely_flag};
+pub(crate) use rows::{hidden_birds, low_tag, save_strips, unlikely_flag};
 mod settings;
 mod species_map;
 mod species_search;

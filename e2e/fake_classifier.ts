@@ -121,6 +121,17 @@ export const HEARS = {
   both: "Black-faced Warbler",
 };
 
+/** The Geomodel's two files, with the birds of the left and the right tone in its
+ * labels, for `WorkerOptions.occurrence`. */
+export const GEO_FILES = [
+  { name: "birdnet-geomodel-v3.0.4-fp32-b1.onnx", bytes: 15_503_473 },
+  {
+    name: "birdnet-geomodel-v3.0.4-labels.txt",
+    bytes: 671_823,
+    text: `emchum1\tAbeillia abeillei\t${HEARS.left}\nrufwar1\tAbroscopus albogularis\t${HEARS.right}\n`,
+  },
+];
+
 /** House Cricket: a BirdNET+ V3.0 class that is not a bird. */
 export const V3_CRICKET = 63;
 
@@ -153,6 +164,8 @@ export type WorkerOptions = {
   /** The reading of each 1/3 s (`Steps`) with the left tone, with the right
    * tone and with neither: see `readingOf`. */
   steps?: { left: number[]; right: number[]; neither: number[] };
+  /** The scores of a place (`Occurrence`), in the order of `GEO_FILES`' labels. */
+  occurrence?: number[];
   /** Answer every pass of a run with the windows the real worker gives, also
    * those of a shorter step and the padded last one, without those the app
    * asks to leave out (`filter`, `skip`). Each window scored is logged as
@@ -407,6 +420,9 @@ export function fakeWorker(options: WorkerOptions) {
     } else if (msg.cmd === "Cancel") {
       log("cancel");
       run = -1;
+    } else if (msg.cmd === "Occurrence") {
+      log("occurrence");
+      post({ type: "Occurrence", req: msg.req, scores: options.occurrence ?? [] });
     } else if (msg.cmd === "LoadSound") {
       // Notes and speech sounds: the app goes on without them.
       post({ type: "Error", error: { ModelLoad: { message: "not in the stand-in worker" } } });

@@ -158,7 +158,8 @@ test("cue points: their switch hides and shows the lines, and copies stay in ste
   await expect(row(menu(page), "CuePoints")).toBeVisible();
   await expect(row(menu(page), "CuePoints")).toContainText("2 cue points");
   await expect(row(menu(page), "Annotations")).toHaveCount(0);
-  await expect(row(menu(page), "Detections")).toHaveCount(0);
+  // A subject that also has a box keeps its row. Its overlay is off.
+  await expect(rowSwitch(menu(page), "Detections")).toHaveAttribute("aria-disabled", "true");
   await expect(row(menu(page), "BatBook")).toBeVisible();
   const menuSwitch = rowSwitch(menu(page), "CuePoints");
   await expect(menuSwitch).toHaveAttribute("aria-checked", "true");
@@ -200,7 +201,7 @@ test("Copy as markers adds the cue points to your annotations once", async ({ pa
   await expect(yours.locator(".annotation-tree-item")).toHaveCount(2);
 
   // The annotations switch hides the markers, and "Hide annotations" is in
-  // the Overlays menu's terms.
+  // the Layers menu's terms.
   const before = await settled(page);
   const sw = rowSwitch(page.locator(".annotations-head"), "Annotations");
   await pressAndExpectChange(page, sw, before);
@@ -355,7 +356,7 @@ test("the Bat book row is the Bat book control's switch", async ({ page }) => {
 test.describe("on a phone", () => {
   test.use({ viewport: { width: 375, height: 812 }, hasTouch: true, isMobile: true });
 
-  test("the Overlays menu opens and works by touch, inside the screen", async ({ page }) => {
+  test("the Layers menu opens and works by touch, inside the screen", async ({ page }) => {
     await open(page, "cues.wav", cueWav());
     await menuButton(page).tap();
     await expect(menu(page)).toBeVisible();
@@ -379,3 +380,41 @@ test.describe("on a phone", () => {
     expect(onTop).toBe(true);
   });
 });
+
+for (const size of [
+  { width: 1280, height: 800 },
+  { width: 375, height: 812 },
+]) {
+  test(`the Layers menu has one row for each subject, at ${size.width} px`, async ({ page }, info) => {
+    await page.setViewportSize(size);
+    await open(page, "bursts.wav", burstWav());
+    await openMenu(page);
+    const rows = menu(page).locator(".layer-row");
+    const names = await rows.locator(".overlay-row-name").allTextContents();
+    const phone = size.width < 500;
+    expect(names).toEqual(
+      ["Call detection", "Pitch and formants", "Bat book", "Power spectrum", "Echo separation", "Latent space", "Line drawing", ...(phone ? [] : ["Garden"])],
+    );
+    // Overlay and box of one subject are separate switches.
+    const bat = row(menu(page), "BatBook");
+    const pulse = bat.locator('[data-pip-row="pulse"] [role="switch"]');
+    await expect(bat).not.toHaveClass(/\bon\b/);
+    await pulse.click();
+    await expect(pulse).toHaveAttribute("aria-checked", "true");
+    await expect(rowSwitch(menu(page), "BatBook")).toHaveAttribute("aria-checked", "false");
+    await expect(bat).toHaveClass(/\bon\b/);
+    await rowSwitch(menu(page), "Voice").click();
+    await page.screenshot({ path: info.outputPath("menu.png") });
+    // Everything is inside the window, and a finger can press it.
+    for (const b of await menu(page).locator("button:visible").all()) {
+      const r = (await b.boundingBox())!;
+      expect(r.x).toBeGreaterThanOrEqual(0);
+      expect(r.x + r.width).toBeLessThanOrEqual(size.width);
+      if (!((await b.getAttribute("class")) ?? "").includes("keep")) expect(r.height).toBeGreaterThanOrEqual(32);
+    }
+    // The gear opens the subject's tab.
+    await row(menu(page), "Map").getByRole("button", { name: "Open the Latent space (beta) tab" }).click();
+    await expect(menu(page)).toBeHidden();
+    await expect(page.locator(".sidebar-tab-dropdown").last()).toContainText("Latent space");
+  });
+}

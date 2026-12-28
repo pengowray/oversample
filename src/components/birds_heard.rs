@@ -3,7 +3,7 @@
 
 use crate::birds_heard::{self as heard, clock, clock_minutes, Bird};
 use crate::classifier::summary::confidence_text;
-use crate::components::file_sidebar::low_tag;
+use crate::components::file_sidebar::{hidden_birds, low_tag};
 use crate::components::icons::Icon;
 use crate::components::off_button::OffButton;
 use crate::state::store_fields::*;
@@ -21,10 +21,10 @@ struct Row {
     scientific: String,
     low: bool,
     unlikely: bool,
-    /// "once", "9 times".
-    times: String,
     /// "now", or "14:31:52".
     last: String,
+    /// "14:31:52 · once", "now · 9 times".
+    when: String,
     now: bool,
     best: String,
     sound: bool,
@@ -33,22 +33,32 @@ struct Row {
 impl Row {
     fn of(state: AppState, b: &Bird, now: bool) -> Row {
         let min = crate::classifier::min_confidence(state, b.method);
+        let last = if now { "now".into() } else { clock(b.last) };
         Row {
             key: b.key(),
             name: b.label.common.clone(),
             scientific: b.label.scientific.clone(),
             low: b.low,
             unlikely: b.unlikely,
-            times: match b.times {
-                1 => "once".to_string(),
-                n => format!("{n} times"),
+            when: match b.times {
+                1 if now => last.clone(),
+                1 => format!("{last} \u{b7} once"),
+                n => format!("{last} \u{b7} {n} times"),
             },
-            last: if now { "now".into() } else { clock(b.last) },
+            last,
             now,
             best: confidence_text(b.best, min),
             sound: heard::has_sound(&b.key()),
         }
     }
+}
+
+/// Birds that are hidden because they are unlikely at the place. Reactive.
+fn hidden(state: AppState) -> usize {
+    if !state.call_detection.hide_unlikely().get() {
+        return 0;
+    }
+    heard::heard().with(|h| h.birds.iter().filter(|b| b.unlikely).count())
 }
 
 /// The rows, the newest species first and the low ones last, and how many low
@@ -99,36 +109,56 @@ fn play_button(state: AppState, row: &Row) -> impl IntoView {
     }
 }
 
-fn row_view(state: AppState, r: Row, full: bool) -> impl IntoView {
-    let play = r.sound.then(|| play_button(state, &r));
-    let class = match (r.low, r.now) {
-        (true, _) => "detection-row-other",
-        (false, true) => "heard-now",
-        (false, false) => "",
-    };
+/// One row. Its button stays the same element while the bird calls: a press
+/// must not be lost because the row was drawn again.
+fn row_view(state: AppState, first: Row, shown: Memo<Vec<Row>>, full: bool) -> impl IntoView {
+    let (key, play_row) = (first.key.clone(), first.clone());
+    let row = Memo::new(move |was: Option<&Row>| {
+        shown.with(|rows| rows.iter().find(|r| r.key == key).cloned())
+            .or_else(|| was.cloned())
+            .unwrap_or_else(|| first.clone())
+    });
+    let sound = Memo::new(move |_| row.with(|r| r.sound));
+    let (name, scientific) = (play_row.name.clone(), play_row.scientific.clone());
     view! {
-        <tr class=class title=r.scientific>
-            <td class="heard-col-play">{play}</td>
+        <tr
+            class:detection-row-other=move || row.with(|r| r.low)
+            class:heard-now=move || row.with(|r| r.now && !r.low)
+            title=scientific
+        >
+            <td class="heard-col-play">
+                {move || sound.get().then(|| play_button(state, &play_row))}
+            </td>
             <td class="detection-col-kind">
                 <span class="cd-name-line">
-                    <span>{r.name}</span>
-                    {r.unlikely.then(crate::components::file_sidebar::unlikely_flag)}
-                    {r.low.then(low_tag)}
+                    <span>{name}</span>
+                    {move || row.with(|r| r.unlikely).then(crate::components::file_sidebar::unlikely_flag)}
+                    {move || row.with(|r| r.low).then(low_tag)}
                 </span>
+                // Under the name: the sidebar is about 200 px wide.
+                {full.then(|| view! {
+                    <span class="heard-when">{move || row.with(|r| r.when.clone())}</span>
+                })}
             </td>
-            {full.then(|| view! { <td class="detection-col-num">{r.times}</td> })}
-            <td class="detection-col-num">{r.last}</td>
-            {full.then(|| view! { <td class="detection-col-num">{r.best}</td> })}
+            {if full {
+                view! {
+                    <td class="detection-col-num" title="Highest confidence">
+                        {move || row.with(|r| r.best.clone())}
+                    </td>
+                }.into_any()
+            } else {
+                view! {
+                    <td class="detection-col-num">{move || row.with(|r| r.last.clone())}</td>
+                }.into_any()
+            }}
         </tr>
     }
 }
 
-/// The table. `full` has every column; without it only name and time.
+/// The table: name, when and highest confidence with `full`, else name and time.
 fn table(state: AppState, full: bool) -> impl IntoView {
     let rows = rows(state);
     let show_all = RwSignal::new(false);
-    // Rows that did not change are not drawn again: a reading comes several
-    // times a second.
     let shown = Memo::new(move |_| {
         rows.with(|(rows, low)| {
             let left_out = match show_all.get() {
@@ -138,22 +168,14 @@ fn table(state: AppState, full: bool) -> impl IntoView {
             rows[..rows.len() - left_out].to_vec()
         })
     });
-    let key = |r: &Row| (r.key.clone(), r.times.clone(), r.last.clone(), r.best.clone(), r.low, r.unlikely, r.sound);
     view! {
         <table class="detection-table cd-list heard-list">
-            {full.then(|| view! {
-                <thead>
-                    <tr>
-                        <th></th>
-                        <th></th>
-                        <th class="detection-col-num">"Heard"</th>
-                        <th class="detection-col-num">"Last"</th>
-                        <th class="detection-col-num" title="Highest confidence">"Conf."</th>
-                    </tr>
-                </thead>
-            })}
             <tbody>
-                <For each=move || shown.get() key=key children=move |r| row_view(state, r, full) />
+                <For
+                    each=move || shown.get()
+                    key=|r| r.key.clone()
+                    children=move |r| row_view(state, r, shown, full)
+                />
             </tbody>
         </table>
         {move || {
@@ -190,6 +212,10 @@ pub fn HeardSection() -> impl IntoView {
                     view! { <div class="detection-status-note cd-live-note">"No birds yet"</div> }.into_any()
                 } else {
                     table(state, true).into_any()
+                }}
+                {move || match hidden(state) {
+                    0 => None,
+                    n => Some(view! { <div class="detection-status-note cd-live-note">{hidden_birds(n)}</div> }),
                 }}
             </div>
         })

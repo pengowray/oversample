@@ -170,7 +170,6 @@ fn subjects() -> impl Iterator<Item = Subject> {
 fn overlay_help(state: AppState, overlay: Overlay) -> String {
     match overlay {
         Overlay::Detections => "Call detection results on the spectrogram".into(),
-        Overlay::Voice => "Pitch line and formant dots on the spectrogram".into(),
         Overlay::BatBook => "Typical calls beside the recording".into(),
         Overlay::LoudestLine => "A line at the loudest frequency".into(),
         Overlay::SourceLayers => "Tones, clicks and echo in different colours".into(),
@@ -182,6 +181,9 @@ fn overlay_help(state: AppState, overlay: Overlay) -> String {
 #[component]
 fn FormButton(
     icon: Icon,
+    /// A class of its own, by which the tests find the overlay's button.
+    #[prop(optional)]
+    class: &'static str,
     #[prop(into)] title: Signal<String>,
     #[prop(into)] on: Signal<bool>,
     #[prop(into, default = Signal::stored(None))] off: Signal<Option<Off>>,
@@ -190,7 +192,7 @@ fn FormButton(
     let state = expect_context::<AppState>();
     view! {
         <button
-            class="layer-form overlay-row-switch"
+            class=format!("layer-form {class}")
             class:on=move || on.get() && off.get().is_none()
             class:disabled=move || off.get().is_some()
             role="switch"
@@ -217,6 +219,7 @@ fn Row(subject: Subject) -> impl IntoView {
         view! {
             <FormButton
                 icon=Icon::Layers
+                class="overlay-row-switch"
                 title=Signal::derive(move || overlay_help(state, o))
                 on=Signal::derive(move || o.shown(state))
                 off=Signal::derive(move || (!o.available(state)).then_some(Off::NoOverlay(o)))

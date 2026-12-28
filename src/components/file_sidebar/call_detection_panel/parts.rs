@@ -379,20 +379,11 @@ pub(super) fn section_head(
 
 /// A fold: a heading that opens and closes what is under it. Closed until
 /// opened; whether it is open is remembered on this device under `name`.
-/// With `keep`, the content stays in the page while closed (hidden), for
-/// content drawn by a script into its own element.
 #[component]
 pub(super) fn Fold(
     /// The name the open state is saved under.
     name: &'static str,
     #[prop(into)] title: Signal<String>,
-    /// A grey tag after the title ("Experimental").
-    #[prop(optional)]
-    tag: Option<&'static str>,
-    #[prop(optional)] keep: bool,
-    /// Called with the new state when the fold opens or closes.
-    #[prop(optional)]
-    on_toggle: Option<Callback<bool>>,
     children: ChildrenFn,
 ) -> impl IntoView {
     let open = RwSignal::new(crate::settings::get_fold_open(name));
@@ -400,26 +391,8 @@ pub(super) fn Fold(
         let v = !open.get_untracked();
         open.set(v);
         crate::settings::set_fold_open(name, v);
-        if let Some(cb) = on_toggle {
-            cb.run(v);
-        }
     };
-    let body = if keep {
-        view! {
-            <div class="cd-fold-body" style:display=move || if open.get() { "" } else { "none" }>
-                {children()}
-            </div>
-        }
-        .into_any()
-    } else {
-        let children = StoredValue::new(children);
-        view! {
-            <Show when=move || open.get()>
-                <div class="cd-fold-body">{children.with_value(|c| c())}</div>
-            </Show>
-        }
-        .into_any()
-    };
+    let children = StoredValue::new(children);
     view! {
         <div class="cd-fold" class:open=move || open.get() data-fold=name>
             <button
@@ -430,9 +403,10 @@ pub(super) fn Fold(
             >
                 <Icon kind=Icon::ChevronRight />
                 <span>{move || title.get()}</span>
-                {tag.map(|t| view! { <span class="live-emb-tag">{t}</span> })}
             </button>
-            {body}
+            <Show when=move || open.get()>
+                <div class="cd-fold-body">{children.with_value(|c| c())}</div>
+            </Show>
         </div>
     }
 }

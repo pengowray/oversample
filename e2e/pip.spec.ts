@@ -6,7 +6,7 @@ import { LEFT, readingOf, RIGHT, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav
 
 /**
  * The picture-in-picture boxes over the main view (src/components/pip/):
- * their switches in the Overlays menu, moving, resizing and closing them,
+ * their switches in the Layers menu, moving, resizing and closing them,
  * what the pulse, power spectrum and formants boxes measure, and what the
  * Line drawing box draws and says with a stand-in for its model.
  */
@@ -90,7 +90,7 @@ async function load(page: Page, name = "bursts.wav", buffer = bursts(6)) {
   await expect(spec(page)).toBeVisible({ timeout: 30_000 });
 }
 
-/** Presses the boxes' switches in the Overlays menu. */
+/** Presses the boxes' switches in the Layers menu. */
 async function toggle(page: Page, ...keys: string[]) {
   await page.locator(".overlays-btn").click();
   for (const key of keys) await row(page, key).click();
@@ -113,7 +113,7 @@ async function pointAt(page: Page, t: number, seconds: number) {
   await page.mouse.move(r.x + x, r.y + r.height * 0.5);
 }
 
-test("a box opens from the Overlays menu, closes with its button and is kept", async ({ page }) => {
+test("a box opens from the Layers menu, closes with its button and is kept", async ({ page }) => {
   const errors = await open(page);
   await expect(box(page, "pulse")).toHaveCount(0);
   await toggle(page, "pulse", "spectrum");
@@ -468,14 +468,14 @@ test("the typical call is drawn beside the pulse, or on top of it with Overlay",
   expect(errors).toEqual([]);
 });
 
-test("the Overlays button is lit while something in its menu is on", async ({ page }) => {
+test("the Layers button is lit while something in its menu is on", async ({ page }) => {
   await open(page);
   const button = page.locator(".overlays-btn");
   await expect(button).not.toHaveClass(/active/);
-  await expect(button).toHaveAttribute("title", "Show or hide overlays on the spectrogram");
+  await expect(button).toHaveAttribute("title", "Layers: overlays and boxes on the spectrogram");
   await toggle(page, "pulse", "spectrum");
   await expect(button).toHaveClass(/active/);
-  await expect(button).toHaveAttribute("title", /\nOn: Pulse close-up, Power spectrum$/);
+  await expect(button).toHaveAttribute("title", /\nOn: Bat book \(box\), Power spectrum \(box\)$/);
   for (const name of ["Pulse close-up", "Power spectrum"]) {
     await page.getByRole("button", { name: `Close ${name}` }).click();
   }

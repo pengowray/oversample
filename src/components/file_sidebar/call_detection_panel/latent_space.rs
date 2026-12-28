@@ -47,7 +47,7 @@ pub(crate) fn LatentSpacePanel() -> impl IntoView {
     let current_file = Memo::new(move |_| state.current_file_id_tracked());
     view! {
         <div class="sidebar-panel latent-space">
-            <div class="setting-row" title="The AI model that hears the sound and has the map of species">
+            <div class="setting-row latent-model-row" title="The AI model that hears the sound and has the map of species">
                 <label class="setting-label" for="latent-model">"Model"</label>
                 <select
                     id="latent-model"

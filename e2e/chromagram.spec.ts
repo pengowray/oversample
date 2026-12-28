@@ -67,7 +67,7 @@ test("each note has its own row, and only its own row is bright", async ({ page 
   expect(errors).toEqual([]);
 });
 
-test("the notes that the model hears are marked, and the Overlays menu turns the marks off", async ({ page }) => {
+test("the notes that the model hears are marked, and the Layers menu turns the marks off", async ({ page }) => {
   // The first 2 s are a piano, the last 2 s speech.
   const buffer = fs.readFileSync("research/small-models/app/test.wav");
   const errors = await open(page, { name: "piano.wav", mimeType: "audio/wav", buffer });
@@ -95,7 +95,7 @@ test("the notes that the model hears are marked, and the Overlays menu turns the
   expect(errors).toEqual([]);
 });
 
-test("a worker that doesn't know the notes network: the Overlays menu says so after 20 s", async ({ page }) => {
+test("a worker that doesn't know the notes network: the Layers menu says so after 20 s", async ({ page }) => {
   // As the script of an older version of the app that the browser has kept.
   await page.route("**/birdnet-worker_loader.js", (r) =>
     r.fulfill({ contentType: "text/javascript", body: 'postMessage({ msg: { type: "Ready" } });' }));

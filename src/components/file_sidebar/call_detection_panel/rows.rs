@@ -222,7 +222,7 @@ pub(super) fn flag_cell(
 }
 
 /// The line under a list that "Hide birds unlikely here" made shorter.
-pub(super) fn hidden_birds(n: usize) -> String {
+pub(crate) fn hidden_birds(n: usize) -> String {
     format!("{} hidden: unlikely here", super::count(n, "bird", "birds"))
 }
 
