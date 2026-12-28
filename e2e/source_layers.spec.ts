@@ -637,21 +637,20 @@ test("only the Spectrogram and Resonators views are grey under Source layers", a
   expect(errors).toEqual([]);
 });
 
-/** A WAV of steady 40 kHz calls, 60 ms long, every 100 ms, over quiet noise. */
-function callsWav(seconds: number) {
+/** A WAV of a steady 40 kHz tone over quiet noise. */
+function toneWav(seconds: number) {
   const wav = silentWav(seconds);
   for (let i = 0; i < RATE * seconds; i++) {
-    const on = i % (RATE / 10) < RATE * 0.06;
-    const noise = Math.round(6 * Math.sin(i * i * 0.37));
-    wav.buffer.writeInt16LE((on ? Math.round(12_000 * Math.sin((2 * Math.PI * 40_000 * i) / RATE)) : 0) + noise, 44 + i * 2);
+    const noise = 6 * Math.sin(i * i * 0.37);
+    wav.buffer.writeInt16LE(Math.round(12_000 * Math.sin((2 * Math.PI * 40_000 * i) / RATE) + noise), 44 + i * 2);
   }
-  return { ...wav, name: "calls.wav" };
+  return { ...wav, name: "tone.wav" };
 }
 
-test("a zoomed band of the Resonators view has thin lines at the call's frequency", async ({ page }) => {
+test("a zoomed band of the Resonators view has thin lines at the tone's frequency", async ({ page }) => {
   // The network says "line" in rows 422 to 431, which is 39.6 to 40.4 kHz.
   const worker = FAKE_WORKER.replace("row = 510; row <= 514", "row = 422; row <= 431");
-  const { errors, colours } = await open(page, callsWav(3), worker);
+  const { errors, colours } = await open(page, toneWav(3), worker);
   await specButton(page).click();
   await page.locator(".layer-panel").getByText("Resonators", { exact: true }).click();
   await page.keyboard.press("Escape");

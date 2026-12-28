@@ -277,8 +277,13 @@ pub fn MainViewButton() -> impl IntoView {
                             no_settings=true
                         />
                     </div>
-                    <crate::source_layers::menu::SourceLayersOption/>
                 }
+            })}
+            {move || crate::source_layers::has_layers(state.viewmode.main_view().get()).then(|| view! {
+                <Show when=move || state.viewmode.main_view().get() == MainView::Resonators>
+                    <hr />
+                </Show>
+                <crate::source_layers::menu::SourceLayersOption/>
             })}
 
             {move || (state.viewmode.main_view().get() == MainView::Abstract)
@@ -358,7 +363,10 @@ pub fn MainViewButton() -> impl IntoView {
                                 state.view.zoom_level().get(),
                             );
                             let f = mode.fft_for_lod(current_lod).max(2);
-                            let spacing = sr / f as f64;
+                            // Zoomed in, all bins are in the band in view.
+                            let band = state.resonator.viewport_range().get();
+                            let width = band.map_or(sr / 2.0, |(lo, hi)| hi - lo);
+                            let spacing = width / (f / 2) as f64;
                             let spacing_str = if spacing >= 1000.0 {
                                 format!("{:.2} kHz", spacing / 1000.0)
                             } else if spacing >= 100.0 {
