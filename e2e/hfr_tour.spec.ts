@@ -105,7 +105,7 @@ test.describe("HFR card and tutorial", () => {
     // Turning HFR off closes it. Once per session: play again shows nothing.
     await page.locator(".hearing-bar .hfr-switch .switch-btn-top").click();
     await expect(card).toHaveCount(0);
-    await page.locator(".play-main-btn").click(); // stop
+    await page.locator(".stop-btn").click();
     await page.locator(".play-main-btn").click(); // play
     await page.waitForTimeout(500);
     await expect(card).toHaveCount(0);

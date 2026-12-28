@@ -5,7 +5,7 @@ use crate::audio::streaming_playback::{self, PlaybackParams};
 use crate::live_state::EntryPart;
 use crate::state::store_fields::*;
 use crate::state::{
-    ActiveFocus, AppState, GainMode, LoadedFile, PlaybackMode, PlayingItem, Selection,
+    ActiveFocus, AppState, GainMode, HeldPlayback, LoadedFile, PlaybackMode, PlayingItem, Selection,
 };
 use crate::viewport;
 use leptos::prelude::*;
@@ -358,17 +358,6 @@ pub enum PlayStart {
     Selection,
 }
 
-impl PlayStart {
-    /// The Play button's start caption for Auto.
-    pub fn short_label(self) -> &'static str {
-        match self {
-            PlayStart::FileStart => "All",
-            PlayStart::Here => "Here",
-            PlayStart::Selection => "Sel",
-        }
-    }
-}
-
 /// The start rule. `selection_in_view`: whether there is a selection and,
 /// if so, whether any of it is in view. A selection out of view plays from
 /// "here", and Auto plays the file from its start while the view is at it.
@@ -450,12 +439,41 @@ pub fn play_start_time(state: &AppState) -> Option<f64> {
     }
     state.library.current_index().get_untracked()?;
     let window = ViewWindow::now(state);
+    Some(start_time(state, window))
+}
+
+/// Where Play starts by its start setting, in the main view's seconds.
+fn start_time(state: &AppState, window: ViewWindow) -> f64 {
     let t = match play_start(state) {
         (PlayStart::FileStart, _) => file_start(state),
         (PlayStart::Here, _) => window.here(state),
         (PlayStart::Selection, selection) => selection.map_or(0.0, |s| s.time_start),
     };
-    Some(t.clamp(0.0, window.duration.max(0.0)))
+    t.clamp(0.0, window.duration.max(0.0))
+}
+
+/// The time shown beside the play controls, where the Mark button puts a mark:
+/// the newest live sound, the play position while playing or paused, else where
+/// Play starts. Untracked.
+pub fn position(state: &AppState) -> f64 {
+    if state.sound_in_untracked() && untrack(|| state.live_view_shown()) {
+        crate::canvas::live_waterfall::total_time()
+    } else if has_position(state) {
+        state.playback.playhead_time().get_untracked()
+    } else {
+        start_time(state, ViewWindow::now(state))
+    }
+}
+
+/// The length of the open recording or timeline (s). Untracked.
+pub fn length(state: &AppState) -> f64 {
+    ViewWindow::now(state).duration
+}
+
+/// Playing or paused: the playhead is somewhere. Untracked.
+pub(crate) fn has_position(state: &AppState) -> bool {
+    state.playback.is_playing().get_untracked()
+        || state.playback.held().with_untracked(Option::is_some)
 }
 
 /// Where the open file starts, in the main view's seconds: 0, but later for a
@@ -588,15 +606,28 @@ fn is_playhead_visible(state: &AppState) -> bool {
     rel >= 0.0 && rel <= window.visible
 }
 
-pub fn stop(state: &AppState) {
-    let was_playing = state.playback.is_playing().get_untracked();
-    release_held_auto_gain(state);
+/// Ends the stream and what moves the playhead. The view stays where it is.
+fn silence(state: &AppState) {
     cancel_replay_timer();
     cancel_playhead();
     streaming_playback::stop_stream();
     state.playback.is_buffering().set(false);
-    if was_playing {
-        if state.view.user_panned_during_playback().get_untracked() && !is_playhead_visible(state) {
+}
+
+/// Stops playback, or ends a pause. The view goes back to where Play was
+/// pressed.
+pub fn stop(state: &AppState) {
+    let was_playing = state.playback.is_playing().get_untracked();
+    let held = state.playback.held().get_untracked();
+    let was_paused = held.as_ref().is_some_and(|h| h.paused);
+    if held.is_some() {
+        state.playback.held().set(None);
+    }
+    release_held_auto_gain(state);
+    silence(state);
+    if was_playing || was_paused {
+        let user_panned = was_paused || state.view.user_panned_during_playback().get_untracked();
+        if user_panned && !is_playhead_visible(state) {
             // User scrolled the playhead off-screen — don't snap back.
             // The pre-play position was pushed to nav history when playback
             // started, so the back button can still return there.
@@ -611,6 +642,49 @@ pub fn stop(state: &AppState) {
     state.playback.is_playing().set(false);
     state.playback.active_selection().set(None);
     state.playback.item().set(None);
+}
+
+/// The Stop button: stops, and puts the playhead back where playback started, or where
+/// the last press on the picture moved it. The next Play starts there. When it is where
+/// Play starts anyway, or the user has scrolled away, there is no playhead.
+pub fn stop_and_return(state: &AppState) {
+    let sounded = state.playback.is_playing().get_untracked()
+        || state
+            .playback
+            .held()
+            .with_untracked(|h| h.as_ref().is_some_and(|h| h.paused));
+    let to = state.playback.stop_returns_to().get_untracked();
+    stop_any(state);
+    let Some(to) = to.filter(|_| sounded) else {
+        return;
+    };
+    let window = ViewWindow::now(state);
+    let in_view = to >= window.scroll && to <= window.scroll + window.visible;
+    if in_view && (start_time(state, window) - to).abs() > 0.01 {
+        move_playhead(state, to);
+    }
+}
+
+/// Takes away a playhead that was put somewhere, and is not a pause, once the user
+/// scrolls it out of view: Play then starts by its setting again. For an Effect.
+pub fn forget_place_out_of_view(state: &AppState) {
+    state.view.scroll_offset().track();
+    state.view.zoom_level().track();
+    let placed = state
+        .playback
+        .held()
+        .with_untracked(|h| h.as_ref().is_some_and(|h| !h.paused));
+    if placed && !is_playhead_visible(state) {
+        state.playback.held().set(None);
+    }
+}
+
+/// [`stop`], when something plays or is paused. Nothing to another sound, such
+/// as a preview in the Recordings library.
+pub fn stop_any(state: &AppState) {
+    if has_position(state) {
+        stop(state);
+    }
 }
 
 /// Whether Play can start now (`off::start_playback`), without tracking.
@@ -631,14 +705,157 @@ pub fn play_from_start_setting(state: &AppState) {
     }
 }
 
-/// Play / Stop, as the Play button and Space do: stop what is playing, else
-/// start by the start setting when Play is not off.
+/// Play / Pause / Continue, as the Play button and Space do.
 pub fn toggle_play(state: &AppState) {
     if state.playback.is_playing().get_untracked() {
-        stop(state);
-    } else {
+        pause(state);
+    } else if !go_on(state) {
         play_from_start_setting(state);
     }
+}
+
+/// Stops the sound and keeps the place. The next Play goes on from there.
+pub fn pause(state: &AppState) {
+    if !state.playback.is_playing().get_untracked() {
+        return;
+    }
+    silence(state);
+    // Auto gain that is held back stays so: the sound goes on as loud as before.
+    state.playback.held().set(Some(HeldPlayback {
+        paused: true,
+        range: state.playback.active_selection().get_untracked(),
+        item: state.playback.item().get_untracked(),
+    }));
+    state.playback.is_playing().set(false);
+    state.playback.active_selection().set(None);
+    state.playback.item().set(None);
+}
+
+/// Plays on from where playback was paused, or from where the playhead was
+/// put. False when it was neither.
+pub fn go_on(state: &AppState) -> bool {
+    let Some(held) = state.playback.held().get_untracked() else {
+        return false;
+    };
+    if !can_play_untracked(state) || playback_target(state).is_none() {
+        return true;
+    }
+    let from = state.playback.playhead_time().get_untracked();
+    state.playback.held().set(None);
+    if !held.paused {
+        let scroll = state.view.scroll_offset().get_untracked();
+        state.view.pre_play_scroll().set(scroll);
+        note_start(state, from);
+    }
+    follow_again(state);
+    state.playback.active_selection().set(held.range);
+    state.playback.item().set(held.item);
+    state.playback.is_playing().set(true);
+    // Paused at the very end of the range: nothing is left to play.
+    replay_live(state);
+    true
+}
+
+/// Keeps `at` as the last play start, and as the place Stop goes back to.
+fn note_start(state: &AppState, at: f64) {
+    state.playback.stop_returns_to().set(Some(at));
+    let last = state.playback.last_start().get_untracked();
+    if last.is_none() || at > file_start(state) + 0.01 {
+        state.playback.last_start().set(Some(at));
+    }
+}
+
+/// The view follows the playhead again, also after the user has scrolled away.
+fn follow_again(state: &AppState) {
+    state.view.user_panned_during_playback().set(false);
+    state.view.follow_suspended().set(false);
+    state.view.follow_visible_since().set(None);
+}
+
+/// Puts the playhead at `to`. What plays goes on from there; otherwise the next
+/// Play starts there. A range that was playing keeps its end only while the
+/// playhead is in it.
+fn move_playhead(state: &AppState, to: f64) {
+    let to = to.clamp(0.0, ViewWindow::now(state).duration.max(0.0));
+    let inside = |s: &Selection| s.time_start <= to && to < s.time_end;
+    state.playback.playhead_time().set(to);
+    if state.playback.is_playing().get_untracked() {
+        let range = state.playback.active_selection().get_untracked();
+        if range.is_some_and(|s| !inside(&s)) {
+            state.playback.active_selection().set(None);
+            state.playback.item().set(None);
+        }
+        follow_again(state);
+        replay_live(state);
+    } else {
+        let before = state.playback.held().get_untracked();
+        let (paused, range, item) = match before {
+            Some(h) if h.range.as_ref().is_none_or(inside) => (h.paused, h.range, h.item),
+            Some(h) => (h.paused, None, None),
+            None => (false, None, None),
+        };
+        state.playback.held().set(Some(HeldPlayback {
+            paused,
+            range,
+            item,
+        }));
+    }
+}
+
+/// To start and its menu: puts the playhead at `to` and shows it.
+pub fn go_to(state: &AppState, to: f64) {
+    if can_play_untracked(state) {
+        show_time(state, to);
+        move_playhead(state, to);
+    }
+}
+
+/// To start.
+pub fn go_to_start(state: &AppState) {
+    go_to(state, file_start(state));
+}
+
+/// A press on the picture, the overview or a mark while playing or paused: as
+/// [`go_to`], and Stop comes back to here.
+pub fn play_at(state: &AppState, at: f64) {
+    if !can_play_untracked(state) {
+        return;
+    }
+    show_time(state, at);
+    move_playhead(state, at);
+    if state.playback.is_playing().get_untracked() {
+        note_start(state, at);
+    }
+    let scroll = state.view.scroll_offset().get_untracked();
+    state.view.pre_play_scroll().set(scroll);
+}
+
+/// A press on the picture at `at` with the Hand tool: moves the playhead there
+/// while playing or paused. False, and nothing happens, when stopped.
+pub fn press_at(state: &AppState, at: f64) -> bool {
+    let moves = has_position(state) && can_play_untracked(state);
+    if moves {
+        play_at(state, at);
+        // The picture glides to where the playhead is held.
+        crate::components::spectrogram_events::glide_to_playhead(state);
+    }
+    moves
+}
+
+/// Scrolls the view to `at` when it is not in view.
+pub fn show_time(state: &AppState, at: f64) {
+    let w = ViewWindow::now(state);
+    // At the right edge there is nothing to see after it.
+    if w.visible <= 0.0 || (at >= w.scroll && at < w.scroll + w.visible * 0.95) {
+        return;
+    }
+    let fraction = state.view.playhead_position().get_untracked().fraction();
+    let to = viewport::scroll_for_play_from_here(at, w.visible, fraction);
+    let here = state.here_fraction_untracked();
+    state.push_nav();
+    // A time near the start shows the recording from its start.
+    let to = viewport::clamp_scroll_for_mode(to, w.duration, w.visible, here).max(0.0);
+    state.view.scroll_offset().set(to);
 }
 
 /// Continue playback from the current playhead position with fresh parameters.
@@ -864,6 +1081,9 @@ fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Sel
 
     let play_duration = (end_sample - start_sample) as f64 / sr as f64;
 
+    note_start(state, start_secs);
+    state.playback.held().set(None);
+    follow_again(state);
     state.playback.active_selection().set(selection);
     state.playback.is_playing().set(true);
     state.playback.playhead_time().set(start_secs);
@@ -897,6 +1117,7 @@ pub fn play_item(state: &AppState, selection: Selection, item: PlayingItem) {
     let setting = item.setting;
     if start_range(state, target, Some(selection), setting) {
         state.playback.item().set(Some(item));
+        state.playback.stop_returns_to().set(None);
     }
 }
 
@@ -946,7 +1167,9 @@ fn start_range(
         .view
         .pre_play_scroll()
         .set(state.view.scroll_offset().get_untracked());
-    state.view.user_panned_during_playback().set(false);
+    note_start(state, play_start_time);
+    state.playback.held().set(None);
+    follow_again(state);
     state.playback.active_selection().set(selection);
     state.playback.is_playing().set(true);
     state.playback.playhead_time().set(play_start_time);
@@ -1279,21 +1502,6 @@ fn start_playhead(
             }
             release_held_auto_gain(&state);
             state.playback.is_playing().set(false);
-            // Show bookmark popup briefly if any bookmarks were made during playback
-            if !state.viewmode.bookmarks().get_untracked().is_empty() {
-                state.dialogs.bookmark_popup().set(true);
-                let state_bm = state;
-                let cb = wasm_bindgen::closure::Closure::once(move || {
-                    state_bm.dialogs.bookmark_popup().set(false);
-                });
-                let _ = web_sys::window()
-                    .unwrap()
-                    .set_timeout_with_callback_and_timeout_and_arguments_0(
-                        cb.as_ref().unchecked_ref(),
-                        6000,
-                    );
-                cb.forget();
-            }
             return;
         }
 

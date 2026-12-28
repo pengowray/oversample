@@ -286,26 +286,28 @@ const snapshot = (page: Page) =>
     liveMaxFreq: number;
   }>;
 
-const micButton = (page: Page) => page.locator(".mic-combo-row button").first();
-const menuButton = (page: Page) => page.locator('button[title^="Microphone options"]').first();
-const listenButton = (page: Page) => page.locator('button[title="Toggle live listening (L)"]').first();
-const recordButton = (page: Page) => page.locator('button[title="Record"]').first();
+/** Opens the Mic menu. The mic in use is in its tooltip. */
+const menuButton = (page: Page) => page.locator(".mic-options-btn");
+const MIC_IN_USE = /^Microphone: Batchi Bat Mic/;
+const listenButton = (page: Page) => page.locator(".listen-btn");
+const recordButton = (page: Page) => page.locator(".rec-btn");
 const chooserTitle = (page: Page) => page.locator(".modal-title", { hasText: "Choose Microphone" });
 const micRow = (page: Page) => page.locator(".webusb-mic-row");
 const problem = (page: Page) => page.locator(".webusb-mic-problem");
 const toast = (page: Page, text: string) => page.locator(".status-toast", { hasText: text });
 
 async function openChooser(page: Page) {
-  await micButton(page).click();
-  await expect(chooserTitle(page)).toBeVisible();
+  if (!(await page.locator(".mic-menu").isVisible())) await menuButton(page).click();
+  await expect(page.locator(".mic-menu")).toBeVisible();
   await expect(page.getByText("Loading devices")).toHaveCount(0);
 }
 
 async function connect(page: Page) {
   await openChooser(page);
   await micRow(page).click();
-  await expect(chooserTitle(page)).toHaveCount(0);
-  await expect(micButton(page)).toContainText("Batchi Bat Mic");
+  await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
+  await menuButton(page).click();
+  await expect(page.locator(".mic-menu")).toHaveCount(0);
 }
 
 /** Open the app with the mic connected. */
@@ -421,13 +423,11 @@ for (const width of [1440, 375]) {
       await expect(micRow(page).locator(".mic-chooser-device-name")).toHaveText("Connect Batchi Bat Mic");
       await shot(page, "chooser-connect");
       await micRow(page).click();
-      await expect(chooserTitle(page)).toHaveCount(0);
-      await expect(micButton(page)).toContainText("Batchi Bat Mic");
+      await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
       // It is opened once to find any problem, and closed again.
       await expect.poll(() => control.opened(page)).toBe(false);
       await shot(page, "connected");
 
-      await menuButton(page).click();
       const rate = page.locator('.layer-panel-slider-row:has(label:text-is("Max sample rate")) select').first();
       await expect(rate.locator("option")).toHaveText(["192k (only rate)"]);
       await expect(rate).toBeDisabled();
@@ -481,8 +481,8 @@ for (const width of [1440, 375]) {
         // Trying again after the problem is gone connects the mic.
         await control.set(page, {});
         await micRow(page).click();
-        await expect(chooserTitle(page)).toHaveCount(0);
-        await expect(micButton(page)).toContainText("Batchi Bat Mic");
+        await expect(problem(page)).toHaveCount(0);
+        await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
       });
     }
   });
@@ -495,8 +495,7 @@ test("the row says that it is connecting, and can be used with the keyboard", as
   await page.keyboard.press("Enter");
   await expect(micRow(page)).toContainText("Connecting");
   await shot(page, "connecting");
-  await expect(chooserTitle(page)).toHaveCount(0);
-  await expect(micButton(page)).toContainText("Batchi Bat Mic");
+  await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
 });
 
 test("a problem is not shown again when the chooser is opened later", async ({ page }) => {
@@ -512,7 +511,7 @@ test("a problem is not shown again when the chooser is opened later", async ({ p
 test("a mic that the site may already use is chosen without the browser's list", async ({ page }) => {
   await openApp(page, { known: true });
   await expect(toast(page, `Mic detected: ${NAME}`)).toBeVisible();
-  await expect(micButton(page)).toContainText("Batchi Bat Mic");
+  await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
   await listen(page);
   expect((await snapshot(page)).liveMaxFreq).toBe(RATE / 2);
   expect((await control.stats(page)).requests).toBe(0);
@@ -520,12 +519,12 @@ test("a mic that the site may already use is chosen without the browser's list",
 
 test("after a reload, a known mic is chosen again", async ({ page }) => {
   await openApp(page, { known: true });
-  await expect(micButton(page)).toContainText("Batchi Bat Mic");
+  await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
   await setChannels(page, "stereo");
   await listen(page);
   await page.reload();
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await expect(micButton(page)).toContainText("Batchi Bat Mic");
+  await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
   await listen(page);
   expect((await snapshot(page)).liveMaxFreq).toBe(RATE / 2);
   expect((await control.stats(page)).requests).toBe(0);
@@ -533,9 +532,9 @@ test("after a reload, a known mic is chosen again", async ({ page }) => {
 
 test("a known mic is chosen when it is plugged in later", async ({ page }) => {
   await openApp(page, { known: true, pluggedIn: false });
-  await expect(micButton(page)).not.toContainText("Batchi Bat Mic");
+  await expect(menuButton(page)).not.toHaveAttribute("title", MIC_IN_USE);
   await control.plugIn(page);
-  await expect(micButton(page)).toContainText("Batchi Bat Mic");
+  await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
   expect((await control.stats(page)).requests).toBe(0);
 });
 
@@ -551,15 +550,15 @@ test("a mic that cannot be opened when Listen is pressed opens the chooser, then
   await expect.poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 25_000 }).toBeGreaterThan(0.3);
 });
 
-test("choosing Browser in the mic menu closes the USB mic and listens with the browser's", async ({ page }) => {
+test("choosing Browser default in the Mic menu closes the USB mic and listens with the browser's", async ({ page }) => {
   await withMic(page);
   await listen(page);
   await menuButton(page).click();
-  await page.locator(".layer-panel").getByRole("button", { name: "Browser", exact: true }).click();
+  await page.locator(".mic-menu .mic-chooser-device-name", { hasText: /^Browser default/ }).click();
   await expect.poll(() => control.opened(page)).toBe(false);
   await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
-  await expect(micButton(page)).not.toContainText("Batchi Bat Mic");
-  if (await page.getByText("Mic removes sound below").isVisible()) throw new Error("The USB mic's note is still shown");
+  await expect(menuButton(page)).not.toHaveAttribute("title", MIC_IN_USE);
+  if (await page.locator(".mic-menu-format").getByText("Mic removes sound below").isVisible()) throw new Error("The USB mic's note is still shown");
   await menuButton(page).click();
   const starts = (await control.stats(page)).starts;
   await listen(page);
@@ -577,7 +576,7 @@ test("the mic is hidden until ?batmic=on, which is remembered", async ({ page })
   };
   await open("/");
   await expect(page.locator(".mic-chooser-group-title", { hasText: "Browser Audio Devices" })).toBeVisible();
-  await expect(page.locator(".modal-dialog")).not.toContainText("Batchi Bat Mic");
+  await expect(page.locator(".mic-menu")).not.toContainText("Batchi Bat Mic");
   await shot(page, "chooser-hidden");
   await open("/?batmic=on");
   await expect(micRow(page)).toBeVisible();
@@ -597,7 +596,7 @@ test("a browser without WebUSB shows nothing of the mic", async ({ page }) => {
   expect(await page.evaluate(() => "usb" in navigator)).toBe(false);
   await openChooser(page);
   await expect(page.locator(".mic-chooser-group-title", { hasText: "Browser Audio Devices" })).toBeVisible();
-  await expect(page.locator(".modal-dialog")).not.toContainText("Batchi Bat Mic");
+  await expect(page.locator(".mic-menu")).not.toContainText("Batchi Bat Mic");
   await shot(page, "chooser-no-webusb");
 });
 
@@ -619,7 +618,7 @@ test("the Tauri apps show nothing of the mic and do not ask WebUSB", async ({ pa
   });
   await load(page);
   await openChooser(page);
-  await expect(page.locator(".modal-dialog")).not.toContainText("Batchi Bat Mic");
+  await expect(page.locator(".mic-menu")).not.toContainText("Batchi Bat Mic");
   expect(await page.evaluate(() => (window as any).__asked)).toBeUndefined();
 });
 
@@ -840,13 +839,13 @@ test("unplugging while listening stops it, and plugging in again chooses the mic
   await control.unplug(page);
   await expect(toast(page, "USB mic disconnected")).toBeVisible();
   await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
-  await expect(micButton(page)).not.toContainText("Batchi Bat Mic");
+  await expect(menuButton(page)).not.toHaveAttribute("title", MIC_IN_USE);
   // Listen does not start with another microphone.
   await listenButton(page).click();
   await expect(chooserTitle(page)).toBeVisible();
   await page.keyboard.press("Escape");
   await control.plugIn(page);
-  await expect(micButton(page)).toContainText("Batchi Bat Mic");
+  await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
   await listen(page);
   expect((await control.stats(page)).requests).toBe(1);
 });

@@ -153,7 +153,7 @@ async function openRecording(page: Page, file: string | { name: string; buffer: 
   const input = page.locator('input[type="file"][accept*=".wav"]').first();
   if (typeof file === "string") await input.setInputFiles(file);
   else await input.setInputFiles({ ...file, mimeType: "audio/wav" });
-  await expect(page.locator("canvas").first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator(".chart-stage > canvas").first()).toBeVisible({ timeout: 60_000 });
   await page.waitForFunction(
     () => typeof (window as { __oversample_test?: unknown }).__oversample_test === "function",
   );

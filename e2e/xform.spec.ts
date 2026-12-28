@@ -49,7 +49,7 @@ async function openRecording(page: Page) {
     .locator('input[type="file"][accept*=".wav"]')
     .first()
     .setInputFiles({ name: "sweeps.wav", mimeType: "audio/wav", buffer: sweepWav(192_000, 0.5) });
-  await expect(page.locator("canvas").first()).toBeVisible();
+  await expect(page.locator(".chart-stage > canvas").first()).toBeVisible();
 }
 
 const xformSwitch = (page: Page) => page.getByRole("switch", { name: "XForm" });

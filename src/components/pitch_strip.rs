@@ -502,6 +502,7 @@ pub fn PitchStrip() -> impl IntoView {
                     text.get().map(|t| view! { <span class="pitch-strip-text">{t}</span> })
                 }}
                 <Playhead/>
+                <crate::components::mark_flags::MarkFlags numbers=false/>
             </div>
         </div>
     }

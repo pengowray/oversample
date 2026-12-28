@@ -35,7 +35,7 @@ async function ready(page: Page) {
 
 async function chooseInMenu(page: Page, name: string) {
   await micMenu(page).click();
-  await page.locator(".layer-panel-opt", { hasText: new RegExp(`^${name}$`) }).click();
+  await page.locator(".mic-menu .mic-chooser-device-name", { hasText: new RegExp(`^${name}`) }).first().click();
   await micMenu(page).click();
   await expect(page.locator(".layer-panel")).toHaveCount(0);
 }
@@ -180,7 +180,7 @@ test.describe("in the apps", () => {
   test("Ask, Listen and the same USB mic again: it listens, though the mic was still closing", async ({ page }) => {
     await appWithMics(page);
     await usedUsb(page);
-    await chooseInMenu(page, "Ask");
+    await chooseInMenu(page, "Ask each time");
     await page.keyboard.press("l");
     await usbRow(page).click();
     await hearsAudio(page);
@@ -190,33 +190,29 @@ test.describe("in the apps", () => {
   test("choosing another mic closes the one that is open", async ({ page }) => {
     await appWithMics(page);
     await usedUsb(page);
-    await chooseInMenu(page, "Ask");
+    await chooseInMenu(page, "Ask each time");
     await page.keyboard.press("l");
     await systemDefault(page).click();
     await hearsAudio(page);
     expect(await open(page)).toEqual({ usb: false, cpal: true });
   });
 
-  test("System default, once chosen, is the name on the mic button and in its menu", async ({ page }) => {
+  test("System default, once chosen, is in the Mic button's tooltip and marked in its menu", async ({ page }) => {
     await appWithMics(page);
-    const button = page.locator(".mic-select-btn");
-    await chooseInMenu(page, "Ask");
-    await expect(button).toContainText("No mic selected");
-    await expect(button).toHaveClass(/mic-empty/);
+    const button = micMenu(page);
+    await chooseInMenu(page, "Ask each time");
+    await expect(button).toHaveAttribute("title", "Microphone: none chosen yet");
     await page.keyboard.press("l");
     await systemDefault(page).click();
     await hearsAudio(page);
-    await expect(button).toContainText("System default");
-    await expect(button).toHaveClass(/mic-chosen/);
     await expect(button).toHaveAttribute("title", "Microphone: System default");
     await micMenu(page).click();
-    await expect(page.locator(".layer-panel")).toContainText("System default");
-    await expect(page.locator(".layer-panel")).not.toContainText("No mic selected");
+    await expect(page.locator(".mic-menu .selected")).toHaveCount(1);
+    await expect(page.locator(".mic-menu .selected")).toContainText("System default");
     await micMenu(page).click();
     // Ask forgets the choice.
-    await chooseInMenu(page, "Ask");
-    await expect(button).toContainText("No mic selected");
-    await expect(button).toHaveClass(/mic-empty/);
+    await chooseInMenu(page, "Ask each time");
+    await expect(button).toHaveAttribute("title", "Microphone: none chosen yet");
   });
 
   test("None, chosen while a changed Channels setting opens the mic again, closes it", async ({ page }) => {
@@ -231,7 +227,7 @@ test.describe("in the apps", () => {
       .locator("select")
       .selectOption("stereo");
     await page.waitForTimeout(200);
-    await page.locator(".layer-panel-opt", { hasText: /^None$/ }).click();
+    await page.locator(".mic-menu button", { hasText: /^No microphone$/ }).click();
     await page.waitForTimeout(3000);
     expect(await open(page)).toEqual({ usb: false, cpal: false });
     expect(await listening(page)).toBe(false);
@@ -258,7 +254,7 @@ test.describe("while a recording is being saved, in the apps", () => {
    * stop. The recording then takes 1.5 s to be saved. */
   async function stopsRecording(page: Page, withListen: boolean) {
     await appWithMics(page);
-    await page.getByTitle("Record settings").first().click();
+    await page.locator(".record-to-btn").first().click();
     await page.getByRole("button", { name: "To memory", exact: true }).click();
     await page.keyboard.press("Escape");
     await page.keyboard.press("r");
@@ -345,7 +341,7 @@ test.describe("a save that takes minutes, in the apps", () => {
 
   async function records(page: Page, to: "To memory" | "To file") {
     if (to === "To memory") {
-      await page.getByTitle("Record settings").first().click();
+      await page.locator(".record-to-btn").first().click();
       await page.getByRole("button", { name: to, exact: true }).click();
       await page.keyboard.press("Escape");
     } else {
@@ -573,7 +569,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.evaluate(() =>
       (window as any).__oversampleUsbHotplug({ event: "detached", product: "Bat USB mic", deviceName: "/dev/usb/1" }));
     await expect.poll(() => page.evaluate(() => (window as any).__stopped)).toEqual(["usb"]);
-    await micMenu(page).locator("xpath=preceding-sibling::button[1]").click();
+    await micMenu(page).click();
     await systemDefault(page).click();
     await saveEnds(page);
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
@@ -905,8 +901,8 @@ test.describe("a save that takes minutes, in the apps", () => {
     expect(kept).toBeGreaterThan(length - 0.65);
     expect(kept).toBeLessThan(length - 0.45);
     // Play plays all of it.
-    await page.getByTitle("Play start position").first().click();
-    await page.getByRole("button", { name: /^All . Play from start$/ }).click();
+    await page.locator(".play-from-btn").first().click();
+    await page.locator(".layer-panel button", { hasText: /^Start of recording/ }).click();
     await notesPlayback(page);
     await page.keyboard.press("Space");
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
@@ -957,8 +953,8 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect.poll(() => calls(page, "mic_take_recorded_samples")).toBe(1);
     const { origin, length } = await savedPlace(page);
     expect(origin).toBeGreaterThan(1);
-    await page.getByTitle("Play start position").first().click();
-    await page.getByRole("button", { name: /^All . Play from start$/ }).click();
+    await page.locator(".play-from-btn").first().click();
+    await page.locator(".layer-panel button", { hasText: /^Start of recording/ }).click();
     await notesPlayback(page);
     await page.keyboard.press("Space");
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
@@ -1005,7 +1001,7 @@ test.describe("a save that takes minutes, in the apps", () => {
       const w = window as any;
       w.__saveEnds = new Promise((r) => { w.__endSave = r; });
     });
-    await page.getByTitle("Record settings").first().click();
+    await page.locator(".record-to-btn").first().click();
     await page.getByRole("button", { name: /^Listen only/ }).click();
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
     await page.evaluate(() => { (window as any).__oversampleStopCapture(); });
@@ -1060,7 +1056,7 @@ test.describe("a save that takes minutes, in the apps", () => {
   async function recordsFromListening(page: Page, secs: number, to: "To memory" | "To file") {
     await page.evaluate(() => { (window as any).__exactWav = true; });
     if (to === "To memory") {
-      await page.getByTitle("Record settings").first().click();
+      await page.locator(".record-to-btn").first().click();
       await page.getByRole("button", { name: to, exact: true }).click();
       await page.keyboard.press("Escape");
     } else {
@@ -1365,7 +1361,7 @@ test.describe("a save that takes minutes, in the apps", () => {
   test("a recording played while it is saved goes on when the save ends, and the view is fitted to it", async ({ page }) => {
     await opensApp(page);
     await page.evaluate(() => { (window as any).__exactWav = true; });
-    await page.getByTitle("Record settings").first().click();
+    await page.locator(".record-to-btn").first().click();
     await page.getByRole("button", { name: "To memory", exact: true }).click();
     await page.keyboard.press("Escape");
     // A narrow main view shows 8 s of the live sound.
@@ -1569,14 +1565,14 @@ test.describe("in the Android app", () => {
     // The Files panel is open at the start, over the Record menu.
     await page.locator(".toolbar-sidebar-tab-left").click();
     await expect(page.locator(".mic-detected-text")).not.toBeInViewport();
-    await page.getByTitle("Record settings").first().click();
+    await page.locator(".record-to-btn").first().click();
     await page.getByRole("button", { name: "To memory", exact: true }).click();
     await page.keyboard.press("Escape");
     await page.keyboard.press("r");
     await page.getByText("System default", { exact: true }).click();
     await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
-    await page.getByTitle("Record settings").first().click();
+    await page.locator(".record-to-btn").first().click();
     await page.getByRole("button", { name: /^To file/ }).click();
     await page.keyboard.press("Escape");
     await page.evaluate(() => {
@@ -1599,7 +1595,7 @@ test.describe("in the Android app", () => {
 
   test("Android keeps the app running from a recording to \"Listen only\"", async ({ page }) => {
     await recordsToFile(page);
-    await page.getByTitle("Record settings").first().click();
+    await page.locator(".record-to-btn").first().click();
     await page.getByRole("button", { name: /^Listen only/ }).click();
     await expect.poll(() => calls(page)).toContain("stop_recording");
     await page.waitForTimeout(300);
@@ -1860,7 +1856,7 @@ test.describe("in the browser", () => {
 
   /** Listens on the mic called "Mic two", then stops. The mic stays open. */
   async function usedMicTwo(page: Page) {
-    await chooseInMenu(page, "Ask");
+    await chooseInMenu(page, "Ask each time");
     await page.keyboard.press("l");
     await page.locator(".mic-chooser-device", { hasText: "Mic two" }).click();
     await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
@@ -1872,9 +1868,9 @@ test.describe("in the browser", () => {
   test("Browser after a chosen mic closes it and uses the browser's default", async ({ page }) => {
     await browserWithMics(page);
     await usedMicTwo(page);
-    await chooseInMenu(page, "Browser");
+    await chooseInMenu(page, "Browser default");
     await expect.poll(() => liveStreams(page)).toEqual([]);
-    await expect(page.locator(".mic-combo-row")).toContainText("Browser default");
+    await expect(micMenu(page)).toHaveAttribute("title", "Microphone: Browser default");
     await page.keyboard.press("l");
     await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
     expect(await liveStreams(page)).toEqual([null]);
@@ -1884,7 +1880,7 @@ test.describe("in the browser", () => {
    * buffer of a mic that only listens is then 4 s long. */
   async function recordsInBrowser(page: Page) {
     await browserWithMics(page);
-    await chooseInMenu(page, "Browser");
+    await chooseInMenu(page, "Browser default");
     await micMenu(page).click();
     await page.locator("select", { has: page.locator('option[value="30"]') }).selectOption("2");
     await micMenu(page).click();
@@ -1916,7 +1912,7 @@ test.describe("in the browser", () => {
 
   test("Record while listening: annotations move to the recording's times", async ({ page }) => {
     await browserWithMics(page);
-    await chooseInMenu(page, "Browser");
+    await chooseInMenu(page, "Browser default");
     await micMenu(page).click();
     await page.locator("select", { has: page.locator('option[value="30"]') }).selectOption("2");
     await micMenu(page).click();
@@ -1946,7 +1942,7 @@ test.describe("in the browser", () => {
 
   test("Listen with a timeline open closes the timeline and shows the live view", async ({ page }) => {
     await browserWithMics(page);
-    await chooseInMenu(page, "Browser");
+    await chooseInMenu(page, "Browser default");
     const wav = (hz: number) => {
       const rate = 48_000;
       const n = rate * 2;
@@ -2008,7 +2004,7 @@ test.describe("in the browser", () => {
   test("None closes the mic", async ({ page }) => {
     await browserWithMics(page);
     await usedMicTwo(page);
-    await chooseInMenu(page, "None");
+    await chooseInMenu(page, "No microphone");
     await expect.poll(() => liveStreams(page)).toEqual([]);
   });
 
@@ -2017,7 +2013,7 @@ test.describe("in the browser", () => {
     await page.evaluate(() => { (window as any).__micDelay = 1500; });
     await page.keyboard.press("l");
     await page.waitForTimeout(200);
-    await chooseInMenu(page, "None");
+    await chooseInMenu(page, "No microphone");
     await expect.poll(async () => (await streams(page)).length, { timeout: 10_000 }).toBe(1);
     await page.waitForTimeout(1000);
     expect(await liveStreams(page)).toEqual([]);

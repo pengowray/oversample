@@ -992,7 +992,7 @@ test("clean view hides the boxes, and menus open over them", async ({ page }) =>
 test("the boxes follow the microphone", async ({ page }) => {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await expect(page.locator(".overlays-btn")).not.toHaveClass(/disabled/, { timeout: 20_000 });
   await toggle(page, "spectrum", "pulse");
   await expect(box(page, "spectrum").locator(".pip-detail")).toHaveText(/\d/);
@@ -1006,7 +1006,7 @@ test("the boxes follow the microphone", async ({ page }) => {
   await expect(pulse.locator(".pip-detail")).toHaveText(/\d/, { timeout: 15_000 });
   await lock.click();
   await expect(lock).toHaveAttribute("aria-pressed", "true");
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await expect(lock).toHaveAttribute("aria-pressed", "false");
   await expect(pulse.locator(".pip-detail")).toBeEmpty();
   await expect(box(page, "spectrum").locator(".pip-detail")).toBeEmpty();

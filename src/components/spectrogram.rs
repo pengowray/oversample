@@ -258,6 +258,9 @@ fn debug_tile_kind(
     }
 }
 
+/// The colour of the marks in 3D: `--mark` in style.css.
+const MARK_COLOUR: &str = "#ffcb3d";
+
 #[component]
 pub fn Spectrogram() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -481,10 +484,12 @@ pub fn Spectrogram() -> impl IntoView {
             let _size_tick = canvas_size_tick.get(); // trigger redraw when canvas resizes
             let scroll = state.view.scroll_offset().get();
             let zoom = state.view.zoom_level().get();
-            let bookmarks = state.viewmode.bookmarks().get();
+            let marks = state.viewmode.bookmarks().get();
             let canvas_tool = state.interaction.canvas_tool().get();
             let selection = state.interaction.selection().get();
             let is_playing = state.playback.is_playing().get();
+            // The playhead line shows where Play goes on: no "here" line then.
+            let held = state.playback.held().with(Option::is_some);
             let het_interacting = state.transform.het_interacting().get();
             let dragging = state.interaction.is_dragging().get();
             let het_freq = state.transform.het_frequency().get();
@@ -1912,7 +1917,7 @@ pub fn Spectrogram() -> impl IntoView {
                 let px_per_sec = display_w as f64 / visible_time;
 
                 // Draw static position marker when not playing in FromHere mode
-                if !is_playing && canvas_tool == CanvasTool::Hand {
+                if !is_playing && !held && canvas_tool == CanvasTool::Hand {
                     crate::canvas::overlays::draw_play_mark(
                         &ctx,
                         &state,
@@ -1923,14 +1928,17 @@ pub fn Spectrogram() -> impl IntoView {
                     );
                 }
 
-                // Draw bookmark dots (yellow circles at top edge)
-                ctx.set_fill_style_str("rgba(255, 200, 50, 0.9)");
-                for bm in &bookmarks {
-                    let x = (bm.time - scroll) * px_per_sec;
-                    if x >= 0.0 && x <= display_w as f64 {
-                        ctx.begin_path();
-                        let _ = ctx.arc(x, 6.0, 4.0, 0.0, std::f64::consts::TAU);
-                        ctx.fill();
+                // The marks. The flat view has `MarkFlags` for them, which can't lie
+                // on the 3D surface.
+                if in_3d {
+                    ctx.set_fill_style_str(MARK_COLOUR);
+                    ctx.set_font("bold 12px sans-serif");
+                    for (i, mark) in marks.iter().enumerate() {
+                        let x = (mark.time - scroll) * px_per_sec;
+                        if x >= 0.0 && x <= display_w as f64 {
+                            ctx.fill_rect(x - 0.75, 0.0, 1.5, display_h as f64);
+                            crate::view_3d::fill_text(&ctx, &(i + 1).to_string(), x + 4.0, 12.0);
+                        }
                     }
                 }
             }
@@ -2269,6 +2277,7 @@ pub fn Spectrogram() -> impl IntoView {
             <crate::components::pip::PulseMark/>
             <crate::components::part_bar::PartMark/>
             <Playhead/>
+            <crate::components::mark_flags::MarkFlags/>
             </div>
             </div>
             </div>

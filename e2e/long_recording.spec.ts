@@ -102,7 +102,7 @@ test("Download pressed at the stop gives all of the recording", async ({ page })
   // In one step, so that the recording is not ready yet.
   const file = page.waitForEvent("download", { timeout: 3_000 }).catch(() => null);
   await page.evaluate(() => {
-    document.querySelector<HTMLElement>('button[title="Record"]')!.click();
+    document.querySelector<HTMLElement>(".rec-btn")!.click();
     document.querySelector<HTMLElement>(".unsaved-banner")!.click();
   });
   const early = await file;
@@ -117,7 +117,7 @@ test("Download pressed at the stop gives all of the recording", async ({ page })
  * in the recording, and its place in the mic's file. */
 async function plays(page: Page): Promise<{ at: number; place: number }> {
   // Space would stop the recording.
-  const button = page.locator('button[title="Play / Stop"]').first();
+  const button = page.locator(".play-main-btn").first();
   await page.evaluate(() => (window as any).__oversample_capture_playback());
   await button.click();
   const captured = await page.waitForFunction(() => {
@@ -126,7 +126,7 @@ async function plays(page: Page): Promise<{ at: number; place: number }> {
   });
   const { samples } = (await captured.jsonValue())!;
   const pos = Math.round((await snap(page)).lastStream.startSecs * RATE);
-  await button.click();
+  await page.locator(".stop-btn").click();
   await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
   // Whole sound from its first sample.
   const found = Array.from({ length: samples.length - 1 }, (_, i) => i).find(
@@ -137,7 +137,7 @@ async function plays(page: Page): Promise<{ at: number; place: number }> {
 
 /** Chooses where Play starts. */
 async function playFrom(page: Page, option: string) {
-  await page.locator('button[title="Play start position"]').first().click();
+  await page.locator(".play-from-btn").first().click();
   await page.locator(".layer-panel button", { hasText: option }).click();
 }
 
@@ -150,10 +150,10 @@ test("Play during a long recording plays each sound at its own time", async ({ p
   expect(base).toBeGreaterThan(1);
 
   // All of what is in memory, from the line in the view, and a selection.
-  await playFrom(page, "All — Play from start");
+  await playFrom(page, "Start of recording");
   const all = await plays(page);
   expect(all.at / RATE).toBeGreaterThanOrEqual(base - 0.01);
-  await playFrom(page, "From here — Current position");
+  await playFrom(page, "Here (dashed line)");
   const here = await plays(page);
   expect(here.at / RATE).toBeGreaterThanOrEqual(base - 0.01);
   const axis = (await page.locator(".chart-stage > canvas").first().boundingBox())!;
@@ -164,7 +164,7 @@ test("Play during a long recording plays each sound at its own time", async ({ p
   await page.mouse.up();
   const selected = (await snap(page)).selection.timeStart * RATE;
   expect(selected).toBeGreaterThan(here.at);
-  await playFrom(page, "Auto — Selected / Here / All");
+  await playFrom(page, "Auto");
   const selection = await plays(page);
   expect(Math.abs(selection.at - selected)).toBeLessThan(3);
 
@@ -182,7 +182,7 @@ test("Play during an ordinary recording that was started while listening begins 
   await page.waitForTimeout(3_000);
   const base = (await snap(page)).liveRingBase as number;
   expect(base).toBeGreaterThan(1);
-  await playFrom(page, "All — Play from start");
+  await playFrom(page, "Start of recording");
   const all = await plays(page);
   expect(all.at / RATE).toBeGreaterThanOrEqual(base - 0.01);
   expect(all.at / RATE).toBeLessThan(base + 1);

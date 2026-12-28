@@ -265,7 +265,7 @@ async function analysePart(page: Page, from: number, to: number) {
   await page.locator(".part-button").click();
   await page.locator(".part-menu .part-opt", { hasText: /^\s*Selection/ }).first().click();
   await page.getByRole("button", { name: "Analyse this part", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeVisible();
+  await expect(page.locator(".detection-stop-btn")).toBeVisible();
   await ended(page);
-  await expect(page.getByRole("button", { name: "Stop", exact: true })).toHaveCount(0);
+  await expect(page.locator(".detection-stop-btn")).toHaveCount(0);
 }

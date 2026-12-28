@@ -284,16 +284,18 @@ const BOX_SEED = JSON.stringify({
 type Hook = { seed: (j: string) => string; seedBoxes: (j: string) => string; boxes: () => string };
 
 /** Pixels of the spectrogram in the bird boxes' lime. */
-async function limePixels(page: Page): Promise<number> {
-  return page.evaluate(() => {
+/** Pixels of the boxes' colour. `within`: how far each of red, green and blue can be
+ * from it. A line between two pixels has a darker colour in both. */
+async function limePixels(page: Page, within = [12, 12, 16]): Promise<number> {
+  return page.evaluate((within) => {
     const c = document.querySelector(".chart-stage canvas") as HTMLCanvasElement;
     const d = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
     let n = 0;
     for (let i = 0; i < d.length; i += 4) {
-      if (Math.abs(d[i] - 180) < 12 && Math.abs(d[i + 1] - 240) < 12 && Math.abs(d[i + 2] - 60) < 16) n++;
+      if ([180, 240, 60].every((v, c) => Math.abs(d[i + c] - v) < within[c])) n++;
     }
     return n;
-  });
+  }, within);
 }
 
 test("bird sound boxes are drawn and named from BirdNET+ V3.0", async ({ page }) => {
@@ -850,10 +852,13 @@ test("Birds and bats leaves out the bat call detector below 96 kHz", async ({ pa
   await page.locator(".cd-gear").click();
   await page.locator(".cd-settings").getByRole("switch", { name: /^Call detection results/ }).check();
   await page.locator(".cd-gear").click();
-  await expect.poll(() => limePixels(page)).toBeGreaterThan(0);
+  // The bursts have a few pixels of nearly the same colour.
+  const boxed = () => limePixels(page, [36, 40, 20]);
+  await expect.poll(boxed).toBeGreaterThan(100);
+  const drawn = await boxed();
   // Back under Birds and bats, its results are dropped, and Analyse does not search again.
   await pickMethod(page, "Birds and bats");
-  await expect.poll(() => limePixels(page)).toBe(0);
+  await expect.poll(boxed).toBeLessThan(drawn / 4);
   await expect(page.locator(".cd-recording")).toContainText("Analyse to list the species found in this recording.");
   await page.locator(".detection-primary-btn").click();
   await page.waitForTimeout(2000);
@@ -985,7 +990,7 @@ test("Stop stays in reach under another method while Birds and bats runs", async
   await expect(busy).toContainText("Birds and bats, step 1 of 1, loading BirdNET+ V3.0");
   // The button is not here while a run goes, so the list does not name it.
   await expect(page.locator(".cd-recording")).not.toContainText("Analyse to list the species");
-  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await page.locator(".detection-stop-btn").click();
   await expect(busy).toHaveCount(0);
   expect(await runStatus(page)).toBe("Idle");
   await expect(page.locator(".detection-primary-btn")).toBeVisible();

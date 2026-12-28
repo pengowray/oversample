@@ -35,7 +35,7 @@ test("while listening, the corner zooms kHz and time, and Full range shows", asy
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => typeof (window as { __oversample_test?: unknown }).__oversample_test === "function");
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await expect.poll(async () => (await snap(page)).liveTotalTime, { timeout: 25_000 }).toBeGreaterThan(0.05);
 
   const khz = page.locator(".main-view .zoom-half-khz button");
@@ -68,6 +68,6 @@ test("while listening, the corner zooms kHz and time, and Full range shows", asy
   await expect(popup.getByRole("button", { name: "Whole recording" })).toHaveCount(0);
   await page.keyboard.press("Escape");
 
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   expect(errors).toEqual([]);
 });

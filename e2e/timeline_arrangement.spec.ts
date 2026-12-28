@@ -513,8 +513,8 @@ test.describe("timeline arrangement", () => {
 
     // Play the whole 3 s: the selection is 0.6 s long, and Play could end before
     // Solo is pressed again below.
-    await page.locator('button[title="Play start position"]').click();
-    await page.locator(".layer-panel-opt", { hasText: "Play from start" }).click();
+    await page.locator(".play-from-btn").click();
+    await page.locator(".layer-panel-opt", { hasText: /^Start of recording/ }).click();
 
     // All rows play together; Solo on the middle row plays only bravo.
     const out = process.env.ARRANGE_OUT;
@@ -538,7 +538,7 @@ test.describe("timeline arrangement", () => {
     await expect(page.locator(".timeline-row-label:visible")).toHaveCount(3);
     await page.waitForTimeout(1500);
     if (out) await page.screenshot({ path: `${out}/rows-3-wave.png` });
-    await page.getByRole("button", { name: "Spec", exact: true }).click();
+    await page.locator(".view-bar").getByRole("button", { name: "Spec", exact: true }).click();
 
     // The Project tab lists the rows from the top. Move alpha down one row.
     await expect.poll(() => cardNames(page, ".project-file-item")).toEqual(NAMES);

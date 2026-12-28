@@ -133,15 +133,16 @@ function row(page: Page, name: string) {
 }
 
 async function openChooser(page: Page) {
-  await page.locator(".mic-combo-row button").first().click();
-  await expect(page.locator(".modal-title", { hasText: "Choose Microphone" })).toBeVisible();
+  if (!(await page.locator(".mic-menu").isVisible())) await page.locator(".mic-options-btn").click();
+  await expect(page.locator(".mic-menu-devices")).toBeVisible();
   await expect(page.getByText("Loading devices")).toHaveCount(0);
 }
 
 async function choose(page: Page, name: string) {
   await openChooser(page);
   await row(page, name).click();
-  await expect(page.locator(".modal-title", { hasText: "Choose Microphone" })).toHaveCount(0);
+  await page.locator(".mic-options-btn").click();
+  await expect(page.locator(".mic-menu")).toHaveCount(0);
 }
 
 function rateSelect(page: Page) {
@@ -151,7 +152,7 @@ function rateSelect(page: Page) {
 }
 
 async function openMicMenu(page: Page) {
-  await page.getByTitle("Microphone options (strategy, capture format)").click();
+  await page.locator(".mic-options-btn").click();
   await expect(rateSelect(page)).toBeVisible();
 }
 

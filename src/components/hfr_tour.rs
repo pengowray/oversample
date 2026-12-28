@@ -230,10 +230,8 @@ pub fn start_tour(state: AppState) {
         state.panels.left_collapsed().set(true);
         state.panels.right_collapsed().set(true);
     }
-    // The last step is pressing Play, which would stop a play in progress.
-    if state.playback.is_playing().get_untracked() {
-        crate::audio::playback::stop(&state);
-    }
+    // The last step is pressing Play, which would pause a play in progress.
+    crate::audio::playback::stop_any(&state);
     // The chromagram has no frequency gutter.
     if state.viewmode.main_view().get_untracked() == MainView::Chromagram {
         state.viewmode.main_view().set(MainView::Spectrogram);

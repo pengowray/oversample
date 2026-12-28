@@ -71,7 +71,7 @@ async function listenWithChannels(page: Page, channels: "mono" | "stereo") {
   await page.addInitScript((mode) => localStorage.setItem("oversample_mic_channel_mode", mode), channels);
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await page.waitForFunction(
     () => {
       const s = (window as any).__oversample_test();
@@ -113,7 +113,7 @@ test("stereo image: listening in stereo plots the mic's left and right", async (
 test("stereo image: listening in mono says how to get a plot", async ({ page }) => {
   await listenWithChannels(page, "mono");
   await expect(page.locator(".right-sidebar .sidebar-panel-empty")).toHaveText(
-    "Live input is mono. To plot it, set Channels to Stereo in Microphone options.",
+    "Live input is mono. To plot it, set Channels to Stereo in the Mic menu.",
     { timeout: 15_000 },
   );
   await expect(page.locator(".stereo-image-canvas")).toHaveCount(0);

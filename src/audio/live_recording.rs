@@ -1688,9 +1688,8 @@ fn update_or_create_file(
             // on (`StoppedRecording::entry_has_sound`).
             if state.saved_part_untracked(id) == Some(EntryPart::LastSeconds)
                 && state.library.current_index().get_untracked() == Some(idx)
-                && state.playback.is_playing().get_untracked()
             {
-                crate::audio::playback::stop(&state);
+                crate::audio::playback::stop_any(&state);
             }
             // What was found and measured during the recording is of a part of it.
             crate::forget::new_sound(state, id);
@@ -2263,7 +2262,7 @@ fn fit_view_to_recording(
     if crate::components::app::view_file_id() == Some(file_id) {
         state.view.scroll_offset().set(0.0);
         // The end of playback leaves the view fitted.
-        if state.playback.is_playing().get_untracked() {
+        if crate::audio::playback::has_position(&state) {
             state.view.pre_play_scroll().set(0.0);
         }
     } else {

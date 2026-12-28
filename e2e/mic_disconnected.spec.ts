@@ -32,7 +32,7 @@ async function opensApp(page: Page, isUsb = false) {
 
 async function records(page: Page, mode: "To file" | "To memory") {
   await page.evaluate((toFile) => { (window as any).__toFile = toFile; }, mode === "To file");
-  await page.getByTitle("Record settings").first().click();
+  await page.locator(".record-to-btn").first().click();
   await page.getByRole("button", { name: mode, exact: true }).click();
   await page.keyboard.press("Escape");
   await page.keyboard.press("r");
@@ -47,7 +47,7 @@ const disconnects = (page: Page) =>
 
 /** The next Listen asks which mic to use, and does not take another by itself. */
 async function asksForAMic(page: Page) {
-  await expect(page.locator(".mic-select-btn")).toContainText("No mic selected");
+  await expect(page.locator(".mic-options-btn")).toHaveAttribute("title", "Microphone: none chosen yet");
   await page.keyboard.press("l");
   await expect(page.locator(".mic-chooser-device").first()).toBeVisible();
   expect((await snap(page)).listening).toBe(false);

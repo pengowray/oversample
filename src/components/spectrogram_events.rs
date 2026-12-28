@@ -49,6 +49,46 @@ pub fn covers_label_area(el: &web_sys::Element) -> bool {
     r.left() < right && r.right() > left && r.top() < bottom && r.bottom() > top
 }
 
+/// How long the picture takes to glide to its place after a press on it moved
+/// the playhead.
+const GLIDE_MS: f64 = 350.0;
+
+thread_local! {
+    /// A glide of the picture: when it began, and how far (s) the view was then
+    /// from where it goes.
+    static GLIDE: std::cell::Cell<Option<(f64, f64)>> = const { std::cell::Cell::new(None) };
+}
+
+/// After a press on the picture has moved the playhead: the view follows the
+/// playhead at a fixed place, so it would jump by nearly a screen at once.
+pub fn glide_to_playhead(state: &AppState) {
+    let (time_res, _) = state.view_time_scale_untracked();
+    let visible_time = viewport::visible_time(
+        state.viewmode.spectrogram_canvas_width().get_untracked(),
+        state.view.zoom_level().get_untracked(),
+        time_res,
+    );
+    let scroll = state.view.scroll_offset().get_untracked();
+    let playhead = state.playback.playhead_time().get_untracked();
+    let fraction = state.view.playhead_position().get_untracked().fraction();
+    let left = viewport::follow_scroll(fraction, playhead, scroll, visible_time)
+        .map(|target| (js_sys::Date::now(), scroll - target));
+    GLIDE.set(left);
+}
+
+/// How far (s) the view still is from its place in the glide.
+fn glide_left() -> f64 {
+    let Some((began, from)) = GLIDE.get() else {
+        return 0.0;
+    };
+    let done = (js_sys::Date::now() - began) / GLIDE_MS;
+    if !(0.0..1.0).contains(&done) {
+        GLIDE.set(None);
+        return 0.0;
+    }
+    from * (1.0 - done).powi(3)
+}
+
 /// Auto-scroll the viewport to follow the playhead during playback, with
 /// manual-scroll suspension support (resume once the playhead is back on-screen
 /// and the user has stopped scrolling for 200ms). Call from a single reactive
@@ -111,6 +151,7 @@ pub fn follow_playhead(state: &AppState, canvas_ref: NodeRef<leptos::html::Canva
 
     let fraction = state.view.playhead_position().get_untracked().fraction();
     if let Some(target) = viewport::follow_scroll(fraction, playhead, scroll, visible_time) {
+        let target = target + glide_left();
         state
             .view
             .scroll_offset()
@@ -120,6 +161,20 @@ pub fn follow_playhead(state: &AppState, canvas_ref: NodeRef<leptos::html::Canva
                 visible_time,
                 here_fraction,
             ));
+    }
+}
+
+/// A press at this point of the window on a view's canvas: while playing or
+/// paused, the playhead goes there (`playback::press_at`).
+pub fn press_time(
+    client_x: i32,
+    client_y: i32,
+    canvas_ref: &NodeRef<leptos::html::Canvas>,
+    state: AppState,
+) {
+    let at = pointer_to_xtf(f64::from(client_x), f64::from(client_y), canvas_ref, &state);
+    if let Some((_, _, t, _)) = at {
+        crate::audio::playback::press_at(&state, t);
     }
 }
 
@@ -1264,13 +1319,9 @@ pub fn on_pointerup(
                     state.interaction.active_focus().set(None);
                 }
             }
-            // Bookmark while playing
-            if state.playback.is_playing().get_untracked() {
-                let t = state.playback.playhead_time().get_untracked();
-                state
-                    .viewmode
-                    .bookmarks()
-                    .update(|bm| bm.push(crate::state::Bookmark { time: t }));
+            // While playing or paused, the playhead goes to the press.
+            if !ev.ctrl_key() && !ev.meta_key() && !ev.shift_key() {
+                press_time(ev.client_x(), ev.client_y(), canvas_ref, state);
             }
         }
 
@@ -1989,18 +2040,15 @@ pub fn on_touchend(
         }
         state.interaction.is_dragging().set(false);
 
-        // Hand tool: bookmark on tap (no significant drag) while playing, or launch inertia
+        // Hand tool: a tap (no significant drag) moves the playhead while playing or
+        // paused, a flick launches inertia
         if state.interaction.canvas_tool().get_untracked() == CanvasTool::Hand {
             let press_x = ix.drag.get_untracked().press_x();
             if let Some((touch, start_x)) = ev.changed_touches().get(0).zip(press_x) {
                 let dx = (touch.client_x() as f64 - start_x).abs();
-                if dx < 5.0 && state.playback.is_playing().get_untracked() {
-                    let t = state.playback.playhead_time().get_untracked();
-                    state
-                        .viewmode
-                        .bookmarks()
-                        .update(|bm| bm.push(crate::state::Bookmark { time: t }));
-                } else if dx >= 5.0 {
+                if dx < 5.0 {
+                    press_time(touch.client_x(), touch.client_y(), canvas_ref, state);
+                } else {
                     // Flick → launch inertia
                     let velocity = ix.velocity_tracker.with_value(|t| t.velocity_px_per_sec());
                     if let Some(canvas_el) = canvas_ref.get() {

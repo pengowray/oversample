@@ -55,7 +55,7 @@ async function startListening(page: Page) {
     undefined,
     { timeout: 15_000 },
   );
-  const listenBtn = page.locator('button[title="Toggle live listening (L)"]').first();
+  const listenBtn = page.locator(".listen-btn");
   await expect(listenBtn).toBeVisible({ timeout: 10_000 });
   await listenBtn.click();
   // Wait for the live waterfall to start producing real columns from the
@@ -78,9 +78,9 @@ test.describe("live listening", () => {
     // Toggle the overview to the waveform view. The toggle now lives in the
     // overview toolbar and previews the OTHER view, so it reads "Waveform"
     // while the spectrogram is shown — click it then to switch.
-    const ovBtn = page.locator(".overview-toolbar button").first();
+    const ovBtn = page.locator(".overview-layer-btn").first();
     await expect(ovBtn).toBeVisible({ timeout: 5_000 });
-    if (((await ovBtn.textContent()) ?? "").includes("Waveform")) {
+    if (((await ovBtn.textContent()) ?? "").includes("Wave")) {
       await ovBtn.click();
     }
 
@@ -340,7 +340,7 @@ test.describe("one sound at a time", () => {
     const playing = async () => ((await snapshot(page)) as Snap & { isPlaying: boolean }).isPlaying;
     await page.locator(".play-main-btn").click();
     await expect.poll(playing).toBe(true);
-    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await page.locator(".listen-btn").click();
     await expect.poll(async () => (await snapshot(page)).listening).toBe(true);
     await expect.poll(playing).toBe(false);
   });
@@ -371,8 +371,8 @@ test("the live view keeps running when a recording stops while listening", async
   await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
 
   // Record first, then turn on Listen during the recording.
-  const record = page.locator('button[title="Record"]').first();
-  const listen = page.locator('button[title="Toggle live listening (L)"]').first();
+  const record = page.locator(".rec-btn");
+  const listen = page.locator(".listen-btn");
   await record.click();
   const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
@@ -449,7 +449,7 @@ test("the Chromagram shows a recording's notes as they come in, at the right tim
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
-  const record = page.locator('button[title="Record"]').first();
+  const record = page.locator(".rec-btn");
   await record.click();
   const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect

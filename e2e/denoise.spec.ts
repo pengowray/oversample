@@ -75,7 +75,7 @@ async function openRecording(page: Page, name: string, wav: Buffer) {
     .locator('input[type="file"][accept*=".wav"]')
     .first()
     .setInputFiles({ name, mimeType: "audio/wav", buffer: wav });
-  await expect(page.locator("canvas").first()).toBeVisible();
+  await expect(page.locator(".chart-stage > canvas").first()).toBeVisible();
   await page.locator('button[title="Noise filter settings"]').click();
   await expect(page.getByText("Denoised copy", { exact: true })).toBeVisible();
 }

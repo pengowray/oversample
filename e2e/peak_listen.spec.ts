@@ -543,7 +543,7 @@ test("1:1 as a second mode is still there after it has played", async ({ page })
   await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
   await expect.poll(() => hearing(page)).toMatchObject({ hfrOn: false, playbackMode: "Normal" });
   await expect(extra).toHaveText(/PS/);
-  await page.locator(".play-main-btn").first().click();
+  await page.locator(".stop-btn").click();
   await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
   await expect.poll(() => hearing(page)).toMatchObject({ hfrOn: true, playbackMode: "Normal" });
   await expect(extra).toHaveText(/PS/);

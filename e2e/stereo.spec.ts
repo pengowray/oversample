@@ -143,11 +143,11 @@ test.describe("live listen", () => {
   async function listenInStereo(page: Page, stereo: boolean) {
     await openApp(page);
     if (stereo) {
-      await page.locator('button[title^="Microphone options"]').first().click();
+      await page.locator(".mic-options-btn").first().click();
       await page.locator('select:has(option[value="stereo"])').first().selectOption("stereo");
       await page.keyboard.press("Escape");
     }
-    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await page.locator(".listen-btn").click();
   }
 
   for (const [name, title] of [
@@ -174,7 +174,7 @@ test.describe("live listen", () => {
     await listenInStereo(page, false);
     await selectMode(page, "HET");
     await waitForBlocks(page, 5);
-    await page.locator('button[title^="Microphone options"]').first().click();
+    await page.locator(".mic-options-btn").first().click();
     await page.locator('select:has(option[value="stereo"])').first().selectOption("stereo");
     await page.waitForFunction(
       () => (window as unknown as { __audioTap: Tap }).__audioTap.captureChannels.at(-1) === 2,
@@ -194,10 +194,10 @@ test.describe("live listen", () => {
     await listenInStereo(page, true);
     await page.reload();
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-    await page.locator('button[title^="Microphone options"]').first().click();
+    await page.locator(".mic-options-btn").first().click();
     await expect(page.locator('select:has(option[value="stereo"])').first()).toHaveValue("stereo");
     await page.keyboard.press("Escape");
-    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await page.locator(".listen-btn").click();
     await selectMode(page, "HET");
     await waitForBlocks(page, 5);
     const tap = await readTap(page);
@@ -274,7 +274,7 @@ test.describe("recording", () => {
 
   /** Sets options in the mic panel, given as [label, value] pairs. */
   async function setMicOptions(page: Page, options: [string, string][]) {
-    const micOptions = page.locator('button[title^="Microphone options"]').first();
+    const micOptions = page.locator(".mic-options-btn").first();
     await micOptions.click();
     for (const [label, value] of options) {
       await page
@@ -287,9 +287,9 @@ test.describe("recording", () => {
 
   /** Listens, records for `recordMs`, stops, and returns the file the app saves. */
   async function recordFromListening(page: Page, listenMs: number, recordMs: number) {
-    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await page.locator(".listen-btn").click();
     await page.waitForTimeout(listenMs);
-    const record = page.locator('button[title="Record"]').first();
+    const record = page.locator(".rec-btn");
     await record.click();
     await page.waitForTimeout(recordMs);
     await record.click();
@@ -340,7 +340,7 @@ test.describe("recording", () => {
   }) => {
     await openApp(page);
     await setMicOptions(page, [["Channels", "stereo"]]);
-    const record = page.locator('button[title="Record"]').first();
+    const record = page.locator(".rec-btn");
     await record.click();
     // The "Ready to record" dialog appears unless the browser just asked for
     // mic permission.

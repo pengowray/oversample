@@ -38,7 +38,7 @@ const cloud = (page: Page, name: string) =>
   page.locator(".file-item", { hasText: name }).locator(".badge-drive");
 const uploads = (page: Page) => page.getByTestId("recording-uploads");
 const uploadList = (page: Page) => uploads(page).locator(".recording-upload");
-const recordSettings = (page: Page) => page.getByTitle(/^Record settings/).first();
+const recordSettings = (page: Page) => page.locator(".record-to-btn");
 const queue = (page: Page) =>
   page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? "[]") as { name: string; session?: unknown }[], QUEUE);
 
@@ -193,7 +193,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(toDrive(page)).toHaveClass(CHOSEN);
     await expect(page.getByRole("button", { name: "To memory", exact: true })).not.toHaveClass(CHOSEN);
     await page.keyboard.press("Escape");
-    await expect(page.getByTitle("Record settings. New recordings are saved to Google Drive.")).toBeVisible();
+    await expect(page.getByTitle("Where recordings are saved: Google Drive")).toBeVisible();
     const second = await records(page);
     expect(second).not.toBe(first);
     await uploaded(drive).toBe(2);
@@ -211,7 +211,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await expect(setting).toBeChecked();
     await setting.uncheck();
     await closeSettings(page);
-    await expect(recordSettings(page)).toHaveAttribute("title", "Record settings");
+    await expect(recordSettings(page)).toHaveAttribute("title", "Where recordings are saved");
     await records(page);
     await expect(unsaved(page)).toBeVisible();
     await page.waitForTimeout(1_000);
@@ -1456,8 +1456,8 @@ test.describe("Recordings to Google Drive (desktop app)", () => {
     await page.locator(".toolbar-sidebar-tab-left").click();
     await startRecording(page);
     await chooses(page, "To Google Drive");
-    const time = page.locator(".combo-btn-row", { has: recordSettings(page) }).locator(".combo-btn-left .layer-btn-value");
-    for (const [later, text] of [[0, /^\d\.\ds$/], [75_000, /^[78]\d\.\ds$/]] as const) {
+    const time = page.locator(".rec-btn .action-btn-name");
+    for (const [later, text] of [[0, /^Stop \d\.\ds$/], [75_000, /^Stop [78]\d\.\ds$/]] as const) {
       await page.evaluate((ms) => { (window as any).__later = ms; }, later);
       await expect(time).toHaveText(text);
       await expect.poll(() => time.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);

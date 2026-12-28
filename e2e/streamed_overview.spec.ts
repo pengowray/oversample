@@ -165,12 +165,12 @@ for (const [label, name, rate, codec] of formats) {
           ["Diff (L-R)", "left minus right"],
         ]) {
           const draws = (await drawnWave(page))!.draws;
-          await page.locator(".layer-btn", { hasText: "Ch" }).click();
+          await page.locator(".ch-btn").click();
           await page.locator(".layer-panel button", { hasText: option }).click();
           await expect.poll(async () => (await drawnWave(page))!.draws, { timeout: 10_000 }).toBeGreaterThan(draws);
           checkLoudSecond((await drawnWave(page))!, duration, `${label} ${what}`, 0.5);
         }
-        await page.locator(".layer-btn", { hasText: "Ch" }).click();
+        await page.locator(".ch-btn").click();
         await page.locator(".layer-panel button", { hasText: "Stereo" }).click();
 
         // Playing does not redraw the overview: it is drawn when the file's
@@ -240,7 +240,7 @@ test("the Spectrogram overview of a streamed file fills in from the left and sho
     );
     await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(file);
     // The overview's buttons appear once a file is open.
-    await page.getByTitle("Show spectrogram overview").click({ timeout: 60_000 });
+    await page.getByTitle("Show a spectrogram in the overview").click({ timeout: 60_000 });
     await expect
       .poll(async () => (await state(page)).overviewReady, { timeout: 180_000, intervals: [250] })
       .toBe(true);

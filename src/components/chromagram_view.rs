@@ -70,6 +70,8 @@ pub fn ChromagramView() -> impl IntoView {
         let adapt = state.chroma.adapt().get();
         let idx = state.library.current_index().get();
         let is_playing = state.playback.is_playing().get();
+        // The playhead line shows where Play goes on: no "here" line then.
+        let held = state.playback.held().with(Option::is_some);
         let canvas_tool = state.interaction.canvas_tool().get();
         let (display_w, display_h) = size.get();
         let notes = notes.get();
@@ -132,7 +134,7 @@ pub fn ChromagramView() -> impl IntoView {
         note_keys::draw(&ctx, display_w, display_h, &notes);
 
         // Draw "play here" marker when not playing
-        if !is_playing && canvas_tool == CanvasTool::Hand {
+        if !is_playing && !held && canvas_tool == CanvasTool::Hand {
             crate::canvas::overlays::draw_play_mark(
                 &ctx,
                 &state,
@@ -190,12 +192,8 @@ pub fn ChromagramView() -> impl IntoView {
         {
             let (start_x, _) = hand_drag_start.get_untracked();
             let dx = (ev.client_x() as f64 - start_x).abs();
-            if dx < 3.0 && state.playback.is_playing().get_untracked() {
-                let t = state.playback.playhead_time().get_untracked();
-                state
-                    .viewmode
-                    .bookmarks()
-                    .update(|bm| bm.push(crate::state::Bookmark { time: t }));
+            if dx < 3.0 && !(ev.ctrl_key() || ev.meta_key() || ev.shift_key()) {
+                spectrogram_events::press_time(ev.client_x(), ev.client_y(), &canvas_ref, state);
             }
         }
         state.interaction.is_dragging().set(false);
@@ -317,12 +315,13 @@ pub fn ChromagramView() -> impl IntoView {
                 if let Some(touch) = _ev.changed_touches().get(0) {
                     let (start_x, _) = hand_drag_start.get_untracked();
                     let dx = (touch.client_x() as f64 - start_x).abs();
-                    if dx < 5.0 && state.playback.is_playing().get_untracked() {
-                        let t = state.playback.playhead_time().get_untracked();
-                        state
-                            .viewmode
-                            .bookmarks()
-                            .update(|bm| bm.push(crate::state::Bookmark { time: t }));
+                    if dx < 5.0 {
+                        spectrogram_events::press_time(
+                            touch.client_x(),
+                            touch.client_y(),
+                            &canvas_ref,
+                            state,
+                        );
                     }
                 }
             }
@@ -359,6 +358,7 @@ pub fn ChromagramView() -> impl IntoView {
                 on:touchend=on_touchend
             />
             <Playhead/>
+            <crate::components::mark_flags::MarkFlags/>
             {move || note_at_pointer.get().map(|note| view! {
                 <div
                     class="chroma-note"

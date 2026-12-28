@@ -30,7 +30,7 @@ const snap = (page: Page): Promise<Snap> =>
 const bubble = (page: Page) => page.locator(".off-bubble.shown");
 const play = (page: Page) => page.locator(".play-main-btn");
 const record = (page: Page) => page.locator(".rec-btn").first();
-const listen = (page: Page) => page.locator('button[title^="Toggle live listening"]').first();
+const listen = (page: Page) => page.locator(".listen-btn");
 const tap = (control: Locator) => control.tap({ force: true });
 
 async function start(page: Page) {
@@ -75,7 +75,7 @@ test("with nothing open, a tap on an off control says why", async ({ page }) => 
   await start(page);
   await saysWhy(page, play(page), NO_RECORDING);
   expect((await snap(page)).isPlaying).toBe(false);
-  await saysWhy(page, page.locator('button[title^="Play start position"]'), NO_RECORDING);
+  await saysWhy(page, page.locator(".play-from-btn"), NO_RECORDING);
   await saysWhy(page, page.locator(".ch-btn"), NO_RECORDING);
   await saysWhy(page, page.locator(".view-radio-group .mode-radio-btn", { hasText: "Wave" }), NO_RECORDING);
   await saysWhy(page, page.locator(".overlays-btn"), NO_RECORDING);
@@ -103,11 +103,11 @@ test("with a recording open, Ch, 3D, XForm and the Play menu say what they need"
   await saysWhy(page, page.locator(".ch-btn"), "This recording has only one channel.");
 
   // In a menu: the menu stays open.
-  await page.locator('button[title="Play start position"]').tap();
-  const selected = page.locator(".layer-panel-opt", { hasText: "Play selection" });
+  await page.locator(".play-from-btn").tap();
+  const selected = page.locator(".layer-panel-opt", { hasText: /^Selection$/ });
   await saysWhy(page, selected, "Select part of the recording or an annotation first.");
   await expect(selected).toBeVisible();
-  await page.locator('button[title="Play start position"]').tap();
+  await page.locator(".play-from-btn").tap();
 
   await page.locator(".view-radio-group .mode-radio-btn", { hasText: "Wave" }).tap();
   await saysWhy(page, page.locator(".view-3d-switch .switch-btn-top"), "3D works only in the Spectrogram and Resonators views.");
@@ -122,14 +122,14 @@ test("Record says why it is off, and Listen stops with the mic set to None", asy
   await start(page);
 
   // Record menu on "Listen only".
-  await page.getByTitle("Record settings").first().tap();
+  await page.locator(".record-to-btn").first().tap();
   await saysWhy(
     page,
     page.locator(".layer-panel-opt", { hasText: "To file" }),
     '"To file" works only in the desktop and Android apps.',
   );
   await page.locator(".layer-panel-opt", { hasText: "Listen only" }).tap();
-  await page.getByTitle("Record settings").first().tap();
+  await page.locator(".record-to-btn").first().tap();
   await expect(page.locator(".layer-panel")).toHaveCount(0);
   await expect(record(page)).toHaveClass(/\bdisabled\b/);
   await saysWhy(page, record(page), 'The Record menu is set to "Listen only". Choose another option.');
@@ -143,19 +143,19 @@ test("Record says why it is off, and Listen stops with the mic set to None", asy
   // Choosing None stops the listening.
   const micOptions = page.locator(".mic-options-btn");
   await micOptions.tap();
-  await page.locator(".layer-panel-opt", { hasText: /^None$/ }).tap();
+  await page.locator(".mic-menu button", { hasText: /^No microphone$/ }).tap();
   await micOptions.tap();
   await expect(page.locator(".layer-panel")).toHaveCount(0);
   await expect.poll(async () => (await snap(page)).listening).toBe(false);
 
   // Now Listen and Record are off.
-  const micOff = 'The mic is off. Tap the mic button ("Off") to choose a mic.';
+  const micOff = 'The mic is off. Tap "Mic off" to choose a mic.';
   await saysWhy(page, listen(page), micOff);
   await saysWhy(page, record(page), micOff);
   expect((await snap(page)).listening).toBe(false);
 });
 
-test("choosing \"Ask\" in the mic menu while recording stops and keeps the recording", async ({ page }) => {
+test("choosing \"Ask each time\" in the mic menu while recording stops and keeps the recording", async ({ page }) => {
   test.setTimeout(60_000);
   await start(page);
   await listen(page).tap();
@@ -164,7 +164,7 @@ test("choosing \"Ask\" in the mic menu while recording stops and keeps the recor
   await expect.poll(async () => (await snap(page)).recording).toBe(true);
   await page.waitForTimeout(500);
   await page.locator(".mic-options-btn").tap();
-  await page.locator(".layer-panel-opt", { hasText: /^Ask$/ }).tap();
+  await page.locator(".mic-menu button", { hasText: /^Ask each time$/ }).tap();
   await expect.poll(async () => (await snap(page)).recording).toBe(false);
   expect((await snap(page)).currentFile).toMatch(/\.wav$/);
 });

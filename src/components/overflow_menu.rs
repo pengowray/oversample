@@ -105,23 +105,38 @@ pub fn annotate_selection(state: &AppState) {
 }
 
 /// Drop an annotation marker at the given time on the current file, open label
-/// edit. Called from the keyboard shortcut (M) and the overflow menu.
+/// edit. Called from the keyboard shortcut (Shift+M) and the overflow menu.
 pub fn add_marker_at_time(state: &AppState, time: f64) {
-    let Some(idx) = state.library.current_index().get_untracked() else {
+    let ids = insert_markers(state, &[time]);
+    if ids.is_empty() {
         return;
+    }
+    state.annotations.selected_ids().set(ids);
+    state
+        .interaction
+        .active_focus()
+        .set(Some(ActiveFocus::Annotations));
+    state.annotations.editing().set(true);
+    state.annotations.is_new_edit().set(true);
+    state.show_info_toast("Marker added");
+}
+
+/// Adds a marker annotation at each of `times` to the open file, as one step for Undo.
+/// Gives their ids: none without an open file.
+pub fn insert_markers(state: &AppState, times: &[f64]) -> Vec<AnnotationId> {
+    let Some(idx) = state.library.current_index().get_untracked() else {
+        return Vec::new();
     };
     let duration = state
         .library
         .files()
         .with_untracked(|files| files.get(idx).map(|f| f.audio.duration_secs).unwrap_or(0.0));
-    if duration <= 0.0 {
-        return;
-    }
-    let time = time.clamp(0.0, duration);
-
     let Some(file_id) = state.file_id_at(idx) else {
-        return;
+        return Vec::new();
     };
+    if duration <= 0.0 || times.is_empty() {
+        return Vec::new();
+    }
     let new_set = state.library.files().with_untracked(|files| {
         files.get(idx).map(|f| {
             let id = f.identity.clone().unwrap_or_else(|| {
@@ -131,15 +146,15 @@ pub fn add_marker_at_time(state: &AppState, time: f64) {
         })
     });
     let Some(new_set) = new_set else {
-        return;
+        return Vec::new();
     };
     state.snapshot_annotations();
-    let ann_id = AnnotationId::new();
+    let mut ids = Vec::new();
     state.annotations.store().update(|store| {
         let set = store.entry_or_insert_with(file_id, || new_set);
-        {
+        for time in times {
             let mut kind = AnnotationKind::Marker(Marker {
-                time,
+                time: time.clamp(0.0, duration),
                 label: None,
                 color: None,
             });
@@ -147,8 +162,10 @@ pub fn add_marker_at_time(state: &AppState, time: f64) {
             if let AnnotationKind::Marker(ref mut m) = kind {
                 m.label = Some(default_label);
             }
+            let id = AnnotationId::new();
+            ids.push(id.clone());
             set.annotations.push(Annotation {
-                id: ann_id.clone(),
+                id,
                 kind,
                 created_at: now_iso8601(),
                 modified_at: now_iso8601(),
@@ -164,14 +181,7 @@ pub fn add_marker_at_time(state: &AppState, time: f64) {
     });
     state.annotations.dirty().set(true);
     state.annotations.visible().set(true);
-    state.annotations.selected_ids().set(vec![ann_id]);
-    state
-        .interaction
-        .active_focus()
-        .set(Some(ActiveFocus::Annotations));
-    state.annotations.editing().set(true);
-    state.annotations.is_new_edit().set(true);
-    state.show_info_toast("Marker added");
+    ids
 }
 
 /// Get frequency bounds from focus stack or display range.

@@ -222,9 +222,30 @@ fn open_scene_rows(state: AppState) -> impl IntoView {
     }
 }
 
-/// "Scenes" or "Scenes (3)", on the overview's row while no scene is open.
+/// The row over the VIEW and HEAR bars: the Scenes button, or the bar of the open scene.
 #[component]
-pub fn ScenesButton() -> impl IntoView {
+pub fn SceneRow() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let shown = move || !state.viewmode.clean_view().get();
+    view! {
+        <Show when=move || shown() && is_open(state)>
+            <SceneBar/>
+        </Show>
+        <Show when=move || shown() && !is_open(state) && apply::available(state)>
+            <div
+                class="scenes-row"
+                on:click=|ev: MouseEvent| ev.stop_propagation()
+                on:touchstart=|ev: TouchEvent| ev.stop_propagation()
+            >
+                <ScenesButton/>
+            </div>
+        </Show>
+    }
+}
+
+/// "Scenes" or "Scenes (3)", while no scene is open.
+#[component]
+fn ScenesButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let anchor = NodeRef::<leptos::html::Div>::new();
     let menu_open = move || state.panels.layer_panel_open().get() == Some(LayerPanel::Scenes);
@@ -255,7 +276,7 @@ pub fn ScenesButton() -> impl IntoView {
 
 /// The bar while a scene is open.
 #[component]
-pub fn SceneBar() -> impl IntoView {
+fn SceneBar() -> impl IntoView {
     let state = expect_context::<AppState>();
     let naming = move || state.scenes.naming().get();
     let changed = Memo::new(move |_| state.scenes.change_count().get() > 0);

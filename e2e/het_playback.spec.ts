@@ -67,7 +67,7 @@ interface Case {
   band: [number, number];
   /** A tone 1 kHz from the HET carrier that `band` gives. */
   toneHz: number;
-  /** How HFR is turned on: by choosing HET, or by PASS > ON and then HET. */
+  /** How HFR is turned on: by choosing HET, or by PASS > HFR band and then HET. */
   via?: "het" | "pass";
 }
 
@@ -174,16 +174,16 @@ function clickIn(selector: string) {
   (document.querySelector(selector) as HTMLElement).click();
 }
 
-/** Opens the PASS menu and clicks its ON button, which turns HFR on. */
+/** Opens the PASS menu and presses HFR band, which turns HFR on. */
 async function passOn() {
-  // PASS is a switch button: its bottom row opens the menu with ON.
+  // PASS is a switch button: its bottom row opens the menu.
   const pass = [...document.querySelectorAll(".switch-btn")].find(
     (b) => b.querySelector(".switch-btn-name")?.textContent?.trim() === "PASS",
   );
   (pass?.querySelector(".switch-btn-value") as HTMLElement).click();
   await new Promise((r) => setTimeout(r, 200));
-  const on = [...document.querySelectorAll(".layer-panel button")].find(
-    (b) => b.textContent?.trim() === "ON",
+  const on = [...document.querySelectorAll(".pass-list .pass-opt")].find(
+    (b) => b.textContent?.trim().startsWith("HFR band"),
   );
   (on as HTMLElement).click();
 }
@@ -233,7 +233,7 @@ const cases: [string, Case][] = [
     },
   ],
   [
-    "192 kHz, species above the file's range, HFR on from PASS > ON",
+    "192 kHz, species above the file's range, HFR on from PASS > HFR band",
     {
       rate: 192_000,
       seconds: 1,
@@ -267,8 +267,8 @@ test.describe("HET on files with a species above Nyquist or below the bat range"
       const nyquist = c.rate / 2;
 
       if (c.via === "pass") {
-        expect(await finishes(page, passOn, undefined), "PASS > ON finishes").toBe(true);
-        expect(await answers(page), "page answers after PASS > ON").toBe(true);
+        expect(await finishes(page, passOn, undefined), "PASS > HFR band finishes").toBe(true);
+        expect(await answers(page), "page answers after PASS > HFR band").toBe(true);
         expect((await snapshot(page)).hfrOn).toBe(true);
       }
       expect(

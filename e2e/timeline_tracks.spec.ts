@@ -117,7 +117,7 @@ const drawn = async (page: Page) => [
 ];
 
 const chip = (page: Page) =>
-  page.locator(".layer-btn", { has: page.locator(".layer-btn-category", { hasText: /^Ch$/ }) });
+  page.locator(".layer-btn", { has: page.locator(".layer-btn-category", { hasText: /^Channel$/ }) });
 
 async function openTimelineOfChannel1(page: Page) {
   await page.goto("/");

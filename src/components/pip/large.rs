@@ -188,10 +188,10 @@ fn play_or_pause(state: AppState) {
         return;
     }
     if state.playback.is_playing().get_untracked() {
-        playback::stop(&state);
+        playback::pause(&state);
         return;
     }
-    if untrack(|| off::play(state, false)).is_some() {
+    if untrack(|| off::play(state, false)).is_some() || playback::go_on(&state) {
         return;
     }
     let (at, end) = (
@@ -315,13 +315,13 @@ fn PlayBar() -> impl IntoView {
                     let Some(to) = value(&ev) else { return };
                     held.set(Some(to));
                     if !state.playback.is_playing().get_untracked() {
-                        state.playback.playhead_time().set(to);
+                        playback::go_to(&state, to);
                     }
                 }
                 on:change=move |ev| {
                     let to = value(&ev);
                     if let Some(to) = to.filter(|_| state.playback.is_playing().get_untracked()) {
-                        playback::play_on_from(&state, to);
+                        playback::play_at(&state, to);
                     }
                     held.set(None);
                 }

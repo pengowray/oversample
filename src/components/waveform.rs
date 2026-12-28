@@ -430,6 +430,8 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             1.0
         };
         let is_playing = state.playback.is_playing().get();
+        // The playhead line shows where Play goes on: no "here" line then.
+        let held = state.playback.held().with(Option::is_some);
         let canvas_tool = state.interaction.canvas_tool().get();
         let cv = state.viewmode.channel_view().get();
         let _tile_ready = state.viewmode.tile_ready_signal().get();
@@ -874,7 +876,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             }
 
             // Draw "play here" marker when not playing
-            if !clean_view && !is_playing && canvas_tool == CanvasTool::Hand {
+            if !clean_view && !is_playing && !held && canvas_tool == CanvasTool::Hand {
                 crate::canvas::overlays::draw_play_mark(
                     &ctx,
                     &state,
@@ -1070,12 +1072,13 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
         {
             let (start_x, _) = hand_drag_start.get_untracked();
             let dx = (ev.client_x() as f64 - start_x).abs();
-            if dx < 3.0 && state.playback.is_playing().get_untracked() {
-                let t = state.playback.playhead_time().get_untracked();
-                state
-                    .viewmode
-                    .bookmarks()
-                    .update(|bm| bm.push(crate::state::Bookmark { time: t }));
+            if dx < 3.0 && !(ev.ctrl_key() || ev.meta_key() || ev.shift_key()) {
+                crate::components::spectrogram_events::press_time(
+                    ev.client_x(),
+                    ev.client_y(),
+                    &canvas_ref,
+                    state,
+                );
             }
         }
         state.interaction.is_dragging().set(false);
@@ -1248,18 +1251,20 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
             return;
         }
         if remaining == 0 {
-            // Hand tool: bookmark on tap (no significant drag) while playing, or launch inertia
+            // Hand tool: a tap (no significant drag) moves the playhead while playing or
+            // paused, a flick launches inertia
             if state.interaction.canvas_tool().get_untracked() == CanvasTool::Hand {
                 if let Some(touch) = _ev.changed_touches().get(0) {
                     let (start_x, _) = hand_drag_start.get_untracked();
                     let dx = (touch.client_x() as f64 - start_x).abs();
-                    if dx < 5.0 && state.playback.is_playing().get_untracked() {
-                        let t = state.playback.playhead_time().get_untracked();
-                        state
-                            .viewmode
-                            .bookmarks()
-                            .update(|bm| bm.push(crate::state::Bookmark { time: t }));
-                    } else if dx >= 5.0 {
+                    if dx < 5.0 {
+                        crate::components::spectrogram_events::press_time(
+                            touch.client_x(),
+                            touch.client_y(),
+                            &canvas_ref,
+                            state,
+                        );
+                    } else {
                         // Flick → launch inertia
                         let vel = velocity_tracker.with_value(|t| t.velocity_px_per_sec());
                         let cw = state.viewmode.spectrogram_canvas_width().get_untracked();
@@ -1340,6 +1345,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                 {canvas}
                 <crate::components::timeline_rows::TimelineRowLabels/>
                 <Playhead/>
+                <crate::components::mark_flags::MarkFlags/>
             </div>
             </div>
             <div class="view-bottom-row">

@@ -137,9 +137,7 @@ impl SynthPage {
 
 /// Stops the player and shows `page` over the app.
 pub fn open_page(state: AppState, page: SynthPage) {
-    if state.playback.is_playing().get_untracked() {
-        crate::audio::playback::stop(&state);
-    }
+    crate::audio::playback::stop_any(&state);
     state.dialogs.synth_page().set(Some(page));
 }
 

@@ -146,6 +146,7 @@ pub fn WaveBelow() -> impl IntoView {
                     <div class="wave-below-stage">
                         <Waveform pane=true/>
                         <Playhead/>
+                        <crate::components::mark_flags::MarkFlags numbers=false/>
                     </div>
                 </div>
             }

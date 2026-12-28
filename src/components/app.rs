@@ -10,8 +10,8 @@ use crate::components::file_sidebar::{fetch_demo_index, load_single_demo};
 use crate::components::hearing_bar::HearingBar;
 use crate::components::modal::Modal;
 use crate::components::overflow_menu::CanvasOverflowMenus;
-use crate::components::overview::{OverviewPanel, OverviewToolbar};
-use crate::components::play_controls::{BookmarkPopup, ToastDisplay};
+use crate::components::overview::OverviewPanel;
+use crate::components::play_controls::ToastDisplay;
 use crate::components::right_sidebar::RightSidebar;
 use crate::components::species_panel::SpeciesInfoCard;
 use crate::components::spectrogram::Spectrogram;
@@ -921,10 +921,10 @@ pub fn App() -> impl IntoView {
             // file's position, the view followed it, and the end of playback
             // then moved the new file to the old file's scroll position.
             if !shares(crate::scope::Setting::Playhead) {
-                if state.playback.is_playing().get_untracked() {
-                    playback::stop(&state);
-                }
+                playback::stop_any(&state);
                 state.playback.playhead_time().set(0.0);
+                state.playback.last_start().set(None);
+                state.playback.stop_returns_to().set(None);
             }
 
             // The selection is a time and frequency range in the outgoing
@@ -1095,10 +1095,6 @@ pub fn App() -> impl IntoView {
             state.viewmode.nav_history().set(history.entries);
             state.viewmode.nav_index().set(history.index);
             state.viewmode.bookmarks().set(bookmarks);
-            // The list of bookmarks that shows after playback is of the
-            // outgoing file.
-            state.dialogs.bookmark_popup().set(false);
-
             // (No HFR-exit reset on switch anymore: HFR is global, so playback
             // mode + bandpass persist; the per-file vertical-range Effect restores
             // min/max_display_freq.)
@@ -1173,7 +1169,7 @@ pub fn App() -> impl IntoView {
         on_focus.forget();
     }
 
-    // Global keyboard shortcut: Space = play/stop
+    // Global keyboard shortcut: Space = play/pause
     let state_kb = state;
     let handler =
         Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
@@ -1278,7 +1274,8 @@ pub fn App() -> impl IntoView {
                 ev.prevent_default();
                 state_kb.flip_denoise_pair();
             }
-            // M = drop a marker annotation at the current playhead position.
+            // M = add a mark at the time beside the play controls. Shift+M = a
+            // marker annotation there.
             if (ev.key() == "m" || ev.key() == "M")
                 && !ev.ctrl_key()
                 && !ev.meta_key()
@@ -1289,8 +1286,12 @@ pub fn App() -> impl IntoView {
                     return;
                 }
                 ev.prevent_default();
-                let t = state_kb.playback.playhead_time().get_untracked();
-                crate::components::overflow_menu::add_marker_at_time(&state_kb, t);
+                if ev.shift_key() {
+                    let t = playback::position(&state_kb);
+                    crate::components::overflow_menu::add_marker_at_time(&state_kb, t);
+                } else if !off::key_refused(state_kb, ".mark-btn", || off::no_recording(state_kb)) {
+                    crate::marks::add(&state_kb);
+                }
             }
             // Q = toggle frequency bounds on current selection or selected annotations (region ↔ segment)
             if (ev.key() == "q" || ev.key() == "Q")
@@ -1321,6 +1322,14 @@ pub fn App() -> impl IntoView {
             {
                 ev.prevent_default();
                 state_kb.redo_annotations();
+            }
+            // Home = To start.
+            if ev.key() == "Home" && !ev.ctrl_key() && !ev.meta_key() && !ev.shift_key() {
+                ev.prevent_default();
+                let rule = || off::start_playback(state_kb);
+                if !off::key_refused(state_kb, ".to-start-btn", rule) {
+                    playback::go_to_start(&state_kb);
+                }
             }
             // Navigation: arrow keys, PgUp/PgDn, Ctrl+Home/End
             let is_ctrl = ev.ctrl_key() || ev.meta_key();
@@ -2004,11 +2013,8 @@ fn MainArea() -> impl IntoView {
             {move || {
                 if has_file() {
                     view! {
-                        // Overview strip (top)
-                        <OverviewPanel />
-                        // Thin toolbar tied to the overview — owns the
-                        // spectrogram/waveform toggle.
-                        <OverviewToolbar />
+                        // The Scenes button, or the open scene's bar.
+                        <crate::components::scene_bar::SceneRow/>
 
                         // View Bar — visualization-layer controls (which view,
                         // which overlays, canvas tool)
@@ -2079,7 +2085,6 @@ fn MainArea() -> impl IntoView {
                                         </div>
                                     })
                                 }}
-                                <BookmarkPopup />
                                 <CanvasOverflowMenus />
                                 <AnnotationLabelEditor />
                             </div>
@@ -2087,6 +2092,8 @@ fn MainArea() -> impl IntoView {
                         </div>
 
                         {move || state.panels.show_status_bar().get().then(|| view! { <AnalysisPanel /> })}
+                        // The whole recording, over the play controls that move in it.
+                        <OverviewPanel />
                     }.into_any()
                 } else {
                     // Mobile: name the toolbar's Files button. The

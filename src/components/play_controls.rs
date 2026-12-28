@@ -1,6 +1,5 @@
 use crate::state::store_fields::*;
 use crate::state::{AppState, StatusLevel};
-use crate::viewport;
 use leptos::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -156,50 +155,5 @@ pub fn ToastDisplay() -> impl IntoView {
                 }.into_any())
             }}
         </div>
-    }
-}
-
-/// Bookmark popup — floated in main-overlays so it appears over the canvas.
-#[component]
-pub fn BookmarkPopup() -> impl IntoView {
-    let state = expect_context::<AppState>();
-
-    view! {
-        {move || state.dialogs.bookmark_popup().get().then(|| {
-            let bms = state.viewmode.bookmarks().get();
-            let recent: Vec<_> = bms.iter().rev().take(8).cloned().collect();
-            view! {
-                <div class="bookmark-popup"
-                    on:click=|ev: web_sys::MouseEvent| ev.stop_propagation()
-                >
-                    <div class="bookmark-popup-title">"Bookmarks"</div>
-                    {recent.into_iter().map(|bm| {
-                        let t = bm.time;
-                        let state2 = state;
-                        view! {
-                            <button class="bookmark-item"
-                                on:click=move |_| {
-                                    let zoom = state2.view.zoom_level().get_untracked();
-                                    let files = state2.library.files().get_untracked();
-                                    let idx = state2.library.current_index().get_untracked();
-                                    let time_res = idx.and_then(|i| files.get(i))
-                                        .map(|f| f.spectrogram.time_resolution)
-                                        .unwrap_or(0.001);
-                                    let canvas_w = 800.0_f64;
-                                    let visible_time = viewport::visible_time(canvas_w, zoom, time_res);
-                                    let new_scroll = (t - visible_time * 0.1).max(0.0);
-                                    state2.suspend_follow();
-                                    state2.view.scroll_offset().set(new_scroll);
-                                    state2.dialogs.bookmark_popup().set(false);
-                                }
-                            >{crate::format_time::format_time_display(t, 2)}</button>
-                        }
-                    }).collect_view()}
-                    <button class="bookmark-popup-close"
-                        on:click=move |_| state.dialogs.bookmark_popup().set(false)
-                    >"Dismiss"</button>
-                </div>
-            }
-        })}
     }
 }

@@ -433,7 +433,7 @@ fn shift_open_view(state: AppState, shift: TimeShift) {
     let playing = state.playback.is_playing().get_untracked();
     let scroll = state.view.scroll_offset().get_untracked();
     state.view.scroll_offset().set(shift.time_in_file(scroll));
-    if playing {
+    if playing || state.playback.held().with_untracked(Option::is_some) {
         let pre = state.view.pre_play_scroll().get_untracked();
         state.view.pre_play_scroll().set(shift.time_in_file(pre));
     }
@@ -455,6 +455,19 @@ fn shift_open_view(state: AppState, shift: TimeShift) {
         .playback
         .playhead_time()
         .set(shift.time_in_file(playhead));
+    if let Some(last) = state.playback.last_start().get_untracked() {
+        let last = shift.time_in_file(last);
+        state.playback.last_start().set(Some(last));
+    }
+    if let Some(to) = state.playback.stop_returns_to().get_untracked() {
+        let to = shift.time_in_file(to);
+        state.playback.stop_returns_to().set(Some(to));
+    }
+    state.playback.held().update(|held| {
+        if let Some(held) = held {
+            held.range = held.range.and_then(|s| shift.selection(s));
+        }
+    });
     let from_here = state.playback.from_here_time().get_untracked();
     state
         .playback

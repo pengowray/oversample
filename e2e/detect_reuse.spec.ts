@@ -349,7 +349,7 @@ for (const [shown, step, until] of [
     await expect(live).toContainText(ofTheFile);
     expect(count(asked, "live")).toBe(0);
 
-    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await page.locator(".listen-btn").click();
     await expect(live).toContainText("Loading BirdNET+ V3.0", { timeout: 3000 });
     await watch(page, "listening", ".live-emb");
     // The stand-in has no name for what the test microphone plays.

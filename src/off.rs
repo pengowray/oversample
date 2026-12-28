@@ -42,7 +42,7 @@ pub enum Off {
     /// Play: the open recording has stopped and is being saved. Until then its
     /// entry has only the last seconds of a recording made to a file.
     BeingSaved,
-    /// The Mic menu is set to None.
+    /// The Mic menu is set to "No microphone".
     MicOff,
     /// The Record menu is set to "Listen only".
     ListenOnly,
@@ -82,11 +82,6 @@ pub enum Off {
     NotAllMeasured,
     /// Keep, while measuring is paused after a minute of work.
     MeasuringPaused,
-    /// Mic menu, "Selected": no mic picked in the Choose Microphone window is
-    /// in use.
-    NoMicPicked,
-    /// Mic menu, "Browser", in the installed app.
-    BrowserMic,
     /// Record menu, "To file", in a web browser.
     ToFile,
     /// HFR menu: no species range for this recording.
@@ -195,7 +190,7 @@ impl Off {
             }
             Off::BeingSaved => BEING_SAVED.into(),
             Off::MicOff => {
-                format!("The mic is off. {press} the mic button (\"Off\") to choose a mic.")
+                format!("The mic is off. {press} \"Mic off\" to choose a mic.")
             }
             Off::ListenOnly => {
                 "The Record menu is set to \"Listen only\". Choose another option.".into()
@@ -217,7 +212,7 @@ impl Off {
             }
             Off::OneChannel => "This recording has only one channel.".into(),
             Off::TimelineChannels => {
-                "On a timeline, Ch works only when each channel is a separate file.".into()
+                "On a timeline, Channel needs a separate file for each channel.".into()
             }
             Off::LiveGain => {
                 "Gain is always on for the mic. Set it with \"Live\" in the Gain menu.".into()
@@ -234,8 +229,6 @@ impl Off {
             Off::NoVoice => "No voiced sound was found in this part.".into(),
             Off::NotAllMeasured => "Wait until the whole part is measured.".into(),
             Off::MeasuringPaused => format!("{press} \"Measure the rest\" first."),
-            Off::NoMicPicked => format!("{press} the mic button to choose a mic."),
-            Off::BrowserMic => "\"Browser\" works only on the Oversample website.".into(),
             Off::ToFile => "\"To file\" works only in the desktop and Android apps.".into(),
             Off::FileSpecies => {
                 "This recording has no species with a frequency range in the bat book.".into()
@@ -740,17 +733,6 @@ pub fn peak_selection(state: AppState) -> Option<Off> {
         .then_some(Off::NoSelection)
 }
 
-/// Mic menu, "Selected": on while a mic picked in the Choose Microphone window
-/// is in use.
-pub fn mic_selected(state: AppState) -> Option<Off> {
-    (state.mic.strategy().get() != MicStrategy::Selected).then_some(Off::NoMicPicked)
-}
-
-/// Mic menu, "Browser".
-pub fn browser_mic(state: AppState) -> Option<Off> {
-    state.is_tauri.then_some(Off::BrowserMic)
-}
-
 /// Record menu, "To file".
 pub fn record_to_file(state: AppState) -> Option<Off> {
     (!state.is_tauri).then_some(Off::ToFile)
@@ -883,8 +865,6 @@ mod tests {
             | Off::NoVoice
             | Off::NotAllMeasured
             | Off::MeasuringPaused
-            | Off::NoMicPicked
-            | Off::BrowserMic
             | Off::ToFile
             | Off::FileSpecies
             | Off::BookSpecies
@@ -954,8 +934,6 @@ mod tests {
             Off::NoVoice,
             Off::NotAllMeasured,
             Off::MeasuringPaused,
-            Off::NoMicPicked,
-            Off::BrowserMic,
             Off::ToFile,
             Off::FileSpecies,
             Off::NoFormants,

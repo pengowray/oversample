@@ -4,7 +4,7 @@ import { test, expect, type Page } from "@playwright/test";
  * How a file opens when another file was open before it: stopped, with the
  * view and the playhead at the start, without the previous file's selection,
  * and with its own annotations. The previous file keeps its own scroll,
- * selection, view history and bookmarks.
+ * selection, view history and marks.
  * (The file-switch Effect in src/components/app.rs; the rules are in
  * src/scope.rs.)
  */
@@ -408,7 +408,7 @@ test.describe("Opening another file", () => {
   });
 });
 
-// ── View history (Back and Forward) and bookmarks ───────────────────────────
+// ── View history (Back and Forward) and marks ───────────────────────────
 
 /** The Back or Forward item of the top bar's menu; the menu is left open. */
 async function historyItem(page: Page, label: "Back" | "Forward") {
@@ -458,7 +458,7 @@ async function goBack(page: Page) {
   await (await historyItem(page, "Back")).click();
 }
 
-test.describe("View history and bookmarks belong to a file", () => {
+test.describe("View history and marks belong to a file", () => {
   test("Back in a newly opened file does not go to the previous file's position", async ({
     page,
   }) => {
@@ -524,36 +524,21 @@ test.describe("View history and bookmarks belong to a file", () => {
     await expect.poll(async () => (await snap(page)).scrollOffset).toBeCloseTo(place, 6);
   });
 
-  test("a bookmark made in one file is not shown in another", async ({ page }) => {
-    // A click on the spectrogram during playback makes a bookmark. The list
-    // of bookmarks shows for a few seconds when playback reaches the end.
-    const playToEnd = async () => {
-      await page.keyboard.press("Space");
-      await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
-      await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
-    };
+  test("a mark made in one file is not shown in another", async ({ page }) => {
+    const flags = page.locator(".chart-stage .mark-flag");
     await start(page, "alpha.wav", 2);
-    await page.keyboard.press("Space");
-    await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
-    const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
-    await expect(page.locator(".bookmark-popup .bookmark-item")).toHaveCount(1);
+    await page.locator(".mark-btn").click();
+    await expect(flags).toHaveCount(1);
     const made = (await snap(page)).bookmarks;
     expect(made.length).toBe(1);
 
     await open(page, "beta.wav", 2, 99);
     expect((await snap(page)).bookmarks).toEqual([]);
-    await expect(page.locator(".bookmark-popup")).toHaveCount(0);
-    await playToEnd();
-    // Counted once, without waiting: the list goes away by itself after a
-    // few seconds.
-    await page.waitForTimeout(300);
-    expect(await page.locator(".bookmark-popup").count()).toBe(0);
+    await expect(flags).toHaveCount(0);
+    await expect(page.locator(".marks-list-btn")).toContainText("No marks");
 
-    // The first file has its bookmark again. (The list is not checked here:
-    // the timer that hid the first list can hide a second one early.)
     await show(page, "alpha.wav");
     expect((await snap(page)).bookmarks).toEqual(made);
+    await expect(flags).toHaveCount(1);
   });
 });

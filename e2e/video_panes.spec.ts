@@ -349,7 +349,7 @@ test("the spectrogram in a video has XForm's PASS filter, and labels for its res
     .locator(".switch-btn", { has: page.locator(".switch-btn-name", { hasText: /^PASS$/ }) })
     .locator(".switch-btn-value")
     .click();
-  await page.locator(".layer-panel button", { hasText: /^ON$/ }).first().click();
+  await page.locator(".pass-list").getByRole("radio", { name: /^HFR band/ }).click();
   await page.keyboard.press("Escape");
   await xformSwitch(page).click();
   await setRows(page, { "PASS filter": "Off", "Playback mode": "Off", Gain: "Off", Resampling: "As heard" });
@@ -422,7 +422,7 @@ test("the waveform in a video is after XForm's stages", async ({ page }) => {
     .locator(".switch-btn", { has: page.locator(".switch-btn-name", { hasText: /^PASS$/ }) })
     .locator(".switch-btn-value")
     .click();
-  await page.locator(".layer-panel button", { hasText: /^ON$/ }).first().click();
+  await page.locator(".pass-list").getByRole("radio", { name: /^HFR band/ }).click();
   await page.keyboard.press("Escape");
   await xformSwitch(page).click();
   await setRows(page, { "Playback mode": "Off", Gain: "Off", Resampling: "Off" });

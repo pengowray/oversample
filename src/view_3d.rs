@@ -643,7 +643,7 @@ pub fn View3dCanvas(redraw: RwSignal<u32>) -> impl IntoView {
     // not the spectrogram (see the DOM playhead of the flat view).
     Effect::new(move |_| {
         redraw.track();
-        let on = state.playback.is_playing().get() && !state.viewmode.clean_view().get();
+        let on = crate::components::playhead::is_shown(state);
         let x = if on {
             let playhead = state.playback.playhead_time().get();
             let scroll = state.view.scroll_offset().get();

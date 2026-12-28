@@ -7,10 +7,8 @@
 //   │ Peak +12 dB ▾ │  bottom row: the setting in use. Pressing it only
 //   └───────────────┘  opens the settings menu.
 //
-// It replaces the split ComboButton for these controls: there, one half
-// toggled and the other half showed "OFF" and opened the menu, and nothing
-// showed which half did what. ComboButton stays for Play, Record and Listen,
-// whose left half is an action, not an on/off state.
+// Controls whose top row is an action, not an on/off state (Play, Listen,
+// Record), have the same two rows and are an `ActionButton`.
 //
 // The control has a fixed width, and the bottom row keeps showing the setting
 // (dimmed) while the control is off, so turning it on or off moves nothing.

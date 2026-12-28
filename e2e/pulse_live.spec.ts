@@ -65,7 +65,7 @@ test("live, a sound that goes on keeps its detailed picture, and the whole sound
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await expect(page.locator(".overlays-btn")).not.toHaveClass(/disabled/, { timeout: 20_000 });
   await page.locator(".overlays-btn").first().click();
   await page.locator('[data-pip-row="pulse"] [role="switch"]').click();

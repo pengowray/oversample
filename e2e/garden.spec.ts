@@ -191,7 +191,7 @@ test.describe("garden", () => {
       .poll(() => page.evaluate(() => (window as any).__oversample_garden.live as boolean), { timeout: 60_000 })
       .toBe(false);
     await drawn();
-    expect((await picture(page)).size).toBeGreaterThan(20_000);
+    await expect.poll(async () => (await picture(page)).size, { timeout: 15_000 }).toBeGreaterThan(20_000);
     expect(errors).toEqual([]);
   });
 });

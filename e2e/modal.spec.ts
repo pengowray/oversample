@@ -107,7 +107,8 @@ test.describe("Choose Microphone", () => {
     await fakeApp(page);
     const win = dialog(page, "Choose Microphone");
     const openChooser = async () => {
-      await page.locator(".mic-combo-row button").first().click();
+      // Listen asks for a mic when none is chosen.
+      await page.keyboard.press("l");
       await expect(win).toBeVisible();
       await expect(page.getByText("Loading devices")).toHaveCount(0);
     };

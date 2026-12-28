@@ -169,7 +169,7 @@ test("with Waveform below, XForm changes the waveform and not the picture", asyn
   // PASS from 16 kHz up takes out the file's tone.
   const pass = page.locator(".switch-btn", { has: page.locator(".switch-btn-name", { hasText: /^PASS$/ }) });
   await pass.locator(".switch-btn-value").click();
-  await page.locator(".layer-panel button", { hasText: /^ON$/ }).first().click();
+  await page.locator(".pass-list").getByRole("radio", { name: /^HFR band/ }).click();
   await page.keyboard.press("Escape");
   await xformSwitch(page).click();
   await expect(xformSwitch(page)).toHaveAttribute("aria-checked", "true");

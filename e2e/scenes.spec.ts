@@ -587,7 +587,6 @@ test.describe("scenes", () => {
     await page.getByRole("button", { name: "Create Timeline" }).click();
     await expect(bar(page)).toHaveCount(0);
     await expect(scenesButton(page)).toHaveCount(0);
-    await expect(page.locator(".overview-toolbar-label")).toHaveText("OVERVIEW");
   });
 
   test("a scene closes when the mic starts", async ({ page }) => {

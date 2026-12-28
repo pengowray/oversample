@@ -1,0 +1,443 @@
+//! The playback controls of the bottom bar: Play, To start, Stop, Mark and the time.
+//!
+//! The extra Play buttons, one for each other mode chosen with Ctrl+click under MODE, are
+//! before Play. What the buttons do is in `audio::playback` and `crate::marks`.
+
+use crate::audio::playback::{self, PlayStart};
+use crate::components::action_button::ActionButton;
+use crate::components::icons::Icon;
+use crate::components::layer_panel::{layer_opt_class, menu_opt_class, toggle_panel};
+use crate::components::mode_button::ModeBucket;
+use crate::format_time::format_time_display;
+use crate::marks;
+use crate::off;
+use crate::state::store_fields::*;
+use crate::state::{AppState, LayerPanel, PlayStartMode, PlaybackMode};
+use crate::web_util::{at_pace, at_reading_pace};
+use leptos::prelude::*;
+use oversample_core::erased_sort::SortErased;
+use web_sys::MouseEvent;
+
+/// Whether `panel` is the open menu.
+pub fn is_open(state: AppState, panel: LayerPanel) -> Signal<bool> {
+    Signal::derive(move || state.panels.layer_panel_open().get() == Some(panel))
+}
+
+/// Opens or closes `panel`.
+pub fn toggles(state: AppState, panel: LayerPanel) -> Callback<()> {
+    Callback::new(move |()| toggle_panel(&state, panel))
+}
+
+fn close_menu(state: AppState) {
+    state.panels.layer_panel_open().set(None);
+}
+
+/// 1:1 with a band that is all above human hearing: Play gives no sound.
+fn inaudible(state: AppState, mode: PlaybackMode) -> bool {
+    let lo = state.filter.band_ff_freq_lo().get();
+    let hi = state.filter.band_ff_freq_hi().get();
+    mode == PlaybackMode::Normal && hi > lo && lo >= crate::dsp::ultrasonic::HEARING_LIMIT_HZ
+}
+
+/// Plays in `mode`, from where the Play menu says. The mode Play had goes to the extra
+/// buttons, so each chosen mode still has one button.
+fn play_in_mode(state: AppState, mode: PlaybackMode) {
+    if !playback::can_play_untracked(&state) {
+        return;
+    }
+    // This also turns HFR on again after 1:1 (`HfrAfterNormal`).
+    playback::stop_any(&state);
+    let before = state.playback.mode().get_untracked();
+    let bucket = ModeBucket::from_mode;
+    if bucket(mode) != bucket(before) {
+        state.playback.modes_extra().update(|extras| {
+            extras.retain(|m| bucket(*m) != bucket(mode));
+            if !extras.iter().any(|m| bucket(*m) == bucket(before)) {
+                extras.push(before);
+            }
+        });
+    }
+    state.playback.mode().set(mode);
+    // 1:1 plays without HFR, which comes back when it ends.
+    if mode == PlaybackMode::Normal && state.viewmode.hfr_enabled().get_untracked() {
+        state.playback.paused_hfr_for_normal().set(true);
+        state.toggle_hfr();
+    }
+    playback::play_from_start_setting(&state);
+}
+
+/// Turns HFR on again when 1:1, for which [`play_in_mode`] turned it off, has ended. A
+/// pause is not the end.
+fn hfr_after_normal(state: AppState) {
+    Effect::new(move || {
+        let ended =
+            !state.playback.is_playing().get() && state.playback.held().with(Option::is_none);
+        if ended && state.playback.paused_hfr_for_normal().get_untracked() {
+            state.playback.paused_hfr_for_normal().set(false);
+            if !state.viewmode.hfr_enabled().get_untracked() {
+                state.toggle_hfr();
+            }
+        }
+    });
+}
+
+#[component]
+pub fn PlayButtons() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    hfr_after_normal(state);
+    view! {
+        <ExtraPlayButtons/>
+        <crate::components::hfr_tour::HfrNudge/>
+        <crate::components::gain_nudge::GainNudge/>
+        <PlayButton/>
+        <ToStartButton/>
+        <StopButton/>
+        <MarkButton/>
+        <PlayTime/>
+    }
+}
+
+#[component]
+fn ExtraPlayButtons() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    move || {
+        let mut extras = state.playback.modes_extra().get();
+        // Always in the same order: only the two modes that change places move.
+        extras.sort_erased_by_key(|m| ModeBucket::from_mode(*m));
+        let button = move |mode: PlaybackMode| {
+            let label = ModeBucket::from_mode(mode).label();
+            // A play button with a setting of its own can play in this mode.
+            let playing_here = move || {
+                state.playback.is_playing().get()
+                    && crate::heard_map::playing_setting(state)
+                        .and_then(|setting| setting.mode())
+                        .unwrap_or_else(|| state.playback.mode().get())
+                        == mode
+            };
+            let off = move || off::play(state, playing_here());
+            view! {
+                <button
+                    class=move || format!("layer-btn play-mode-extra{}", off::class(off()))
+                    class:active=playing_here
+                    class:inaudible-warning=move || inaudible(state, mode)
+                    aria-disabled=move || off::aria(off())
+                    title=move || off::title(state, format!("Play in {label} mode"), off())
+                    on:click=move |ev: MouseEvent| {
+                        if off::refused(state, &ev, off) {
+                            return;
+                        }
+                        if untrack(playing_here) {
+                            playback::pause(&state);
+                        } else {
+                            play_in_mode(state, mode);
+                        }
+                    }
+                >
+                    <span class="layer-btn-value"><Icon kind=Icon::Play/></span>
+                    <span class="layer-btn-category">{label}</span>
+                </button>
+            }
+        };
+        extras.into_iter().map(button).collect_view()
+    }
+}
+
+#[component]
+fn PlayButton() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let playing = Signal::derive(move || state.playback.is_playing().get());
+    let paused = Memo::new(move |_| {
+        state
+            .playback
+            .held()
+            .with(|h| h.as_ref().is_some_and(|h| h.paused))
+    });
+    let held = Memo::new(move |_| state.playback.held().with(Option::is_some));
+    Effect::new(move |_| playback::forget_place_out_of_view(&state));
+    // Named also when it is 1:1, if other modes have a button or 1:1 gives no sound.
+    let tag = Signal::derive(move || {
+        let mode = state.playback.mode().get();
+        let alone = state.playback.modes_extra().with(Vec::is_empty);
+        if mode == PlaybackMode::Normal && alone && !inaudible(state, mode) {
+            String::new()
+        } else {
+            ModeBucket::from_mode(mode).label().to_string()
+        }
+    });
+    // While playing it says where this playback started: the view scrolls, and what
+    // Play would do next changes with it.
+    let from = Memo::new(move |before: Option<&&'static str>| {
+        if let (true, Some(before)) = (playing.get(), before) {
+            return *before;
+        }
+        playback::track_play_start(&state);
+        match playback::play_start(&state).0 {
+            PlayStart::FileStart => "From start",
+            PlayStart::Here => "From here",
+            PlayStart::Selection => "Selection",
+        }
+    });
+    // The bar of a phone held sideways has no room for `PlayTime`.
+    let at_pace_shown = at_reading_pace(
+        move || {
+            (playing.get() && state.status.sideways().get())
+                .then(|| state.playback.playhead_time().get())
+        },
+        |shown, newest| shown.is_some() && newest.is_some(),
+    );
+    let playing_at = RwSignal::new(None);
+    Effect::new(move |_| playing_at.set(at_pace_shown.get()));
+    let value = Signal::derive(move || {
+        if let Some(at) = playing_at.get() {
+            format_time_display(at, 2)
+        } else if held.get() {
+            let at = state.playback.playhead_time().get();
+            format!("From {}", format_time_display(at, 2))
+        } else {
+            from.get().to_string()
+        }
+    });
+    let choose = move |mode: PlayStartMode| {
+        // The next Play starts there, not where the playhead is.
+        if !state.playback.is_playing().get_untracked() {
+            playback::stop_any(&state);
+        }
+        state.playback.start_mode().set(mode);
+        close_menu(state);
+    };
+    let option = move |mode: PlayStartMode, name: &'static str| {
+        view! {
+            <button
+                class=move || layer_opt_class(state.playback.start_mode().get() == mode)
+                on:click=move |_| choose(mode)
+            >{name}</button>
+        }
+    };
+    view! {
+        <ActionButton
+            class="play-action"
+            top_class="play-main-btn"
+            icon=Signal::derive(move || Some(if playing.get() { Icon::Pause } else { Icon::Play }))
+            name=Signal::derive(move || {
+                let name = if playing.get() {
+                    "Pause"
+                } else if paused.get() {
+                    "Continue"
+                } else {
+                    "Play"
+                };
+                name.to_string()
+            })
+            tag=tag
+            tag_warning=Signal::derive(move || inaudible(state, state.playback.mode().get()))
+            on=playing
+            title="Play or pause (Space)"
+            press=Callback::new(move |()| playback::toggle_play(&state))
+            off=Signal::derive(move || off::play(state, playing.get()))
+            value=value
+            menu_class="play-from-btn"
+            menu_title="Where Play starts"
+            menu_off=Signal::derive(move || off::no_recording(state))
+            is_open=is_open(state, LayerPanel::PlayMode)
+            toggle_menu=toggles(state, LayerPanel::PlayMode)
+            panel_style="min-width: 210px;"
+        >
+            <div class="layer-panel-title">"Play from"</div>
+            {option(PlayStartMode::Auto, "Auto")}
+            {option(PlayStartMode::All, "Start of recording")}
+            {option(PlayStartMode::FromHere, "Here (dashed line)")}
+            <button
+                class=move || {
+                    let active = state.playback.start_mode().get() == PlayStartMode::Selected;
+                    menu_opt_class(active, off::play_selected(state))
+                }
+                aria-disabled=move || off::aria(off::play_selected(state))
+                title=move || off::title(state, "", off::play_selected(state))
+                on:click=move |ev| {
+                    if !off::refused(state, &ev, || off::play_selected(state)) {
+                        if let Some((kind, _)) = untrack(|| off::selected(state)) {
+                            state.interaction.active_focus().set(Some(kind));
+                        }
+                        choose(PlayStartMode::Selected);
+                    }
+                }
+            >"Selection"</button>
+            <hr />
+            <div class="layer-panel-title">"Playhead position"</div>
+            <crate::components::playhead_position::PlayheadPositionButtons/>
+        </ActionButton>
+    }
+}
+
+#[component]
+fn ToStartButton() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let go = move |to: Option<f64>| {
+        match to {
+            Some(t) => playback::go_to(&state, t),
+            None => playback::go_to_start(&state),
+        }
+        close_menu(state);
+    };
+    let off = Signal::derive(move || off::start_playback(state));
+    view! {
+        <ActionButton
+            class="to-start-action"
+            top_class="to-start-btn"
+            icon=Signal::stored(Some(Icon::SkipStart))
+            name="To start"
+            title="Go to the start of the recording (Home)"
+            press=Callback::new(move |()| go(None))
+            off=off
+            value="Go to"
+            menu_class="go-to-btn"
+            menu_title="Other places to go to"
+            menu_off=off
+            is_open=is_open(state, LayerPanel::GoTo)
+            toggle_menu=toggles(state, LayerPanel::GoTo)
+            panel_style="min-width: 210px;"
+        >
+            <div class="layer-panel-title">"Go to"</div>
+            <button class="layer-panel-opt" on:click=move |_| go(None)>"Start of recording"</button>
+            {move || {
+                let last = state.playback.last_start().get();
+                view! {
+                    <button
+                        class="layer-panel-opt last-start-opt"
+                        disabled=last.is_none()
+                        on:click=move |_| go(last)
+                    >
+                        "Last play start"
+                        <span class="opt-time">
+                            {last.map_or("Not played yet".to_string(), |t| format_time_display(t, 2))}
+                        </span>
+                    </button>
+                }
+            }}
+        </ActionButton>
+    }
+}
+
+#[component]
+fn StopButton() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let idle =
+        move || !state.playback.is_playing().get() && state.playback.held().with(Option::is_none);
+    view! {
+        <button
+            class="layer-btn stop-btn"
+            disabled=idle
+            title="Stop, and go back to where playback started"
+            on:click=move |_| playback::stop_and_return(&state)
+        >
+            <span class="layer-btn-value"><Icon kind=Icon::Stop/></span>
+            <span class="layer-btn-category">"Stop"</span>
+        </button>
+    }
+}
+
+#[component]
+fn MarkButton() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let count = Memo::new(move |_| state.viewmode.bookmarks().with(Vec::len));
+    let rows = move || {
+        let marks = state.viewmode.bookmarks().get();
+        let row = move |(i, mark): (usize, crate::state::Bookmark)| {
+            view! {
+                <div class="mark-row">
+                    <button
+                        class="layer-panel-opt mark-row-go"
+                        on:click=move |_| marks::go_to(&state, mark.time)
+                    >
+                        <span class="mark-number">{i + 1}</span>
+                        {format_time_display(mark.time, 2)}
+                    </button>
+                    <button
+                        class="mark-row-delete"
+                        aria-label=format!("Delete mark {}", i + 1)
+                        title="Delete mark"
+                        on:click=move |_| marks::remove(&state, i)
+                    ><Icon kind=Icon::Close/></button>
+                </div>
+            }
+        };
+        marks.into_iter().enumerate().map(row).collect_view()
+    };
+    view! {
+        <ActionButton
+            class="mark-action"
+            top_class="mark-btn"
+            icon=Signal::stored(Some(Icon::Flag))
+            name="Mark"
+            title="Mark this time (M)"
+            press=Callback::new(move |()| marks::add(&state))
+            off=Signal::derive(move || off::no_recording(state))
+            value=Signal::derive(move || marks::count_text(count.get()))
+            menu_class="marks-list-btn"
+            menu_title="List of marks"
+            menu_off=Signal::derive(move || off::no_recording(state))
+            is_open=is_open(state, LayerPanel::Marks)
+            toggle_menu=toggles(state, LayerPanel::Marks)
+            panel_style="min-width: 210px;"
+        >
+            <div class="layer-panel-title">"Marks"</div>
+            <Show
+                when=move || count.get() != 0
+                fallback=|| view! { <div class="marks-empty">"No marks yet. Press Mark or M to add one."</div> }
+            >
+                <div class="mark-rows">{rows}</div>
+                <hr />
+                <button
+                    class="layer-panel-opt marks-keep"
+                    on:click=move |_| {
+                        marks::keep_as_annotations(&state);
+                        close_menu(state);
+                    }
+                >"Keep as annotations"</button>
+                <button
+                    class="layer-panel-opt marks-delete-all"
+                    on:click=move |_| {
+                        marks::remove_all(&state);
+                        close_menu(state);
+                    }
+                >"Delete all marks"</button>
+            </Show>
+        </ActionButton>
+    }
+}
+
+/// The time changes this often: it is compared with the playhead beside it, so it is
+/// quicker than other numbers.
+const CLOCK_MS: f64 = 100.0;
+
+/// The play position and the length of what is open.
+#[component]
+fn PlayTime() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let now = at_pace(
+        CLOCK_MS,
+        move || {
+            let playing = state.playback.is_playing().get();
+            state.playback.held().track();
+            state.playback.playhead_time().track();
+            state.mic.live_data_cols().track();
+            playback::track_play_start(&state);
+            state.library.files().track();
+            let moves = playing || state.sound_in();
+            (moves, playback::position(&state), playback::length(&state))
+        },
+        |shown, newest| shown.0 && newest.0,
+    );
+    let text = move |seconds: f64| format_time_display(seconds.max(0.0), 2);
+    view! {
+        <div class="play-time" class:none=move || state.no_recording_open()>
+            <span class="play-time-now">{move || text(now.get().1)}</span>
+            <span class="play-time-length">
+                {move || match now.get().2 {
+                    _ if state.sound_in() => "live".to_string(),
+                    length => format!("of {}", text(length)),
+                }}
+            </span>
+        </div>
+    }
+}

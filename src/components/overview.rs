@@ -107,10 +107,9 @@ fn draw_overview_spectrogram(
     main_canvas_width: f64, // actual pixel width of main spectrogram canvas
     main_freq_crop_lo: f64, // 0..1: low fraction of Nyquist shown in main view
     main_freq_crop_hi: f64, // 0..1: high fraction of Nyquist shown in main view
-    bookmarks: &[(f64,)],
     overview_freq_crop: f64, // 0..1: fraction shown in the overview itself
     band_ff_range: Option<(f64, f64)>, // BandFF range as (lo_frac, hi_frac) of Nyquist
-    clean_view: bool,        // hide all overlays (viewport rect, bookmarks, BandFF range)
+    clean_view: bool,        // hide all overlays (viewport rect, BandFF range)
 ) {
     let cw = canvas.width() as f64;
     let ch = canvas.height() as f64;
@@ -167,17 +166,6 @@ fn draw_overview_spectrogram(
                 ctx.set_stroke_style_str("rgba(120, 200, 160, 0.7)");
                 ctx.set_line_width(1.0);
                 ctx.stroke_rect(vp_x, band_ff_y1, vp_w, band_ff_y2 - band_ff_y1);
-            }
-        }
-
-        // Bookmark dots (yellow, top edge)
-        ctx.set_fill_style_str("rgba(255, 200, 50, 0.9)");
-        for &(t,) in bookmarks {
-            let x = t * px_per_sec;
-            if x >= 0.0 && x <= cw {
-                ctx.begin_path();
-                let _ = ctx.arc(x, 5.0, 3.0, 0.0, std::f64::consts::TAU);
-                ctx.fill();
             }
         }
     }
@@ -617,7 +605,6 @@ fn draw_overview_waveform(
     scroll_offset: f64,
     zoom: f64,
     main_canvas_width: f64,
-    bookmarks: &[(f64,)],
     gain_db: f64,
     clean_view: bool,
 ) {
@@ -775,17 +762,6 @@ fn draw_overview_waveform(
         ctx.set_stroke_style_str("rgba(80, 180, 130, 0.55)");
         ctx.set_line_width(1.0);
         ctx.stroke_rect(vp_x, 0.0, vp_w, ch as f64);
-
-        // Bookmark dots
-        ctx.set_fill_style_str("rgba(255, 200, 50, 0.9)");
-        for &(t,) in bookmarks {
-            let x = t * px_per_sec;
-            if x >= 0.0 && x <= cw as f64 {
-                ctx.begin_path();
-                let _ = ctx.arc(x, 5.0, 3.0, 0.0, std::f64::consts::TAU);
-                ctx.fill();
-            }
-        }
     }
 }
 
@@ -967,70 +943,34 @@ fn draw_live_waveform(
     ctx.stroke();
 }
 
-// ── Overview toolbar (below the overview strip) ────────────────────────────────
-
-/// Thin strip mounted directly beneath the overview that owns the
-/// spectrogram/waveform toggle, so the control reads as belonging to the
-/// overview rather than floating on top of it. The button previews the OTHER
-/// view (a small glyph + its name) — clicking switches to it.
-/// The Scenes button is at its left end, and while a scene is open the scene
-/// bar is in its place.
+/// The button at the left of the overview: shows its other picture, the waveform or
+/// the spectrogram.
 #[component]
-pub fn OverviewToolbar() -> impl IntoView {
+fn OverviewPicture() -> impl IntoView {
     let state = expect_context::<AppState>();
-
-    // The view the toggle switches TO — shown as a preview on the button.
-    let target = move || match state.viewmode.overview_view().get() {
-        OverviewView::Spectrogram => OverviewView::Waveform,
-        OverviewView::Waveform => OverviewView::Spectrogram,
-    };
-    let target_label = move || match target() {
-        OverviewView::Spectrogram => "Spectrogram",
-        OverviewView::Waveform => "Waveform",
-    };
-    let target_icon = move || match target() {
-        OverviewView::Spectrogram => view! { <Icon kind=Icon::Grid /> },
-        OverviewView::Waveform => view! { <Icon kind=Icon::Wave /> },
-    };
-
-    let toggle = move |_: MouseEvent| {
-        let next = match state.viewmode.overview_view().get_untracked() {
-            OverviewView::Spectrogram => OverviewView::Waveform,
-            OverviewView::Waveform => OverviewView::Spectrogram,
-        };
-        state.viewmode.overview_view().set(next);
-    };
-
-    use crate::components::scene_bar::{is_open, SceneBar, ScenesButton};
+    let is_wave = move || state.viewmode.overview_view().get() == OverviewView::Waveform;
     view! {
-        <Show when=move || !state.viewmode.clean_view().get() && is_open(state)>
-            <SceneBar/>
-        </Show>
-        <Show when=move || !state.viewmode.clean_view().get() && !is_open(state)>
-            <div
-                class="overview-toolbar"
-                on:click=|ev: MouseEvent| ev.stop_propagation()
-                on:touchstart=|ev: web_sys::TouchEvent| ev.stop_propagation()
-            >
-                <Show
-                    when=move || crate::scenes::apply::available(state)
-                    fallback=|| view! { <span class="overview-toolbar-label">"OVERVIEW"</span> }
-                >
-                    <ScenesButton/>
-                </Show>
-                <button
-                    class="overview-layer-btn"
-                    on:click=toggle
-                    title=move || match target() {
-                        OverviewView::Spectrogram => "Show spectrogram overview",
-                        OverviewView::Waveform => "Show waveform overview",
-                    }
-                >
-                    <span class="ov-preview">{target_icon}</span>
-                    <span>{target_label}</span>
-                </button>
-            </div>
-        </Show>
+        <button
+            class="overview-layer-btn"
+            title=move || if is_wave() {
+                "Show a spectrogram in the overview"
+            } else {
+                "Show the waveform in the overview"
+            }
+            on:click=move |ev: MouseEvent| {
+                ev.stop_propagation();
+                state.viewmode.overview_view().set(if untrack(is_wave) {
+                    OverviewView::Spectrogram
+                } else {
+                    OverviewView::Waveform
+                });
+            }
+        >
+            {move || {
+                let (kind, name) = if is_wave() { (Icon::Grid, "Spec") } else { (Icon::Wave, "Wave") };
+                view! { <Icon kind=kind/> <span>{name}</span> }
+            }}
+        </button>
     }
 }
 
@@ -1490,7 +1430,6 @@ pub fn OverviewPanel() -> impl IntoView {
                                 0.0,
                                 0.0,
                                 1.0,
-                                &[],
                                 1.0,
                                 None,
                                 true, // clean_view — overlays drawn by overlay Effect
@@ -1507,7 +1446,6 @@ pub fn OverviewPanel() -> impl IntoView {
                                 buf_scroll,
                                 1.0,
                                 0.0,
-                                &[],
                                 gain_db,
                                 true,
                             );
@@ -1593,7 +1531,6 @@ pub fn OverviewPanel() -> impl IntoView {
                             0.0,
                             1.0,
                             0.0,
-                            &[],
                             gain_db,
                             true, // clean_view — overlays drawn by overlay Effect
                         );
@@ -1604,13 +1541,12 @@ pub fn OverviewPanel() -> impl IntoView {
         }
     });
 
-    // ── Overlay Effect ── draws viewport rect, bookmarks, time markers on a
+    // ── Overlay Effect ── draws viewport rect, time markers on a
     // transparent canvas layered on top. This subscribes to scroll_offset and
     // zoom_level but is very cheap (no drawImage blit, just a few shapes).
     Effect::new(move || {
         let scroll = state.view.scroll_offset().get();
         let zoom = state.view.zoom_level().get();
-        let bookmarks = state.viewmode.bookmarks().get();
         let clean_view = state.viewmode.clean_view().get();
         let main_canvas_w = state.viewmode.spectrogram_canvas_width().get();
         let min_display_freq = state.view.min_display_freq().get();
@@ -1776,7 +1712,7 @@ pub fn OverviewPanel() -> impl IntoView {
             let vp_w = (visible_time * px_per_sec).max(2.0);
 
             // What the Call detection tab found, along the top edge. Drawn
-            // first, so the viewport rect and bookmarks stay on top. The
+            // first, so the viewport rect stays on top. The
             // results are for the file, not the live window.
             if !is_live {
                 found_marks.with_untracked(|marks| {
@@ -1848,17 +1784,6 @@ pub fn OverviewPanel() -> impl IntoView {
                     ctx.set_stroke_style_str("rgba(80, 180, 130, 0.55)");
                     ctx.set_line_width(1.0);
                     ctx.stroke_rect(vp_x, 0.0, vp_w, ch);
-                }
-            }
-
-            // Bookmark dots (offset by axis_start for the live window)
-            ctx.set_fill_style_str("rgba(255, 200, 50, 0.9)");
-            for bm in bookmarks.iter() {
-                let x = (bm.time - axis_start) * px_per_sec;
-                if x >= 0.0 && x <= cw {
-                    ctx.begin_path();
-                    let _ = ctx.arc(x, 5.0, 3.0, 0.0, std::f64::consts::TAU);
-                    ctx.fill();
                 }
             }
 
@@ -2010,8 +1935,32 @@ pub fn OverviewPanel() -> impl IntoView {
         );
     };
 
-    let on_pointerup = move |_: web_sys::PointerEvent| {
+    let on_pointerup = move |ev: web_sys::PointerEvent| {
+        let pressed = drag_active.get_untracked()
+            && (f64::from(ev.client_x()) - drag_start_x.get_untracked()).abs() < 4.0;
         drag_active.set(false);
+        // A press without a drag moves the playhead too, while playing or paused.
+        let Some(canvas) = overlay_ref.get_untracked().filter(|_| pressed) else {
+            return;
+        };
+        let rect = canvas.get_bounding_client_rect();
+        if let Some(t) = x_to_time(f64::from(ev.client_x()) - rect.left(), rect.width()) {
+            crate::audio::playback::press_at(&state, t);
+        }
+    };
+
+    // How far across the overview a time is. Tracked.
+    let share = move |time: f64| -> Option<f64> {
+        state.timeline.active().track();
+        state.library.current_index().track();
+        state.library.files().track();
+        state.mic.live_data_cols().track();
+        let start = match live_overview_window(&state) {
+            Some((start, _)) => start,
+            None => 0.0,
+        };
+        let span = overview_span();
+        (span > 0.0).then(|| (time - start) / span)
     };
 
     // ── Touch event handlers (mobile) ──────────────────────────────────────────
@@ -2112,6 +2061,8 @@ pub fn OverviewPanel() -> impl IntoView {
     };
 
     view! {
+        <div class="overview-row">
+        <OverviewPicture/>
         <div class="overview-strip">
             // Background canvas — static waveform/spectrogram (no scroll redraw)
             <canvas
@@ -2119,7 +2070,7 @@ pub fn OverviewPanel() -> impl IntoView {
                 style="cursor: crosshair; touch-action: none; pointer-events: none;"
             />
 
-            // Overlay canvas — viewport rect, bookmarks, time markers (cheap per-frame)
+            // Overlay canvas — viewport rect, time markers (cheap per-frame)
             <canvas
                 node_ref=overlay_ref
                 on:pointerdown=on_pointerdown
@@ -2136,32 +2087,17 @@ pub fn OverviewPanel() -> impl IntoView {
                 }
             />
 
-            // DOM playhead dot overlay — decoupled from heavy canvas redraws
+            // The playhead: an element, so that its moves draw no canvas again.
             <div
                 class="playhead-dot"
                 style:left=move || {
-                    let playhead = state.playback.playhead_time().get();
-                    let duration = if let Some(ref tl) = state.timeline.active().get_untracked() {
-                        tl.total_duration_secs
-                    } else {
-                        if state.live_view_shown() {
-                            crate::canvas::live_waterfall::total_time()
-                        } else {
-                            let files = state.library.files().get_untracked();
-                            let idx = state.library.current_index().get_untracked();
-                            idx.and_then(|i| files.get(i))
-                                .map(|f| f.audio.duration_secs)
-                                .unwrap_or(0.0)
-                        }
-                    };
-                    let pct = if duration > 0.0 {
-                        (playhead / duration * 100.0).clamp(0.0, 100.0)
-                    } else { 0.0 };
-                    format!("{:.2}%", pct)
+                    let at = share(state.playback.playhead_time().get()).unwrap_or(0.0);
+                    format!("{:.2}%", at.clamp(0.0, 1.0) * 100.0)
                 }
-                style:display=move || if state.playback.is_playing().get() && !state.viewmode.clean_view().get() { "block" } else { "none" }
+                style:display=move || if crate::components::playhead::is_shown(state) { "block" } else { "none" }
             />
-
+            <crate::components::mark_flags::OverviewFlags share=share/>
+        </div>
         </div>
     }
 }

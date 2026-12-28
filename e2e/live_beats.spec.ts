@@ -59,7 +59,7 @@ test("the line drawing has the beats of live sound, less than a second after the
       return music(el, notes, beats);
     };
   });
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   const sent = () => page.evaluate(() => (window as any).__sent as Sent | undefined);
   await expect.poll(async () => (await sent())?.beats.length ?? 0, { timeout: 60_000 }).toBeGreaterThan(8);
   // From one piece of 10 s to the next too.

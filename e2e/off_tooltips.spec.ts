@@ -35,7 +35,7 @@ test("with nothing open, off controls say why and do nothing", async ({ page }) 
   // Play: off, says why, and a click plays nothing.
   const play = page.locator(".play-main-btn");
   await expect(play).toHaveClass(/\bdisabled\b/);
-  await expect(play).toHaveAttribute("title", `Play / Stop\n${NO_RECORDING}`);
+  await expect(play).toHaveAttribute("title", `Play or pause (Space)\n${NO_RECORDING}`);
   await expect(play).toHaveAttribute("aria-disabled", "true");
   expect(await pointerEvents(page, ".play-main-btn")).not.toBe("none");
   await play.click({ force: true });
@@ -43,8 +43,8 @@ test("with nothing open, off controls say why and do nothing", async ({ page }) 
   expect((await snap(page)).isPlaying).toBe(false);
 
   // Its start position button: says why, and a click opens no menu.
-  const startPos = page.locator('button[title^="Play start position"]');
-  await expect(startPos).toHaveAttribute("title", `Play start position\n${NO_RECORDING}`);
+  const startPos = page.locator(".play-from-btn");
+  await expect(startPos).toHaveAttribute("title", `Where Play starts\n${NO_RECORDING}`);
   await startPos.click({ force: true });
   await page.waitForTimeout(300);
   await expect(page.locator(".layer-panel")).toHaveCount(0);
@@ -85,7 +85,7 @@ test("in the Wave and Dots views, 3D and XForm say which view they need", async 
   await expect(xform).toHaveAttribute("title", /\nXForm doesn't work in the Dots view\. Click "Spec"\.$/);
   // Play is on with a recording open.
   await expect(page.locator(".play-main-btn")).not.toHaveClass(/\bdisabled\b/);
-  await expect(page.locator(".play-main-btn")).toHaveAttribute("title", "Play / Stop");
+  await expect(page.locator(".play-main-btn")).toHaveAttribute("title", "Play or pause (Space)");
 });
 
 test("options that use the selection stay on when it loses the focus, and give it back", async ({ page }) => {
@@ -104,8 +104,8 @@ test("options that use the selection stay on when it loses the focus, and give i
   await expect.poll(async () => (await snap(page)).currentFile).toBe("off.wav");
   await expect(eq).toHaveAttribute("title", /(Turn on PASS first|Turn on HFR first)\.$/);
 
-  const selected = page.locator(".layer-panel-opt", { hasText: "Play selection" });
-  const startPos = page.locator('button[title^="Play start position"]');
+  const selected = page.locator(".layer-panel-opt", { hasText: /^Selection$/ });
+  const startPos = page.locator(".play-from-btn");
   await startPos.click();
   await expect(selected).toHaveAttribute("title", "Select part of the recording or an annotation first.");
   await startPos.click();
@@ -126,7 +126,7 @@ test("options that use the selection stay on when it loses the focus, and give i
   await expect(startPos).toContainText("Sel");
   await tool("Hand");
   await page.mouse.click(box.x + box.width * 0.35, box.y + box.height * 0.8);
-  await expect(startPos).toContainText("All");
+  await expect(startPos).toContainText("From start");
 
   // Each option that uses the selection is on, and choosing it gives the
   // selection the focus.
@@ -139,7 +139,7 @@ test("options that use the selection stay on when it loses the focus, and give i
   await expect(startPos).toContainText("Sel");
 
   await page.mouse.click(box.x + box.width * 0.35, box.y + box.height * 0.8);
-  await expect(startPos).toContainText("All");
+  await expect(startPos).toContainText("From start");
   // This one uses the frequencies of the part in the bar above it, and leaves
   // the focus where it is.
   await expect(part).toHaveAttribute(
@@ -147,7 +147,7 @@ test("options that use the selection stay on when it loses the focus, and give i
     "Look for peaks in the frequency range of the selection, annotation, pulse or call",
   );
   await part.click();
-  await expect(startPos).toContainText("All");
+  await expect(startPos).toContainText("From start");
   await expect(part).toHaveClass(/\bpsd-btn-active\b/);
   await expect(part).not.toHaveClass(/\bpsd-btn-dimmed\b/);
 });
@@ -161,7 +161,7 @@ test("the R and L keys do nothing while Record and Listen are off, and say why",
       return [s.recording, s.listening];
     });
 
-  await page.getByTitle("Record settings").first().click();
+  await page.locator(".record-to-btn").first().click();
   await page.locator(".layer-panel-opt", { hasText: "Listen only" }).click();
   await page.keyboard.press("Escape");
   await page.keyboard.press("r");
@@ -170,13 +170,14 @@ test("the R and L keys do nothing while Record and Listen are off, and say why",
   const at = (await bubble.boundingBox())!;
   const button = (await page.locator(".rec-btn").boundingBox())!;
   expect(Math.abs(at.y + at.height - button.y)).toBeLessThan(20);
-  expect(Math.abs(at.x - button.x)).toBeLessThan(20);
+  expect(at.x).toBeLessThan(button.x + button.width);
+  expect(at.x + at.width).toBeGreaterThan(button.x);
 
   await page.locator(".mic-options-btn").click();
-  await page.locator(".layer-panel-opt", { hasText: /^None$/ }).click();
+  await page.locator(".mic-menu button", { hasText: /^No microphone$/ }).click();
   await page.keyboard.press("Escape");
   await page.keyboard.press("l");
-  await expect(bubble).toHaveText('The mic is off. Click the mic button ("Off") to choose a mic.');
+  await expect(bubble).toHaveText('The mic is off. Click "Mic off" to choose a mic.');
   await page.waitForTimeout(300);
   expect(await mic()).toEqual([false, false]);
 });

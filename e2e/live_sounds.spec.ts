@@ -83,7 +83,7 @@ test("notes are marked while recording, and stay when it stops", async ({ page }
 test("the pitch strip goes along with live sound, with the speech sounds", async ({ page }) => {
   test.setTimeout(120_000);
   const errors = await open(page);
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await expect.poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 30_000 }).toBeGreaterThan(1);
   await overlay(page, "Pitch and formants");
   await expect(page.locator(".pitch-strip-sounds")).toHaveText("Speech", { timeout: 40_000 });

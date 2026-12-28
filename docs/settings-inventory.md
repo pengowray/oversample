@@ -249,14 +249,14 @@ filters then leave that side alone (`oversample-core/src/dsp/filters.rs`, `apply
 
 | Name on screen | State | Type and allowed values | Default | Kept today | Proposed scene key | Notes |
 |---|---|---|---|---|---|---|
-| "Ch" button. 2-channel file: "Stereo", "Mono (L+R)", "Left", "Right", "Diff (L-R)" (`src/components/bottom_toolbar.rs:670`). More than 2: "Stereo mix", pairs, "Mono mix", single channels (`src/components/file_channel_menu.rs:88`). 1 channel: disabled | `viewmode.channel_view` `src/state.rs:3097` | `ChannelView` `oversample-core/src/audio/source.rs:425`: Stereo, MonoMix, Channel(n), Difference, StereoMix, Pair(a, b) | Stereo | memory (app-wide) | `hear.channels`: `stereo`, `mono`, `left`, `right`, `difference`, `stereo_mix`, `[a, b]`, or a channel number | Also changes the picture and which channels call detection and the classifiers read. Setting it clears tile caches (`src/channel_choice.rs:120`). What a value means depends on the file's channel count (section 4.8). |
+| "Channel" button. 2-channel file: "Stereo", "Mono (L+R)", "Left", "Right", "Diff (L-R)" (`src/components/bottom_toolbar.rs:670`). More than 2: "Stereo mix", pairs, "Mono mix", single channels (`src/components/file_channel_menu.rs:88`). 1 channel: disabled | `viewmode.channel_view` `src/state.rs:3097` | `ChannelView` `oversample-core/src/audio/source.rs:425`: Stereo, MonoMix, Channel(n), Difference, StereoMix, Pair(a, b) | Stereo | memory (app-wide) | `hear.channels`: `stereo`, `mono`, `left`, `right`, `difference`, `stereo_mix`, `[a, b]`, or a channel number | Also changes the picture and which channels call detection and the classifiers read. Setting it clears tile caches (`src/channel_choice.rs:120`). What a value means depends on the file's channel count (section 4.8). |
 | "Channels" in the mic menu (`src/components/channel_menu.rs:172`) | `mic.channel_picks`, `mic.channel_mode` `src/state.rs:2772`, `:2769` | per input device | channels 1 and 2 | LS `oversample_mic_channel_picks`, `oversample_mic_channel_mode` | not in a scene | Recording input, not playback. |
 
 ### 2.8 Play range and transport
 
 | Name on screen | State | Type and allowed values | Default | Kept today | Proposed scene key | Notes |
 |---|---|---|---|---|---|---|
-| right half of Play: "Auto", "All", "From here", "Selected" (`src/components/bottom_toolbar.rs:513`) | `playback.start_mode` `src/state.rs:3037` | `PlayStartMode` `src/state.rs:787` | Auto | memory (app-wide) | not in a scene | A scene's `range` says what plays. |
+| menu under Play: "Auto", "Start of recording", "Here (dashed line)", "Selection" (`src/components/play_buttons.rs`) | `playback.start_mode` `src/state.rs:3037` | `PlayStartMode` `src/state.rs:787` | Auto | memory (app-wide) | not in a scene | A scene's `range` says what plays. |
 | the selection (drawn on the spectrogram) | `interaction.selection` `src/state.rs:3074` | `Selection` `src/state.rs:394`: start and end seconds, optional low and high Hz | none | memory (per file, `PerFileScope.selection` `src/state.rs:173`); shared Multitrack, DenoisedPair | `range: [start_secs, end_secs]` | Its frequencies also act on sound: HET tunes to its centre and a band-pass is added when PASS is off (`src/audio/playback.rs:871`). Converted by a time-expansion correction (`src/te_correction.rs:677`). |
 | "Play with": "Hear settings", "1:1", "HET", "TE", "PS", "ZC", and a value field (`src/components/item_play.rs:306`, `:283`) | `Annotation.play` `src/annotations.rs:302` | `PlaySetting` `src/annotations.rs:415`: HET kHz above 0; TE 0.001 to 1000; PS ÷ or × 1 to 1000; ZC 1 to 1000 (`src/annotations.rs:497`) | unset ("Hear settings") | `.batm` | `range: {annotation: id}` with `hear.mode` and `hear.freq_hz` or `hear.factor` | Applied at play time without changing any setting (section 5). HET Hz converted by a time-expansion correction (`src/te_correction.rs:156`). |
 | play button beside "..." | `playback.item` `src/state.rs:3042` | `PlayingItem` `src/state.rs:3048` | none | memory | not in a scene | What is playing now. |
@@ -349,7 +349,7 @@ Turning HFR off stores the mode and the PASS mode in the focus stack, then sets 
 holds (`src/components/mode_button.rs:650`). Pushing a Bat book or annotation band turns HFR on and
 sets PS when the mode is 1:1 (`src/state.rs:4960` to `:4978`). Playing 1:1 from a multi-mode
 selection turns HFR off for that play and on again when it stops
-(`src/components/bottom_toolbar.rs:174`, `:255`).
+(`play_in_mode` in `src/components/play_buttons.rs`).
 
 Choosing a peak in the Power spectrum tab turns HFR on in a mode that the app chooses, for example
 1:1 for a band below 20 kHz. Until the user chooses a mode, the app chooses it again when another
@@ -595,7 +595,7 @@ for more changes before it restarts.
   nothing has to be restored; a restart during that playback keeps the setting
   (`src/audio/playback.rs:453`). This is draft 5.7's "scene over the user's settings" for one
   mode and one value.
-- **Playing 1:1 in a multi-mode selection** (`src/components/bottom_toolbar.rs:174`, `:255`).
+- **Playing 1:1 in a multi-mode selection** (`play_in_mode` in `src/components/play_buttons.rs`).
   Turns HFR off for one play and an Effect turns it on again when playback stops. The draft's Play
   action, "put back what was there when playback ends", for one setting.
 - **Mode Reset and Auto** (`src/components/mode_reset.rs:41`, `src/components/mode_button.rs:143`).

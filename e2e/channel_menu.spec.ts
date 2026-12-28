@@ -37,7 +37,7 @@ async function wideMic(page: Page, name: string, channels: number, names: string
     await expect(page.locator(".app.mobile")).toBeVisible({ timeout: 30_000 });
     await page.locator("button.toolbar-sidebar-tab-left").click();
   }
-  await page.locator('button[title^="Microphone options"]').click();
+  await page.locator(".mic-options-btn").click();
   await expect(page.locator(".channel-menu-btn")).toBeVisible();
 }
 
@@ -75,7 +75,7 @@ test("a patched X8 lists each input with its source, phantom voltage and USB num
   await menu.locator(".channel-opt", { hasText: "Input 3 and 4" }).click();
   await expect(menu).toHaveCount(0);
   await expect(button).toContainText("Input 3 and 4 (stereo)");
-  await expect(page.locator(".mic-combo-row .layer-panel")).toBeVisible();
+  await expect(page.locator(".mic-menu")).toBeVisible();
   expect(await page.evaluate(() => localStorage.getItem("oversample_mic_channel_picks")))
     .toBe('{"Portacapture X8":"5,6"}');
 
@@ -83,9 +83,9 @@ test("a patched X8 lists each input with its source, phantom voltage and USB num
   // the list only.
   await button.click();
   await expect(menu.locator(".channel-opt.sel")).toContainText("Input 3 and 4");
-  await page.locator(".mic-combo-row .layer-panel label", { hasText: "Pre-roll buffer" }).click();
+  await page.locator(".mic-menu label", { hasText: "Pre-roll buffer" }).click();
   await expect(menu).toHaveCount(0);
-  await expect(page.locator(".mic-combo-row .layer-panel")).toBeVisible();
+  await expect(page.locator(".mic-menu")).toBeVisible();
 });
 
 test("a device without channel names lists channel numbers", async ({ page }) => {

@@ -716,6 +716,8 @@ pub fn ZcDotChart() -> impl IntoView {
         let filter = filter.get();
         bins_tick.track();
         let is_playing = state.playback.is_playing().get();
+        // The playhead line shows where Play goes on: no "here" line then.
+        let held = state.playback.held().with(Option::is_some);
         let canvas_tool = state.interaction.canvas_tool().get();
         let display_min_freq = state.view.min_display_freq().get();
         let display_max_freq = state.view.max_display_freq().get();
@@ -955,7 +957,7 @@ pub fn ZcDotChart() -> impl IntoView {
         }
 
         // Draw "play here" marker when not playing
-        if !is_playing && canvas_tool == CanvasTool::Hand {
+        if !is_playing && !held && canvas_tool == CanvasTool::Hand {
             crate::canvas::overlays::draw_play_mark(&ctx, &state, cw, ch, scroll, visible_time);
         }
 
@@ -1136,14 +1138,6 @@ pub fn ZcDotChart() -> impl IntoView {
         if state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
             return;
         }
-        if state.playback.is_playing().get_untracked() {
-            let t = state.playback.playhead_time().get_untracked();
-            state
-                .viewmode
-                .bookmarks()
-                .update(|bm| bm.push(crate::state::Bookmark { time: t }));
-            return;
-        }
         state.interaction.is_dragging().set(true);
         hand_drag_start.set((
             ev.client_x() as f64,
@@ -1200,7 +1194,24 @@ pub fn ZcDotChart() -> impl IntoView {
         }
     };
 
-    let on_mouseup = move |_ev: MouseEvent| {
+    // A press without a drag, `limit` px at most: moves the playhead while playing
+    // or paused.
+    let pressed = move |client_x: i32, client_y: i32, limit: f64| {
+        let (start_x, _) = hand_drag_start.get_untracked();
+        if state.interaction.is_dragging().get_untracked()
+            && state.interaction.canvas_tool().get_untracked() == CanvasTool::Hand
+            && (f64::from(client_x) - start_x).abs() < limit
+        {
+            crate::components::spectrogram_events::press_time(
+                client_x,
+                client_y,
+                &canvas_ref,
+                state,
+            );
+        }
+    };
+
+    let on_mouseup = move |ev: MouseEvent| {
         // End BandFF handle drag
         if state
             .interaction
@@ -1211,6 +1222,9 @@ pub fn ZcDotChart() -> impl IntoView {
             state.interaction.spec_drag_handle().set(None);
             state.interaction.is_dragging().set(false);
             return;
+        }
+        if !(ev.ctrl_key() || ev.meta_key() || ev.shift_key()) {
+            pressed(ev.client_x(), ev.client_y(), 3.0);
         }
         state.interaction.is_dragging().set(false);
     };
@@ -1283,14 +1297,6 @@ pub fn ZcDotChart() -> impl IntoView {
         }
 
         if state.interaction.canvas_tool().get_untracked() != CanvasTool::Hand {
-            return;
-        }
-        if state.playback.is_playing().get_untracked() {
-            let t = state.playback.playhead_time().get_untracked();
-            state
-                .viewmode
-                .bookmarks()
-                .update(|bm| bm.push(crate::state::Bookmark { time: t }));
             return;
         }
         ev.prevent_default();
@@ -1388,6 +1394,9 @@ pub fn ZcDotChart() -> impl IntoView {
             return;
         }
         if remaining == 0 {
+            if let Some(touch) = _ev.changed_touches().get(0) {
+                pressed(touch.client_x(), touch.client_y(), 5.0);
+            }
             state.interaction.is_dragging().set(false);
         }
     };
@@ -1498,6 +1507,7 @@ pub fn ZcDotChart() -> impl IntoView {
                 <crate::components::timeline_rows::TimelineRowLabels/>
                 <crate::components::zoom_corner::FullRangeButton/>
                 <Playhead/>
+                <crate::components::mark_flags::MarkFlags/>
             </div>
             </div>
             <div class="view-bottom-row">

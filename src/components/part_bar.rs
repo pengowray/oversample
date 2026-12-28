@@ -294,7 +294,7 @@ fn PartChannels(needs: &'static Needs, found: Memo<Result<Found, Why>>) -> impl 
                     Some(v) => name_of(v),
                 }}
                 {view.is_none().then(|| view! {
-                    <span class="part-opt-detail">"Follows the Ch menu"</span>
+                    <span class="part-opt-detail">"Follows the Channel menu"</span>
                 })}
             </button>
         }

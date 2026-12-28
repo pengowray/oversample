@@ -1288,9 +1288,7 @@ async fn do_stop_listening(state: &AppState, backend: MicBackend) {
 /// (`off::start_playback`). The backend's own switch
 /// (`MicBackend::set_listening`) stays with the caller.
 pub(crate) fn listening_on(state: &AppState) {
-    if state.playback.is_playing().get_untracked() {
-        crate::audio::playback::stop(state);
-    }
+    crate::audio::playback::stop_any(state);
     crate::live_state::set_hearing(state, true);
 }
 

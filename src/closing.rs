@@ -199,8 +199,8 @@ fn mark(state: AppState, file_id: u64, by_key: bool) {
         t.as_ref()
             .is_some_and(|t| t.segments.iter().any(|s| s.file_index == idx))
     });
-    if (was_open || on_timeline) && state.playback.is_playing().get_untracked() {
-        crate::audio::playback::stop(&state);
+    if was_open || on_timeline {
+        crate::audio::playback::stop_any(&state);
     }
     let instead = was_open
         .then(|| nearest_open(state, idx, Some(idx)))

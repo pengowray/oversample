@@ -210,7 +210,7 @@ async function playheadFraction(page: Page) {
 for (const [name, fraction] of [["Left", 0.1], ["Centre", 0.5], ["Right", 0.9]] as const) {
   test(`playhead position ${name}: the spectrogram scrolls under the playhead`, async ({ page }) => {
     await open(page, longWav());
-    await page.locator('button[title="Play start position"]').click();
+    await page.locator(".play-from-btn").click();
     const button = page.locator(".playhead-position button", { hasText: name });
     await button.click();
     await expect(button).toHaveAttribute("aria-pressed", "true");

@@ -261,7 +261,7 @@ for (const [label, viewport] of [
         musicMissing: false,
       });
       await hideSidebar(page);
-      await page.getByTitle("Record settings").first().click();
+      await page.locator(".record-to-btn").first().click();
       await page.getByRole("button", { name: "To file", exact: true }).click();
       const line = page.getByTestId("rec-folder-line");
       await expect(line).toBeVisible();
@@ -284,7 +284,7 @@ for (const [label, viewport] of [
         musicMissing: false,
       });
       await hideSidebar(page);
-      await page.getByTitle("Record settings").first().click();
+      await page.locator(".record-to-btn").first().click();
       await page.getByRole("button", { name: "To file", exact: true }).click();
       const line = page.getByTestId("rec-folder-line");
       await expect(line).toHaveClass(/rec-folder-warn/);

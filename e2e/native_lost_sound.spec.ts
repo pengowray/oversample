@@ -28,7 +28,7 @@ async function records(page: Page, lost: Lost | null, toFile = false) {
     [lost, toFile] as const,
   );
   if (!toFile) {
-    await page.getByTitle("Record settings").first().click();
+    await page.locator(".record-to-btn").first().click();
     await page.getByRole("button", { name: "To memory", exact: true }).click();
     await page.keyboard.press("Escape");
   }

@@ -79,10 +79,8 @@ pub(crate) fn reconcile_after_file_removed(state: &AppState, removed: usize) {
 ///
 /// The × of a file's row comes here some seconds later (`crate::closing`).
 pub(crate) fn remove_file_at(state: &AppState, i: usize) {
-    if state.playback.is_playing().get_untracked()
-        && state.library.current_index().get_untracked() == Some(i)
-    {
-        playback::stop(state);
+    if state.library.current_index().get_untracked() == Some(i) {
+        playback::stop_any(state);
     }
     let was_current = state.library.current_index().get_untracked() == Some(i);
     let mut closed = None;

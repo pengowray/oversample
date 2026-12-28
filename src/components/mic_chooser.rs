@@ -46,6 +46,18 @@ pub(crate) fn system_default_chosen(state: &AppState) -> bool {
         && state.mic.selected_device().get().is_none()
 }
 
+/// "Browser default" is in use. The website starts with it.
+pub(crate) fn browser_default_chosen(state: &AppState) -> bool {
+    match state.mic.strategy().get() {
+        MicStrategy::Browser => true,
+        MicStrategy::Selected => {
+            state.mic.backend().get() == Some(MicBackend::Browser)
+                && state.mic.selected_device().get().is_none()
+        }
+        MicStrategy::Ask | MicStrategy::None => false,
+    }
+}
+
 /// Take and clear the action the user deferred when the chooser opened.
 fn take_pending_action(state: &AppState) -> Option<MicPendingAction> {
     let pending = state.mic.pending_action().get_untracked();
@@ -103,8 +115,31 @@ struct BrowserDevice {
     is_default: bool,
 }
 
+/// The window that asks for a mic when Listen or Record needs one.
 #[component]
 pub fn MicChooserModal() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let on_close = Callback::new(move |()| {
+        state.mic.show_chooser().set(false);
+        state.mic.pending_action().set(None);
+        state.mic.webusb_problem().set(None);
+        if state.mic.acquisition_state().get_untracked() == MicAcquisitionState::AwaitingChoice {
+            state.mic.acquisition_state().set(MicAcquisitionState::Idle);
+        }
+    });
+    view! {
+        <Modal title="Choose Microphone" on_close=on_close class="modal-narrow">
+            <div style="padding: 8px 16px; overflow-y: auto; max-height: 60vh;">
+                <MicDeviceList/>
+            </div>
+        </Modal>
+    }
+}
+
+/// The mics that can be chosen, in the Mic menu and in `MicChooserModal`. A press on one
+/// chooses it, and then does what Listen or Record waited for.
+#[component]
+pub fn MicDeviceList() -> impl IntoView {
     let state = expect_context::<AppState>();
 
     let cpal_devices: RwSignal<Vec<CpalDevice>> = RwSignal::new(Vec::new());
@@ -271,21 +306,11 @@ pub fn MicChooserModal() -> impl IntoView {
         }
     });
 
-    // Re-enumerate device lists when a USB device is hot-plugged while the chooser
-    // is open, so the just-attached mic appears in the list immediately.
-    Effect::new(move |_| {
-        let _ = state.mic.hotplug_seq().get();
-        if state.mic.show_chooser().get_untracked() {
+    // A USB mic was connected or removed while the list is shown.
+    Effect::new(move |before: Option<()>| {
+        state.mic.hotplug_seq().track();
+        if before.is_some() {
             spawn_local(load_devices());
-        }
-    });
-
-    let on_close = Callback::new(move |()| {
-        state.mic.show_chooser().set(false);
-        state.mic.pending_action().set(None);
-        state.mic.webusb_problem().set(None);
-        if state.mic.acquisition_state().get_untracked() == MicAcquisitionState::AwaitingChoice {
-            state.mic.acquisition_state().set(MicAcquisitionState::Idle);
         }
     });
 
@@ -300,10 +325,7 @@ pub fn MicChooserModal() -> impl IntoView {
         view! {
             <div
                 class=move || {
-                    let sel = state.mic.selected_device().get().is_none()
-                        && state.mic.backend().get() != Some(MicBackend::Browser)
-                        && state.mic.backend().get() != Some(MicBackend::RawUsb);
-                    if sel { "mic-chooser-device selected" } else { "mic-chooser-device" }
+                    if system_default_chosen(&state) { "mic-chooser-device selected" } else { "mic-chooser-device" }
                 }
                 on:click=move |_| {
                     select_device(&state, MicBackend::Cpal, None, None);
@@ -327,9 +349,7 @@ pub fn MicChooserModal() -> impl IntoView {
     };
 
     view! {
-        <Modal title="Choose Microphone" on_close=on_close class="modal-narrow">
-
-                <div style="padding: 8px 16px; overflow-y: auto; max-height: 60vh;">
+                <div class="mic-device-list">
                     {move || loading.get().then(|| view! {
                         <div style="color: #888; padding: 16px; text-align: center;">"Loading devices\u{2026}"</div>
                     })}
@@ -617,9 +637,7 @@ pub fn MicChooserModal() -> impl IntoView {
                             // Fallback: "Browser default" option (always shown)
                             <div
                                 class=move || {
-                                    let sel = state.mic.selected_device().get().is_none()
-                                        && state.mic.backend().get() == Some(MicBackend::Browser);
-                                    if sel { "mic-chooser-device selected" } else { "mic-chooser-device" }
+                                    if browser_default_chosen(&state) { "mic-chooser-device selected" } else { "mic-chooser-device" }
                                 }
                                 on:click=move |_| {
                                     select_device(&state, MicBackend::Browser, None, Some(MicDeviceInfo {
@@ -635,9 +653,7 @@ pub fn MicChooserModal() -> impl IntoView {
                                 <div class="mic-chooser-device-name">
                                     "Browser default"
                                     {move || {
-                                        let sel = state.mic.selected_device().get().is_none()
-                                            && state.mic.backend().get() == Some(MicBackend::Browser);
-                                        sel.then(|| view! {
+                                        browser_default_chosen(&state).then(|| view! {
                                             <span class="mic-chooser-device-badge sel">"selected"</span>
                                         })
                                     }}
@@ -655,7 +671,6 @@ pub fn MicChooserModal() -> impl IntoView {
                         })
                     }}
                 </div>
-        </Modal>
     }
 }
 

@@ -1,0 +1,323 @@
+import { test, expect, type Page } from "@playwright/test";
+
+/**
+ * The play controls under the overview: Play and Pause, To start, Stop, and the marks
+ * (src/components/play_buttons.rs, src/audio/playback.rs, src/marks.rs).
+ */
+
+test.use({
+  permissions: ["microphone"],
+  launchOptions: {
+    args: ["--use-fake-device-for-media-stream", "--use-fake-ui-for-media-stream", "--autoplay-policy=no-user-gesture-required"],
+  },
+});
+
+const LENGTH = 20;
+const PHONE = {
+  isMobile: true,
+  hasTouch: true,
+  userAgent:
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+};
+
+type Snap = {
+  currentFile: string | null;
+  isPlaying: boolean;
+  paused: boolean;
+  recording: boolean;
+  listening: boolean;
+  playheadTime: number;
+  lastPlayStart: number | null;
+  lastStream: { startSecs: number } | null;
+  bookmarks: number[];
+  annotations?: number;
+  scrollOffset: number;
+};
+const snap = (page: Page): Promise<Snap> =>
+  page.evaluate(() => (window as unknown as { __oversample_test: () => Snap }).__oversample_test());
+
+function wav(rate: number, seconds: number): Buffer {
+  const n = rate * seconds;
+  const data = Buffer.alloc(n * 2);
+  for (let i = 0; i < n; i++) data.writeInt16LE(Math.round(3000 * Math.sin(i * 0.4)), i * 2);
+  const header = Buffer.alloc(44);
+  header.write("RIFF", 0);
+  header.writeUInt32LE(36 + data.length, 4);
+  header.write("WAVEfmt ", 8);
+  header.writeUInt32LE(16, 16);
+  header.writeUInt16LE(1, 20);
+  header.writeUInt16LE(1, 22);
+  header.writeUInt32LE(rate, 24);
+  header.writeUInt32LE(rate * 2, 28);
+  header.writeUInt16LE(2, 32);
+  header.writeUInt16LE(16, 34);
+  header.write("data", 36);
+  header.writeUInt32LE(data.length, 40);
+  return Buffer.concat([header, data]);
+}
+
+const play = (page: Page) => page.locator(".play-main-btn");
+const stop = (page: Page) => page.locator(".stop-btn");
+const canvas = (page: Page) => page.locator(".main-view .chart-stage > canvas").first();
+const flags = (page: Page) => page.locator(".chart-stage .mark-flag");
+
+async function open(page: Page) {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name: "bar.wav", mimeType: "audio/wav", buffer: wav(48_000, LENGTH) });
+  await expect.poll(async () => (await snap(page)).currentFile).toBe("bar.wav");
+  await expect(canvas(page)).toBeVisible({ timeout: 30_000 });
+}
+
+async function plays(page: Page) {
+  await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
+}
+async function silent(page: Page) {
+  await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
+}
+/** The playhead is at `secs` or later. */
+async function reaches(page: Page, secs: number) {
+  await expect.poll(async () => (await snap(page)).playheadTime, { timeout: 15_000 }).toBeGreaterThan(secs);
+}
+
+test("Pause keeps the place, Continue goes on from there, and Stop goes back", async ({ page }) => {
+  await open(page);
+  await play(page).click();
+  await reaches(page, 1);
+  await expect(play(page)).toHaveText("Pause");
+  await play(page).click();
+  await silent(page);
+  const paused = await snap(page);
+  expect(paused.paused).toBe(true);
+  expect(paused.playheadTime).toBeGreaterThan(1);
+  await expect(play(page)).toHaveText("Continue");
+  await page.waitForTimeout(500);
+  expect((await snap(page)).playheadTime).toBe(paused.playheadTime);
+
+  // Space does the same as the button.
+  await page.keyboard.press("Space");
+  await plays(page);
+  expect((await snap(page)).lastStream!.startSecs).toBeCloseTo(paused.playheadTime, 1);
+  await reaches(page, paused.playheadTime + 0.3);
+  await page.keyboard.press("Space");
+  await silent(page);
+
+  await stop(page).click();
+  const stopped = await snap(page);
+  expect(stopped.paused).toBe(false);
+  await expect(play(page)).toHaveText("Play");
+  await expect(stop(page)).toBeDisabled();
+  await play(page).click();
+  await plays(page);
+  expect((await snap(page)).lastStream!.startSecs).toBeCloseTo(0, 1);
+});
+
+test("a click on the spectrogram moves playback, and makes no mark", async ({ page }) => {
+  await open(page);
+  await play(page).click();
+  await plays(page);
+  const box = (await canvas(page).boundingBox())!;
+  const from = (await snap(page)).playheadTime;
+  await page.mouse.click(box.x + box.width * 0.8, box.y + box.height / 2);
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeGreaterThan(from + 0.2);
+  const moved = await snap(page);
+  expect(moved.isPlaying).toBe(true);
+  expect(moved.bookmarks).toEqual([]);
+
+  // Paused: the place changes, and nothing plays until Continue.
+  await play(page).click();
+  await silent(page);
+  await page.mouse.click(box.x + box.width * 0.2, box.y + box.height / 2);
+  await page.waitForTimeout(500);
+  const place = await snap(page);
+  expect(place.isPlaying).toBe(false);
+  expect(place.paused).toBe(true);
+  expect(place.playheadTime).not.toBeCloseTo(moved.playheadTime, 1);
+  await play(page).click();
+  await plays(page);
+  expect((await snap(page)).lastStream!.startSecs).toBeCloseTo(place.playheadTime, 1);
+});
+
+test("a press on the overview moves playback there", async ({ page }) => {
+  await open(page);
+  await play(page).click();
+  await plays(page);
+  const strip = (await page.locator(".overview-strip").boundingBox())!;
+  await page.mouse.click(strip.x + strip.width * 0.7, strip.y + strip.height / 2);
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeGreaterThan(LENGTH * 0.65);
+  const now = await snap(page);
+  expect(now.playheadTime).toBeLessThan(LENGTH * 0.8);
+  expect(now.isPlaying).toBe(true);
+});
+
+test("To start, and its menu's last play start", async ({ page }) => {
+  await open(page);
+  const lastStart = page.locator(".last-start-opt");
+  await page.locator(".go-to-btn").click();
+  await expect(lastStart).toBeDisabled();
+  await page.locator(".go-to-btn").click();
+
+  // Play from a place further on.
+  const strip = (await page.locator(".overview-strip").boundingBox())!;
+  await page.mouse.click(strip.x + strip.width * 0.5, strip.y + strip.height / 2);
+  await play(page).click();
+  await plays(page);
+  const start = (await snap(page)).lastPlayStart!;
+  await reaches(page, start + 0.8);
+
+  // To start while playing: playback goes on from 0.
+  await page.locator(".to-start-btn").click();
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeLessThan(1);
+  expect((await snap(page)).isPlaying).toBe(true);
+  await play(page).click();
+  await silent(page);
+
+  await page.keyboard.press("Home");
+  await expect.poll(async () => (await snap(page)).playheadTime).toBe(0);
+});
+
+test("Last play start goes back to where Play was pressed", async ({ page }) => {
+  await open(page);
+  await play(page).click();
+  await plays(page);
+  const start = (await snap(page)).lastPlayStart!;
+  await reaches(page, start + 1);
+  await page.locator(".go-to-btn").click();
+  await page.locator(".last-start-opt").click();
+  await expect(page.locator(".layer-panel")).toHaveCount(0);
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeLessThan(start + 0.9);
+  expect((await snap(page)).isPlaying).toBe(true);
+});
+
+test("marks are numbered in time order, can be gone to, deleted and kept", async ({ page }) => {
+  await open(page);
+  const strip = (await page.locator(".overview-strip").boundingBox())!;
+  const pressAt = (share: number) => page.mouse.click(strip.x + strip.width * share, strip.y + strip.height / 2);
+  await play(page).click();
+  await plays(page);
+  await pressAt(0.6);
+  await reaches(page, LENGTH * 0.55);
+  await page.locator(".mark-btn").click();
+  await pressAt(0.2);
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeLessThan(LENGTH * 0.3);
+  await page.keyboard.press("m");
+  const [first, second] = (await snap(page)).bookmarks;
+  expect(first).toBeLessThan(LENGTH * 0.3);
+  expect(second).toBeGreaterThan(LENGTH * 0.55);
+  await expect(page.locator(".marks-list-btn")).toHaveText(/2 marks/);
+  await expect(page.locator(".overview-strip .mark-flag")).toHaveCount(2);
+  await play(page).click();
+  await silent(page);
+
+  const rows = page.locator(".mark-row-go");
+  await page.locator(".marks-list-btn").click();
+  await expect(rows).toHaveCount(2);
+  await expect(rows.nth(0)).toHaveText(/^1/);
+  await rows.nth(1).click();
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeCloseTo(second, 2);
+  await expect(flags(page)).not.toHaveCount(0);
+
+  if ((await page.locator(".mark-row-delete").count()) === 0) await page.locator(".marks-list-btn").click();
+  await page.locator(".mark-row-delete").first().click();
+  await expect(page.locator(".marks-list-btn")).toHaveText(/1 mark/);
+  await page.locator(".marks-keep").click();
+  expect((await snap(page)).bookmarks).toEqual([]);
+  await expect(page.locator(".marks-list-btn")).toHaveText(/No marks/);
+  await expect(page.locator(".app-toast-container, .status-toast").filter({ hasText: "Kept 1 mark as an annotation" }).first()).toBeVisible();
+});
+
+test("a mark can be made while recording, and stays at its sound", async ({ page }) => {
+  test.setTimeout(60_000);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.locator(".rec-btn").click();
+  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+  await expect
+    .poll(async () => {
+      if (await confirm.isVisible()) await confirm.click().catch(() => {});
+      return (await snap(page)).recording;
+    }, { timeout: 25_000 })
+    .toBe(true);
+  await page.waitForTimeout(1_500);
+  await page.keyboard.press("m");
+  await expect(flags(page)).toHaveCount(1);
+  await page.waitForTimeout(500);
+  await page.keyboard.press("r");
+  await expect.poll(async () => (await snap(page)).recording).toBe(false);
+  await expect.poll(async () => (await snap(page)).currentFile).toMatch(/\.wav$/);
+  await expect.poll(async () => (await snap(page)).bookmarks.length).toBe(1);
+  expect((await snap(page)).bookmarks[0]).toBeGreaterThan(0.5);
+});
+
+test("each chosen mode has a Play button, and pressing the one that plays pauses it", async ({ page }) => {
+  await open(page);
+  await page.locator(".hearing-bar .hfr-switch .switch-btn-top").click();
+  const mode = (name: string) => page.locator(".hearing-bar .mode-radio-btn", { hasText: name });
+  await mode("HET").click();
+  await mode("TE").click({ modifiers: ["Control"] });
+  const extra = page.locator(".play-mode-extra");
+  await expect(extra).toHaveCount(1);
+  await extra.click();
+  await plays(page);
+  // The mode that plays is on the main button now; the other one has the extra button.
+  await expect(extra).toHaveCount(1);
+  await reaches(page, 0.05);
+  await play(page).click();
+  await silent(page);
+  expect((await snap(page)).paused).toBe(true);
+});
+
+test.describe("on a phone", () => {
+  test.use({ ...PHONE, viewport: { width: 375, height: 812 } });
+  test("the overview is right over the buttons, and every button fits", async ({ page }) => {
+    await open(page);
+    const overview = (await page.locator(".overview-row").boundingBox())!;
+    const bar = (await page.locator(".bottom-toolbar").boundingBox())!;
+    const view = (await canvas(page).boundingBox())!;
+    expect(overview.y).toBeGreaterThanOrEqual(view.y + view.height - 1);
+    expect(overview.y + overview.height).toBeLessThanOrEqual(bar.y + 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
+    for (const name of [".play-main-btn", ".to-start-btn", ".stop-btn", ".mark-btn", ".listen-btn", ".rec-btn"]) {
+      const r = (await page.locator(name).boundingBox())!;
+      expect(r.x, name).toBeGreaterThanOrEqual(0);
+      expect(r.x + r.width, name).toBeLessThanOrEqual(375);
+      expect(r.y + r.height, name).toBeLessThanOrEqual(812);
+    }
+    await play(page).tap();
+    await plays(page);
+    await page.locator(".mark-btn").tap();
+    await expect(flags(page)).toHaveCount(1);
+    await play(page).tap();
+    await silent(page);
+    expect((await snap(page)).paused).toBe(true);
+  });
+});
+
+test("Stop goes back to the last press on the picture, until that is scrolled away", async ({ page }) => {
+  await open(page);
+  await play(page).click();
+  await plays(page);
+  const strip = (await page.locator(".overview-strip").boundingBox())!;
+  await page.mouse.click(strip.x + strip.width * 0.3, strip.y + strip.height / 2);
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeGreaterThan(LENGTH * 0.28);
+  const pressed = (await snap(page)).lastPlayStart!;
+  await reaches(page, pressed + 0.5);
+  await stop(page).click();
+  await silent(page);
+  expect((await snap(page)).playheadTime).toBeCloseTo(pressed, 2);
+  await play(page).click();
+  await plays(page);
+  expect((await snap(page)).lastStream!.startSecs).toBeCloseTo(pressed, 1);
+  await stop(page).click();
+  await silent(page);
+
+  // The view is dragged elsewhere: Play starts in the view again.
+  await page.mouse.move(strip.x + strip.width * 0.5, strip.y + strip.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(strip.x + strip.width * 0.99, strip.y + strip.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect(page.locator(".play-from-btn")).toHaveText(/From here/);
+});

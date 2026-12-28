@@ -26,6 +26,8 @@ pub enum Icon {
     Pause,
     /// Filled square.
     Stop,
+    /// A bar and a triangle that points at it (to the start).
+    SkipStart,
     /// Gear.
     Settings,
     /// Open hand (pan tool).
@@ -140,6 +142,9 @@ impl Icon {
             Icon::Record => r#"<circle cx="12" cy="12" r="7" fill="currentColor"/>"#,
             Icon::Stop => {
                 r#"<rect x="6" y="6" width="12" height="12" rx="1" fill="currentColor"/>"#
+            }
+            Icon::SkipStart => {
+                r#"<path d="M19 5v14L8 12z" fill="currentColor"/><path d="M5 5v14" stroke-width="2.5"/>"#
             }
             Icon::Pause => {
                 r#"<rect x="6" y="4" width="4" height="16" rx="1" fill="currentColor"/><rect x="14" y="4" width="4" height="16" rx="1" fill="currentColor"/>"#

@@ -82,7 +82,7 @@ test("live: every steady tone is drawn in the overview and in a short window", a
   test.setTimeout(60_000);
   await page.goto("/");
   await page.waitForFunction(() => typeof (window as { __oversample_test?: unknown }).__oversample_test === "function");
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await expect.poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 30_000 }).toBeGreaterThan(5);
   const nyquist = (await snapshot(page)).sampleRate / 2;
 
@@ -91,7 +91,7 @@ test("live: every steady tone is drawn in the overview and in a short window", a
   expect(Math.max(...main) - Math.min(...main), `tones in the main view: ${main}`).toBeLessThan(10);
 
   // The button names the view it changes to.
-  await page.locator(".overview-toolbar button", { hasText: "Spectrogram" }).click();
+  await page.locator(".overview-layer-btn").click();
   await expect
     .poll(async () => Math.min(...(await tonesOverBackground(page, ".overview-strip canvas", nyquist))), {
       timeout: 10_000,

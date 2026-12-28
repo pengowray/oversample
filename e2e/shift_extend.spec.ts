@@ -288,10 +288,10 @@ test("cells of the spectrogram have edges at the largest zoom", async ({ page },
   await page.mouse.move(x, 5);
   await page.screenshot({ path: info.outputPath("cells.png") });
 
-  // Along a row, brightness steps at every cell's edge: 24 px apart.
+  // Along the middle of a row, brightness steps at every cell's edge: 24 px apart.
   const steps = await page.evaluate(() => {
     const canvas = document.querySelector(".main-view .chart-stage > canvas") as HTMLCanvasElement;
-    const d = canvas.getContext("2d")!.getImageData(200, Math.round(canvas.height * 0.15) + 5, 240, 1).data;
+    const d = canvas.getContext("2d")!.getImageData(200, Math.round(canvas.height * 0.15) + 9, 240, 1).data;
     const out: number[] = [];
     for (let i = 1; i < 239; i++) {
       const diff = (j: number) =>

@@ -91,7 +91,7 @@ const switchOf = (page: Page, name: string) =>
 /** PASS on, which turns HFR on. */
 async function passOn(page: Page) {
   await switchOf(page, "PASS").locator(".switch-btn-value").click();
-  await page.locator(".layer-panel button", { hasText: /^ON$/ }).first().click();
+  await page.locator(".pass-list").getByRole("radio", { name: /^HFR band/ }).click();
   await page.keyboard.press("Escape");
 }
 

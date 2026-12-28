@@ -61,7 +61,7 @@ for (const stall of [false, true]) {
       undefined,
       { timeout: 15_000 },
     );
-    await page.locator('button[title="Toggle live listening (L)"]').first().click();
+    await page.locator(".listen-btn").click();
     // The live display fills only once the mic's context runs.
     await page.waitForFunction(
       () => {
@@ -103,7 +103,7 @@ test("a mic that reports 500 kHz gets a context at 384 kHz, and Listen starts", 
     undefined,
     { timeout: 15_000 },
   );
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await page.waitForFunction(
     () => {
       const s = (window as unknown as { __oversample_test: () => Snap }).__oversample_test();

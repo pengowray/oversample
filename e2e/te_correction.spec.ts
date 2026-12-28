@@ -463,8 +463,8 @@ test.describe("x10 correction on a probably time-expanded file", () => {
     // The corrected file plays, and going back to the file's rate stops it.
     // Play starts at "Auto", which plays the selection: about 30 ms at the
     // corrected rate, often over before the next check. "All" plays 2 s.
-    await page.locator('[title="Play start position"]').click();
-    await page.locator(".layer-panel button", { hasText: "Play from start" }).click();
+    await page.locator(".play-from-btn").click();
+    await page.locator(".layer-panel button", { hasText: /^Start of recording/ }).click();
     await page.locator(".play-main-btn").click();
     await expect.poll(async () => (await snap(page)).isPlaying).toBe(true);
 

@@ -310,7 +310,7 @@ test("while listening, the pane draws the live sound", async ({ page }) => {
   await page.addInitScript(() => localStorage.setItem("oversample_wave_below", "true"));
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await expect.poll(async () => (await snap(page)).liveTotalTime, { timeout: 25_000 }).toBeGreaterThan(1);
   await sameTimeScale(page);
   const picture = () => wave(page).evaluate((c) => (c as HTMLCanvasElement).toDataURL());
@@ -327,6 +327,6 @@ test("while listening, the pane draws the live sound", async ({ page }) => {
   await expect.poll(async () => (await snap(page)).zoom).toBeGreaterThan(z0 * 5);
   const zoomed = await picture();
   await expect.poll(async () => (await picture()) !== zoomed).toBe(true);
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   expect(errors).toEqual([]);
 });

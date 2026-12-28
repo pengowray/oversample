@@ -317,7 +317,7 @@ test("a whole-file peak below the saved one raises the gain only at the next pla
 
   // After stopping, the Gain button shows the higher gain, and the next
   // play uses it.
-  await page.locator(".play-main-btn").click(); // stop
+  await page.locator(".stop-btn").click();
   await expect.poll(async () => (await snap(page)).isPlaying, { timeout: 10_000 }).toBe(false);
   await expect(page.locator(".hearing-bar")).toContainText("Peak -1 dB");
   await page.locator(".play-main-btn").click();

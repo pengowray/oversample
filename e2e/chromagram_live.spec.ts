@@ -74,7 +74,7 @@ test("the live Chromagram fits its octaves and tuning to the notes heard so far"
   test.setTimeout(120_000);
   await page.goto("/");
   await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
-  await page.locator('button[title="Toggle live listening (L)"]').first().click();
+  await page.locator(".listen-btn").click();
   await page.locator(".view-radio-group .mode-radio-btn").first().click();
   await page.getByRole("tab", { name: "Chromagram" }).click();
   await watchForBlanks(page);
@@ -121,10 +121,10 @@ for (const listenFirst of [false, true]) {
     await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
     const time = async () => (await snapshot(page)).liveTotalTime;
     if (listenFirst) {
-      await page.locator('button[title="Toggle live listening (L)"]').first().click();
+      await page.locator(".listen-btn").click();
       await expect.poll(time, { timeout: 20_000 }).toBeGreaterThan(3);
     }
-    const record = page.locator('button[title="Record"]').first();
+    const record = page.locator(".rec-btn");
     await record.click();
     const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
     const recording = () => page.evaluate(() => (window as any).__oversample_test().recording as boolean);

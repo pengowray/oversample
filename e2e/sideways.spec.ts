@@ -124,9 +124,9 @@ test("turning a phone sideways puts the buttons in a column and gives the spectr
     expect((await box(stage(page))).x).toBeGreaterThanOrEqual(COLUMN);
     // Every button of the column is on the screen, without scrolling.
     expect(await toolbar(page).evaluate((e) => e.scrollHeight - e.clientHeight)).toBeLessThanOrEqual(0);
-    // The mic's name, "Browser default", is not cut off.
-    const mic = page.locator(".mic-select-btn .layer-btn-value");
-    expect(await mic.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
+    // No name of a button, and no option under one, is cut off.
+    for (const text of await toolbar(page).locator(".action-btn-name, .switch-btn-value-text").all())
+      expect(await text.evaluate((e) => e.scrollWidth - e.clientWidth), (await text.textContent()) ?? "").toBeLessThanOrEqual(0);
     // Nothing is wider than the window.
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   }
@@ -135,7 +135,7 @@ test("turning a phone sideways puts the buttons in a column and gives the spectr
   await expect(app(page)).toHaveClass("app mobile");
   await expect.poll(async () => (await box(toolbar(page))).y).toBe(upright.y);
   expect((await box(toolbar(page))).height).toBe(upright.height);
-  await expect(page.locator(".overview-strip")).toBeVisible();
+  await expect(page.locator(".overview-row")).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -161,10 +161,11 @@ test("sideways, the menus of the column open beside it", async ({ page }) => {
   const errors = await open(page);
   const panel = page.locator(".layer-panel");
   for (const button of [
-    toolbar(page).locator('[title="Play start position"]'),
+    toolbar(page).locator(".play-from-btn"),
+    toolbar(page).locator(".go-to-btn"),
+    toolbar(page).locator(".marks-list-btn"),
     toolbar(page).locator(".mic-options-btn"),
-    toolbar(page).locator('[title="Record settings"]'),
-    toolbar(page).locator('[title="Listen settings"]'),
+    toolbar(page).locator(".record-to-btn"),
   ]) {
     await button.tap();
     await expect(panel).toHaveCount(1);
@@ -235,7 +236,7 @@ test("on an upright phone the tool's menu is over the bars below it", async ({ p
 
 test("listening goes on while the phone is turned", async ({ page }) => {
   const errors = await open(page);
-  const listen = page.locator('button[title="Toggle live listening (L)"]').first();
+  const listen = page.locator(".listen-btn");
   await listen.tap();
   await expect.poll(async () => (await snap(page)).listening, { timeout: 15_000 }).toBe(true);
   await page.setViewportSize(SIDEWAYS);
@@ -243,7 +244,7 @@ test("listening goes on while the phone is turned", async ({ page }) => {
   await expect.poll(async () => (await box(stage(page))).height).toBeGreaterThan(200);
   expect((await snap(page)).listening).toBe(true);
   // The button has its whole word.
-  const label = listen.locator(".layer-btn-value");
+  const label = listen.locator(".action-btn-name");
   await expect(label).toHaveText("Listen");
   expect(await label.evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
   await listen.tap();
@@ -257,8 +258,8 @@ test("sideways, the Record button shows the length of the recording", async ({ p
   const record = page.locator(".rec-btn");
   await record.tap();
   await page.locator('.modal-dialog button:text-is("Record")').first().tap();
-  const value = record.locator(".layer-btn-value");
-  await expect(value).toHaveText(/^Rec [2-9]\.\ds$/, { timeout: 20_000 });
+  const value = record.locator(".action-btn-name");
+  await expect(value).toHaveText(/^Stop [2-9]\.\ds$/, { timeout: 20_000 });
   expect(await value.evaluate((e) => [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight])).toEqual([0, 0]);
   await record.tap();
   await expect(record).not.toHaveClass(/mic-recording/);
@@ -351,7 +352,7 @@ test("sideways, a timeline's Order button is in the column, which scrolls", asyn
   await besideTheColumn(page, panel);
   expect(await onTop(panel)).toBe(true);
   // The last button can be reached.
-  const listen = page.locator('button[title="Toggle live listening (L)"]').first();
+  const listen = page.locator(".listen-btn");
   await listen.scrollIntoViewIfNeeded();
   const r = await box(listen);
   expect(r.y + r.height).toBeLessThanOrEqual(SIDEWAYS.height + 1);

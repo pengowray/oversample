@@ -43,7 +43,7 @@ function noiseWav(sampleRate: number, seconds: number, seed = 777): Buffer {
   return Buffer.concat([header, data]);
 }
 
-const caption = (page: Page) => page.locator('button[title="Play start position"]');
+const caption = (page: Page) => page.locator(".play-from-btn");
 const play = (page: Page) => page.locator(".play-main-btn");
 
 /** Presses Play, checks where it started, and stops it. */
@@ -52,7 +52,7 @@ async function playsFrom(page: Page, secs: number) {
   await play(page).click();
   await expect.poll(async () => (await snap(page)).lastStream).not.toEqual(before);
   expect((await snap(page)).lastStream!.startSecs).toBeCloseTo(secs, 2);
-  await play(page).click();
+  await page.locator(".stop-btn").click();
   await expect.poll(async () => (await snap(page)).isPlaying).toBe(false);
 }
 
@@ -73,7 +73,7 @@ test("the start caption and where Play starts follow one rule", async ({ page })
   await expect(canvas).toBeVisible({ timeout: 30_000 });
 
   // Auto with no selection, at the start of the file: plays from the start.
-  await expect(caption(page)).toHaveText(/All/);
+  await expect(caption(page)).toHaveText(/From start/);
   await playsFrom(page, 0);
 
   // Auto with a selection in view: plays the selection.
@@ -89,16 +89,16 @@ test("the start caption and where Play starts follow one rule", async ({ page })
   await page.mouse.up();
   const sel = (await snap(page)).selection!;
   expect(sel).not.toBeNull();
-  await expect(caption(page)).toHaveText(/Sel/);
+  await expect(caption(page)).toHaveText(/Selection/);
   await playsFrom(page, sel.timeStart);
 
   // All: from the start, with the selection still there.
-  await chooseStart(page, /^All/);
-  await expect(caption(page)).toHaveText(/All/);
+  await chooseStart(page, /^Start of recording/);
+  await expect(caption(page)).toHaveText(/From start/);
   await playsFrom(page, 0);
 
   // Selected: the selection again.
-  await chooseStart(page, /^Selected/);
-  await expect(caption(page)).toHaveText(/Sel/);
+  await chooseStart(page, /^Selection/);
+  await expect(caption(page)).toHaveText(/Selection/);
   await playsFrom(page, sel.timeStart);
 });

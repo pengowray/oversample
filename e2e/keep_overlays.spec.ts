@@ -836,7 +836,7 @@ test.describe("a classifier set", () => {
     await openIn(page, file, null);
     await openTab(page, "Call detection");
     await expect(page.locator(".cd-recording")).toContainText("1 species, 1 window", { timeout: 30_000 });
-    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await page.locator(".detection-stop-btn").click();
     await expect.poll(async () => (await status(page)).run).toBe("Idle");
     await expect(page.locator(".cd-add-btn")).toHaveText("Keep as 1 annotation");
     await expect(fold).toContainText("including those outside the analysed part and any you edited.");
@@ -1364,7 +1364,7 @@ test.describe("a Birds and bats set", () => {
     );
     // BirdBox starts by itself: stop it in the first piece of the recording.
     await expect.poll(() => count(asked, "clip")).toBeGreaterThan(0);
-    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await page.locator(".detection-stop-btn").click();
     await expect.poll(() => runIs(page)).toBe("Idle");
     const uk = await page.locator(".detection-region option", { hasText: /^UK:/ }).getAttribute("value");
     await page.locator(".detection-region select").selectOption(uk!);
@@ -1426,7 +1426,7 @@ test.describe("a Birds and bats set", () => {
     const analysePart = page.getByRole("button", { name: "Analyse this part" });
     await analysePart.click();
     await expect.poll(() => count(asked, "window"), { timeout: 60_000 }).toBeGreaterThan(0);
-    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await page.locator(".detection-stop-btn").click();
     await expect.poll(() => runIs(page)).toBe("Idle");
     const stopped = "The analysis was stopped before it was complete.";
     await expect(sidebar).toContainText(stopped);
@@ -1484,7 +1484,7 @@ test.describe("a Birds and bats set", () => {
     // The first part is stopped, the last one is not.
     await analysePart.click();
     await expect.poll(() => count(asked, "window"), { timeout: 60_000 }).toBeGreaterThan(0);
-    await page.getByRole("button", { name: "Stop", exact: true }).click();
+    await page.locator(".detection-stop-btn").click();
     await expect.poll(() => runIs(page)).toBe("Idle");
     await expect(notes).toHaveText(stopped);
     await goTo(0.97);
@@ -1858,7 +1858,7 @@ test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again"
   await page.locator(".cd-again-btn").click();
   const busy = page.locator(".detection-busy-row");
   await expect(busy).toContainText(/Refining/, { timeout: 120_000 });
-  await page.getByRole("button", { name: "Stop", exact: true }).click();
+  await page.locator(".detection-stop-btn").click();
   await expect(busy).toHaveCount(0);
   expect((await status(page)).run).toBe("Idle");
 

@@ -328,7 +328,6 @@ pub fn HearingBar() -> impl IntoView {
         view! {
         // stop_propagation guards against future plain <button> children
         // having their panel-open clicks eaten by .main's catch-all.
-        // ComboButton children already handle this themselves.
         <div class="hearing-bar"
             node_ref=bar_ref
             class:panel-open=move || matches!(state.panels.layer_panel_open().get().map(LayerPanel::bar), Some(Bar::Hearing))

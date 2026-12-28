@@ -230,7 +230,7 @@ test("a double click on Stop does not start the next analysis", async ({ page })
   await expect.poll(() => runIs(page)).toBe("Idle");
   await page.getByRole("button", { name: "Analyse", exact: true }).click();
   await expect.poll(() => runIs(page)).toMatch(/^Running/);
-  await page.getByRole("button", { name: "Stop", exact: true }).dblclick();
+  await page.locator(".detection-stop-btn").dblclick();
   await expect.poll(() => runIs(page)).toBe("Idle");
   await page.waitForTimeout(500);
   expect(await runIs(page)).toBe("Idle");

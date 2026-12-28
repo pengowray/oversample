@@ -100,7 +100,7 @@ pub fn install(state: AppState) {
             "maxFreq",
             opt_f64(state.view.max_display_freq().get_untracked()),
         );
-        // The Back/Forward history of view positions, and the bookmarks.
+        // The Back/Forward history of view positions, and the marks.
         set(
             &o,
             "navIndex",
@@ -309,6 +309,22 @@ pub fn install(state: AppState) {
             &o,
             "playheadTime",
             JsValue::from_f64(state.playback.playhead_time().get_untracked()),
+        );
+        // Paused, and the time that "Last play start" goes to.
+        set(
+            &o,
+            "paused",
+            JsValue::from_bool(
+                state
+                    .playback
+                    .held()
+                    .with_untracked(|h| h.as_ref().is_some_and(|h| h.paused)),
+            ),
+        );
+        set(
+            &o,
+            "lastPlayStart",
+            opt_f64(state.playback.last_start().get_untracked()),
         );
         // The file the newest audio stream reads from.
         set(

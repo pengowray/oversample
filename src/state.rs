@@ -1494,17 +1494,20 @@ pub enum LayerPanel {
     /// The Overlays menu, in the View bar (`crate::overlays`).
     Overlays,
     PlayMode,
+    /// The To start button's menu: other places to go to.
+    GoTo,
+    /// The list of marks, under the Mark button.
+    Marks,
     RecordMode,
     Channel,
     Gain,
-    ListenMode,
     /// Band presets dropdown in the Hearing bar.
     BandPresets,
     /// Noise button menu in the Hearing bar (noise reduction + notch).
     Noise,
     /// Bandpass+EQ combo dropdown in the Hearing bar.
     Bandpass,
-    /// Mic settings dropdown in the Transport bar (strategy + device + capture format).
+    /// The mic menu under Listen: which mic, its format, and the live sound's output.
     Mic,
     /// How the files of the open timeline are placed (Transport bar).
     TimelineFiles,
@@ -1528,8 +1531,7 @@ impl LayerPanel {
             | LayerPanel::BandPresets
             | LayerPanel::Bandpass
             | LayerPanel::Noise
-            | LayerPanel::Gain
-            | LayerPanel::ListenMode => Bar::Hearing,
+            | LayerPanel::Gain => Bar::Hearing,
             LayerPanel::MainView
             | LayerPanel::Tool
             | LayerPanel::Xform
@@ -1537,6 +1539,8 @@ impl LayerPanel {
             | LayerPanel::BatBook
             | LayerPanel::Overlays => Bar::View,
             LayerPanel::PlayMode
+            | LayerPanel::GoTo
+            | LayerPanel::Marks
             | LayerPanel::RecordMode
             | LayerPanel::Channel
             | LayerPanel::TimelineFiles
@@ -1597,7 +1601,9 @@ impl UndoStack {
     }
 }
 
-/// A time-position bookmark created during or after playback.
+/// A mark at a time in the recording, made with the Mark button or M. Marks are
+/// kept in time order, and a mark's number is its place in that order
+/// (`crate::marks`).
 #[derive(Clone, Copy, Debug)]
 pub struct Bookmark {
     pub time: f64,
@@ -3228,7 +3234,6 @@ pub struct PanelsState {
 /// Modal dialogs / one-time hint visibility flags.
 #[derive(Clone, Debug, Store)]
 pub struct DialogsState {
-    pub bookmark_popup: bool,
     /// The Settings window (`components/settings_modal.rs`) is open.
     pub settings_open: bool,
     pub privacy_settings: bool,
@@ -3312,11 +3317,33 @@ pub struct PlaybackState {
     pub is_buffering: bool,
     pub playhead_time: f64,
     pub active_selection: Option<Selection>,
+    /// The next Play goes on from `playhead_time` (`playback::pause`,
+    /// `playback::go_to`). None while playing and after Stop.
+    pub held: Option<HeldPlayback>,
+    /// Where playback last started, in the main view's seconds: "Last play
+    /// start" in the To start menu. A start at the beginning of the recording
+    /// does not replace another one.
+    pub last_start: Option<f64>,
+    /// Where the Stop button goes back to: the time at which what plays began, or was
+    /// moved to by a press on the picture. `None` for the play button of an annotation.
+    pub stop_returns_to: Option<f64>,
     pub start_mode: PlayStartMode,
     pub record_mode: RecordMode,
     pub from_here_time: f64,
     /// What a play button on the selection or an annotation is playing.
     /// None for any other playback.
+    pub item: Option<PlayingItem>,
+}
+
+/// Playback that waits at the playhead for the next Play.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldPlayback {
+    /// Pause was pressed. False when the playhead was put somewhere while
+    /// nothing played (To start, or a mark).
+    pub paused: bool,
+    /// The range that plays, whose end stops playback. None: to the end.
+    pub range: Option<Selection>,
+    /// What the play button beside a "..." button was playing.
     pub item: Option<PlayingItem>,
 }
 
@@ -3916,6 +3943,9 @@ impl AppState {
                 start_mode: PlayStartMode::Auto,
                 record_mode: RecordMode::at_start(detect_tauri()),
                 from_here_time: 0.0,
+                held: None,
+                last_start: None,
+                stop_returns_to: None,
             }),
             status: Store::new(StatusState {
                 message: None,
@@ -3958,7 +3988,6 @@ impl AppState {
                 cached_model: None,
             }),
             dialogs: Store::new(DialogsState {
-                bookmark_popup: false,
                 settings_open: false,
                 privacy_settings: false,
                 about: false,

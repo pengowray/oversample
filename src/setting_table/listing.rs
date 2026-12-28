@@ -387,6 +387,9 @@ pub fn listings() -> Vec<Listing> {
             is_buffering => PLAYING,
             playhead_time => PLAYING,
             active_selection => PLAYING,
+            held => PLAYING,
+            last_start => PLAYING,
+            stop_returns_to => PLAYING,
             start_mode => In(&["play.start_mode"]),
             record_mode => NotSetting("a recording setting (inventory 3)"),
             from_here_time => PLAYING,
@@ -423,7 +426,6 @@ pub fn listings() -> Vec<Listing> {
             annotation_overflow_open => OPEN,
         }),
         listing!(DialogsState {
-            bookmark_popup => OPEN,
             settings_open => OPEN,
             privacy_settings => OPEN,
             about => OPEN,

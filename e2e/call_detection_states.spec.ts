@@ -96,7 +96,9 @@ async function open(page: Page, method: string, secs: number, options = {}, file
   await openIn(page, recording(secs), null);
 }
 
-const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+/** A button of the sidebar: the bottom bar has a Stop button too. */
+const button = (page: Page, name: string) =>
+  page.locator(".right-sidebar").getByRole("button", { name, exact: true });
 const notes = (page: Page) => page.locator(".cd-notes").first();
 const panel = (page: Page) => page.locator(".cd-panel");
 const runIs = async (page: Page) => (await status(page)).run;

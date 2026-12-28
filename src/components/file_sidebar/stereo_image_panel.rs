@@ -289,7 +289,7 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
             let p = p.as_ref()?;
             match p.kind {
                 Kind::Microphone => (!live_input_is_stereo(state.is_tauri)).then_some(
-                    "Live input is mono. To plot it, set Channels to Stereo in Microphone options.",
+                    "Live input is mono. To plot it, set Channels to Stereo in the Mic menu.",
                 ),
                 _ => (p.sound.channels < 2).then_some("This recording has one channel."),
             }

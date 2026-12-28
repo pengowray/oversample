@@ -496,8 +496,8 @@ pub fn set_time_expansion(
     // Chunks already scheduled are at the old rate. Stopping first also puts
     // the scroll position back where playback started, in the old seconds,
     // before it is converted below.
-    if is_current && state.playback.is_playing().get_untracked() {
-        crate::audio::playback::stop(&state);
+    if is_current {
+        crate::audio::playback::stop_any(&state);
     }
     // The "Playing 1:1" card above Play says whether the file holds sound
     // above hearing range, which the new rate changes. The "quiet playback"
@@ -690,6 +690,12 @@ fn convert_current_file_signals(state: AppState, rc: RateChange) {
     state.playback.playhead_time().set(rc.time(playhead));
     let from_here = state.playback.from_here_time().get_untracked();
     state.playback.from_here_time().set(rc.time(from_here));
+    if let Some(last) = state.playback.last_start().get_untracked() {
+        state.playback.last_start().set(Some(rc.time(last)));
+    }
+    if let Some(to) = state.playback.stop_returns_to().get_untracked() {
+        state.playback.stop_returns_to().set(Some(rc.time(to)));
+    }
     state.viewmode.bookmarks().update(|bms| {
         for bm in bms.iter_mut() {
             bm.time = rc.time(bm.time);

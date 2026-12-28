@@ -4718,9 +4718,9 @@ a.open-link-btn {
 /* ── Bottom toolbar ── */
 .bottom-toolbar {
     display: flex;
-    align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
+    align-items: stretch;
+    gap: 8px;
+    padding: 8px 12px;
     padding-top: 0;
     background: #1a1a1a;
     border-top: 1px solid #333;
@@ -4736,8 +4736,7 @@ a.open-link-btn {
    The .panel-open class is driven reactively from state.layer_panel_open — more
    reliable than :has(), which browsers sometimes fail to re-invalidate when
    descendant classes flip during rapid mode changes. */
-.bottom-toolbar.panel-open,
-.bottom-toolbar:has(.combo-btn-row.open) {
+.bottom-toolbar.panel-open {
     z-index: 25;
 }
 
@@ -5615,18 +5614,25 @@ a.open-link-btn {
 
 /* ── Overview strip ─────────────────────────────────────────────────────── */
 
-.overview-strip {
-    height: clamp(50px, 9vh, 100px);
+/* Between the picture and the bottom bar: the whole recording, with the marks and the
+   playhead over the controls that move in it. */
+.overview-row {
     flex-shrink: 0;
+    display: flex;
+    height: clamp(48px, 8vh, 84px);
+    background: #000;
+    border-top: 1px solid #333;
+    position: relative;
+    z-index: 5;
+}
+.overview-strip {
+    flex: 1 1 0;
+    min-width: 0;
     position: relative;
     background: #000;
-    border-bottom: 10px solid #000;
     touch-action: none;
-    /* overflow: visible so the View panel can extend upward into the toolbar area */
-    overflow: visible;
+    overflow: hidden;
     cursor: crosshair;
-    /* z-index creates stacking context so the panel paints above the toolbar */
-    z-index: 5;
 }
 
 .overview-strip canvas {
@@ -5636,47 +5642,126 @@ a.open-link-btn {
     image-rendering: pixelated;
 }
 
-/* ── Overview toolbar — owns the spectrogram/waveform toggle, sits flush
-   beneath the overview (shared black) so it reads as part of it. ────────── */
-.overview-toolbar {
-    display: flex;
-    align-items: center;
-    height: 24px;
-    flex-shrink: 0;
-    padding: 0 8px;
-    background: #000;
-    border-bottom: 1px solid #161616;
-    gap: 8px;
-}
-.overview-toolbar-label {
-    font-size: 9px;
-    letter-spacing: 0.1em;
-    color: #4a4a4a;
-    margin-right: auto; /* push the toggle to the right end */
-    user-select: none;
-}
+/* Shows the overview's other picture. In the column of the kHz scale. */
 .overview-layer-btn {
+    flex: 0 0 44px;
     display: flex;
+    flex-direction: column;
     align-items: center;
-    gap: 5px;
+    justify-content: center;
+    gap: 3px;
+    padding: 0;
+    background: #141414;
+    border: none;
+    border-right: 1px solid #333;
+    color: #aaa;
+    font-family: inherit;
     font-size: 10px;
-    padding: 2px 9px;
-    color: #b0b0b0;
-    background: #161616;
-    border: 1px solid #2c2c2c;
-    border-radius: 5px;
     cursor: pointer;
-    white-space: nowrap;
+}
+.overview-layer-btn svg {
+    font-size: 15px;
 }
 .overview-layer-btn:hover {
-    color: #e6e6e6;
     background: #232323;
-    border-color: #3a3a3a;
+    color: #eee;
 }
-.overview-layer-btn .ov-preview {
-    font-size: 13px;
-    line-height: 1;
-    color: #7fd0c0; /* subtle teal so the preview glyph reads as an icon */
+.app.mobile .overview-layer-btn {
+    flex-basis: 40px;
+}
+
+/* ── Marks (mark_flags.rs, play_buttons.rs) ──────────────────────────────
+   A thin line with the mark's number at its top. */
+.app {
+    --mark: #ffcb3d;
+}
+.mark-flag {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    width: 0;
+    border-left: 1px solid var(--mark);
+    pointer-events: none;
+    z-index: 4;
+}
+.mark-flag-number,
+.mark-number {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 16px;
+    height: 16px;
+    box-sizing: border-box;
+    padding: 0 3px;
+    background: #ffcb3d;
+    color: #1a1400;
+    font: 700 11px/1 system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+}
+.mark-flag-number {
+    position: absolute;
+    top: 0;
+    left: -1px;
+    border: none;
+    border-radius: 0 3px 3px 0;
+    pointer-events: auto;
+    cursor: pointer;
+}
+/* A larger press target than the flag itself. */
+.mark-flag-number::after {
+    content: '';
+    position: absolute;
+    inset: 0 -6px -8px -6px;
+}
+.mark-flag-number:hover {
+    background: #ffe08a;
+}
+.mark-number {
+    border-radius: 3px;
+    margin-right: 8px;
+}
+.mark-rows {
+    max-height: 40vh;
+    overflow-y: auto;
+}
+.mark-row {
+    display: flex;
+    align-items: stretch;
+}
+.layer-panel-opt.mark-row-go {
+    flex: 1;
+    color: #ddd;
+    font-variant-numeric: tabular-nums;
+}
+.mark-row-delete {
+    flex: none;
+    width: 30px;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 4px;
+    color: #999;
+    cursor: pointer;
+}
+.mark-row-delete:hover {
+    background: #2a2a2a;
+    color: #fff;
+}
+.marks-empty {
+    padding: 2px 10px 6px;
+    color: #aaa;
+    font-size: 12px;
+}
+.layer-panel-opt .opt-time {
+    float: right;
+    margin-left: 16px;
+    font-variant-numeric: tabular-nums;
+}
+.layer-panel-opt:disabled {
+    color: #777;
+    cursor: default;
+    background: none;
 }
 
 /* ── HFR Bar (between Overview and main view) ──────────────────────────── */
@@ -5757,8 +5842,6 @@ a.open-link-btn {
    Matches the .bottom-toolbar.panel-open pattern. */
 .hearing-bar.panel-open,
 .view-bar.panel-open,
-.hearing-bar:has(.combo-btn-row.open),
-.view-bar:has(.combo-btn-row.open),
 .hearing-bar:has(.switch-btn.open),
 .view-bar:has(.switch-btn.open) {
     z-index: 25;
@@ -5984,7 +6067,6 @@ a.open-link-btn {
 /* Same treatment on the Play button's ▶ glyph when current playback
    mode is 1:1 with an ultrasound-only band. Applied via a wrapping div
    with the .inaudible-warning class. */
-.inaudible-warning .combo-btn-left .layer-btn-value,
 .layer-btn.play-mode-extra.inaudible-warning .layer-btn-value {
     /* border, not text-decoration: the play glyph is an inline SVG */
     border-bottom: 2px dotted rgba(240, 160, 60, 0.9);
@@ -6003,15 +6085,13 @@ a.open-link-btn {
     background: rgba(32, 72, 50, 0.6);
 }
 
-/* Per-mode Play button (rendered before the main Play combo when the
-   user has ctrl-clicked extra modes). Uses the same stacked face as the
-   main Play combo's left half — mode label (small) over the ▶ glyph — so
-   the whole play cluster reads as one consistent set of buttons. */
+/* The Play button of another mode chosen with Ctrl+click, before the main Play button:
+   ▶ over the name of the mode. */
 .layer-btn.play-mode-extra {
     padding: 4px 9px 5px;
     min-height: 38px;
 }
-/* Don't uppercase the mode label, matching .combo-btn-left. */
+/* Don't uppercase the mode label. */
 .layer-btn.play-mode-extra .layer-btn-category {
     text-transform: none;
     color: #c8c8c8;
@@ -6128,14 +6208,6 @@ a.open-link-btn {
     line-height: 1.2;
 }
 
-.combo-btn-text {
-    display: grid;
-    grid-template-rows: 10px 14px;
-    align-items: end;
-    justify-items: center;
-    min-height: 24px;
-}
-
 .layer-btn-category {
     font-size: 9px;
     font-weight: 500;
@@ -6158,11 +6230,6 @@ a.open-link-btn {
    microphone controls after it. */
 .ch-btn {
     min-width: 64px;
-}
-
-/* Don't force uppercase on combo-left categories (e.g. "with" for DSP) */
-.combo-btn-left .layer-btn-category {
-    text-transform: none;
 }
 
 /* Compact icon-only tool selector (Hand / Selection). The icon replaces the
@@ -6688,53 +6755,6 @@ a.open-link-btn {
     }
 }
 
-/* ── Combo button (split toggle + dropdown) ──────────────────────────── */
-
-.combo-btn-row {
-    position: relative;
-    display: flex;
-}
-
-.combo-btn-row.open {
-    z-index: 60;
-}
-
-.combo-btn-left {
-    border-top-right-radius: 0;
-    border-bottom-right-radius: 0;
-    min-height: 38px;
-}
-
-.combo-btn-right {
-    position: relative;
-    border-top-left-radius: 0;
-    border-bottom-left-radius: 0;
-    border-left: none;
-    flex-direction: row;
-    align-items: center;
-    justify-content: center;
-    padding: 4px 18px 5px 7px;
-    min-width: 0;
-    min-height: 38px;
-}
-
-.combo-btn-right.dim .layer-btn-value {
-    opacity: 0.55;
-}
-
-.combo-btn-right .combo-btn-text {
-    justify-items: end;
-}
-
-.combo-btn-arrow {
-    position: absolute;
-    right: 1px;
-    bottom: -1px;
-    font-size: 10px;
-    opacity: 0.55;
-    line-height: 1;
-}
-
 .layer-btn:hover:where(:not(.disabled)) {
     background: rgba(45, 45, 45, 0.95);
     border-color: rgba(130, 130, 130, 0.6);
@@ -6765,33 +6785,6 @@ a.open-link-btn {
     50% { border-color: rgba(220, 60, 60, 1.0); }
 }
 
-/* Record button circle — CSS-rendered dot replaces Unicode ● for cross-platform consistency */
-.rec-btn:not(.mic-recording) .layer-btn-value {
-    font-size: 0; /* hide the Unicode ● character */
-    position: relative;
-}
-.rec-btn:not(.mic-recording) .layer-btn-value::before {
-    content: '';
-    display: inline-block;
-    width: 18px;
-    height: 18px;
-    border-radius: 50%;
-    background-color: #e44;
-}
-.rec-btn.mic-recording .layer-btn-value {
-    color: #f66;
-}
-
-/* Show "?" text next to the CSS red dot when mic selection is needed */
-.rec-btn.mic-ask:not(.mic-recording) .layer-btn-value {
-    font-size: 12px;
-    color: #ccc;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    gap: 2px;
-}
-
 .layer-btn.disabled {
     opacity: 0.35;
     cursor: default;
@@ -6806,142 +6799,233 @@ a.open-link-btn {
     height: 20px;
 }
 
-/* ── Capture group: Mic | Record | Listen | + New ───────────────────────
-   Frames the four capture-related buttons together so Mic on the left
-   and "+ New" on the right read as bookends — the prerequisite steps
-   that gate Record / Listen in the middle. */
+/* Listen and Record, at the right end of the bottom bar. */
 .capture-group {
     display: flex;
-    align-items: center;
-    gap: 2px;
-    padding: 3px 4px;
-    border: 1px dashed rgba(120, 120, 120, 0.3);
-    border-radius: 8px;
-    background: rgba(255, 255, 255, 0.015);
+    align-items: stretch;
+    gap: 8px;
+    margin-left: auto;
 }
 
-/* When any capture-group descendant is active (recording / listening / armed),
-   the dashed frame brightens to confirm "yes, capture is hot". */
-.capture-group:has(.mic-recording),
-.capture-group:has(.mic-armed),
-.capture-group:has(.mic-select-btn.active) {
-    border-color: rgba(200, 180, 60, 0.45);
-    background: rgba(40, 40, 20, 0.18);
+/* ── Action buttons of the bottom bar (action_button.rs) ─────────────────
+   The two rows of .switch-btn, larger. The widths are fixed, so a text that
+   changes (Pause, Continue, a time) moves nothing. */
+.action-btn {
+    width: 104px;
 }
-.capture-group:has(.mic-recording) {
-    border-color: rgba(220, 60, 60, 0.45);
-    background: rgba(60, 20, 20, 0.18);
-}
-
-/* Mic select button — left bookend of the capture group.
-   Pill-shaped, single horizontal row: [icon] [led] [name]. Fixed width
-   prevents the chip from shifting size when the device name or label
-   changes; the inner value text auto-shrinks via .fit-text. */
-.mic-select-btn {
-    display: flex;
-    flex-direction: row;
-    align-items: center;
-    gap: 5px;
-    min-height: 0;
-    height: 30px;
-    padding: 0 12px;
-    border-radius: 15px;
-    flex-shrink: 0;
-    width: 158px;
-    box-sizing: border-box;
-}
-.mic-select-btn .layer-btn-value {
-    overflow: hidden;
-    text-overflow: ellipsis;
+.action-btn .switch-btn-top {
     flex: 1;
-    min-width: 0;
-    text-align: left;
-    white-space: nowrap;
-    line-height: 1;
+    min-height: 32px;
+    justify-content: center;
+    font-size: 13px;
+    letter-spacing: 0;
+    color: #eee;
+    touch-action: manipulation;
+}
+.action-btn .switch-btn-top svg {
+    flex: none;
+    font-size: 17px;
+}
+.action-btn .switch-btn-value,
+.action-btn.on .switch-btn-value {
+    color: #bbb;
+}
+.action-btn:where(:not(.disabled)) .switch-btn-value:hover,
+.action-btn.open .switch-btn-value {
+    color: #fff;
+}
+.action-btn .switch-btn-top.disabled,
+.action-btn .switch-btn-value.disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.play-action {
+    width: 124px;
+}
+.action-btn-tag {
+    padding: 1px 4px;
+    border-radius: 3px;
+    background: rgba(255, 255, 255, 0.12);
+    font-size: 10px;
+}
+.action-btn-tag.inaudible-warning {
+    border-bottom: 2px dotted rgba(240, 160, 60, 0.9);
+}
+.mark-btn svg {
+    color: var(--mark);
+}
+.rec-btn svg {
+    color: #e44;
+}
+.record-action.on .rec-btn,
+.record-action.on .rec-btn:hover {
+    background: #5a1a1a;
+    color: #fff;
+    font-variant-numeric: tabular-nums;
+}
+.record-action.on .rec-btn svg {
+    color: #ff8080;
+}
+.listen-action.on .listen-btn,
+.listen-action.on .listen-btn:hover:where(:not(.disabled)) {
+    background: #3a3416;
+    color: #ffd98a;
 }
 
-/* "Chosen" — a mic is selected and we're idle. Reads as a low-key info
-   capsule rather than a primary action: muted border, no hover lift,
-   lighter weight on the name. */
-.mic-select-btn.mic-chosen {
-    background: rgba(255, 255, 255, 0.025);
-    border-color: rgba(110, 110, 110, 0.3);
-    color: #aaa;
-}
-.mic-select-btn.mic-chosen:hover {
-    background: rgba(255, 255, 255, 0.05);
-    border-color: rgba(140, 140, 140, 0.42);
-    color: #c8c8c8;
-}
-.mic-select-btn.mic-chosen .layer-btn-value {
-    font-weight: 500;
-    color: #c0c0c0;
-}
-.mic-select-btn.mic-chosen .mic-icon {
-    opacity: 0.55;
-}
-
-/* "Empty" state — no mic chosen yet: amber/dim border to nudge the user. */
-.mic-select-btn.mic-empty {
-    border-color: rgba(200, 160, 60, 0.5);
-    color: #d9b86b;
-}
-.mic-select-btn.mic-empty .layer-btn-value {
-    color: #e9c878;
-    font-style: italic;
-    font-weight: 500;
-}
-/* "Off" state — mic strategy is explicitly None. Dimmer than empty. */
-.mic-select-btn.mic-off {
-    opacity: 0.55;
-}
-/* Tiny chevron inside the mic name signals "click to open chooser". */
-.mic-select-btn .mic-chevron {
-    font-size: 9px;
-    opacity: 0.5;
-    margin-left: 3px;
-}
-
-/* Right half of the Mic combo: narrow caret-only button hosting the
-   options popup. Visually lighter than the left identity chip.
-   Matches the pill-shaped mic chip: flat where it joins the chip,
-   rounded on the outer (right) edge. */
-.mic-options-btn {
-    min-width: 20px;
-    padding: 0 10px 0 6px;
-    height: 30px;
-    min-height: 0;
-    border-radius: 0 15px 15px 0;
-    flex-shrink: 0;
+/* Stop, and Play in another mode: one row high as the action buttons. */
+.bottom-toolbar .stop-btn,
+.bottom-toolbar .play-mode-extra {
     display: flex;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: 5px;
+    box-sizing: border-box;
+    min-width: 50px;
+    padding: 4px 8px;
 }
-.mic-options-btn .combo-btn-arrow {
-    position: static;
-    font-size: 9px;
-    opacity: 0.6;
+.bottom-toolbar .stop-btn .layer-btn-value,
+.bottom-toolbar .play-mode-extra .layer-btn-value {
+    font-size: 17px;
+    line-height: 1;
 }
-.mic-options-btn.open .combo-btn-arrow {
-    opacity: 1;
-    color: #6da;
+.bottom-toolbar .stop-btn .layer-btn-category,
+.bottom-toolbar .play-mode-extra .layer-btn-category {
+    font-size: 12px;
+    text-transform: none;
+    letter-spacing: 0;
+    color: inherit;
+}
+.stop-btn {
+    color: #eee;
+}
+.stop-btn:disabled {
+    opacity: 0.4;
+    cursor: default;
 }
 
-/* Joint highlight when listening / recording — match left half's tint. */
-.mic-options-btn.active {
-    border-color: rgba(200, 180, 60, 0.45);
+/* Channel and Order: a name over the choice, and the whole of it opens the menu. */
+.bottom-toolbar .field-btn {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    align-items: stretch;
+    height: 100%;
+    min-width: 78px;
+    box-sizing: border-box;
+    padding: 0;
+    text-align: left;
+}
+.bottom-toolbar .field-btn.disabled {
+    opacity: 0.5;
+}
+.field-btn .layer-btn-category {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    padding: 0 8px;
+    font-size: 11px;
+    text-transform: none;
+    letter-spacing: 0;
+    color: #aaa;
+}
+.field-btn .layer-btn-value {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+    min-height: 24px;
+    padding: 0 7px;
+    border-top: 1px solid rgba(80, 80, 80, 0.45);
+    font-size: 11px;
+    font-weight: 500;
+    color: #ddd;
+}
+.field-btn .layer-btn-value::after {
+    content: '\25BE';
+    font-size: 10px;
+    color: #999;
 }
 
-/* Mic icon — inline SVG silhouette. Small and dim so the chip stays
-   less prominent than Record / Listen. Uses currentColor so it inherits
-   the chip text colour (mic-chosen / mic-empty / mic-off variants
-   recolour the whole chip). */
-.mic-select-btn .mic-icon {
-    width: 13px;
-    height: 13px;
-    flex-shrink: 0;
-    opacity: 0.7;
+/* The play position. */
+.play-time {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+    width: 92px;
+    padding: 0 4px;
+    box-sizing: border-box;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.play-time.none {
+    visibility: hidden;
+}
+.play-time-now {
+    font-size: 18px;
+    font-weight: 600;
+    color: #eee;
+}
+.play-time-length {
+    font-size: 11px;
+    color: #999;
+}
+
+/* The Mic menu: the mics at the left, the format at the right. */
+.mic-menu {
+    display: grid;
+    grid-template-columns: minmax(230px, 300px) 240px;
+    gap: 10px;
+}
+.mic-menu-devices {
+    min-width: 0;
+}
+.mic-menu button.mic-chooser-device {
+    border: none;
+    color: inherit;
+}
+.mic-menu button.mic-chooser-device:not(.selected, :hover) {
+    background: none;
+}
+.mic-menu button.mic-chooser-device.selected {
+    border-left: 3px solid #4a9eff;
+}
+/* In line with the rows' text. */
+.mic-menu .mic-chooser-group-title {
+    margin: 0 12px 4px;
+}
+.mic-menu .mic-chooser-device {
     display: block;
+    width: 100%;
+    box-sizing: border-box;
+    font-family: inherit;
+    text-align: left;
+    white-space: normal;
+}
+.mic-format {
+    padding: 0 8px 4px;
+}
+.mic-format label {
+    font-size: 12px;
+}
+.mic-menu-output {
+    display: flex;
+    gap: 2px;
+    padding: 0 6px 4px;
+}
+@media (max-width: 620px) {
+    .mic-menu {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+.mic-new-badge {
+    flex: none;
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #ff9f1c;
+    box-shadow: 0 0 6px #ff9f1c;
 }
 
 /* LED dot — small status pip rendered next to the mic icon. Color tells
@@ -6957,11 +7041,6 @@ a.open-link-btn {
     vertical-align: middle;
     box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.3) inset;
     flex-shrink: 0;
-}
-/* Inside the mic chip the LED sits in a flex row with gap, so cancel
-   the legacy margin-right and let `gap` handle spacing. */
-.mic-select-btn .mic-led {
-    margin-right: 0;
 }
 .mic-led.ready {
     background: #2ec46b;
@@ -7033,80 +7112,62 @@ a.open-link-btn {
     background: rgba(255, 255, 255, 0.08);
 }
 
-/* On mobile the capture-group flattens into the 3-col grid so its children
-   land in their own cells, otherwise the whole group would occupy a single
-   1fr slot and bunch the buttons together. */
-.bottom-toolbar.mobile .capture-group {
-    display: contents;
-}
-
-/* Portrait packs 5 buttons into 3 columns, which auto-flows as
-   [Play][Channel][Mic] / [Record][Listen] — stranding the Mic chip up on
-   the Play/Channel row, away from the Record/Listen actions it gates.
-   Force the Mic chip (first capture-group child) onto a fresh grid row so
-   the three capture buttons share the bottom row: [Play][Channel][·] /
-   [Mic][Record][Listen]. Record + Listen auto-flow into the cells beside
-   it. Landscape/desktop use the wrapping flex layout (no .mobile), so this
-   only affects the narrow portrait grid. */
-.bottom-toolbar.mobile .mic-combo-row {
-    grid-column-start: 1;
-}
-
-/* Mobile mic chip — stay pill-shaped, single row. Match touch target
-   height of other mobile buttons (48px) but keep the rounded radius. */
-.bottom-toolbar.mobile .mic-select-btn {
-    height: 40px;
-    min-height: 0;
-    border-radius: 20px;
-    padding: 0 12px;
-    width: auto;
-    flex-direction: row;
-    align-items: center;
-}
-/* The chip is about 77 px wide at 375 px, which left 23 px for the
-   microphone's name on one line ("Bro..."). The name gets two lines and
-   less padding; fit-text (index.html) still shrinks it when one word is
-   wider than the chip. */
-.bottom-toolbar.mobile .mic-select-btn {
-    padding: 0 8px;
-    gap: 4px;
-}
-.bottom-toolbar.mobile .mic-select-btn .layer-btn-value {
-    font-size: 12px;
-    line-height: 1.15;
-    white-space: normal;
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    /* No "..." in the middle of the first line: fit-text shrinks a word
-       that is too wide, and the line clamp marks a cut after line two. */
-    text-overflow: clip;
-}
-.bottom-toolbar.mobile .mic-options-btn {
-    height: 40px;
-    min-height: 0;
-    border-radius: 0 20px 20px 0;
-    padding: 0 10px 0 6px;
-}
-
-/* ── Mobile bottom toolbar ─────────────────────────────────────────────── */
-
+/* ── Mobile bottom toolbar ───────────────────────────────────────────────
+   Two rows: playback, then the time, Listen and Record. */
 .bottom-toolbar.mobile {
-    display: grid;
-    /* minmax(0, 1fr) prevents grid tracks from expanding to fit min-content of
-       nowrap button text (e.g. "🎤 Listen" + "HET"). Without this, cells exceed
-       their fractional share, making the toolbar wider than the viewport —
-       which cascades up the layout and clips right-edge content on iOS. */
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 5px;
-    padding: 8px 10px calc(8px + env(safe-area-inset-bottom, 0px));
+    display: flex;
+    flex-wrap: wrap;
+    align-items: stretch;
+    gap: 6px;
+    padding: 6px 8px calc(8px + env(safe-area-inset-bottom, 0px));
     overflow: visible;
+}
+.bottom-toolbar.mobile .action-btn {
+    flex: 1 1 80px;
+    width: auto;
+    min-width: 0;
+}
+.bottom-toolbar.mobile .play-action {
+    flex: 1.35 1 104px;
+}
+.bottom-toolbar.mobile .action-btn .switch-btn-top {
+    min-height: 38px;
+    gap: 4px;
+    padding: 2px 4px;
+}
+.bottom-toolbar.mobile .action-btn .switch-btn-value {
+    min-height: 28px;
+    padding: 2px 6px;
+}
+.bottom-toolbar.mobile .stop-btn {
+    flex: 0 0 48px;
+    min-width: 0;
+}
+/* The second row. */
+.bottom-toolbar.mobile .play-time {
+    order: 2;
+    flex: 1 1 76px;
+    width: auto;
+}
+.bottom-toolbar.mobile .field-slot {
+    order: 2;
+    flex: 0 0 66px;
+}
+.bottom-toolbar.mobile .field-btn {
+    width: 100%;
+    min-width: 0;
+}
+.bottom-toolbar.mobile .capture-group {
+    order: 2;
+    flex: 3 1 196px;
+    gap: 6px;
+    margin-left: 0;
 }
 
 /* On a phone the A2O buttons share a row of their own, after the Order
    chip's row. */
 .bottom-toolbar.mobile .a2o-add {
-    grid-column: 1 / -1;
+    flex: 1 1 100%;
     order: 100;
 }
 
@@ -7123,7 +7184,7 @@ a.open-link-btn {
    does not fit one of the three columns. On a phone it gets a row of its
    own, the last one, so the other buttons keep their places. */
 .bottom-toolbar.mobile .timeline-order-chip {
-    grid-column: 1 / -1;
+    flex: 1 1 100%;
     order: 99;
 }
 
@@ -7139,72 +7200,6 @@ a.open-link-btn {
     overflow: hidden;
 }
 
-/* Combo buttons fill their grid cell */
-.bottom-toolbar.mobile .combo-btn-row {
-    min-width: 0;
-}
-
-.bottom-toolbar.mobile .combo-btn-left {
-    flex: 1;
-    min-width: 0;
-    overflow: hidden;
-}
-
-.bottom-toolbar.mobile .combo-btn-text {
-    grid-template-rows: 10px 17px;
-    min-height: 27px;
-}
-
-.bottom-toolbar.mobile .layer-btn-category {
-    font-size: 9px;
-}
-
-.bottom-toolbar.mobile .layer-btn-value {
-    font-size: 15px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 100%;
-    white-space: nowrap;
-}
-
-.bottom-toolbar.mobile .combo-btn-right {
-    /* 16px on the right clears the corner arrow (12px, 2px in). At 20px,
-       "Listen" had 2px too few at 375 px wide and was cut to "List...". */
-    padding: 6px 16px 7px 8px;
-    min-height: 48px;
-    /* The right half holds the label that changes (ALL, HERE, Mem); it
-       keeps its width and the left half gives way. */
-    flex: 0 0 auto;
-}
-
-/* The crossed cloud beside "Drive" took the width of the Record dot: it is above
-   the word. */
-.bottom-toolbar.mobile .combo-btn-right:has(.icon-warning) .combo-btn-text {
-    position: relative;
-}
-.bottom-toolbar.mobile .combo-btn-word:has(+ .icon-warning) {
-    display: none;
-}
-.bottom-toolbar.mobile .combo-btn-right .icon-warning {
-    position: absolute;
-    top: -2px;
-    right: 0;
-}
-
-/* Each grid cell has a fixed width here, so the lock-grow width lock
-   (index.html) has nothing to hold still. Its inline min-widths, taken from
-   the widest label each half has shown, added up to more than a cell: after
-   "HERE" the Play button reached over "CH Mono". */
-.bottom-toolbar.mobile .lock-grow {
-    min-width: 0 !important;
-}
-
-.bottom-toolbar.mobile .combo-btn-arrow {
-    right: 2px;
-    bottom: 0px;
-    font-size: 12px;
-}
-
 /* Hide separators on mobile — grid handles row layout */
 .bottom-toolbar.mobile .bottom-toolbar-sep {
     display: none;
@@ -7212,7 +7207,7 @@ a.open-link-btn {
 
 /* Drag handle spans full grid width */
 .bottom-toolbar.mobile .bottom-toolbar-drag-handle {
-    grid-column: 1 / -1;
+    flex: 0 0 100%;
     height: 14px;
 }
 
@@ -7704,7 +7699,8 @@ a.open-link-btn {
 
 .unsaved-banner {
     position: absolute;
-    top: 4px;
+    /* Under the numbers of the marks. */
+    top: 24px;
     right: 60px;
     background: rgba(180, 130, 0, 0.85);
     color: #fff;
@@ -8538,67 +8534,6 @@ a.open-link-btn {
 }
 
 /* ── Bookmark popup ─────────────────────────────────────────────────────── */
-
-.bookmark-popup {
-    position: absolute;
-    bottom: 50px;
-    right: 12px;
-    background: rgba(16, 16, 16, 0.97);
-    border: 1px solid #3a3a3a;
-    border-radius: 8px;
-    padding: 10px;
-    pointer-events: auto;
-    z-index: 20;
-    min-width: 160px;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.7);
-}
-
-.bookmark-popup-title {
-    font-size: 10px;
-    font-weight: 600;
-    color: #666;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-    margin-bottom: 6px;
-}
-
-.bookmark-item {
-    display: block;
-    width: 100%;
-    text-align: left;
-    background: none;
-    border: none;
-    border-radius: 4px;
-    color: #aaa;
-    font-size: 12px;
-    padding: 4px 6px;
-    cursor: pointer;
-    font-variant-numeric: tabular-nums;
-}
-
-.bookmark-item:hover {
-    background: #222;
-    color: #eee;
-}
-
-.bookmark-popup-close {
-    display: block;
-    width: 100%;
-    text-align: center;
-    margin-top: 6px;
-    padding: 4px;
-    background: none;
-    border: 1px solid #333;
-    border-radius: 4px;
-    color: #666;
-    font-size: 11px;
-    cursor: pointer;
-}
-
-.bookmark-popup-close:hover {
-    color: #aaa;
-    border-color: #555;
-}
 
 /* ── Mobile / Android ──────────────────────────────────────────────── */
 
@@ -13730,9 +13665,14 @@ button.canvas-overflow-action-btn.disabled {
 .play-card-anchor {
     position: absolute;
     left: 12px;
-    top: 0;
+    /* Over the overview (its height) and the time axis (24px), so that the card covers
+       neither, nor the marks. */
+    top: calc(-24px - clamp(48px, 8vh, 84px));
     width: 0;
     height: 0;
+}
+.app.sideways .play-card-anchor {
+    top: 0;
 }
 .layer-panel.play-card {
     /* Under the phone Hear sheet (45) and its backdrop (44), so opening Hear
@@ -16373,8 +16313,8 @@ svg.pip-pulse-mark-3d {
     grid-row: 1 / -1;
     padding-right: env(safe-area-inset-right, 0px);
 }
-.app.sideways .overview-strip,
-.app.sideways .overview-toolbar {
+.app.sideways .overview-row,
+.app.sideways .scenes-row {
     display: none;
 }
 
@@ -16448,27 +16388,69 @@ svg.pip-pulse-mark-3d {
 .app.sideways .bottom-toolbar-drag-handle {
     display: none;
 }
-.app.sideways .bottom-toolbar .combo-btn-row {
-    flex: 1 0 40px;
-    max-height: 64px;
-    min-height: 0;
+/* Two columns. Play, Listen and Record have the whole width; To start and Stop, and Mark
+   and Channel, share a line, without their icons. The time is left out: Play has it while
+   paused. All of it fits on a screen 280 px high. */
+.app.sideways .bottom-toolbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-auto-rows: minmax(min-content, 60px);
+    align-content: start;
 }
-.app.sideways .bottom-toolbar .layer-btn {
-    flex-shrink: 0;
-    height: auto;
-    min-height: 40px;
-    padding: 3px 4px 4px;
+.app.sideways .bottom-toolbar .capture-group {
+    display: contents;
 }
-.app.sideways .bottom-toolbar .combo-btn-left {
-    flex: 1 1 0;
-}
-.app.sideways .bottom-toolbar .combo-btn-right {
-    flex: 0 0 40px;
-    padding: 3px 2px 4px;
-}
-/* "Listen" fits without the icon: "Mic" is written above it. */
-.app.sideways .bottom-toolbar .listen-btn .layer-btn-value svg {
+.app.sideways .bottom-toolbar .play-time {
     display: none;
+}
+.app.sideways .bottom-toolbar :is(.action-btn, .field-slot, .stop-btn) {
+    order: 0;
+    width: auto;
+    min-width: 0;
+}
+.app.sideways .bottom-toolbar :is(.play-action, .listen-action, .record-action, .timeline-order-chip, .a2o-add) {
+    grid-column: 1 / -1;
+}
+.app.sideways .bottom-toolbar .action-btn .switch-btn-top {
+    min-height: 21px;
+}
+.app.sideways .bottom-toolbar .action-btn .switch-btn-value {
+    /* A taller screen gives some of the height to the option too. */
+    flex: 0.7 1 18px;
+    min-height: 18px;
+    padding: 0 4px;
+    gap: 2px;
+}
+.app.sideways .bottom-toolbar :is(.to-start-action, .mark-action) .switch-btn-top {
+    padding: 0;
+    font-size: 11px;
+}
+/* "No marks" has the whole width of its half. */
+/* "No marks" in half a column. */
+.app.sideways .bottom-toolbar .mark-action .switch-btn-value {
+    padding: 0 1px;
+}
+.app.sideways .bottom-toolbar .mark-action .switch-btn-caret,
+.app.sideways .bottom-toolbar :is(.to-start-action, .mark-action) .switch-btn-top svg {
+    display: none;
+}
+.app.sideways .bottom-toolbar .stop-btn {
+    min-height: 0;
+    padding: 2px;
+    gap: 2px;
+}
+.app.sideways .bottom-toolbar .field-btn {
+    min-height: 0;
+    padding: 0;
+}
+.app.sideways .bottom-toolbar .field-btn .layer-btn-category {
+    padding: 0 2px;
+    justify-content: center;
+    font-size: 10px;
+}
+.app.sideways .bottom-toolbar .field-btn .layer-btn-value {
+    min-height: 18px;
+    padding: 0 4px;
 }
 .app.sideways .bottom-toolbar .a2o-add {
     flex: none;
@@ -16477,13 +16459,6 @@ svg.pip-pulse-mark-3d {
 .app.sideways .bottom-toolbar .a2o-add-btn {
     flex: none;
     white-space: normal;
-}
-/* "Rec" and the length on a line each: side by side the length was cut off. */
-.app.sideways .bottom-toolbar .rec-btn.mic-recording .layer-btn-value {
-    white-space: normal;
-    font-size: 12px;
-    line-height: 1.15;
-    font-variant-numeric: tabular-nums;
 }
 /* Menus that popup.rs does not place (Mic options, channel, Order). */
 .app.sideways .bottom-toolbar.mobile .layer-panel {
@@ -16494,37 +16469,6 @@ svg.pip-pulse-mark-3d {
     box-sizing: border-box;
     overflow-y: auto;
 }
-.app.sideways .bottom-toolbar .ch-btn {
-    width: 100%;
-}
-/* The mic's icon is above its light, so the name has room for two lines. */
-.app.sideways .bottom-toolbar .mic-select-btn {
-    border-radius: 14px 0 0 14px;
-}
-.app.sideways .bottom-toolbar .mic-options-btn {
-    border-radius: 0 14px 14px 0;
-}
-.app.sideways .bottom-toolbar .mic-select-btn {
-    display: grid;
-    grid-template: auto auto / 11px minmax(0, 1fr);
-    align-content: center;
-    align-items: center;
-    justify-items: center;
-    gap: 3px;
-    padding: 3px 1px 4px 4px;
-}
-.app.sideways .bottom-toolbar .mic-select-btn > .mic-icon {
-    width: 12px;
-    height: 12px;
-}
-.app.sideways .bottom-toolbar .mic-select-btn > .mic-led {
-    grid-area: 2 / 1;
-}
-.app.sideways .bottom-toolbar .mic-select-btn > .layer-btn-value {
-    grid-area: 1 / 2 / 3;
-    justify-self: stretch;
-}
-
 /* One line for both bars. The tool is after the HEAR controls, at the end
    of the line: display: contents puts VIEW's controls in the line itself. */
 .app.sideways .bars-row {
@@ -16604,10 +16548,18 @@ svg.pip-pulse-mark-3d {
 }
 
 /* ── Scenes ───────────────────────────────────────────────────────────────
-   components/scene_bar.rs. The "Scenes" button is on the row under the
-   overview. While a scene is open the violet bar is in that row's place, the
+   components/scene_bar.rs. The "Scenes" button is on a row of its own, over
+   the VIEW and HEAR bars. While a scene is open the violet bar is in that row's place, the
    VIEW and HEAR bars have a violet background, and a control with a setting
    that differs from the scene's has a light violet outline. */
+.scenes-row {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    height: 24px;
+    padding: 0 8px;
+    background: #000;
+}
 .scenes-control {
     margin-right: auto; /* the overview's own button stays at the right end */
 }
@@ -16838,7 +16790,7 @@ svg.pip-pulse-mark-3d {
 .app.mobile .main[data-scene-changed] {
     --scene-outline-offset: -2px;
 }
-.app.mobile .overview-toolbar {
+.app.mobile .scenes-row {
     height: 32px;
 }
 .app.mobile .scenes-btn {

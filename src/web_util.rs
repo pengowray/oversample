@@ -114,6 +114,15 @@ pub fn at_reading_pace<T: 'static>(
     newest: impl Fn() -> T + 'static,
     slowly: impl Fn(&T, &T) -> bool + 'static,
 ) -> ReadSignal<T, LocalStorage> {
+    at_pace(NUMBERS_MS, newest, slowly)
+}
+
+/// [`at_reading_pace`] with changes `pace_ms` apart.
+pub fn at_pace<T: 'static>(
+    pace_ms: f64,
+    newest: impl Fn() -> T + 'static,
+    slowly: impl Fn(&T, &T) -> bool + 'static,
+) -> ReadSignal<T, LocalStorage> {
     let (shown, set_shown) = signal_local(untrack(&newest));
     let look_again = RwSignal::new(0u32);
     let shown_ms = Cell::new(f64::NEG_INFINITY);
@@ -122,7 +131,7 @@ pub fn at_reading_pace<T: 'static>(
         look_again.track();
         let newest = newest();
         let now = now_ms();
-        let left = shown_ms.get() + NUMBERS_MS - now;
+        let left = shown_ms.get() + pace_ms - now;
         if left <= 0.0 || !shown.with_untracked(|shown| slowly(shown, &newest)) {
             shown_ms.set(now);
             set_shown.set(newest);

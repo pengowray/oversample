@@ -608,9 +608,7 @@ pub fn leave_now(state: AppState) {
         };
         new_epoch();
         // First, because stopping scrolls back to where Play was pressed.
-        if state.playback.is_playing().get_untracked() {
-            crate::audio::playback::stop(&state);
-        }
+        crate::audio::playback::stop_any(&state);
         put_own_back(state, &own);
         SESSION.set(None);
         stored::hold(false);

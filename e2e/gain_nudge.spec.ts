@@ -74,7 +74,7 @@ test.describe("Quiet playback card", () => {
     await expect(page.locator(".hearing-bar")).toContainText(/Peak \+4\d dB/);
 
     // Once per session: with gain off again, playing again shows nothing.
-    await page.locator(".play-main-btn").click(); // stop
+    await page.locator(".stop-btn").click();
     await page.locator(".hearing-bar").getByTitle("Turn playback gain on or off").click();
     await page.locator(".play-main-btn").click(); // play
     await page.waitForTimeout(4_000);
