@@ -266,8 +266,7 @@ fn with_classifier_sets<T>(
     let keep = ClassifierKeep {
         min_confidence: classifier::min_confidence(state, method),
         merge_neighbours: options::merge(method).get(),
-        mark_unlikely_here: location::applies_to(method)
-            && state.call_detection.mark_unexpected().get(),
+        mark_unlikely_here: location::applies_to(method) && location::marks(state, file),
     };
     let length = Length::of(state, file)?;
     let key = classifier::run_key(state, file, method);

@@ -2260,9 +2260,14 @@ pub struct CallDetectionState {
     pub perch_min_confidence: f32,
     /// The same for BirdNET+ V3.0.
     pub v3_min_confidence: f32,
-    /// BirdNET and Perch: mark birds the BirdNET+ Geomodel does not expect at
-    /// the recording's place and week (when its metadata has a place).
-    pub mark_unexpected: bool,
+    /// BirdNET and Perch: birds that the BirdNET+ Geomodel does not expect are
+    /// marked in recordings with a GPS position. Location is Off for those
+    /// recordings when this is false. For other sound see
+    /// `ClassifierState::place_choice`.
+    pub use_own_place: bool,
+    /// The birds that would be marked are left out of the lists and off the
+    /// spectrogram.
+    pub hide_unlikely: bool,
     /// BirdNET, BattyBirdNET and Perch: the window picked in the lists, by
     /// its start in seconds (`ClassifierRun::window_at_start` finds it). A
     /// window's place in the run's list changes as a run with a shorter step
@@ -2389,10 +2394,13 @@ pub struct ClassifierState {
     /// The location list per file id: the place and week from its metadata and
     /// the Geomodel's score per species there (`None` while being worked out).
     pub occurrence: std::collections::HashMap<u64, crate::classifier::Occurrence>,
-    /// This device's latitude and longitude, once asked for ("Use my location"
-    /// here or in the Bat book menu). The place for recordings without one of
-    /// their own. Kept in memory for this session only; never saved or sent.
+    /// This device's latitude and longitude, once asked for (here, in the Bat
+    /// book menu or in the Recordings library). Kept in memory for this session
+    /// only; never saved or sent.
     pub device_position: Option<(f32, f32)>,
+    /// The place for sound that has none of its own.
+    pub place_choice: crate::classifier::my_place::PlaceChoice,
+    pub locating: crate::classifier::my_place::Locating,
     /// Bumped by each run, rescore and cancel; older tasks stop when it changes.
     pub generation: u32,
     /// Bird boxes per file and channels read (`crate::classifier::boxes`),
@@ -4101,7 +4109,11 @@ impl AppState {
                 min_confidence: Method::BirdNet.info().default_min_confidence,
                 perch_min_confidence: Method::Perch.info().default_min_confidence,
                 v3_min_confidence: Method::BirdNetV3.info().default_min_confidence,
-                mark_unexpected: true,
+                use_own_place: true,
+                hide_unlikely: crate::settings::get_bool(
+                    crate::settings::keys::HIDE_UNLIKELY,
+                    false,
+                ),
                 selected_window: None,
                 preview: None,
                 strip_species: saved_strips.species,
@@ -4116,7 +4128,10 @@ impl AppState {
                 picked_box: None,
             }),
 
-            classifier: Store::new(ClassifierState::default()),
+            classifier: Store::new(ClassifierState {
+                place_choice: crate::classifier::my_place::PlaceChoice::stored(),
+                ..Default::default()
+            }),
             drive: Store::new(DriveState::new()),
             region: Store::new(crate::region::RegionState::default()),
             voice: Store::new(VoiceState {

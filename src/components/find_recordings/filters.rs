@@ -7,7 +7,7 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use wasm_bindgen::JsCast;
 
-use crate::components::map_pick::{self, MapPick};
+use crate::components::map_pick::{point_label, MapPick};
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::search_client::{self as search, GroupCount, GROUPS, MIN_RATES, NEWER_GROUPS, RADII_KM};
 
@@ -109,16 +109,6 @@ fn near_value(mode: NearMode) -> &'static str {
         NearMode::File => "file",
         NearMode::Map => "map",
     }
-}
-
-/// The Where menu entry for a map point: "Australia · 33.9° S, 151.2° E", or
-/// "At sea · 40.0° N, 30.0° W".
-pub(super) fn point_label(lat: f64, lon: f64) -> String {
-    // Named as the map's own line under it names the point.
-    let place = crate::recording_place::country_code::country_at(lat, lon)
-        .map(|c| c.name)
-        .unwrap_or(map_pick::AT_SEA);
-    format!("{place} \u{b7} {}", map_pick::format_lat_lon(lat, lon))
 }
 
 /// The Group menu's groups, in menu order: those the facets list with recordings (before

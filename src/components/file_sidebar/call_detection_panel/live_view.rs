@@ -258,10 +258,11 @@ pub(super) fn LiveView(
                 .map(|(key, r)| crate::classifier::kept_order::colour_order(key, r, min))
                 .unwrap_or_default()
         });
-        let below = r.top.first().is_some_and(|c| c.score < min);
-        let rows = r
-            .top
-            .iter()
+        let hide = state.call_detection.hide_unlikely().get();
+        let top: Vec<_> = (r.top.iter()).filter(|c| !(hide && c.unlikely)).collect();
+        let below = top.first().is_none_or(|c| c.score < min);
+        let rows = top
+            .into_iter()
             .map(|c| {
                 let muted = c.score < min;
                 // Grey while low, as in the lists and on the strip.

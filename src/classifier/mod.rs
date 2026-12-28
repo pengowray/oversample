@@ -70,6 +70,7 @@ pub mod combined;
 pub mod kept_order;
 pub mod location;
 pub mod method_info;
+pub mod my_place;
 pub mod noise_scan;
 pub mod parts;
 pub mod percentiles;

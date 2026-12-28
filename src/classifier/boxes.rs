@@ -680,6 +680,18 @@ pub fn drawn_in(state: crate::state::AppState, part: Option<(f64, f64)>) -> Name
             boxes.drawn.retain(inside);
             boxes.left_out.retain(inside);
         }
+        if let Some((run, _)) = run.filter(|_| cd.hide_unlikely().get()) {
+            // Each name looked up once: a run has thousands of labels.
+            let mut hidden: std::collections::HashMap<String, bool> = Default::default();
+            boxes.drawn.retain(|b| {
+                let Some(name) = &b.name else { return true };
+                !*hidden.entry(name.clone()).or_insert_with(|| {
+                    (run.labels.iter().find(|l| l.common == *name)).is_some_and(|l| {
+                        super::location::hidden(state, file, super::Method::BirdNetV3, l)
+                    })
+                })
+            });
+        }
         boxes
     })
 }

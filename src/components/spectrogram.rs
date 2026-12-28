@@ -112,7 +112,11 @@ fn strip_row(
                 w.top.first().copied()
             };
             let (start_s, end_s) = cells[i];
-            let Some(top) = top.filter(|t| keep(run, t.class)) else {
+            let hidden = |class: u16| {
+                (run.labels.get(class as usize))
+                    .is_some_and(|l| crate::classifier::location::hidden(state, file, method, l))
+            };
+            let Some(top) = top.filter(|t| keep(run, t.class) && !hidden(t.class)) else {
                 continue;
             };
             let colour = (colours && kind == WindowKind::Species)
@@ -154,7 +158,7 @@ fn strip_row(
                         inner_bounds: Vec::new(),
                         heard: heard_times(w, &top),
                         unlikely: label.is_some_and(|l| {
-                            crate::classifier::location::unlikely_here(state, file, method, l)
+                            crate::classifier::location::unlikely_at(state, file, method, l)
                         }),
                     });
                 }

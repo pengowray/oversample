@@ -92,6 +92,16 @@ fn outlines_js() -> JsValue {
     })
 }
 
+/// The menu entry for a point: "Australia · 33.9° S, 151.2° E", or
+/// "At sea · 40.0° N, 30.0° W".
+pub fn point_label(lat: f64, lon: f64) -> String {
+    // Named as the map's own line under it names the point.
+    let place = country_code::country_at(lat, lon)
+        .map(|c| c.name)
+        .unwrap_or(AT_SEA);
+    format!("{place} \u{b7} {}", format_lat_lon(lat, lon))
+}
+
 fn glue() -> Result<JsValue, String> {
     Reflect::get(&js_sys::global(), &JsValue::from_str("oversampleMapPick"))
         .ok()

@@ -131,7 +131,10 @@ fn build(state: AppState) -> Option<ScoreStrips> {
         // user removed. Then the pinned species.
         let mut classes: Vec<u16> = classifier::kept_order::auto_rows(key, run, min)
             .into_iter()
-            .filter(|&c| !hidden.contains(&run.labels[c as usize].scientific))
+            .filter(|&c| {
+                let label = &run.labels[c as usize];
+                !hidden.contains(&label.scientific) && !location::hidden(state, file, method, label)
+            })
             .collect();
         for scientific in &species {
             // Not among this run's classes (a BattyBirdNET region without
@@ -149,7 +152,7 @@ fn build(state: AppState) -> Option<ScoreStrips> {
                 kind: ScoreRowKind::Species,
                 label: display_name(label),
                 scientific: scientific.clone(),
-                unlikely: location::unlikely_here(state, file, method, label),
+                unlikely: location::unlikely_at(state, file, method, label),
                 colour: order.iter().position(|&c| c == class),
                 cells: species_cells(run, class),
             });

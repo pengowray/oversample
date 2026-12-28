@@ -151,6 +151,11 @@ pub mod keys {
     /// every classifier: "window" (the model's whole window) or seconds
     /// ("1", "0.5") (`classifier::summary::StepPick`).
     pub const CLASSIFIER_STEP: &str = "oversample_classifier_step";
+    /// The Location menu's choice for sound without a place of its own
+    /// (`classifier::my_place::PlaceChoice`): "off", "me" or "lat,lon".
+    pub const CLASSIFIER_PLACE: &str = "oversample_classifier_place";
+    /// "true" when "Hide birds unlikely here" is on.
+    pub const HIDE_UNLIKELY: &str = "oversample_hide_unlikely_birds";
     /// Folds in the Call detection tab that are open, as a comma-separated
     /// list of fold names ("map,windows"). Folds start closed.
     pub const CALL_DETECTION_FOLDS: &str = "oversample_call_detection_folds";

@@ -35,7 +35,8 @@ use crate::classifier::{
     self, catalog, location, ClassifierError, Method, MethodFacts, Score, SpeciesLabel,
 };
 use crate::format_time::format_time_display;
-use crate::recording_place::{file_place, file_week, Place};
+use crate::classifier::my_place;
+use crate::recording_place::Place;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use classifier::catalog::ModelFile;
@@ -2257,37 +2258,22 @@ fn add_preview(state: AppState, key: PreviewKey, of: (f64, f64), scores: Vec<f32
     draw(state);
 }
 
-/// Where the "unlikely here" flags are judged: the microphone's place is this
-/// device's position (if the user gave it this session) in this week; a
-/// file's is its own place, or else the device's in the file's week. The
+/// Where the birds are judged unlikely: for the microphone the place chosen in
+/// the Location menu in this week, for a file see [`my_place::of_file`]. The
 /// same order as [`current_audio`].
 fn flag_place(state: AppState) -> Option<Place> {
-    let device = state.classifier.device_position().get_untracked();
-    if state.sound_in_untracked() {
-        let (lat, lon) = device?;
-        let today = js_sys::Date::new_0();
-        let week = oversample_ipc::classifier::week_of(today.get_month() + 1, today.get_date());
-        return Some(Place { lat, lon, week });
-    }
-    let idx = state.library.current_index().get_untracked()?;
-    state.library.files().with_untracked(|f| {
-        let file = f.get(idx)?;
-        file_place(file).or_else(|| {
-            device.map(|(lat, lon)| Place {
-                lat,
-                lon,
-                week: file_week(file),
-            })
-        })
+    untrack(|| {
+        if state.sound_in() {
+            return my_place::of_live_sound(state);
+        }
+        let idx = state.library.current_index().get()?;
+        (state.library.files()).with(|f| my_place::of_file(state, f.get(idx)?))
     })
 }
 
-/// The location list for the flags, when "Mark birds unlikely here" is on
-/// and there is a place. The first call for a place starts working it out.
+/// The location list for the marks, when there is a place. The first call for a
+/// place starts working it out.
 fn flag_scores(state: AppState) -> Option<Arc<Vec<f32>>> {
-    if !state.call_detection.mark_unexpected().get_untracked() {
-        return None;
-    }
     location::scores_at(state, flag_place(state)?)
 }
 

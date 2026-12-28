@@ -189,7 +189,7 @@ pub(super) fn SpeciesMapDialog(
             let unlikely = |class: u16| {
                 run.labels
                     .get(class as usize)
-                    .is_some_and(|l| location::unlikely_here(state, file, method, l))
+                    .is_some_and(|l| location::unlikely_at(state, file, method, l))
             };
             let selected = selected.and_then(|t| run.window_at_start(t));
             let mut d = windows_json(run, &m, spec.radius, min, selected, &unlikely);

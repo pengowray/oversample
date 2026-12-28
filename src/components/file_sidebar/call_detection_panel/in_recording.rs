@@ -187,7 +187,7 @@ pub(super) fn in_recording_section(
                 .and_then(|key| m.get(&key).map(|r| (key, r)))
                 .zip(summed)
             else {
-                return (false, Vec::new(), 0, 0);
+                return (false, Vec::new(), 0, 0, 0);
             };
             let order = classifier::kept_order::colour_order(key, run, min);
             let pinned = |class: u16| {
@@ -198,6 +198,16 @@ pub(super) fn in_recording_section(
                 })
             };
             let short = |i: usize, class: u16| i < LOW_ROWS || pinned(class);
+            // "Hide birds unlikely here" leaves out those without a pin.
+            let mut s = s;
+            let shown = |row: &summary::SpeciesRow| {
+                let label = run.labels.get(row.class as usize);
+                pinned(row.class) || !label.is_some_and(|l| location::hidden(state, key.0.file, method, l))
+            };
+            let before = s.species.len() + s.low.len();
+            s.species.retain(&shown);
+            s.low.retain(&shown);
+            let hidden = before - s.species.len() - s.low.len();
             let low: Vec<_> = s
                 .low
                 .iter()
@@ -242,7 +252,7 @@ pub(super) fn in_recording_section(
                     }
                 })
                 .collect::<Vec<_>>();
-            (s.overlapping, rows, all, few)
+            (s.overlapping, rows, all, few, hidden)
         })
     });
     let overlapping = move || species_rows.with(|r| r.0);
@@ -451,6 +461,16 @@ pub(super) fn in_recording_section(
                                         <button class="detection-link-btn" on:click=move |_| show_all.update(|v| *v = !*v)>
                                             {if show_all.get() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
                                         </button>
+                                    </td>
+                                </tr>
+                            })
+                        }}
+                        {move || {
+                            let n = species_rows.with(|r| r.4);
+                            (n > 0).then(|| view! {
+                                <tr class="detection-row-other">
+                                    <td class="cd-hidden-birds" colspan=(cols + 1).to_string()>
+                                        {format!("{} hidden: unlikely here", count(n, "bird", "birds"))}
                                     </td>
                                 </tr>
                             })

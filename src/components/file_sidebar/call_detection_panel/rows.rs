@@ -214,7 +214,7 @@ pub(super) fn flag_cell(
         <td class="detection-col-flag">
             {move || {
                 file.zip(label.as_ref())
-                    .is_some_and(|(f, l)| location::unlikely_here(state, f, method, l))
+                    .is_some_and(|(f, l)| location::unlikely_at(state, f, method, l))
                     .then(unlikely_flag)
             }}
         </td>

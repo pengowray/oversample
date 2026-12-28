@@ -817,9 +817,6 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         }
         f
     };
-    // "Use my location" in the Place row: None idle, Some(None) waiting,
-    // Some(Some(msg)) failed.
-    let locating: RwSignal<Option<Option<String>>> = RwSignal::new(None);
     let settings = move || {
         settings_open.get().then(|| {
             view! {
@@ -845,7 +842,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                             }
                         />
                     </div>
-                    {move || place_rows(state, method, current_file, locating, has_results)}
+                    {place_rows(state, method, current_file, has_results)}
                     {(method == Method::BirdNetV3).then(|| bird_boxes::settings_rows(state, current_file))}
                     <crate::components::overlay_row::OverlayRow
                         overlay=crate::overlays::Overlay::Detections
@@ -857,16 +854,17 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         })
     };
 
-    // The location list for this file, once it has results and while marking
-    // is on (the first time downloads the Geomodel, 16 MB).
+    // The location list for this file, once it has results and a place (the
+    // first time downloads the Geomodel, 16 MB).
     Effect::new(move |_| {
-        if !location::applies_to(method) || !state.call_detection.mark_unexpected().get() {
+        if !location::applies_to(method) {
             return;
         }
-        // Rerun when "Use my location" gives a place for recordings without one.
-        state.classifier.device_position().track();
         if let (Some(file), true) = (current_file.get(), has_results.get()) {
-            location::update(state, file);
+            // Tracks the place.
+            if location::marks(state, file) || !location::forgotten(state, file) {
+                location::update(state, file);
+            }
         }
     });
 

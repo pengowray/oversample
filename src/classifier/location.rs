@@ -4,11 +4,11 @@
 //! insect ranges would have marked correct results. Runs on the device; the
 //! place is never sent anywhere.
 //!
-//! The place is the recording's own (GPS in its metadata), or else this
-//! device's position if the user asked for it this session.
+//! The place is the recording's own (GPS in its metadata), or else the one
+//! the user chose (`my_place`).
 
-use super::{catalog, store, worker, ClassifierError, Method, MethodFacts, SpeciesLabel};
-use crate::recording_place::{file_place, file_week, Place};
+use super::{catalog, my_place, store, worker, ClassifierError, Method, MethodFacts, SpeciesLabel};
+use crate::recording_place::Place;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
@@ -25,8 +25,6 @@ pub const MIN_OCCURRENCE: f32 = 0.01;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Occurrence {
     pub place: Place,
-    /// The place is this device's position, not the recording's.
-    pub from_device: bool,
     /// The Geomodel's score per species, in its labels order; `None` while it
     /// is worked out, or if that failed.
     pub scores: Option<Arc<Vec<f32>>>,
@@ -111,22 +109,18 @@ pub fn applies_to(method: Method) -> bool {
     method.info().marks_unlikely
 }
 
-/// Work out the location list for file `file_id` if it has a place (its own,
-/// or this device's position), downloading the Geomodel (16 MB) the first
+/// Work out the location list for file `file_id` if it has a place
+/// ([`my_place::of_file`]), downloading the Geomodel (16 MB) the first
 /// time. Does nothing when it is already worked out for the same place and
 /// week.
 pub fn update(state: AppState, file_id: u64) {
-    let device = state.classifier.device_position().get_untracked();
-    let place = state.library.files().with_untracked(|files| {
-        let file = files.iter().find(|f| f.id == file_id)?;
-        file_place(file).map(|p| (p, false)).or_else(|| {
-            device.map(|(lat, lon)| {
-                let week = file_week(file);
-                (Place { lat, lon, week }, true)
-            })
+    let place = untrack(|| {
+        state.library.files().with(|files| {
+            let file = files.iter().find(|f| f.id == file_id)?;
+            my_place::of_file(state, file)
         })
     });
-    let Some((place, from_device)) = place else {
+    let Some(place) = place else {
         state.classifier.occurrence().update(|m| {
             m.remove(&file_id);
         });
@@ -145,7 +139,6 @@ pub fn update(state: AppState, file_id: u64) {
             file_id,
             Occurrence {
                 place,
-                from_device,
                 scores: cached.clone(),
             },
         );
@@ -248,15 +241,31 @@ pub fn unlikely_in(scores: &[f32], label: &SpeciesLabel) -> Option<bool> {
     Some(*scores.get(i)? < MIN_OCCURRENCE)
 }
 
-/// True when "Mark birds unlikely here" is on and the location list says
-/// `label` is a bird unlikely at file `file`'s place and month. Reactive.
-pub fn unlikely_here(state: AppState, file: u64, method: Method, label: &SpeciesLabel) -> bool {
-    state.call_detection.mark_unexpected().get() && unlikely_at(state, file, method, label)
+/// True when Location is not Off for file `file` and it has a place, so that
+/// birds are marked. Reactive.
+pub fn marks(state: AppState, file: u64) -> bool {
+    state.library.files().with(|files| {
+        files
+            .iter()
+            .find(|f| f.id == file)
+            .is_some_and(|f| my_place::of_file(state, f).is_some())
+    })
+}
+
+/// True when file `file` has no location list. Not reactive.
+pub fn forgotten(state: AppState, file: u64) -> bool {
+    (state.classifier.occurrence()).with_untracked(|m| !m.contains_key(&file))
+}
+
+/// True when `label` is a bird unlikely at file `file`'s place and month, and
+/// "Hide birds unlikely here" is on. Reactive.
+pub fn hidden(state: AppState, file: u64, method: Method, label: &SpeciesLabel) -> bool {
+    state.call_detection.hide_unlikely().get() && unlikely_at(state, file, method, label)
 }
 
 /// True when the location list says `label` is a bird unlikely at file
-/// `file`'s place and month, whatever "Mark birds unlikely here" is set to.
-/// False while the list is not worked out. Reactive.
+/// `file`'s place and month. False while the list is not worked out, and
+/// where Location is Off. Reactive.
 pub fn unlikely_at(state: AppState, file: u64, method: Method, label: &SpeciesLabel) -> bool {
     applies_to(method)
         && state.classifier.occurrence().with(|m| {

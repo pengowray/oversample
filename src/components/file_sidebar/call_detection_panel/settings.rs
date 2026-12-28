@@ -1,15 +1,16 @@
 //! Settings of the classifier section that take more than one line: the
-//! Step buttons, and the Place row with "Mark birds unlikely here". Also the
-//! place and month for the line of settings in force.
+//! Step buttons, and the Location menu with "Hide birds unlikely here". Also
+//! the place and month for the line of settings in force.
 
 use super::rows::unlikely_flag;
 use super::{count, event_target_checked};
+use crate::classifier::my_place::{self, Locating, PlaceChoice};
 use crate::classifier::{self, location, summary, Method};
+use crate::components::map_pick::{point_label, MapPick};
 use crate::recording_place as place;
 use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
-use leptos::task::spawn_local;
 
 /// The Step setting: the time between the starts of windows for the next
 /// Analyse, as a group of buttons like the number of Sound clusters. Saved
@@ -62,7 +63,7 @@ fn unlikely_species_count(state: AppState, file: u64, method: Method) -> usize {
                 .filter(|row| {
                     run.labels
                         .get(row.class as usize)
-                        .is_some_and(|l| location::unlikely_here(state, file, method, l))
+                        .is_some_and(|l| location::unlikely_at(state, file, method, l))
                 })
                 .count()
         })
@@ -89,29 +90,57 @@ fn month_of(week: u32) -> Option<&'static str> {
     (week > 0).then(|| MONTHS[((week - 1) / 4).min(11) as usize])
 }
 
-/// For the line of settings in force: the place and month birds are marked
-/// unlikely for ("Antarctica in January", "Your location in June"), while
-/// "Mark birds unlikely here" is on. Reactive.
-pub(super) fn place_fact(state: AppState, method: Method, file: Option<u64>) -> Option<String> {
-    if !location::applies_to(method) || !state.call_detection.mark_unexpected().get() {
+/// The sound that the settings are for has its own place: the country and
+/// the place, for the open recording when it has a GPS position. Not while the
+/// mic is on. Reactive.
+fn own_place(state: AppState, file: Option<u64>) -> Option<(String, place::Place)> {
+    if state.sound_in() {
         return None;
     }
     let file = file?;
-    let (own, country, week) = state.library.files().with(|fs| {
-        fs.iter().find(|f| f.id == file).map(|f| {
-            (
-                place::file_place(f),
-                place::recording_place(f).map(|p| p.country),
-                place::file_week(f),
-            )
-        })
-    })?;
-    let device = state.classifier.device_position().get();
-    let where_ = match (own, device) {
-        (Some(p), _) => country.unwrap_or_else(|| format!("{:.2}, {:.2}", p.lat, p.lon)),
-        (None, Some(_)) => "Your location".to_string(),
-        // No place: no bird is marked, so nothing about it is in force.
-        (None, None) => return None,
+    state.library.files().with(|fs| {
+        let f = fs.iter().find(|f| f.id == file)?;
+        let own = place::file_place(f)?;
+        let name = place::recording_place(f).map_or_else(
+            || point_label(f64::from(own.lat), f64::from(own.lon)),
+            |p| p.country,
+        );
+        Some((name, own))
+    })
+}
+
+/// For the line of settings in force: the place and month that birds are
+/// unlikely for ("Antarctica in January", "My location in June"). `None` while
+/// Location is Off. Reactive.
+pub(super) fn place_fact(state: AppState, method: Method, file: Option<u64>) -> Option<String> {
+    if !location::applies_to(method) {
+        return None;
+    }
+    let own = own_place(state, file);
+    let (where_, week) = match own {
+        Some((name, own)) if state.call_detection.use_own_place().get() => (name, own.week),
+        Some(_) => return None,
+        None => {
+            let name = match state.classifier.place_choice().get() {
+                PlaceChoice::Off => return None,
+                PlaceChoice::Me => MY_LOCATION.to_string(),
+                PlaceChoice::Point(lat, lon) => {
+                    crate::recording_place::country_code::country_at(lat.into(), lon.into())
+                        .map_or("At sea", |c| c.name)
+                        .to_string()
+                }
+            };
+            let week = if state.sound_in() {
+                my_place::of_live_sound(state)?.week
+            } else {
+                let file = file?;
+                state.library.files().with(|fs| {
+                    let f = fs.iter().find(|f| f.id == file)?;
+                    Some(my_place::of_file(state, f)?.week)
+                })?
+            };
+            (name, week)
+        }
     };
     Some(match month_of(week) {
         Some(m) => format!("{where_} in {m}"),
@@ -119,58 +148,106 @@ pub(super) fn place_fact(state: AppState, method: Method, file: Option<u64>) -> 
     })
 }
 
-/// The Place row and "Mark birds unlikely here", in the settings. The place
-/// is the recording's own GPS, or else this device's position once the user
-/// asks for it with "Use my location" (kept in memory for this session).
+const MY_LOCATION: &str = "My location";
+const LOCATION_HELP: &str = "Birds that the BirdNET Geomodel scores below 0.01 at this place and month are marked with a flag. The place stays on this device.";
+
+/// The Location menu and "Hide birds unlikely here", in the settings. For a
+/// recording with a GPS position the menu has that and Off; for other sound
+/// the choices are those of the Recordings library's Where menu that are one
+/// place.
 pub(super) fn place_rows(
     state: AppState,
     method: Method,
     current_file: Memo<Option<u64>>,
-    locating: RwSignal<Option<Option<String>>>,
     has_results: Memo<bool>,
 ) -> Option<AnyView> {
     if !location::applies_to(method) {
         return None;
     }
-    let file = current_file.get()?;
-    let (own, week) = state.library.files().with(|fs| {
-        fs.iter()
-            .find(|f| f.id == file)
-            .map(|f| (place::file_place(f), place::file_week(f)))
-    })?;
-    let device = state.classifier.device_position().get();
-    let place = own.or_else(|| device.map(|(lat, lon)| place::Place { lat, lon, week }));
-    let error = move || {
-        locating
-            .get()
-            .flatten()
-            .map(|msg| view! { <div class="setting-row setting-error" role="alert">{msg}</div> })
+    let own = Memo::new(move |_| own_place(state, current_file.get()).map(|(name, _)| name));
+    let choice = move || state.classifier.place_choice().get();
+    let on = Memo::new(move |_| match own.get() {
+        Some(_) => state.call_detection.use_own_place().get(),
+        None => choice() != PlaceChoice::Off,
+    });
+    let map_open = RwSignal::new(false);
+    let value = move || match (own.get(), choice()) {
+        (Some(_), _) if on.get() => "own",
+        (Some(_), _) | (None, PlaceChoice::Off) => "off",
+        (None, PlaceChoice::Me) => "me",
+        (None, PlaceChoice::Point(..)) => "point",
     };
-    // Asks for this device's position: "Use my location", or "Update" once
-    // it is known.
-    let on_locate = move |_| {
-        if locating.get_untracked() == Some(None) {
-            return;
-        }
-        locating.set(Some(None));
-        spawn_local(async move {
-            use crate::device_location::{ask, LocationError};
-            let msg = match ask(state).await {
-                Ok(_) => None,
-                Err(LocationError::Denied) => Some("Location permission denied".to_string()),
-                Err(LocationError::Unavailable(m)) => Some(format!("Location unavailable: {m}")),
-            };
-            locating.set(msg.map(Some));
+    let select = NodeRef::<leptos::html::Select>::new();
+    // The menu shows the choice in use again, after "Choose on a map…" and a
+    // map that was closed.
+    let reset = move || {
+        request_animation_frame(move || {
+            if let Some(Some(el)) = select.try_get_untracked() {
+                el.set_value(untrack(value));
+            }
         });
     };
-    // Beside the checkbox, so turning it on or off changes this one value
-    // and moves nothing: blank when off or before there are results, then
-    // "Checking..." until the location list is worked out, then how many
-    // listed species are flagged.
-    // Without a place there is no location list to wait for.
-    let has_place = place.is_some();
+    let options = move || {
+        if let Some(name) = own.get() {
+            return view! {
+                <option value="off" selected=!on.get()>"Off"</option>
+                <option value="own" selected=on.get()>{format!("{name} (from the recording)")}</option>
+            }
+            .into_any();
+        }
+        let now = choice();
+        let point = match now {
+            PlaceChoice::Point(lat, lon) => Some(point_label(lat.into(), lon.into())),
+            _ => None,
+        };
+        view! {
+            <option value="off" selected=now == PlaceChoice::Off>"Off"</option>
+            <option value="me" selected=now == PlaceChoice::Me>{MY_LOCATION}</option>
+            {point.map(|p| view! { <option value="point" selected=true>{p}</option> })}
+            <option value="map">"Choose on a map\u{2026}"</option>
+        }
+        .into_any()
+    };
+    let on_change = move |ev| match event_target_value(&ev).as_str() {
+        "own" => my_place::use_own(state, true),
+        "off" if own.with_untracked(Option::is_some) => my_place::use_own(state, false),
+        "off" => my_place::choose(state, PlaceChoice::Off),
+        "me" => my_place::choose(state, PlaceChoice::Me),
+        "map" => {
+            map_open.set(true);
+            reset();
+        }
+        _ => {}
+    };
+    let locating = move || state.classifier.locating().get();
+    let note = move || {
+        if own.with(Option::is_some) || choice() != PlaceChoice::Me {
+            return None;
+        }
+        match locating() {
+            Locating::Idle => None,
+            Locating::Waiting => Some(
+                view! { <div class="setting-row detection-status-note">"Getting location\u{2026}"</div> }
+                    .into_any(),
+            ),
+            Locating::Failed(why) => Some(
+                view! {
+                    <div class="setting-row setting-error" role="alert">
+                        <span>{why}</span>
+                        <button class="detection-link-btn" on:click=move |_| my_place::locate(state)>"Try again"</button>
+                    </div>
+                }
+                .into_any(),
+            ),
+        }
+    };
+    // Beside the checkbox, so that nothing moves when it changes: how many of
+    // the listed species are unlikely.
     let marked = move || {
-        if !state.call_detection.mark_unexpected().get() || !has_results.get() || !has_place {
+        let Some(file) = current_file.get().filter(|_| on.get() && has_results.get()) else {
+            return String::new();
+        };
+        if state.sound_in() || !location::marks(state, file) {
             return String::new();
         }
         let checking = state
@@ -187,83 +264,65 @@ pub(super) fn place_rows(
             )
         }
     };
-    let mark_row = view! {
-        <div class="setting-row detection-annotate-row">
-            <label class="setting-label">
-                <input
-                    type="checkbox"
-                    prop:checked=move || state.call_detection.mark_unexpected().get()
-                    on:change=move |ev| state.call_detection.mark_unexpected().set(event_target_checked(&ev))
-                />
-                " Mark birds unlikely here"
-                {unlikely_flag()}
-            </label>
-            <span class="setting-value detection-marked-count">{marked}</span>
-        </div>
-    };
-    let Some(place) = place else {
-        return Some(
-            view! {
-                <div class="setting-row">
-                    <span class="setting-label">"Place"</span>
-                    <span class="setting-value">"No location data"</span>
-                </div>
-                <div class="setting-row">
-                    <button
-                        class="setting-button"
-                        disabled=move || locating.get() == Some(None)
-                        on:click=on_locate
-                    >
-                        {move || if locating.get() == Some(None) {
-                            "Getting location\u{2026}"
-                        } else {
-                            "Use my location"
-                        }}
-                    </button>
-                </div>
-                {error}
-                {mark_row}
-            }
-            .into_any(),
-        );
-    };
-    let from_device = own.is_none();
-    let month = month_of(place.week).unwrap_or("any month");
-    let value = format!("{:.2}, {:.2} \u{b7} {month}", place.lat, place.lon);
     Some(
         view! {
-            <div
-                class="setting-row"
-                title=if from_device { PLACE_HELP_DEVICE } else { PLACE_HELP_OWN }
-            >
-                <span class="setting-label">"Place"</span>
-                <span class="setting-value">
-                    {from_device.then(|| view! {
-                        <span class="place-source">
-                            "Your location "
-                            <button
-                                class="detection-link-btn"
-                                title="Get this device's location again"
-                                disabled=move || locating.get() == Some(None)
-                                on:click=on_locate
-                            >
-                                {move || if locating.get() == Some(None) {
-                                    "Getting location\u{2026}"
-                                } else {
-                                    "Update"
-                                }}
-                            </button>
-                        </span>
-                    })}
-                    {value}
-                </span>
+            <div class="setting-row cd-location-row" title=LOCATION_HELP>
+                <label class="setting-label" for="cd-location">"Location"</label>
+                <select
+                    id="cd-location"
+                    class="setting-select"
+                    node_ref=select
+                    prop:value=value
+                    on:change=on_change
+                >{options}</select>
             </div>
-            {error}
-            {mark_row}
+            {note}
+            // Off has nothing to hide.
+            {move || on.get().then(|| view! {
+                <div class="setting-row detection-annotate-row">
+                    <label class="setting-label">
+                        <input
+                            type="checkbox"
+                            prop:checked=move || state.call_detection.hide_unlikely().get()
+                            on:change=move |ev| my_place::set_hide(state, event_target_checked(&ev))
+                        />
+                        " Hide birds unlikely here"
+                        {unlikely_flag()}
+                    </label>
+                    <span class="setting-value detection-marked-count">{marked}</span>
+                </div>
+            })}
+            // In a portal on <body>, as the Latent space dialog: on phones the
+            // sidebar is narrower than the map.
+            {move || map_open.get().then(|| {
+                let initial = match untrack(choice) {
+                    PlaceChoice::Point(lat, lon) => Some((f64::from(lat), f64::from(lon))),
+                    PlaceChoice::Me => state
+                        .classifier
+                        .device_position()
+                        .get_untracked()
+                        .map(|(lat, lon)| (f64::from(lat), f64::from(lon))),
+                    PlaceChoice::Off => None,
+                };
+                view! {
+                    <leptos::portal::Portal>
+                        <MapPick
+                            initial=initial
+                            km=None
+                            on_pick=move |(lat, lon): (f64, f64)| {
+                                map_open.set(false);
+                                my_place::choose(state, PlaceChoice::Point(lat as f32, lon as f32));
+                                reset();
+                            }
+                            on_cancel=move |_| {
+                                map_open.set(false);
+                                reset();
+                            }
+                        />
+                    </leptos::portal::Portal>
+                }
+            })}
         }
         .into_any(),
     )
 }
-
-const PLACE_HELP_OWN: &str = "From the recording's metadata. Birds the BirdNET Geomodel scores below 0.01 at this place and month are marked unlikely here. The place stays on this device.";
-const PLACE_HELP_DEVICE: &str = "Your location, from this device, used for recordings without location data. Birds the BirdNET Geomodel scores below 0.01 at this place and month are marked unlikely here. Your location stays on this device and is not saved.";
