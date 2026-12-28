@@ -121,6 +121,11 @@ impl SoundId {
         self.key.file
     }
 
+    /// The live session (`MicState::processing_gen`), or `None` for a file.
+    pub fn session(&self) -> Option<u32> {
+        self.key.file.is_none().then_some(self.key.session)
+    }
+
     pub fn rate(&self) -> u32 {
         self.key.rate
     }

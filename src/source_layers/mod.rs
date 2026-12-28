@@ -8,7 +8,7 @@
 //!
 //! Fast: a network of about 1 MB that is part of the app and runs everywhere, in BirdNET
 //! workers (`birdnet-worker/src/source_layers.rs`). It draws while the recording plays,
-//! ahead of the play position ([`fast`]).
+//! ahead of the play position ([`fast`]), and live sound while it comes in ([`live`]).
 //!
 //! Best: the network it was trained from, about 40 times slower, in desktop web browsers only.
 //! What follows is about this one.
@@ -52,6 +52,7 @@ pub mod detail;
 pub mod export;
 pub mod fast;
 pub mod inset;
+pub mod live;
 pub mod menu;
 mod moving;
 pub mod overlay;
@@ -300,17 +301,19 @@ impl Default for SourceLayersState {
     }
 }
 
-/// The file the overlay is drawn on, when it can be: a single file (no
-/// timeline), not a recording or live input, in a view that [`has_layers`].
+/// The sound the overlay is drawn on, when it can be: a single file (no timeline), or live
+/// sound ([`live`]), in a view that [`has_layers`].
 #[derive(Clone)]
 pub struct Target {
+    /// Live sound has an id of its own ([`live`]).
     pub file_id: u64,
     /// The chosen network's.
     pub quality: Quality,
     pub view: ChannelView,
     pub rate: u32,
     pub total: u64,
-    pub source: Arc<dyn crate::audio::source::AudioSource>,
+    /// `None`: live sound, which is in the mic's buffer.
+    pub source: Option<Arc<dyn crate::audio::source::AudioSource>>,
 }
 
 /// The main views that the layers are drawn over: the spectrogram, and the
@@ -320,13 +323,13 @@ pub fn has_layers(view: crate::state::MainView) -> bool {
     matches!(view, MainView::Spectrogram | MainView::Resonators)
 }
 
-/// The current file when the overlay can be drawn on it. Tracks the
+/// The live sound or the current file, when the overlay can be drawn on it. Tracks the
 /// signals it reads.
 pub fn target(state: AppState) -> Option<Target> {
     if !has_layers(state.viewmode.main_view().get()) {
         return None;
     }
-    file_target(state)
+    live::target(state).or_else(|| file_target(state))
 }
 
 /// [`target`] for an MP4 export, which has the spectrogram in every view but
@@ -335,7 +338,6 @@ pub fn file_target(state: AppState) -> Option<Target> {
     if crate::audio::video_export::is_abstract(state)
         || state.timeline.active().with(|t| t.is_some())
         || PictureXform::of_tiles(state).on
-        || state.sound_in()
         || crate::off::sound_is_partial(state)
     {
         return None;
@@ -351,7 +353,7 @@ pub fn file_target(state: AppState) -> Option<Target> {
             view: f.audio.source.shown_view(view),
             rate: f.audio.sample_rate,
             total: f.audio.source.total_samples(),
-            source: f.audio.source.clone(),
+            source: Some(f.audio.source.clone()),
         })
     })
 }
@@ -376,9 +378,22 @@ pub fn longest_full_view(rate: f64) -> f64 {
 
 /// `Some(longest)` when the view on screen holds more than
 /// [`VIEW_TILE_LIMIT`] tiles, so only its middle gets layers, with
-/// [`longest_full_view`]. Reads without tracking.
+/// [`longest_full_view`]. Live sound has them everywhere. Reads without tracking.
 pub fn partial_view(state: AppState, t: &Target) -> Option<f64> {
-    (view_tiles(state, t).len() > VIEW_TILE_LIMIT).then(|| longest_full_view(f64::from(t.rate)))
+    (t.source.is_some() && view_tiles(state, t).len() > VIEW_TILE_LIMIT).then(|| longest_full_view(f64::from(t.rate)))
+}
+
+/// Seconds in one column of the spectrogram on screen. Reads without tracking.
+fn column_secs(state: AppState) -> f64 {
+    if state.live_view_shown() {
+        return crate::canvas::live_waterfall::time_resolution();
+    }
+    let index = state.library.current_index().get_untracked();
+    state.library.files().with_untracked(|files| {
+        index
+            .and_then(|i| files.get(i))
+            .map_or(1.0, |f| f.spectrogram.time_resolution)
+    })
 }
 
 /// The tiles of the view on screen, from the middle outwards. Reads without
@@ -387,14 +402,7 @@ fn view_tiles(state: AppState, t: &Target) -> Vec<u64> {
     let scroll = state.view.scroll_offset().get_untracked();
     let width = state.viewmode.spectrogram_canvas_width().get_untracked();
     let zoom = state.view.zoom_level().get_untracked();
-    let index = state.library.current_index().get_untracked();
-    let time_res = state.library.files().with_untracked(|files| {
-        index
-            .and_then(|i| files.get(i))
-            .map(|f| f.spectrogram.time_resolution)
-            .unwrap_or(1.0)
-    });
-    let visible = crate::viewport::visible_time(width, zoom, time_res);
+    let visible = crate::viewport::visible_time(width, zoom, column_secs(state));
     let rate = f64::from(t.rate);
     tiles_for(scroll * rate, (scroll + visible) * rate, t.total)
 }
@@ -403,9 +411,7 @@ fn view_tiles(state: AppState, t: &Target) -> Vec<u64> {
 /// note for the user.
 /// `None` when the layers can be drawn. Reads without tracking.
 pub fn blocked_note(state: AppState) -> Option<&'static str> {
-    if state.sound_in_untracked() {
-        Some("Echo separation is off while recording or listening")
-    } else if state.timeline.active().with_untracked(|t| t.is_some()) {
+    if state.timeline.active().with_untracked(|t| t.is_some()) {
         Some("Echo separation is off in a timeline")
     } else if PictureXform::of_tiles_now(state).on {
         Some("Echo separation is off while XForm is on")
@@ -789,6 +795,10 @@ pub fn install(state: AppState) {
         state.view.scroll_offset().track();
         state.view.zoom_level().track();
         state.viewmode.spectrogram_canvas_width().track();
+        if state.sound_in() {
+            // Goes up as sound comes in.
+            state.mic.live_data_cols().track();
+        }
         fast::start(state);
     });
 
@@ -796,7 +806,8 @@ pub fn install(state: AppState) {
         if !sl.enabled().get() || quality(state) != Quality::Best || !best_ready(state) {
             return;
         }
-        let Some(t) = target(state) else {
+        // Live sound has the fast network only.
+        let Some(t) = target(state).filter(|t| t.source.is_some()) else {
             set_queue(None);
             set_status(state, Status::Idle);
             return;
@@ -1213,6 +1224,7 @@ fn bump_done() {
 /// the file's gain.
 async fn chunk(t: &Target, from: i64, len: usize) -> Option<Vec<f32>> {
     use crate::audio::streaming_source::read_region_ready;
+    let source = t.source.as_ref()?;
     let to = from + len as i64;
     let read_from = from.max(0) as u64;
     let read_to = (to.max(0) as u64).min(t.total);
@@ -1222,7 +1234,7 @@ async fn chunk(t: &Target, from: i64, len: usize) -> Option<Vec<f32>> {
     let mut chunk_rms = 0.0;
     if read_to > read_from {
         let got = read_region_ready(
-            &*t.source,
+            &**source,
             t.view,
             read_from,
             (read_to - read_from) as usize,
@@ -1233,7 +1245,7 @@ async fn chunk(t: &Target, from: i64, len: usize) -> Option<Vec<f32>> {
         samples[at..at + n].copy_from_slice(&got[..n]);
         chunk_rms = rms(&samples[at..at + n]);
     }
-    let level = chunk_rms.max(loudest_rms(t).await);
+    let level = chunk_rms.max(loudest_rms(t, &**source).await);
     if level > 1e-9 {
         let gain = 1.0 / level;
         samples.iter_mut().for_each(|s| *s *= gain);
@@ -1256,7 +1268,7 @@ const RMS_BLOCK_SAMPLES: u64 = 32_768;
 /// The RMS of the file's loudest block of [`RMS_BLOCK_SAMPLES`] samples:
 /// of all its blocks for a short file, of [`RMS_BLOCKS`] blocks spread
 /// through it for a long one.
-async fn loudest_rms(t: &Target) -> f32 {
+async fn loudest_rms(t: &Target, source: &dyn crate::audio::source::AudioSource) -> f32 {
     use crate::audio::streaming_source::read_region_ready;
     let key = (t.file_id, t.view);
     if let Some(v) = FILE_RMS.with(|m| m.borrow().iter().find(|(k, _)| *k == key).map(|e| e.1)) {
@@ -1264,7 +1276,7 @@ async fn loudest_rms(t: &Target) -> f32 {
     }
     let mut loudest = 0.0f32;
     if t.total <= RMS_BLOCKS * RMS_BLOCK_SAMPLES {
-        if let Some(s) = read_region_ready(&*t.source, t.view, 0, t.total as usize).await {
+        if let Some(s) = read_region_ready(source, t.view, 0, t.total as usize).await {
             for block in s.chunks(RMS_BLOCK_SAMPLES as usize) {
                 // A short last block would count a single click as loud.
                 if block.len() * 2 >= RMS_BLOCK_SAMPLES as usize
@@ -1278,7 +1290,7 @@ async fn loudest_rms(t: &Target) -> f32 {
         let step = (t.total - RMS_BLOCK_SAMPLES) / (RMS_BLOCKS - 1);
         for b in 0..RMS_BLOCKS {
             if let Some(s) =
-                read_region_ready(&*t.source, t.view, b * step, RMS_BLOCK_SAMPLES as usize).await
+                read_region_ready(source, t.view, b * step, RMS_BLOCK_SAMPLES as usize).await
             {
                 loudest = loudest.max(rms(&s));
             }
