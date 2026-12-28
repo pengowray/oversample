@@ -335,7 +335,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await uploaded(drive).toBe(1);
     hasRecording(drive, name);
     await expect(unsaved(page)).toHaveCount(0);
-    await expect(recordSettings(page)).toHaveAttribute("title", /New recordings are saved to Google Drive/);
+    await expect(recordSettings(page)).toHaveAttribute("title", "Where recordings are saved: Google Drive");
   });
 
   test("a long recording, which is in the browser's storage, goes to Drive", async ({ page }) => {
@@ -1191,7 +1191,7 @@ test.describe("Recordings to Google Drive (browser)", () => {
     drive.full = false;
     await records(page);
     await uploaded(drive).toBe(1);
-    await expect(recordSettings(page)).toHaveAttribute("title", /New recordings are saved to Google Drive/);
+    await expect(recordSettings(page)).toHaveAttribute("title", "Where recordings are saved: Google Drive");
     await expect(cloud(page, first)).toHaveAttribute("title", /Drive is full/);
 
     // Another account: it is not that account's recording.
