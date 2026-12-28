@@ -35,7 +35,8 @@ fn insert(marks: &mut Vec<Bookmark>, time: f64) {
 /// Shows the mark at `time`, and puts the playhead there. While the mic is on the view
 /// only scrolls.
 pub fn go_to(state: &AppState, time: f64) {
-    if playback::can_play_untracked(state) {
+    let live = state.sound_in_untracked() && untrack(|| state.live_view_shown());
+    if !live && playback::can_play_untracked(state) {
         playback::play_at(state, time);
     } else {
         playback::show_time(state, time);

@@ -299,12 +299,12 @@ pub fn set_time_zoom_at(state: AppState, tv: TimeView, new_zoom: f64, time: f64,
 }
 
 /// The time of the play cursor and its share of the way across the view:
-/// the playhead while playing, else the "play here" mark, else the playhead
+/// the playhead while playing or paused, else the "play here" mark, else the playhead
 /// where playback stopped. None when it is outside the view.
 fn play_cursor(state: AppState, tv: TimeView) -> Option<(f64, f64)> {
     let visible = tv.visible();
     let time = untrack(|| {
-        if state.playback.is_playing().get() || state.here_fraction().is_none() {
+        if crate::audio::playback::has_position(&state) || state.here_fraction().is_none() {
             state.playback.playhead_time().get()
         } else {
             state.play_mark_time(tv.scroll, visible)

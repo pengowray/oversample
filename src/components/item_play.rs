@@ -191,6 +191,13 @@ fn set_annotation_play(state: AppState, id: &AnnotationId, play: Option<PlaySett
             .playback
             .item()
             .with_untracked(|i| i.as_ref().is_some_and(|i| i.annotation.as_ref() == Some(id)));
+    // Paused: it goes on with the new setting.
+    state.playback.held().update(|held| {
+        let item = held.as_mut().and_then(|h| h.item.as_mut());
+        if let Some(item) = item.filter(|i| i.annotation.as_ref() == Some(id)) {
+            item.setting = play;
+        }
+    });
     if playing_this {
         state.playback.item().update(|i| {
             if let Some(i) = i {

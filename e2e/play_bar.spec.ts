@@ -321,3 +321,86 @@ test("Stop goes back to the last press on the picture, until that is scrolled aw
   await page.mouse.up();
   await expect(page.locator(".play-from-btn")).toHaveText(/From here/);
 });
+
+test("a press on the overview during a pause is where Continue starts and Stop goes back to", async ({ page }) => {
+  await open(page);
+  await play(page).click();
+  await reaches(page, 0.3);
+  await play(page).click();
+  await silent(page);
+  const strip = (await page.locator(".overview-strip").boundingBox())!;
+  await page.mouse.click(strip.x + strip.width * 0.6, strip.y + strip.height / 2);
+  const pressed = (await snap(page)).playheadTime;
+  expect(pressed).toBeGreaterThan(LENGTH * 0.55);
+  expect((await snap(page)).paused).toBe(true);
+  await play(page).click();
+  await reaches(page, pressed + 0.4);
+  await stop(page).click();
+  await silent(page);
+  expect((await snap(page)).playheadTime).toBeCloseTo(pressed, 2);
+  expect((await snap(page)).lastPlayStart).toBeCloseTo(pressed, 2);
+});
+
+test("HFR comes back at Stop after 1:1 from its own Play button, also after a press on the picture", async ({ page }) => {
+  await open(page);
+  const hfrOn = () => page.evaluate(() => (window as unknown as { __oversample_test: () => { hfrOn: boolean } }).__oversample_test().hfrOn);
+  await page.locator(".hearing-bar .hfr-switch .switch-btn-top").click();
+  const mode = (name: string) => page.locator(".hearing-bar .mode-radio-btn", { hasText: name });
+  await mode("HET").click();
+  await mode("1:1").click({ modifiers: ["Control"] });
+  await page.locator(".play-mode-extra").click();
+  await plays(page);
+  await expect.poll(hfrOn).toBe(false);
+  const strip = (await page.locator(".overview-strip").boundingBox())!;
+  await page.mouse.click(strip.x + strip.width * 0.4, strip.y + strip.height / 2);
+  await reaches(page, LENGTH * 0.39);
+  await play(page).click();
+  await silent(page);
+  expect(await hfrOn()).toBe(false);
+  await stop(page).click();
+  await expect.poll(hfrOn).toBe(true);
+});
+
+test("a selection made during a pause is what Play plays", async ({ page }) => {
+  await open(page);
+  await play(page).click();
+  await reaches(page, 0.3);
+  await play(page).click();
+  await expect(play(page)).toHaveText(/Continue/);
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).first().click();
+  const r = (await canvas(page).boundingBox())!;
+  await page.mouse.move(r.x + r.width * 0.5, r.y + r.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(r.x + r.width * 0.7, r.y + r.height * 0.7, { steps: 6 });
+  await page.mouse.up();
+  await expect(play(page)).toHaveText(/Play/);
+  await expect(page.locator(".play-from-btn")).toHaveText(/Selection/);
+  await play(page).click();
+  await plays(page);
+  const selection = await page.evaluate(
+    () => (window as unknown as { __oversample_test: () => { selection: { timeStart: number } } }).__oversample_test().selection,
+  );
+  expect((await snap(page)).lastStream!.startSecs).toBeCloseTo(selection.timeStart, 1);
+});
+
+test("a mark chosen in the list while listening stays in view for a moment", async ({ page }) => {
+  await open(page);
+  await page.keyboard.press("l");
+  await expect.poll(async () => (await snap(page)).listening, { timeout: 25_000 }).toBe(true);
+  await page.waitForTimeout(500);
+  await page.keyboard.press("m");
+  const mark = (await expect.poll(async () => (await snap(page)).bookmarks.length).toBe(1), (await snap(page)).bookmarks[0]);
+  const view = () =>
+    page.evaluate(() => {
+      const s = (window as unknown as { __oversample_test: () => { scrollOffset: number; visibleTime: number } }).__oversample_test();
+      return [s.scrollOffset, s.scrollOffset + s.visibleTime];
+    });
+  await expect.poll(async () => (await view())[0], { timeout: 40_000 }).toBeGreaterThan(mark);
+  await page.locator(".marks-list-btn").click();
+  await page.locator(".mark-rows button").first().click();
+  await page.waitForTimeout(800);
+  const [from, to] = await view();
+  expect(from).toBeLessThanOrEqual(mark);
+  expect(to).toBeGreaterThan(mark);
+});

@@ -921,10 +921,7 @@ pub fn App() -> impl IntoView {
             // file's position, the view followed it, and the end of playback
             // then moved the new file to the old file's scroll position.
             if !shares(crate::scope::Setting::Playhead) {
-                playback::stop_any(&state);
-                state.playback.playhead_time().set(0.0);
-                state.playback.last_start().set(None);
-                state.playback.stop_returns_to().set(None);
+                playback::leave_sound(&state);
             }
 
             // The selection is a time and frequency range in the outgoing

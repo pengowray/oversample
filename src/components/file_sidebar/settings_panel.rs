@@ -269,10 +269,9 @@ fn WavMarkersList() -> impl IntoView {
                                             state2.playback.playhead_time().set(time);
                                             // 3) Scroll viewport to center on the marker.
                                             jump_to_time(state2, time);
-                                            // 4) If playback is active, restart from here so
-                                            //    the audio actually jumps.
-                                            if state2.playback.is_playing().get_untracked() {
-                                                crate::audio::playback::play_from_time(&state2, time);
+                                            // 4) What plays or is paused goes on from here.
+                                            if crate::audio::playback::has_position(&state2) {
+                                                crate::audio::playback::play_at(&state2, time);
                                             }
                                         }
                                     >

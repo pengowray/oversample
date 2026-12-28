@@ -679,6 +679,36 @@ pub fn forget_place_out_of_view(state: &AppState) {
     }
 }
 
+/// Ends a pause when the user has made another selection since it began and Play would
+/// play that. The view stays. For an Effect: `before` is what it returned last, the
+/// selection from before the pause.
+pub fn end_pause_for_selection(
+    state: &AppState,
+    before: Option<Option<Selection>>,
+) -> Option<Selection> {
+    track_play_start(state);
+    let now = state.interaction.selection().get();
+    let Some(held) = state.playback.held().get() else {
+        return now;
+    };
+    let before = before.unwrap_or(now);
+    let plays_it = untrack(|| matches!(play_start(state).0, PlayStart::Selection));
+    if now.is_some() && now != before && now != held.range && plays_it {
+        state.playback.held().set(None);
+        release_held_auto_gain(state);
+        return now;
+    }
+    before
+}
+
+/// Another recording or timeline opens: stops, and forgets the places in the one before.
+pub fn leave_sound(state: &AppState) {
+    stop_any(state);
+    state.playback.playhead_time().set(0.0);
+    state.playback.last_start().set(None);
+    state.playback.stop_returns_to().set(None);
+}
+
 /// [`stop`], when something plays or is paused. Nothing to another sound, such
 /// as a preview in the Recordings library.
 pub fn stop_any(state: &AppState) {
@@ -802,6 +832,13 @@ fn move_playhead(state: &AppState, to: f64) {
     }
 }
 
+/// While a slider is dragged and nothing plays: [`go_to`] without scrolling the view.
+pub fn drag_to(state: &AppState, to: f64) {
+    if can_play_untracked(state) {
+        move_playhead(state, to);
+    }
+}
+
 /// To start and its menu: puts the playhead at `to` and shows it.
 pub fn go_to(state: &AppState, to: f64) {
     if can_play_untracked(state) {
@@ -821,9 +858,14 @@ pub fn play_at(state: &AppState, at: f64) {
     if !can_play_untracked(state) {
         return;
     }
+    let started = state.playback.is_playing().get_untracked()
+        || state
+            .playback
+            .held()
+            .with_untracked(|h| h.as_ref().is_some_and(|h| h.paused));
     show_time(state, at);
     move_playhead(state, at);
-    if state.playback.is_playing().get_untracked() {
+    if started {
         note_start(state, at);
     }
     let scroll = state.view.scroll_offset().get_untracked();
@@ -853,6 +895,8 @@ pub fn show_time(state: &AppState, at: f64) {
     let to = viewport::scroll_for_play_from_here(at, w.visible, fraction);
     let here = state.here_fraction_untracked();
     state.push_nav();
+    // The live view goes back to the newest sound after this.
+    state.suspend_waterfall_follow(2000.0);
     // A time near the start shows the recording from its start.
     let to = viewport::clamp_scroll_for_mode(to, w.duration, w.visible, here).max(0.0);
     state.view.scroll_offset().set(to);

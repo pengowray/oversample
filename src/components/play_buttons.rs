@@ -8,6 +8,7 @@ use crate::components::action_button::ActionButton;
 use crate::components::icons::Icon;
 use crate::components::layer_panel::{layer_opt_class, menu_opt_class, toggle_panel};
 use crate::components::mode_button::ModeBucket;
+use crate::components::off_button::OffButton;
 use crate::format_time::format_time_display;
 use crate::marks;
 use crate::off;
@@ -70,8 +71,11 @@ fn play_in_mode(state: AppState, mode: PlaybackMode) {
 /// pause is not the end.
 fn hfr_after_normal(state: AppState) {
     Effect::new(move || {
-        let ended =
-            !state.playback.is_playing().get() && state.playback.held().with(Option::is_none);
+        let paused = state
+            .playback
+            .held()
+            .with(|h| h.as_ref().is_some_and(|h| h.paused));
+        let ended = !state.playback.is_playing().get() && !paused;
         if ended && state.playback.paused_hfr_for_normal().get_untracked() {
             state.playback.paused_hfr_for_normal().set(false);
             if !state.viewmode.hfr_enabled().get_untracked() {
@@ -154,6 +158,7 @@ fn PlayButton() -> impl IntoView {
     });
     let held = Memo::new(move |_| state.playback.held().with(Option::is_some));
     Effect::new(move |_| playback::forget_place_out_of_view(&state));
+    Effect::new(move |before| playback::end_pause_for_selection(&state, before));
     // Named also when it is 1:1, if other modes have a button or 1:1 gives no sound.
     let tag = Signal::derive(move || {
         let mode = state.playback.mode().get();
@@ -387,13 +392,14 @@ fn MarkButton() -> impl IntoView {
             >
                 <div class="mark-rows">{rows}</div>
                 <hr />
-                <button
+                <OffButton
                     class="layer-panel-opt marks-keep"
-                    on:click=move |_| {
+                    off=Signal::derive(move || off::one_recording(state))
+                    on_press=Callback::new(move |_| {
                         marks::keep_as_annotations(&state);
                         close_menu(state);
-                    }
-                >"Keep as annotations"</button>
+                    })
+                >"Keep as annotations"</OffButton>
                 <button
                     class="layer-panel-opt marks-delete-all"
                     on:click=move |_| {

@@ -315,13 +315,16 @@ fn PlayBar() -> impl IntoView {
                     let Some(to) = value(&ev) else { return };
                     held.set(Some(to));
                     if !state.playback.is_playing().get_untracked() {
-                        playback::go_to(&state, to);
+                        playback::drag_to(&state, to);
                     }
                 }
                 on:change=move |ev| {
-                    let to = value(&ev);
-                    if let Some(to) = to.filter(|_| state.playback.is_playing().get_untracked()) {
-                        playback::play_at(&state, to);
+                    if let Some(to) = value(&ev) {
+                        if state.playback.is_playing().get_untracked() {
+                            playback::play_at(&state, to);
+                        } else {
+                            playback::go_to(&state, to);
+                        }
                     }
                     held.set(None);
                 }

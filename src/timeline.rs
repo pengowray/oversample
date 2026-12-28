@@ -1,8 +1,8 @@
-use oversample_core::erased_sort::SortErased;
 use crate::components::file_sidebar::file_groups::{self, TrackInfo};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LoadedFile};
 use leptos::prelude::*;
+use oversample_core::erased_sort::SortErased;
 
 pub use crate::project::Arrangement;
 
@@ -752,6 +752,7 @@ pub fn open(
         TimelineView::suggested_arrangement(&file_indices, &files)
     });
     let tv = TimelineView::from_files(&file_indices, &files, None, arrangement)?;
+    crate::audio::playback::leave_sound(state);
     // The Files list marks the timeline's files as selected.
     state
         .timeline
@@ -815,7 +816,7 @@ pub fn set_arrangement(state: &AppState, arrangement: Arrangement) {
     if state.timeline.arrangement().get_untracked() == arrangement {
         return;
     }
-    crate::audio::playback::stop(state);
+    crate::audio::playback::leave_sound(state);
     state.timeline.only_row().set(None);
     state.timeline.arrangement().set(arrangement);
     state.interaction.selection().set(None);
@@ -857,7 +858,7 @@ pub fn set_files(state: &AppState, file_indices: Vec<usize>) -> bool {
         add_open_timeline_to_project(state);
         return true;
     }
-    crate::audio::playback::stop(state);
+    crate::audio::playback::leave_sound(state);
     state.timeline.only_row().set(None);
     state
         .timeline
@@ -909,7 +910,7 @@ pub fn move_clip(state: &AppState, from: usize, to: usize) {
     if from == to || from >= order.len() || to >= order.len() {
         return;
     }
-    crate::audio::playback::stop(state);
+    crate::audio::playback::leave_sound(state);
     state.timeline.only_row().set(None);
     let moved = order.remove(from);
     order.insert(to, moved);
