@@ -7,6 +7,7 @@ pub mod audio;
 pub mod bat_book;
 pub mod bat_voice;
 pub mod beats;
+pub mod birds_heard;
 pub mod birdnet_dream;
 pub mod call_annotations;
 pub mod call_scan;

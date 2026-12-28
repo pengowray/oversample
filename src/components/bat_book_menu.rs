@@ -269,7 +269,7 @@ fn detected_species(state: AppState) -> Vec<String> {
 }
 
 /// Show or hide the Bat book's drawn calls: the Bat book control's switch and
-/// its row in the Overlays menu. Turning it on with no species chosen, and
+/// its row in the Layers menu. Turning it on with no species chosen, and
 /// none in the recording's metadata for `BatBookEffects` to choose, opens the
 /// species menu: there is nothing to draw yet.
 pub fn set_open(state: AppState, now: bool) {

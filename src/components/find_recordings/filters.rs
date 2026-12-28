@@ -96,6 +96,7 @@ impl Find {
     pub fn use_map_point(self, p: (f64, f64)) {
         self.map_open.set(false);
         self.map_point.set(Some(p));
+        crate::classifier::my_place::note_point(self.state, (p.0 as f32, p.1 as f32));
         let _ = self.set_near_mode(NearMode::Map);
     }
 }

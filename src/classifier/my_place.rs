@@ -40,17 +40,30 @@ impl PlaceChoice {
     fn from_stored(s: &str) -> Self {
         match s {
             "me" => PlaceChoice::Me,
-            _ => s
-                .split_once(',')
-                .and_then(|(lat, lon)| Some((lat.parse().ok()?, lon.parse().ok()?)))
-                .filter(|(lat, lon): &(f32, f32)| lat.abs() <= 90.0 && lon.abs() <= 180.0)
-                .map_or(PlaceChoice::Off, |(lat, lon)| PlaceChoice::Point(lat, lon)),
+            _ => parse_point(s).map_or(PlaceChoice::Off, |(lat, lon)| PlaceChoice::Point(lat, lon)),
         }
     }
 
     pub fn stored() -> Self {
         get_raw(keys::CLASSIFIER_PLACE).map_or(PlaceChoice::Off, |s| Self::from_stored(&s))
     }
+}
+
+fn parse_point(s: &str) -> Option<(f32, f32)> {
+    let (lat, lon) = s.split_once(',')?;
+    Some((lat.parse().ok()?, lon.parse().ok()?))
+        .filter(|(lat, lon): &(f32, f32)| lat.abs() <= 90.0 && lon.abs() <= 180.0)
+}
+
+/// The point last chosen on a map.
+pub fn stored_point() -> Option<(f32, f32)> {
+    parse_point(&get_raw(keys::MAP_POINT)?)
+}
+
+/// Offer `point`, chosen on a map, here and in the Recordings library.
+pub fn note_point(state: AppState, (lat, lon): (f32, f32)) {
+    set_raw(keys::MAP_POINT, &format!("{lat},{lon}"));
+    state.classifier.map_point().set(Some((lat, lon)));
 }
 
 /// Finding this device's position.
@@ -69,6 +82,9 @@ thread_local! {
 }
 
 pub fn choose(state: AppState, choice: PlaceChoice) {
+    if let PlaceChoice::Point(lat, lon) = choice {
+        note_point(state, (lat, lon));
+    }
     set_raw(keys::CLASSIFIER_PLACE, &choice.to_stored());
     state.classifier.locating().set(Locating::Idle);
     state.classifier.place_choice().set(choice);

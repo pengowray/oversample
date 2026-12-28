@@ -148,6 +148,27 @@ pub(super) fn place_fact(state: AppState, method: Method, file: Option<u64>) -> 
     })
 }
 
+/// Keep the location list of the current file while it has results of `method`
+/// and a place. The first time downloads the Geomodel, 16 MB.
+pub(super) fn keep_location_list(
+    state: AppState,
+    method: Method,
+    current_file: Memo<Option<u64>>,
+    has_results: Memo<bool>,
+) {
+    Effect::new(move |_| {
+        if !location::applies_to(method) {
+            return;
+        }
+        if let (Some(file), true) = (current_file.get(), has_results.get()) {
+            // Tracks the place.
+            if location::marks(state, file) || !location::forgotten(state, file) {
+                location::update(state, file);
+            }
+        }
+    });
+}
+
 const MY_LOCATION: &str = "My location";
 const LOCATION_HELP: &str = "Birds that the BirdNET Geomodel scores below 0.01 at this place and month are marked with a flag. The place stays on this device.";
 
@@ -196,14 +217,13 @@ pub(super) fn place_rows(
             .into_any();
         }
         let now = choice();
-        let point = match now {
-            PlaceChoice::Point(lat, lon) => Some(point_label(lat.into(), lon.into())),
-            _ => None,
-        };
+        let point = (state.classifier.map_point().get())
+            .map(|(lat, lon)| point_label(lat.into(), lon.into()));
+        let at_point = matches!(now, PlaceChoice::Point(..));
         view! {
             <option value="off" selected=now == PlaceChoice::Off>"Off"</option>
             <option value="me" selected=now == PlaceChoice::Me>{MY_LOCATION}</option>
-            {point.map(|p| view! { <option value="point" selected=true>{p}</option> })}
+            {point.map(|p| view! { <option value="point" selected=at_point>{p}</option> })}
             <option value="map">"Choose on a map\u{2026}"</option>
         }
         .into_any()
@@ -213,6 +233,11 @@ pub(super) fn place_rows(
         "off" if own.with_untracked(Option::is_some) => my_place::use_own(state, false),
         "off" => my_place::choose(state, PlaceChoice::Off),
         "me" => my_place::choose(state, PlaceChoice::Me),
+        "point" => {
+            if let Some((lat, lon)) = state.classifier.map_point().get_untracked() {
+                my_place::choose(state, PlaceChoice::Point(lat, lon));
+            }
+        }
         "map" => {
             map_open.set(true);
             reset();

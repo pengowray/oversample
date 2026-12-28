@@ -43,7 +43,7 @@ impl Control {
             Control::ThreeD => "3D",
             Control::Xform => "XForm",
             Control::BatBook => "Bat book",
-            Control::Overlays => "Overlays",
+            Control::Overlays => "Layers",
             Control::Hfr => "HFR",
             Control::Mode => "Mode",
             Control::Pass => "PASS",

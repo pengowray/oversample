@@ -1,7 +1,7 @@
-//! The row that shows or hides one overlay (`crate::overlays`), and the
-//! places that list them: the View bar's Overlays menu and the Annotations
-//! tab's "Other overlays" section. Panels that make an overlay show the same
-//! row, so every copy of a switch reads and writes the same state.
+//! The row that shows or hides one overlay (`crate::overlays`), in the panels
+//! that make an overlay and in the Annotations tab's "Other overlays" section.
+//! The View bar's Layers menu (`layers_menu.rs`) has rows of its own. Every copy
+//! of a switch reads and writes the same state.
 //!
 //!   ┌───────────────────────────────────────────┐
 //!   │ Call detection results     ◖●  [Keep]  ⚙ │  the switch and its text are
@@ -11,13 +11,10 @@
 //! Keep is only on the rows whose marks are regions (`keep_button`).
 
 use crate::components::icons::Icon;
-use crate::components::layer_panel::toggle_panel;
-use crate::components::popup::{Align, PopupPanel, Side};
 use crate::off::{self, Off};
 use crate::overlays::Overlay;
-use crate::pip::PipBox;
 use crate::state::store_fields::*;
-use crate::state::{AppState, LayerPanel};
+use crate::state::AppState;
 use leptos::prelude::*;
 
 /// One overlay's switch, name, note and settings button.
@@ -89,7 +86,7 @@ pub fn OverlayRow(
 /// the method chosen in the Call detection tab, and the low-gain ADC
 /// stretches. It keeps them as annotations, in place of the ones kept from
 /// the same program before (`crate::kept`).
-fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
+pub(super) fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
     use crate::kept::current::{self, DetectionsMaker};
     if !matches!(overlay, Overlay::Detections | Overlay::LowGain) {
         return None;
@@ -160,82 +157,6 @@ fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {
             }
         >"Keep"</button>
     })
-}
-
-/// The names of the rows in the Overlays menu that are switched on. Reactive.
-fn switched_on(state: AppState) -> Vec<&'static str> {
-    let overlays = Overlay::ALL
-        .into_iter()
-        .filter(|o| o.shown(state) && o.available(state))
-        .map(|o| o.name(state));
-    let boxes = PipBox::ALL
-        .into_iter()
-        .filter(|b| b.shown(state))
-        .map(crate::components::pip::name);
-    overlays.chain(boxes).collect()
-}
-
-/// The View bar's Overlays control: an icon button that opens a menu with a
-/// row for each overlay that has something to show for the open file. Lit
-/// while anything in the menu is on; its tooltip says what.
-#[component]
-pub fn OverlaysButton() -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let anchor = NodeRef::<leptos::html::Div>::new();
-    let off = move || off::no_recording(state);
-    let on = Memo::new(move |_| switched_on(state));
-    let is_open =
-        Signal::derive(move || state.panels.layer_panel_open().get() == Some(LayerPanel::Overlays));
-    view! {
-        <div class="overlays-control" node_ref=anchor>
-            <button
-                class="layer-btn overlays-btn"
-                class:open=move || is_open.get()
-                class:active=move || off().is_none() && on.with(|n| !n.is_empty())
-                class:disabled=move || off().is_some()
-                aria-haspopup="true"
-                aria-expanded=move || is_open.get().to_string()
-                aria-label="Overlays"
-                title=move || {
-                    let mut title = "Show or hide overlays on the spectrogram".to_string();
-                    let off = off();
-                    on.with(|n| if off.is_none() && !n.is_empty() {
-                        title.push_str(&format!("\nOn: {}", n.join(", ")));
-                    });
-                    off::title(state, title, off)
-                }
-                aria-disabled=move || off::aria(off())
-                on:click=move |ev| {
-                    if !off::refused(state, &ev, off) {
-                        toggle_panel(&state, LayerPanel::Overlays);
-                    }
-                }
-            >
-                <Icon kind=Icon::Layers />
-                // Shown only on phones, where the bar scrolls sideways and
-                // there is no tooltip.
-                <span class="overlays-btn-label">"Overlays"</span>
-                <span class="overlays-btn-caret">{"\u{25BE}"}</span>
-            </button>
-            <PopupPanel
-                is_open=is_open
-                anchor=anchor
-                preferred_side=Side::Below
-                preferred_align=Align::Start
-                extra_style="width: min(320px, calc(100vw - 16px));"
-            >
-                <div class="layer-panel-title">"Overlays"</div>
-                <div class="overlay-list">
-                    <For
-                        each=move || Overlay::available_list(state)
-                        key=|o| *o
-                        children=move |o| view! { <OverlayRow overlay=o /> }
-                    />
-                </div>
-                <crate::components::pip::PipMenu/>
-            </PopupPanel>
-        </div>
-    }
 }
 
 /// The Annotations tab's last section: a row for each overlay with something

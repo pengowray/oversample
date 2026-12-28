@@ -1,5 +1,5 @@
 //! The marks the app draws over the spectrogram from data it has made or
-//! read: one list, so the View bar's Overlays menu, the Annotations tab and
+//! read: one list, so the View bar's Layers menu, the Annotations tab and
 //! each panel that makes marks show the same switch for each kind
 //! (`components::overlay_row::OverlayRow`).
 //!
@@ -16,7 +16,7 @@ use crate::state::{
 };
 use leptos::prelude::*;
 
-/// Every overlay, in the order the Overlays menu lists them.
+/// Every overlay, in the order the Layers menu lists them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Overlay {
     /// The user's annotations, and those imported or made by a detector.
@@ -62,6 +62,9 @@ impl SettingsPlace {
             SettingsPlace::Tab(RightSidebarTab::CallDetection) => "Open the Call detection tab",
             SettingsPlace::Tab(RightSidebarTab::Analysis) => "Open the Data analysis tab",
             SettingsPlace::Tab(RightSidebarTab::Voice) => "Open the Voice (beta) tab",
+            SettingsPlace::Tab(RightSidebarTab::BatBook) => "Open the Bat book tab",
+            SettingsPlace::Tab(RightSidebarTab::Psd) => "Open the Power spectrum tab",
+            SettingsPlace::Tab(RightSidebarTab::LatentSpace) => "Open the Latent space (beta) tab",
             SettingsPlace::Tab(_) => "Open its tab",
             SettingsPlace::Menu(LayerPanel::BatBook) => "Choose species or region",
             SettingsPlace::Menu(LayerPanel::Noise) => "Open the Noise menu",

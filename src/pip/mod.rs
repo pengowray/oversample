@@ -1,6 +1,6 @@
 //! Picture-in-picture boxes: small floating boxes over the main view, each
 //! with its own picture of the sound at one moment ([`focus`]). They are
-//! switched on and off in the Overlays menu (`components::pip::PipMenu`) and
+//! switched on and off in the Layers menu (`components::pip::PipMenu`) and
 //! closed with their own close button.
 //!
 //! They are not `crate::overlays`: an overlay is marks on the spectrogram
@@ -41,6 +41,8 @@ pub enum PipBox {
     Drawing,
     /// Plants in water that grow and move with the sound.
     Garden,
+    /// The birds that the live mic heard (`crate::birds_heard`).
+    Birds,
 }
 
 /// The drawings of the Line drawing box (`js/line-styles.js`).
@@ -234,13 +236,14 @@ impl FromIterator<LinePart> for LinePartsOff {
 }
 
 impl PipBox {
-    pub const ALL: [PipBox; 6] = [
+    pub const ALL: [PipBox; 7] = [
         PipBox::Pulse,
         PipBox::Spectrum,
         PipBox::Formants,
         PipBox::Map,
         PipBox::Drawing,
         PipBox::Garden,
+        PipBox::Birds,
     ];
 
     /// The box's place in `PipPlaces`.
@@ -257,10 +260,11 @@ impl PipBox {
             PipBox::Formants => "formants",
             PipBox::Drawing => "drawing",
             PipBox::Garden => "garden",
+            PipBox::Birds => "birds",
         }
     }
 
-    /// Whether the Overlays menu lists the box. Phones don't have the Garden yet: its
+    /// Whether the Layers menu lists the box. Phones don't have the Garden yet: its
     /// speed has not been measured there. Reactive.
     pub fn offered(self, state: AppState) -> bool {
         self != PipBox::Garden || !state.status.is_mobile().get()
@@ -275,6 +279,7 @@ impl PipBox {
             PipBox::Formants => state.viewmode.pip_formants().get(),
             PipBox::Drawing => state.viewmode.pip_drawing().get(),
             PipBox::Garden => state.viewmode.pip_garden().get() && self.offered(state),
+            PipBox::Birds => state.viewmode.pip_birds().get(),
         }
     }
 
@@ -303,6 +308,10 @@ impl PipBox {
             PipBox::Garden => {
                 state.viewmode.pip_garden().set(on);
                 settings::set_bool(keys::PIP_GARDEN, on);
+            }
+            PipBox::Birds => {
+                state.viewmode.pip_birds().set(on);
+                settings::set_bool(keys::PIP_BIRDS, on);
             }
         }
     }

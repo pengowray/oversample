@@ -32,12 +32,12 @@ use super::listed::{keep_note, listed, Listed};
 use super::live_view::LiveView;
 use super::model_line::model_line;
 use super::parts::{action_block, download_progress, longer, no_recording, Busy, Fold};
-use super::settings::{place_fact, place_rows, step_row};
+use super::settings::{keep_location_list, place_fact, place_rows, step_row};
 use crate::channel_choice::measured_untracked;
 use crate::classifier::parts::{self, Length};
 use crate::classifier::summary;
 use crate::classifier::{
-    self, catalog, location, ClassifierError, DownloadStatus, Method, MethodFacts, ModelChoice,
+    self, catalog, ClassifierError, DownloadStatus, Method, MethodFacts, ModelChoice,
     RunStatus,
 };
 use crate::components::off_button::OffButton;
@@ -852,23 +852,13 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         })
     };
 
-    // The location list for this file, once it has results and a place (the
-    // first time downloads the Geomodel, 16 MB).
-    Effect::new(move |_| {
-        if !location::applies_to(method) {
-            return;
-        }
-        if let (Some(file), true) = (current_file.get(), has_results.get()) {
-            // Tracks the place.
-            if location::marks(state, file) || !location::forgotten(state, file) {
-                location::update(state, file);
-            }
-        }
-    });
+    keep_location_list(state, method, current_file, has_results);
 
     // ── 2. At the play position ──────────────────────────────────────────
     let live = method.info().live_model.is_some().then(|| {
-        view! { <LiveView method=method current_file=current_file /> }
+        view! { <LiveView method=method current_file=current_file />
+            <crate::components::birds_heard::HeardSection />
+        }
     });
 
     // ── 3. In this recording ─────────────────────────────────────────────

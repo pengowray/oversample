@@ -33,7 +33,7 @@ pub(super) fn entries() -> Vec<Entry> {
             // selection, which can take an annotation band off the HFR band,
             // so this comes before the band.
             Stage::Selections,
-            // Through `Overlay::set_shown`, as the Overlays menu does: hiding
+            // Through `Overlay::set_shown`, as the Layers menu does: hiding
             // annotations also clears the annotation selection and any edit
             // (inventory 4.10). A raw write would leave a selected annotation
             // hidden, which Delete would still remove. Showing them again

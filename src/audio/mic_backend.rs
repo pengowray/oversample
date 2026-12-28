@@ -1874,7 +1874,8 @@ fn play_live_chunk(state_cb: &AppState, inputs: &[&[f32]]) {
     if state_cb.hearing_live_untracked() && !inputs[0].is_empty() {
         let sr = state_cb.mic.sample_rate().get_untracked();
         let params = snapshot_params(state_cb, None, sr);
-        let mute = state_cb.mic.mute_output().get_untracked();
+        let mute = state_cb.mic.mute_output().get_untracked()
+            || crate::birds_heard::is_playing();
         let out_channels = LIVE_DSP
             .with(|d| process_live_channels(inputs, sr, &mut d.borrow_mut(), &params, mute));
 

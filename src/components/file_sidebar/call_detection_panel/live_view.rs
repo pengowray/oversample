@@ -95,6 +95,9 @@ pub(super) fn LiveView(
     // Why there is no reading to show, or what is happening instead.
     let status = move || match state.classifier.live().get() {
         LiveStatus::Off => None,
+        LiveStatus::NeedsDownload if state.sound_in() => Some(format!(
+            "Download {method_name} to list the birds that the mic hears."
+        )),
         LiveStatus::NeedsDownload => Some(format!(
             "Download {} to see results for the play position.",
             method_name
@@ -127,8 +130,19 @@ pub(super) fn LiveView(
             .with(|r| r.as_ref().and_then(|r| r.range))
             .filter(|_| !state.sound_in())
     };
+    // The newest reading of the live mic, to the second.
+    let list = crate::birds_heard::heard();
+    let heard_at = Memo::new(move |_| {
+        list.with(|h| h.since.map(|_| (h.at / 1000.0).floor() * 1000.0))
+    });
     let where_ = move || {
         let file = current_file.get().filter(|_| !state.sound_in());
+        if state.sound_in() {
+            return heard_at
+                .get()
+                .map(crate::birds_heard::clock)
+                .unwrap_or_default();
+        }
         if let Some((a, b)) = range() {
             let text = format!(
                 "{} to {}",
@@ -148,7 +162,9 @@ pub(super) fn LiveView(
     };
     let picked = move || readout.with(|r| r.as_ref().is_some_and(|r| r.picked));
     let head = move || {
-        if picked() {
+        if state.sound_in() {
+            "Now"
+        } else if picked() {
             "In the picked window"
         } else {
             "At the play position"

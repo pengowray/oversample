@@ -14,9 +14,11 @@ use super::classifier_section::{
 use super::coverage::{self, Coverage};
 use super::in_recording::LOW_ROWS;
 use super::listed::{listed, Listed};
+use super::live_view::LiveView;
 use super::model_line::model_line;
 use super::parts::{action_block, download_progress, longer, no_recording, section_head, Busy};
-use super::rows::{low_before, low_for, no_swatch, species_swatch};
+use super::rows::{hidden_birds, low_before, low_for, no_swatch, species_swatch, unlikely_flag};
+use super::settings::{keep_location_list, place_fact, place_rows};
 use super::{count, search_when_open};
 use crate::call_annotations::kind_label;
 use crate::canvas::box_class::{call_class, BoxClass};
@@ -97,11 +99,40 @@ struct Row {
     below: Option<f32>,
     /// `below` is the one that names a box.
     below_names_box: bool,
+    /// A bird unlikely at the place and month (`classifier::location`).
+    unlikely: bool,
     /// Its colour on the spectrogram, for a bat species that has one
     /// (`overlays::SPECIES_COLOURS`).
     colour: Option<usize>,
     show: Option<Show>,
     title: String,
+}
+
+/// [`rows`] with the birds marked that are unlikely at the place and month, or
+/// without them. The second is how many were left out. Reactive.
+fn placed_rows(state: AppState, file: u64, listed: Listed) -> (Vec<Row>, usize) {
+    let mut rows = rows(state, file, listed);
+    let method = Method::BirdNetV3;
+    if !classifier::location::marks(state, file) {
+        return (rows, 0);
+    }
+    state.classifier.results().with(|m| {
+        let Some(run) = m.get(&classifier::run_key(state, file, method)) else {
+            return;
+        };
+        for r in rows.iter_mut().filter(|r| r.group == Group::Birds && r.species) {
+            let label = (run.labels.iter())
+                .find(|l| l.common == r.name || classifier::strips::display_name(l) == r.name);
+            r.unlikely =
+                label.is_some_and(|l| classifier::location::unlikely_at(state, file, method, l));
+        }
+    });
+    let all = rows.len();
+    if state.call_detection.hide_unlikely().get() {
+        rows.retain(|r| !r.unlikely);
+    }
+    let left_out = all - rows.len();
+    (rows, left_out)
 }
 
 /// The rows for the channels now chosen of file `file`, from every model's
@@ -155,6 +186,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                 best: score,
                 below: None,
                 below_names_box: false,
+                unlikely: false,
                 colour: None,
                 show: Some(Show::Box(b.t0, b.t1, b.f0)),
                 title: String::new(),
@@ -207,6 +239,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     best: None,
                     below: None,
                     below_names_box: false,
+                    unlikely: false,
                     colour: None,
                     show: Some(Show::Time(t0, t1)),
                 });
@@ -234,6 +267,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     best: None,
                     below: None,
                     below_names_box: false,
+                    unlikely: false,
                     colour: None,
                     show: Some(Show::Time(t0, t1)),
                 });
@@ -270,6 +304,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
             best: None,
             below: None,
             below_names_box: false,
+            unlikely: false,
             colour: None,
             show: Some(Show::Time(first.start_s, first.end_s)),
         });
@@ -295,6 +330,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
             best: None,
             below: None,
             below_names_box: false,
+            unlikely: false,
             colour: None,
             show: Some(Show::Time(first.start_s, first.end_s)),
         });
@@ -322,6 +358,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
             best: None,
             below: None,
             below_names_box: false,
+            unlikely: false,
             colour: None,
             show: Some(Show::Time(first.start_s, first.end_s)),
         });
@@ -413,6 +450,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     best: Some(best),
                     below: low.then_some(min),
                     below_names_box: false,
+                    unlikely: false,
                     colour,
                     show: Some(Show::Time(from, to)),
                 });
@@ -430,6 +468,7 @@ fn rows(state: AppState, file: u64, listed: Listed) -> Vec<Row> {
                     best: None,
                     below: None,
                     below_names_box: false,
+                    unlikely: false,
                     colour: None,
                     show: None,
                 });
@@ -550,6 +589,7 @@ fn low_birds(drawn: &[boxes::DrawnBox], left_out: &[boxes::DrawnBox]) -> Vec<Row
                 best: Some(*score),
                 below: Some(boxes::NAME_FROM),
                 below_names_box: true,
+                unlikely: false,
                 colour: None,
                 show,
                 title: String::new(),
@@ -853,6 +893,33 @@ fn read_of(state: AppState, file: u64, listed: Listed) -> Read {
     }
 }
 
+/// "Download BirdNET+ V3.0" under the live results, while the model is not on
+/// this device.
+fn live_download(state: AppState) -> impl IntoView {
+    let choice = classifier::catalog::ModelChoice::BirdNetV3;
+    let files = model_files(Method::BirdNetV3);
+    let size: u64 = files.iter().map(|f| f.size).sum();
+    let status = Memo::new(move |_| {
+        (state.classifier.downloads()).with(|m| combined_status(m, &files))
+    });
+    move || match status.get() {
+        DownloadStatus::NotDownloaded | DownloadStatus::Failed(_) => Some(
+            view! {
+                <div class="cd-notes">
+                    <button class="psd-btn" on:click=move |_| classifier::download(state, choice)>
+                        {format!("Download BirdNET+ V3.0 ({})", mb(size))}
+                    </button>
+                </div>
+            }
+            .into_any(),
+        ),
+        DownloadStatus::Downloading { fraction } => {
+            Some(download_progress(downloading_text("BirdNET+ V3.0", fraction, size), fraction).into_any())
+        }
+        _ => None,
+    }
+}
+
 #[component]
 pub(super) fn CombinedSection() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -1082,6 +1149,22 @@ pub(super) fn CombinedSection() -> impl IntoView {
         Some(view! { <div class="cd-notes">{notes}</div> })
     };
 
+    // Birds unlikely at the place, among BirdNET+ V3.0's.
+    let v3_results = Memo::new(move |_| {
+        current_file.get().is_some_and(|f| {
+            let key = classifier::run_key(state, f, Method::BirdNetV3);
+            (state.classifier.results()).with(|m| m.get(&key).is_some_and(|r| !r.windows.is_empty()))
+        })
+    });
+    keep_location_list(state, Method::BirdNetV3, current_file, v3_results);
+    // While the mic is on: the birds it hears now, and all it has heard.
+    let live = move || {
+        state.sound_in().then(|| view! {
+            <LiveView method=Method::BirdNetV3 current_file=current_file />
+            {live_download(state)}
+        })
+    };
+
     // The models it uses on this file: the call detector from 96 kHz.
     let facts = move || {
         let mut f = Vec::new();
@@ -1098,6 +1181,9 @@ pub(super) fn CombinedSection() -> impl IntoView {
                 });
             }
             f.push(min_confidences(state, file));
+            if v3_results.get() || state.sound_in() {
+                f.extend(place_fact(state, Method::BirdNetV3, Some(file)));
+            }
         }
         f
     };
@@ -1106,6 +1192,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
         settings_open.get().then(|| {
             view! {
                 <div class="cd-settings">
+                    {place_rows(state, Method::BirdNetV3, current_file, v3_results)}
                     <crate::components::overlay_row::OverlayRow
                         overlay=crate::overlays::Overlay::Detections
                         no_settings=true
@@ -1121,12 +1208,19 @@ pub(super) fn CombinedSection() -> impl IntoView {
             .map(|f| found_help(state, f))
             .unwrap_or_default()
     });
-    let all_rows = Memo::new(move |_| {
+    let with_hidden = Memo::new(move |_| {
         current_file
             .get()
-            .map(|f| rows(state, f, part.get()))
+            .map(|f| placed_rows(state, f, part.get()))
             .unwrap_or_default()
     });
+    let all_rows = Memo::new(move |_| with_hidden.with(|r| r.0.clone()));
+    let hidden_note = move || {
+        let n = with_hidden.with(|r| r.1);
+        (n > 0).then(|| view! {
+            <div class="cd-notes"><div class="detection-status-note">{hidden_birds(n)}</div></div>
+        })
+    };
     let head_fact = move || {
         let r = all_rows.get();
         // Species are named only by an Analyse; before one, the detector's
@@ -1216,6 +1310,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                                 None => no_swatch().into_any(),
                             })}
                             <span>{r.name.clone()}</span>
+                            {r.unlikely.then(unlikely_flag)}
                         </span>
                     </td>
                     <td class="detection-col-num">
@@ -1302,9 +1397,12 @@ pub(super) fn CombinedSection() -> impl IntoView {
             {error}
             {covered}
             {settings}
+            {live}
+            <crate::components::birds_heard::HeardSection />
             <div class="cd-section cd-recording" style:display=move || current_file.get().is_none().then_some("none")>
                 {move || section_head(part.get().heading(), head_fact, || "Named species, and matches whose confidence is too low for a name (low)".to_string())}
                 {list}
+                {hidden_note}
                 {move || (!all_rows.get().is_empty()).then(analyse_adds)}
             </div>
             {super::combined_annotate::annotate_fold(state, part)}
@@ -1328,6 +1426,7 @@ mod tests {
             best: Some(best),
             below,
             below_names_box: false,
+            unlikely: false,
             colour: None,
             show: None,
             title: String::new(),

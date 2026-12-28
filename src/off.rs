@@ -19,6 +19,7 @@
 
 use crate::audio::playback;
 use crate::live_state::{EntryPart, Live};
+use crate::overlays::Overlay;
 use crate::region::Work;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -120,6 +121,8 @@ pub enum Off {
     /// Test sounds: the heard band is above or below what they can play.
     TooHighToHear,
     TooLowToHear,
+    /// An overlay with nothing to show now, in the Layers menu.
+    NoOverlay(Overlay),
     /// Undo and Redo, which cover changes to annotations only.
     NothingToUndo,
     NothingToRedo,
@@ -259,6 +262,11 @@ impl Off {
             Off::NoLowGain => "No low-gain ADC stretches in this recording.".into(),
             Off::Detecting => "Call detection is still running.".into(),
             Off::NothingToKeep => "No results to keep.".into(),
+            Off::NoOverlay(Overlay::Detections) => {
+                "No call detection results for this recording.".into()
+            }
+            Off::NoOverlay(Overlay::LoudestLine) => "Works only in the Spectrogram view.".into(),
+            Off::NoOverlay(_) => "Nothing to show for this recording.".into(),
             Off::ResultsHidden => "\"Call detection results\" is off.".into(),
             Off::TooHighToHear => "The heard range is above 20 kHz, too high to hear.".into(),
             Off::TooLowToHear => {
@@ -540,6 +548,12 @@ pub fn play(state: AppState, playing: bool) -> Option<Off> {
     } else {
         start_playback(state)
     }
+}
+
+/// ▶ in the list of birds heard: also while listening, when the live sound is
+/// silent meanwhile, but a recording would get the sound.
+pub fn play_heard(state: AppState) -> Option<Off> {
+    state.recording_now().then_some(Off::Recording)
 }
 
 /// Record. A recording can always be stopped, whatever the menus say now.
@@ -881,6 +895,7 @@ mod tests {
             | Off::Detecting
             | Off::NothingToKeep
             | Off::ResultsHidden
+            | Off::NoOverlay(_)
             | Off::TooHighToHear
             | Off::TooLowToHear
             | Off::NothingToUndo
@@ -952,6 +967,9 @@ mod tests {
             Off::Detecting,
             Off::NothingToKeep,
             Off::ResultsHidden,
+            Off::NoOverlay(Overlay::Detections),
+            Off::NoOverlay(Overlay::LoudestLine),
+            Off::NoOverlay(Overlay::Voice),
             Off::TooHighToHear,
             Off::TooLowToHear,
             Off::NothingToUndo,

@@ -1494,7 +1494,7 @@ pub enum LayerPanel {
     View3d,
     /// The Bat book's species menu, in the View bar.
     BatBook,
-    /// The Overlays menu, in the View bar (`crate::overlays`).
+    /// The Layers menu, in the View bar (`crate::overlays`).
     Overlays,
     PlayMode,
     /// The To start button's menu: other places to go to.
@@ -2403,6 +2403,8 @@ pub struct ClassifierState {
     pub device_position: Option<(f32, f32)>,
     /// The place for sound that has none of its own.
     pub place_choice: crate::classifier::my_place::PlaceChoice,
+    /// The point last chosen on a map, here or in the Recordings library.
+    pub map_point: Option<(f32, f32)>,
     pub locating: crate::classifier::my_place::Locating,
     /// Bumped by each run, rescore and cancel; older tasks stop when it changes.
     pub generation: u32,
@@ -3442,6 +3444,7 @@ pub struct ViewModeState {
     pub pip_formants: bool,
     pub pip_drawing: bool,
     pub pip_garden: bool,
+    pub pip_birds: bool,
     /// Which of the drawings the Line drawing box has.
     pub pip_drawing_style: crate::pip::LineStyle,
     /// The parts of the drawings that are turned off.
@@ -4133,6 +4136,7 @@ impl AppState {
 
             classifier: Store::new(ClassifierState {
                 place_choice: crate::classifier::my_place::PlaceChoice::stored(),
+                map_point: crate::classifier::my_place::stored_point(),
                 ..Default::default()
             }),
             drive: Store::new(DriveState::new()),
@@ -4320,6 +4324,7 @@ impl AppState {
                 pip_formants: crate::settings::get_bool(crate::settings::keys::PIP_FORMANTS, false),
                 pip_drawing: crate::settings::get_bool(crate::settings::keys::PIP_DRAWING, false),
                 pip_garden: crate::settings::get_bool(crate::settings::keys::PIP_GARDEN, false),
+                pip_birds: crate::settings::get_bool(crate::settings::keys::PIP_BIRDS, false),
                 pip_drawing_style: crate::settings::get_raw(
                     crate::settings::keys::PIP_DRAWING_STYLE,
                 )

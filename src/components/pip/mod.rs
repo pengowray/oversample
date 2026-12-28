@@ -1,8 +1,9 @@
 //! The picture-in-picture boxes over the main view (`crate::pip`): the area
 //! they move in, the frame each has (title bar, close button, corners to
-//! resize by), and their rows in the Overlays menu.
+//! resize by).
 
 mod beat_model;
+mod birds;
 mod drawing;
 mod drawing_music;
 pub(crate) mod drawing_parts;
@@ -35,11 +36,12 @@ pub(crate) fn name(b: PipBox) -> &'static str {
         PipBox::Formants => "Formants",
         PipBox::Drawing => "Line drawing",
         PipBox::Garden => "Garden",
+        PipBox::Birds => "Birds heard",
     }
 }
 
-/// The muted line under the name in the menu.
-fn note(b: PipBox) -> &'static str {
+/// What the box shows, for its button's tooltip in the Layers menu.
+pub(crate) fn note(b: PipBox) -> &'static str {
     match b {
         PipBox::Pulse => "One bat pulse or bird syllable, enlarged",
         PipBox::Spectrum => "Level at each frequency, for 50\u{a0}ms of sound",
@@ -47,6 +49,7 @@ fn note(b: PipBox) -> &'static str {
         PipBox::Formants => "Resonances of a voice: F1 against F2",
         PipBox::Drawing => "Shape and colour show the kind of sound",
         PipBox::Garden => "Plants that move with the sound",
+        PipBox::Birds => "Species that the live mic heard",
     }
 }
 
@@ -147,6 +150,9 @@ pub fn PipLayer() -> impl IntoView {
             </Show>
             <Show when=move || on(PipBox::Garden)>
                 <garden::GardenBox frame=frame(PipBox::Garden)/>
+            </Show>
+            <Show when=move || on(PipBox::Birds)>
+                <birds::BirdsBox frame=frame(PipBox::Birds)/>
             </Show>
         </div>
     }
@@ -313,7 +319,7 @@ fn PipFrame(
                 {tools}
                 <button
                     class="pip-close"
-                    title="Close (reopen from the Overlays menu)"
+                    title="Close (reopen from the Layers menu)"
                     aria-label=format!("Close {}", name(kind))
                     on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
                     on:click=move |_| kind.set_shown(state, false)
@@ -322,45 +328,6 @@ fn PipFrame(
             <div class="pip-body">{children()}</div>
             {corners.collect_view()}
         </section>
-    }
-}
-
-/// The boxes' rows in the Overlays menu.
-#[component]
-pub fn PipMenu() -> impl IntoView {
-    let state = expect_context::<AppState>();
-    let rows = PipBox::ALL.map(|b| {
-        let on = move || b.shown(state);
-        view! {
-            <div
-                class="overlay-row"
-                class:on=on
-                data-pip-row=b.key()
-                style:display=move || if b.offered(state) { "" } else { "none" }
-            >
-                <button
-                    class="overlay-row-switch"
-                    role="switch"
-                    aria-checked=move || on().to_string()
-                    on:click=move |ev: web_sys::MouseEvent| {
-                        ev.stop_propagation();
-                        b.set_shown(state, !untrack(on));
-                    }
-                >
-                    <span class="overlay-row-text">
-                        <span class="overlay-row-name">{name(b)}</span>
-                        <span class="overlay-row-note">{note(b)}</span>
-                    </span>
-                    <span class="switch-mark"></span>
-                </button>
-                // The gear's space on the rows above, so the switches line up.
-                <span class="overlay-row-settings-gap"></span>
-            </div>
-        }
-    });
-    view! {
-        <div class="layer-panel-title pip-menu-title">"Picture in picture"</div>
-        <div class="overlay-list">{rows.collect_view()}</div>
     }
 }
 

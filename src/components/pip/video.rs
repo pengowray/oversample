@@ -158,7 +158,12 @@ impl VideoBoxes {
         layers: Option<Inset>,
     ) -> Option<(Self, Option<String>)> {
         let mut kinds: Vec<PipBox> =
-            untrack(|| PipBox::ALL.into_iter().filter(|b| b.shown(state)).collect());
+            // Birds heard is of the live mic, not of the recording.
+            untrack(|| {
+                (PipBox::ALL.into_iter())
+                    .filter(|&b| b != PipBox::Birds && b.shown(state))
+                    .collect()
+            });
         let mut left_out = Vec::new();
         // So that closing the box on screen does not stop the drawing's model
         // before the video's own box is made.
@@ -171,7 +176,7 @@ impl VideoBoxes {
                     .map(|keep| _model = Some(keep)),
                 PipBox::Drawing => VideoModel::ready(state).await,
                 PipBox::Garden => Err("videos can't have it yet".to_string()),
-                PipBox::Pulse | PipBox::Spectrum | PipBox::Formants => Ok(()),
+                PipBox::Pulse | PipBox::Spectrum | PipBox::Formants | PipBox::Birds => Ok(()),
             };
             if let Err(why) = ready {
                 kinds.retain(|&b| b != kind);
@@ -424,7 +429,7 @@ impl VideoBox {
                 host: MapHost::new()?,
             })),
             PipBox::Drawing => Body::Drawing(Box::new(ForVideo::new(state, hidden_element("")?))),
-            PipBox::Garden => return None,
+            PipBox::Garden | PipBox::Birds => return None,
         };
         Some(Self {
             kind,

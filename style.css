@@ -6409,6 +6409,121 @@ a.open-link-btn {
     margin: 0 0 6px 8px;
 }
 
+/* The Layers menu (layers_menu.rs): the subject, then a column for each way to
+   show it. Lit means on; an empty cell means there is no such way. */
+.layers-head,
+.layer-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) repeat(3, 46px);
+    align-items: center;
+    padding: 0 4px 0 8px;
+}
+.layers-head {
+    font-size: 11px;
+    color: #a5a5a5;
+    text-align: center;
+    padding-bottom: 2px;
+}
+.layers-head .layer-panel-title {
+    padding: 0;
+    text-align: left;
+}
+.layer-row {
+    gap: 0;
+    min-height: 38px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+}
+.layer-row .overlay-row-text {
+    padding-right: 6px;
+}
+.layer-row .overlay-row-name {
+    color: #ddd;
+}
+.layer-cell {
+    display: grid;
+    place-items: center;
+}
+.layer-form.overlay-row-switch,
+.layer-row .overlay-row-settings {
+    flex: none;
+    box-sizing: border-box;
+    width: 36px;
+    height: 32px;
+    padding: 0;
+    display: grid;
+    place-items: center;
+    font-size: 16px;
+}
+.layer-form.overlay-row-switch {
+    border: 1px solid #444;
+    background: #1a1a1a;
+    color: #aaa;
+}
+.layer-form.overlay-row-switch:hover:not(.disabled) {
+    border-color: #777;
+    color: #eee;
+}
+.layer-form.overlay-row-switch.on {
+    background: #1d6b4d;
+    border-color: #2f9a70;
+    color: #fff;
+}
+.layer-form.overlay-row-switch.disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.layer-row .overlay-row-keep {
+    margin: 2px 0;
+}
+.layers-line {
+    border-top: 1px solid #2c2c2c;
+    margin: 5px 8px;
+}
+
+/* Birds heard (components/birds_heard.rs): in the Call detection tab and in the
+   picture-in-picture box. */
+.heard-list td {
+    vertical-align: middle;
+}
+.heard-col-play {
+    width: 28px;
+}
+.heard-play {
+    display: grid;
+    place-items: center;
+    width: 26px;
+    height: 24px;
+    padding: 0;
+    border: 1px solid #444;
+    border-radius: 4px;
+    background: #1a1a1a;
+    color: #ccc;
+    font-size: 11px;
+    cursor: pointer;
+}
+.heard-play:hover:not(.disabled) {
+    border-color: #777;
+    color: #fff;
+}
+.heard-play.disabled {
+    opacity: 0.4;
+    cursor: default;
+}
+.heard-list .detection-col-num {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.heard-now .cd-name-line {
+    color: #7fe0b4;
+}
+.heard-more {
+    padding: 4px 8px;
+}
+.pip-birds {
+    overflow-y: auto;
+}
+
 /* A kept set's record, under its name in the Annotations tab. */
 
 .kept-set {
@@ -15700,9 +15815,6 @@ body.hfr-nudge-on .hfr-switch {
 /* Clear of .unsaved-banner, on phones too. */
 .app .pip-layer.under-banner {
     top: 22px;
-}
-.pip-menu-title {
-    margin-top: 10px;
 }
 .pip-box {
     position: absolute;

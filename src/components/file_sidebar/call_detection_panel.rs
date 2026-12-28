@@ -26,7 +26,7 @@ mod parts;
 mod rows;
 pub(crate) use classifier_section::mb;
 pub(crate) use latent_space::LatentSpacePanel;
-pub(crate) use rows::{low_tag, save_strips};
+pub(crate) use rows::{low_tag, save_strips, unlikely_flag};
 mod settings;
 mod species_map;
 mod species_search;
@@ -91,7 +91,7 @@ fn found_counts(state: AppState, listed: Listed) -> Option<(usize, usize, usize)
 
 /// The tab's "In this recording" heading: "7 bat calls, 1 call train", or
 /// "Nothing detected". None with no results ([`found_counts`]). Reactive.
-/// The Overlays menu's note shows it too, so the two agree.
+/// The Layers menu's note shows it too, so the two agree.
 pub fn found_summary(state: AppState) -> Option<String> {
     summary_of(found_counts(state, Listed::WholeRecording)?)
 }

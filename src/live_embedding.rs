@@ -628,6 +628,8 @@ pub const LIVE_VIEW: u8 = 1;
 pub const EXPLORER: u8 = 2;
 /// View bit for [`set_user`]: the species map box over the main view.
 pub const MAP_BOX: u8 = 4;
+/// The Birds heard box, while the mic is on.
+pub const BIRDS_BOX: u8 = 8;
 /// Readings kept for the explorer: 5 minutes at 4 a second.
 pub const SESSION_MAX: usize = 1200;
 /// Shortest gap between two spectra.
@@ -872,11 +874,23 @@ fn wanted(state: AppState) -> Method {
     let users = USERS.with(|u| u.get());
     if users & LIVE_VIEW != 0 {
         model_for(PICKED.with(|p| p.get())).method
-    } else if users == MAP_BOX {
+    } else if users & BIRDS_BOX != 0 && users & EXPLORER == 0 {
+        birds_model(state).method
+    } else if users & EXPLORER == 0 {
         with_results(state).unwrap_or(Method::BirdNet)
     } else {
         Method::BirdNet
     }
+}
+
+/// The model of the Birds heard box: BirdNET+ V3.0, which Birds and bats uses
+/// too, or another one that is on this device when V3.0 is not.
+pub fn birds_model(state: AppState) -> &'static LiveModel {
+    let order = [Method::BirdNetV3, Method::BirdNet, Method::Perch];
+    // Tracks the downloads for the box.
+    state.classifier.downloads().track();
+    let here = order.into_iter().find(|&m| !is_missing(state, m));
+    model_for(here.unwrap_or(Method::BirdNetV3))
 }
 
 /// The model with the most results for the current file: one that covered all
@@ -1552,6 +1566,9 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
                 }
             } else if payload.len() > len {
                 let source = window.map(|w| w.channels);
+                if source.is_none() {
+                    note_birds(state, req, &payload[len..]);
+                }
                 add_reading(state, payload, Some(ms), (source, None));
             }
         }
@@ -2229,8 +2246,11 @@ async fn run_loop(state: AppState, mut gen: u32) {
             continue;
         };
         let window = of_file.map(|(w, _)| w);
-        if send(&samples, rate, audio, window, now).is_some() {
+        if let Some(req) = send(&samples, rate, audio, window, now) {
             LAST_WINDOW.with(|w| w.set(window.map(|w| w.id())));
+            if window.is_none() && state.sound_in_untracked() {
+                crate::birds_heard::sent(req, samples, rate);
+            }
         }
     }
 }
@@ -2275,6 +2295,33 @@ fn flag_place(state: AppState) -> Option<Place> {
 /// place starts working it out.
 fn flag_scores(state: AppState) -> Option<Arc<Vec<f32>>> {
     location::scores_at(state, flag_place(state)?)
+}
+
+/// Put the species of a reading of the live mic in the list of birds heard:
+/// those at the minimum confidence or above, and the best match from the score
+/// that gives a class a row.
+fn note_birds(state: AppState, req: u32, scores: &[f32]) {
+    use crate::birds_heard::Match;
+    let model = active();
+    let Some(labels) = LABELS.with(|l| l.borrow().clone()) else {
+        return;
+    };
+    let min = classifier::min_confidence_untracked(state, model.method);
+    let found = top_classes(scores, 10)
+        .into_iter()
+        .enumerate()
+        .filter(|&(i, (_, s))| s >= min || (i == 0 && s >= model.row_min))
+        .filter_map(|(_, (class, score))| {
+            let label = labels.get(class)?.clone();
+            (label.is_species && !label.is_sound).then_some(Match { label, score })
+        })
+        .collect();
+    let flags = flag_scores(state);
+    crate::birds_heard::note(req, (model.method, model.window_s), min, found, |label| {
+        (flags.as_ref())
+            .and_then(|s| location::unlikely_in(s, label))
+            .unwrap_or(false)
+    });
 }
 
 /// Add a reading to the history and draw it. `model_ms` is the model's time

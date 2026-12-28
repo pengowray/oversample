@@ -10,7 +10,7 @@ use super::count;
 use super::listed::Listed;
 use super::parts::{pin_button, section_head};
 use super::rows::{
-    class_name, component_picked, flag_cell, flag_header, low_before, low_tag, row_swatch,
+    class_name, component_picked, flag_cell, flag_header, hidden_birds, low_before, low_tag, row_swatch,
     save_strips, show_window, species_pin, species_swatch, toggle_component,
 };
 use super::species_search::strip_search;
@@ -470,7 +470,7 @@ pub(super) fn in_recording_section(
                             (n > 0).then(|| view! {
                                 <tr class="detection-row-other">
                                     <td class="cd-hidden-birds" colspan=(cols + 1).to_string()>
-                                        {format!("{} hidden: unlikely here", count(n, "bird", "birds"))}
+                                        {hidden_birds(n)}
                                     </td>
                                 </tr>
                             })

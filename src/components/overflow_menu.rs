@@ -1133,7 +1133,7 @@ fn AnnotationOverflowMenu() -> impl IntoView {
                                                 </button>
                                             })}
                                             // The Annotations overlay's switch, off; the
-                                            // Overlays menu turns it on again.
+                                            // Layers menu turns it on again.
                                             <button
                                                 class="canvas-overflow-item hide-overlay-item"
                                                 on:click=move |_| {

@@ -1,6 +1,6 @@
 // View Bar — sits below the Hearing Bar (above the main canvas) and owns
 // the visualization-layer controls: which view fills the canvas, which
-// overlays are visible (the Overlays menu, and the Bat book's own control),
+// overlays are visible (the Layers menu, and the Bat book's own control),
 // and which canvas tool is active for click/drag interactions.
 //
 // Kept deliberately flexible — flex-wrap + a `.bar-spacer` separator lets
@@ -98,7 +98,7 @@ pub fn ViewBar() -> impl IntoView {
                 <crate::components::view_3d_button::View3dButton />
                 <XformButton />
                 <crate::components::bat_book_menu::BatBookButton />
-                <crate::components::overlay_row::OverlaysButton />
+                <crate::components::layers_menu::LayersButton />
                 <div class="bar-spacer"></div>
                 // Always shown (no longer hidden on mobile or when the window
                 // is narrow) so the user can never get stranded without a way

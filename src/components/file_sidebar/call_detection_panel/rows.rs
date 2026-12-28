@@ -182,7 +182,7 @@ pub(super) fn show_window(state: AppState, start_s: f64, end_s: f64) {
 /// recording's place and month. One mark for every place a result is named
 /// (the lists, the top 3, the spectrogram's label strip), so it costs one
 /// character of width and the name stays on one line.
-pub(super) fn unlikely_flag() -> impl IntoView {
+pub(crate) fn unlikely_flag() -> impl IntoView {
     view! {
         <span
             class="unlikely-flag"
@@ -197,7 +197,7 @@ pub(super) fn unlikely_flag() -> impl IntoView {
 
 /// The flag column of a results table: a narrow cell after the name, present
 /// for the methods the location list applies to. A column of its own, so
-/// turning "Mark birds unlikely here" on or off never re-wraps a name or
+/// a change of Location never re-wraps a name or
 /// changes a row's height. Only the cell's content follows the setting; the
 /// tables are not rebuilt.
 pub(super) fn flag_cell(
@@ -219,6 +219,11 @@ pub(super) fn flag_cell(
             }}
         </td>
     })
+}
+
+/// The line under a list that "Hide birds unlikely here" made shorter.
+pub(super) fn hidden_birds(n: usize) -> String {
+    format!("{} hidden: unlikely here", super::count(n, "bird", "birds"))
 }
 
 /// The header cell above [`flag_cell`].

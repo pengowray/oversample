@@ -95,9 +95,11 @@ pub enum Icon {
     StarFilled,
     /// Speech bubble (a person talking in a recording).
     Speech,
-    /// Three stacked sheets (the Overlays menu: marks drawn over the
+    /// Three stacked sheets (the Layers menu: marks drawn over the
     /// spectrogram).
     Layers,
+    /// A rectangle with a small filled one in it (a picture-in-picture box).
+    Pip,
     /// Line with an arrowhead at each end, up and down (the kHz zoom).
     ArrowsVertical,
     /// Line with an arrowhead at each end, left and right (the time zoom).
@@ -151,6 +153,9 @@ impl Icon {
             }
             Icon::Star => STAR,
             Icon::StarFilled => STAR_FILLED,
+            Icon::Pip => {
+                r#"<rect x="3" y="5" width="18" height="14" rx="2"/><rect x="12" y="12" width="6" height="4" rx="0.5" fill="currentColor"/>"#
+            }
             Icon::Layers => {
                 r#"<path d="M12 3l9 4.5-9 4.5-9-4.5z"/><path d="M3 12l9 4.5 9-4.5"/><path d="M3 16.5l9 4.5 9-4.5"/>"#
             }

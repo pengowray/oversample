@@ -64,6 +64,7 @@ pub mod keys {
     pub const PIP_FORMANTS: &str = "oversample_pip_formants";
     pub const PIP_DRAWING: &str = "oversample_pip_drawing";
     pub const PIP_GARDEN: &str = "oversample_pip_garden";
+    pub const PIP_BIRDS: &str = "oversample_pip_birds";
     /// Which line drawing (`crate::pip::LineStyle::key`). Unset means
     /// Rings + Traces.
     pub const PIP_DRAWING_STYLE: &str = "oversample_pip_drawing_style";
@@ -154,6 +155,9 @@ pub mod keys {
     /// The Location menu's choice for sound without a place of its own
     /// (`classifier::my_place::PlaceChoice`): "off", "me" or "lat,lon".
     pub const CLASSIFIER_PLACE: &str = "oversample_classifier_place";
+    /// The point last chosen on a map, "lat,lon": here or in the Recordings
+    /// library. Both offer it.
+    pub const MAP_POINT: &str = "oversample_map_point";
     /// "true" when "Hide birds unlikely here" is on.
     pub const HIDE_UNLIKELY: &str = "oversample_hide_unlikely_birds";
     /// Folds in the Call detection tab that are open, as a comma-separated

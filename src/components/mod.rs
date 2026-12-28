@@ -1,3 +1,4 @@
+pub mod birds_heard;
 pub mod action_button;
 pub mod mark_flags;
 pub mod mic_menu;
@@ -41,6 +42,7 @@ pub mod item_play;
 pub mod kept_set;
 mod khz_row;
 pub mod layer_panel;
+pub mod layers_menu;
 pub mod line_model;
 pub mod live_explorer;
 pub mod map_pick;

@@ -152,6 +152,7 @@ fn default_place(b: PipBox) -> Place {
         PipBox::Formants => (0.0, 1.0),
         PipBox::Drawing => (0.5, 1.0),
         PipBox::Garden => (0.5, 0.0),
+        PipBox::Birds => (0.0, 0.5),
     };
     Place {
         x,
