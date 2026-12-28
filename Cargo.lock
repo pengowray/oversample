@@ -3888,6 +3888,7 @@ dependencies = [
  "postcard",
  "realfft",
  "resonators",
+ "rustfft",
  "serde",
  "serde_json",
  "symphonia",

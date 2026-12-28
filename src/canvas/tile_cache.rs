@@ -475,6 +475,24 @@ impl CacheCtx {
             .with(|s| has_active_in_flight(&mut s.borrow_mut(), key))
     }
 
+    /// After a pause in a tile's computation: true while the tile is still
+    /// wanted (its request is in flight and its file's tiles were not cleared
+    /// since `clears`). Renews the request's start time, so a tile that waits
+    /// long for its turn is not taken for stuck and scheduled a second time.
+    fn still_wanted(&self, key: &TileKey, clears: (u64, u64)) -> bool {
+        if self.clears.with(|c| c.borrow().of(key.file_id)) != clears {
+            return false;
+        }
+        self.in_flight.with(|s| {
+            let mut s = s.borrow_mut();
+            let active = has_active_in_flight(&mut s, key);
+            if active {
+                s.insert(*key, js_sys::Date::now());
+            }
+            active
+        })
+    }
+
     fn tile_active(&self, file_id: u64, lod: u8, tile_idx: usize) -> bool {
         self.request_still_active(&TileKey {
             file_id,
@@ -703,6 +721,14 @@ pub fn cancel_outside_view(file_id: u64, ahead: usize) {
     }
 }
 
+/// [`cancel_outside_view`] for the tiles of the Resonators view.
+pub fn cancel_resonators_outside_view(file_id: u64, ahead: usize) {
+    RESONATOR_IN_FLIGHT.with(|s| {
+        s.borrow_mut()
+            .retain(|k, _| k.file_id != file_id || tile_work::near_view(k, ahead));
+    });
+}
+
 /// Cancel in-flight entries far from ALL given centers.
 pub fn cancel_far_in_flight_multi(file_id: u64, lod: u8, centers: &[(usize, usize)]) {
     IN_FLIGHT.with(|s| {
@@ -849,23 +875,9 @@ pub(crate) fn magnitude_request_active(key: &TileKey) -> bool {
     magnitude_request_still_active(key)
 }
 
-/// After a pause in a magnitude tile's computation: true while the tile is
-/// still wanted (its request is in flight and its file's tiles were not cleared
-/// since `clears`). Renews the request's start time, so a tile that waits
-/// long for its turn is not taken for stuck and scheduled a second time.
+/// [`CacheCtx::still_wanted`] for a magnitude tile.
 fn tile_still_wanted(key: &TileKey, clears: (u64, u64)) -> bool {
-    if CLEARS.with(|c| c.borrow().of(key.file_id)) != clears {
-        return false;
-    }
-    IN_FLIGHT.with(|s| {
-        let mut s = s.borrow_mut();
-        if has_active_in_flight(&mut s, key) {
-            s.insert(*key, js_sys::Date::now());
-            true
-        } else {
-            false
-        }
-    })
+    magnitude_ctx().still_wanted(key, clears)
 }
 
 /// How long a magnitude tile outside the view waits at most before the
@@ -877,7 +889,7 @@ thread_local! {
     static OFF_VIEW_NOTIFY_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Tells the views that magnitude tile `key` is in the cache. A tile in
+/// Tells the views that magnitude or resonator tile `key` is in its cache. A tile in
 /// view (`tile_work::tile_in_view`) is drawn on the next frame. Tiles
 /// outside it, mostly from the background preload, are announced together
 /// at most every [`OFF_VIEW_NOTIFY_MS`]: each notice redraws the
@@ -916,11 +928,24 @@ fn notify_tile_ready(state: AppState, key: &TileKey) {
     }
 }
 
-/// A magnitude tile's image from `step`, which gives its columns one step
+/// [`build_tile`] for a magnitude tile.
+async fn build_tile_sliced(
+    turn: &mut tile_work::Turn,
+    key: &TileKey,
+    clears: (u64, u64),
+    width: usize,
+    step: impl FnMut(&mut Vec<u8>) -> Advance,
+    keep: Option<&mut Vec<crate::types::SpectrogramColumn>>,
+) -> Option<PreRendered> {
+    build_tile(&magnitude_ctx(), turn, key, clears, width, step, keep).await
+}
+
+/// The image of a tile of the cache `ctx` from `step`, which gives its columns one step
 /// at a time, pausing between steps for the browser (`tile_work`). `width` is
 /// the number of columns `step` gives. Columns are also added to `keep` when
 /// given. `None` when the tile stops being wanted on the way.
-async fn build_tile_sliced(
+async fn build_tile(
+    ctx: &CacheCtx,
     turn: &mut tile_work::Turn,
     key: &TileKey,
     clears: (u64, u64),
@@ -932,7 +957,7 @@ async fn build_tile_sliced(
     // The smear amounts of the column the step gave, when it has them.
     let mut smear = Vec::new();
     loop {
-        if !tile_still_wanted(key, clears) {
+        if !ctx.still_wanted(key, clears) {
             return None;
         }
         match step(&mut smear) {
@@ -2761,8 +2786,8 @@ pub fn resonator_debug_stats(
 /// the resonator EMA converge before the tile's first column.
 pub fn schedule_resonator_tile(state: AppState, file_id: u64, lod: u8, tile_idx: usize) {
     use crate::dsp::resonators::{
-        bandwidth_without_gaps, compute_resonator_hybrid_columns, delay_samples,
-        middle_bandwidth_hz, warmup_samples, CLEAN_FFTS,
+        bandwidth_without_gaps, delay_samples, middle_bandwidth_hz, warmup_samples, ResonatorTile,
+        TileRequest, CLEAN_FFTS,
     };
 
     let key = TileKey {
@@ -2908,50 +2933,47 @@ pub fn schedule_resonator_tile(state: AppState, file_id: u64, lod: u8, tile_idx:
         samples.splice(0..0, std::iter::repeat_n(0.0, silence));
         samples.resize(padded_len, 0.0);
 
-        yield_to_browser().await;
-        if !resonator_request_still_active(&key) {
-            return;
-        }
-
-        let cols = compute_resonator_hybrid_columns(
-            &samples,
-            audio.sample_rate,
-            reson_fft,
-            config_hop,
-            warmup_cols,
-            cols_wanted,
-            bandwidth_hz,
-            alpha_mode,
-            q,
-            layout,
-            freq_range,
-            hybrid_mode,
+        // One tile is computed at a time, in slices (`tile_work`).
+        let mut turn = tile_work::take_turn_while(key, false, resonator_request_still_active).await;
+        let mut tile = ResonatorTile::new(
+            samples,
+            TileRequest {
+                sample_rate: audio.sample_rate,
+                fft_size: reson_fft,
+                hop_size: config_hop,
+                col_start: warmup_cols,
+                col_count: cols_wanted,
+                bandwidth_hz,
+                alpha_mode,
+                q,
+                layout,
+                freq_range,
+                hybrid: hybrid_mode,
+            },
         );
+        let width = tile.width();
+        let rendered = build_tile(
+            &resonator_ctx(),
+            &mut turn,
+            &key,
+            clears,
+            width,
+            move |_| tile.step(),
+            None,
+        )
+        .await;
+        drop(turn);
 
-        RESONATOR_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
-
-        let cleared = RESONATOR_CLEARS.with(|c| c.borrow().of(file_id));
-        if cleared != clears {
+        let Some(rendered) = rendered.filter(|r| r.width > 0) else {
+            // No longer wanted: cancelled, or the cache was cleared.
             state
                 .viewmode
                 .tile_ready_signal()
                 .update(|n| *n = n.wrapping_add(1));
             return;
-        }
-
-        if cols.is_empty() {
-            state
-                .viewmode
-                .tile_ready_signal()
-                .update(|n| *n = n.wrapping_add(1));
-            return;
-        }
-
-        let rendered = spectrogram_renderer::pre_render_columns(&cols);
+        };
         RESONATOR_CACHE.with(|c| c.borrow_mut().insert(file_id, lod, tile_idx, rendered));
-        state
-            .viewmode
-            .tile_ready_signal()
-            .update(|n| *n = n.wrapping_add(1));
+        RESONATOR_IN_FLIGHT.with(|s| s.borrow_mut().remove(&key));
+        notify_tile_ready(state, &key);
     });
 }

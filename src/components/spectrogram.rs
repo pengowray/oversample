@@ -1136,6 +1136,14 @@ pub fn Spectrogram() -> impl IntoView {
                         }
                     }
 
+                    // Tile work is sliced more finely while the view
+                    // moves, and the tiles in view are computed first.
+                    crate::canvas::tile_work::note_view(
+                        file_id_val,
+                        crate::canvas::tile_cache::select_lod(zoom),
+                        scroll_col,
+                        scroll_col + display_w as f64 / zoom.max(1e-9),
+                    );
                     // Schedule missing tiles for the active source.
                     if resonators_on {
                         crate::canvas::tile_scheduler::schedule_resonator_tiles(
@@ -1145,16 +1153,9 @@ pub fn Spectrogram() -> impl IntoView {
                             scroll_col,
                             zoom,
                             display_w as f64,
+                            true,
                         );
                     } else {
-                        // Tile work is sliced more finely while the view
-                        // moves, and the tiles in view are computed first.
-                        crate::canvas::tile_work::note_view(
-                            file_id_val,
-                            crate::canvas::tile_cache::select_lod(zoom),
-                            scroll_col,
-                            scroll_col + display_w as f64 / zoom.max(1e-9),
-                        );
                         crate::canvas::tile_scheduler::schedule_normal_tiles(
                             state,
                             file_id_val,
