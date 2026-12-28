@@ -161,10 +161,99 @@ fn pole_alpha(sample_rate: f32, bandwidth_hz: f32) -> f32 {
     alpha_from_tau(tau, sample_rate)
 }
 
+/// The delay of a resonator in time constants of its poles: when it has half
+/// the level of a tone that starts at 0. Its loudest answer to a click comes
+/// after 1. With the mean, 2, sweeps were drawn up to 0.4 ms early at 154 Hz.
+const DELAY_TAUS: f64 = 1.68;
+
 /// How many samples a sound is late in a resonator of `bandwidth_hz`.
 pub fn delay_samples(sample_rate: u32, bandwidth_hz: f32) -> f64 {
     let a = f64::from(pole_alpha(sample_rate as f32, bandwidth_hz.max(0.1)));
-    2.0 * (1.0 - a) / a
+    DELAY_TAUS * (1.0 - a) / a
+}
+
+/// No blur reaches further than this many samples in time: the shorter window
+/// of `Clean` ends there.
+pub const BLUR_SAMPLES: usize = CLEAN_FFTS[0] / 2;
+/// Blur further under a line than this is left out.
+pub const BLUR_FLOOR_DB: f32 = -45.0;
+
+/// How far under a line's level the line's own blur is, in the bank's picture
+/// (`parts[0]`) and in each FFT that `Clean` holds it to. A cell can have no
+/// more of the line than the lowest of the parts.
+pub struct LineBlur {
+    pub parts: Vec<BlurPart>,
+}
+
+/// One of the parts of a [`LineBlur`], in dB. The blur along frequency and
+/// then along time: for a sweep the two widths add.
+pub struct BlurPart {
+    /// `[n]`: `n` rows away.
+    pub rows: Vec<f32>,
+    /// From [`BLUR_SAMPLES`] before the line to as far after it. The middle one
+    /// is the line's own column.
+    pub cols: Vec<f32>,
+}
+
+/// The blur of a line in a picture with rows `row_hz` apart and columns `hop`
+/// samples apart.
+pub fn line_blur(
+    sample_rate: u32,
+    bandwidth_hz: f32,
+    clean: bool,
+    row_hz: f64,
+    hop: usize,
+) -> LineBlur {
+    let rate = f64::from(sample_rate);
+    let pole_hz = f64::from(bandwidth_hz / TWO_POLE_WIDTH);
+    let reach = (BLUR_SAMPLES / hop.max(1)) as i32;
+    let part = |row: &dyn Fn(f64) -> f64, col: &dyn Fn(f64) -> f64| {
+        let db = |x: f64| (20.0 * x.max(1e-6).log10()) as f32;
+        BlurPart {
+            rows: (0..)
+                .map(|n| db(row(f64::from(n) * row_hz)))
+                .take_while(|&v| v > BLUR_FLOOR_DB)
+                .collect(),
+            cols: (-reach..=reach)
+                .map(|n| db(col(f64::from(n) * hop as f64)))
+                .collect(),
+        }
+    };
+    let bank = part(&|hz| 1.0 / (1.0 + (hz / pole_hz).powi(2)), &|samples| {
+        // The answer to a click, 1 where it is loudest, and 3 dB more, because
+        // a line that moves is not at its loudest at the delay.
+        let taus = std::f64::consts::TAU * pole_hz * samples / rate + DELAY_TAUS;
+        let level = if taus > 0.0 { taus * (1.0 - taus).exp() } else { 0.0 };
+        level * std::f64::consts::SQRT_2
+    });
+    let ffts = CLEAN_FFTS.iter().filter(|_| clean).map(|&size| {
+        let window = blackman_harris(size);
+        let sum: f64 = window.iter().map(|&w| f64::from(w)).sum();
+        part(
+            &|hz| {
+                let turn = std::f64::consts::TAU * hz / rate;
+                let level: f64 = window
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &w)| f64::from(w) * (turn * (i as f64 - size as f64 / 2.0)).cos())
+                    .sum();
+                level.abs() / sum
+            },
+            &|samples| {
+                let at = samples + size as f64 / 2.0;
+                let inside = at >= 0.0 && at < size as f64;
+                if inside { f64::from(window[at as usize]) } else { 0.0 }
+            },
+        )
+    });
+    let mut parts: Vec<BlurPart> = std::iter::once(bank).chain(ffts).collect();
+    // The lowest part counts, so none is needed further away than the
+    // narrowest. The bank's own goes on for 5 times as many rows.
+    let reach = parts.iter().map(|p| p.rows.len()).min().unwrap_or(0);
+    for part in &mut parts {
+        part.rows.truncate(reach);
+    }
+    LineBlur { parts }
 }
 
 /// The bandwidth of the resonators in the middle of the bank. With `ConstQ`
@@ -1379,17 +1468,72 @@ mod tests {
     }
 
     #[test]
-    fn delay_is_where_the_middle_of_a_tone_appears() {
+    fn delay_is_where_a_tone_gets_half_its_level() {
         let cols = zoomed(ResonatorHybridMode::Off);
-        let (mut sum, mut at) = (0.0f64, 0.0f64);
-        for (j, c) in cols.iter().enumerate() {
-            let m = f64::from(c.magnitudes[128]);
-            sum += m;
-            at += m * ((j + 1) * 128) as f64;
-        }
-        let late = at / sum - 48_000.0;
+        let level = |j: usize| cols[j].magnitudes[128];
+        let most = (0..cols.len()).map(level).fold(0.0, f32::max);
+        let first = (0..cols.len()).find(|&j| level(j) > most / 2.0).unwrap();
+        // Between the two columns, in samples.
+        let part = (most / 2.0 - level(first - 1)) / (level(first) - level(first - 1));
+        let late = (first as f64 + f64::from(part)) * 128.0 - 38_400.0;
         let want = delay_samples(384_000, 154.0);
-        assert!((late - want).abs() < 70.0, "late by {late}, not {want}");
+        assert!((late - want).abs() < 40.0, "late by {late}, not {want}");
+    }
+
+    #[test]
+    fn blur_is_what_the_picture_has_round_a_tone_and_a_sweep() {
+        // 257 rows from 80 to 90 kHz, and columns of 32 samples.
+        let (rows, hop, row_hz) = (257usize, 32usize, 10_000.0 / 256.0);
+        for (sweep, reach) in [(0.0, 500.0), (1e6, 700.0)] {
+            let s: Vec<f32> = (0..60_000)
+                .map(|i| {
+                    let t = (f64::from(i) - 30_000.0) / 384_000.0;
+                    let turns = 85_000.0 * t - sweep / 2.0 * t * t;
+                    (std::f64::consts::TAU * turns).sin() as f32
+                })
+                .collect();
+            let cols = compute_resonator_hybrid_columns(
+                &s,
+                384_000,
+                512,
+                hop,
+                750,
+                400,
+                154.0,
+                ResonatorAlphaMode::ConstBandwidth,
+                200.0,
+                ResonatorLayout::Linear,
+                Some((80_000.0, 90_000.0)),
+                ResonatorHybridMode::Clean,
+            );
+            let db = |c: usize, r: usize| 20.0 * cols[c].magnitudes[r].max(1e-9).log10();
+            let peak = |c: usize| loudest(&cols[c]);
+            let blur = line_blur(384_000, 154.0, true, row_hz, hop);
+            let middle = 200;
+            let line = peak(middle);
+            for away in [-1.0, -0.5, 0.5, 1.0] {
+                let row = (line as f64 + away * reach / row_hz).round() as usize;
+                assert!(row < rows);
+                // The most that the line's peaks give this cell.
+                let gives = |part: &BlurPart| {
+                    part.cols
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(n, t)| {
+                            let c = middle + BLUR_SAMPLES / hop - n;
+                            let f = part.rows.get(peak(c).abs_diff(row))?;
+                            Some(db(c, peak(c)) + t + f)
+                        })
+                        .fold(f32::NEG_INFINITY, f32::max)
+                };
+                let most = blur.parts.iter().map(gives).fold(f32::INFINITY, f32::min);
+                let has = db(middle, row);
+                assert!(
+                    has < most + 5.0 && has > most - 12.0,
+                    "sweep {sweep}, {away}: {has} dB, not {most}"
+                );
+            }
+        }
     }
 
     #[test]

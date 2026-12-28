@@ -12,6 +12,7 @@ use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
+use crate::dsp::resonators::{bandwidth_without_gaps, middle_bandwidth_hz, ResonatorHybridMode};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 /// Each layer's colour, its opacity where the network's picture is at full
@@ -334,7 +335,7 @@ pub struct Wanted {
     shown: [bool; SOURCE_LAYERS_COUNT],
     detail_from: DetailFrom,
     /// The rows of the resonator tiles on screen, in the Resonators view.
-    resonators: Option<(detail::resonators::Band, usize)>,
+    resonators: Option<(detail::resonators::Bank, usize)>,
 }
 
 /// What [`draw`] would draw, or `None` when the switch is off, every layer is
@@ -360,16 +361,44 @@ pub fn wanted(state: AppState) -> Option<Wanted> {
     })
 }
 
-/// The band and the number of the resonator tiles' rows, in the Resonators
-/// view. Tracks.
-fn resonator_rows(state: AppState, rate: f64) -> Option<(detail::resonators::Band, usize)> {
+/// The bank that makes the resonator tiles and the number of their rows, in the
+/// Resonators view. Tracks. (A change of the bank's other settings clears the
+/// tiles, and the layers are drawn again when new ones come.)
+fn resonator_rows(state: AppState, rate: f64) -> Option<(detail::resonators::Bank, usize)> {
     if state.viewmode.main_view().get() != crate::state::MainView::Resonators {
         return None;
     }
     let (lo, hi) = state.resonator.viewport_range().get().unwrap_or((0.0, rate / 2.0));
     let band = detail::resonators::Band { lo, hi };
     let lod = crate::canvas::tile_cache::select_lod(state.view.zoom_level().get());
-    Some((band, state.resonator.fft_mode().get().fft_for_lod(lod) / 2 + 1))
+    let rows = state.resonator.fft_mode().get().fft_for_lod(lod) / 2 + 1;
+    let layout = state.resonator.layout().get_untracked();
+    let range = state
+        .resonator
+        .viewport_range()
+        .get_untracked()
+        .map(|(lo, hi)| (lo as f32, hi as f32));
+    let bandwidth_hz = middle_bandwidth_hz(
+        rate as u32,
+        bandwidth_without_gaps(
+            state.resonator_bandwidth_hz_untracked(rate).max(1.0),
+            rate as u32,
+            layout,
+            range,
+            rows,
+        ),
+        state.resonator.alpha_mode().get_untracked(),
+        state.resonator.q().get_untracked(),
+        layout,
+        range,
+    );
+    let clean = state.resonator.hybrid_mode().get_untracked() == ResonatorHybridMode::Clean;
+    let bank = detail::resonators::Bank {
+        band,
+        bandwidth_hz,
+        clean,
+    };
+    Some((bank, rows))
 }
 
 /// The part of the recording on a canvas `width` by `height` px, with
@@ -435,9 +464,9 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
     let lod = match (resonators, detail_from) {
         (None, _) => detail_from.lod(zoom),
         (_, DetailFrom::Model) => None,
-        (Some((band, rows)), _) => {
+        (Some((bank, rows)), _) => {
             let lod = crate::canvas::tile_cache::select_lod(zoom);
-            detail::resonators::is_finer(lod, *band, *rows, rate).then_some(lod)
+            detail::resonators::is_finer(lod, bank.band, *rows, rate).then_some(lod)
         }
     };
     let rest = match lod {
@@ -459,8 +488,8 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
             };
             let may_make = || js_sys::Date::now() - t0 < MAKING_MS;
             let (without, left) = match resonators {
-                Some((band, _)) => {
-                    detail::resonators::draw(ctx, &place, &stretch, *band, &packed, &may_make)
+                Some((bank, _)) => {
+                    detail::resonators::draw(ctx, &place, &stretch, bank, &packed, &may_make)
                 }
                 None => detail::draw(ctx, &place, &stretch, &packed, &may_make),
             };
