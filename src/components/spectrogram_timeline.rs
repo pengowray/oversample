@@ -331,6 +331,7 @@ fn draw_clips(
                 file_scroll_col,
                 seg_zoom,
                 clip_right - clip_left,
+                false,
             );
         } else {
             crate::canvas::tile_scheduler::schedule_normal_tiles(

@@ -306,8 +306,10 @@ pub fn App() -> impl IntoView {
         state.view.scroll_offset().track();
         state.view.zoom_level().track();
         let view = state.viewmode.main_view().get_untracked();
-        let has_tiles = matches!(view, MainView::Spectrogram | MainView::Abstract)
-            && state.timeline.active().with_untracked(Option::is_none);
+        let has_tiles = matches!(
+            view,
+            MainView::Spectrogram | MainView::Abstract | MainView::Resonators
+        ) && state.timeline.active().with_untracked(Option::is_none);
         if before.is_some() && !has_tiles {
             crate::canvas::tile_work::note_other_view_moved();
         }

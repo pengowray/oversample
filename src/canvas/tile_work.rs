@@ -138,9 +138,13 @@ enum Work {
     RestOfFull,
 }
 
+/// Tells whether a tile is still being asked for. Each tile cache has its own.
+pub(crate) type AskedFor = fn(&TileKey) -> bool;
+
 struct Waiter {
     key: TileKey,
     work: Work,
+    asked: AskedFor,
     wake: oneshot::Sender<()>,
 }
 
@@ -398,11 +402,9 @@ fn goes_first(key: &TileKey) -> bool {
 /// True when a quick picture that [`goes_first`] waits for its turn.
 fn quick_tile_waits() -> bool {
     WAITERS.with(|w| {
-        w.borrow().iter().any(|x| {
-            x.work == Work::Quick
-                && goes_first(&x.key)
-                && crate::canvas::tile_cache::magnitude_request_active(&x.key)
-        })
+        w.borrow()
+            .iter()
+            .any(|x| x.work == Work::Quick && goes_first(&x.key) && (x.asked)(&x.key))
     })
 }
 
@@ -450,21 +452,43 @@ fn rank(key: &TileKey, f: &ViewFocus, behind: Option<i8>) -> f64 {
 pub(crate) struct Turn {
     key: TileKey,
     quick: bool,
+    asked: AskedFor,
 }
 
 /// Waits until no other tile is being computed and this one is next, then
 /// returns its turn. `quick` is true for a quick picture of the tile.
 pub(crate) async fn take_turn(key: TileKey, quick: bool) -> Turn {
+    take_turn_while(
+        key,
+        quick,
+        crate::canvas::tile_cache::magnitude_request_active,
+    )
+    .await
+}
+
+/// [`take_turn`] for a tile of another cache than the magnitude tiles'.
+pub(crate) async fn take_turn_while(key: TileKey, quick: bool, asked: AskedFor) -> Turn {
     if BUSY.with(|b| b.replace(true)) {
-        wait_for_turn(key, if quick { Work::Quick } else { Work::Full }).await;
+        wait_for_turn(key, if quick { Work::Quick } else { Work::Full }, asked).await;
     }
-    Turn { key, quick }
+    Turn { key, quick, asked }
 }
 
 /// Resolves when a task that has the turn passes it to this one.
-fn wait_for_turn(key: TileKey, work: Work) -> impl std::future::Future<Output = ()> {
+fn wait_for_turn(
+    key: TileKey,
+    work: Work,
+    asked: AskedFor,
+) -> impl std::future::Future<Output = ()> {
     let (wake, woken) = oneshot::channel();
-    WAITERS.with(|w| w.borrow_mut().push(Waiter { key, work, wake }));
+    WAITERS.with(|w| {
+        w.borrow_mut().push(Waiter {
+            key,
+            work,
+            asked,
+            wake,
+        })
+    });
     async move {
         // The task that passes the turn on leaves `BUSY` set. If the sender is
         // dropped instead (it never is), the turn is taken anyway.
@@ -483,10 +507,7 @@ fn pass_turn_on() {
             let best = w
                 .iter()
                 .enumerate()
-                .map(|(i, x)| {
-                    let active = crate::canvas::tile_cache::magnitude_request_active(&x.key);
-                    (i, priority(&x.key, x.work, active))
-                })
+                .map(|(i, x)| (i, priority(&x.key, x.work, (x.asked)(&x.key))))
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(i, _)| i);
             best.map(|i| w.swap_remove(i))
@@ -520,7 +541,7 @@ impl Turn {
     /// in view are computed.
     pub(crate) async fn pause(&mut self) {
         if !self.quick && quick_tile_waits() {
-            let rest = wait_for_turn(self.key, Work::RestOfFull);
+            let rest = wait_for_turn(self.key, Work::RestOfFull, self.asked);
             pass_turn_on();
             rest.await;
         }

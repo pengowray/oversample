@@ -107,12 +107,21 @@ impl TilesInView {
         }
     }
 
-    /// The tiles that are not in the cache, out of those in view and the next
-    /// one in direction `dir`. That next one is first in the list.
-    fn missing(&self, file_id: u64, dir: i8) -> Vec<usize> {
+    /// The next `n` tiles to come into a view that scrolls in direction `dir`.
+    fn ahead(&self, dir: Option<i8>, n: usize) -> Vec<usize> {
+        let nth = |k| match dir? {
+            d if d > 0 => Some(self.last + k).filter(|&t| t < self.count),
+            _ => self.first.checked_sub(k),
+        };
+        (1..=n).map_while(nth).collect()
+    }
+
+    /// The tiles that `missing` says are not in the cache, out of those in view
+    /// and the next one in direction `dir`. That next one is first in the list.
+    fn missing(&self, dir: i8, missing: impl Fn(u8, usize) -> bool) -> Vec<usize> {
         newest_first(self.first, self.last, dir)
             .into_iter()
-            .filter(|&t| t < self.count && tile_cache::get_tile(file_id, self.lod, t).is_none())
+            .filter(|&t| t < self.count && missing(self.lod, t))
             .collect()
     }
 }
@@ -127,19 +136,26 @@ fn newest_first(first: usize, last: usize, dir: i8) -> Vec<usize> {
     }
 }
 
-/// Tells `tile_work` whether the scrolling main view lacks tiles. When it has
-/// lacked them for a while (`tile_work::behind`), drops the requests for
-/// tiles outside the view and asks for the missing baseline tiles. `own` are
-/// the tiles of the view's own level. `baseline` is `None` when that level is
-/// the baseline. Runs before the view's own tiles are asked for, because
-/// those can fill the limit of tile tasks.
-fn catch_up(state: AppState, file_id: u64, own: TilesInView, baseline: Option<TilesInView>) {
+/// Tells `tile_work` whether the scrolling main view lacks tiles (`missing`).
+/// When it has lacked them for a while (`tile_work::behind`), drops the
+/// requests for tiles outside the view (`drop_outside`) and asks for the
+/// missing baseline tiles (`ask`). `own` are the tiles of the view's own
+/// level. `baseline` is `None` when that level is the baseline. Runs before
+/// the view's own tiles are asked for, because those can fill the limit of
+/// tile tasks.
+fn catch_up(
+    own: TilesInView,
+    baseline: Option<TilesInView>,
+    missing: impl Fn(u8, usize) -> bool,
+    drop_outside: impl Fn(),
+    ask: impl Fn(u8, usize),
+) {
     let Some(dir) = tile_work::scroll_direction() else {
         return;
     };
-    let own_missing = !own.missing(file_id, dir).is_empty();
+    let own_missing = !own.missing(dir, &missing).is_empty();
     let baseline_missing = match &baseline {
-        Some(b) if own_missing => b.missing(file_id, dir),
+        Some(b) if own_missing => b.missing(dir, &missing),
         _ => Vec::new(),
     };
     let picture_missing = own_missing && (baseline.is_none() || !baseline_missing.is_empty());
@@ -147,10 +163,9 @@ fn catch_up(state: AppState, file_id: u64, own: TilesInView, baseline: Option<Ti
     if !tile_work::behind() {
         return;
     }
-    drop_outside_view(state, file_id, SCROLL_LOOKAHEAD_TILES);
+    drop_outside();
     for t in baseline_missing {
-        // Not from the spectral store: that waits until playback stops.
-        tile_cache::schedule_tile_lod(state, file_id, tile_cache::LOD_BASELINE, t);
+        ask(tile_cache::LOD_BASELINE, t);
     }
 }
 
@@ -236,19 +251,27 @@ pub fn schedule_normal_tiles(
     // mic is open: a browser's mic hands over its sound on this thread every
     // 11 to 21 ms at 384 to 192 kHz.
     let main_view = tiles_for == TilesFor::MainView;
+    let no_tile = |lod, t| tile_cache::get_tile(file_id, lod, t).is_none();
     let may_catch_up = main_view && !is_loading && !state.sound_in_untracked();
     if may_catch_up && ideal_lod >= tile_cache::LOD_BASELINE {
         let baseline = (ideal_lod > tile_cache::LOD_BASELINE)
             .then(|| level(columns, tile_cache::LOD_BASELINE))
             .flatten();
-        catch_up(state, file_id, own, baseline);
+        catch_up(
+            own,
+            baseline,
+            no_tile,
+            || drop_outside_view(state, file_id, SCROLL_LOOKAHEAD_TILES),
+            // Not from the spectral store: that waits until playback stops.
+            |lod, t| tile_cache::schedule_tile_lod(state, file_id, lod, t),
+        );
     } else if main_view {
         // Called every time, or what the view lacked before would go on
         // counting.
         let quick_missing = may_catch_up
             && tile_cache::has_quick_tiles(state, ideal_lod)
             && tile_work::scroll_direction()
-                .is_some_and(|dir| !own.missing(file_id, dir).is_empty());
+                .is_some_and(|dir| !own.missing(dir, no_tile).is_empty());
         tile_work::note_lacking(false, quick_missing);
     }
 
@@ -339,22 +362,9 @@ pub fn schedule_normal_tiles(
     } else {
         None
     };
-    if let Some(dir) = scroll_dir {
-        for k in 1..=SCROLL_LOOKAHEAD_TILES {
-            let t = if dir > 0 {
-                own.last + k
-            } else {
-                match own.first.checked_sub(k) {
-                    Some(t) => t,
-                    None => break,
-                }
-            };
-            if t >= own.count {
-                break;
-            }
-            if tile_cache::get_tile(file_id, ideal_lod, t).is_none() {
-                tile_cache::schedule_tile_lod(state, file_id, ideal_lod, t);
-            }
+    for t in own.ahead(scroll_dir, SCROLL_LOOKAHEAD_TILES) {
+        if tile_cache::get_tile(file_id, ideal_lod, t).is_none() {
+            tile_cache::schedule_tile_lod(state, file_id, ideal_lod, t);
         }
     }
 
@@ -415,6 +425,7 @@ pub fn schedule_flow_tiles(
     ask_for_missing(
         visible_columns(scroll_col, display_w, zoom, total_cols),
         zoom,
+        0,
         count,
         |lod, t| tile_cache::get_flow_tile(file_id, lod, t).is_none(),
         |lod, t| tile_cache::schedule_flow_tile(state, file_id, lod, t, algo),
@@ -424,11 +435,13 @@ pub fn schedule_flow_tiles(
 /// Asks (`ask`) for the tiles that a view of the baseline columns `columns`
 /// lacks (`missing`): those of the level for `zoom`, and at levels finer than
 /// the baseline also the baseline tiles, which are drawn until those are
-/// ready. `count` gives the number of tiles the file has at a level. `missing`
+/// ready. While the view scrolls, also for the next `ahead` tiles of its own
+/// level to come into it. `count` gives the number of tiles the file has at a level. `missing`
 /// and `ask` take a level and a tile.
 fn ask_for_missing(
     columns: Option<(f64, f64)>,
     zoom: f64,
+    ahead: usize,
     count: impl Fn(u8) -> usize,
     missing: impl Fn(u8, usize) -> bool,
     ask: impl Fn(u8, usize),
@@ -448,12 +461,19 @@ fn ask_for_missing(
             }
         }
     }
+    for t in own.ahead(tile_work::scroll_direction(), ahead) {
+        if missing(lod, t) {
+            ask(lod, t);
+        }
+    }
 }
 
 /// Schedule missing resonator tiles for the visible viewport.
 ///
 /// Mirrors `schedule_flow_tiles` but targets the resonator cache. Also
 /// schedules a baseline-LOD fallback so switching zoom feels smooth.
+/// `main_view` is false for a clip of a timeline, which
+/// `tile_work::note_view` does not describe.
 pub fn schedule_resonator_tiles(
     state: AppState,
     file_id: u64,
@@ -461,6 +481,7 @@ pub fn schedule_resonator_tiles(
     scroll_col: f64,
     zoom: f64,
     display_w: f64,
+    main_view: bool,
 ) {
     let count = |lod| {
         tile_cache::resonator_tile_count_for_samples(
@@ -468,13 +489,30 @@ pub fn schedule_resonator_tiles(
             lod,
         )
     };
-    ask_for_missing(
-        visible_columns(scroll_col, display_w, zoom, total_cols),
-        zoom,
-        count,
-        |lod, t| tile_cache::get_resonator_tile(file_id, lod, t).is_none(),
-        |lod, t| tile_cache::schedule_resonator_tile(state, file_id, lod, t),
-    );
+    let columns = visible_columns(scroll_col, display_w, zoom, total_cols);
+    let missing = |lod, t| tile_cache::get_resonator_tile(file_id, lod, t).is_none();
+    let ask = |lod, t| tile_cache::schedule_resonator_tile(state, file_id, lod, t);
+    let level = |lod| columns.and_then(|c| TilesInView::new(lod, c, count(lod)));
+
+    // The same levels as in `schedule_normal_tiles`, and as there not while
+    // the mic is open.
+    let lod = tile_cache::select_lod(zoom);
+    if let Some(own) = level(lod).filter(|_| main_view) {
+        if lod >= tile_cache::LOD_BASELINE && !state.sound_in_untracked() {
+            catch_up(
+                own,
+                (lod > tile_cache::LOD_BASELINE)
+                    .then(|| level(tile_cache::LOD_BASELINE))
+                    .flatten(),
+                missing,
+                || tile_cache::cancel_resonators_outside_view(file_id, SCROLL_LOOKAHEAD_TILES),
+                ask,
+            );
+        } else {
+            tile_work::note_lacking(false, false);
+        }
+    }
+    ask_for_missing(columns, zoom, SCROLL_LOOKAHEAD_TILES, count, missing, ask);
 }
 
 /// What the playback mode's part of XForm makes tiles with.

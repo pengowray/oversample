@@ -20,6 +20,9 @@
 //! - C++ reference: <https://github.com/alexandrefrancois/noFFT>
 //! - Rust reference (this crate): <https://github.com/jhartquist/resonators>
 
+mod tile;
+pub use tile::{ResonatorTile, TileRequest};
+
 use crate::dsp::fft::compute_stft_columns;
 use crate::types::SpectrogramColumn;
 use resonators::{alpha_from_tau, ResonatorBank, ResonatorConfig};
@@ -513,12 +516,14 @@ pub fn live_clean_fft(sample_rate: u32, bandwidth_hz: f32) -> usize {
 
 fn blackman_harris(n: usize) -> Vec<f32> {
     (0..n)
-        .map(|i| {
-            let t = std::f64::consts::TAU * i as f64 / n as f64;
-            (0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos())
-                as f32
-        })
+        .map(|i| blackman_harris_at(i as f64 / n as f64) as f32)
         .collect()
+}
+
+/// The Blackman-Harris window at `t`, from 0 to 1 over its length.
+fn blackman_harris_at(t: f64) -> f64 {
+    let t = std::f64::consts::TAU * t;
+    0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos()
 }
 
 /// Apply the `Adaptive` hybrid IN PLACE into `sharp`: blend the sharp bank with
