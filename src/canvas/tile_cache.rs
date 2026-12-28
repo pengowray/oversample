@@ -587,7 +587,7 @@ pub fn borrow_tile<R>(
 pub fn clear_file(file_id: u64) {
     clear_magnitude_file(file_id);
     flow_ctx().clear_file(file_id);
-    resonator_ctx().clear_file(file_id);
+    clear_resonator_file(file_id);
     crate::canvas::reassign_line::clear_file(file_id);
 }
 
@@ -2724,6 +2724,7 @@ pub fn borrow_resonator_tile<R>(
 }
 
 pub fn clear_resonator_cache() {
+    crate::source_layers::detail::resonators::clear();
     resonator_ctx().clear_all();
     // Offscreen tile canvases are keyed by (file_id, lod, tile_idx) without
     // an underlying-tile-dimension component, so resizing bin counts would
@@ -2733,6 +2734,7 @@ pub fn clear_resonator_cache() {
 }
 
 pub fn clear_resonator_file(file_id: u64) {
+    crate::source_layers::detail::resonators::clear_file(file_id);
     resonator_ctx().clear_file(file_id);
 }
 
@@ -2758,7 +2760,10 @@ pub fn resonator_debug_stats(
 /// The algorithm is stateful, so this reads extra pre-padding samples to let
 /// the resonator EMA converge before the tile's first column.
 pub fn schedule_resonator_tile(state: AppState, file_id: u64, lod: u8, tile_idx: usize) {
-    use crate::dsp::resonators::{compute_resonator_hybrid_columns, warmup_samples};
+    use crate::dsp::resonators::{
+        bandwidth_without_gaps, compute_resonator_hybrid_columns, delay_samples,
+        middle_bandwidth_hz, warmup_samples, CLEAN_FFTS,
+    };
 
     let key = TileKey {
         file_id,
@@ -2847,22 +2852,43 @@ pub fn schedule_resonator_tile(state: AppState, file_id: u64, lod: u8, tile_idx:
         let bandwidth_hz = state
             .resonator_bandwidth_hz_untracked(audio.sample_rate as f64)
             .max(1.0);
+        let bandwidth_hz = bandwidth_without_gaps(
+            bandwidth_hz,
+            audio.sample_rate,
+            layout,
+            freq_range,
+            reson_fft / 2 + 1,
+        );
         // Warmup samples before the tile's first column so the EMA state has
         // converged by the time we emit output.
         let warmup = warmup_samples(audio.sample_rate, bandwidth_hz);
         let warmup_cols = warmup.div_ceil(config_hop);
         let warmup_samples_aligned = warmup_cols * config_hop;
 
+        // Each column shows the sound in its middle, as the FFT views do: the
+        // samples are read from later on by the resonators' delay.
+        let middle_bw = middle_bandwidth_hz(
+            audio.sample_rate,
+            bandwidth_hz,
+            alpha_mode,
+            q,
+            layout,
+            freq_range,
+        );
+        let later = delay_samples(audio.sample_rate, middle_bw) - config_hop as f64 / 2.0;
         let tile_sample_start = tile_idx * TILE_COLS * config_hop;
-        let padded_start = tile_sample_start.saturating_sub(warmup_samples_aligned);
-        let pre_pad_cols = (tile_sample_start - padded_start) / config_hop;
-        let padded_len = (pre_pad_cols + TILE_COLS) * config_hop;
+        let first = tile_sample_start as i64 - warmup_samples_aligned as i64 + later.round() as i64;
+        // Silence before the recording's start and after its end.
+        let silence = (-first).max(0) as usize;
+        let cols_wanted =
+            TILE_COLS.min((total_samples / config_hop).saturating_sub(tile_idx * TILE_COLS));
+        let padded_len = (warmup_cols + cols_wanted) * config_hop + CLEAN_FFTS[1] / 2;
 
         let read = streaming_source::read_region_ready(
             audio.source.as_ref(),
             cv,
-            padded_start as u64,
-            padded_len,
+            first.max(0) as u64,
+            padded_len.saturating_sub(silence),
         )
         .await;
 
@@ -2879,6 +2905,8 @@ pub fn schedule_resonator_tile(state: AppState, file_id: u64, lod: u8, tile_idx:
             return;
         }
         display_dc::subtract_dc(&mut samples, dc);
+        samples.splice(0..0, std::iter::repeat_n(0.0, silence));
+        samples.resize(padded_len, 0.0);
 
         yield_to_browser().await;
         if !resonator_request_still_active(&key) {
@@ -2890,8 +2918,8 @@ pub fn schedule_resonator_tile(state: AppState, file_id: u64, lod: u8, tile_idx:
             audio.sample_rate,
             reson_fft,
             config_hop,
-            pre_pad_cols,
-            TILE_COLS,
+            warmup_cols,
+            cols_wanted,
             bandwidth_hz,
             alpha_mode,
             q,

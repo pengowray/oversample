@@ -277,8 +277,13 @@ pub fn MainViewButton() -> impl IntoView {
                             no_settings=true
                         />
                     </div>
-                    <crate::source_layers::menu::SourceLayersOption/>
                 }
+            })}
+            {move || crate::source_layers::has_layers(state.viewmode.main_view().get()).then(|| view! {
+                <Show when=move || state.viewmode.main_view().get() == MainView::Resonators>
+                    <hr />
+                </Show>
+                <crate::source_layers::menu::SourceLayersOption/>
             })}
 
             {move || (state.viewmode.main_view().get() == MainView::Abstract)
@@ -358,7 +363,10 @@ pub fn MainViewButton() -> impl IntoView {
                                 state.view.zoom_level().get(),
                             );
                             let f = mode.fft_for_lod(current_lod).max(2);
-                            let spacing = sr / f as f64;
+                            // Zoomed in, all bins are in the band in view.
+                            let band = state.resonator.viewport_range().get();
+                            let width = band.map_or(sr / 2.0, |(lo, hi)| hi - lo);
+                            let spacing = width / (f / 2) as f64;
                             let spacing_str = if spacing >= 1000.0 {
                                 format!("{:.2} kHz", spacing / 1000.0)
                             } else if spacing >= 100.0 {
@@ -474,8 +482,8 @@ pub fn MainViewButton() -> impl IntoView {
                     </div>
                     <div class="setting-row" style="padding: 4px 8px;">
                         <span class="setting-label"
-                            title="FFT-steered hybrid (files & live). Clean: gate the resonator with an FFT to remove its leakage skirts (crisp line, clean background). Adaptive: blend a sharp + fast bank by FFT tonalness — sharp on sustained tones, crisp on transients (≈2× cost live). Off: plain resonator.">
-                            "Hybrid"
+                            title="Clean: removes the haze around loud calls and the smear after them.\nAdaptive: sharper steady tones and clicks. Slower while listening or recording.\nOff: resonators only.">
+                            "Combine with FFT"
                         </span>
                         <select
                             class="setting-select"
@@ -496,8 +504,8 @@ pub fn MainViewButton() -> impl IntoView {
                             }
                         >
                             <option value="off">"Off"</option>
-                            <option value="clean">"Clean (de-leak)"</option>
-                            <option value="adaptive">"Adaptive (sharp+fast)"</option>
+                            <option value="clean">"Clean"</option>
+                            <option value="adaptive">"Adaptive"</option>
                         </select>
                     </div>
                     <label style="display:flex;align-items:center;gap:4px;cursor:pointer;padding:4px 8px;font-size:12px;"

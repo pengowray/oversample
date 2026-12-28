@@ -12,8 +12,9 @@ use crate::dsp::fft::{
     compute_stft_columns,
 };
 use crate::dsp::resonators::{
-    adaptive_fast_bw, adaptive_tonal_fft, apply_adaptive_blend, apply_clean_gate, warmup_samples,
-    ResonatorAlphaMode, ResonatorHybridMode, StreamingResonators,
+    adaptive_fast_bw, adaptive_tonal_fft, apply_adaptive_blend, bandwidth_without_gaps,
+    hold_to_ffts, live_clean_fft, middle_bandwidth_hz, warmup_samples, ResonatorAlphaMode,
+    ResonatorGrid, ResonatorHybridMode, StreamingResonators,
 };
 use crate::file_status::FileStatus;
 use crate::live_state::{BeingSavedMark, EntryPart, LiveViewMark};
@@ -974,6 +975,29 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                             } else {
                                 ceiling
                             };
+                            let rows = fft_size / 2 + 1;
+                            let bandwidth_hz = bandwidth_without_gaps(
+                                bandwidth_hz,
+                                sample_rate,
+                                layout,
+                                freq_range,
+                                (rows as f32 * density) as usize,
+                            );
+                            let grid = ResonatorGrid {
+                                sample_rate,
+                                fft_size,
+                                hop_size,
+                                layout,
+                                freq_range,
+                                bandwidth_hz: middle_bandwidth_hz(
+                                    sample_rate,
+                                    bandwidth_hz,
+                                    sharp_alpha,
+                                    q,
+                                    layout,
+                                    freq_range,
+                                ),
+                            };
                             let key: ResoKey = (
                                 sample_rate,
                                 fft_size,
@@ -1056,15 +1080,14 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                                 ResonatorHybridMode::Clean => {
                                     fast_fed_last = false;
                                     if valid {
-                                        let fft = compute_stft_columns(
+                                        let size = live_clean_fft(sample_rate, grid.bandwidth_hz);
+                                        hold_to_ffts(
+                                            &mut cols,
                                             samples,
-                                            sample_rate,
-                                            fft_size,
-                                            hop_size,
+                                            &grid,
                                             last_processed_col,
-                                            n_new,
+                                            &[size],
                                         );
-                                        apply_clean_gate(&mut cols, &fft, fft_size, hop_size);
                                     }
                                 }
                                 ResonatorHybridMode::Adaptive if valid => {
@@ -1118,13 +1141,7 @@ pub(crate) fn spawn_live_processing_loop(state: AppState, file_index: usize, sam
                                         n_new,
                                     );
                                     apply_adaptive_blend(
-                                        &mut cols,
-                                        &fast_cols,
-                                        &tonal,
-                                        fft_size,
-                                        tonal_fft,
-                                        hop_size,
-                                        sample_rate,
+                                        &mut cols, &fast_cols, &tonal, &grid, tonal_fft,
                                     );
                                     fast_fed_last = true;
                                 }

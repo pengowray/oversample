@@ -301,7 +301,7 @@ impl Default for SourceLayersState {
 }
 
 /// The file the overlay is drawn on, when it can be: a single file (no
-/// timeline), not a recording or live input, in the plain spectrogram view.
+/// timeline), not a recording or live input, in a view that [`has_layers`].
 #[derive(Clone)]
 pub struct Target {
     pub file_id: u64,
@@ -313,10 +313,17 @@ pub struct Target {
     pub source: Arc<dyn crate::audio::source::AudioSource>,
 }
 
+/// The main views that the layers are drawn over: the spectrogram, and the
+/// resonators, which have the same axes.
+pub fn has_layers(view: crate::state::MainView) -> bool {
+    use crate::state::MainView;
+    matches!(view, MainView::Spectrogram | MainView::Resonators)
+}
+
 /// The current file when the overlay can be drawn on it. Tracks the
 /// signals it reads.
 pub fn target(state: AppState) -> Option<Target> {
-    if state.viewmode.main_view().get() != crate::state::MainView::Spectrogram {
+    if !has_layers(state.viewmode.main_view().get()) {
         return None;
     }
     file_target(state)
@@ -392,7 +399,7 @@ fn view_tiles(state: AppState, t: &Target) -> Vec<u64> {
     tiles_for(scroll * rate, (scroll + visible) * rate, t.total)
 }
 
-/// Why nothing is drawn on the Spectrogram view although the switch is on, as a
+/// Why nothing is drawn on a view that [`has_layers`] although the switch is on, as a
 /// note for the user.
 /// `None` when the layers can be drawn. Reads without tracking.
 pub fn blocked_note(state: AppState) -> Option<&'static str> {

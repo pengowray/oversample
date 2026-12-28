@@ -88,9 +88,9 @@ pub enum ResonatorHybridMode {
     /// Plain resonator output.
     #[default]
     Off,
-    /// Leakage cleanup: gate the resonator output by a clean FFT (≈1 where the
-    /// FFT has energy, ≈0 where it's dark) to suppress single-pole leakage
-    /// skirts while keeping the sharp line.
+    /// A cell is never louder than FFTs of the same moment and frequency
+    /// ([`hold_to_ffts`]). The resonators give the fine frequency of a line,
+    /// and the FFTs remove its skirts and the tail after a call.
     Clean,
     /// Adaptive blend: an FFT "tonalness" weight blends a SHARP bank (good
     /// frequency precision) with a FAST bank (good time precision) per pixel —
@@ -110,8 +110,15 @@ impl ResonatorHybridMode {
     pub const ALL: &'static [ResonatorHybridMode] = &[Self::Off, Self::Clean, Self::Adaptive];
 }
 
-/// Soft FFT gate threshold as a fraction of the FFT's peak magnitude (≈ −30 dB).
-const HYBRID_GATE_FRAC: f32 = 0.03;
+/// The window lengths that `Clean` compares with, for files. The short one
+/// ends the tail after a call, the long one cuts the skirts beside a line.
+pub const CLEAN_FFTS: [usize; 2] = [1024, 2048];
+/// How far a cell may be over the FFTs in `Clean`: 3 dB, so that the FFTs
+/// don't change the level inside a line.
+const CLEAN_MARGIN: f32 = std::f32::consts::SQRT_2;
+/// Every window of `Clean` is padded to this length, so that its bins are
+/// near enough to each other to read a level between them.
+const CLEAN_PADDED: usize = 4096;
 /// Fast-bank bandwidth as a multiple of the sharp bank's, for `Adaptive`.
 const HYBRID_FAST_MULT: f32 = 20.0;
 /// Tonalness sensitivity for `Adaptive` (higher ⇒ switches to the fast bank on
@@ -137,10 +144,81 @@ pub fn auto_bandwidth_hz(sample_rate: f32) -> f32 {
     (sample_rate / AUTO_BANDWIDTH_DIVISOR).clamp(AUTO_BANDWIDTH_MIN_HZ, AUTO_BANDWIDTH_MAX_HZ)
 }
 
+/// Two equal poles, each of bandwidth `b`, are 3 dB down at `0.6436 b`:
+/// `sqrt(sqrt(2) - 1)`.
+const TWO_POLE_WIDTH: f32 = 0.643_594_25;
+
+/// The smoothing factor of each of a resonator's two poles, so that the two
+/// together are 3 dB down at `bandwidth_hz` from its frequency, as one pole
+/// of that bandwidth is.
+///
+/// One pole falls by only 6 dB for each doubling of the distance, so a loud
+/// call lit up every frequency in view and faded slowly after its end. Two
+/// poles fall by 12 dB. They cost nothing more: the bank computes its second
+/// stage in any case.
+fn pole_alpha(sample_rate: f32, bandwidth_hz: f32) -> f32 {
+    let tau = TWO_POLE_WIDTH / (std::f32::consts::TAU * bandwidth_hz);
+    alpha_from_tau(tau, sample_rate)
+}
+
+/// How many samples a sound is late in a resonator of `bandwidth_hz`.
+pub fn delay_samples(sample_rate: u32, bandwidth_hz: f32) -> f64 {
+    let a = f64::from(pole_alpha(sample_rate as f32, bandwidth_hz.max(0.1)));
+    2.0 * (1.0 - a) / a
+}
+
+/// The bandwidth of the resonators in the middle of the bank. With `ConstQ`
+/// the others are narrower below it and wider above it.
+pub fn middle_bandwidth_hz(
+    sample_rate: u32,
+    bandwidth_hz: f32,
+    alpha_mode: ResonatorAlphaMode,
+    q: f32,
+    layout: ResonatorLayout,
+    freq_range: Option<(f32, f32)>,
+) -> f32 {
+    match alpha_mode {
+        ResonatorAlphaMode::ConstBandwidth => bandwidth_hz,
+        ResonatorAlphaMode::ConstQ => {
+            let (lo, hi) = bank_band(sample_rate, layout, freq_range);
+            ((lo + hi) / 2.0 / q.max(0.1)).max(2.0)
+        }
+    }
+}
+
+/// `bandwidth_hz`, or half the distance between two of `rows` rows over the
+/// band when that is more. Narrower resonators would leave gaps between the
+/// rows, and a steady call in a gap would be too faint.
+pub fn bandwidth_without_gaps(
+    bandwidth_hz: f32,
+    sample_rate: u32,
+    layout: ResonatorLayout,
+    freq_range: Option<(f32, f32)>,
+    rows: usize,
+) -> f32 {
+    let (lo, hi) = bank_band(sample_rate, layout, freq_range);
+    bandwidth_hz.max((hi - lo) / rows.saturating_sub(1).max(1) as f32 / 2.0)
+}
+
+/// The lowest and highest frequency of the bank, and of the rows it gives.
+fn bank_band(
+    sample_rate: u32,
+    layout: ResonatorLayout,
+    freq_range: Option<(f32, f32)>,
+) -> (f32, f32) {
+    let nyq = sample_rate as f32 * 0.5;
+    freq_range
+        .map(|(lo, hi)| (lo.max(0.01), hi.min(nyq).max(lo + 0.1)))
+        .unwrap_or_else(|| match layout {
+            ResonatorLayout::Linear => (0.01, nyq),
+            ResonatorLayout::Log => (LOG_MIN_FREQ_HZ.max(0.01), nyq.max(LOG_MIN_FREQ_HZ * 2.0)),
+        })
+}
+
 /// Recommended warm-up samples for a given bandwidth.
 ///
-/// Returns ≈5τ samples, where τ = 1/(2π·bandwidth) is the EMA time constant.
-/// At 5τ the EMA has converged to within ~1% of steady state.
+/// Returns ≈5τ samples, where τ = 1/(2π·bandwidth). By then the two poles
+/// have converged to within 0.5% of steady state.
 pub fn warmup_samples(sample_rate: u32, bandwidth_hz: f32) -> usize {
     let bw = bandwidth_hz.max(1.0);
     let tau_secs = 1.0 / (std::f32::consts::TAU * bw);
@@ -229,14 +307,6 @@ pub fn compute_resonator_columns(
     out
 }
 
-/// Column shift to align a resonator column (effective time = end-of-hop) with
-/// an STFT column (window start, energy centered `fft_size/2` samples later):
-/// `reso[j] ↔ fft[j + shift]`. Assumes both streams share the hop and cover the
-/// same column range — true for the tile path and the live persistent-bank path.
-fn center_shift(fft_size: usize, hop_size: usize) -> isize {
-    (1.0 - fft_size as f64 / (2.0 * hop_size.max(1) as f64)).round() as isize
-}
-
 /// The fast-bank bandwidth `Adaptive` derives from the sharp (user) bandwidth.
 /// Exposed so the live path can build a matching second persistent bank.
 pub fn adaptive_fast_bw(bandwidth_hz: f32) -> f32 {
@@ -248,71 +318,164 @@ pub fn adaptive_tonal_fft(fft_size: usize) -> usize {
     256.min(fft_size).max(16)
 }
 
-/// Apply the `Clean` (FFT-gated) hybrid to resonator columns IN PLACE, using
-/// pre-computed FFT columns over the same column range (same hop). Each bin is
-/// scaled by a soft gate (≈1 where the FFT has energy, ≈0 where it's dark),
-/// suppressing single-pole leakage while keeping the sharp line. Shared by the
-/// tile path and the live persistent-bank path.
-pub fn apply_clean_gate(
-    reso: &mut [SpectrogramColumn],
-    fft: &[SpectrogramColumn],
-    fft_size: usize,
-    hop_size: usize,
-) {
-    if fft.is_empty() {
-        return;
+/// What rows and columns of resonator output stand for.
+#[derive(Clone, Copy, Debug)]
+pub struct ResonatorGrid {
+    pub sample_rate: u32,
+    /// The FFT size that the levels are scaled to match.
+    pub fft_size: usize,
+    pub hop_size: usize,
+    pub layout: ResonatorLayout,
+    /// The band of the rows. `None`: up to half the sample rate.
+    pub freq_range: Option<(f32, f32)>,
+    /// The bandwidth of the resonators, for their delay
+    /// ([`middle_bandwidth_hz`]).
+    pub bandwidth_hz: f32,
+}
+
+impl ResonatorGrid {
+    /// The first row's frequency and the distance between rows, in Hz.
+    fn rows(&self, count: usize) -> (f32, f32) {
+        let (lo, hi) = bank_band(self.sample_rate, self.layout, self.freq_range);
+        (lo, (hi - lo) / count.saturating_sub(1).max(1) as f32)
     }
-    let fmax = fft
-        .iter()
-        .flat_map(|c| c.magnitudes.iter().copied())
-        .fold(0.0f32, f32::max)
-        .max(1e-9);
-    let thresh = (HYBRID_GATE_FRAC * fmax).max(1e-9);
-    let shift = center_shift(fft_size, hop_size);
-    let flen = fft.len() as isize;
-    for (j, col) in reso.iter_mut().enumerate() {
-        let fc = &fft[(j as isize + shift).clamp(0, flen - 1) as usize].magnitudes;
-        let n = col.magnitudes.len().min(fc.len());
-        for b in 0..n {
-            col.magnitudes[b] *= (fc[b] / thresh).clamp(0.0, 1.0);
+
+    /// The sample whose sound column `col` shows. The bank has read `hop`
+    /// samples more than the column's number says, and it is late by its delay.
+    fn moment(&self, col: usize) -> f64 {
+        ((col + 1) * self.hop_size) as f64 - delay_samples(self.sample_rate, self.bandwidth_hz)
+    }
+}
+
+/// Lowers each cell of `cols` to 3 dB over the lowest of its FFTs, one for
+/// each of `sizes`, centred on the moment that the cell shows. Column `n` of
+/// `cols` is column `first_col + n` counted from the start of `samples`.
+/// Where a window reaches past `samples`, there is silence.
+///
+/// The windows are Blackman-Harris, which has no side lobes to be seen: with
+/// Hann windows a loud call had stripes above and below it.
+pub fn hold_to_ffts(
+    cols: &mut [SpectrogramColumn],
+    samples: &[f32],
+    grid: &ResonatorGrid,
+    first_col: usize,
+    sizes: &[usize],
+) {
+    let Some(rows) = cols.first().map(|c| c.magnitudes.len()) else {
+        return;
+    };
+    let (lo, step) = grid.rows(rows);
+    let bins_per_hz = CLEAN_PADDED as f32 / grid.sample_rate as f32;
+    let mut planner = realfft::RealFftPlanner::<f32>::new();
+    let fft = planner.plan_fft_forward(CLEAN_PADDED);
+    let (mut input, mut spectrum) = (fft.make_input_vec(), fft.make_output_vec());
+    let mut levels = vec![0.0f32; spectrum.len()];
+    let last = levels.len() - 1;
+    for &size in sizes {
+        let size = size.min(CLEAN_PADDED);
+        let window = blackman_harris(size);
+        // The level of a tone as the resonators give it.
+        let scale = CLEAN_MARGIN * grid.fft_size as f32 * 0.5 / window.iter().sum::<f32>();
+        for (n, col) in cols.iter_mut().enumerate() {
+            let from = grid.moment(first_col + n).round() as isize - size as isize / 2;
+            input.fill(0.0);
+            for (i, (x, w)) in input.iter_mut().zip(&window).enumerate() {
+                let at = from + i as isize;
+                if let Some(&v) = usize::try_from(at).ok().and_then(|at| samples.get(at)) {
+                    *x = v * w;
+                }
+            }
+            fft.process(&mut input, &mut spectrum).expect("FFT failed");
+            for (level, c) in levels.iter_mut().zip(&spectrum) {
+                *level = scale * (c.re * c.re + c.im * c.im).sqrt();
+            }
+            for (row, m) in col.magnitudes.iter_mut().enumerate() {
+                let middle = (lo + row as f32 * step) * bins_per_hz;
+                let i = (middle as usize).min(last - 1);
+                let f = (middle - i as f32).clamp(0.0, 1.0);
+                let mut most = levels[i] * (1.0 - f) + levels[i + 1] * f;
+                // A row that several bins fall on has the loudest of them.
+                let half = step * bins_per_hz / 2.0;
+                let (a, b) = (
+                    (middle - half).max(0.0).ceil() as usize,
+                    (middle + half) as usize,
+                );
+                for &level in levels.get(a..=b.min(last)).unwrap_or(&[]) {
+                    most = most.max(level);
+                }
+                *m = m.min(most);
+            }
         }
     }
 }
 
+/// The one FFT size `Clean` can use on live sound, which has no samples after
+/// the newest column: a window no longer than twice the resonators' delay ends
+/// before the newest sample.
+pub fn live_clean_fft(sample_rate: u32, bandwidth_hz: f32) -> usize {
+    let most = (2.0 * delay_samples(sample_rate, bandwidth_hz)) as usize;
+    let size = if most.is_power_of_two() {
+        most
+    } else {
+        most.next_power_of_two() / 2
+    };
+    size.clamp(64, CLEAN_FFTS[1])
+}
+
+fn blackman_harris(n: usize) -> Vec<f32> {
+    (0..n)
+        .map(|i| {
+            let t = std::f64::consts::TAU * i as f64 / n as f64;
+            (0.35875 - 0.48829 * t.cos() + 0.14128 * (2.0 * t).cos() - 0.01168 * (3.0 * t).cos())
+                as f32
+        })
+        .collect()
+}
+
 /// Apply the `Adaptive` hybrid IN PLACE into `sharp`: blend the sharp bank with
-/// a `fast` bank (same grid, index-aligned) by a per-pixel tonalness weight from
-/// a short `tonal` FFT. Shared by the tile path and the live path.
-#[allow(clippy::too_many_arguments)]
+/// a `fast` bank (same grid, same columns) by a per-pixel tonalness weight from
+/// a short `tonal` FFT. `grid` is the sharp bank's. Shared by the tile path and
+/// the live path.
 pub fn apply_adaptive_blend(
     sharp: &mut [SpectrogramColumn],
     fast: &[SpectrogramColumn],
     tonal: &[SpectrogramColumn],
-    fft_size: usize,
+    grid: &ResonatorGrid,
     tonal_fft: usize,
-    hop_size: usize,
-    sample_rate: u32,
 ) {
     if fast.is_empty() || tonal.is_empty() {
         return;
     }
+    let Some(rows) = sharp.first().map(|c| c.magnitudes.len()) else {
+        return;
+    };
     let tmax = tonal
         .iter()
         .flat_map(|c| c.magnitudes.iter().copied())
         .fold(0.0f32, f32::max)
         .max(1e-9);
     let tonal_nb = tonal[0].magnitudes.len();
-    let tonal_shift = center_shift(tonal_fft, hop_size);
+    let (lo, step) = grid.rows(rows);
+    let bin = |b: usize| {
+        let hz = lo + b as f32 * step;
+        ((hz * tonal_fft as f32 / grid.sample_rate as f32).round() as usize).min(tonal_nb - 1)
+    };
+    // The columns that show the same moment. A column of the FFT starts at its
+    // number times the hop and shows the middle of its window.
+    let hop = grid.hop_size as f64;
+    let late = delay_samples(grid.sample_rate, grid.bandwidth_hz);
+    let fast_late = delay_samples(grid.sample_rate, adaptive_fast_bw(grid.bandwidth_hz));
+    let fast_shift = ((fast_late - late) / hop).round() as isize;
+    let tonal_shift = (1.0 - (late + tonal_fft as f64 / 2.0) / hop).round() as isize;
     let (flen, tlen) = (fast.len() as isize, tonal.len() as isize);
     for (j, col) in sharp.iter_mut().enumerate() {
-        let fastc = &fast[(j as isize).clamp(0, flen - 1) as usize].magnitudes;
+        let fastc = &fast[(j as isize + fast_shift).clamp(0, flen - 1) as usize].magnitudes;
         let ti = (j as isize + tonal_shift).clamp(0, tlen - 1) as usize;
         let tnow = &tonal[ti].magnitudes;
         let tpre = &tonal[ti.saturating_sub(1)].magnitudes;
         let n = col.magnitudes.len().min(fastc.len());
         for b in 0..n {
-            let freq = b as f64 * sample_rate as f64 / fft_size as f64;
-            let tb =
-                ((freq * tonal_fft as f64 / sample_rate as f64).round() as usize).min(tonal_nb - 1);
+            let tb = bin(b);
             let d = (tnow[tb] - tpre[tb]).abs() / tmax;
             let w = 1.0 / (1.0 + HYBRID_TONAL_K * d);
             col.magnitudes[b] = w * col.magnitudes[b] + (1.0 - w) * fastc[b];
@@ -322,13 +485,15 @@ pub fn apply_adaptive_blend(
 
 /// Resonator columns with optional FFT-steered hybrid post-processing
 /// ([`ResonatorHybridMode`]). `Off` is exactly [`compute_resonator_columns`];
-/// `Clean` gates the resonator output by a same-grid FFT to suppress leakage;
-/// `Adaptive` blends a sharp and a fast bank by an FFT tonalness weight. The
-/// live path reuses [`apply_clean_gate`] / [`apply_adaptive_blend`] on its
-/// persistent-bank columns instead.
+/// `Clean` lowers cells to the level of FFTs ([`hold_to_ffts`]); `Adaptive`
+/// blends a sharp and a fast bank by an FFT tonalness weight. The live path
+/// calls the same functions on its persistent bank's columns.
 ///
-/// Extra cost over plain resonators: `Clean` adds one FFT pass; `Adaptive` adds
-/// a second resonator bank plus a short FFT.
+/// For `Clean`, `samples` should go on for half of the longest of
+/// [`CLEAN_FFTS`] past the last column.
+///
+/// Extra cost over plain resonators: `Clean` adds two FFTs for each column;
+/// `Adaptive` adds a second resonator bank plus a short FFT.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_resonator_hybrid_columns(
     samples: &[f32],
@@ -344,6 +509,21 @@ pub fn compute_resonator_hybrid_columns(
     freq_range: Option<(f32, f32)>,
     hybrid: ResonatorHybridMode,
 ) -> Vec<SpectrogramColumn> {
+    let grid = |alpha_mode| ResonatorGrid {
+        sample_rate,
+        fft_size,
+        hop_size,
+        layout,
+        freq_range,
+        bandwidth_hz: middle_bandwidth_hz(
+            sample_rate,
+            bandwidth_hz,
+            alpha_mode,
+            q,
+            layout,
+            freq_range,
+        ),
+    };
     match hybrid {
         ResonatorHybridMode::Off => compute_resonator_columns(
             samples,
@@ -372,15 +552,13 @@ pub fn compute_resonator_hybrid_columns(
                 layout,
                 freq_range,
             );
-            let fft = compute_stft_columns(
+            hold_to_ffts(
+                &mut cols,
                 samples,
-                sample_rate,
-                fft_size,
-                hop_size,
+                &grid(alpha_mode),
                 col_start,
-                col_count,
+                &CLEAN_FFTS,
             );
-            apply_clean_gate(&mut cols, &fft, fft_size, hop_size);
             cols
         }
         ResonatorHybridMode::Adaptive => {
@@ -426,10 +604,8 @@ pub fn compute_resonator_hybrid_columns(
                 &mut sharp,
                 &fast,
                 &tonal,
-                fft_size,
+                &grid(ResonatorAlphaMode::ConstBandwidth),
                 tonal_fft,
-                hop_size,
-                sample_rate,
             );
             sharp
         }
@@ -490,16 +666,9 @@ fn build_reso_setup(
         output_bins
     };
 
-    // Default frequency range per layout. If the caller passes an explicit
-    // range (e.g. viewport-zoom mode), use that instead — this is the key
-    // resonator advantage over FFTs: we can concentrate all bins into the
-    // user's current viewport for arbitrarily high vertical resolution.
-    let (band_lo, band_hi) = freq_range
-        .map(|(lo, hi)| (lo.max(0.01), hi.min(nyq).max(lo + 0.1)))
-        .unwrap_or_else(|| match layout {
-            ResonatorLayout::Linear => (0.01, nyq),
-            ResonatorLayout::Log => (LOG_MIN_FREQ_HZ.max(0.01), nyq.max(LOG_MIN_FREQ_HZ * 2.0)),
-        });
+    // With an explicit range (viewport zoom) all resonators are inside it:
+    // the advantage over FFTs, whose bins are always spread to Nyquist.
+    let (band_lo, band_hi) = bank_band(sample_rate, layout, freq_range);
 
     // Build the `bank_bins` resonator frequencies spread across [band_lo,
     // band_hi] per layout.
@@ -522,14 +691,12 @@ fn build_reso_setup(
         }
     };
 
-    // Per-bin alpha. `alpha_from_tau(tau, sr) = 1 - exp(-dt/tau)` (the library's
-    // "alpha large = fast response", the mirror of the prior scalar impl).
+    // Per-bin alpha ("alpha large = fast response"), the same for both poles.
     // ConstBandwidth gives every bin the same bandwidth — the original behavior
     // the bandwidth slider is tuned against. ConstQ sets bw_k = f_k / q, so low
     // bins are sharp in frequency and high bins are fast in time (the per-bin
     // tradeoff suited to FM bat calls). The ConstQ 2 Hz floor keeps the lowest
     // bins' EMA warm-up bounded (those sub-bat bins are rarely the focus).
-    // beta=1.0 disables the library's second-stage output EWMA (single-EWMA).
     let q = q.max(0.1);
     let configs: Vec<ResonatorConfig> = bank_freqs
         .iter()
@@ -538,8 +705,8 @@ fn build_reso_setup(
                 ResonatorAlphaMode::ConstBandwidth => bandwidth_hz.clamp(0.1, nyq * 0.99),
                 ResonatorAlphaMode::ConstQ => (f / q).clamp(2.0, nyq * 0.99),
             };
-            let tau = 1.0 / (std::f32::consts::TAU * bw);
-            ResonatorConfig::new(f, alpha_from_tau(tau, sr_f), 1.0)
+            let alpha = pole_alpha(sr_f, bw);
+            ResonatorConfig::new(f, alpha, alpha)
         })
         .collect();
 
@@ -1129,6 +1296,128 @@ mod tests {
                 (peak_row as isize - expected).abs() <= tol,
                 "density {density}: peak row {peak_row}, expected ~{expected} (tol {tol})"
             );
+        }
+    }
+
+    /// A tone at 60 kHz from 0.1 s to 0.15 s, at 384 kHz.
+    fn short_tone() -> Vec<f32> {
+        (0..76_800)
+            .map(|i| {
+                let on = (38_400..57_600).contains(&i);
+                let phase = std::f64::consts::TAU * 60_000.0 / 384_000.0 * f64::from(i);
+                if on {
+                    phase.sin() as f32
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    fn zoomed(hybrid: ResonatorHybridMode) -> Vec<SpectrogramColumn> {
+        compute_resonator_hybrid_columns(
+            &short_tone(),
+            384_000,
+            512,
+            128,
+            0,
+            600,
+            154.0,
+            ResonatorAlphaMode::ConstBandwidth,
+            200.0,
+            ResonatorLayout::Linear,
+            Some((50_000.0, 70_000.0)),
+            hybrid,
+        )
+    }
+
+    fn loudest(c: &SpectrogramColumn) -> usize {
+        (0..c.magnitudes.len())
+            .max_by(|&a, &b| c.magnitudes[a].total_cmp(&c.magnitudes[b]))
+            .unwrap()
+    }
+
+    /// The hybrids looked up FFT rows as if the bank went from 0 Hz to
+    /// Nyquist, so in a zoomed band they removed calls and drew false lines.
+    #[test]
+    fn hybrids_find_the_tone_in_a_zoomed_band() {
+        let plain = &zoomed(ResonatorHybridMode::Off)[400];
+        for hybrid in [ResonatorHybridMode::Clean, ResonatorHybridMode::Adaptive] {
+            let col = &zoomed(hybrid)[400];
+            assert_eq!(loudest(col), 128, "{hybrid:?}");
+            let db = 20.0 * (col.magnitudes[128] / plain.magnitudes[128]).log10();
+            assert!(db.abs() < 0.5, "{hybrid:?}: {db} dB");
+        }
+    }
+
+    #[test]
+    fn clean_has_no_skirts_and_no_tail() {
+        let (plain, clean) = (
+            zoomed(ResonatorHybridMode::Off),
+            zoomed(ResonatorHybridMode::Clean),
+        );
+        let peak = plain[400].magnitudes[128];
+        let db = |m: f32| 20.0 * (m / peak).max(1e-9).log10();
+        // 2 kHz from the tone, in its middle.
+        assert!(
+            db(clean[400].magnitudes[154]) < -80.0,
+            "{}",
+            db(clean[400].magnitudes[154])
+        );
+        assert!(
+            db(plain[400].magnitudes[154]) < -35.0,
+            "{}",
+            db(plain[400].magnitudes[154])
+        );
+        // The tone ends at column 450, and is shown late by the delay (4 columns).
+        // 8 columns after that:
+        assert!(
+            db(clean[462].magnitudes[128]) < -60.0,
+            "{}",
+            db(clean[462].magnitudes[128])
+        );
+    }
+
+    #[test]
+    fn delay_is_where_the_middle_of_a_tone_appears() {
+        let cols = zoomed(ResonatorHybridMode::Off);
+        let (mut sum, mut at) = (0.0f64, 0.0f64);
+        for (j, c) in cols.iter().enumerate() {
+            let m = f64::from(c.magnitudes[128]);
+            sum += m;
+            at += m * ((j + 1) * 128) as f64;
+        }
+        let late = at / sum - 48_000.0;
+        let want = delay_samples(384_000, 154.0);
+        assert!((late - want).abs() < 70.0, "late by {late}, not {want}");
+    }
+
+    #[test]
+    fn a_tone_between_two_rows_keeps_its_level() {
+        // 257 rows to 192 kHz are 750 Hz apart. 60,375 Hz is between two.
+        let s: Vec<f32> = (0..38_400)
+            .map(|i| (std::f64::consts::TAU * 60_375.0 / 384_000.0 * f64::from(i)).sin() as f32)
+            .collect();
+        let bw = bandwidth_without_gaps(154.0, 384_000, ResonatorLayout::Linear, None, 257);
+        assert!((bw - 375.0).abs() < 0.01);
+        for hybrid in [ResonatorHybridMode::Off, ResonatorHybridMode::Clean] {
+            let cols = compute_resonator_hybrid_columns(
+                &s,
+                384_000,
+                512,
+                128,
+                100,
+                10,
+                bw,
+                ResonatorAlphaMode::ConstBandwidth,
+                200.0,
+                ResonatorLayout::Linear,
+                None,
+                hybrid,
+            );
+            let peak = cols[5].magnitudes[loudest(&cols[5])];
+            let db = 20.0 * (peak / 128.0).log10();
+            assert!((-3.5..0.5).contains(&db), "{hybrid:?}: {db} dB");
         }
     }
 }
