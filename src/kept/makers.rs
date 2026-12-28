@@ -124,7 +124,7 @@ pub struct ClassifierKeep {
     /// Neighbouring windows of one species merged into one annotation.
     pub merge_neighbours: bool,
     /// Birds the location list says are unlikely at the recording's place
-    /// were tagged `#unlikely-here` ("Mark birds unlikely here"). Written
+    /// were tagged `#unlikely-here` (birds unlikely at the location). Written
     /// only when on.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub mark_unlikely_here: bool,
@@ -571,7 +571,7 @@ pub fn all_rows(record: &KeptRecord) -> Option<Vec<RowGroup>> {
             let mut rows = classifier_rows(&s);
             rows.push(("Minimum confidence", format!("{:.2}", k.min_confidence)));
             if k.mark_unlikely_here {
-                rows.push(("Mark birds unlikely here", on_off(true)));
+                rows.push(("Birds unlikely here", "marked".into()));
             }
             rows.push((
                 "Kept",

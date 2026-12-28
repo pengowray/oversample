@@ -33,7 +33,7 @@ pub struct MethodInfo {
     /// spectrogram (`components::score_strips::components_for`). Needs a
     /// live model, whose components file is used.
     pub component_rows: bool,
-    /// "Mark birds unlikely here" applies: the BirdNET+ Geomodel's scores
+    /// The Location menu applies: the BirdNET+ Geomodel's scores
     /// mark birds unlikely at the recording's place and month.
     pub marks_unlikely: bool,
     /// The Step setting applies: an Analyse can start windows less than a
