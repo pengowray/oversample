@@ -45,7 +45,10 @@ impl Inset {
         sl.tiles_ready().track();
         let (shown, detail_from) = (sl.shown().get(), sl.detail_from().get());
         let t = super::target(state)?;
-        let same = sound.file() == Some(t.file_id) && sound.view() == t.view;
+        let same = match super::live::session_of(&t) {
+            Some(session) => sound.session() == Some(session),
+            None => sound.file() == Some(t.file_id) && sound.view() == t.view,
+        };
         same.then_some(Self {
             tiles: Tiles::OfView(t),
             shown,

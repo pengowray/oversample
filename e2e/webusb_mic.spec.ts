@@ -517,6 +517,42 @@ test("a mic that the site may already use is chosen without the browser's list",
   expect((await control.stats(page)).requests).toBe(0);
 });
 
+test("Echo separation draws the calls of live sound at a high rate, at their places", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.addInitScript(() => localStorage.setItem("oversample_source_layers_on", "true"));
+  await openApp(page, { known: true });
+  await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
+  await listen(page);
+  type Live = { liveTotalTime: number; scrollOffset: number; visibleTime: number };
+  const live = async () => (await snapshot(page)) as unknown as Live;
+  await expect.poll(async () => (await live()).liveTotalTime, { timeout: 30_000 }).toBeGreaterThan(5);
+  /** The opaque columns, in seconds, and the time of the newest sound. */
+  const look = () =>
+    page.evaluate(() => {
+      const s = (window as unknown as { __oversample_test: () => Live }).__oversample_test();
+      const c = document.querySelector<HTMLCanvasElement>(".source-layers-canvas")!;
+      const { data } = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+      const times: number[] = [];
+      // The part of the picture from 45 to 75 kHz, in the middle of each call.
+      const row = (khz: number) => Math.round((1 - khz / 96) * c.height);
+      for (let x = 0; x < c.width; x++)
+        for (let y = row(75); y < row(45); y++)
+          if (data[(y * c.width + x) * 4 + 3] > 100) {
+            times.push(s.scrollOffset + ((x + 0.5) / c.width) * s.visibleTime);
+            break;
+          }
+      return { times, end: s.liveTotalTime, column: s.visibleTime / c.width };
+    });
+  await expect.poll(async () => { const l = await look(); return l.end - Math.max(0, ...l.times); }).toBeLessThan(1.5);
+  const { times, column } = await look();
+  // A call starts in each 100 ms and lasts 5 ms.
+  const calls = new Set(times.map((t) => Math.round((t - 0.0025) / 0.1)));
+  expect(calls.size).toBeGreaterThan(20);
+  const off = times.filter((t) => Math.abs(t - 0.0025 - Math.round((t - 0.0025) / 0.1) * 0.1) > 0.012 + column);
+  expect(off.length).toBeLessThan(times.length / 10);
+  await shot(page, "live-echo");
+});
+
 test("after a reload, a known mic is chosen again", async ({ page }) => {
   await openApp(page, { known: true });
   await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);

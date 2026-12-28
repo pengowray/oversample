@@ -5,7 +5,7 @@
 //! the surface, with the same scroll and zoom as the surface.
 
 use super::{
-    cache, detail, target, Layer, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS,
+    cache, detail, live, target, Layer, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS,
 };
 use super::{tiles_for, DetailFrom, Target, TILE_SAMPLES};
 use crate::state::store_fields::*;
@@ -352,7 +352,10 @@ pub fn wanted(state: AppState) -> Option<Wanted> {
     let shown = sl.shown().get();
     let detail_from = sl.detail_from().get();
     let target = target(state)?;
-    let resonators = resonator_rows(state, f64::from(target.rate));
+    // The live view has no spectrogram tiles, so its layers are as the network gives them.
+    let is_live = target.source.is_none();
+    let detail_from = if is_live { DetailFrom::Model } else { detail_from };
+    let resonators = resonator_rows(state, f64::from(target.rate)).filter(|_| !is_live);
     shown.iter().any(|&s| s).then_some(Wanted {
         target,
         shown,
@@ -500,9 +503,11 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
     };
     // Tiles from the middle outwards. A tile whose picture waits is drawn
     // with its picture at its old pooling.
+    let mut without = Vec::new();
     let mut draw_rest = || {
         for tile in tiles_for(scroll * rate, (scroll + visible) * rate, t.total) {
             let Some(key) = cache::drawn_key(t, tile) else {
+                without.push(tile);
                 continue;
             };
             let make = js_sys::Date::now() - t0 < MAKING_MS;
@@ -518,6 +523,10 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
             };
             place.draw(ctx, &img, tile, 0..SOURCE_LAYERS_ROWS, scroll);
         }
+        // A recording that has just stopped: the tiles from before the stop.
+        if let Some((of_live, origin)) = live::held(t) {
+            draw_held(ctx, &place, &of_live, origin, scroll, &without, *shown);
+        }
     };
     match rest {
         Some(parts) => detail::draw_in_parts(ctx, &parts, height, draw_rest),
@@ -530,6 +539,47 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
                 .pictures_left()
                 .try_update(|n| *n = n.wrapping_add(1));
         });
+    }
+}
+
+/// Draws the live tiles `t` in the places of the recording's tiles `without`. The recording
+/// starts at `origin` seconds of the live view.
+fn draw_held(
+    ctx: &CanvasRenderingContext2d,
+    place: &Placement,
+    t: &Target,
+    origin: f64,
+    scroll: f64,
+    without: &[u64],
+    shown: [bool; SOURCE_LAYERS_COUNT],
+) {
+    if without.is_empty() {
+        live::let_go();
+        return;
+    }
+    let of_live = Placement {
+        rate: f64::from(t.rate),
+        ..*place
+    };
+    let pool = of_live.pool();
+    for &tile in without {
+        // Where [`Placement::draw`] puts the recording's own tile.
+        let from = (tile * TILE_SAMPLES) as f64 - HOP as f64 / 2.0;
+        let (start, secs) = (from / place.rate, TILE_SAMPLES as f64 / place.rate);
+        ctx.save();
+        ctx.begin_path();
+        let x = (start - scroll) * place.px_per_sec;
+        ctx.rect(x, 0.0, secs * place.px_per_sec, place.height);
+        ctx.clip();
+        let samples = |s: f64| (s + origin) * of_live.rate;
+        for live_tile in tiles_for(samples(start), samples(start + secs), t.total) {
+            let img = cache::drawn_key(t, live_tile)
+                .and_then(|key| cache::canvas(&key, shown, pool, true));
+            if let Some(img) = img {
+                of_live.draw(ctx, &img, live_tile, 0..SOURCE_LAYERS_ROWS, scroll + origin);
+            }
+        }
+        ctx.restore();
     }
 }
 
@@ -621,19 +671,12 @@ pub fn SourceLayersCanvas(
         let (Some(wanted), Some((scroll, zoom, min_display, max_display))) = (wanted, view) else {
             return;
         };
-        let index = state.library.current_index().get_untracked();
-        let time_res = state.library.files().with_untracked(|files| {
-            index
-                .and_then(|i| files.get(i))
-                .map(|f| f.spectrogram.time_resolution)
-                .unwrap_or(1.0)
-        });
         let view = View {
             width: f64::from(w),
             height: f64::from(h),
             scroll,
             zoom,
-            time_res,
+            time_res: super::column_secs(state),
             min_display,
             max_display,
         };

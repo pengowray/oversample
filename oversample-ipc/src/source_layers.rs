@@ -17,6 +17,12 @@ pub const TILES: usize = 4;
 /// joins between runs could be seen in echo and noise.
 pub const CONTEXT: usize = 64;
 /// Samples for one run. The first is [`CONTEXT`] columns before the first tile.
-pub const RUN_SAMPLES: usize = (TILES * COLUMNS + 2 * CONTEXT) * HOP;
+pub const RUN_SAMPLES: usize = run_samples(TILES);
+
+/// Samples for a run of `tiles` tiles: [`TILES`], or 1. One tile takes about a third of the time,
+/// for live sound.
+pub const fn run_samples(tiles: usize) -> usize {
+    (tiles * COLUMNS + 2 * CONTEXT) * HOP
+}
 /// The model's file, beside the app's own.
 pub const FILE: &str = "source-layers-fast.onnx";

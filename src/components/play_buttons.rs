@@ -3,6 +3,7 @@
 //! The extra Play buttons, one for each other mode chosen with Ctrl+click under MODE, are
 //! before Play. What the buttons do is in `audio::playback` and `crate::marks`.
 
+use crate::audio::microphone;
 use crate::audio::playback::{self, PlayStart};
 use crate::components::action_button::ActionButton;
 use crate::components::icons::Icon;
@@ -326,14 +327,36 @@ fn ToStartButton() -> impl IntoView {
 #[component]
 fn StopButton() -> impl IntoView {
     let state = expect_context::<AppState>();
-    let idle =
-        move || !state.playback.is_playing().get() && state.playback.held().with(Option::is_none);
+    let idle = move || {
+        !state.sound_in()
+            && !state.playback.is_playing().get()
+            && state.playback.held().with(Option::is_none)
+    };
+    // The same as Space while the mic is on.
+    let press = move |_| {
+        if state.sound_in_untracked() {
+            wasm_bindgen_futures::spawn_local(async move {
+                microphone::stop_live(&state).await;
+            });
+        } else {
+            playback::stop_and_return(&state);
+        }
+    };
+    let title = move || {
+        if state.recording_now() {
+            "Stop recording (Space)"
+        } else if state.sound_in() {
+            "Stop listening (Space)"
+        } else {
+            "Stop, and go back to where playback started"
+        }
+    };
     view! {
         <button
             class="layer-btn stop-btn"
             disabled=idle
-            title="Stop, and go back to where playback started"
-            on:click=move |_| playback::stop_and_return(&state)
+            title=title
+            on:click=press
         >
             <span class="layer-btn-value"><Icon kind=Icon::Stop/></span>
             <span class="layer-btn-category">"Stop"</span>

@@ -939,7 +939,7 @@ pub enum ToWorker {
     /// Build the fast network of Source layers from [`attach::BYTES`]. It has a place of its
     /// own. Answered by `Loaded`, with [`crate::source_layers::FILE`] as the key.
     LoadLayers,
-    /// Run it on [`crate::source_layers::RUN_SAMPLES`] samples ([`attach::SAMPLES`]). Answered
+    /// Run it on [`crate::source_layers::run_samples`] samples ([`attach::SAMPLES`]). Answered
     /// by `Layers`. It leaves any run alone.
     Layers { req: u32 },
 }

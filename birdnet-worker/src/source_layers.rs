@@ -6,9 +6,10 @@
 //! pixels of such a cell as channels, so nothing in it runs at the size of the picture.
 
 use oversample_ipc::pack::pack_zeros;
-use oversample_ipc::source_layers::{COLUMNS, CONTEXT, HOP, PICTURES, ROWS, RUN_SAMPLES, TILES};
+use oversample_ipc::source_layers::{run_samples, COLUMNS, CONTEXT, HOP, PICTURES, ROWS, TILES};
 use realfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
+use std::cell::OnceCell;
 use std::f32::consts::PI;
 use std::sync::Arc;
 use tract_onnx::prelude::*;
@@ -22,16 +23,25 @@ const WINDOW: usize = 512;
 const STEP: usize = 2;
 /// Rows of the input.
 const IN_ROWS: usize = WINDOW / 2;
-/// Columns that the network reads at once: of the picture, and of the input.
-const RUN_COLUMNS: usize = TILES * COLUMNS + 2 * CONTEXT;
-const IN_COLUMNS: usize = RUN_COLUMNS / STEP;
+/// Columns of the input for a run of [`TILES`] tiles.
+#[cfg(test)]
+const IN_COLUMNS: usize = in_columns(run_samples(TILES));
 /// Rows and columns of the picture in one cell of the network's output.
 const CELL: (usize, usize) = (8, 4);
 /// Numbers for each cell of the input: level, and where in frequency and time the sound is.
 const VALUES: usize = 3;
 
+/// Columns of the input for `samples` samples.
+const fn in_columns(samples: usize) -> usize {
+    samples / HOP / STEP
+}
+
 pub struct FastLayers {
+    model: InferenceModel,
+    /// For [`TILES`] tiles.
     net: Arc<TypedRunnableModel>,
+    /// For one tile. Made for the first such run.
+    short: OnceCell<Arc<TypedRunnableModel>>,
     fft: Arc<dyn Fft<f32>>,
     /// The byte of a logit: [`byte`].
     bytes: Vec<u8>,
@@ -43,17 +53,20 @@ const STEPS: f32 = 64.0;
 
 impl FastLayers {
     pub fn load(bytes: &[u8]) -> TractResult<Self> {
-        let net = tract_onnx::onnx()
-            .model_for_read(&mut std::io::Cursor::new(bytes))?
-            .with_input_fact(0, f32::fact([1, VALUES, IN_ROWS, IN_COLUMNS]).into())?
-            .into_optimized()?
-            .into_runnable()?;
+        let model = tract_onnx::onnx().model_for_read(&mut std::io::Cursor::new(bytes))?;
+        let net = runnable(&model, run_samples(TILES))?;
         let bytes = (0..=(2.0 * LOGITS * STEPS) as usize)
             .map(|i| 255.0 / (1.0 + (LOGITS - i as f32 / STEPS).exp()) + 0.5)
             .map(|v| v as u8)
             .collect();
         let fft = FftPlanner::new().plan_fft_forward(WINDOW);
-        Ok(Self { net, fft, bytes })
+        Ok(Self {
+            model,
+            net,
+            short: OnceCell::new(),
+            fft,
+            bytes,
+        })
     }
 
     /// The brightness, 0 to 255, of a logit.
@@ -73,11 +86,12 @@ impl FastLayers {
             })
             .collect();
         let unit = 1.0 / (WINDOW as f32 / 4.0).powi(2);
-        let mut out = vec![0.0f32; VALUES * IN_ROWS * IN_COLUMNS];
+        let columns = in_columns(x.len());
+        let mut out = vec![0.0f32; VALUES * IN_ROWS * columns];
         let mut z = vec![Complex::new(0.0f32, 0.0); WINDOW];
         let mut scratch = vec![Complex::new(0.0, 0.0); self.fft.get_inplace_scratch_len()];
         let mut plain = vec![Complex::new(0.0f32, 0.0); IN_ROWS + 2];
-        for c in 0..IN_COLUMNS {
+        for c in 0..columns {
             let from = (c * STEP * HOP) as isize - WINDOW as isize / 2;
             for (i, (z, w)) in z.iter_mut().zip(&wave).enumerate() {
                 let v = (usize::try_from(from + i as isize).ok()).and_then(|i| x.get(i));
@@ -103,7 +117,7 @@ impl FastLayers {
                 let m = z[(WINDOW - k) % WINDOW].conj();
                 let t = (z[k] - m) * Complex::new(0.0, -0.5);
                 let dt = (t.re * h.re + t.im * h.im) * q;
-                let mut set = |v: usize, to: f32| out[(v * IN_ROWS + k) * IN_COLUMNS + c] = to;
+                let mut set = |v: usize, to: f32| out[(v * IN_ROWS + k) * columns + c] = to;
                 set(0, level);
                 set(1, df.clamp(-level, level));
                 set(2, dt.clamp(-level, level));
@@ -112,25 +126,34 @@ impl FastLayers {
         out
     }
 
-    /// The packed pictures of [`TILES`] tiles: for each picture its rows from 0 Hz up,
-    /// [`COLUMNS`] bytes each.
+    /// The packed pictures of [`TILES`] tiles or of one, as the sound is long
+    /// ([`run_samples`]): for each picture its rows from 0 Hz up, [`COLUMNS`] bytes each.
     pub fn run(&self, x: &[f32]) -> TractResult<Vec<Vec<u8>>> {
-        if x.len() != RUN_SAMPLES {
-            bail!("{} samples; expected {RUN_SAMPLES}", x.len());
-        }
+        let Some(tiles) = [1, TILES].into_iter().find(|&n| run_samples(n) == x.len()) else {
+            bail!("{} samples; expected {}", x.len(), run_samples(TILES));
+        };
         if x.iter().all(|v| *v == 0.0) {
-            return Ok(vec![pack_zeros(&[0; PICTURES * ROWS * COLUMNS]); TILES]);
+            return Ok(vec![pack_zeros(&[0; PICTURES * ROWS * COLUMNS]); tiles]);
         }
-        let input = Tensor::from_shape(&[1, VALUES, IN_ROWS, IN_COLUMNS], &self.input(x))?;
-        let out = self.net.run(tvec!(input.into()))?;
+        let net = match self.short.get() {
+            _ if tiles == TILES => &self.net,
+            Some(short) => short,
+            None => {
+                let short = runnable(&self.model, x.len())?;
+                self.short.get_or_init(|| short)
+            }
+        };
+        let shape = [1, VALUES, IN_ROWS, in_columns(x.len())];
+        let input = Tensor::from_shape(&shape, &self.input(x))?;
+        let out = net.run(tvec!(input.into()))?;
         let out = out[0].to_plain_array_view::<f32>()?;
         let cells = out.as_slice().context("the pictures are not one block")?;
         let (rows, columns) = CELL;
-        let (high, wide) = (ROWS / rows, RUN_COLUMNS / columns);
+        let (high, wide) = (ROWS / rows, x.len() / HOP / columns);
         if cells.len() != PICTURES * rows * columns * high * wide {
             bail!("{} numbers in the pictures", cells.len());
         }
-        Ok((0..TILES)
+        Ok((0..tiles)
             .map(|tile| {
                 let first = (CONTEXT + tile * COLUMNS) / columns;
                 let mut picture = vec![0u8; PICTURES * ROWS * COLUMNS];
@@ -151,6 +174,15 @@ impl FastLayers {
             })
             .collect())
     }
+}
+
+/// The network for runs of `samples` samples.
+fn runnable(model: &InferenceModel, samples: usize) -> TractResult<Arc<TypedRunnableModel>> {
+    let shape = [1, VALUES, IN_ROWS, in_columns(samples)];
+    (model.clone())
+        .with_input_fact(0, f32::fact(shape).into())?
+        .into_optimized()?
+        .into_runnable()
 }
 
 /// 10 log10(x) within 0.01 dB, for normal positive numbers. Several times faster than `log10`,
@@ -180,7 +212,7 @@ mod tests {
         let test: Vec<f32> = (read("source-layers-fast.test").chunks_exact(4))
             .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
             .collect();
-        let (x, answers) = test.split_at(RUN_SAMPLES);
+        let (x, answers) = test.split_at(run_samples(TILES));
         let input = net.input(x);
         let (inputs, outputs) = answers.split_at(input.len().div_ceil(101));
         for (i, (got, want)) in input.iter().step_by(101).zip(inputs).enumerate() {
@@ -195,7 +227,7 @@ mod tests {
         let tiles: Vec<Vec<u8>> = (net.run(x).unwrap().iter())
             .map(|t| oversample_ipc::pack::unpack_zeros(t, PICTURES * ROWS * COLUMNS))
             .collect();
-        let (high, wide) = (ROWS / CELL.0, RUN_COLUMNS / CELL.1);
+        let (high, wide) = (ROWS / CELL.0, run_samples(TILES) / HOP / CELL.1);
         let mut off = Vec::new();
         for (i, want) in outputs.iter().enumerate() {
             let (rest, column) = (i * 101 / wide, i * 101 % wide * CELL.1);
@@ -218,6 +250,29 @@ mod tests {
         );
         assert!(mean < 0.6, "{mean} of 255 off on average");
         assert!(off.iter().filter(|v| **v > 20.0).count() < off.len() / 500);
+    }
+
+    /// A run of one tile gives what a long run gives for it.
+    #[test]
+    fn one_tile_is_the_same_as_in_a_long_run() {
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../research/source-layers/");
+        let read = |file: &str| std::fs::read(format!("{folder}{file}")).unwrap();
+        let net = FastLayers::load(&read(oversample_ipc::source_layers::FILE)).unwrap();
+        let x: Vec<f32> = (read("source-layers-fast.test").chunks_exact(4))
+            .take(run_samples(TILES))
+            .map(|b| f32::from_le_bytes(b.try_into().unwrap()))
+            .collect();
+        let unpack = |t: &Vec<u8>| oversample_ipc::pack::unpack_zeros(t, PICTURES * ROWS * COLUMNS);
+        let long = net.run(&x).unwrap();
+        for (tile, want) in long.iter().enumerate() {
+            let from = tile * COLUMNS * HOP;
+            let short = net.run(&x[from..from + run_samples(1)]).unwrap();
+            assert_eq!(short.len(), 1);
+            let (got, want) = (unpack(&short[0]), unpack(want));
+            let far = got.iter().zip(&want).filter(|(a, b)| a.abs_diff(**b) > 40);
+            let far = far.count();
+            assert!(far < got.len() / 1000, "tile {tile}: {far} cells differ");
+        }
     }
 
     #[test]

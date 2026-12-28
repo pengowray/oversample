@@ -4,9 +4,10 @@
 //! play position are now. While a recording plays, the tiles at the play position come first and
 //! then those after it, up to [`AHEAD_S`] past the view, so that they are there before the view
 //! gets to them. When the network can't keep up, this leaves out the tiles that would be too
-//! late. While the view stands still, its middle comes first, then what follows it.
+//! late. While the view stands still, its middle comes first, then what follows it. For live
+//! sound, [`live`] says which run is next.
 
-use super::{cache, worker, Quality, Target, TILE_SAMPLES};
+use super::{cache, live, worker, Quality, Target, TILE_SAMPLES};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -24,7 +25,7 @@ const IDLE_MS: i32 = 60_000;
 /// A part of the recording that could not be read is tried again after this long.
 const READ_AGAIN_MS: f64 = 10_000.0;
 
-/// The tiles of one run, by the first one. Runs start at multiples of [`FAST_TILES`].
+/// The tiles of one run, by the first one. A file's runs start at multiples of [`FAST_TILES`].
 type Run = (Target, u64);
 
 thread_local! {
@@ -35,6 +36,8 @@ thread_local! {
     static RUNNERS: Cell<usize> = const { Cell::new(0) };
     /// Goes up with every run, for [`stop_when_idle`].
     static RUNS: Cell<u32> = const { Cell::new(0) };
+    /// [`stop_when_idle`] waits.
+    static WAITING: Cell<bool> = const { Cell::new(false) };
     /// The time from the start of a run to its pictures, in ms: the mean of the last few.
     static RUN_MS: Cell<f64> = const { Cell::new(200.0) };
     /// The same for the network's part of it.
@@ -61,6 +64,10 @@ fn next_run(state: AppState) -> Option<Run> {
     }
     let t = untrack(|| super::target(state))?;
     let mut tiles = super::view_tiles(state, &t);
+    if t.source.is_none() {
+        let first = live::next_run(state, &t, &tiles, RUN_MS.get())?;
+        return Some((t, first));
+    }
     let last = tiles.iter().copied().max()?;
     let rate = f64::from(t.rate);
     let ahead = ((AHEAD_S * rate / TILE_SAMPLES as f64).ceil() as u64).min(AHEAD_TILES);
@@ -119,12 +126,20 @@ pub fn start(state: AppState) {
 
 /// Stops the workers if nothing starts a run for a while.
 pub(super) fn stop_when_idle() {
-    let runs = RUNS.get();
+    // Live sound gets here several times a second.
+    if WAITING.replace(true) {
+        return;
+    }
     spawn_local(async move {
-        crate::web_util::sleep_ms(IDLE_MS).await;
-        if RUNS.get() == runs && RUNNERS.get() == 0 {
-            worker::stop(Quality::Fast);
+        loop {
+            let runs = RUNS.get();
+            crate::web_util::sleep_ms(IDLE_MS).await;
+            if RUNS.get() == runs && RUNNERS.get() == 0 {
+                break;
+            }
         }
+        WAITING.set(false);
+        worker::stop(Quality::Fast);
     });
 }
 
@@ -132,6 +147,26 @@ pub(super) fn stop_when_idle() {
 async fn runner(state: AppState) -> bool {
     let on = || state.source_layers.enabled().try_get_untracked() == Some(true);
     while let Some((t, first)) = next_run(state) {
+        if t.source.is_none() {
+            let Some((run, samples)) = live::take_run(state, &t, first) else {
+                return false;
+            };
+            // A second runner for a gap before the newest sound.
+            start(state);
+            let before = js_sys::Date::now();
+            match run_network(samples).await {
+                Ok(tiles) => {
+                    note_time(before);
+                    run.keep(tiles);
+                    tiles_ready(state);
+                    continue;
+                }
+                Err(e) => {
+                    run.failed();
+                    return ended(state, e);
+                }
+            }
+        }
         let key = cache::key_of(&t, first, Quality::Fast);
         UNDER_WAY.with_borrow_mut(|u| u.push(key));
         // A second runner beside this one.
@@ -146,25 +181,54 @@ async fn runner(state: AppState) -> bool {
                 u.push((key, now));
             }),
             Ok(Some(tiles)) => {
-                RUN_MS.set(0.7 * RUN_MS.get() + 0.3 * (js_sys::Date::now() - before).min(3000.0));
+                note_time(before);
                 // The file was closed meanwhile.
-                if !state.file_has_source(t.file_id, &t.source) {
+                let open = t
+                    .source
+                    .as_ref()
+                    .is_some_and(|s| state.file_has_source(t.file_id, s));
+                if !open {
                     continue;
                 }
                 for (tile, packed) in (first..).zip(tiles) {
                     cache::insert(cache::key_of(&t, tile, Quality::Fast), packed);
                 }
-                let ready = state.source_layers.tiles_ready();
-                let _ = ready.try_update(|n| *n = n.wrapping_add(1));
+                tiles_ready(state);
             }
-            Err(worker::Failure::Stopped) => return true,
-            Err(worker::Failure::Load(e) | worker::Failure::Run(e)) => {
-                super::give_up(state, Quality::Fast, e);
-                return false;
-            }
+            Err(e) => return ended(state, e),
         }
     }
     false
+}
+
+/// A run that began at `before` is done.
+fn note_time(before: f64) {
+    RUN_MS.set(0.7 * RUN_MS.get() + 0.3 * (js_sys::Date::now() - before).min(3000.0));
+}
+
+fn tiles_ready(state: AppState) {
+    let ready = state.source_layers.tiles_ready();
+    let _ = ready.try_update(|n| *n = n.wrapping_add(1));
+}
+
+/// The network can't go on. True when its workers were stopped.
+fn ended(state: AppState, why: worker::Failure) -> bool {
+    match why {
+        worker::Failure::Stopped => true,
+        worker::Failure::Load(e) | worker::Failure::Run(e) => {
+            super::give_up(state, Quality::Fast, e);
+            false
+        }
+    }
+}
+
+/// The packed pictures of the tiles in `samples`.
+async fn run_network(samples: Vec<f32>) -> Result<Vec<Vec<u8>>, worker::Failure> {
+    RUNS.set(RUNS.get().wrapping_add(1));
+    let id = worker::take(Quality::Fast, super::ModelSource::Stored).await?;
+    let (tiles, ms) = worker::run(id, samples).await?;
+    NETWORK_MS.set(ms);
+    Ok(tiles)
 }
 
 /// The packed pictures of [`FAST_TILES`] tiles from `first` on. `None` when the sound there can't
@@ -174,7 +238,6 @@ pub async fn compute(
     first: u64,
     wanted: impl Fn() -> bool,
 ) -> Result<Option<Vec<Vec<u8>>>, worker::Failure> {
-    RUNS.set(RUNS.get().wrapping_add(1));
     let from = (first as i64 * COLUMNS as i64 - CONTEXT as i64) * HOP as i64;
     let Some(samples) = super::chunk(t, from, RUN_SAMPLES).await else {
         return Ok(None);
@@ -182,10 +245,7 @@ pub async fn compute(
     if !wanted() {
         return Err(worker::Failure::Stopped);
     }
-    let id = worker::take(Quality::Fast, super::ModelSource::Stored).await?;
-    let (tiles, ms) = worker::run(id, samples).await?;
-    NETWORK_MS.set(ms);
-    Ok(Some(tiles))
+    run_network(samples).await.map(Some)
 }
 
 #[cfg(test)]
