@@ -14,12 +14,17 @@
 //! - Clicks: as the network gives them. They have no frequency to find.
 //! - Echo: not where the picture is more than [`ECHO_UNDER_DB`] under a level
 //!   within [`ECHO_REACH_ROWS`]. The network's echo is a haze round a loud line, over
-//!   frequencies that are dark in the resonators' picture.
+//!   frequencies that are dark in the resonators' picture. Also not where the
+//!   blur of a line explains the level ([`line_levels`]): that is the call
+//!   itself, and without this rule each call had a violet edge.
 //!
 //! The numbers were chosen on pictures of 6 recordings of bats
-//! (`batchi-extras/synth-scenes/reso/zoom.py`).
+//! (`batchi-extras/synth-scenes/reso/zoom.py`), and the last rule on synthetic
+//! scenes, where it is known what each cell has (`reso/colours.py`).
 
 use super::*;
+use crate::dsp::resonators::{line_blur, LineBlur, BLUR_FLOOR_DB, BLUR_SAMPLES};
+use std::rc::Rc;
 
 /// How far from a cell the loudest level is looked for, in network rows: the
 /// network's lines are 3 to 5 rows thick.
@@ -33,6 +38,21 @@ const GONE_DB: f32 = 12.0;
 /// How far a cell is under the loudest level near it where echo starts to be
 /// removed, and where it is gone.
 const ECHO_UNDER_DB: (f32, f32) = (30.0, 50.0);
+/// Echo is not drawn in a cell up to this many dB over what the blur of the
+/// lines near it gives, and drawn fully from the second number.
+const OVER_BLUR_DB: (f32, f32) = (3.0, 9.0);
+/// Cells within this many dB of the loudest near them are a line's ridge.
+const RIDGE_DB: f32 = 1.5;
+/// A line counts fully in [`line_levels`] when its strength is this much more
+/// than [`ECHO_PART`] of the echo's there, and less as it comes near it, down
+/// to [`WEAK_DB`]. With a threshold, the violet came and went along a call.
+const SURE: f32 = 0.3;
+const ECHO_PART: f32 = 0.6;
+const WEAK_DB: f32 = 30.0;
+/// The distance between the places in time where lines are looked for, in
+/// samples: those worked out, and those looked at from each cell.
+const RIDGE_EVERY: usize = 16;
+const LOOK_EVERY: usize = 48;
 /// How many tile rows a network row has where the resonators' detail starts to
 /// be used, and where only it is used.
 const ROWS_IN_ROW: (f32, f32) = (1.3, 2.6);
@@ -44,6 +64,15 @@ const LONGEST_HOP: usize = 1024;
 pub struct Band {
     pub lo: f64,
     pub hi: f64,
+}
+
+/// What the resonators of the tiles are.
+#[derive(Clone, Copy, Debug)]
+pub struct Bank {
+    pub band: Band,
+    pub bandwidth_hz: f32,
+    /// Held to the level of FFTs (`ResonatorHybridMode::Clean`).
+    pub clean: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -66,6 +95,121 @@ struct Made {
 
 thread_local! {
     static MADE: RefCell<(HashMap<Key, Made>, u64)> = RefCell::default();
+    /// The last blur, and what it was worked out for.
+    static BLUR: RefCell<Option<(BlurKey, Rc<LineBlur>)>> = const { RefCell::new(None) };
+}
+
+/// The sample rate, the bandwidth and the row distance as bits, Clean, and the
+/// samples in a column.
+type BlurKey = (u32, u32, u64, bool, usize);
+
+fn blur_for(rate: u32, bank: &Bank, row_hz: f64, hop: usize) -> Rc<LineBlur> {
+    let key = (
+        rate,
+        bank.bandwidth_hz.to_bits(),
+        row_hz.to_bits(),
+        bank.clean,
+        hop,
+    );
+    BLUR.with_borrow_mut(|kept| match kept {
+        Some((k, blur)) if *k == key => blur.clone(),
+        _ => {
+            let blur = Rc::new(line_blur(rate, bank.bandwidth_hz, bank.clean, row_hz, hop));
+            *kept = Some((key, blur.clone()));
+            blur
+        }
+    })
+}
+
+/// The level that the lines near each cell of the tile have there because the
+/// resonators and the FFTs blur them, in dB, column by column. `None`: there
+/// are no lines. `sure(row, column)` is how strong a line is there, with the
+/// echo's part taken off: columns count from the first of `levels`.
+fn line_levels(
+    levels: &Levels,
+    blur: &LineBlur,
+    reach_rows: usize,
+    hop: usize,
+    sure: &dyn Fn(usize, usize) -> f32,
+) -> Option<Vec<f32>> {
+    let rows = levels.rows;
+    let every = (RIDGE_EVERY / hop).max(1);
+    let look = LOOK_EVERY.div_ceil(every * hop);
+    let reach = BLUR_SAMPLES / hop;
+    let (mut order, mut top) = (Vec::new(), Vec::new());
+    let mut line = vec![0.0f32; rows];
+    let far = blur.parts.iter().map(|p| p.rows.len()).max()?;
+    // For each place in time, the first row that its lines reach and each
+    // part's levels from there. Nothing where there is no line.
+    let mut ridge: Vec<(usize, f32)> = Vec::new();
+    let places: Vec<(usize, Vec<f32>)> = (0..levels.cols)
+        .step_by(every)
+        .map(|c| {
+            for (row, v) in line.iter_mut().enumerate() {
+                *v = levels.db[row * levels.cols + c];
+            }
+            sliding_max(&line, reach_rows, reach_rows, &mut order, &mut top);
+            ridge.clear();
+            for row in 0..rows {
+                if !line[row].is_finite() || top[row] - line[row] >= RIDGE_DB {
+                    continue;
+                }
+                let sure = step(sure(row, c), 0.0, SURE);
+                if sure > 0.0 {
+                    ridge.push((row, line[row] - WEAK_DB * (1.0 - sure)));
+                }
+            }
+            let (Some(first), Some(last)) = (ridge.first(), ridge.last()) else {
+                return (0, Vec::new());
+            };
+            let from = first.0.saturating_sub(far);
+            let count = (last.0 + far).min(rows) - from;
+            let mut out = vec![f32::NEG_INFINITY; count * blur.parts.len()];
+            for (part, out) in blur.parts.iter().zip(out.chunks_exact_mut(count)) {
+                for &(row, level) in &ridge {
+                    let at = row - from;
+                    for (o, down) in out[at..].iter_mut().zip(&part.rows) {
+                        *o = o.max(level + down);
+                    }
+                    for (o, down) in out[..at].iter_mut().rev().zip(&part.rows[1..]) {
+                        *o = o.max(level + down);
+                    }
+                }
+            }
+            (from, out)
+        })
+        .collect();
+    if places.iter().all(|p| p.1.is_empty()) {
+        return None;
+    }
+    let mut all = vec![f32::NEG_INFINITY; rows * levels.width];
+    let mut one = vec![0.0f32; rows];
+    for (c, all) in all.chunks_exact_mut(rows).enumerate() {
+        let at = levels.start + c;
+        let middle = at / every;
+        all.fill(f32::INFINITY);
+        for (n, part) in blur.parts.iter().enumerate() {
+            one.fill(f32::NEG_INFINITY);
+            for place in (middle % look..places.len()).step_by(look) {
+                let Some(down) = (at + reach)
+                    .checked_sub(place * every)
+                    .and_then(|away| part.cols.get(away))
+                    .filter(|&&down| down > BLUR_FLOOR_DB)
+                else {
+                    continue;
+                };
+                let (from, lines) = &places[place];
+                let count = lines.len() / blur.parts.len();
+                for (o, v) in one[*from..].iter_mut().zip(&lines[n * count..][..count]) {
+                    *o = o.max(v + down);
+                }
+            }
+            for (a, o) in all.iter_mut().zip(&one) {
+                *a = a.min(*o);
+            }
+        }
+    }
+    Some(all)
 }
 
 /// Forgets the pictures: tiles that they were made from are gone.
@@ -87,6 +231,7 @@ fn refine_rows(
     hop: f64,
     band: Band,
     row_hz: f64,
+    blur: &LineBlur,
     shown: [bool; SOURCE_LAYERS_COUNT],
 ) -> [Vec<u8>; SOURCE_LAYERS_COUNT] {
     const LINES: usize = crate::source_layers::Layer::Lines as usize;
@@ -102,9 +247,10 @@ fn refine_rows(
     // The network columns of each tile column: the first and last it covers,
     // or the two it is between.
     let near_from = columns.from as f64;
-    let spans: Vec<(usize, usize, f32)> = (0..width)
+    let spans: Vec<(usize, usize, f32)> = (0..levels.cols)
         .map(|c| {
-            let at = |part: f64| (first + (c as f64 + part) * hop) / HOP as f64 - near_from;
+            let c = c as f64 - levels.start as f64;
+            let at = |part: f64| (first + (c + part) * hop) / HOP as f64 - near_from;
             if hop > HOP as f64 {
                 (at(0.0).round() as usize, at(1.0).round() as usize, -1.0)
             } else {
@@ -120,9 +266,11 @@ fn refine_rows(
             row[a] * (1.0 - f) + row[b] * f
         }
     };
-    // `(high - low) * width` strengths, 0 to 1, of a layer or its widened copy.
-    let on_columns = |layer: usize, wide: bool| {
-        let mut out = Vec::with_capacity((high - low) * width);
+    let own = levels.start..levels.start + width;
+    // `(high - low) * of.len()` strengths, 0 to 1, of a layer or its widened
+    // copy in the columns `of` of the levels.
+    let on_columns = |layer: usize, wide: bool, of: &Range<usize>| {
+        let mut out = Vec::with_capacity((high - low) * of.len());
         let mut line = vec![0.0f32; columns.count];
         for row in low..high {
             line.fill(0.0);
@@ -139,7 +287,7 @@ fn refine_rows(
             line.iter_mut()
                 .filter(|v| **v > 0.0)
                 .for_each(|v| *v = strength(layer, *v));
-            out.extend(spans.iter().map(|s| read(&line, s)));
+            out.extend(spans[of.clone()].iter().map(|s| read(&line, s)));
         }
         out
     };
@@ -176,21 +324,39 @@ fn refine_rows(
             for (v, &w) in line.iter_mut().zip(&weights[row * columns.count..]) {
                 *v = f32::from(w) / 255.0;
             }
-            out.extend(spans.iter().map(|s| read(&line, s)));
+            out.extend(spans[own.clone()].iter().map(|s| read(&line, s)));
         }
         out
     });
     let time_reach = (REACH as f64 / hop) as usize;
+    // The two network rows that a tile row is between, and how far.
+    let between = |row: usize| {
+        let at = (place(row) - low as f64).clamp(0.0, (high - low - 1) as f64);
+        let a = at as usize;
+        (a, (a + 1).min(high - low - 1), at.fract() as f32)
+    };
+    let blurred = (shown[ECHO] && finer > 0.0)
+        .then(|| {
+            let every = 0..levels.cols;
+            let lines = on_columns(LINES, true, &every);
+            let echo = on_columns(ECHO, false, &every);
+            let reach = (REACH_ROWS * row_hz / step_hz).ceil() as usize;
+            line_levels(levels, blur, reach, hop as usize, &|row, c| {
+                let (a, b, f) = between(row);
+                let of =
+                    |v: &[f32]| v[a * levels.cols + c] * (1.0 - f) + v[b * levels.cols + c] * f;
+                of(&lines) - ECHO_PART * of(&echo)
+            })
+        })
+        .flatten();
 
     let mut out: [Vec<u8>; SOURCE_LAYERS_COUNT] = Default::default();
     for layer in (0..SOURCE_LAYERS_COUNT).filter(|&l| shown[l]) {
-        let plain = on_columns(layer, false);
-        let wide = (layer == LINES).then(|| on_columns(layer, true));
+        let plain = on_columns(layer, false, &own);
+        let wide = (layer == LINES).then(|| on_columns(layer, true, &own));
         out[layer] = vec![0u8; rows * width];
         for row in 0..rows {
-            let at = (place(row) - low as f64).clamp(0.0, (high - low - 1) as f64);
-            let (a, f) = (at as usize, at.fract() as f32);
-            let b = (a + 1).min(high - low - 1);
+            let (a, b, f) = between(row);
             let of = |values: &[f32], c: usize| {
                 values[a * width + c] * (1.0 - f) + values[b * width + c] * f
             };
@@ -216,7 +382,12 @@ fn refine_rows(
                     }
                     own + (of(wide, c) * strength(layer, kept) - own) * finer
                 } else if layer == ECHO {
+                    let over = blurred.as_ref().map_or(1.0, |blurred| {
+                        let over = db[levels.start + c] - blurred[c * rows + row];
+                        step(over, OVER_BLUR_DB.0, OVER_BLUR_DB.1)
+                    });
                     own * (1.0 - finer * step(under, ECHO_UNDER_DB.0, ECHO_UNDER_DB.1))
+                        * (1.0 - finer * (1.0 - over))
                 } else {
                     own
                 };
@@ -230,8 +401,8 @@ fn refine_rows(
 /// The tile's picture, as [`super::picture`] gives it.
 fn picture(
     key: Key,
-    band: Band,
-    row_hz: f64,
+    bank: &Bank,
+    rate: f64,
     with_packed: WithPacked,
     make: bool,
 ) -> Result<(HtmlCanvasElement, usize, bool), bool> {
@@ -273,17 +444,27 @@ fn picture(
         tile_cache::borrow_resonator_tile(key.sound.file_id, key.lod, tile, |t| whole(t, f))
             == Some(true)
     };
-    let levels = levels(&borrow, key.tile, margin(hop), before, after).ok_or(false)?;
+    let levels = levels(
+        &borrow,
+        key.tile,
+        margin(hop).max(BLUR_SAMPLES / hop),
+        before,
+        after,
+    )
+    .ok_or(false)?;
     let (columns, _) = Columns::of(first as f64, (TILE_COLS * hop) as f64, &|tile, f| {
         with_packed(tile, f).is_some()
     });
+    let step_hz = (bank.band.hi - bank.band.lo) / levels.rows as f64;
+    let blur = blur_for(rate as u32, bank, step_hz, hop);
     let strengths = refine_rows(
         &levels,
         &columns,
         first as f64,
         hop as f64,
-        band,
-        row_hz,
+        bank.band,
+        rate / 2.0 / SOURCE_LAYERS_ROWS as f64,
+        &blur,
         key.shown,
     );
     let (width, rows) = (levels.width, levels.rows);
@@ -321,18 +502,17 @@ pub fn is_finer(lod: u8, band: Band, rows: usize, rate: f64) -> bool {
     hop(lod) <= LONGEST_HOP && row_hz / step_hz > f64::from(ROWS_IN_ROW.0)
 }
 
-/// Draws the pictures of the resonator tiles in view, whose rows cover
-/// `band`. Gives what [`super::draw`] gives.
+/// Draws the pictures of the tiles in view, which `bank` made. Gives what [`super::draw`] gives.
 pub fn draw(
     ctx: &CanvasRenderingContext2d,
     place: &Placement,
     stretch: &Stretch,
-    band: Band,
+    bank: &Bank,
     with_packed: WithPacked,
     may_make: &dyn Fn() -> bool,
 ) -> (Vec<(f64, f64)>, bool) {
     MADE.with_borrow_mut(|m| m.1 += 1);
-    let row_hz = place.rate / 2.0 / SOURCE_LAYERS_ROWS as f64;
+    let band = bank.band;
     let y = |hz: f64| {
         crate::canvas::spectrogram_renderer::freq_to_y(
             hz,
@@ -349,7 +529,7 @@ pub fn draw(
             shown: stretch.shown,
             band: (band.lo.to_bits(), band.hi.to_bits()),
         };
-        picture(key, band, row_hz, with_packed, may_make())
+        picture(key, bank, place.rate, with_packed, may_make())
     })
 }
 
@@ -392,12 +572,58 @@ mod tests {
             hop as f64,
             BAND,
             ROW_HZ,
+            &line_blur(384_000, 154.0, true, 8_000.0 / ROWS as f64, hop),
             [true; 3],
         )
     }
 
+    /// The violet edge of each call was the call itself.
     #[test]
-    fn a_line_is_as_thin_as_the_call_and_echo_stays_in_the_sound() {
+    fn a_call_has_no_echo_at_its_edges_and_keeps_the_echo_after_it() {
+        let hop = 32;
+        let hz = |row: usize| BAND.lo + (row as f64 + 0.5) * (BAND.hi - BAND.lo) / ROWS as f64;
+        // The call ends at column 128. Its echo, 15 dB lower, goes on.
+        let mut db = Vec::new();
+        for row in 0..ROWS {
+            let off = (hz(row) - 84_000.0) / 125.0;
+            let shape = -3.0 * off * off;
+            db.extend((0..256).map(|c| {
+                let level = if c < 128 { -20.0 } else { -35.0 };
+                (level + shape).max(-90.0) as f32
+            }));
+        }
+        let (from, count) = Columns::range(0, 256 * hop + HOP as usize);
+        let mut data = vec![0u8; SOURCE_LAYERS_COUNT * SOURCE_LAYERS_ROWS * count];
+        for row in 442..=454usize {
+            if row.abs_diff(448) <= 2 {
+                let end = (32 - from) as usize;
+                data[row * count..][..end].fill(255);
+            }
+            data[(2 * SOURCE_LAYERS_ROWS + row) * count..][..count].fill(255);
+        }
+        let out = refine_rows(
+            &Levels::new(ROWS, 256, db),
+            &Columns { from, count, data },
+            0.0,
+            hop as f64,
+            BAND,
+            ROW_HZ,
+            &line_blur(384_000, 154.0, true, 8_000.0 / ROWS as f64, hop),
+            [true; 3],
+        );
+        let echo = |hz_away: f64, c: usize| {
+            let row = 128 + (hz_away * ROWS as f64 / 8_000.0) as usize;
+            out[2][(ROWS - 1 - row) * 256 + c]
+        };
+        for away in [150.0, 250.0, 350.0] {
+            assert!(echo(away, 60) < 20, "{away} Hz: {}", echo(away, 60));
+        }
+        assert!(echo(0.0, 200) > 200, "{}", echo(0.0, 200));
+        assert!(echo(150.0, 200) > 200, "{}", echo(150.0, 200));
+    }
+
+    #[test]
+    fn a_line_is_as_thin_as_the_call_and_has_no_echo_round_it() {
         for hop in [16, 128, 512] {
             let out = of_a_call(hop);
             let lit = |layer: usize, over: u8| {
@@ -410,8 +636,8 @@ mod tests {
             // The network's line has 5 rows, which are 30 rows of the tile.
             assert!(b - a < 16, "hop {hop}: rows {a} to {b}");
             assert!((a + b).abs_diff(256) <= 2, "hop {hop}: rows {a} to {b}");
-            let (a, b) = lit(2, 20);
-            assert!(b - a < 34, "hop {hop}: echo in rows {a} to {b}");
+            // Its echo is only haze, or the call's own blur.
+            assert!(out[2].iter().all(|&v| v < 60), "hop {hop}: echo");
         }
     }
 
