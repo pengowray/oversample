@@ -188,6 +188,7 @@ pub fn needs(tab: RightSidebarTab) -> Option<&'static Needs> {
         RightSidebarTab::Metadata
         | RightSidebarTab::Selection
         | RightSidebarTab::Export
+        | RightSidebarTab::LatentSpace
         | RightSidebarTab::LiveExplorer
         | RightSidebarTab::BatBook
         | RightSidebarTab::DebugLog => None,

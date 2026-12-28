@@ -1,18 +1,17 @@
 //! "At the play position" in the Call detection tab, for BirdNET V2.4 and
 //! Perch 2.0: the model's top classes for the audio at the play position (a
 //! few times a second while a file plays, or the window Play starts with
-//! while it is paused), the strip of the last 20 s, and in the "Map and
-//! components" fold the map and the component maps that
-//! `crate::live_embedding` draws.
+//! while it is paused). The map and the component maps of the same readings
+//! are in the Latent space tab (`latent_space.rs`).
 //!
-//! The readings run while this section is shown and a file is open or the
-//! microphone is on; leaving the tab stops them. There is no switch: the
+//! The readings ([`use_readings`]) run while this section or that tab is shown
+//! and a file is open or the microphone is on; leaving the tab stops them. There is no switch: the
 //! owner asked (2026-11-21) for the play position to always be the top of
 //! the results. The switch it replaced was never saved, so there was no
 //! stored choice to carry over.
 
-use super::parts::{pin_button, section_head, Fold};
-use super::rows::{component_picked, row_swatch, strip_picked, toggle_component, toggle_strip};
+use super::parts::{pin_button, section_head};
+use super::rows::{row_swatch, strip_picked, toggle_strip};
 use crate::classifier::{DownloadStatus, Method, MethodFacts};
 use crate::format_time::format_time_display;
 use crate::live_embedding::{self, LiveStatus, Readout};
@@ -41,22 +40,11 @@ fn set_shown(state: AppState, id: u32, on: bool) {
     live_embedding::set_user(state, live_embedding::LIVE_VIEW, any);
 }
 
-#[component]
-pub(super) fn LiveView(
-    /// The method picked in the tab, one with a live model
-    /// (`MethodInfo::live_model`).
-    method: Method,
-    current_file: Memo<Option<u64>>,
-    /// The file has results for this method (for the Latent space button).
-    has_results: Memo<bool>,
-    /// Opens the Latent space dialog (drawn by the classifier section).
-    map_open: RwSignal<bool>,
-) -> impl IntoView {
-    let state = expect_context::<AppState>();
+/// Read the sound with `method`'s model while the section or tab that calls
+/// this is shown.
+pub(super) fn use_readings(state: AppState, method: Method, current_file: Memo<Option<u64>>) {
     let model = live_embedding::model_for(method);
     live_embedding::set_picked(method);
-    // The name the method drop-down shows.
-    let method_name = method.info().name;
     let id = NEXT_ID.with(|n| {
         let id = n.get();
         n.set(id.wrapping_add(1));
@@ -84,70 +72,20 @@ pub(super) fn LiveView(
             live_embedding::restart(state);
         }
     });
+}
 
-    // The strip goes in `chart_ref`, the map and component maps in
-    // `map_ref`, inside the fold.
-    let chart_ref = NodeRef::<leptos::html::Div>::new();
-    let map_ref = NodeRef::<leptos::html::Div>::new();
-    let drawn = StoredValue::new_local(None::<web_sys::HtmlElement>);
-    let pins_on = live_embedding::component_pins_apply(method);
-    let send_pins = move |el: &web_sys::HtmlElement| {
-        let json = pins_on.then(|| {
-            let n = crate::components::score_strips::components_for(method)
-                .map_or(12, |p| p.variance.len());
-            let pins: Vec<bool> = (0..n).map(|k| component_picked(state, k)).collect();
-            serde_json::json!(pins).to_string()
-        });
-        let json = json.map_or(wasm_bindgen::JsValue::NULL, |s| s.into());
-        live_embedding::call("setPins", &[el, &json]);
-    };
-    Effect::new(move |_| {
-        let (Some(el), Some(host)) = (chart_ref.get(), map_ref.get()) else {
-            return;
-        };
-        let el = web_sys::HtmlElement::from(el);
-        let host = web_sys::HtmlElement::from(host);
-        live_embedding::call("setMapHost", &[&el, &host]);
-        untrack(|| send_pins(&el));
-        live_embedding::set_chart(Some((el.clone(), method)));
-        drawn.set_value(Some(el));
-    });
-    // The pins on the component maps follow the picks, without waiting for
-    // a reading (a paused file sends none).
-    Effect::new(move |_| {
-        state.call_detection.strip_components().track();
-        if let Some(el) = drawn.get_value() {
-            send_pins(&el);
-        }
-    });
-    on_cleanup(move || {
-        if let Some(el) = drawn.get_value() {
-            live_embedding::clear_chart(&el);
-            live_embedding::call("dispose", &[&el]);
-        }
-    });
-
-    // "Find recordings" beside a species in the map's list: live-embedding.js
-    // sends the species' scientific name in an `oversample-find-species` event.
-    let on_find = window_event_listener(
-        leptos::ev::Custom::<web_sys::CustomEvent>::new("oversample-find-species"),
-        move |ev| {
-            if let Some(name) = ev.detail().as_string() {
-                crate::components::find_recordings::open_with_search(state, &name);
-            }
-        },
-    );
-    on_cleanup(move || on_find.remove());
-    // The pin on a component map.
-    let on_pin = window_event_listener(
-        leptos::ev::Custom::<web_sys::CustomEvent>::new("oversample-pc-pin"),
-        move |ev| {
-            if let Some(k) = ev.detail().as_f64() {
-                toggle_component(state, k as usize);
-            }
-        },
-    );
-    on_cleanup(move || on_pin.remove());
+#[component]
+pub(super) fn LiveView(
+    /// The method picked in the tab, one with a live model
+    /// (`MethodInfo::live_model`).
+    method: Method,
+    current_file: Memo<Option<u64>>,
+) -> impl IntoView {
+    let state = expect_context::<AppState>();
+    let model = live_embedding::model_for(method);
+    use_readings(state, method, current_file);
+    // The name the method drop-down shows.
+    let method_name = method.info().name;
 
     // Not a reading of the model picked before, which stays on the map box
     // until this one's names and maps are read.
@@ -235,13 +173,13 @@ pub(super) fn LiveView(
                     method_name
                 )
         }
-        _ if picked() => "The window you clicked (yellow ring on the map)".to_string(),
+        _ if picked() => "The window you clicked".to_string(),
         _ if readout.with(|r| r.as_ref().is_some_and(|r| r.nearest)) => {
-            "The analysed window nearest to where Play starts (blue triangle on the map)"
+            "The analysed window nearest to where Play starts"
                 .to_string()
         }
         _ => format!(
-            "The {} s from where Play starts (blue triangle on the map)",
+            "The {} s from where Play starts",
             model.window_s
         ),
     };
@@ -317,14 +255,6 @@ pub(super) fn LiveView(
         })
     };
 
-    // Opening the fold draws the map at once (a paused file sends no new
-    // readings).
-    let on_fold = Callback::new(move |open: bool| {
-        if open {
-            request_animation_redraw(state);
-        }
-    });
-
     view! {
         <div class="live-emb cd-section">
             {section_head(head, move || {
@@ -336,32 +266,7 @@ pub(super) fn LiveView(
                 {move || status().map(|s| view! { <div class="detection-status-note cd-live-note">{s}</div> })}
                 {rows}
             </div>
-            // Without height until the model is loaded: before that it would
-            // show an empty frame. Not removed, so the element registered with
-            // live_embedding stays the same, and what is under it doesn't move.
-            <div
-                class="live-emb-chart"
-                class:waiting=move || !matches!(state.classifier.live().get(), LiveStatus::Ready { .. })
-                node_ref=chart_ref
-            ></div>
-            <Fold name="map" title="Map and components".to_string() tag="Experimental" keep=true on_toggle=on_fold>
-                <div class="live-emb-maphost" node_ref=map_ref></div>
-                {move || (has_results.get() && crate::classifier::species_map::map_spec(method).is_some()).then(|| view! {
-                    <div class="cd-map-btn-row">
-                        <button class="psd-btn" on:click=move |_| map_open.set(true)>"Latent space"</button>
-                    </div>
-                })}
-            </Fold>
         </div>
-    }
-}
-
-/// Redraw after the fold has opened and the map's box has its size.
-fn request_animation_redraw(state: AppState) {
-    use wasm_bindgen::JsCast;
-    let cb = wasm_bindgen::closure::Closure::once_into_js(move || live_embedding::redraw(state));
-    if let Some(w) = web_sys::window() {
-        let _ = w.request_animation_frame(cb.unchecked_ref());
     }
 }
 

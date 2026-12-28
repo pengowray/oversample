@@ -33,7 +33,6 @@ use super::live_view::LiveView;
 use super::model_line::model_line;
 use super::parts::{action_block, download_progress, longer, no_recording, Busy, Fold};
 use super::settings::{place_fact, place_rows, step_row};
-use super::species_map::SpeciesMapDialog;
 use crate::channel_choice::measured_untracked;
 use crate::classifier::parts::{self, Length};
 use crate::classifier::summary;
@@ -285,7 +284,6 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // overlay row.
     let merge = RwSignal::from(crate::kept::options::merge(method));
     let show_credits = RwSignal::new(false);
-    let map_open = RwSignal::new(false);
     let settings_open = RwSignal::new(false);
 
     let current_file = Memo::new(move |_| state.current_file_id_tracked());
@@ -870,7 +868,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
 
     // ── 2. At the play position ──────────────────────────────────────────
     let live = method.info().live_model.is_some().then(|| {
-        view! { <LiveView method=method current_file=current_file has_results=has_results map_open=map_open /> }
+        view! { <LiveView method=method current_file=current_file /> }
     });
 
     // ── 3. In this recording ─────────────────────────────────────────────
@@ -963,13 +961,6 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 {annotate}
             </div>
             {model}
-            // In a portal on <body>: the sidebar is hidden when closed on
-            // phones, and the dialog must not go with it.
-            {move || map_open.get().then(|| view! {
-                <leptos::portal::Portal>
-                    <SpeciesMapDialog open=map_open current_file=current_file method=method />
-                </leptos::portal::Portal>
-            })}
         </div>
     }
 }

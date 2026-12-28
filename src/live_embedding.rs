@@ -622,7 +622,7 @@ fn preview_window(start: f64, duration: f64, window: f64) -> (f64, f64) {
     (from, (from + window).min(duration))
 }
 
-/// The live view in the Call detection tab.
+/// "At the play position" in the Call detection tab, or the Latent space tab.
 pub const LIVE_VIEW: u8 = 1;
 /// The Live explorer tab.
 pub const EXPLORER: u8 = 2;
@@ -916,7 +916,7 @@ fn with_results(state: AppState) -> Option<Method> {
             Some(false)
                 if best.is_none()
                     && (method == shown || nothing_drawn())
-                    && (!missing(state, method) || missing(state, Method::BirdNet))
+                    && (!is_missing(state, method) || is_missing(state, Method::BirdNet))
                     && !analysing(state, key) =>
             {
                 best = Some(method);
@@ -929,7 +929,7 @@ fn with_results(state: AppState) -> Option<Method> {
 
 /// True when a file of `method`'s model is not on this device. False until the
 /// files have been looked for, and while one downloads.
-fn missing(state: AppState, method: Method) -> bool {
+pub fn is_missing(state: AppState, method: Method) -> bool {
     use classifier::DownloadStatus::{Failed, NotDownloaded};
     state.classifier.downloads().with_untracked(|d| {
         model_for(method)
@@ -1136,7 +1136,7 @@ pub fn set_map_box(el: Option<web_sys::HtmlElement>) {
     MAP_BOX_EL.with(|c| *c.borrow_mut() = el);
 }
 
-/// The Call detection tab's chart, when it is for the model shown.
+/// The Latent space tab's chart, when it is for the model shown.
 fn chart() -> Option<web_sys::HtmlElement> {
     let shown = MODEL.with(|m| m.get());
     CHART.with(|c| {
@@ -1302,7 +1302,7 @@ const ANALYSE_FIRST_MS: f64 = 5_000.0;
 /// True when the files of the model shown are on this device: they were when
 /// its names were read, and have not been deleted since.
 fn on_device(state: AppState) -> bool {
-    ON_DEVICE.with(|d| d.get()) && !missing(state, active().method)
+    ON_DEVICE.with(|d| d.get()) && !is_missing(state, active().method)
 }
 
 /// A window is wanted that has no stored reading, and the worker is not there
@@ -2492,7 +2492,9 @@ fn draw(state: AppState) {
 
 /// Draw, with `view` the pause's part of the chart (see [`PausedView`]).
 fn draw_view(state: AppState, view: PausedView) {
-    if charts().next().is_none() {
+    // The Call detection tab has only the names ([`readout`]).
+    let no_chart = charts().next().is_none();
+    if no_chart && !live_view_on() {
         return;
     }
     let main = chart();
@@ -2617,6 +2619,9 @@ fn draw_view(state: AppState, view: PausedView) {
                 .is_some_and(|(key, p)| (p.2 .0 - key.1 as f64 / 1000.0).abs() > 0.01),
             ultrasonic: RATE.with(|r| r.get()) >= ULTRASONIC_RATE,
         });
+        if no_chart {
+            return None;
+        }
         let ago = |r: &Reading| round3(((r.t - now) / 1000.0) as f32);
         let trail = trail_of(&h);
         // Each reading's percentile on each component, as the mean of the

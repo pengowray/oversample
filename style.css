@@ -13890,25 +13890,25 @@ body.hfr-nudge-on .hfr-switch {
     gap: 8px;
 }
 
-/* "At the play position" (live_view.rs): the rows, the strip, and the map
-   and component maps in the "Map and components" fold. */
+/* "At the play position" (live_view.rs), and the map and component maps of the
+   Latent space tab (latent_space.rs). */
 .live-emb {
     display: flex;
     flex-direction: column;
     gap: 2px;
 }
-.live-emb-chart {
-    margin: 0 16px;
-}
-.live-emb-chart.waiting {
-    height: 0;
-    overflow: hidden;
-}
-.live-emb > .cd-fold {
-    padding: 2px 8px 0;
-}
 .live-emb-maphost {
     padding: 0 8px;
+}
+.live-emb-maphost.waiting {
+    visibility: hidden;
+}
+.latent-line {
+    display: flex;
+    align-items: center;
+    min-height: 26px;
+    padding: 0 8px;
+    font-size: 12px;
 }
 .cd-map-btn-row {
     padding: 6px 8px 2px;
@@ -14200,17 +14200,8 @@ body.hfr-nudge-on .hfr-switch {
 .live-emb-full .live-emb-pcs {
     grid-column: 1;
 }
-.live-emb-full .cd-fold,
-.live-emb-full .cd-fold-body,
 .live-emb-full .live-emb-maphost {
     display: contents !important;
-}
-.live-emb-full .cd-fold-head,
-.live-emb-full .cd-map-btn-row {
-    display: none;
-}
-.live-emb-full .live-emb-chart {
-    margin: 0;
 }
 .live-emb-full .live-emb-tools {
     grid-column: 2;

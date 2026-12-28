@@ -2,12 +2,11 @@
 // (vendor/, Apache-2.0), loaded the first time the view is shown.
 //
 // Called from src/live_embedding.rs:
-//   oversampleLiveEmbedding.setMapHost(el, host)  (where the map goes)
 //   oversampleLiveEmbedding.setPins(el, pinsJson)  (pins on the component maps)
 //   oversampleLiveEmbedding.update(el, json, speciesJson, pcJson)
 //   oversampleLiveEmbedding.dispose(el)
-// The reading's top classes are drawn by the Call detection tab itself
-// (live_view.rs); `top` below is not drawn here.
+// The reading's top classes are drawn by the tabs themselves
+// (live_view.rs, latent_space.rs); `top` below is not drawn here.
 // `json` is { min, top: [[name, score, unlikelyHere]...],
 //   trail: [[x, y, secondsAgo, score, umapX, umapY]...] (x, y on the t-SNE layout),
 //   heard (any reading in the history),
@@ -1192,13 +1191,10 @@
     return full;
   }
 
-  // The strip goes in `el`; the map's tools, the map and the component maps
-  // go in el.__mapHost (the "Map and components" fold) when there is one.
+  // The map's tools, the map and the component maps, in `el`.
   function parts(el) {
     if (!el.__parts) {
       el.innerHTML = '';
-      const host = el.__mapHost || el;
-      if (host !== el) host.innerHTML = '';
       const mk = (cls, parent) => {
         const div = document.createElement('div');
         div.className = cls;
@@ -1206,9 +1202,9 @@
         return div;
       };
       const p = {
-        tools: mk('live-emb-tools', host),
-        map: mk('live-emb-map', host),
-        pcs: mk('live-emb-pcs', host),
+        tools: mk('live-emb-tools', el),
+        map: mk('live-emb-map', el),
+        pcs: mk('live-emb-pcs', el),
       };
       p.fullBtn = tools(el, p.tools);
       el.__parts = p;
@@ -1230,11 +1226,6 @@
   }
 
   window.oversampleLiveEmbedding = {
-    // Where the map and component maps go (see parts). Call before the
-    // first update.
-    setMapHost(el, host) {
-      el.__mapHost = host;
-    },
     // Which component maps carry a pin, and which pins are on: a JSON array
     // of bools, or null for no pins. Rebuilds the maps when pins come or go.
     setPins(el, json) {
@@ -1271,8 +1262,7 @@
       if (el.__last !== d) return; // a newer reading arrived while loading
       const p = parts(el);
       p.tools.__mark();
-      // The map's fold is closed: nothing to draw there. Opening it draws
-      // the map again (live_embedding::redraw).
+      // The map is hidden: nothing to draw.
       if (p.map.clientWidth === 0) return;
       const map = chartFor(p.map, () => viewChanged(el));
       const t0 = performance.now();
@@ -1356,7 +1346,6 @@
       el.__model = null;
       el.__swap = el.__whole = false;
       el.innerHTML = '';
-      if (el.__mapHost) el.__mapHost.innerHTML = '';
     },
   };
 })();
