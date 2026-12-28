@@ -4019,7 +4019,7 @@ impl AppState {
                 bandwidth_auto: true,
                 alpha_mode: ResonatorAlphaMode::ConstBandwidth,
                 q: 200.0,
-                hybrid_mode: ResonatorHybridMode::Off,
+                hybrid_mode: ResonatorHybridMode::Clean,
                 fft_mode: ResonatorFftMode::Single(512),
                 auto_quality: false,
                 layout: ResonatorLayout::Linear,

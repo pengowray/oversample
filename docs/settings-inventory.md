@@ -118,7 +118,7 @@ Findings:
 | "Layout": Linear, Log (`src/components/view_button.rs:436`) | `resonator.layout` `src/state.rs:1965` | `ResonatorLayout` | Linear | memory (app-wide) | `show.resonators.layout` | |
 | "Alpha": Const bandwidth, Const Q (`src/components/view_button.rs:461`) | `resonator.alpha_mode` `src/state.rs:1951` | `ResonatorAlphaMode` | Const bandwidth | memory (app-wide) | `show.resonators.alpha` | |
 | Slider titled "Q: N" (`src/components/view_button.rs:488`) | `resonator.q` `src/state.rs:1953` | f32, 10 to 1000, step 5 | 200 | memory (app-wide) | `show.resonators.q` | Const Q only. |
-| "Hybrid": Off, Clean (de-leak), Adaptive (sharp+fast) (`src/components/view_button.rs:511`) | `resonator.hybrid_mode` `src/state.rs:1956` | `ResonatorHybridMode` | Off | memory (app-wide) | `show.resonators.hybrid` | |
+| "Combine with FFT": Off, Clean, Adaptive (`src/components/view_button.rs:511`) | `resonator.hybrid_mode` `src/state.rs:1956` | `ResonatorHybridMode` | Clean | memory (app-wide) | `show.resonators.hybrid` | |
 | "Viewport zoom" (`src/components/view_button.rs:536`) | `resonator.viewport_bins` `src/state.rs:1967` | bool | true | memory (app-wide) | `show.resonators.viewport_bins` | |
 | "Auto quality (fps, live)" (`src/components/view_button.rs:549`) | `resonator.auto_quality` `src/state.rs:1963` | bool | false | memory (app-wide) | not in a scene | Live input only. |
 

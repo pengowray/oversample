@@ -474,8 +474,8 @@ pub fn MainViewButton() -> impl IntoView {
                     </div>
                     <div class="setting-row" style="padding: 4px 8px;">
                         <span class="setting-label"
-                            title="FFT-steered hybrid (files & live). Clean: gate the resonator with an FFT to remove its leakage skirts (crisp line, clean background). Adaptive: blend a sharp + fast bank by FFT tonalness — sharp on sustained tones, crisp on transients (≈2× cost live). Off: plain resonator.">
-                            "Hybrid"
+                            title="Clean: removes the haze around loud calls and the smear after them.\nAdaptive: sharper steady tones and clicks. Slower while listening or recording.\nOff: resonators only.">
+                            "Combine with FFT"
                         </span>
                         <select
                             class="setting-select"
@@ -496,8 +496,8 @@ pub fn MainViewButton() -> impl IntoView {
                             }
                         >
                             <option value="off">"Off"</option>
-                            <option value="clean">"Clean (de-leak)"</option>
-                            <option value="adaptive">"Adaptive (sharp+fast)"</option>
+                            <option value="clean">"Clean"</option>
+                            <option value="adaptive">"Adaptive"</option>
                         </select>
                     </div>
                     <label style="display:flex;align-items:center;gap:4px;cursor:pointer;padding:4px 8px;font-size:12px;"

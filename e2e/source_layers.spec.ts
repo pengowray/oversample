@@ -614,7 +614,7 @@ test("a selection is drawn over Source layers", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
-test("only the Spectrogram view is grey under Source layers", async ({ page }) => {
+test("only the Spectrogram and Resonators views are grey under Source layers", async ({ page }) => {
   const { errors } = await open(page);
   const filter = () =>
     page
@@ -623,15 +623,84 @@ test("only the Spectrogram view is grey under Source layers", async ({ page }) =
       .evaluate((el) => getComputedStyle(el).filter);
   const view = page.locator(".view-radio-group button").first();
   await expect.poll(filter).toContain("grayscale");
-  for (const name of ["Abstract", "Flow", "Resonators"]) {
+  for (const [name, grey] of [["Abstract", false], ["Flow", false], ["Resonators", true]] as const) {
     await view.click();
     await page.locator(".layer-panel").getByText(name, { exact: true }).click();
     await view.click();
     await expect(view).toContainText(name.slice(0, 4));
-    await expect.poll(filter, name).toBe("none");
+    if (grey) await expect.poll(filter, name).toContain("grayscale");
+    else await expect.poll(filter, name).toBe("none");
   }
   await view.click();
   await page.locator(".layer-panel").getByText("Spectrogram", { exact: true }).click();
   await expect.poll(filter).toContain("grayscale");
+  expect(errors).toEqual([]);
+});
+
+/** A WAV of steady 40 kHz calls, 60 ms long, every 100 ms, over quiet noise. */
+function callsWav(seconds: number) {
+  const wav = silentWav(seconds);
+  for (let i = 0; i < RATE * seconds; i++) {
+    const on = i % (RATE / 10) < RATE * 0.06;
+    const noise = Math.round(6 * Math.sin(i * i * 0.37));
+    wav.buffer.writeInt16LE((on ? Math.round(12_000 * Math.sin((2 * Math.PI * 40_000 * i) / RATE)) : 0) + noise, 44 + i * 2);
+  }
+  return { ...wav, name: "calls.wav" };
+}
+
+test("a zoomed band of the Resonators view has thin lines at the call's frequency", async ({ page }) => {
+  // The network says "line" in rows 422 to 431, which is 39.6 to 40.4 kHz.
+  const worker = FAKE_WORKER.replace("row = 510; row <= 514", "row = 422; row <= 431");
+  const { errors, colours } = await open(page, callsWav(3), worker);
+  await specButton(page).click();
+  await page.locator(".layer-panel").getByText("Resonators", { exact: true }).click();
+  await page.keyboard.press("Escape");
+  // Zoomed in to a band round 40 kHz with Shift+wheel on the frequency axis.
+  const box = (await page.locator(".main-view .chart-stage").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height * (1 - 40_000 / (RATE / 2)));
+  await page.keyboard.down("Shift");
+  const band = () =>
+    page.evaluate(() => {
+      type Snap = { displayFreqLo: number; displayFreqHi: number };
+      const s = (window as unknown as { __oversample_test: () => Snap }).__oversample_test();
+      return [s.displayFreqLo, s.displayFreqHi];
+    });
+  for (let i = 0; i < 40; i++) {
+    const [lo, hi] = await band();
+    if (hi - lo < 10_000) break;
+    await page.mouse.wheel(0, -100);
+    await page.waitForTimeout(30);
+  }
+  await page.keyboard.up("Shift");
+  const [lo, hi] = await band();
+  expect(hi - lo).toBeLessThan(10_000);
+  /** The rows of the picture with the colour of lines in the middle of the view, in Hz. */
+  const lines = () =>
+    page.locator(".source-layers-canvas").evaluate((el, { rgb, lo, hi }) => {
+      const c = el as HTMLCanvasElement;
+      const x = Math.round(c.width / 2);
+      const rows = new Set<number>();
+      const { data } = c.getContext("2d")!.getImageData(x - 60, 0, 120, c.height);
+      for (let y = 0; y < c.height; y++)
+        for (let i = 0; i < 120; i++) {
+          const at = (y * 120 + i) * 4;
+          if (data[at + 3] > 150 && rgb.every((v, k) => Math.abs(data[at + k] - v) < 30)) rows.add(y);
+        }
+      const ys = [...rows].sort((a, b) => a - b);
+      const hz = (y: number) => hi - (y / c.height) * (hi - lo);
+      return ys.length ? { from: hz(ys[ys.length - 1] + 1), to: hz(ys[0]) } : null;
+    }, { rgb: colours.lines, lo, hi });
+  // The network's own line is 1,000 Hz thick.
+  await expect
+    .poll(
+      async () => {
+        const l = await lines();
+        return l ? l.to - l.from : Infinity;
+      },
+      { timeout: 60_000 },
+    )
+    .toBeLessThan(600);
+  const l = (await lines())!;
+  expect(Math.abs((l.from + l.to) / 2 - 40_000)).toBeLessThan(100);
   expect(errors).toEqual([]);
 });

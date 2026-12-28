@@ -585,12 +585,12 @@ pub(super) fn entries() -> Vec<Entry> {
         ),
         Entry::new(
             "view.resonators.hybrid",
-            "Resonators: Hybrid",
+            "Resonators: Combine with FFT",
             Stage::Picture,
             plain!(
                 resonator.hybrid_mode,
-                ResonatorHybridMode::Off,
-                ResonatorHybridMode::Clean
+                ResonatorHybridMode::Clean,
+                ResonatorHybridMode::Off
             ),
         ),
         Entry::new(

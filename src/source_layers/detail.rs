@@ -37,6 +37,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
+pub mod resonators;
+
 /// Samples before and after a cell in which its row's loudest level is
 /// looked for. A line can be drawn up to 2 network columns (256 samples)
 /// from the call, so a shorter reach would miss the call there and take the
@@ -403,6 +405,7 @@ thread_local! {
 /// Forgets the pictures: the spectrogram tiles or the network's tiles they
 /// were made from are gone.
 pub fn clear() {
+    resonators::clear();
     PICTURES.with(|p| p.borrow_mut().kept.clear());
 }
 
@@ -489,7 +492,10 @@ fn picture(
         }
     }
     columns.extend_from(have);
-    let levels = levels(&key, before, after).ok_or(false)?;
+    let borrow = |tile: usize, f: &mut dyn FnMut(&[f32], usize, usize)| {
+        tile_cache::borrow_tile(key.sound.file_id, key.lod, tile, |t| whole(t, f)) == Some(true)
+    };
+    let levels = levels(&borrow, key.tile, margin(hop), before, after).ok_or(false)?;
     let width = levels.width;
     let strengths = refine(
         &levels,
@@ -529,23 +535,31 @@ fn picture(
     Ok((canvas, width, false))
 }
 
-/// The levels of the tile and of the columns beside it that count, from
-/// `before` tiles before it and `after` tiles after it.
-fn levels(key: &PictureKey, before: usize, after: usize) -> Option<Levels> {
-    let margin = margin(hop(key.lod));
-    let borrow = |tile: usize, f: &mut dyn FnMut(&[f32], usize, usize)| {
-        tile_cache::borrow_tile(key.sound.file_id, key.lod, tile, |t| {
-            let r = &t.rendered;
-            let (w, h) = (r.width as usize, r.height as usize);
-            let whole = w > 0 && h > 1 && r.db_data.len() == w * h;
-            if whole {
-                f(&r.db_data, w, h);
-            }
-            whole
-        }) == Some(true)
-    };
+/// Runs `f` on a tile's levels, its width and its height, if it has them all.
+fn whole(t: &tile_cache::Tile, f: &mut dyn FnMut(&[f32], usize, usize)) -> bool {
+    let r = &t.rendered;
+    let (w, h) = (r.width as usize, r.height as usize);
+    let whole = w > 0 && h > 1 && r.db_data.len() == w * h;
+    if whole {
+        f(&r.db_data, w, h);
+    }
+    whole
+}
+
+/// Runs a function on a tile's levels, as [`whole`] does.
+type Borrow<'a> = &'a dyn Fn(usize, &mut dyn FnMut(&[f32], usize, usize)) -> bool;
+
+/// The levels of tile `own` and of up to `margin` columns on each side of it,
+/// from `before` tiles before it and `after` tiles after it.
+fn levels(
+    borrow: Borrow,
+    own: usize,
+    margin: usize,
+    before: usize,
+    after: usize,
+) -> Option<Levels> {
     let (mut width, mut rows) = (0, 0);
-    if !borrow(key.tile, &mut |_, w, h| (width, rows) = (w, h)) {
+    if !borrow(own, &mut |_, w, h| (width, rows) = (w, h)) {
         return None;
     }
     let start = margin.min(before * TILE_COLS);
@@ -557,7 +571,7 @@ fn levels(key: &PictureKey, before: usize, after: usize) -> Option<Levels> {
         let mut more = 0;
         for n in 1..=after {
             let mut w2 = 0;
-            if !borrow(key.tile + n, &mut |_, w, h| {
+            if !borrow(own + n, &mut |_, w, h| {
                 w2 = if h == rows { w } else { 0 }
             }) || w2 == 0
             {
@@ -571,9 +585,9 @@ fn levels(key: &PictureKey, before: usize, after: usize) -> Option<Levels> {
         last = 0;
     }
     let mut db = vec![f32::NEG_INFINITY; rows * cols];
-    for tile in key.tile - before..=key.tile + last {
+    for tile in own - before..=own + last {
         // The tile's first column, counted from the first one kept.
-        let to = (tile as i64 - key.tile as i64) * TILE_COLS as i64 + start as i64;
+        let to = (tile as i64 - own as i64) * TILE_COLS as i64 + start as i64;
         let ok = borrow(tile, &mut |data, w, h| {
             if h != rows {
                 return;
@@ -628,12 +642,34 @@ pub fn draw(
     may_make: &dyn Fn() -> bool,
 ) -> (Vec<(f64, f64)>, bool) {
     PICTURES.with(|p| p.borrow_mut().frame += 1);
+    let row_pool = place.pool().rows;
+    draw_tiles(ctx, place, stretch, place.y_range(), |tile| {
+        let key = PictureKey {
+            sound: stretch.sound,
+            lod: stretch.lod,
+            tile,
+            shown: stretch.shown,
+            row_pool,
+        };
+        picture(key, with_packed, may_make())
+    })
+}
+
+/// Draws the picture that `picture` gives for each tile of `stretch`, from
+/// `y_top` to `y_bottom`. Gives what [`draw`] gives.
+fn draw_tiles(
+    ctx: &CanvasRenderingContext2d,
+    place: &Placement,
+    stretch: &Stretch,
+    (y_top, y_bottom): (f64, f64),
+    picture: impl Fn(usize) -> Result<(HtmlCanvasElement, usize, bool), bool>,
+) -> (Vec<(f64, f64)>, bool) {
     let &Stretch {
         sound,
         lod,
         scroll,
         visible,
-        shown,
+        ..
     } = stretch;
     let tile_samples = (TILE_COLS * hop(lod)) as f64;
     let end = ((scroll + visible) * place.rate).min(sound.total as f64);
@@ -648,20 +684,11 @@ pub fn draw(
     let x_of = |sample: f64| (sample / place.rate - scroll) * place.px_per_sec;
     let mut tiles: Vec<usize> = (from..=to).collect();
     tiles.sort_by_key(|&t| (2 * t).abs_diff(from + to));
-    let row_pool = place.pool().rows;
-    let (y_top, y_bottom) = place.y_range();
     let (mut without, mut left) = (Vec::new(), false);
     for tile in tiles {
-        let key = PictureKey {
-            sound,
-            lod,
-            tile,
-            shown,
-            row_pool,
-        };
         // Whole pixels, so that tiles neither overlap nor leave a gap.
         let x0 = x_of(tile as f64 * tile_samples).round();
-        match picture(key, with_packed, may_make()) {
+        match picture(tile) {
             Ok((canvas, width, again)) => {
                 left |= again;
                 let x1 = x_of(tile as f64 * tile_samples + (width * hop(lod)) as f64).round();

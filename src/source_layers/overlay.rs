@@ -308,7 +308,8 @@ pub(super) fn compose(
 }
 
 /// Whether the main view has layers: the switch is on, and it is the
-/// Spectrogram view. The others keep their colours. Tracks.
+/// Spectrogram or the Resonators view ([`super::has_layers`]). The others keep
+/// their colours. Tracks.
 ///
 /// The spectrogram under the layers is then grey and dimmed, so that the only
 /// colours in the picture are the layers' own: by a CSS filter in the flat
@@ -316,7 +317,7 @@ pub(super) fn compose(
 /// export with the layers does it with a canvas filter.
 pub fn on(state: AppState) -> bool {
     state.source_layers.enabled().get()
-        && state.viewmode.main_view().get() == crate::state::MainView::Spectrogram
+        && super::has_layers(state.viewmode.main_view().get())
 }
 
 /// A colour of a spectrogram that is drawn without a CSS filter, as [`on`]
@@ -332,6 +333,8 @@ pub struct Wanted {
     target: Target,
     shown: [bool; SOURCE_LAYERS_COUNT],
     detail_from: DetailFrom,
+    /// The rows of the resonator tiles on screen, in the Resonators view.
+    resonators: Option<(detail::resonators::Band, usize)>,
 }
 
 /// What [`draw`] would draw, or `None` when the switch is off, every layer is
@@ -348,11 +351,25 @@ pub fn wanted(state: AppState) -> Option<Wanted> {
     let shown = sl.shown().get();
     let detail_from = sl.detail_from().get();
     let target = target(state)?;
+    let resonators = resonator_rows(state, f64::from(target.rate));
     shown.iter().any(|&s| s).then_some(Wanted {
         target,
         shown,
         detail_from,
+        resonators,
     })
+}
+
+/// The band and the number of the resonator tiles' rows, in the Resonators
+/// view. Tracks.
+fn resonator_rows(state: AppState, rate: f64) -> Option<(detail::resonators::Band, usize)> {
+    if state.viewmode.main_view().get() != crate::state::MainView::Resonators {
+        return None;
+    }
+    let (lo, hi) = state.resonator.viewport_range().get().unwrap_or((0.0, rate / 2.0));
+    let band = detail::resonators::Band { lo, hi };
+    let lod = crate::canvas::tile_cache::select_lod(state.view.zoom_level().get());
+    Some((band, state.resonator.fft_mode().get().fft_for_lod(lod) / 2 + 1))
 }
 
 /// The part of the recording on a canvas `width` by `height` px, with
@@ -389,6 +406,7 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
         target: t,
         shown,
         detail_from,
+        resonators,
     } = wanted;
     let rate = f64::from(t.rate);
     let nyquist = rate / 2.0;
@@ -412,8 +430,17 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
     let mut waiting = false;
     // Zoomed in, the layers have the spectrogram's detail wherever its tiles
     // and the network's are computed, and the network's own pictures in the
-    // rest of the view.
-    let rest = match detail_from.lod(zoom) {
+    // rest of the view. The Resonators view has its own tiles, with more
+    // detail where it is zoomed in to a band.
+    let lod = match (resonators, detail_from) {
+        (None, _) => detail_from.lod(zoom),
+        (_, DetailFrom::Model) => None,
+        (Some((band, rows)), _) => {
+            let lod = crate::canvas::tile_cache::select_lod(zoom);
+            detail::resonators::is_finer(lod, *band, *rows, rate).then_some(lod)
+        }
+    };
+    let rest = match lod {
         Some(lod) => {
             let stretch = detail::Stretch {
                 sound: detail::Sound {
@@ -426,16 +453,17 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
                 visible,
                 shown: *shown,
             };
-            let (without, left) = detail::draw(
-                ctx,
-                &place,
-                &stretch,
-                &|tile, f| {
-                    let key = cache::drawn_key(t, tile)?;
-                    cache::with_packed(&key, f).then_some(key.3)
-                },
-                &|| js_sys::Date::now() - t0 < MAKING_MS,
-            );
+            let packed = |tile: u64, f: &mut dyn FnMut(&[u8])| {
+                let key = cache::drawn_key(t, tile)?;
+                cache::with_packed(&key, f).then_some(key.3)
+            };
+            let may_make = || js_sys::Date::now() - t0 < MAKING_MS;
+            let (without, left) = match resonators {
+                Some((band, _)) => {
+                    detail::resonators::draw(ctx, &place, &stretch, *band, &packed, &may_make)
+                }
+                None => detail::draw(ctx, &place, &stretch, &packed, &may_make),
+            };
             waiting = left;
             Some(without)
         }
@@ -523,7 +551,12 @@ pub fn SourceLayersCanvas(
         // Zoomed in, the layers take their detail from the spectrogram's
         // tiles, so they are drawn again when more tiles are computed.
         let zoom = view.map_or(1.0, |v| v.1);
-        if on(state) && state.source_layers.detail_from().get().lod(zoom).is_some() {
+        let resonators = state.viewmode.main_view().get() == crate::state::MainView::Resonators;
+        let detail_from = state.source_layers.detail_from().get();
+        if on(state)
+            && (detail_from.lod(zoom).is_some()
+                || resonators && detail_from == DetailFrom::Spectrogram)
+        {
             state.viewmode.tile_ready_signal().track();
         }
         // In 3D the spectrogram's draw Effect draws the layers, on the canvas
