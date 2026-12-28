@@ -140,22 +140,17 @@ fn row_view(state: AppState, first: Row, shown: Memo<Vec<Row>>, full: bool) -> i
                     <span class="heard-when">{move || row.with(|r| r.when.clone())}</span>
                 })}
             </td>
-            {if full {
-                view! {
-                    <td class="detection-col-num" title="Highest confidence">
-                        {move || row.with(|r| r.best.clone())}
-                    </td>
-                }.into_any()
-            } else {
-                view! {
-                    <td class="detection-col-num">{move || row.with(|r| r.last.clone())}</td>
-                }.into_any()
-            }}
+            <td class="detection-col-num" title="Highest confidence">
+                {move || row.with(|r| r.best.clone())}
+            </td>
+            {(!full).then(|| view! {
+                <td class="detection-col-num heard-time">{move || row.with(|r| r.last.clone())}</td>
+            })}
         </tr>
     }
 }
 
-/// The table: name, when and highest confidence with `full`, else name and time.
+/// The table: name, when and highest confidence with `full`, else name, confidence and time.
 fn table(state: AppState, full: bool) -> impl IntoView {
     let rows = rows(state);
     let show_all = RwSignal::new(false);

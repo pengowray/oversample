@@ -84,8 +84,10 @@ impl Heard {
         window_ms: f64,
         method: Method,
         min: f32,
-        found: Vec<Match>,
+        mut found: Vec<Match>,
     ) -> Vec<String> {
+        // The list is shown from its end, so the surest of a reading goes last.
+        found.sort_by(|a, b| a.score.total_cmp(&b.score));
         self.since.get_or_insert(at);
         self.at = at;
         let mut best = Vec::new();

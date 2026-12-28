@@ -24,7 +24,7 @@ use crate::off::{self, Off};
 use crate::overlays::{Overlay, SettingsPlace};
 use crate::pip::PipBox;
 use crate::state::store_fields::*;
-use crate::state::{AppState, LayerPanel, RightSidebarTab};
+use crate::state::{AppState, DetectionMethod, LayerPanel, RightSidebarTab};
 use leptos::prelude::*;
 
 /// A row of the menu.
@@ -123,6 +123,13 @@ impl Subject {
     }
 
     fn note(self, state: AppState) -> Option<String> {
+        // Why its overlay is off, which a phone has no tooltip for.
+        if let Some(o @ Overlay::Detections) = self.overlay.filter(|o| !o.available(state)) {
+            return Some(match state.call_detection.method().get() {
+                DetectionMethod::Off => "No method chosen".to_string(),
+                _ => format!("{}: no results yet", o.note(state).unwrap_or_default()),
+            });
+        }
         match self.note {
             Some(note) => Some(note.to_string()),
             None => self.overlay.and_then(|o| o.note(state)),

@@ -160,6 +160,7 @@ test("Location: off at the start, then marks, then hides the unlikely bird", asy
   await expect(brief).toHaveCount(0);
   await expect(bird(page, HEARS.left)).toBeVisible();
   await expect(page.locator(".heard-section")).toContainText("1 bird hidden: unlikely here");
+  await expect(page.locator(".cd-in-force")).toContainText("unlikely birds hidden");
   await page.screenshot({ path: info.outputPath("hidden.png") });
   // Off takes away the marks and the check box.
   await where.selectOption({ label: "Off" });

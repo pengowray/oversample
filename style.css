@@ -6526,8 +6526,15 @@ a.open-link-btn {
 .heard-section .cd-head .detection-link-btn {
     font-size: 11px;
 }
-.heard-now .cd-name-line {
+/* Only the time is green: a bird that called a moment ago is as important as
+   one that is heard now. */
+.heard-now .heard-when,
+.heard-now .heard-time {
     color: #7fe0b4;
+}
+/* Wide enough for "23:54:33", so that "now" doesn't move the other columns. */
+.heard-time {
+    width: 62px;
 }
 .heard-more {
     padding: 4px 8px;
@@ -14042,13 +14049,17 @@ body.hfr-nudge-on .hfr-switch {
     flex: none;
     max-width: none;
     width: 100%;
+    min-height: 26px;
 }
 .latent-line {
     display: flex;
     align-items: center;
-    min-height: 26px;
+    /* Always two lines high: a long bird name must not move the map. */
+    min-height: 36px;
+    line-height: 16px;
     padding: 0 8px;
     font-size: 12px;
+    font-variant-numeric: tabular-nums;
 }
 .cd-map-btn-row {
     padding: 6px 8px 2px;

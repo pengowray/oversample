@@ -142,10 +142,14 @@ pub(super) fn place_fact(state: AppState, method: Method, file: Option<u64>) -> 
             (name, week)
         }
     };
-    Some(match month_of(week) {
+    let mut fact = match month_of(week) {
         Some(m) => format!("{where_} in {m}"),
         None => format!("{where_}, any month"),
-    })
+    };
+    if state.call_detection.hide_unlikely().get() {
+        fact.push_str(", unlikely birds hidden");
+    }
+    Some(fact)
 }
 
 /// Keep the location list of the current file while it has results of `method`
