@@ -1422,7 +1422,7 @@ pub async fn arm_live_doc(state: &AppState) {
     if let Some(idx) = state.live_index_untracked() {
         if is_reusable_live_doc(state, idx) {
             convert_listen_to_armed(state); // no-op unless it's a stale listen entry
-            crate::audio::live_recording::open_live_entry(state, idx);
+            crate::audio::live_recording::open_entry(state, idx);
             return;
         }
     }

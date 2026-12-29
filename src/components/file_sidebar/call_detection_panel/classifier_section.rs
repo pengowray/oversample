@@ -172,7 +172,7 @@ pub(super) fn starts_soon(state: AppState, key: classifier::RunKey) -> bool {
 /// seconds), with `step_secs` between window starts. Nothing is analysed after
 /// a Stop during the download, or when other channels are chosen or another
 /// analysis is started.
-fn analyse(
+pub(super) fn analyse(
     state: AppState,
     file_id: u64,
     choice: ModelChoice,

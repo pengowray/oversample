@@ -2,7 +2,8 @@
 //! (`crate::birds_heard`), in the Call detection tab and in the
 //! picture-in-picture box.
 
-use crate::birds_heard::{self as heard, clock, clock_minutes, Bird, RowKey, Track};
+use crate::audio::live_recording::open_entry;
+use crate::birds_heard::{self as heard, clock, clock_minutes, Bird, RowKey, Saved, Track};
 use crate::classifier::summary::confidence_text;
 use crate::components::file_sidebar::{hidden_birds, low_tag};
 use crate::components::icons::Icon;
@@ -117,6 +118,39 @@ fn play_button(state: AppState, row: &Row) -> impl IntoView {
     }
 }
 
+/// "Save" of a row, which makes a recording of the sound that ▶ plays. Then
+/// "Open", which opens that recording.
+fn save_button(state: AppState, key: RowKey, name: String) -> impl IntoView {
+    let key = StoredValue::new(key);
+    let saved = Memo::new(move |_| key.with_value(heard::saved));
+    move || match saved.get() {
+        Saved::No => {
+            let title = format!("Save the sound heard as {name} as a recording");
+            let press = move |_| key.with_value(|k| heard::save(state, k));
+            view! {
+                <button class="detection-link-btn heard-save" title=title on:click=press>"Save"</button>
+            }
+            .into_any()
+        }
+        Saved::Saving => view! { <span class="heard-save">"Saving\u{2026}"</span> }.into_any(),
+        Saved::As(file) => {
+            let title = state.library.files().with_untracked(|files| {
+                let file = files.iter().find(|f| f.id == file);
+                file.map(|f| format!("Open {}", f.name))
+            });
+            let press = move |_| {
+                if let Some(at) = state.file_idx_for_id(file) {
+                    open_entry(&state, at);
+                }
+            };
+            view! {
+                <button class="detection-link-btn heard-save" title=title on:click=press>"Open"</button>
+            }
+            .into_any()
+        }
+    }
+}
+
 /// One row. Its button stays the same element while the bird calls: a press
 /// must not be lost because the row was drawn again.
 fn row_view(state: AppState, first: Row, shown: Memo<Vec<Row>>, full: bool) -> impl IntoView {
@@ -129,6 +163,13 @@ fn row_view(state: AppState, first: Row, shown: Memo<Vec<Row>>, full: bool) -> i
     });
     let sound = Memo::new(move |_| row.with(|r| r.sound));
     let (name, scientific) = (play_row.name.clone(), play_row.scientific.clone());
+    let save = StoredValue::new((play_row.key.clone(), play_row.name.clone()));
+    let save = move || {
+        sound.get().then(|| {
+            let (key, name) = save.get_value();
+            save_button(state, key, name)
+        })
+    };
     view! {
         <tr
             class:detection-row-other=move || row.with(|r| r.low)
@@ -146,7 +187,10 @@ fn row_view(state: AppState, first: Row, shown: Memo<Vec<Row>>, full: bool) -> i
                 </span>
                 // Under the name: the sidebar is about 200 px wide.
                 {full.then(|| view! {
-                    <span class="heard-when">{move || row.with(|r| r.when.clone())}</span>
+                    <span class="heard-line">
+                        <span class="heard-when">{move || row.with(|r| r.when.clone())}</span>
+                        {save}
+                    </span>
                 })}
             </td>
             <td class="detection-col-num" title="Highest confidence">
@@ -154,12 +198,14 @@ fn row_view(state: AppState, first: Row, shown: Memo<Vec<Row>>, full: bool) -> i
             </td>
             {(!full).then(|| view! {
                 <td class="detection-col-num heard-time">{move || row.with(|r| r.last.clone())}</td>
+                <td class="heard-col-save">{save}</td>
             })}
         </tr>
     }
 }
 
-/// The table: name, when and highest confidence with `full`, else name, confidence and time.
+/// The table: name, when, "Save" and highest confidence with `full`, else name,
+/// confidence, time and "Save".
 fn table(state: AppState, track: Memo<Track>, full: bool) -> impl IntoView {
     let rows = rows(state, track);
     let show_all = RwSignal::new(false);

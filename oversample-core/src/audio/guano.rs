@@ -18,6 +18,15 @@ impl GuanoMetadata {
     }
 
     /// Build the GUANO text representation (key: value lines).
+    /// Gives `key` the value `value`, in its place when it has one already.
+    pub fn set(&mut self, key: &str, value: &str) -> &mut Self {
+        match self.fields.iter_mut().find(|(k, _)| k == key) {
+            Some((_, v)) => *v = value.to_string(),
+            None => _ = self.add(key, value),
+        }
+        self
+    }
+
     pub fn to_text(&self) -> String {
         build_guano_text(&self.fields)
     }

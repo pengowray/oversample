@@ -1281,3 +1281,55 @@ pub(super) fn event_target_checked(ev: &web_sys::Event) -> bool {
         .map(|el| el.checked())
         .unwrap_or(false)
 }
+
+/// Analyse the whole of the current file, `file_id`, with `method`, after
+/// downloading what it needs. For a button outside the tab.
+pub(crate) fn analyse_file(state: AppState, file_id: u64, method: crate::classifier::Method) {
+    let choice = crate::live_embedding::model_for(method).choice;
+    let step = crate::settings::get_classifier_step().secs(method);
+    classifier_section::analyse(state, file_id, choice, step, None);
+}
+
+/// The status of the files that `method` needs to analyse file `file_id`, and their
+/// size. Reactive.
+fn files_status(
+    state: AppState,
+    file_id: u64,
+    method: crate::classifier::Method,
+) -> (crate::classifier::DownloadStatus, u64) {
+    let choice = crate::live_embedding::model_for(method).choice;
+    let files = crate::classifier::run_files(state, file_id, choice);
+    let downloads = state.classifier.downloads();
+    let status = downloads.with(|d| classifier_section::combined_status(d, &files));
+    (status, files.iter().map(|f| f.size).sum())
+}
+
+/// What the run on file `file_id` is doing, `None` without one. Reactive.
+pub(crate) fn run_text(state: AppState, file_id: u64) -> Option<String> {
+    use crate::classifier::{DownloadStatus, RunStatus};
+    if !combined::run_on(state, file_id) {
+        return None;
+    }
+    if let RunStatus::LoadingModel { method, .. } = state.classifier.run().get() {
+        let (status, size) = files_status(state, file_id, method);
+        if let DownloadStatus::Downloading { fraction } = status {
+            return Some(classifier_section::downloading_text(
+                "model", fraction, size,
+            ));
+        }
+    }
+    Some(combined::run_progress(state, None).text)
+}
+
+/// Why the last run on file `file_id` failed, `None` when it did not. Reactive.
+pub(crate) fn run_error(state: AppState, file_id: u64) -> Option<String> {
+    use crate::classifier::RunStatus;
+    match state.classifier.run().get() {
+        RunStatus::Failed {
+            file_id: failed,
+            error,
+            ..
+        } if failed == file_id => Some(error.to_string()),
+        _ => None,
+    }
+}

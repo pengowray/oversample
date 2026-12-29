@@ -49,7 +49,7 @@ pub(crate) fn note(b: PipBox) -> &'static str {
         PipBox::Formants => "Resonances of a voice: F1 against F2",
         PipBox::Drawing => "Shape and colour show the kind of sound",
         PipBox::Garden => "Plants that move with the sound",
-        PipBox::Birds => "Species that the live mic heard",
+        PipBox::Birds => "Species heard by the live mic, or in the open file",
     }
 }
 

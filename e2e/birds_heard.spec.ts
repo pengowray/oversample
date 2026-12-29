@@ -2,6 +2,8 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { test, expect, type Page } from "@playwright/test";
+import { closeAndDelete, undoTime } from "./close_file";
+import { stubApp, systemDefault } from "./native_app";
 import { GEO_FILES, HEARS, LEFT, RIGHT, V3_BYTES, V3_CLASSES, V3_FILE, annotations, status, storeModels } from "./fake_classifier";
 
 /**
@@ -167,14 +169,19 @@ for (const method of ["BirdNET+ V3.0", "Birds and bats"]) {
     // Another file while the mic is on: nothing of what the mic hears.
     await openOther(page);
     await expect(page.locator(".heard-section")).toHaveCount(0);
-    await expect(birdsBox(page).locator("tbody tr")).toHaveCount(0);
+    await expect(birdsBox(page).locator("tbody tr", { hasText: HEARS.left })).toHaveCount(0);
     await expect(page.locator(".cd-head-title", { hasText: "Now" })).toHaveCount(0);
-    await expect(birdsBox(page)).toContainText("Another file is open");
     await page.screenshot({ path: info.outputPath("other-file.png") });
 
     // The mic's list goes on meanwhile: the second bird calls 11 s after the first.
     await page.waitForTimeout(21_000);
-    await birdsBox(page).getByRole("button", { name: "Show live mic" }).click();
+    // BirdNET+ V3.0 analyses a short file by itself, and then the box has its birds.
+    if (method === "Birds and bats") {
+      await expect(birdsBox(page)).toContainText("Analyse this file to list its birds");
+      await birdsBox(page).getByRole("button", { name: "Show live mic" }).click();
+    } else {
+      await file(page, "Live mic").click();
+    }
     await expect(title(page)).toHaveText("Monitoring live mic");
     await expect(bird(page, HEARS.right)).toBeVisible({ timeout: 500 });
     await expect(bird(page, HEARS.left)).toBeVisible();
@@ -183,13 +190,120 @@ for (const method of ["BirdNET+ V3.0", "Birds and bats"]) {
     // Turning Monitor off with the other file open leaves that file open.
     await openOther(page);
     await page.locator(".listen-btn").click();
-    await expect(birdsBox(page)).toContainText("Turn on Monitor");
+    await expect(page.locator(".listen-btn.active")).toHaveCount(0);
     await expect(title(page)).toContainText("fake-audio");
     await file(page, "Live mic").click();
     await expect(bird(page, HEARS.right)).toBeVisible();
     await expect(birdsBox(page).locator("tbody tr", { hasText: HEARS.right })).toBeVisible();
   });
 }
+
+test("a bird heard while monitoring can be saved as a recording", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  await open(page, "BirdNET+ V3.0");
+  await page.locator(".listen-btn").click();
+  await openBirdsBox(page);
+  const inBox = birdsBox(page).locator("tbody tr", { hasText: HEARS.left });
+  // Its first sound is shorter than 3 s, because Monitor has just been turned on.
+  await expect(birdsBox(page).locator("tbody tr", { hasText: HEARS.right })).toBeVisible({ timeout: 40_000 });
+  await inBox.getByRole("button", { name: "Save" }).click();
+  const saved = file(page, /Emerald-chinned_Hummingbird_\d{8}_\d{6}\.wav/);
+  await expect(saved).toBeVisible();
+  // The mic stays open, and the same row in the tab has the recording too.
+  await expect(title(page)).toHaveText("Monitoring live mic");
+  await expect(inBox.getByRole("button", { name: "Open" })).toBeVisible();
+  await expect(bird(page, HEARS.left).getByRole("button", { name: "Open" })).toBeVisible();
+  await page.screenshot({ path: info.outputPath("saved.png") });
+
+  await inBox.getByRole("button", { name: "Open" }).click();
+  await expect(title(page)).toContainText("Emerald-chinned_Hummingbird");
+  await expect(saved).toContainText("3.0s");
+  await openTab(page, "Info");
+  const details = page.locator(".sidebar-panel, .right-sidebar").last();
+  await expect(details).toContainText("Species (Auto)", { ignoreCase: true });
+  await expect(details).toContainText(`${HEARS.left}, confidence 0.90, BirdNET+ V3.0`);
+  await page.screenshot({ path: info.outputPath("opened.png") });
+
+  // Closing the recording gives the row its "Save" back.
+  await saved.locator(".file-item-close").click();
+  await undoTime(page, 500);
+  await closeAndDelete(page);
+  await file(page, "Live mic").click();
+  await expect(inBox.getByRole("button", { name: "Save" })).toBeVisible({ timeout: 20_000 });
+});
+
+test("the Birds heard box says why a file could not be analysed", async ({ page }) => {
+  await storeModels(page, { analyse: true, waitMs: 0, tones: [4000, 9000], classes: V3_CLASSES }, []);
+  await page.goto("/");
+  await page.locator('input[type="file"]').first().setInputFiles(mic);
+  await expect(title(page)).toContainText("two-birds");
+  await openBirdsBox(page);
+  // `storeModels` blocks all servers, so the download fails.
+  await birdsBox(page).getByRole("button", { name: /^Download and analyse \(\d+ MB\)$/ }).click();
+  await expect(birdsBox(page)).toContainText(/Could not download .*Failed to fetch/);
+  await expect(birdsBox(page).getByRole("button", { name: /^Download and analyse/ })).toBeVisible();
+});
+
+for (const fails of [false, true]) {
+  test(`in the apps, Save writes the heard bird to a file${fails ? ", and says when it can't" : ""}`, async ({ page }) => {
+    test.setTimeout(120_000);
+    await storeModels(page, { analyse: true, waitMs: 0, tones: [4000, 9000], classes: V3_CLASSES }, []);
+    await page.addInitScript((models) => { (window as any).__models = models; }, { [V3_FILE]: V3_BYTES });
+    await stubApp(page);
+    await page.addInitScript((fails) => {
+      const native = (window as any).__TAURI_INTERNALS__;
+      const invoke = native.invoke;
+      native.invoke = (cmd: string, ...rest: unknown[]) =>
+        fails && cmd === "save_open_recording" ? Promise.reject("disk full") : invoke(cmd, ...rest);
+    }, fails);
+    await page.goto("/");
+    await openTab(page, "Call detection");
+    await pickMethod(page, "BirdNET+ V3.0");
+    await page.keyboard.press("l");
+    await systemDefault(page).click();
+    const row = bird(page, HEARS.left);
+    await row.getByRole("button", { name: "Save" }).click({ timeout: 40_000 });
+    await expect(row.getByRole("button", { name: "Open" })).toBeVisible();
+    const name = /^Emerald-chinned_Hummingbird_\d{8}_\d{6}\.wav$/;
+    if (fails) {
+      await expect(page.getByText("Recording not saved: disk full")).toBeVisible();
+      await expect(page.getByText("Recording saved")).toHaveCount(0);
+      // It is in the list, and can be saved there.
+      await expect(file(page, "Emerald-chinned_Hummingbird")).toContainText("*");
+      return;
+    }
+    await expect(page.getByText("Recording saved")).toBeVisible();
+    expect(await page.evaluate(() => (window as any).__saved)).toEqual([expect.stringMatching(name)]);
+    await expect(file(page, "Emerald-chinned_Hummingbird")).not.toContainText("*");
+  });
+}
+
+test("the Birds heard box has the birds of an opened file, and plays them", async ({ page }, info) => {
+  test.setTimeout(120_000);
+  await open(page, "Birds and bats");
+  await openTab(page, "Info");
+  await page.locator('input[type="file"]').first().setInputFiles(mic);
+  await expect(title(page)).toContainText("two-birds");
+  await openBirdsBox(page);
+  await expect(birdsBox(page)).toContainText("Analyse this file to list its birds");
+  await page.screenshot({ path: info.outputPath("not-analysed.png") });
+  await birdsBox(page).getByRole("button", { name: "Analyse" }).click();
+  const row = (name: string) => birdsBox(page).locator("tbody tr", { hasText: name });
+  await expect(row(HEARS.left)).toContainText("0.90", { timeout: 30_000 });
+  await expect(row(HEARS.left).locator(".heard-time")).toHaveText("0s");
+  // 11 s to 13 s, in windows of 3 s.
+  await expect(row(HEARS.right).locator(".heard-time")).toHaveText(/^(9|12)s$/);
+  await expect(birdsBox(page)).not.toContainText("Only a part");
+  const sure = await birdsBox(page).locator('tbody td[title="Highest confidence"]').allTextContents();
+  expect(sure).toEqual([...sure].sort().reverse());
+  await page.screenshot({ path: info.outputPath("file-birds.png") });
+
+  await row(HEARS.right).locator(".heard-play").click();
+  await expect(row(HEARS.right).locator('.heard-play[title="Stop"]')).toBeVisible();
+  await expect(row(HEARS.left).locator('.heard-play[title="Stop"]')).toHaveCount(0);
+  // Only the window is played.
+  await expect(row(HEARS.right).locator('.heard-play[title="Stop"]')).toHaveCount(0, { timeout: 6000 });
+});
 
 async function record(page: Page) {
   await page.locator(".rec-btn").click();

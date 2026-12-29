@@ -13,8 +13,14 @@
 //! detection tab and in a picture-in-picture box (`components::birds_heard`).
 //! The readings of a recording also go into its results
 //! (`crate::classifier::mic_readings`), from which its birds can be kept.
+//! "Save" makes a recording of a row's sound ([`save`]), also when nothing is
+//! recorded.
 
+use crate::audio::live_recording::{self, ClipFacts};
 use crate::classifier::{Method, MethodFacts, SpeciesLabel};
+use crate::file_status::FileStatus;
+use crate::record_to::{self, RecordTo};
+use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -164,6 +170,55 @@ pub type RowKey = (Track, String);
 struct Clip {
     samples: Vec<i16>,
     rate: u32,
+    /// When it ended (ms since 1970).
+    end: f64,
+}
+
+impl Clip {
+    fn ms(&self) -> f64 {
+        self.samples.len() as f64 / f64::from(self.rate) * 1000.0
+    }
+}
+
+/// Whether a sound (its end and length, ms) has all of `old` and more. The first
+/// readings after the mic opens have less than 3 s of sound, and the next ones have
+/// the same sound with more after it. `end` is when the reading was done, which can
+/// be late by [`LATE_MS`].
+fn has_more_than(new: (f64, f64), old: (f64, f64)) -> bool {
+    let start = |(end, ms): (f64, f64)| end - ms;
+    new.1 > old.1 && start(new) <= start(old) + LATE_MS
+}
+
+const LATE_MS: f64 = 500.0;
+
+/// Whether a row's sound has been made a recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Saved {
+    No,
+    Saving,
+    /// It is this file.
+    As(u64),
+}
+
+/// The sound of a row that was made a recording.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct SavedSound {
+    /// When it ended (ms since 1970).
+    end: f64,
+    /// `None` while it is being made.
+    file: Option<u64>,
+}
+
+impl SavedSound {
+    /// For a row whose sound ended at `end` and is `ms` long. While a bird calls,
+    /// its sound is replaced by a surer one of the same call: that counts as saved.
+    fn of(self, end: f64, ms: f64) -> Saved {
+        match self.file {
+            _ if (end - self.end).abs() >= ms => Saved::No,
+            None => Saved::Saving,
+            Some(file) => Saved::As(file),
+        }
+    }
 }
 
 /// The sound sent for a reading.
@@ -179,6 +234,7 @@ thread_local! {
     static CLIPS: RefCell<HashMap<RowKey, Rc<Clip>>> = RefCell::new(HashMap::new());
     /// Of the request that is out.
     static SENT: RefCell<Option<Sent>> = const { RefCell::new(None) };
+    static SAVED: ArcRwSignal<HashMap<RowKey, SavedSound>> = ArcRwSignal::new(HashMap::new());
     /// The row whose sound plays now.
     static PLAYING: ArcRwSignal<Option<RowKey>> = ArcRwSignal::new(None);
     static CONTEXT: RefCell<Option<web_sys::AudioContext>> = const { RefCell::new(None) };
@@ -249,21 +305,34 @@ pub fn note(
             for b in &mut list.birds {
                 b.unlikely = unlikely(&b.label);
             }
-            if best.is_empty() {
-                return;
-            }
             let last = (window_s * rate as f64) as usize;
             let tail = &samples[samples.len().saturating_sub(last)..];
+            let sound = (now, tail.len() as f64 / rate as f64 * 1000.0);
+            // The rows whose sound this one has all of, and more.
+            let longer: Vec<RowKey> = CLIPS.with_borrow(|clips| {
+                (clips.iter())
+                    .filter(|((of, _), c)| {
+                        *of == track
+                            && c.ms() < 0.95 * sound.1
+                            && has_more_than(sound, (c.end, c.ms()))
+                    })
+                    .map(|(key, _)| key.clone())
+                    .collect()
+            });
+            if best.is_empty() && longer.is_empty() {
+                return;
+            }
             let clip = Rc::new(Clip {
                 samples: decimate(tail, rate, CLIP_RATE)
                     .into_iter()
                     .map(|v| (v.clamp(-1.0, 1.0) * 32767.0) as i16)
                     .collect(),
                 rate: decimated_rate(rate, CLIP_RATE),
+                end: now,
             });
             CLIPS.with_borrow_mut(|clips| {
-                for key in best {
-                    clips.insert((track, key), clip.clone());
+                for key in best.into_iter().map(|b| (track, b)).chain(longer) {
+                    clips.insert(key, clip.clone());
                 }
                 limit(clips, lists, CLIPS_MAX);
             });
@@ -296,12 +365,115 @@ pub fn has_sound(key: &RowKey) -> bool {
     CLIPS.with_borrow(|c| c.contains_key(key))
 }
 
+/// Whether the sound of the row `key` has been made a recording. Reactive.
+pub fn saved(key: &RowKey) -> Saved {
+    let sound = SAVED.with(|s| s.clone()).with(|s| s.get(key).copied());
+    // A reading can replace the row's sound.
+    with_list(key.0, |_| ());
+    let clip = CLIPS.with_borrow(|c| c.get(key).cloned());
+    match (sound, clip) {
+        (Some(sound), Some(clip)) => sound.of(clip.end, clip.ms()),
+        // Its sound is no longer kept, but the recording is.
+        (Some(SavedSound { file: Some(f), .. }), None) => Saved::As(f),
+        _ => Saved::No,
+    }
+}
+
+/// Make a recording of the sound of the row `key`, in the file list and where the
+/// Record menu says. The open track stays open.
+pub fn save(state: AppState, key: &RowKey) {
+    let Some(clip) = CLIPS.with_borrow(|c| c.get(key).cloned()) else {
+        return;
+    };
+    let bird = untrack(|| {
+        with_list(key.0, |h| {
+            h.birds.iter().find(|b| b.key() == key.1).cloned()
+        })
+    });
+    let Some(bird) = bird.flatten() else {
+        return;
+    };
+    let saved = SAVED.with(|s| s.clone());
+    let end = clip.end;
+    let sound = move |file| SavedSound { end, file };
+    saved.update(|s| _ = s.insert(key.clone(), sound(None)));
+    let recording = live_recording::Clip {
+        samples: clip
+            .samples
+            .iter()
+            .map(|&s| f32::from(s) / 32768.0)
+            .collect(),
+        sample_rate: clip.rate,
+        facts: ClipFacts {
+            started_ms: clip.end - clip.ms(),
+            name_start: in_file_name(&bird.label.common),
+            guano: vec![
+                ("Species Auto ID", bird.label.scientific.clone()),
+                ("Note", note_of(&bird)),
+            ],
+        },
+    };
+    let key = key.clone();
+    spawn_local(async move {
+        let file = live_recording::save_clip(state, recording).await;
+        saved.update(|s| match file {
+            // "Clear" was pressed meanwhile.
+            Some(_) if !s.contains_key(&key) => {}
+            Some(_) => _ = s.insert(key, sound(file)),
+            None => _ = s.remove(&key),
+        });
+        if let Some(file) = file {
+            say_saved(state, file);
+        }
+    });
+}
+
+/// Says where the recording `file` is. In a browser, and with "To memory", it is
+/// only in the file list. When an app could not write the file, the page says so
+/// already.
+fn say_saved(state: AppState, file: u64) {
+    let in_a_file = state.library.files().with_untracked(|files| {
+        let file = files.iter().find(|f| f.id == file);
+        file.is_some_and(|f| f.status == FileStatus::Saved)
+    });
+    let text = match untrack(|| record_to::chosen(state)) {
+        _ if in_a_file => "Recording saved",
+        RecordTo::Memory if state.is_tauri => "Added to Files, not saved yet",
+        _ if state.is_tauri => return,
+        RecordTo::Drive => "Added to Files",
+        _ => "Added to Files, not downloaded yet",
+    };
+    state.show_info_toast(text);
+}
+
+/// "Rufous-faced Warbler, confidence 0.90, BirdNET+ V3.0".
+fn note_of(b: &Bird) -> String {
+    let (name, model) = (&b.label.common, b.method.info().name);
+    format!("{name}, confidence {:.2}, {model}", b.best)
+}
+
+/// A species' name as a part of a file name: "Blyths_Reed_Warbler".
+fn in_file_name(common: &str) -> String {
+    let kept: String = (common.chars())
+        .filter(|c| !matches!(c, '\'' | '\u{2019}'))
+        .map(|c| {
+            if c.is_alphanumeric() || c == '-' {
+                c
+            } else {
+                ' '
+            }
+        })
+        .collect();
+    kept.split_whitespace().collect::<Vec<_>>().join("_")
+}
+
 /// Begin the list of `track` again.
 pub fn clear(track: Track) {
     if PLAYING.with(|p| p.with_untracked(|p| p.as_ref().is_some_and(|(of, _)| *of == track))) {
         stop();
     }
     CLIPS.with_borrow_mut(|c| c.retain(|(of, _), _| *of != track));
+    forget_saved(|(of, _), _| *of == track);
     LISTS.with(|l| l.maybe_update(|l| l.remove(&track).is_some()));
 }
 
@@ -309,6 +481,16 @@ pub fn clear(track: Track) {
 pub fn file_closed(file: u64) {
     SENT.with(|s| s.borrow_mut().take_if(|s| s.track == Some(file)));
     clear(Some(file));
+    // A row's recording: the row can be saved again.
+    forget_saved(|_, sound| sound.file == Some(file));
+}
+
+fn forget_saved(which: impl Fn(&RowKey, &SavedSound) -> bool) {
+    SAVED.with(|s| s.clone()).maybe_update(|s| {
+        let before = s.len();
+        s.retain(|k, sound| !which(k, sound));
+        s.len() != before
+    });
 }
 
 /// Stop the sound that plays.
@@ -441,6 +623,44 @@ mod tests {
         // Then it keeps its place.
         let h = list(&[(0.0, "a", 0.9), (1.0, "b", 0.9), (9.0, "a", 0.95)]);
         assert_eq!(h.birds[0].label.common, "a");
+    }
+
+    #[test]
+    fn a_surer_sound_of_the_saved_call_counts_as_saved() {
+        let sound = |file| SavedSound {
+            end: 10_000.0,
+            file,
+        };
+        assert_eq!(sound(None).of(10_000.0, 3000.0), Saved::Saving);
+        assert_eq!(sound(Some(4)).of(10_000.0, 3000.0), Saved::As(4));
+        assert_eq!(sound(Some(4)).of(12_900.0, 3000.0), Saved::As(4));
+        // The bird called again.
+        assert_eq!(sound(Some(4)).of(13_000.0, 3000.0), Saved::No);
+    }
+
+    #[test]
+    fn a_short_sound_is_replaced_by_one_that_has_all_of_it() {
+        // The mic opened at 0 ms, and the reading of the first 500 ms came first.
+        let first = (500.0, 500.0);
+        assert!(has_more_than((1500.0, 1500.0), first));
+        assert!(has_more_than((3100.0, 3000.0), first));
+        // It began after the first call.
+        assert!(!has_more_than((9000.0, 3000.0), first));
+        assert!(!has_more_than((600.0, 500.0), first));
+    }
+
+    #[test]
+    fn a_name_is_part_of_a_file_name() {
+        assert_eq!(in_file_name("Rufous-faced Warbler"), "Rufous-faced_Warbler");
+        assert_eq!(in_file_name("Blyth's Reed Warbler"), "Blyths_Reed_Warbler");
+        assert_eq!(
+            in_file_name("Owl/Nightjar: sp. (east)"),
+            "Owl_Nightjar_sp_east"
+        );
+        assert_eq!(
+            in_file_name("M\u{f6}nchsgrasm\u{fc}cke"),
+            "M\u{f6}nchsgrasm\u{fc}cke"
+        );
     }
 
     #[test]

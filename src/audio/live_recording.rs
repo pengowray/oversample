@@ -19,7 +19,7 @@ use crate::dsp::resonators::{
 use crate::file_status::FileStatus;
 use crate::live_state::{BeingSavedMark, EntryPart, LiveViewMark};
 use crate::opfs_audio::{keep_copy_for_entry, keep_for_entry, StoredFiles};
-use crate::record_to::{self, AtStop};
+use crate::record_to::{self, AtStop, RecordTo};
 use crate::state::store_fields::*;
 use crate::state::MainView;
 use crate::state::{file_with_id, AppState, LoadedFile};
@@ -68,6 +68,28 @@ pub(crate) struct StoppedRecording {
     _live_view: Option<LiveViewMark>,
     /// Recovered after the app stopped, not recorded now.
     recovered: bool,
+    /// It is a sound that was kept while monitoring ([`save_clip`]).
+    clip: Option<ClipFacts>,
+}
+
+/// A short sound of the live mic that becomes a recording of its own.
+pub(crate) struct Clip {
+    /// Mono, 16 bits.
+    pub samples: Vec<f32>,
+    pub sample_rate: u32,
+    pub facts: ClipFacts,
+}
+
+/// What is known of a [`Clip`] besides its sound.
+#[derive(Clone)]
+pub(crate) struct ClipFacts {
+    /// When it began (ms since 1970).
+    pub started_ms: f64,
+    /// The start of its file name, before the date and time. The Files list cuts
+    /// off the end of a long name.
+    pub name_start: String,
+    /// More GUANO fields.
+    pub guano: Vec<(&'static str, String)>,
 }
 
 /// Counts a recording in `MicState::file_writes` until it is dropped.
@@ -127,6 +149,7 @@ impl StoppedRecording {
             _being_saved: being_saved,
             _live_view: live_view,
             recovered: false,
+            clip: None,
         }
     }
 
@@ -146,6 +169,20 @@ impl StoppedRecording {
             _being_saved: None,
             _live_view: None,
             recovered: true,
+            clip: None,
+        }
+    }
+
+    /// `clip`, kept as the Record menu's choice `at` says. In the apps it is
+    /// written to a file, except with "To memory".
+    fn of_clip(state: &AppState, clip: ClipFacts, at: AtStop) -> Self {
+        let to_file = state.is_tauri && at.to != RecordTo::Memory;
+        Self {
+            file_write: to_file.then(|| FileWriteMark::new(state)),
+            for_drive: at.for_drive,
+            recovered: false,
+            clip: Some(clip),
+            ..Self::recovered()
         }
     }
 
@@ -217,9 +254,9 @@ pub(crate) fn clear_live_picture(state: &AppState, gen: u32) {
         .update(|n| *n = n.wrapping_add(1));
 }
 
-/// Opens the live entry at `idx` in the views. An open timeline is closed, as
-/// when the entry is clicked in the Files list.
-pub(crate) fn open_live_entry(state: &AppState, idx: usize) {
+/// Opens the entry at `idx` in the views. An open timeline is closed, as when the
+/// entry is clicked in the Files list.
+pub(crate) fn open_entry(state: &AppState, idx: usize) {
     if state.timeline.active().with_untracked(Option::is_some) {
         crate::timeline::close(state);
     }
@@ -414,7 +451,7 @@ fn add_live_entry(state: &AppState, name: String, sample_rate: u32, status: File
         file.add_order = file_index;
         files.push(file);
     });
-    open_live_entry(state, file_index);
+    open_entry(state, file_index);
     crate::live_state::set_entry(state, state.file_id_at(file_index));
     set_live_recording_zoom(state, sample_rate);
     file_index
@@ -542,7 +579,7 @@ pub(crate) fn promote_armed_to_listening(state: &AppState, idx: usize) {
             set_live_status(f, FileStatus::Listening);
         }
     });
-    open_live_entry(state, idx);
+    open_entry(state, idx);
     let sr = state.library.files().with_untracked(|files| {
         files
             .get(idx)
@@ -566,7 +603,7 @@ pub(crate) fn promote_armed_to_recording(state: &AppState, idx: usize) {
             set_live_status(f, FileStatus::Unsaved);
         }
     });
-    open_live_entry(state, idx);
+    open_entry(state, idx);
 }
 
 /// Roll back a recording-promoted file to its armed state. Used when
@@ -721,7 +758,7 @@ pub(crate) fn convert_listen_to_recording(state: &AppState, _sample_rate: u32) -
         }
     });
 
-    open_live_entry(state, file_index);
+    open_entry(state, file_index);
 
     // Don't reset scroll_offset — the smooth scroll animation is already
     // running from the listen phase and will keep the view at the right edge.
@@ -1682,10 +1719,11 @@ fn show_unsaved_entry(state: &AppState, idx: usize) {
 }
 
 /// Create or update the LoadedFile in state. Returns (file_index, filename).
-/// `select_new`: a new entry becomes the open file.
+/// A new entry is called `new_name`. `select_new`: it becomes the open file.
 fn update_or_create_file(
     state: AppState,
     live_idx: Option<usize>,
+    new_name: &str,
     select_new: bool,
     audio: AudioData,
     preview: crate::types::PreviewImage,
@@ -1734,7 +1772,7 @@ fn update_or_create_file(
 
         (idx, name)
     } else {
-        let name = generate_recording_name();
+        let name = new_name.to_string();
 
         let mut idx = 0;
         let name_clone = name.clone();
@@ -1962,7 +2000,31 @@ pub(crate) fn finalize_recording(
     // unsaved, with a Save or Download button.
     // Read now: the entry can be closed before the task runs.
     let name = stopped_name(&stopped, &state);
-    wasm_bindgen_futures::spawn_local(finalize_in_memory_recording(params, stopped, name, state));
+    wasm_bindgen_futures::spawn_local(async move {
+        finalize_in_memory_recording(params, stopped, name, state).await;
+    });
+}
+
+/// Makes `clip` a recording in the file list, which is not opened. Returns the id
+/// of its entry.
+pub(crate) async fn save_clip(state: AppState, clip: Clip) -> Option<u64> {
+    let name = recording_name_at(clip.facts.started_ms);
+    let name = name.replacen("batcap", &clip.facts.name_start, 1);
+    let stopped = StoppedRecording::of_clip(&state, clip.facts, AtStop::now(state));
+    let params = FinalizeParams {
+        samples: clip.samples,
+        interleaved: None,
+        sample_rate: clip.sample_rate,
+        bits_per_sample: 16,
+        is_float: false,
+        saved_path: String::new(),
+        file_size: None,
+        to_be_recovered: false,
+        native: None,
+        web: None,
+        copy: None,
+    };
+    finalize_in_memory_recording(params, stopped, name, state).await
 }
 
 /// Puts a long recording of the browser's or the WebUSB mic in its entry
@@ -2303,7 +2365,7 @@ async fn finalize_in_memory_recording(
     mut stopped: StoppedRecording,
     recording_name: String,
     state: AppState,
-) {
+) -> Option<u64> {
     let FinalizeParams {
         samples,
         interleaved,
@@ -2321,7 +2383,7 @@ async fn finalize_in_memory_recording(
     let duration_secs = samples.len() as f64 / sample_rate as f64;
 
     // ── Phase 1: Build metadata (GUANO + WAV markers) from state ────────
-    let meta = build_recording_meta(
+    let mut meta = build_recording_meta(
         &state,
         sample_rate,
         duration_secs,
@@ -2330,6 +2392,13 @@ async fn finalize_in_memory_recording(
         native.as_ref(),
         web.as_ref(),
     );
+    if let Some(clip) = &stopped.clip {
+        let started = crate::format_time::timestamp_at(clip.started_ms);
+        meta.guano.set("Timestamp", &started);
+        for (key, value) in &clip.guano {
+            meta.guano.set(key, value);
+        }
+    }
 
     // Whether the native side already wrote the file to disk (a "To file"
     // recording that could not stream writes the WAV at stop; shared storage
@@ -2350,7 +2419,7 @@ async fn finalize_in_memory_recording(
     });
     // One that gets a file gets it also when its entry is closed.
     if stopped.file_write.is_none() && matches!(stopped.place(&state), SavedPlace::Closed) {
-        return;
+        return None;
     }
 
     // Before the work below, which can take seconds.
@@ -2440,12 +2509,13 @@ async fn finalize_in_memory_recording(
     let live_idx = match stopped.place(&state) {
         SavedPlace::Entry(idx) => Some(idx),
         SavedPlace::New => None,
-        SavedPlace::Closed => return,
+        SavedPlace::Closed => return None,
     };
     let (file_index, name) = update_or_create_file(
         state,
         live_idx,
-        true,
+        &recording_name,
+        stopped.clip.is_none(),
         audio,
         preview,
         meta.wav_markers,
@@ -2526,6 +2596,7 @@ async fn finalize_in_memory_recording(
     if let Some(file_id) = file_id {
         spawn_spectrogram_computation(audio_for_stft, file_id, state);
     }
+    file_id
 }
 
 /// A stopped recording whose WAV is complete outside the app's memory.
@@ -2676,6 +2747,7 @@ async fn finalize_streamed_recording(
     let (file_index, name_check) = update_or_create_file(
         state,
         live_idx,
+        &name,
         // A recovered recording doesn't take the view from what the user has
         // opened, or is recording, since the app started.
         !stopped.recovered || untrack(|| state.no_recording_open()),

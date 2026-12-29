@@ -150,6 +150,7 @@ mod tests {
         let time = Date::Time("2026-12-09T14:32:05".into());
         assert_eq!(of("batcap_20261209_143205.wav"), time);
         assert_eq!(of("batcap_20261209_143205-2.wav"), time);
+        assert_eq!(of("Eurasian_Wigeon_20261209_143205.wav"), time);
         // No time of day, or none that exists.
         let day = Date::Day("2026-12-09".into());
         assert_eq!(of("walk_20261209.wav"), day);

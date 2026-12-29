@@ -3364,8 +3364,10 @@ pub struct HeldPlayback {
 /// plays.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayingItem {
-    /// The annotation; None for the selection.
+    /// The annotation; None for the selection, and for a bird.
     pub annotation: Option<crate::annotations::AnnotationId>,
+    /// The scientific name of a row of `components::birds_in_file`.
+    pub bird: Option<String>,
     /// The annotation's own play setting, used instead of the app's.
     pub setting: Option<crate::annotations::PlaySetting>,
 }

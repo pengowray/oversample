@@ -231,8 +231,11 @@ fn nice_step(raw: f64) -> f64 {
 /// that started `duration_secs` ago.
 /// Returns e.g. "2024-03-15T10:30:00+10:00".
 pub fn recording_timestamp(duration_secs: f64) -> String {
-    let now = js_sys::Date::new_0();
-    let start_ms = now.get_time() - (duration_secs * 1000.0);
+    timestamp_at(js_sys::Date::now() - duration_secs * 1000.0)
+}
+
+/// As [`recording_timestamp`], for `start_ms` (ms since 1970).
+pub fn timestamp_at(start_ms: f64) -> String {
     let start = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(start_ms));
 
     let tz_offset_minutes = start.get_timezone_offset() as i32;

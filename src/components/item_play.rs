@@ -99,7 +99,9 @@ pub(crate) fn ItemPlayButton(
             && state
                 .playback
                 .item()
-                .with(|i| i.as_ref().is_some_and(|i| i.annotation == annotation_for_check))
+                .with(|i| {
+                    i.as_ref().is_some_and(|i| i.bird.is_none() && i.annotation == annotation_for_check)
+                })
     });
     let label = setting.map(|s| s.short_label());
     let off = move || off::play(state, playing.get());
@@ -124,6 +126,7 @@ pub(crate) fn ItemPlayButton(
                 range,
                 PlayingItem {
                     annotation: annotation.clone(),
+                    bird: None,
                     setting,
                 },
             );

@@ -644,7 +644,8 @@ pub const LIVE_VIEW: u8 = 1;
 pub const EXPLORER: u8 = 2;
 /// View bit for [`set_user`]: the species map box over the main view.
 pub const MAP_BOX: u8 = 4;
-/// The Birds heard box, while the mic is on.
+/// The Birds heard box, while the mic is on. For a file it lists the results of an
+/// Analyse (`components::birds_in_file`).
 pub const BIRDS_BOX: u8 = 8;
 /// The list of birds heard under Birds and bats, while the mic is on. The list goes
 /// on while another file is open, for which that method has no [`LIVE_VIEW`].

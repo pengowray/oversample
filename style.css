@@ -6516,9 +6516,27 @@ a.open-link-btn {
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
 }
-/* When it was heard, under the name. */
+/* When it was heard, under the name, and "Save". */
+.heard-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    column-gap: 6px;
+}
+/* 36 px: "Save", "Open" and "Saving…" don't move the other columns. */
+.heard-save {
+    min-width: 36px;
+    font-size: 11px;
+    color: #999;
+}
+.detection-link-btn.heard-save {
+    color: #8ab;
+}
+.heard-col-save {
+    width: 46px;
+    text-align: right;
+}
 .heard-when {
-    display: block;
     font-size: 11px;
     color: #999;
     font-variant-numeric: tabular-nums;
@@ -6541,6 +6559,17 @@ a.open-link-btn {
 }
 .pip-birds {
     overflow-y: auto;
+}
+/* Under a file's birds. */
+.heard-note {
+    padding: 2px 8px 6px;
+    font-size: 11px;
+    color: #999;
+}
+/* A message with one or two buttons can need two lines. */
+.pip-birds .pip-empty {
+    flex-wrap: wrap;
+    align-content: center;
 }
 
 /* A kept set's record, under its name in the Annotations tab. */

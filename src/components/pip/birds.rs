@@ -1,12 +1,16 @@
 //! The Birds heard box: the species that the live mic heard for the open track,
 //! newest first, with a button to play each one's sound again
-//! (`crate::birds_heard`). The model runs while the box is open and the mic is on.
+//! (`crate::birds_heard`). The live model runs while the box is open and the mic is
+//! on. For a file, the box has the species that an Analyse found in it
+//! (`components::birds_in_file`).
 
 use super::{Frame, PipFrame};
 use crate::classifier::{self, DownloadStatus};
 use crate::components::birds_heard::short_list;
+use crate::components::birds_in_file::birds_in_file;
 use crate::components::file_sidebar::mb;
 use crate::live_embedding::{self, LiveStatus, BIRDS_BOX};
+use crate::state::store_fields::*;
 use crate::state::{AppState, ClassifierStateStoreFields};
 use leptos::prelude::*;
 
@@ -33,6 +37,17 @@ pub(super) fn BirdsBox(frame: Frame) -> impl IntoView {
         }
     });
     let list = short_list(state);
+    // The open file, when it is not the mic's.
+    let file = Memo::new(move |_| {
+        if state.timeline.active().with(Option::is_some) || state.mic_shown() {
+            return None;
+        }
+        let at = state.library.current_index().get()?;
+        state.library.files().with(|files| {
+            let file = files.get(at)?;
+            (!file.status.is_mic_only()).then_some(file.id)
+        })
+    });
     let instead = move || -> AnyView {
         let model = live_embedding::birds_model(state);
         let name = model.name;
@@ -43,18 +58,6 @@ pub(super) fn BirdsBox(frame: Frame) -> impl IntoView {
         if !state.sound_in() {
             return view! { <span>"Turn on Monitor to list the birds that the mic hears"</span> }
                 .into_any();
-        }
-        if !state.mic_shown() {
-            return view! {
-                <span>"Another file is open"</span>
-                <button
-                    class="psd-btn"
-                    on:click=move |_| if let Some(at) = state.live_index_untracked() {
-                        crate::audio::live_recording::open_live_entry(&state, at);
-                    }
-                >"Show live mic"</button>
-            }
-            .into_any();
         }
         let text = match state.classifier.live().get() {
             LiveStatus::NeedsDownload if downloading => format!("Downloading {name}\u{2026}"),
@@ -79,9 +82,10 @@ pub(super) fn BirdsBox(frame: Frame) -> impl IntoView {
     view! {
         <PipFrame frame=frame>
             <div class="pip-picture pip-birds">
-                {move || match list() {
-                    Some(table) => table,
-                    None => view! { <div class="pip-empty">{instead()}</div> }.into_any(),
+                {move || match (list(), file.get()) {
+                    (Some(table), _) => table,
+                    (None, Some(file)) => birds_in_file(state, file).into_any(),
+                    (None, None) => view! { <div class="pip-empty">{instead()}</div> }.into_any(),
                 }}
             </div>
         </PipFrame>
