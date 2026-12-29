@@ -163,6 +163,8 @@ pub struct ToKeep {
     read: Option<Vec<(f64, f64)>>,
     /// How many of the sets are of an analysis that is not complete.
     unfinished: usize,
+    /// Neighbouring windows of one species make one annotation (classifiers).
+    pub merges: bool,
 }
 
 impl ToKeep {
@@ -263,11 +265,9 @@ fn with_classifier_sets<T>(
     method: Method,
     f: impl FnOnce(ToSet) -> T,
 ) -> Option<T> {
-    let keep = ClassifierKeep {
-        min_confidence: classifier::min_confidence(state, method),
-        merge_neighbours: options::merge(method).get(),
-        mark_unlikely_here: location::applies_to(method) && location::marks(state, file),
-    };
+    let min_confidence = classifier::min_confidence(state, method);
+    let merge = options::merge(method).get();
+    let mark_unlikely_here = location::applies_to(method) && location::marks(state, file);
     let length = Length::of(state, file)?;
     let key = classifier::run_key(state, file, method);
     let (_, read) = channels_of(state, key.0)?;
@@ -280,7 +280,11 @@ fn with_classifier_sets<T>(
             beside: Beside::sets(state, file, &ids, (&read, length.rate)),
             sets,
             length,
-            keep,
+            keep: ClassifierKeep {
+                min_confidence,
+                merge_neighbours: options::merges(merge, run),
+                mark_unlikely_here,
+            },
         }))
     })
 }
@@ -333,6 +337,7 @@ pub fn classifier_to_keep(state: AppState, method: Method) -> ToKeep {
         ToKeep {
             read: times_read(to.run),
             unfinished: to.sets.iter().filter(|s| s.unfinished).count(),
+            merges: to.keep.merge_neighbours,
             ..ToKeep::new(
                 to.sets.iter().map(SetOf::id).collect(),
                 leaves_out(to.run, &to.sets, to.length, to.keep.min_confidence),
@@ -461,6 +466,20 @@ pub fn combined_to_keep(state: AppState) -> ToKeep {
             .with(|m| m.get(&key).map_or_else(|| Some(Vec::new()), times_read));
     }
     out
+}
+
+/// Birds and bats has only BirdNET+ V3.0's birds to keep: those that the live mic
+/// heard while the current file was recorded. They are of windows until an
+/// Analyse names the bird boxes. Reactive.
+pub fn birds_before_analyse(state: AppState) -> bool {
+    let Some(file) = state.current_file_id_tracked() else {
+        return false;
+    };
+    let named = |b: &FoundBox| b.label != classifier::boxes::NOT_NAMED;
+    !classifier::combined::asked(state, file)
+        && !classifier::boxes::scored_for(state, file)
+        && !(found_boxes(state, file).iter()).any(|b| b.class == BoxClass::Animal && named(b))
+        && classifier_to_keep(state, Method::BirdNetV3).count > 0
 }
 
 /// Annotations of `boxes`, the set with the `auto` value `id`.
@@ -721,6 +740,9 @@ pub fn detections_maker(state: AppState) -> Option<DetectionsMaker> {
     Some(match state.call_detection.method().get() {
         DetectionMethod::Off => return None,
         DetectionMethod::Inbuilt => DetectionsMaker::Calls,
+        DetectionMethod::Combined if birds_before_analyse(state) => {
+            DetectionsMaker::Classifier(Method::BirdNetV3)
+        }
         DetectionMethod::Combined => DetectionsMaker::Combined,
         DetectionMethod::BirdNet => DetectionsMaker::Classifier(Method::BirdNet),
         DetectionMethod::Bats => DetectionsMaker::Classifier(Method::Bats),

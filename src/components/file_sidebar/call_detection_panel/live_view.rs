@@ -91,11 +91,11 @@ pub(super) fn LiveView(
     // until this one's names and maps are read.
     let any = live_embedding::readout();
     let readout = Memo::new(move |_| any.get().filter(|r| r.method == method));
-    let sound_on = move || state.playback.is_playing().get() || state.sound_in();
+    let sound_on = move || state.playback.is_playing().get() || state.mic_shown();
     // Why there is no reading to show, or what is happening instead.
     let status = move || match state.classifier.live().get() {
         LiveStatus::Off => None,
-        LiveStatus::NeedsDownload if state.sound_in() => Some(format!(
+        LiveStatus::NeedsDownload if state.mic_shown() => Some(format!(
             "Download {method_name} to list the birds that the mic hears."
         )),
         LiveStatus::NeedsDownload => Some(format!(
@@ -117,7 +117,7 @@ pub(super) fn LiveView(
             state.classifier.live().get(),
             LiveStatus::Loading | LiveStatus::Ready { .. }
         );
-        on_way && (current_file.get().is_some() || state.sound_in())
+        on_way && (current_file.get().is_some() || state.mic_shown())
     });
     // The heading's right side: the part of the file a paused reading is of,
     // or where the playhead is.
@@ -128,16 +128,15 @@ pub(super) fn LiveView(
     let range = move || {
         readout
             .with(|r| r.as_ref().and_then(|r| r.range))
-            .filter(|_| !state.sound_in())
+            .filter(|_| !state.mic_shown())
     };
     // The newest reading of the live mic, to the second.
-    let list = crate::birds_heard::heard();
     let heard_at = Memo::new(move |_| {
-        list.with(|h| h.since.map(|_| (h.at / 1000.0).floor() * 1000.0))
+        crate::birds_heard::with_list(current_file.get(), |h| (h.at / 1000.0).floor() * 1000.0)
     });
     let where_ = move || {
-        let file = current_file.get().filter(|_| !state.sound_in());
-        if state.sound_in() {
+        let file = current_file.get().filter(|_| !state.mic_shown());
+        if state.mic_shown() {
             return heard_at
                 .get()
                 .map(crate::birds_heard::clock)
@@ -162,7 +161,7 @@ pub(super) fn LiveView(
     };
     let picked = move || readout.with(|r| r.as_ref().is_some_and(|r| r.picked));
     let head = move || {
-        if state.sound_in() {
+        if state.mic_shown() {
             "Now"
         } else if picked() {
             "In the picked window"

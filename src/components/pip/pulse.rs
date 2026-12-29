@@ -79,11 +79,11 @@ pub(super) fn PulseBox(frame: Frame) -> impl IntoView {
     let locked = Memo::new(move |_| crate::region::locked_pulse(state));
     let kept_here = RwSignal::new(false);
     let is_locked = Memo::new(move |_| kept_here.get() || locked.with(Option::is_some));
-    let for_all_tabs = move || !state.sound_in() && state.timeline.active().with(Option::is_none);
+    let for_all_tabs = move || !state.mic_shown() && state.timeline.active().with(Option::is_none);
     // Whether the search has looked at the present sound at least once.
     let searched = RwSignal::new(false);
     let on_top = state.viewmode.pip_call_on_pulse();
-    let sound_on = Memo::new(move |_| state.playback.is_playing().get() || state.sound_in());
+    let sound_on = Memo::new(move |_| state.playback.is_playing().get() || state.mic_shown());
 
     let look = Memo::new(move |_| Look::now(state));
     let zoom = Memo::new(move |_| zoom_now(state));

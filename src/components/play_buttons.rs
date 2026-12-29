@@ -463,7 +463,7 @@ fn PlayTime() -> impl IntoView {
             <span class="play-time-now">{move || text(now.get().1)}</span>
             <span class="play-time-length">
                 {move || match now.get().2 {
-                    _ if state.sound_in() => "live".to_string(),
+                    _ if state.mic_shown() => "live".to_string(),
                     length => format!("of {}", text(length)),
                 }}
             </span>

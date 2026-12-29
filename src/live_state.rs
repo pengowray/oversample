@@ -121,6 +121,12 @@ impl Live {
         }
     }
 
+    /// Sound comes in and goes to the file `open`, the one open in the views,
+    /// or no file is open.
+    fn is_open(self, open: Option<u64>) -> bool {
+        self.sound_in() && (open.is_none() || open == self.entry())
+    }
+
     /// A recording is being made.
     pub fn recording(self) -> bool {
         matches!(self, Live::Recording { .. })
@@ -261,6 +267,7 @@ pub struct LiveMemos {
     recording: Memo<bool>,
     entry: Memo<Option<u64>>,
     index: Memo<Option<usize>>,
+    mic_shown: Memo<bool>,
     saves_running: Memo<bool>,
     /// Entry, part and length of each save whose entry has only a part.
     being_saved: Memo<Vec<(u64, EntryPart, Option<f64>)>>,
@@ -270,8 +277,13 @@ impl LiveMemos {
     pub fn new(
         mic: Store<crate::state::MicState>,
         library: Store<crate::state::LibraryState>,
+        timeline: Store<crate::state::TimelineState>,
     ) -> Self {
         let entry = Memo::new(move |_| mic.live().get().entry());
+        let open = Memo::new(move |_| {
+            let at = library.current_index().get()?;
+            library.files().with(|files| files.get(at).map(|f| f.id))
+        });
         Self {
             sound_in: Memo::new(move |_| mic.live().get().sound_in()),
             heard: Memo::new(move |_| mic.live().get().heard()),
@@ -282,6 +294,9 @@ impl LiveMemos {
                 library
                     .files()
                     .with(|files| files.iter().position(|f| f.id == id))
+            }),
+            mic_shown: Memo::new(move |_| {
+                timeline.active().with(Option::is_none) && mic.live().get().is_open(open.get())
             }),
             saves_running: Memo::new(move |_| {
                 mic.saves().with(|saves| saves.iter().any(|s| s.stopping))
@@ -307,6 +322,20 @@ impl AppState {
     /// [`Self::sound_in`] without tracking.
     pub fn sound_in_untracked(&self) -> bool {
         self.mic.live().get_untracked().sound_in()
+    }
+
+    /// The mic is what is open: sound comes in, and no other file and no
+    /// timeline is open. Ask this, and not [`Self::sound_in`], for anything that
+    /// is shown about the open sound: with the mic on, the user can open another
+    /// file. Tracked.
+    pub fn mic_shown(&self) -> bool {
+        self.live_memos.mic_shown.get()
+    }
+
+    /// [`Self::mic_shown`] without tracking.
+    pub fn mic_shown_untracked(&self) -> bool {
+        self.timeline.active().with_untracked(Option::is_none)
+            && (self.mic.live().get_untracked()).is_open(self.current_file_id())
     }
 
     /// Live sound is heard: listening, also during a recording. Tracked.
@@ -727,6 +756,21 @@ mod tests {
     /// the live entry.
     fn fields(live: Live) -> (bool, bool, Option<u64>) {
         (live.heard(), live.recording(), live.entry())
+    }
+
+    #[test]
+    fn the_mic_is_open_while_no_other_file_is() {
+        for live in all() {
+            assert_eq!(live.is_open(None), live.sound_in(), "{live:?}");
+            for file in [1, 2, 3] {
+                let its_own = live.entry() == Some(file);
+                assert_eq!(
+                    live.is_open(Some(file)),
+                    live.sound_in() && its_own,
+                    "{live:?}"
+                );
+            }
+        }
     }
 
     fn all() -> Vec<Live> {

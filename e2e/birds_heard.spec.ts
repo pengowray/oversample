@@ -2,7 +2,7 @@ import fs from "fs";
 import os from "os";
 import path from "path";
 import { test, expect, type Page } from "@playwright/test";
-import { GEO_FILES, HEARS, LEFT, RIGHT, V3_BYTES, V3_CLASSES, V3_FILE, storeModels } from "./fake_classifier";
+import { GEO_FILES, HEARS, LEFT, RIGHT, V3_BYTES, V3_CLASSES, V3_FILE, annotations, status, storeModels } from "./fake_classifier";
 
 /**
  * The list of birds that the live mic heard (src/birds_heard.rs), the Location menu
@@ -134,6 +134,105 @@ test("the Birds heard box has the same list, with the sidebar closed", async ({ 
   await expect(box.locator("tbody tr", { hasText: HEARS.right })).toContainText(/\d\d:\d\d:\d\d/, { timeout: 50_000 });
   await page.screenshot({ path: info.outputPath("box.png") });
 });
+
+const otherFile = path.resolve(process.cwd(), "e2e", "fixtures", "fake-audio.wav");
+const file = (page: Page, name: string | RegExp) => page.locator(".file-item").filter({ hasText: name });
+const birdsBox = (page: Page) => page.locator('.pip-box[data-pip="birds"]');
+const title = (page: Page) => page.locator(".toolbar-title-filename");
+
+async function openBirdsBox(page: Page) {
+  await page.locator(".overlays-btn").click();
+  await page.locator('[data-pip-row="birds"] [role="switch"]').click();
+  await page.keyboard.press("Escape");
+  await expect(birdsBox(page)).toBeVisible();
+}
+
+/** Opens another file while the mic is on, which stays on. */
+async function openOther(page: Page) {
+  await file(page, "fake-audio").click();
+  await expect(title(page)).toContainText("fake-audio");
+}
+
+for (const method of ["BirdNET+ V3.0", "Birds and bats"]) {
+  test(`${method}: the list of birds is that of the open file`, async ({ page }, info) => {
+    test.setTimeout(150_000);
+    await open(page, method);
+    await page.locator('input[type="file"]').first().setInputFiles(otherFile);
+    await expect(file(page, "fake-audio")).toBeVisible();
+    await page.locator(".listen-btn").click();
+    await openBirdsBox(page);
+    await expect(bird(page, HEARS.left)).toBeVisible({ timeout: 40_000 });
+    await expect(birdsBox(page).locator("tbody tr", { hasText: HEARS.left })).toBeVisible();
+
+    // Another file while the mic is on: nothing of what the mic hears.
+    await openOther(page);
+    await expect(page.locator(".heard-section")).toHaveCount(0);
+    await expect(birdsBox(page).locator("tbody tr")).toHaveCount(0);
+    await expect(page.locator(".cd-head-title", { hasText: "Now" })).toHaveCount(0);
+    await expect(birdsBox(page)).toContainText("Another file is open");
+    await page.screenshot({ path: info.outputPath("other-file.png") });
+
+    // The mic's list goes on meanwhile: the second bird calls 11 s after the first.
+    await page.waitForTimeout(21_000);
+    await birdsBox(page).getByRole("button", { name: "Show live mic" }).click();
+    await expect(title(page)).toHaveText("Monitoring live mic");
+    await expect(bird(page, HEARS.right)).toBeVisible({ timeout: 500 });
+    await expect(bird(page, HEARS.left)).toBeVisible();
+    await page.screenshot({ path: info.outputPath("live-again.png") });
+
+    // Turning Monitor off with the other file open leaves that file open.
+    await openOther(page);
+    await page.locator(".listen-btn").click();
+    await expect(birdsBox(page)).toContainText("Turn on Monitor");
+    await expect(title(page)).toContainText("fake-audio");
+    await file(page, "Live mic").click();
+    await expect(bird(page, HEARS.right)).toBeVisible();
+    await expect(birdsBox(page).locator("tbody tr", { hasText: HEARS.right })).toBeVisible();
+  });
+}
+
+async function record(page: Page) {
+  await page.locator(".rec-btn").click();
+  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
+  await expect(async () => {
+    if (await confirm.isVisible()) await confirm.click().catch(() => {});
+    await expect(file(page, /batcap/)).toBeVisible({ timeout: 500 });
+  }).toPass();
+}
+
+for (const method of ["BirdNET+ V3.0", "Birds and bats"]) {
+  // With another tab open, nothing is analysed by itself.
+  test(`${method}: the birds heard during a recording are in its results, and can be kept`, async ({ page }, info) => {
+    test.setTimeout(150_000);
+    const asked = await open(page, method);
+    await openTab(page, "Info");
+    await page.locator(".listen-btn").click();
+    await openBirdsBox(page);
+    const inBox = (name: string) => birdsBox(page).locator("tbody tr", { hasText: name });
+    await expect(inBox(HEARS.left)).toBeVisible({ timeout: 40_000 });
+    await record(page);
+    await expect(inBox(HEARS.right)).toBeVisible({ timeout: 40_000 });
+    await page.waitForTimeout(3000);
+    await page.locator(".stop-btn").click();
+    await expect.poll(async () => (await status(page)).results.length, { timeout: 30_000 }).toBe(1);
+    expect(asked.filter((a) => a === "analyse")).toEqual([]);
+    await expect(inBox(HEARS.right)).toBeVisible();
+    await page.locator(".overlays-btn").click();
+    await page.locator('[data-overlay="Detections"] .overlay-row-keep').click();
+    await page.screenshot({ path: info.outputPath("kept.png") });
+    await expect.poll(async () => JSON.stringify(await annotations(page))).toContain(HEARS.right);
+    // One for each bird in a row, not one for each second.
+    expect((await annotations(page)).length).toBeLessThan(6);
+    await page.keyboard.press("Escape");
+    // The results and Keep are above the list of birds heard.
+    await openTab(page, "Call detection");
+    const keep = page.locator("summary, button").filter({ hasText: "Keep as annotations" }).first();
+    await expect(keep).toBeVisible();
+    await page.screenshot({ path: info.outputPath("tab.png") });
+    const top = async (l: ReturnType<Page["locator"]>) => (await l.boundingBox())!.y;
+    expect(await top(keep)).toBeLessThan(await top(page.locator(".heard-section")));
+  });
+}
 
 test("Location: off at the start, then marks, then hides the unlikely bird", async ({ page, context }, info) => {
   test.setTimeout(150_000);

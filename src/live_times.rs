@@ -7,6 +7,7 @@
 //! then, and cut at the file's end when the entry gets the saved sound.
 
 use crate::annotations::{Annotation, AnnotationId, AnnotationKind, AnnotationSet};
+use crate::classifier::mic_readings;
 use crate::state::{AppState, NavEntry, Selection, UndoStack};
 
 /// An annotation an entry had when a live session began, with its times then.
@@ -288,7 +289,13 @@ impl StoppedTimes {
                 crate::canvas::note_tiles::entry_has_sound(p.entry, p.gen, origin);
                 crate::source_layers::live::entry_has_sound(p.entry, p.gen, origin);
                 crate::live_sounds::entry_has_sound(p.entry, p.gen, origin, duration);
+                mic_readings::recording_starts(p.entry, p.gen, origin);
             }
+            let cut = match p.times {
+                TimesIn::LiveView { .. } => 0.0,
+                TimesIn::File { cut } => cut,
+            };
+            mic_readings::into_results(state, p.entry, cut, duration);
             shift_entry(state, p.entry, p.times.at_saved_sound(duration), &p.earlier);
         }
     }
@@ -331,11 +338,13 @@ pub fn session_begins(state: AppState, gen: u32, entry: Option<u64>) {
             .filter(|p| p.gen != gen)
             .filter_map(|p| {
                 let shift = p.times.at_new_session()?;
+                mic_readings::recording_starts(p.entry, p.gen, shift.origin);
                 p.times = TimesIn::File { cut: 0.0 };
                 Some((p.entry, shift, p.earlier.clone()))
             })
             .collect()
     });
+    mic_readings::session_begins(gen);
     for (id, shift, earlier) in moves {
         if state.file_idx_for_id(id).is_some() {
             shift_entry(state, id, shift, &earlier);

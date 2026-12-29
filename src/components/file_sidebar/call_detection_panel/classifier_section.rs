@@ -37,8 +37,7 @@ use crate::channel_choice::measured_untracked;
 use crate::classifier::parts::{self, Length};
 use crate::classifier::summary;
 use crate::classifier::{
-    self, catalog, ClassifierError, DownloadStatus, Method, MethodFacts, ModelChoice,
-    RunStatus,
+    self, catalog, ClassifierError, DownloadStatus, Method, MethodFacts, ModelChoice, RunStatus,
 };
 use crate::components::off_button::OffButton;
 use crate::off::{self, Off};
@@ -279,10 +278,6 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
     // Which model files are on this device; checked once per opening.
     classifier::refresh_downloads(state);
 
-    // Merging neighbouring windows suits bats: one pass is many 0.56 s
-    // windows. Shared with the Keep button of the Call detection results
-    // overlay row.
-    let merge = RwSignal::from(crate::kept::options::merge(method));
     let show_credits = RwSignal::new(false);
     let settings_open = RwSignal::new(false);
 
@@ -856,10 +851,19 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
 
     // ── 2. At the play position ──────────────────────────────────────────
     let live = method.info().live_model.is_some().then(|| {
-        view! { <LiveView method=method current_file=current_file />
-            <crate::components::birds_heard::HeardSection />
-        }
+        view! { <LiveView method=method current_file=current_file /> }
     });
+    // Under the results and Keep, once the recording has them.
+    let heard = move |after: bool| {
+        let live = method.info().live_model.is_some();
+        move || {
+            (live && has_results.get() == after).then(|| {
+                view! {
+                    <crate::components::birds_heard::HeardSection />
+                }
+            })
+        }
+    };
 
     // ── 3. In this recording ─────────────────────────────────────────────
     let in_recording = move || {
@@ -931,7 +935,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
         Some(view! {
             <Fold name="annotate" title=title>
                 {keep_note(part, to_keep)}
-                {annotate_body(state, method, merge, to_keep)}
+                {annotate_body(state, method, to_keep)}
             </Fold>
         })
     };
@@ -945,11 +949,13 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
             {action_notes}
             {settings}
             {live}
+            {heard(false)}
             {in_recording}
             <div class="cd-folds">
                 {every_window}
                 {annotate}
             </div>
+            {heard(true)}
             {model}
         </div>
     }

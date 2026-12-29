@@ -356,8 +356,11 @@ pub fn Toolbar() -> impl IntoView {
 
     // Derived: center text
     let center_text = Memo::new(move |_| {
-        let recording = state.recording_now();
-        let listening = state.hearing_live();
+        // The badges beside it are the open file's. The mic's sign beside
+        // "Oversample" and the bottom bar say that the mic is on.
+        let open = state.mic_shown();
+        let recording = state.recording_now() && open;
+        let listening = state.hearing_live() && open;
 
         if recording {
             let _ = state.mic.timer_tick().get(); // subscribe to timer ticks

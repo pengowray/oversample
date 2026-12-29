@@ -1,7 +1,8 @@
-//! The list of birds that the live mic heard (`crate::birds_heard`), in the
-//! Call detection tab and in the picture-in-picture box.
+//! The list of birds that the live mic heard for the open track
+//! (`crate::birds_heard`), in the Call detection tab and in the
+//! picture-in-picture box.
 
-use crate::birds_heard::{self as heard, clock, clock_minutes, Bird};
+use crate::birds_heard::{self as heard, clock, clock_minutes, Bird, RowKey, Track};
 use crate::classifier::summary::confidence_text;
 use crate::components::file_sidebar::{hidden_birds, low_tag};
 use crate::components::icons::Icon;
@@ -16,7 +17,7 @@ const LOW_ROWS: usize = 5;
 /// What one row shows.
 #[derive(Clone, PartialEq)]
 struct Row {
-    key: String,
+    key: RowKey,
     name: String,
     scientific: String,
     low: bool,
@@ -31,11 +32,13 @@ struct Row {
 }
 
 impl Row {
-    fn of(state: AppState, b: &Bird, now: bool) -> Row {
+    fn of(state: AppState, track: Track, b: &Bird, now: bool) -> Row {
         let min = crate::classifier::min_confidence(state, b.method);
         let last = if now { "now".into() } else { clock(b.last) };
+        let key = (track, b.key());
         Row {
-            key: b.key(),
+            sound: heard::has_sound(&key),
+            key,
             name: b.label.common.clone(),
             scientific: b.label.scientific.clone(),
             low: b.low,
@@ -48,31 +51,35 @@ impl Row {
             last,
             now,
             best: confidence_text(b.best, min),
-            sound: heard::has_sound(&b.key()),
         }
     }
 }
 
+/// The open track, whose list is shown.
+fn open_track(state: AppState) -> Memo<Track> {
+    Memo::new(move |_| state.current_file_id_tracked())
+}
+
 /// Birds that are hidden because they are unlikely at the place. Reactive.
-fn hidden(state: AppState) -> usize {
+fn hidden(state: AppState, track: Track) -> usize {
     if !state.call_detection.hide_unlikely().get() {
         return 0;
     }
-    heard::heard().with(|h| h.birds.iter().filter(|b| b.unlikely).count())
+    heard::with_list(track, |h| h.birds.iter().filter(|b| b.unlikely).count()).unwrap_or(0)
 }
 
 /// The rows, the newest species first and the low ones last, and how many low
 /// ones there are.
-fn rows(state: AppState) -> Memo<(Vec<Row>, usize)> {
-    let list = heard::heard();
+fn rows(state: AppState, track: Memo<Track>) -> Memo<(Vec<Row>, usize)> {
     Memo::new(move |_| {
         let hide = state.call_detection.hide_unlikely().get();
-        let live = state.sound_in();
-        list.with(|h| {
+        let live = state.mic_shown();
+        let track = track.get();
+        heard::with_list(track, |h| {
             let shown = |low: bool| {
                 (h.birds.iter().rev())
                     .filter(move |b| b.low == low && !(hide && b.unlikely))
-                    .map(move |b| Row::of(state, b, live && h.is_now(b)))
+                    .map(move |b| Row::of(state, track, b, live && h.is_now(b)))
             };
             let mut rows: Vec<Row> = shown(false).collect();
             let sure = rows.len();
@@ -80,6 +87,7 @@ fn rows(state: AppState) -> Memo<(Vec<Row>, usize)> {
             let low = rows.len() - sure;
             (rows, low)
         })
+        .unwrap_or_default()
     })
 }
 
@@ -114,7 +122,8 @@ fn play_button(state: AppState, row: &Row) -> impl IntoView {
 fn row_view(state: AppState, first: Row, shown: Memo<Vec<Row>>, full: bool) -> impl IntoView {
     let (key, play_row) = (first.key.clone(), first.clone());
     let row = Memo::new(move |was: Option<&Row>| {
-        shown.with(|rows| rows.iter().find(|r| r.key == key).cloned())
+        shown
+            .with(|rows| rows.iter().find(|r| r.key == key).cloned())
             .or_else(|| was.cloned())
             .unwrap_or_else(|| first.clone())
     });
@@ -151,8 +160,8 @@ fn row_view(state: AppState, first: Row, shown: Memo<Vec<Row>>, full: bool) -> i
 }
 
 /// The table: name, when and highest confidence with `full`, else name, confidence and time.
-fn table(state: AppState, full: bool) -> impl IntoView {
-    let rows = rows(state);
+fn table(state: AppState, track: Memo<Track>, full: bool) -> impl IntoView {
+    let rows = rows(state, track);
     let show_all = RwSignal::new(false);
     let shown = Memo::new(move |_| {
         rows.with(|(rows, low)| {
@@ -184,15 +193,15 @@ fn table(state: AppState, full: bool) -> impl IntoView {
     }
 }
 
-/// "Heard since 14:26" with "Clear", and the list. Nothing before the first
-/// reading of the live mic.
+/// "Heard since 14:26" with "Clear", and the list. Nothing for a track that got
+/// no sound of the live mic, or before the first reading.
 #[component]
 pub fn HeardSection() -> impl IntoView {
     let state = expect_context::<AppState>();
-    let list = heard::heard();
-    let list2 = list.clone();
-    let since = Memo::new(move |_| list.with(|h| h.since));
-    let empty = Memo::new(move |_| list2.with(|h| h.birds.is_empty()));
+    let track = open_track(state);
+    let since = Memo::new(move |_| heard::with_list(track.get(), |h| h.since).flatten());
+    let empty =
+        Memo::new(move |_| heard::with_list(track.get(), |h| h.birds.is_empty()) != Some(false));
     move || {
         let since = since.get()?;
         Some(view! {
@@ -200,15 +209,15 @@ pub fn HeardSection() -> impl IntoView {
                 <div class="cd-head">
                     <span class="cd-head-title">{format!("Heard since {}", clock_minutes(since))}</span>
                     {move || (!empty.get()).then(|| view! {
-                        <button class="detection-link-btn" title="Empty the list and begin again" on:click=move |_| heard::clear()>"Clear"</button>
+                        <button class="detection-link-btn" title="Empty the list and begin again" on:click=move |_| heard::clear(track.get_untracked())>"Clear"</button>
                     })}
                 </div>
                 {move || if empty.get() {
                     view! { <div class="detection-status-note cd-live-note">"No birds yet"</div> }.into_any()
                 } else {
-                    table(state, true).into_any()
+                    table(state, track, true).into_any()
                 }}
-                {move || match hidden(state) {
+                {move || match hidden(state, track.get()) {
                     0 => None,
                     n => Some(view! { <div class="detection-status-note cd-live-note">{hidden_birds(n)}</div> }),
                 }}
@@ -220,7 +229,8 @@ pub fn HeardSection() -> impl IntoView {
 /// The list in the picture-in-picture box: name and time. `None` while there is
 /// no bird in it.
 pub fn short_list(state: AppState) -> impl Fn() -> Option<AnyView> {
-    let list = heard::heard();
-    let any = Memo::new(move |_| list.with(|h| !h.birds.is_empty()));
-    move || any.get().then(|| table(state, false).into_any())
+    let track = open_track(state);
+    let any =
+        Memo::new(move |_| heard::with_list(track.get(), |h| !h.birds.is_empty()) == Some(true));
+    move || any.get().then(|| table(state, track, false).into_any())
 }

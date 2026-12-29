@@ -22,7 +22,6 @@ fn keep_annotations(state: AppState, method: Method) {
 pub(super) fn annotate_body(
     state: AppState,
     method: Method,
-    merge: RwSignal<bool>,
     to_keep: Memo<ToKeep>,
 ) -> impl IntoView {
     let note = move || {
@@ -30,14 +29,15 @@ pub(super) fn annotate_body(
         Some(view! { <div class="detection-status-note detection-annotate-row">{text}</div> })
     };
     let count_kept = move || to_keep.with(|k| k.count);
+    let merge = RwSignal::from(crate::kept::options::merge(method));
     let option = move |value: bool, label: &'static str| {
         view! {
             <label class="setting-label detection-radio">
                 <input
                     type="radio"
                     name="classifier-annotate-merge"
-                    prop:checked=move || merge.get() == value
-                    on:change=move |_| merge.set(value)
+                    prop:checked=move || to_keep.with(|k| k.merges) == value
+                    on:change=move |_| merge.set(Some(value))
                 />
                 {label}
             </label>

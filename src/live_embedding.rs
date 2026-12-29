@@ -500,6 +500,12 @@ thread_local! {
     /// The file window the request in flight reads, with the request's
     /// number, when it is a window of a file.
     static REQ_WINDOW: Cell<Option<(u32, FileWindow)>> = const { Cell::new(None) };
+    /// The live sound that the request in flight reads, with the request's number.
+    static REQ_MIC: Cell<Option<(u32, MicWindow)>> = const { Cell::new(None) };
+    /// The open file at the last look ([`clear_other_track`]).
+    static OPEN: Cell<Option<u64>> = const { Cell::new(None) };
+    /// The entry that the last reading of the mic on the views was of.
+    static MIC_TRACK: Cell<Option<u64>> = const { Cell::new(None) };
     /// All of the audio of [`REQ_WINDOW`] was there. A file whose length is
     /// still a guess can end early: such a reading is shown but not kept.
     static REQ_WHOLE: Cell<bool> = const { Cell::new(false) };
@@ -507,6 +513,16 @@ thread_local! {
     /// channels and the start in ms), so the same window is not shown twice
     /// running.
     static LAST_WINDOW: Cell<Option<(MeasuredChannels, i64)>> = const { Cell::new(None) };
+}
+
+/// The part of the live mic's sound that a reading is of.
+#[derive(Clone, Copy, Debug)]
+struct MicWindow {
+    /// The live session (`MicState::processing_gen`).
+    gen: u32,
+    rate: u32,
+    /// Where it ends, in the live view's seconds.
+    end_s: f64,
 }
 
 /// A window of a file that a reading is of.
@@ -630,6 +646,9 @@ pub const EXPLORER: u8 = 2;
 pub const MAP_BOX: u8 = 4;
 /// The Birds heard box, while the mic is on.
 pub const BIRDS_BOX: u8 = 8;
+/// The list of birds heard under Birds and bats, while the mic is on. The list goes
+/// on while another file is open, for which that method has no [`LIVE_VIEW`].
+pub const BIRDS_LIST: u8 = 16;
 /// Readings kept for the explorer: 5 minutes at 4 a second.
 pub const SESSION_MAX: usize = 1200;
 /// Shortest gap between two spectra.
@@ -874,7 +893,7 @@ fn wanted(state: AppState) -> Method {
     let users = USERS.with(|u| u.get());
     if users & LIVE_VIEW != 0 {
         model_for(PICKED.with(|p| p.get())).method
-    } else if users & BIRDS_BOX != 0 && users & EXPLORER == 0 {
+    } else if users & (BIRDS_BOX | BIRDS_LIST) != 0 && users & EXPLORER == 0 {
         birds_model(state).method
     } else if users & EXPLORER == 0 {
         with_results(state).unwrap_or(Method::BirdNet)
@@ -1517,7 +1536,7 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
     };
     match msg {
         FromWorker::Ready | FromWorker::Loaded { .. } => resolve(Ok(())),
-        FromWorker::Live { req, ms, top } => {
+        FromWorker::Live { req, ms, mut top } => {
             let payload = js_sys::Reflect::get(&data, &attach::EMBEDDING.into())
                 .ok()
                 .and_then(|v| v.dyn_into::<js_sys::Float32Array>().ok())
@@ -1549,7 +1568,7 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
             // but shows no classes.
             let whole = REQ_WHOLE.with(|w| w.get()) && payload.len() >= len;
             if let Some(w) = window.filter(|_| whole) {
-                keep(state, w, top, &payload[..len]);
+                keep(state, w, std::mem::take(&mut top), &payload[..len]);
                 if preview.is_none() {
                     classifier::played::read(w.run_key(), w.start_s, w.start_s);
                 }
@@ -1565,10 +1584,17 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
                     add_preview(state, key, of, payload[len..].to_vec());
                 }
             } else if payload.len() > len {
-                let source = window.map(|w| w.channels);
-                if source.is_none() {
+                let mic = REQ_MIC.with(|m| m.take()).filter(|(r, _)| *r == req);
+                if let Some((_, heard)) = mic {
                     note_birds(state, req, &payload[len..]);
+                    keep_for_recording(state, heard, top, &payload[..len]);
+                    if !state.mic_shown_untracked() {
+                        // Another file is open: the views are about that.
+                        return;
+                    }
+                    MIC_TRACK.with(|t| t.set(state.live_entry_untracked()));
                 }
+                let source = window.map(|w| w.channels);
                 add_reading(state, payload, Some(ms), (source, None));
             }
         }
@@ -1588,22 +1614,27 @@ fn on_message(state: AppState, gen: u32, ev: MessageEvent) {
     }
 }
 
-/// Where the audio comes from now: the microphone while it listens or
-/// records, else the playing file. Returns the samples (mono, the model's
-/// window, from the microphone a little more) and their rate.
+/// The newest sound of the microphone while it listens or records: a little more
+/// than the model's window (mono), and its rate.
+fn mic_audio(state: AppState) -> Option<(Vec<f32>, u32)> {
+    let rate = state.mic.sample_rate().get_untracked();
+    if rate == 0 || !state.sound_in_untracked() {
+        return None;
+    }
+    let want = (rate as f64 * (active().window_s + 0.1)) as usize;
+    let s = crate::audio::mic_backend::with_live_samples(state.is_tauri, |s| {
+        s[s.len().saturating_sub(want)..].to_vec()
+    });
+    (!s.is_empty()).then_some((s, rate))
+}
+
+/// Where the audio comes from now: the microphone while it is what is open,
+/// else the playing file. Returns the samples (mono, the model's window, from
+/// the microphone a little more) and their rate.
 async fn current_audio(state: AppState) -> Option<(Vec<f32>, u32)> {
     let window = active().window_s;
-    let mic = state.sound_in_untracked();
-    if mic {
-        let rate = state.mic.sample_rate().get_untracked();
-        if rate == 0 {
-            return None;
-        }
-        let want = (rate as f64 * (window + 0.1)) as usize;
-        let s = crate::audio::mic_backend::with_live_samples(state.is_tauri, |s| {
-            s[s.len().saturating_sub(want)..].to_vec()
-        });
-        return (!s.is_empty()).then_some((s, rate));
+    if state.mic_shown_untracked() {
+        return mic_audio(state);
     }
     if !state.playback.is_playing().get_untracked() {
         return None;
@@ -1636,7 +1667,7 @@ async fn current_audio(state: AppState) -> Option<(Vec<f32>, u32)> {
 /// True when the readings are of the microphone, or of a timeline: not of a
 /// window of a file ([`current_audio`]).
 fn not_of_a_file(state: AppState) -> bool {
-    state.sound_in_untracked() || state.timeline.active().with_untracked(Option::is_some)
+    state.mic_shown_untracked() || state.timeline.active().with_untracked(Option::is_some)
 }
 
 /// The window that the playhead of the playing file asks for: the one on the
@@ -1804,9 +1835,10 @@ fn stop_filling(state: AppState) {
     }
 }
 
-/// True while a file plays or the microphone listens or records.
+/// True while the open sound goes on: a file plays, or the microphone is what is
+/// open. With the mic on and another file open, that file is paused.
 fn sound_on(state: AppState) -> bool {
-    state.playback.is_playing().get_untracked() || state.sound_in_untracked()
+    state.playback.is_playing().get_untracked() || state.mic_shown_untracked()
 }
 
 thread_local! {
@@ -2100,9 +2132,74 @@ fn post_live(samples: &[f32], rate: u32, at: Option<u32>) -> Option<u32> {
     sent.then_some(req)
 }
 
+/// Send the newest sound of the microphone for a reading.
+fn send_mic(state: AppState, now: f64) {
+    let Some((samples, rate)) = mic_audio(state) else {
+        return;
+    };
+    let heard = MicWindow {
+        gen: state.mic.processing_gen().get_untracked(),
+        rate,
+        end_s: crate::audio::mic_backend::live_buffer_end_secs(&state),
+    };
+    let audio = Audio {
+        from: 0,
+        len: samples.len() as u64,
+        at: None,
+    };
+    if let Some(req) = send(&samples, rate, audio, None, now) {
+        REQ_MIC.with(|m| m.set(Some((req, heard))));
+        crate::birds_heard::sent(req, state.live_entry_untracked(), samples, rate);
+    }
+}
+
+/// The mic is on while another file is open: its sound is read for the list of
+/// birds heard alone. The paused reading of the open file goes first.
+fn read_mic_behind(state: AppState, gen: u32, now: f64) {
+    let lists = USERS.with(|u| u.get()) & (LIVE_VIEW | BIRDS_BOX | BIRDS_LIST) != 0;
+    if !lists || !state.sound_in_untracked() || state.mic_shown_untracked() {
+        return;
+    }
+    if !worker_ready() {
+        if on_device(state) {
+            need_model(state, gen, now);
+        }
+        return;
+    }
+    let model = active();
+    let busy = IN_FLIGHT.with(|f| f.get().is_some_and(|(_, t)| now - t < model.lost_after_ms));
+    if busy || now - LAST_SENT.with(|l| l.get()) < model.min_gap_ms {
+        return;
+    }
+    // The views have the open file's rate.
+    let shown = RATE.with(|r| r.get());
+    send_mic(state, now);
+    RATE.with(|r| r.set(shown));
+}
+
+/// Take the reading of another track off the views, when another track was opened
+/// since the last call.
+fn clear_other_track(state: AppState) {
+    let open = state.current_file_id();
+    if OPEN.with(|o| o.replace(open)) == open {
+        return;
+    }
+    let of_open = match file_shown() {
+        Some((channels, _)) => Some(channels.file) == open,
+        None => {
+            MIC_TRACK.with(|t| t.get()) == open
+                || state.timeline.active().with_untracked(Option::is_some)
+        }
+    };
+    if !of_open && reading_shown() {
+        clear_shown(state);
+    }
+}
+
 async fn run_loop(state: AppState, mut gen: u32) {
     let mut was_playing = false;
     loop {
+        clear_other_track(state);
         if sound_on(state) {
             clear_other_sound(state);
         }
@@ -2144,6 +2241,10 @@ async fn run_loop(state: AppState, mut gen: u32) {
             LAST_WINDOW.with(|w| w.set(None));
             // Nothing to read live: the paused reading instead.
             preview_tick(state, gen, now).await;
+            if generation() != gen {
+                return;
+            }
+            read_mic_behind(state, gen, now);
             continue;
         }
         if PAUSED_DRAWN.with(|p| p.get()).is_some() {
@@ -2225,6 +2326,11 @@ async fn run_loop(state: AppState, mut gen: u32) {
             need_model(state, gen, now);
             continue;
         }
+        if state.mic_shown_untracked() {
+            LAST_WINDOW.with(|w| w.set(None));
+            send_mic(state, now);
+            continue;
+        }
         let audio = match &of_file {
             Some((w, audio)) => read_audio(state, w, *audio)
                 .await
@@ -2246,11 +2352,8 @@ async fn run_loop(state: AppState, mut gen: u32) {
             continue;
         };
         let window = of_file.map(|(w, _)| w);
-        if let Some(req) = send(&samples, rate, audio, window, now) {
+        if send(&samples, rate, audio, window, now).is_some() {
             LAST_WINDOW.with(|w| w.set(window.map(|w| w.id())));
-            if window.is_none() && state.sound_in_untracked() {
-                crate::birds_heard::sent(req, samples, rate);
-            }
         }
     }
 }
@@ -2283,7 +2386,7 @@ fn add_preview(state: AppState, key: PreviewKey, of: (f64, f64), scores: Vec<f32
 /// same order as [`current_audio`].
 fn flag_place(state: AppState) -> Option<Place> {
     untrack(|| {
-        if state.sound_in() {
+        if state.mic_shown_untracked() {
             return my_place::of_live_sound(state);
         }
         let idx = state.library.current_index().get()?;
@@ -2316,12 +2419,32 @@ fn note_birds(state: AppState, req: u32, scores: &[f32]) {
             (label.is_species && !label.is_sound).then_some(Match { label, score })
         })
         .collect();
-    let flags = flag_scores(state);
+    let place = untrack(|| my_place::of_live_sound(state));
+    let flags = place.and_then(|p| location::scores_at(state, p));
     crate::birds_heard::note(req, (model.method, model.window_s), min, found, |label| {
         (flags.as_ref())
             .and_then(|s| location::unlikely_in(s, label))
             .unwrap_or(false)
     });
+}
+
+/// Keep a reading of the live mic for the results of the recording that is, or
+/// can be, made from this sound (`classifier::mic_readings`). Not when only the
+/// map box or the Live explorer asked for it, as with a file ([`keep`]).
+fn keep_for_recording(state: AppState, heard: MicWindow, top: Vec<Score>, embedding: &[f32]) {
+    if USERS.with(|u| u.get()) & (LIVE_VIEW | BIRDS_BOX | BIRDS_LIST) == 0 {
+        return;
+    }
+    let method = active().method;
+    let reading = classifier::mic_readings::MicReading {
+        method,
+        source_rate: heard.rate,
+        start_s: heard.end_s - method.window_secs(),
+        end_s: heard.end_s,
+        top,
+        embedding: embedding.to_vec(),
+    };
+    classifier::mic_readings::add(heard.gen, reading, state.recording_now_untracked());
 }
 
 /// Add a reading to the history and draw it. `model_ms` is the model's time

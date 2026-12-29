@@ -141,14 +141,14 @@ fn LatentMap(method: Method, current_file: Memo<Option<u64>>) -> impl IntoView {
 
     let any = live_embedding::readout();
     let readout = Memo::new(move |_| any.get().filter(|r| r.method == method));
-    let sound_on = move || state.playback.is_playing().get() || state.sound_in();
+    let sound_on = move || state.playback.is_playing().get() || state.mic_shown();
     let downloading = move || {
         state.classifier.downloads().with(|d| {
             (model.parts.iter())
                 .any(|f| matches!(d.get(f.id), Some(DownloadStatus::Downloading { .. })))
         })
     };
-    let nothing_open = move || current_file.get().is_none() && !state.sound_in();
+    let nothing_open = move || current_file.get().is_none() && !state.mic_shown();
     // One line, always there, so the map keeps its place: the best match, or
     // why there is none.
     let line = move || -> AnyView {

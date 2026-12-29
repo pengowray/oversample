@@ -1,6 +1,6 @@
-//! The Birds heard box: the species that the live mic heard, newest first, with
-//! a button to play each one's sound again (`crate::birds_heard`). The model
-//! runs while the box is open.
+//! The Birds heard box: the species that the live mic heard for the open track,
+//! newest first, with a button to play each one's sound again
+//! (`crate::birds_heard`). The model runs while the box is open and the mic is on.
 
 use super::{Frame, PipFrame};
 use crate::classifier::{self, DownloadStatus};
@@ -43,6 +43,18 @@ pub(super) fn BirdsBox(frame: Frame) -> impl IntoView {
         if !state.sound_in() {
             return view! { <span>"Turn on Monitor to list the birds that the mic hears"</span> }
                 .into_any();
+        }
+        if !state.mic_shown() {
+            return view! {
+                <span>"Another file is open"</span>
+                <button
+                    class="psd-btn"
+                    on:click=move |_| if let Some(at) = state.live_index_untracked() {
+                        crate::audio::live_recording::open_live_entry(&state, at);
+                    }
+                >"Show live mic"</button>
+            }
+            .into_any();
         }
         let text = match state.classifier.live().get() {
             LiveStatus::NeedsDownload if downloading => format!("Downloading {name}\u{2026}"),

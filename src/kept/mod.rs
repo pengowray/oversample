@@ -27,7 +27,7 @@ pub use record::{ChannelsRead, GeneratedEntry, KeptRecord, KeptRecords};
 
 use crate::annotations::{Annotation, AnnotationId, AnnotationKind, AnnotationSet};
 use crate::call_annotations::{remove_annotations_where, AnnotateWhat};
-use crate::classifier::Method;
+use crate::classifier::{ClassifierRun, Method};
 use crate::part_of::{self, PartOf};
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -72,7 +72,7 @@ thread_local! {
     static CALL_WHAT: ArcRwSignal<AnnotateWhat> = ArcRwSignal::new(AnnotateWhat::Calls);
     static CALL_BAT_ONLY: ArcRwSignal<bool> = ArcRwSignal::new(true);
     static COMBINED_NOISE: ArcRwSignal<bool> = ArcRwSignal::new(false);
-    static MERGE: RefCell<HashMap<Method, ArcRwSignal<bool>>> = RefCell::new(HashMap::new());
+    static MERGE: RefCell<HashMap<Method, ArcRwSignal<Option<bool>>>> = RefCell::new(HashMap::new());
 }
 
 /// The Keep options, shared by the Call detection tab and the Keep buttons
@@ -95,15 +95,23 @@ pub mod options {
         COMBINED_NOISE.with(Clone::clone)
     }
 
-    /// A classifier's "Merge neighbours". On by default for BattyBirdNET,
-    /// whose 0.56 s windows make many annotations for one pass.
-    pub fn merge(method: Method) -> ArcRwSignal<bool> {
+    /// A classifier's "Merge neighbours" (true) or "One per window" (false).
+    /// `None` until the user chooses: then see [`merges`].
+    pub fn merge(method: Method) -> ArcRwSignal<Option<bool>> {
         MERGE.with(|m| {
             m.borrow_mut()
                 .entry(method)
-                .or_insert_with(|| ArcRwSignal::new(method == Method::Bats))
+                .or_insert_with(|| ArcRwSignal::new(None))
                 .clone()
         })
+    }
+
+    /// Keep merges the neighbours of `run`. Without a `choice` it does so for
+    /// BattyBirdNET, whose 0.56 s windows make many annotations for one pass,
+    /// and for readings of live sound alone, which overlap: there is about one
+    /// for each second.
+    pub fn merges(choice: Option<bool>, run: &ClassifierRun) -> bool {
+        choice.unwrap_or(run.method == Method::Bats || run.analysed_windows() == 0)
     }
 }
 

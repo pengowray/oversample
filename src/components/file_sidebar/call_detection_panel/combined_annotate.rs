@@ -1,12 +1,18 @@
 //! The "Keep as annotations" fold of Birds and bats: the boxes it found
 //! (`classifier::combined::found_boxes_in`) kept as annotations, each with its
 //! time and frequency range, tagged `#auto=birds-and-bats` so the next Keep
-//! replaces them (`crate::kept::current::keep_combined`).
+//! replaces them (`crate::kept::current::keep_combined`). Before an Analyse of a
+//! recording, the birds that the live mic heard during it are kept instead, as
+//! BirdNET+ V3.0's own results are.
 
+use super::annotate::annotate_body;
 use super::listed::{keep_note, unfinished_note, Listed};
 use super::parts::Fold;
 use super::{count, event_target_checked};
-use crate::kept::current::{combined_to_keep, keep_combined};
+use crate::classifier::Method;
+use crate::kept::current::{
+    birds_before_analyse, classifier_to_keep, combined_to_keep, keep_combined,
+};
 use crate::state::AppState;
 use leptos::prelude::*;
 
@@ -59,11 +65,23 @@ pub(super) fn annotate_fold(
             {unfinished_note(to_keep)}
         }
     };
+    let birds_only = Memo::new(move |_| birds_before_analyse(state));
+    let birds = move || {
+        let method = Method::BirdNetV3;
+        let to_keep = Memo::new(move |_| classifier_to_keep(state, method));
+        view! {
+            {keep_note(listed, to_keep)}
+            {annotate_body(state, method, to_keep)}
+        }
+    };
     move || {
-        found.get().then(|| {
+        let birds_only = birds_only.get();
+        (birds_only || found.get()).then(|| {
             view! {
                 <div class="cd-folds">
-                    <Fold name="combined-annotate" title=title>{body()}</Fold>
+                    <Fold name="combined-annotate" title=title>
+                        {if birds_only { birds().into_any() } else { body().into_any() }}
+                    </Fold>
                 </div>
             }
         })

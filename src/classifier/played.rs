@@ -31,7 +31,8 @@
 //! apart from the results ([`keep_apart`]): readings for the Latent space
 //! box, the Live explorer or an MP4 export alone, and those from before a
 //! whole window has played (zero-padded at the front, which Analyse never
-//! does). The microphone's and a timeline's are not kept.
+//! does). A timeline's are not kept. The live mic's go into the results of the
+//! recording made from its sound, when that ends (`super::mic_readings`).
 //!
 //! When. Readings wait here and go into `results` at most every
 //! [`FLUSH_MS`], and at once when playback stops, the file changes or the live
@@ -479,6 +480,12 @@ pub fn keep(state: AppState, reading: Reading, now: f64) {
     if flush_due(now, LAST_FLUSH.with(Cell::get)) {
         flush(state, now);
     }
+}
+
+/// Put `readings` into the results now.
+pub fn keep_all(state: AppState, readings: Vec<Reading>) {
+    WAITING.with(|w| w.borrow_mut().extend(readings));
+    flush(state, LAST_FLUSH.with(Cell::get));
 }
 
 /// Keep `reading` apart from the file's results, in time order.

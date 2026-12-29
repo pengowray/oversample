@@ -620,7 +620,7 @@ pub fn is_unlocked(state: AppState) -> bool {
 
 /// The pulse that is locked, of the open recording. Tracked.
 pub fn locked_pulse(state: AppState) -> Option<Part> {
-    if state.timeline.active().with(Option::is_some) || state.sound_in() {
+    if state.timeline.active().with(Option::is_some) || state.mic_shown() {
         return None;
     }
     locked_here(state).filter(|p| p.kind == Kind::Pulse)

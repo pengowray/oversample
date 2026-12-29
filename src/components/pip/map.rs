@@ -57,7 +57,7 @@ pub(super) fn MapBox(frame: Frame) -> impl IntoView {
 
     let readout = live_embedding::readout();
     let readout2 = readout.clone();
-    let sound_on = move || state.playback.is_playing().get() || state.sound_in();
+    let sound_on = move || state.playback.is_playing().get() || state.mic_shown();
     let downloading = move || {
         state.classifier.downloads().with(|d| {
             live_embedding::shown_model()

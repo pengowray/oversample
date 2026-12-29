@@ -13,6 +13,8 @@ pub fn closed(state: AppState, file: u64) {
     crate::canvas::tile_cache::file_closed(file);
     crate::canvas::note_fit::forget_file(file);
     crate::canvas::note_tiles::file_closed(file);
+    crate::birds_heard::file_closed(file);
+    crate::classifier::mic_readings::file_closed(file);
     new_sound(state, file);
 }
 

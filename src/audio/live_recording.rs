@@ -592,6 +592,7 @@ fn is_listening_entry(state: &AppState, idx: usize) -> bool {
 /// Keeps the entry in the file list (so the user isn't dropped back into "no
 /// file") and resets it to the same shape `start_live_armed` produces, so a
 /// subsequent Monitor/Record can reuse it via the armed-doc promotion path.
+/// Another file that is open stays open, with its view.
 /// No-op if there's no live file or the file isn't a listen entry.
 pub(crate) fn convert_listen_to_armed(state: &AppState) {
     let Some(idx) = state.live_index_untracked() else {
@@ -617,9 +618,11 @@ pub(crate) fn convert_listen_to_armed(state: &AppState) {
         }
     });
 
-    state.library.current_index().set(Some(idx));
-    state.view.min_display_freq().set(None);
-    state.view.max_display_freq().set(None);
+    if (state.current_file_id()).is_none_or(|open| Some(open) == state.live_entry_untracked()) {
+        state.library.current_index().set(Some(idx));
+        state.view.min_display_freq().set(None);
+        state.view.max_display_freq().set(None);
+    }
 }
 
 /// Remove the transient listening file and fix indices.

@@ -91,10 +91,10 @@ fn month_of(week: u32) -> Option<&'static str> {
 }
 
 /// The sound that the settings are for has its own place: the country and
-/// the place, for the open recording when it has a GPS position. Not while the
-/// mic is on. Reactive.
+/// the place, for the open recording when it has a GPS position. Not for the
+/// live mic. Reactive.
 fn own_place(state: AppState, file: Option<u64>) -> Option<(String, place::Place)> {
-    if state.sound_in() {
+    if state.mic_shown() {
         return None;
     }
     let file = file?;
@@ -130,7 +130,7 @@ pub(super) fn place_fact(state: AppState, method: Method, file: Option<u64>) -> 
                         .to_string()
                 }
             };
-            let week = if state.sound_in() {
+            let week = if state.mic_shown() {
                 my_place::of_live_sound(state)?.week
             } else {
                 let file = file?;
@@ -276,7 +276,7 @@ pub(super) fn place_rows(
         let Some(file) = current_file.get().filter(|_| on.get() && has_results.get()) else {
             return String::new();
         };
-        if state.sound_in() || !location::marks(state, file) {
+        if state.mic_shown() || !location::marks(state, file) {
             return String::new();
         }
         let checking = state

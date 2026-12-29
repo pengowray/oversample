@@ -1,11 +1,18 @@
-//! Birds heard: the species that the live mic has heard since the list was
-//! begun, each with when, how often, how sure, and the sound of its best
-//! reading to play again. A bird that calls once is on screen for about 3 s in
-//! the live results; here it stays until "Clear".
+//! Birds heard: the species that the live mic has heard, each with when, how
+//! often, how sure, and the sound of its best reading to play again. A bird that
+//! calls once is on screen for about 3 s in the live results; here it stays
+//! until "Clear".
+//!
+//! Each track that the mic's sound went to has a list of its own: the live
+//! entry's, and a recording's after it was stopped. The tab and the box show
+//! that of the open track. While the mic is on and another file is open, the
+//! live entry's list goes on.
 //!
 //! `crate::live_embedding` gives every reading of the live mic to [`note`]. The
-//! list and its sounds are in memory only. They are shown in the Call detection
-//! tab and in a picture-in-picture box (`components::birds_heard`).
+//! lists and their sounds are in memory only. They are shown in the Call
+//! detection tab and in a picture-in-picture box (`components::birds_heard`).
+//! The readings of a recording also go into its results
+//! (`crate::classifier::mic_readings`), from which its birds can be kept.
 
 use crate::classifier::{Method, MethodFacts, SpeciesLabel};
 use crate::state::AppState;
@@ -18,7 +25,7 @@ use std::rc::Rc;
 
 /// Species kept whose every match is low. The one heard longest ago goes first.
 const LOW_MAX: usize = 40;
-/// Sounds kept: 60 of 3 s are about 17 MB.
+/// Sounds kept, of all lists: 60 of 3 s are about 17 MB.
 const CLIPS_MAX: usize = 60;
 /// A sound is kept at about this rate: no model here hears above 16 kHz.
 const CLIP_RATE: u32 = 48_000;
@@ -48,7 +55,7 @@ pub struct Bird {
 }
 
 impl Bird {
-    /// Different for each row, and the key of its sound.
+    /// Different for each row of a list.
     pub fn key(&self) -> String {
         key(self.method, &self.label)
     }
@@ -146,19 +153,34 @@ impl Heard {
     }
 }
 
+/// The track that a list is of: its file id (`LoadedFile::id`). `None` for sound
+/// without one, of a recording whose entry was closed.
+pub type Track = Option<u64>;
+
+/// A row of a list, and its sound: the list's track and [`Bird::key`].
+pub type RowKey = (Track, String);
+
 /// The sound of a reading.
 struct Clip {
     samples: Vec<i16>,
     rate: u32,
 }
 
+/// The sound sent for a reading.
+struct Sent {
+    req: u32,
+    track: Track,
+    samples: Vec<f32>,
+    rate: u32,
+}
+
 thread_local! {
-    static HEARD: ArcRwSignal<Heard> = ArcRwSignal::new(Heard::default());
-    static CLIPS: RefCell<HashMap<String, Rc<Clip>>> = RefCell::new(HashMap::new());
-    /// The sound of the request that is out: its number, samples and rate.
-    static SENT: RefCell<Option<(u32, Vec<f32>, u32)>> = const { RefCell::new(None) };
+    static LISTS: ArcRwSignal<HashMap<Track, Heard>> = ArcRwSignal::new(HashMap::new());
+    static CLIPS: RefCell<HashMap<RowKey, Rc<Clip>>> = RefCell::new(HashMap::new());
+    /// Of the request that is out.
+    static SENT: RefCell<Option<Sent>> = const { RefCell::new(None) };
     /// The row whose sound plays now.
-    static PLAYING: ArcRwSignal<Option<String>> = ArcRwSignal::new(None);
+    static PLAYING: ArcRwSignal<Option<RowKey>> = ArcRwSignal::new(None);
     static CONTEXT: RefCell<Option<web_sys::AudioContext>> = const { RefCell::new(None) };
     /// Goes up with each sound played.
     static PLAYED: Cell<u32> = const { Cell::new(0) };
@@ -166,13 +188,15 @@ thread_local! {
     static QUIET_UNTIL: Cell<f64> = const { Cell::new(0.0) };
 }
 
-/// The list. Reactive.
-pub fn heard() -> ArcRwSignal<Heard> {
-    HEARD.with(|h| h.clone())
+/// What `read` gives for the list of `track`, `None` before its first reading.
+/// Reactive.
+pub fn with_list<T>(track: Track, read: impl FnOnce(&Heard) -> T) -> Option<T> {
+    let lists = LISTS.with(|l| l.clone());
+    lists.with(|l| l.get(&track).map(read))
 }
 
-/// The key of the row whose sound plays now. Reactive.
-pub fn playing() -> ArcRwSignal<Option<String>> {
+/// The row whose sound plays now. Reactive.
+pub fn playing() -> ArcRwSignal<Option<RowKey>> {
     PLAYING.with(|p| p.clone())
 }
 
@@ -181,9 +205,16 @@ pub fn is_playing() -> bool {
     PLAYING.with(|p| p.with_untracked(Option::is_some))
 }
 
-/// `samples` of the live mic went out for a reading, as request `req`.
-pub fn sent(req: u32, samples: Vec<f32>, rate: u32) {
-    SENT.with(|s| *s.borrow_mut() = Some((req, samples, rate)));
+/// `samples` of the live mic, whose sound goes to `track`, went out for a
+/// reading, as request `req`.
+pub fn sent(req: u32, track: Track, samples: Vec<f32>, rate: u32) {
+    let sent = Sent {
+        req,
+        track,
+        samples,
+        rate,
+    };
+    SENT.with(|s| *s.borrow_mut() = Some(sent));
 }
 
 /// The answer to request `req`: the species `found`, of a window of `window_s`.
@@ -198,17 +229,24 @@ pub fn note(
 ) {
     let now = js_sys::Date::now();
     let window_ms = window_s * 1000.0;
-    let sound = SENT.with(|s| s.borrow_mut().take_if(|(r, ..)| *r == req));
-    let Some((_, samples, rate)) = sound else {
+    let sound = SENT.with(|s| s.borrow_mut().take_if(|s| s.req == req));
+    let Some(Sent {
+        track,
+        samples,
+        rate,
+        ..
+    }) = sound
+    else {
         return;
     };
     if now < QUIET_UNTIL.get() {
         return;
     }
-    HEARD.with(|h| {
-        h.update(|h| {
-            let best = h.add(now, window_ms, method, min, found);
-            for b in &mut h.birds {
+    LISTS.with(|l| {
+        l.update(|lists| {
+            let list = lists.entry(track).or_default();
+            let best = list.add(now, window_ms, method, min, found);
+            for b in &mut list.birds {
                 b.unlikely = unlikely(&b.label);
             }
             if best.is_empty() {
@@ -223,35 +261,54 @@ pub fn note(
                     .collect(),
                 rate: decimated_rate(rate, CLIP_RATE),
             });
-            CLIPS.with(|c| {
-                let mut c = c.borrow_mut();
+            CLIPS.with_borrow_mut(|clips| {
                 for key in best {
-                    c.insert(key, clip.clone());
+                    clips.insert((track, key), clip.clone());
                 }
-                c.retain(|k, _| h.birds.iter().any(|b| b.key() == *k));
-                while c.len() > CLIPS_MAX {
-                    let first = (h.birds.iter())
-                        .filter(|b| c.contains_key(&b.key()))
-                        .min_by(|a, b| b.low.cmp(&a.low).then(a.last.total_cmp(&b.last)))
-                        .map(Bird::key);
-                    let Some(first) = first else { break };
-                    c.remove(&first);
-                }
+                limit(clips, lists, CLIPS_MAX);
             });
         })
     });
 }
 
-/// The sound of row `key` is still kept.
-pub fn has_sound(key: &str) -> bool {
-    CLIPS.with(|c| c.borrow().contains_key(key))
+/// Takes sounds out of `clips`: those without a row in `lists`, then until there
+/// are `most`, those of low matches and of the birds heard longest ago.
+fn limit<C>(clips: &mut HashMap<RowKey, C>, lists: &HashMap<Track, Heard>, most: usize) {
+    let bird = |(track, key): &RowKey| {
+        let list = lists.get(track)?;
+        list.birds.iter().find(|b| b.key() == *key)
+    };
+    clips.retain(|k, _| bird(k).is_some());
+    if clips.len() <= most {
+        return;
+    }
+    let mut rows: Vec<(bool, f64, RowKey)> = (clips.keys())
+        .filter_map(|k| bird(k).map(|b| (!b.low, b.last, k.clone())))
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    for (.., k) in &rows[..rows.len() - most] {
+        clips.remove(k);
+    }
 }
 
-/// Begin the list again.
-pub fn clear() {
-    stop();
-    CLIPS.with(|c| c.borrow_mut().clear());
-    HEARD.with(|h| h.set(Heard::default()));
+/// The sound of the row `key` is still kept.
+pub fn has_sound(key: &RowKey) -> bool {
+    CLIPS.with_borrow(|c| c.contains_key(key))
+}
+
+/// Begin the list of `track` again.
+pub fn clear(track: Track) {
+    if PLAYING.with(|p| p.with_untracked(|p| p.as_ref().is_some_and(|(of, _)| *of == track))) {
+        stop();
+    }
+    CLIPS.with_borrow_mut(|c| c.retain(|(of, _), _| *of != track));
+    LISTS.with(|l| l.maybe_update(|l| l.remove(&track).is_some()));
+}
+
+/// The file `file` was closed.
+pub fn file_closed(file: u64) {
+    SENT.with(|s| s.borrow_mut().take_if(|s| s.track == Some(file)));
+    clear(Some(file));
 }
 
 /// Stop the sound that plays.
@@ -269,7 +326,7 @@ pub fn stop() {
 
 /// Play the sound of row `key`, or stop it when it plays. A recording that
 /// plays is paused, and live sound is silent meanwhile.
-pub fn play_or_stop(state: AppState, key: &str) {
+pub fn play_or_stop(state: AppState, key: &RowKey) {
     let now = js_sys::Date::now();
     let was = PLAYING.with(|p| p.get_untracked());
     stop();
@@ -278,7 +335,7 @@ pub fn play_or_stop(state: AppState, key: &str) {
     if was.is_some() {
         QUIET_UNTIL.set(now + window_ms);
     }
-    if was.as_deref() == Some(key) {
+    if was.as_ref() == Some(key) {
         return;
     }
     let Some(clip) = CLIPS.with(|c| c.borrow().get(key).cloned()) else {
@@ -306,7 +363,7 @@ pub fn play_or_stop(state: AppState, key: &str) {
     }
     let _ = ctx.resume();
     CONTEXT.with(|c| *c.borrow_mut() = Some(ctx));
-    PLAYING.with(|p| p.set(Some(key.to_string())));
+    PLAYING.with(|p| p.set(Some(key.clone())));
     let ms = samples.len() as f64 / f64::from(clip.rate) * 1000.0 + 200.0;
     QUIET_UNTIL.set(now + ms + window_ms);
     let n = PLAYED.get();
@@ -387,11 +444,48 @@ mod tests {
     }
 
     #[test]
+    fn sounds_are_limited_over_all_lists() {
+        // The first list has a sure bird and a low one, the second is newer.
+        let old = list(&[(0.0, "sure", 0.9), (5.0, "low", 0.2)]);
+        let new = list(&[(20.0, "a", 0.9), (30.0, "b", 0.9)]);
+        let lists = HashMap::from([(Some(1), old), (Some(2), new)]);
+        let all = || -> HashMap<RowKey, ()> {
+            let rows = |(track, h): (&Track, &Heard)| {
+                let track = *track;
+                (h.birds.iter())
+                    .map(move |b| ((track, b.key()), ()))
+                    .collect::<Vec<_>>()
+            };
+            lists.iter().flat_map(rows).collect()
+        };
+        let left = |most: usize| {
+            let mut clips = all();
+            // Its list was cleared.
+            clips.insert((Some(3), "gone".into()), ());
+            limit(&mut clips, &lists, most);
+            let mut names: Vec<_> = (clips.into_keys())
+                .map(|(_, k)| k.rsplit('/').next().unwrap_or_default().to_string())
+                .collect();
+            names.sort();
+            names
+        };
+        assert_eq!(left(4), ["a", "b", "low", "sure"]);
+        assert_eq!(left(3), ["a", "b", "sure"]);
+        assert_eq!(left(1), ["b"]);
+    }
+
+    #[test]
     fn low_birds_are_limited_and_sure_ones_are_not() {
         let mut h = Heard::default();
         for i in 0..100 {
             let score = if i < 50 { 0.9 } else { 0.2 };
-            h.add(f64::from(i), 3000.0, Method::BirdNet, 0.5, found(&i.to_string(), score));
+            h.add(
+                f64::from(i),
+                3000.0,
+                Method::BirdNet,
+                0.5,
+                found(&i.to_string(), score),
+            );
         }
         assert_eq!(h.birds.iter().filter(|b| b.low).count(), LOW_MAX);
         assert_eq!(h.birds.iter().filter(|b| !b.low).count(), 50);

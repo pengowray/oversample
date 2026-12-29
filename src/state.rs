@@ -3836,8 +3836,19 @@ impl AppState {
             device_info: None,
             mute_output: false,
         });
+        let timeline = Store::new(TimelineState {
+            selected_file_indices: Vec::new(),
+            active: None,
+            active_track: None,
+            selecting: false,
+            clip_file_indices: Vec::new(),
+            only_row: None,
+            arrangement: crate::project::Arrangement::RecordingTime,
+            active_definition_id: None,
+            show_clock_time: false,
+        });
         let s = Self {
-            live_memos: crate::live_state::LiveMemos::new(mic, library),
+            live_memos: crate::live_state::LiveMemos::new(mic, library, timeline),
             spect: Store::new(SpectState {
                 display: SpectrogramDisplay::FlowOptical,
                 floor_db: -120.0,
@@ -4175,17 +4186,7 @@ impl AppState {
                 save_status: "",
             }),
 
-            timeline: Store::new(TimelineState {
-                selected_file_indices: Vec::new(),
-                active: None,
-                active_track: None,
-                selecting: false,
-                clip_file_indices: Vec::new(),
-                only_row: None,
-                arrangement: crate::project::Arrangement::RecordingTime,
-                active_definition_id: None,
-                show_clock_time: false,
-            }),
+            timeline,
 
             display: Store::new(DisplayState {
                 auto_gain: false,

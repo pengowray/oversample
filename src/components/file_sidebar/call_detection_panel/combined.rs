@@ -27,6 +27,7 @@ use crate::classifier::{
     self, boxes, combined, summary, ClassifierRun, DownloadStatus, Method, MethodFacts, RunStatus,
 };
 use crate::components::off_button::OffButton;
+use crate::live_embedding;
 use crate::dsp::call_detect::CallKind;
 use crate::off::{self, Off};
 use crate::progress_text::percent;
@@ -1157,9 +1158,14 @@ pub(super) fn CombinedSection() -> impl IntoView {
         })
     });
     keep_location_list(state, Method::BirdNetV3, current_file, v3_results);
-    // While the mic is on: the birds it hears now, and all it has heard.
+    // For the live mic: the birds it hears now, and all it has heard. The list
+    // goes on while another file is open.
+    Effect::new(move |_| {
+        live_embedding::set_user(state, live_embedding::BIRDS_LIST, state.sound_in());
+    });
+    on_cleanup(move || live_embedding::set_user(state, live_embedding::BIRDS_LIST, false));
     let live = move || {
-        state.sound_in().then(|| view! {
+        state.mic_shown().then(|| view! {
             <LiveView method=Method::BirdNetV3 current_file=current_file />
             {live_download(state)}
         })
@@ -1181,7 +1187,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                 });
             }
             f.push(min_confidences(state, file));
-            if v3_results.get() || state.sound_in() {
+            if v3_results.get() || state.mic_shown() {
                 f.extend(place_fact(state, Method::BirdNetV3, Some(file)));
             }
         }
@@ -1255,6 +1261,13 @@ pub(super) fn CombinedSection() -> impl IntoView {
             "Analyse to name the sounds and find other animals."
         };
         Some(view! { <div class="cd-notes"><div class="detection-status-note">{text}</div></div> })
+    };
+    // Under the results and Keep, once the recording has them.
+    let any_rows = Memo::new(move |_| !all_rows.with(Vec::is_empty));
+    let heard = move |after: bool| {
+        move || (any_rows.get() == after).then(|| view! {
+            <crate::components::birds_heard::HeardSection />
+        })
     };
     let show_all = RwSignal::new(false);
     let list = move || {
@@ -1398,7 +1411,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
             {covered}
             {settings}
             {live}
-            <crate::components::birds_heard::HeardSection />
+            {heard(false)}
             <div class="cd-section cd-recording" style:display=move || current_file.get().is_none().then_some("none")>
                 {move || section_head(part.get().heading(), head_fact, || "Named species, and matches whose confidence is too low for a name (low)".to_string())}
                 {list}
@@ -1406,6 +1419,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
                 {move || (!all_rows.get().is_empty()).then(analyse_adds)}
             </div>
             {super::combined_annotate::annotate_fold(state, part)}
+            {heard(true)}
             {models}
         </div>
     }
