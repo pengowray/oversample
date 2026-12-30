@@ -264,12 +264,6 @@ impl PipBox {
         }
     }
 
-    /// Whether the Layers menu lists the box. Phones don't have the Garden yet: its
-    /// speed has not been measured there. Reactive.
-    pub fn offered(self, state: AppState) -> bool {
-        self != PipBox::Garden || !state.status.is_mobile().get()
-    }
-
     /// Whether the box is switched on. Reactive.
     pub fn shown(self, state: AppState) -> bool {
         match self {
@@ -278,7 +272,7 @@ impl PipBox {
             PipBox::Map => state.viewmode.pip_map().get(),
             PipBox::Formants => state.viewmode.pip_formants().get(),
             PipBox::Drawing => state.viewmode.pip_drawing().get(),
-            PipBox::Garden => state.viewmode.pip_garden().get() && self.offered(state),
+            PipBox::Garden => state.viewmode.pip_garden().get(),
             PipBox::Birds => state.viewmode.pip_birds().get(),
         }
     }

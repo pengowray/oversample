@@ -108,6 +108,7 @@ export class Bar {
   constructor(scene, points, sides) {
     this.points = points
     this.sides = sides
+    this.around = Array.from({length: sides + 1}, (_, j) => [Math.cos(j / sides * TAU), Math.sin(j / sides * TAU)])
     const n = points * (sides + 1), g = this.g = new T3.BufferGeometry(), index = []
     for (const k of ['position', 'normal', 'color']) g.setAttribute(k, new T3.BufferAttribute(new Float32Array(n * 3), 3))
     for (let i = 0; i < points - 1; i++) for (let j = 0; j < sides; j++) { const a = i * (sides + 1) + j, b = a + sides + 1; index.push(a, a + 1, b, a + 1, b + 1, b) }
@@ -130,7 +131,7 @@ export class Bar {
       const r = wide(i)
       dye(i, c)
       for (let j = 0; j <= this.sides; j++, k += 3) {
-        const x = Math.cos(j / this.sides * TAU), y = Math.sin(j / this.sides * TAU)
+        const [x, y] = this.around[j]
         n[k] = a.x * x + b.x * y; n[k + 1] = a.y * x + b.y * y; n[k + 2] = a.z * x + b.z * y
         p[k] = P[i].x + n[k] * r; p[k + 1] = P[i].y + n[k + 1] * r; p[k + 2] = P[i].z + n[k + 2] * r
         q[k] = c.r; q[k + 1] = c.g; q[k + 2] = c.b

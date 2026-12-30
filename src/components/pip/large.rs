@@ -80,9 +80,14 @@ pub(super) fn bars_hidden(state: AppState, size: RwSignal<Size>) -> Memo<bool> {
 
 /// Makes the box `el` as large as `size` says. `size` goes back to `Box` when the user
 /// leaves the full screen with Escape or in another way of the browser's.
-pub(super) fn follow(size: RwSignal<Size>, el: NodeRef<leptos::html::Section>) {
+pub(super) fn follow(state: AppState, size: RwSignal<Size>, el: NodeRef<leptos::html::Section>) {
+    on_cleanup(move || state.viewmode.pip_covers().set(false));
     Effect::new(move |before: Option<Size>| {
         let size_now = size.get();
+        let covers = size_now != Size::Box;
+        if state.viewmode.pip_covers().get_untracked() != covers {
+            state.viewmode.pip_covers().set(covers);
+        }
         let Some(el) = el.get() else { return size_now };
         let el: Popover = web_sys::HtmlElement::from(el).unchecked_into();
         if before.unwrap_or_default() == Size::Window {
@@ -130,6 +135,7 @@ pub(super) fn follow(size: RwSignal<Size>, el: NodeRef<leptos::html::Section>) {
 /// The buttons in the title bar that change how large the box is.
 #[component]
 pub(super) fn SizeButtons(size: RwSignal<Size>) -> impl IntoView {
+    let state = expect_context::<AppState>();
     let quiet = |ev: web_sys::PointerEvent| ev.stop_propagation();
     let window = move || size.get() == Size::Window;
     let screen = move || size.get() == Size::Screen;
@@ -149,12 +155,17 @@ pub(super) fn SizeButtons(size: RwSignal<Size>) -> impl IntoView {
             "Full screen"
         }
     };
+    // A phone has room for one button. Where the box can't get the full screen it fills the
+    // window (`follow`), and the other button makes it small again.
+    let phone = move || state.status.is_mobile().get();
+    let no_window = move || screen() || phone() && size.get() == Size::Box;
+    let no_screen = move || phone() && window();
     view! {
         <button
             class="pip-size"
             title=window_name
             aria-label=window_name
-            style:display=move || if screen() { "none" } else { "" }
+            style:display=move || if no_window() { "none" } else { "" }
             on:pointerdown=quiet
             on:click=toggle(Size::Window)
         >
@@ -164,6 +175,7 @@ pub(super) fn SizeButtons(size: RwSignal<Size>) -> impl IntoView {
             class="pip-size"
             title=screen_name
             aria-label=screen_name
+            style:display=move || if no_screen() { "none" } else { "" }
             on:pointerdown=quiet
             on:click=toggle(Size::Screen)
         >
@@ -198,7 +210,7 @@ fn play_or_pause(state: AppState) {
 }
 
 /// The play bar of a box that hides the app's own, and its keys: Space plays, pauses and stops,
-/// Escape makes the box small again.
+/// Escape and Back make the box small again.
 #[component]
 pub(super) fn Bars(size: RwSignal<Size>) -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -239,11 +251,18 @@ pub(super) fn Bars(size: RwSignal<Size>) -> impl IntoView {
     });
     view! {
         <Show when=move || large.get()>
+            <SmallOnBack size=size/>
             <Show when=move || state.sound_in() fallback=|| view! { <PlayBar/> }>
                 <LiveBar/>
             </Show>
         </Show>
     }
+}
+
+/// While it is mounted, a phone's Back makes the box small again.
+#[component]
+fn SmallOnBack(size: RwSignal<Size>) -> impl IntoView {
+    crate::components::modal::close_on_back(Callback::new(move |()| size.set(Size::Box)));
 }
 
 /// In place of the play bar while the microphone is on.

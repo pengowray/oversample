@@ -49,7 +49,9 @@ const BEATS_S = 8
 const LOOK_S = 2.4, BIG_S = 6
 // How far back the farthest source is.
 const BACK = 6
-const LABELS = 192, STEPS = 64, FINE = 260, OUT = 15, ARCHES = 9
+// The ways out from a ring: directions, those of them that are worked out, steps, and the
+// steps while they are worked out.
+const LABELS = 192, WAYS = 96, STEPS = 64, FINE = 130, OUT = 15, ARCHES = 9
 const mirror = x => 1 - Math.abs(2 * (x - Math.floor(x)) - 1)
 // Which row of the levels each semitone is in, and which of the 4 bands a frequency.
 const rowOf = Array.from({length: KEYS}, (_, k) => clamp(Math.round(Math.log(hzOfKey(k) / 100) / Math.log(150) * (ROWS - 1)), 0, ROWS - 1))
@@ -70,23 +72,31 @@ const PARTS = {Insects: [96, 4], 'Weather and water': [96, 3], Frogs: [48, 2], M
 
 function places(n) {
   if (n < 2) return [[0, 0]]
-  if (n === 2) return [[-4, 0], [4, 0]]
+  if (n === 2) return [[4, 0], [-4, 0]]
   const mid = n > 5 ? 1 : 0, m = n - mid
   return [...Array.from({length: m}, (_, i) => { const a = (i + .5) / m * TAU + Math.PI / 2; return [5.6 * Math.cos(a), 3.6 * Math.sin(a)] }), ...(mid ? [[0, .2]] : [])]
 }
-// The place of each of `all`, which are in the order of AROUND: around the ring in that order,
-// turned so that they are nearest to where their kinds stand. Of more than 5, the first is in
-// the middle.
+// The places for `n` sources, the sizes of their rings and the ways out from them. They are
+// worked out once.
+const waters = []
+function waterOf(n) {
+  if (waters[n]) return waters[n]
+  const P = places(n), c = [0, 1].map(k => P.reduce((a, p) => a + p[k], 0) / n)
+  P.forEach(p => { p[0] -= c[0]; p[1] -= c[1] })
+  const W = P.map(() => 1 / n), r = sizes(P, W)
+  return waters[n] = {P, r, tables: null, work: flow(P, W, r)}
+}
+// Which place each of `all` has. They are in the order of AROUND, and go around the ring in that
+// order, turned so that they are nearest to where their kinds stand. Of more than 5, the first
+// is in the middle.
 function placed(all) {
-  const n = all.length, P = places(n), mid = n > 5 ? 1 : 0, m = n - mid, Q = []
-  if (mid) Q[0] = P[m]
-  if (n === 2) P.reverse()
+  const n = all.length, {P} = waterOf(n), mid = n > 5 ? 1 : 0, m = n - mid, Q = []
+  if (mid) Q[0] = m
   const far = k => { let q = 0; for (let i = 0; i < m; i++) { const a = (homeOf(all[i + mid].s) + .5) / AROUND.length * TAU + Math.PI / 2, p = P[(i + k) % m]; q += (p[0] - 5.6 * Math.cos(a)) ** 2 + (p[1] - 3.6 * Math.sin(a)) ** 2 } return q }
   let best = 0
   for (let k = 1; k < m; k++) if (far(k) < far(best) - 1e-6) best = k
-  for (let i = 0; i < m; i++) Q[i + mid] = P[(i + best) % m]
-  const c = [0, 1].map(k => Q.reduce((a, p) => a + p[k], 0) / n)
-  return Q.map(p => [p[0] - c[0], p[1] - c[1]])
+  for (let i = 0; i < m; i++) Q[i + mid] = (i + best) % m
+  return Q
 }
 
 // For each source and direction, the way from its ring outwards: across the lines on
@@ -102,32 +112,43 @@ function* flow(P, W, r) {
   // All rings begin at one size. In the first part of the way each comes to the value
   // that all have, so that they meet.
   const first = rest.map((q, i) => q + W[i] * Math.log(r[i])), from = Math.max(...first), to = Math.log(OUT)
-  const see = (x, z, o) => { let l = 0, gx = 0, gz = 0; for (let i = 0; i < n; i++) { const u = x - P[i][0], v = z - P[i][1], d = u * u + v * v + 1e-9, w = W[i]; l += w * .5 * Math.log(d); gx += w * u / d; gz += w * v / d } o[0] = l; o[1] = gx; o[2] = gz }
-  const all = new Float32Array(n * LABELS * FINE * 2), o = [0, 0, 0], moved = new Float32Array(FINE)
+  const px = Float64Array.from(P, p => p[0]), pz = Float64Array.from(P, p => p[1]), w = Float64Array.from(W)
+  const all = new Float32Array(n * WAYS * FINE * 2), moved = new Float32Array(FINE)
   for (let i = 0; i < n; i++) {
-    for (let j = 0; j < LABELS; j++) {
-      let x = P[i][0] + r[i] * Math.cos(j / LABELS * TAU), z = P[i][1] + r[i] * Math.sin(j / LABELS * TAU)
+    for (let j = 0; j < WAYS; j++) {
+      let x = px[i] + r[i] * Math.cos(j / WAYS * TAU), z = pz[i] + r[i] * Math.sin(j / WAYS * TAU)
       for (let k = 0; k < FINE; k++) {
         const want = from + (to - from) * k / (FINE - 1) + (first[i] - from) * Math.max(0, 1 - k / FINE / .25) ** 2, x0 = x, z0 = z
-        for (let q = 0; q < 3; q++) { see(x, z, o); const g = o[1] * o[1] + o[2] * o[2] + 1e-4, d = (want - o[0]) / g, m = Math.hypot(d * o[1], d * o[2]), c = m > .25 ? .25 / m : 1; x += d * o[1] * c; z += d * o[2] * c }
-        const e = ((i * LABELS + j) * FINE + k) * 2
+        for (let q = 0; q < 2; q++) {
+          // The value at this point, and the way in which it rises.
+          let sum = 0, gx = 0, gz = 0
+          for (let s = 0; s < n; s++) { const u = x - px[s], v = z - pz[s], d = u * u + v * v + 1e-9; sum += w[s] * Math.log(d); gx += w[s] * u / d; gz += w[s] * v / d }
+          const l = (want - sum / 2) / (gx * gx + gz * gz + 1e-4)
+          const m = Math.sqrt(gx * gx + gz * gz) * Math.abs(l), c = m > .3 ? .3 / m : 1
+          x += l * gx * c; z += l * gz * c
+        }
+        const e = ((i * WAYS + j) * FINE + k) * 2
         all[e] = x; all[e + 1] = z
-        if (k) moved[k] += Math.hypot(x - x0, z - z0)
+        if (k) moved[k] += Math.sqrt((x - x0) ** 2 + (z - z0) ** 2)
       }
       if (j % 8 === 7) yield
     }
   }
   // The steps are chosen so that the parts go the same way in each, on average.
   for (let k = 1; k < FINE; k++) moved[k] += moved[k - 1]
-  const tables = P.map(() => new Float32Array(LABELS * (STEPS + 1) * 2))
+  const tables = P.map(() => new Float32Array(LABELS * (STEPS + 1) * 2)), per = LABELS / WAYS
+  // Two ways that go past another source on its two sides: there is none between them.
+  const apart = Array.from({length: n * WAYS}, (_, q) => { const i = Math.floor(q / WAYS), end = j => ((i * WAYS + j % WAYS) * FINE + FINE - 1) * 2, a = end(q), b = end(q % WAYS + 1); return Math.hypot(all[a] - all[b], all[a + 1] - all[b + 1]) > 3 })
   for (let s = 0, k = 0; s <= STEPS; s++) {
     while (k < FINE - 1 && moved[k] < moved[FINE - 1] * s / STEPS) k++
-    // Between two of the fine steps.
+    // Between two of the fine steps, and between two of the ways.
     const f = k ? clamp((moved[FINE - 1] * s / STEPS - moved[k - 1]) / (moved[k] - moved[k - 1] || 1)) : 0
-    for (let i = 0; i < n; i++) for (let j = 0; j < LABELS; j++) {
-      const e = ((i * LABELS + j) * FINE + k) * 2, d = k ? e - 2 : e, q = (j * (STEPS + 1) + s) * 2
-      tables[i][q] = lerp(all[d], all[e], f); tables[i][q + 1] = lerp(all[d + 1], all[e + 1], f)
+    const at = (i, j, c) => { const e = ((i * WAYS + j % WAYS) * FINE + k) * 2 + c; return k ? lerp(all[e - 2], all[e], f) : all[e] }
+    for (let i = 0; i < n; i++) for (let j = 0; j < LABELS; j++) for (let c = 0; c < 2; c++) {
+      const a = Math.floor(j / per)
+      tables[i][(j * (STEPS + 1) + s) * 2 + c] = lerp(at(i, a, c), at(i, a + 1, c), apart[i * WAYS + a] ? 0 : j / per - a)
     }
+    if (s % 16 === 15) yield
   }
   return tables
 }
@@ -274,9 +295,9 @@ export class Follow {
     if (last && last.n === n && all.every((b, i) => last.all[i] === b)) return
     // The lines of a layout take some time to work out. Live, it is needed at once.
     if (this.lag < LAG_S && this.drawn) at += SOON_S
-    const Q = placed(all), W = all.map(() => 1 / n), r = sizes(Q, W), of = new Map()
-    all.forEach((b, i) => { of.set(b, {x: Q[i][0], z: Q[i][1], size: r[i], side: Q[i][0] < -.5 ? -1 : Q[i][0] > .5 || homeOf(b.s) * 2 > AROUND.length ? 1 : -1, table: null}); b.goal = of.get(b) })
-    const l = {at, all, of, n, work: n ? flow(Q, W, r) : null}
+    const water = n ? waterOf(n) : {tables: []}, Q = n ? placed(all) : [], of = new Map()
+    all.forEach((b, i) => { const k = Q[i], [x, z] = water.P[k]; b.goal = {x, z, size: water.r[k], side: x < -.5 ? -1 : x > .5 || homeOf(b.s) * 2 > AROUND.length ? 1 : -1, get table() { return water.tables[k] }}; of.set(b, b.goal) })
+    const l = {at, all, of, n, water}
     // Two that come together move once.
     if (last?.at > at - .1) l.at = this.layouts.pop().at
     this.layouts.push(l)
@@ -287,9 +308,9 @@ export class Follow {
   // Goes on with the lines of a layout that is needed later, for `ms` or until it is needed.
   prepare(s, ms) {
     const from = performance.now()
-    for (const l of this.layouts) while (l.work) {
-      const {done, value} = l.work.next()
-      if (done) { l.work = null; let i = 0; for (const q of l.of.values()) q.table = value[i++] } else if (l.at > s && performance.now() - from > ms) return
+    for (const l of this.layouts) while (!l.water.tables) {
+      const {done, value} = l.water.work.next()
+      if (done) { l.water.tables = value; l.water.work = null } else if (l.at > s && performance.now() - from > ms) return
     }
   }
 
@@ -304,7 +325,7 @@ export class Follow {
     while (from && way(L[from]) < 1) from--
     L.splice(0, from)
     this.prepare(s, 2)
-    while (L[0].work) this.prepare(Infinity, 0)
+    while (!L[0].water.tables) this.prepare(Infinity, 0)
     const now = i - from
     this.lay = L[now]; this.lain = L[now - 1]; this.laid = this.lain ? way(L[now]) : 1
     // How many sources there are, between two layouts too.
@@ -318,14 +339,14 @@ export class Follow {
         if (!q) { q = to; b.x = to.x; b.z = to.z; b.size = to.size; b.side = to.side; b.table = to.table; continue }
         const u = way(L[k])
         for (const c of ['x', 'z', 'size', 'side']) b[c] = lerp(b[c], to[c], u)
-        const o = b.own ||= new Float32Array(to.table.length), was = b.table
-        for (let e = 0; e < o.length; e++) o[e] = was[e] + (to.table[e] - was[e]) * u
+        const next = to.table, o = b.own ||= new Float32Array(next.length), was = b.table
+        for (let e = 0; e < o.length; e++) o[e] = was[e] + (next[e] - was[e]) * u
         b.table = o
       }
       // One that comes later.
       if (!q) {
         const l = L.find(l => l.of.has(b)), to = l?.of.get(b) || b.goal
-        while (l?.work) this.prepare(Infinity, 0)
+        while (l && !l.water.tables) this.prepare(Infinity, 0)
         b.x = to.x; b.z = to.z; b.size = to.size; b.side = to.side; b.table = to.table
       }
       // One that is far away is further back.

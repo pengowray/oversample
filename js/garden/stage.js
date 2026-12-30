@@ -4,8 +4,15 @@ import {clamp, room} from './kit.js'
 import {icon} from './icons.js'
 
 // `most`: the largest number of pixels in the picture. `mirror`: how large the picture in
-// the water is next to it.
-const FULL = {ratio: 2, most: 3.2e6, shadow: 2048, mirror: .6, samples: 4}, LIGHT = {ratio: 1, most: 9e5, shadow: 1024, mirror: .3, samples: 0}
+// the water is next to it. `gap`: the least time between two pictures, ms. The last is for
+// phones: 30 pictures a second, no glow round what shines, and the picture in the water is
+// made for `half` of them.
+const LEVELS = [
+  {ratio: 2, most: 3.2e6, shadow: 2048, mirror: .6, samples: 4, bloom: true, gap: 14},
+  {ratio: 1.5, most: 9e5, shadow: 1024, mirror: .3, samples: 0, bloom: true, gap: 14},
+  {ratio: 1.25, most: 4e5, shadow: 512, mirror: .25, samples: 0, bloom: false, gap: 30, half: true},
+]
+const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 500
 const spot = new T3.Vector3()
 
 export class Stage {
@@ -22,7 +29,7 @@ export class Stage {
     box.append(this.names_)
     this.light = room(r)
     this.camera = new T3.PerspectiveCamera(34, 1, 1, 1000)
-    this.quality = FULL
+    this.level = isPhone() ? 1 : 0
     this.lift = .3
     this.turn = 0
     this.follow = !matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -41,6 +48,8 @@ export class Stage {
     this.size()
   }
 
+  get quality() { return LEVELS[this.level] }
+
   // The size in the page's own pixels.
   size() {
     const w = this.box.clientWidth || 1, h = this.box.clientHeight || 1, q = this.quality
@@ -55,21 +64,22 @@ export class Stage {
     this.gaps = []
   }
 
-  // The light picture is for a device that can't draw the full one. The computer can also have
-  // been busy for a moment, so the full one is tried once more after 15 s without trouble.
-  // `gap`: ms since the picture before.
+  // A device that can't draw the full picture gets the next lighter one. The computer can also
+  // have been busy for a moment, so the one before is tried once more after 15 s without
+  // trouble. `gap`: ms since the picture before.
   time(gap) {
-    const light = this.quality === LIGHT
-    if (light && this.tried || gap > 1000) return
+    if (gap > 1000) return
+    const light = this.level > 0 && !this.tried
     this.gaps.push(gap)
     this.took = (this.gaps.length > 1 ? this.took : 0) + gap
-    if (light ? this.took < 15000 : this.gaps.length < 90 && (this.gaps.length < 12 || this.took < 3000)) return
-    const mid = this.gaps.sort((a, b) => a - b)[this.gaps.length >> 1]
+    if (this.gaps.length < 90 && (this.gaps.length < 12 || this.took < 3000)) return
+    const mid = this.gaps.sort((a, b) => a - b)[this.gaps.length >> 1], {gap: least} = this.quality
+    this.good = mid < least + 5 ? (this.good || 0) + this.took : 0
     this.gaps = []
-    if (!light && mid > 27) this.slow()
-    else if (light && mid < 19) { this.tried = true; this.slow(false) }
+    if (mid > least + 13 && this.level < LEVELS.length - 1) this.slow()
+    else if (light && this.good > 15000) { this.tried = true; this.slow(false) }
   }
-  slow(yes = true) { this.quality = yes ? LIGHT : FULL; this.size() }
+  slow(yes = true) { this.level = clamp(this.level + (yes ? 1 : -1), 0, LEVELS.length - 1); this.good = 0; this.size() }
 
   // The view gets to its new distance in about a quarter of a second.
   zoom() {

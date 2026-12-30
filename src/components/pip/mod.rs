@@ -194,7 +194,7 @@ fn PipFrame(
     let is_large = Memo::new(move |_| size.is_some_and(|s| s.get() != large::Size::Box));
     let section = NodeRef::<leptos::html::Section>::new();
     let bars_hidden = size.map(|size| {
-        large::follow(size, section);
+        large::follow(state, size, section);
         large::bars_hidden(state, size)
     });
     let place = Memo::new(move |_| {

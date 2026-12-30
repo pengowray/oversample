@@ -154,7 +154,7 @@ impl Subject {
     /// while there is something to show. Reactive.
     fn has_row(self, state: AppState) -> bool {
         match self.pip {
-            Some(b) => b.offered(state) || self.overlay.is_some(),
+            Some(_) => true,
             None => self.overlay.is_some_and(|o| o.available(state)),
         }
     }
@@ -237,14 +237,12 @@ fn Row(subject: Subject) -> impl IntoView {
     let pip = subject.pip.map(|b| {
         view! {
             <span class="layer-cell" data-pip-row=b.key()>
-                {move || b.offered(state).then(|| view! {
-                    <FormButton
-                        icon=Icon::Pip
-                        title=format!("{} box: {}", pip::name(b), pip::note(b))
-                        on=Signal::derive(move || b.shown(state))
-                        on_press=Callback::new(move |_| b.set_shown(state, !untrack(|| b.shown(state))))
-                    />
-                })}
+                <FormButton
+                    icon=Icon::Pip
+                    title=format!("{} box: {}", pip::name(b), pip::note(b))
+                    on=Signal::derive(move || b.shown(state))
+                    on_press=Callback::new(move |_| b.set_shown(state, !untrack(|| b.shown(state))))
+                />
             </span>
         }
     });

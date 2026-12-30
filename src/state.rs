@@ -3447,6 +3447,8 @@ pub struct ViewModeState {
     pub pip_drawing: bool,
     pub pip_garden: bool,
     pub pip_birds: bool,
+    /// One of them fills the window or the screen, so nothing under it needs drawing.
+    pub pip_covers: bool,
     /// Which of the drawings the Line drawing box has.
     pub pip_drawing_style: crate::pip::LineStyle,
     /// The parts of the drawings that are turned off.
@@ -4368,6 +4370,7 @@ impl AppState {
                     .unwrap_or_default(),
                 focus_stack: crate::focus_stack::FocusStack::new(),
                 clean_view: false,
+                pip_covers: false,
                 low_gain_shown: true,
             }),
             panels: Store::new(PanelsState {

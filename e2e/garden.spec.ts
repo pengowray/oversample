@@ -103,6 +103,24 @@ test.describe("garden", () => {
     expect(errors).toEqual([]);
   });
 
+  test("a phone has the garden in its strip, and Back leaves the full screen", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    const errors = await open(page);
+    await expect(page.locator(".pip-layer")).toHaveClass(/strip/);
+    expect((await picture(page)).size).toBeGreaterThan(8_000);
+    // One button makes it large, and there is no debug view.
+    await expect(box(page).getByRole("button", { name: "Fill the window" })).toBeHidden();
+    await box(page).getByRole("button", { name: "Full screen" }).click();
+    await expect.poll(async () => (await box(page).boundingBox())!.width).toBe(375);
+    await expect(box(page).getByRole("button", { name: "Labels" })).toBeVisible();
+    await expect(box(page).getByRole("button", { name: "Debug view" })).toHaveCount(0);
+    // The spectrogram under it is not drawn, and is there again after Back.
+    await page.goBack();
+    await expect(box(page)).not.toHaveClass(/large/);
+    await expect(page.locator(".pip-layer")).toHaveClass(/strip/);
+    expect(errors).toEqual([]);
+  });
+
   test("the box fills the window, with a play bar, and goes back", async ({ page }) => {
     const errors = await open(page);
     const small = (await box(page).boundingBox())!;

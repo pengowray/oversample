@@ -150,7 +150,7 @@ const surface = (name, leaf) => {
 }
 
 // A round vine whose points are given again for each frame, with ridges along it.
-const WIDTH = 10
+const WIDTH = 10, AROUND = Array.from({length: WIDTH + 1}, (_, j) => { const v = j / WIDTH * 2 - 1; return [v, Math.cos(v * Math.PI), Math.sin(v * Math.PI)] })
 class Frond {
   constructor(scene, points) {
     this.points = points
@@ -175,7 +175,7 @@ class Frond {
   }
   // `P`: points, each `Q` with its time. `wide`: the radius at a point.
   set(P, Q, wide, dye) {
-    const A = this.g.attributes, p = A.position.array, q = A.color.array, u = A.on.array, c = this.c ||= new T3.Color(), d = this.d ||= V(), a = this.a ||= V(), b = this.b ||= V()
+    const A = this.g.attributes, p = A.position.array, n = A.normal.array, q = A.color.array, u = A.on.array, c = this.c ||= new T3.Color(), d = this.d ||= V(), a = this.a ||= V(), b = this.b ||= V()
     let k = 0, h = 0
     for (let i = 0; i < this.points; i++) {
       d.subVectors(P[Math.min(this.points - 1, i + 1)], P[Math.max(0, i - 1)]).normalize()
@@ -183,14 +183,14 @@ class Frond {
       const r = wide(i)
       dye(i, c)
       for (let j = 0; j <= WIDTH; j++, k += 3, h += 2) {
-        const v = j / WIDTH * 2 - 1, X = Math.cos(v * Math.PI) * r, Y = Math.sin(v * Math.PI) * r
-        p[k] = P[i].x + a.x * X + b.x * Y; p[k + 1] = P[i].y + a.y * X + b.y * Y; p[k + 2] = P[i].z + a.z * X + b.z * Y
+        const [v, X, Y] = AROUND[j]
+        n[k] = a.x * X + b.x * Y; n[k + 1] = a.y * X + b.y * Y; n[k + 2] = a.z * X + b.z * Y
+        p[k] = P[i].x + n[k] * r; p[k + 1] = P[i].y + n[k + 1] * r; p[k + 2] = P[i].z + n[k + 2] * r
         q[k] = c.r; q[k + 1] = c.g; q[k + 2] = c.b
         u[h] = Q[i].time; u[h + 1] = v
       }
     }
-    for (const x of ['position', 'color', 'on']) A[x].needsUpdate = true
-    this.g.computeVertexNormals()
+    for (const x in A) A[x].needsUpdate = true
   }
 }
 
@@ -368,7 +368,8 @@ export class Garden extends Follow {
     for (; r < W.rings.length; r++) W.rings[r].w = 0
     // A star over the top of the picture would be a pale spot in the water, from nowhere.
     this.stars.visible = false
-    W.mirror(L.r, this.scene, L.camera)
+    // On a slow device in every second picture: what it shows is waves.
+    if (!L.quality.half || (this.odd = !this.odd) || L.moved) W.mirror(L.r, this.scene, L.camera)
     this.stars.visible = true
     this.render()
   }
@@ -780,8 +781,9 @@ export class Garden extends Follow {
       this.target = new T3.WebGLRenderTarget(w, h, {type: T3.HalfFloatType, samples: q.samples})
       this.show = new T3.EffectComposer(r, this.target)
       this.show.setPixelRatio(1)
-      this.passes = [new T3.RenderPass(this.scene, L.camera), new T3.UnrealBloomPass(new T3.Vector2(w, h), .16, .35, 1), new T3.OutputPass()]
-      for (const m of [this.passes[1].materialHighPassFilter, this.passes[2].material]) m.fragmentShader = whole(m.fragmentShader)
+      const bloom = q.bloom && new T3.UnrealBloomPass(new T3.Vector2(w, h), .16, .35, 1), out = new T3.OutputPass()
+      this.passes = [new T3.RenderPass(this.scene, L.camera), ...(bloom ? [bloom] : []), out]
+      for (const m of [bloom?.materialHighPassFilter, out.material]) if (m) m.fragmentShader = whole(m.fragmentShader)
       this.passes.forEach(p => this.show.addPass(p))
       this.w = 0
       this.sun.shadow.mapSize.set(q.shadow, q.shadow)
