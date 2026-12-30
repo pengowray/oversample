@@ -318,6 +318,9 @@
     height: 26px;
     font-size: 15px;
 }
+.pip-box.large .pip-head .pip-toggle {
+    height: 26px;
+}
 .pip-play-bar {
     position: absolute;
     left: 50%;
@@ -414,10 +417,12 @@
 /* On a touch screen the tap that brings the bars back must not press what is in them. */
 @media (pointer: coarse) {
     .pip-box.large .pip-head,
+    .pip-box.large .pip-garden-model,
     .pip-play-bar {
         transition: opacity 0.25s 0.15s, visibility 0s 0.15s;
     }
     .pip-box.bars-hidden .pip-head,
+    .pip-box.bars-hidden .pip-garden-model,
     .pip-box.bars-hidden .pip-play-bar {
         visibility: hidden;
         transition: opacity 0.25s, visibility 0s 0.25s;
@@ -433,6 +438,13 @@
     .pip-play-bar {
         bottom: calc(10px + env(safe-area-inset-bottom, 0px));
         height: 48px;
+    }
+    .pip-box.large .pip-garden-model {
+        bottom: calc(64px + env(safe-area-inset-bottom, 0px));
+    }
+    .pip-box.large .pip-garden-model .psd-btn {
+        padding: 10px 12px;
+        font-size: 13px;
     }
     .pip-play {
         width: 44px;
