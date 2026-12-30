@@ -11,6 +11,7 @@
 //! off. The width is fixed by CSS, so that a text that changes moves nothing.
 
 use crate::components::icons::Icon;
+use crate::components::layer_panel::close_when_off;
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::off::{self, Off};
 use crate::state::store_fields::*;
@@ -73,6 +74,7 @@ pub fn ActionButton(
     let timer = StoredValue::new(None::<TimeoutHandle>);
     // The press was held, so the click that ends it does nothing.
     let was_held = StoredValue::new(false);
+    close_when_off(is_open, menu_off, toggle_menu);
     let cancel = move || {
         if let Some(timer) = timer.try_update_value(Option::take).flatten() {
             timer.clear();

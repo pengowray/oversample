@@ -95,8 +95,7 @@ pub(crate) fn GainCombo() -> impl IntoView {
 
     let on = Signal::derive(move || {
         if is_live() {
-            // Live gain is a plain slider that always applies.
-            true
+            state.gain.live_on().get()
         } else {
             state.gain.mode().get() != GainMode::Off
         }
@@ -152,44 +151,44 @@ pub(crate) fn GainCombo() -> impl IntoView {
             is_open=is_open
             toggle_menu=toggle_menu
             off=Signal::derive(move || if is_live() { None } else { off::no_recording(state) })
-            switch_off=Signal::derive(move || off::gain_switch(state))
             width="96px"
-            switch_title="Turn playback gain on or off"
+            switch_title=Signal::derive(move || {
+                if is_live() { "Turn gain for the live mic on or off" } else { "Turn playback gain on or off" }
+            })
             menu_title="Gain settings"
             panel_style="min-width: 210px;"
         >
-            <button class=move || layer_opt_class(state.gain.mode().get() == GainMode::Manual)
-                on:click=move |_| {
-                    state.set_gain_mode(GainMode::Manual);
-                    state.panels.layer_panel_open().set(None);
-                }
-            >"Manual \u{2014} Slider boost only"</button>
-            <button class=move || layer_opt_class(state.gain.mode().get() == GainMode::AutoPeak)
-                on:click=move |_| {
-                    state.set_gain_mode(GainMode::AutoPeak);
-                    state.panels.layer_panel_open().set(None);
-                }
-            >"Peak \u{2014} Normalize to peak"</button>
-            <button class=move || layer_opt_class(state.gain.mode().get() == GainMode::Adaptive)
-                on:click=move |_| {
-                    state.set_gain_mode(GainMode::Adaptive);
-                    state.panels.layer_panel_open().set(None);
-                }
-            >"AGC \u{2014} Evens out loud and quiet parts"</button>
-            <Show when=move || state.gain.mode().get() == GainMode::AutoPeak>
+            // The live mic has only a gain in dB.
+            <Show when=move || !is_live()>
+                <button class=move || layer_opt_class(state.gain.mode().get() == GainMode::Manual)
+                    on:click=move |_| {
+                        state.set_gain_mode(GainMode::Manual);
+                        state.panels.layer_panel_open().set(None);
+                    }
+                >"Manual \u{2014} Slider boost only"</button>
+                <button class=move || layer_opt_class(state.gain.mode().get() == GainMode::AutoPeak)
+                    on:click=move |_| {
+                        state.set_gain_mode(GainMode::AutoPeak);
+                        state.panels.layer_panel_open().set(None);
+                    }
+                >"Peak \u{2014} Normalize to peak"</button>
+                <button class=move || layer_opt_class(state.gain.mode().get() == GainMode::Adaptive)
+                    on:click=move |_| {
+                        state.set_gain_mode(GainMode::Adaptive);
+                        state.panels.layer_panel_open().set(None);
+                    }
+                >"AGC \u{2014} Evens out loud and quiet parts"</button>
+            </Show>
+            <Show when=move || !is_live() && state.gain.mode().get() == GainMode::AutoPeak>
                 <PeakSourceRow />
             </Show>
             <div class="layer-panel-slider-row" style="margin-top: 6px;">
                 <span class="slider-label">{move || if is_live() { "Live" } else { "Boost" }}</span>
-                <label>{move || {
-                    if is_live() {
-                        let db = state.gain.live_db().get();
-                        return if db > 0.0 { format!("+{:.0}dB", db) } else { format!("{:.0}dB", db) };
-                    }
-                    let total = state.gain.db().get();
-                    if total > 0.0 { format!("+{:.0}dB", total) }
-                    else { format!("{:.0}dB", total) }
-                }}</label>
+                <label>{move || db_text(if is_live() {
+                    state.gain.live_db().get()
+                } else {
+                    state.gain.db().get()
+                })}</label>
                 <input type="range" min="-12" max="60" step="1"
                     prop:value=move || if is_live() {
                         state.gain.live_db().get().to_string()
@@ -200,6 +199,7 @@ pub(crate) fn GainCombo() -> impl IntoView {
                         let val: f64 = leptos::prelude::event_target_value(&ev).parse().unwrap_or(0.0);
                         if is_live() {
                             state.gain.live_db().set(val);
+                            state.gain.live_on().set(true);
                         } else {
                             state.gain.db().set(val);
                             if state.gain.mode().get_untracked() == GainMode::Off && val > 0.0 {
@@ -209,7 +209,8 @@ pub(crate) fn GainCombo() -> impl IntoView {
                     }
                     on:dblclick=move |_| {
                         if is_live() {
-                            state.gain.live_db().set(0.0);
+                            state.gain.live_on().set(false);
+                            state.gain.live_db().set(crate::state::LIVE_GAIN_DB);
                         } else {
                             state.gain.db().set(0.0);
                         }

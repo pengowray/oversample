@@ -102,10 +102,17 @@ pub(super) fn entries() -> Vec<Entry> {
             plain!(gain.peak_source, PeakSource::First30s, PeakSource::FullWave),
         ),
         Entry::new(
+            "hear.gain.live",
+            "Gain switch while monitoring",
+            Stage::GainValue,
+            plain!(gain.live_on, false, true),
+        )
+        .role(Role::OutsideScenes),
+        Entry::new(
             "hear.gain.live_db",
             "Live gain (the Boost slider while monitoring)",
             Stage::GainValue,
-            plain!(gain.live_db, 0.0, 6.0),
+            plain!(gain.live_db, crate::state::LIVE_GAIN_DB, 6.0),
         )
         .unit(Unit::Db)
         .role(Role::OutsideScenes),

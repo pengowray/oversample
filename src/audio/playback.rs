@@ -1203,7 +1203,11 @@ fn snapshot_params_with(
     } else {
         0.0
     };
-    params.live_gain_db = state.gain.live_db().get_untracked();
+    params.live_gain_db = if state.gain.live_on().get_untracked() {
+        state.gain.live_db().get_untracked()
+    } else {
+        0.0
+    };
     params
 }
 

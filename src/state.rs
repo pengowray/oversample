@@ -2887,12 +2887,17 @@ pub struct FilterState {
     pub band_ff_dragging: bool,
 }
 
+/// The gain (dB) that the Gain switch gives the live mic the first time.
+pub const LIVE_GAIN_DB: f64 = 12.0;
+
 /// Gain settings: audio playback/live gain + waveform-view (visual) gain.
 #[derive(Clone, Debug, Store)]
 pub struct GainState {
     pub db: f64,
     /// Stashed gain for the other HFR state (swapped on HFR toggle).
     pub db_stash: f64,
+    /// Whether the live mic is heard with `live_db`: the Gain switch while the mic is on.
+    pub live_on: bool,
     /// Manual gain (dB) applied while live listening / recording.
     pub live_db: f64,
     pub auto: bool,
@@ -3946,7 +3951,8 @@ impl AppState {
             gain: Store::new(GainState {
                 db: 0.0,
                 db_stash: 0.0,
-                live_db: 0.0,
+                live_on: false,
+                live_db: LIVE_GAIN_DB,
                 auto: false,
                 mode: GainMode::Off,
                 mode_last_auto: GainMode::AutoPeak,
@@ -5694,8 +5700,13 @@ impl AppState {
         self.gain.auto().set(mode.is_auto());
     }
 
-    /// The Gain switch for playback: off, or back to the last auto mode.
+    /// The Gain switch: off, or back to the last auto mode. While the mic is on it is about
+    /// the live sound, which has a gain of its own.
     pub fn toggle_gain(&self) {
+        if self.sound_in_untracked() {
+            self.gain.live_on().update(|on| *on = !*on);
+            return;
+        }
         let mode = self.gain.mode().get_untracked();
         if mode == GainMode::Off {
             self.set_gain_mode(self.gain.mode_last_auto().get_untracked());

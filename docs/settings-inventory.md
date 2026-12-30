@@ -227,7 +227,8 @@ filters then leave that side alone (`oversample-core/src/dsp/filters.rs`, `apply
 | "Gain" switch; menu "Manual", "Peak", "AGC" (`src/components/hearing_bar.rs:142`, `:168`) | `gain.mode` `src/state.rs:2633` | `GainMode` `src/state.rs:1307`: Off, Manual, Peak, AGC | Off | memory (per file, `FileSettings.gain_mode` `src/state.rs:70`); shared Sequential, DenoisedPair | `hear.gain.mode`: `none`, `manual`, `peak`, `agc` | The app's Off is written `none` (draft rule 10). Set through `set_gain_mode` (`src/state.rs:5133`), which also sets `gain.auto` and `gain.mode_last_auto`. |
 | "Boost" (`src/components/hearing_bar.rs:189`) | `gain.db` `src/state.rs:2627` | f64 dB, −12 to 60, step 1 | 0 | memory (per file); shared Sequential, DenoisedPair | `hear.gain.db` | Added to Peak and AGC. Moving it above 0 while Off sets Manual. Held in two fields by HFR state (section 4.5). |
 | none | `gain.db_stash` `src/state.rs:2629` | f64 dB | 0 | memory (per file) | not in a scene | The gain for the other HFR state. |
-| same slider, labelled "Live" while listening | `gain.live_db` `src/state.rs:2631` | f64 dB, −12 to 60 | 0 | memory (app-wide) | not in a scene | Live input only. |
+| "Gain" switch while listening | `gain.live_on` (`GainState` in `src/state.rs`) | bool | false | memory (app-wide) | not in a scene | Live input only. While it is off, the mic's gain is 0 dB. |
+| "Live" slider in the "Gain" menu while listening | `gain.live_db` (`GainState` in `src/state.rs`) | f64 dB, −12 to 60 | 12 | memory (app-wide) | not in a scene | Live input only. Moving it turns `gain.live_on` on. |
 | "Peak from:" 30s, Full, Sel, DSP (`src/components/hearing_bar.rs:52`) | `gain.peak_source` `src/state.rs:2637` | `PeakSource` `src/state.rs:1339` | 30s | memory (app-wide) | `hear.gain.peak_from`: `first_30s`, `whole`, `selection`, `processed` | Peak mode only. App-wide while the gain itself is per file. Not in `track_replay_params` (`src/state.rs:4289`), so a change does not restart playback. |
 | none | `gain.auto`, `gain.mode_last_auto` `src/state.rs:2632`, `:2635` | bool, `GainMode` | false, Peak | memory | not in a scene | Derived from the mode; `mode_last_auto` is what the switch turns back on. |
 | "Suggest Gain when playback is very quiet" (Settings > Playback) | `dialogs.gain_nudge_enabled` `src/state.rs:3002` | bool | true | LS `oversample_gain_nudge_enabled` | not in a scene | A preference about hints. |
@@ -428,7 +429,7 @@ Every way of turning HFR on or off swaps them (`swap_gains` in `src/state.rs`), 
 annotation that turns it on for its band. `FileSettings` stores them the other way
 round, fixed as HFR off and HFR on (`src/state.rs:92` to `:103`). A scene's `hear.gain.db` has to be
 written after HFR is set, into whichever field is active then. While listening, the same slider
-sets `gain.live_db` instead (`src/components/hearing_bar.rs:200`).
+sets `gain.live_db` instead, and the switch sets `gain.live_on` (`src/components/hearing_bar.rs`).
 
 ### 4.6 Recording units and screen units
 

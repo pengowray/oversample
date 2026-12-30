@@ -81,10 +81,12 @@ pub fn OffBubble() -> impl IntoView {
     });
 
     // Every press, before the press's own handlers (capture phase, so that a
-    // handler that stops the event does not hide it): the bubble goes, and
-    // `off` notes whether a finger pressed. For the life of the app.
+    // handler that stops the event does not hide it): the bubble goes, an open
+    // menu closes if the press is outside it, and `off` notes whether a finger
+    // pressed. For the life of the app.
     let on_press = Closure::<dyn Fn(web_sys::PointerEvent)>::new(move |ev| {
         crate::off::note_press(&ev);
+        crate::components::layer_panel::press_outside_closes(&state, &ev);
         if bubble.with_untracked(Option::is_some) {
             bubble.set(None);
         }

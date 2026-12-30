@@ -20,6 +20,7 @@
 use crate::state::store_fields::*;
 use leptos::prelude::*;
 
+use crate::components::layer_panel::close_when_off;
 use crate::components::popup::{Align, PopupPanel, Side};
 use crate::off::{self, Off};
 use crate::state::AppState;
@@ -47,8 +48,7 @@ pub fn SwitchButton(
     /// `crate::off`.
     #[prop(into, default = Signal::stored(None))]
     off: Signal<Option<Off>>,
-    /// Why the switch alone is off (live gain is always applied). The bottom
-    /// row still opens the menu.
+    /// Why the switch alone is off. The bottom row still opens the menu.
     #[prop(into, default = Signal::stored(None))]
     switch_off: Signal<Option<Off>>,
     /// A problem with the setting in use: marks the bottom row with an
@@ -89,6 +89,9 @@ pub fn SwitchButton(
     // Without a menu, the bottom row works the switch too.
     let bottom_off = move || if has_menu { off.get() } else { top_off() };
     let is_open = is_open.unwrap_or_else(|| Signal::derive(|| false));
+    if let Some(toggle_menu) = toggle_menu {
+        close_when_off(is_open, off, toggle_menu);
+    }
     let row_ref = NodeRef::<leptos::html::Div>::new();
     let preferred_align = if panel_align == "right" {
         Align::End

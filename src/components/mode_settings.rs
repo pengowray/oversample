@@ -319,6 +319,10 @@ fn CombRows() -> impl IntoView {
             set=set_width
             reset=Callback::new(move |()| set_width(CombTuning::default().width_hz))
         />
+        <dl class="mode-result">
+            <dt>"Bands"</dt>
+            <dd class="comb-count">{move || ssb_bands(state).map(CombBands::count)}</dd>
+        </dl>
         <div class="layer-panel-slider-row">
             <label>"Separate bands"</label>
             <div class="het-separate" role="group" aria-label="Separate bands">

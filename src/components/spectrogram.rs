@@ -504,6 +504,8 @@ pub fn Spectrogram() -> impl IntoView {
             let het_comb_count = state.transform.het_comb_count().get();
             let het_comb_spacing = state.transform.het_comb_spacing().get();
             let ssb_bands = crate::components::mode_button::ssb_bands(state);
+            let het_settings_open =
+                state.panels.layer_panel_open().get() == Some(crate::state::LayerPanel::HfrMode);
             let playback_mode = state.playback.mode().get();
             let heard = heard.get();
             let het_after = het_after.get();
@@ -1701,6 +1703,7 @@ pub fn Spectrogram() -> impl IntoView {
                             (min_freq, max_freq),
                             (display_w as f64, display_h as f64),
                             spec_drag.or(spec_hover),
+                            het_interacting || het_settings_open,
                         );
                     } else if show_het && !xform.on {
                         let by_hand = !het_freq_auto || !het_cutoff_auto;
@@ -2282,6 +2285,7 @@ pub fn Spectrogram() -> impl IntoView {
             <crate::components::species_panel::SpeciesFloat model=sketch/>
             <crate::components::timeline_rows::TimelineRowLabels/>
             <crate::components::zoom_corner::FullRangeButton/>
+            <crate::components::comb_label::CombLabel/>
             <crate::components::pip::PulseMark/>
             <crate::components::part_bar::PartMark/>
             <Playhead/>

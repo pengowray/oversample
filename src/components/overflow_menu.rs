@@ -296,7 +296,12 @@ fn corner_top_left(
 
 /// A position on the flat spectrogram, moved to where it is on the 3D one
 /// while the main view is in 3D. Tracked.
-fn on_picture(state: AppState, (x, y): (f64, f64), width: f64, height: f64) -> (f64, f64) {
+pub(crate) fn on_picture(
+    state: AppState,
+    (x, y): (f64, f64),
+    width: f64,
+    height: f64,
+) -> (f64, f64) {
     crate::view_3d::floor(state, width, height).map_or((x, y), |f| f.project(x, y))
 }
 

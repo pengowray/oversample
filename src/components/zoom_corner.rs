@@ -302,7 +302,7 @@ fn whole_top(state: AppState) -> Option<f64> {
 }
 
 /// The view's kHz range, tracked: `(lo, hi, top)`.
-fn shown_freq(state: AppState) -> Option<(f64, f64, f64)> {
+pub(crate) fn shown_freq(state: AppState) -> Option<(f64, f64, f64)> {
     let top = whole_top(state)?;
     let hi = state.view.max_display_freq().get().unwrap_or(top).min(top);
     let lo = state.view.min_display_freq().get().unwrap_or(0.0).max(0.0);

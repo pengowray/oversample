@@ -285,6 +285,14 @@ pub fn PopupPanel(
             placement.set(None);
             return;
         }
+        // A press on the anchor is not a press outside the menu (`press_outside_closes`).
+        if let Some(anchor) = anchor.get_untracked() {
+            let _ = anchor.set_attribute("data-menu-open", "");
+            let anchor = send_wrapper::SendWrapper::new(anchor);
+            Owner::on_cleanup(move || {
+                let _ = anchor.remove_attribute("data-menu-open");
+            });
+        }
         // Defer one frame so the portal has actually mounted the children.
         // Then watch the panel's size: content that grows after the first
         // placement (a button whose label gets longer, a list that fills in)

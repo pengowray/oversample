@@ -339,3 +339,79 @@ test("on a phone, Reset can be reached with 3 carriers", async ({ browser }, tes
   await page.screenshot({ path: testInfo.outputPath("phone-3-scrolled.png") });
   await context.close();
 });
+
+test("the label over the spectrogram has the number of bands and their width", async ({ page }) => {
+  await openTone(page, 61_000);
+  const label = page.locator(".comb-label");
+  await expect(label).toHaveText(/^10\s?bands × 8\s?kHz$/);
+  // It opens and closes the settings, which say the same.
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".mode-settings")).toHaveCount(0);
+  await label.click();
+  await expect(page.locator(".comb-count")).toHaveText("10");
+  await typeInto(page, "#het-band-width", "16");
+  await expect(page.locator(".comb-count")).toHaveText("5");
+  await expect(label).toHaveText(/^5\s?bands × 16\s?kHz$/);
+  await label.click();
+  await expect(page.locator(".mode-settings")).toHaveCount(0);
+
+  // The handle under it: the bands get narrower. 32.5 kHz is the edge of 16.5 + 16.
+  const canvas = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
+  const top = await page.evaluate(() => (window as any).__oversample_test().fileMaxFreq);
+  const at = (hz: number) => [canvas.x + canvas.width - 13, canvas.y + canvas.height * (1 - hz / top)] as const;
+  await page.mouse.move(...at(32_500));
+  await page.mouse.move(...at(32_400));
+  await page.mouse.down();
+  await page.mouse.move(...at(28_000));
+  await page.mouse.move(...at(26_500));
+  await page.mouse.up();
+  await expect.poll(async () => Math.abs((await tuning(page)).width - 10_000)).toBeLessThanOrEqual(500);
+  await expect(label).toHaveText(/^8\s?bands × (9\.5|10|10\.5)\s?kHz$/);
+
+  // Only the comb has it.
+  await page.locator(".mode-radio-btn", { hasText: "PS" }).first().click();
+  await expect(label).toHaveCount(0);
+});
+
+test.describe("on a phone", () => {
+  test.use({
+    viewport: { width: 375, height: 812 },
+    hasTouch: true,
+    isMobile: true,
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+  });
+
+  test("a finger moves only the handle of the comb", async ({ page }) => {
+    await page.goto("/");
+    await page.locator('input[type="file"]').first().setInputFiles({
+      name: "tone.wav",
+      mimeType: "audio/wav",
+      buffer: toneWav(61_000),
+    });
+    await expect(page.locator(".band-gutter").first()).toBeVisible({ timeout: 30_000 });
+    await page.locator(".hear-chip").tap();
+    await page.locator(".hear-sheet").getByText("Heterodyne", { exact: true }).tap();
+    await page.locator(".hear-sheet-backdrop").tap({ position: { x: 180, y: 40 } });
+    await expect(page.locator(".hear-sheet.open")).toHaveCount(0);
+    await expect(page.locator(".comb-label")).toBeVisible();
+    const canvas = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
+    const top = await page.evaluate(() => (window as any).__oversample_test().fileMaxFreq);
+    const y = (hz: number) => canvas.y + canvas.height * (1 - hz / top);
+    const touch = await page.context().newCDPSession(page);
+    const drag = async (x: number, from: number, to: number) => {
+      const point = (hz: number) => [{ x, y: y(hz) }];
+      await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: point(from) });
+      for (const share of [0.3, 0.6, 1]) {
+        await touch.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: point(from + (to - from) * share) });
+      }
+      await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    };
+    const right = canvas.x + canvas.width;
+    // Beside the label, on the edge between two bands.
+    await drag(right - 13, 72_500, 84_500);
+    expect(await tuning(page)).toEqual(NORMAL);
+    await drag(right - 13, 24_500, 32_500);
+    await expect.poll(async () => Math.abs((await tuning(page)).width - 16_000)).toBeLessThanOrEqual(1_000);
+  });
+});

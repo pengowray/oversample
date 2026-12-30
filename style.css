@@ -12517,6 +12517,42 @@ button.full-range-btn:hover {
     border-color: rgba(255, 255, 255, 0.3);
 }
 
+/* "10 bands × 8 kHz" beside a band of the HET comb, at the right edge of the
+   spectrogram (comb_label.rs). In the comb's colour, and under the buttons
+   that float over the picture. */
+.comb-label-frame {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+button.comb-label {
+    position: absolute;
+    z-index: 21;
+    transform: translate(-100%, -50%);
+    height: 20px;
+    padding: 0 7px;
+    background: rgba(8, 26, 33, 0.88);
+    border: 0;
+    border-radius: 4px;
+    color: #8be6ff;
+    font: 600 12px/20px inherit;
+    font-family: inherit;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    cursor: pointer;
+    pointer-events: auto;
+}
+button.comb-label:hover,
+button.comb-label[aria-expanded="true"] {
+    background: rgba(14, 62, 78, 0.95);
+}
+/* A larger press target than the label itself. */
+button.comb-label::after {
+    content: '';
+    position: absolute;
+    inset: -8px -2px -8px -8px;
+}
+
 /* "Full range" over the bottom-left of the spectrogram while its kHz scale is
    zoomed in (zoom_corner.rs), above the zoom corner. The top-left has the
    timeline's row labels, and the "...", play and Zoom buttons of a selection

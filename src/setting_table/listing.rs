@@ -222,6 +222,7 @@ pub fn listings() -> Vec<Listing> {
         listing!(GainState {
             db => In(&["hear.gain.db_hfr_off", "hear.gain.db_hfr_on"]),
             db_stash => In(&["hear.gain.db_hfr_off", "hear.gain.db_hfr_on"]),
+            live_on => In(&["hear.gain.live"]),
             live_db => In(&["hear.gain.live_db"]),
             auto => NotSetting("whether the gain mode is Peak or AGC; written by the entry hear.gain.mode"),
             mode => In(&["hear.gain.mode"]),

@@ -18,6 +18,7 @@ pub mod channel_delay_row;
 pub mod channel_menu;
 pub mod chromagram_view;
 pub mod close_dialog;
+pub mod comb_label;
 pub mod debug_panel;
 pub mod device_drawing;
 pub mod display_filter_button;

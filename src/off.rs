@@ -64,8 +64,6 @@ pub enum Off {
     OneChannel,
     /// Ch: a timeline that is not of multitrack recordings.
     TimelineChannels,
-    /// The Gain switch while live: live audio always uses the Live gain.
-    LiveGain,
     /// Play menu, "Selected": no selection, and no selected annotation.
     NothingSelected,
     /// "Peak from: Sel": no time selection.
@@ -216,9 +214,6 @@ impl Off {
             Off::OneChannel => "This recording has only one channel.".into(),
             Off::TimelineChannels => {
                 "On a timeline, Channel needs a separate file for each channel.".into()
-            }
-            Off::LiveGain => {
-                "Gain is always on for the mic. Set it with \"Live\" in the Gain menu.".into()
             }
             Off::NothingSelected => "Select part of the recording or an annotation first.".into(),
             Off::NoSelection => "Select part of the recording first.".into(),
@@ -632,11 +627,6 @@ pub fn view_3d(state: AppState) -> Option<Off> {
     })
 }
 
-/// The Gain switch. Its menu, with the Live slider, still opens.
-pub fn gain_switch(state: AppState) -> Option<Off> {
-    state.sound_in().then_some(Off::LiveGain)
-}
-
 /// What [`playback::focused_or_on_screen`] gives, tracked.
 pub fn on_screen<T>(
     state: AppState,
@@ -870,7 +860,6 @@ mod tests {
             | Off::View3dRows
             | Off::OneChannel
             | Off::TimelineChannels
-            | Off::LiveGain
             | Off::NothingSelected
             | Off::NoSelection
             | Off::NoBandSelection
@@ -940,7 +929,6 @@ mod tests {
             Off::View3dRows,
             Off::OneChannel,
             Off::TimelineChannels,
-            Off::LiveGain,
             Off::NothingSelected,
             Off::NoSelection,
             Off::NoBandSelection,

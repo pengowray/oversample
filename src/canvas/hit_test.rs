@@ -1,5 +1,7 @@
 use crate::annotations::{AnnotationId, AnnotationKind, AnnotationSet};
-use crate::canvas::overlays::{comb_band_px, comb_label_min_px, COMB_MIN_BAND_PX};
+use crate::canvas::overlays::{
+    comb_band_px, comb_knob, comb_label_min_px, COMB_KNOB_PX, COMB_MIN_BAND_PX,
+};
 use crate::canvas::spectrogram_renderer;
 use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::heterodyne::CombBands;
@@ -15,7 +17,29 @@ pub const FF_HANDLE_HALF_WIDTH: f64 = 50.0;
 /// can always be dragged. It is as wide as their labels.
 pub const HET_HANDLE_STRIP_PX: f64 = 90.0;
 
-/// The comb's handle within `threshold` pixels of `mouse_y`, and its distance.
+/// How far from the middle of the comb's handle a finger takes hold of it.
+const COMB_KNOB_TOUCH_PX: f64 = 22.0;
+
+/// As [`hit_test_comb`], for a finger: only the handle that is drawn. The edges are too near
+/// each other to touch one, and a finger beside them moves the picture.
+fn hit_test_comb_knob(
+    bands: CombBands,
+    (x, y): (f64, f64),
+    (min_freq, max_freq): (f64, f64),
+    (canvas_width, canvas_height): (f64, f64),
+) -> Option<(SpectrogramHandle, f64)> {
+    if comb_band_px(bands, min_freq, max_freq, canvas_height) < COMB_MIN_BAND_PX {
+        return None;
+    }
+    let (knob, hz) = comb_knob(bands, (min_freq, max_freq))?;
+    let knob_y = spectrogram_renderer::freq_to_y(hz, min_freq, max_freq, canvas_height);
+    let off = (canvas_width - COMB_KNOB_PX - x)
+        .abs()
+        .max((y - knob_y).abs());
+    (off <= COMB_KNOB_TOUCH_PX).then_some((knob, off))
+}
+
+/// The comb's edge or band within `threshold` pixels of `mouse_y`, and its distance.
 fn hit_test_comb(
     bands: CombBands,
     mouse_y: f64,
@@ -69,6 +93,7 @@ pub fn hit_test_spec_handles(
     canvas_height: f64,
     threshold: f64,
     band_ff_focused: bool,
+    touch: bool,
 ) -> Option<SpectrogramHandle> {
     let mut candidates: Vec<(SpectrogramHandle, f64)> = Vec::new();
 
@@ -117,7 +142,14 @@ pub fn hit_test_spec_handles(
         && !PictureXform::of_view_now(*state).on;
     let comb = untrack(|| crate::components::mode_button::ssb_bands(*state));
     if let Some(bands) = comb.filter(|_| het) {
-        if in_strip {
+        if touch {
+            candidates.extend(hit_test_comb_knob(
+                bands,
+                (mouse_x, mouse_y),
+                (min_freq, max_freq),
+                (canvas_width, canvas_height),
+            ));
+        } else if in_strip {
             candidates.extend(hit_test_comb(
                 bands,
                 mouse_y,

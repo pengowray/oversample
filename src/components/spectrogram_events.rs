@@ -449,7 +449,8 @@ pub fn apply_handle_drag(
         }
         SpectrogramHandle::HetCombEdge { lowest_hz, index } => {
             let width = (freq_at_pointer - lowest_hz) / index.max(1) as f64;
-            let width = (width / 100.0).round() * 100.0;
+            // The steps of the Band width slider.
+            let width = (width / 500.0).round() * 500.0;
             state
                 .transform
                 .het_comb()
@@ -1080,6 +1081,7 @@ pub fn on_pointermove(
                             ch,
                             8.0,
                             band_ff_focused,
+                            false,
                         );
                         state.interaction.spec_hover_handle().set(handle);
 
@@ -1770,8 +1772,9 @@ pub fn on_touchstart(
                 min_freq_val,
                 max_freq_val,
                 ch,
-                16.0,
-                band_ff_focused, // wider touch target
+                16.0, // wider touch target
+                band_ff_focused,
+                true,
             );
             if let Some(handle) = handle {
                 if !handle.is_band_ff() || is_in_band_ff_drag_zone(px_x, cw) {

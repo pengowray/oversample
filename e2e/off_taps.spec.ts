@@ -177,15 +177,62 @@ test("the bubble goes at a press whose handler stops the event", async ({ page }
   await expect(bubble(page)).toBeHidden({ timeout: 1_000 });
 });
 
-test("while listening, the Gain switch says where the gain is set", async ({ page }) => {
+test("while listening, the Gain switch turns the mic's gain on and off", async ({ page }) => {
   test.setTimeout(60_000);
   await start(page);
   await listen(page).tap();
   await expect.poll(async () => (await snap(page)).listening, { timeout: 25_000 }).toBe(true);
   const gain = page.locator(".switch-btn", { hasText: "Gain" });
   const top = gain.locator(".switch-btn-top");
-  await expect(top).toHaveAttribute("aria-disabled", "true");
-  await saysWhy(page, top, 'Gain is always on for the mic. Set it with "Live" in the Gain menu.');
+  await expect(top).toHaveAttribute("aria-checked", "false");
+  await top.tap();
+  await expect(top).toHaveAttribute("aria-checked", "true");
+  await expect(gain).toContainText("Live +12 dB");
+  await top.tap();
+  await expect(top).toHaveAttribute("aria-checked", "false");
+  // Only the mic's own gain is in the menu, and moving it turns it on.
   await gain.locator(".switch-btn-value").tap();
-  await expect(page.locator(".layer-panel .slider-label", { hasText: "Live" })).toBeVisible();
+  const menu = page.locator(".layer-panel", { hasText: "Live" });
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole("button")).toHaveCount(0);
+  await menu.locator('input[type="range"]').fill("20");
+  await expect(top).toHaveAttribute("aria-checked", "true");
+  await expect(gain).toContainText("Live +20 dB");
+});
+
+test("a menu closes at a press anywhere else, and when Monitor turns its button off", async ({ page }) => {
+  test.setTimeout(60_000);
+  await start(page);
+  await open(page);
+  const goTo = page.locator(".go-to-btn");
+  const menu = page.locator(".layer-panel", { hasText: "Start of recording" });
+  // Its own button.
+  await goTo.tap();
+  await expect(menu).toBeVisible();
+  await goTo.tap();
+  await expect(menu).toHaveCount(0);
+  // Another place in the same bar, and another button there, which still does what it does.
+  await goTo.tap();
+  await expect(menu).toBeVisible();
+  await page.locator(".play-time").first().tap();
+  await expect(menu).toHaveCount(0);
+  await goTo.tap();
+  await page.locator(".mic-options-btn").tap();
+  await expect(menu).toHaveCount(0);
+  await expect(page.locator(".mic-menu")).toBeVisible();
+  await page.locator(".mic-options-btn").tap();
+  await expect(page.locator(".mic-menu")).toHaveCount(0);
+  // Monitor, by its button and by its key.
+  await goTo.tap();
+  await expect(menu).toBeVisible();
+  await listen(page).tap();
+  await expect(menu).toHaveCount(0);
+  await expect.poll(async () => (await snap(page)).listening, { timeout: 25_000 }).toBe(true);
+  await listen(page).tap();
+  await expect.poll(async () => (await snap(page)).listening).toBe(false);
+  await goTo.tap();
+  await expect(menu).toBeVisible();
+  await page.keyboard.press("l");
+  await expect.poll(async () => (await snap(page)).listening, { timeout: 25_000 }).toBe(true);
+  await expect(menu).toHaveCount(0);
 });

@@ -1006,80 +1006,136 @@ pub fn comb_label_min_px() -> f64 {
     }
 }
 
+/// The lowest edge between two of the comb's bands with both of them in view: its number
+/// (1 is the upper edge of the lowest band). The handle for the width is on it, because the
+/// lowest one follows the pointer best, and the label is in the band over it, clear of the
+/// handle of the HFR band's lower edge.
+fn handle_edge(bands: CombBands, (min_freq, max_freq): (f64, f64)) -> Option<u32> {
+    let shown = |(lo, hi): (f64, f64)| lo >= min_freq && hi <= max_freq;
+    let lowest = bands.edges_hz().position(shown)?;
+    bands.edges_hz().nth(lowest + 1).filter(|b| shown(*b))?;
+    Some(lowest as u32 + 1)
+}
+
+/// The band of the comb that has the label: `(its number from 0, its edges)`. Zoomed in to
+/// less than two bands, the one in the middle of the view.
+pub fn labelled_band(
+    bands: CombBands,
+    (min_freq, max_freq): (f64, f64),
+) -> Option<(usize, (f64, f64))> {
+    let mut all = bands.edges_hz().enumerate();
+    match handle_edge(bands, (min_freq, max_freq)) {
+        Some(edge) => all.nth(edge as usize),
+        None => {
+            let middle = (min_freq + max_freq) / 2.0;
+            all.find(|(_, (lo, hi))| (*lo..*hi).contains(&middle))
+        }
+    }
+}
+
+/// From the right edge of the view to the middle of the comb's handle.
+pub const COMB_KNOB_PX: f64 = 13.0;
+
+/// The handle for the width of the comb's bands: `(the edge it is on, that edge's Hz)`.
+pub fn comb_knob(bands: CombBands, view: (f64, f64)) -> Option<(SpectrogramHandle, f64)> {
+    let (lowest_hz, _) = bands.edges_hz().next()?;
+    let index = handle_edge(bands, view)?;
+    let hz = lowest_hz + f64::from(index) * bands.tuning().width_hz;
+    Some((SpectrogramHandle::HetCombEdge { lowest_hz, index }, hz))
+}
+
 /// Draw the edges of the HET comb's bands. Where a call crosses one, the note
-/// heard jumps. `active` is the handle that the pointer is on or drags.
+/// heard jumps. They are short marks at the right edge, with one handle for
+/// the width; how many there are and how wide is in `CombLabel`. While they
+/// are changed (`active` is the handle that the pointer is on or drags) or
+/// HET's settings are open (`lines`), they are lines over the whole view.
 pub fn draw_het_comb_overlay(
     ctx: &CanvasRenderingContext2d,
     bands: CombBands,
     (min_freq, max_freq): (f64, f64),
     (canvas_width, canvas_height): (f64, f64),
     active: Option<SpectrogramHandle>,
+    lines: bool,
 ) {
+    const MARK_PX: f64 = 9.0;
     let band_px = comb_band_px(bands, min_freq, max_freq, canvas_height);
     if band_px < COMB_MIN_BAND_PX {
         return;
     }
     let width = bands.tuning().width_hz;
-    ctx.set_font("10px sans-serif");
-    ctx.set_text_align("right");
-    let moving = matches!(active, Some(SpectrogramHandle::HetCombMove { .. }));
+    let active = active.filter(|a| {
+        matches!(
+            a,
+            SpectrogramHandle::HetCombEdge { .. } | SpectrogramHandle::HetCombMove { .. }
+        )
+    });
+    let y_of = |hz: f64| freq_to_y(hz, min_freq, max_freq, canvas_height);
     let line_at = |hz: f64| {
-        if hz > min_freq && hz < max_freq {
-            let lit = match active {
-                Some(SpectrogramHandle::HetCombMove { .. }) => true,
-                Some(SpectrogramHandle::HetCombEdge { lowest_hz, index }) => {
-                    (hz - lowest_hz - index as f64 * width).abs() < 1.0
-                }
-                _ => false,
-            };
-            let y = freq_to_y(hz, min_freq, max_freq, canvas_height);
-            ctx.set_stroke_style_str(&format!(
-                "rgba(0, 200, 255, {})",
-                if lit { 0.7 } else { 0.3 }
-            ));
-            ctx.set_line_width(if lit { 2.0 } else { 1.0 });
-            ctx.begin_path();
-            ctx.move_to(0.0, y);
-            ctx.line_to(canvas_width, y);
-            ctx.stroke();
-            draw_right_edge_handle(ctx, canvas_width, y, lit, band_px / 2.0);
+        if hz <= min_freq || hz >= max_freq {
+            return;
         }
+        let lit = match active {
+            Some(SpectrogramHandle::HetCombMove { .. }) => true,
+            Some(SpectrogramHandle::HetCombEdge { lowest_hz, index }) => {
+                (hz - lowest_hz - index as f64 * width).abs() < 1.0
+            }
+            _ => false,
+        };
+        let whole = lines || active.is_some();
+        let alpha = match (lit, whole) {
+            (true, _) => 0.7,
+            (_, true) => 0.3,
+            _ => 0.6,
+        };
+        ctx.set_stroke_style_str(&format!("rgba(0, 200, 255, {alpha})"));
+        ctx.set_line_width(if lit { 2.0 } else { 1.0 });
+        ctx.begin_path();
+        ctx.move_to(if whole { 0.0 } else { canvas_width - MARK_PX }, y_of(hz));
+        ctx.line_to(canvas_width, y_of(hz));
+        ctx.stroke();
     };
+    let labelled = labelled_band(bands, (min_freq, max_freq)).map(|(number, _)| number);
     // A label gives both edges of its band and is drawn between them. One
     // frequency at a line would look like a carrier of the other HET overlay.
-    // Every band has a label, or none has where they don't fit: with only
-    // some labelled, the others look as if they are not heard.
-    let labels_fit = band_px >= comb_label_min_px();
-    for (lo, hi) in bands.edges_hz() {
+    let labels = active.is_some() && band_px >= comb_label_min_px();
+    ctx.set_font("10px sans-serif");
+    ctx.set_text_align("right");
+    ctx.set_fill_style_str("rgba(0, 230, 255, 0.8)");
+    for (number, (lo, hi)) in bands.edges_hz().enumerate() {
         line_at(lo);
         let middle = (lo + hi) / 2.0;
-        if labels_fit && middle > min_freq && middle < max_freq {
-            let y = freq_to_y(middle, min_freq, max_freq, canvas_height);
-            ctx.set_fill_style_str(if moving {
-                "rgba(0, 230, 255, 1.0)"
-            } else {
-                "rgba(0, 230, 255, 0.55)"
-            });
+        // `CombLabel` is on that one.
+        if labels && Some(number) != labelled && middle > min_freq && middle < max_freq {
             let label = format!("{:.1}\u{2013}{:.1} kHz", lo / 1000.0, hi / 1000.0);
-            crate::view_3d::fill_text(ctx, &label, canvas_width - 14.0, y + 3.5);
+            crate::view_3d::fill_text(ctx, &label, canvas_width - 26.0, y_of(middle) + 3.5);
         }
     }
+    ctx.set_text_align("start");
     if let Some((_, hi)) = bands.edges_hz().last() {
         line_at(hi);
     }
-    ctx.set_text_align("start");
+    if let Some((knob, hz)) = comb_knob(bands, (min_freq, max_freq)) {
+        let lit = active == Some(knob);
+        let size = if lit { 9.0 } else { 7.0 };
+        let (x, y) = (canvas_width - COMB_KNOB_PX, y_of(hz));
+        ctx.set_fill_style_str(if lit {
+            "rgb(120, 235, 255)"
+        } else {
+            "rgb(0, 200, 255)"
+        });
+        ctx.begin_path();
+        ctx.move_to(x, y - size);
+        ctx.line_to(x + size, y);
+        ctx.line_to(x, y + size);
+        ctx.line_to(x - size, y);
+        ctx.close_path();
+        ctx.fill();
+    }
 }
 
-/// The triangle at the right edge of a line that can be dragged there, at
-/// most `max_size` pixels high either way.
-fn draw_right_edge_handle(
-    ctx: &CanvasRenderingContext2d,
-    canvas_width: f64,
-    y: f64,
-    active: bool,
-    max_size: f64,
-) {
-    let size = (if active { 10.0f64 } else { 6.0 }).min(max_size);
+/// The triangle at the right edge of a line that can be dragged there.
+fn draw_right_edge_handle(ctx: &CanvasRenderingContext2d, canvas_width: f64, y: f64, active: bool) {
+    let size = if active { 10.0 } else { 6.0 };
     ctx.set_fill_style_str(&format!(
         "rgba(0, 200, 255, {})",
         if active { 0.9 } else { 0.4 }
@@ -1221,7 +1277,7 @@ pub fn draw_het_overlay(
         ctx.line_to(canvas_width, y);
         ctx.stroke();
 
-        draw_right_edge_handle(ctx, canvas_width, y, active, f64::INFINITY);
+        draw_right_edge_handle(ctx, canvas_width, y, active);
     }
 
     // Anchor centre line — same dashed cyan as the teeth, brighter/thicker
@@ -1244,7 +1300,7 @@ pub fn draw_het_overlay(
     ctx.stroke();
     let _ = ctx.set_line_dash(&js_sys::Array::new());
 
-    draw_right_edge_handle(ctx, canvas_width, y_center, center_active, f64::INFINITY);
+    draw_right_edge_handle(ctx, canvas_width, y_center, center_active);
 
     // Anchor frequency label — same small, right-aligned style as the teeth,
     // so single- and multi-carrier HET read identically (no large left label).
@@ -3443,6 +3499,30 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_combs_handle_is_under_its_label() {
+        use crate::dsp::heterodyne::CombTuning;
+        // 16.5 to 96.5 kHz in bands of 8 kHz.
+        let bands =
+            CombBands::covering(16_000.0, 96_000.0, 192_000, CombTuning::default()).unwrap();
+        let at = |view| {
+            let knob = comb_knob(bands, view).map(|(_, hz)| hz);
+            (knob, labelled_band(bands, view).map(|(_, edges)| edges))
+        };
+        assert_eq!(
+            at((0.0, 96_000.0)),
+            (Some(24_500.0), Some((24_500.0, 32_500.0)))
+        );
+        // Zoomed in: the lowest edge between two whole bands.
+        assert_eq!(
+            at((30_000.0, 60_000.0)),
+            (Some(40_500.0), Some((40_500.0, 48_500.0)))
+        );
+        // Too few whole bands for a handle.
+        assert_eq!(at((26_000.0, 36_000.0)), (None, Some((24_500.0, 32_500.0))));
+        assert_eq!(at((0.0, 10_000.0)), (None, None));
+    }
 
     #[test]
     fn freq_labels_near_the_top_go_below_their_line() {
