@@ -22,8 +22,13 @@ git fetch -q origin main
 
 conf=src-tauri/tauri.conf.json
 version() { git show "$1:$conf" | sed -n 's/^  "version": "\(.*\)",$/\1/p'; }
-# Notes, research and tests are not part of the app.
-app="$(git diff --name-only origin/main main | grep -vE '^(docs|research|e2e|scripts|\.claude|\.github)/|\.md$' || true)"
+# Notes, research and tests are not part of the app, but for the files that it is built with:
+# those that index.html copies, and those that the Rust code includes.
+changed="$(git diff --name-only origin/main main)"
+built_with="$( { git show main:index.html | grep -o 'href="research/[^"]*"' | cut -d'"' -f2
+  git grep -ho 'include_bytes!("[./]*research/[^"]*"' main -- '*.rs' | grep -o 'research/[^"]*'; } | sort -u)"
+app="$({ grep -vE '^(docs|research|e2e|scripts|\.claude|\.github)/|\.md$' <<<"$changed"
+  grep -Fx -f <(echo "$built_with") <<<"$changed"; } || true)"
 if [[ -n "$app" && "$(version main)" == "$(version origin/main)" ]]; then
   [[ -n "$what" ]] || stop "the app changed, so say what changed: scripts/push-main.sh \"what changed\""
   git diff --quiet HEAD -- "$conf" || stop "$conf has uncommitted changes"
