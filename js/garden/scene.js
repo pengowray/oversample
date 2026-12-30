@@ -13,9 +13,12 @@
 //   noise        sea urchin spines, and bits of shell that fly and fall
 //   a low start  a swell that lifts everything, and light in the sky
 //   notes at the same time   arms out of a flower of music (plants.js)
+//   a frequency  bands in the colours of resistors: three on a petal, a leaf or a string, one
+//                at the foot of a part of a ring (`BANDS` in kit.js). The horsetail at the left
+//                (scale.js) has the same colours at its joints
 // Low is wide, dark and near the water. High is thin, pale and up in the air. The
 // colour is the kind of source: gold birds, coral people, violet music, green insects,
-// blue weather.
+// blue weather. Instruments that are told apart are blue violet to rose (players.js).
 //
 // - Each start sends out one ring of parts, with frequency along it. Rings of different
 //   sources join further out: a ring is where the product of the distances to all
@@ -32,10 +35,11 @@
 // follow.js works everything out from the sound up to the moment shown, and a moment always
 // has the same picture.
 import * as T3 from './three-0.188.min.js'
-import {Bar, Copies, KEYS, RATE, ROWS, TAU, V, Water, at, clamp, dyeOf, hzOfKey, lerp, since} from './kit.js'
+import {BANDS, Bar, Copies, KEYS, LOW_KEY, RATE, ROWS, TAU, V, Water, at, clamp, dyeOf, hzOfKey, lerp, markOf, since} from './kit.js'
 import {FPS, Follow, S, T, WAVE_RATE} from './follow.js'
 import {Places} from './places.js'
 import {MOST, Plants, formOf} from './plants.js'
+import {Horsetail} from './scale.js'
 
 const TRAIL = 130, TRAIL_S = 2.6, ARCHES = 9, ARCH_S = 6
 // The part of a ring for each kind, when the sound is low and when it is high.
@@ -81,22 +85,31 @@ const whole = shader => {
 // How the surface of each part is grained: how fine along x, y and z of the part, how
 // deep, whether it has the veins of a leaf, and where its bare foot ends. Bone, horn, shell and leaf have their
 // grain along the way they grow.
+// Where a part has the marks of its frequency, from its foot (0) to its tip (1), and how many
+// of the three. A part of a ring is too small for more than the first. The last number: 0 for
+// a part that is long along x, 1 along y.
+const MARKS = {
+  ...Object.fromEntries(['tone', 'stack', 'pulses', 'noise', 'tone_high', 'stack_low', 'pulses_high', 'noise_high'].map(k => [k, [.04, .3, 1]])),
+  ...Object.fromEntries(['tone', 'stack', 'pulses', 'noise'].flatMap(k => [['petal_' + k, [.6, .86, 3]], ['broad_' + k, [.62, .84, 3]]])),
+  floret: [.1, .52, 3], sword: [.58, .84, 3], stem: [.1, .9, 3, 0], anther: [-.4, .4, 3, 0], pod: [-.6, -.2, 3], blade: [.08, .92, 3], pinna: [.5, .84, 3], trumpet: [.34, .64, 3], sheath: [0, .62, 1, 1], bract: [.6, .8, 3],
+}
 const GRAIN = {
   tone: [[5, 24, 24], .05, 0, [.1, .7]], stack: [[30, 3.5, 30], .06, 0, [.1, .75]], pulses: [[13, 26, 13], .06, 0, [.1, .55]], noise: [[44, 3, 44], .05, 0, [.05, .7]], shard: [[11, 30, 11], .05],
   link: [[9, 4, 4], .16], twig: [[7, 5, 5], .2], cap: [[26, 26, 26], .05], core: [[16, 9, 16], .06, 0, [0, .3]],
   tone_high: [[3, 22, 3], .03, 0, [0, .3]], stack_low: [[7, 26, 7], .06, 0, [0, .8]], pulses_high: [[22, 22, 22], .05, 0, [0, .5]], noise_high: [[24, 5, 24], .06, 0, [0, .5]], wing: [[5, 5, 34], .03],
   pad: [[7, 3, 7], .02, 1], sedge: [[30, 4, 30], .04, 0, [0, .16]], trunk: [[60, 9, 60], .3, 0, [-2, -1]], terrace: [[7, 22, 7], .05, 0, [-2, -1]], anemone: [[13, 5, 13], .03, 0, [.05, .4]], fanworm: [[9, 24, 9], .03, 0, [.1, .5]], seafan: [[26, 14, 26], .05, 0, [0, .3]], lettuce: [[5, 5, 5], .025], cotton: [[20, 20, 20], .02, 0, [.1, .6]], pitcher: [[22, 5, 22], .03], knees: [[12, 5, 12], .12, 0, [-2, -1]], snag: [[26, 7, 26], .16, 0, [-2, -1]], basalt: [[9, 22, 9], .1, 0, [-2, -1]], leaning: [[9, 22, 9], .1, 0, [-2, -1]], pillows: [[8, 14, 8], .12, 0, [-2, -1]], lily: [[7, 7, 7], .02], arrowhead: [[7, 7, 7], .02], strings: [[8, 8, 8], .02, 0, [-2, -1]], starwort: [[9, 9, 9], .02], crystals: [[5, 3, 5], .03, 0, [-2, -1]], rime: [[14, 14, 14], .03, 0, [-2, -1]], geyser: [[9, 16, 9], .06, 0, [-2, -1]], shelf: [[7, 26, 7], .05, 0, [-2, -1]], stair: [[7, 22, 7], .05, 0, [-2, -1]], twin: [[50, 8, 50], .26, 0, [-2, -1]], pads: [[8, 3, 8], .02], floes: [[3, 3, 3], .04, 0, [-2, -1]], spawn: [[8, 8, 8], .03, 0, [-2, -1]], ice: [[3, 3, 3], .04, 0, [-2, -1]],
   petal_tone: [[4, 3, 60], .025, 1, [0, .24]], petal_stack: [[5, 3, 46], .03, 1, [0, .24]], petal_pulses: [[22, 3, 30], .05, 0, [0, .24]], petal_noise: [[3, 3, 70], .04, 1, [0, .2]], broad_tone: [[3, 3, 34], .02, 1, [0, .22]], broad_stack: [[3, 3, 34], .025, 1, [0, .22]], broad_pulses: [[9, 3, 26], .03, 1, [0, .22]], broad_noise: [[2.4, 3, 46], .03, 1, [0, .2]], leaf: [[6, 3, 40], .04, 1], heart: [[5, 3, 26], .03, 1],
-  stem: [[5, 9, 9], .04, 0, [-2, -1]], floret: [[5, 26, 26], .025, 0, [0, .3]], tuft: [[9, 9, 9], .02], sword: [[5, 5, 46], .05, 0, [0, .14]], bract: [[4, 3, 34], .035, 1, [0, .1]], spathe: [[26, 4, 26], .03], club: [[26, 40, 26], .06, 0, [-2, -1]], anther: [[9, 26, 26], .05, 0, [-2, -1]], cup: [[22, 4, 22], .03],
+  stem: [[5, 9, 9], .04, 0, [-2, -1]], floret: [[5, 26, 26], .025, 0, [0, .3]], tuft: [[9, 9, 9], .02], sword: [[5, 5, 46], .05, 0, [0, .14]], bract: [[4, 3, 34], .035, 1, [0, .1]], pod: [[22, 6, 22], .05, 0, [-.74, -.45]], seed: [[9, 20, 9], .05], penny: [[5, 3, 5], .025], blade: [[2, 9, 40], .03], pinna: [[4, 3, 40], .03, 1, [0, .1]], trumpet: [[4, 24, 24], .025, 0, [0, .22]], cane: [[34, 3, 34], .06, 0, [-2, -1]], sheath: [[30, 5, 30], .04], needle: [[14, 9, 9], .04, 0, [-2, -1]],
+  spathe: [[26, 4, 26], .03], club: [[26, 40, 26], .06, 0, [-2, -1]], anther: [[9, 26, 26], .05, 0, [-2, -1]], cup: [[22, 4, 22], .03],
 }
 // All surfaces have the same two shaders, and their numbers as uniforms: a shader for each
 // took the page 4 s to compile.
 const surface = (name, leaf) => {
-  const [f, deep, veins = 0, bare = [-2, -1]] = GRAIN[name], m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: leaf ? .5 : .46, metalness: 0, clearcoat: leaf ? .25 : .35, clearcoatRoughness: .35, sheen: leaf ? .5 : 0, vertexColors: true, side: leaf ? T3.DoubleSide : T3.FrontSide})
+  const [f, deep, veins = 0, bare = [-2, -1]] = GRAIN[name], marks = MARKS[name] || [0, 1, 0], along = marks[3] ?? (leaf ? 0 : 1), m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: leaf ? .5 : .46, metalness: 0, clearcoat: leaf ? .25 : .35, clearcoatRoughness: .35, sheen: leaf ? .5 : 0, vertexColors: true, side: leaf ? T3.DoubleSide : T3.FrontSide})
   m.onBeforeCompile = s => {
-    Object.assign(s.uniforms, {uFine: {value: new T3.Vector3(...f)}, uDeep: {value: new T3.Vector2(deep, veins)}, uBare: {value: new T3.Vector2(...bare)}})
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float light; varying float vLight, vBig; varying vec3 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLight = light; vOn = position; vBig = min(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));')
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vLight, vBig; varying vec3 vOn; uniform vec3 uFine; uniform vec2 uDeep, uBare; float gGrain, gFine;${NOISE}${BUMP}`)
+    Object.assign(s.uniforms, {uFine: {value: new T3.Vector3(...f)}, uDeep: {value: new T3.Vector2(deep, veins)}, uBare: {value: new T3.Vector2(...bare)}, uMark: {value: new T3.Vector4(...marks.slice(0, 3), along)}, uBands: {value: BANDS}})
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float light, mark; varying float vLight, vBig, vMark; varying vec3 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLight = light; vMark = mark; vOn = position; vBig = min(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));')
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>\nvarying float vLight, vBig, vMark; varying vec3 vOn; uniform vec4 uMark; uniform vec3 uFine, uBands[10]; uniform vec2 uDeep, uBare; float gGrain, gFine, gMark; vec3 gBand;${NOISE}${BUMP}`)
       .replace('#include <color_fragment>', `#include <color_fragment>
         vec3 g = vOn * uFine;
         // Grain finer than a pixel is left out, or it flickers.
@@ -106,9 +119,21 @@ const surface = (name, leaf) => {
         // The colour of the source comes in towards the tips. The foot is bare horn, bone or shell.
         float foot = 1. - smoothstep(uBare.x, uBare.y, vOn.${leaf ? 'x' : 'y'});
         diffuseColor.rgb = mix(diffuseColor.rgb, vec3(.86, .7, .47) * (.25 + .75 * max(diffuseColor.r, max(diffuseColor.g, diffuseColor.b))), foot * .72);
-        diffuseColor.rgb *= mix(.42, 1.35, gGrain);`)
+        diffuseColor.rgb *= mix(.42, 1.35, gGrain);
+        // The marks of the frequency, across the part. They don't glow with it, so that
+        // their colours stay as they are.
+        gMark = 0.; gBand = vec3(0.);
+        if (vMark >= 1. && uMark.z > 0.) {
+          float u = (mix(vOn.x, vOn.y, uMark.w) - uMark.x) / (uMark.y - uMark.x), edge = .5 * fwidth(u) + .01, code = floor(vMark), on = min(1., fract(vMark) * 1.6);
+          for (int i = 0; i < 3; i++) {
+            if (float(i) >= uMark.z) break;
+            float w = uMark.z > 1. ? .13 : .5, mid = uMark.z > 1. ? .13 + .37 * float(i) : .5, k = on * (1. - smoothstep(w - edge, w + edge, abs(u - mid)));
+            if (k > gMark) { gMark = k; gBand = uBands[int(mod(floor(code / (i == 0 ? 100. : i == 1 ? 10. : 1.) + .001), 10.))]; }
+          }
+          diffuseColor.rgb = mix(diffuseColor.rgb, gBand * mix(.75, 1.1, gGrain), gMark * .94);
+        }`)
       .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>\nnormal = bumped(normal, -vViewPosition, gGrain * uDeep.x * vBig * gFine, faceDirection);`)
-      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vColor.rgb * vLight * (1. - .8 * foot) * mix(.35, 1.45, gGrain);')
+      .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += vColor.rgb * vLight * (1. - .8 * foot) * (1. - gMark) * mix(.35, 1.45, gGrain) + gBand * gMark * .22;')
   }
   m.customProgramCacheKey = () => 'surface ' + leaf
   return m
@@ -217,12 +242,13 @@ export class Garden extends Follow {
     this.kit = Object.fromEntries(parts.filter(o => most[o.name]).map(o => [o.name, new Copies(S, o, most[o.name], {tint: surface(o.name, false), petal: surface(o.name, true), pollen: new T3.MeshStandardMaterial({color: '#ffd76a', roughness: .8, emissive: '#5a3a08'})})]))
     this.places = new Places(S, parts, surface)
     this.plants = new Plants(this)
+    this.scale = new Horsetail(this)
     this.reset()
   }
 
   // What a new source has in the scene, and what goes with it.
   dress(b) {
-    b.dye = dyeOf(b.s.group, b.nth)
+    b.dye = dyeOf(b.s, b.nth)
     b.hsl = b.dye.getHSL({})
     b.form = formOf(b.s, this.D.slower)
     b.frond = new Frond(this.scene, TRAIL)
@@ -246,6 +272,26 @@ export class Garden extends Follow {
   // The other colour of a source, across the wheel, for the heads of its stamens.
   accent(b, p, v) { return this.c.setHSL((b.hsl.h + .4 + p * .14) % 1, clamp(b.hsl.s * .72 * (.55 + .45 * this.dim)), clamp(.3 + .16 * p + .22 * v)).multiplyScalar(this.dim) }
 
+  // How far each semitone is on as a note, while the notes are known (`notes_`, see app.js).
+  // Between them is what the instruments sound like: the overtones of each note.
+  sounding(s) {
+    const N = this.notes_, t = s + this.D.base, on = this.on_ ||= new Float32Array(KEYS)
+    this.noted = null
+    if (!N || t < N.from || t > N.to + .3) return
+    let any = 0
+    on.fill(0)
+    for (let i = 0; i < N.all.length; i += 4) {
+      const [from, to, midi] = N.all.subarray(i, i + 3), k = midi - LOW_KEY
+      if (k < 0 || k >= KEYS || from > t + .02 || to < t - .6) continue
+      on[k] = Math.max(on[k], t <= to ? 1 : Math.exp((to - t) / .12))
+      any = Math.max(any, on[k])
+    }
+    if (any > .2) { for (let k = 0; k < KEYS; k++) on[k] = lerp(1, .3 + .7 * on[k], any); this.noted = on }
+  }
+
+  // The marks of a semitone, as much of them as it is loud.
+  mark(k, on) { return markOf(hzOfKey(k) * this.D.slower, on) }
+
   // `time`: seconds into the whole sound, `ready` at most.
   draw(time) {
     const D = this.D, L = this.stage, K = this.kit
@@ -254,6 +300,7 @@ export class Garden extends Follow {
     this.dim = 1
     const s = clamp(time - D.base, 0, (this.done - 1) / RATE), now = Math.min(this.done - 1, Math.floor(s * RATE + .5)), t = Math.min(T - 1, Math.floor(s * FPS))
     this.arrange(s)
+    this.sounding(s)
     // A low start lifts what is near it, and the swell runs outwards.
     const swells = []
     since(this.events, s, 1.8, (age, [, sal, e]) => { const low = clamp(1 - e.place * 2.6); if (low * sal > .05 && swells.length < 5) swells.push([e.b.x, e.b.z, age * 6.5, low * sal * 1.1 * Math.exp(-age * 1.9)]) })
@@ -291,9 +338,11 @@ export class Garden extends Follow {
     this.arch(big, after, s, now)
     this.night(s)
     this.places.draw(this, s, wave, this.swell)
+    this.scale.draw(s, wave)
     for (const k in K) K[k].done()
-    // A name is there for 3 s after its source comes in.
-    for (const b of this.all) { let n = 0; while (n < 3.4 * FPS && t - n >= 0 && b.s.here[t - n] > 127) n++; b.named = !n || !b.s.name ? 0 : t - n >= 0 ? clamp(3.4 - n / FPS) : clamp(4 - s - D.base) }
+    // A name is there for 3 s after its source comes in, in the debug view as long as the
+    // source is.
+    for (const b of this.all) { let n = 0; while (n < 3.4 * FPS && t - n >= 0 && b.s.here[t - n] > 127) n++; b.named = !n || !b.s.name ? 0 : this.debug ? 1 : t - n >= 0 ? clamp(3.4 - n / FPS) : clamp(4 - s - D.base) }
     L.names(this.all, .3)
     const W = this.water
     let r = 0
@@ -369,16 +418,16 @@ export class Garden extends Follow {
       c = this.tint(b, p, v)
       const lean = kind === 1 || kind === 3 ? clamp((e.L[(j + N - 1) % N] - e.L[(j + 1) % N]) * 1.6 + .4 * tip, -.6, .6) * h : .35 * tip * h, out = kind === 1 || kind === 3 ? (v - .5) * .5 * h : .25 * (L0 - L1) * h
       const w = kind === 1 ? Math.min(h * .85, long * 1.9) : kind === 2 ? Math.min(h * 1.05, long * (p > .5 ? 1.25 : 2.4)) : kind === 3 ? Math.min(h, long * 1.5) : wide, broad = kind === 0 ? wide : w
-      K[PARTS[kind][p > .5 ? 1 : 0]].raw(ix * w, iy * w, iz * w, ux * flat + ix * lean + nx * out, uy * flat + iy * lean, uz * flat + iz * lean + nz * out, nx * (kind ? broad : deep), 0, nz * (kind ? broad : deep), x + tx / 2, y + ty / 2 + jump, z + tz / 2, c.r, c.g, c.b, .02 + .6 * v * sal * Math.max(fire, .8 * b.live[j] ** 2))
+      K[PARTS[kind][p > .5 ? 1 : 0]].raw(ix * w, iy * w, iz * w, ux * flat + ix * lean + nx * out, uy * flat + iy * lean, uz * flat + iz * lean + nz * out, nx * (kind ? broad : deep), 0, nz * (kind ? broad : deep), x + tx / 2, y + ty / 2 + jump, z + tz / 2, c.r, c.g, c.b, .02 + .6 * v * sal * Math.max(fire, .8 * b.live[j] ** 2), this.mark(p * (KEYS - 1), v * sink * 1.4))
     }
   }
 
   // A part that is 1 long along x, from one point to another.
-  limb(kit, x, y, z, X, Y, Z, w, r, g, b, light) {
+  limb(kit, x, y, z, X, Y, Z, w, r, g, b, light, mark = 0) {
     const dx = X - x, dy = Y - y, dz = Z - z, l = Math.hypot(dx, dy, dz) || 1, h = Math.hypot(dx, dz)
     // Its other two sides: one level, and one upright.
     const sx = h > 1e-4 ? -dz / h : 0, sz = h > 1e-4 ? dx / h : 1, ux = -(sz * dy) / l, uy = (sz * dx - sx * dz) / l, uz = sx * dy / l
-    kit.raw(dx, dy, dz, ux * w, uy * w, uz * w, sx * w, 0, sz * w, x, y, z, r, g, b, light)
+    kit.raw(dx, dy, dz, ux * w, uy * w, uz * w, sx * w, 0, sz * w, x, y, z, r, g, b, light, mark)
   }
 
   // Pulses and noise throw pieces, each as far as a sample of the sound is high: shell

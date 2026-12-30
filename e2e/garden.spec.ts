@@ -1,5 +1,6 @@
 import { test, expect, type Page } from "@playwright/test";
 import { stayLocal } from "./fake_classifier";
+import fs from "node:fs";
 import path from "node:path";
 import zlib from "zlib";
 
@@ -58,7 +59,7 @@ function notes(): Buffer {
 const box = (page: Page) => page.locator('.pip-box[data-pip="garden"]');
 const snap = (page: Page) => page.evaluate(() => (window as any).__oversample_test());
 
-async function open(page: Page): Promise<string[]> {
+async function open(page: Page, name = "notes.wav", buffer = notes()): Promise<string[]> {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   await stayLocal(page);
@@ -67,8 +68,8 @@ async function open(page: Page): Promise<string[]> {
   await page
     .locator('input[type="file"][accept*=".wav"]')
     .first()
-    .setInputFiles({ name: "notes.wav", mimeType: "audio/wav", buffer: notes() });
-  await expect.poll(async () => (await snap(page)).currentFile).toBe("notes.wav");
+    .setInputFiles({ name, mimeType: "audio/wav", buffer });
+  await expect.poll(async () => (await snap(page)).currentFile).toBe(name);
   await page.locator(".overlays-btn").click();
   await page.locator('[data-pip-row="garden"] [role="switch"]').click();
   await page.keyboard.press("Escape");
@@ -136,6 +137,40 @@ test.describe("garden", () => {
     await page.keyboard.press("Escape");
     await expect.poll(async () => await box(page).boundingBox()).toEqual(small);
     await expect(box(page).locator(".pip-play-bar")).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("a piano and a person are told apart, and the debug view shows both", async ({ page }) => {
+    // 2 s of a piano, then 2 s of speech.
+    const errors = await open(page, "test.wav", fs.readFileSync("research/small-models/app/test.wav"));
+    await box(page).getByRole("button", { name: "Fill the window" }).click();
+    await box(page).getByRole("button", { name: "Debug view" }).click();
+    const rows = box(page).locator(".garden-debug-row");
+    await expect(rows).toHaveCount(33);
+    const names = await rows.locator("b").allTextContents();
+    const lit = () => box(page).locator(".garden-debug-row.on b").allTextContents();
+    const slider = box(page).getByRole("slider", { name: "Play position" });
+    await slider.fill("1.2");
+    await expect.poll(lit, { timeout: 60_000 }).toContain("Keyboard");
+    expect(await lit()).not.toContain("People");
+    // The notes of the music, in the strip and beside it.
+    await expect(rows.filter({ hasText: "Notes" }).locator("span")).toHaveText(/[A-G]♯?\d/, { timeout: 60_000 });
+    await slider.fill("3.4");
+    await expect.poll(lit, { timeout: 60_000 }).toContain("People");
+    await expect.poll(lit, { timeout: 60_000 }).not.toContain("Singing");
+    await page.screenshot({ path: "test-results/garden-debug.png" });
+    // Without labels only the picture is there, and the choice is stored.
+    const labels = box.getByRole("button", { name: "Labels" });
+    await expect(labels).toHaveAttribute("aria-pressed", "true");
+    await labels.click();
+    await expect(box.locator(".garden-names")).toBeHidden();
+    expect(await page.evaluate(() => localStorage.getItem("oversample_pip_garden_labels"))).toBe("false");
+    await labels.click();
+    await expect(box.locator(".garden-name").first()).toBeVisible();
+    // No row has moved.
+    expect(await rows.locator("b").allTextContents()).toEqual(names);
+    await page.keyboard.press("Escape");
+    await expect(rows).toHaveCount(0);
     expect(errors).toEqual([]);
   });
 

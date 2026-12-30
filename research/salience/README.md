@@ -236,10 +236,17 @@ To compare the two, on recordings of 32 kHz in one folder:
     BIRDNET_V3_MODEL=... cargo run --release -p birdnet-worker --example garden_who ID.wav ID.f32
     node listen_check.mjs FOLDER
 
+People and instruments come from a second network (`../small-models/README.md`). `who_set.py`
+cuts test sounds from the owner's own music and audiobooks, and `who_check.mjs` says how long
+each kind of source is there in them:
+
+    cargo run --release -p birdnet-worker --example garden_players ID.wav ID.tags ID.notes
+    node who_check.mjs
+
 The levels of the four bands correlate with Python's by 0.83 to 1.00 in 58 of 60 cases. The others
 are a warbler's highest band (0.78) and the bat's, which has nothing in it. The app hears fewer
-sources that aren't there: no people in the Bach, no insects in the bullfrog recording. It has no
-tagger, so the typewriter is a plant without a name.
+sources that aren't there: no people in the Bach, no insects in the bullfrog recording. These
+figures are without the network for people and instruments.
 
 Live sound is measured by `LiveBeds` (`oversample-core/src/dsp/garden/live.rs`), each 10 ms once
 there is 26 ms of sound after it. Its levels are those of a recording within 0.5 dB, and it finds
@@ -297,4 +304,4 @@ Python: `~/.cache/oversample-research/small-models/venv/bin/python`, with
 | `tracing.py cut`, `tracing.py > trace.txt` | the model cut at its 4th stage, and the tables above |
 | `build_features.py` | the features and sources of the clips, after the three above |
 | `notes.py` | the level of each semitone, after `build_features.py` |
-| `model_loom.py`, `model_hall.py`, `model_bodies.py`, `model_echo.py` | the parts, with Blender: the command is at the top of each file |
+| `model_loom.py`, `model_hall.py`, `model_bodies.py`, `model_echo.py`, `model_players.py` | the parts, with Blender: the command is at the top of each file |

@@ -15,7 +15,8 @@
 //   regions  10 x [n], 0 to 1: BirdNET's kinds of recording
 //   low      [n], 0 to 1: thunder
 //   kinds    4 x 4 x [n], 0 to 1: tone, harmonics, pulses and noise in each of the 4 bands
-//   sources  those that are heard here: {id, name, group, and [n] each of 0 to 255: here,
+//   sources  those that are heard here: {id, name, group, player (Drums, Voice, Strings, Guitar,
+//            Keys, Wind or Synth in music, or nothing), and [n] each of 0 to 255: here,
 //            stand (how new it is), place (its frequency), tone, stack, pulses, noise; mine
 //            [96][n], its part of the level; quick [4 n], 0 to 1, how loud it is; hits: its
 //            starts, as [time in s from the sound's start, strength, place, how tonal]}
@@ -200,7 +201,7 @@ export class Follow {
   come(s, a) {
     const first = this.held.length
     const u = rows => this.keep(new Uint8Array(rows * T), rows), f = (rows = 1) => this.keep(new Float32Array(rows * S), rows)
-    const own = {id: s.id, name: s.name, group: s.group, mine: u(ROWS), quick: f()}
+    const own = {id: s.id, name: s.name, group: s.group, player: s.player, mine: u(ROWS), quick: f()}
     for (const k of CURVES) own[k] = u(1)
     // The parts of a ring: fewer when there are many rings.
     const n = this.all.length, count = n < 1 ? 96 : n < 3 ? 72 : 48, fold = n < 1 ? 4 : n < 3 ? 3 : 2, part = Array.from({length: count}, (_, j) => mirror(j / count * fold)), wide = KEYS / clamp(Math.floor(count / fold / 2), 1, KEYS) / 2 + .5
@@ -216,7 +217,7 @@ export class Follow {
     }
     b.kindAt = (j, sec) => { const m = clamp(Math.floor(sec * FPS), 0, T - 1); let q = 0, top = -1; for (let k = 0; k < 4; k++) { const v = (this.slow(this.D.kinds[k][b.band[j]], sec) + own[KINDS[k]][m] / 255) / USUAL[k]; if (v > top) { top = v; q = k } } return q }
     // Its colour, another one than those of its kind that were here before.
-    const old = this.known.get(s.id), nth = [...this.known.values()].filter(q => q.s.group === s.group).map(q => q.nth)
+    const old = this.known.get(s.id), nth = [...this.known.values()].filter(q => q.s.group === s.group && q.s.player === s.player).map(q => q.nth)
     b.nth = old ? old.nth : [0, 1, 2, 3, 4].find(i => !nth.includes(i)) ?? nth.length % 5
     if (old) { b.at = old.at; b.side = old.side }
     this.known.set(s.id, b)

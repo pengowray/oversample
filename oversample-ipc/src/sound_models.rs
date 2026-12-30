@@ -1,5 +1,5 @@
 //! Small networks that run in the BirdNET worker: one hears musical notes, one
-//! speech sounds and one, a download, beats. They read windows of the sound that lie side by
+//! speech sounds, one voices and instruments, and one, a download, beats. They read windows of the sound that lie side by
 //! side, with some sound around each, so a moment's reading does not depend on
 //! which part of a recording was asked for.
 //!
@@ -23,6 +23,29 @@ pub enum SoundModel {
     /// the first beat of a bar. Its file is not part of the app:
     /// `classifier::catalog::BEATS`.
     Beats,
+    /// EfficientAT mn04, with a small network on its layers. For each 40 ms: the share
+    /// of the sound that each of [`PLAYERS`] and "other" has in [`PLAYER_ROWS`] rows of
+    /// frequencies ([`player_row_hz`]), all rows of the first one first; how sure it is
+    /// that each player is there; and how sure of each of [`TAGS`]. The last two are of
+    /// the whole window of 3 s. All are 0 to 1.
+    Players,
+}
+
+/// The voices and instruments of [`SoundModel::Players`]. "Voice" is speech too.
+pub const PLAYERS: [&str; 7] = [
+    "Drums", "Voice", "Strings", "Guitar", "Keys", "Wind", "Synth",
+];
+/// What [`SoundModel::Players`] says of a whole window: the largest of the AudioSet
+/// classes of each.
+pub const TAGS: [&str; 9] = [
+    "Speech", "Singing", "Music", "Birds", "Insects", "Frogs", "Mammals", "Weather", "Machines",
+];
+pub const PLAYER_ROWS: usize = 32;
+
+/// Where row `r` of [`PLAYER_ROWS`] begins, Hz. The last one ends at 15 kHz.
+pub fn player_row_hz(r: usize) -> f64 {
+    let top = (1.0f64 + 15_000.0 / 700.0).ln();
+    700.0 * ((top * r as f64 / PLAYER_ROWS as f64).exp() - 1.0)
 }
 
 /// The lowest note of [`SoundModel::Notes`], as a MIDI number: A0.
@@ -33,9 +56,9 @@ pub const NOTES: usize = 88;
 pub const SPEECH_KINDS: usize = 6;
 
 impl SoundModel {
-    pub const ALL: [Self; 3] = [Self::Notes, Self::Speech, Self::Beats];
+    pub const ALL: [Self; 4] = [Self::Notes, Self::Speech, Self::Beats, Self::Players];
     /// Those whose file comes with the app.
-    pub const IN_APP: [Self; 2] = [Self::Notes, Self::Speech];
+    pub const IN_APP: [Self; 3] = [Self::Notes, Self::Speech, Self::Players];
 
     /// The file: beside the app's own, or its id in the catalogue.
     pub fn file(self) -> &'static str {
@@ -43,6 +66,7 @@ impl SoundModel {
             Self::Notes => "notes.onnx",
             Self::Speech => "speech.onnx",
             Self::Beats => crate::classifier::catalog::BEATS.id,
+            Self::Players => "players.onnx",
         }
     }
 
@@ -51,6 +75,7 @@ impl SoundModel {
         match self {
             Self::Notes | Self::Beats => 22_050,
             Self::Speech => 16_000,
+            Self::Players => 32_000,
         }
     }
 
@@ -60,6 +85,7 @@ impl SoundModel {
             Self::Notes => 43_844,
             Self::Speech => 32_000,
             Self::Beats => 500 * 441,
+            Self::Players => 96_000,
         }
     }
 
@@ -69,6 +95,7 @@ impl SoundModel {
             Self::Notes => 15 * 256,
             Self::Speech => 8_000,
             Self::Beats => 75 * 441,
+            Self::Players => 32_000,
         }
     }
 
@@ -78,6 +105,7 @@ impl SoundModel {
             Self::Notes => 142,
             Self::Speech => 50,
             Self::Beats => 350,
+            Self::Players => 25,
         }
     }
 
@@ -87,6 +115,7 @@ impl SoundModel {
             Self::Notes => 172,
             Self::Speech => 100,
             Self::Beats => 500,
+            Self::Players => 75,
         }
     }
 
@@ -102,15 +131,17 @@ impl SoundModel {
             Self::Notes => 256,
             Self::Speech => 320,
             Self::Beats => 441,
+            Self::Players => 1280,
         }
     }
 
     /// Numbers in a reading.
-    pub fn values(self) -> usize {
+    pub const fn values(self) -> usize {
         match self {
             Self::Notes => 2 * NOTES,
             Self::Speech => SPEECH_KINDS + 2,
             Self::Beats => 2,
+            Self::Players => (PLAYERS.len() + 1) * PLAYER_ROWS + PLAYERS.len() + TAGS.len(),
         }
     }
 
@@ -153,5 +184,9 @@ mod tests {
         assert_eq!(SoundModel::Speech.per_second(), 50.0);
         assert_eq!(SoundModel::Beats.step_s(), 7.0);
         assert_eq!(SoundModel::Beats.latest(), 75);
+        assert_eq!(SoundModel::Players.step_s(), 1.0);
+        assert_eq!(SoundModel::Players.latest(), 25);
+        assert_eq!(SoundModel::Players.values(), 272);
+        assert!((player_row_hz(PLAYER_ROWS) - 15_000.0).abs() < 1e-6);
     }
 }

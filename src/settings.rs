@@ -65,6 +65,8 @@ pub mod keys {
     pub const PIP_DRAWING: &str = "oversample_pip_drawing";
     pub const PIP_GARDEN: &str = "oversample_pip_garden";
     pub const PIP_BIRDS: &str = "oversample_pip_birds";
+    /// "false" to leave out the names and the frequencies over the Garden.
+    pub const PIP_GARDEN_LABELS: &str = "oversample_pip_garden_labels";
     /// Which line drawing (`crate::pip::LineStyle::key`). Unset means
     /// Rings + Traces.
     pub const PIP_DRAWING_STYLE: &str = "oversample_pip_drawing_style";

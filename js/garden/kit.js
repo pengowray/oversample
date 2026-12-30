@@ -12,7 +12,20 @@ export const hzOfKey = k => 440 * 2 ** ((LOW_KEY + k - 69) / 12)
 // Colours, one for each source. A kind of source has the same colour in every recording.
 // Sources of one kind differ a little: `nth` counts them.
 const HUE = {Birds: .125, People: .015, Music: .75, Insects: .37, 'Weather and water': .58, Machines: .065}
-export const dyeOf = (group, nth) => new T3.Color().setHSL(((HUE[group] ?? .48) + [0, .05, -.035, .09, .13][nth % 5] + 1) % 1, .78, .57)
+// The instruments have the colours of music, blue violet to rose. Singing is next to people.
+const PLAYER_HUE = {Keys: .66, Drums: .7, Synth: .74, Guitar: .775, Strings: .82, Wind: .87, Voice: .94}
+export const dyeOf = ({group, player}, nth) => new T3.Color().setHSL(player ? PLAYER_HUE[player] : ((HUE[group] ?? .48) + [0, .05, -.035, .09, .13][nth % 5] + 1) % 1, .78, .57)
+
+// ---- the marks of a frequency ----
+
+// A frequency is three bands in the colours of resistors, as `freq_resistor_bands` in
+// oversample-core/src/canvas/colors.rs: its first two digits, then how many zeros follow. 440 Hz
+// is yellow, yellow, brown. The first is the colour of the spectrogram's own marks. Light
+// enough for a dark picture, as `BAND_RGB` in js/line-parts.js.
+export const BANDS = [[118, 118, 118], [186, 112, 56], [255, 62, 56], [255, 160, 20], [255, 238, 40], [48, 196, 76], [72, 124, 255], [190, 88, 255], [168, 168, 168], [255, 255, 255]].map(c => new T3.Color().setRGB(...c.map(v => v / 255), T3.SRGBColorSpace))
+export const digitsOf = hz => { let v = Math.round(hz), zeros = 0; while (v >= 100) { v = Math.floor(v / 10); zeros++ } return v * 10 + zeros }
+// As one number for a part: the three digits, and how much of the marks there is.
+export const markOf = (hz, on) => on < .05 ? 0 : digitsOf(hz) + clamp(on, .02, .98)
 
 // ---- time ----
 
@@ -52,25 +65,25 @@ export class Copies {
       o.castShadow = o.receiveShadow = true
       o.frustumCulled = false
       o.count = 0
-      if (own) { o.setColorAt(0, new T3.Color('#fff')); o.light = new T3.InstancedBufferAttribute(new Float32Array(n), 1); o.geometry.setAttribute('light', o.light) }
+      if (own) { o.setColorAt(0, new T3.Color('#fff')); for (const k of ['light', 'mark']) { o[k] = new T3.InstancedBufferAttribute(new Float32Array(n), 1); o.geometry.setAttribute(k, o[k]) } }
       scene.add(o)
       this.all.push(o)
     })
   }
   put(m, colour, light = 0) {
     if (this.n >= this.most) return
-    for (const o of this.all) { o.setMatrixAt(this.n, m); if (o.light) { o.setColorAt(this.n, colour); o.light.array[this.n] = light } }
+    for (const o of this.all) { o.setMatrixAt(this.n, m); if (o.light) { o.setColorAt(this.n, colour); o.light.array[this.n] = light; o.mark.array[this.n] = 0 } }
     this.n++
   }
-  // The same from the 3 sides of the part and its place, without a matrix.
-  raw(ax, ay, az, bx, by, bz, cx, cy, cz, x, y, z, r, g, b, light) {
+  // The same from the 3 sides of the part and its place, without a matrix. `mark`: markOf().
+  raw(ax, ay, az, bx, by, bz, cx, cy, cz, x, y, z, r, g, b, light, mark = 0) {
     if (this.n >= this.most) return
     const i = this.n * 16, j = this.n * 3
     for (const o of this.all) {
       const a = o.instanceMatrix.array
       a[i] = ax; a[i + 1] = ay; a[i + 2] = az; a[i + 3] = 0; a[i + 4] = bx; a[i + 5] = by; a[i + 6] = bz; a[i + 7] = 0
       a[i + 8] = cx; a[i + 9] = cy; a[i + 10] = cz; a[i + 11] = 0; a[i + 12] = x; a[i + 13] = y; a[i + 14] = z; a[i + 15] = 1
-      if (o.light) { const q = o.instanceColor.array; q[j] = r; q[j + 1] = g; q[j + 2] = b; o.light.array[this.n] = light }
+      if (o.light) { const q = o.instanceColor.array; q[j] = r; q[j + 1] = g; q[j + 2] = b; o.light.array[this.n] = light; o.mark.array[this.n] = mark }
     }
     this.n++
   }
@@ -79,7 +92,7 @@ export class Copies {
     for (const o of this.all) {
       o.count = this.n
       o.visible = this.n > 0
-      if (this.n) for (const a of o.light ? [o.instanceMatrix, o.instanceColor, o.light] : [o.instanceMatrix]) { a.clearUpdateRanges(); a.addUpdateRange(0, this.n * a.itemSize); a.needsUpdate = true }
+      if (this.n) for (const a of o.light ? [o.instanceMatrix, o.instanceColor, o.light, o.mark] : [o.instanceMatrix]) { a.clearUpdateRanges(); a.addUpdateRange(0, this.n * a.itemSize); a.needsUpdate = true }
     }
     this.n = 0
   }

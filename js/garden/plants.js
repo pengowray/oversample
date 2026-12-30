@@ -11,42 +11,38 @@
 //   machines   a screw pine: 72 leaves on a spiral that turns, faster when it is louder
 //   other      a lotus: 36 petals in 3 circles
 //
+// The instruments of music, where they are told apart, are in players.js.
+//
 // In all of them a part has one note: its direction is the note's name, or its height is
 // the pitch, and it opens, grows and shines while that sounds. The petals have the shape
 // of the kind of sound (petal_* in ../model_echo.py). All parts hang on the stem, so what
 // moves the stem moves petals and anthers with it: the wave shakes it, a start pushes its
 // head up, and it leans to the side when the pitch goes over what is usual for it.
+//
+// Three bands across a petal or a leaf are the frequency that it has now, in the colours of
+// resistors (`BANDS` in kit.js).
 import {KEYS, ROWS, TAU, clamp, lerp, since} from './kit.js'
+import {PLAYER_FORMS, PLAYER_MOST, aim, players} from './players.js'
 import {Color} from './three-0.188.min.js'
 
 const KINDS = ['tone', 'stack', 'pulses', 'noise'], GOLD = 2.39996
 const FORMS = {Birds: 'spike', People: 'hibiscus', Music: 'passion', Insects: 'umbel', 'Weather and water': 'agave', Mammals: 'bat', Frogs: 'arum', Machines: 'screw'}
 // How many of each part there can be.
-export const MOST = {stem: 5200, floret: 900, tuft: 420, sword: 900, bract: 40, spathe: 24, club: 24, anther: 700, cup: 700}
+export const MOST = {stem: 7000, floret: 900, tuft: 420, sword: 900, bract: 40, spathe: 24, club: 24, anther: 700, cup: 700, ...PLAYER_MOST}
 const green = new Color('#46602c')
 
-export const formOf = (s, slower) => slower > 1 && s.group === 'Birds' ? 'bat' : FORMS[s.group] || 'lotus'
+export const formOf = (s, slower) => slower > 1 && s.group === 'Birds' ? 'bat' : PLAYER_FORMS[s.player] || FORMS[s.group] || 'lotus'
 
 // A frame: a place and 3 sides, with Y along the plant.
 const frame = () => ({o: [0, 0, 0], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1]})
-// Y towards (x, y, z). Z stays towards the view.
-function aim(F, x, y, z) {
-  const l = Math.hypot(x, y, z) || 1
-  x /= l; y /= l; z /= l
-  const h = Math.hypot(x, y) || 1e-6, X = F.X, Y = F.Y, Z = F.Z
-  Y[0] = x; Y[1] = y; Y[2] = z
-  X[0] = y / h; X[1] = -x / h; X[2] = 0
-  Z[0] = X[1] * z; Z[1] = -X[0] * z; Z[2] = X[0] * y - X[1] * x
-  return F
-}
-
 export class Plants {
   // `scene`: the Echoes, for its parts and colours.
   constructor(scene) {
     this.e = scene
     this.roots = Array.from({length: 4}, frame)
     this.p = [0, 0, 0]; this.q = [0, 0, 0]
-    this.val = Array.from({length: 3}, () => new Float32Array(12)); this.all = [0, 0, 0]
+    // How loud the notes are, by register and name, and the key that is the loudest of each.
+    this.val = Array.from({length: 3}, () => new Float32Array(12)); this.key = Array.from({length: 3}, () => new Uint8Array(12)); this.all = [0, 0, 0]
     this.near = new Float32Array(12)
   }
 
@@ -64,16 +60,16 @@ export class Plants {
 
   // A part that is long along x, in direction `a` round the frame's axis and `open` rad
   // away from it, with its foot at `r0` from the axis and `y0` along it.
-  put(kit, F, a, open, r0, y0, long, wide, thick, c, light) {
+  put(kit, F, a, open, r0, y0, long, wide, thick, c, light, mark) {
     const ca = Math.cos(a), sa = Math.sin(a), so = Math.sin(open), co = Math.cos(open), {X, Y, Z, o} = F
     const v = (x, y, z, i) => x * X[i] + y * Y[i] + z * Z[i], ax = ca * so * long, ay = co * long, az = sa * so * long, bx = -ca * co * thick, by = so * thick, bz = -sa * co * thick, cx = -sa * wide, cz = ca * wide, px = ca * r0, pz = sa * r0
-    kit.raw(v(ax, ay, az, 0), v(ax, ay, az, 1), v(ax, ay, az, 2), v(bx, by, bz, 0), v(bx, by, bz, 1), v(bx, by, bz, 2), v(cx, 0, cz, 0), v(cx, 0, cz, 1), v(cx, 0, cz, 2), o[0] + v(px, y0, pz, 0), o[1] + v(px, y0, pz, 1), o[2] + v(px, y0, pz, 2), c.r, c.g, c.b, light)
+    kit.raw(v(ax, ay, az, 0), v(ax, ay, az, 1), v(ax, ay, az, 2), v(bx, by, bz, 0), v(bx, by, bz, 1), v(bx, by, bz, 2), v(cx, 0, cz, 0), v(cx, 0, cz, 1), v(cx, 0, cz, 2), o[0] + v(px, y0, pz, 0), o[1] + v(px, y0, pz, 1), o[2] + v(px, y0, pz, 2), c.r, c.g, c.b, light, mark)
   }
 
   // A part that stands along the frame's axis.
-  stand(kit, F, x, y, z, wide, high, c, light) {
+  stand(kit, F, x, y, z, wide, high, c, light, mark) {
     const p = this.at(F, x, y, z, this.q), {X, Y, Z} = F
-    kit.raw(X[0] * wide, X[1] * wide, X[2] * wide, Y[0] * high, Y[1] * high, Y[2] * high, Z[0] * wide, Z[1] * wide, Z[2] * wide, p[0], p[1], p[2], c.r, c.g, c.b, light)
+    kit.raw(X[0] * wide, X[1] * wide, X[2] * wide, Y[0] * high, Y[1] * high, Y[2] * high, Z[0] * wide, Z[1] * wide, Z[2] * wide, p[0], p[1], p[2], c.r, c.g, c.b, light, mark)
   }
 
   // A thread through points (x, y, z in turn) of the scene, thinner to its end.
@@ -97,23 +93,29 @@ export class Plants {
   draw(b, s, now, here, focus, wave) {
     b.foot = .02 + this.e.swell(b.x, b.z)
     if (here < .04) return
-    const loud = b.loudNow, V = this.val
+    const loud = b.loudNow, V = this.val, {K, S} = b
+    // The notes stand out from their overtones in music.
+    this.noted = b.s.group === 'Music' && b.s.player !== 'Drums' ? this.e.noted : null
+    this.k = k => K[k * S + now] * (this.noted ? this.noted[k] : 1)
     this.kinds = (b.events.findLast(e => e.t <= s) || {petals: [0, 0, 0]}).petals
     this.most = 0
     for (let r = 0; r < 3; r++) {
       this.all[r] = clamp(b.level[r][now] * 1.5)
-      for (let n = 0; n < 12; n++) { let m = 0; for (let k = n + r * 36; k < Math.min(KEYS, (r + 1) * 36); k += 12) m = Math.max(m, b.K[k * b.S + now]); V[r][n] = m }
+      for (let n = 0; n < 12; n++) { let m = 0; for (let k = n + r * 36; k < Math.min(KEYS, (r + 1) * 36); k += 12) { const v = this.k(k); if (v >= m) { m = v; this.key[r][n] = k } } V[r][n] = m }
     }
     this.main = this.all.indexOf(Math.max(...this.all))
     let pop = 0
     since(b.hits, s, .7, (age, [, sal, e]) => { if (!e.soft) pop += sal * Math.exp(-age * 8) })
     const usual = b.usual[now], key = b.line.loud[now] > .1 ? b.line.key[now] : usual
-    Object.assign(this, {b, s, now, loud, focus, wave, pop: Math.min(1, pop), size: b.size * lerp(1, 1.4, clamp(this.e.count - 3)) * lerp(.5 + .42 * focus + .1 * loud, .36 + .62 * focus + .08 * loud, clamp(this.e.count - 1)) * clamp(here * 1.5), lean: clamp((key - usual) / 30, -.5, .5) * loud})
+    Object.assign(this, {b, s, now, loud, focus, wave, pop: Math.min(1, pop), size: b.size * lerp(1, 1.4, clamp(this.e.count - 3)) * lerp(.5 + .42 * focus + .1 * loud, (b.s.player ? .54 + .44 * focus : .36 + .62 * focus) + .08 * loud, clamp(this.e.count - 1)) * clamp(here * 1.5), lean: clamp((key - usual) / 30, -.5, .5) * loud})
     this[b.form]()
     // Where the ribbon of its pitch comes out.
     const o = this.roots[b.form === 'agave' ? 1 : 0].o, y = {lotus: .6, passion: .3, hibiscus: .9, umbel: .5, bat: .1, arum: .5}[b.form] || 0
     b.head = [o[0], o[1] + y * this.size, o[2]]
   }
+
+  // The marks of the loudest of some notes, [register, name] each.
+  marks(...of) { const [r, n] = of.reduce((p, q) => this.val[q[0]][q[1]] > this.val[p[0]][p[1]] ? q : p); return this.e.mark(this.key[r][n], this.val[r][n]) }
 
   // How far a note of a register is on, with a part of the notes beside it and of a noise.
   on(r, n) { const v = this.val[r]; return clamp(Math.max(v[n], .4 * v[(n + 1) % 12], .4 * v[(n + 11) % 12], .6 * this.all[r])) }
@@ -127,7 +129,7 @@ export class Plants {
     done.clear()
     since(b.hits, s, 2.6, (age, [, sal, q]) => { if (q.soft || q.main === 3 || sal < .1) return; const fade = clamp((2.6 - age - .5 * e.push(b, q.t, s)) / 1.7); for (const [k, v] of q.notes) if (fade > (done.get(k)?.fade || 0)) done.set(k, {fade, age, sal, v}) })
     for (const [k, {fade, age, sal, v}] of done) {
-      const p = k / KEYS, on = Math.max(b.K[k * b.S + now], Math.exp(-age * 8)), a = (k % 12 + Math.floor(k / 12 % 3) / 3) / 12 * TAU, L = long * (.55 + .6 * p) * (.6 + .4 * on) * (.6 + .4 * sal) * fade ** .5, open = 1.15 - .75 * p + .5 * (1 - on), P = this.T ||= new Float32Array(3 * 12), sh = .16 * this.shake(k * 5) * long
+      const p = k / KEYS, on = Math.max(this.k(k), Math.exp(-age * 8)), a = (k % 12 + Math.floor(k / 12 % 3) / 3) / 12 * TAU, L = long * (.55 + .6 * p) * (.6 + .4 * on) * (.6 + .4 * sal) * fade ** .5, open = 1.15 - .75 * p + .5 * (1 - on), P = this.T ||= new Float32Array(3 * 12), sh = .16 * this.shake(k * 5) * long
       for (let i = 0; i < 5; i++) { const u = i / 4, o = open * (.35 + .75 * u), l = L * u; this.at(F, Math.cos(a) * Math.sin(o) * l - Math.sin(a) * sh * u, y0 + Math.cos(o) * l, Math.sin(a) * Math.sin(o) * l + Math.cos(a) * sh * u, this.p); P[i * 3] = this.p[0]; P[i * 3 + 1] = this.p[1]; P[i * 3 + 2] = this.p[2] }
       this.thread(P, 5, size * (.03 + .014 * sal * v) * fade ** .5, e.tint(b, p, .4), .05 + .5 * sal * on)
       const q = size * (.05 + .14 * v * sal) * (1.25 - .6 * p) * fade ** .6 * (.6 + .65 * on), G = this.roots[3]
@@ -146,7 +148,7 @@ export class Plants {
       let own = 0, w = 0
       for (let k = 0; k < step; k++) { own = Math.max(own, this.val[r][i * step + k]); w = Math.max(w, this.on(r, i * step + k)) }
       const sh = this.shake(i * 3 + r * 7), open = Math.min(most - .2 * r + .1, rest[r] + (most - .2 * r - rest[r]) * w ** .7 + .14 * sh) + (n < 12 ? (i % 2 - .5) * .2 : 0), a = (i + r / rest.length) / n * TAU + .06 * sh
-      this.put(this.petal(r), F, a, open, size * .07, size * (.05 * r + (n < 12 ? .05 * (1 - i % 2) : 0)), size * long[r] * (.72 + .3 * w + .3 * own), size * wide[r] * (.8 + .2 * w + .2 * own), size, this.e.tint(b, .12 + r * (n < 12 ? .17 : .28) + .12 * own, (i % 2 ? 0 : .18) + .42 * own + .12 * w), .03 + (n < 12 ? .26 : .5) * own * own * (.35 + .65 * focus))
+      this.put(this.petal(r), F, a, open, size * .07, size * (.05 * r + (n < 12 ? .05 * (1 - i % 2) : 0)), size * long[r] * (.72 + .3 * w + .3 * own), size * wide[r] * (.8 + .2 * w + .2 * own), size, this.e.tint(b, .12 + r * (n < 12 ? .17 : .28) + .12 * own, (i % 2 ? 0 : .18) + .42 * own + .12 * w), .03 + (n < 12 ? .26 : .5) * own * own * (.35 + .65 * focus), this.marks(...Array.from({length: step}, (_, k) => [r, i * step + k])))
     }
   }
 
@@ -169,7 +171,7 @@ export class Plants {
     for (let n = 0; n < 12; n++) v[n] = Math.max(this.on(0, n), this.on(1, n), this.on(2, n))
     for (let i = 0; i < 24; i++) {
       const under = i % 2, n = i >> 1, w = under ? Math.max(v[n], v[(n + 1) % 12]) * .7 : v[n], sh = this.shake(i * 3)
-      this.put(this.petal(this.main), F, i / 24 * TAU, 1.2 + .38 * w + .1 * sh, size * .06, under ? -size * .05 : 0, size * (under ? .8 : .86) * (.8 + .4 * w), size * (.62 + .2 * w), size * .7, e.tint(b, under ? .1 : .3, (under ? .05 : .3) + .45 * w), .03 + (under ? .1 : .45) * w * w * focus)
+      this.put(this.petal(this.main), F, i / 24 * TAU, 1.2 + .38 * w + .1 * sh, size * .06, under ? -size * .05 : 0, size * (under ? .8 : .86) * (.8 + .4 * w), size * (.62 + .2 * w), size * .7, e.tint(b, under ? .1 : .3, (under ? .05 : .3) + .45 * w), .03 + (under ? .1 : .45) * w * w * focus, under ? 0 : this.marks([0, n], [1, n], [2, n]))
     }
     // The threads: dark, then pale, then the other colour. Each is one note and trembles with it.
     const P = this.T ||= new Float32Array(3 * 12)
@@ -200,7 +202,7 @@ export class Plants {
       const R = r * 2, on = [0, 1, 2, 3, 4, 5].map(i => Math.max(this.on(R, i * 2), this.on(R, i * 2 + 1))), w = on.reduce((a, v) => a + v, 0) / 6, open = [1.12, .7][r] + [.3, .34][r] * Math.max(w, this.all[R]) ** .7 + .05 * this.shake(r * 7)
       for (let i = 0; i < 6; i++) {
         const own = Math.max(this.val[R][i * 2], this.val[R][i * 2 + 1])
-        this.put(this.petal(R, 'broad_'), F, (i + r * .5) / 6 * TAU, open, size * .06, size * .07 * r, size * [1.12, .8][r] * (.76 + .14 * w + .24 * own), size * [1.12, .84][r] * (.85 + .15 * w), size * .9, e.tint(b, .1 + .26 * r + .12 * own, .12 + .06 * (i % 2) + .42 * own + .12 * on[i]), .03 + .26 * own * own * (.35 + .65 * focus))
+        this.put(this.petal(R, 'broad_'), F, (i + r * .5) / 6 * TAU, open, size * .06, size * .07 * r, size * [1.12, .8][r] * (.76 + .14 * w + .24 * own), size * [1.12, .84][r] * (.85 + .15 * w), size * .9, e.tint(b, .1 + .26 * r + .12 * own, .12 + .06 * (i % 2) + .42 * own + .12 * on[i]), .03 + .26 * own * own * (.35 + .65 * focus), this.marks([R, i * 2], [R, i * 2 + 1]))
       }
     }
     // The column is as long as the voice is loud, and bends with its wave.
@@ -232,7 +234,7 @@ export class Plants {
           for (let j = 0; j < 3; j++) H.o[j] = lerp(P[i * 3 + j], P[i * 3 + 3 + j], f)
           aim(H, .1 * this.shake(k * 3 + r), 1, 0)
           const long = size * (.62 - .28 * (k / 11)) * used * (.62 + .45 * on + .4 * own), wide = long * (.5 + .75 * on ** .7), a = Math.PI / 2 + (k % 2 ? 1 : -1) * (.85 - .25 * (k % 3)), droop = 1.5 - .5 * u - .3 * own
-          this.put(e.kit.floret, H, a, droop, w * .3, 0, long, wide, wide, e.tint(b, .35 + .2 * r + .2 * own, .4 + .5 * own + .1 * (k % 2)), .1 + .7 * own * own * (.4 + .6 * focus))
+          this.put(e.kit.floret, H, a, droop, w * .3, 0, long, wide, wide, e.tint(b, .35 + .2 * r + .2 * own, .4 + .5 * own + .1 * (k % 2)), .1 + .7 * own * own * (.4 + .6 * focus), this.marks([r, k]))
         }
       })
     }
@@ -261,7 +263,7 @@ export class Plants {
     F.o[0] = b.x; F.o[1] = b.foot; F.o[2] = b.z
     for (let r = 0; r < 3; r++) for (let n = 0; n < 12; n++) {
       const own = this.val[r][n], w = this.on(r, n), sh = this.shake(n * 5 + r)
-      this.put(e.kit.sword, F, (n + r / 3) / 12 * TAU + .04 * sh, [1.02, .66, .3][r] + .32 * w + .1 * sh, size * .1, size * .04 * r, size * [1.45, 1.3, 1.1][r] * (.72 + .3 * w + .25 * own), size * (1.5 + .4 * w), size, e.tint(b, .15 + .28 * r, (n % 2 ? .05 : .2) + .5 * own), .03 + .5 * own * own + .12 * w)
+      this.put(e.kit.sword, F, (n + r / 3) / 12 * TAU + .04 * sh, [1.02, .66, .3][r] + .32 * w + .1 * sh, size * .1, size * .04 * r, size * [1.45, 1.3, 1.1][r] * (.72 + .3 * w + .25 * own), size * (1.5 + .4 * w), size, e.tint(b, .15 + .28 * r, (n % 2 ? .05 : .2) + .5 * own), .03 + .5 * own * own + .12 * w, this.marks([r, n]))
     }
     // The spire, with small flowers up it that open by pitch.
     const high = size * (.6 + 1.9 * loud), G = this.stem(b, this.roots[1], high, size * (this.lean * .5 + .16 * this.shake(5)), 0, size * .1, 0, e.tint(b, .3, .15), .03 + .2 * loud, (P, n) => {
@@ -326,7 +328,7 @@ export class Plants {
         const u = i / 71, x = (.2 + .79 * u) * (n - 1), j = Math.min(n - 2, Math.floor(x)), H = this.roots[2], k = Math.floor(u * (KEYS - 2)), own = Math.max(b.K[k * b.S + now], b.K[(k + 1) * b.S + now]), v = Math.max(own, .6 * this.all[Math.min(2, Math.floor(u * 3))])
         for (let q = 0; q < 3; q++) H.o[q] = lerp(P[j * 3 + q], P[j * 3 + 3 + q], x - j)
         aim(H, P[j * 3 + 3] - P[j * 3], P[j * 3 + 4] - P[j * 3 + 1], .001)
-        this.put(e.kit.sword, H, i * TAU / 12.6 + turned, 1.75 - 1.35 * u - .4 * v + .12 * this.shake(i), size * .05, 0, size * (1.15 - .35 * u) * (.62 + .3 * v + .25 * own), size * (.75 + .3 * own), size * .8, e.tint(b, u, .12 + .55 * own + .1 * (i % 2)), .03 + .8 * own * own * (.4 + .6 * focus))
+        this.put(e.kit.sword, H, i * TAU / 12.6 + turned, 1.75 - 1.35 * u - .4 * v + .12 * this.shake(i), size * .05, 0, size * (1.15 - .35 * u) * (.62 + .3 * v + .25 * own), size * (.75 + .3 * own), size * .8, e.tint(b, u, .12 + .55 * own + .1 * (i % 2)), .03 + .8 * own * own * (.4 + .6 * focus), e.mark(k, own))
       }
     })
   }
@@ -361,3 +363,5 @@ export class Plants {
     })
   }
 }
+
+Object.assign(Plants.prototype, players)

@@ -34,6 +34,9 @@
     overflow: hidden;
     pointer-events: none;
 }
+.pip-garden.no-labels .garden-names {
+    visibility: hidden;
+}
 .garden-name {
     position: absolute;
     left: 0;
@@ -64,6 +67,140 @@
 .pip-box.large .garden-name svg {
     width: 18px;
     height: 18px;
+}
+
+/* The debug view (js/garden/debug.js), beside a large picture. The rows get lower in a
+   low window, down to the height of their text. */
+.pip-box.large {
+    --debug-wide: clamp(372px, 30vw, 480px);
+}
+.pip-garden:has(> .garden-debug) > .pip-garden-host {
+    right: var(--debug-wide);
+}
+.garden-debug {
+    --row: clamp(14px, calc((100vh - 290px) / 36), 21px);
+    position: absolute;
+    inset: 0 0 0 auto;
+    box-sizing: border-box;
+    width: var(--debug-wide);
+    padding: 38px 12px 12px;
+    overflow: hidden auto;
+    background: #111215;
+    color: #9a9da3;
+    font-size: 12px;
+    line-height: var(--row);
+}
+.garden-debug canvas {
+    position: absolute;
+    top: 0;
+    pointer-events: none;
+}
+.garden-debug h3 {
+    display: flex;
+    gap: 10px;
+    margin: 6px 0 1px;
+    color: #d5d7db;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 18px;
+}
+.garden-debug h3 :is(span, em) {
+    color: #b5b8bd;
+    font-style: normal;
+    font-weight: 400;
+}
+.garden-debug h3 > :nth-child(1) {
+    margin-left: auto;
+}
+.garden-debug h3 span::before {
+    content: "";
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 4px;
+    border-radius: 2px;
+    background: var(--dye);
+}
+.garden-debug-row,
+.garden-debug-axis {
+    display: grid;
+    grid-template-columns: 122px minmax(0, 1fr) 84px;
+    gap: 8px;
+    height: var(--row);
+}
+.garden-debug-axis {
+    grid-template-columns: 122px minmax(0, 1fr) auto 84px;
+    line-height: 16px;
+    height: 16px;
+}
+.garden-debug-row.tall {
+    height: calc(2.5 * var(--row));
+}
+.garden-debug-row > * {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.garden-debug-row b {
+    font-weight: 400;
+}
+.garden-debug-row i {
+    margin: 1px 0;
+}
+.garden-debug-row svg {
+    width: 13px;
+    height: 13px;
+    margin-right: 6px;
+    vertical-align: -2px;
+    color: var(--dye);
+    opacity: 0.55;
+}
+.garden-debug-row.on b,
+.garden-debug-row.on span {
+    color: #fff;
+}
+.garden-debug-row.on svg {
+    opacity: 1;
+}
+.garden-height {
+    position: absolute;
+    left: 0;
+    top: 0;
+    padding: 0 4px;
+    border-radius: 3px;
+    background: rgba(8, 9, 14, 0.6);
+    color: #fff;
+    font-size: 11px;
+    line-height: 16px;
+}
+.pip-box.large:has(.garden-debug) .pip-play-bar {
+    left: calc(50% - var(--debug-wide) / 2);
+    width: min(720px, calc(100% - var(--debug-wide) - 24px));
+}
+.pip-box.large:has(.garden-debug) .pip-play-bar.live {
+    width: auto;
+}
+.pip-box.large:has(.garden-debug) .pip-garden-model {
+    right: var(--debug-wide);
+}
+@media (max-width: 800px) {
+    .pip-garden:has(> .garden-debug) > .pip-garden-host {
+        right: 0;
+        bottom: 50%;
+    }
+    .garden-debug {
+        inset: 50% 0 0;
+        width: auto;
+        padding-top: 6px;
+        padding-bottom: 60px;
+    }
+    .pip-box.large:has(.garden-debug) .pip-play-bar {
+        left: 50%;
+        width: calc(100% - 24px);
+    }
+    .pip-box.large:has(.garden-debug) .pip-garden-model {
+        right: 0;
+    }
 }
 
 /* The download of the model, over the lower edge of the picture. */
@@ -120,6 +257,27 @@
     background: #2a2a2a;
     color: #fff;
 }
+.pip-switch {
+    flex: none;
+    height: 24px;
+    margin-right: 6px;
+    padding: 0 9px;
+    border: 1px solid #666;
+    border-radius: 4px;
+    background: rgba(20, 20, 20, 0.5);
+    color: #ddd;
+    font: inherit;
+    cursor: pointer;
+}
+.pip-switch:hover {
+    background: #333;
+}
+.pip-switch.on {
+    border-color: #ddd;
+    background: #ddd;
+    color: #111;
+}
+.pip-switch:focus-visible,
 .pip-size:focus-visible,
 .pip-play:focus-visible,
 .pip-play-slider:focus-visible {

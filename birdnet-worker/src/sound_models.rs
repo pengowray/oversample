@@ -1,5 +1,5 @@
 //! Small networks: Basic Pitch hears notes, the first layer of Whisper tiny hears
-//! speech sounds, and Beat This! hears beats. `oversample_ipc::sound_models` has what they read
+//! speech sounds, EfficientAT hears voices and instruments, and Beat This! hears beats. `oversample_ipc::sound_models` has what they read
 //! and what they give.
 
 use crate::resample::StreamResampler;
@@ -22,6 +22,13 @@ const BEAT_MELS: usize = 128;
 const BEAT_COLUMNS: usize = 500;
 const BEAT_FFT: usize = 1024;
 const BEAT_HOP: usize = 441;
+/// And for the one that hears voices and instruments.
+const PLAYER_MELS: usize = 128;
+const PLAYER_COLUMNS: usize = 300;
+const PLAYER_FFT: usize = 1024;
+const PLAYER_HOP: usize = 320;
+/// Samples of a column's sound that count.
+const PLAYER_HANN: usize = 800;
 
 type Net = Arc<TypedRunnableModel>;
 
@@ -30,6 +37,7 @@ pub struct SoundModels {
     notes: Option<Net>,
     speech: Option<(Net, LogMel)>,
     beats: Option<(Net, Mel)>,
+    players: Option<(Net, Mel)>,
 }
 
 impl SoundModels {
@@ -38,6 +46,7 @@ impl SoundModels {
             SoundModel::Notes => &[1, SoundModel::Notes.window(), 1],
             SoundModel::Speech => &[1, MELS, COLUMNS],
             SoundModel::Beats => &[1, BEAT_COLUMNS, BEAT_MELS],
+            SoundModel::Players => &[1, 1, PLAYER_MELS, PLAYER_COLUMNS],
         };
         let mut m = tract_onnx::onnx()
             .model_for_read(&mut Cursor::new(bytes))?
@@ -51,6 +60,7 @@ impl SoundModels {
             SoundModel::Notes => self.notes = Some(net),
             SoundModel::Speech => self.speech = Some((net, LogMel::new())),
             SoundModel::Beats => self.beats = Some((net, beat_mel())),
+            SoundModel::Players => self.players = Some((net, player_mel())),
         }
         Ok(())
     }
@@ -126,11 +136,20 @@ impl SoundModels {
                 let n = model.values();
                 Ok(r[used.start * n..used.end * n].to_vec())
             }
+            SoundModel::Players => {
+                let (net, mel) = (self.players.as_mut()).context("no network for players")?;
+                let columns = Tensor::from_shape(&[1, 1, PLAYER_MELS, PLAYER_COLUMNS], &player_columns(mel, x))?;
+                let r = net.run(tvec!(columns.into()))?;
+                let r = r[0].to_plain_array_view::<f32>()?;
+                let r = r.as_slice().context("players: not one block")?;
+                let n = model.values();
+                Ok(r[used.start * n..used.end * n].to_vec())
+            }
         }
     }
 }
 
-/// Sound as mel bands: Slaney's scale, a Hann window around each column's time.
+/// Sound as mel bands, with a Hann window around each column's time.
 struct Mel {
     fft: Arc<dyn RealToComplex<f32>>,
     hann: Vec<f32>,
@@ -140,7 +159,7 @@ struct Mel {
 }
 
 impl Mel {
-    /// `count` bands between two frequencies. `even`: a band's weights have the
+    /// `count` bands of Slaney's scale between two frequencies. `even`: a band's weights have the
     /// same sum whatever its width; if not, each has 1 in the middle. `scale` is a
     /// factor on all weights.
     fn new(rate: u32, fft: usize, hop: usize, count: usize, range: [f64; 2], even: bool, scale: f64) -> Self {
@@ -177,9 +196,14 @@ impl Mel {
             })
             .collect();
         let turn = std::f32::consts::TAU / fft as f32;
+        let hann = (0..fft).map(|i| 0.5 - 0.5 * (turn * i as f32).cos()).collect();
+        Self::with(hann, hop, bands)
+    }
+
+    fn with(hann: Vec<f32>, hop: usize, bands: Vec<(usize, Vec<f32>)>) -> Self {
         Self {
-            fft: RealFftPlanner::new().plan_fft_forward(fft),
-            hann: (0..fft).map(|i| 0.5 - 0.5 * (turn * i as f32).cos()).collect(),
+            fft: RealFftPlanner::new().plan_fft_forward(hann.len()),
+            hann,
             hop,
             bands,
         }
@@ -240,6 +264,43 @@ fn beat_mel() -> Mel {
     let rate = SoundModel::Beats.rate();
     let scale = 1.0 / (BEAT_FFT as f64).sqrt();
     Mel::new(rate, BEAT_FFT, BEAT_HOP, BEAT_MELS, [30.0, 11_000.0], false, scale)
+}
+
+/// The mel bands of EfficientAT: Kaldi's scale, up to 15 kHz.
+fn player_mel() -> Mel {
+    let rate = f64::from(SoundModel::Players.rate());
+    let mel = |hz: f64| 1127.0 * (1.0 + hz / 700.0).ln();
+    let width = mel(15_000.0) / (PLAYER_MELS + 1) as f64;
+    let bands = (0..PLAYER_MELS)
+        .map(|b| {
+            let weight = |bin: usize| {
+                let at = mel(bin as f64 * rate / PLAYER_FFT as f64) / width - b as f64;
+                at.min(2.0 - at).max(0.0) as f32
+            };
+            let bins: Vec<usize> = (0..PLAYER_FFT / 2).filter(|&k| weight(k) > 0.0).collect();
+            let first = bins.first().copied().unwrap_or(0);
+            (first, bins.into_iter().map(weight).collect())
+        })
+        .collect();
+    let edge = (PLAYER_FFT - PLAYER_HANN) / 2;
+    let turn = std::f32::consts::TAU / (PLAYER_HANN - 1) as f32;
+    let mut hann = vec![0.0; PLAYER_FFT];
+    for (i, w) in hann[edge..edge + PLAYER_HANN].iter_mut().enumerate() {
+        *w = 0.5 - 0.5 * (turn * i as f32).cos();
+    }
+    Mel::with(hann, PLAYER_HOP, bands)
+}
+
+/// What EfficientAT reads: one band after another, [`PLAYER_COLUMNS`] values each.
+fn player_columns(mel: &Mel, x: &[f32]) -> Vec<f32> {
+    let sharper: Vec<f32> = x.windows(2).map(|x| x[1] - 0.97 * x[0]).collect();
+    let mut out = vec![0.0f32; PLAYER_MELS * PLAYER_COLUMNS];
+    let mut i = 0;
+    mel.of(&sharper, PLAYER_COLUMNS, Complex::norm_sqr, |power| {
+        out[i % PLAYER_MELS * PLAYER_COLUMNS + i / PLAYER_MELS] = ((power + 1e-5).ln() + 4.5) / 5.0;
+        i += 1;
+    });
+    out
 }
 
 #[cfg(test)]
@@ -311,6 +372,28 @@ mod tests {
         let kind = |r: &[f32]| (0..6).max_by(|a, b| r[*a].total_cmp(&r[*b])).unwrap();
         let same = (r.chunks_exact(8).zip(used.chunks_exact(8))).filter(|(a, b)| kind(a) == kind(b));
         assert!(same.count() >= 48);
+    }
+
+    /// Voices and instruments, from the first 3 s of the sound.
+    #[test]
+    fn players_are_those_of_onnxruntime() {
+        let bytes = std::fs::read(format!("{APP}players.bin")).unwrap();
+        let mut all = bytes.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap()));
+        let mel: Vec<f32> = all.by_ref().take(PLAYER_MELS * PLAYER_COLUMNS).collect();
+        let answer: Vec<f32> = all.collect();
+        let (mut m, x) = (models(), sound());
+        let mut at_32k = Vec::new();
+        let mut resampler = StreamResampler::new(RATE, 32_000);
+        resampler.push(&x, &mut at_32k);
+        resampler.finish(&mut at_32k);
+        at_32k.resize(SoundModel::Players.window(), 0.0);
+        let ours = player_columns(&player_mel(), &at_32k);
+        assert!(mean_difference(&ours, &mel) < 0.03, "{}", mean_difference(&ours, &mel));
+        // The window's middle second.
+        let r = m.hear(SoundModel::Players, &x, RATE, RATE as i32, 1, 0).unwrap();
+        let n = SoundModel::Players.values();
+        let used = &answer[25 * n..50 * n];
+        assert!(mean_difference(&r, used) < 0.02, "{}", mean_difference(&r, used));
     }
 
     /// Live sound: the readings up to the newest sound, from a window that ends
@@ -401,9 +484,11 @@ mod tests {
         for model in SoundModel::IN_APP {
             let step = (model.step_s() * f64::from(RATE)).round() as usize;
             let around = (model.around_s() * f64::from(RATE)) as usize;
-            let both = m.hear(model, &x, RATE, 0, 2, 0).unwrap();
-            let second = m.hear(model, &x[step - around..], RATE, around as i32, 1, 0).unwrap();
-            let d = mean_difference(&both[both.len() / 2..], &second);
+            // The first window that has all the sound before it.
+            let n = around.div_ceil(step);
+            let all = m.hear(model, &x, RATE, 0, n as u32 + 1, 0).unwrap();
+            let last = m.hear(model, &x[n * step - around..], RATE, around as i32, 1, 0).unwrap();
+            let d = mean_difference(&all[all.len() / (n + 1) * n..], &last);
             assert!(d < 0.02, "{model:?}: {d}");
         }
     }

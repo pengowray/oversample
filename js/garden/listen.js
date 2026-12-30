@@ -3,13 +3,18 @@
 //
 // `bed`, `window` and `reading` take the measurements in any order. `next` gives the parts
 // in the order of the sound, each 0.32 s long. What is in a part depends only on the sound
-// up to 0.5 s after it and on the window of BirdNET around it, never on how far the
+// up to 0.5 s after it and on the windows of the networks around it, never on how far the
 // measuring has got, so a moment looks the same each time. (Until about 10 s after the
 // place where it began, how loud "loud" is comes from less sound.)
 //
 // Live sound is given with `fresh` as it comes in, and `soon` gives parts of 0.04 s or more
 // of it. They can't wait for what is after them, so a start can come with a later part than
 // the one it is in, and who is heard is what BirdNET heard last.
+//
+// Who and what is heard comes from two networks. A small one (`players`) tells speech,
+// singing, music and instruments apart, and which of them each frequency is of. BirdNET+
+// (`window`, `reading`) names the animals and hears weather and machines, but has only one
+// class for all music and hears "music" in most of the talking.
 //
 // How it was tried out, on whole recordings: sources.py, maps.py, events.py and notes.py in
 // research/salience/.
@@ -28,6 +33,13 @@ const THIRDS = 3, DETAILS = 58, MARK = {talking: 32 + 4, machines: 32 + 8, water
 // Of the classes of a window (oversample-ipc/src/who.rs), and the textures of a moment
 // (oversample-ipc/src/layers.rs): stack, pulses, noise, start.
 const TOP = 24, VALUES = 18, STEPS = 9, HEARD = 7, IN_STEP = 2, TEXTURES = 4, TROWS = 12
+// The voices and instruments of `players` (oversample-ipc/src/sound_models.rs), with "other"
+// last, in rows of frequencies, then how sure it is of each, and of each kind of sound.
+const PLAYERS = ['Drums', 'Voice', 'Strings', 'Guitar', 'Keys', 'Wind', 'Synth'], VOICE = 1, PROWS = 32, THERE = 8 * PROWS, TAGS = THERE + 7, TOLD = TAGS + 9
+const TAG = {speech: 0, singing: 1, music: 2, birds: 3, insects: 4, frogs: 5, mammals: 6, weather: 7, machines: 8}
+const PLAYED = ['Drums', 'Singing', 'Strings', 'Guitar', 'Keyboard', 'Wind instruments', 'Synthesizer']
+// Which tag tells of each group.
+const TOLD_BY = [TAG.birds, TAG.insects, TAG.frogs, TAG.mammals, TAG.speech, TAG.music, TAG.weather, TAG.machines]
 const NAMES = ['Birds', 'Insects', 'Frogs', 'Mammals', 'People', 'Music', 'Weather and water', 'Machines']
 const CLASS = {Aves: 0, Insecta: 1, Amphibia: 2, Mammalia: 3, Music: 5, Geophony: 6, Anthropogenic: 7}
 // What else tells of each group, for one that BirdNET has few classes of.
@@ -43,6 +55,7 @@ const FIRST = 4
 // The bands of BirdNET, Hz, and those of the starts.
 const HEARD_HZ = [[5000, 15000], [5000, 10000], [3000, 6800], [1900, 4200], [1300, 2700], [500, 2000], [0, 900]], BANDS_HZ = [[100, 500], [500, 2000], [2000, 6000], [6000, 15000]]
 const HZ = Array.from({length: ROWS}, (_, r) => 100 * 150 ** ((r + .5) / ROWS))
+const PLAYER_ROW = HZ.map(h => clamp(Math.floor(PROWS * Math.log(1 + h / 700) / Math.log(1 + 15000 / 700)), 0, PROWS - 1))
 const COVER = HEARD_HZ.map(([a, b]) => Float32Array.from(HZ, h => +(h >= a && h < b))), BANDS = BANDS_HZ.map(([a, b]) => HZ.flatMap((h, r) => h >= a && h < b ? [r] : []))
 // How much of each of the 12 rows of the textures is in each of the 4 bands.
 const SHARE = BANDS_HZ.map(([a, b]) => { const at = h => Math.log(h / 100) / Math.log(150) * TROWS, w = Array.from({length: TROWS}, (_, i) => Math.max(0, Math.min(i + 1, at(b)) - Math.max(i, at(a)))), sum = w.reduce((p, v) => p + v, 0); return w.map(v => v / sum) })
@@ -61,8 +74,10 @@ export class Listen {
   // As `reset` in follow.js. `base` has to be at one of the parts: a multiple of STEP_S.
   // `live`: parts come from `soon`, and `base` can be any 1/25 s.
   reset(base = 0, slower = 1, same = false, live = false) {
+    this.can ||= {birdnet: true, players: false}
     if (!same || !this.usual) {
-      this.beds = new Map(); this.windows = new Map(); this.readings = new Map(); this.from = new Map()
+      this.beds = new Map(); this.windows = new Map(); this.readings = new Map(); this.from = new Map(); this.told = new Map()
+      this.toldTo = 0
       // How loud things are in this sound.
       this.usual = {all: new Seen(256, 255), top: new Seen(256, 255), keys: Array.from({length: KEYS}, () => new Seen(256, 255)), bands: BANDS.map(() => new Seen(400, 1)), strong: BANDS.map(() => []), heard: 0}
       this.sources = []
@@ -119,11 +134,19 @@ export class Listen {
     this.readings.set(m, {details, textures}); this.from.set(m, window)
     if (m === window + SURE_STEP && !(m < this.newest?.m)) this.newest = {m, r: this.readings.get(m), w: window}
   }
+  // Voices and instruments: TOLD bytes for each frame from number `first` on.
+  players(first, values) {
+    for (let i = 0; i < values.length; i += TOLD) this.told.set(first + i / TOLD, values.subarray(i, i + TOLD))
+    this.toldTo = Math.max(this.toldTo, first + values.length / TOLD)
+  }
+  // Which of the networks can be used. `next` doesn't wait for the others.
+  hears(birdnet, players) { this.can = {birdnet, players} }
   // What is before `s` seconds isn't needed any more.
   forget(s) {
     for (const k of this.beds.keys()) if ((k + 1) * PIECE_S < s) this.beds.delete(k)
     for (const m of this.readings.keys()) if ((m + 2) / THIRDS < s) { this.readings.delete(m); this.from.delete(m) }
     for (const w of this.windows.keys()) if (w / THIRDS + 4 < s && w !== this.newest?.w) this.windows.delete(w)
+    for (const f of this.told.keys()) if (f / FPS < s) this.told.delete(f)
     this.found = this.found.filter(e => e.t > s)
   }
 
@@ -135,9 +158,25 @@ export class Listen {
   next(ends = Infinity, without = false) {
     const {pieces: [p, q], moments: [m, n]} = this.needs
     for (let k = p; k <= q; k++) if (!this.beds.has(k) && k * PIECE_S < ends - 1e-6) return 'sound'
-    if (!without) for (let k = m; k <= n; k++) if (!this.readings.has(k) && k / THIRDS < ends - .34) return 'readings'
+    if (!without && !this.hasAll(this.at, m, n, ends)) return 'readings'
     return this.part(STEP)
   }
+  // The networks have been given for all parts from `a` to `b` seconds.
+  heard(a, b, ends) {
+    const m = Math.max(0, Math.floor(a * THIRDS - .5)), n = Math.floor(b * THIRDS + .5)
+    if (this.can.birdnet) for (let k = m; k <= n; k++) if (!this.readings.has(k) && k / THIRDS < ends - .34) return false
+    if (this.can.players) for (let f = Math.floor(a * FPS); f < b * FPS && (f + 1) / FPS < ends; f += FPS) if (!this.told.has(f)) return false
+    return true
+  }
+  // Moments `m` to `n` of BirdNET, and the frames of the part at `s`.
+  hasAll(s, m, n, ends) {
+    if (this.can.birdnet) for (let k = m; k <= n; k++) if (!this.readings.has(k) && k / THIRDS < ends - .34) return false
+    if (this.can.players) for (let f = Math.round(s * FPS), i = 0; i < STEP; i++) if (!this.told.has(f + i) && (f + i + 1) / FPS < ends) return false
+    return true
+  }
+  // What the second network says of frame `f`. Live, the last there is counts for what comes
+  // after it.
+  tells(f) { return this.told.get(f) || (this.live || f >= this.toldTo ? this.told.get(this.toldTo - 1) : null) || null }
   // Live: a part of what has come in since the last one, or null. The first is 0.32 s long.
   soon() {
     const n = Math.min(STEP, Math.floor((this.cols - LOOKS) / 4) - this.i)
@@ -205,6 +244,14 @@ export class Listen {
     const mid = f => (this.i + f + .5) / FPS * THIRDS - .5
     const between = (of, f) => { const x = Math.max(0, mid(f)), m = Math.floor(x); return of(m) * (1 - x + m) + of(m + 1) * (x - m) }
     const regions = Array.from({length: 10}, (_, i) => Float32Array.from({length: n}, (_, f) => between(m => this.near(m)?.details[i] || 0, f)))
+    const told = Array.from({length: n}, (_, f) => this.tells(this.i + f))
+    told.forEach((q, f) => {
+      if (!q) return
+      const tag = k => q[TAGS + k] / 255
+      regions[1][f] = tag(TAG.music)
+      regions[8][f] = Math.max(regions[8][f], .8 * tag(TAG.speech))
+      if (!this.near(Math.max(0, Math.floor(mid(f))))) { regions[0][f] = tag(TAG.insects); regions[2][f] = tag(TAG.weather); regions[4][f] = tag(TAG.mammals); regions[5][f] = tag(TAG.machines); regions[6][f] = tag(TAG.birds) }
+    })
     // Tone, stack, pulses, noise of each of 12 rows, 6 times a second.
     const texture = (k, y, c) => {
       const m = Math.floor(c / IN_STEP), at = c - m * IN_STEP
@@ -223,7 +270,8 @@ export class Listen {
     const share = all.map(() => new Float32Array(ROWS * n))
     for (let f = 0; f < n; f++) {
       const sum = new Float32Array(ROWS).fill(.02)
-      active.forEach((s, i) => { const v = Math.max(s.now[f], s.on ? .15 : 0) ** 2, w = HEARD_HZ.map((_, b) => between(m => s.at.get(m)?.bands[b] ?? s.bands[b], f)); for (let r = 0; r < ROWS; r++) { let c = s.k > 5 ? .5 : 0; for (let b = 0; b < HEARD; b++) if (COVER[b][r] && w[b] > c) c = w[b]; sum[r] += share[i][r * n + f] = c * v } })
+      const own = this.belongs(told[f], active)
+      active.forEach((s, i) => { const v = Math.max(s.now[f], s.on ? .15 : 0) ** 2, w = HEARD_HZ.map((_, b) => between(m => s.at.get(m)?.bands[b] ?? s.bands[b], f)); for (let r = 0; r < ROWS; r++) { let c = s.k > 5 ? .5 : 0; for (let b = 0; b < HEARD; b++) if (COVER[b][r] && w[b] > c) c = w[b]; sum[r] += share[i][r * n + f] = own ? own(s, r, c * v) : c * v } })
       active.forEach((s, i) => { for (let r = 0; r < ROWS; r++) share[i][r * n + f] /= sum[r] })
       if (H.at(-1)[f]) for (let r = 0; r < ROWS; r++) share.at(-1)[r * n + f] = 1
     }
@@ -248,7 +296,7 @@ export class Listen {
       else if (e.p > old.p && old.t * RATE >= a) list[list.length - 1] = {...e, t: old.t}
     }
     const sources = all.map((s, i) => {
-      const o = {id: s.id, name: s.name, group: s.group, here: H[i], mine: new Uint8Array(ROWS * n)}, hits = mine[i]
+      const o = {id: s.id, name: s.name, group: s.group, player: s.player === undefined ? '' : PLAYERS[s.player], here: H[i], mine: new Uint8Array(ROWS * n)}, hits = mine[i]
       for (const k of ['stand', 'place', 'tone', 'stack', 'pulses', 'noise']) o[k] = new Uint8Array(n)
       for (let f = 0; f < n; f++) {
         let sum = 1e-3, where = 0, much = 1e-9
@@ -339,8 +387,8 @@ export class Listen {
   // How sure BirdNET is of each source in moment `m`, and in which bands. New sources come
   // from here.
   moment(m) {
-    const r = this.near(m), w = this.from.get(m) ?? this.held?.w, W = this.windows.get(w), until = Math.max(m, FIRST)
-    if (!r || this.sources.some(s => s.at.has(m)) || this.looked === m) return
+    const r = this.near(m), w = this.from.get(m) ?? this.held?.w, W = this.windows.get(w), until = Math.max(m, FIRST), told = this.tells(Math.floor((m + .5) / THIRDS * FPS)), tag = k => told[TAGS + k] / 255
+    if (!r && !told || this.sources.some(s => s.at.has(m)) || this.looked === m) return
     this.looked = m
     // In live sound the last 1.7 s of the newest window count for now.
     const found = [], last = clamp(m - w, 0, STEPS - 1), step = this.live ? Math.max(0, last - 4) : last, then = clamp(until - w, last, STEPS - 1)
@@ -352,11 +400,18 @@ export class Listen {
       const near = W.who.subarray(at + 2, at + 2 + STEPS), bands = W.who.subarray(at + 2 + STEPS, at + VALUES)
       found.push({c, k, name, most: W.who[at + 1], sure: W.who[at + 1] * Math.max(...near.subarray(step, then + 1)), near, bands})
     }
+    if (told) this.band(m, told)
     for (let k = 0; k < 8; k++) {
+      if (told && k === 5) continue
+      // BirdNET hears birds in flutes and people in songs.
+      if (told && (k === 4 || k !== 5 && tag(TAG.music) > .5 && tag(TOLD_BY[k]) < .05)) for (let i = found.length; i--;) if (found[i].k === k) found.splice(i, 1)
       const of = found.filter(q => q.k === k), own = this.sources.filter(s => s.k === k), now = m / THIRDS
       // One moment alone can sound like anything, more so when BirdNET hears nothing of the group.
       let also = 0
-      for (let q = this.live ? w + 2 : m; q <= (this.live ? w + SURE_STEP : until); q++) also = Math.max(also, [q - 1, q, q + 1].reduce((sum, n) => sum + ALSO[k]((this.near(n) || r).details), 0) / (of.length ? 3 : 6))
+      // The tag is of 3 s, so the sound of a voice says when.
+      if (told && k === 4) { const {part, all} = this.shares(m, 8); also = tag(TAG.speech) * (1 - .35 * tag(TAG.music)) * clamp(part[VOICE] / all / .1) }
+      else if (told && !r) also = tag(TOLD_BY[k])
+      else for (let q = this.live ? w + 2 : m; q <= (this.live ? w + SURE_STEP : until); q++) also = Math.max(also, [q - 1, q, q + 1].reduce((sum, n) => sum + ALSO[k]((this.near(n) || r).details), 0) / (of.length ? 3 : 6))
       let live = own.filter(s => now - Math.max(s.last, s.born) < GONE_S)
       const back = s => { s.born = now; if (!live.includes(s)) live.push(s) }
       // A species that is surer than a half gets the source of its group when that has no name yet.
@@ -377,6 +432,54 @@ export class Listen {
         s.at.set(m, {sure, bands: s.bands})
         for (const old of s.at.keys()) if (old < m - 12) s.at.delete(old)
       }
+    }
+  }
+
+  // The share of the sound that each family has, louder parts more, in moment `m` and `by`
+  // frames before and after it.
+  shares(m, by) {
+    const mid = Math.floor((m + .5) / THIRDS * FPS), part = new Float32Array(8)
+    let all = 1e-6
+    for (let f = mid - by; f <= mid + by; f += 2) {
+      const q = this.tells(f)
+      if (!q || f < 0) continue
+      for (let r = 0; r < ROWS; r += 2) { const w = 10 ** (.015 * this.cell('level', r, f * 4 + 2)), y = PLAYER_ROW[r]; for (let p = 0; p < 8; p++) { const v = w * q[p * PROWS + y] / 255; part[p] += v; all += v } }
+    }
+    return {part, all}
+  }
+
+  // Singing and the instruments, in moment `m`. One that nobody can name is "Music".
+  band(m, told) {
+    const music = Math.max(told[TAGS + TAG.music], told[TAGS + TAG.singing] * 2) / 255, {part, all} = this.shares(m, 12)
+    const talks = told[TAGS + TAG.speech] > 2.5 * told[TAGS + TAG.singing]
+    let any = false
+    for (let p = 0; p < 7; p++) {
+      const sure = music * (p === VOICE && talks ? 0 : clamp(told[THERE + p] / 255 * 1.3) * clamp(part[p] / all / .16))
+      let s = this.sources.find(s => s.player === p)
+      if (!s && sure >= SURE) { s = this.come(5, 'player' + p, PLAYED[p]); s.player = p }
+      if (!s) continue
+      s.at.set(m, {sure, bands: s.bands})
+      // One that is held on through a quieter moment counts too.
+      any ||= s.on || sure >= SURE
+    }
+    let s = this.sources.find(s => s.k === 5 && s.player === undefined)
+    if (!s && music >= SURE && !any) s = this.come(5, null, NAMES[5])
+    if (s) s.at.set(m, {sure: any ? 0 : music, bands: s.bands, over: any})
+    for (const s of this.sources) if (s.k === 5) for (const old of s.at.keys()) if (old < m - 12) s.at.delete(old)
+  }
+
+  // How the sound of each row is divided among `active`: what the second network says of the
+  // row, times what is known of each source. What it gives to one that is not there goes to
+  // those that are.
+  belongs(told, active) {
+    if (!told || !active.some(s => s.k === 4 || s.k === 5)) return null
+    const here = new Set(active.map(s => s.player)), people = active.some(s => s.k === 4), plain = active.some(s => s.k === 5 && s.player === undefined), v = (p, r) => told[p * PROWS + PLAYER_ROW[r]] / 255
+    return (s, r, usual) => {
+      if (s.k === 4) return usual * (.03 + v(VOICE, r))
+      if (s.player !== undefined) return usual * (.02 + v(s.player, r))
+      let own = v(7, r)
+      for (let p = 0; p < 7; p++) if (!here.has(p) && !(p === VOICE && people)) own += v(p, r)
+      return usual * (.02 + (s.k === 5 || !plain ? own : v(7, r)))
     }
   }
 

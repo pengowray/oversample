@@ -1,4 +1,4 @@
-//! Notes, beats, speech sounds and pitch of the sound that comes in from the
+//! Notes, beats, speech sounds, instruments and pitch of the sound that comes in from the
 //! microphone, up to about half a second behind it.
 //!
 //! A recording is measured in pieces (`crate::measure`). Live sound goes on coming
@@ -20,7 +20,7 @@ use crate::dsp::voice::{
 };
 use crate::pip::focus::SoundKey;
 use crate::region::Sound;
-use crate::sound_models::{hear_live, ready, SoundModelsStateStoreFields, NEAR_S};
+use crate::sound_models::{as_bytes, hear_live, ready, SoundModelsStateStoreFields, NEAR_S};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::voice::{speech_net, LONGEST_VIEW_S};
@@ -40,9 +40,11 @@ pub enum Heard {
     Speech,
     /// The pitch and the formants.
     Pitch,
+    /// The voices and instruments.
+    Players,
 }
 
-const KINDS: usize = 4;
+const KINDS: usize = 5;
 /// It stops when nothing has asked for this long.
 const WANTED_MS: f64 = 2000.0;
 /// From the start of one step to the next, unless a step takes longer than half of
@@ -70,6 +72,7 @@ struct Live {
     beats_at: Vec<f64>,
     speech: LiveSpeech,
     voice: LiveVoice,
+    players: LivePlayers,
 }
 
 /// What was heard while a recording was made. Times are the file's.
@@ -142,6 +145,7 @@ async fn step(state: AppState, what: Heard, sound: &Sound) -> Option<bool> {
                 beats_at: Vec::new(),
                 speech: LiveSpeech::default(),
                 voice: LiveVoice::default(),
+                players: LivePlayers::default(),
             });
         }
     });
@@ -150,6 +154,7 @@ async fn step(state: AppState, what: Heard, sound: &Sound) -> Option<bool> {
         Heard::Beats => beats_step(state, sound).await,
         Heard::Speech => speech_step(state, sound).await,
         Heard::Pitch => voice_step(state, sound).await,
+        Heard::Players => players_step(state, sound).await,
     }
 }
 
@@ -252,6 +257,52 @@ async fn notes_step(state: AppState, sound: &Sound) -> Option<bool> {
     with(sound.key, |l| {
         l.notes.add(from, NoteReadings::new(&readings))
     })?;
+    Some(true)
+}
+
+/// The newest readings of [`SoundModel::Players`], as bytes.
+#[derive(Default)]
+struct LivePlayers {
+    /// The number of the first one that is kept.
+    from: usize,
+    readings: Vec<u8>,
+}
+
+impl LivePlayers {
+    const EACH: usize = SoundModel::Players.values();
+    /// Kept: more than the Garden begins with.
+    const MOST: usize = 20 * 25;
+
+    fn next(&self) -> usize {
+        self.from + self.readings.len() / Self::EACH
+    }
+
+    fn add(&mut self, from: usize, readings: &[u8]) {
+        if from != self.next() {
+            // Some are missing before it.
+            self.readings.clear();
+            self.from = from;
+        }
+        self.readings.extend(readings);
+        let old = (self.readings.len() / Self::EACH).saturating_sub(Self::MOST);
+        self.readings.drain(..old * Self::EACH);
+        self.from += old;
+    }
+
+    fn after(&self, next: usize) -> (usize, Vec<u8>) {
+        let first = next.clamp(self.from, self.next());
+        (first, self.readings[(first - self.from) * Self::EACH..].to_vec())
+    }
+}
+
+async fn players_step(state: AppState, sound: &Sound) -> Option<bool> {
+    const MODEL: SoundModel = SoundModel::Players;
+    if !untrack(|| ready(state, MODEL)) {
+        return None;
+    }
+    let next = with(sound.key, |l| l.players.next())?;
+    let (from, readings) = read_on(state, sound, MODEL, next).await?;
+    with(sound.key, |l| l.players.add(from, &as_bytes(&readings)))?;
     Some(true)
 }
 
@@ -540,6 +591,12 @@ pub fn speech(state: AppState) -> Vec<Timed> {
     live(state, |l| l.speech.all()).unwrap_or_default()
 }
 
+/// The readings of [`SoundModel::Players`] from number `next` on, and the number of the
+/// first of them.
+pub fn players(state: AppState, next: usize) -> (usize, Vec<u8>) {
+    live(state, |l| l.players.after(next)).unwrap_or((next, Vec::new()))
+}
+
 /// Pitch and formants, of the last [`LONGEST_VIEW_S`].
 pub fn voice(state: AppState) -> Pieces {
     live(state, |l| l.voice.pieces(f64::from(l.key.rate))).unwrap_or_default()
@@ -668,6 +725,23 @@ mod tests {
             let n = next_window(model, next, total_s + 5.0, total_s + 9.0).unwrap();
             assert_eq!(n.from, ((total_s + 5.0) * per_s).ceil() as usize);
         }
+    }
+
+    #[test]
+    fn live_readings_are_given_once_and_old_ones_go() {
+        const EACH: usize = LivePlayers::EACH;
+        let mut p = LivePlayers::default();
+        for i in 0..200 {
+            p.add(i * 5, &[i as u8; 5 * EACH]);
+        }
+        assert_eq!((p.next(), p.from), (1000, 500));
+        let (first, new) = p.after(990);
+        assert_eq!((first, new.len(), new[0]), (990, 10 * EACH, 198));
+        assert_eq!(p.after(1000).1.len(), 0);
+        assert_eq!(p.after(3).0, 500);
+        // After a pause.
+        p.add(2000, &[7; EACH]);
+        assert_eq!(p.after(0), (2000, vec![7; EACH]));
     }
 
     fn frame(number: usize) -> VoiceFrame {

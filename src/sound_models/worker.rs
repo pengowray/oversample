@@ -37,6 +37,7 @@ pub struct SoundModelsState {
     pub notes: Status,
     pub speech: Status,
     pub beats: Status,
+    pub players: Status,
     /// Goes up when `crate::live_sounds` has heard more.
     pub heard_live: u32,
 }
@@ -134,7 +135,7 @@ thread_local! {
     static CLIENT: RefCell<Option<Client>> = const { RefCell::new(None) };
     static NEXT_REQ: Cell<u32> = const { Cell::new(0) };
     /// When a network last failed, by `Date.now()`.
-    static FAILED: Cell<[f64; 3]> = const { Cell::new([f64::NEG_INFINITY; 3]) };
+    static FAILED: Cell<[f64; 4]> = const { Cell::new([f64::NEG_INFINITY; 4]) };
 }
 
 /// Stops the worker. Whoever waits for it gets `why`.
@@ -273,6 +274,7 @@ fn status(state: AppState, model: SoundModel) -> Status {
         SoundModel::Notes => state.sound_models.notes().get(),
         SoundModel::Speech => state.sound_models.speech().get(),
         SoundModel::Beats => state.sound_models.beats().get(),
+        SoundModel::Players => state.sound_models.players().get(),
     }
 }
 
@@ -281,6 +283,7 @@ fn set_status(state: AppState, model: SoundModel, to: Status) {
         SoundModel::Notes => state.sound_models.notes().set(to),
         SoundModel::Speech => state.sound_models.speech().set(to),
         SoundModel::Beats => state.sound_models.beats().set(to),
+        SoundModel::Players => state.sound_models.players().set(to),
     }
 }
 

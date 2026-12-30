@@ -1,9 +1,10 @@
 # Small models for music and speech
 
 Tests made on 2026-12-25 for the Line drawing box: which small models could give it
-more to draw for music and speech than BirdNET+ V3.0 does. The app now has Basic Pitch
-and the first layer of Whisper (`app/`, run by `birdnet-worker/src/sound_models.rs`) and aubio
-(`src/beats.rs`), and offers Beat This! as a download. It does not have mn04.
+more to draw for music and speech than BirdNET+ V3.0 does. The app now has Basic Pitch,
+the first layer of Whisper and, since 2026-12-30, mn04 with layers of our own (`app/`, run by
+`birdnet-worker/src/sound_models.rs`) and aubio (`src/beats.rs`), and offers Beat This! as a
+download.
 
 | Model | File | Licence | Result |
 |---|---|---|---|
@@ -163,6 +164,31 @@ same score (`beats-aubio.txt`):
   recordings. The confidence is very low (median 0.002), so it is a comparison, not a
   detection.
 
+### In the app: who sings, talks or plays, at each frequency
+
+The Garden box could not tell talking from music: BirdNET has one class for all music, and it
+hears "music" in most talking. `families.py` adds a small decoder to mn04 (the file is 2.2 MB,
+`SoundModel::Players`). Every 40 ms it gives, for 32 bands of frequencies, how much of the
+sound is drums, voice, bowed strings, guitars and other plucked strings, keyboards, wind
+instruments and synthesizers, and how sure it is of each. It also gives mn04's own answers for
+speech, singing, music and six other kinds of sound. mn04 itself is not trained further, so
+these stay right.
+
+- **Training:** on mixes made from sounds of one family at a time, all made here: FluidSynth
+  with the sound fonts FluidR3 (MIT) and TimGM6mb (GPL-2), a LibriVox reader (public domain),
+  espeak-ng, and a simple singing voice. No recording of real music was used.
+- **On real recordings of one instrument each, mixed by the script,** it finds the drums and
+  the voice well (area under the curve 0.95 and 0.85). It called nearly every plucked or
+  struck instrument a guitar, also pianos. mn04's own classes know better, so `export` lets
+  those decide which instruments there are, and the decoder where in the spectrum each is. The
+  share of cells with the right family then goes from 28% to 44%.
+- **In the Garden,** on 20 s each of 79 recordings (`../salience/who_check.mjs`): people reading
+  are taken for music in 0% of the time, before in 72%. In songs, singing is found in 58%, and
+  "People" goes from 35% to 9%. In reading over music, people are there all the time.
+- **Weak:** guitars and keyboards are still mixed up, and one held instrument can be found as two.
+  Recordings of real singing and instruments to train on would help most.
+- It takes about 70 ms for a second of sound on one thread, with 5 at once on a busy computer.
+
 ## The prototype
 
 `prototype.py` draws notes and beats in the style of the Line drawing box and writes an MP4
@@ -187,6 +213,7 @@ which is in git. The venv takes PyTorch from `batchi-noisier2noise/venv`.
 | `instruments.py run`, `score > instruments.txt` | mn04 and BirdNET |
 | `animals_page.py OUT.html` | a page with animal clips beside the instrument each was matched to |
 | `cut.py SECONDS` | the cut-down Whisper |
+| `families.py bank`, `train`, `test`, `export` | the voices and instruments at each frequency |
 | `export.py`, then `engine/` | the models in tract |
 | `prototype.py OUT.mp4 FILE@START@SECONDS` | the drawing |
 

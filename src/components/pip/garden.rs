@@ -1,7 +1,8 @@
 //! The Garden box: the sound as plants in water (`js/garden/`, `scene.js` says what is
-//! drawn). Which sounds there are comes from BirdNET+ V3.0 (`classifier::moments`), and how
-//! loud they are and when they start from `oversample_core::dsp::garden`. Without the model
-//! the whole sound is one plant.
+//! drawn). Which animals and other sounds there are comes from BirdNET+ V3.0
+//! (`classifier::moments`), people and instruments from a small network that comes with the
+//! app (`sound_models::PlayersHeard`), and how loud they are and when they start from
+//! `oversample_core::dsp::garden`.
 //!
 //! The script says what it is missing (`Missing`), and gets it from the stores of both, so
 //! nothing here has to remember what was sent.
@@ -16,16 +17,21 @@ use super::{now_ms, Frame, PipFrame};
 use crate::audio::mic_backend::with_live_samples;
 use crate::classifier::moments::{self, Status};
 use crate::line_feed::{is_partial, TICK_MS};
+use crate::live_sounds::{self, Heard};
 use crate::measure::StripWanted;
 use crate::pip::focus::{visible_range, Bands, Focus, SoundId, Why};
 use crate::region::Sound;
+use crate::settings::{self, keys};
+use crate::sound_models::{self, NotesHeard, PlayersHeard};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::web_util::{every, next_frame};
 use leptos::prelude::*;
+use oversample_core::dsp::detected_notes::{notes_in, Detected};
 use oversample_core::dsp::garden::{Bed, Beds, Fresh, LiveBeds, PER_SECOND as COLUMNS, PIECE_S};
 use oversample_ipc::classifier::V3_STEPS;
 use oversample_ipc::moments::PER_SECOND;
+use oversample_ipc::sound_models::SoundModel;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -70,9 +76,28 @@ extern "C" {
         starts: &[f32],
         wave: js_sys::Int16Array,
     );
-    /// Numbers of pieces of sound, -1, then moments of the model.
+    /// Numbers of pieces of sound, -1, moments of the model, -1, then pieces of sound whose
+    /// voices and instruments are missing.
     #[wasm_bindgen(method)]
     fn missing(this: &Garden, at_s: f64) -> Vec<i32>;
+    /// Which of the two networks can be used: BirdNET, and the one for voices and
+    /// instruments. The script doesn't wait for the others.
+    #[wasm_bindgen(method)]
+    fn hears(this: &Garden, birdnet: bool, players: bool);
+    /// The readings of voices and instruments from number `first` on, 25 a second
+    /// (`SoundModel::Players`).
+    #[wasm_bindgen(method)]
+    fn players(this: &Garden, first: usize, readings: &[u8]);
+    /// The notes that are known between `from_s` and `to_s`: start, end, MIDI number and how
+    /// sure it is of each.
+    #[wasm_bindgen(method)]
+    fn notes(this: &Garden, from_s: f64, to_s: f64, notes: &[f32]);
+    /// It has the notes between these two times.
+    #[wasm_bindgen(method)]
+    fn noted(this: &Garden, from_s: f64, to_s: f64) -> bool;
+    /// Music is heard, or was a moment ago.
+    #[wasm_bindgen(method, getter)]
+    fn music(this: &Garden) -> bool;
     #[wasm_bindgen(method)]
     fn bed(
         this: &Garden,
@@ -95,6 +120,9 @@ extern "C" {
     /// 0: there is no picture of this moment yet.
     #[wasm_bindgen(method, catch)]
     fn frame(this: &Garden, at_s: f64, playing: bool) -> Result<u32, JsValue>;
+    /// Puts the debug view (js/garden/debug.js) in an element, or takes it away.
+    #[wasm_bindgen(method)]
+    fn watch(this: &Garden, el: Option<&web_sys::Element>);
     #[wasm_bindgen(method)]
     fn dispose(this: &Garden);
 }
@@ -183,6 +211,7 @@ fn shown_now(
 #[derive(Clone, PartialEq)]
 struct Near {
     sound: Sound,
+    slow: u32,
     from: u64,
     now: u64,
     to: u64,
@@ -195,6 +224,7 @@ impl Near {
         let down = |s: f64| focus.sample((s / piece).floor() * piece);
         Some(Self {
             sound,
+            slow: focus.slow,
             from: down(focus.at_s - BEFORE_S),
             now: down(focus.at_s),
             to: down(focus.at_s + AHEAD_S + piece),
@@ -215,7 +245,16 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
     };
     let missing = garden.missing(focus.at_s);
     let mut lists = missing.split(|&n| n < 0);
-    let (beds, readings) = (lists.next().unwrap_or(&[]), lists.next().unwrap_or(&[]));
+    let mut next = || lists.next().unwrap_or(&[]);
+    let (beds, readings, players) = (next(), next(), next());
+    for &k in players {
+        let from = k as u64 * PIECE_S as u64 * u64::from(sound.key.rate);
+        let piece = crate::measure::stored::<PlayersHeard>(&sound, &(), (from, from + 1));
+        if let Some((_, r)) = piece.and_then(|all| all.into_iter().next()) {
+            let per_piece = PIECE_S * SoundModel::Players.per_second() as usize;
+            garden.players(k as usize * per_piece, &r);
+        }
+    }
     for &k in beds {
         let from = k as u64 * PIECE_S as u64 * u64::from(sound.key.rate);
         if from >= sound.total {
@@ -253,6 +292,44 @@ fn of_bed(bed: &Bed, begins: f64) -> (Vec<f32>, js_sys::Int16Array) {
 
 /// Gives the script what the model has of moment `m`, one of those of `window`, if it is
 /// read.
+/// Gives the notes around a moment.
+fn give_notes(state: AppState, garden: &Garden, focus: &Focus) {
+    let (from, to, notes) = match focus.recording() {
+        None => {
+            let from = (focus.at_s - BEFORE_S).max(0.0);
+            let (notes, until) = live_sounds::notes(state, from, focus.at_s);
+            (from, until, notes)
+        }
+        Some(sound) => {
+            let rate = f64::from(sound.key.rate);
+            let sample = |s: f64| (s.max(0.0) * rate) as u64;
+            let around = (sample(focus.at_s - BEFORE_S), sample(focus.at_s + AHEAD_S));
+            let pieces = crate::measure::there::<NotesHeard>(&sound, &(), around);
+            // Those that join on to the piece of the moment.
+            let now = sample(focus.at_s);
+            let Some(at) = pieces
+                .iter()
+                .position(|(s, _)| (s.start..s.end).contains(&now))
+            else {
+                return;
+            };
+            let joined = |i: &usize| pieces[*i].0.end == pieces[i + 1].0.start;
+            let first = at - (0..at).rev().take_while(joined).count();
+            let end = at + (at..pieces.len() - 1).take_while(joined).count();
+            let run = &pieces[first..=end];
+            let secs = |n: u64| n as f64 / rate;
+            let (from, to) = (secs(run[0].0.start), secs(run[run.len() - 1].0.end));
+            if garden.noted(from, to) {
+                return;
+            }
+            let per_second = SoundModel::Notes.per_second();
+            (from, to, notes_in(run, sound.key.rate, per_second))
+        }
+    };
+    let flat = |n: &Detected| [n.start_s as f32, n.end_s as f32, f32::from(n.midi), n.sure];
+    garden.notes(from, to, &notes.iter().flat_map(flat).collect::<Vec<_>>());
+}
+
 fn give_reading(garden: &Garden, focus: &Focus, m: u32, window: u32) {
     let (Some(who), Some(details)) = (
         moments::who(focus.key, window),
@@ -279,6 +356,8 @@ struct Hearing {
     beds: LiveBeds,
     /// The next sample to measure.
     next: u64,
+    /// The next reading of voices and instruments to give.
+    players: usize,
 }
 
 impl Hearing {
@@ -299,12 +378,20 @@ impl Hearing {
         Self {
             beds: LiveBeds::new(focus.key.rate, if focus.slow > 1 { 4 } else { 1 }),
             next: (from_s * rate).round() as u64,
+            players: 0,
         }
     }
 
     /// Measures what has come in. False when some of it is no longer there, or is so much
     /// that it is better to begin again: the page was in the background.
     fn go_on(&mut self, state: AppState, garden: &Garden, focus: &Focus) -> bool {
+        if focus.slow == 1 {
+            let (first, readings) = live_sounds::players(state, self.players);
+            if !readings.is_empty() {
+                garden.players(first, &readings);
+                self.players = first + readings.len() / SoundModel::Players.values();
+            }
+        }
         let rate = f64::from(focus.key.rate);
         let most = (2.0 * Self::BACK_S * rate) as u64;
         if self.next < focus.first() || self.next + most < focus.end {
@@ -336,6 +423,18 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
     let state = expect_context::<AppState>();
     let host = NodeRef::<leptos::html::Div>::new();
     let size = RwSignal::new(Size::Box);
+    // The debug view, which has room beside a large picture only.
+    let debug = RwSignal::new(false);
+    let debug_el = NodeRef::<leptos::html::Div>::new();
+    let has_debug = Memo::new(move |_| debug.get() && size.get() != Size::Box);
+    let labels = RwSignal::new(settings::get_bool(keys::PIP_GARDEN_LABELS, true));
+    Effect::new(move |before: Option<bool>| {
+        let on = labels.get();
+        if before.is_some_and(|b| b != on) {
+            settings::set_bool(keys::PIP_GARDEN_LABELS, on);
+        }
+        on
+    });
     let said = RwSignal::new(Said::Opening);
     let failed = RwSignal::new(None::<String>);
     let near = RwSignal::new(None::<Near>);
@@ -384,6 +483,31 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
             settings: (),
             view: (n.now, n.to),
             before: n.now - n.from,
+            ahead: 0,
+        })
+    });
+
+    // The voices and instruments. Sound that is given slower has none.
+    crate::measure::ahead::<PlayersHeard>(state, move || {
+        let n = near.get().filter(|n| n.slow == 1)?;
+        sound_models::ready(state, SoundModel::Players).then_some(StripWanted {
+            sound: n.sound,
+            settings: (),
+            view: (n.now, n.to),
+            before: n.now - n.from,
+            ahead: 0,
+        })
+    });
+
+    // The notes, while there is music.
+    let music = RwSignal::new(false);
+    crate::measure::ahead::<NotesHeard>(state, move || {
+        let n = near.get().filter(|n| n.slow == 1 && music.get())?;
+        sound_models::ready(state, SoundModel::Notes).then_some(StripWanted {
+            sound: n.sound,
+            settings: (),
+            view: (n.now, n.to),
+            before: 0,
             ahead: 0,
         })
     });
@@ -490,11 +614,30 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                     near.set(new);
                 }
                 if let (Some(m), Some(g)) = (moment, garden) {
-                    give(
-                        &g,
-                        &m.focus,
-                        status.try_get_untracked() == Some(Status::Ready),
+                    if m.focus.why == Why::Live && m.focus.slow == 1 {
+                        live_sounds::want(state, Heard::Players);
+                    }
+                    let Some(status) = status.try_get_untracked() else {
+                        return;
+                    };
+                    let el = debug_el.try_get_untracked().flatten();
+                    g.watch(el.as_ref().map(AsRef::as_ref));
+                    let failed = untrack(|| sound_models::trouble(state, SoundModel::Players));
+                    g.hears(
+                        matches!(status, Status::Loading | Status::Ready),
+                        m.focus.slow == 1 && failed.is_none(),
                     );
+                    give(&g, &m.focus, status == Status::Ready);
+                    let plays = m.focus.slow == 1 && g.music();
+                    if music.try_get_untracked().is_some_and(|old| old != plays) {
+                        music.set(plays);
+                    }
+                    if plays {
+                        if m.focus.why == Why::Live {
+                            live_sounds::want(state, Heard::Notes);
+                        }
+                        give_notes(state, &g, &m.focus);
+                    }
                 }
             }
         }
@@ -520,7 +663,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
             crate::components::line_model::missing(
                 state,
                 status,
-                "With this AI model, each kind of sound gets its own plant.",
+                "With this AI model, birds, frogs and other animals get their own plants.",
             )
         })?
     };
@@ -532,16 +675,57 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
         <PipFrame
             frame=frame
             detail=detail
-            tools=view! { <SizeButtons size=size/> }.into_any()
+            tools=view! {
+                <Switch
+                    size=size
+                    on=labels
+                    text="Labels"
+                    title="Show the names of the sounds and the frequencies"
+                />
+                <Switch
+                    size=size
+                    on=debug
+                    text="Debug view"
+                    title="Show what the picture reacts to"
+                />
+                <SizeButtons size=size/>
+            }.into_any()
             size=size
         >
-            <div class="pip-picture pip-garden">
+            <div class="pip-picture pip-garden" class:no-labels=move || !labels.get()>
                 // The canvas is white until its first picture, and has that of another file later.
                 <div class="pip-garden-host" class:blank=move || over().is_some() node_ref=host></div>
                 {move || over().map(|v| view! { <div class="pip-empty">{v}</div> })}
+                <Show when=move || has_debug.get()>
+                    <div class="garden-debug" node_ref=debug_el></div>
+                </Show>
             </div>
             {move || missing().map(|v| view! { <div class="pip-garden-model">{v}</div> })}
             <Bars size=size/>
         </PipFrame>
+    }
+}
+
+/// A button of a large box that turns something on and off.
+#[component]
+fn Switch(
+    size: RwSignal<Size>,
+    on: RwSignal<bool>,
+    text: &'static str,
+    title: &'static str,
+) -> impl IntoView {
+    view! {
+        <Show when=move || size.get() != Size::Box>
+            <button
+                class="pip-switch"
+                class:on=move || on.get()
+                aria-pressed=move || on.get().to_string()
+                title=title
+                on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
+                on:click=move |_| on.update(|on| *on = !*on)
+            >
+                {text}
+            </button>
+        </Show>
     }
 }
