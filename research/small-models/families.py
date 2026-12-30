@@ -6,6 +6,8 @@ of a recording from another. A small network on top of EfficientAT mn04.
   families.py made     training sounds from the formulas below
   families.py vocal    training sounds from 16 of the 20 singers of VocalSet, and a test set
                        with the other 4, alone and over music
+  families.py played   training sounds from six free sets of recordings, and a test set with
+                       players, pieces and presets that are not in the training
   families.py train    trains on mixes of them, made anew for each step
   families.py sets     test windows from real recordings, alone and mixed by this script, so
                        that what each has in the mix is known
@@ -774,25 +776,37 @@ def rms(x):
     return np.sqrt((x**2).mean())
 
 
+def others():
+    """The recordings of the test, for each family but voices."""
+    by = defaultdict(list)
+    for q in json.load(open(f"{WORK}/real.json")):
+        if q["split"] == "test" and q["family"] not in ("Voice", None) and q["samples"]:
+            by[q["family"]].append(q["id"])
+    return by
+
+
+def behind(r, by, most):
+    """A window of 1 to `most` families of `others` together."""
+    y = np.zeros(WIN, np.float32)
+    for f in r.choice(sorted(by), r.integers(1, most + 1), replace=False):
+        for _ in range(20):  # not a silent part
+            x = np.load(f"{WORK}/real/{by[f][r.integers(len(by[f]))]}.npy", mmap_mode="r")
+            a = int(r.integers(0, max(1, len(x) - WIN)))
+            x = x[a : a + WIN].astype(np.float32) / 32768
+            if rms(x) > 2e-3:
+                break
+        y[: len(x)] += x / (rms(x) + 1e-4) * 10 ** (r.uniform(-8, 2) / 20)
+    return y
+
+
 def vocal():
     # Not breathing in, and not the words spoken.
     files = {s: [f for f in sorted(glob.glob(f"{VOCALSET}/{s}/*/*/*.wav")) if "inhaled" not in f and "spoken" not in f] for s in sorted(os.listdir(VOCALSET)) if s.startswith(("male", "female"))}
     r = np.random.default_rng(12)
-    rows = [q for q in json.load(open(f"{WORK}/real.json")) if q["split"] == "test" and q["family"] not in ("Voice", None) and q["samples"]]
-    by = defaultdict(list)
-    for q in rows:
-        by[q["family"]].append(q["id"])
-    X, kind, db = [], [], []
+    by, X, kind, db = others(), [], [], []
     for i in range(240):
-        v, y = sung(r, files[HELD[i % 4]], WIN), np.zeros(WIN, np.float32)
-        for f in r.choice(sorted(by), r.integers(1, 5), replace=False):
-            for _ in range(20):  # not a silent part
-                x = np.load(f"{WORK}/real/{by[f][r.integers(len(by[f]))]}.npy", mmap_mode="r")
-                a = int(r.integers(0, max(1, len(x) - WIN)))
-                x = x[a : a + WIN].astype(np.float32) / 32768
-                if rms(x) > 2e-3:
-                    break
-            y[: len(x)] += x / (rms(x) + 1e-4) * 10 ** (r.uniform(-8, 2) / 20)
+        v = sung(r, files[HELD[i % 4]], WIN)
+        y = behind(r, by, 4)
         v, y, g = v / rms(v), y / (rms(y) + 1e-6), r.uniform(-8, 6)
         for k, x in enumerate((v, v * 10 ** (g / 20) + y, y)):
             X.append(x / rms(x) * 0.06), kind.append(k), db.append(g)
@@ -800,6 +814,170 @@ def vocal():
     r = np.random.default_rng(11)
     singers = [s for s in files if s not in HELD]
     save("Voice-vocal", [fit(sung(r, files[singers[i % 16]], LONG * RATE)) for i in range(576)])
+
+
+# Free sets of recordings (CC BY 4.0, from zenodo.org), each in its own folder. README.md says
+# which files of each.
+SETS = os.path.expanduser("~/.cache/oversample-research/small-models/sets")
+BRASS = {"tp", "fh", "fho", "bar", "tb", "tba"}  # the instruments of ChoraleBricks
+KEYS = {n: i for i, n in enumerate("C C# D D# E F F# G G# A A# B".split())}
+
+
+def key_of(name):
+    """MIDI number of a note such as A#3."""
+    return KEYS[name[:-1]] + 12 * (int(name[-1]) + 1)
+
+
+def from_notes(r, notes, n, wide=2):
+    """A tune of recorded notes: {MIDI number: [sound at RATE]}, not one that is mostly silent.
+    It goes `wide` semitones past the lowest and the highest one."""
+    best, least = None, 2
+    for _ in range(8):
+        x = tune_from(r, notes, n, wide)
+        quiet = (np.abs(x[: n // 320 * 320].reshape(-1, 320)).max(1) < 0.01 * np.abs(x).max()).mean()
+        if quiet < least:
+            best, least = x, quiet
+        if quiet < 0.3:
+            break
+    return best
+
+
+def tune_from(r, notes, n, wide):
+    """A note that is not there is the nearest one, played faster or slower."""
+    have = np.array(sorted(notes))
+    low, high = max(24, have[0] - wide), min(100, have[-1] + wide)
+    tones, tempo = tune(r, int(low), int(high))
+    if r.random() < 0.5:
+        tones = one_at_a_time(tones)
+    beat_s, out = 60 / tempo[0][1], np.zeros(n + 6 * RATE, np.float32)
+    end = r.uniform(0.03, 0.25)
+    for b, d, k, v, *_ in tones:
+        near = int(have[np.abs(have - k).argmin()])
+        x = notes[near][int(r.integers(len(notes[near])))]
+        if k != near:
+            at = np.arange(0, len(x) - 1, 2 ** ((k - near) / 12))
+            x = np.interp(at, np.arange(len(x)), x).astype(np.float32)
+        a = int(b * beat_s * RATE)
+        x = x[: int((d * beat_s + end) * RATE)].copy()
+        fade = min(len(x), int(end * RATE))
+        if a >= n or not fade:
+            continue
+        x[-fade:] *= np.linspace(1, 0, fade) ** 2
+        x = x[: len(out) - a]
+        out[a : a + len(x)] += x / (np.abs(x).max() + 1e-6) * (v / 127) ** 1.5
+    return out[:n]
+
+
+def sound_of(x):
+    """Without the silence before and after it."""
+    k = np.where(np.abs(x) > 0.01 * np.abs(x).max())[0]
+    return x[max(0, k[0] - 160) : k[-1] + 1] if len(k) else x[:0]
+
+
+def cut(r, x, n):
+    """A part of a recording that is not silent."""
+    for _ in range(20):
+        a = int(r.integers(0, max(1, len(x) - n)))
+        w = x[a : a + n]
+        if rms(w) > 0.2 * rms(x):
+            break
+    return np.pad(w, (0, n - len(w)))
+
+
+def recorded():
+    """What each set has: {family: ([ways to make a training sound], [the same for the test])}.
+    A way is a function of (r, samples)."""
+    from functools import lru_cache
+
+    read = lru_cache(maxsize=600)(lambda p: lib.read(p, RATE))
+    part = lambda files: lambda r, n: cut(r, read(files[r.integers(len(files))]), n)
+    tune_of = lambda sets, wide=2: lambda r, n: from_notes(r, sets[r.integers(len(sets))], n, wide)
+    ways = {f: ([], []) for f in FAMILIES}
+
+    # Synthesizers: 40 presets of an analog one, and FM sounds that people made.
+    presets = defaultdict(lambda: defaultdict(list))
+    for p in sorted(glob.glob(f"{SETS}/syn_se1/wav/*.wav")):
+        name = os.path.basename(p)[:-4].split("_")
+        presets[int(name[3])][key_of(name[5])].append(sound_of(lib.read(p, RATE)))
+    ways["Synth"][0].append(tune_of([q for k, q in presets.items() if k <= 30]))
+    ways["Synth"][1].append(tune_of([q for k, q in presets.items() if k > 30]))
+    # Their notes are in a list that is not used here: only the steps between them count.
+    made = [{57: [sound_of(lib.read(p, RATE))]} for p in sorted(glob.glob(f"{SETS}/fm/wav/audio_long/*.wav"))]
+    made = [q for q in made if len(q[57][0]) > 0.3 * RATE]
+    ways["Synth"][0].append(tune_of(made[: len(made) * 3 // 4], 8))
+    ways["Synth"][1].append(tune_of(made[len(made) * 3 // 4 :], 8))
+
+    # Acoustic guitar: 6 players, of whom one is only in the test.
+    takes = sorted(glob.glob(f"{SETS}/guitarset/wav/*_mic.wav"))
+    ways["Guitar"][0].append(part([p for p in takes if not os.path.basename(p).startswith("05")]))
+    ways["Guitar"][1].append(part([p for p in takes if os.path.basename(p).startswith("05")]))
+    # Electric guitar: through an amplifier, and from the cable with one of the formulas here.
+    electric = lambda what, how: part(sorted(glob.glob(f"{SETS}/guitar_techs/{what}/**/audio/{how}/*.wav", recursive=True)))
+
+    def loud(way):
+        def louder(r, n):
+            x = torch.as_tensor(way(r, n), device=DEV)
+            return amplifier(x, r, 10 ** r.uniform(-0.3, 1.6)).cpu().numpy()
+        return louder
+
+    pieces, tones = "P3_music", "P[12]_singlenotes"
+    acoustic = ways["Guitar"][0][0]
+    ways["Guitar"][0].extend([electric(pieces, "micamp"), acoustic, loud(electric(pieces, "directinput"))])
+    ways["Guitar"][0].extend([electric(tones, "micamp"), acoustic, loud(electric(tones, "directinput"))])
+    # Others, for the test.
+    ways["Guitar"][1].append(part(sorted(glob.glob(f"{SETS}/egset12/*.wav"))))
+
+    # Single notes of orchestral instruments and an accordion.
+    single = defaultdict(lambda: defaultdict(lambda: defaultdict(list)))
+    group = {"Brass": "Brass", "Winds": "Woodwind", "Strings": "Strings", "Keyboards": "Organ"}
+    for p in sorted(glob.glob(f"{SETS}/tinysol/wav/**/*.wav", recursive=True)):
+        family = next(f for g, f in group.items() if f"/{g}/" in p)
+        name = os.path.basename(p)[:-4].split("-")
+        single[family][name[0], name[3]][key_of(name[2])].append(sound_of(lib.read(p, RATE)))
+    for f, q in single.items():
+        ways[f][0].append(tune_of([k for k in q.values() if len(k) > 5]))
+
+    # Chorales, each voice of them played by several wind instruments, one at a time. Two of
+    # the ten are only in the test, but with the same players.
+    songs = defaultdict(lambda: defaultdict(list))
+    for p in sorted(glob.glob(f"{SETS}/choralebricks/wav/**/tracks_normalized/*.wav", recursive=True)):
+        what = os.path.basename(p)[:-4].split("_")[1]
+        songs[p.split("/")[-3]]["Brass" if what in BRASS else "Woodwind"].append(p)
+
+    def together(names, f):
+        """1 to 4 players of one piece at the same time."""
+        def way(r, n):
+            files = songs[names[r.integers(len(names))]][f]
+            some = [read(p) for p in r.choice(files, min(len(files), int(r.choice([1, 1, 2, 3, 4]))), replace=False)]
+            a = int(r.integers(0, max(1, min(map(len, some)) - n)))
+            x = sum(w[a : a + n] * 10 ** (r.uniform(-6, 0) / 20) for w in some)
+            return np.pad(x, (0, n - len(x)))
+        return way
+
+    names = sorted(songs)
+    for f in ("Brass", "Woodwind") if names else ():
+        ways[f][0].append(together(names[:-2], f))
+        ways[f][1].append(together(names[-2:], f))
+    return ways
+
+
+def played():
+    ways = recorded()
+    r = np.random.default_rng(13)
+    for f, (train, _) in ways.items():
+        if train:
+            save(f"{f}-played", [fit(train[i % len(train)](r, LONG * RATE)) for i in range(360)])
+    # The test: each family alone, over 1 to 3 others of the owner's recordings, and these others.
+    r = np.random.default_rng(14)
+    by, X, kind, of = others(), [], [], []
+    for f, (_, test) in ways.items():
+        for i in range(160 if test else 0):
+            v = test[i % len(test)](r, WIN)
+            y = behind(r, {k: q for k, q in by.items() if k != f}, 3)
+            v, y = v / (rms(v) + 1e-6), y / (rms(y) + 1e-6)
+            for k, x in enumerate((v, v * 10 ** (r.uniform(-8, 6) / 20) + y, y)):
+                X.append(x / rms(x) * 0.06), kind.append(k), of.append(FAMILIES.index(f))
+    np.savez(f"{WORK}/set-played.npz", mel=mels(X), kind=np.array(kind), of=np.array(of))
 
 
 def mels(X):
@@ -969,6 +1147,11 @@ def train():
     data = {f: [np.load(p, mmap_mode="r") for p in (f"{BANK}/{f}-font.npy", f"{BANK}/{f}-made.npy") if os.path.exists(p)] for f in FAMILIES}
     # A quarter of the voices each: `sing`, people speaking. Half: real singing.
     data["Voice"] += [np.load(f"{BANK}/Voice-{k}.npy", mmap_mode="r") for k in ("speech", "vocal", "vocal")]
+    # Recorded instruments: half of what is heard of a family, or a third where there are only
+    # single notes.
+    for f in FAMILIES:
+        if os.path.exists(p := f"{BANK}/{f}-played.npy"):
+            data[f] += [np.load(p, mmap_mode="r")] * (1 if f in ("Strings", "Organ") else 2)
     net = network()
     fixed = lambda n: n.startswith(("body", "last", "mel"))
     new = [p for n, p in net.named_parameters() if not fixed(n)]
@@ -1188,6 +1371,12 @@ def test():
     _, own, cls, _ = answers(net, D["mel"])
     h = 1 / (1 + np.exp(-(W * own + (1 - W) * cls - M)))[:, 1]
     print("4 singers who were not in the training: a voice is found alone %.2f, over music %.2f, in the same music without them %.2f" % tuple((h[D["kind"] == k] > 0.5).mean() for k in range(3)))
+    D = read("played")
+    _, own, cls, _ = answers(net, D["mel"])
+    h = 1 / (1 + np.exp(-(W * own + (1 - W) * cls - M)))
+    print("recordings that were not in the training: found alone, over music, in the same music without them")
+    for f in np.unique(D["of"]):
+        print(f"{FAMILIES[f]:9}" + " ".join(f"{(h[(D['of'] == f) & (D['kind'] == k), f] > 0.5).mean():5.2f}" for k in range(3)))
 
 
 # ---- everyday sounds ----
@@ -1457,4 +1646,4 @@ def export():
 
 
 if __name__ == "__main__":
-    {f.__name__: f for f in (fonts, made, vocal, train, sets, test, tags, section, export)}[sys.argv[1]]()
+    {f.__name__: f for f in (fonts, made, vocal, played, train, sets, test, tags, section, export)}[sys.argv[1]]()
