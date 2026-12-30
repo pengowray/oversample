@@ -16,10 +16,10 @@ use crate::components::action_button::ActionButton;
 use crate::components::channel_menu::WideChannelRow;
 use crate::components::file_channel_menu::{file_channels, FileChannelMenu};
 use crate::components::icons::Icon;
-use crate::components::layer_panel::{layer_opt_class, toggle_panel};
+use crate::components::layer_panel::{close_when_off, layer_opt_class, toggle_panel};
 use crate::components::mic_menu::ListenButton;
 use crate::components::play_buttons::{is_open, toggles, PlayButtons};
-use crate::components::popup::Align;
+use crate::components::popup::{Align, PopupPanel, Side};
 use crate::components::record_menu::RecordMenu;
 use crate::off;
 use crate::project::Arrangement;
@@ -64,6 +64,7 @@ pub fn BottomToolbar() -> impl IntoView {
     let drag_start_y = StoredValue::new(0.0f64);
     let drag_start_height = StoredValue::new(0.0f64);
     let toolbar_node = NodeRef::<leptos::html::Div>::new();
+    let order_anchor = NodeRef::<leptos::html::Div>::new();
 
     // Mouse/touch handlers for drag resize
     let on_handle_pointerdown = move |ev: web_sys::PointerEvent| {
@@ -168,6 +169,11 @@ pub fn BottomToolbar() -> impl IntoView {
                 };
                 // Channels to choose from (`off::channel`).
                 let ch_off = Memo::new(move |_| off::channel(state));
+                close_when_off(
+                    is_open(state, LayerPanel::Channel),
+                    ch_off.into(),
+                    toggles(state, LayerPanel::Channel),
+                );
                 // A file with more than 2 channels has its own menu.
                 let wide = Memo::new(move |_| file_channels(state));
                 // The choice as the current file can use it: one made for a
@@ -228,7 +234,15 @@ pub fn BottomToolbar() -> impl IntoView {
                             }.to_string()
                         }}</span>
                     </button>
-                    <Show when=move || state.panels.layer_panel_open().get() == Some(LayerPanel::Channel) && wide.get().is_none()>
+                    <PopupPanel
+                        is_open=Signal::derive(move || {
+                            state.panels.layer_panel_open().get() == Some(LayerPanel::Channel) && wide.get().is_none()
+                        })
+                        anchor=anchor
+                        preferred_side=Side::Above
+                        preferred_align=Align::Start
+                        extra_style="min-width:100px;"
+                    >
                         {
                             let set_ch = move |cv: ChannelView| {
                                 move |_: web_sys::MouseEvent| {
@@ -248,65 +262,63 @@ pub fn BottomToolbar() -> impl IntoView {
                             });
 
                             view! {
-                                <div class="layer-panel" style="bottom: calc(100% + 4px); left: 0; min-width:100px;">
-                                    <div class="layer-panel-title">"Channel"</div>
-                                    {if is_stereo {
-                                        Some(view! {
-                                            <button
-                                                class=move || layer_opt_class(shown_choice() == ChannelView::Stereo)
-                                                on:click=set_ch(ChannelView::Stereo)
-                                            >"Stereo"</button>
-                                            <button
-                                                class=move || layer_opt_class(shown_choice() == ChannelView::MonoMix)
-                                                on:click=set_ch(ChannelView::MonoMix)
-                                            >"Mono (L+R)"</button>
-                                            <button
-                                                class=move || layer_opt_class(shown_choice() == ChannelView::Channel(0))
-                                                on:click=set_ch(ChannelView::Channel(0))
-                                            >"Left"</button>
-                                            <button
-                                                class=move || layer_opt_class(shown_choice() == ChannelView::Channel(1))
-                                                on:click=set_ch(ChannelView::Channel(1))
-                                            >"Right"</button>
-                                            <button
-                                                class=move || layer_opt_class(shown_choice() == ChannelView::Difference)
-                                                on:click=set_ch(ChannelView::Difference)
-                                            >"Diff (L-R)"</button>
-                                        })
-                                    } else {
-                                        None
-                                    }}
-                                    // One option per channel of the multitrack
-                                    // recordings on the timeline. Choosing one
-                                    // makes every clip show that channel's file.
-                                    {tracks.into_iter().map(|track| {
-                                        let label = track.label.clone();
-                                        let label_for_class = label.clone();
-                                        // Said only when some recordings lack
-                                        // this channel: their place on the
-                                        // timeline will be empty.
-                                        let partly_loaded = (track.takes_loaded < take_count).then(|| {
-                                            format!("File open for {} of {} recordings", track.takes_loaded, take_count)
-                                        });
-                                        view! {
-                                            <button
-                                                class=move || layer_opt_class(
-                                                    timeline_tracks().flatten().as_deref() == Some(label_for_class.as_str())
-                                                )
-                                                on:click=move |_: web_sys::MouseEvent| {
-                                                    crate::timeline::set_track(&state, Some(label.clone()));
-                                                    state.panels.layer_panel_open().set(None);
-                                                }
-                                            >
-                                                <span class="preset-main">{crate::timeline::track_name(&track.label)}</span>
-                                                {partly_loaded.map(|note| view! { <span class="preset-sub">{note}</span> })}
-                                            </button>
-                                        }
-                                    }).collect::<Vec<_>>()}
-                                </div>
+                                <div class="layer-panel-title">"Channel"</div>
+                                {if is_stereo {
+                                    Some(view! {
+                                        <button
+                                            class=move || layer_opt_class(shown_choice() == ChannelView::Stereo)
+                                            on:click=set_ch(ChannelView::Stereo)
+                                        >"Stereo"</button>
+                                        <button
+                                            class=move || layer_opt_class(shown_choice() == ChannelView::MonoMix)
+                                            on:click=set_ch(ChannelView::MonoMix)
+                                        >"Mono (L+R)"</button>
+                                        <button
+                                            class=move || layer_opt_class(shown_choice() == ChannelView::Channel(0))
+                                            on:click=set_ch(ChannelView::Channel(0))
+                                        >"Left"</button>
+                                        <button
+                                            class=move || layer_opt_class(shown_choice() == ChannelView::Channel(1))
+                                            on:click=set_ch(ChannelView::Channel(1))
+                                        >"Right"</button>
+                                        <button
+                                            class=move || layer_opt_class(shown_choice() == ChannelView::Difference)
+                                            on:click=set_ch(ChannelView::Difference)
+                                        >"Diff (L-R)"</button>
+                                    })
+                                } else {
+                                    None
+                                }}
+                                // One option per channel of the multitrack
+                                // recordings on the timeline. Choosing one
+                                // makes every clip show that channel's file.
+                                {tracks.into_iter().map(|track| {
+                                    let label = track.label.clone();
+                                    let label_for_class = label.clone();
+                                    // Said only when some recordings lack
+                                    // this channel: their place on the
+                                    // timeline will be empty.
+                                    let partly_loaded = (track.takes_loaded < take_count).then(|| {
+                                        format!("File open for {} of {} recordings", track.takes_loaded, take_count)
+                                    });
+                                    view! {
+                                        <button
+                                            class=move || layer_opt_class(
+                                                timeline_tracks().flatten().as_deref() == Some(label_for_class.as_str())
+                                            )
+                                            on:click=move |_: web_sys::MouseEvent| {
+                                                crate::timeline::set_track(&state, Some(label.clone()));
+                                                state.panels.layer_panel_open().set(None);
+                                            }
+                                        >
+                                            <span class="preset-main">{crate::timeline::track_name(&track.label)}</span>
+                                            {partly_loaded.map(|note| view! { <span class="preset-sub">{note}</span> })}
+                                        </button>
+                                    }
+                                }).collect::<Vec<_>>()}
                             }
                         }
-                    </Show>
+                    </PopupPanel>
                     <FileChannelMenu file=wide anchor=anchor/>
                 </div>
                 }
@@ -316,7 +328,7 @@ pub fn BottomToolbar() -> impl IntoView {
             // Shown only while a timeline is open. It sits in this bar
             // because the bar holds what decides the order things play in.
             <Show when=move || state.timeline.active().with(|t| t.is_some())>
-                <div class="timeline-order-chip" style="position:relative">
+                <div class="timeline-order-chip" node_ref=order_anchor>
                     <button
                         class=move || {
                             if state.panels.layer_panel_open().get() == Some(LayerPanel::TimelineFiles) { "layer-btn field-btn open" }
@@ -338,7 +350,13 @@ pub fn BottomToolbar() -> impl IntoView {
                             }
                         }}</span>
                     </button>
-                    <Show when=move || state.panels.layer_panel_open().get() == Some(LayerPanel::TimelineFiles)>
+                    <PopupPanel
+                        is_open=is_open(state, LayerPanel::TimelineFiles)
+                        anchor=order_anchor
+                        preferred_side=Side::Above
+                        preferred_align=Align::Start
+                        extra_style="min-width:170px;"
+                    >
                         {
                             let choose = move |a: Arrangement| {
                                 move |_: web_sys::MouseEvent| {
@@ -351,24 +369,22 @@ pub fn BottomToolbar() -> impl IntoView {
                             };
                             let in_turn = |gap_secs: f64| Arrangement::InTurn { gap_secs };
                             view! {
-                                <div class="layer-panel" style="bottom: calc(100% + 4px); left: 0; min-width:170px;">
-                                    <div class="layer-panel-title">"Order of the files"</div>
-                                    <button class=is(Arrangement::RecordingTime) on:click=choose(Arrangement::RecordingTime)
-                                    >"At their recorded times"</button>
-                                    <button class=is(in_turn(0.0)) on:click=choose(in_turn(0.0))
-                                    >"One after another"</button>
-                                    {crate::timeline::PAUSE_CHOICES_SECS.iter().map(|&gap| view! {
-                                        <button class=is(in_turn(gap)) on:click=choose(in_turn(gap))
-                                        >{format!("One after another, {}\u{a0}s pause", crate::timeline::pause_text(gap))}</button>
-                                    }).collect::<Vec<_>>()}
-                                    // For files recorded at the same time:
-                                    // each file gets a row of its own.
-                                    <button class=is(Arrangement::Together) on:click=choose(Arrangement::Together)
-                                    >"All start together"</button>
-                                </div>
+                                <div class="layer-panel-title">"Order of the files"</div>
+                                <button class=is(Arrangement::RecordingTime) on:click=choose(Arrangement::RecordingTime)
+                                >"At their recorded times"</button>
+                                <button class=is(in_turn(0.0)) on:click=choose(in_turn(0.0))
+                                >"One after another"</button>
+                                {crate::timeline::PAUSE_CHOICES_SECS.iter().map(|&gap| view! {
+                                    <button class=is(in_turn(gap)) on:click=choose(in_turn(gap))
+                                    >{format!("One after another, {}\u{a0}s pause", crate::timeline::pause_text(gap))}</button>
+                                }).collect::<Vec<_>>()}
+                                // For files recorded at the same time:
+                                // each file gets a row of its own.
+                                <button class=is(Arrangement::Together) on:click=choose(Arrangement::Together)
+                                >"All start together"</button>
                             }
                         }
-                    </Show>
+                    </PopupPanel>
                 </div>
             </Show>
 

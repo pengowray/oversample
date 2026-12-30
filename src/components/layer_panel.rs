@@ -32,9 +32,8 @@ pub fn press_outside_closes(state: &AppState, ev: &web_sys::PointerEvent) {
     }
 }
 
-/// A menu, and what `PopupPanel` marks as the button of an open one. The last is the button
-/// of the two menus of the bottom bar that are not a `PopupPanel`.
-const MENU_OR_ITS_BUTTON: &str = ".layer-panel, [data-menu-open], .layer-btn.open";
+/// A menu, and what `PopupPanel` marks as the button of an open one.
+const MENU_OR_ITS_BUTTON: &str = ".layer-panel, [data-menu-open]";
 
 /// Closes a menu when its button goes off (`crate::off`): what it offers can't be done then,
 /// and the button would refuse the press that closes it.
