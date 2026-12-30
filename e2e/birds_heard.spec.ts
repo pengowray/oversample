@@ -217,7 +217,8 @@ test("a bird heard while monitoring can be saved as a recording", async ({ page 
 
   await inBox.getByRole("button", { name: "Open" }).click();
   await expect(title(page)).toContainText("Emerald-chinned_Hummingbird");
-  await expect(saved).toContainText("3.0s");
+  // 3 s, or a little less: it ends at the newest sound of its reading.
+  await expect(saved).toContainText(/(2\.9|3\.0)s/);
   await openTab(page, "Info");
   const details = page.locator(".sidebar-panel, .right-sidebar").last();
   await expect(details).toContainText("Species (Auto)", { ignoreCase: true });
