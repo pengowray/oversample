@@ -67,7 +67,7 @@ export class Film extends Box {
   }
   // A source of a kind is there at `s`, or was in the `secs` before it.
   had(s, secs, kind) {
-    const {all, done} = this.g.scene, at = t => Math.floor((t - this.g.base) * FPS), a = Math.max(0, at(s - secs)), b = Math.min(at(s + .1), Math.floor(done / 4))
+    const {all, done} = this.g.scene.sound, at = t => Math.floor((t - this.g.base) * FPS), a = Math.max(0, at(s - secs)), b = Math.min(at(s + .1), Math.floor(done / 4))
     return all.some(q => kind(q) && q.s.here.subarray(a, b + 1).some(v => v > 60))
   }
 

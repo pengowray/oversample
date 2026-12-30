@@ -95,12 +95,12 @@ export const voices = {
     const {b, size, e} = this
     for (let k = 0; k < 3; k++) {
       if (V.on[k] < .15) continue
-      const key = keyOf(V.f[k]), u = clamp(.28 + .66 * (key / KEYS - .12) / .7, .1, 1), on = V.on[k], dye = BANDS[Math.floor(digitsOf(V.f[k] * e.D.slower) / 100)], g = size * (.3 - .03 * k) * on ** .5 * (1 + .25 * this.all[Math.min(2, k + 1)]), c = e.c.copy(dye).multiplyScalar(e.dim), H = this.roots[2], [x, z] = place(u)
+      const key = keyOf(V.f[k]), u = clamp(.28 + .66 * (key / KEYS - .12) / .7, .1, 1), on = V.on[k], dye = BANDS[Math.floor(digitsOf(V.f[k] * e.sound.D.slower) / 100)], g = size * (.3 - .03 * k) * on ** .5 * (1 + .25 * this.all[Math.min(2, k + 1)]), c = e.c.copy(dye).multiplyScalar(e.dim), H = this.roots[2], [x, z] = place(u)
       this.at(F, x, L * u, z, H.o)
       H.X = F.X; H.Y = F.Y; H.Z = F.Z
       this.stand(e.kit.sheath, H, 0, -size * .07, 0, g, size * .2, c, .25 + .35 * on)
       // Its anthers stand out all round, with the marks of the whole frequency.
-      const mark = markOf(V.f[k] * e.D.slower, on)
+      const mark = markOf(V.f[k] * e.sound.D.slower, on)
       for (let i = 0; i < 9; i++) this.put(e.kit.anther, H, i / 9 * TAU + k, 1.2, g * .5, size * .03, size * .26 * on, size * .15, size * .15, e.accent(b, k / 3, .5), .12 + .4 * on, i % 3 ? 0 : mark)
     }
     this.roots[2] = {o: [0, 0, 0], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1]}
@@ -108,7 +108,7 @@ export const voices = {
 
   // Pollen for the hisses of the last second, from the point `tip`, thrown along `F`.
   pollen(voice, F, tip) {
-    const {b, e, s, size} = this, D = e.D, R = voice.readings, now = s + D.base, last = Math.min(voice.count - 1, Math.floor((now - voice.from) * SAID))
+    const {b, e, s, size} = this, D = e.sound.D, R = voice.readings, now = s + D.base, last = Math.min(voice.count - 1, Math.floor((now - voice.from) * SAID))
     for (let i = Math.max(0, last - 62); i <= last; i++) {
       const r = i * VALUES
       if (R[r + 5] !== HISS || R[r + 6] < .45) continue
@@ -126,7 +126,7 @@ export const voices = {
 
   // The syllables, on the water round the plant.
   petalsAfloat(voice) {
-    const {b, e, s, size} = this, base = e.D.base, now = s + base, usual = b.usual[this.now] || 45, F = this.sail ||= {o: [0, 0, 0], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1]}
+    const {b, e, s, size} = this, base = e.sound.D.base, now = s + base, usual = b.usual[this.now] || 45, F = this.sail ||= {o: [0, 0, 0], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1]}
     // They begin in front of it at the right and go to the left, so that they can be read as
     // a line of text, then round it on a spiral.
     const speed = size * .8, r0 = size * 1.3, grow = size * .34

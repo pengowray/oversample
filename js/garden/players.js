@@ -81,9 +81,9 @@ export const players = {
         if (q.soft) return
         const v = sal * this.top(a, z, Math.min(b.S - 1, Math.round(t * 100) + 4))
         if (v < .12) return
-        const n = Math.round(16 * v), top = Math.max(.02, e.peak(e.D, q.wave, 900)), d = e.tint(b, .3 + .6 * p, .5)
+        const n = Math.round(16 * v), top = Math.max(.02, e.peak(e.sound.D, q.wave, 900)), d = e.tint(b, .3 + .6 * p, .5)
         for (let j = 0; j < n; j++) {
-          const h = Math.abs(e.D.wave[q.wave + j * 53 + i * 17] || 0) / top, turn = j * 2.39996 + i, up = size * (1.6 + 3.4 * h) * (.5 + .7 * v), out = size * (.25 + 1.1 * h) * v, Y = y + up * age - 4.6 * age * age
+          const h = Math.abs(e.sound.D.wave[q.wave + j * 53 + i * 17] || 0) / top, turn = j * 2.39996 + i, up = size * (1.6 + 3.4 * h) * (.5 + .7 * v), out = size * (.25 + 1.1 * h) * v, Y = y + up * age - 4.6 * age * age
           if (Y < 0) continue
           const g = size * (.07 + .05 * wide) * clamp((1.5 - age) * 3), r = age * (6 + 9 * h) + j, cr = Math.cos(r), sr = Math.sin(r)
           e.kit.seed.raw(cr * g, sr * g, 0, -sr * g, cr * g, 0, 0, 0, g, x + Math.cos(turn) * out * age * 2, Y, Z + Math.sin(turn) * out * age * 2, d.r, d.g, d.b, .1 + .8 * v * Math.exp(-age * 3))

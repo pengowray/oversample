@@ -201,10 +201,11 @@ class Frond {
 
 // ---- the scene ----
 
-export class Garden extends Follow {
+export class Garden {
   // `stage`: the canvas and the view (stage.js). `parts`: the models, from parts.glb.
   constructor(stage, parts) {
-    super()
+    // What is worked out from the sound (follow.js).
+    this.sound = new Follow(this)
     this.stage = stage
     const S = this.scene = new T3.Scene()
     S.fog = new T3.Fog('#07080c', 14, 46)
@@ -276,15 +277,20 @@ export class Garden extends Follow {
     this.places = new Places(S, parts, surface)
     this.plants = new Plants(this)
     this.scale = new Horsetail(this)
-    this.reset()
+    this.sound.reset()
   }
+
+  // What follow.js calls.
+  begin(f) { this.places.reset(f); this.chords_.clear() }
+  more(a, b, from, to) { this.places.add(this.sound, a, b, from, to) }
+  room(l) { this.places.room(l); this.plants.room(l) }
 
   // What a new source has in the scene, and what goes with it.
   dress(b) {
     b.dye = dyeOf(b.s)
     b.hsl = b.dye.getHSL({})
     b.other = null
-    b.form = formOf(b.s, this.D.slower)
+    b.form = formOf(b.s, this.sound.D.slower)
     b.frond = new Frond(this.scene, TRAIL)
     b.points = Array.from({length: TRAIL}, () => V())
     b.o = {position: V()}
@@ -293,10 +299,9 @@ export class Garden extends Follow {
 
   // It has another name from `at` on, in s of the whole sound, and gets its colour. A plant of
   // another form comes up where the old one goes down.
-  named(b, at) { const form = formOf(b.s, this.D.slower); b.other = {at, from: {...b.hsl}, to: dyeOf(b.s).getHSL({}), form, was: b.other?.form || b.form}; b.tag && this.stage.dye(b.tag, dyeOf(b.s)) }
+  named(b, at) { const form = formOf(b.s, this.sound.D.slower); b.other = {at, from: {...b.hsl}, to: dyeOf(b.s).getHSL({}), form, was: b.other?.form || b.form}; b.tag && this.stage.dye(b.tag, dyeOf(b.s)) }
 
   leave(b) {
-    this.held = this.held.filter(a => !b.arrays.has(a))
     b.frond.o.removeFromParent()
     b.frond.g.dispose()
     b.frond.o.material.dispose()
@@ -314,7 +319,7 @@ export class Garden extends Follow {
   // How far each semitone is on as a note, while the notes are known (`notes_`, see app.js).
   // Between them is what the instruments sound like: the overtones of each note.
   sounding(s) {
-    const N = this.notes_, t = s + this.D.base, on = this.on_ ||= new Float32Array(KEYS)
+    const N = this.notes_, t = s + this.sound.D.base, on = this.on_ ||= new Float32Array(KEYS)
     this.noted = null
     if (!N || t < N.from || t > N.to + .3) return
     let any = 0
@@ -329,33 +334,34 @@ export class Garden extends Follow {
   }
 
   // The marks of a semitone, as much of them as it is loud.
-  mark(k, on) { return markOf(hzOfKey(k) * this.D.slower, on) }
+  mark(k, on) { return markOf(hzOfKey(k) * this.sound.D.slower, on) }
 
   // `time`: seconds into the whole sound, `ready` at most.
   draw(time) {
-    const D = this.D, L = this.stage, K = this.kit
-    if (!this.done) return
+    const D = this.sound.D, L = this.stage, K = this.kit
+    if (!this.sound.done) return
     this.c ||= new T3.Color()
     this.dim = 1
-    const s = clamp(time - D.base, 0, (this.done - 1) / RATE), now = Math.min(this.done - 1, Math.floor(s * RATE + .5)), t = Math.min(T - 1, Math.floor(s * FPS))
-    this.arrange(s)
-    for (const b of this.all) if (b.other) { const {at, from, to} = b.other, u = clamp((time - at) / 1.4); for (const k of ['h', 's', 'l']) b.hsl[k] = lerp(from[k], to[k], u); b.dye.setHSL(b.hsl.h, b.hsl.s, b.hsl.l); b.form = b.other.form === b.other.was || u > .3 ? b.other.form : b.other.was; b.turns = b.other.form === b.other.was ? 1 : u < .3 ? 1 - u / .3 : (u - .3) / .7; if (u >= 1) { b.other = null; b.turns = 1 } }
+    const s = clamp(time - D.base, 0, (this.sound.done - 1) / RATE), now = Math.min(this.sound.done - 1, Math.floor(s * RATE + .5)), t = Math.min(T - 1, Math.floor(s * FPS))
+    this.sound.arrange(s)
+    for (const b of this.sound.all) b.o.position.set(b.x, 0, b.z)
+    for (const b of this.sound.all) if (b.other) { const {at, from, to} = b.other, u = clamp((time - at) / 1.4); for (const k of ['h', 's', 'l']) b.hsl[k] = lerp(from[k], to[k], u); b.dye.setHSL(b.hsl.h, b.hsl.s, b.hsl.l); b.form = b.other.form === b.other.was || u > .3 ? b.other.form : b.other.was; b.turns = b.other.form === b.other.was ? 1 : u < .3 ? 1 - u / .3 : (u - .3) / .7; if (u >= 1) { b.other = null; b.turns = 1 } }
     this.sounding(s)
     this.said = this.voice_?.at(s + D.base)
     // A low start lifts what is near it, and the swell runs outwards.
     const swells = []
-    since(this.events, s, 1.8, (age, [, sal, e]) => { const low = clamp(1 - e.place * 2.6); if (low * sal > .05 && swells.length < 5) swells.push([e.b.x, e.b.z, age * 6.5, low * sal * 1.1 * Math.exp(-age * 1.9)]) })
+    since(this.sound.events, s, 1.8, (age, [, sal, e]) => { const low = clamp(1 - e.place * 2.6); if (low * sal > .05 && swells.length < 5) swells.push([e.b.x, e.b.z, age * 6.5, low * sal * 1.1 * Math.exp(-age * 1.9)]) })
     this.swell = (x, z) => { let y = 0; for (const [a, b, r, p] of swells) { const d = (Math.hypot(x - a, z - b) - r) / 1.3; if (d < 3 && d > -3) y += p * Math.exp(-d * d) } return y }
-    const big = this.big.findLast(b => b[0] <= s), after = big ? s - big[0] : 99
+    const big = this.sound.big.findLast(b => b[0] <= s), after = big ? s - big[0] : 99
     this.water.body.copy(this.places.mix(s).body).multiplyScalar(.55)
     this.place(s, t, big, after)
     // The wave as it is now, from where it last went up through 0. Its highest point is 1.
-    const from = this.trigger(s), most = Math.max(.02, this.peak(D, from, 512)), wave = this.now ||= new Float32Array(512)
+    const from = this.sound.trigger(s), most = Math.max(.02, this.peak(D, from, 512)), wave = this.now ||= new Float32Array(512)
     for (let i = 0; i < 512; i++) wave[i] = (D.wave[from + i] || 0) / most
     // The same as a smooth line of `n` points over some cycles of a source's pitch.
     const near = x => { const i = Math.floor(x), f = x - i, W = D.wave, a = W[i - 1] || 0, b = W[i] || 0, c = W[i + 1] || 0, d = W[i + 2] || 0; return b + .5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a))) }
     const line = (out, n, hz, cycles) => { const w = cycles * WAVE_RATE / hz / n; for (let i = 0; i < n; i++) { let v = 0; for (let k = -2; k <= 2; k++) v += near(from + (i + k * .4) * w); out[i] = v / 5 / most } }
-    for (const b of this.all) {
+    for (const b of this.sound.all) {
       const here = b.s.here[t] / 255, focus = b.focus[now]
       b.loudNow = at(b.quick, s)
       b.live ||= new Float32Array(b.count)
@@ -364,7 +370,7 @@ export class Garden extends Follow {
       line(b.shake ||= new Float32Array(b.count / b.fold + 1), b.count / b.fold + 1, hz, 2)
       line(b.run ||= new Float32Array(TRAIL), TRAIL, hz, 9)
       if (!b.table) continue
-      this.dim = lerp(1, .5 + .5 * clamp(focus * 1.6), clamp(this.count - 1))
+      this.dim = lerp(1, .5 + .5 * clamp(focus * 1.6), clamp(this.sound.count - 1))
       since(b.hits, s, 5, (age, [, sal, e]) => { this.ring(b, e, sal, age, s); this.spray(b, e, sal, age, s) })
       this.plants.draw(b, s, now, here * (b.turns ?? 1), focus, wave)
       lilies(this.plants, b, s)
@@ -372,11 +378,11 @@ export class Garden extends Follow {
     }
     // The 4 sources that stand out most have a light, in front of the plant and over it, or it
     // burns out the parts near it.
-    this.all.map(b => { const q = at(b.quick, s); return [q * q * b.focus[now], b] }).sort((a, b) => b[0] - a[0]).slice(0, 4).forEach(([f, b], k) => { const l = this.lights[k]; l.position.set(b.x, 1.6 + b.size * 1.7, b.z + 1.2 + b.size * 1.7); l.color.copy(b.dye); l.intensity = lerp(30, 48, clamp(this.count - 3)) * f })
+    this.sound.all.map(b => { const q = at(b.quick, s); return [q * q * b.focus[now], b] }).sort((a, b) => b[0] - a[0]).slice(0, 4).forEach(([f, b], k) => { const l = this.lights[k]; l.position.set(b.x, 1.6 + b.size * 1.7, b.z + 1.2 + b.size * 1.7); l.color.copy(b.dye); l.intensity = lerp(30, 48, clamp(this.sound.count - 3)) * f })
     // The rest is darker while a source stands out.
-    this.dim = this.places.calm = 1 - .45 * clamp(1.5 * Math.max(...this.all.map(b => b.focus[now] * b.loudNow)))
-    for (let k = this.all.length; k < 4; k++) this.lights[k].intensity = 0
-    this.plants.field(t, clamp(this.heard[6][t] * 1.5 - .15), clamp(this.heard[8][t] * 1.5 - .15), this.places.slow, this.places.most[t], this.places.top[t])
+    this.dim = this.places.calm = 1 - .45 * clamp(1.5 * Math.max(...this.sound.all.map(b => b.focus[now] * b.loudNow)))
+    for (let k = this.sound.all.length; k < 4; k++) this.lights[k].intensity = 0
+    this.plants.field(t, clamp(this.sound.heard[6][t] * 1.5 - .15), clamp(this.sound.heard[8][t] * 1.5 - .15), this.places.slow, this.places.most[t], this.places.top[t])
     this.arch(big, after, s, now)
     this.night(s)
     this.places.draw(this, s, wave, this.swell)
@@ -384,11 +390,11 @@ export class Garden extends Follow {
     for (const k in K) K[k].done()
     // A name is there for 3 s after its source comes in, in the debug view as long as the
     // source is.
-    for (const b of this.all) { let n = 0; while (n < 3.4 * FPS && t - n >= 0 && b.s.here[t - n] > 127) n++; b.named = !n || !b.s.name ? 0 : this.debug ? 1 : t - n >= 0 ? clamp(3.4 - n / FPS) : clamp(4 - s - D.base) }
-    L.names(this.all, .3)
+    for (const b of this.sound.all) { let n = 0; while (n < 3.4 * FPS && t - n >= 0 && b.s.here[t - n] > 127) n++; b.named = !n || !b.s.name ? 0 : this.debug ? 1 : t - n >= 0 ? clamp(3.4 - n / FPS) : clamp(4 - s - D.base) }
+    L.names(this.sound.all, .3)
     const W = this.water
     let r = 0
-    since(this.events, s, 4, (age, [, sal, e]) => { if (r >= W.rings.length || sal < .04) return; W.rings[r].set(e.b.x, e.b.z, age, 1.5 * sal); W.tones[r] = clamp(e.tonal * 1.5); W.echoes[r] = this.echo(e.b, e.t + .3); W.dyes[r++].copy(e.b.dye).multiplyScalar(.8) })
+    since(this.sound.events, s, 4, (age, [, sal, e]) => { if (r >= W.rings.length || sal < .04) return; W.rings[r].set(e.b.x, e.b.z, age, 1.5 * sal); W.tones[r] = clamp(e.tonal * 1.5); W.echoes[r] = this.sound.echo(e.b, e.t + .3); W.dyes[r++].copy(e.b.dye).multiplyScalar(.8) })
     for (; r < W.rings.length; r++) W.rings[r].w = 0
     // A star over the top of the picture would be a pale spot in the water, from nowhere.
     this.stars.visible = false
@@ -420,7 +426,7 @@ export class Garden extends Follow {
     since(b.hits, e.t + .001, 2, (_, q) => { if (!q[2].soft) many++ })
     const bare = e.soft || sal < (b.s.group === 'People' ? .6 : .3) * clamp((many / 2 - (b.s.group === 'People' ? 1 : 2)) / 3)
     const K = this.kit, N = b.count, pts = this.pts ||= new Float32Array(97 * 4), q = [0, 0], u0 = (.1 + .5 * sal) * (1 - Math.exp(-age * 6.5)) + .012 * age + .05 * pushed, spin = .1 + e.place * .45 + e.turn * .09 * (1 - Math.exp(-age * 1.6))
-    const span = (2 + e.place * 7) * WAVE_RATE / (100 * 150 ** e.place), top = 1 / Math.max(.02, this.peak(this.D, e.wave, span)), sway = b.size * .16 * (.3 + sal), wave = this.D.wave
+    const span = (2 + e.place * 7) * WAVE_RATE / (100 * 150 ** e.place), top = 1 / Math.max(.02, this.peak(this.sound.D, e.wave, span)), sway = b.size * .16 * (.3 + sal), wave = this.sound.D.wave
     const rise = 1 + .35 * Math.exp(-age * 8) * Math.cos(age * 26), sink = clamp(life * 1.7) ** 1.5, fire = Math.exp(-age * 5)
     for (let j = 0; j <= N; j++) {
       const a = (j % N) / N, x0 = Math.floor(e.wave + mirror(a) * span), m = Math.max(1, Math.round(span * 2 / N / 4))
@@ -428,7 +434,7 @@ export class Garden extends Follow {
       let v = 0
       for (let i = -3; i <= 3; i++) v += (wave[x0 + i * m] || 0) * (4 - Math.abs(i)) / 16
       v *= top * sway * (1 - Math.exp(-age * 60) * .2)
-      this.go(b, a + spin, u0, q)
+      this.sound.go(b, a + spin, u0, q)
       const dx = q[0] - b.x, dz = q[1] - b.z, d = Math.hypot(dx, dz) || 1, k = j * 4
       pts[k] = q[0] + dx / d * v; pts[k + 2] = q[1] + dz / d * v
       pts[k + 1] = .03 + this.swell(q[0], q[1]) + b.size * .5 * b.loudNow * (.25 + sal) * (.5 + .5 * b.shake[Math.round(mirror((j % N) / N * b.fold) * (b.shake.length - 1))]) * sink
@@ -482,11 +488,11 @@ export class Garden extends Follow {
   spray(b, e, sal, age, s) {
     if (e.soft || e.main !== 3 && e.main !== 2 || age > 3.6) return
     const kicks = []
-    since(this.events, s, Math.max(0, age - .04), (a, [, p, o]) => { if (!o.soft && p > .12 && kicks.length < 7) kicks.push([a, p, o.b.x, o.b.z]) })
+    since(this.sound.events, s, Math.max(0, age - .04), (a, [, p, o]) => { if (!o.soft && p > .12 && kicks.length < 7) kicks.push([a, p, o.b.x, o.b.z]) })
     kicks.reverse()
-    const n = Math.round((e.main === 3 ? 100 : 26) * (.25 + sal)), a0 = Math.floor(e.t * WAVE_RATE) + 30, top = Math.max(.02, this.peak(this.D, a0, 1400)), kit = e.place > .5 ? this.kit.wing : this.kit.shard, go = clamp((3.6 - age) / 1.2)
+    const n = Math.round((e.main === 3 ? 100 : 26) * (.25 + sal)), a0 = Math.floor(e.t * WAVE_RATE) + 30, top = Math.max(.02, this.peak(this.sound.D, a0, 1400)), kit = e.place > .5 ? this.kit.wing : this.kit.shard, go = clamp((3.6 - age) / 1.2)
     for (let i = 0; i < n; i++) {
-      const w = Math.abs(this.D.wave[a0 + i * 29] || 0) / top, a = i * .381966, wing = e.place > .5, G = wing ? 5.5 : 9.2
+      const w = Math.abs(this.sound.D.wave[a0 + i * 29] || 0) / top, a = i * .381966, wing = e.place > .5, G = wing ? 5.5 : 9.2
       let vy = b.size * (1.2 + 4.2 * w) * (.35 + .9 * sal), y = .15, vx = Math.cos(a * TAU) * (.25 + 1.5 * w) * b.size * (.5 + sal), vz = Math.sin(a * TAU) * (.25 + 1.5 * w) * b.size * (.5 + sal), x = b.x + Math.cos(a * TAU) * b.size * .3, z = b.z + Math.sin(a * TAU) * b.size * .3, left = age, turns = age * (5 + 9 * w), hit = 0
       // From one push to the next.
       for (let k = 0; k <= kicks.length; k++) {
@@ -521,8 +527,8 @@ export class Garden extends Follow {
       q.w = q.v < .1 ? 0 : clamp((t - from[t]) / 2) * (ends[from[t]] <= now ? clamp((ends[from[t]] - 1 - t) / 6) : 1)
       q.o = b.s.stack[t >> 2] / 255
       // A voice's own pitch, not its loudest overtone. Without one it draws nothing.
-      if (voice?.knows(time + this.D.base)) {
-        const k = voice.key(time + this.D.base), there = k && own(k, t)
+      if (voice?.knows(time + this.sound.D.base)) {
+        const k = voice.key(time + this.sound.D.base), there = k && own(k, t)
         if (there) q.p = k / KEYS
         q.w *= there ? 1 : 0
       }
@@ -601,7 +607,7 @@ export class Garden extends Follow {
   }
 
   // The loudness now of a ninth of the scale.
-  ninth(n, now) { let m = 0; for (const b of this.all) for (let k = Math.floor(n / ARCHES * KEYS); k < (n + 1) / ARCHES * KEYS; k += 2) m = Math.max(m, b.K[k * b.S + now]); return m }
+  ninth(n, now) { let m = 0; for (const b of this.sound.all) for (let k = Math.floor(n / ARCHES * KEYS); k < (n + 1) / ARCHES * KEYS; k += 2) m = Math.max(m, b.K[k * b.S + now]); return m }
 
   // Feathers spread from behind the source, low sounds at the sides. Each has an eye.
   fan(big, age, s, now) {
@@ -616,7 +622,7 @@ export class Garden extends Follow {
       bar.set(P, k => (.075 - .06 * k / P.length) * size, (k, c) => c.setRGB(.8, .7, .5).multiplyScalar(.5 + .3 * light))
       const c = this.tint(b, p, .45).clone(), e = this.accent(b, p, .5).clone(), a0 = Math.floor(big[2].wave)
       for (let k = 10; k < P.length - 1; k++) {
-        const u = k / (P.length - 1), q = P[k], o = P[k + 1], l = Math.hypot(o.x - q.x, o.y - q.y) || 1, ax = (o.x - q.x) / l, ay = (o.y - q.y) / l, w = Math.abs(this.D.wave[a0 + k * 11] || 0), long = (.25 + .75 * Math.sin(Math.PI * clamp(u * .8 + .16)) ** 1.5) * (.8 + .5 * live) * size * (.85 + .3 * w), d = u > .86 ? e : c
+        const u = k / (P.length - 1), q = P[k], o = P[k + 1], l = Math.hypot(o.x - q.x, o.y - q.y) || 1, ax = (o.x - q.x) / l, ay = (o.y - q.y) / l, w = Math.abs(this.sound.D.wave[a0 + k * 11] || 0), long = (.25 + .75 * Math.sin(Math.PI * clamp(u * .8 + .16)) ** 1.5) * (.8 + .5 * live) * size * (.85 + .3 * w), d = u > .86 ? e : c
         for (const m of [1, -1]) { const lx = (ax * .82 - ay * .57 * m) * long, ly = (ay * .82 + ax * .57 * m) * long, r = long * .62; g.raw(lx, ly, .12 * long, 0, 0, r, ly / long * r * 1.25, -lx / long * r * 1.25, 0, q.x, q.y, q.z, d.r, d.g, d.b, light * (.1 + .4 * u)) }
       }
       const q = P[P.length - 4], r = (.24 + .2 * v + .2 * live) * size
@@ -628,7 +634,7 @@ export class Garden extends Follow {
   ribs(big, age, s, now) {
     const b = big[2].b, fade = clamp((ARCH_S - age) / 2)
     let shut = 0
-    since(this.events, s, Math.min(age + .01, 1.2), (a, [, sal, e]) => { if (!e.soft) shut += sal * Math.exp(-a * 5) })
+    since(this.sound.events, s, Math.min(age + .01, 1.2), (a, [, sal, e]) => { if (!e.soft) shut += sal * Math.exp(-a * 5) })
     shut = Math.min(1, shut)
     this.arches.forEach(({bar, P}, i) => {
       const n = i >> 1, side = i % 2 ? 1 : -1, v = big[3][n], live = this.ninth(n, now), size = big[1] * (.55 + .45 * v) * fade ** .5
@@ -646,9 +652,9 @@ export class Garden extends Follow {
   // A swarm of shells and wings turns over the source, low ones far out and near the water.
   // Loud sound throws it wider.
   swarm(big, age, s, now) {
-    const b = big[2].b, fade = clamp((ARCH_S - 1 - age) / 2.2), a0 = Math.floor(big[2].t * WAVE_RATE), top = Math.max(.02, this.peak(this.D, a0, 6000)), turn = at(this.places.gone, s) - at(this.places.gone, big[2].t), live = Array.from({length: ARCHES}, (_, n) => this.ninth(n, now)), grown = 1 - Math.exp(-age * 5), n = fade ? Math.round(620 * big[1]) : 0
+    const b = big[2].b, fade = clamp((ARCH_S - 1 - age) / 2.2), a0 = Math.floor(big[2].t * WAVE_RATE), top = Math.max(.02, this.peak(this.sound.D, a0, 6000)), turn = at(this.places.gone, s) - at(this.places.gone, big[2].t), live = Array.from({length: ARCHES}, (_, n) => this.ninth(n, now)), grown = 1 - Math.exp(-age * 5), n = fade ? Math.round(620 * big[1]) : 0
     for (let i = 0; i < n; i++) {
-      const j1 = (this.D.wave[a0 + i * 13] || 0) / top, j2 = (this.D.wave[a0 + i * 17 + 5] || 0) / top, p = clamp((i + .5) / n + .16 * j2), m = Math.min(ARCHES - 1, Math.floor(p * ARCHES)), w = Math.abs(this.D.wave[a0 + i * 7] || 0) / top, v = .3 + .7 * big[3][m], wing = i % 3 === 0
+      const j1 = (this.sound.D.wave[a0 + i * 13] || 0) / top, j2 = (this.sound.D.wave[a0 + i * 17 + 5] || 0) / top, p = clamp((i + .5) / n + .16 * j2), m = Math.min(ARCHES - 1, Math.floor(p * ARCHES)), w = Math.abs(this.sound.D.wave[a0 + i * 7] || 0) / top, v = .3 + .7 * big[3][m], wing = i % 3 === 0
       const a = p * 19 + (i % 3) * 2.09 + j1 * .9 + turn * (2.3 - 1.2 * p), r = (1.1 + 5.2 * p ** 1.3 + 1.1 * j2) * (.35 + .65 * grown) * (1 + .3 * live[m] * w + .7 * (1 - fade)), y = (.3 + 9.5 * p ** .85) * grown * (.75 + .3 * v) * (.35 + .65 * fade) + .8 * w * live[m] + .4 * Math.sin(a * 2 + turn)
       const x = b.x * .7 + Math.cos(a) * r, z = b.z * .5 - 3 + Math.sin(a) * r * .7, h = (.08 + .24 * w) * (.5 + .6 * v) * fade ** .5 * (1 + .5 * live[m]) * (1.25 - .5 * p), f = Math.sin(turn * 9 + i) * (wing ? .9 : .4), ca = Math.cos(a), sa = Math.sin(a), cf = Math.cos(f), sf = Math.sin(f), c = this.tint(b, .15 + .75 * p, .2 + .5 * live[m])
       // Along the way it goes, and beating.
@@ -665,10 +671,10 @@ export class Garden extends Follow {
       const n = i >> 1, side = i % 2 ? 1 : -1, v = on ? big[3][n] : 0
       bar.o.visible = v > .08
       if (!bar.o.visible) return
-      const b = big[2].b, p = n / ARCHES, r = 14.5 - 9.3 * p, fade = clamp((ARCH_S - age) / 3), size = big[1] * (.45 + .55 * v), L0 = r * 1.32 * (.86 + .14 * (1 - Math.exp(-age * 9))), curl = 5.5 * Math.exp(-age * 1.7) + 6 * (1 - fade) ** 2 + .7, a0 = Math.floor(big[2].wave), span = (3 + 16 * p) * WAVE_RATE / (130 * 60 ** p), top = 1 / Math.max(.02, this.peak(this.D, a0, span)), light = .3 + .9 * v * Math.exp(-age * 1.2)
+      const b = big[2].b, p = n / ARCHES, r = 14.5 - 9.3 * p, fade = clamp((ARCH_S - age) / 3), size = big[1] * (.45 + .55 * v), L0 = r * 1.32 * (.86 + .14 * (1 - Math.exp(-age * 9))), curl = 5.5 * Math.exp(-age * 1.7) + 6 * (1 - fade) ** 2 + .7, a0 = Math.floor(big[2].wave), span = (3 + 16 * p) * WAVE_RATE / (130 * 60 ** p), top = 1 / Math.max(.02, this.peak(this.sound.D, a0, span)), light = .3 + .9 * v * Math.exp(-age * 1.2)
       // On the right what is above 0 in the wave, on the left what is below.
       let own = 0
-      for (let k = 0; k < 40; k++) own += Math.max(0, side * (this.D.wave[Math.floor(a0 + k / 40 * span)] || 0)) * top / 40
+      for (let k = 0; k < 40; k++) own += Math.max(0, side * (this.sound.D.wave[Math.floor(a0 + k / 40 * span)] || 0)) * top / 40
       own = clamp(own * 3)
       const L = L0 * (.72 + .42 * own), ds = L / (P.length - 1), bend = 1.6 - .55 * own
       let x = b.x * .4 + side * r, y = -.2, z = -5.5 - 3.5 * (1 - p), h = Math.PI / 2
@@ -677,7 +683,7 @@ export class Garden extends Follow {
       bar.set(P, k => { const u = k / (P.length - 1); return thick * (1 - .82 * u) * (1 + .13 * Math.cos(k * 2.1)) }, (k, c) => c.copy(this.tint(b, p * .5, .05)).multiplyScalar(.5 + .4 * light))
       const c = this.tint(b, p, .45), g = this.kit.leaf
       for (let k = 6; k < P.length - 2; k++) {
-        const u = k / (P.length - 1), q = P[k], o = P[k + 1], tx = o.x - q.x, ty = o.y - q.y, tl = Math.hypot(tx, ty) || 1, ax = tx / tl, ay = ty / tl, w = Math.max(0, side * (this.D.wave[Math.floor(a0 + u * span)] || 0), side * (this.D.wave[Math.floor(a0 + u * span * .5)] || 0) * .7) * top
+        const u = k / (P.length - 1), q = P[k], o = P[k + 1], tx = o.x - q.x, ty = o.y - q.y, tl = Math.hypot(tx, ty) || 1, ax = tx / tl, ay = ty / tl, w = Math.max(0, side * (this.sound.D.wave[Math.floor(a0 + u * span)] || 0), side * (this.sound.D.wave[Math.floor(a0 + u * span * .5)] || 0) * .7) * top
         const long = r * (.05 + .17 * w) * Math.sin(Math.PI * clamp(u * .92 + .06)) ** .7 * size * fade ** .6 / (1 + .25 * curl * u ** 3), m = long * 1.1
         // Out from the stem to both sides, and a little forward.
         for (const s of [1, -1]) { const lx = (ax * .5 - ay * .8 * s) * long, ly = (ay * .5 + ax * .8 * s) * long, lz = .35 * long, ll = Math.hypot(lx, ly, lz), nx = -lz * lx / ll / ll, ny = -lz * ly / ll / ll, nz = (lx * lx + ly * ly) / ll / ll, nl = Math.hypot(nx, ny, nz), X = lx / ll, Y = ly / ll, Z = lz / ll, A = nx / nl, B = ny / nl, C = nz / nl; g.raw(lx, ly, lz, A * m, B * m, C * m, (Y * C - Z * B) * m * 1.5, (Z * A - X * C) * m * 1.5, (X * B - Y * A) * m * 1.5, q.x, q.y, q.z, c.r, c.g, c.b, light * (.12 + .5 * w)) }
@@ -687,11 +693,11 @@ export class Garden extends Follow {
 
   // A star for each start of the last STARS_S. It shines again when a start has its pitch.
   night(s) {
-    const M = this.stars, c = this.c, m = this.m ||= new T3.Matrix4(), now = [], {base} = this.D
-    since(this.events, s, .8, (age, [, sal, e]) => { if (!e.soft) now.push([e, sal * Math.exp(-age * 5)]) })
+    const M = this.stars, c = this.c, m = this.m ||= new T3.Matrix4(), now = [], {base} = this.sound.D
+    since(this.sound.events, s, .8, (age, [, sal, e]) => { if (!e.soft) now.push([e, sal * Math.exp(-age * 5)]) })
     let n = 0
-    for (let i = this.seen.length - 1; i >= 0; i--) {
-      const e = this.seen[i], age = s + base - e.at
+    for (let i = this.sound.seen.length - 1; i >= 0; i--) {
+      const e = this.sound.seen[i], age = s + base - e.at
       if (age < 0) continue
       if (age > STARS_S) break
       let shine = 0
@@ -708,9 +714,9 @@ export class Garden extends Follow {
   // The chord at frame `t`, how sure it is, the lowest note and the colour, from the sound up to
   // frame `to`. Kept once all sound around it is there.
   harmony(t, to) {
-    const id = Math.round(this.D.base * FPS) + t, old = this.chords_.get(id)
+    const id = Math.round(this.sound.D.base * FPS) + t, old = this.chords_.get(id)
     if (old) return old
-    const {D} = this, [chord, sure] = chordAt(D.names, T, t, to), n = [chord, sure, 0, new T3.Color()]
+    const {D} = this.sound, [chord, sure] = chordAt(D.names, T, t, to), n = [chord, sure, 0, new T3.Color()]
     // The lowest note that is held, 0 to 1 over 4 octaves.
     let low = 0, sum = 1e-3
     for (let f = Math.max(0, t - 6); f <= Math.min(to - 1, t + 6); f++) for (let k = 0, top = 1; k < 60 && top > .05; k++) { const v = (D.keys[k * S + f * 4 + 2] / 255) ** 2 * top; low += v * k; sum += v; top *= 1 - v }
@@ -724,7 +730,7 @@ export class Garden extends Follow {
 
   // The harmony of the last seconds in the sky, while there is music.
   aurora(s, U) {
-    const {D, rays} = this, now = Math.min(s * FPS, this.done / 4 - 1), t = Math.floor(now), music = clamp(D.regions[1][clamp(t, 0, T - 1)] * 1.6 - .3), to = Math.min(this.end, t + 1 + Math.floor(this.lag * FPS))
+    const {D} = this.sound, {rays} = this, now = Math.min(s * FPS, this.sound.done / 4 - 1), t = Math.floor(now), music = clamp(D.regions[1][clamp(t, 0, T - 1)] * 1.6 - .3), to = Math.min(this.sound.end, t + 1 + Math.floor(this.sound.lag * FPS))
     U.music.value = music
     if (music < .01) return
     const p = rays.image.data, n = p.length / 4, f = now - t
@@ -741,18 +747,18 @@ export class Garden extends Follow {
 
   // Sky, light, haze and view.
   place(s, t, big, after) {
-    const L = this.stage, cam = L.camera, U = this.sky.material.uniforms, m = this.mood, sum = m.reduce((a, q) => a + q[t], 0), mix = (k, c) => { c.setRGB(0, 0, 0); MOOD.forEach((q, i) => { const w = m[i][t] / sum; c.r += q[k].r * w; c.g += q[k].g * w; c.b += q[k].b * w }); return c }
+    const L = this.stage, cam = L.camera, U = this.sky.material.uniforms, m = this.sound.mood, sum = m.reduce((a, q) => a + q[t], 0), mix = (k, c) => { c.setRGB(0, 0, 0); MOOD.forEach((q, i) => { const w = m[i][t] / sum; c.r += q[k].r * w; c.g += q[k].g * w; c.b += q[k].b * w }); return c }
     let light = 0, far = 0
     MOOD.forEach((q, i) => { light += q.light * m[i][t] / sum; far += q.far * m[i][t] / sum })
     mix('top', U.top.value); mix('low', U.low.value); mix('sun', this.sun.color)
     // A start lights the sky over its source, a low or a big one all of it.
     const glow = U.glow.value.setRGB(0, 0, 0)
     let wide = 0, x = 0
-    since(this.events, s, 1.2, (age, [, sal, e]) => { const v = sal * sal * Math.exp(-age * 4.5) * (.08 + .42 * clamp(1 - e.place * 2.6)); glow.r += e.b.dye.r * v; glow.g += e.b.dye.g * v; glow.b += e.b.dye.b * v; if (v > wide) { wide = v; x = e.b.x } })
+    since(this.sound.events, s, 1.2, (age, [, sal, e]) => { const v = sal * sal * Math.exp(-age * 4.5) * (.08 + .42 * clamp(1 - e.place * 2.6)); glow.r += e.b.dye.r * v; glow.g += e.b.dye.g * v; glow.b += e.b.dye.b * v; if (v > wide) { wide = v; x = e.b.x } })
     const flood = big ? big[1] * Math.exp(-after * .75) * (1 - Math.exp(-after * 60)) : 0
     if (flood > .01) { const d = big[2].b.dye; glow.r += d.r * flood * .34; glow.g += d.g * flood * .34; glow.b += d.b * flood * .34 }
     // Dark and blue while the sound is low, light while it is high.
-    const day = this.places.day[t], water = this.places.water, loud = Math.max(...this.D.bands.slice(0, 2).map(b => b[Math.floor(s * RATE)]))
+    const day = this.places.day[t], water = this.places.water, loud = Math.max(...this.sound.D.bands.slice(0, 2).map(b => b[Math.floor(s * RATE)]))
     // What is lit must be seen, also at night.
     light = Math.max(.7, light * (.6 + .65 * day))
     U.top.value.multiplyScalar(.6 + .7 * day); U.low.value.multiplyScalar(.7 + .5 * day)
@@ -760,7 +766,7 @@ export class Garden extends Follow {
     this.water.mesh.material.uniforms.ice.value = water.ice
     this.water.mesh.material.uniforms.time.value = at(this.places.gone, s) * 1.4
     U.from.value.set(x * .08, 0, -1).normalize()
-    U.time.value = s + this.D.base
+    U.time.value = s + this.sound.D.base
     U.cloud.value = clamp(.25 + .6 * (m[2][t] + m[3][t]) / sum + .3 * m[6][t] / sum)
     U.wide.value = clamp(wide * 1.6 + flood)
     this.aurora(s, U)
@@ -773,12 +779,12 @@ export class Garden extends Follow {
     this.water.haze.copy(U.low.value)
     this.water.glow.copy(glow)
     this.water.from.copy(U.from.value)
-    const half = Math.tan(cam.fov / 2 * Math.PI / 180), w = this.way, f = L.follow ? {x: at(w.x, s), z: at(w.z, s), near: at(w.near, s)} : {x: 0, z: 0, near: 0}, pull = L.follow && big ? .3 * big[1] * (1 - Math.exp(-after / .6)) * Math.exp(-after / 3) : 0
+    const half = Math.tan(cam.fov / 2 * Math.PI / 180), w = this.sound.way, f = L.follow ? {x: at(w.x, s), z: at(w.z, s), near: at(w.near, s)} : {x: 0, z: 0, near: 0}, pull = L.follow && big ? .3 * big[1] * (1 - Math.exp(-after / .6)) * Math.exp(-after / 3) : 0
     let d
-    const room = this.count < 2 ? lerp(4.6, 5.6, this.count - 1) : lerp(5.6, 6.2, clamp(this.count - 2)), d0 = Math.max(room * .85 / half, room / half / cam.aspect) * (L.follow ? far : 1) * (1 - f.near) * (1 + pull), up = clamp(.27 + (L.lift - .3) + .1 * pull, .05, 1.5), turn = L.turn + f.x * .02
+    const room = this.sound.count < 2 ? lerp(4.6, 5.6, this.sound.count - 1) : lerp(5.6, 6.2, clamp(this.sound.count - 2)), d0 = Math.max(room * .85 / half, room / half / cam.aspect) * (L.follow ? far : 1) * (1 - f.near) * (1 + pull), up = clamp(.27 + (L.lift - .3) + .1 * pull, .05, 1.5), turn = L.turn + f.x * .02
     // Further away while a source that stands out would be cut off at the side.
     d = d0
-    if (L.follow) for (const b of this.all) {
+    if (L.follow) for (const b of this.sound.all) {
       const need = (Math.abs(b.x - f.x) + b.size * 1.05) / (half * cam.aspect * .94) + (b.z - f.z) * Math.cos(up)
       d = Math.max(d, lerp(d0, need, clamp(at(b.heat, s) * 6)))
     }
@@ -858,7 +864,7 @@ export class Garden extends Follow {
 
   // Frees what the graphics card holds.
   dispose() {
-    for (const b of this.all) this.leave(b)
+    for (const b of this.sound.all) this.leave(b)
     this.scene.traverse(o => { o.geometry?.dispose(); for (const m of [o.material].flat()) m?.dispose?.(); o.dispose?.() })
     this.passes?.forEach(p => p.dispose())
     this.show?.dispose(); this.target?.dispose(); this.water.target.dispose()

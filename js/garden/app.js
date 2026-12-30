@@ -111,9 +111,9 @@ export class Box {
     this.g.scene.voice_ = new Voice(from, to, heard, readings.slice(), syllables.slice())
   }
   voiced(from, to, heard) { const V = this.g.scene.voice_; return !!V && V.from === from && V.to === to && V.heard === heard }
-  get speaks() { const {all, done} = this.g.scene; return !!done && all.some(b => (b.s.group === 'People' || b.s.player === 'Voice') && b.s.here[Math.max(0, Math.floor(done / 4) - 1)] > 60) }
+  get speaks() { const {all, done} = this.g.scene.sound; return !!done && all.some(b => (b.s.group === 'People' || b.s.player === 'Voice') && b.s.here[Math.max(0, Math.floor(done / 4) - 1)] > 60) }
 
-  get music() { const {all, D, done} = this.g.scene; return !!done && all.some(b => b.s.group === 'Music' && b.s.here[Math.max(0, Math.floor(done / 4) - 1)] > 60) }
+  get music() { const {all, D, done} = this.g.scene.sound; return !!done && all.some(b => b.s.group === 'Music' && b.s.here[Math.max(0, Math.floor(done / 4) - 1)] > 60) }
 
   at(s) {
     const {g} = this

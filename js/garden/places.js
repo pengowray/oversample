@@ -139,7 +139,7 @@ export class Places {
 
   // `wave`: the wave now, 512 values. `swell`: how high the water is at a place.
   draw(e, s, wave, swell) {
-    const {t} = this, {D, lay, lain, laid} = e, top = this.top[t], most = this.most[t], c = this.c, d = this.d, season = this.season[t] * 2.999, turn = Math.floor(season), part = season - turn
+    const {t} = this, {D, lay, lain, laid} = e.sound, top = this.top[t], most = this.most[t], c = this.c, d = this.d, season = this.season[t] * 2.999, turn = Math.floor(season), part = season - turn
     const level = (p, a, k = 1) => { const r = clamp(p) * (ROWS - 1), i = Math.min(ROWS - 2, Math.floor(r)); return lerp(a[i * T + t], a[(i + 1) * T + t], r - i) * k }
     WATERS.forEach((w, i) => {
       const own = clamp(this.w[i] * 2.2 - .15), kit = this.kit[i]

@@ -159,11 +159,18 @@ function* flow(P, W, r) {
 // ---- the sound and what is worked out from it ----
 
 export class Follow {
+  // `owner`: who draws it. `begin(f)`: all sound is forgotten, and `f(length, rows)` makes an
+  // array that moves along with the window of sound. `dress(b)`, `leave(b)`: a source has come,
+  // and will not be drawn any more. `named(b, at)`: it has another name from `at` on.
+  // `room(layout)`: the sources have new places. `more(a, b, from, to)`: frames `a` to `b` have
+  // their sound, and frames `from` to `to` their starts.
+  constructor(owner) { this.owner = owner }
+
   // Forget all sound. The next part begins `base` seconds into the sound. `slower`: how many
   // times slower than it was the sound is, for bats. `live`: the sound comes in now.
   reset(base = 0, slower = 1, live = false) {
     this.lag = live ? LIVE_LAG_S : LAG_S
-    for (const b of this.all || []) this.leave(b)
+    for (const b of this.all || []) this.owner.leave(b)
     this.held = []
     const f = (n, rows = 1) => this.keep(new Float32Array(n * rows), rows), u = (n, rows) => this.keep(new Uint8Array(n * rows), rows)
     this.D = {base, slower, fps: FPS, waveRate: WAVE_RATE, wave: f(HELD_S * WAVE_RATE), level: u(T, ROWS), keys: u(S, KEYS), bands: [0, 1, 2, 3].map(() => f(S)), regions: Array.from({length: 10}, () => f(T)), low: f(T), names: f(T, 12), section: f(T, SECTION), kinds: KINDS.map(() => [0, 1, 2, 3].map(() => f(T)))}
@@ -180,7 +187,7 @@ export class Follow {
     this.layouts = []
     this.work = null
     this.drawn = false
-    this.places?.reset(f)
+    this.owner.begin(f)
   }
 
   keep(a, rows = 1) { this.held.push([a, rows]); return a }
@@ -260,7 +267,7 @@ export class Follow {
     this.look(this.done, done)
     for (const [id, t, v] of c.alike || []) this.all.find(q => q.s.id === id)?.alike.push([t - D.base, v])
     this.sounds()
-    this.places.add(this, a, b, Math.floor(this.done / 4), Math.floor(done / 4))
+    this.owner.more(a, b, Math.floor(this.done / 4), Math.floor(done / 4))
     this.done = done
   }
 
@@ -284,7 +291,7 @@ export class Follow {
     b.kindAt = (j, sec) => { const m = clamp(Math.floor(sec * FPS), 0, T - 1); let q = 0, top = -1; for (let k = 0; k < 4; k++) { const v = (this.slow(this.D.kinds[k][b.band[j]], sec) + own[KINDS[k]][m] / 255) / USUAL[k]; if (v > top) { top = v; q = k } } return q }
     b.arrays = new Set(this.held.slice(first))
     this.all.push(b)
-    this.dress(b)
+    this.owner.dress(b)
     this.changed(a / FPS)
     return b
   }
@@ -306,8 +313,7 @@ export class Follow {
     // Two that come together move once.
     if (last?.at > at - .1) l.at = this.layouts.pop().at
     this.layouts.push(l)
-    this.places.room(l)
-    this.plants.room(l)
+    this.owner.room(l)
   }
 
   // Goes on with the lines of a layout that is needed later, for `ms` or until it is needed.
@@ -323,7 +329,7 @@ export class Follow {
   // it was, which can be on the way too.
   arrange(s) {
     this.drawn = true
-    for (const b of this.all.filter(b => b.left !== null && s > b.left + MOVES_S)) { this.all.splice(this.all.indexOf(b), 1); this.leave(b) }
+    for (const b of this.all.filter(b => b.left !== null && s > b.left + MOVES_S)) { this.all.splice(this.all.indexOf(b), 1); this.held = this.held.filter(a => !b.arrays.has(a)); this.owner.leave(b) }
     if (!this.layouts.length) this.changed(-1e6)
     const L = this.layouts, way = l => smooth((s - l.at) / MOVES_S), i = Math.max(0, L.findLastIndex(l => l.at <= s))
     let from = i
@@ -356,8 +362,7 @@ export class Follow {
       }
       // One that is far away is further back.
       b.far = this.afar(b, s); b.back = BACK * b.far; b.z -= b.back
-      b.o.position.set(b.x, 0, b.z)
-      while (b.names[1]?.[0] <= s + this.D.base) { b.names.shift(); b.s.name = b.names[0][1]; this.named(b, b.names[0][0]) }
+      while (b.names[1]?.[0] <= s + this.D.base) { b.names.shift(); b.s.name = b.names[0][1]; this.owner.named(b, b.names[0][0]) }
     }
   }
 

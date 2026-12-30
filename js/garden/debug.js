@@ -83,11 +83,11 @@ export class Debug {
     if (time === undefined || time === null) return
     this.at = time
     if (!this.sized && !this.size()) return
-    const {scene} = this.g, {D, all} = scene, c = this.c = this.canvas.getContext('2d'), r = devicePixelRatio, words = !(performance.now() - this.wrote < WORDS_MS)
+    const {scene} = this.g, {D, all} = scene.sound, c = this.c = this.canvas.getContext('2d'), r = devicePixelRatio, words = !(performance.now() - this.wrote < WORDS_MS)
     if (words) this.wrote = performance.now()
     c.setTransform(r, 0, 0, r, 0, 0)
     c.clearRect(0, 0, this.el.clientWidth, this.high)
-    this.D = D; this.all = all; this.s = clamp(time - D.base, 0, Math.max(0, scene.done - 1) / RATE)
+    this.D = D; this.all = all; this.s = clamp(time - D.base, 0, Math.max(0, scene.sound.done - 1) / RATE)
     for (const q of this.rows) {
       c.setTransform(r, 0, 0, r, q.x * r, 0)
       this.w = q.w
@@ -165,7 +165,7 @@ export class Debug {
 
   // In the colours of the aurora, as high as how sure it is.
   chord(q) {
-    const {scene} = this.g, {D, s} = this, music = s => D.regions[1][clamp(Math.floor(s * FPS), 0, T - 1)] > .25, of = s => scene.harmony(clamp(Math.floor(s * FPS), 0, T - 1), scene.end)
+    const {scene} = this.g, {D, s} = this, music = s => D.regions[1][clamp(Math.floor(s * FPS), 0, T - 1)] > .25, of = s => scene.harmony(clamp(Math.floor(s * FPS), 0, T - 1), scene.sound.end)
     this.hill(q, s => music(s) ? of(s)[1] : 0, s => css(of(s)[3]))
     const now = of(s), on = music(s) && now[1] > .4
     return [on, on ? chordName(now[0]) : '']
@@ -214,7 +214,7 @@ export class Debug {
   }
 
   moments(q) {
-    const {scene} = this.g, list = q.big ? scene.big.map(b => [b[0], b[1]]) : scene.events.filter(e => !e[2].soft).map(e => [e[0], e[1] * clamp(1 - e[2].place * 2.6)]).filter(e => e[1] > .05)
+    const {scene} = this.g, list = q.big ? scene.sound.big.map(b => [b[0], b[1]]) : scene.sound.events.filter(e => !e[2].soft).map(e => [e[0], e[1] * clamp(1 - e[2].place * 2.6)]).filter(e => e[1] > .05)
     this.ticks(q, list)
     return [list.some(e => e[0] <= this.s && this.s - e[0] < .4), '']
   }
@@ -224,7 +224,7 @@ export class Debug {
 
   // The starts of the source with the most even rhythm, and between them where it expects them.
   rhythm(q, c) {
-    const {scene} = this.g, {s, w} = this, own = this.all.map(b => [b, scene.rhythm(b, s)]).filter(([, r]) => r.even > .3).sort((a, b) => b[1].even - a[1].even)[0]
+    const {scene} = this.g, {s, w} = this, own = this.all.map(b => [b, scene.sound.rhythm(b, s)]).filter(([, r]) => r.even > .3).sort((a, b) => b[1].even - a[1].even)[0]
     if (!own) return [false, '']
     const [b, {each, at}] = own
     c.fillStyle = css(b.dye); c.globalAlpha = .45
@@ -252,7 +252,7 @@ export class Debug {
 
   // Up from the middle: how fast the loudest frequency rises. Down: how fast it falls.
   slides(q, c) {
-    const {scene} = this.g, {w} = this, at = s => { const t = clamp(Math.floor(s * RATE), 0, S - 1); let k = 0; for (let i = 1; i < KEYS; i++) if (this.D.keys[i * S + t] > this.D.keys[k * S + t]) k = i; const [v, loud] = scene.slide(k, s); return loud > .2 ? v : 0 }
+    const {scene} = this.g, {w} = this, at = s => { const t = clamp(Math.floor(s * RATE), 0, S - 1); let k = 0; for (let i = 1; i < KEYS; i++) if (this.D.keys[i * S + t] > this.D.keys[k * S + t]) k = i; const [v, loud] = scene.sound.slide(k, s); return loud > .2 ? v : 0 }
     c.fillStyle = '#8fd8ff'
     for (let x = 0; x < w; x += 2) { const s = this.when(x); if (s < .1) continue; const h = Math.tanh(at(s) / 3) * q.h / 2; if (Math.abs(h) > .4) c.fillRect(x, q.y + q.h / 2 - Math.max(0, h), 2, Math.abs(h)) }
     const v = at(this.s)
@@ -263,13 +263,13 @@ export class Debug {
   distance(q) {
     const {scene} = this.g, near = (b, s) => { const v = b.s.near[clamp(Math.floor(s * FPS), 0, T - 1)]; return v ? (v - 1) / 254 : null }
     for (const b of this.all) this.line(q, b, s => near(b, s))
-    const b = this.here().find(b => near(b, this.s) !== null), v = b ? scene.afar(b, this.s) : 0
+    const b = this.here().find(b => near(b, this.s) !== null), v = b ? scene.sound.afar(b, this.s) : 0
     return b ? [true, v < .3 ? 'Near' : v < .65 ? 'Further away' : 'Far away'] : [false, '']
   }
   echo(q) {
     const {scene} = this.g
-    for (const b of this.all) this.line(q, b, s => { const v = scene.echo(b, s); return v ? (Math.log2(v) + 4) / 6 : null })
-    const b = this.here().find(b => scene.echo(b, this.s)), v = b ? scene.echo(b, this.s) / this.D.slower : 0
+    for (const b of this.all) this.line(q, b, s => { const v = scene.sound.echo(b, s); return v ? (Math.log2(v) + 4) / 6 : null })
+    const b = this.here().find(b => scene.sound.echo(b, this.s)), v = b ? scene.sound.echo(b, this.s) / this.D.slower : 0
     return b ? [true, `${v.toFixed(v < 1 ? 2 : 1)} s`] : [false, '']
   }
   // A line of a source, where it is heard. `level(seconds)`: 0 to 1, null where not known.
@@ -283,7 +283,7 @@ export class Debug {
   }
 
   region(q) {
-    const a = this.g.scene.heard[q.region], level = s => a[clamp(Math.floor(s * FPS), 0, T - 1)], v = level(this.s)
+    const a = this.g.scene.sound.heard[q.region], level = s => a[clamp(Math.floor(s * FPS), 0, T - 1)], v = level(this.s)
     this.hill(q, level, () => '#8fae9b')
     return [v > .25, `${Math.round(clamp(v) * 100)}%`]
   }
@@ -292,7 +292,7 @@ export class Debug {
   places() {
     const {stage, scene} = this.g, at = scene.scale.at, w = stage.box.clientWidth, h = stage.box.clientHeight
     for (const [hz, e] of this.heights) {
-      const real = hz * scene.D.slower, text = real < 1000 ? `${real} Hz` : `${real / 1000} kHz`
+      const real = hz * scene.sound.D.slower, text = real < 1000 ? `${real} Hz` : `${real / 1000} kHz`
       if (e.textContent !== text) e.textContent = text
       if (!at) { e.style.opacity = 0; continue }
       const v = scene.scale.q.set(at.x, at.y(hz), at.z).project(stage.camera)

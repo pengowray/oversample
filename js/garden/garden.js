@@ -35,12 +35,12 @@ export async function openGarden(box, ratio) {
   let last = 0, shown = null
   return {
     stage, scene,
-    reset: (base, slower, same, live) => { shown = null; scene.reset(base, slower, live) },
-    add: (part, now) => scene.add(part, now),
-    get ready() { return scene.ready },
+    reset: (base, slower, same, live) => { shown = null; scene.sound.reset(base, slower, live) },
+    add: (part, now) => scene.sound.add(part, now),
+    get ready() { return scene.sound.ready },
     // Where the next part has to begin, and the first moment that there is a picture of.
-    get end() { return scene.D.base + scene.end / 25 },
-    get base() { return scene.D.base },
+    get end() { return scene.sound.D.base + scene.sound.end / 25 },
+    get base() { return scene.sound.D.base },
     // False: there is nothing new to draw, or it is too soon. At most 60 pictures a second.
     draw(s, playing = true) {
       const now = performance.now(), gap = now - last

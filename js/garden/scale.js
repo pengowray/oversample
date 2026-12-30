@@ -22,7 +22,7 @@ export class Horsetail {
 
   // Between two joints: how loud it is there at frame `t`, and whose sound that is.
   level(j, t, top, out) {
-    const {D, all} = this.e, from = j ? (up(JOINTS[j - 1]) + up(JOINTS[j])) / 2 : 0, to = j < JOINTS.length - 1 ? (up(JOINTS[j]) + up(JOINTS[j + 1])) / 2 : 1, a = Math.round(from * (ROWS - 1)), b = Math.max(a + 1, Math.round(to * (ROWS - 1)))
+    const {D, all} = this.e.sound, from = j ? (up(JOINTS[j - 1]) + up(JOINTS[j])) / 2 : 0, to = j < JOINTS.length - 1 ? (up(JOINTS[j]) + up(JOINTS[j + 1])) / 2 : 1, a = Math.round(from * (ROWS - 1)), b = Math.max(a + 1, Math.round(to * (ROWS - 1)))
     let m = 0, row = a
     for (let r = a; r < b; r++) { const v = D.level[r * T + t]; if (v > m) { m = v; row = r } }
     let own = null, most = 12
@@ -34,16 +34,16 @@ export class Horsetail {
 
   // How fast the sound at a joint rises or falls, -1 to 1: at the loudest semitone there.
   slide(j, s) {
-    const {D} = this.e, key = hz => 12 * Math.log2(hz / 440) + 69 - LOW_KEY, hz = JOINTS[j], a = Math.max(1, Math.round(key(j ? Math.sqrt(hz * JOINTS[j - 1]) : hz))), b = Math.min(KEYS - 2, Math.max(a, Math.round(key(j < JOINTS.length - 1 ? Math.sqrt(hz * JOINTS[j + 1]) : TOP)))), t = clamp(Math.floor(s * RATE), 0, S - 1)
+    const {D} = this.e.sound, key = hz => 12 * Math.log2(hz / 440) + 69 - LOW_KEY, hz = JOINTS[j], a = Math.max(1, Math.round(key(j ? Math.sqrt(hz * JOINTS[j - 1]) : hz))), b = Math.min(KEYS - 2, Math.max(a, Math.round(key(j < JOINTS.length - 1 ? Math.sqrt(hz * JOINTS[j + 1]) : TOP)))), t = clamp(Math.floor(s * RATE), 0, S - 1)
     let k = a
     for (let q = a; q <= b; q++) if (D.keys[q * S + t] > D.keys[k * S + t]) k = q
-    const [v, loud] = this.e.slide(k, s)
+    const [v, loud] = this.e.sound.slide(k, s)
     return Math.tanh(v / 3) * clamp(loud * 3 - .3)
   }
 
   // `wave`: the wave now. It stands at one place of the picture, however the view moves.
   draw(s, wave) {
-    const {e} = this, {stage, D} = e, cam = stage.camera, w = stage.box.clientWidth, h = stage.box.clientHeight, x = s * FPS - .5, t = clamp(Math.floor(x), 0, T - 2), f = clamp(x - t), top = e.places.top[t]
+    const {e} = this, {stage} = e, {D} = e.sound, cam = stage.camera, w = stage.box.clientWidth, h = stage.box.clientHeight, x = s * FPS - .5, t = clamp(Math.floor(x), 0, T - 2), f = clamp(x - t), top = e.places.top[t]
     // Where the way from the eye through that place meets the water.
     const q = this.q.set(-1 + 2 * Math.max(.055, 34 / w), -.62, .5).unproject(cam).sub(cam.position).normalize(), far = q.y < -.02 ? Math.min(-cam.position.y / q.y, 60) : 60, X = cam.position.x + q.x * far, Z = cam.position.z + q.z * far
     const flat = Math.hypot(cam.position.x - X, cam.position.z - Z), high = 1.36 * Math.hypot(flat, cam.position.y) * Math.tan(cam.fov * Math.PI / 360), foot = e.swell(X, Z), r = high * .013
@@ -80,7 +80,7 @@ export class Horsetail {
       const [from, to, midi, sure] = N.all.subarray(i, i + 4), k = midi - LOW_KEY, age = now - from
       if (age < 0 || now - to > GONE_S || k < 0 || k >= KEYS) continue
       let own = null, most = .02
-      for (const b of e.all) { if (b.s.group !== 'Music') continue; const v = b.K[k * b.S + clamp(Math.round((from - D.base + .06) * 100), 0, b.S - 1)]; if (v > most) { most = v; own = b } }
+      for (const b of e.sound.all) { if (b.s.group !== 'Music') continue; const v = b.K[k * b.S + clamp(Math.round((from - D.base + .06) * 100), 0, b.S - 1)]; if (v > most) { most = v; own = b } }
       if (!own) continue
       const a = Math.max(0, now - to) * go, L = Math.max(.12, Math.min(age, to - from)) * go, on = now <= to ? 1 : 0, fade = clamp((GONE_S - (now - to)) / .9), mid = high * .03 + a + L / 2, wide = high * (.03 + .035 * most + .008 * on) * fade ** .6 * (.6 + .4 * sure), hz = hzOfKey(k), Y = y(.045 + .955 * Math.max(-.03, up(hz)) * .97) + high * .004 * on * wave[(k * 29) % 512]
       c.copy(own.dye)

@@ -136,10 +136,10 @@ export const others = {
         if (q.soft) return
         const v = sal * this.top(a, z, Math.min(b.S - 1, Math.round(t * 100) + 4))
         if (v < .1) return
-        const m = Math.round(3 + 12 * v), top = Math.max(.02, e.peak(e.D, q.wave, 900))
+        const m = Math.round(3 + 12 * v), top = Math.max(.02, e.peak(e.sound.D, q.wave, 900))
         for (let j = 0; j < m; j++) {
           // As high as a sample of the crackle. It goes up, and drifts as smoke does.
-          const h = Math.abs(e.D.wave[q.wave + j * 53 + i * 17] || 0) / top, turn = j * 2.39996 + i, up = size * (.7 + 2.6 * h) * (1 - Math.exp(-age * 2.4)), out = size * (.1 + .5 * h) * age, g = size * (.022 + .03 * v) * clamp((1.3 - age) * 2), c = this.c2(e, .03 + .09 * (1 - age), 1, .55)
+          const h = Math.abs(e.sound.D.wave[q.wave + j * 53 + i * 17] || 0) / top, turn = j * 2.39996 + i, up = size * (.7 + 2.6 * h) * (1 - Math.exp(-age * 2.4)), out = size * (.1 + .5 * h) * age, g = size * (.022 + .03 * v) * clamp((1.3 - age) * 2), c = this.c2(e, .03 + .09 * (1 - age), 1, .55)
           e.kit.seed.raw(g, 0, 0, 0, g * 1.6, 0, 0, 0, g, P[15] + Math.cos(turn + age * 2) * out, P[16] + long * .6 + up, P[17] + Math.sin(turn + age * 2) * out, c.r, c.g, c.b, 1.6 * clamp(1.2 - age))
         }
       })
