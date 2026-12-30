@@ -561,7 +561,7 @@ impl Session {
                 let steps = if quiet == [true; V3_STEPS] {
                     let mut steps = vec![0.0; V3_STEPS * V3_EMBEDDING_LEN];
                     if who {
-                        steps.extend(oversample_ipc::who::flat(&[], &[]));
+                        steps.extend(oversample_ipc::who::flat(&[], &[], &[]));
                     }
                     Ok(steps)
                 } else {

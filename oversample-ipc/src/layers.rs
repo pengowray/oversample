@@ -57,7 +57,7 @@ pub struct Layers {
 }
 
 /// `outs` sums over the grid's values at each cell: [outs][rows * columns].
-fn weigh(
+pub(crate) fn weigh(
     weights: &[f32],
     outs: usize,
     grid: &[f32],
@@ -198,34 +198,33 @@ impl Table {
     /// How much each cell is a tone, which [`Layers::textures`] doesn't have:
     /// [`BANDS`] values for each column of the texture grid.
     pub fn read_tones(&self, grid: &[f32]) -> Option<Vec<f32>> {
-        (grid.len() == TEXTURE_GRID.1.iter().product::<usize>()).then(|| self.textures_of(grid, 1..2))
+        (grid.len() == TEXTURE_GRID.1.iter().product::<usize>())
+            .then(|| self.textures_of(grid, 1..2))
     }
 
     fn textures_of(&self, grid: &[f32], outs: std::ops::Range<usize>) -> Vec<f32> {
-        let shape @ [_, rows, cols] = TEXTURE_GRID.1;
+        let shape @ [_, _, cols] = TEXTURE_GRID.1;
         let mut k = weigh(&self.textures, TEXTURE_OUT, grid, shape);
         shares(&mut k, 5);
         for v in &mut k[5] {
             *v = 1.0 / (1.0 + (-*v).exp());
         }
-        let in_row = (self.axis.len() - 1) / rows;
-        // The row that the middle of a band is in.
-        let row = |band: usize| {
-            let q = (band as f32 + 0.5) / BANDS as f32;
-            let under = self
-                .axis
-                .iter()
-                .position(|&a| a <= q)
-                .unwrap_or(self.axis.len());
-            (under.saturating_sub(1) / in_row).min(rows - 1)
-        };
         let mut out = Vec::with_capacity(cols * outs.len() * BANDS);
         for col in 0..cols {
             for texture in &k[outs.clone()] {
-                out.extend((0..BANDS).map(|b| texture[row(b) * cols + col]));
+                out.extend((0..BANDS).map(|b| texture[self.texture_row(b) * cols + col]));
             }
         }
         out
+    }
+
+    /// The row of the texture grid that the middle of a band is in.
+    pub fn texture_row(&self, band: usize) -> usize {
+        let rows = TEXTURE_GRID.1[1];
+        let in_row = (self.axis.len() - 1) / rows;
+        let q = (band as f32 + 0.5) / BANDS as f32;
+        let under = (self.axis.iter().position(|&a| a <= q)).unwrap_or(self.axis.len());
+        (under.saturating_sub(1) / in_row).min(rows - 1)
     }
 }
 

@@ -108,8 +108,11 @@ export class Plants {
     this.main = this.all.indexOf(Math.max(...this.all))
     let pop = 0
     since(b.hits, s, .7, (age, [, sal, e]) => { if (!e.soft) pop += sal * Math.exp(-age * 8) })
+    // It keeps the time of an even rhythm: it sinks before the next sound is due, and comes up
+    // when it is. Not for sounds that come too fast to see that.
+    const {even, each, at} = this.e.rhythm(b, s), nod = clamp(even * 1.5 - .4) * clamp((each - .16) / .12) * (at < .12 ? -1 + 2 * at / .12 : 1 - 2 * ((at - .12) / .88) ** 1.6)
     const usual = b.usual[now], key = b.line.loud[now] > .1 ? b.line.key[now] : usual
-    Object.assign(this, {b, s, now, loud, focus, wave, pop: Math.min(1, pop), size: b.size * lerp(1, 1.4, clamp(this.e.count - 3)) * lerp(.5 + .42 * focus + .1 * loud, (b.s.player ? .54 + .44 * focus : .36 + .62 * focus) + .08 * loud, clamp(this.e.count - 1)) * clamp(here * 1.5), lean: clamp((key - usual) / 30, -.5, .5) * loud})
+    Object.assign(this, {b, s, now, loud, focus, wave, pop: Math.min(1, pop), size: b.size * lerp(1, 1.4, clamp(this.e.count - 3)) * lerp(.5 + .42 * focus + .1 * loud, (b.s.player ? .54 + .44 * focus : .36 + .62 * focus) + .08 * loud, clamp(this.e.count - 1)) * clamp(here * 1.5) * (1 + .08 * nod), lean: clamp((key - usual) / 30, -.5, .5) * loud})
     this[b.form]()
     // Where the ribbon of its pitch comes out.
     const o = this.roots[b.form === 'agave' ? 1 : 0].o, y = {lotus: .6, passion: .3, hibiscus: .9, umbel: .5, bat: .1, arum: .5}[b.form] || 0

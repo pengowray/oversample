@@ -78,7 +78,7 @@
     right: var(--debug-wide);
 }
 .garden-debug {
-    --row: clamp(13px, calc((100vh - 252px) / 38), 21px);
+    --row: clamp(13px, calc((100vh - 268px) / 43), 21px);
     position: absolute;
     inset: 0 0 0 auto;
     box-sizing: border-box;
@@ -124,12 +124,12 @@
 .garden-debug-row,
 .garden-debug-axis {
     display: grid;
-    grid-template-columns: 122px minmax(0, 1fr) 84px;
+    grid-template-columns: 132px minmax(0, 1fr) 84px;
     gap: 8px;
     height: var(--row);
 }
 .garden-debug-axis {
-    grid-template-columns: 122px minmax(0, 1fr) auto 84px;
+    grid-template-columns: 132px minmax(0, 1fr) auto 84px;
     line-height: 16px;
     height: 16px;
 }

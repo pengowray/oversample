@@ -253,6 +253,28 @@ speech sounds hears up to half a second late, the formants give the vowel. To ge
 
     cargo run --release -p birdnet-worker --example garden_speech ID.wav ID.voice
 
+### What else the layers of the models know
+
+`layers_*.py` looked for features that the Garden did not have, in every layer of BirdNET+ V3.0,
+mn04, Whisper tiny and Basic Pitch: first on made sounds with known answers, then on real
+recordings (`layers_salient.txt` has all figures). Five were worth drawing:
+
+| Feature | From | How good | In the picture |
+|---|---|---|---|
+| Distance (sound over its echo, dB) | BirdNET's 4th stage | Rank correlation 0.90 for speech, 0.68 for music, 0.69 for animals, all put into made rooms | A far source stands further back, in the haze |
+| Length of the echo | BirdNET's 4th stage | 0.94, 0.63, 0.73 | More waves behind each ring on the water, for as long as the echo lasts |
+| The same sound again | BirdNET's 4th stage, 16 values for the 0.35 s after a start | Area under the curve 0.89 (plain levels: 0.73). The limit of 0.86 is wrong for 5% of starts of different recordings | A water lily for each sound that came at least twice in 9 s, which opens each time (`js/garden/again.js`) |
+| Even rhythm | The starts | Made starts: the period within 1%. In random starts it finds a rhythm in 4% of cases, and in 12% with only 8 starts | The plant sinks before the next sound is due, and comes up with it |
+| Slides | The levels of the semitones | Made slides of 0.5 to 8 octaves a second: 1% to 18% too fast. A click gives 0 | The branches of the horsetail at that frequency point up or down |
+
+The first three are sums over the 128 channels of the 4th stage, which the app's BirdNET worker
+already reads (`oversample-ipc/src/salient.rs`, `v3-salient.bin`, made by `python layers_fit.py
+pack`). Without BirdNET they are missing.
+
+Left out: vibrato and roughness (the pulses of the picture show most of it), clashing chords (the
+reading failed on real music), and changes of scene (the water and the sky already change with the
+kind of recording).
+
 The levels of the four bands correlate with Python's by 0.83 to 1.00 in 58 of 60 cases. The others
 are a warbler's highest band (0.78) and the bat's, which has nothing in it. The app hears fewer
 sources that aren't there: no people in the Bach, no insects in the bullfrog recording. These
@@ -314,4 +336,5 @@ Python: `~/.cache/oversample-research/small-models/venv/bin/python`, with
 | `tracing.py cut`, `tracing.py > trace.txt` | the model cut at its 4th stage, and the tables above |
 | `build_features.py` | the features and sources of the clips, after the three above |
 | `notes.py` | the level of each semitone, after `build_features.py` |
+| `layers_known.py`, `layers_novel.py`, `layers_again.py`, `layers_fit.py`, `layers_real.py` | what the layers of all models know; the command is at the top of each file |
 | `model_loom.py`, `model_hall.py`, `model_bodies.py`, `model_echo.py`, `model_players.py` | the parts, with Blender: the command is at the top of each file |

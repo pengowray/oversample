@@ -22,6 +22,7 @@ pub mod mic;
 pub mod moments;
 pub mod pack;
 pub mod plugins;
+pub mod salient;
 pub mod sound_models;
 pub mod source_layers;
 pub mod who;

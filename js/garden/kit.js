@@ -148,14 +148,16 @@ export class Water {
     this.rings = Array.from({length: RINGS}, () => new T3.Vector4(0, 0, 9, 0))
     this.dyes = Array.from({length: RINGS}, () => new T3.Color())
     this.tones = new Float32Array(RINGS)
+    // How long the echo is that follows each, s.
+    this.echoes = new Float32Array(RINGS)
     this.eye = new T3.PerspectiveCamera()
     this.target = new T3.WebGLRenderTarget(4, 4, {type: T3.HalfFloatType, samples: 2})
     this.through = new T3.Matrix4()
     this.mesh = new T3.Mesh(new T3.CircleGeometry(60, 96).rotateX(-Math.PI / 2), new T3.ShaderMaterial({
-      uniforms: {mirror: {value: this.target.texture}, through: {value: this.through}, rings: {value: this.rings}, dyes: {value: this.dyes}, tones: {value: this.tones}, fog: {value: new T3.Vector4()}, haze: {value: this.haze}, glow: {value: this.glow = new T3.Color(0, 0, 0)}, from: {value: this.from = V(0, 0, -1)}, body: {value: this.body = new T3.Color(.004, .0065, .011)}, rough: {value: 0}, ice: {value: 0}, time: {value: 0}},
+      uniforms: {mirror: {value: this.target.texture}, through: {value: this.through}, rings: {value: this.rings}, dyes: {value: this.dyes}, tones: {value: this.tones}, echoes: {value: this.echoes}, fog: {value: new T3.Vector4()}, haze: {value: this.haze}, glow: {value: this.glow = new T3.Color(0, 0, 0)}, from: {value: this.from = V(0, 0, -1)}, body: {value: this.body = new T3.Color(.004, .0065, .011)}, rough: {value: 0}, ice: {value: 0}, time: {value: 0}},
       vertexShader: 'varying vec3 at; void main(){ vec4 w = modelMatrix * vec4(position, 1.); at = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
       fragmentShader: `
-        uniform sampler2D mirror; uniform mat4 through; uniform vec4 rings[${RINGS}]; uniform vec3 dyes[${RINGS}]; uniform float tones[${RINGS}]; uniform vec4 fog; uniform vec3 haze, glow, from, body; uniform float rough, ice, time; varying vec3 at;
+        uniform sampler2D mirror; uniform mat4 through; uniform vec4 rings[${RINGS}]; uniform vec3 dyes[${RINGS}]; uniform float tones[${RINGS}], echoes[${RINGS}]; uniform vec4 fog; uniform vec3 haze, glow, from, body; uniform float rough, ice, time; varying vec3 at;
         vec2 spot(vec2 p){ return fract(sin(vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)))) * 43758.5453); }
         // How near a crack is: the edges between the cells of ice.
         float crack(vec2 p){ vec2 n = floor(p), f = fract(p); float a = 8., b = 8.; for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) { vec2 g = vec2(float(i), float(j)), r = g + spot(n + g) - f; float d = dot(r, r); if (d < a) { b = a; a = d; } else if (d < b) b = d; } return sqrt(b) - sqrt(a); }
@@ -164,7 +166,10 @@ export class Water {
           for (int i = 0; i < ${RINGS}; i++) {
             float age = rings[i].z, p = rings[i].w; if (p <= 0.) continue;
             vec2 d = at.xz - rings[i].xy; float r = length(d), edge = .35 + age * 3.4, x = r - edge;
-            float w = p * exp(-age * 1.1) * exp(-x * x * (x > 0. ? 9. : mix(5., .9, tones[i]))) / (1. + .22 * edge);
+            // Behind it the waves of the echo, which get lower as the echo does.
+            float hem = exp(-x * x * (x > 0. ? 9. : mix(5., .9, tones[i])));
+            if (x < 0. && echoes[i] > 0.) hem = max(hem, exp(x / 3.4 * 3.2 / echoes[i]));
+            float w = p * exp(-age * 1.1) * hem / (1. + .22 * edge);
             slope += d / max(r, .05) * sin(x * mix(5., 15., tones[i])) * w;
             lit += dyes[i] * w * (.35 * exp(-x * x * 14.) + 2.2 * exp(-age * 14.) * exp(-r * r * 3.));
           }

@@ -13,6 +13,11 @@
 //   noise        sea urchin spines, and bits of shell that fly and fall
 //   a low start  a swell that lifts everything, and light in the sky
 //   notes at the same time   arms out of a flower of music (plants.js)
+//   a sound that comes back   a water lily near the plant, for each such sound (again.js)
+//   an even rhythm   the plant sinks before the next sound is due, and comes up with it
+//   a slide      the branches of the horsetail at that frequency point up or down (scale.js)
+//   far away     further back and in the haze
+//   an echo      more waves behind each ring on the water, for as long as the echo lasts
 //   a frequency  bands in the colours of resistors: three on a petal, a leaf or a string, one
 //                at the foot of a part of a ring (`BANDS` in kit.js). The horsetail at the left
 //                (scale.js) has the same colours at its joints
@@ -36,11 +41,14 @@
 // has the same picture.
 import * as T3 from './three-0.188.min.js'
 import {BANDS, Bar, Copies, KEYS, LOW_KEY, RATE, ROWS, TAU, V, Water, at, clamp, dyeOf, hzOfKey, lerp, markOf, since} from './kit.js'
+import {lilies} from './again.js'
 import {FPS, Follow, S, T, WAVE_RATE} from './follow.js'
 import {Places} from './places.js'
 import {MOST, Plants, formOf} from './plants.js'
 import {Horsetail} from './scale.js'
 
+// How much of the colour of the haze the farthest source has.
+const HAZE = .5
 const TRAIL = 130, TRAIL_S = 2.6, ARCHES = 9, ARCH_S = 6
 // The part of a ring for each kind, when the sound is low and when it is high.
 const PARTS = [['tone', 'tone_high'], ['stack_low', 'stack'], ['pulses', 'pulses_high'], ['noise', 'noise_high']]
@@ -238,7 +246,7 @@ export class Garden extends Follow {
     S.add(this.stars)
     this.lights = Array.from({length: 4}, () => { const l = new T3.PointLight('#fff', 0, 16, 1.1); S.add(l); return l })
     this.arches = Array.from({length: ARCHES * 2}, () => ({bar: new Bar(S, 56, 7), P: Array.from({length: 56}, () => V())}))
-    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal_tone: 330, petal_stack: 330, petal_pulses: 330, petal_noise: 330, broad_tone: 160, broad_stack: 60, broad_pulses: 60, broad_noise: 60, core: 12, cap: 900, shard: 2200, wing: 1600, twig: 2400, leaf: 3000, heart: 400, tone_high: 1600, stack_low: 1600, pulses_high: 1600, noise_high: 1600, ...MOST}
+    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal_tone: 520, petal_stack: 520, petal_pulses: 520, petal_noise: 520, broad_tone: 160, broad_stack: 60, broad_pulses: 60, broad_noise: 60, core: 12, cap: 900, shard: 2200, wing: 1600, twig: 2400, leaf: 3000, heart: 400, pad: 24, tone_high: 1600, stack_low: 1600, pulses_high: 1600, noise_high: 1600, ...MOST}
     this.kit = Object.fromEntries(parts.filter(o => most[o.name]).map(o => [o.name, new Copies(S, o, most[o.name], {tint: surface(o.name, false), petal: surface(o.name, true), pollen: new T3.MeshStandardMaterial({color: '#ffd76a', roughness: .8, emissive: '#5a3a08'})})]))
     this.places = new Places(S, parts, surface)
     this.plants = new Plants(this)
@@ -267,10 +275,11 @@ export class Garden extends Follow {
 
   // A colour of a source: low is dark and full, high is pale. `dim`: less of it for a
   // source that does not stand out now.
-  tint(b, p, v) { return this.c.setHSL((b.hsl.h + (p - .4) * .16 + 1) % 1, clamp(b.hsl.s * (1.12 - .35 * p) * (.55 + .45 * this.dim)), clamp(.2 + .26 * p + .22 * v)).multiplyScalar(this.dim) }
+  // One that is far away is in the haze.
+  tint(b, p, v) { return this.c.setHSL((b.hsl.h + (p - .4) * .16 + 1) % 1, clamp(b.hsl.s * (1.12 - .35 * p) * (.55 + .45 * this.dim)), clamp(.2 + .26 * p + .22 * v)).multiplyScalar(this.dim).lerp(this.scene.fog.color, HAZE * (b.far || 0)) }
 
   // The other colour of a source, across the wheel, for the heads of its stamens.
-  accent(b, p, v) { return this.c.setHSL((b.hsl.h + .4 + p * .14) % 1, clamp(b.hsl.s * .72 * (.55 + .45 * this.dim)), clamp(.3 + .16 * p + .22 * v)).multiplyScalar(this.dim) }
+  accent(b, p, v) { return this.c.setHSL((b.hsl.h + .4 + p * .14) % 1, clamp(b.hsl.s * .72 * (.55 + .45 * this.dim)), clamp(.3 + .16 * p + .22 * v)).multiplyScalar(this.dim).lerp(this.scene.fog.color, HAZE * (b.far || 0)) }
 
   // How far each semitone is on as a note, while the notes are known (`notes_`, see app.js).
   // Between them is what the instruments sound like: the overtones of each note.
@@ -327,6 +336,7 @@ export class Garden extends Follow {
       this.dim = lerp(1, .5 + .5 * clamp(focus * 1.6), clamp(this.count - 1))
       since(b.hits, s, 5, (age, [, sal, e]) => { this.ring(b, e, sal, age, s); this.spray(b, e, sal, age, s) })
       this.plants.draw(b, s, now, here, focus, wave)
+      lilies(this.plants, b, s)
       this.ribbon(b, s, focus)
     }
     // The 4 sources that stand out most have a light, in front of the plant and over it, or it
@@ -347,7 +357,7 @@ export class Garden extends Follow {
     L.names(this.all, .3)
     const W = this.water
     let r = 0
-    since(this.events, s, 4, (age, [, sal, e]) => { if (r >= W.rings.length || sal < .04) return; W.rings[r].set(e.b.x, e.b.z, age, 1.5 * sal); W.tones[r] = clamp(e.tonal * 1.5); W.dyes[r++].copy(e.b.dye).multiplyScalar(.8) })
+    since(this.events, s, 4, (age, [, sal, e]) => { if (r >= W.rings.length || sal < .04) return; W.rings[r].set(e.b.x, e.b.z, age, 1.5 * sal); W.tones[r] = clamp(e.tonal * 1.5); W.echoes[r] = this.echo(e.b, e.t + .3); W.dyes[r++].copy(e.b.dye).multiplyScalar(.8) })
     for (; r < W.rings.length; r++) W.rings[r].w = 0
     // A star over the top of the picture would be a pale spot in the water, from nowhere.
     this.stars.visible = false

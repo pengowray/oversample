@@ -1,0 +1,446 @@
+What the middle layers of the models have that the Garden does not have yet. Made on 2026-12-30
+by the layers_*.py scripts in this folder. The recordings have ids only (read-, tune-, song- and
+both- are the test sounds of who_set.py, clip- those of viewer/, ref- those of maps.py).
+
+Columns: s1 to s6 are the ends of BirdNET+ V3.0's six stages (add_403, add_550, add_697, add_1260,
+add_2100, add_3509), grid its last layer. m1 to m16 are mn04's features[1] to features[16]. w0 is
+what goes into Whisper tiny's first layer, w1 to w4 what comes out of each. bp: Basic Pitch.
+"garden": what the Garden has now. "mel": mn04's 128 mel rows. "dsp": the 19 plain measurements
+of layers_sound.py together. The training sounds are made here; no reading saw the recording that
+it is scored on, except where a line says so.
+
+==== 1. layers_known.py: which layer tells what ====
+
+Made sounds: area under the curve for either-or (0.50 is guessing), otherwise R2. Held-out backgrounds.
+
+                                            n garden    mel    dsp     s1     s2     s3     s4     s5     s6   grid     m1     m3     m6     m9    m12    m15    m16     w0     w1     w2     w3     w4     bp
+slide's speed, octaves a second          1200   0.50  -0.00   0.94   0.76   0.91   0.94   0.92   0.92   0.90   0.82   0.54   0.69   0.75   0.89   0.86   0.80   0.82   0.91   0.94   0.95   0.92   0.88   0.13
+slides up or down                         823   0.90   0.50   1.00   1.00   1.00   1.00   1.00   1.00   1.00   1.00   0.96   1.00   1.00   1.00   1.00   1.00   1.00   1.00   1.00   1.00   1.00   1.00   0.73
+vibrato or steady                        1200   0.98   0.85   1.00   0.98   0.99   1.00   1.00   1.00   1.00   1.00   0.71   0.99   1.00   1.00   1.00   1.00   1.00   0.74   0.95   0.95   0.91   0.90   0.89
+vibrato's rate                            711   0.55   0.03   0.95   0.49   0.73   0.79   0.85   0.83   0.77   0.53  -0.01   0.61   0.64   0.75   0.57   0.41   0.40  -0.01   0.32   0.34   0.27   0.22   0.02
+trembles (3 to 14 a second)               600   0.90   0.74   0.99   0.74   0.96   0.97   0.97   0.97   0.99   0.97   0.50   0.85   0.93   0.95   0.95   0.94   0.93   0.75   0.90   0.92   0.91   0.88   0.68
+rate of that                              397   0.47   0.01   0.99   0.28   0.68   0.75   0.79   0.77   0.75   0.59  -0.01   0.40   0.66   0.70   0.64   0.45   0.46   0.07   0.47   0.57   0.53   0.50  -0.00
+rough (30 to 150 a second)                600   0.60   0.57   0.96   0.84   0.89   0.90   0.89   0.89   0.84   0.69   0.71   0.83   0.82   0.89   0.87   0.83   0.82   0.83   0.81   0.75   0.74   0.71   0.57
+rate of that                              391   0.12   0.22   0.01   0.37   0.49   0.44   0.43   0.39   0.37   0.04   0.08   0.46   0.52   0.55   0.50   0.34   0.41   0.44   0.56   0.50   0.37   0.32   0.07
+regular or uneven starts                 1200   0.91   0.66   0.99   0.70   0.79   0.86   0.96   0.99   0.99   0.95   0.64   0.70   0.73   0.91   0.93   0.93   0.92   0.73   0.84   0.89   0.89   0.87   0.74
+starts a second                          1200   0.49   0.28   0.66   0.33   0.54   0.58   0.69   0.70   0.65   0.53   0.17   0.38   0.48   0.53   0.52   0.41   0.45   0.48   0.58   0.65   0.62   0.53   0.18
+echo or dry                              1200   0.87   0.74   0.91   0.93   0.97   0.98   0.99   0.99   0.99   0.98   0.85   0.92   0.93   0.96   0.95   0.96   0.96   0.92   0.97   0.98   0.97   0.94   0.76
+length of the echo                        904   0.52   0.27   0.55   0.44   0.71   0.77   0.81   0.84   0.84   0.62   0.23   0.48   0.58   0.69   0.72   0.70   0.68   0.46   0.60   0.66   0.51   0.38   0.21
+near or far: sound over echo, dB          904   0.24   0.04   0.16   0.23   0.47   0.53   0.62   0.61   0.54   0.35   0.03   0.19   0.28   0.44   0.47   0.35   0.35   0.13   0.40   0.47   0.38   0.32   0.08
+louder or softer, dB a second            1200   0.03   0.12   0.50   0.21   0.33   0.40   0.46   0.38   0.23   0.08   0.12   0.15   0.22   0.26   0.19   0.12   0.12   0.06   0.15   0.17   0.39   0.35  -0.00
+brighter or darker, octaves a second     1200   0.11   0.34   0.34   0.48   0.50   0.50   0.52   0.49   0.27   0.07   0.40   0.41   0.41   0.41   0.32   0.28   0.24   0.31   0.22   0.15   0.38   0.32  -0.01
+how many voices at once                   642   0.67   0.21   0.54   0.53   0.68   0.74   0.76   0.77   0.75   0.54   0.30   0.40   0.61   0.67   0.65   0.66   0.66   0.55   0.69   0.68   0.61   0.50   0.46
+chord: clean or clashing                  558   0.90   0.94   0.78   1.00   1.00   1.00   1.00   1.00   0.99   0.95   0.79   1.00   0.99   1.00   0.99   0.99   0.99   0.99   1.00   1.00   0.99   0.95   0.85
+
+==== 2. layers_novel.py: what is left of the layers after the Garden's own values ====
+
+18507 moments of 206 recordings
+
+A. How much of what changes inside a recording follows from what the Garden has (R2)
+                      linear  network   main directions, network
+BirdNET stage 1         0.43     0.42   0.61 0.52 0.49 0.44 0.53 0.38 0.39 0.30 0.28 0.39
+BirdNET stage 2         0.25     0.26   0.72 0.69 0.55 0.34 0.47 0.33 0.36 0.32 0.28 0.29
+BirdNET stage 3         0.23     0.23   0.72 0.73 0.48 0.46 0.36 0.45 0.26 0.35 0.40 0.29
+BirdNET stage 4         0.24     0.24   0.80 0.66 0.48 0.53 0.40 0.39 0.49 0.47 0.41 0.40
+BirdNET stage 5         0.21     0.22   0.77 0.58 0.37 0.58 0.51 0.42 0.40 0.33 0.33 0.28
+BirdNET stage 6         0.09     0.09   0.12 0.34 0.23 0.14 0.24 0.14 0.19 0.18 0.20 0.09
+BirdNET last            0.02     0.03   0.09 0.21 0.06 0.09 0.11 0.08 0.03 0.03 0.07 0.07
+mn04 1                  0.47     0.45   0.46 0.83 0.51 0.70 0.57 0.22 0.55 0.56 0.62 0.28
+mn04 3                  0.40     0.38   0.69 0.54 0.58 0.46 0.26 0.40 0.30 0.35 0.30 0.25
+mn04 6                  0.28     0.28   0.71 0.49 0.55 0.49 0.31 0.46 0.34 0.28 0.34 0.32
+mn04 9                  0.25     0.24   0.77 0.51 0.45 0.40 0.54 0.40 0.30 0.35 0.31 0.28
+mn04 12                 0.22     0.22   0.75 0.62 0.46 0.45 0.43 0.45 0.36 0.37 0.40 0.28
+mn04 15                 0.13     0.12   0.57 0.35 0.26 0.19 0.32 0.21 0.17 0.13 0.16 0.15
+mn04 16                 0.11     0.12   0.27 0.44 0.46 0.18 0.18 0.20 0.17 0.16 0.23 0.13
+Whisper 0               0.06     0.09   0.03 0.05 0.01 0.03 0.33 0.49 0.04 0.02 0.04 0.08
+Whisper 1               0.15     0.20   0.06 0.73 0.56 0.60 0.64 0.51 0.52 0.45 0.53 0.38
+Whisper 2               0.10     0.15   0.07 0.58 0.02 0.04 0.03 0.11 0.16 0.33 0.06 0.29
+Whisper 3               0.10     0.15   0.15 0.07 0.37 0.49 0.06 0.01 0.23 0.17 0.08 0.30
+Whisper 4               0.07     0.10   0.09 0.21 0.13 0.21 0.21 0.30 0.10 0.27 0.23 0.14
+Basic Pitch             0.26     0.31   0.42 0.25 0.46 0.21 0.33 0.26 0.23 0.29 0.30 0.19
+
+B. The plain measurements in real recordings: R2 inside a recording
+              garden network      s1      s2      s3      s4      s5      s6    grid      m1      m3      m6      m9     m12     m15     m16      w0      w1      w2      w3      w4      bp
+slide           0.05    0.06    0.16    0.28    0.26    0.15    0.12    0.01    0.00    0.05    0.18    0.13    0.12    0.07    0.01    0.00    0.08    0.22    0.17    0.12    0.07    0.02
+gliding         0.10    0.21    0.20    0.27    0.28    0.23    0.20    0.05    0.02    0.06    0.20    0.21    0.23    0.19    0.08    0.07    0.10    0.27    0.23    0.19    0.14    0.03
+vibrato        -0.02   -0.01   -0.01   -0.01   -0.01   -0.01   -0.01   -0.01   -0.00   -0.01   -0.01   -0.00   -0.01   -0.01   -0.01   -0.01   -0.01   -0.01   -0.01   -0.01   -0.00   -0.00
+vib_rate       -0.00    0.00   -0.00    0.00    0.01    0.01    0.00   -0.01   -0.00   -0.00    0.00    0.00    0.00    0.00   -0.01   -0.02   -0.01    0.00    0.00   -0.01   -0.00    0.00
+tremble         0.39    0.51    0.32    0.33    0.37    0.39    0.39    0.20    0.08    0.13    0.30    0.34    0.39    0.41    0.27    0.27    0.27    0.39    0.38    0.36    0.31    0.08
+trem_rate       0.02    0.03    0.01    0.04    0.06    0.08    0.07    0.02    0.01   -0.00    0.01    0.04    0.06    0.05    0.02    0.02    0.00    0.04    0.04    0.03    0.02    0.00
+rough           0.24    0.46    0.14    0.20    0.20    0.13    0.12    0.05    0.02    0.06    0.17    0.16    0.15    0.11    0.04    0.05    0.15    0.19    0.12    0.09    0.04    0.03
+tail            0.06    0.04    0.04    0.04    0.05    0.08    0.04   -0.01   -0.01    0.00    0.03    0.02    0.00    0.02   -0.01   -0.02    0.03    0.05    0.04    0.03    0.01    0.01
+density         0.46    0.45    0.19    0.24    0.30    0.40    0.33    0.33    0.12    0.12    0.22    0.22    0.31    0.31    0.33    0.30    0.22    0.36    0.40    0.40    0.31    0.05
+regular         0.03    0.11    0.01    0.04    0.06    0.09    0.08    0.05    0.03   -0.02   -0.00    0.02    0.06    0.06    0.06    0.04    0.02    0.06    0.05    0.06    0.03    0.00
+period         -0.02   -0.01   -0.01   -0.01   -0.01   -0.00    0.02   -0.01   -0.01   -0.00   -0.00   -0.00   -0.02   -0.01   -0.01   -0.03   -0.01   -0.02   -0.01    0.02    0.01   -0.00
+build           0.04    0.05    0.00    0.01    0.02    0.10    0.19    0.07    0.01    0.00    0.00    0.00    0.01    0.00    0.03    0.02   -0.00    0.02    0.03    0.20    0.19    0.00
+drop            0.68    0.70    0.57    0.56    0.57    0.63    0.67    0.46    0.28    0.56    0.60    0.57    0.61    0.60    0.47    0.52    0.63    0.66    0.64    0.63    0.55    0.40
+bright          0.43    0.56    0.41    0.32    0.33    0.29    0.31    0.12    0.03    0.35    0.38    0.36    0.40    0.35    0.23    0.21    0.49    0.49    0.38    0.28    0.20    0.22
+brighter        0.15    0.23    0.08    0.11    0.14    0.30    0.24    0.09    0.01    0.05    0.07    0.17    0.26    0.19    0.14    0.07    0.03    0.12    0.10    0.14    0.13    0.02
+wider           0.08    0.25    0.07    0.08    0.08    0.17    0.15    0.07    0.02    0.02    0.03    0.05    0.09    0.07    0.09    0.07    0.02    0.09    0.07    0.10    0.09    0.00
+end             0.26    0.35    0.22    0.24    0.22    0.16    0.13    0.05    0.03    0.08    0.24    0.19    0.13    0.12    0.06    0.07    0.16    0.21    0.18    0.14    0.12    0.04
+again           0.10    0.19    0.05    0.07    0.07    0.12    0.16    0.15    0.06    0.04    0.04    0.04    0.06    0.07    0.10    0.08    0.33    0.33    0.32    0.32    0.30    0.02
+surprise        0.60    0.69    0.28    0.35    0.43    0.44    0.46    0.22    0.09    0.27    0.32    0.41    0.42    0.42    0.25    0.24    0.31    0.44    0.43    0.43    0.36    0.19
+
+C. Main directions of what is left of a layer: share of the layer's change, how well the
+direction comes back when found in the other half of the recordings (correlation), how long
+it holds (s), and the plain measurements it goes with (correlation inside recordings)
+BirdNET stage 2 1   0.03   0.99   0.2   R2  0.06   density +0.13, gliding -0.11, rough +0.11, slide +0.09
+BirdNET stage 2 2   0.03   0.97   0.2   R2  0.16   tremble -0.30, end -0.27, density -0.22, gliding -0.18
+BirdNET stage 2 3   0.02   0.94   0.2   R2  0.03   drop -0.13, slide +0.09, rough -0.07, surprise +0.07
+BirdNET stage 2 4   0.02   0.96   0.2   R2  0.02   surprise -0.12, drop +0.10, gliding -0.08, tremble -0.07
+BirdNET stage 2 5   0.02   0.91   0.2   R2  0.09   drop -0.17, surprise +0.13, end -0.13, rough -0.12
+BirdNET stage 3 1   0.03   0.99   0.2   R2  0.08   surprise +0.18, drop -0.13, slide +0.12, end -0.10
+BirdNET stage 3 2   0.02   0.99   0.2   R2  0.04   end -0.15, tremble -0.06, surprise +0.06, slide +0.05
+BirdNET stage 3 3   0.02   0.93   0.2   R2  0.03   surprise +0.13, drop -0.07, gliding -0.07, slide +0.05
+BirdNET stage 3 4   0.02   0.96   0.2   R2  0.08   tremble -0.21, end -0.18, gliding -0.18, drop +0.14
+BirdNET stage 3 5   0.01   0.76   0.2   R2  0.03   drop -0.13, trem_rate -0.08, surprise +0.08, gliding +0.07
+BirdNET stage 4 1   0.02   0.96   0.4   R2  0.12   build +0.19, tremble -0.16, gliding -0.15, surprise +0.13
+BirdNET stage 4 2   0.02   0.95   0.4   R2  0.01   brighter -0.08, again -0.06, slide -0.04, density -0.04
+BirdNET stage 4 3   0.02   0.63   0.4   R2  0.05   surprise +0.12, tremble +0.11, regular +0.09, build +0.09
+BirdNET stage 4 4   0.01   0.69   0.4   R2  0.03   surprise -0.11, end +0.09, drop +0.08, trem_rate +0.04
+BirdNET stage 4 5   0.01   0.72   0.4   R2  0.17   surprise +0.33, drop -0.32, tremble +0.27, density +0.16
+BirdNET stage 5 1   0.02   0.98   0.4   R2  0.01   tremble -0.05, density -0.05, gliding -0.05, period -0.05
+BirdNET stage 5 2   0.02   0.96   0.4   R2  0.01   surprise +0.09, drop -0.09, again -0.05, bright +0.04
+BirdNET stage 5 3   0.02   0.89   0.4   R2  0.13   drop +0.32, surprise -0.27, tremble -0.14, density -0.10
+BirdNET stage 5 4   0.02   0.79   0.4   R2  0.04   drop -0.15, brighter +0.10, tremble +0.09, density +0.09
+BirdNET stage 5 5   0.01   0.67   0.4   R2  0.00   drop +0.07, tremble -0.05, surprise -0.03, density -0.03
+BirdNET stage 6 1   0.16   1.00   0.4   R2  0.00   density -0.05, surprise -0.04, drop +0.03, bright -0.03
+BirdNET stage 6 2   0.02   0.53   1.0   R2  0.00   bright +0.08, surprise +0.07, tremble +0.06, tail -0.06
+BirdNET stage 6 3   0.03   0.99   0.4   R2  0.03   drop +0.15, surprise -0.11, again +0.11, period +0.06
+BirdNET stage 6 4   0.02   0.81   0.6   R2  0.00   tail -0.07, again +0.05, bright +0.03, trem_rate +0.02
+BirdNET stage 6 5   0.02   0.81   0.8   R2  0.03   drop -0.17, surprise +0.11, density +0.08, tremble +0.08
+BirdNET last    1   0.04   0.98   0.4   R2  0.04   drop +0.15, surprise -0.13, regular -0.08, tremble -0.07
+BirdNET last    2   0.02   0.71   0.4   R2  0.03   drop -0.16, bright -0.08, surprise +0.08, again -0.06
+BirdNET last    3   0.02   0.46   0.4   R2  0.01   drop +0.13, surprise -0.05, rough -0.05, end -0.05
+BirdNET last    4   0.02   0.49   0.6   R2  0.00   drop -0.09, tremble +0.07, surprise +0.06, end +0.05
+BirdNET last    5   0.02   0.35   0.6   R2 -0.00   tail -0.07, tremble +0.06, trem_rate -0.04, drop -0.04
+mn04 3          1   0.08   1.00   0.2   R2  0.15   end +0.29, tremble +0.25, density +0.22, rough +0.20
+mn04 3          2   0.05   1.00   0.2   R2  0.06   slide -0.15, end +0.14, gliding +0.11, surprise -0.08
+mn04 3          3   0.03   0.99   0.2   R2  0.04   slide +0.16, rough +0.07, gliding +0.06, end +0.04
+mn04 3          4   0.02   0.71   0.2   R2  0.13   drop +0.29, surprise -0.21, density -0.18, tremble -0.15
+mn04 3          5   0.02   0.70   0.2   R2  0.03   drop -0.11, end +0.11, density +0.10, tremble +0.09
+mn04 6          1   0.04   0.99   0.2   R2  0.09   end +0.23, tremble +0.20, density +0.15, rough +0.14
+mn04 6          2   0.03   0.80   0.2   R2  0.07   surprise -0.21, drop +0.21, tremble -0.12, density -0.12
+mn04 6          3   0.02   0.76   0.2   R2  0.07   gliding -0.18, tremble -0.13, rough +0.12, end -0.09
+mn04 6          4   0.02   0.90   0.2   R2  0.03   density -0.11, gliding +0.09, tremble -0.07, drop +0.07
+mn04 6          5   0.02   0.88   0.2   R2  0.00   trem_rate -0.07, regular +0.06, slide +0.05, tail -0.04
+mn04 9          1   0.03   0.99   0.4   R2  0.16   tremble +0.31, gliding +0.24, density +0.16, regular +0.15
+mn04 9          2   0.02   0.74   0.4   R2  0.11   drop +0.26, surprise -0.21, density -0.19, tremble -0.17
+mn04 9          3   0.02   0.78   0.4   R2  0.03   surprise +0.11, gliding +0.08, tail +0.08, trem_rate -0.07
+mn04 9          4   0.02   0.72   0.4   R2  0.02   tremble -0.11, density -0.09, end -0.09, rough +0.06
+mn04 9          5   0.02   0.53   0.4   R2  0.06   surprise -0.14, drop +0.13, gliding +0.12, density -0.11
+mn04 12         1   0.02   0.94   0.4   R2  0.11   tremble +0.28, gliding +0.18, density +0.14, end +0.14
+mn04 12         2   0.02   0.72   0.4   R2  0.02   gliding +0.09, rough -0.08, trem_rate -0.07, tremble +0.07
+mn04 12         3   0.02   0.66   0.4   R2  0.04   surprise -0.12, bright +0.12, gliding -0.11, tremble -0.07
+mn04 12         4   0.02   0.76   0.4   R2  0.05   surprise +0.17, drop -0.16, tremble +0.08, density +0.06
+mn04 12         5   0.02   0.52   0.4   R2  0.03   tremble -0.13, end -0.10, bright -0.08, surprise -0.08
+mn04 15         1   0.03   0.94   0.6   R2  0.02   bright +0.15, density +0.05, regular +0.05, tremble +0.05
+mn04 15         2   0.02   0.86   0.6   R2  0.02   drop -0.14, surprise +0.09, brighter -0.05, regular -0.05
+mn04 15         3   0.02   0.69   0.6   R2  0.07   tremble -0.21, drop +0.21, surprise -0.15, density -0.11
+mn04 15         4   0.02   0.62   0.6   R2  0.03   surprise +0.14, drop -0.09, tremble +0.08, brighter +0.06
+mn04 15         5   0.02   0.68   0.6   R2  0.01   tremble +0.10, end +0.07, surprise +0.07, rough +0.05
+mn04 16         1   0.06   1.00   0.6   R2  0.04   surprise -0.13, regular -0.10, tremble -0.08, again +0.07
+mn04 16         2   0.03   0.95   0.6   R2  0.03   bright +0.14, brighter +0.08, wider +0.06, trem_rate +0.03
+mn04 16         3   0.02   0.92   0.6   R2  0.01   rough -0.07, tail +0.06, tremble -0.06, density -0.03
+mn04 16         4   0.02   0.84   0.6   R2  0.01   surprise +0.11, tremble +0.06, drop -0.05, end +0.04
+mn04 16         5   0.02   0.59   0.6   R2  0.03   tremble -0.17, density -0.12, drop +0.08, gliding -0.08
+Whisper 1       1   0.43   1.00   4.0   R2  0.12   again +0.36, drop +0.04, surprise -0.04, density +0.04
+Whisper 1       2   0.02   0.99   0.4   R2  0.12   density -0.27, tremble -0.24, surprise -0.21, drop +0.21
+Whisper 1       3   0.01   0.97   0.2   R2  0.04   rough +0.12, trem_rate +0.11, end +0.10, bright -0.10
+Whisper 1       4   0.01   0.70   0.2   R2  0.06   tremble +0.15, end +0.14, gliding +0.11, slide -0.10
+Whisper 1       5   0.01   0.66   0.4   R2  0.03   bright +0.12, slide +0.09, tremble +0.07, surprise +0.07
+Whisper 4       1   0.08   1.00   0.2   R2 -0.00   again +0.03, drop +0.03, period -0.03, surprise -0.02
+Whisper 4       2   0.05   1.00   3.2   R2  0.03   again +0.17, density +0.09, tremble +0.07, drop -0.06
+Whisper 4       3   0.04   1.00   3.2   R2  0.04   again +0.23, surprise -0.05, build -0.04, period +0.04
+Whisper 4       4   0.03   0.99   2.0   R2  0.03   again +0.16, period +0.05, build -0.04, surprise -0.04
+Whisper 4       5   0.02   0.73   0.6   R2  0.01   again +0.10, density +0.05, gliding -0.03, end -0.02
+
+Not real: Whisper 1's first direction is the time since the start of its 30 s window (89% of it),
+and so are directions 2 to 4 of Whisper 4 (39 to 73%). 10% of BirdNET stage 6's first direction is
+the place in the 0.5 s between two windows.
+
+==== 3. layers_fit.py: one weight for each channel, and real recordings in made rooms ====
+
+A. One weight for each channel, bands joined: held-out score on made sounds
+                 s2     s3     s4     s5     s6     m3     m6     m9    m12    m15    m16     w1     w4
+slide          0.90   0.93   0.93   0.91   0.89   0.57   0.58   0.83   0.76   0.68   0.76   0.94   0.88
+vibrato        0.99   1.00   1.00   1.00   1.00   0.99   0.99   1.00   1.00   0.99   1.00   0.95   0.90
+tremble        0.97   0.97   0.98   0.98   0.98   0.86   0.93   0.95   0.94   0.92   0.92   0.90   0.88
+rough          0.88   0.88   0.89   0.87   0.82   0.77   0.78   0.83   0.83   0.73   0.76   0.81   0.71
+regular        0.79   0.86   0.97   0.99   0.99   0.72   0.73   0.90   0.92   0.88   0.90   0.84   0.87
+density        0.53   0.58   0.71   0.70   0.64   0.37   0.42   0.46   0.43   0.33   0.38   0.58   0.53
+echo           0.97   0.98   0.99   0.99   0.99   0.91   0.90   0.94   0.95   0.95   0.95   0.97   0.94
+length         0.67   0.74   0.80   0.82   0.83   0.31   0.38   0.56   0.58   0.63   0.64   0.60   0.38
+near           0.39   0.47   0.54   0.55   0.47   0.14   0.18   0.25   0.31   0.26   0.32   0.40   0.32
+build          0.14   0.19   0.24   0.24   0.13   0.12   0.09   0.11   0.10   0.07   0.09   0.15   0.35
+brighter       0.38   0.39   0.36   0.40   0.21   0.31   0.30   0.27   0.19   0.18   0.20   0.22   0.32
+voices         0.64   0.73   0.74   0.75   0.71   0.36   0.49   0.58   0.58   0.63   0.58   0.69   0.50
+clash          0.95   0.96   0.98   0.95   0.93   0.84   0.73   0.86   0.96   0.96   0.98   1.00   0.95
+
+B. Real recordings in made rooms. Fitted on made sounds only. Rank correlation with the truth
+                 s2     s3     s4     s5     s6     m3     m6     m9    m12    m15    m16  modul   tail
+made sounds, the usual way without a model: near 0.41, with the measurements of layers_sound.py 0.44; echo 0.93, with the measurements of layers_sound.py 0.96; length 0.71, with the measurements of layers_sound.py 0.71; 
+near all       0.53   0.53   0.55   0.54   0.54   0.26   0.46   0.54   0.45   0.37   0.35   0.28   0.18
+leng all       0.42   0.49   0.49   0.57   0.64   0.33   0.38   0.50   0.50   0.51   0.43   0.28   0.32
+near speech    0.74   0.77   0.87   0.85   0.85   0.53   0.69   0.79   0.68   0.64   0.63   0.72   0.45
+leng speech    0.90   0.92   0.95   0.95   0.94   0.79   0.76   0.89   0.88   0.91   0.88   0.94   0.90
+near music     0.47   0.50   0.64   0.52   0.59   0.21   0.40   0.47   0.45   0.35   0.39   0.19   0.10
+leng music     0.43   0.52   0.51   0.55   0.58   0.27   0.31   0.46   0.43   0.46   0.37   0.20   0.17
+near animals   0.51   0.45   0.36   0.41   0.39   0.14   0.37   0.47   0.37   0.33   0.24   0.28   0.17
+leng animals   0.10   0.24   0.21   0.37   0.58   0.18   0.29   0.29   0.33   0.31   0.15   0.18   0.24
+
+Near or far (dB) and the length of the echo (octaves of s) from BirdNET stage 4, 128 weights, fitted on both kinds of sound. Held-out recordings:
+  near: R2 0.49; rank correlation made 0.71, speech 0.90, music 0.68, animals 0.69; typical error 3.2
+  length: R2 0.65; rank correlation made 0.89, speech 0.94, music 0.63, animals 0.73; typical error 0.4
+  near without a model (60 plain values): R2 0.26; made 0.60, speech 0.72, music 0.24, animals 0.39
+  length without a model (60 plain values): R2 0.32; made 0.73, speech 0.79, music 0.34, animals 0.33
+Two sounds at once, each in its own room; the low one is read in the rows under 1.4 kHz, the high one in those over 3 kHz.
+  low rows: with the low sound's distance 0.68, with the high one's 0.01; high rows: with the high one's 0.64, with the low one's 0.03
+Mean of the columns (1/6 s each) of a window: rank correlation of near, and of the echo's length
+  one in the middle     0.64  0.64
+  3 in the middle       0.74  0.76
+  7 in the middle       0.78  0.81
+  all 18                0.81  0.83
+  the last one (live)   0.47  0.39
+  the last 3 (live)     0.66  0.64
+  the last 7 (live)     0.75  0.76
+
+==== 4. layers_again.py: the same sound again, and a change of scene ====
+
+Area under the curve; 0.50 is guessing.
+
+                  | short sounds: same or not       | sections
+                  | other     same      louder      | change      change or   came back
+                  | recording recording or other    | or nothing  only level  or a third | fitted
+BirdNET stage 1   | 1.00      0.93      0.95        | 0.86        0.91        0.84      | 0.97
+BirdNET stage 2   | 1.00      0.99      0.99        | 0.90        0.93        0.87      | 0.98
+BirdNET stage 3   | 1.00      0.99      0.99        | 0.93        0.96        0.88      | 0.97
+BirdNET stage 4   | 1.00      0.99      0.99        | 0.93        0.96        0.88      | 0.97
+BirdNET stage 5   | 1.00      0.99      0.99        | 0.95        0.97        0.89      | 0.96
+BirdNET stage 6   | 0.99      0.93      0.97        | 0.87        0.90        0.85      | 0.90
+BirdNET last      | 0.95      0.80      0.89        | 0.67        0.73        0.81      | 0.72
+mn04 1            | 0.97      0.84      0.90        | 0.90        0.88        0.85      | 0.95
+mn04 3            | 1.00      0.97      0.97        | 0.89        0.88        0.83      | 0.97
+mn04 6            | 1.00      0.98      0.98        | 0.94        0.94        0.87      | 0.96
+mn04 9            | 1.00      0.98      0.98        | 0.95        0.96        0.87      | 0.96
+mn04 12           | 1.00      0.98      0.99        | 0.96        0.97        0.90      | 0.96
+mn04 15           | 1.00      0.93      0.97        | 0.92        0.96        0.89      | 0.93
+mn04 16           | 0.99      0.86      0.93        | 0.84        0.90        0.87      | 0.84
+Whisper 0         | 0.88      0.75      0.81        | 0.98        0.91        0.71      | 0.97
+Whisper 1         | 0.91      0.79      0.83        | 1.00        0.90        0.64      | 0.98
+Whisper 2         | 0.96      0.87      0.91        | 1.00        0.87        0.65      | 0.98
+Whisper 3         | 0.99      0.93      0.96        | 0.91        0.83        0.72      | 0.97
+Whisper 4         | 0.98      0.93      0.95        | 0.74        0.77        0.68      | 0.94
+Basic Pitch       | 0.97      0.86      0.89        | 0.91        0.90        0.83      | 0.92
+plain levels      | 1.00      0.94      0.93        | 0.88        0.87        0.82      | 0.98
+loudness only     | 0.50      0.49      0.00        | 0.75        0.29        0.46      | nan
+
+"change or nothing" means little for Whisper: its values change with the place in its window.
+"loudness only" is 0.00 in the third column because of how those pairs are chosen.
+stage 4, 128 val. | 1.00      0.96      0.97        | 0.89        0.94        0.82      | 0.97
+stage 5, 160 val. | 1.00      0.96      0.97        | 0.92        0.96        0.86      | 0.97
+mn04 12, 48 val.  | 1.00      0.94      0.96        | 0.92        0.94        0.85      | 0.95
+
+The same sound made a little differently each time (speed, tone colour, echo, loudness): area under the curve
+                  | over the mean of | over the scene | over all scenes | fitted, over    | the other
+                  | the starts       |                |                 | the scene       | recording
+BirdNET stage 1   | 0.83             | 0.74           | 0.72            | 0.88            | 0.97
+BirdNET stage 2   | 0.96             | 0.90           | 0.89            | 0.92            | 1.00
+BirdNET stage 3   | 0.97             | 0.92           | 0.91            | 0.92            | 1.00
+BirdNET stage 4   | 0.96             | 0.92           | 0.89            | 0.92            | 1.00
+BirdNET stage 5   | 0.96             | 0.90           | 0.89            | 0.92            | 1.00
+BirdNET stage 6   | 0.87             | 0.85           | 0.77            | 0.82            | 0.98
+BirdNET last      | 0.72             | 0.75           | 0.75            | 0.67            | 0.91
+mn04 1            | 0.77             | 0.68           | 0.68            | 0.80            | 0.94
+mn04 3            | 0.89             | 0.82           | 0.80            | 0.88            | 0.99
+mn04 6            | 0.92             | 0.86           | 0.83            | 0.90            | 1.00
+mn04 9            | 0.93             | 0.88           | 0.84            | 0.89            | 1.00
+mn04 12           | 0.93             | 0.89           | 0.85            | 0.88            | 1.00
+mn04 15           | 0.85             | 0.84           | 0.78            | 0.83            | 0.99
+mn04 16           | 0.79             | 0.81           | 0.77            | 0.77            | 0.97
+Whisper 0         | 0.63             | 0.58           | 0.58            | 0.86            | 0.72
+Whisper 1         | 0.74             | 0.70           | 0.68            | 0.91            | 0.86
+Whisper 2         | 0.82             | 0.77           | 0.76            | 0.91            | 0.94
+Whisper 3         | 0.90             | 0.84           | 0.84            | 0.91            | 0.98
+Whisper 4         | 0.89             | 0.85           | 0.85            | 0.89            | 0.97
+Basic Pitch       | 0.78             | 0.75           | 0.72            | 0.80            | 0.96
+plain levels      | 0.85             | 0.77           | 0.73            | 0.87            | 0.98
+plain levels, not standardised, moved by up to 3 rows: 0.81; the other recording 0.94
+
+Taking turns (A B A, against A B C, A A B, A B B and A A A), area under the curve:
+  s3: 0.95 (263 of 1190)
+  s4: 0.94 (263 of 1190)
+  m9: 0.92 (263 of 1190)
+  m12: 0.92 (263 of 1190)
+  mel: 0.87 (263 of 1190)
+
+Change of scene from mn04's layer 12: middle value, and the middle 80%
+  another recording begins    0.75  0.54 to 0.94
+  the same goes on            0.37  0.27 to 0.53
+  only a step of 8 or 10 dB   0.38  0.29 to 0.50
+  area under the curve: change or nothing 0.96, change or only level 0.97
+  over 0.59 (5% of the moments without a change) are 0.82 of the changes and 0.03 of the steps in level
+
+==== 5. layers_real.py: real recordings ====
+
+A. Share of the change that is inside a recording, and how much each kind has inside (SD, all together = 1)
+               inside            reading           songs           tunes  reading + musi           birds         insects  mammals, frogs  phone recordin          places  machines, fole  the page's cli
+near s4          0.35               0.78            0.57            0.53            0.68            0.51            0.57            0.52            0.60            0.51            0.61            0.54
+length s4        0.27               0.57            0.66            0.45            0.64            0.44            0.40            0.56            0.52            0.47            0.61            0.54
+near s3          0.48               0.95            0.90            0.68            0.88            0.52            0.57            0.52            0.61            0.51            0.70            0.62
+near m12         0.46               0.82            0.73            0.63            0.99            0.54            0.53            0.57            0.74            0.67            0.63            0.61
+regular s5       0.58               0.87            0.74            0.64            0.86            0.73            0.72            0.75            0.78            0.64            0.80            0.85
+voices s4        0.43               1.01            0.86            0.55            0.82            0.51            0.46            0.54            0.57            0.50            0.58            0.59
+build s4         0.78               1.29            0.77            0.71            0.92            0.66            0.64            0.83            0.88            0.71            1.06            0.87
+brighter s4      0.58               1.28            0.80            0.58            0.91            0.51            0.51            0.63            0.66            0.47            0.82            0.69
+regular          0.24               0.36            0.62            0.60            0.34            0.50            0.52            0.54            0.57            0.49            0.33            0.51
+build            0.98               2.04            0.67            0.41            0.62            0.43            0.65            0.67            1.03            0.35            1.16            0.62
+brighter         0.95               1.31            0.81            0.75            0.84            1.02            1.07            1.30            0.90            0.56            0.87            0.91
+slide            0.92               1.29            0.65            0.65            1.18            1.06            0.72            0.74            1.09            0.87            0.84            0.80
+gliding          0.61               1.34            0.52            0.59            1.00            0.60            0.67            0.59            0.72            0.45            0.62            0.61
+rough            0.46               0.91            0.45            0.46            0.70            0.31            0.75            0.43            0.52            0.22            1.24            0.94
+tremble          0.43               1.10            0.34            0.37            0.87            0.42            0.64            0.69            0.63            0.24            0.62            0.69
+vibrato          0.76               0.11            1.20            2.18            0.07            0.00            0.56            0.13            0.00            0.00            0.00            0.00
+density          0.27               0.62            0.47            0.41            0.59            0.49            0.40            0.68            0.64            0.42            0.51            0.50
+tail             0.15               0.26            0.34            0.30            0.30            0.40            0.44            0.51            0.50            0.31            0.38            0.60
+drop             0.95               2.16            0.62            0.38            0.73            0.33            0.66            0.65            0.73            0.26            0.81            0.65
+
+B. Mean of each kind
+                                 reading           songs           tunes  reading + musi           birds         insects  mammals, frogs  phone recordin          places  machines, fole  the page's cli
+near s4                             2.44           -1.37           -1.61            2.77           -0.29            1.83           -2.40           -1.52           -2.24           -1.21            0.25
+length s4                          -1.62           -0.15           -0.17           -1.02           -0.14           -0.48           -0.18           -0.32            0.14           -0.55           -0.38
+near s3                             2.52            0.22           -0.91            2.82           -0.01            1.58           -1.79            0.12           -0.98           -0.67            0.55
+near m12                            7.05           -1.25           -1.07            4.11            1.49           -0.89           -1.40            0.17           -2.31           -1.34           -1.33
+regular s5                         -0.46           -0.08           -0.13           -0.27           -0.45           -0.42           -0.64           -0.52           -0.62           -0.34           -0.25
+voices s4                           0.22            0.56            0.17            0.67           -0.25           -0.35           -0.25           -0.16           -0.08           -0.22           -0.16
+build s4                            0.45            0.06           -0.08            0.67            0.18           -0.19           -0.09            0.05            0.08            0.67            0.13
+brighter s4                        -0.04           -0.99           -0.89           -0.15            0.02            0.19           -0.03            0.08           -0.03           -0.00           -0.32
+regular                             0.32            0.56            0.59            0.33            0.14            0.34            0.23            0.26            0.18            0.21            0.36
+build                               0.06           -0.14            0.01           -0.10           -0.03            0.22            0.09            0.21            0.10           -0.12            0.21
+brighter                            0.01            0.02           -0.00            0.01           -0.01            0.01            0.01           -0.00           -0.00           -0.01           -0.01
+slide                              -0.50           -0.01           -0.03           -0.32           -0.03           -0.01            0.03           -0.12           -0.05           -0.09           -0.06
+gliding                             1.17            0.52            0.55            0.99            0.54            0.53            0.48            0.63            0.46            0.53            0.59
+rough                               0.52            0.35            0.37            0.46            0.37            0.54            0.40            0.46            0.41            0.64            0.47
+tremble                             0.98            0.33            0.36            0.81            0.27            0.52            0.39            0.45            0.25            0.43            0.52
+vibrato                             0.00            0.00            0.00            0.00            0.00            0.00            0.00            0.00            0.00            0.00            0.00
+density                             4.21            2.74            3.17            4.43            1.13            1.85            2.24            2.72            1.19            2.64            2.53
+tail                               -0.46            1.03            0.92           -0.14            0.47            0.42            0.26            0.52            0.70            0.42            0.28
+drop                               -0.21            0.06           -0.02            0.08            0.00           -0.25           -0.28           -0.44           -0.13            0.07           -0.39
+
+C. Recordings with the highest and lowest mean, and the moments (s) with the highest and lowest value of all
+near s4        high: tune-06, clip-prelude, both-06, tune-18, clip-squirrel; low: ref-place-12, ref-machine-18, ref-mammals-14, clip-people, tune-20
+               moments high: read-19 6.3, ref-insects-18 2.4, ref-inat-20 8.8, ref-insects-07 14.4; low: tune-20 7.0, tune-10 1.0, read-07 3.5, ref-inat-20 10.8
+length s4      high: ref-mammals-01, tune-14, tune-11, ref-place-03, song-02; low: read-12, ref-machine-13, read-05, read-07, read-02
+               moments high: ref-mammals-01 4.5, ref-place-03 3.2, ref-place-02 3.5, ref-machine-20 2.4; low: read-05 4.6, read-02 8.0, read-07 8.6, read-21 3.5
+near s3        high: tune-06, clip-prelude, tune-18, both-06, ref-inat-15; low: clip-people, ref-machine-18, ref-mammals-14, tune-24, tune-07
+               moments high: ref-insects-18 2.4, ref-machine-07 1.9, tune-06 15.2, ref-birds-04 15.9; low: read-00 0.5, ref-mammals-14 16.5, ref-machine-13 1.2, song-05 16.0
+near m12       high: read-13, read-29, read-28, read-16, tune-06; low: tune-03, ref-machine-17, ref-place-12, clip-people, tune-20
+               moments high: read-16 4.7, ref-birds-04 15.9, ref-place-14 15.9, read-02 4.1; low: clip-people 10.6, ref-place-12 5.6, tune-14 18.7, tune-20 19.3
+regular s5     high: tune-07, clip-prelude, tune-00, clip-car, ref-machine-11; low: ref-place-11, ref-inat-03, ref-insects-15, ref-mammals-08, ref-insects-16
+               moments high: clip-typewriter 4.2, clip-prelude 1.0, tune-07 15.5, clip-king 13.6; low: ref-insects-07 15.0, read-16 13.0, ref-machine-13 1.3, ref-mammals-09 2.4
+voices s4      high: tune-06, both-06, both-08, song-04, song-03; low: ref-insects-02, clip-cricket, ref-machine-15, ref-machine-13, clip-typewriter
+               moments high: both-06 5.8, song-06 18.9, tune-06 14.6, both-08 8.0; low: song-05 15.7, clip-typewriter 17.2, ref-machine-15 10.2, ref-machine-08 6.6
+build s4       high: read-26, tune-24, ref-machine-16, tune-06, ref-machine-12; low: ref-mammals-06, clip-cricket, ref-place-16, ref-insects-02, tune-19
+               moments high: ref-machine-08 7.1, read-11 1.9, clip-typewriter 17.4, ref-machine-15 10.4; low: read-22 19.4, tune-10 15.9, clip-deer 18.5, read-00 19.3
+brighter s4    high: ref-place-16, ref-insects-22, ref-insects-08, ref-inat-21, ref-inat-17; low: tune-01, tune-20, tune-09, clip-prelude, tune-27
+               moments high: read-06 2.7, read-12 15.8, read-07 5.5, read-01 3.5; low: read-11 5.0, read-19 6.2, read-06 8.0, ref-inat-20 8.9
+regular        high: clip-prelude, tune-09, tune-25, tune-18, tune-01; low: ref-machine-18, ref-birdset-23, ref-birdset-25, ref-birdset-20, ref-machine-11
+               moments high: tune-09 3.2, song-02 6.8, tune-21 6.1, tune-18 10.0; low: ref-mammals-01 12.2, ref-birdset-12 2.1, ref-place-22 18.2, ref-place-21 19.5
+build          high: read-26, read-11, ref-place-11, clip-mix, read-15; low: ref-birds-13, read-09, read-16, ref-machine-07, ref-machine-08
+               moments high: read-26 0.9, ref-inat-20 11.3, read-21 5.6, read-06 10.4; low: ref-inat-20 8.9, read-21 3.0, read-06 17.2, read-27 4.0
+brighter       high: ref-insects-14, ref-inat-24, ref-mammals-08, ref-insects-09, read-16; low: ref-inat-26, ref-birdset-18, ref-birds-18, ref-birds-13, ref-insects-03
+               moments high: ref-insects-14 12.1, tune-10 17.0, read-23 5.5, read-28 19.5; low: ref-mammals-02 18.4, ref-birdset-18 0.9, ref-insects-14 6.7, ref-mammals-14 7.4
+slide          high: ref-birdset-09, ref-inat-04, ref-mammals-14, ref-inat-12, ref-insects-04; low: read-05, read-20, ref-machine-13, tune-00, ref-inat-15
+               moments high: read-02 14.8, both-02 14.8, ref-birdset-09 18.0, both-04 16.5; low: read-16 13.0, read-02 16.3, ref-machine-13 1.5, ref-insects-03 7.3
+gliding        high: ref-insects-06, tune-26, read-02, read-21, read-29; low: ref-insects-18, ref-inat-24, ref-insects-14, ref-machine-11, ref-machine-18
+               moments high: read-21 16.5, read-02 16.3, read-29 14.7, read-16 16.4; low: read-07 19.4, ref-machine-08 6.0, ref-machine-18 19.4, read-08 3.0
+rough          high: ref-machine-15, clip-typewriter, ref-insects-22, ref-machine-08, ref-machine-12; low: ref-birdset-20, song-05, ref-machine-20, ref-birdset-10, tune-06
+               moments high: ref-machine-15 14.9, clip-typewriter 7.6, ref-machine-08 18.4, ref-machine-07 8.5; low: read-07 5.1, read-12 0.5, read-26 5.4, read-11 1.2
+tremble        high: ref-machine-15, clip-typewriter, ref-insects-06, read-00, read-24; low: ref-birdset-10, ref-insects-14, ref-inat-24, ref-machine-11, ref-machine-18
+               moments high: clip-typewriter 9.4, ref-machine-15 2.4, ref-inat-07 18.5, ref-mammals-08 8.0; low: ref-machine-08 6.5, clip-typewriter 5.0, ref-inat-20 10.9, ref-insects-07 14.7
+vibrato        high: tune-13, tune-24, tune-01, tune-28, ref-insects-14; low: ref-insects-22, ref-place-20, ref-place-21, ref-place-22, ref-birds-18
+               moments high: tune-13 16.8, tune-24 12.6, tune-15 6.4, song-05 10.3; low: both-00 0.5, ref-birds-18 11.8, ref-place-22 19.2, ref-place-21 19.0
+density        high: tune-06, ref-inat-03, ref-frogs-02, both-06, ref-inat-02; low: ref-machine-18, ref-birdset-23, ref-birdset-25, ref-machine-11, ref-birdset-20
+               moments high: tune-06 12.3, tune-10 13.9, ref-inat-03 16.3, ref-machine-13 9.6; low: ref-inat-24 15.8, ref-birdset-21 9.9, ref-inat-26 0.6, ref-inat-13 10.1
+tail           high: ref-machine-11, ref-inat-24, tune-18, ref-insects-14, tune-19; low: clip-squirrel, ref-birdset-10, ref-machine-07, clip-bat, ref-machine-15
+               moments high: tune-18 0.5, tune-19 5.0, ref-inat-24 6.4, ref-insects-14 4.9; low: ref-machine-07 8.2, ref-mammals-08 7.1, read-27 5.6, read-16 19.4
+drop           high: read-06, ref-machine-08, ref-machine-07, read-16, read-07; low: clip-mix, ref-inat-16, read-22, ref-place-11, read-26
+               moments high: ref-inat-20 9.1, read-26 9.1, read-21 3.6, read-05 1.7; low: read-26 1.6, read-21 5.4, read-06 10.4, read-27 10.8
+
+D. The same sound again: share of the starts that are like one in the 12 s before, by kind
+plain levels     same from 0.76; reading 0.53, songs 0.43, tunes 0.54, reading + music 0.19, birds 0.35, insects 0.69, mammals, frogs 0.46, phone recordings 0.47, places 0.19, machines, foley 0.29, the page's clips 0.63
+                 bat 0.73 of 11, car nan of 3, cricket 0.98 of 46, dawn 0.50 of 10, deer 0.59 of 34, frog 0.25 of 88, king 0.71 of 69, mix 0.94 of 97, people 0.00 of 57, prelude 0.86 of 88, river 0.17 of 6, squirrel 0.66 of 29, story 0.28 of 67, thunder 0.41 of 27, typewriter 0.86 of 69
+stage 4, over this recording's mean same from 0.71; reading 0.20, songs 0.45, tunes 0.31, reading + music 0.25, birds 0.37, insects 0.16, mammals, frogs 0.26, phone recordings 0.19, places 0.11, machines, foley 0.26, the page's clips 0.41
+                 bat 0.36 of 11, car nan of 3, cricket 0.00 of 46, dawn 0.50 of 10, deer 0.26 of 34, frog 0.25 of 88, king 0.83 of 69, mix 0.71 of 97, people 0.18 of 57, prelude 0.60 of 88, river 0.00 of 6, squirrel 0.17 of 29, story 0.15 of 67, thunder 0.04 of 27, typewriter 0.52 of 69
+both ways agree on 0.58 of 8494 starts; correlation 0.35
+stage 4, over the mean of all same from 0.86; reading 0.24, songs 0.46, tunes 0.80, reading + music 0.18, birds 0.57, insects 0.82, mammals, frogs 0.44, phone recordings 0.45, places 0.15, machines, foley 0.82, the page's clips 0.64
+                 bat 0.82 of 11, car nan of 3, cricket 0.98 of 46, dawn 0.60 of 10, deer 0.44 of 34, frog 0.56 of 88, king 0.86 of 69, mix 0.60 of 97, people 0.04 of 57, prelude 0.98 of 88, river 0.00 of 6, squirrel 0.59 of 29, story 0.09 of 67, thunder 0.59 of 27, typewriter 0.94 of 69
+both ways agree on 0.62 of 8494 starts; correlation 0.40
+
+E. How much of each follows from what the Garden has at the same moment (R2 inside a recording, left out of the fit)
+                      inside  linear  network   highest correlation with another of these
+near                    0.43    0.11     0.14   stage 5 regular +0.18, density +0.16
+echo's length           0.31    0.08     0.12   density -0.13, regular -0.08
+voices at once          0.41    0.41     0.43   density +0.33, stage 5 regular +0.25
+change, mn04 12         0.84    0.04    -0.02   change, stage 5 +0.95, change, 48 values +0.95
+change, 48 values       0.79    0.03    -0.03   change, mn04 12 +0.95, change, stage 5 +0.90
+change, stage 5         0.88    0.05     0.01   change, mn04 12 +0.95, change, 48 values +0.90
+change, plain           0.54   -0.00    -0.07   change, 48 values +0.76, change, mn04 12 +0.75
+regular                 0.25    0.05     0.08   density +0.36, tremble +0.13
+build                   0.97    0.05     0.04   change, plain +0.08, echo's length +0.08
+slide                   0.94    0.04     0.05   build +0.04, density -0.03
+rough                   0.64    0.23     0.44   tremble +0.19, density +0.11
+tremble                 0.50    0.38     0.49   density +0.27, rough +0.19
+vibrato                 0.98   -0.00    -0.01   regular -0.01, voices at once -0.01
+density                 0.28    0.45     0.44   regular +0.36, voices at once +0.33
+stage 5 regular         0.54    0.12     0.16   voices at once +0.25, near +0.18
+
+F. The mixed clip: cricket 0 to 17 s, birds 5 to 26, speech 11 to 21, music 19 to 30. The highest changes of scene (s)
+change, mn04 12     5.1 (1.05), 11.6 (0.69), 15.5 (0.96), 17.3 (0.70), 20.9 (0.78), 25.9 (1.01), 27.5 (0.71)
+change, 48 values   4.9 (0.97), 6.5 (0.61), 11.5 (0.70), 15.4 (0.88), 17.2 (0.66), 20.7 (0.76), 25.9 (0.87)
+change, stage 5     5.0 (0.99), 6.5 (0.72), 11.6 (0.80), 15.5 (0.75), 18.5 (0.58), 20.9 (0.70), 25.9 (0.78)
+change, plain       5.3 (1.49), 6.8 (1.01), 8.3 (0.60), 11.6 (0.66), 20.6 (0.50), 25.9 (1.22), 27.4 (0.80)
+
+G. Highest change of scene in each kind of recording: median of the recordings' highest value, in units of the median of all moments
+change, mn04 12     reading 1.8, songs 2.0, tunes 1.5, reading + music 1.9, birds 1.7, insects 1.6, mammals, frogs 1.6, phone recordings 1.6, places 1.5, machines, foley 1.3, the page's clips 1.5
+change, plain       reading 5.8, songs 3.3, tunes 3.0, reading + music 4.2, birds 1.4, insects 2.1, mammals, frogs 2.0, phone recordings 2.3, places 1.0, machines, foley 1.0, the page's clips 2.5
+
+H. The plain measurements in the page's clips: mean
+bat         near 4.03, echo's length 0.47, voices at once -0.23, regular 0.12, slide 0.04, rough 0.24, tremble 0.28, density 0.54
+car         near 6.02, echo's length -0.18, voices at once -0.28, regular 0.01, slide 0.01, rough 0.37, tremble 0.14, density 0.16
+cricket     near 8.86, echo's length -0.78, voices at once -0.85, regular 0.77, slide -0.07, rough 0.53, tremble 0.97, density 2.37
+dawn        near 4.21, echo's length 0.15, voices at once -0.42, regular 0.15, slide -0.16, rough 0.34, tremble 0.22, density 0.76
+deer        near 2.30, echo's length -0.15, voices at once 0.10, regular 0.25, slide 0.13, rough 0.29, tremble 0.42, density 2.35
+frog        near 7.42, echo's length -0.76, voices at once 0.42, regular 0.35, slide 0.27, rough 0.43, tremble 0.59, density 5.18
+king        near 4.77, echo's length -0.97, voices at once 0.20, regular 0.64, slide 0.11, rough 0.26, tremble 0.59, density 3.54
+mix         near 5.32, echo's length -0.50, voices at once 0.26, regular 0.48, slide -0.05, rough 0.38, tremble 0.46, density 3.57
+people      near -5.34, echo's length -0.44, voices at once -0.24, regular 0.34, slide -0.09, rough 0.42, tremble 0.35, density 3.15
+prelude     near 10.66, echo's length -0.79, voices at once 0.52, regular 0.93, slide 0.06, rough 0.41, tremble 0.30, density 4.50
+river       near 7.18, echo's length 0.60, voices at once 0.13, regular 0.05, slide 0.05, rough 0.38, tremble 0.14, density 0.38
+squirrel    near 12.27, echo's length -0.62, voices at once -0.80, regular 0.42, slide -0.37, rough 0.64, tremble 0.50, density 2.30
+story       near 4.60, echo's length -1.52, voices at once 0.22, regular 0.31, slide -0.04, rough 0.41, tremble 1.02, density 3.96
+thunder     near 6.69, echo's length 0.29, voices at once -0.37, regular 0.22, slide 0.03, rough 0.55, tremble 0.35, density 1.52
+typewriter  near 8.94, echo's length -2.23, voices at once -1.06, regular 0.32, slide -0.77, rough 1.39, tremble 1.51, density 3.74
+
+I. Clashing chords: correlation of a layer's reading (1: clean) with the clash of Basic Pitch's notes, inside each of the recordings of music: median, and the middle half
+w1     -0.07  -0.13 to 0.05  (30 recordings)
+s4     -0.06  -0.14 to 0.10  (30 recordings)
+m12    -0.10  -0.22 to -0.00  (30 recordings)
+m16    -0.21  -0.39 to -0.06  (30 recordings)
+
+==== 6. layers_sound.py test: the plain measurements ====
+
+middle 3 s                           slide   gliding   vibrato  vib_rate   tremble trem_rate     rough      tail   density   regular    period     build     again
+level tone, 1 kHz                    -0.01      0.12      0.00      3.50      0.22      3.00      0.04      0.37      1.28      0.66      1.00     -0.55      1.00
+tone up 2 oct/s                       1.51      1.56      0.00      3.50      0.43      3.00      0.04      0.66      1.82      0.89      1.00     -0.59      1.00
+tone down 2 oct/s                    -1.63      1.56      0.00      3.50      0.44      3.00      0.04      0.52      2.18      0.88      1.00     -0.46      1.00
+tone up 8 oct/s                       2.98      3.40      0.00      4.25      1.32      3.00      0.13      0.25      3.22      0.93      1.00     -0.88      0.93
+vibrato 6/s, half a semitone         -0.00      0.24      1.00      6.00      0.10      6.00      0.01      0.18      0.29      0.04      0.33      0.00      0.97
+tremolo 6/s                          -0.00      0.22      0.00      8.75      0.81      6.00      0.01      0.77      0.29      0.05      0.17     -0.04      0.96
+rough, 70/s                          -0.00      0.00      0.00      8.75      0.00     10.00      0.78      1.00      0.29      0.02      1.35      0.00      0.54
+clicks every 0.25 s                  -0.23      0.15      0.00      6.25      0.45      4.00      1.03      0.42      3.99      0.93      0.25     -0.08      0.74
+as many clicks, uneven                0.01      0.30      0.00      5.50      0.50     12.50      1.07      0.66      3.83      0.30      1.54      0.20      0.72
+clicks, tail 0.3 s                   -0.42      0.51      0.00      5.75      2.56      3.00      0.27      0.35      1.33      0.90      0.75     -0.14      0.94
+clicks, tail 1 s                     -0.09      0.56      0.00      6.25      1.02      3.00      0.22      1.09      1.33      0.90      0.75      0.15      0.99
+noise, +4 dB a second                 0.20      0.35      0.00      5.75      0.05      4.00      0.17      3.87      0.21      0.02      0.25      3.75      0.36
+steady noise                          0.13      0.75      0.00      7.25      0.05     12.25      0.17      1.00      0.00      0.00      1.29      0.02      0.46

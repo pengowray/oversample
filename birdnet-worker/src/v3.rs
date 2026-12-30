@@ -24,6 +24,7 @@ use oversample_ipc::classifier::{
     Score, V3_BANDS_HZ, V3_EMBEDDING_LEN, V3_STEPS, V3_WINDOW_SAMPLES,
 };
 use oversample_ipc::layers::{self, Layers};
+use oversample_ipc::salient;
 use oversample_ipc::who::{self, Heard};
 use std::collections::{HashMap, HashSet};
 use tract_onnx::pb::{ModelProto, TensorProto};
@@ -264,6 +265,7 @@ pub struct Model {
     plan: std::sync::Arc<TypedRunnableModel>,
     head: std::sync::Arc<TypedRunnableModel>,
     layers: layers::Table,
+    salient: salient::Table,
 }
 
 /// What the model gives for one window.
@@ -327,6 +329,10 @@ impl Model {
                 "../../research/latent-decode/v3-layers.bin"
             ))
             .ok_or_else(|| TractError::msg("v3-layers.bin has the wrong size"))?,
+            salient: salient::Table::parse(include_bytes!(
+                "../../research/salience/v3-salient.bin"
+            ))
+            .ok_or_else(|| TractError::msg("v3-salient.bin has the wrong size"))?,
         })
     }
 
@@ -398,7 +404,8 @@ impl Model {
                 })
                 .collect();
             let tones = self.layers.read_tones(&textures).unwrap_or_default();
-            Some(who::flat(&heard, &tones))
+            let salient = self.salient.read(&self.layers, &textures);
+            Some(who::flat(&heard, &tones, &salient.unwrap_or_default()))
         } else {
             None
         };

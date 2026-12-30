@@ -14,7 +14,8 @@
 // Who and what is heard comes from two networks. A small one (`players`) tells speech,
 // singing, music and instruments apart, and which of them each frequency is of. BirdNET+
 // (`window`, `reading`) names the animals and hears weather and machines, but has only one
-// class for all music and hears "music" in most of the talking.
+// class for all music and hears "music" in most of the talking. How near a source is, how
+// long its echo is and whether a start is a sound from before come from BirdNET+'s 4th stage.
 //
 // How it was tried out, on whole recordings: sources.py, maps.py, events.py and notes.py in
 // research/salience/.
@@ -32,7 +33,12 @@ const SURE_STEP = 6
 const THIRDS = 3, DETAILS = 58, MARK = {talking: 32 + 4, machines: 32 + 8, water: 32 + 12, frogs: 32 + 19, wind: 32 + 23}
 // Of the classes of a window (oversample-ipc/src/who.rs), and the textures of a moment
 // (oversample-ipc/src/layers.rs): stack, pulses, noise, start.
-const TOP = 24, VALUES = 18, STEPS = 9, HEARD = 7, IN_STEP = 2, TEXTURES = 4, TROWS = 12
+const TOP = 24, VALUES = 18, STEPS = 9, HEARD = 7, IN_STEP = 2, TEXTURES = 4, TROWS = 12, WCOLS = 18
+// Then of how near a sound is, how long its echo is, and which sound it is
+// (oversample-ipc/src/salient.rs). A sound is known by its first LONG_S.
+const NEAR = TOP * VALUES + WCOLS * TROWS, ECHO = NEAR + WCOLS * TROWS, ALIKE = ECHO + WCOLS * TROWS, SAME = 16, LONG_S = .35
+// How far back the sound counts for how near a source is.
+const ROOM_S = 1.5
 // The voices and instruments of `players` (oversample-ipc/src/sound_models.rs), with "other"
 // last, in rows of frequencies, then how sure it is of each, and of each kind of sound.
 const PLAYERS = ['Drums', 'Voice', 'Strings', 'Guitar', 'Keys', 'Wind', 'Synth'], VOICE = 1, PROWS = 32, THERE = 8 * PROWS, TAGS = THERE + 7, TOLD = TAGS + 9
@@ -84,7 +90,9 @@ export class Listen {
       this.nameless = {id: 0, name: '', group: '', seen: new Seen(400, 1)}
       this.ids = 1
     }
-    for (const s of this.sources) { s.on = false; s.sent = -9; s.last = s.born = -99; s.at = new Map() }
+    for (const s of this.sources) { s.on = false; s.sent = -9; s.last = s.born = -99; s.at = new Map(); s.room = null }
+    // The starts that are not known yet by what sound they are.
+    this.unknown = []
     this.slower = slower
     // The frame that the next part begins with.
     this.i = Math.round(base * FPS)
@@ -153,7 +161,7 @@ export class Listen {
   // Where the next part begins.
   get at() { return this.i / FPS }
   // Which pieces and moments the next part needs.
-  get needs() { const a = this.at, b = a + STEP_S; return {pieces: [Math.max(0, Math.floor((a - .1) / PIECE_S)), Math.floor((b + .12) / PIECE_S)], moments: [Math.max(0, Math.floor(a * THIRDS - .5)), Math.max(FIRST + 1, Math.floor(b * THIRDS + .5))]} }
+  get needs() { const a = this.at, b = a + STEP_S; return {pieces: [Math.max(0, Math.floor((a - .1) / PIECE_S)), Math.floor((b + .12) / PIECE_S)], moments: [Math.max(0, Math.floor(a * THIRDS - .5)), Math.max(FIRST + 1, Math.floor((b + LONG_S) * THIRDS))]} }
   // `ends`: where the sound ends. 'sound' or 'readings' when these are missing, or a part.
   next(ends = Infinity, without = false) {
     const {pieces: [p, q], moments: [m, n]} = this.needs
@@ -163,7 +171,7 @@ export class Listen {
   }
   // The networks have been given for all parts from `a` to `b` seconds.
   heard(a, b, ends) {
-    const m = Math.max(0, Math.floor(a * THIRDS - .5)), n = Math.floor(b * THIRDS + .5)
+    const m = Math.max(0, Math.floor(a * THIRDS - .5)), n = Math.floor((b + LONG_S) * THIRDS)
     if (this.can.birdnet) for (let k = m; k <= n; k++) if (!this.readings.has(k) && k / THIRDS < ends - .34) return false
     if (this.can.players) for (let f = Math.floor(a * FPS); f < b * FPS && (f + 1) / FPS < ends; f += FPS) if (!this.told.has(f)) return false
     return true
@@ -257,7 +265,7 @@ export class Listen {
       const m = Math.floor(c / IN_STEP), at = c - m * IN_STEP
       if (k) return this.near(m)?.textures?.[(at * TEXTURES + k - 1) * TROWS + y] || 0
       const w = this.from.get(m) ?? this.held?.w, who = this.windows.get(w)?.who
-      return who?.[TOP * VALUES + clamp((m - w) * IN_STEP + at, 0, 17) * TROWS + y] || 0
+      return who?.[TOP * VALUES + clamp((m - w) * IN_STEP + at, 0, WCOLS - 1) * TROWS + y] || 0
     }
     const cells = [0, 1, 2, 3].map(k => { const o = new Float32Array(TROWS * n); for (let f = 0; f < n; f++) { const x = Math.max(0, (this.i + f + .5) / FPS * 6 - .5), c = Math.floor(x); for (let y = 0; y < TROWS; y++) o[y * n + f] = texture(k, y, c) * (1 - x + c) + texture(k, y, c + 1) * (x - c) } return o })
     const kinds = cells.map(c => SHARE.map(w => Float32Array.from({length: n}, (_, f) => w.reduce((s, v, y) => s + v * c[y * n + f], 0))))
@@ -297,10 +305,12 @@ export class Listen {
     }
     const sources = all.map((s, i) => {
       const o = {id: s.id, name: s.name, group: s.group, player: s.player === undefined ? '' : PLAYERS[s.player], here: H[i], mine: new Uint8Array(ROWS * n)}, hits = mine[i]
-      for (const k of ['stand', 'place', 'tone', 'stack', 'pulses', 'noise']) o[k] = new Uint8Array(n)
+      for (const k of ['stand', 'place', 'tone', 'stack', 'pulses', 'noise', 'near', 'echo']) o[k] = new Uint8Array(n)
       for (let f = 0; f < n; f++) {
         let sum = 1e-3, where = 0, much = 1e-9
-        const k4 = [0, 0, 0, 0], news = []
+        const k4 = [0, 0, 0, 0], news = [], own = this.column((this.i + f + .5) / FPS) || this.lately(), R = s.room ||= {near: 0, echo: 0, sum: 0}
+        const go = Math.exp(-1 / FPS / ROOM_S)
+        R.near *= go; R.echo *= go; R.sum *= go
         for (let r = 0; r < ROWS; r++) {
           let p = 0, z = 0
           for (let t = f * 4; t < f * 4 + 4; t++) { p = Math.max(p, P[r * W + t]); z = Math.max(z, P[r * W + t] * Math.min(1.5, Z[r * W + t] / 3)) }
@@ -310,15 +320,19 @@ export class Listen {
           news.push(z * q)
           const y = Math.floor(r / ROWS * TROWS)
           for (let k = 0; k < 4; k++) k4[k] += cells[k][y * n + f] * v
+          if (own) { R.near += v * own.who[NEAR + own.c * TROWS + y]; R.echo += v * own.who[ECHO + own.c * TROWS + y]; R.sum += v }
         }
         news.sort((p, q) => q - p)
         o.stand[f] = 255 * clamp((news[0] + news[1] + news[2] + news[3] + news[4] + news[5]) / 6 / 1.5)
         if (much > 1e-3) s.where = where / much
         o.place[f] = 255 * clamp(s.where ?? .4)
         ;['tone', 'stack', 'pulses', 'noise'].forEach((k, j) => o[k][f] = 255 * clamp(k4[j] / sum))
+        // 0: not known. -12 to 12 dB, and 1/16 to 4 s, in even steps of octaves.
+        if (R.sum > 1) { o.near[f] = 1 + 254 * clamp((R.near / R.sum + 12) / 24); o.echo[f] = 1 + 254 * clamp((R.echo / R.sum + 4) / 6) }
       }
       o.quick = this.quick(s.seen, hits, N, W, a, t => { const f = Math.min(n - 1, t >> 2); if (!H[i][f]) return 0; let v = 0; for (let r = 0; r < ROWS; r++) v += late(r, t) * share[i][r * n + f]; return v / ROWS })
       o.hits = hits.filter(e => (this.live || e.t * RATE >= a) && e.t * RATE < a + N).map(e => [e.t, e.p, e.place, e.tonal])
+      for (const [t] of o.hits) this.unknown.push([s.id, t])
       return o
     }).filter(o => o.here.some(v => v))
 
@@ -327,7 +341,34 @@ export class Listen {
     const last = Math.floor(mid(n - 1))
     if (!this.live && this.readings.has(last)) this.held = {m: last, r: this.readings.get(last), w: this.from.get(last)}
     this.i += n
-    return {n, wave, level, keys, bands, regions, low: new Float32Array(n), kinds, sources}
+    return {n, wave, level, keys, bands, regions, low: new Float32Array(n), kinds, sources, alike: this.alike()}
+  }
+
+  // The window with the sound at `t` s among its middle, and which of its columns that is.
+  column(t) {
+    const c = Math.floor(t * THIRDS * IN_STEP), m = Math.floor(c / IN_STEP), w = this.from.get(m), who = this.windows.get(w)?.who
+    return who && c >= 0 ? {who, c: clamp(c - w * IN_STEP, 0, WCOLS - 1)} : null
+  }
+
+  // The same for live sound that no window has yet: the newest column that BirdNET is sure of.
+  lately() { const who = this.live && this.windows.get(this.held?.w)?.who; return who ? {who, c: SURE_STEP * IN_STEP + 1} : null }
+
+  // What sound each start is, of those that can be known now: [source, time, SAME values].
+  alike() {
+    const out = [], each = 1 / THIRDS / IN_STEP
+    this.unknown = this.unknown.filter(([id, t]) => {
+      const v = new Float32Array(SAME), a = Math.floor(t / each), b = Math.floor((t + LONG_S) / each)
+      for (let c = a; c <= b; c++) {
+        const q = this.column((c + .5) * each)
+        // It ends with the sound.
+        if (!q && c > a && !this.live) break
+        if (!q) return t > this.at - 6
+        for (let i = 0; i < SAME; i++) v[i] += q.who[ALIKE + q.c * SAME + i]
+      }
+      out.push([id, t, v])
+      return false
+    })
+    return out
   }
 
   // The starts from 60 ms before column `a` to `n` after it, in the order of time.

@@ -19,8 +19,11 @@
 //            Keys, Wind or Synth in music, or nothing), and [n] each of 0 to 255: here,
 //            stand (how new it is), place (its frequency), tone, stack, pulses, noise; mine
 //            [96][n], its part of the level; quick [4 n], 0 to 1, how loud it is; hits: its
-//            starts, as [time in s from the sound's start, strength, place, how tonal]}
+//            starts, as [time in s from the sound's start, strength, place, how tonal]; near and
+//            echo [n], how near it is and how long its echo is, 0 where that is not known}
+//   alike    what sound some of the starts are, as [source, time, values] (again.js)
 import {KEYS, RATE, ROWS, TAU, clamp, hzOfKey, lerp} from './kit.js'
+import {again} from './again.js'
 
 export const HELD_S = 40, FPS = 25, T = HELD_S * FPS, S = HELD_S * RATE, WAVE_RATE = 32000
 // Kept before the moment shown: what a start has made is gone by then.
@@ -36,9 +39,13 @@ const LEAVES_S = 15
 const MOVES_S = 1.4
 // Live, they go this much after it. A new source is not drawn before that.
 const SOON_S = .5
-const KINDS = ['tone', 'stack', 'pulses', 'noise'], CURVES = ['here', 'stand', 'place', ...KINDS]
+const KINDS = ['tone', 'stack', 'pulses', 'noise'], CURVES = ['here', 'stand', 'place', 'near', 'echo', ...KINDS]
 // How high the 4 kinds usually are when that is the kind of the sound.
 const USUAL = [.12, .75, .19, .3]
+// How much of the sound a rhythm is found in.
+const BEATS_S = 8
+// How far back the farthest source is.
+const BACK = 6
 const LABELS = 192, STEPS = 64, FINE = 260, OUT = 15, ARCHES = 9
 const mirror = x => 1 - Math.abs(2 * (x - Math.floor(x)) - 1)
 // Which row of the levels each semitone is in, and which of the 4 bands a frequency.
@@ -159,6 +166,9 @@ export class Follow {
       b.hits = b.hits.filter(e => !old(e))
       b.events = b.events.filter((e, i) => e.t >= -BEHIND_S || i >= b.events.length - 14)
       b.next -= by * RATE; b.was -= by; b.heardAt -= by
+      for (const q of b.alike) q[0] -= by
+      for (const q of b.sounds) q.of = q.of.filter(e => e.t >= -BEHIND_S)
+      b.sounds = b.sounds.filter(q => q.of.length)
       for (const h of b.todo) h[0] -= by
     }
   }
@@ -180,7 +190,7 @@ export class Follow {
       const q = this.all.find(q => q.s.id === s.id) || this.come(s, a)
       // BirdNET can become surer of a name.
       q.s.name = s.name
-      for (const k of CURVES) q.s[k].set(s[k], a)
+      for (const k of CURVES) if (s[k]) q.s[k].set(s[k], a)
       put(q.s.mine, s.mine, ROWS, T, a, n)
       q.s.quick.set(s.quick, a * 4)
       for (const [t, ...e] of s.hits) q.todo.push([t - D.base, ...e])
@@ -193,6 +203,8 @@ export class Follow {
     this.stand(done)
     this.moods(a, b)
     this.look(this.done, done)
+    for (const [id, t, v] of c.alike || []) this.all.find(q => q.s.id === id)?.alike.push([t - D.base, v])
+    this.sounds()
     this.places.add(this, a, b, Math.floor(this.done / 4), Math.floor(done / 4))
     this.done = done
   }
@@ -212,7 +224,7 @@ export class Follow {
       loud: (j, t) => { let m = 0; for (let k = reach[j][0]; k <= reach[j][1]; k++) m = Math.max(m, K[k * S + t]); return m },
       line: {key: f(), loud: f(), from: new Int32Array(S), ends: new Int32Array(S), now: {was: -1, quiet: 99, start: a * 4, end: 0}},
       quick: f(), mark: f(), pres: f(), focus: f(), heat: f(), level: [f(), f(), f()], used: [f(), f(), f()], turned: f(), usual: f(),
-      sums: [0, 1e-6], petals: [0, 0, 0], events: [], hits: [], todo: [], next: a * 4, was: a / FPS, heardAt: 0,
+      sums: [0, 1e-6], petals: [0, 0, 0], events: [], hits: [], todo: [], alike: [], sounds: [], next: a * 4, was: a / FPS, heardAt: 0,
       x: 0, z: 0, size: 1,
     }
     b.kindAt = (j, sec) => { const m = clamp(Math.floor(sec * FPS), 0, T - 1); let q = 0, top = -1; for (let k = 0; k < 4; k++) { const v = (this.slow(this.D.kinds[k][b.band[j]], sec) + own[KINDS[k]][m] / 255) / USUAL[k]; if (v > top) { top = v; q = k } } return q }
@@ -285,7 +297,9 @@ export class Follow {
     if (l.work) { while (l.work) this.prepare(Infinity, 0) }
     for (const b of this.all) {
       const q = l.of.get(b) || was?.of.get(b) || this.layouts.at(-1).of.get(b), p = u < 1 && was?.of.get(b) || q
-      b.x = lerp(p.x, q.x, u); b.z = lerp(p.z, q.z, u); b.size = lerp(p.size, q.size, u)
+      // One that is far away is further back.
+      b.far = this.afar(b, s); b.back = BACK * b.far
+      b.x = lerp(p.x, q.x, u); b.z = lerp(p.z, q.z, u) - b.back; b.size = lerp(p.size, q.size, u)
       b.o.position.set(b.x, 0, b.z)
       if (p === q || u >= 1) b.table = q.table
       else { const o = b.own ||= new Float32Array(q.table.length); if (!p.table) b.table = q.table; else { for (let k = 0; k < o.length; k++) o[k] = p.table[k] + (q.table[k] - p.table[k]) * u; b.table = o } }
@@ -300,7 +314,8 @@ export class Follow {
     // Where the ways of two neighbours part, a point keeps to the nearer one.
     if (Math.hypot(ax - bx, az - bz) > 1.6) { if (f < .5) { bx = ax; bz = az } else { ax = bx; az = bz } }
     out[0] = ax + (bx - ax) * f
-    out[1] = az + (bz - az) * f
+    // Its rings begin where it is, and meet the others where they always do.
+    out[1] = az + (bz - az) * f - b.back * (1 - clamp(u)) ** 2
   }
 
   // ---- the notes of each source ----
@@ -439,6 +454,61 @@ export class Follow {
     const e = {t, p, place, tonal, soft, raw, sal: 0, L, kind, main: votes.indexOf(Math.max(...votes)), notes: this.chord(b.K, f), wave: this.trigger(t + .015), b, petals: b.petals, turn: last ? clamp((place - last.place) * 2.5, -1, 1) : 0}
     b.events.push(e)
     return e
+  }
+
+  // Which of the starts are the same sound again. In live sound that is known later.
+  sounds() {
+    for (const b of this.all) b.alike = b.alike.filter(([t, v]) => {
+      const e = b.events.find(e => !e.soft && Math.abs(e.t - t) < 1e-3)
+      if (e && !e.sound) { e.alike = v; again(b, e) }
+      return !e && t > this.end / FPS - 3
+    })
+  }
+
+  // How far away a source is, 0 to 1, and how long its echo is, s. Not known: near, and 0.
+  afar(b, s) { const v = this.slow(b.s.near, s); return v < 1 ? 0 : clamp((6 - ((v - 1) / 254 * 24 - 12)) / 14) }
+  echo(b, s) { const v = b.s.echo[clamp(Math.floor(s * FPS), 0, T - 1)]; return v ? 2 ** ((v - 1) / 254 * 6 - 4) : 0 }
+
+  // How even the times between the starts of a source are, 0 to 1, how long they are, and how
+  // far it is from the last one to the next, 0 to 1. From its starts of the last BEATS_S.
+  // A rhythm is one time into which they all fit. With few starts one can always be found, so
+  // it has to fit better then.
+  rhythm(b, s) {
+    // 10 times a second is enough for what it is. Where in it `s` is goes on evenly.
+    const now = Math.floor((s + this.D.base) * 10) / 10 - this.D.base
+    if (b.beat?.now !== now || b.beat.base !== this.D.base) {
+      const on = b.hits.filter(([t, , e]) => t <= now && t > now - BEATS_S && !e.soft), n = on.length, w = on.map(([t, sal]) => (.2 + sal) * Math.exp((t - now) / 12)), sum = w.reduce((a, v) => a + v, 0)
+      let even = 0, each = 0, at = 0
+      if (n > 4) {
+        const low = Math.sqrt(5 * w.reduce((a, v) => a + v * v, 0)) / sum, fit = p => {
+          let x = 0, y = 0
+          on.forEach(([t], i) => { const a = TAU * (t - now) / p; x += w[i] * Math.cos(a); y += w[i] * Math.sin(a) })
+          return [(Math.hypot(x, y) / sum - low) / (.95 - low), Math.atan2(y, x) / TAU]
+        }
+        // The longest that fits nearly as well as the best: half of it always fits too.
+        if (low < .85) for (let p = 2; p > .12; p *= .985) { const [v] = fit(p); if (v > even * 1.12 + .02) { even = v; each = p } }
+        for (let k = -8, p = each; p && k <= 8; k++) { const [v, x] = fit(p * (1 + k * .0025)); if (v >= even) { even = v; each = p * (1 + k * .0025); at = x } }
+        even = clamp(even)
+      }
+      b.beat = {now, base: this.D.base, even, each, at}
+    }
+    const {even, each, at} = b.beat, x = each ? (s - now) / each - at : 0
+    return {even, each, at: x - Math.floor(x)}
+  }
+
+  // How fast the sound near a semitone rises or falls, octaves a second, and how loud it is,
+  // 0 to 1: along which slope the level stays the same.
+  slide(k, s) {
+    const {keys} = this.D, t = clamp(Math.floor(s * RATE), 6, this.done - 3), v = (k, t) => k < 0 || k >= KEYS ? 0 : keys[k * S + t] / 255
+    let tt = 0, tk = 0, kk = 0, loud = 0
+    for (let q = Math.max(1, k - 3); q <= Math.min(KEYS - 2, k + 3); q++) for (let i = t - 6; i <= t + 1; i++) {
+      // In 1/100 s, and in semitones.
+      const dt = (v(q, i + 1) - v(q, i - 1)) / 2, dk = (v(q + 1, i) - v(q - 1, i)) / 2
+      tt += dt * dt; tk += dt * dk; kk += dk * dk; loud = Math.max(loud, v(q, i))
+    }
+    // As if 10 octaves a second were 45 degrees. A click has no slope.
+    const g = 120 / RATE, a = tt / g / g, b = tk / g, angle = .5 * Math.atan2(-2 * b, kk - a), clear = Math.hypot(kk - a, 2 * b) / (kk + a + .02)
+    return [Math.abs(angle) < 1.2 ? 10 * Math.tan(angle) * clamp((clear - .3) / .5) : 0, loud]
   }
 
   // ---- the kinds of recording, and where the view is ----

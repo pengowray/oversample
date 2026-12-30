@@ -7,6 +7,7 @@
 
 use crate::classifier::V3_STEPS;
 use crate::layers::{BANDS as ROWS, TEXTURE_GRID};
+use crate::salient;
 
 /// Classes given for a window, at most, and the least confidence of one.
 pub const TOP: usize = 24;
@@ -21,7 +22,8 @@ pub const COLS: usize = TEXTURE_GRID.1[2];
 /// How much each cell is a tone: for each column, [`ROWS`] bands. `crate::layers` has the
 /// other textures.
 pub const TONES: usize = COLS * ROWS;
-pub const LEN: usize = TOP * VALUES + TONES;
+/// The classes, the tones, then the values of [`salient`].
+pub const LEN: usize = TOP * VALUES + TONES + salient::LEN;
 
 /// One class of a window.
 pub struct Heard {
@@ -37,8 +39,8 @@ fn near(score: f32, best: f32, within: f32, steep: f32) -> f32 {
     1.0 / (1.0 + (-(score - best + within) * steep).exp())
 }
 
-/// The flat list of a window. `tones`: [`TONES`] values.
-pub fn flat(heard: &[Heard], tones: &[f32]) -> Vec<f32> {
+/// The flat list of a window. `tones`: [`TONES`] values, `salient`: [`salient::LEN`].
+pub fn flat(heard: &[Heard], tones: &[f32], salient: &[f32]) -> Vec<f32> {
     let mut out = Vec::with_capacity(LEN);
     for h in heard.iter().take(TOP) {
         let best = h.steps.iter().flatten().fold(f32::MIN, |a, &b| a.max(b));
@@ -51,6 +53,8 @@ pub fn flat(heard: &[Heard], tones: &[f32]) -> Vec<f32> {
         out.extend([-1.0; VALUES]);
     }
     out.extend(tones);
+    out.resize(TOP * VALUES + TONES, 0.0);
+    out.extend(salient);
     out.resize(LEN, 0.0);
     out
 }
@@ -74,11 +78,13 @@ mod tests {
                 bands,
             }],
             &[0.5; TONES],
+            &[0.25; salient::LEN],
         );
         assert_eq!(all.len(), LEN);
         assert_eq!(&all[..2], &[11_000.0, 0.8]);
         assert!(all[2 + 3] > 0.95 && all[2] < 0.01 && all[2 + 8] == 0.0);
         assert!(all[2 + V3_STEPS + 2] > 0.9 && all[2 + V3_STEPS] < 0.05);
-        assert_eq!((all[VALUES], all[LEN - 1]), (-1.0, 0.5));
+        assert_eq!((all[VALUES], all[TOP * VALUES + TONES - 1]), (-1.0, 0.5));
+        assert_eq!(all[LEN - 1], 0.25);
     }
 }

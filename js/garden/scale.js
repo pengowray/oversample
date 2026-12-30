@@ -3,12 +3,13 @@
 // top. A joint is at each first digit (100, 200 ... 900 Hz, 1, 2 ... 10 kHz), with a sheath in
 // its colour of the resistors (`BANDS` in kit.js), which all other marks in the picture have
 // too. The branches of a joint are as long as its frequencies are loud, and have the colour of
-// the source that they come from.
+// the source that they come from. They point up while the sound there rises, and down while it
+// falls, more so the faster it does.
 //
 // A note of music leaves it as a pod at the height of its pitch. The pod is as long as the note
 // lasts, and has the marks of its frequency.
-import {BANDS, KEYS, LOW_KEY, ROWS, TAU, clamp, hzOfKey, lerp, markOf} from './kit.js'
-import {FPS, T} from './follow.js'
+import {BANDS, KEYS, LOW_KEY, RATE, ROWS, TAU, clamp, hzOfKey, lerp, markOf} from './kit.js'
+import {FPS, S, T} from './follow.js'
 import {Color, Vector3} from './three-0.188.min.js'
 
 const LOW = 100, TOP = 15000, NEEDLES = 12, GONE_S = 2.4
@@ -29,6 +30,15 @@ export class Horsetail {
     out.copy(green)
     if (own) out.copy(own.dye)
     return clamp((m / top - .3) / .7)
+  }
+
+  // How fast the sound at a joint rises or falls, -1 to 1: at the loudest semitone there.
+  slide(j, s) {
+    const {D} = this.e, key = hz => 12 * Math.log2(hz / 440) + 69 - LOW_KEY, hz = JOINTS[j], a = Math.max(1, Math.round(key(j ? Math.sqrt(hz * JOINTS[j - 1]) : hz))), b = Math.min(KEYS - 2, Math.max(a, Math.round(key(j < JOINTS.length - 1 ? Math.sqrt(hz * JOINTS[j + 1]) : TOP)))), t = clamp(Math.floor(s * RATE), 0, S - 1)
+    let k = a
+    for (let q = a; q <= b; q++) if (D.keys[q * S + t] > D.keys[k * S + t]) k = q
+    const [v, loud] = this.e.slide(k, s)
+    return Math.tanh(v / 3) * clamp(loud * 3 - .3)
   }
 
   // `wave`: the wave now. It stands at one place of the picture, however the view moves.
@@ -57,9 +67,9 @@ export class Horsetail {
       const hz = JOINTS[j - 1], v = this.long[j - 1], first = String(hz)[0], dye = BANDS[first], g = k * (first === '1' ? 3.6 : 2.9), tall = Math.min(high * (first === '1' ? .03 : .021), (u1 - u0) * high * .8), space = Math.min(1, (all[j + 1] - u1) * 26)
       K.sheath.raw(g, 0, 0, 0, tall, 0, 0, 0, g, B[0], B[1] - tall * .4, B[2], dye.r * .8, dye.g * .8, dye.b * .8, .12 + .5 * v * v)
       // The branches, thinner where the joints are close.
-      const d = this.dyes[j - 1], long = high * (.018 + .17 * v), wide = high * .16 * (.45 + .55 * space)
+      const d = this.dyes[j - 1], turned = v > .05 ? this.slide(j - 1, s) : 0, long = high * (.018 + .17 * v), wide = high * .16 * (.45 + .55 * space)
       for (let i = 0; i < NEEDLES; i++) {
-        const turn = (i + .5 * (j % 2)) / NEEDLES * TAU, L = long * (1 + .12 * v * wave[(i * 41 + j * 13) % 512]), rise = .3 + .35 * v, ca = Math.cos(turn), sa = Math.sin(turn), n = Math.hypot(1, rise), ax = ca / n, ay = rise / n, az = sa / n
+        const turn = (i + .5 * (j % 2)) / NEEDLES * TAU, L = long * (1 + .12 * v * wave[(i * 41 + j * 13) % 512]), rise = .3 + .35 * v + (turned > 0 ? 1.5 : 1.3) * turned, ca = Math.cos(turn), sa = Math.sin(turn), n = Math.hypot(1, rise), ax = ca / n, ay = rise / n, az = sa / n
         K.needle.raw(ax * L, ay * L, az * L, -ca * rise / n * wide, wide / n, -sa * rise / n * wide, -sa * wide, 0, ca * wide, B[0], B[1], B[2], lerp(green.r, d.r, clamp(v * 2.5)) * (.4 + .6 * v), lerp(green.g, d.g, clamp(v * 2.5)) * (.4 + .6 * v), lerp(green.b, d.b, clamp(v * 2.5)) * (.4 + .6 * v), .04 + .8 * v * v)
       }
     }

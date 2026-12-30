@@ -146,7 +146,7 @@ test.describe("garden", () => {
     await box(page).getByRole("button", { name: "Fill the window" }).click();
     await box(page).getByRole("button", { name: "Debug view" }).click();
     const rows = box(page).locator(".garden-debug-row");
-    await expect(rows).toHaveCount(37);
+    await expect(rows).toHaveCount(42);
     const names = await rows.locator("b").allTextContents();
     const lit = () => box(page).locator(".garden-debug-row.on b").allTextContents();
     const slider = box(page).getByRole("slider", { name: "Play position" });

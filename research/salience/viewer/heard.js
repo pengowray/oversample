@@ -5,7 +5,7 @@
 // As in js/garden/kit.js, which is a link here that some checkouts don't have.
 const KEYS = 107, ROWS = 96
 
-const LEN = 24 * 18 + 18 * 12, DETAILS = 58, TEXTURES = 2 * 4 * 12, STEPS = 9
+const LEN = 24 * 18 + 18 * 12 + 18 * (2 * 12 + 16), DETAILS = 58, TEXTURES = 2 * 4 * 12, STEPS = 9
 export const EACH = 1 + LEN + STEPS * (DETAILS + TEXTURES)
 
 // `beds`, `who`, `players`: the files. `labels`: birdnet-v3-labels.tsv. Returns the end in s.

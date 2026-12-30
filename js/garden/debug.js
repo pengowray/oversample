@@ -5,6 +5,7 @@ import {BANDS, KEYS, LOW_KEY, RATE, clamp, digitsOf, dyeOf, hzOfKey} from './kit
 import {FPS, S, T} from './follow.js'
 import {icon} from './icons.js'
 import {SAID, VALUES} from './voice.js'
+import {nth} from './again.js'
 
 const LAST_S = 10, WORDS_MS = 330
 const KINDS = [['Tone', '#79b8ff'], ['Harmonics', '#f0b550'], ['Pulses', '#ee86b7'], ['Noise', '#a9adb3']]
@@ -31,6 +32,8 @@ export class Debug {
     this.part('Voice', [{name: 'Pitch', tall: true, draw: this.pitch}, {name: 'Formants', tall: true, draw: this.formants}, {name: 'Speech sounds', draw: this.spoken}, {name: 'Syllables', draw: this.syllables}], SPOKEN)
     this.part('Loudness', ['6 to 15 kHz', '2 to 6 kHz', '500 Hz to 2 kHz', '100 to 500 Hz'].map((name, i) => ({name, band: 3 - i, draw: this.band})), KINDS)
     this.part('Moments', [{name: 'Loudest moments', big: true, makes: 'Arches', draw: this.moments}, {name: 'Bass hits', makes: 'Waves', draw: this.moments}])
+    this.part('Patterns', [{name: 'Rhythm', draw: this.rhythm}, {name: 'Repeated sounds', draw: this.repeats}, {name: 'Rising or falling', draw: this.slides}])
+    this.part('Space', [{name: 'Distance', draw: this.distance}, {name: 'Echo', draw: this.echo}])
     this.part('Kind of recording', SCENERY.map((name, region) => ({name, region, half: true, draw: this.region})), 'Changes the water and sky')
     el.append(this.canvas)
     this.watch = new ResizeObserver(() => { this.sized = false; this.draw(this.at) })
@@ -192,6 +195,69 @@ export class Debug {
     const {scene} = this.g, list = q.big ? scene.big.map(b => [b[0], b[1]]) : scene.events.filter(e => !e[2].soft).map(e => [e[0], e[1] * clamp(1 - e[2].place * 2.6)]).filter(e => e[1] > .05)
     this.ticks(q, list)
     return [list.some(e => e[0] <= this.s && this.s - e[0] < .4), q.makes]
+  }
+
+  // The sources that are heard now, the loudest first.
+  here() { const t = clamp(Math.floor(this.s * FPS), 0, T - 1), k = clamp(Math.floor(this.s * RATE), 0, S - 1); return this.all.filter(b => b.s.here[t] > 127).sort((a, b) => b.s.quick[k] - a.s.quick[k]) }
+
+  // The starts of the source with the most even rhythm, and between them where it expects them.
+  rhythm(q, c) {
+    const {scene} = this.g, {s, w} = this, own = this.all.map(b => [b, scene.rhythm(b, s)]).filter(([, r]) => r.even > .3).sort((a, b) => b[1].even - a[1].even)[0]
+    if (!own) return [false, '']
+    const [b, {each, at}] = own
+    c.fillStyle = css(b.dye); c.globalAlpha = .45
+    for (let t = s - at * each; t > s - 5; t -= each) { const x = (t - s + LAST_S) / LAST_S * w; c.fillRect(Math.floor(x) - 1, q.y, 3, q.h) }
+    c.globalAlpha = 1
+    this.ticks(q, b.hits.filter(h => !h[2].soft))
+    return [true, `every ${(each / this.D.slower).toFixed(2)} s`]
+  }
+
+  // The starts of sounds that were heard before, higher the more often.
+  repeats(q, c) {
+    const {s, w} = this
+    let last = null
+    for (const b of this.all) for (const e of b.events) {
+      if (!e.sound || e.t > s || e.t < s - LAST_S) continue
+      const k = nth(e)
+      if (k < 2) continue
+      c.fillStyle = css(b.dye)
+      const h = q.h * clamp(.35 + k * .08)
+      c.fillRect((e.t - s + LAST_S) / LAST_S * w - 1, q.y + q.h - h, 2, h)
+      if (!last || e.t > last[0]) last = [e.t, k]
+    }
+    return last && s - last[0] < 1 ? [true, `${last[1]} times`] : [false, '']
+  }
+
+  // Up from the middle: how fast the loudest frequency rises. Down: how fast it falls.
+  slides(q, c) {
+    const {scene} = this.g, {w} = this, at = s => { const t = clamp(Math.floor(s * RATE), 0, S - 1); let k = 0; for (let i = 1; i < KEYS; i++) if (this.D.keys[i * S + t] > this.D.keys[k * S + t]) k = i; const [v, loud] = scene.slide(k, s); return loud > .2 ? v : 0 }
+    c.fillStyle = '#8fd8ff'
+    for (let x = 0; x < w; x += 2) { const s = this.when(x); if (s < .1) continue; const h = Math.tanh(at(s) / 3) * q.h / 2; if (Math.abs(h) > .4) c.fillRect(x, q.y + q.h / 2 - Math.max(0, h), 2, Math.abs(h)) }
+    const v = at(this.s)
+    return [Math.abs(v) > .6, v > .6 ? 'Rising' : v < -.6 ? 'Falling' : '']
+  }
+
+  // A line for each source, higher the nearer it is.
+  distance(q) {
+    const {scene} = this.g, near = (b, s) => { const v = b.s.near[clamp(Math.floor(s * FPS), 0, T - 1)]; return v ? (v - 1) / 254 : null }
+    for (const b of this.all) this.line(q, b, s => near(b, s))
+    const b = this.here().find(b => near(b, this.s) !== null), v = b ? scene.afar(b, this.s) : 0
+    return b ? [true, v < .3 ? 'Near' : v < .65 ? 'Further away' : 'Far away'] : [false, '']
+  }
+  echo(q) {
+    const {scene} = this.g
+    for (const b of this.all) this.line(q, b, s => { const v = scene.echo(b, s); return v ? (Math.log2(v) + 4) / 6 : null })
+    const b = this.here().find(b => scene.echo(b, this.s)), v = b ? scene.echo(b, this.s) / this.D.slower : 0
+    return b ? [true, `${v.toFixed(v < 1 ? 2 : 1)} s`] : [false, '']
+  }
+  // A line of a source, where it is heard. `level(seconds)`: 0 to 1, null where not known.
+  line(q, b, level) {
+    const {c, w} = this
+    c.fillStyle = css(b.dye)
+    for (let x = 0; x < w; x++) {
+      const s = this.when(x), v = s < 0 || b.s.here[clamp(Math.floor(s * FPS), 0, T - 1)] < 128 ? null : level(s)
+      if (v !== null) c.fillRect(x, q.y + (q.h - 2) * (1 - clamp(v)), 1, 2)
+    }
   }
 
   region(q) {
