@@ -2293,6 +2293,7 @@ pub fn Spectrogram() -> impl IntoView {
             <crate::components::pip::PulseMark/>
             <crate::components::part_bar::PartMark/>
             <Playhead/>
+            <crate::components::playhead::PlayheadAway/>
             <crate::components::mark_flags::MarkFlags/>
             </div>
             </div>

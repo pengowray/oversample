@@ -1171,6 +1171,9 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                     let rect = canvas.get_bounding_client_rect();
                     let cw = canvas.width() as f64;
                     let (new_zoom, new_scroll) = apply_pinch(&ps, dist, mid_x, rect.left(), cw);
+                    if crate::view_zoom::zoom_at_playhead(state, new_zoom) {
+                        return;
+                    }
                     state.suspend_follow();
                     state.view.zoom_level().set(new_zoom);
                     state.view.scroll_offset().set(new_scroll);
@@ -1345,6 +1348,7 @@ pub fn Waveform(#[prop(optional)] pane: bool) -> impl IntoView {
                 {canvas}
                 <crate::components::timeline_rows::TimelineRowLabels/>
                 <Playhead/>
+                <crate::components::playhead::PlayheadAway/>
                 <crate::components::mark_flags::MarkFlags/>
             </div>
             </div>

@@ -262,9 +262,56 @@ pub fn wheel_zoom_time(state: AppState, ev: &web_sys::WheelEvent) {
     set_time_zoom_at(state, tv, tv.zoom * factor, time, frac);
 }
 
+/// The playhead's share of the way across the view while the view follows it: a recording
+/// plays, "Follow playhead" is on, and the user has not scrolled away from the playhead.
+fn followed_playhead(state: AppState, tv: TimeView) -> Option<(f64, f64)> {
+    untrack(|| {
+        if tv.live || !state.playback.is_playing().get() || !state.view.follow_cursor().get() {
+            return None;
+        }
+        let time = state.playback.playhead_time().get();
+        let frac = (time - tv.scroll) / tv.visible();
+        let in_view = (0.0..=1.0).contains(&frac);
+        (in_view || !state.view.follow_suspended().get()).then(|| (time, frac.clamp(0.0, 1.0)))
+    })
+}
+
+/// Sets the time zoom while the view follows the playhead: the playhead stays where it is
+/// across the view, and the view goes on following it. False, and nothing happens, when the
+/// view does not follow it. (Any other scroll makes the view stop following for a moment, in
+/// which the playhead can leave a view of some milliseconds.)
+pub fn zoom_at_playhead(state: AppState, new_zoom: f64) -> bool {
+    // The view as it is now: during a drag it has moved on since the press.
+    let Some((tv, (time, frac))) =
+        time_view(state).and_then(|tv| Some((tv, followed_playhead(state, tv)?)))
+    else {
+        return false;
+    };
+    let new_zoom = new_zoom.clamp(viewport::MIN_ZOOM, viewport::MAX_ZOOM);
+    let visible = viewport::visible_time(tv.canvas_w, new_zoom, tv.time_res);
+    let scroll = viewport::clamp_scroll_for_mode(
+        time - visible * frac,
+        tv.duration,
+        visible,
+        state.here_fraction_untracked(),
+    );
+    state.view.follow_suspended().set(false);
+    state.view.follow_visible_since().set(None);
+    state.view.zoom_level().set(new_zoom);
+    state.view.scroll_offset().set(scroll);
+    true
+}
+
 /// As [`set_time_zoom`], with `time` seconds placed `frac` of the way across
-/// the view (0 at the left edge, 1 at the right edge).
+/// the view (0 at the left edge, 1 at the right edge). While the view follows
+/// the playhead, it zooms around that instead ([`zoom_at_playhead`]).
 pub fn set_time_zoom_at(state: AppState, tv: TimeView, new_zoom: f64, time: f64, frac: f64) {
+    if !zoom_at_playhead(state, new_zoom) {
+        place_time_zoom(state, tv, new_zoom, time, frac);
+    }
+}
+
+fn place_time_zoom(state: AppState, tv: TimeView, new_zoom: f64, time: f64, frac: f64) {
     let new_zoom = new_zoom.clamp(viewport::MIN_ZOOM, viewport::MAX_ZOOM);
     let visible = viewport::visible_time(tv.canvas_w, new_zoom, tv.time_res);
     let scroll = time - visible * frac;
@@ -314,7 +361,8 @@ fn play_cursor(state: AppState, tv: TimeView) -> Option<(f64, f64)> {
     (0.0..=1.0).contains(&frac).then_some((time, frac))
 }
 
-/// The zoom corner sets the time zoom of the view `tv` to `new_zoom`. With a
+/// The zoom corner sets the time zoom of the view `tv` to `new_zoom`. While the
+/// view follows the playhead, that stays in place. Else, with a
 /// selection inside the view, the view closes in on the selection; zoomed in
 /// further, the play cursor stays in place when it is in the selection, else
 /// the selection's middle. With no selection the play cursor stays in place,
@@ -379,7 +427,7 @@ pub fn zoom_to_selection(state: AppState, sel: Selection) {
                 following: false,
                 ..tv
             };
-            set_time_zoom(state, tv, zoom, (sel.time_start + sel.time_end) / 2.0);
+            place_time_zoom(state, tv, zoom, (sel.time_start + sel.time_end) / 2.0, 0.5);
         }
     }
     if let (Some(lo), Some(hi)) = (sel.freq_low, sel.freq_high) {

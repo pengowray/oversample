@@ -4687,18 +4687,85 @@ a.open-link-btn {
     z-index: 2;
 }
 
-.playhead-dot {
+/* The playhead on the overview: a line, as on the main view, with a triangle that points at
+   the place from below. The numbers of the marks are at the top. */
+.overview-playhead {
     position: absolute;
-    bottom: 2px;
+    top: 0;
+    bottom: 0;
     left: 0;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
+    width: 2px;
+    margin-left: -1px;
     background: rgba(255, 80, 80, 0.9);
     pointer-events: none;
-    will-change: transform;
-    z-index: 2;
-    margin-left: -3px;
+    z-index: 5;
+}
+.overview-playhead::after {
+    content: '';
+    position: absolute;
+    bottom: 0;
+    left: -5px;
+    border: solid transparent;
+    border-width: 0 6px 9px;
+    border-bottom-color: #ff5050;
+    filter: drop-shadow(0 0 1px #000);
+}
+
+/* "Playhead" at the side of the main view where the playhead is, while it is outside the
+   view (playhead.rs). It looks like the other buttons that float over the picture, with the
+   playhead's red. */
+.playhead-away {
+    position: absolute;
+    /* Halfway up: the corners have "Full range", the cards of Play and the
+       picture-in-picture boxes. */
+    top: 50%;
+    transform: translateY(-50%);
+    z-index: 22;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    background: rgba(30, 30, 30, 0.9);
+    border: 1px solid rgba(255, 80, 80, 0.75);
+    border-radius: 4px;
+    color: #eee;
+    font: 12px/1 inherit;
+    font-family: inherit;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.playhead-away:hover {
+    background: rgba(58, 34, 34, 0.95);
+}
+.playhead-away:focus-visible {
+    outline: 2px solid #8ab4f8;
+    outline-offset: 1px;
+}
+.playhead-away.left {
+    left: 6px;
+}
+.playhead-away.right {
+    right: 6px;
+}
+.playhead-away-arrow {
+    width: 0;
+    height: 0;
+    border: solid transparent;
+    border-width: 5px 0;
+}
+.playhead-away.left .playhead-away-arrow {
+    border-right: 7px solid #ff5050;
+}
+.playhead-away.right .playhead-away-arrow {
+    order: 1;
+    border-left: 7px solid #ff5050;
+}
+@media (pointer: coarse) {
+    .playhead-away {
+        height: 34px;
+        padding: 0 12px;
+    }
 }
 
 .analysis-panel {

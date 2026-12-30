@@ -53,3 +53,44 @@ pub fn Playhead(#[prop(default = 0.0)] x_offset: f64) -> impl IntoView {
         />
     }
 }
+
+/// "Playhead" at the side of the main view where the playhead is, while it is outside the
+/// view. A press shows it. Mounted once in each main view, beside its [`Playhead`].
+#[component]
+pub fn PlayheadAway() -> impl IntoView {
+    let state = expect_context::<AppState>();
+    // Whether it is to the left of the view. A `Memo`, because the playhead moves in every frame.
+    let left = Memo::new(move |_| {
+        if !is_shown(state) {
+            return None;
+        }
+        let x = x_in_view(state, state.playback.playhead_time().get(), 0.0);
+        let width = state.viewmode.spectrogram_canvas_width().get();
+        let follows = state.playback.is_playing().get()
+            && state.view.follow_cursor().get()
+            && !state.view.follow_suspended().get();
+        // A pixel more: the playhead can be on the edge of a view that has just scrolled.
+        (width > 0.0 && !follows && (x < -1.0 || x > width + 1.0)).then_some(x < 0.0)
+    });
+    move || {
+        left.get().map(|left| {
+            view! {
+                <button
+                    class=if left { "playhead-away left" } else { "playhead-away right" }
+                    title="Show the playhead"
+                    aria-label="Show the playhead"
+                    on:click=move |ev: web_sys::MouseEvent| {
+                        ev.stop_propagation();
+                        crate::audio::playback::show_playhead(&state);
+                    }
+                    on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
+                    on:mousedown=|ev: web_sys::MouseEvent| ev.stop_propagation()
+                    on:touchstart=|ev: web_sys::TouchEvent| ev.stop_propagation()
+                >
+                    <span class="playhead-away-arrow"></span>
+                    "Playhead"
+                </button>
+            }
+        })
+    }
+}

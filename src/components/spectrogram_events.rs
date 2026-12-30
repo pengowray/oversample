@@ -594,6 +594,9 @@ pub fn apply_time_pinch(
     canvas_w: f64,
 ) {
     if !state.live_view_shown() {
+        if crate::view_zoom::zoom_at_playhead(state, new_zoom) {
+            return;
+        }
         state.suspend_follow();
         state.view.zoom_level().set(new_zoom);
         state.view.scroll_offset().set(new_scroll);

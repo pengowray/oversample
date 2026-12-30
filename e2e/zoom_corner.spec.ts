@@ -3,7 +3,8 @@ import { test, expect, type Page } from "@playwright/test";
 /**
  * The zoom corner under the kHz strip (src/components/zoom_corner.rs): wheel,
  * drag and a slider on each half; the "Full range" button over the
- * spectrogram; and the Zoom button beside a selection's play button.
+ * spectrogram; the Zoom button beside a selection's play button; and what zooming
+ * does to the playhead while a recording plays (view_zoom.rs, playhead.rs).
  */
 
 type Range = { timeStart: number; timeEnd: number; freqLow: number | null; freqHigh: number | null };
@@ -315,5 +316,106 @@ test("with a selection, the corner zooms to it; a double-click shows everything 
   await timeHalf(page).dblclick();
   await expect.poll(async () => (await snap(page)).visibleTime).toBeCloseTo(start.duration, 1);
   await expect(popup(page)).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+type Playing = { playheadTime: number; isPlaying: boolean };
+const playhead = (page: Page) =>
+  page.evaluate(() => {
+    const s = (window as unknown as { __oversample_test: () => Snap & Playing }).__oversample_test();
+    return { ...s, share: (s.playheadTime - s.scrollOffset) / s.visibleTime };
+  });
+const away = (page: Page) => page.locator(".main-view .playhead-away");
+
+test("while a recording plays, zooming time never loses the playhead", async ({ page }) => {
+  const errors = await open(page);
+  await page.getByRole("button", { name: "Play", exact: true }).first().click();
+  await expect.poll(async () => (await playhead(page)).playheadTime).toBeGreaterThan(0.5);
+  const inView = async (name: string) => {
+    const p = await playhead(page);
+    expect(p.isPlaying, name).toBe(true);
+    // A frame's step is a large part of a view of some milliseconds.
+    expect(p.share, name).toBeGreaterThanOrEqual(-0.5);
+    expect(p.share, name).toBeLessThanOrEqual(1.5);
+  };
+
+  // A slow drag on the corner, in and out: longer than the view it began in.
+  const [x, y] = await centreOf(page, timeHalf(page));
+  const before = await playhead(page);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  for (const dx of [40, 120, 200, 300, 400, 300, 150, 60]) {
+    await page.mouse.move(x + dx, y, { steps: 3 });
+    await page.waitForTimeout(250);
+    await inView(`drag ${dx}`);
+  }
+  await page.mouse.up();
+  expect((await playhead(page)).playheadTime - before.playheadTime).toBeGreaterThan(1);
+
+  // The slider, to its closest zoom at once and back.
+  await timeHalf(page).click();
+  const slider = popup(page).getByRole("slider");
+  for (const value of ["190", "150", "199", "90"]) {
+    await slider.fill(value);
+    await page.waitForTimeout(400);
+    await inView(`slider ${value}`);
+    await expect(away(page)).toHaveCount(0);
+  }
+  await page.keyboard.press("Escape");
+
+  // The wheel on the corner, and Ctrl+wheel far from the playhead.
+  for (let i = 0; i < 30; i++) await wheel(page, timeHalf(page), -100);
+  await page.waitForTimeout(300);
+  await inView("wheel");
+  const box = (await main(page).boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.9, box.y + box.height / 2);
+  await page.keyboard.down("Control");
+  for (let i = 0; i < 12; i++) await page.mouse.wheel(0, -100);
+  await page.keyboard.up("Control");
+  await page.waitForTimeout(300);
+  await inView("Ctrl+wheel");
+  expect(errors).toEqual([]);
+});
+
+test("a button shows the playhead again after the view was scrolled away from it", async ({ page }) => {
+  const errors = await open(page);
+  const time = (await playhead(page)).visibleTime;
+  // A view of 2 s, so that the recording is much longer.
+  await drag(page, timeHalf(page), 100 * Math.log2(Math.max(1, time / 2)), 0);
+  await page.getByRole("button", { name: "Play", exact: true }).first().click();
+  await expect.poll(async () => (await playhead(page)).playheadTime).toBeGreaterThan(1);
+  await expect(away(page)).toHaveCount(0);
+
+  // Playing: scrolled ahead, so the playhead is to the left.
+  const overview = (await page.locator(".overview-strip canvas").last().boundingBox())!;
+  const box = (await main(page).boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < 6; i++) await page.mouse.wheel(300, 0);
+  await expect(away(page)).toHaveClass(/left/);
+  await expect(away(page)).toHaveText("Playhead");
+  await away(page).click();
+  await expect(away(page)).toHaveCount(0);
+  await expect.poll(async () => (await playhead(page)).share).toBeLessThan(1);
+  // And the view follows it again.
+  const scroll = (await playhead(page)).scrollOffset;
+  await expect.poll(async () => (await playhead(page)).scrollOffset).toBeGreaterThan(scroll + 0.5);
+
+  // Paused, and scrolled back: it is to the right.
+  await page.getByRole("button", { name: "Pause", exact: true }).first().click();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < 12; i++) await page.mouse.wheel(-300, 0);
+  await expect(away(page)).toHaveClass(/right/);
+  const at = (await playhead(page)).playheadTime;
+  await away(page).click();
+  await expect(away(page)).toHaveCount(0);
+  const shown = await playhead(page);
+  expect(shown.playheadTime).toBe(at);
+  expect(shown.share).toBeGreaterThanOrEqual(0);
+  expect(shown.share).toBeLessThanOrEqual(1);
+
+  // The overview has it at its time.
+  const mark = (await page.locator(".overview-playhead").boundingBox())!;
+  const share = (mark.x + mark.width / 2 - overview.x) / overview.width;
+  expect(share).toBeCloseTo(at / shown.duration, 2);
   expect(errors).toEqual([]);
 });

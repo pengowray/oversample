@@ -1326,6 +1326,9 @@ pub fn ZcDotChart() -> impl IntoView {
                     let rect = canvas.get_bounding_client_rect();
                     let cw = canvas.width() as f64;
                     let (new_zoom, new_scroll) = apply_pinch(&ps, dist, mid_x, rect.left(), cw);
+                    if crate::view_zoom::zoom_at_playhead(state, new_zoom) {
+                        return;
+                    }
                     state.suspend_follow();
                     state.view.zoom_level().set(new_zoom);
                     state.view.scroll_offset().set(new_scroll);
@@ -1507,6 +1510,7 @@ pub fn ZcDotChart() -> impl IntoView {
                 <crate::components::timeline_rows::TimelineRowLabels/>
                 <crate::components::zoom_corner::FullRangeButton/>
                 <Playhead/>
+                <crate::components::playhead::PlayheadAway/>
                 <crate::components::mark_flags::MarkFlags/>
             </div>
             </div>

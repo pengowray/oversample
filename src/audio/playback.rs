@@ -821,6 +821,12 @@ pub fn press_at(state: &AppState, at: f64) -> bool {
     moves
 }
 
+/// Scrolls the view to the playhead. While playing, the view follows it again.
+pub fn show_playhead(state: &AppState) {
+    show_time(state, state.playback.playhead_time().get_untracked());
+    follow_again(state);
+}
+
 /// Scrolls the view to `at` when it is not in view.
 pub fn show_time(state: &AppState, at: f64) {
     let w = ViewWindow::now(state);

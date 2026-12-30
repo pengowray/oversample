@@ -358,6 +358,7 @@ pub fn ChromagramView() -> impl IntoView {
                 on:touchend=on_touchend
             />
             <Playhead/>
+            <crate::components::playhead::PlayheadAway/>
             <crate::components::mark_flags::MarkFlags/>
             {move || note_at_pointer.get().map(|note| view! {
                 <div

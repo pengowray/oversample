@@ -95,7 +95,7 @@ fn get_canvas_ctx(canvas: &HtmlCanvasElement) -> Option<CanvasRenderingContext2d
 
 /// Blit a PreviewImage (RGBA) to the entire canvas at full width.
 /// Also draws a viewport highlight rect (matching both time AND freq range of the main view)
-/// and bookmark/playhead dots.
+/// and bookmark dots.
 fn draw_overview_spectrogram(
     ctx: &CanvasRenderingContext2d,
     canvas: &HtmlCanvasElement,
@@ -2089,7 +2089,7 @@ pub fn OverviewPanel() -> impl IntoView {
 
             // The playhead: an element, so that its moves draw no canvas again.
             <div
-                class="playhead-dot"
+                class="overview-playhead"
                 style:left=move || {
                     let at = share(state.playback.playhead_time().get()).unwrap_or(0.0);
                     format!("{:.2}%", at.clamp(0.0, 1.0) * 100.0)
