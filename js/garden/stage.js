@@ -9,8 +9,10 @@ const FULL = {ratio: 2, most: 3.2e6, shadow: 2048, mirror: .6, samples: 4}, LIGH
 const spot = new T3.Vector3()
 
 export class Stage {
-  constructor(box) {
+  // `ratio`: pixels of the picture for each of the page, in place of the screen's own.
+  constructor(box, ratio) {
     this.box = box
+    this.ratio = ratio
     const r = this.r = new T3.WebGLRenderer({antialias: false, powerPreference: 'high-performance'})
     r.toneMapping = T3.ACESFilmicToneMapping
     r.shadowMap.enabled = true
@@ -44,7 +46,7 @@ export class Stage {
   // The size in the page's own pixels.
   size() {
     const w = this.box.clientWidth || 1, h = this.box.clientHeight || 1, q = this.quality
-    this.r.setPixelRatio(Math.min(q.ratio, devicePixelRatio, Math.sqrt(q.most / w / h)))
+    this.r.setPixelRatio(Math.min(this.ratio || Math.min(q.ratio, devicePixelRatio), Math.sqrt(q.most / w / h)))
     this.r.setSize(w, h, false)
     this.camera.aspect = w / h
     this.camera.updateProjectionMatrix()
@@ -77,6 +79,9 @@ export class Stage {
     this.zoomed = now
     return this.zoomAt += (this.zoomTo - this.zoomAt) * (1 - Math.exp(-dt * 14))
   }
+  // From where the garden is seen.
+  get view() { const {turn, lift, zoomTo} = this; return {turn, lift, zoomTo} }
+  set view(v) { Object.assign(this, v); this.moved = true }
   get still() { return !this.moved && Math.abs(this.zoomTo - this.zoomAt) < .001 }
 
   tag(s, dye) {

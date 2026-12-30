@@ -10,7 +10,12 @@
 //! Live sound is measured here as it comes in ([`Hearing`]), about 0.1 s behind it, and the
 //! script shows the newest of it. What BirdNET hears in it comes when the model has it.
 //!
-//! The box can also fill the window or the screen (`super::large`).
+//! The box can also fill the window or the screen (`super::large`). [`ForVideo`] is the
+//! garden in an MP4 export.
+
+mod video;
+
+pub(super) use video::ForVideo;
 
 use super::formants::Measured;
 use super::large::{Bars, Size, SizeButtons};
@@ -273,8 +278,7 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
         let from = k as u64 * PIECE_S as u64 * u64::from(sound.key.rate);
         let piece = crate::measure::stored::<PlayersHeard>(&sound, &(), (from, from + 1));
         if let Some((_, r)) = piece.and_then(|all| all.into_iter().next()) {
-            let per_piece = PIECE_S * SoundModel::Players.per_second() as usize;
-            garden.players(k as usize * per_piece, &r);
+            give_players(garden, k as usize, &r);
         }
     }
     for &k in beds {
@@ -287,9 +291,7 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
         else {
             continue;
         };
-        let begins = f64::from(k) * PIECE_S as f64;
-        let (starts, wave) = of_bed(&bed, begins);
-        garden.bed(k as u32, bed.cols, &bed.level, &bed.keys, &starts, wave);
+        give_bed(garden, k as u32, &bed);
     }
     if !with_model {
         return;
@@ -301,6 +303,18 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
         };
         give_reading(garden, focus, m, window);
     }
+}
+
+/// Gives piece `k` of the levels and starts.
+fn give_bed(garden: &Garden, k: u32, bed: &Bed) {
+    let (starts, wave) = of_bed(bed, f64::from(k) * PIECE_S as f64);
+    garden.bed(k, bed.cols, &bed.level, &bed.keys, &starts, wave);
+}
+
+/// Gives piece `k` of the voices and instruments.
+fn give_players(garden: &Garden, k: usize, readings: &[u8]) {
+    let per_piece = PIECE_S * SoundModel::Players.per_second() as usize;
+    garden.players(k * per_piece, readings);
 }
 
 /// The starts, their times from `begins`, and the wave of `bed` as the script takes them.
@@ -323,6 +337,12 @@ fn joined<P>(pieces: &[(Span, Arc<P>)], now: u64) -> Option<&[(Span, Arc<P>)]> {
     let first = at - (0..at).rev().take_while(joins).count();
     let end = at + (at..pieces.len() - 1).take_while(joins).count();
     Some(&pieces[first..=end])
+}
+
+/// The samples whose voice and notes the picture at `focus` uses.
+fn around(focus: &Focus) -> (u64, u64) {
+    let at = |s: f64| focus.sample(focus.at_s + s);
+    (at(-BEFORE_S), at(AHEAD_S))
 }
 
 /// Gives what the voice around a moment does. `newest`: what was measured of the end of
@@ -348,11 +368,10 @@ fn give_voice(state: AppState, garden: &Garden, focus: &Focus, newest: &[VoiceFr
         }
         Some(sound) => {
             let rate = f64::from(sound.key.rate);
-            let sample = |s: f64| (s.max(0.0) * rate) as u64;
-            let around = (sample(focus.at_s - BEFORE_S), sample(focus.at_s + AHEAD_S));
+            let around = around(focus);
             let pieces =
                 crate::measure::there::<VoiceOfPart>(&sound, &settings.of_pieces(), around);
-            let Some(run) = joined(&pieces, sample(focus.at_s)) else {
+            let Some(run) = joined(&pieces, focus.sample(focus.at_s)) else {
                 return;
             };
             let secs = |n: u64| n as f64 / rate;
@@ -380,10 +399,8 @@ fn give_notes(state: AppState, garden: &Garden, focus: &Focus) {
         }
         Some(sound) => {
             let rate = f64::from(sound.key.rate);
-            let sample = |s: f64| (s.max(0.0) * rate) as u64;
-            let around = (sample(focus.at_s - BEFORE_S), sample(focus.at_s + AHEAD_S));
-            let pieces = crate::measure::there::<NotesHeard>(&sound, &(), around);
-            let Some(run) = joined(&pieces, sample(focus.at_s)) else {
+            let pieces = crate::measure::there::<NotesHeard>(&sound, &(), around(focus));
+            let Some(run) = joined(&pieces, focus.sample(focus.at_s)) else {
                 return;
             };
             let secs = |n: u64| n as f64 / rate;

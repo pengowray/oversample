@@ -33,13 +33,19 @@ use crate::web_util::yield_now;
 /// Video bitrate (bits per second) of a flat picture at 30 fps.
 const DEFAULT_VIDEO_BITRATE: u32 = 2_000_000;
 
+/// More bits, for each pixel of a part whose whole picture changes in every
+/// frame.
+const BITS_PER_MOVING_PIXEL: f64 = 0.25;
+
 /// Bits per second for the video. A 3D picture has shading that changes
-/// across every call, and 60 fps has twice the frames.
-fn video_bitrate(fps: f64, in_3d: bool) -> u32 {
+/// across every call, and 60 fps has twice the frames. `moving`: pixels of the
+/// Garden box.
+fn video_bitrate(fps: f64, in_3d: bool, moving: f64) -> u32 {
     let mut rate = f64::from(DEFAULT_VIDEO_BITRATE);
     if in_3d {
         rate *= 2.0;
     }
+    rate += moving * 30.0 * BITS_PER_MOVING_PIXEL;
     if fps > 30.0 {
         rate *= 1.5;
     }
@@ -851,7 +857,11 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         codec_str,
         vid_w,
         vid_h,
-        video_bitrate(fps, three.is_some()),
+        video_bitrate(
+            fps,
+            three.is_some(),
+            boxes.as_ref().map_or(0.0, |b| b.moving_pixels()),
+        ),
         fps,
     )?;
     log::info!("Video export: video encoder configured");

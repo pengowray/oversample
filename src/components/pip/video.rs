@@ -7,6 +7,7 @@
 
 use super::drawing::ForVideo;
 use super::formants::{self, Vowel};
+use super::garden::ForVideo as Garden;
 use super::pulse::{self, Found, Look, Search, Shot};
 use super::sound_icons::{self, SoundIcon};
 use super::spectrum;
@@ -134,6 +135,14 @@ fn scaled(r: Rect, (x, y): (f64, f64)) -> Rect {
     }
 }
 
+/// The part of a video from `at_ms` on, for a note.
+pub(super) fn part_from(at_ms: f64) -> String {
+    match at_ms / 1000.0 {
+        0.0..1.0 => "in the whole video".to_string(),
+        at_s => format!("after {} in the video", format_time_display(at_s, 0)),
+    }
+}
+
 /// The boxes of a video.
 pub(crate) struct VideoBoxes {
     state: AppState,
@@ -165,17 +174,23 @@ impl VideoBoxes {
                     .collect()
             });
         let mut left_out = Vec::new();
-        // So that closing the box on screen does not stop the drawing's model
-        // before the video's own box is made.
-        let _in_use = kinds.contains(&PipBox::Drawing).then(InUse::new);
+        // So that closing a box on screen does not stop its model before the
+        // video's own box is made.
+        let reads = |b: &PipBox| matches!(b, PipBox::Drawing | PipBox::Garden);
+        let _in_use = kinds.iter().any(reads).then(InUse::new);
         let mut _model = None;
+        let mut garden = None;
         for kind in kinds.clone() {
             let ready = match kind {
                 PipBox::Map => live_embedding::ready_for_video(state, &file, range, speed)
                     .await
                     .map(|keep| _model = Some(keep)),
                 PipBox::Drawing => VideoModel::ready(state).await,
-                PipBox::Garden => Err("videos can't have it yet".to_string()),
+                PipBox::Garden => match hidden_element("") {
+                    Some(el) => (Garden::open(state, el, file.audio.sample_rate).await)
+                        .map(|g| garden = Some(g)),
+                    None => Err("the page has no room for it".to_string()),
+                },
                 PipBox::Pulse | PipBox::Spectrum | PipBox::Formants | PipBox::Birds => Ok(()),
             };
             if let Err(why) = ready {
@@ -198,6 +213,10 @@ impl VideoBoxes {
             .into_iter()
             .zip(rects)
             .filter_map(|(kind, rect)| {
+                if kind == PipBox::Garden {
+                    let body = Body::Garden(Box::new(garden.take()?));
+                    return VideoBox::with(kind, rect, scale, body);
+                }
                 VideoBox::new(state, &file, kind, rect, scale, speed, &layers)
             })
             .collect();
@@ -228,12 +247,22 @@ impl VideoBoxes {
         }
     }
 
+    /// How many of the video's pixels change in every frame: the Garden's.
+    pub(crate) fn moving_pixels(&self) -> f64 {
+        let garden = |b: &&VideoBox| b.kind == PipBox::Garden;
+        let boxes = self.boxes.iter().filter(garden);
+        boxes.map(|b| b.rect.w * b.rect.h).sum()
+    }
+
     /// What to tell the user about the boxes once the video is made.
     pub(crate) fn note(&self) -> Option<String> {
-        self.boxes.iter().find_map(|b| match &b.body {
+        let notes = self.boxes.iter().filter_map(|b| match &b.body {
             Body::Drawing(d) => d.note(),
+            Body::Garden(g) => g.note(),
             _ => None,
-        })
+        });
+        let notes: Vec<_> = notes.collect();
+        (!notes.is_empty()).then(|| notes.join(" "))
     }
 
     /// Draws the outline of the pulse in the pulse box on a spectrogram of
@@ -334,6 +363,7 @@ enum Body {
     Formants(Box<FormantsBody>),
     Map(Box<MapBody>),
     Drawing(Box<ForVideo>),
+    Garden(Box<Garden>),
 }
 
 /// A canvas with room for a box and its shadow. Its context is set to the
@@ -400,9 +430,6 @@ impl VideoBox {
         speed: f64,
         layers: &Option<Inset>,
     ) -> Option<Self> {
-        let (back, back_ctx) = box_canvas(rect, scale)?;
-        draw_back(&back_ctx, (rect.w / scale, rect.h / scale), scale);
-        let (canvas, ctx) = box_canvas(rect, scale)?;
         let body = match kind {
             PipBox::Pulse => Body::Pulse(Box::new(PulseBody {
                 look: untrack(|| Look::now(state)),
@@ -431,6 +458,13 @@ impl VideoBox {
             PipBox::Drawing => Body::Drawing(Box::new(ForVideo::new(state, hidden_element("")?))),
             PipBox::Garden | PipBox::Birds => return None,
         };
+        Self::with(kind, rect, scale, body)
+    }
+
+    fn with(kind: PipBox, rect: Rect, scale: f64, body: Body) -> Option<Self> {
+        let (back, back_ctx) = box_canvas(rect, scale)?;
+        draw_back(&back_ctx, (rect.w / scale, rect.h / scale), scale);
+        let (canvas, ctx) = box_canvas(rect, scale)?;
         Some(Self {
             kind,
             rect,
@@ -514,8 +548,15 @@ impl VideoBox {
                 d.step(state, focus, now).await;
                 None
             }
+            Body::Garden(g) => {
+                g.step(state, focus, now).await;
+                None
+            }
         };
-        let always = matches!(self.body, Body::Pulse(_) | Body::Drawing(_));
+        let always = matches!(
+            self.body,
+            Body::Pulse(_) | Body::Drawing(_) | Body::Garden(_)
+        );
         if new.is_none() && self.drawn && !always {
             return;
         }
@@ -541,9 +582,17 @@ impl VideoBox {
             self.frame(&l);
             if let Some(canvas) = picture {
                 let (x, y, w, h) = l.picture;
+                self.ctx.save();
+                if self.kind == PipBox::Garden {
+                    // Up to the box's border, which is round below.
+                    let (w, h) = self.size();
+                    rounded(&self.ctx, (1.0, 1.0, w - 2.0, h - 2.0), 5.0);
+                    self.ctx.clip();
+                }
                 let _ = self
                     .ctx
                     .draw_image_with_html_canvas_element_and_dw_and_dh(&canvas, x, y, w, h);
+                self.ctx.restore();
             }
             if let Body::Pulse(p) = &self.body {
                 if p.shot.is_none() {
@@ -589,6 +638,10 @@ impl VideoBox {
                 set_size(d.element(), (w, h));
                 d.picture(scale)
             }
+            Body::Garden(g) => {
+                set_size(g.element(), (w, h));
+                g.picture(scale)
+            }
         }
     }
 
@@ -601,14 +654,14 @@ impl VideoBox {
                 .vowel
                 .as_ref()
                 .map_or(String::new(), |(_, at)| format_time_display(*at, 2)),
-            Body::Map(_) | Body::Drawing(_) => String::new(),
+            Body::Map(_) | Body::Drawing(_) | Body::Garden(_) => String::new(),
         }
     }
 
     /// The text under the picture.
     fn text(&self) -> Vec<Item> {
         match &self.body {
-            Body::Pulse(_) | Body::Spectrum(_) => Vec::new(),
+            Body::Pulse(_) | Body::Spectrum(_) | Body::Garden(_) => Vec::new(),
             Body::Map(m) => {
                 let mut items = words(Some(&m.facts.text));
                 if m.facts.grade == Grade::Low {
@@ -810,8 +863,15 @@ impl Layout {
         };
         let (pad_x, pad_bottom) = if compact { (5.0, 3.0) } else { (6.0, 5.0) };
         let line = if compact { 13.0 } else { FONT_PX * 1.35 };
+        // The garden goes up to the border.
+        let garden = kind == PipBox::Garden;
+        let (pad_x, pad_bottom) = if garden {
+            (0.0, 0.0)
+        } else {
+            (pad_x, pad_bottom)
+        };
         // The pulse box has only the typical call's line.
-        let no_text = matches!(kind, PipBox::Pulse | PipBox::Spectrum);
+        let no_text = matches!(kind, PipBox::Pulse | PipBox::Spectrum | PipBox::Garden);
         let lines = if no_text { 0 } else { lines };
         let fixed = compact && !no_text;
         let (text_h, above) = if fixed {

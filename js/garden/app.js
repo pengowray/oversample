@@ -1,5 +1,6 @@
 // The garden in Oversample's Garden box (src/components/pip/garden.rs). The app asks what is
-// missing, gives it, and calls `frame` in each of the browser's frames.
+// missing, gives it, and calls `frame` in each of the browser's frames. The one in an MP4
+// export is in film.js.
 import {openGarden} from './garden.js'
 import {Debug} from './debug.js'
 import {Listen, PIECE_S, STEP_S} from './listen.js'
@@ -11,9 +12,11 @@ const BEFORE_S = 9.6, AHEAD_S = 5
 // Work on parts in one frame, ms, once there is a picture. A part takes a few ms.
 const SLICE_MS = 7
 
-class Box {
+export class Box {
   constructor(garden, labels) { this.g = garden; this.listen = new Listen(); if (labels) this.listen.labels = labels; this.ends = 0; this.first = null }
   get ahead() { return AHEAD_S * Math.min(3, this.slower) }
+  // Where the parts for the picture at `s` begin.
+  start(s) { return Math.max(0, Math.floor((s - BEFORE_S) / STEP_S)) * STEP_S }
 
   // Another sound, `ends` s long. `slower`: how many times slower than it was it is given.
   sound(ends, slower) { this.g.scene.notes_ = this.g.scene.voice_ = null; this.live = false; this.ends = ends; this.slower = slower; this.first = null; this.known = false }
@@ -52,7 +55,7 @@ class Box {
   // Goes to `s` seconds: the parts before it are made again.
   begin(s) {
     this.aim = s
-    this.first = Math.max(0, Math.floor((s - BEFORE_S) / STEP_S)) * STEP_S
+    this.first = this.start(s)
     this.listen.reset(this.first, this.slower, this.known)
     this.g.reset(this.first, this.slower, this.known)
     this.known = true
@@ -155,9 +158,12 @@ class Box {
 
   // The view as it was at the start.
   view() { const s = this.g.stage; s.turn = 0; s.lift = .3; s.zoomTo = 1; s.moved = true }
-  dispose() { this.watch(null); this.g.dispose() }
+  dispose() { this.watch(null); this.g.dispose(); if (onScreen === this) onScreen = null }
 }
 
+export const labels = () => fetch('birdnet-v3-labels.tsv').then(r => r.ok ? r.text() : '', () => '')
 // The box is also given to the tests.
-const labels = () => fetch('birdnet-v3-labels.tsv').then(r => r.ok ? r.text() : '', () => '')
-export const openBox = async el => { const [garden, text] = await Promise.all([openGarden(el), labels()]); return globalThis.__oversample_garden = new Box(garden, text) }
+let onScreen = null
+export const openBox = async el => { const [garden, text] = await Promise.all([openGarden(el), labels()]); return globalThis.__oversample_garden = onScreen = new Box(garden, text) }
+// A garden for a video, seen from where the one on the screen is seen now.
+export const openFilm = async el => { const view = onScreen?.g.stage.view, {openFilm} = await import('./film.js'); return openFilm(el, view) }

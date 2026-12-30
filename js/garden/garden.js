@@ -28,8 +28,9 @@ function full(node) {
   return node
 }
 
-export async function openGarden(box) {
-  const parts = await load(), stage = new Stage(box), scene = new Garden(stage, parts)
+// `ratio`: as in stage.js.
+export async function openGarden(box, ratio) {
+  const parts = await load(), stage = new Stage(box, ratio), scene = new Garden(stage, parts)
   await scene.warm()
   let last = 0, shown = null
   return {
@@ -51,6 +52,8 @@ export async function openGarden(box) {
       scene.draw(s)
       return true
     },
+    // The picture of a moment in a video: drawn each time, with a zoom that is done.
+    film(s) { stage.zoomAt = stage.zoomTo; scene.draw(s) },
     dispose() { scene.dispose(); stage.dispose() },
   }
 }

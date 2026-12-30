@@ -11,10 +11,10 @@
 use super::drawing_music::{self, Music, Sent as MusicSent, Wants};
 use super::drawing_parts::PartsMenu;
 use super::sound_icons::{SoundIcon, MARK_ICONS, REGION_ICONS};
+use super::video::part_from;
 use super::{now_ms, Frame, PipFrame};
 use crate::classifier::moments::{self, Status};
 use crate::components::line_model::VideoModel;
-use crate::format_time::format_time_display;
 use crate::line_feed::{every_nth, is_partial, late, Feed, PIECE_S, TICK_MS};
 use crate::live_embedding::ULTRASONIC_RATE;
 use crate::pip::focus::{visible_range, Focus, SoundKey, Why};
@@ -219,7 +219,12 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 let Some(style) = state.viewmode.pip_drawing_style().try_get_untracked() else {
                     return;
                 };
-                let wants = Wants::of(state, style, state.viewmode.pip_drawing_off().get_untracked(), &focus);
+                let wants = Wants::of(
+                    state,
+                    style,
+                    state.viewmode.pip_drawing_off().get_untracked(),
+                    &focus,
+                );
                 if focus.why == Why::Live {
                     let old = music.borrow().clone();
                     // Asks for more, also when there is nothing new.
@@ -234,9 +239,8 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 }
                 let sound = focus.sound();
                 let wanted = || {
-                    let near = |m: &Moment| {
-                        m.focus.sound() == sound && (m.at_s - focus.at_s).abs() < 3.0
-                    };
+                    let near =
+                        |m: &Moment| m.focus.sound() == sound && (m.at_s - focus.at_s).abs() < 3.0;
                     !gone.get() && shown.borrow().as_ref().is_some_and(near)
                 };
                 if let Some(new) = Music::around(state, &focus, wants, false, &wanted).await {
@@ -595,7 +599,8 @@ impl ForVideo {
         if !self.music.is_for(&self.sent, focus, wants) {
             let wanted = || !state.export.cancel().get_untracked();
             let music = Music::around(state, focus, wants, true, &wanted).await;
-            self.music.send(&self.sent, focus, music.map(Rc::new).as_ref(), &self.el);
+            self.music
+                .send(&self.sent, focus, music.map(Rc::new).as_ref(), &self.el);
         }
         self.at_s = at_s;
         self.facts =
@@ -605,10 +610,7 @@ impl ForVideo {
     /// What to tell the user about the video once it is made.
     pub(super) fn note(&self) -> Option<String> {
         let (why, at_ms) = self.model.stopped()?;
-        let part = match at_ms / 1000.0 {
-            0.0..1.0 => "in the whole video".to_string(),
-            at_s => format!("after {} in the video", format_time_display(at_s, 0)),
-        };
+        let part = part_from(at_ms);
         // Strokes has nothing but what the model gives.
         let shows = match self.style {
             LineStyle::Strokes => "is empty",
@@ -669,10 +671,7 @@ mod tests {
         let said = super::sounds_like(&w, 48_000);
         let mut with = said.words();
         with.retain(|w| !w.0.is_empty());
-        assert_eq!(
-            with,
-            [(REGION_ICONS[2], "rain"), (MARK_ICONS[5], "a")]
-        );
+        assert_eq!(with, [(REGION_ICONS[2], "rain"), (MARK_ICONS[5], "a")]);
         // A bird and a rising arrow.
         assert_eq!(MARK_ICONS[5].len(), 2);
     }

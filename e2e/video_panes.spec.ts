@@ -2,7 +2,8 @@ import { test, expect, type Page } from "@playwright/test";
 import { execFileSync } from "child_process";
 import fs from "fs";
 import { type Drawn, recordCanvasText, setRows, xformSwitch } from "./xform_util";
-import { LEFT, readingOf, RIGHT, status, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
+import { annotate } from "./annotate";
+import { LEFT, readingOf, RIGHT, status, stayLocal, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
 
 /**
  * "Waveform below" and the picture-in-picture boxes in an MP4 export
@@ -653,6 +654,156 @@ test("the line drawing box is in the video when BirdNET+ V3.0 is on the device",
   expect(first.lit(text, 120)).toBeGreaterThan(80);
   expect(first.diff(second, under(r))).toBeGreaterThan(1.6 * first.diff(still, under(r)));
   expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
+  expect(errors).toEqual([]);
+});
+
+/** A picture of the Garden in a video: its moment, whether it has names, and its colours, small. */
+type Garden = { s: number; names: boolean; px: number[] };
+
+/** Keeps the pictures of the Garden in the next exports, for `gardens`. */
+const keepGardens = (page: Page) =>
+  page.evaluate(async () => {
+    const w = window as any;
+    const { Film } = await import(new URL("garden/film.js", document.baseURI).href);
+    const picture = Film.prototype.picture;
+    w.__gardens = [];
+    Film.prototype.picture = function (s: number, scale: number, names: boolean) {
+      const c = picture.call(this, s, scale, names);
+      const small = new OffscreenCanvas(96, 60).getContext("2d")!;
+      small.drawImage(c, 0, 0, 96, 60);
+      w.__gardens.push({ s, names, px: [...small.getImageData(0, 0, 96, 60).data] });
+      w.__film = this.g.stage.r.getContext();
+      return c;
+    };
+  });
+const gardens = (page: Page): Promise<Garden[]> => page.evaluate(() => (window as any).__gardens.splice(0));
+
+/** Mean difference of two pictures, of 255. */
+const apart = (a: Garden, b: Garden) => a.px.reduce((sum, v, i) => sum + Math.abs(v - b.px[i]), 0) / a.px.length;
+
+/** A note every half second, of 0.4 s, with an overtone. */
+const tune = (seconds: number) =>
+  wav(seconds, 32_000, (t) => {
+    const k = Math.floor(t * 2);
+    const u = t * 2 - k;
+    const hz = 400 * 2 ** (((k * 5) % 12) / 12);
+    const loud = u < 0.8 ? 0.4 * Math.min(1, u * 40) * (1 - u) : 0;
+    return noise() + loud * (Math.sin(2 * Math.PI * hz * t) + 0.4 * Math.sin(4 * Math.PI * hz * t));
+  });
+
+test("the garden box is in the video, also without BirdNET, with the sound of each frame", async ({ page }) => {
+  test.setTimeout(600_000);
+  await stayLocal(page);
+  // A piano for 2 s, then a voice.
+  const errors = await open(page, "test.wav", fs.readFileSync("research/small-models/app/test.wav"));
+  await openMp4Options(page);
+  const without = new Picture(await exportMp4(page), 1);
+  await toggleBoxes(page, "garden");
+  await expect(page.locator('.pip-box[data-pip="garden"] .pip-garden-host canvas')).toBeVisible({ timeout: 30_000 });
+  const r = await boxInVideo(page, "garden");
+  await keepGardens(page);
+  const models: string[] = [];
+  page.on("request", (q) => { if (/birdnet-v3.*onnx/i.test(q.url())) models.push(q.url()); });
+  const mp4 = await exportMp4(page);
+  // The model is not on the device, and an export downloads nothing.
+  expect(models).toEqual([]);
+  await expect(page.locator(".export-panel")).not.toContainText("Garden");
+  const [piano, voice] = [1, 3].map((t) => new Picture(mp4, t));
+  piano.save("video-garden-0");
+  voice.save("video-garden-1");
+  expect(piano.diff(without, r)).toBeGreaterThan(5);
+  expect(piano.lit(under(r), 60)).toBeGreaterThan(500);
+  expect(piano.diff(voice, under(r))).toBeGreaterThan(5);
+  const named = await gardens(page);
+  expect(named.length).toBeGreaterThan(100);
+  expect(named.every((g) => g.names)).toBe(true);
+  for (const [i, g] of named.entries()) expect(g.s).toBeCloseTo(i / 30, 3);
+
+  // The garden on screen goes on, and the video's own is gone.
+  await expect(page.locator(".pip-garden")).toHaveCount(1);
+  expect(await page.evaluate(() => (window as any).__film.isContextLost())).toBe(true);
+  expect(await page.evaluate(() => (window as any).__oversample_garden.g.stage.r.getContext().isContextLost())).toBe(false);
+
+  // With "Labels" off the plants are the same, without the names.
+  await page.locator('.pip-box[data-pip="garden"]').getByRole("button", { name: "Labels" }).click();
+  await exportMp4(page);
+  const bare = await gardens(page);
+  expect(bare.length).toBe(named.length);
+  expect(bare.some((g) => g.names)).toBe(false);
+  expect(apart(named[30], bare[30])).toBeGreaterThan(0.1);
+  expect(apart(named[30], bare[30])).toBeLessThan(apart(named[30], named[90]) / 3);
+  expect(errors).toEqual([]);
+});
+
+test("the garden in a video of a part has the picture of the same moment in another part", async ({ page }) => {
+  test.setTimeout(600_000);
+  await stayLocal(page);
+  const sound = tune(40);
+  const errors = await open(page, "tune.wav", sound);
+  await annotate(page, 0.3, 0.4);
+  const saved = (text?: string) =>
+    page.evaluate(
+      async ([name, text]) => {
+        const root = await navigator.storage.getDirectory();
+        const dir = await root.getDirectoryHandle("oversample-annotations", { create: true });
+        for await (const file of (dir as any).values()) {
+          const was = await (await file.getFile()).text();
+          if (text) await dir.removeEntry(file.name);
+          else return was as string;
+        }
+        if (!text) return "";
+        const w = await (await dir.getFileHandle(name!, { create: true })).createWritable();
+        await w.write(text);
+        await w.close();
+        return text;
+      },
+      [`tune.wav_${sound.length}.batm`, text],
+    );
+  await expect.poll(() => saved(), { timeout: 20_000 }).toContain("time_start");
+  const made = await saved();
+  // It stays when the page is loaded again.
+  await toggleBoxes(page, "garden");
+
+  /** The gardens of a video of `from` to `to` seconds. */
+  const part = async (from: number, to: number) => {
+    await saved(made.replace(/time_start: \S+/, `time_start: ${from}`).replace(/time_end: \S+/, `time_end: ${to}`));
+    await page.reload();
+    await load(page, "tune.wav", sound);
+    await expect(page.locator('.pip-box[data-pip="garden"]')).toBeVisible();
+    const showInfo = page.locator('button[title="Show info panel"]').first();
+    if (await showInfo.count()) await showInfo.click();
+    await page.locator(".sidebar-tab-dropdown").first().click();
+    await page.locator(".sidebar-tab-option", { hasText: /^Annotations$/ }).first().click();
+    await page.locator(".annotation-tree-item").first().click();
+    await openMp4Options(page);
+    await keepGardens(page);
+    await exportMp4(page);
+    return gardens(page);
+  };
+  const [first, second] = [await part(30, 30.6), await part(30.4, 30.8)];
+  expect(first[0].s).toBeCloseTo(30, 3);
+  expect(second[0].s).toBeCloseTo(30.4, 3);
+  for (const g of second.slice(0, 5)) {
+    const same = first.find((f) => Math.abs(f.s - g.s) < 1e-3)!;
+    expect(apart(same, g), `at ${g.s} s`).toBeLessThan(0.5);
+  }
+  // A new note begins at 30.5 s.
+  expect(apart(first[0], first[17])).toBeGreaterThan(1);
+  expect(errors).toEqual([]);
+});
+
+test("cancelling an export with the garden frees its canvas", async ({ page }) => {
+  test.setTimeout(300_000);
+  await stayLocal(page);
+  const errors = await open(page, "tune.wav", tune(20));
+  await toggleBoxes(page, "garden");
+  await openMp4Options(page);
+  await keepGardens(page);
+  await page.locator(".export-panel button", { hasText: /^Export .*\(\./ }).first().click();
+  await expect.poll(() => page.evaluate(() => (window as any).__gardens.length), { timeout: 120_000 }).toBeGreaterThan(2);
+  await page.locator(".export-panel button", { hasText: "Cancel" }).first().click();
+  await expect.poll(() => page.evaluate(() => (window as any).__film.isContextLost()), { timeout: 30_000 }).toBe(true);
+  await expect(page.locator(".pip-garden")).toHaveCount(1);
   expect(errors).toEqual([]);
 });
 
