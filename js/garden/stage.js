@@ -82,11 +82,13 @@ export class Stage {
   tag(s, dye) {
     const e = document.createElement('div')
     e.className = 'garden-name'
-    e.style.color = `#${dye.clone().lerp(new T3.Color('#fff'), .35).getHexString()}`
+    this.dye(e, dye)
     this.write(e, s)
     this.names_.append(e)
     return e
   }
+
+  dye(e, dye) { e.style.color = `#${dye.clone().lerp(new T3.Color('#fff'), .35).getHexString()}` }
 
   write(e, s) {
     e.textContent = e.name_ = s.name

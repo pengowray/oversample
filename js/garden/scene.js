@@ -49,6 +49,8 @@ import {Horsetail} from './scale.js'
 
 // How much of the colour of the haze the farthest source has.
 const HAZE = .5
+// How long there is a star for a start.
+const STARS_S = 9
 const TRAIL = 130, TRAIL_S = 2.6, ARCHES = 9, ARCH_S = 6
 // The part of a ring for each kind, when the sound is low and when it is high.
 const PARTS = [['tone', 'tone_high'], ['stack_low', 'stack'], ['pulses', 'pulses_high'], ['noise', 'noise_high']]
@@ -256,14 +258,18 @@ export class Garden extends Follow {
 
   // What a new source has in the scene, and what goes with it.
   dress(b) {
-    b.dye = dyeOf(b.s, b.nth)
+    b.dye = dyeOf(b.s)
     b.hsl = b.dye.getHSL({})
+    b.other = null
     b.form = formOf(b.s, this.D.slower)
     b.frond = new Frond(this.scene, TRAIL)
     b.points = Array.from({length: TRAIL}, () => V())
     b.o = {position: V()}
     b.tag = this.stage.tag(b.s, b.dye)
   }
+
+  // It has another name from `at` on, in s of the whole sound, and gets its colour.
+  named(b, at) { b.other = {at, from: {...b.hsl}, to: dyeOf(b.s).getHSL({})}; b.tag && this.stage.dye(b.tag, dyeOf(b.s)) }
 
   leave(b) {
     this.held = this.held.filter(a => !b.arrays.has(a))
@@ -304,11 +310,12 @@ export class Garden extends Follow {
   // `time`: seconds into the whole sound, `ready` at most.
   draw(time) {
     const D = this.D, L = this.stage, K = this.kit
-    if (!this.all.length || !this.done) return
+    if (!this.done) return
     this.c ||= new T3.Color()
     this.dim = 1
     const s = clamp(time - D.base, 0, (this.done - 1) / RATE), now = Math.min(this.done - 1, Math.floor(s * RATE + .5)), t = Math.min(T - 1, Math.floor(s * FPS))
     this.arrange(s)
+    for (const b of this.all) if (b.other) { const {at, from, to} = b.other, u = clamp((time - at) / 1.4); for (const k of ['h', 's', 'l']) b.hsl[k] = lerp(from[k], to[k], u); b.dye.setHSL(b.hsl.h, b.hsl.s, b.hsl.l); if (u >= 1) b.other = null }
     this.sounding(s)
     this.said = this.voice_?.at(s + D.base)
     // A low start lifts what is near it, and the swell runs outwards.
@@ -497,7 +504,7 @@ export class Garden extends Follow {
       // Two strokes are never joined.
       if (i && Q[i - 1].from !== q.from) Q[i - 1].w = q.w = 0
     }
-    const side = Math.cos(b.side) > 0 ? 1 : -1
+    const {side} = b
     b.frond.o.visible = any
     if (!any) return
     // Fast at the head, so that a short note is a long stroke.
@@ -650,7 +657,7 @@ export class Garden extends Follow {
     })
   }
 
-  // A star for each start so far. It shines again when a start has its pitch.
+  // A star for each start of the last STARS_S. It shines again when a start has its pitch.
   night(s) {
     const M = this.stars, c = this.c, m = this.m ||= new T3.Matrix4(), now = [], {base} = this.D
     since(this.events, s, .8, (age, [, sal, e]) => { if (!e.soft) now.push([e, sal * Math.exp(-age * 5)]) })
@@ -658,9 +665,10 @@ export class Garden extends Follow {
     for (let i = this.seen.length - 1; i >= 0; i--) {
       const e = this.seen[i], age = s + base - e.at
       if (age < 0) continue
+      if (age > STARS_S) break
       let shine = 0
       for (const [q, v] of now) if (q.b === e.b && Math.abs(q.place - e.place) < .02) shine = Math.max(shine, v)
-      const a = -Math.PI / 2 + clamp(e.x * .06, -.5, .5) + (e.note % 12 / 12 - .46) * 1.5 + (e.tonal - .5) * .3, h = .1 + e.place * .62, r = 50, z = (.045 + .16 * e.sal) * (1 + 1.4 * shine) * clamp(age * 5)
+      const a = -Math.PI / 2 + clamp(e.x * .06, -.5, .5) + (e.note % 12 / 12 - .46) * 1.5 + (e.tonal - .5) * .3, h = .1 + e.place * .62, r = 50, z = (.045 + .16 * e.sal) * (1 + 1.4 * shine) * clamp(age * 5) * clamp((STARS_S - age) / 2.5)
       m.makeScale(z, z, z).setPosition(Math.cos(a) * Math.cos(h) * r, Math.sin(h) * r, Math.sin(a) * Math.cos(h) * r)
       M.setMatrixAt(n, m)
       M.setColorAt(n++, c.copy(e.dye).lerp(this.white ||= new T3.Color('#fff'), .55).multiplyScalar((.35 + .65 * Math.exp(-age / 14)) * (.4 + .6 * e.sal) + 2 * shine))

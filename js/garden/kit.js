@@ -10,11 +10,16 @@ export const V = (x = 0, y = 0, z = 0) => new T3.Vector3(x, y, z)
 export const hzOfKey = k => 440 * 2 ** ((LOW_KEY + k - 69) / 12)
 
 // Colours, one for each source. A kind of source has the same colour in every recording.
-// Sources of one kind differ a little: `nth` counts them.
+// Species of one kind differ a little, and each has its own colour everywhere.
 const HUE = {Birds: .125, People: .015, Music: .75, Insects: .37, 'Weather and water': .58, Machines: .065}
 // The instruments have the colours of music, blue violet to rose. Singing is next to people.
 const PLAYER_HUE = {Keys: .66, Drums: .7, Synth: .74, Guitar: .775, Strings: .82, Wind: .87, Voice: .94}
-export const dyeOf = ({group, player}, nth) => new T3.Color().setHSL(player ? PLAYER_HUE[player] : ((HUE[group] ?? .48) + [0, .05, -.035, .09, .13][nth % 5] + 1) % 1, .78, .57)
+const ownOf = name => { let h = 7; for (const c of name) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0; h = (h ^ h >>> 15) >>> 0; return [h % 1009 / 1009, (h >>> 12) % 1009 / 1009] }
+export const dyeOf = ({group, player, name}) => {
+  if (player) return new T3.Color().setHSL(PLAYER_HUE[player], .78, .57)
+  const [a, b] = !name || name === group ? [.25, .5] : ownOf(name)
+  return new T3.Color().setHSL(((HUE[group] ?? .48) - .035 + .14 * a + 1) % 1, .78, .51 + .12 * b)
+}
 
 // ---- the marks of a frequency ----
 

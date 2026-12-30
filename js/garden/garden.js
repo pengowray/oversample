@@ -34,7 +34,7 @@ export async function openGarden(box) {
   let last = 0, shown = null
   return {
     stage, scene,
-    reset: (base, slower, same, live) => { shown = null; scene.reset(base, slower, same, live) },
+    reset: (base, slower, same, live) => { shown = null; scene.reset(base, slower, live) },
     add: (part, now) => scene.add(part, now),
     get ready() { return scene.ready },
     // Where the next part has to begin, and the first moment that there is a picture of.

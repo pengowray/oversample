@@ -31,7 +31,7 @@ export class Debug {
     this.part('Other sounds', [...OTHERS, {group: '', player: '', name: 'Not identified'}].map(q => ({...q, draw: this.source})))
     this.part('Voice', [{name: 'Pitch', tall: true, draw: this.pitch}, {name: 'Formants', tall: true, draw: this.formants}, {name: 'Speech sounds', draw: this.spoken}, {name: 'Syllables', draw: this.syllables}], SPOKEN)
     this.part('Loudness', ['6 to 15 kHz', '2 to 6 kHz', '500 Hz to 2 kHz', '100 to 500 Hz'].map((name, i) => ({name, band: 3 - i, draw: this.band})), KINDS)
-    this.part('Moments', [{name: 'Loudest moments', big: true, makes: 'Arches', draw: this.moments}, {name: 'Bass hits', makes: 'Waves', draw: this.moments}])
+    this.part('Moments', [{name: 'Loudest moments', big: true, draw: this.moments}, {name: 'Bass hits', draw: this.moments}], 'Make arches and waves')
     this.part('Patterns', [{name: 'Rhythm', draw: this.rhythm}, {name: 'Repeated sounds', draw: this.repeats}, {name: 'Rising or falling', draw: this.slides}])
     this.part('Space', [{name: 'Distance', draw: this.distance}, {name: 'Echo', draw: this.echo}])
     this.part('Kind of recording', SCENERY.map((name, region) => ({name, region, half: true, draw: this.region})), 'Changes the water and sky')
@@ -56,7 +56,7 @@ export class Debug {
       e.className = `garden-debug-row${r.tall ? ' tall' : ''}${r.half ? ' half' : ''}`
       const [name, strip, now] = ['b', 'i', 'span'].map(t => e.appendChild(document.createElement(t)))
       name.textContent = r.name
-      if (r.group !== undefined) { r.dye = css(dyeOf(r, 0)); name.insertAdjacentHTML('afterbegin', icon({name: '', group: r.group, player: r.player})); name.style.setProperty('--dye', r.dye) }
+      if (r.group !== undefined) { r.dye = css(dyeOf({group: r.group, player: r.player})); name.insertAdjacentHTML('afterbegin', icon({name: '', group: r.group, player: r.player})); name.style.setProperty('--dye', r.dye) }
       this.el.append(e)
       this.rows.push(Object.assign(r, {e, strip, now, on: null, said: ''}))
     }
@@ -194,7 +194,7 @@ export class Debug {
   moments(q) {
     const {scene} = this.g, list = q.big ? scene.big.map(b => [b[0], b[1]]) : scene.events.filter(e => !e[2].soft).map(e => [e[0], e[1] * clamp(1 - e[2].place * 2.6)]).filter(e => e[1] > .05)
     this.ticks(q, list)
-    return [list.some(e => e[0] <= this.s && this.s - e[0] < .4), q.makes]
+    return [list.some(e => e[0] <= this.s && this.s - e[0] < .4), '']
   }
 
   // The sources that are heard now, the loudest first.

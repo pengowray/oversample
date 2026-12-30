@@ -33,8 +33,9 @@ const LAG_S = .16
 // The same in live sound, which can't wait: a start can then come with a later part, and what
 // it makes begins at once.
 const LIVE_LAG_S = .02
-// A source has its place in the water until it has not been heard for this long.
-const LEAVES_S = 15
+// A source has its place in the water until it has not been heard for this long. Less than
+// what is read before a jump (BEFORE_S in app.js), so that a jump finds the same sources.
+const LEAVES_S = 7.5
 // How long the sources take to go to other places when one has come or gone.
 const MOVES_S = 1.4
 // Live, they go this much after it. A new source is not drawn before that.
@@ -44,6 +45,8 @@ const KINDS = ['tone', 'stack', 'pulses', 'noise'], CURVES = ['here', 'stand', '
 const USUAL = [.12, .75, .19, .3]
 // How much of the sound a rhythm is found in.
 const BEATS_S = 8
+// How often the view chooses what it looks at, and how often there can be a big moment.
+const LOOK_S = 2.4, BIG_S = 6
 // How far back the farthest source is.
 const BACK = 6
 const LABELS = 192, STEPS = 64, FINE = 260, OUT = 15, ARCHES = 9
@@ -57,11 +60,33 @@ const smooth = x => { x = clamp(x); return x * x * (3 - 2 * x) }
 
 // ---- where the rings go ----
 
+// The kinds of source in the order in which they stand around the water, from the front to the
+// left, back and right. So music is at the left and animals are at the right in every
+// recording, and where a source stands depends only on which others are there.
+const AROUND = ['People', 'Voice', 'Guitar', 'Bass', 'Keys', 'Piano', 'Organ', 'Bells', 'Strings', 'Wind', 'Woodwind', 'Brass', 'Synth', 'Music', 'Drums', 'Machines', 'Weather and water', '', 'Insects', 'Frogs', 'Mammals', 'Birds']
+const homeOf = ({group, player}) => Math.max(0, AROUND.indexOf(player || group))
+// How many parts the ring of a kind has, and how many times the frequencies go around it.
+const PARTS = {Insects: [96, 4], 'Weather and water': [96, 3], Frogs: [48, 2], Mammals: [48, 2], Machines: [48, 2], Drums: [48, 2], Bass: [48, 2]}
+
 function places(n) {
   if (n < 2) return [[0, 0]]
   if (n === 2) return [[-4, 0], [4, 0]]
   const mid = n > 5 ? 1 : 0, m = n - mid
-  return [...(mid ? [[0, .2]] : []), ...Array.from({length: m}, (_, i) => { const a = (i + .5) / m * TAU + Math.PI / 2; return [5.6 * Math.cos(a), 3.6 * Math.sin(a)] })]
+  return [...Array.from({length: m}, (_, i) => { const a = (i + .5) / m * TAU + Math.PI / 2; return [5.6 * Math.cos(a), 3.6 * Math.sin(a)] }), ...(mid ? [[0, .2]] : [])]
+}
+// The place of each of `all`, which are in the order of AROUND: around the ring in that order,
+// turned so that they are nearest to where their kinds stand. Of more than 5, the first is in
+// the middle.
+function placed(all) {
+  const n = all.length, P = places(n), mid = n > 5 ? 1 : 0, m = n - mid, Q = []
+  if (mid) Q[0] = P[m]
+  if (n === 2) P.reverse()
+  const far = k => { let q = 0; for (let i = 0; i < m; i++) { const a = (homeOf(all[i + mid].s) + .5) / AROUND.length * TAU + Math.PI / 2, p = P[(i + k) % m]; q += (p[0] - 5.6 * Math.cos(a)) ** 2 + (p[1] - 3.6 * Math.sin(a)) ** 2 } return q }
+  let best = 0
+  for (let k = 1; k < m; k++) if (far(k) < far(best) - 1e-6) best = k
+  for (let i = 0; i < m; i++) Q[i + mid] = P[(i + best) % m]
+  const c = [0, 1].map(k => Q.reduce((a, p) => a + p[k], 0) / n)
+  return Q.map(p => [p[0] - c[0], p[1] - c[1]])
 }
 
 // For each source and direction, the way from its ring outwards: across the lines on
@@ -111,13 +136,10 @@ function* flow(P, W, r) {
 
 export class Follow {
   // Forget all sound. The next part begins `base` seconds into the sound. `slower`: how many
-  // times slower than it was the sound is, for bats. `same`: it is the sound from before, so
-  // the sources keep their places and colours.
-  // `live`: the sound comes in now.
-  reset(base = 0, slower = 1, same = false, live = false) {
+  // times slower than it was the sound is, for bats. `live`: the sound comes in now.
+  reset(base = 0, slower = 1, live = false) {
     this.lag = live ? LIVE_LAG_S : LAG_S
     for (const b of this.all || []) this.leave(b)
-    if (!same || !this.known) this.known = new Map()
     this.held = []
     const f = (n, rows = 1) => this.keep(new Float32Array(n * rows), rows), u = (n, rows) => this.keep(new Uint8Array(n * rows), rows)
     this.D = {base, slower, fps: FPS, waveRate: WAVE_RATE, wave: f(HELD_S * WAVE_RATE), level: u(T, ROWS), keys: u(S, KEYS), bands: [0, 1, 2, 3].map(() => f(S)), regions: Array.from({length: 10}, () => f(T)), low: f(T), kinds: KINDS.map(() => [0, 1, 2, 3].map(() => f(T)))}
@@ -130,7 +152,7 @@ export class Follow {
     this.way = {x: f(S), z: f(S), near: f(S)}
     // Up to where everything is worked out: frames of sound, and of what starts make.
     this.end = 0; this.done = 0
-    this.last = {top: .35, time: 0, mean: 0, now: null, only: null, p: {x: 0, z: 0, near: 0}, v: {x: 0, z: 0, near: 0}, to: {x: 0, z: 0, near: 0}, set: -9}
+    this.last = {top: .35, time: 0, mean: 0, now: null, only: null, p: {x: 0, z: 0, near: 0}, v: {x: 0, z: 0, near: 0}, to: {x: 0, z: 0, near: 0}, set: null, score: []}
     this.layouts = []
     this.work = null
     this.drawn = false
@@ -149,7 +171,7 @@ export class Follow {
     D.base += by
     this.end -= by * FPS
     this.done -= by * RATE
-    this.last.time -= by; this.last.set -= by
+    this.last.time -= by
     for (const e of this.events) { e[0] -= by; e[2].t -= by; e[2].wave -= by * WAVE_RATE }
     const old = e => e[0] < -BEHIND_S
     this.events = this.events.filter(e => !old(e))
@@ -166,6 +188,7 @@ export class Follow {
       b.hits = b.hits.filter(e => !old(e))
       b.events = b.events.filter((e, i) => e.t >= -BEHIND_S || i >= b.events.length - 14)
       b.next -= by * RATE; b.was -= by; b.heardAt -= by
+      if (b.left !== null) b.left -= by
       for (const q of b.alike) q[0] -= by
       for (const q of b.sounds) q.of = q.of.filter(e => e.t >= -BEHIND_S)
       b.sounds = b.sounds.filter(q => q.of.length)
@@ -187,9 +210,14 @@ export class Follow {
     D.low.set(c.low, a)
     c.kinds.forEach((k, i) => k.forEach((q, j) => D.kinds[i][j].set(q, a)))
     for (const s of c.sources) {
-      const q = this.all.find(q => q.s.id === s.id) || this.come(s, a)
-      // BirdNET can become surer of a name.
-      q.s.name = s.name
+      let q = this.all.find(q => q.s.id === s.id)
+      if (!q) q = this.come(s, a)
+      else {
+        // BirdNET can become surer of a name.
+        const other = q.names.at(-1)[1] !== s.name
+        if (other) q.names.push([D.base + a / FPS, s.name])
+        if (other || q.left !== null) { q.left = null; this.changed(a / FPS) }
+      }
       for (const k of CURVES) if (s[k]) q.s[k].set(s[k], a)
       put(q.s.mine, s.mine, ROWS, T, a, n)
       q.s.quick.set(s.quick, a * 4)
@@ -197,7 +225,8 @@ export class Follow {
       q.heardAt = b / FPS
     }
     this.end = b
-    for (const q of [...this.all]) if (b / FPS - q.heardAt > LEAVES_S) { this.all.splice(this.all.indexOf(q), 1); this.leave(q); this.changed(a / FPS) }
+    // What it made is there until the picture is at this moment (`arrange`).
+    for (const q of this.all) if (q.left === null && b / FPS - q.heardAt > LEAVES_S) { q.left = a / FPS; this.changed(a / FPS) }
     this.notes(a * 4, b * 4)
     const done = Math.max(this.done, Math.floor((b / FPS - this.lag) * RATE))
     this.stand(done)
@@ -215,8 +244,7 @@ export class Follow {
     const u = rows => this.keep(new Uint8Array(rows * T), rows), f = (rows = 1) => this.keep(new Float32Array(rows * S), rows)
     const own = {id: s.id, name: s.name, group: s.group, player: s.player, mine: u(ROWS), quick: f()}
     for (const k of CURVES) own[k] = u(1)
-    // The parts of a ring: fewer when there are many rings.
-    const n = this.all.length, count = n < 1 ? 96 : n < 3 ? 72 : 48, fold = n < 1 ? 4 : n < 3 ? 3 : 2, part = Array.from({length: count}, (_, j) => mirror(j / count * fold)), wide = KEYS / clamp(Math.floor(count / fold / 2), 1, KEYS) / 2 + .5
+    const [count, fold] = PARTS[s.player || s.group] || [72, 3], part = Array.from({length: count}, (_, j) => mirror(j / count * fold)), wide = KEYS / clamp(Math.floor(count / fold / 2), 1, KEYS) / 2 + .5
     const K = f(KEYS), reach = part.map(p => { const c = p * (KEYS - 1); return [Math.max(0, Math.ceil(c - wide)), Math.min(KEYS - 1, Math.floor(c + wide))] })
     const b = {
       s: own, count, fold, part, K, S,
@@ -224,15 +252,10 @@ export class Follow {
       loud: (j, t) => { let m = 0; for (let k = reach[j][0]; k <= reach[j][1]; k++) m = Math.max(m, K[k * S + t]); return m },
       line: {key: f(), loud: f(), from: new Int32Array(S), ends: new Int32Array(S), now: {was: -1, quiet: 99, start: a * 4, end: 0}},
       quick: f(), mark: f(), pres: f(), focus: f(), heat: f(), level: [f(), f(), f()], used: [f(), f(), f()], turned: f(), usual: f(),
-      sums: [0, 1e-6], petals: [0, 0, 0], events: [], hits: [], todo: [], alike: [], sounds: [], next: a * 4, was: a / FPS, heardAt: 0,
-      x: 0, z: 0, size: 1,
+      sums: [0, 1e-6], petals: [0, 0, 0], events: [], hits: [], todo: [], alike: [], sounds: [], next: a * 4, was: a / FPS, heardAt: 0, left: null, names: [[this.D.base + a / FPS, s.name]],
+      x: 0, z: 0, size: 1, side: 1,
     }
     b.kindAt = (j, sec) => { const m = clamp(Math.floor(sec * FPS), 0, T - 1); let q = 0, top = -1; for (let k = 0; k < 4; k++) { const v = (this.slow(this.D.kinds[k][b.band[j]], sec) + own[KINDS[k]][m] / 255) / USUAL[k]; if (v > top) { top = v; q = k } } return q }
-    // Its colour, another one than those of its kind that were here before.
-    const old = this.known.get(s.id), nth = [...this.known.values()].filter(q => q.s.group === s.group && q.s.player === s.player).map(q => q.nth)
-    b.nth = old ? old.nth : [0, 1, 2, 3, 4].find(i => !nth.includes(i)) ?? nth.length % 5
-    if (old) { b.at = old.at; b.side = old.side }
-    this.known.set(s.id, b)
     b.arrays = new Set(this.held.slice(first))
     this.all.push(b)
     this.dress(b)
@@ -245,29 +268,17 @@ export class Follow {
 
   // ---- where the sources are ----
 
-  // Other places for all, from `at` on.
+  // Places for the sources that are there from `at` on. They depend only on which those are.
   changed(at) {
-    const all = this.all, n = all.length
-    if (!n) return
+    const name = b => b.names.at(-1)[1], all = this.all.filter(b => b.left === null).sort((a, b) => homeOf(a.s) - homeOf(b.s) || (name(a) < name(b) ? -1 : 1)), n = all.length, last = this.layouts.at(-1)
+    if (last && last.n === n && all.every((b, i) => last.all[i] === b)) return
     // The lines of a layout take some time to work out. Live, it is needed at once.
     if (this.lag < LAG_S && this.drawn) at += SOON_S
-    // What is heard most has the most room. One that has just come has less than the others.
-    const heard = all.map(b => { let q = 0, m = 0; for (let t = 0; t < this.end; t++) if (b.s.here[t] > 127) { q += b.s.quick[t * 4]; m++ } return m > FPS ? .04 + q / this.end : 0 }), mean = heard.reduce((a, v) => a + v, 0) / (heard.filter(v => v).length || 1) || 1, share = heard.map(v => v || .6 * mean), sum = share.reduce((a, v) => a + v, 0), W = share.map(v => v / sum), P = places(n)
-    for (const k of [0, 1]) { const mid = P.reduce((a, p) => a + p[k], 0) / n; P.forEach(p => p[k] -= mid) }
-    // Each goes to the nearest place that is free, those that are heard most first.
-    const free = P.slice(), Q = []
-    for (const i of all.map((_, i) => i).sort((a, b) => share[b] - share[a])) {
-      const b = all[i], old = b.at, k = free.reduce((m, p, j) => { const d = q => old ? Math.hypot(q[0] - old[0], q[1] - old[1]) : Math.hypot(...q); return d(p) < d(free[m]) - 1e-6 ? j : m }, 0)
-      Q[i] = free.splice(k, 1)[0]
-    }
-    const r = sizes(Q, W), of = new Map()
-    all.forEach((b, i) => { of.set(b, {x: Q[i][0], z: Q[i][1], size: r[i], table: null}); b.at = Q[i]; b.goal = of.get(b); b.side ??= Q[i][0] < -.5 ? Math.PI : Q[i][0] > .5 ? 0 : i % 2 ? 0 : Math.PI })
-    const l = {at, of, W, n}
-    l.work = flow(Q, W, r)
-    // Before the first picture, only where they are in the end counts.
-    if (!this.drawn) this.layouts = []
+    const Q = placed(all), W = all.map(() => 1 / n), r = sizes(Q, W), of = new Map()
+    all.forEach((b, i) => { of.set(b, {x: Q[i][0], z: Q[i][1], size: r[i], side: Q[i][0] < -.5 ? -1 : Q[i][0] > .5 || homeOf(b.s) * 2 > AROUND.length ? 1 : -1, table: null}); b.goal = of.get(b) })
+    const l = {at, all, of, n, work: n ? flow(Q, W, r) : null}
     // Two that come together move once.
-    else if (this.layouts.at(-1)?.at > at - .1) l.at = this.layouts.pop().at
+    if (last?.at > at - .1) l.at = this.layouts.pop().at
     this.layouts.push(l)
     this.places.room(l)
     this.plants.room(l)
@@ -282,27 +293,45 @@ export class Follow {
     }
   }
 
-  // Where each source is at `s`.
+  // Where each source is at `s`. On the way to its place in a new layout, it starts from where
+  // it was, which can be on the way too.
   arrange(s) {
-    if (!this.drawn) { this.layouts = []; this.changed(-1e6); this.drawn = true }
+    this.drawn = true
+    for (const b of this.all.filter(b => b.left !== null && s > b.left + MOVES_S)) { this.all.splice(this.all.indexOf(b), 1); this.leave(b) }
+    if (!this.layouts.length) this.changed(-1e6)
+    const L = this.layouts, way = l => smooth((s - l.at) / MOVES_S), i = Math.max(0, L.findLastIndex(l => l.at <= s))
+    let from = i
+    while (from && way(L[from]) < 1) from--
+    L.splice(0, from)
     this.prepare(s, 2)
-    let i = this.layouts.findLastIndex(l => l.at <= s)
-    if (i < 0) i = 0
-    if (i > 0) this.layouts.splice(0, i - 1)
-    i = Math.min(i, 1)
-    const l = this.layouts[i], was = this.layouts[i - 1], u = was ? smooth((s - l.at) / MOVES_S) : 1
-    this.lay = l; this.laid = u; this.lain = was
+    while (L[0].work) this.prepare(Infinity, 0)
+    const now = i - from
+    this.lay = L[now]; this.lain = L[now - 1]; this.laid = this.lain ? way(L[now]) : 1
     // How many sources there are, between two layouts too.
-    this.count = was ? lerp(was.n, l.n, u) : l.n
-    if (l.work) { while (l.work) this.prepare(Infinity, 0) }
+    this.count = L[0].n
+    for (let k = 1; k <= now; k++) this.count = lerp(this.count, L[k].n, way(L[k]))
     for (const b of this.all) {
-      const q = l.of.get(b) || was?.of.get(b) || this.layouts.at(-1).of.get(b), p = u < 1 && was?.of.get(b) || q
+      let q = null
+      for (let k = 0; k <= now; k++) {
+        const to = L[k].of.get(b)
+        if (!to) continue
+        if (!q) { q = to; b.x = to.x; b.z = to.z; b.size = to.size; b.side = to.side; b.table = to.table; continue }
+        const u = way(L[k])
+        for (const c of ['x', 'z', 'size', 'side']) b[c] = lerp(b[c], to[c], u)
+        const o = b.own ||= new Float32Array(to.table.length), was = b.table
+        for (let e = 0; e < o.length; e++) o[e] = was[e] + (to.table[e] - was[e]) * u
+        b.table = o
+      }
+      // One that comes later.
+      if (!q) {
+        const l = L.find(l => l.of.has(b)), to = l?.of.get(b) || b.goal
+        while (l?.work) this.prepare(Infinity, 0)
+        b.x = to.x; b.z = to.z; b.size = to.size; b.side = to.side; b.table = to.table
+      }
       // One that is far away is further back.
-      b.far = this.afar(b, s); b.back = BACK * b.far
-      b.x = lerp(p.x, q.x, u); b.z = lerp(p.z, q.z, u) - b.back; b.size = lerp(p.size, q.size, u)
+      b.far = this.afar(b, s); b.back = BACK * b.far; b.z -= b.back
       b.o.position.set(b.x, 0, b.z)
-      if (p === q || u >= 1) b.table = q.table
-      else { const o = b.own ||= new Float32Array(q.table.length); if (!p.table) b.table = q.table; else { for (let k = 0; k < o.length; k++) o[k] = p.table[k] + (q.table[k] - p.table[k]) * u; b.table = o } }
+      while (b.names[1]?.[0] <= s + this.D.base) { b.names.shift(); b.s.name = b.names[0][1]; this.named(b, b.names[0][0]) }
     }
   }
 
@@ -419,6 +448,8 @@ export class Follow {
     this.events.sort((a, b) => a[0] - b[0])
     // How much of the attention each source has. It rises at once.
     const fall = Math.exp(-1 / RATE / 1.1), slow = 1 - Math.exp(-1 / RATE / 2.5), loud = i => (D.bands[0][i] + D.bands[1][i] + D.bands[2][i] + D.bands[3][i]) / 4
+    // As if the sound before the first part had been as loud as that is.
+    if (!this.done) { for (let i = 0; i < done; i++) W.mean += loud(i) / done }
     let k = fresh.findIndex(e => !e.soft)
     for (let i = this.done; i < done; i++) {
       let sum = .03
@@ -426,12 +457,16 @@ export class Follow {
       for (const b of this.all) { const own = b.pres[i] + .06 * b.quick[i]; b.focus[i] = own * own / sum * Math.min(1, .35 + own) }
       // The big moments: far over the last seconds in loudness, and not soon after another.
       while (k >= 0 && k < fresh.length && Math.ceil(fresh[k].t * RATE) <= i) {
-        const e = fresh[k++], gap = e.t - (this.big.at(-1)?.[0] ?? -99)
-        if (e.soft || D.base + e.t < 1.5) continue
+        const e = fresh[k++], at = D.base + e.t, gap = e.t - (this.big.at(-1)?.[0] ?? -99)
+        if (e.soft || at < 1.5) continue
         let peak = 0
         for (let j = i; j < Math.min(S, i + 12); j++) peak = Math.max(peak, loud(j))
         const score = (peak - W.mean) * (.4 + .6 * e.sal)
-        if (score > .5 && gap > 6 && score > .8 * (this.big.at(-1)?.[1] ?? 0) * Math.exp(-gap / 14)) this.big.push([e.t, clamp(score * 1.6), e, Array.from({length: ARCHES}, (_, a) => { let m = 0; for (let k = Math.floor(a / ARCHES * KEYS); k < (a + 1) / ARCHES * KEYS; k++) for (const q of this.all) m = Math.max(m, q.K[k * S + Math.min(S - 1, i + 4)]); return m })])
+        // The first one in each BIG_S of the sound that is not much under those before it.
+        W.score = W.score.filter(q => at - q[0] < BIG_S)
+        const over = W.score.every(q => score > .8 * q[1]), turn = q => Math.floor(q / BIG_S)
+        W.score.push([at, score])
+        if (score > .5 && gap > BIG_S / 2 && over && turn(at) !== turn(at - gap)) this.big.push([e.t, clamp(score * 1.6), e, Array.from({length: ARCHES}, (_, a) => { let m = 0; for (let k = Math.floor(a / ARCHES * KEYS); k < (a + 1) / ARCHES * KEYS; k++) for (const q of this.all) m = Math.max(m, q.K[k * S + Math.min(S - 1, i + 4)]); return m })])
       }
       W.mean += (loud(i) - W.mean) * slow
     }
@@ -532,11 +567,19 @@ export class Follow {
   }
 
   look(a, b) {
-    const dt = 1 / RATE, W = this.last, {p, v} = W, n = this.all.length
+    const dt = 1 / RATE, W = this.last, {p, v} = W, n = this.all.filter(b => b.left === null).length
     for (let i = a; i < b; i++) {
-      let k = null, h = 0
-      for (const q of this.all) { const was = i ? q.heat[i - 1] : 0, now = q.heat[i] = was + (q.focus[i] - was) * dt / .5; if (!k || now > h) { h = now; k = q } }
-      if (k && i * dt - W.set > 2.2) { const next = h < .15 ? {x: 0, z: 0, near: 0} : {x: k.goal.x * .88 * h ** .35, z: k.goal.z * .6 * h ** .5, near: (n > 3 ? .34 : .2) * h}; if (Math.hypot(next.x - W.to.x, next.z - W.to.z) > .6 || Math.abs(next.near - W.to.near) > .1) { W.to = next; W.set = i * dt } }
+      let h = 0
+      for (const q of this.all) h = Math.max(h, q.heat[i] = (i ? q.heat[i - 1] : 0) + (q.focus[i] - (i ? q.heat[i - 1] : 0)) * dt / .5)
+      // It chooses at fixed times of the sound, so that they are the same after a jump. Two
+      // that stand out as much are both in view.
+      const turn = Math.floor((this.D.base + i * dt) / LOOK_S + 1e-6)
+      if (turn !== W.set) {
+        W.set = turn
+        let x = 0, z = 0, sum = 1e-9
+        for (const q of this.all) if (q.goal) { const w = (q.heat[i] / (h + 1e-9)) ** 4; x += w * q.goal.x; z += w * q.goal.z; sum += w }
+        W.to = h < .15 ? {x: 0, z: 0, near: 0} : {x: x / sum * .88 * h ** .35, z: z / sum * .6 * h ** .5, near: (n > 3 ? .34 : .2) * h}
+      }
       for (const q in p) { v[q] += ((W.to[q] - p[q]) * 2.6 - v[q] * 3.2) * dt; p[q] += v[q] * dt; this.way[q][i] = p[q] }
     }
   }
