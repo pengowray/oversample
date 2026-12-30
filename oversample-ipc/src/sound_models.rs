@@ -216,4 +216,68 @@ mod tests {
         assert_eq!((bytes[0], bytes[418], bytes[419]), (128, 128, 140));
         assert!((player_row_hz(PLAYER_ROWS) - 15_000.0).abs() < 1e-6);
     }
+
+    /// The part of `text` from after `from` up to `to`.
+    fn between<'a>(text: &'a str, from: &str, to: &str) -> &'a str {
+        let (_, rest) = text
+            .split_once(from)
+            .unwrap_or_else(|| panic!("no {from:?}"));
+        rest.split_once(to)
+            .unwrap_or_else(|| panic!("no {to:?} after {from:?}"))
+            .0
+    }
+
+    /// The first text in quotes after each `mark`.
+    fn firsts<'a>(list: &'a str, mark: &str, quote: char) -> Vec<&'a str> {
+        let after = list.split(mark).skip(1);
+        after.filter_map(|s| s.split(quote).nth(1)).collect()
+    }
+
+    /// The Garden (js/garden/listen.js) and the script that makes the network
+    /// (research/small-models/families.py) have these lists too. In another order, the
+    /// Garden would show a guitar for a piano.
+    #[test]
+    fn the_garden_and_the_training_have_the_same_lists() {
+        let read = |path: &str| {
+            let path = format!("{}/../{path}", env!("CARGO_MANIFEST_DIR"));
+            std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+        };
+        let js = read("js/garden/listen.js");
+        assert_eq!(
+            firsts(between(&js, "const PLAYERS = [", "]]"), "[", '\''),
+            PLAYERS
+        );
+        let mut tags: Vec<String> = between(&js, "const TAG = {", "}")
+            .split(", ")
+            .enumerate()
+            .map(|(i, entry)| {
+                let (name, at) = entry.split_once(": ").expect("name: place");
+                assert_eq!(at.parse(), Ok(i), "{name}");
+                name.to_string()
+            })
+            .collect();
+        let sounds = firsts(between(&js, "const SOUNDS = [", "\n]"), "\n  [", '\'');
+        // Those two have the names that BirdNET gives them.
+        tags.extend(sounds.iter().map(|name| match *name {
+            "Domestic Dog" => "dogs".to_string(),
+            "Domestic Cat" => "cats".to_string(),
+            name => name.to_lowercase(),
+        }));
+        assert_eq!(tags, TAGS.map(str::to_lowercase));
+        assert!(js.contains(&format!("SOUND = TAGS + {}", TAGS.len() - sounds.len())));
+        assert!(js.contains(&format!("PROWS = {PLAYER_ROWS},")));
+        assert!(js.contains(&format!("export const SECTION = {SECTION}\n")));
+
+        let py = read("research/small-models/families.py");
+        let families = between(&py, "\nFAMILIES = [", "]");
+        let families: Vec<_> = families.split(", ").map(|s| s.trim_matches('"')).collect();
+        assert_eq!(families, PLAYERS);
+        let keys: Vec<_> = ["\nTAGS = {", "\nMORE = {"]
+            .iter()
+            .flat_map(|from| between(&py, from, "\n}").lines())
+            .filter_map(|l| l.strip_prefix("    \"")?.split_once("\": "))
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(keys, TAGS);
+    }
 }
