@@ -3,6 +3,7 @@
 import {openGarden} from './garden.js'
 import {Debug} from './debug.js'
 import {Listen, PIECE_S, STEP_S} from './listen.js'
+import {Voice} from './voice.js'
 
 // How much sound before a moment its picture is made from, and how far ahead of it the
 // parts are made. Sound that is given slower comes faster than it would be heard.
@@ -15,7 +16,7 @@ class Box {
   get ahead() { return AHEAD_S * Math.min(3, this.slower) }
 
   // Another sound, `ends` s long. `slower`: how many times slower than it was it is given.
-  sound(ends, slower) { this.g.scene.notes_ = null; this.live = false; this.ends = ends; this.slower = slower; this.first = null; this.known = false }
+  sound(ends, slower) { this.g.scene.notes_ = this.g.scene.voice_ = null; this.live = false; this.ends = ends; this.slower = slower; this.first = null; this.known = false }
 
   // Sound from the microphone, which `fresh` gives from `from` seconds on, a whole number of
   // 1/25 s. `frame` then shows the newest of it.
@@ -23,7 +24,7 @@ class Box {
     this.live = true; this.ends = Infinity; this.slower = slower; this.known = false; this.first = from
     this.listen.reset(from, slower, false, true)
     this.g.reset(from, slower, false, true)
-    this.g.scene.notes_ = null
+    this.g.scene.notes_ = this.g.scene.voice_ = null
     this.shown = null
   }
   // `first`: the first column, 100 a second, from `from`.
@@ -100,6 +101,15 @@ class Box {
   }
   // The notes between these two times are here.
   noted(from, to) { const N = this.g.scene.notes_; return !!N && N.from === from && N.to === to }
+  // What is known of a voice between two times: see `Voice`.
+  // `heard`: how many pieces of it have speech sounds, which come later than the rest.
+  voice(from, to, heard, readings, syllables) {
+    if (!this.voiced(from, to, heard)) this.g.stage.moved = true
+    this.g.scene.voice_ = new Voice(from, to, heard, readings.slice(), syllables.slice())
+  }
+  voiced(from, to, heard) { const V = this.g.scene.voice_; return !!V && V.from === from && V.to === to && V.heard === heard }
+  get speaks() { const {all, done} = this.g.scene; return !!done && all.some(b => (b.s.group === 'People' || b.s.player === 'Voice') && b.s.here[Math.max(0, Math.floor(done / 4) - 1)] > 60) }
+
   get music() { const {all, D, done} = this.g.scene; return !!done && all.some(b => b.s.group === 'Music' && b.s.here[Math.max(0, Math.floor(done / 4) - 1)] > 60) }
 
   at(s) {

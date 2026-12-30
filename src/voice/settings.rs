@@ -166,6 +166,15 @@ impl VoiceSettings {
         }
     }
 
+    /// These, or those of adult speech when they are set to an animal's voice.
+    pub fn for_people(self) -> Self {
+        let animal = |p: VoicePreset| p.group() == VoiceGroup::Animals;
+        if self.formants_up_to_hz.is_none() || self.preset().is_some_and(animal) {
+            return Self::default();
+        }
+        self
+    }
+
     /// The preset with these values, or `None` for "Custom".
     pub fn preset(self) -> Option<VoicePreset> {
         VoicePreset::PEOPLE

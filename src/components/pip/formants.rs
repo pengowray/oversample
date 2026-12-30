@@ -15,7 +15,7 @@
 
 use super::near::Near;
 use super::{Frame, PipFrame};
-use crate::dsp::speech_sounds::{SoundKind, Timed};
+use crate::dsp::speech_sounds::{place_hz, SoundKind, Timed};
 use crate::dsp::voice::{analyze_voice, VoiceFrame, VoiceOfPart, VoicePiece};
 use crate::format_time::format_time_display;
 use crate::measure::{ahead, now_ms};
@@ -58,12 +58,6 @@ const PATH_S: f64 = 1.0;
 /// A path has at least this many readings: one alone is no movement, and the
 /// least sure.
 const PATH_READINGS: usize = 2;
-/// The frequency of F1 for the most closed vowel and the most open one, and of F2
-/// for the front one and the back one: fitted to the app's own formants in clips
-/// of people talking (`speech.py places` in `research/small-models/`). For the
-/// "Adult speech" setting.
-const F1_HZ: (f32, f32) = (350.0, 825.0);
-const F2_HZ: (f32, f32) = (2540.0, 1080.0);
 /// Vowels by their sound in English words: (name, openness, how far back), as
 /// `VOWELS` in `speech.py` has them.
 const NAMES: [(&str, f32, f32); 5] = [
@@ -73,13 +67,6 @@ const NAMES: [(&str, f32, f32); 5] = [
     ("aw", 0.65, 1.0),
     ("ah", 1.0, 0.7),
 ];
-
-/// (F1, F2) in Hz for a place of a vowel. `scale`: how many times higher the
-/// formants of this kind of voice are.
-fn place_hz(open: f32, back: f32, scale: f32) -> (f32, f32) {
-    let between = |(a, b): (f32, f32), t: f32| a * (b / a).powf(t) * scale;
-    (between(F1_HZ, open), between(F2_HZ, back))
-}
 
 /// The vowels in the [`PATH_S`] before `at_s`: a line for each vowel, oldest
 /// first.
@@ -268,9 +255,10 @@ pub(super) async fn measured_at(
     ))
 }
 
-/// What the chart shows, and what the box measured itself for it.
+/// What the chart shows, and what the box measured itself for it. The Garden measures
+/// live sound with it too.
 #[derive(Default)]
-struct Measured {
+pub(super) struct Measured {
     last: Option<(SoundId, f64, VoiceSettings)>,
     /// `last` is from the kept pieces.
     from_pieces: bool,
@@ -307,8 +295,13 @@ impl Measured {
         ))
     }
 
+    /// What was measured here last, of about the last second.
+    pub(super) fn frames(&self) -> &[VoiceFrame] {
+        &self.frames
+    }
+
     /// The same measured here, or `None` when the picture stays.
-    async fn step(
+    pub(super) async fn step(
         &mut self,
         state: AppState,
         focus: &Focus,
@@ -604,10 +597,10 @@ mod tests {
         // The first two are too old, and the last is alone and later.
         let path = path_to(&sounds, 1.2, 1.0);
         assert_eq!(path.len(), 2);
-        assert_eq!(path[0], [(F1_HZ.0, F2_HZ.0), (F1_HZ.1, F2_HZ.1)]);
+        assert_eq!(path[0], [place_hz(0.0, 0.0, 1.0), place_hz(1.0, 1.0, 1.0)]);
         // A child's voice has higher formants.
         let (f1, _) = path_to(&sounds, 1.2, 1.5)[0][0];
-        assert_eq!(f1, 1.5 * F1_HZ.0);
+        assert_eq!(f1, 1.5 * place_hz(0.0, 0.0, 1.0).0);
     }
 
     #[test]

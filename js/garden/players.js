@@ -14,7 +14,7 @@
 import {KEYS, TAU, clamp, lerp, since} from './kit.js'
 
 export const PLAYER_FORMS = {Drums: 'drums', Voice: 'hibiscus', Strings: 'strings', Guitar: 'guitar', Keys: 'keys', Wind: 'wind', Synth: 'passion'}
-export const PLAYER_MOST = {pod: 40, seed: 900, penny: 60, blade: 900, pinna: 320, trumpet: 40, cane: 60, sheath: 60, needle: 260}
+export const PLAYER_MOST = {pod: 40, seed: 1500, penny: 60, blade: 900, pinna: 320, trumpet: 40, cane: 60, sheath: 60, needle: 260}
 const PODS = [[-.62, .3, .95, .5], [.6, .2, .78, .8], [-.05, -.4, .66, 1.15], [1.15, -.25, .54, .55], [-1.15, -.3, .46, 1.05], [.3, .75, .38, .5], [.42, -.65, .32, 1.6]]
 // The key of each octave that a leaflet has, and its place among the long or short ones.
 const SHARP = [0, 1, 0, 1, 0, 0, 1, 0, 1, 0, 1, 0]

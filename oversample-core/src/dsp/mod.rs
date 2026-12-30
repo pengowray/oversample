@@ -20,6 +20,7 @@ pub mod firmware_test;
 pub mod float_grid;
 pub mod formant_follow;
 pub mod garden;
+pub mod garden_voice;
 pub mod heterodyne;
 pub mod level_stats;
 pub mod lsb_autocorr;

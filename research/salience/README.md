@@ -243,6 +243,16 @@ each kind of source is there in them:
     cargo run --release -p birdnet-worker --example garden_players ID.wav ID.tags ID.notes
     node who_check.mjs
 
+What a voice says moves the flower of people and of singing (`js/garden/voice.js`): the vowel, the
+first three formants, hisses, syllables and pitch, all of which the app measures already for the
+Voice tab. `oversample-core/src/dsp/garden_voice.rs` joins them on a grid of 20 ms. In two readings
+aloud the clearest "ah", "ee" and "oo" have F1 and F2 at 768 and 1422, 306 and 2308, and 450 and
+769 Hz, and each gives another flower. Under music the formants are wrong (F1 at 1.2 kHz in a song),
+so those outside the range of a voice are left out. At the end of live sound, which the network for
+speech sounds hears up to half a second late, the formants give the vowel. To get the file:
+
+    cargo run --release -p birdnet-worker --example garden_speech ID.wav ID.voice
+
 The levels of the four bands correlate with Python's by 0.83 to 1.00 in 58 of 60 cases. The others
 are a warbler's highest band (0.78) and the bat's, which has nothing in it. The app hears fewer
 sources that aren't there: no people in the Bach, no insects in the bullfrog recording. These

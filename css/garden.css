@@ -78,7 +78,7 @@
     right: var(--debug-wide);
 }
 .garden-debug {
-    --row: clamp(14px, calc((100vh - 290px) / 36), 21px);
+    --row: clamp(13px, calc((100vh - 252px) / 38), 21px);
     position: absolute;
     inset: 0 0 0 auto;
     box-sizing: border-box;
@@ -135,6 +135,16 @@
 }
 .garden-debug-row.tall {
     height: calc(2.5 * var(--row));
+}
+/* Two in a line. */
+.garden-debug-row.half {
+    display: inline-grid;
+    grid-template-columns: 122px minmax(0, 1fr) 32px;
+    width: calc(50% - 6px);
+    vertical-align: top;
+}
+.garden-debug-row.half:nth-child(even) {
+    margin-left: 12px;
 }
 .garden-debug-row > * {
     overflow: hidden;

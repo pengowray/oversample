@@ -146,7 +146,7 @@ test.describe("garden", () => {
     await box(page).getByRole("button", { name: "Fill the window" }).click();
     await box(page).getByRole("button", { name: "Debug view" }).click();
     const rows = box(page).locator(".garden-debug-row");
-    await expect(rows).toHaveCount(33);
+    await expect(rows).toHaveCount(37);
     const names = await rows.locator("b").allTextContents();
     const lit = () => box(page).locator(".garden-debug-row.on b").allTextContents();
     const slider = box(page).getByRole("slider", { name: "Play position" });
@@ -155,18 +155,24 @@ test.describe("garden", () => {
     expect(await lit()).not.toContain("People");
     // The notes of the music, in the strip and beside it.
     await expect(rows.filter({ hasText: "Notes" }).locator("span")).toHaveText(/[A-G]♯?\d/, { timeout: 60_000 });
-    await slider.fill("3.4");
+    await slider.fill("3.56");
     await expect.poll(lit, { timeout: 60_000 }).toContain("People");
     await expect.poll(lit, { timeout: 60_000 }).not.toContain("Singing");
+    // The voice: its pitch, its formants and the speech sound.
+    const said = (name: string) => rows.filter({ hasText: name }).locator("span");
+    await expect(said("Pitch")).toHaveText(/^\d{2,3} Hz$/, { timeout: 60_000 });
+    await expect(said("Formants")).toHaveText(/^\d\.\d \d\.\d/);
+    await expect(said("Syllables")).toHaveText(/a second$/);
+    await expect.poll(lit, { timeout: 60_000 }).toContain("Speech sounds");
     await page.screenshot({ path: "test-results/garden-debug.png" });
     // Without labels only the picture is there, and the choice is stored.
-    const labels = box.getByRole("button", { name: "Labels" });
+    const labels = box(page).getByRole("button", { name: "Labels" });
     await expect(labels).toHaveAttribute("aria-pressed", "true");
     await labels.click();
-    await expect(box.locator(".garden-names")).toBeHidden();
+    await expect(box(page).locator(".garden-names")).toBeHidden();
     expect(await page.evaluate(() => localStorage.getItem("oversample_pip_garden_labels"))).toBe("false");
     await labels.click();
-    await expect(box.locator(".garden-name").first()).toBeVisible();
+    await expect(box(page).locator(".garden-name").first()).toBeVisible();
     // No row has moved.
     expect(await rows.locator("b").allTextContents()).toEqual(names);
     await page.keyboard.press("Escape");

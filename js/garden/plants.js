@@ -1,7 +1,8 @@
 // The plants of the scene in scene.js: each kind of source is another plant.
 //
 //   birds      a spike: 3 stems, one for each register, with 12 flowers up each
-//   people     a hibiscus: 12 wide petals, and a long column with anthers up it
+//   people     a hibiscus: 12 wide petals, and a long column with anthers up it. What the
+//              voice says moves it as a mouth (voice.js)
 //   music      a passion flower: petals, a ring of 36 threads, and arms with round ends
 //   insects    an umbel: 36 rays that end in tufts
 //   weather    an agave: 36 thorny leaves, and a spire that rises with the loudness
@@ -23,6 +24,7 @@
 // resistors (`BANDS` in kit.js).
 import {KEYS, ROWS, TAU, clamp, lerp, since} from './kit.js'
 import {PLAYER_FORMS, PLAYER_MOST, aim, players} from './players.js'
+import {voices} from './voice.js'
 import {Color} from './three-0.188.min.js'
 
 const KINDS = ['tone', 'stack', 'pulses', 'noise'], GOLD = 2.39996
@@ -192,7 +194,7 @@ export class Plants {
   }
 
   hibiscus() {
-    const {b, size, loud, pop, focus, e} = this, high = size * (.5 + .2 * pop), F = this.stem(b, this.roots[0], high, size * (this.lean * .7 + .08 * this.shake(2)), size * .2, size * .12, .38 - .1 * pop, this.leafy(b, loud), .02)
+    const {b, size, loud, pop, focus, e} = this, V = e.said, high = size * (.5 + .2 * pop), F = this.stem(b, this.roots[0], high, size * (this.lean * .7 + .08 * this.shake(2)), size * .2, size * .12, .38 - .1 * pop, this.leafy(b, loud), .02)
     const G = aim(this.roots[1], 0, 1, 0)
     G.o[0] = b.x; G.o[1] = b.foot; G.o[2] = b.z
     for (let i = 0; i < 5; i++) this.put(e.kit.bract, G, i / 5 * TAU + .5, 1.25 + .08 * this.shake(i), 0, 0, size * (.8 + .3 * this.all[i % 3]), size * .75, size * .6, this.leafy(b, this.all[i % 3]), .02)
@@ -201,14 +203,15 @@ export class Plants {
     for (let r = 0; r < 2; r++) {
       const R = r * 2, on = [0, 1, 2, 3, 4, 5].map(i => Math.max(this.on(R, i * 2), this.on(R, i * 2 + 1))), w = on.reduce((a, v) => a + v, 0) / 6, open = [1.12, .7][r] + [.3, .34][r] * Math.max(w, this.all[R]) ** .7 + .05 * this.shake(r * 7)
       for (let i = 0; i < 6; i++) {
-        const own = Math.max(this.val[R][i * 2], this.val[R][i * 2 + 1])
-        this.put(this.petal(R, 'broad_'), F, (i + r * .5) / 6 * TAU, open, size * .06, size * .07 * r, size * [1.12, .8][r] * (.76 + .14 * w + .24 * own), size * [1.12, .84][r] * (.85 + .15 * w), size * .9, e.tint(b, .1 + .26 * r + .12 * own, .12 + .06 * (i % 2) + .42 * own + .12 * on[i]), .03 + .26 * own * own * (.35 + .65 * focus), this.marks([R, i * 2], [R, i * 2 + 1]))
+        const own = Math.max(this.val[R][i * 2], this.val[R][i * 2 + 1]), a = (i + r * .5) / 6 * TAU, [wide, longer] = this.lips(V, a, r, open)
+        this.put(this.petal(R, 'broad_'), F, a, wide, size * .06, size * .07 * r, size * [1.12, .8][r] * (.76 + .14 * w + .24 * own) * longer, size * [1.12, .84][r] * (.85 + .15 * w), size * .9, e.tint(b, .1 + .26 * r + .12 * own, .12 + .06 * (i % 2) + .42 * own + .12 * on[i]), .03 + .26 * own * own * (.35 + .65 * focus), this.marks([R, i * 2], [R, i * 2 + 1]))
       }
     }
     // The column is as long as the voice is loud, and bends with its wave.
     const L = size * (.85 + .65 * loud), P = this.T ||= new Float32Array(3 * 12), bend = u => size * .16 * this.wave[Math.floor(u * 170)] * loud * u
     for (let i = 0; i < 9; i++) { const u = i / 8; this.at(F, bend(u), L * u, size * .12 * u * u, this.p); P[i * 3] = this.p[0]; P[i * 3 + 1] = this.p[1]; P[i * 3 + 2] = this.p[2] }
     this.thread(P, 9, size * .1, e.tint(b, .9, .5), .05 + .14 * loud * loud * focus, .55)
+    this.collars(V, F, L, u => [bend(u), size * .12 * u * u])
     // Anthers up the column, low pitches at its foot.
     for (let i = 0; i < 30; i++) {
       const u = .28 + .66 * i / 29, k = Math.floor((.12 + .7 * i / 29) * KEYS), own = Math.max(b.K[k * b.S + this.now], b.K[(k + 1) * b.S + this.now], b.K[(k + 2) * b.S + this.now]), a = i * GOLD, out = size * (.09 + .2 * own), y = L * u, x = bend(u), z = size * .12 * u * u
@@ -219,6 +222,7 @@ export class Plants {
     }
     this.roots[2] = frame()
     for (let i = 0; i < 5; i++) { const a = i / 5 * TAU, d = size * .09, q = size * (.05 + .035 * loud); this.stand(e.kit.cap, F, bend(1) + Math.cos(a) * d, L + size * .04, size * .12 + Math.sin(a) * d, q, q, e.accent(b, .1, .5), .1 + .5 * loud) }
+    if (e.voice_) { this.pollen(e.voice_, F, this.at(F, bend(1), L, size * .12, [0, 0, 0])); this.petalsAfloat(e.voice_) }
   }
 
   spike() {
@@ -364,4 +368,4 @@ export class Plants {
   }
 }
 
-Object.assign(Plants.prototype, players)
+Object.assign(Plants.prototype, players, voices)

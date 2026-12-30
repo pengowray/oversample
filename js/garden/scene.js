@@ -238,7 +238,7 @@ export class Garden extends Follow {
     S.add(this.stars)
     this.lights = Array.from({length: 4}, () => { const l = new T3.PointLight('#fff', 0, 16, 1.1); S.add(l); return l })
     this.arches = Array.from({length: ARCHES * 2}, () => ({bar: new Bar(S, 56, 7), P: Array.from({length: 56}, () => V())}))
-    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal_tone: 330, petal_stack: 330, petal_pulses: 330, petal_noise: 330, broad_tone: 60, broad_stack: 60, broad_pulses: 60, broad_noise: 60, core: 12, cap: 900, shard: 2200, wing: 1600, twig: 2400, leaf: 3000, heart: 400, tone_high: 1600, stack_low: 1600, pulses_high: 1600, noise_high: 1600, ...MOST}
+    const most = {tone: 2600, stack: 2600, pulses: 2600, noise: 3000, link: 5000, petal_tone: 330, petal_stack: 330, petal_pulses: 330, petal_noise: 330, broad_tone: 160, broad_stack: 60, broad_pulses: 60, broad_noise: 60, core: 12, cap: 900, shard: 2200, wing: 1600, twig: 2400, leaf: 3000, heart: 400, tone_high: 1600, stack_low: 1600, pulses_high: 1600, noise_high: 1600, ...MOST}
     this.kit = Object.fromEntries(parts.filter(o => most[o.name]).map(o => [o.name, new Copies(S, o, most[o.name], {tint: surface(o.name, false), petal: surface(o.name, true), pollen: new T3.MeshStandardMaterial({color: '#ffd76a', roughness: .8, emissive: '#5a3a08'})})]))
     this.places = new Places(S, parts, surface)
     this.plants = new Plants(this)
@@ -301,6 +301,7 @@ export class Garden extends Follow {
     const s = clamp(time - D.base, 0, (this.done - 1) / RATE), now = Math.min(this.done - 1, Math.floor(s * RATE + .5)), t = Math.min(T - 1, Math.floor(s * FPS))
     this.arrange(s)
     this.sounding(s)
+    this.said = this.voice_?.at(s + D.base)
     // A low start lifts what is near it, and the swell runs outwards.
     const swells = []
     since(this.events, s, 1.8, (age, [, sal, e]) => { const low = clamp(1 - e.place * 2.6); if (low * sal > .05 && swells.length < 5) swells.push([e.b.x, e.b.z, age * 6.5, low * sal * 1.1 * Math.exp(-age * 1.9)]) })
@@ -463,6 +464,7 @@ export class Garden extends Follow {
   // sound with harmonics.
   ribbon(b, s, focus) {
     const {key, loud, from, ends} = b.line, P = b.points, now = Math.min(b.S - 1, Math.floor(s * RATE)), first = Math.ceil(s * 50 - .01), Q = this.at ||= Array.from({length: TRAIL}, () => ({age: 0, v: 0, p: 0, w: 0, f: 0, o: 0}))
+    const voice = b.s.group === 'People' ? this.voice_ : null, own = (k, t) => Math.max(...[0, 12, 19, 24].map(o => b.K[Math.min(KEYS - 1, Math.round(k) + o) * b.S + t])) > .12
     let any = false
     for (let i = 0; i < TRAIL; i++) {
       // The places along it are fixed in time, or its ends would shake.
@@ -473,6 +475,12 @@ export class Garden extends Follow {
       q.f = b.focus[t]
       q.w = q.v < .1 ? 0 : clamp((t - from[t]) / 2) * (ends[from[t]] <= now ? clamp((ends[from[t]] - 1 - t) / 6) : 1)
       q.o = b.s.stack[t >> 2] / 255
+      // A voice's own pitch, not its loudest overtone. Without one it draws nothing.
+      if (voice?.knows(time + this.D.base)) {
+        const k = voice.key(time + this.D.base), there = k && own(k, t)
+        if (there) q.p = k / KEYS
+        q.w *= there ? 1 : 0
+      }
       any ||= q.w > 0
       q.time = time
       q.from = from[t]

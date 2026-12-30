@@ -83,6 +83,28 @@ fn sound_of(reading: &[f32]) -> Option<SpeechSound> {
     })
 }
 
+/// The frequency of F1 for the most closed vowel and the most open one, and of F2
+/// for the front one and the back one: fitted to the app's own formants in clips
+/// of people talking (`speech.py places` in `research/small-models/`). For the
+/// "Adult speech" setting.
+const F1_HZ: (f32, f32) = (350.0, 825.0);
+const F2_HZ: (f32, f32) = (2540.0, 1080.0);
+
+/// (F1, F2) in Hz for a place of a vowel. `scale`: how many times higher the
+/// formants of this kind of voice are.
+pub fn place_hz(open: f32, back: f32, scale: f32) -> (f32, f32) {
+    let between = |(a, b): (f32, f32), t: f32| a * (b / a).powf(t) * scale;
+    (between(F1_HZ, open), between(F2_HZ, back))
+}
+
+/// How open a vowel with these formants is, and how far back: the opposite of
+/// [`place_hz`], 0 to 1.
+pub fn place_of(f1: f32, f2: f32, scale: f32) -> (f32, f32) {
+    let place =
+        |(a, b): (f32, f32), hz: f32| ((hz / scale / a).ln() / (b / a).ln()).clamp(0.0, 1.0);
+    (place(F1_HZ, f1), place(F2_HZ, f2))
+}
+
 /// A stretch of one kind of sound.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stretch {
@@ -182,6 +204,18 @@ mod tests {
     }
 
     #[test]
+    fn a_place_is_found_again_from_its_formants() {
+        for (open, back) in [(0.0, 0.0), (0.3, 0.9), (1.0, 0.7)] {
+            for scale in [0.9, 1.5] {
+                let (f1, f2) = place_hz(open, back, scale);
+                let (o, b) = place_of(f1, f2, scale);
+                assert!((o - open).abs() < 1e-4 && (b - back).abs() < 1e-4);
+            }
+        }
+        assert_eq!(place_of(100.0, 5000.0, 1.0), (0.0, 0.0));
+    }
+
+    #[test]
     fn a_reading_has_the_likeliest_kind_and_a_place_from_0_to_1() {
         let r = SpeechReadings::new(&[reading(Hiss), [0.0; VALUES]].concat()).0;
         let s = r[0].unwrap();
@@ -194,7 +228,13 @@ mod tests {
     fn neighbours_of_one_kind_are_one_stretch() {
         let r = all(&[Hiss, Hiss, Vowel, Vowel, Nasal, Vowel, Stop, Vowel]);
         let got: Vec<_> = (stretches(&r, 50.0).iter())
-            .map(|s| (s.kind, (s.start_s * 1000.0).round(), (s.end_s * 1000.0).round()))
+            .map(|s| {
+                (
+                    s.kind,
+                    (s.start_s * 1000.0).round(),
+                    (s.end_s * 1000.0).round(),
+                )
+            })
             .collect();
         assert_eq!(
             got,

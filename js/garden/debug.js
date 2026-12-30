@@ -4,6 +4,7 @@
 import {BANDS, KEYS, LOW_KEY, RATE, clamp, digitsOf, dyeOf, hzOfKey} from './kit.js'
 import {FPS, S, T} from './follow.js'
 import {icon} from './icons.js'
+import {SAID, VALUES} from './voice.js'
 
 const LAST_S = 10, WORDS_MS = 330
 const KINDS = [['Tone', '#79b8ff'], ['Harmonics', '#f0b550'], ['Pulses', '#ee86b7'], ['Noise', '#a9adb3']]
@@ -11,6 +12,9 @@ const PLAYED = [['Drums', 'Drums'], ['Voice', 'Singing'], ['Strings', 'Strings']
 const OTHERS = ['People', 'Birds', 'Insects', 'Frogs', 'Mammals', 'Weather and water', 'Machines'].map(group => ({group, player: '', name: group}))
 // BirdNET's kinds of recording, in its order.
 const SCENERY = ['Insects', 'Music', 'Rain', 'Low rumble', 'Clicks', 'Motor', 'Many birds', 'Animal calls', 'People talking', 'Faint outdoor noise']
+// In the order of the numbers in `Voice`, from 1 on. Each is higher than the one after it, so
+// that they can be told apart without the colours.
+const SPOKEN = [['Vowel', '#f0b550', 1], ['Hiss', '#a9adb3', .8], ['Stop', '#ee86b7', .45], ['Nasal', '#79b8ff', .6], ['Glide', '#8fcf9b', .7]]
 const NOTE = ['C', 'C♯', 'D', 'D♯', 'E', 'F', 'F♯', 'G', 'G♯', 'A', 'A♯', 'B']
 const nameOf = midi => NOTE[midi % 12] + (Math.floor(midi / 12) - 1)
 const css = c => `#${c.getHexString()}`
@@ -24,9 +28,10 @@ export class Debug {
     this.rows = []
     this.part('Music', [...PLAYED.map(q => ({...q, draw: this.source})), {name: 'Notes', tall: true, draw: this.notes}], [['A sound starts', '#fff']])
     this.part('Other sounds', [...OTHERS, {group: '', player: '', name: 'Not identified'}].map(q => ({...q, draw: this.source})))
+    this.part('Voice', [{name: 'Pitch', tall: true, draw: this.pitch}, {name: 'Formants', tall: true, draw: this.formants}, {name: 'Speech sounds', draw: this.spoken}, {name: 'Syllables', draw: this.syllables}], SPOKEN)
     this.part('Loudness', ['6 to 15 kHz', '2 to 6 kHz', '500 Hz to 2 kHz', '100 to 500 Hz'].map((name, i) => ({name, band: 3 - i, draw: this.band})), KINDS)
     this.part('Moments', [{name: 'Loudest moments', big: true, makes: 'Arches', draw: this.moments}, {name: 'Bass hits', makes: 'Waves', draw: this.moments}])
-    this.part('Kind of recording', SCENERY.map((name, region) => ({name, region, draw: this.region})), 'Changes the water and sky')
+    this.part('Kind of recording', SCENERY.map((name, region) => ({name, region, half: true, draw: this.region})), 'Changes the water and sky')
     el.append(this.canvas)
     this.watch = new ResizeObserver(() => { this.sized = false; this.draw(this.at) })
     this.watch.observe(el)
@@ -45,7 +50,7 @@ export class Debug {
     this.el.append(h)
     for (const r of rows) {
       const e = document.createElement('div')
-      e.className = r.tall ? 'garden-debug-row tall' : 'garden-debug-row'
+      e.className = `garden-debug-row${r.tall ? ' tall' : ''}${r.half ? ' half' : ''}`
       const [name, strip, now] = ['b', 'i', 'span'].map(t => e.appendChild(document.createElement(t)))
       name.textContent = r.name
       if (r.group !== undefined) { r.dye = css(dyeOf(r, 0)); name.insertAdjacentHTML('afterbegin', icon({name: '', group: r.group, player: r.player})); name.style.setProperty('--dye', r.dye) }
@@ -60,9 +65,9 @@ export class Debug {
     canvas.style.display = 'none'
     const high = el.scrollHeight
     canvas.style.display = ''
-    canvas.width = Math.round(w * r); canvas.height = Math.round(high * r)
-    canvas.style.width = `${w}px`; canvas.style.height = `${high}px`; canvas.style.left = `${first.offsetLeft}px`
-    for (const q of this.rows) { q.y = q.strip.offsetTop; q.h = q.strip.offsetHeight }
+    canvas.width = Math.round(el.clientWidth * r); canvas.height = Math.round(high * r)
+    canvas.style.width = `${el.clientWidth}px`; canvas.style.height = `${high}px`; canvas.style.left = 0
+    for (const q of this.rows) { q.x = q.strip.offsetLeft; q.w = q.strip.offsetWidth; q.y = q.strip.offsetTop; q.h = q.strip.offsetHeight }
     this.w = w; this.high = high
     this.sized = true
     return !!h
@@ -76,18 +81,20 @@ export class Debug {
     const {scene} = this.g, {D, all} = scene, c = this.c = this.canvas.getContext('2d'), r = devicePixelRatio, words = !(performance.now() - this.wrote < WORDS_MS)
     if (words) this.wrote = performance.now()
     c.setTransform(r, 0, 0, r, 0, 0)
-    c.clearRect(0, 0, this.w, this.high)
+    c.clearRect(0, 0, this.el.clientWidth, this.high)
     this.D = D; this.all = all; this.s = clamp(time - D.base, 0, Math.max(0, scene.done - 1) / RATE)
     for (const q of this.rows) {
+      c.setTransform(r, 0, 0, r, q.x * r, 0)
+      this.w = q.w
       c.fillStyle = '#1b1c20'
-      c.fillRect(0, q.y, this.w, q.h)
+      c.fillRect(0, q.y, q.w, q.h)
       const [on, said] = q.draw.call(this, q, c)
+      // A line every 2 s.
+      c.fillStyle = 'rgba(255, 255, 255, .16)'
+      if (!q.half) for (let k = 1; k < 5; k++) c.fillRect(Math.round(q.w * k / 5), q.y, 1, q.h)
       if (on !== q.on) { q.on = on; q.e.classList.toggle('on', on) }
       if (words && said !== q.said) q.now.textContent = q.said = said
     }
-    // A line every 2 s.
-    c.fillStyle = 'rgba(255, 255, 255, .16)'
-    for (const q of this.rows) for (let k = 1; k < 5; k++) c.fillRect(Math.round(this.w * k / 5), q.y, 1, q.h)
     this.places()
   }
 
@@ -146,6 +153,39 @@ export class Debug {
       if (to - D.base >= s) now.push(midi)
     }
     return [now.length > 0, now.sort((a, b) => a - b).slice(-4).map(nameOf).join(' ')]
+  }
+
+  // Draws the readings of the voice in these 10 s: `each(x, w, i)` for reading `i`, which is `w`
+  // wide. Returns the voice and the number of the reading that is now, while it is known.
+  voice(each) {
+    const V = this.g.scene.voice_, {D, s, w} = this, now = V ? Math.floor((D.base + s - V.from) * SAID) : -1, wide = w / LAST_S / SAID
+    if (!V || now < 0 || now >= V.count) return null
+    for (let i = Math.max(0, now - LAST_S * SAID); i <= now; i++) each((V.from + i / SAID - D.base - s + LAST_S) / LAST_S * w, Math.max(1, wide), V.readings.subarray(i * VALUES, i * VALUES + VALUES))
+    return V.readings.subarray(now * VALUES, now * VALUES + VALUES)
+  }
+  // From 60 Hz to 600 Hz, and from 200 Hz to 4 kHz. Both are even in octaves.
+  pitch(q, c) {
+    c.fillStyle = '#8fd8ff'
+    const R = this.voice((x, w, r) => { if (r[1]) c.fillRect(x, q.y + (q.h - 2) * (1 - clamp(Math.log(r[1] / 60) / Math.log(10))), w, 2) })
+    return [!!R?.[1], R?.[1] ? `${Math.round(R[1])} Hz` : '']
+  }
+  formants(q, c) {
+    const R = this.voice((x, w, r) => { if (r[1]) for (let k = 2; k < 5; k++) if (r[k]) { c.fillStyle = css(BANDS[Math.floor(digitsOf(r[k]) / 100)]); c.fillRect(x, q.y + (q.h - 2) * (1 - clamp(Math.log(r[k] / 200) / Math.log(20))), w, 2) } }), f = R?.[1] ? [...R.subarray(2, 5)].filter(Boolean) : []
+    return [f.length > 0, f.length ? `${f.map(hz => (hz / 1000).toFixed(1)).join(' ')} kHz` : '']
+  }
+  spoken(q, c) {
+    const R = this.voice((x, w, r) => { const k = SPOKEN[r[5] - 1]; if (!k) return; c.fillStyle = k[1]; c.globalAlpha = .35 + .65 * r[6]; c.fillRect(x, q.y + q.h * (1 - k[2]), w + .3, q.h * k[2]) })
+    c.globalAlpha = 1
+    return [!!R?.[5], R?.[5] ? SPOKEN[R[5] - 1][0] : '']
+  }
+  syllables(q) {
+    const V = this.g.scene.voice_, {D, s} = this, now = D.base + s
+    if (!V?.knows(now)) return [false, '']
+    const list = []
+    for (let i = 0; i < V.syllables.length; i += 3) list.push([V.syllables[i + 1] - D.base, .9])
+    this.ticks(q, list)
+    const n = list.filter(([t]) => t <= s && t > s - 3).length
+    return [n > 0, n ? `${(n / 3).toFixed(1)} a second` : '']
   }
 
   moments(q) {

@@ -12,6 +12,7 @@
 //!
 //! The box can also fill the window or the screen (`super::large`).
 
+use super::formants::Measured;
 use super::large::{Bars, Size, SizeButtons};
 use super::{now_ms, Frame, PipFrame};
 use crate::audio::mic_backend::with_live_samples;
@@ -22,18 +23,23 @@ use crate::measure::StripWanted;
 use crate::pip::focus::{visible_range, Bands, Focus, SoundId, Why};
 use crate::region::Sound;
 use crate::settings::{self, keys};
-use crate::sound_models::{self, NotesHeard, PlayersHeard};
+use crate::sound_models::{self, NotesHeard, PlayersHeard, SpeechHeard};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::web_util::{every, next_frame};
 use leptos::prelude::*;
 use oversample_core::dsp::detected_notes::{notes_in, Detected};
 use oversample_core::dsp::garden::{Bed, Beds, Fresh, LiveBeds, PER_SECOND as COLUMNS, PIECE_S};
+use oversample_core::dsp::garden_voice::told;
+use oversample_core::dsp::speech_sounds::timed;
+use oversample_core::dsp::voice::{VoiceFrame, VoiceOfPart};
+use oversample_core::measure::Span;
 use oversample_ipc::classifier::V3_STEPS;
 use oversample_ipc::moments::PER_SECOND;
 use oversample_ipc::sound_models::SoundModel;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::sync::Arc;
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
@@ -92,6 +98,22 @@ extern "C" {
     /// sure it is of each.
     #[wasm_bindgen(method)]
     fn notes(this: &Garden, from_s: f64, to_s: f64, notes: &[f32]);
+    /// The voice between two times (`oversample_core::dsp::garden_voice`). `heard`: how
+    /// many pieces of it have speech sounds.
+    #[wasm_bindgen(method)]
+    fn voice(
+        this: &Garden,
+        from_s: f64,
+        to_s: f64,
+        heard: usize,
+        readings: &[f32],
+        syllables: &[f32],
+    );
+    #[wasm_bindgen(method)]
+    fn voiced(this: &Garden, from_s: f64, to_s: f64, heard: usize) -> bool;
+    /// Someone talks or sings, or did just now.
+    #[wasm_bindgen(method, getter)]
+    fn speaks(this: &Garden) -> bool;
     /// It has the notes between these two times.
     #[wasm_bindgen(method)]
     fn noted(this: &Garden, from_s: f64, to_s: f64) -> bool;
@@ -292,6 +314,62 @@ fn of_bed(bed: &Bed, begins: f64) -> (Vec<f32>, js_sys::Int16Array) {
 
 /// Gives the script what the model has of moment `m`, one of those of `window`, if it is
 /// read.
+/// Those of `pieces` that join on to the one with sample `now`.
+fn joined<P>(pieces: &[(Span, Arc<P>)], now: u64) -> Option<&[(Span, Arc<P>)]> {
+    let at = pieces
+        .iter()
+        .position(|(s, _)| (s.start..s.end).contains(&now))?;
+    let joins = |i: &usize| pieces[*i].0.end == pieces[i + 1].0.start;
+    let first = at - (0..at).rev().take_while(joins).count();
+    let end = at + (at..pieces.len() - 1).take_while(joins).count();
+    Some(&pieces[first..=end])
+}
+
+/// Gives what the voice around a moment does. `newest`: what was measured of the end of
+/// live sound, which the network and the kept pieces don't have yet.
+fn give_voice(state: AppState, garden: &Garden, focus: &Focus, newest: &[VoiceFrame]) {
+    let settings = state.voice.settings().get_untracked().for_people();
+    let (params, scale) = (settings.params(), settings.formant_scale());
+    let (from, to, heard, frames, sounds) = match focus.recording() {
+        None => {
+            let from = focus.at_s - BEFORE_S;
+            let first = newest.first().map_or(f64::MAX, |f| f.time_s);
+            let mut frames: Vec<VoiceFrame> = (live_sounds::voice(state).iter())
+                .flat_map(|(_, p)| p.frames())
+                .filter(|f| (from..first).contains(&f.time_s))
+                .cloned()
+                .collect();
+            frames.extend_from_slice(newest);
+            let Some(last) = frames.last() else {
+                return;
+            };
+            let (from, to) = (frames[0].time_s, last.time_s + f64::from(params.hop_s));
+            (from, to, 0, frames, live_sounds::speech(state))
+        }
+        Some(sound) => {
+            let rate = f64::from(sound.key.rate);
+            let sample = |s: f64| (s.max(0.0) * rate) as u64;
+            let around = (sample(focus.at_s - BEFORE_S), sample(focus.at_s + AHEAD_S));
+            let pieces =
+                crate::measure::there::<VoiceOfPart>(&sound, &settings.of_pieces(), around);
+            let Some(run) = joined(&pieces, sample(focus.at_s)) else {
+                return;
+            };
+            let secs = |n: u64| n as f64 / rate;
+            let (from, to) = (secs(run[0].0.start), secs(run[run.len() - 1].0.end));
+            let spoken = crate::measure::there::<SpeechHeard>(&sound, &(), around);
+            if garden.voiced(from, to, spoken.len()) {
+                return;
+            }
+            let sounds = timed(&spoken, sound.key.rate, SpeechHeard::per_second(), |_| true);
+            let frames = run.iter().flat_map(|(_, p)| p.frames().iter().cloned());
+            (from, to, spoken.len(), frames.collect(), sounds)
+        }
+    };
+    let told = told(frames, &params, scale, &sounds, (from, to));
+    garden.voice(from, to, heard, &told.readings, &told.syllables.concat());
+}
+
 /// Gives the notes around a moment.
 fn give_notes(state: AppState, garden: &Garden, focus: &Focus) {
     let (from, to, notes) = match focus.recording() {
@@ -305,18 +383,9 @@ fn give_notes(state: AppState, garden: &Garden, focus: &Focus) {
             let sample = |s: f64| (s.max(0.0) * rate) as u64;
             let around = (sample(focus.at_s - BEFORE_S), sample(focus.at_s + AHEAD_S));
             let pieces = crate::measure::there::<NotesHeard>(&sound, &(), around);
-            // Those that join on to the piece of the moment.
-            let now = sample(focus.at_s);
-            let Some(at) = pieces
-                .iter()
-                .position(|(s, _)| (s.start..s.end).contains(&now))
-            else {
+            let Some(run) = joined(&pieces, sample(focus.at_s)) else {
                 return;
             };
-            let joined = |i: &usize| pieces[*i].0.end == pieces[i + 1].0.start;
-            let first = at - (0..at).rev().take_while(joined).count();
-            let end = at + (at..pieces.len() - 1).take_while(joined).count();
-            let run = &pieces[first..=end];
             let secs = |n: u64| n as f64 / rate;
             let (from, to) = (secs(run[0].0.start), secs(run[run.len() - 1].0.end));
             if garden.noted(from, to) {
@@ -418,6 +487,35 @@ impl Hearing {
     }
 }
 
+/// The voice at the end of live sound, measured before the kept pieces have it.
+#[derive(Default)]
+struct Newest {
+    measured: Measured,
+    at_ms: f64,
+    took_ms: f64,
+}
+
+impl Newest {
+    /// Measures what is new, at most this often, ms, and in a tenth of the time.
+    const EVERY_MS: f64 = 80.0;
+
+    /// False when it was not time for it.
+    async fn measure(&mut self, state: AppState) -> bool {
+        let began = now_ms();
+        if began - self.at_ms < Self::EVERY_MS.max(10.0 * self.took_ms) {
+            return false;
+        }
+        let Some(focus) = Focus::now(state).filter(|f| f.why == Why::Live) else {
+            return false;
+        };
+        let settings = state.voice.settings().get_untracked().for_people();
+        self.at_ms = began;
+        let new = self.measured.step(state, &focus, settings, None).await;
+        self.took_ms = now_ms() - began;
+        new.is_some()
+    }
+}
+
 #[component]
 pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -511,6 +609,30 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
             ahead: 0,
         })
     });
+
+    // The voice, while there is one.
+    let speaks = RwSignal::new(false);
+    crate::measure::ahead::<VoiceOfPart>(state, move || {
+        let n = near.get().filter(|n| n.slow == 1 && speaks.get())?;
+        Some(StripWanted {
+            sound: n.sound,
+            settings: state.voice.settings().get().for_people().of_pieces(),
+            view: (n.now, n.to),
+            before: n.now - n.from,
+            ahead: 0,
+        })
+    });
+    crate::measure::ahead::<SpeechHeard>(state, move || {
+        let n = near.get().filter(|n| n.slow == 1 && speaks.get())?;
+        sound_models::ready(state, SoundModel::Speech).then_some(StripWanted {
+            sound: n.sound,
+            settings: (),
+            view: (n.now, n.to),
+            before: n.now - n.from,
+            ahead: 0,
+        })
+    });
+    let newest = Rc::new(RefCell::new(Newest::default()));
 
     // The frames.
     Effect::new({
@@ -608,6 +730,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
         let (shown, garden) = (shown.clone(), garden.clone());
         move || {
             let (moment, garden) = (shown.borrow().clone(), garden.borrow().clone());
+            let newest = newest.clone();
             async move {
                 let new = moment.as_ref().and_then(|m| Near::of(&m.focus));
                 if near.try_with_untracked(|old| *old != new) == Some(true) {
@@ -637,6 +760,22 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                             live_sounds::want(state, Heard::Notes);
                         }
                         give_notes(state, &g, &m.focus);
+                    }
+                    let voice = m.focus.slow == 1 && g.speaks();
+                    if speaks.try_get_untracked().is_some_and(|old| old != voice) {
+                        speaks.set(voice);
+                    }
+                    if voice && m.focus.why == Why::Live {
+                        live_sounds::want(state, Heard::Pitch);
+                        live_sounds::want(state, Heard::Speech);
+                        // Out of the cell while awaiting: a step never runs beside another.
+                        let mut n = newest.take();
+                        if n.measure(state).await {
+                            give_voice(state, &g, &m.focus, n.measured.frames());
+                        }
+                        newest.replace(n);
+                    } else if voice {
+                        give_voice(state, &g, &m.focus, &[]);
                     }
                 }
             }
