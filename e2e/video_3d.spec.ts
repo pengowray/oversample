@@ -107,6 +107,43 @@ test("the 3D tick follows the main view until it is changed, and 60 fps has twic
   expect(errors).toEqual([]);
 });
 
+test("the 3D surface fills a video to its left and right edges", async ({ page }) => {
+  test.setTimeout(300_000);
+  // How colourful each frame is at both edges near the back. The background is grey.
+  await page.addInitScript(() => {
+    const seen: number[][] = [];
+    (window as any).__edges = seen;
+    window.VideoFrame = new Proxy(window.VideoFrame, {
+      construct(Frame, args: [HTMLCanvasElement, VideoFrameInit]) {
+        const { width, height } = args[0];
+        const ctx = args[0].getContext("2d")!;
+        const colour = (x: number) => {
+          const d = ctx.getImageData(x, Math.round(height * 0.2), 4, 20).data;
+          let sum = 0;
+          for (let i = 0; i < d.length; i += 4) sum += Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+          return Math.round(sum / (d.length / 4));
+        };
+        seen.push([colour(1), colour(width - 5)]);
+        return new Frame(...args);
+      },
+    });
+  });
+  await open(page, 6);
+  await openMp4Options(page);
+  await tick3d(page).check();
+  await mp4Options(page).locator(".setting-row", { hasText: "View:" }).locator("select").selectOption("scroll");
+  await exportMp4(page);
+  const seen = await page.evaluate(() => (window as any).__edges as number[][]);
+  expect(seen.length).toBeGreaterThan(170);
+  // The start of the recording has nothing before it, and its end nothing after it.
+  expect(seen[0][0]).toBeLessThan(10);
+  expect(seen[0][1]).toBeGreaterThan(20);
+  const middle = seen[Math.floor(seen.length / 2)];
+  expect(middle[0]).toBeGreaterThan(20);
+  expect(middle[1]).toBeGreaterThan(20);
+  expect(seen[seen.length - 1][1]).toBeLessThan(10);
+});
+
 test("the 3D surface keeps its heights while the picture scrolls", async ({ page }) => {
   // The surface's canvas is read after the frame is shown.
   await page.addInitScript(() => {

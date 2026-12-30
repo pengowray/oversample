@@ -13,13 +13,16 @@
 // whole surface for each change, which is too slow for scrolling playback.
 (function () {
     // Positions are in CSS px on the flat picture: x from the left, and up
-    // from the bottom edge, which the surface turns back around. The same
-    // formulas are in `Floor` in src/view_3d.rs: change both together.
+    // from the bottom edge, which the surface turns back around. The picture is
+    // wider than the view by `side` px at the left and at the right, so that the
+    // surface's back edge fills the width. The same formulas are in `Floor` in
+    // src/view_3d.rs: change both together.
     var SURFACE = `#version 300 es
 precision highp float;
 precision highp int;
 uniform sampler2D uLevel;
 uniform vec2 uSize;      // flat picture, CSS px
+uniform vec2 uView;      // middle and width of the view on it, px
 uniform vec2 uTilt;      // cos, sin
 uniform float uDistance; // eye to the front edge, px
 uniform float uDepth;    // length of the surface from front to back, px
@@ -75,7 +78,7 @@ vec4 place(vec3 at) {
     float up = at.y * uTilt.x + at.z * uTilt.y;
     float w = farness(at.y, at.z);
     return vec4(
-        (at.x - uSize.x * 0.5) * 2.0 / uSize.x,
+        (at.x - uView.x) * 2.0 / uView.y,
         (up - uSize.y * 0.5) * 2.0 / uSize.y,
         // Nearest -1, farthest 1, for w from 0.25 to 8.
         1.0645 * w - 0.5161,
@@ -307,14 +310,25 @@ void main() {
             gl.enable(gl.DEPTH_TEST);
         }
 
-        function setGrid(nx, ny) {
-            var key = nx + 'x' + ny;
+        // The triangles of the grid that are on the screen: fewer in each row
+        // nearer the front. (Louder points are nearer the eye, so farther from
+        // the middle. None beside the screen comes back onto it.)
+        function setGrid(s) {
+            var nx = s.nx, ny = s.ny;
+            var key = [nx, ny, s.width, s.side, s.cell, s.depth, s.sin, s.distance].join();
             if (key === grid) return;
             grid = key;
             var data = new Uint32Array((nx - 1) * (ny - 1) * 6);
             var k = 0;
             for (var y = 0; y < ny - 1; y++) {
-                for (var x = 0; x < nx - 1; x++) {
+                // Row y + 1 is the farther one.
+                var along = Math.min(y / (ny - 2), 1) * s.depth;
+                var half = s.width / 2 * (1 + along * s.sin / s.distance);
+                var middle = s.side + s.width / 2;
+                // The columns can be moved left by up to one cell (uPhase).
+                var from = Math.max(0, Math.floor((middle - half) / s.cell) - 1);
+                var to = Math.min(nx - 1, Math.ceil((middle + half) / s.cell) + 1);
+                for (var x = from; x < to; x++) {
                     var a = y * nx + x;
                     data[k++] = a; data[k++] = a + 1; data[k++] = a + nx;
                     data[k++] = a + 1; data[k++] = a + nx + 1; data[k++] = a + nx;
@@ -322,7 +336,7 @@ void main() {
             }
             indexCount = k;
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
-            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data, gl.STATIC_DRAW);
+            gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data.subarray(0, k), gl.STATIC_DRAW);
         }
 
         function upload(unit, tex, source, premultiply) {
@@ -350,7 +364,8 @@ void main() {
             gl.uniform1i(at.uLevel, 0);
             gl.uniform1i(at.uMarks, 1);
             gl.uniform1i(at.uColours, 2);
-            gl.uniform2f(at.uSize, s.width, s.height);
+            gl.uniform2f(at.uSize, s.width + 2 * s.side, s.height);
+            gl.uniform2f(at.uView, s.side + s.width / 2, s.width);
             gl.uniform2f(at.uTilt, s.cos, s.sin);
             gl.uniform1f(at.uDistance, s.distance);
             gl.uniform1f(at.uDepth, s.depth);
@@ -361,7 +376,7 @@ void main() {
             gl.uniform1f(at.uTap, Math.max(1, Math.round(s.cell * 0.4)));
             gl.uniform2f(at.uBand, s.bandLo, s.bandHi);
             gl.uniform2f(at.uData, s.start, s.end);
-            gl.uniform1f(at.uPlayhead, playhead);
+            gl.uniform1f(at.uPlayhead, playhead + s.side);
             gl.uniform1f(at.uBehind, s.behind);
         }
 
@@ -410,7 +425,7 @@ void main() {
             if (disposed) return;
             init();
             if (!last) return;
-            setGrid(last.view.nx, last.view.ny);
+            setGrid(last.view);
             uploadAll();
             paint();
         }
@@ -420,7 +435,8 @@ void main() {
 
         return {
             // level: the spectrogram in grey, marks: the overlays, both
-            // canvases of the flat picture's size. colours: 256 RGBA colours.
+            // canvases of the flat picture's size: width + 2 * side by height.
+            // colours: 256 RGBA colours.
             // balls: x, y up from the bottom (px on the flat picture), red,
             // green and blue (0 to 1) of each, the farthest first.
             draw: function (level, marks, colours, balls, v) {
@@ -433,14 +449,15 @@ void main() {
                         width: v[0], height: v[1], cos: v[2], sin: v[3], distance: v[4],
                         depth: v[5], rise: v[6], nx: v[7], ny: v[8], cell: v[9],
                         phase: v[10], bandLo: v[11], bandHi: v[12], start: v[13], end: v[14],
-                        behind: v[15],
+                        behind: v[15], side: v[16],
                     },
                 };
                 if (disposed || gl.isContextLost()) return;
-                setGrid(last.view.nx, last.view.ny);
+                setGrid(last.view);
                 uploadAll();
                 paint();
             },
+            // x: px from the left edge of the view.
             playhead: function (x) {
                 if (x === playhead) return;
                 playhead = x;
@@ -452,8 +469,9 @@ void main() {
                 playhead = x;
                 paint();
             },
-            // The flat position [x, y up from the bottom], each 0 to 1, of the
-            // point of the surface seen at x, y (CSS px from the top left).
+            // The flat position [x, y up from the bottom], each 0 to 1 over the
+            // view, of the point of the surface seen at x, y (CSS px from the top
+            // left). x is below 0 or above 1 beside the view, nearer the back.
             // null where there is no surface.
             pick: function (x, y) {
                 if (disposed || !last || gl.isContextLost()) return null;
@@ -471,7 +489,9 @@ void main() {
                 // front left corner reads the same. The caller then works out
                 // the position from the floor, which is right there.)
                 if (!px[0] && !px[1] && !px[2] && !px[3]) return null;
-                return [(px[0] * 256 + px[1]) / 65535, (px[2] * 256 + px[3]) / 65535];
+                var side = last.view.side;
+                var across = (px[0] * 256 + px[1]) / 65535 * (w + 2 * side) - side;
+                return [across / w, (px[2] * 256 + px[3]) / 65535];
             },
             dispose: function () {
                 disposed = true;

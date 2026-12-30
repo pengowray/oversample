@@ -59,14 +59,15 @@ pub fn AnnotationLabelEditor() -> impl IntoView {
         let visible_time = (canvas_w / zoom) * time_res;
         let start_time = scroll;
         let px_per_sec = canvas_w / visible_time;
-        let x0 = ((region.time_start - start_time) * px_per_sec).max(0.0);
         let y0 = match region.freq_high {
             Some(fh) => freq_to_y(fh, min_freq, max_freq, canvas_h).max(0.0),
             None => 0.0,
         };
 
-        let (x0, y0) = crate::view_3d::floor(state, canvas_w, canvas_h)
-            .map_or((x0, y0), |f| f.project(x0, y0));
+        let floor = crate::view_3d::floor(state, canvas_w, canvas_h);
+        let (left, _) = crate::view_3d::seen_on(floor.as_ref(), canvas_w, y0);
+        let x0 = ((region.time_start - start_time) * px_per_sec).max(left);
+        let (x0, y0) = floor.map_or((x0, y0), |f| f.project(x0, y0));
         Some((x0 + chart.left, y0 + chart.top))
     };
 

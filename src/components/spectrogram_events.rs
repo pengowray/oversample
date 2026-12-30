@@ -872,7 +872,17 @@ pub fn on_pointerdown(
                         let zoom = state.view.zoom_level().get_untracked();
 
                         if let Some(hit_id) = hit_test_annotation_body(
-                            set, px_x, px_y, min_freq, max_freq, scroll, time_res, zoom, cw, ch,
+                            set,
+                            px_x,
+                            px_y,
+                            min_freq,
+                            max_freq,
+                            scroll,
+                            time_res,
+                            zoom,
+                            cw,
+                            ch,
+                            untrack(|| crate::view_3d::floor(state, cw, ch)).as_ref(),
                         ) {
                             let ctrl = ev.ctrl_key() || ev.meta_key();
                             ix.pending_annotation_hit
@@ -1510,7 +1520,17 @@ pub fn on_dblclick(ev: MouseEvent, canvas_ref: &NodeRef<leptos::html::Canvas>, s
                 let store = state.annotations.store().get_untracked();
                 if let Some(set) = state.file_id_at(file_idx).and_then(|id| store.get(id)) {
                     if let Some(hit_id) = hit_test_annotation_body(
-                        set, px_x, px_y, min_freq, max_freq, scroll, time_res, zoom, cw, ch,
+                        set,
+                        px_x,
+                        px_y,
+                        min_freq,
+                        max_freq,
+                        scroll,
+                        time_res,
+                        zoom,
+                        cw,
+                        ch,
+                        untrack(|| crate::view_3d::floor(state, cw, ch)).as_ref(),
                     ) {
                         let is_locked = set
                             .annotations

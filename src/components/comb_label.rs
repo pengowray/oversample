@@ -51,7 +51,9 @@ pub fn CombLabel() -> impl IntoView {
         let (w, h) = size.get();
         let (hz, lo, hi) = shown.get()?.1;
         let y = freq_to_y(hz, lo, hi, row_height(&state, h));
-        let (x, y) = on_picture(state, (w - RIGHT_PX, y), w, h);
+        let floor = crate::view_3d::floor(state, w, h);
+        let (_, right) = crate::view_3d::seen_on(floor.as_ref(), w, y);
+        let (x, y) = on_picture(state, (right - RIGHT_PX, y), w, h);
         Some(format!("left: {x:.1}px; top: {y:.1}px;"))
     };
     view! {

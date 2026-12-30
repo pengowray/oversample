@@ -7,6 +7,13 @@
 //! correct, with the strip's frequencies moved by [`Floor`]. ("Open in 3D window" in
 //! a selection's menu opens a 3D picture that can be turned.)
 //!
+//! Seen from the front the surface gets narrower to the back, so it goes on past
+//! both sides of the flat picture, as far as its back edge needs to fill the
+//! width ([`Floor::side`]). The heights and the marks are drawn on canvases that
+//! are that much wider. What is drawn over the spectrogram keeps the flat
+//! picture's positions, with 0 at the left edge of the view, and asks [`across`]
+//! how far it has to go on to the left and right.
+//!
 //! `js/spectrogram-3d.js` draws the surface with WebGL. The spectrogram's
 //! draw Effect gives it the picture ([`draw`]).
 
@@ -83,6 +90,23 @@ impl Floor {
         self.distance / (self.distance + along * self.sin)
     }
 
+    /// How far the surface goes on past the left and the right edge of the flat
+    /// picture, so that its back edge is as wide as the screen. Whole px, for
+    /// `viewport::whole_px_scroll`. Any height of the picture gives the same.
+    pub fn side(&self) -> f64 {
+        let back = self.scale(self.depth);
+        (self.width / 2.0 * (1.0 / back - 1.0) - 1e-6)
+            .ceil()
+            .max(0.0)
+    }
+
+    /// The left and the right end of what is on the screen at height `y` of the
+    /// flat picture.
+    fn seen_at(&self, y: f64) -> (f64, f64) {
+        let y = self.project_y(y);
+        (self.unproject(0.0, y).0, self.unproject(self.width, y).0)
+    }
+
     /// From the flat picture to the screen.
     pub fn project(&self, x: f64, y: f64) -> (f64, f64) {
         let along = (1.0 - y / self.height) * self.depth;
@@ -146,6 +170,17 @@ pub fn floor(state: AppState, width: f64, height: f64) -> Option<Floor> {
     (shown(state) && height > 0.0).then(|| Floor::new(width, height, state.spect.tilt_3d().get()))
 }
 
+/// [`Floor::side`] of the main view, 0 while it is flat. Tracked.
+pub fn side(state: AppState, width: f64) -> f64 {
+    floor(state, width, 1.0).map_or(0.0, |f| f.side())
+}
+
+/// The left and the right end of what is on the screen at height `y`, for a view
+/// `width` px wide: 0 and `width`, or further out with a `floor`.
+pub fn seen_on(floor: Option<&Floor>, width: f64, y: f64) -> (f64, f64) {
+    floor.map_or((0.0, width), |f| f.seen_at(y))
+}
+
 #[wasm_bindgen]
 extern "C" {
     type View;
@@ -175,39 +210,74 @@ thread_local! {
     /// The surface on screen. There is one main view, so at most one.
     static VIEW: RefCell<Option<View>> = const { RefCell::new(None) };
     /// The grey spectrogram the heights come from.
-    static LEVEL: RefCell<Option<(HtmlCanvasElement, CanvasRenderingContext2d)>> =
-        const { RefCell::new(None) };
+    static LEVEL: RefCell<Option<Drawn>> = const { RefCell::new(None) };
+    /// The marks that are laid over the surface.
+    static MARKS: RefCell<Option<Drawn>> = const { RefCell::new(None) };
     /// The labels of the frame being drawn.
     static FLAT_LABELS: RefCell<Option<FlatLabels>> = const { RefCell::new(None) };
     /// The canvas of [`FlatLabels`].
     static LABELS: RefCell<Option<HtmlCanvasElement>> = const { RefCell::new(None) };
 }
 
-/// The canvas to draw the spectrogram to, in grey, for [`draw`].
-pub fn level_context(width: u32, height: u32) -> Option<CanvasRenderingContext2d> {
-    LEVEL.with(|l| {
-        let mut l = l.borrow_mut();
-        if l.is_none() {
-            let canvas = web_sys::window()?
-                .document()?
-                .create_element("canvas")
-                .ok()?
-                .dyn_into::<HtmlCanvasElement>()
-                .ok()?;
-            let ctx = canvas
-                .get_context("2d")
-                .ok()??
-                .dyn_into::<CanvasRenderingContext2d>()
-                .ok()?;
-            *l = Some((canvas, ctx));
+/// A canvas that is not in the page.
+type Drawn = (HtmlCanvasElement, CanvasRenderingContext2d);
+
+fn new_canvas(width: u32, height: u32) -> Option<HtmlCanvasElement> {
+    let canvas = web_sys::window()?
+        .document()?
+        .create_element("canvas")
+        .ok()?
+        .dyn_into::<HtmlCanvasElement>()
+        .ok()?;
+    canvas.set_width(width);
+    canvas.set_height(height);
+    Some(canvas)
+}
+
+fn new_drawn(width: u32, height: u32) -> Option<Drawn> {
+    let canvas = new_canvas(width, height)?;
+    let ctx = canvas
+        .get_context("2d")
+        .ok()??
+        .dyn_into::<CanvasRenderingContext2d>()
+        .ok()?;
+    Some((canvas, ctx))
+}
+
+/// The canvases to draw to for [`draw`]: the spectrogram, in grey, and the marks.
+pub struct Canvases {
+    pub level: CanvasRenderingContext2d,
+    /// Clear, with x = 0 at the left edge of the view.
+    pub marks: CanvasRenderingContext2d,
+}
+
+/// The [`Canvases`] for a view of `floor`'s size. Both are `floor.side()` px wider
+/// at the left and at the right.
+pub fn canvases(floor: &Floor) -> Option<Canvases> {
+    let side = floor.side();
+    let (width, height) = ((floor.width + 2.0 * side) as u32, floor.height as u32);
+    let of = |kept: &RefCell<Option<Drawn>>| {
+        let mut kept = kept.borrow_mut();
+        if kept.is_none() {
+            *kept = Some(new_drawn(width, height)?);
         }
-        let (canvas, ctx) = l.as_ref()?;
+        let (canvas, ctx) = kept.as_ref()?;
         if canvas.width() != width || canvas.height() != height {
             canvas.set_width(width);
             canvas.set_height(height);
         }
         Some(ctx.clone())
-    })
+    };
+    let level = LEVEL.with(of)?;
+    let marks = MARKS.with(of)?;
+    start_marks(&marks, side, f64::from(width), f64::from(height));
+    Some(Canvases { level, marks })
+}
+
+/// Clears a marks canvas and puts x = 0 at the left edge of the view.
+fn start_marks(ctx: &CanvasRenderingContext2d, side: f64, width: f64, height: f64) {
+    let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, side, 0.0);
+    ctx.clear_rect(-side, 0.0, width, height);
 }
 
 /// Text in front of the surface. Text on the surface would be bent by every
@@ -215,6 +285,9 @@ pub fn level_context(width: u32, height: u32) -> Option<CanvasRenderingContext2d
 struct FlatLabels {
     ctx: CanvasRenderingContext2d,
     floor: Floor,
+    /// The x of the view's left edge for what draws now: 0, or [`Floor::side`] in
+    /// [`from_left_end`].
+    left: f64,
     /// Left, top, right and bottom of each label drawn in this frame.
     placed: Vec<[f64; 4]>,
 }
@@ -260,6 +333,7 @@ fn flat_labels_on(
         *f.borrow_mut() = Some(FlatLabels {
             ctx,
             floor,
+            left: 0.0,
             placed: Vec::new(),
         })
     });
@@ -269,6 +343,45 @@ fn flat_labels_on(
 /// Whether overlays are being drawn for the 3D picture now.
 pub fn drawing_marks() -> bool {
     FLAT_LABELS.with(|f| f.borrow().is_some())
+}
+
+/// The left and the right end of what is drawn over the spectrogram, for a view
+/// `width` px wide: 0 and `width`, or in 3D the ends of the surface.
+pub fn across(width: f64) -> (f64, f64) {
+    FLAT_LABELS.with(|f| {
+        f.borrow().as_ref().map_or((0.0, width), |flat| {
+            let side = flat.floor.side();
+            (-side, width + side)
+        })
+    })
+}
+
+/// As [`across`], but only what is on the screen at height `y` ([`seen_on`]): where a
+/// handle or a label at the edge of the view goes.
+pub fn seen_at(width: f64, y: f64) -> (f64, f64) {
+    FLAT_LABELS.with(|f| seen_on(f.borrow().as_ref().map(|flat| &flat.floor), width, y))
+}
+
+/// Runs `draw`, which draws on `ctx` a picture as wide as the surface, with x = 0 at
+/// the surface's left end. `side` is [`Floor::side`], or 0 in the flat view.
+pub fn from_left_end<R>(ctx: &CanvasRenderingContext2d, side: f64, draw: impl FnOnce() -> R) -> R {
+    if side == 0.0 {
+        return draw();
+    }
+    let move_labels = |to: f64| {
+        FLAT_LABELS.with(|f| {
+            if let Some(flat) = f.borrow_mut().as_mut() {
+                flat.left = to;
+            }
+        });
+    };
+    ctx.save();
+    let _ = ctx.translate(-side, 0.0);
+    move_labels(side);
+    let drawn = draw();
+    move_labels(0.0);
+    ctx.restore();
+    drawn
 }
 
 /// `ctx.fill_text` for text over the spectrogram. In 3D it is drawn in front
@@ -293,7 +406,7 @@ pub fn fill_text_beside(
             let _ = ctx.fill_text(text, at.0 + offset.0, at.1 + offset.1);
             return;
         };
-        let (x, y) = flat.floor.project(at.0, at.1);
+        let (x, y) = flat.floor.project(at.0 - flat.left, at.1);
         let (x, y) = (x + offset.0, y + offset.1);
         let to = &flat.ctx;
         to.set_font(&ctx.font());
@@ -330,7 +443,8 @@ pub fn fill_text_beside(
     });
 }
 
-/// What [`draw`] needs besides the pictures.
+/// What [`draw`] needs besides the pictures. Positions are from the left edge of the
+/// view.
 pub struct Frame {
     pub floor: Floor,
     /// Where the recording starts and ends, px from the left edge. The grid
@@ -361,32 +475,32 @@ pub struct Ball {
     pub rgb: [f32; 3],
 }
 
-/// The balls as the script takes them: x, y up from the bottom edge, and the
-/// colour of each. The farthest come first, because a ball's smooth edge is
+/// The balls as the script takes them: x from the surface's left end, y up from the
+/// bottom edge, and the colour of each. The farthest come first, because a ball's smooth edge is
 /// mixed with what is already drawn behind it.
-fn ball_numbers(balls: &[Ball], height: f64) -> Vec<f32> {
+fn ball_numbers(balls: &[Ball], side: f64, height: f64) -> Vec<f32> {
     let mut sorted: Vec<&Ball> = balls.iter().collect();
     sorted.sort_by(|a, b| a.y.total_cmp(&b.y));
     sorted
         .iter()
         .flat_map(|b| {
             let [r, g, blue] = b.rgb;
-            [b.x as f32, (height - b.y) as f32, r, g, blue]
+            [(b.x + side) as f32, (height - b.y) as f32, r, g, blue]
         })
         .collect()
 }
 
-/// Draws the surface from [`level_context`]'s canvas, with `marks` (the
-/// source layers and the overlays, on a clear background) laid over it.
-pub fn draw(marks: &HtmlCanvasElement, frame: &Frame) {
+/// Draws the surface from the [`canvases`], with the marks (the source layers and
+/// the overlays, on a clear background) laid over it.
+pub fn draw(frame: &Frame) {
+    let canvas = |of: &RefCell<Option<Drawn>>| of.borrow().as_ref().map(|(c, _)| c.clone());
+    let (Some(level), Some(marks)) = (LEVEL.with(canvas), MARKS.with(canvas)) else {
+        return;
+    };
     VIEW.with(|v| {
-        let v = v.borrow();
-        let Some(view) = v.as_ref() else { return };
-        LEVEL.with(|l| {
-            if let Some((level, _)) = l.borrow().as_ref() {
-                draw_on(view, level, marks, frame);
-            }
-        });
+        if let Some(view) = v.borrow().as_ref() {
+            draw_on(view, &level, &marks, frame);
+        }
     });
 }
 
@@ -403,11 +517,13 @@ fn draw_on(view: &View, level: &HtmlCanvasElement, marks: &HtmlCanvasElement, fr
         .sqrt()
         .round()
         .max(2.0);
+    let side = floor.side();
     // One column more than fills the width, because the grid is moved left
-    // by up to one cell. One row more for the cut face at the front.
-    let nx = (floor.width / cell).ceil() + 2.0;
+    // by up to one cell. One row more for the cut face at the front. The script
+    // leaves out the points beside the screen.
+    let nx = ((floor.width + 2.0 * side) / cell).ceil() + 2.0;
     let ny = (floor.height / cell).ceil() + 2.0;
-    let start_px = frame.start_px.round();
+    let start_px = frame.start_px.round() + side;
     let phase = (-start_px).rem_euclid(cell);
 
     let (colormap, band) = match frame.colormap {
@@ -431,7 +547,7 @@ fn draw_on(view: &View, level: &HtmlCanvasElement, marks: &HtmlCanvasElement, fr
         level,
         marks,
         &colours(colormap),
-        &js_sys::Float32Array::from(&ball_numbers(&frame.balls, floor.height)[..]),
+        &js_sys::Float32Array::from(&ball_numbers(&frame.balls, side, floor.height)[..]),
         &[
             floor.width,
             floor.height,
@@ -447,75 +563,59 @@ fn draw_on(view: &View, level: &HtmlCanvasElement, marks: &HtmlCanvasElement, fr
             band.0,
             band.1,
             start_px,
-            frame.end_px,
+            frame.end_px + side,
             frame.behind_layers.unwrap_or(-1.0),
+            side,
         ],
     );
 }
 
 /// A 3D picture of its own, for a video export: the surface, the grey
 /// spectrogram its heights come from, the marks laid over it and the labels
-/// in front. All are `width` by `height` px. The main view's picture is not
-/// touched.
+/// in front. The main view's picture is not touched.
 pub struct ExportSurface {
     view: View,
     surface: HtmlCanvasElement,
-    level: (HtmlCanvasElement, CanvasRenderingContext2d),
-    marks: (HtmlCanvasElement, CanvasRenderingContext2d),
+    level: Drawn,
+    marks: Drawn,
     labels: HtmlCanvasElement,
-    width: u32,
-    height: u32,
+    pub floor: Floor,
 }
 
 impl ExportSurface {
     /// `None` where WebGL 2 is unavailable.
-    pub fn new(width: u32, height: u32) -> Option<Self> {
-        let document = web_sys::window()?.document()?;
-        let canvas = || -> Option<HtmlCanvasElement> {
-            let c = document
-                .create_element("canvas")
-                .ok()?
-                .dyn_into::<HtmlCanvasElement>()
-                .ok()?;
-            c.set_width(width);
-            c.set_height(height);
-            Some(c)
-        };
-        let with_ctx = || -> Option<(HtmlCanvasElement, CanvasRenderingContext2d)> {
-            let c = canvas()?;
-            let ctx = c
-                .get_context("2d")
-                .ok()??
-                .dyn_into::<CanvasRenderingContext2d>()
-                .ok()?;
-            Some((c, ctx))
-        };
-        let surface = canvas()?;
+    pub fn new(floor: Floor) -> Option<Self> {
+        let (width, height) = (floor.width as u32, floor.height as u32);
+        let surface = new_canvas(width, height)?;
         let view = create(&surface, 1.0).ok()??;
+        let wide = width + 2 * floor.side() as u32;
         Some(Self {
             view,
             surface,
-            level: with_ctx()?,
-            marks: with_ctx()?,
-            labels: canvas()?,
-            width,
-            height,
+            level: new_drawn(wide, height)?,
+            marks: new_drawn(wide, height)?,
+            labels: new_canvas(width, height)?,
+            floor,
         })
     }
 
-    /// Where the spectrogram is drawn, in grey.
+    /// Where the spectrogram is drawn, in grey, [`Floor::side`] px wider at each side.
     pub fn level_ctx(&self) -> &CanvasRenderingContext2d {
         &self.level.1
     }
 
-    /// Where the marks are drawn. Clear it before each frame's marks.
-    pub fn marks_ctx(&self) -> &CanvasRenderingContext2d {
-        &self.marks.1
+    /// Where a frame's marks are drawn: clear, with x = 0 at the left edge of the view.
+    pub fn start_marks(&self) -> &CanvasRenderingContext2d {
+        let (canvas, ctx) = &self.marks;
+        let (width, height) = (f64::from(canvas.width()), f64::from(canvas.height()));
+        start_marks(ctx, self.floor.side(), width, height);
+        ctx
     }
 
     /// Starts a frame's labels: see [`flat_labels_on`].
-    pub fn labels(&self, floor: Floor) -> Option<FlatLabelsFrame> {
-        flat_labels_on(&self.labels, floor, self.width, self.height)
+    pub fn labels(&self) -> Option<FlatLabelsFrame> {
+        let (width, height) = (self.surface.width(), self.surface.height());
+        flat_labels_on(&self.labels, self.floor, width, height)
     }
 
     /// Draws the surface from the level and marks canvases, with the
@@ -683,8 +783,8 @@ mod tests {
             rgb: [1.0, 0.5, 0.0],
         };
         assert_eq!(
-            ball_numbers(&[ball(1.0, 90.0), ball(2.0, 10.0)], 100.0),
-            [2.0, 90.0, 1.0, 0.5, 0.0, 1.0, 10.0, 1.0, 0.5, 0.0]
+            ball_numbers(&[ball(1.0, 90.0), ball(2.0, 10.0)], 30.0, 100.0),
+            [32.0, 90.0, 1.0, 0.5, 0.0, 31.0, 10.0, 1.0, 0.5, 0.0]
         );
     }
 
@@ -702,6 +802,24 @@ mod tests {
             let f = Floor::new(1200.0, 600.0, tilt);
             assert!(close(f.project(0.0, 600.0), (0.0, 600.0)));
             assert!(close(f.project(1200.0, 600.0), (1200.0, 600.0)));
+        }
+    }
+
+    #[test]
+    fn the_surface_fills_the_width_at_the_back() {
+        assert_eq!(Floor::new(1200.0, 600.0, 0.0).side(), 0.0);
+        for tilt in [20.0, 45.0, MAX_TILT_DEG] {
+            let f = Floor::new(1200.0, 600.0, tilt);
+            let side = f.side();
+            // To the edge of the screen, and at most 1 px past it.
+            let left = f.project(-side, 0.0).0;
+            assert!(left <= 1e-6 && left > -1.0, "{tilt}: {left}");
+            assert!(f.project(1200.0 + side, 0.0).0 >= 1200.0 - 1e-6);
+            assert_eq!(side, Floor::new(1200.0, 1.0, tilt).side());
+            let (from, to) = f.seen_at(0.0);
+            assert!((from + side).abs() < 1.0 && (to - 1200.0 - side).abs() < 1.0);
+            let front = f.seen_at(600.0);
+            assert!(close(front, (0.0, 1200.0)), "{front:?}");
         }
     }
 

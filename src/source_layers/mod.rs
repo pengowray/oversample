@@ -464,7 +464,7 @@ pub fn longest_full_view(rate: f64) -> f64 {
 /// [`VIEW_TILE_LIMIT`] tiles, so only its middle gets layers, with
 /// [`longest_full_view`]. Live sound has them everywhere. Reads without tracking.
 pub fn partial_view(state: AppState, t: &Target) -> Option<f64> {
-    (t.source.is_some() && view_tiles(state, t).len() > VIEW_TILE_LIMIT)
+    (t.source.is_some() && tiles_over(state, t, 0.0).len() > VIEW_TILE_LIMIT)
         .then(|| longest_full_view(f64::from(t.rate)))
 }
 
@@ -481,15 +481,22 @@ fn column_secs(state: AppState) -> f64 {
     })
 }
 
-/// The tiles of the view on screen, from the middle outwards. Reads without
-/// tracking.
+/// The tiles of the picture on screen, from the middle outwards. In 3D it goes on past
+/// both sides of the view. Reads without tracking.
 fn view_tiles(state: AppState, t: &Target) -> Vec<u64> {
+    let width = state.viewmode.spectrogram_canvas_width().get_untracked();
+    tiles_over(state, t, untrack(|| crate::view_3d::side(state, width)))
+}
+
+/// The tiles of the view on screen and of `side` px more at each side of it.
+fn tiles_over(state: AppState, t: &Target, side: f64) -> Vec<u64> {
     let scroll = state.view.scroll_offset().get_untracked();
     let width = state.viewmode.spectrogram_canvas_width().get_untracked();
     let zoom = state.view.zoom_level().get_untracked();
-    let visible = crate::viewport::visible_time(width, zoom, column_secs(state));
+    let secs = |px: f64| crate::viewport::visible_time(px, zoom, column_secs(state));
     let rate = f64::from(t.rate);
-    tiles_for(scroll * rate, (scroll + visible) * rate, t.total)
+    let (from, to) = (scroll - secs(side), scroll + secs(width + side));
+    tiles_for(from * rate, to * rate, t.total)
 }
 
 /// Why nothing is drawn on a view that [`has_layers`] although the switch is on, as a
@@ -909,13 +916,14 @@ pub fn install(state: AppState) {
         }
         state.view.scroll_offset().track();
         state.view.zoom_level().track();
-        state.viewmode.spectrogram_canvas_width().track();
+        let width = state.viewmode.spectrogram_canvas_width().get();
+        let _ = crate::view_3d::side(state, width);
         let rate = f64::from(t.rate);
         let mut tiles = view_tiles(state, &t);
         // A view of more than the limit gets the tiles round its middle
         // (`view_tiles` lists them from the middle outwards); the note drawn
         // over the picture says how far to zoom in for all of it.
-        let partial = tiles.len() > VIEW_TILE_LIMIT;
+        let partial = partial_view(state, &t).is_some();
         tiles.truncate(VIEW_TILE_LIMIT);
         let missing: VecDeque<u64> = tiles
             .into_iter()

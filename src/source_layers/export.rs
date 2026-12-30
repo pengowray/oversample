@@ -111,8 +111,15 @@ pub fn offer(state: AppState) -> Option<Offer> {
         visible,
         t.total as f64 / rate,
     );
+    // In 3D the pictures go on past both sides of the view.
+    let beside = if crate::audio::video_export::in_3d(state) {
+        let floor = crate::view_3d::Floor::new(1000.0, 500.0, state.spect.tilt_3d().get());
+        floor.side() / 1000.0 * visible
+    } else {
+        0.0
+    };
     sl.tiles_ready().track();
-    let missing = tiles_for(from * rate, to * rate, t.total)
+    let missing = tiles_for((from - beside) * rate, (to + beside) * rate, t.total)
         .into_iter()
         .filter(|&k| !cache::contains(&cache::key(&t, k)))
         .count();

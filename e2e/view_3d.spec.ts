@@ -142,6 +142,62 @@ test("a selection dragged in 3D has the times under the pointer", async ({ page 
   expect(errors).toEqual([]);
 });
 
+/** Whether the surface is seen at the left and at the right edge near its back. The
+ *  background is grey, the surface is not. */
+async function edges(page: Page) {
+  const png = await surface(page).screenshot();
+  return page.evaluate(async (b64) => {
+    const img = new Image();
+    img.src = `data:image/png;base64,${b64}`;
+    await img.decode();
+    const c = document.createElement("canvas");
+    [c.width, c.height] = [img.width, img.height];
+    const ctx = c.getContext("2d")!;
+    ctx.drawImage(img, 0, 0);
+    const coloured = (x: number) => {
+      const d = ctx.getImageData(x, Math.round(c.height * 0.2), 4, 20).data;
+      let sum = 0;
+      for (let i = 0; i < d.length; i += 4) sum += Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+      return sum / (d.length / 4) > 20;
+    };
+    return { left: coloured(1), right: coloured(c.width - 5) };
+  }, png.toString("base64"));
+}
+
+test("the 3D surface fills the view to its left and right edges", async ({ page }) => {
+  const errors = await open(page, longWav());
+  await switch3d(page).click();
+  await expect(surface(page)).toBeVisible();
+  // There is no sound before the start of the recording.
+  await expect.poll(() => edges(page), { timeout: 30_000 }).toEqual({ left: false, right: true });
+
+  const box = (await surface(page).boundingBox())!;
+  const at = () => page.evaluate(() => (window as any).__oversample_test());
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(600, 0);
+  await expect.poll(async () => (await at()).scrollOffset).toBeGreaterThan(0.5);
+  await expect.poll(() => edges(page), { timeout: 30_000 }).toEqual({ left: true, right: true });
+
+  // A selection there has the times of the sound that is seen there: before the
+  // start of the time axis below, and after its end.
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  await page.mouse.move(box.x + 4, box.y + box.height * 0.2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width - 4, box.y + box.height * 0.5, { steps: 5 });
+  await page.mouse.up();
+  const { selection, scrollOffset, visibleTime } = await at();
+  const from = (selection.timeStart - scrollOffset) / visibleTime;
+  expect(from).toBeLessThan(-0.08);
+  expect(from).toBeGreaterThan(-0.17);
+  expect((selection.timeEnd - scrollOffset) / visibleTime).toBeGreaterThan(1.03);
+  // Its buttons are at its corner.
+  const menu = (await page.locator('.canvas-overflow-btn[title="Selection options"]').boundingBox())!;
+  expect(menu.x - box.x).toBeGreaterThanOrEqual(0);
+  expect(menu.x - box.x).toBeLessThan(40);
+  expect(errors).toEqual([]);
+});
+
 test("Shift+drag tilts the 3D picture and leaves the scroll and selection alone", async ({ page }) => {
   const errors = await open(page, longWav());
   await switch3d(page).click();

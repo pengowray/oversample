@@ -363,15 +363,20 @@ pub fn draw_freq_markers(
     // left edge, where it leans away from the labels.
     let on_surface = crate::view_3d::drawing_marks();
     let color_bar_w = 10.0;
-    let (color_bar_x, label_x, tick_len, right_tick_len) = if labels_on_right {
-        (
-            canvas_width - color_bar_w,
-            canvas_width - color_bar_w - 3.0,
-            15.0,
-            22.0,
-        )
+    let (color_bar_x, tick_len, right_tick_len) = if labels_on_right {
+        (canvas_width - color_bar_w, 15.0, 22.0)
     } else {
-        (0.0, color_bar_w + 3.0, 22.0, 15.0)
+        (0.0, 22.0, 15.0)
+    };
+    // The ends of the view, and where the labels start (or end, on the right).
+    let ends = |y: f64| crate::view_3d::seen_at(canvas_width, y);
+    let label_x_at = |y: f64| {
+        let (left, right) = ends(y);
+        if labels_on_right {
+            right - color_bar_w - 3.0
+        } else {
+            left + color_bar_w + 3.0
+        }
     };
 
     // Collect all division freqs within visible range.
@@ -456,6 +461,7 @@ pub fn draw_freq_markers(
 
     for (div_index, &freq) in divisions.iter().enumerate() {
         let y = freq_to_y(freq, min_freq, max_freq, canvas_height);
+        let ((left, right), label_x) = (ends(y), label_x_at(y));
 
         // Skip topmost division if it would overlap nyquist marker
         if hide_topmost_for_nyquist && freq == topmost_div && !ms.mouse_in_label_area {
@@ -568,14 +574,14 @@ pub fn draw_freq_markers(
         ));
         ctx.set_line_width(1.0);
         ctx.begin_path();
-        ctx.move_to(0.0, y);
-        ctx.line_to(tick_len, y);
+        ctx.move_to(left, y);
+        ctx.line_to(left + tick_len, y);
         ctx.stroke();
 
         // --- Short right tick line (same tint) ---
         ctx.begin_path();
-        ctx.move_to(canvas_width - right_tick_len, y);
-        ctx.line_to(canvas_width, y);
+        ctx.move_to(right - right_tick_len, y);
+        ctx.line_to(right, y);
         ctx.stroke();
 
         // --- Full-width line (fades in when hovering label area, white) ---
@@ -584,8 +590,8 @@ pub fn draw_freq_markers(
             ctx.set_stroke_style_str(&format!("rgba(255,255,255,{:.3})", full_alpha));
             ctx.set_line_width(1.0);
             ctx.begin_path();
-            ctx.move_to(tick_len, y);
-            ctx.line_to(canvas_width - right_tick_len, y);
+            ctx.move_to(left + tick_len, y);
+            ctx.line_to(right - right_tick_len, y);
             ctx.stroke();
         }
     }
@@ -604,6 +610,7 @@ pub fn draw_freq_markers(
             // Draw tick marks and labels only for non-major frequencies
             if !is_major {
                 let y = freq_to_y(mf, min_freq, max_freq, canvas_height);
+                let ((left, right), label_x) = (ends(y), label_x_at(y));
                 let minor_color = freq_marker_color(mf);
                 let minor_alpha = 0.3;
 
@@ -614,14 +621,14 @@ pub fn draw_freq_markers(
                 ctx.set_stroke_style_str(&format!("rgba({},{},{},{:.2})", tr, tg, tb, minor_alpha));
                 ctx.set_line_width(1.0);
                 ctx.begin_path();
-                ctx.move_to(0.0, y);
-                ctx.line_to(tick_len * 0.5, y);
+                ctx.move_to(left, y);
+                ctx.line_to(left + tick_len * 0.5, y);
                 ctx.stroke();
 
                 // Short right tick
                 ctx.begin_path();
-                ctx.move_to(canvas_width - right_tick_len * 0.5, y);
-                ctx.line_to(canvas_width, y);
+                ctx.move_to(right - right_tick_len * 0.5, y);
+                ctx.line_to(right, y);
                 ctx.stroke();
 
                 // Small label (only when hovering label area), left out where
@@ -655,15 +662,16 @@ pub fn draw_freq_markers(
     // XForm draws them) that is the top left, beside the frequency strip and
     // over the start of the picture, where it is read first. No label is
     // drawn there, so the note covers none. Coloured like the labels.
+    let ((left, right), label_x) = (ends(0.0), label_x_at(0.0));
     let show_max = is_nyquist_top && !ms.mouse_in_label_area;
     if let Some(caption) = &ms.heard_caption {
         ctx.set_font("11px sans-serif");
         ctx.set_text_baseline("top");
         let caption_w = ctx.measure_text(caption).unwrap().width();
         let caption_x = if labels_on_right {
-            right_tick_len + 4.0
+            left + right_tick_len + 4.0
         } else {
-            canvas_width - tick_len - 4.0 - caption_w
+            right - tick_len - 4.0 - caption_w
         };
         ctx.set_fill_style_str("rgba(0,0,0,0.7)");
         ctx.fill_rect(caption_x - 4.0, 0.0, caption_w + 8.0, 16.0);
@@ -693,13 +701,13 @@ pub fn draw_freq_markers(
         ctx.set_stroke_style_str("rgba(255,255,255,0.3)");
         ctx.set_line_width(1.0);
         ctx.begin_path();
-        ctx.move_to(0.0, 0.5);
-        ctx.line_to(tick_len, 0.5);
+        ctx.move_to(left, 0.5);
+        ctx.line_to(left + tick_len, 0.5);
         ctx.stroke();
         // Right tick
         ctx.begin_path();
-        ctx.move_to(canvas_width - right_tick_len, 0.5);
-        ctx.line_to(canvas_width, 0.5);
+        ctx.move_to(right - right_tick_len, 0.5);
+        ctx.line_to(right, 0.5);
         ctx.stroke();
     }
 
@@ -732,12 +740,13 @@ pub fn draw_band_ff_overlay(
     let y_bottom = freq_to_y(band_ff_lo.max(min_freq), min_freq, max_freq, canvas_height);
 
     // Dim outside the BandFF range
+    let (left, right) = crate::view_3d::across(canvas_width);
     ctx.set_fill_style_str("rgba(0, 0, 0, 0.45)");
     if y_top > 0.0 {
-        ctx.fill_rect(0.0, 0.0, canvas_width, y_top);
+        ctx.fill_rect(left, 0.0, right - left, y_top);
     }
     if y_bottom < canvas_height {
-        ctx.fill_rect(0.0, y_bottom, canvas_width, canvas_height - y_bottom);
+        ctx.fill_rect(left, y_bottom, right - left, canvas_height - y_bottom);
     }
 
     let any_band_ff_active = matches!(
@@ -799,8 +808,8 @@ pub fn draw_band_ff_overlay(
             let _ = ctx.set_line_dash(&js_sys::Array::new());
         }
         ctx.begin_path();
-        ctx.move_to(0.0, y);
-        ctx.line_to(canvas_width, y);
+        ctx.move_to(left, y);
+        ctx.line_to(right, y);
         ctx.stroke();
         // Reset line dash
         let _ = ctx.set_line_dash(&js_sys::Array::new());
@@ -948,9 +957,10 @@ pub fn draw_band_mark(
     let label = crate::format_units::khz(mark.round() as i64, 2);
     ctx.set_font("11px sans-serif");
     let label_w = ctx.measure_text(&label).map_or(50.0, |m| m.width());
-    let right = canvas_width - 8.0;
+    let (left, end) = crate::view_3d::seen_at(canvas_width, y);
+    let right = end - 8.0;
     let x0 = if y_bottom - y_top >= MARK_LINE_MIN_BAND_PX {
-        0.0
+        left
     } else {
         right - label_w - 6.0
     };
@@ -958,7 +968,7 @@ pub fn draw_band_mark(
     ctx.set_line_width(1.0);
     ctx.begin_path();
     ctx.move_to(x0, y);
-    ctx.line_to(canvas_width, y);
+    ctx.line_to(end, y);
     ctx.stroke();
 
     // The label is above the line, or above the band when the band's top
@@ -1070,6 +1080,7 @@ pub fn draw_het_comb_overlay(
         )
     });
     let y_of = |hz: f64| freq_to_y(hz, min_freq, max_freq, canvas_height);
+    let ends = |y: f64| crate::view_3d::seen_at(canvas_width, y);
     let line_at = |hz: f64| {
         if hz <= min_freq || hz >= max_freq {
             return;
@@ -1089,9 +1100,10 @@ pub fn draw_het_comb_overlay(
         };
         ctx.set_stroke_style_str(&format!("rgba(0, 200, 255, {alpha})"));
         ctx.set_line_width(if lit { 2.0 } else { 1.0 });
+        let (left, right) = ends(y_of(hz));
         ctx.begin_path();
-        ctx.move_to(if whole { 0.0 } else { canvas_width - MARK_PX }, y_of(hz));
-        ctx.line_to(canvas_width, y_of(hz));
+        ctx.move_to(if whole { left } else { right - MARK_PX }, y_of(hz));
+        ctx.line_to(right, y_of(hz));
         ctx.stroke();
     };
     let labelled = labelled_band(bands, (min_freq, max_freq)).map(|(number, _)| number);
@@ -1107,7 +1119,8 @@ pub fn draw_het_comb_overlay(
         // `CombLabel` is on that one.
         if labels && Some(number) != labelled && middle > min_freq && middle < max_freq {
             let label = format!("{:.1}\u{2013}{:.1} kHz", lo / 1000.0, hi / 1000.0);
-            crate::view_3d::fill_text(ctx, &label, canvas_width - 26.0, y_of(middle) + 3.5);
+            let (_, right) = ends(y_of(middle));
+            crate::view_3d::fill_text(ctx, &label, right - 26.0, y_of(middle) + 3.5);
         }
     }
     ctx.set_text_align("start");
@@ -1117,7 +1130,8 @@ pub fn draw_het_comb_overlay(
     if let Some((knob, hz)) = comb_knob(bands, (min_freq, max_freq)) {
         let lit = active == Some(knob);
         let size = if lit { 9.0 } else { 7.0 };
-        let (x, y) = (canvas_width - COMB_KNOB_PX, y_of(hz));
+        let y = y_of(hz);
+        let x = ends(y).1 - COMB_KNOB_PX;
         ctx.set_fill_style_str(if lit {
             "rgb(120, 235, 255)"
         } else {
@@ -1134,16 +1148,16 @@ pub fn draw_het_comb_overlay(
 }
 
 /// The triangle at the right edge of a line that can be dragged there.
-fn draw_right_edge_handle(ctx: &CanvasRenderingContext2d, canvas_width: f64, y: f64, active: bool) {
+fn draw_right_edge_handle(ctx: &CanvasRenderingContext2d, right: f64, y: f64, active: bool) {
     let size = if active { 10.0 } else { 6.0 };
     ctx.set_fill_style_str(&format!(
         "rgba(0, 200, 255, {})",
         if active { 0.9 } else { 0.4 }
     ));
     ctx.begin_path();
-    ctx.move_to(canvas_width, y - size);
-    ctx.line_to(canvas_width - size, y);
-    ctx.line_to(canvas_width, y + size);
+    ctx.move_to(right, y - size);
+    ctx.line_to(right - size, y);
+    ctx.line_to(right, y + size);
     ctx.close_path();
     ctx.fill();
 }
@@ -1166,6 +1180,8 @@ pub fn draw_het_overlay(
     by_hand: bool,
 ) {
     let cutoff = het_cutoff;
+    let (left, right) = crate::view_3d::across(canvas_width);
+    let ends = |y: f64| crate::view_3d::seen_at(canvas_width, y);
     let n = comb_count.max(1);
     let spacing = comb_spacing;
 
@@ -1189,7 +1205,7 @@ pub fn draw_het_overlay(
         ctx.set_fill_style_str(&format!("rgba(0, 230, 255, {:.2})", 0.85 * op));
         ctx.set_font("10px sans-serif");
         ctx.set_text_align("right");
-        crate::view_3d::fill_text(ctx, &label, canvas_width - 6.0, y - 3.0);
+        crate::view_3d::fill_text(ctx, &label, ends(y).1 - 6.0, y - 3.0);
         ctx.set_text_align("start");
     };
 
@@ -1219,10 +1235,10 @@ pub fn draw_het_overlay(
         ctx.set_stroke_style_str(&format!("rgba(0, 200, 255, {:.2})", 0.3 * op));
         ctx.set_line_width(1.0);
         ctx.begin_path();
-        ctx.move_to(0.0, y_top);
-        ctx.line_to(canvas_width, y_top);
-        ctx.move_to(0.0, y_bot);
-        ctx.line_to(canvas_width, y_bot);
+        ctx.move_to(left, y_top);
+        ctx.line_to(right, y_top);
+        ctx.move_to(left, y_bot);
+        ctx.line_to(right, y_bot);
         ctx.stroke();
 
         // Dashed centre line
@@ -1233,8 +1249,8 @@ pub fn draw_het_overlay(
             &wasm_bindgen::JsValue::from_f64(4.0),
         ));
         ctx.begin_path();
-        ctx.move_to(0.0, y);
-        ctx.line_to(canvas_width, y);
+        ctx.move_to(left, y);
+        ctx.line_to(right, y);
         ctx.stroke();
         let _ = ctx.set_line_dash(&js_sys::Array::new());
 
@@ -1273,11 +1289,11 @@ pub fn draw_het_overlay(
         ctx.set_stroke_style_str(&format!("rgba(0, 200, 255, {:.2})", alpha));
         ctx.set_line_width(width);
         ctx.begin_path();
-        ctx.move_to(0.0, y);
-        ctx.line_to(canvas_width, y);
+        ctx.move_to(left, y);
+        ctx.line_to(right, y);
         ctx.stroke();
 
-        draw_right_edge_handle(ctx, canvas_width, y, active);
+        draw_right_edge_handle(ctx, ends(y).1, y, active);
     }
 
     // Anchor centre line — same dashed cyan as the teeth, brighter/thicker
@@ -1295,12 +1311,12 @@ pub fn draw_het_overlay(
         &wasm_bindgen::JsValue::from_f64(4.0),
     ));
     ctx.begin_path();
-    ctx.move_to(0.0, y_center);
-    ctx.line_to(canvas_width, y_center);
+    ctx.move_to(left, y_center);
+    ctx.line_to(right, y_center);
     ctx.stroke();
     let _ = ctx.set_line_dash(&js_sys::Array::new());
 
-    draw_right_edge_handle(ctx, canvas_width, y_center, center_active);
+    draw_right_edge_handle(ctx, ends(y_center).1, y_center, center_active);
 
     // Anchor frequency label — same small, right-aligned style as the teeth,
     // so single- and multi-carrier HET read identically (no large left label).
@@ -1311,7 +1327,8 @@ pub fn draw_het_overlay(
         ctx.set_fill_style_str("rgba(0, 200, 255, 0.7)");
         ctx.set_font("11px sans-serif");
         let range = format!("Range ±{:.1} kHz", het_cutoff / 1000.0);
-        crate::view_3d::fill_text(ctx, &range, 55.0, y_band_bottom + 14.0);
+        let x = ends(y_band_bottom).0 + 55.0;
+        crate::view_3d::fill_text(ctx, &range, x, y_band_bottom + 14.0);
     }
 }
 
@@ -1407,12 +1424,16 @@ impl BoxView {
     fn visible_time(&self) -> f64 {
         (self.canvas_width / self.zoom) * self.time_resolution
     }
-    /// Time at the left and right edges, in seconds.
+    /// The left and right end of what is drawn ([`crate::view_3d::across`]), px.
+    fn ends(&self) -> (f64, f64) {
+        crate::view_3d::across(self.canvas_width)
+    }
+    /// Time at these ends, in seconds.
     fn start(&self) -> f64 {
-        self.scroll_offset
+        self.scroll_offset + self.ends().0 / self.px_per_sec()
     }
     fn end(&self) -> f64 {
-        self.scroll_offset + self.visible_time()
+        self.scroll_offset + self.ends().1 / self.px_per_sec()
     }
     fn px_per_sec(&self) -> f64 {
         self.canvas_width / self.visible_time()
@@ -1549,7 +1570,8 @@ impl BoxLabels {
     ) -> bool {
         let w = Self::width(ctx, text);
         ctx.set_text_baseline("bottom");
-        let lx = x0.min(self.canvas_width - w).max(0.0);
+        let (left, right) = crate::view_3d::seen_at(self.canvas_width, y0);
+        let lx = x0.min(right - w).max(left);
         let floor = self.top + Self::HEIGHT + 1.0;
         let above = (y0 - 1.0).max(floor);
         let inside = (y0 + Self::HEIGHT + 1.0).max(floor);
@@ -1605,10 +1627,10 @@ pub fn draw_calls(
     let BoxView {
         min_freq,
         max_freq,
-        canvas_width,
         canvas_height,
         ..
     } = *view;
+    let (left, right) = view.ends();
     let (start_time, end_time) = (view.start(), view.end());
     let px_per_sec = view.px_per_sec();
     let x_of = |t: f64| view.x_of(t);
@@ -1622,8 +1644,8 @@ pub fn draw_calls(
         if only_hovered || train.end_s < start_time || train.start_s > end_time {
             continue;
         }
-        let x0 = x_of(train.start_s).max(0.0);
-        let x1 = x_of(train.end_s).min(canvas_width).max(x0 + MIN_BOX_PX);
+        let x0 = x_of(train.start_s).max(left);
+        let x1 = x_of(train.end_s).min(right).max(x0 + MIN_BOX_PX);
         ctx.begin_path();
         ctx.move_to(x0, 2.0);
         ctx.line_to(x1, 2.0);
@@ -1659,8 +1681,8 @@ pub fn draw_calls(
             |g: &crate::dsp::call_detect::DetectionRun, look: BoxLook, label: Option<String>| {
                 // Past the canvas edges, so a box that runs off screen has no
                 // side line there.
-                let x0 = x_of(g.start_s).max(-4.0);
-                let x1 = x_of(g.end_s).min(canvas_width + 4.0).max(x0 + MIN_BOX_PX);
+                let x0 = x_of(g.start_s).max(left - 4.0);
+                let x1 = x_of(g.end_s).min(right + 4.0).max(x0 + MIN_BOX_PX);
                 let (y0, y1) = (
                     view.y_of(g.max_freq_hz as f64),
                     view.y_of(g.min_freq_hz as f64),
@@ -1670,14 +1692,8 @@ pub fn draw_calls(
                 }
                 outline_box(ctx, x0, y0, x1 - x0, y1 - y0, look);
                 if let Some(label) = label {
-                    labels.draw(
-                        ctx,
-                        &label,
-                        x0.max(0.0),
-                        x1.min(canvas_width),
-                        y0,
-                        look.label,
-                    );
+                    let seen = crate::view_3d::seen_at(view.canvas_width, y0);
+                    labels.draw(ctx, &label, x0.max(seen.0), x1.min(seen.1), y0, look.label);
                 }
             };
         for g in groups {
@@ -1745,8 +1761,8 @@ pub fn draw_calls(
         if in_group_box[i] && !is_hovered && selected_index != Some(i) {
             continue;
         }
-        let x0 = x_of(call.start_s).max(0.0);
-        let x1 = x_of(call.end_s).min(canvas_width).max(x0 + MIN_BOX_PX);
+        let x0 = x_of(call.start_s).max(left);
+        let x1 = x_of(call.end_s).min(right).max(x0 + MIN_BOX_PX);
         let y0 = freq_to_y(
             call.event.max_freq_hz as f64,
             min_freq,
@@ -1944,12 +1960,13 @@ pub fn draw_bird_boxes(
     // nearly as wide as the canvas, or a narrow phone canvas) above it with
     // its label, or below it. Kept on the canvas.
     let level = y0.clamp(top + 2.0, (canvas_height - height).max(top + 2.0));
-    let (cx, cy) = if x1 + 6.0 + width <= canvas_width {
+    let (left, right) = crate::view_3d::seen_at(canvas_width, y0);
+    let (cx, cy) = if x1 + 6.0 + width <= right {
         (x1 + 6.0, level)
-    } else if x0 - 6.0 - width >= 0.0 {
+    } else if x0 - 6.0 - width >= left {
         (x0 - 6.0 - width, level)
     } else {
-        let x = x0.clamp(0.0, (canvas_width - width).max(0.0));
+        let x = x0.clamp(left, (right - width).max(left));
         let above = y0 - 16.0 - height;
         if above >= top + 2.0 {
             (x, above)
@@ -2386,15 +2403,15 @@ pub fn draw_species_strip(
     canvas_height: f64,
 ) {
     let visible_time = (canvas_width / zoom) * time_resolution;
-    let start_time = scroll_offset;
-    let end_time = start_time + visible_time;
     let px_per_sec = canvas_width / visible_time;
-    let x_of = |t: f64| (t - start_time) * px_per_sec;
+    let x_of = |t: f64| (t - scroll_offset) * px_per_sec;
+    let (left, right) = crate::view_3d::across(canvas_width);
+    let in_view = |start_s: f64, end_s: f64| x_of(end_s) >= left && x_of(start_s) <= right;
 
     if let Some((s, e)) = selected {
-        if e >= start_time && s <= end_time {
-            let x0 = x_of(s).max(0.0);
-            let x1 = x_of(e).min(canvas_width);
+        if in_view(s, e) {
+            let x0 = x_of(s).max(left);
+            let x1 = x_of(e).min(right);
             ctx.set_fill_style_str("rgba(255, 180, 50, 0.10)");
             ctx.fill_rect(x0, 0.0, x1 - x0, canvas_height);
         }
@@ -2403,11 +2420,13 @@ pub fn draw_species_strip(
     ctx.set_font("11px sans-serif");
     ctx.set_text_baseline("middle");
     for span in spans {
-        if span.end_s < start_time || span.start_s > end_time {
+        if !in_view(span.start_s, span.end_s) {
             continue;
         }
-        let x0 = x_of(span.start_s).max(0.0);
-        let x1 = x_of(span.end_s).min(canvas_width);
+        // Cut at the edges of the view, so that the label is in it.
+        let seen = crate::view_3d::seen_at(canvas_width, top);
+        let x0 = x_of(span.start_s).max(seen.0);
+        let x1 = x_of(span.end_s).min(seen.1);
         let w = (x1 - x0).max(1.0);
         use crate::canvas::box_class::{self as bc, BoxClass};
         let class = if span.noise {
@@ -2479,9 +2498,9 @@ pub fn draw_species_strip(
     }
 
     if let Some((s, e)) = selected {
-        if e >= start_time && s <= end_time {
-            let x0 = x_of(s).max(0.0);
-            let x1 = x_of(e).min(canvas_width);
+        if in_view(s, e) {
+            let x0 = x_of(s).max(left);
+            let x1 = x_of(e).min(right);
             ctx.set_stroke_style_str("rgba(255, 200, 80, 0.9)");
             ctx.set_line_width(1.5);
             ctx.stroke_rect(
@@ -2510,8 +2529,9 @@ pub fn draw_selection(
     let start_time = scroll_offset;
     let px_per_sec = canvas_width / visible_time;
 
-    let x0 = ((selection.time_start - start_time) * px_per_sec).max(0.0);
-    let x1 = ((selection.time_end - start_time) * px_per_sec).min(canvas_width);
+    let (left, right) = crate::view_3d::across(canvas_width);
+    let x0 = ((selection.time_start - start_time) * px_per_sec).max(left);
+    let x1 = ((selection.time_end - start_time) * px_per_sec).min(right);
 
     if x1 <= x0 {
         return;
@@ -2589,8 +2609,9 @@ pub fn draw_harmonic_shadows(
     let start_time = scroll_offset;
     let px_per_sec = canvas_width / visible_time;
 
-    let x0 = ((selection.time_start - start_time) * px_per_sec).max(0.0);
-    let x1 = ((selection.time_end - start_time) * px_per_sec).min(canvas_width);
+    let (left, right) = crate::view_3d::across(canvas_width);
+    let x0 = ((selection.time_start - start_time) * px_per_sec).max(left);
+    let x1 = ((selection.time_end - start_time) * px_per_sec).min(right);
     if x1 <= x0 {
         return;
     }
@@ -2681,7 +2702,8 @@ pub fn draw_filter_overlay(
 
     // Fill the band region
     ctx.set_fill_style_str(color);
-    ctx.fill_rect(0.0, y_top, canvas_width, y_bot - y_top);
+    let (left, right) = crate::view_3d::across(canvas_width);
+    ctx.fill_rect(left, y_top, right - left, y_bot - y_top);
 
     // Edge lines
     let edge_color = match hovered_band {
@@ -2695,8 +2717,8 @@ pub fn draw_filter_overlay(
     ctx.set_line_width(1.0);
     for &y in &[y_top, y_bot] {
         ctx.begin_path();
-        ctx.move_to(0.0, y);
-        ctx.line_to(canvas_width, y);
+        ctx.move_to(left, y);
+        ctx.line_to(right, y);
         ctx.stroke();
     }
 }
@@ -2731,6 +2753,7 @@ pub fn draw_notch_bands(
     notch_enabled: bool,
     hovered_index: Option<usize>,
 ) {
+    let (left, right) = crate::view_3d::across(canvas_width);
     for (band_idx, band) in bands.iter().enumerate() {
         let center = band.center_hz;
         let half_bw = band.bandwidth_hz / 2.0;
@@ -2774,14 +2797,14 @@ pub fn draw_notch_bands(
 
         // Band fill
         ctx.set_fill_style_str(fill);
-        ctx.fill_rect(0.0, y_top, canvas_width, band_h);
+        ctx.fill_rect(left, y_top, right - left, band_h);
 
         // Center line
         ctx.set_stroke_style_str(line);
         ctx.set_line_width(line_width);
         ctx.begin_path();
-        ctx.move_to(0.0, y_center);
-        ctx.line_to(canvas_width, y_center);
+        ctx.move_to(left, y_center);
+        ctx.line_to(right, y_center);
         ctx.stroke();
 
         // Frequency label
@@ -2797,7 +2820,8 @@ pub fn draw_notch_bands(
         } else {
             format!("{:.0}", center)
         };
-        crate::view_3d::fill_text(ctx, &label, canvas_width - 40.0, y_center - 2.0);
+        let (_, seen) = crate::view_3d::seen_at(canvas_width, y_center);
+        crate::view_3d::fill_text(ctx, &label, seen - 40.0, y_center - 2.0);
     }
 }
 
@@ -3092,8 +3116,8 @@ pub fn draw_annotations(
 ) {
     let visible_time = (canvas_width / zoom) * time_resolution;
     let start_time = scroll_offset;
-    let end_time = start_time + visible_time;
     let px_per_sec = canvas_width / visible_time;
+    let (left, right) = crate::view_3d::across(canvas_width);
 
     for annotation in &annotation_set.annotations {
         let sel = match &annotation.kind {
@@ -3101,14 +3125,9 @@ pub fn draw_annotations(
             _ => continue,
         };
 
-        // Skip if completely outside visible range
-        if sel.time_end < start_time || sel.time_start > end_time {
-            continue;
-        }
-
-        let x0 = ((sel.time_start - start_time) * px_per_sec).max(0.0);
-        let x1 = ((sel.time_end - start_time) * px_per_sec).min(canvas_width);
-
+        // None when it is completely outside the picture.
+        let x0 = ((sel.time_start - start_time) * px_per_sec).max(left);
+        let x1 = ((sel.time_end - start_time) * px_per_sec).min(right);
         if x1 <= x0 {
             continue;
         }
@@ -3186,10 +3205,12 @@ pub fn draw_annotations(
                     .map(|m| label_inset + m.width() <= x1 - x0)
                     .unwrap_or(false);
             if fits {
+                // At the edge of the view for one that starts before it.
+                let label_x = x0.max(crate::view_3d::seen_at(canvas_width, y0).0);
                 crate::view_3d::fill_text_beside(
                     ctx,
                     label,
-                    (x0, y0.max(label_top)),
+                    (label_x, y0.max(label_top)),
                     (label_inset, 12.0),
                 );
             }
@@ -3266,10 +3287,9 @@ pub fn draw_annotate_preview(
         return;
     }
     let visible_time = (canvas_width / zoom) * time_resolution;
-    let start_time = scroll_offset;
-    let end_time = start_time + visible_time;
     let px_per_sec = canvas_width / visible_time;
-    let x_of = |t: f64| (t - start_time) * px_per_sec;
+    let x_of = |t: f64| (t - scroll_offset) * px_per_sec;
+    let (left, right) = crate::view_3d::across(canvas_width);
     // Same as `draw_calls`: a 2 ms call is under a pixel wide when zoomed out.
     const MIN_BOX_PX: f64 = 2.0;
     let train_dashes = js_sys::Array::of2(&6.0.into(), &3.0.into());
@@ -3277,11 +3297,11 @@ pub fn draw_annotate_preview(
 
     ctx.save();
     for r in regions {
-        if r.time_end < start_time || r.time_start > end_time {
+        if x_of(r.time_end) < left || x_of(r.time_start) > right {
             continue;
         }
-        let x0 = x_of(r.time_start).max(0.0);
-        let x1 = x_of(r.time_end).min(canvas_width).max(x0 + MIN_BOX_PX);
+        let x0 = x_of(r.time_start).max(left);
+        let x1 = x_of(r.time_end).min(right).max(x0 + MIN_BOX_PX);
         let y0 =
             freq_to_y(r.freq_high, min_freq, max_freq, canvas_height).clamp(0.0, canvas_height);
         let y1 = freq_to_y(r.freq_low, min_freq, max_freq, canvas_height).clamp(0.0, canvas_height);
@@ -3362,9 +3382,9 @@ pub fn draw_time_marker_lines(
     if visible_time <= 0.0 {
         return;
     }
-    let start_time = scroll_offset;
-    let end_time = start_time + visible_time;
     let px_per_sec = canvas_width / visible_time;
+    // The labels are at the top.
+    let (left, right) = crate::view_3d::seen_at(canvas_width, 0.0);
 
     let dash = js_sys::Array::new();
     dash.push(&wasm_bindgen::JsValue::from_f64(5.0));
@@ -3377,10 +3397,10 @@ pub fn draw_time_marker_lines(
     ctx.set_font("11px system-ui, -apple-system, sans-serif");
 
     for (time, label) in markers {
-        if *time < start_time || *time > end_time {
+        let x = (time - scroll_offset) * px_per_sec;
+        if x < left || x > right {
             continue;
         }
-        let x = (time - start_time) * px_per_sec;
 
         ctx.begin_path();
         ctx.move_to(x + 0.5, 0.0);
@@ -3394,10 +3414,10 @@ pub fn draw_time_marker_lines(
             let box_w = text_w + pad_x * 2.0;
             let box_h = 15.0;
             // Place label to the right of the line; if clipped, flip to the left.
-            let box_x = if x + 2.0 + box_w <= canvas_width {
+            let box_x = if x + 2.0 + box_w <= right {
                 x + 2.0
             } else {
-                (x - 2.0 - box_w).max(0.0)
+                (x - 2.0 - box_w).max(left)
             };
             let text_x = box_x + pad_x;
             ctx.set_fill_style_str(style.label_bg());

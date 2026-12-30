@@ -110,7 +110,9 @@ pub fn draw_voice_marks(
     let y_of = |f: f64| freq_to_y(f, view.min_freq, view.max_freq, view.height);
     let in_band = |f: f64| f >= view.min_freq && f <= view.max_freq;
     // Frames are in time order.
-    let (from, to) = (view.scroll_s, view.scroll_s + view.width / view.px_per_sec);
+    let (left, right) = crate::view_3d::across(view.width);
+    let time_at = |x: f64| view.scroll_s + x / view.px_per_sec;
+    let (from, to) = (time_at(left), time_at(right));
     let frames = || {
         pieces.iter().flat_map(|(_, p)| {
             let f = p.frames();
@@ -121,7 +123,7 @@ pub fn draw_voice_marks(
 
     ctx.save();
     ctx.begin_path();
-    ctx.rect(0.0, 0.0, view.width, view.height);
+    ctx.rect(left, 0.0, right - left, view.height);
     ctx.clip();
 
     // Formants F1 to F4, as the table lists them. Every n-th frame, counted
@@ -191,8 +193,8 @@ pub fn dim_filtered_out(ctx: &CanvasRenderingContext2d, path: &FormantPath, view
     };
     // One path, so that no two parts of it are drawn over each other.
     ctx.begin_path();
-    let mut x = 0.0;
-    while x < view.width {
+    let (mut x, right) = crate::view_3d::across(view.width);
+    while x < right {
         let t = view.scroll_s + (x + DIM_STEP / 2.0) / view.px_per_sec;
         if let Some(bands) = path.heard(t) {
             // From the bottom of the picture up.

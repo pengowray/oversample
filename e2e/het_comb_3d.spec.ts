@@ -14,18 +14,15 @@ test.use({
 
 const state = (page: Page) => page.evaluate(() => (window as any).__oversample_test());
 
-/** `Floor::project` of src/view_3d.rs at the tilt the app starts with. */
-function project(x: number, y: number, width: number, height: number) {
+/** The y of `Floor::project` in src/view_3d.rs, at the tilt the app starts with. */
+function projectY(y: number, height: number) {
   const [sin, cos] = [Math.sin(Math.PI / 4), Math.cos(Math.PI / 4)];
   const distance = 3 * height;
   const up = height * (1 - 0.2 * sin);
   const depth = (up * distance) / (cos * distance - (up - height / 2) * sin);
   const along = (1 - y / height) * depth;
   const scale = distance / (distance + along * sin);
-  return {
-    x: width / 2 + (x - width / 2) * scale,
-    y: height - (height / 2 + (along * cos - height / 2) * scale),
-  };
+  return height - (height / 2 + (along * cos - height / 2) * scale);
 }
 
 test("the comb's lines can be dragged at the right edge of the 3D surface", async ({ page }, testInfo) => {
@@ -36,10 +33,9 @@ test("the comb's lines can be dragged at the right edge of the 3D surface", asyn
   await page.waitForTimeout(1_000);
   const canvas = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
   const top = (await state(page)).fileMaxFreq;
-  const at = (hz: number) => {
-    const p = project(canvas.width - 20, canvas.height * (1 - hz / top), canvas.width, canvas.height);
-    return [canvas.x + p.x, canvas.y + p.y] as const;
-  };
+  // The surface goes on to the right edge of the view, and the lines can be taken there.
+  const at = (hz: number) =>
+    [canvas.x + canvas.width - 20, canvas.y + projectY(canvas.height * (1 - hz / top), canvas.height)] as const;
   await page.mouse.move(...at(57_500));
   await page.mouse.move(...at(56_500));
   await page.waitForTimeout(300);

@@ -7,6 +7,7 @@ use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::heterodyne::CombBands;
 use crate::state::store_fields::*;
 use crate::state::{AppState, PlaybackMode, ResizeHandlePosition, SpectrogramHandle};
+use crate::view_3d::{self, Floor};
 use leptos::prelude::*;
 use oversample_core::erased_sort::SortErased;
 
@@ -26,14 +27,14 @@ fn hit_test_comb_knob(
     bands: CombBands,
     (x, y): (f64, f64),
     (min_freq, max_freq): (f64, f64),
-    (canvas_width, canvas_height): (f64, f64),
+    (right_end, canvas_height): (impl Fn(f64) -> f64, f64),
 ) -> Option<(SpectrogramHandle, f64)> {
     if comb_band_px(bands, min_freq, max_freq, canvas_height) < COMB_MIN_BAND_PX {
         return None;
     }
     let (knob, hz) = comb_knob(bands, (min_freq, max_freq))?;
     let knob_y = spectrogram_renderer::freq_to_y(hz, min_freq, max_freq, canvas_height);
-    let off = (canvas_width - COMB_KNOB_PX - x)
+    let off = (right_end(knob_y) - COMB_KNOB_PX - x)
         .abs()
         .max((y - knob_y).abs());
     (off <= COMB_KNOB_TOUCH_PX).then_some((knob, off))
@@ -137,7 +138,9 @@ pub fn hit_test_spec_handles(
 
     // HET handles. The XForm picture is of the sound heard, so HET's lines
     // are not drawn on it.
-    let in_strip = canvas_width - mouse_x <= HET_HANDLE_STRIP_PX;
+    let floor = untrack(|| view_3d::floor(*state, canvas_width, canvas_height));
+    let right_end = |y: f64| view_3d::seen_on(floor.as_ref(), canvas_width, y).1;
+    let in_strip = right_end(mouse_y) - mouse_x <= HET_HANDLE_STRIP_PX;
     let het = state.playback.mode().get_untracked() == PlaybackMode::Heterodyne
         && !PictureXform::of_view_now(*state).on;
     let comb = untrack(|| crate::components::mode_button::ssb_bands(*state));
@@ -147,7 +150,7 @@ pub fn hit_test_spec_handles(
                 bands,
                 (mouse_x, mouse_y),
                 (min_freq, max_freq),
-                (canvas_width, canvas_height),
+                (right_end, canvas_height),
             ));
         } else if in_strip {
             candidates.extend(hit_test_comb(
@@ -326,7 +329,8 @@ pub fn hit_test_annotation_handles(
 
 /// Hit-test annotation bodies (click inside an annotation region).
 /// Prioritizes: (1) label area clicks, (2) smallest-area annotation when overlapping.
-/// Returns the annotation ID if the click is inside any annotation.
+/// Returns the annotation ID if the click is inside any annotation. `floor`: the 3D
+/// picture's.
 pub fn hit_test_annotation_body(
     annotation_set: &AnnotationSet,
     px_x: f64,
@@ -338,6 +342,7 @@ pub fn hit_test_annotation_body(
     zoom: f64,
     canvas_width: f64,
     canvas_height: f64,
+    floor: Option<&Floor>,
 ) -> Option<AnnotationId> {
     let visible_time = (canvas_width / zoom) * time_resolution;
     let start_time = scroll_offset;
@@ -352,12 +357,6 @@ pub fn hit_test_annotation_body(
             _ => continue,
         };
 
-        let x0 = ((region.time_start - start_time) * px_per_sec).max(0.0);
-        let x1 = ((region.time_end - start_time) * px_per_sec).min(canvas_width);
-        if x1 <= x0 {
-            continue;
-        }
-
         let (y0, y1) = match (region.freq_high, region.freq_low) {
             (Some(fh), Some(fl)) => {
                 let y0 =
@@ -371,6 +370,14 @@ pub fn hit_test_annotation_body(
             }
             _ => (0.0, canvas_height),
         };
+
+        // In 3D the most of it is in view at its top.
+        let (left, right) = view_3d::seen_on(floor, canvas_width, y0);
+        let x0 = ((region.time_start - start_time) * px_per_sec).max(left);
+        let x1 = ((region.time_end - start_time) * px_per_sec).min(right);
+        if x1 <= x0 {
+            continue;
+        }
 
         // Check if click is inside the annotation bounding box
         if px_x >= x0 && px_x <= x1 && px_y >= y0 && px_y <= y1 {

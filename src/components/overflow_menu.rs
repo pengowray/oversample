@@ -259,7 +259,8 @@ pub(crate) fn chart_canvas_box() -> ChartCanvasBox {
 }
 
 /// Shared: pixel position of the TOP-LEFT corner of a
-/// `[time_start, time_end] × freq_high` box, relative to the spectrogram canvas.
+/// `[time_start, time_end] × freq_high` box, relative to the spectrogram canvas, on the 3D
+/// picture when there is a `floor`.
 /// Returns `None` when the box is entirely off-screen (so a valid box sitting in
 /// the top-left corner — x≈0, y≈0 — is not mistaken for "no selection").
 fn corner_top_left(
@@ -273,6 +274,7 @@ fn corner_top_left(
     canvas_height: f64,
     min_freq: f64,
     max_freq: f64,
+    floor: Option<&crate::view_3d::Floor>,
 ) -> Option<(f64, f64)> {
     let visible_time = (canvas_width / zoom) * time_resolution;
     if visible_time <= 0.0 {
@@ -281,17 +283,18 @@ fn corner_top_left(
     let px_per_sec = canvas_width / visible_time;
     let x0 = (time_start - scroll_offset) * px_per_sec;
     let x1 = (time_end - scroll_offset) * px_per_sec;
-    // Entirely off-screen: right edge left of the
-    // visible area, or left edge past the right.
-    if x1 <= 0.0 || x0 >= canvas_width {
-        return None;
-    }
-    let x = x0.clamp(0.0, canvas_width);
     let y = match freq_high {
         Some(fh) => freq_to_y(fh, min_freq, max_freq, canvas_height).max(0.0),
         None => 0.0,
     };
-    Some((x, y))
+    let (left, right) = crate::view_3d::seen_on(floor, canvas_width, y);
+    // Entirely off-screen: right edge left of the
+    // visible area, or left edge past the right.
+    if x1 <= left || x0 >= right {
+        return None;
+    }
+    let x = x0.clamp(left, right);
+    Some(floor.map_or((x, y), |f| f.project(x, y)))
 }
 
 /// A position on the flat spectrogram, moved to where it is on the 3D one
@@ -315,6 +318,7 @@ fn selection_top_left(
     canvas_height: f64,
     min_freq: f64,
     max_freq: f64,
+    floor: Option<&crate::view_3d::Floor>,
 ) -> Option<(f64, f64)> {
     corner_top_left(
         sel.time_start,
@@ -327,6 +331,7 @@ fn selection_top_left(
         canvas_height,
         min_freq,
         max_freq,
+        floor,
     )
 }
 
@@ -342,6 +347,7 @@ fn annotation_top_left(
     canvas_height: f64,
     min_freq: f64,
     max_freq: f64,
+    floor: Option<&crate::view_3d::Floor>,
 ) -> Option<(f64, f64)> {
     corner_top_left(
         time_start,
@@ -354,6 +360,7 @@ fn annotation_top_left(
         canvas_height,
         min_freq,
         max_freq,
+        floor,
     )
 }
 
@@ -526,8 +533,8 @@ fn SelectionOverflowMenu() -> impl IntoView {
 
         selection_top_left(
             &sel, scroll, time_res, zoom, canvas_w, canvas_h, min_freq, max_freq,
+            crate::view_3d::floor(state, canvas_w, canvas_h).as_ref(),
         )
-        .map(|corner| on_picture(state, corner, canvas_w, canvas_h))
     });
 
     let sel_details = Signal::derive(move || {
@@ -780,8 +787,8 @@ fn AnnotationOverflowMenu() -> impl IntoView {
             canvas_h,
             min_freq,
             max_freq,
+            crate::view_3d::floor(state, canvas_w, canvas_h).as_ref(),
         )
-        .map(|corner| on_picture(state, corner, canvas_w, canvas_h))
     });
 
     // What the menu shows of the annotation. A Memo, because the annotations

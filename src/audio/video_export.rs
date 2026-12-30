@@ -68,7 +68,6 @@ pub fn in_3d(state: AppState) -> bool {
 /// The 3D picture of a video and how it is set.
 struct ThreeD {
     surface: crate::view_3d::ExportSurface,
-    floor: crate::view_3d::Floor,
     /// Height of the loudest sound, in percent of the picture's height.
     height_pct: f64,
 }
@@ -103,6 +102,9 @@ struct RenderParams {
     canvas_w: u32,
     /// Height of the spectrogram.
     canvas_h: u32,
+    /// How far the spectrogram goes on past each side of the view in 3D, whole px
+    /// ([`crate::view_3d::Floor::side`]). 0 in a flat video.
+    side: f64,
     /// Height of the whole picture: more than `canvas_h` with a waveform
     /// under the spectrogram.
     frame_h: u32,
@@ -120,6 +122,18 @@ struct RenderParams {
 }
 
 impl RenderParams {
+    /// Width of the spectrogram with both its sides, px.
+    fn drawn_w(&self) -> f64 {
+        f64::from(self.canvas_w) + 2.0 * self.side
+    }
+
+    /// Where the drawn spectrogram of a frame that starts at `scroll` s starts, and how
+    /// long it is, in seconds.
+    fn drawn_times(&self, zoom: f64, scroll: f64) -> (f64, f64) {
+        let secs = |px: f64| px / zoom * self.time_res;
+        (scroll - secs(self.side), secs(self.drawn_w()))
+    }
+
     /// Where the Abstract view draws a frame that starts at `scroll` s.
     fn abstract_place(&self, scroll: f64, zoom: f64) -> abstract_view::Place {
         let px_per_s = zoom / self.time_res;
@@ -530,6 +544,18 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             )
         })
         .transpose()?;
+    // In 3D the pictures go on past both sides of the view.
+    let floor = wants_3d.then(|| {
+        let tilt = state.spect.tilt_3d().get_untracked();
+        crate::view_3d::Floor::new(f64::from(vid_w), f64::from(spec_h), tilt)
+    });
+    let side = floor.map_or(0.0, |f| f.side());
+    let drawn_times = {
+        let (from, to) =
+            picture_time_range(view_mode, start_time, end_time, visible_time, duration);
+        let beside = side * time_res / zoom;
+        ((from - beside).max(0.0), (to + beside).min(duration))
+    };
     let mut render = RenderParams {
         file_id,
         total_cols,
@@ -550,6 +576,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         max_freq,
         canvas_w: vid_w,
         canvas_h: spec_h,
+        side,
         frame_h: vid_h,
         pane,
         shield_style: state.viewmode.shield_style().get_untracked(),
@@ -694,8 +721,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
     let mut note = None;
     render.layers = match untrack(|| crate::source_layers::export::wanted(*state)) {
         Some((target, shown)) => {
-            let (from, to) =
-                picture_time_range(view_mode, start_time, end_time, visible_time, duration);
+            let (from, to) = drawn_times;
             let place = crate::source_layers::overlay::Placement {
                 rate: f64::from(target.rate),
                 min_freq,
@@ -734,8 +760,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         }
     }
     if untrack(|| formants::wanted(*state)) {
-        let times = picture_time_range(view_mode, start_time, end_time, visible_time, duration);
-        render.formants = formants::ForVideo::new(*state, times, |done| {
+        render.formants = formants::ForVideo::new(*state, drawn_times, |done| {
             state.export.status().set(Some(format!(
                 "Measuring formants\u{2026} {}%",
                 (done * 100.0) as u32
@@ -797,9 +822,10 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
 
     // Made after the waits above and kept to the end: browsers allow only
     // a few WebGL pictures at once.
-    let three = if wants_3d {
-        let surface = crate::view_3d::ExportSurface::new(vid_w, spec_h);
+    let three = if let Some(floor) = floor {
+        let surface = crate::view_3d::ExportSurface::new(floor);
         if surface.is_none() {
+            render.side = 0.0;
             add_note(
                 &mut note,
                 "The video is flat: 3D needs WebGL 2, which is turned off or unavailable here."
@@ -808,11 +834,6 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         }
         surface.map(|surface| ThreeD {
             surface,
-            floor: crate::view_3d::Floor::new(
-                f64::from(vid_w),
-                f64::from(spec_h),
-                state.spect.tilt_3d().get_untracked(),
-            ),
             height_pct: state.spect.height_3d().get_untracked(),
         })
     } else {
@@ -1231,7 +1252,7 @@ fn draw_pulse_mark(
             ctx,
             (f64::from(r.canvas_w), f64::from(r.canvas_h)),
             (scroll, scroll + visible_time),
-            three.map(|t| &t.floor),
+            three.map(|t| &t.surface.floor),
         );
     }
 }
@@ -1293,7 +1314,6 @@ fn render_frame(
         r.layers.as_ref().map(|l| l.background),
         scroll_col,
         zoom,
-        visible_time,
         scroll_offset,
     );
     // Over the spectrogram, under the axes and annotations.
@@ -1343,35 +1363,34 @@ fn render_frame_3d(
         None,
         scroll_col,
         zoom,
-        visible_time,
         scroll_offset,
     );
-    let marks = three.surface.marks_ctx();
+    let marks = three.surface.start_marks();
+    let (scroll, visible) = r.drawn_times(zoom, scroll_offset);
     let balls;
-    marks.clear_rect(0.0, 0.0, w, h);
     {
-        let _labels = three.surface.labels(three.floor);
+        let _labels = three.surface.labels();
         if let Some(layers) = &r.layers {
-            layers.draw(marks, scroll_offset, visible_time);
+            crate::view_3d::from_left_end(marks, r.side, || layers.draw(marks, scroll, visible));
         }
         // The time labels are right for the front edge only, so their
         // ticks go on as lines to the back, as in the main view.
         marks.set_fill_style_str("rgba(255, 255, 255, 0.22)");
         for x in crate::canvas::time_markers::labelled_ticks_x(
-            scroll_offset,
-            visible_time,
-            w,
+            scroll,
+            visible,
+            r.drawn_w(),
             r.duration,
             1.0,
         ) {
-            marks.fill_rect(x - 0.75, 0.0, 1.5, h);
+            marks.fill_rect(x - r.side - 0.75, 0.0, 1.5, h);
         }
         balls = draw_marks(marks, r, zoom, scroll_offset);
     }
     let px_per_sec = w / visible_time;
     three.surface.draw(
         &crate::view_3d::Frame {
-            floor: three.floor,
+            floor: three.surface.floor,
             start_px: -scroll_offset * px_per_sec,
             end_px: (r.duration - scroll_offset) * px_per_sec,
             height_pct: three.height_pct,
@@ -1411,12 +1430,11 @@ fn draw_spectrogram(
     behind_layers: Option<f64>,
     scroll_col: f64,
     zoom: f64,
-    visible_time: f64,
     scroll_offset: f64,
 ) {
     // Clear canvas
     ctx.set_fill_style_str("#000");
-    ctx.fill_rect(0.0, 0.0, r.canvas_w as f64, r.canvas_h as f64);
+    ctx.fill_rect(0.0, 0.0, r.drawn_w(), r.canvas_h as f64);
 
     let grey = behind_layers.is_some();
     if let Some(brightness) = behind_layers {
@@ -1424,13 +1442,14 @@ fn draw_spectrogram(
     }
 
     // Blit spectrogram tiles
+    let (scroll, visible) = r.drawn_times(zoom, scroll_offset);
     spectrogram_renderer::blit_tiles_viewport(
         ctx,
-        r.canvas_w as f64,
+        r.drawn_w(),
         r.canvas_h as f64,
         r.file_id,
         r.total_cols,
-        scroll_col,
+        scroll_col - r.side / zoom,
         zoom,
         r.freq_crop_lo,
         r.freq_crop_hi,
@@ -1438,8 +1457,8 @@ fn draw_spectrogram(
         &r.display_settings,
         r.freq_adjustments.as_deref(),
         None, // preview fallback — not needed, tiles should be cached
-        scroll_offset,
-        visible_time,
+        scroll,
+        visible,
         r.duration,
         TileSource::Normal,
         false, // no cell edges in a video
@@ -1565,12 +1584,10 @@ fn encode_queue_size(encoder: &JsValue) -> u32 {
 async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom: f64) {
     use crate::canvas::tile_cache;
     let lod = tile_cache::select_lod(zoom);
-    let Some((vis_start, vis_end)) = crate::canvas::tile_scheduler::visible_columns(
-        scroll_col,
-        r.canvas_w as f64,
-        zoom,
-        r.total_cols,
-    ) else {
+    let scroll_col = scroll_col - r.side / zoom;
+    let Some((vis_start, vis_end)) =
+        crate::canvas::tile_scheduler::visible_columns(scroll_col, r.drawn_w(), zoom, r.total_cols)
+    else {
         return;
     };
     let (first, last) = tile_cache::tiles_over(lod, vis_start, vis_end);
@@ -1592,7 +1609,7 @@ async fn ensure_tiles(state: &AppState, r: &RenderParams, scroll_col: f64, zoom:
             r.total_cols,
             scroll_col,
             zoom,
-            r.canvas_w as f64,
+            r.drawn_w(),
             r.time_res,
             false,
             false,
