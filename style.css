@@ -16444,6 +16444,18 @@ body.hfr-nudge-on .hfr-switch {
     line-height: 26px;
     font-size: 18px;
 }
+/* A phone's strip has boxes of 160 px, where the name, Show, full screen and Close
+   have to fit. */
+@container (max-width: 180px) {
+    .pip-box.compact .pip-head {
+        gap: 1px;
+    }
+    .pip-box.compact .line-parts-button,
+    .pip-box.compact .garden-show-button {
+        gap: 3px;
+        padding: 0 4px;
+    }
+}
 .pip-box.compact .pip-body {
     padding: 0 5px 3px;
 }

@@ -758,6 +758,30 @@ async function pickStyle(page: Page, style: string) {
   await expect(list).toHaveValue(style.toLowerCase().replace(" + ", "-"));
 }
 
+test("every box's title bar fits its width on a phone", async ({ page }) => {
+  await page.addInitScript(() => {
+    for (const id of ["pulse", "spectrum", "formants", "map", "birds", "drawing", "garden"]) {
+      localStorage.setItem(`oversample_pip_${id}`, "true");
+    }
+  });
+  const errors = await open(page);
+  for (const width of [360, 412]) {
+    await page.setViewportSize({ width, height: 812 });
+    await expect(page.locator(".pip-layer")).toHaveClass(/strip/);
+    await expect(page.locator(".pip-box")).toHaveCount(7);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          [...document.querySelectorAll<HTMLElement>(".pip-box")]
+            .filter((b) => b.querySelector(".pip-close")!.getBoundingClientRect().right > b.getBoundingClientRect().right)
+            .map((b) => b.dataset.pip),
+        ),
+      )
+      .toEqual([]);
+  }
+  expect(errors).toEqual([]);
+});
+
 test("the line drawing box's title bar fits its width", async ({ page }) => {
   const errors = await open(page);
   const drawing = box(page, "drawing");
@@ -790,7 +814,7 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
   const at = await inside();
   await page.mouse.move(at.x + at.width - 3, at.y + 3);
   await page.mouse.down();
-  await page.mouse.move(at.x + at.width + 270, at.y - 20, { steps: 5 });
+  await page.mouse.move(at.x + at.width + 310, at.y - 20, { steps: 5 });
   await page.mouse.up();
   await expect(drawing.getByRole("button", { name: "Traces", exact: true })).toBeVisible();
   await expect(list).toBeHidden();
