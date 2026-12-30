@@ -29,7 +29,7 @@ export class Debug {
     el.innerHTML = '<div class="garden-debug-axis"><span></span><span>10 s ago</span><span>Now</span></div>'
     this.canvas = document.createElement('canvas')
     this.rows = []
-    this.part('Music', [...PLAYED.map(q => ({...q, draw: this.source})), {name: 'Notes', tall: true, draw: this.notes}, {name: 'Chord', draw: this.chord}, {name: 'Part of the song', draw: this.section}], [['A sound starts', '#fff']])
+    this.part('Music', [...PLAYED.map(q => ({...q, draw: this.source})), {name: 'Notes', tall: true, draw: this.notes}, {name: 'Chord', draw: this.chord}, {name: 'Song section', draw: this.section}], [['A sound starts', '#fff']])
     this.part('Other sounds', [...OTHERS, {group: '', player: '', name: 'Not identified'}].map(q => ({...q, draw: this.source})))
     this.part('Voice', [{name: 'Pitch', tall: true, draw: this.pitch}, {name: 'Formants', tall: true, draw: this.formants}, {name: 'Speech sounds', draw: this.spoken}, {name: 'Syllables', draw: this.syllables}], SPOKEN)
     this.part('Loudness', ['6 to 15 kHz', '2 to 6 kHz', '500 Hz to 2 kHz', '100 to 500 Hz'].map((name, i) => ({name, band: 3 - i, draw: this.band})), KINDS)
