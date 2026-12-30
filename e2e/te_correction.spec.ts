@@ -609,6 +609,9 @@ test.describe("x10 correction on a probably time-expanded file", () => {
     // Removing it is saved too: the next time, the file opens at its own rate.
     await page.locator(REMOVE).click();
     await expect(row(page, "Sample rate")).toHaveText("25.6 kHz");
+    // A second press on a × within 0.5 s is taken for a double-click (`DOUBLE_CLICK_MS` in
+    // src/closing.rs), and a fast computer gets here in less.
+    await page.waitForTimeout(600);
     await page.locator(".file-item-close").first().click();
     await expect(page.locator(".file-item")).toHaveCount(0);
     await page.getByText("Test bat", { exact: true }).first().click();

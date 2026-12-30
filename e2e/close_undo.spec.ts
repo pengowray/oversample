@@ -348,7 +348,7 @@ test("tiles that are being made when a closed file leaves the list are still mad
   await expect(closed(page)).toHaveCount(1);
   // A slow device, and scrolling to parts without tiles until the closed file is gone.
   const cdp = await page.context().newCDPSession(page);
-  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 12 });
   const full = await page.evaluate(async () => {
     const w = window as any;
     const canvas = document.querySelector(".main-view .chart-stage > canvas") as HTMLCanvasElement;
@@ -356,12 +356,15 @@ test("tiles that are being made when a closed file leaves the list are still mad
     const at = { bubbles: true, cancelable: true, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 };
     const start = performance.now();
     while (w.__oversample_test().files.length > 1 && performance.now() - start < 8_000) {
-      canvas.dispatchEvent(new WheelEvent("wheel", { deltaX: 120, ...at }));
+      // About 4 s of sound at a time (0.8 s for each event, at most): soon past the tiles that
+      // were made ahead before preloading was off.
+      for (let i = 0; i < 5; i++) canvas.dispatchEvent(new WheelEvent("wheel", { deltaX: 480, ...at }));
       await new Promise((r) => setTimeout(r, 50));
     }
     return w.__oversample_view_tiles(40).full;
   });
-  expect((await snap(page)).scrollOffset).toBeGreaterThan(0.5);
+  await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+  expect((await snap(page)).scrollOffset).toBeGreaterThan(8);
   expect(full).toBeLessThan(40);
   await expect.poll(async () => (await fullTiles(page)).full, { timeout: 7_000 }).toBe(40);
 });
