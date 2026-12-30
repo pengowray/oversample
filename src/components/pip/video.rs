@@ -189,7 +189,7 @@ impl VideoBoxes {
                 PipBox::Garden => match hidden_element("") {
                     Some(el) => (Garden::open(state, el, file.audio.sample_rate).await)
                         .map(|g| garden = Some(g)),
-                    None => Err("the page has no room for it".to_string()),
+                    None => Err("it could not be opened".to_string()),
                 },
                 PipBox::Pulse | PipBox::Spectrum | PipBox::Formants | PipBox::Birds => Ok(()),
             };

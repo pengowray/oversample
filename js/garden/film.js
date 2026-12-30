@@ -11,11 +11,10 @@ import {openGarden} from './garden.js'
 import {FPS} from './follow.js'
 import {PIECE_S, STEP_S} from './listen.js'
 
-// Sound that is listened to before the first picture, at least: how loud "loud" is, and which
-// sources there are and where, comes from it. A source has its place for 15 s after it was last
-// heard. It begins at a multiple of WHOLE_S, so that a moment has the same picture in most
-// videos of a part of a recording.
-const BEFORE_S = 16, WHOLE_S = 8
+// Sound that is listened to before the first picture, at least: which sources there are, and how
+// loud "loud" is, comes from it. It begins at a multiple of WHOLE_S, so that a moment has the
+// same picture in most videos of a part of a recording.
+const BEFORE_S = 10, WHOLE_S = 8
 // The parts are made up to this long after a picture's moment. The last things that are worked
 // out of a moment come from the sound up to 0.2 s after it.
 const AFTER_S = .4
@@ -54,9 +53,6 @@ export class Film extends Box {
       if (part === 'readings') part = listen.next(this.ends, true)
       if (typeof part === 'string') return -1
       g.add(part, at)
-      // From here on a source that comes in moves the others, as in a garden that is watched
-      // from here on.
-      if (!scene.drawn && scene.all.length && scene.done) scene.arrange(g.ready - g.base)
     }
     listen.forget(listen.at - 8)
     const notes = this.had(s, NOTES_S, b => b.s.group === 'Music'), voice = this.had(s, VOICE_S, b => b.s.group === 'People' || b.s.player === 'Voice')

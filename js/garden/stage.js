@@ -16,7 +16,7 @@ const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen
 const spot = new T3.Vector3()
 
 export class Stage {
-  // `ratio`: pixels of the picture for each of the page, in place of the screen's own.
+  // `ratio`: for a video, pixels of the picture for each of the page. It is always drawn in full.
   constructor(box, ratio) {
     this.box = box
     this.ratio = ratio
@@ -31,7 +31,7 @@ export class Stage {
     box.append(this.names_)
     this.light = room(r)
     this.camera = new T3.PerspectiveCamera(34, 1, 1, 1000)
-    this.level = isPhone() ? 1 : 0
+    this.level = isPhone() && !ratio ? 1 : 0
     this.lift = .3
     this.turn = 0
     this.follow = !matchMedia('(prefers-reduced-motion: reduce)').matches
