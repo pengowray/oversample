@@ -214,6 +214,9 @@ fn ZoomHalf(axis: Axis) -> impl IntoView {
                 title=tip
                 aria-label=label
                 aria-expanded=move || if is_open.get() { "true" } else { "false" }
+                // The slider is placed at another element, so `PopupPanel` marks that one: this
+                // button's press is not one outside the menu (`press_outside_closes`).
+                data-menu-open=move || is_open.get().then_some("")
                 on:pointerdown=on_pointerdown
                 on:pointermove=on_pointermove
                 on:pointerup=on_pointerup

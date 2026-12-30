@@ -115,7 +115,8 @@ test("TE: Speed and Frequency say what the factor and the pitch shift do", async
 
 test("HET, PS and ZC have Speed and Frequency rows too", async ({ page }) => {
   await openSweep(page);
-  const result = page.locator(".mode-result dd");
+  // HET's comb has a row with the number of bands too.
+  const result = page.locator(".mode-result dd:not(.comb-count)");
   await openSection(page, "PS");
   await page.locator("#ps-factor").fill("16");
   await page.locator("#ps-factor").press("Enter");

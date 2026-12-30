@@ -391,9 +391,8 @@ for (const size of [
     await openMenu(page);
     const rows = menu(page).locator(".layer-row");
     const names = await rows.locator(".overlay-row-name").allTextContents();
-    const phone = size.width < 500;
     expect(names).toEqual(
-      ["Call detection", "Pitch and formants", "Bat book", "Power spectrum", "Echo separation", "Latent space", "Line drawing", ...(phone ? [] : ["Garden"])],
+      ["Call detection", "Pitch and formants", "Bat book", "Power spectrum", "Echo separation", "Latent space", "Line drawing", "Garden"],
     );
     // Overlay and box of one subject are separate switches.
     const bat = row(menu(page), "BatBook");
