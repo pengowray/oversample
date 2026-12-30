@@ -18,6 +18,16 @@
 
   // Lower than this, a chart has the compact layout: in the phone's strip.
   const LOW_PX = 110;
+  // From this height on, in a box that fills the window or the screen, text and the space for
+  // it are larger.
+  const HIGH_PX = 480;
+  const LARGER = 1.35;
+  const SIZES = new Set(['fontSize', 'lineHeight', 'margin', 'nameGap', 'left', 'right', 'top', 'bottom', 'itemWidth', 'itemGap', 'symbolSize']);
+  const larger = (o) => Array.isArray(o) ? o.map(larger)
+    : o && typeof o === 'object' && Object.getPrototypeOf(o) === Object.prototype
+      ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, k === 'data' ? v : SIZES.has(k) && typeof v === 'number' ? v * LARGER : larger(v)]))
+      : o;
+  const layoutOf = (el) => el.clientHeight < LOW_PX ? 'compact' : el.clientHeight < HIGH_PX ? 'usual' : 'large';
 
   // Sets everything the first time and when the layout changes, then only
   // what changes, so the readout under the pointer stays while the sound goes
@@ -28,10 +38,11 @@
     if (!el.isConnected) return;
     const chart = C().chartFor(el);
     el.__draw = () => {
-      const compact = el.clientHeight < LOW_PX;
-      if (el.__compact !== compact) {
-        el.__compact = compact;
-        chart.setOption(make(compact), true);
+      const layout = layoutOf(el);
+      const compact = layout === 'compact';
+      if (el.__drawnAs !== layout) {
+        el.__drawnAs = layout;
+        chart.setOption(layout === 'large' ? larger(make(false)) : make(compact), true);
       }
       chart.setOption(change(compact));
     };
@@ -59,7 +70,7 @@
         });
       }
       el.__layout = new ResizeObserver(() => {
-        if (el.clientHeight && el.__compact !== el.clientHeight < LOW_PX) el.__draw();
+        if (el.clientHeight && el.__drawnAs !== layoutOf(el)) el.__draw();
       });
       el.__layout.observe(el);
     }
@@ -245,7 +256,7 @@
       if (el.__layout) el.__layout.disconnect();
       const chart = window.echarts && window.echarts.getInstanceByDom(el);
       if (chart) chart.dispose();
-      el.__layout = el.__draw = el.__compact = undefined;
+      el.__layout = el.__draw = el.__drawnAs = undefined;
     },
   };
 })();

@@ -192,6 +192,30 @@ fn add_resize_listener<F: Fn() + 'static>(cb: F) -> Option<(web_sys::Window, Clo
 /// `extra_style` is appended to the inline style on the popup `<div>` (useful
 /// for `min-width`, etc.). `class` defaults to `"layer-panel"` so the popup
 /// inherits the existing visual style.
+/// A picture-in-picture box that fills the window or the screen is over the whole page, also
+/// over this panel at the end of `<body>`. The panel of a button in it becomes a popover too,
+/// which is over all that was shown before it.
+fn put_over_popover(anchor: NodeRef<leptos::html::Div>, panel: NodeRef<leptos::html::Div>) {
+    let (Some(Some(anchor)), Some(Some(panel))) =
+        (anchor.try_get_untracked(), panel.try_get_untracked())
+    else {
+        return;
+    };
+    // Browsers without popovers don't know the first of these.
+    let inside = |of: &str| anchor.closest(of).ok().flatten().is_some();
+    if !inside(":popover-open") && !inside(":fullscreen") {
+        return;
+    }
+    let _ = panel.set_attribute("popover", "manual");
+    let show = js_sys::Reflect::get(&panel, &"showPopover".into())
+        .ok()
+        .and_then(|f| f.dyn_into::<js_sys::Function>().ok());
+    let shown = show.is_some_and(|show| show.call0(&panel).is_ok());
+    if !shown {
+        let _ = panel.remove_attribute("popover");
+    }
+}
+
 #[component]
 pub fn PopupPanel(
     is_open: Signal<bool>,
@@ -301,6 +325,7 @@ pub fn PopupPanel(
         let observer: PanelObserver = Default::default();
         let observer_slot = observer.clone();
         raf_once(move || {
+            put_over_popover(anchor, panel_ref);
             measure();
             let Some(Some(panel_el)) = panel_ref.try_get_untracked() else {
                 return;

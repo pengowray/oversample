@@ -107,6 +107,18 @@ const FOOT_H: f64 = 16.0;
 /// A picture area lower than this has no room for the ms bar under it.
 pub(super) const LOW_H: f64 = 90.0;
 
+/// From this height on, CSS px, in a box that fills the window or the screen, the text is
+/// larger and the kHz scale has more lines.
+const HIGH_H: f64 = 480.0;
+
+fn font(h: f64) -> &'static str {
+    if h < HIGH_H {
+        "10px sans-serif"
+    } else {
+        "13px sans-serif"
+    }
+}
+
 /// How the pulse is drawn, and what is drawn with it.
 #[derive(Clone, PartialEq)]
 pub(in crate::components::pip) struct Look {
@@ -373,7 +385,12 @@ impl Layout {
                 let g = ((db - floor) / (top_db - floor)).clamp(0.0, 1.0) * 255.0;
                 let rgb = look.colormap.apply(g as u8);
                 let [r, g, b] = match &over {
-                    Some(over) => crate::source_layers::overlay::under_layers(rgb, over.is_some()),
+                    Some(over) => {
+                        let dim = layers
+                            .filter(|_| over.is_some())
+                            .map_or(1.0, |l| l.background);
+                        crate::source_layers::overlay::under_layers(rgb, dim)
+                    }
                     None => rgb,
                 };
                 [r, g, b, 255]
@@ -548,14 +565,18 @@ fn draw_khz_axis(
     (plot_w, plot_h): (f64, f64),
     y_of: impl Fn(f64) -> f64,
 ) {
-    ctx.set_font("10px sans-serif");
+    ctx.set_font(font(plot_h));
     ctx.set_text_align("right");
     ctx.set_text_baseline("middle");
     ctx.set_fill_style_str("#aaa");
     let _ = ctx.fill_text("kHz", AXIS_W - 4.0, 7.0);
     let step = khz_step(
         (sc.hi_hz - sc.lo_hz) / 1000.0,
-        (plot_h / 24.0).clamp(2.0, 6.0),
+        if plot_h < HIGH_H {
+            (plot_h / 24.0).clamp(2.0, 6.0)
+        } else {
+            (plot_h / 60.0).clamp(6.0, 14.0)
+        },
     );
     let mut khz = (sc.lo_hz / 1000.0 / step).ceil() * step;
     while khz <= sc.hi_hz / 1000.0 {
@@ -583,7 +604,7 @@ fn draw_time_scale(
     let ms = scale_bar_ms(span_s * 1000.0);
     let bar = ms / 1000.0 * px_per_s;
     let (mut x1, y) = (w - 6.0, h - FOOT_H / 2.0);
-    ctx.set_font("10px sans-serif");
+    ctx.set_font(font(h));
     if inside {
         let text = ctx
             .measure_text(&ms_text(ms / 1000.0))

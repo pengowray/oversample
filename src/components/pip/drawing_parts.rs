@@ -15,7 +15,7 @@ use wasm_bindgen::JsCast;
 
 /// The width of a box, px, up to which its title bar has no list of styles: the
 /// same as in style.css (`.pip-style-list`).
-const NARROW: f64 = 235.0;
+const NARROW: f64 = 290.0;
 
 // As STROKES in js/line-parts.js.
 const RISING: &str = "#ff5fbe";

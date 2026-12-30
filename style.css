@@ -15961,7 +15961,7 @@ body.hfr-nudge-on .hfr-switch {
 .pip-style-list {
     display: none;
 }
-@container (max-width: 235px) {
+@container (max-width: 290px) {
     .pip-name-more {
         display: none;
     }
@@ -15976,7 +15976,7 @@ body.hfr-nudge-on .hfr-switch {
     display: flex;
     gap: 6px;
 }
-@container (max-width: 525px) {
+@container (max-width: 585px) {
     .pip-styles {
         display: none;
     }
@@ -16007,7 +16007,7 @@ body.hfr-nudge-on .hfr-switch {
     color: #6da;
 }
 /* The styles are in the menu here (`NARROW` in drawing_parts.rs). */
-@container (max-width: 235px) {
+@container (max-width: 290px) {
     .pip-toggle.pip-style-list {
         display: none;
     }

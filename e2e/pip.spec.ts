@@ -513,6 +513,46 @@ test("a box moves and resizes without touching the spectrogram", async ({ page }
   expect(again.width).toBeCloseTo(sized.width, 0);
 });
 
+test("every box fills the window with a play bar, and Escape makes it small again", async ({ page }) => {
+  const errors = await open(page);
+  const keys = ["pulse", "spectrum", "formants", "map", "drawing", "birds"];
+  const view = page.viewportSize()!;
+  for (const key of keys) {
+    await toggle(page, key);
+    const small = (await box(page, key).boundingBox())!;
+    await box(page, key).getByRole("button", { name: "Fill the window" }).click();
+    await expect
+      .poll(async () => await box(page, key).boundingBox())
+      .toEqual({ x: 0, y: 0, width: view.width, height: view.height });
+    // The play bar is under the picture, not over it.
+    const bar = (await box(page, key).locator(".pip-play-bar").boundingBox())!;
+    const picture = (await box(page, key).locator(".pip-body > *").first().boundingBox())!;
+    expect(picture.y + picture.height, key).toBeLessThanOrEqual(bar.y);
+    expect(picture.height, key).toBeGreaterThan(view.height * 0.7);
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => await box(page, key).boundingBox()).toEqual(small);
+    await toggle(page, key);
+  }
+  expect(errors).toEqual([]);
+});
+
+test("a large pulse box keeps its pulse until the play position moves", async ({ page }) => {
+  await open(page);
+  await toggle(page, "pulse");
+  const at = box(page, "pulse").locator(".pip-detail");
+  await expect(at).toHaveText(/s$/);
+  const before = (await at.textContent())!;
+  await box(page, "pulse").getByRole("button", { name: "Fill the window" }).click();
+  await page.waitForTimeout(500);
+  await expect(at).toHaveText(before);
+  // The slider chooses the pulse then, as the pointer does on the spectrogram.
+  const slider = box(page, "pulse").getByRole("slider", { name: "Play position" });
+  await slider.fill("4.25");
+  await expect(at).toHaveText("4.25s");
+  await slider.fill("1.75");
+  await expect(at).toHaveText("1.75s");
+});
+
 test("on an upright phone the boxes are in a strip under the time axis", async ({ page }) => {
   await page.setViewportSize({ width: 375, height: 812 });
   const errors = await open(page);
@@ -750,7 +790,7 @@ test("the line drawing box's title bar fits its width", async ({ page }) => {
   const at = await inside();
   await page.mouse.move(at.x + at.width - 3, at.y + 3);
   await page.mouse.down();
-  await page.mouse.move(at.x + at.width + 237, at.y - 20, { steps: 5 });
+  await page.mouse.move(at.x + at.width + 270, at.y - 20, { steps: 5 });
   await page.mouse.up();
   await expect(drawing.getByRole("button", { name: "Traces", exact: true })).toBeVisible();
   await expect(list).toBeHidden();

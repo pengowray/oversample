@@ -178,7 +178,7 @@ fn PipFrame(
     /// Buttons in the title bar, before the close button.
     #[prop(optional)]
     tools: Option<AnyView>,
-    /// How large the box is, for one that can fill the window or the screen (`large`).
+    /// How large the box is (`large`), for a box that has to know it.
     #[prop(optional)]
     size: Option<RwSignal<large::Size>>,
     children: Children,
@@ -191,12 +191,11 @@ fn PipFrame(
         strip,
         compact,
     } = frame;
-    let is_large = Memo::new(move |_| size.is_some_and(|s| s.get() != large::Size::Box));
+    let size = size.unwrap_or_default();
+    let is_large = Memo::new(move |_| size.get() != large::Size::Box);
     let section = NodeRef::<leptos::html::Section>::new();
-    let bars_hidden = size.map(|size| {
-        large::follow(state, size, section);
-        large::bars_hidden(state, size)
-    });
+    large::follow(state, size, section);
+    let bars_hidden = large::bars_hidden(state, size);
     let place = Memo::new(move |_| {
         let area = area.get();
         state.viewmode.pip_places().with(|p| p.get_in(kind, area))
@@ -279,7 +278,7 @@ fn PipFrame(
             node_ref=section
             class:compact=move || compact.get() && !is_large.get()
             class:large=move || is_large.get()
-            class:bars-hidden=move || bars_hidden.is_some_and(|h| h.get())
+            class:bars-hidden=move || bars_hidden.get()
             class:grip-left=move || grip_left.get()
             class:grip-top=move || grip_top.get()
             data-pip=kind.key()
@@ -304,11 +303,12 @@ fn PipFrame(
                         Some((first, more)) if kind == PipBox::Pulse => {
                             view! { {first}<span class="pip-name-more">" "{more}</span> }.into_any()
                         }
-                        // And a narrow drawing box "Drawing".
-                        Some(_) if kind == PipBox::Drawing => {
+                        // And narrow drawing and spectrum boxes one word.
+                        Some(_) if matches!(kind, PipBox::Drawing | PipBox::Spectrum) => {
+                            let short = if kind == PipBox::Drawing { "Drawing" } else { "Spectrum" };
                             view! {
                                 <span class="pip-name-more">{name(kind)}</span>
-                                <span class="pip-name-short">"Drawing"</span>
+                                <span class="pip-name-short">{short}</span>
                             }
                             .into_any()
                         }
@@ -317,6 +317,7 @@ fn PipFrame(
                 </span>
                 <span class="pip-detail">{move || detail.map(|d| d.get())}</span>
                 {tools}
+                <large::SizeButtons size=size/>
                 <button
                     class="pip-close"
                     title="Close (reopen from the Layers menu)"
@@ -326,6 +327,7 @@ fn PipFrame(
                 >"\u{00d7}"</button>
             </header>
             <div class="pip-body">{children()}</div>
+            <large::Bars size=size/>
             {corners.collect_view()}
         </section>
     }

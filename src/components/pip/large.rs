@@ -40,6 +40,15 @@ extern "C" {
 /// bars are hidden.
 const BARS_MS: u64 = 2500;
 
+/// The play bar shows hundredths of a second for sound shorter than this, seconds.
+const SHORT_S: f64 = 10.0;
+
+/// Whether a menu of a large box is open.
+fn menu_is_open() -> bool {
+    let open = document().query_selector(".pip-box.large [data-menu-open]");
+    open.ok().flatten().is_some()
+}
+
 /// Whether the bars over a large box are hidden: the sound plays or is live, and nobody has moved the
 /// pointer or pressed a key for [`BARS_MS`].
 pub(super) fn bars_hidden(state: AppState, size: RwSignal<Size>) -> Memo<bool> {
@@ -55,8 +64,11 @@ pub(super) fn bars_hidden(state: AppState, size: RwSignal<Size>) -> Memo<bool> {
         if let Some(t) = timer.get_value() {
             t.clear();
         }
+        // A press or a key closes the menu, and this begins again.
         let hide = move || {
-            let _ = still.try_set(true);
+            if !menu_is_open() {
+                let _ = still.try_set(true);
+            }
         };
         let wait = std::time::Duration::from_millis(BARS_MS);
         timer.set_value(set_timeout_with_handle(hide, wait).ok());
@@ -81,12 +93,26 @@ pub(super) fn bars_hidden(state: AppState, size: RwSignal<Size>) -> Memo<bool> {
 /// Makes the box `el` as large as `size` says. `size` goes back to `Box` when the user
 /// leaves the full screen with Escape or in another way of the browser's.
 pub(super) fn follow(state: AppState, size: RwSignal<Size>, el: NodeRef<leptos::html::Section>) {
-    on_cleanup(move || state.viewmode.pip_covers().set(false));
+    on_cleanup(move || {
+        if size.try_get_untracked().unwrap_or_default() != Size::Box {
+            state.viewmode.pip_covers().set(None);
+        }
+    });
     Effect::new(move |before: Option<Size>| {
         let size_now = size.get();
-        let covers = size_now != Size::Box;
-        if state.viewmode.pip_covers().get_untracked() != covers {
-            state.viewmode.pip_covers().set(covers);
+        let (large, was) = (
+            size_now != Size::Box,
+            before.unwrap_or_default() != Size::Box,
+        );
+        if large != was {
+            let at = state.playback.playhead_time().get_untracked();
+            state.viewmode.pip_covers().set(large.then_some(at));
+        }
+        if before.is_some_and(|b| b != size_now) {
+            // An open menu would stay where its button was. It closes at a press outside it.
+            if let Ok(press) = web_sys::PointerEvent::new("pointerdown") {
+                let _ = window().dispatch_event(&press);
+            }
         }
         let Some(el) = el.get() else { return size_now };
         let el: Popover = web_sys::HtmlElement::from(el).unchecked_into();
@@ -217,7 +243,9 @@ pub(super) fn Bars(size: RwSignal<Size>) -> impl IntoView {
     let large = Memo::new(move |_| size.get() != Size::Box);
     // Before the app's own key handler, which is on the window too.
     let keys = Closure::<dyn Fn(web_sys::KeyboardEvent)>::new(move |ev: web_sys::KeyboardEvent| {
-        if !large.try_get_untracked().unwrap_or(false) || ev.default_prevented() {
+        let quiet = !large.try_get_untracked().unwrap_or(false);
+        // The keys are the menu's then.
+        if quiet || ev.default_prevented() || menu_is_open() {
             return;
         }
         match ev.key().as_str() {
@@ -303,6 +331,7 @@ fn PlayBar() -> impl IntoView {
         move |_, _| state.playback.is_playing().get_untracked(),
     );
     let at = move || held.get().unwrap_or_else(|| position.get());
+    let text = move |s: f64| format_duration(s, if end.get() < SHORT_S { 2 } else { 0 });
     let name = move || {
         if playing() {
             "Pause (Space)"
@@ -316,12 +345,12 @@ fn PlayBar() -> impl IntoView {
             <button class="pip-play" title=name aria-label=name on:click=move |_| play_or_pause(state)>
                 {move || view! { <Icon kind=if playing() { Icon::Pause } else { Icon::Play }/> }}
             </button>
-            <span class="pip-play-time">{move || format_duration(at(), 0)}</span>
+            <span class="pip-play-time">{move || text(at())}</span>
             <input
                 type="range"
                 class="pip-play-slider"
                 aria-label="Play position"
-                aria-valuetext=move || format_duration(at(), 0)
+                aria-valuetext=move || text(at())
                 min="0"
                 max=move || format!("{:.3}", end.get())
                 step="0.01"
@@ -344,7 +373,7 @@ fn PlayBar() -> impl IntoView {
                     held.set(None);
                 }
             />
-            <span class="pip-play-time">{move || format_duration(end.get(), 0)}</span>
+            <span class="pip-play-time">{move || text(end.get())}</span>
         </div>
     }
 }

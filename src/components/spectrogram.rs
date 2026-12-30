@@ -483,7 +483,7 @@ pub fn Spectrogram() -> impl IntoView {
             // Diagnostic: time the whole render Effect body (recorded at the end).
             let _sperf = web_sys::window().and_then(|w| w.performance());
             let _st0 = _sperf.as_ref().map(|p| p.now());
-            if state.viewmode.pip_covers().get() {
+            if state.viewmode.pip_covers().get().is_some() {
                 return;
             }
             let _gate = redraw_gate.get(); // re-run when the coalesced rAF fires

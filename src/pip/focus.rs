@@ -16,7 +16,8 @@ pub enum Why {
     Live,
     /// The play position of a playing recording.
     Playing,
-    /// The mouse pointer on the spectrogram, nothing playing.
+    /// The mouse pointer on the spectrogram, nothing playing. Over a box that hides the
+    /// spectrogram: the play position, which the box's slider moves.
     Pointer,
     /// Nothing playing and no pointer: the middle of the sound in view.
     Rest,
@@ -186,9 +187,14 @@ impl Focus {
             return Self::live(state);
         }
         let playing = state.playback.is_playing().get_untracked();
-        let pointer = state.interaction.cursor_time().get_untracked();
+        let playhead = state.playback.playhead_time().get_untracked();
+        let pointer = match state.viewmode.pip_covers().get_untracked() {
+            None => state.interaction.cursor_time().get_untracked(),
+            // A box that becomes large goes on with what it showed until the user moves on.
+            Some(at) => (playhead != at).then_some(playhead),
+        };
         let (why, t) = match pointer {
-            _ if playing => (Why::Playing, state.playback.playhead_time().get_untracked()),
+            _ if playing => (Why::Playing, playhead),
             Some(t) => (Why::Pointer, t),
             None => {
                 let (from, to) = visible_range(state)?;
