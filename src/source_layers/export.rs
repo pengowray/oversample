@@ -40,13 +40,14 @@ const SHORTEST_WAIT_SHOWN: f64 = 5.0;
 
 /// What a tick or untick of the checkbox was made for. The user's choice
 /// applies while these stay the same: the file, the export's time range
-/// (the selection, or the selected annotation) and the overlay switch.
+/// (the selection, or the selected annotation) and whether the main view shows
+/// the layers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TickContext {
     file_id: u64,
     start: f64,
     end: f64,
-    overlay_on: bool,
+    in_view: bool,
 }
 
 /// The "Echo separation" checkbox for the export the panel would start now.
@@ -70,21 +71,20 @@ pub fn offer(state: AppState) -> Option<Offer> {
     let t = file_target(state)?;
     let src = crate::audio::video_export::video_source(&state)?;
     let rate = f64::from(t.rate);
-    let overlay_on = sl.enabled().get();
+    let in_view = super::overlay::on(state);
     let context = TickContext {
         file_id: t.file_id,
         start: src.start,
         end: src.end,
-        overlay_on,
+        in_view,
     };
-    // Not ticked until the user ticks it: the video shows the plain
-    // spectrogram unless they ask for the layers.
+    // As in the main view, like the "3D" tick, until the user ticks or unticks it.
     let checked = state
         .export
         .video_source_layers()
         .with(|choice| match choice {
             Some((c, on)) if *c == context => *on,
-            _ => false,
+            _ => in_view,
         });
 
     // The wait covers every tile the video's frames draw, which for a

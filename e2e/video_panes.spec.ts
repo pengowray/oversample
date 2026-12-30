@@ -837,6 +837,34 @@ test("Fast source layers are in the video", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("the Echo separation tick follows the main view until it is changed", async ({ page }) => {
+  const errors = await open(page, "tones.wav", twoTones());
+  await openMp4Options(page);
+  const tick = page.locator(".export-source-layers input");
+  const spec = page.locator(".view-radio-group button", { hasText: "Spec" });
+  const layers = page.locator(".source-layers-switch [role=switch]");
+  await expect(tick).not.toBeChecked();
+  await spec.click();
+  await layers.check();
+  await expect(tick).toBeChecked();
+  // The Wave view does not show the layers.
+  await page.locator(".view-radio-group button", { hasText: "Wave" }).click();
+  await expect(tick).not.toBeChecked();
+  await spec.click();
+  await expect(tick).toBeChecked();
+  await tick.uncheck();
+  await expect(tick).not.toBeChecked();
+  // The user's own untick is for what was on the screen then.
+  if (!(await layers.isVisible())) await spec.click();
+  await layers.uncheck();
+  await layers.check();
+  await expect(tick).not.toBeChecked();
+  await layers.uncheck();
+  await tick.check();
+  await expect(tick).toBeChecked();
+  expect(errors).toEqual([]);
+});
+
 test("turning Source layers off during an export leaves them in the video", async ({ page }) => {
   test.setTimeout(300_000);
   const errors = await open(page, "tones.wav", twoTones());
@@ -852,7 +880,7 @@ test("turning Source layers off during an export leaves them in the video", asyn
   await spec.click();
   await layers.check();
   await openMp4Options(page);
-  await page.locator(".export-source-layers input").check();
+  await expect(page.locator(".export-source-layers input")).toBeChecked();
   const video = exportMp4(page);
   await page.waitForTimeout(500);
   if (!(await layers.isVisible())) await spec.click();
