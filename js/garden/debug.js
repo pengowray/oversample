@@ -149,13 +149,16 @@ export class Debug {
 
   notes(q) {
     const {c, D, s, w} = this, N = this.g.scene.notes_, now = []
-    if (!N || !(D.base + s >= N.from && D.base + s <= N.to + .3)) return [false, '']
+    // In live sound the notes come up to about half a second after the sound, later on a slow
+    // device. The newest ones that are known count as those of now.
+    if (!N || !(D.base + s >= N.from && D.base + s <= N.to + 2)) return [false, '']
+    const last = Math.min(s, N.to - D.base)
     for (let i = 0; i < N.all.length; i += 4) {
       const [from, to, midi] = N.all.subarray(i, i + 3), a = (from - D.base - s + LAST_S) / LAST_S * w, b = (Math.min(to - D.base, s) - s + LAST_S) / LAST_S * w, k = midi - LOW_KEY
       if (b < 0 || a > w || k < 0 || k >= KEYS || from - D.base > s) continue
       c.fillStyle = css(BANDS[Math.floor(digitsOf(hzOfKey(k)) / 100)])
       c.fillRect(Math.max(0, a), q.y + (q.h - 3) * (1 - clamp((midi - 28) / 72)), Math.max(1.5, b - Math.max(0, a)), 3)
-      if (to - D.base >= s) now.push(midi)
+      if (to - D.base >= last - .02) now.push(midi)
     }
     return [now.length > 0, now.sort((a, b) => a - b).slice(-4).map(nameOf).join(' ')]
   }
