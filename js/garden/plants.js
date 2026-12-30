@@ -12,7 +12,8 @@
 //   machines   a screw pine: 72 leaves on a spiral that turns, faster when it is louder
 //   other      a lotus: 36 petals in 3 circles
 //
-// The instruments of music, where they are told apart, are in players.js.
+// The instruments of music, where they are told apart, are in players.js, and those of some
+// other sounds, such as rain, fire, alarms and dogs, in others.js.
 //
 // In all of them a part has one note: its direction is the note's name, or its height is
 // the pitch, and it opens, grows and shines while that sounds. The petals have the shape
@@ -25,15 +26,16 @@
 import {KEYS, ROWS, TAU, clamp, lerp, since} from './kit.js'
 import {PLAYER_FORMS, PLAYER_MOST, aim, players} from './players.js'
 import {voices} from './voice.js'
+import {otherForm, others} from './others.js'
 import {Color} from './three-0.188.min.js'
 
 const KINDS = ['tone', 'stack', 'pulses', 'noise'], GOLD = 2.39996
 const FORMS = {Birds: 'spike', People: 'hibiscus', Music: 'passion', Insects: 'umbel', 'Weather and water': 'agave', Mammals: 'bat', Frogs: 'arum', Machines: 'screw'}
 // How many of each part there can be.
-export const MOST = {stem: 7000, floret: 900, tuft: 420, sword: 900, bract: 40, spathe: 24, club: 24, anther: 700, cup: 700, ...PLAYER_MOST}
+export const MOST = {stem: 7000, floret: 900, tuft: 420, sword: 900, bract: 90, spathe: 24, club: 24, anther: 700, cup: 700, ...PLAYER_MOST}
 const green = new Color('#46602c')
 
-export const formOf = (s, slower) => slower > 1 && s.group === 'Birds' ? 'bat' : PLAYER_FORMS[s.player] || FORMS[s.group] || 'lotus'
+export const formOf = (s, slower) => slower > 1 && s.group === 'Birds' ? 'bat' : PLAYER_FORMS[s.player] || otherForm(s) || FORMS[s.group] || 'lotus'
 
 // A frame: a place and 3 sides, with Y along the plant.
 const frame = () => ({o: [0, 0, 0], X: [1, 0, 0], Y: [0, 1, 0], Z: [0, 0, 1]})
@@ -372,4 +374,4 @@ export class Plants {
   }
 }
 
-Object.assign(Plants.prototype, players, voices)
+Object.assign(Plants.prototype, players, voices, others)

@@ -12,11 +12,20 @@ export const hzOfKey = k => 440 * 2 ** ((LOW_KEY + k - 69) / 12)
 // Colours, one for each source. A kind of source has the same colour in every recording.
 // Species of one kind differ a little, and each has its own colour everywhere.
 const HUE = {Birds: .125, People: .015, Music: .75, Insects: .37, 'Weather and water': .58, Machines: .065}
-// The instruments have the colours of music, blue violet to rose. Singing is next to people.
-const PLAYER_HUE = {Keys: .66, Drums: .7, Synth: .74, Guitar: .775, Strings: .82, Wind: .87, Voice: .94}
+// Sounds with a colour of their own: hue, how full and how light.
+const OWN_HUE = [
+  [/\brain\b/i, [.545, .7, .58]], [/\bwind\b/i, [.56, .22, .74]], [/\bthunder/i, [.655, .8, .6]], [/\b(water|stream)\b/i, [.49, .75, .5]], [/\bfire\b/i, [.045, .95, .54]],
+  [/alarm|siren|horn/i, [.985, .9, .54]], [/applause|clapping/i, [.04, .55, .6]], [/footsteps|clicks|tools|hammer|gun|explosion|fireworks/i, [.09, .3, .56]], [/laughter/i, [.99, .85, .62]], [/crying/i, [.6, .45, .62]],
+]
+// The instruments have the colours of music, blue to rose. Singing is next to people. Hue, then
+// how full and how light.
+const PLAYER_HUE = {Keys: [.655], Piano: [.655], Organ: [.625, .5, .6], Drums: [.7], Bass: [.72, .7, .48], Synth: [.745, .9, .6], Guitar: [.775], Bells: [.805, .55, .72], Strings: [.83], Woodwind: [.865, .5, .66], Wind: [.89], Brass: [.895, .85, .55], Voice: [.94]}
 const ownOf = name => { let h = 7; for (const c of name) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0; h = (h ^ h >>> 15) >>> 0; return [h % 1009 / 1009, (h >>> 12) % 1009 / 1009] }
 export const dyeOf = ({group, player, name}) => {
-  if (player) return new T3.Color().setHSL(PLAYER_HUE[player], .78, .57)
+  if (player) { const [h, s = .78, l = .57] = PLAYER_HUE[player]; return new T3.Color().setHSL(h, s, l) }
+  const own = OWN_HUE.find(([k]) => k.test(name))
+  if (own && ['People', 'Weather and water', 'Machines'].includes(group)) return new T3.Color().setHSL(...own[1])
+  if (group === 'Mammals') { const [a, b] = !name || name === group ? [.25, .5] : ownOf(name); return new T3.Color().setHSL(.05 + .07 * a, .5, .5 + .1 * b) }
   const [a, b] = !name || name === group ? [.25, .5] : ownOf(name)
   return new T3.Color().setHSL(((HUE[group] ?? .48) - .035 + .14 * a + 1) % 1, .78, .51 + .12 * b)
 }
