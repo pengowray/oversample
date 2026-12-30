@@ -272,7 +272,9 @@ each kind of source is there in them:
 `walk_check.cjs` draws the Garden for each of these recordings from start to end, a picture every
 0.2 s, and stops with an error code if a picture gives an error. Run it after each change in
 `js/garden/`: some plants are drawn only with certain sounds, so a few pictures don't show every
-error. It needs a graphics card and takes about 6 s a recording:
+error. At the end it draws the first recording again, and the pictures have to be the same as before
+the others: one Garden draws all recordings, and nothing may stay from the one before. It needs a
+graphics card and takes about 6 s a recording:
 
     node walk_check.cjs [FOLDER] [ID ...]
 

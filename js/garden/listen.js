@@ -125,7 +125,7 @@ export class Listen {
     this.cols = this.i * 4
     this.found = []
     this.sent = new Map()
-    this.newest = this.held = null
+    this.newest = this.held = this.before = this.looked = null
     this.floor = null
     this.owned = new Map()
     this.spill = []

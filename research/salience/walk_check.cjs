@@ -1,5 +1,6 @@
 // Draws the Garden for whole recordings, a picture every 0.2 s, and prints an error if there is
-// one, or else which plants there were. Needs a graphics card.
+// one, or else which plants there were. At the end it draws the first recording again: one
+// Garden draws all recordings, and nothing may stay from the one before. Needs a graphics card.
 //
 //   node walk_check.cjs [folder with ID.bin, ID.f32 and ID.tags] [IDs]
 //
@@ -13,7 +14,20 @@ const PAGE = `<!doctype html><meta charset=utf8><link rel=stylesheet href=/css/g
 import {openBox} from '/js/garden/app.js'
 import {give} from '/research/salience/viewer/heard.js'
 const get = async u => { const r = await fetch(u); return r.ok ? r.arrayBuffer() : null }, box = await openBox(document.getElementById('box')), labels = await (await fetch('/birdnet-v3-labels.tsv')).text()
-window.walk = async id => {
+// So that a picture depends only on its moment.
+box.g.stage.time = () => {}; box.g.stage.level = 0
+const small = document.createElement('canvas'), pen = small.getContext('2d', {willReadFrequently: true})
+small.width = 480; small.height = 320
+const was = {}
+function differs(t) {
+  for (let i = 0; i < 400 && box.g.ready < t; i++) { box.at(t); box.frame(t, false) }
+  box.g.film(t)
+  pen.drawImage(box.g.stage.r.domElement, 0, 0, 480, 320)
+  const now = pen.getImageData(0, 0, 480, 320).data, old = was[t] ||= now
+  return now.reduce((sum, v, i) => sum + Math.abs(v - old[i]), 0) / now.length
+}
+// With \`short\`, how much pictures of the first seconds differ from the first time, 0 to 255.
+window.walk = async (id, short) => {
   const [beds, who, tags, notes] = await Promise.all(['bin', 'f32', 'tags', 'notes'].map(x => get('/sounds/' + id + '.' + x))), v = new DataView(beds)
   let cols = 0, n = 0
   for (let i = 0; i < beds.byteLength;) { const k = v.getUint32(i, true); i += 8 + (96 + 107 + 640) * k + 20 * v.getUint32(i + 4, true); cols += k }
@@ -21,7 +35,8 @@ window.walk = async id => {
   box.sound(end, 1); box.at(1)
   give(box.listen, beds, who, labels, tags)
   if (notes) box.notes(0, end, new Float32Array(notes))
-  for (let t = 1; t < end - .5; t += .2, n++) { box.at(t); box.frame(t, false); for (const b of box.g.scene.all) plants.add(b.s.name || 'no name'); if (n % 5 === 0) await new Promise(requestAnimationFrame) }
+  if (short) { const all = []; for (let t = 2; t < Math.min(end - .5, 16); t += 2) all.push(differs(t)); return all }
+  for (let t = 1; t < end - .5; t += .2, n++) { box.at(t); box.frame(t, false); for (const b of box.g.scene.sound.all) plants.add(b.s.name || 'no name'); if (n % 5 === 0) await new Promise(requestAnimationFrame) }
   return n + ' pictures: ' + [...plants].join(', ')
 }
 </script>`
@@ -39,12 +54,17 @@ const TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.glb': 'model/gltf
   await page.goto('http://localhost/')
   await page.waitForFunction(() => window.walk)
   let wrong = 0
+  const first = () => page.evaluate(id => window.walk(id, true), ids[0])
+  await first()
   for (const id of ids) {
     const said = await page.evaluate(id => window.walk(id).catch(e => 'ERROR ' + e.stack.split('\n').slice(0, 3).join(' | ')), id)
     wrong += said.startsWith('ERROR')
     console.log(id.padEnd(12), said)
   }
+  // A graphics card can draw a few pixels in another way.
+  const again = await first(), same = Math.max(...again) < .005
+  console.log(same ? `${ids[0]} has the same pictures after the others` : `ERROR ${ids[0]} has other pictures after the others: ${again.map(v => v.toFixed(3)).join(' ')}`)
   await browser.close()
   console.log(`${ids.length} recordings, ${wrong} with an error`)
-  process.exit(wrong ? 1 : 0)
+  process.exit(wrong || !same ? 1 : 0)
 })()
