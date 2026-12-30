@@ -117,7 +117,9 @@ export class Box {
 
   at(s) {
     const {g} = this
-    if (this.first === null || s > Math.max(this.aim, this.listen.at) + 3 * this.slower || this.first > 0 && s < g.base + 3) this.begin(s)
+    // The garden forgets its oldest seconds as it goes on, so where it began doesn't say what it
+    // still has.
+    if (this.first === null || s > Math.max(this.aim, this.listen.at) + 3 * this.slower || g.base > 0 && s < g.base + 3) this.begin(s)
     // What BirdNET hears has come for parts that were made without it.
     else if (this.without) {
       // Parts that are no longer in the picture stay as they are.

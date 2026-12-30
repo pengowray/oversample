@@ -85,6 +85,28 @@ const picture = async (page: Page) => {
   return { size: zlib.deflateSync(png).length, png: png.toString("base64") };
 };
 
+test("the garden starts over after a jump back to a time that it has forgotten", async ({ page }) => {
+  await page.goto("/");
+  // The box's own rules, with a garden that draws nothing.
+  const began = await page.evaluate(async () => {
+    const { Box } = await import(new URL("garden/app.js", document.baseURI).href);
+    const began: number[] = [];
+    const garden = { base: 0, ready: 0, scene: {}, reset: (at: number) => began.push((garden.base = at)) };
+    const box = new Box(garden, "");
+    box.sound(180, 1);
+    box.at(0);
+    // It has played on for a minute since then, and has the last 40 s.
+    garden.base = 25;
+    box.listen.i = 65 * 25;
+    box.at(60);
+    const playing = began.length;
+    box.at(0);
+    box.at(0.1);
+    return { playing, began };
+  });
+  expect(began).toEqual({ playing: 1, began: [0, 0] });
+});
+
 test.describe("garden", () => {
   // Drawn without a graphics card here.
   test.slow();
