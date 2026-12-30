@@ -194,6 +194,82 @@ impl Layer {
     }
 }
 
+/// How strongly each of [`Layer::ALL`] is drawn, in percent of its usual opacity
+/// ([`overlay::STYLE`]). 0: it is not drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Strengths([u8; SOURCE_LAYERS_COUNT]);
+
+impl Strengths {
+    /// The usual strength of each layer that is `shown`.
+    #[cfg(test)]
+    pub fn usual(shown: [bool; SOURCE_LAYERS_COUNT]) -> Self {
+        Self(shown.map(|on| if on { STRENGTH_USUAL } else { 0 }))
+    }
+
+    /// Those of the Spec menu. Tracks.
+    pub fn now(state: AppState) -> Self {
+        let sl = state.source_layers;
+        let (shown, strength) = (sl.shown().get(), sl.strength().get());
+        Self(std::array::from_fn(
+            |i| if shown[i] { strength[i] } else { 0 },
+        ))
+    }
+
+    pub fn shown(self) -> [bool; SOURCE_LAYERS_COUNT] {
+        self.0.map(|s| s > 0)
+    }
+
+    pub fn any(self) -> bool {
+        self.0.iter().any(|&s| s > 0)
+    }
+
+    /// Layer `i`'s strength as a factor: 1 is the usual one.
+    pub fn factor(self, i: usize) -> f32 {
+        f32::from(self.0[i]) / f32::from(STRENGTH_USUAL)
+    }
+}
+
+/// The sliders beside the layers' checkboxes, in percent. At 200, a part that is half
+/// transparent at the usual strength is opaque.
+pub const STRENGTH_USUAL: u8 = 100;
+pub const STRENGTH_MIN: u8 = 10;
+pub const STRENGTH_MAX: u8 = 200;
+/// "Background", in percent: the brightness of the grey spectrogram under the layers. At 0,
+/// only the layers are seen.
+pub const BACKGROUND_USUAL: u8 = 55;
+
+fn stored_strengths() -> [u8; SOURCE_LAYERS_COUNT] {
+    let stored = crate::settings::get_raw(crate::settings::keys::SOURCE_LAYERS_STRENGTH);
+    let stored = stored.as_deref().unwrap_or_default();
+    let mut each = stored.split(',').map(|v| v.parse::<u8>().ok());
+    std::array::from_fn(|_| {
+        each.next()
+            .flatten()
+            .map_or(STRENGTH_USUAL, |v| v.clamp(STRENGTH_MIN, STRENGTH_MAX))
+    })
+}
+
+pub fn set_strength(state: AppState, layer: Layer, percent: u8) {
+    let strength = state.source_layers.strength();
+    strength.update(|s| s[layer.index()] = percent.clamp(STRENGTH_MIN, STRENGTH_MAX));
+    let text = strength.get_untracked().map(|s| s.to_string()).join(",");
+    crate::settings::set_raw(crate::settings::keys::SOURCE_LAYERS_STRENGTH, &text);
+}
+
+pub fn set_background(state: AppState, percent: u8) {
+    let percent = percent.min(100);
+    state.source_layers.background().set(percent);
+    crate::settings::set_raw(
+        crate::settings::keys::SOURCE_LAYERS_BACKGROUND,
+        &percent.to_string(),
+    );
+}
+
+/// The brightness of the grey spectrogram under the layers, 0 to 1. Tracks.
+pub fn background(state: AppState) -> f64 {
+    f64::from(state.source_layers.background().get()) / 100.0
+}
+
 /// What the overlay is doing, for the line under the switch.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Status {
@@ -261,6 +337,10 @@ pub struct SourceLayersState {
     pub enabled: bool,
     /// Which of [`Layer::ALL`] are drawn.
     pub shown: [bool; SOURCE_LAYERS_COUNT],
+    /// The slider beside each of them, in percent. Read both with [`Strengths::now`].
+    pub strength: [u8; SOURCE_LAYERS_COUNT],
+    /// "Background", in percent ([`background`]).
+    pub background: u8,
     /// "Sharpen when zoomed in": kept from one visit to the next.
     pub detail_from: DetailFrom,
     pub status: Status,
@@ -289,6 +369,10 @@ impl Default for SourceLayersState {
             model_stored: false,
             enabled: crate::settings::get_bool(crate::settings::keys::SOURCE_LAYERS_ON, false),
             shown: [true; SOURCE_LAYERS_COUNT],
+            strength: stored_strengths(),
+            background: crate::settings::get_raw(crate::settings::keys::SOURCE_LAYERS_BACKGROUND)
+                .and_then(|v| v.parse::<u8>().ok())
+                .map_or(BACKGROUND_USUAL, |v| v.min(100)),
             detail_from: crate::settings::get_raw(crate::settings::keys::SOURCE_LAYERS_DETAIL)
                 .map(|v| DetailFrom::from_key(&v))
                 .unwrap_or_default(),
@@ -380,7 +464,8 @@ pub fn longest_full_view(rate: f64) -> f64 {
 /// [`VIEW_TILE_LIMIT`] tiles, so only its middle gets layers, with
 /// [`longest_full_view`]. Live sound has them everywhere. Reads without tracking.
 pub fn partial_view(state: AppState, t: &Target) -> Option<f64> {
-    (t.source.is_some() && view_tiles(state, t).len() > VIEW_TILE_LIMIT).then(|| longest_full_view(f64::from(t.rate)))
+    (t.source.is_some() && view_tiles(state, t).len() > VIEW_TILE_LIMIT)
+        .then(|| longest_full_view(f64::from(t.rate)))
 }
 
 /// Seconds in one column of the spectrogram on screen. Reads without tracking.
@@ -703,7 +788,8 @@ pub fn choose_quality(state: AppState, quality: Quality) {
 fn stop_fast() {
     let exporting = EXPORT_JOB.with(|j| {
         let j = j.borrow();
-        j.as_ref().is_some_and(|job| job.target.quality == Quality::Fast)
+        j.as_ref()
+            .is_some_and(|job| job.target.quality == Quality::Fast)
     });
     if !exporting {
         worker::stop(Quality::Fast);
@@ -1233,13 +1319,8 @@ async fn chunk(t: &Target, from: i64, len: usize) -> Option<Vec<f32>> {
     // than every block [`loudest_rms`] looked at in a long file.
     let mut chunk_rms = 0.0;
     if read_to > read_from {
-        let got = read_region_ready(
-            &**source,
-            t.view,
-            read_from,
-            (read_to - read_from) as usize,
-        )
-        .await?;
+        let got =
+            read_region_ready(&**source, t.view, read_from, (read_to - read_from) as usize).await?;
         let at = (read_from as i64 - from) as usize;
         let n = got.len().min(len - at);
         samples[at..at + n].copy_from_slice(&got[..n]);

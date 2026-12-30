@@ -26,9 +26,9 @@
 //! The numbers were chosen on pictures of bat calls of 5 species.
 
 use super::cache::{self, rgba_canvas};
-use super::Quality;
 use super::moving;
 use super::overlay::{compose, strength, Placement};
+use super::{Quality, Strengths};
 use super::{HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS, TILE_SAMPLES};
 use crate::audio::source::ChannelView;
 use crate::canvas::tile_cache::{self, LOD_CONFIGS, TILE_COLS};
@@ -389,6 +389,8 @@ struct Picture {
     /// each, and one more for each network tile of the best quality. It is made
     /// again when there are more of them.
     from: u32,
+    /// It is made again for others.
+    strengths: Strengths,
     frame: u64,
 }
 
@@ -424,6 +426,7 @@ pub type WithPacked<'a> = &'a dyn Fn(u64, &mut dyn FnMut(&[u8])) -> Option<Quali
 /// `Ok` is true when the picture should be made again.
 fn picture(
     key: PictureKey,
+    strengths: Strengths,
     with_packed: WithPacked,
     make: bool,
 ) -> Result<(HtmlCanvasElement, usize, bool), bool> {
@@ -452,7 +455,9 @@ fn picture(
     let mut bits = 0u32;
     let mut best = 0u32;
     for (n, tile) in network_tiles.clone().enumerate() {
-        let quality = u64::try_from(tile).ok().and_then(|t| with_packed(t, &mut |_| {}));
+        let quality = u64::try_from(tile)
+            .ok()
+            .and_then(|t| with_packed(t, &mut |_| {}));
         if let Some(quality) = quality {
             bits |= 1 << n;
             best |= u32::from(quality == Quality::Best) << (24 + n);
@@ -468,14 +473,17 @@ fn picture(
     let made_from = bits | best | 1 << (8 + before) | 1 << (16 + after);
     let better = |old: u32| {
         let side = |v: u32, shift: u32| (v >> shift & 0xff).checked_ilog2().unwrap_or(0);
-        (bits | best) & !old != 0 || side(made_from, 8) > side(old, 8) || side(made_from, 16) > side(old, 16)
+        (bits | best) & !old != 0
+            || side(made_from, 8) > side(old, 8)
+            || side(made_from, 16) > side(old, 16)
     };
     let old = PICTURES.with(|p| {
         let mut p = p.borrow_mut();
         let frame = p.frame;
         p.kept.get_mut(&key).map(|old| {
             old.frame = frame;
-            (old.canvas.clone(), old.width, better(old.from))
+            let again = better(old.from) || old.strengths != strengths;
+            (old.canvas.clone(), old.width, again)
         })
     });
     match old {
@@ -497,7 +505,7 @@ fn picture(
     };
     let levels = levels(&borrow, key.tile, margin(hop), before, after).ok_or(false)?;
     let width = levels.width;
-    let strengths = refine(
+    let values = refine(
         &levels,
         &columns,
         first as f64,
@@ -507,7 +515,7 @@ fn picture(
         0..SOURCE_LAYERS_ROWS,
     );
     let rows = SOURCE_LAYERS_ROWS / key.row_pool;
-    let rgba = compose(&strengths, key.shown, width * rows, |_, v| v);
+    let rgba = compose(&values, strengths, width * rows, |_, v| v);
     let canvas = rgba_canvas(&rgba, width as u32, rows as u32).ok_or(false)?;
     PICTURES.with(|p| {
         let mut p = p.borrow_mut();
@@ -516,6 +524,7 @@ fn picture(
             canvas: canvas.clone(),
             width,
             from: made_from,
+            strengths,
             frame,
         };
         p.kept.insert(key, picture);
@@ -571,10 +580,7 @@ fn levels(
         let mut more = 0;
         for n in 1..=after {
             let mut w2 = 0;
-            if !borrow(own + n, &mut |_, w, h| {
-                w2 = if h == rows { w } else { 0 }
-            }) || w2 == 0
-            {
+            if !borrow(own + n, &mut |_, w, h| w2 = if h == rows { w } else { 0 }) || w2 == 0 {
                 last = n - 1;
                 break;
             }
@@ -627,7 +633,7 @@ pub struct Stretch {
     pub scroll: f64,
     /// Seconds in view.
     pub visible: f64,
-    pub shown: [bool; SOURCE_LAYERS_COUNT],
+    pub strengths: Strengths,
 }
 
 /// Draws the pictures of the spectrogram tiles in view, from the middle
@@ -648,10 +654,10 @@ pub fn draw(
             sound: stretch.sound,
             lod: stretch.lod,
             tile,
-            shown: stretch.shown,
+            shown: stretch.strengths.shown(),
             row_pool,
         };
-        picture(key, with_packed, may_make())
+        picture(key, stretch.strengths, with_packed, may_make())
     })
 }
 

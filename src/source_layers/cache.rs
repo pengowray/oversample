@@ -13,11 +13,13 @@
 //!   budget still finds its canvases in the next frame.
 
 use super::overlay::Pool;
-use oversample_ipc::pack::unpack_zeros;
-pub use oversample_ipc::pack::{kept_runs, pack_zeros};
-use super::{Quality, Target, SOURCE_LAYERS_COLUMNS, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS};
+use super::{
+    Quality, Strengths, Target, SOURCE_LAYERS_COLUMNS, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS,
+};
 use super::{CONTEXT_COLUMNS, TILE_COLUMNS};
 use crate::audio::source::ChannelView;
+use oversample_ipc::pack::unpack_zeros;
+pub use oversample_ipc::pack::{kept_runs, pack_zeros};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use wasm_bindgen::{Clamped, JsCast};
@@ -54,7 +56,9 @@ pub fn key_of(t: &Target, tile: u64, quality: Quality) -> Key {
 /// The tile to draw: in the quality the user chose, or the fast one until that is there.
 pub fn drawn_key(t: &Target, tile: u64) -> Option<Key> {
     let chosen = key(t, tile);
-    [chosen, key_of(t, tile, Quality::Fast)].into_iter().find(contains)
+    [chosen, key_of(t, tile, Quality::Fast)]
+        .into_iter()
+        .find(contains)
 }
 
 /// Bytes of one tile's pictures, unpacked.
@@ -62,8 +66,8 @@ const LAYERS_BYTES: usize = SOURCE_LAYERS_COUNT * SOURCE_LAYERS_ROWS * TILE_COLU
 
 struct Blended {
     canvas: HtmlCanvasElement,
-    /// Which layers it has, and its pooling.
-    shown: [bool; SOURCE_LAYERS_COUNT],
+    /// The layers it has, and its pooling.
+    strengths: Strengths,
     pool: Pool,
     /// Width times height times 4.
     bytes: usize,
@@ -216,12 +220,12 @@ pub fn insert(key: Key, packed: Vec<u8>) {
     });
 }
 
-/// The tile's picture for `shown`, pooled by `pool`, with 0 Hz at the
+/// The tile's picture with `strengths`, pooled by `pool`, with 0 Hz at the
 /// bottom. `None` when the tile is not computed, or the picture would have
 /// to be made and `make` is false.
 pub fn canvas(
     key: &Key,
-    shown: [bool; SOURCE_LAYERS_COUNT],
+    strengths: Strengths,
     pool: Pool,
     make: bool,
 ) -> Option<HtmlCanvasElement> {
@@ -230,7 +234,7 @@ pub fn canvas(
         let frame = c.frame;
         let tile = c.touch(key)?;
         if let Some(b) = tile.canvas.as_mut() {
-            if b.shown == shown && b.pool == pool {
+            if b.strengths == strengths && b.pool == pool {
                 b.frame = frame;
                 return Some(b.canvas.clone());
             }
@@ -240,7 +244,7 @@ pub fn canvas(
         }
         let old = tile.canvas.take().map_or(0, |b| b.bytes);
         let (w, h) = (TILE_COLUMNS / pool.cols, SOURCE_LAYERS_ROWS / pool.rows);
-        let rgba = super::overlay::blend_packed(&tile.packed, shown, pool);
+        let rgba = super::overlay::blend_packed(&tile.packed, strengths, pool);
         let Some(canvas) = rgba_canvas(&rgba, w as u32, h as u32) else {
             c.canvas_bytes -= old;
             return None;
@@ -248,7 +252,7 @@ pub fn canvas(
         let bytes = w * h * 4;
         tile.canvas = Some(Blended {
             canvas: canvas.clone(),
-            shown,
+            strengths,
             pool,
             bytes,
             frame,
@@ -259,15 +263,16 @@ pub fn canvas(
     })
 }
 
-/// The tile's picture for `shown` at whatever pooling it was last made at,
-/// for drawing while the picture at the right pooling waits to be made. It
-/// lines up the same, only less sharp or slower to draw. `None` when there
-/// is none.
-pub fn canvas_any_pool(key: &Key, shown: [bool; SOURCE_LAYERS_COUNT]) -> Option<HtmlCanvasElement> {
+/// The tile's picture of the same layers at whatever pooling and strengths it
+/// was last made at, for drawing while the right one waits to be made. It
+/// lines up the same, only less sharp or slower to draw, or as it was before a
+/// slider moved. `None` when there is none.
+pub fn old_canvas(key: &Key, strengths: Strengths) -> Option<HtmlCanvasElement> {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
         let frame = c.frame;
-        let b = c.touch(key)?.canvas.as_mut().filter(|b| b.shown == shown)?;
+        let same = |b: &&mut Blended| b.strengths.shown() == strengths.shown();
+        let b = c.touch(key)?.canvas.as_mut().filter(same)?;
         b.frame = frame;
         Some(b.canvas.clone())
     })

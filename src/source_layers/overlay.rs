@@ -7,12 +7,12 @@
 use super::{
     cache, detail, live, target, Layer, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS, TILE_COLUMNS,
 };
-use super::{tiles_for, DetailFrom, Target, TILE_SAMPLES};
+use super::{tiles_for, DetailFrom, Strengths, Target, TILE_SAMPLES};
+use crate::dsp::resonators::{bandwidth_without_gaps, middle_bandwidth_hz, ResonatorHybridMode};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
-use crate::dsp::resonators::{bandwidth_without_gaps, middle_bandwidth_hz, ResonatorHybridMode};
 use web_sys::{CanvasRenderingContext2d, HtmlCanvasElement};
 
 /// Each layer's colour, its opacity where the network's picture is at full
@@ -171,18 +171,19 @@ impl Placement {
 /// the picture is drawn smaller than the tile. Echo goes underneath, then
 /// transients, then lines; each layer's opacity comes from its brightness
 /// and its [`STYLE`].
-pub fn blend(layers: &[u8], shown: [bool; SOURCE_LAYERS_COUNT], pool: Pool) -> Vec<u8> {
-    blend_rows(layers, shown, pool, 0..SOURCE_LAYERS_ROWS)
+pub fn blend(layers: &[u8], strengths: Strengths, pool: Pool) -> Vec<u8> {
+    blend_rows(layers, strengths, pool, 0..SOURCE_LAYERS_ROWS)
 }
 
 /// [`blend`] for tile rows `rows` only (0 is 0 Hz), which start and end at
 /// multiples of `pool.rows` ([`Placement::rows`]).
 pub fn blend_rows(
     layers: &[u8],
-    shown: [bool; SOURCE_LAYERS_COUNT],
+    strengths: Strengths,
     pool: Pool,
     rows: std::ops::Range<usize>,
 ) -> Vec<u8> {
+    let shown = strengths.shown();
     let plane = SOURCE_LAYERS_ROWS * TILE_COLUMNS;
     let (w, h) = (TILE_COLUMNS / pool.cols, rows.len() / pool.rows);
     let mut brightest: [Vec<u8>; SOURCE_LAYERS_COUNT] = Default::default();
@@ -207,13 +208,14 @@ pub fn blend_rows(
             }
         }
     }
-    compose(&brightest, shown, w * h, strength)
+    compose(&brightest, strengths, w * h, strength)
 }
 
 /// [`blend`] of the pictures packed by [`cache::pack_zeros`], without
 /// unpacking them: only the bytes the packing kept are looked at, so a tile
 /// that is mostly zeros blends quickly.
-pub fn blend_packed(packed: &[u8], shown: [bool; SOURCE_LAYERS_COUNT], pool: Pool) -> Vec<u8> {
+pub fn blend_packed(packed: &[u8], strengths: Strengths, pool: Pool) -> Vec<u8> {
+    let shown = strengths.shown();
     let plane = SOURCE_LAYERS_ROWS * TILE_COLUMNS;
     let (w, h) = (TILE_COLUMNS / pool.cols, SOURCE_LAYERS_ROWS / pool.rows);
     let mut brightest: [Vec<u8>; SOURCE_LAYERS_COUNT] = Default::default();
@@ -248,7 +250,7 @@ pub fn blend_packed(packed: &[u8], shown: [bool; SOURCE_LAYERS_COUNT], pool: Poo
             rest = tail;
         }
     }
-    compose(&brightest, shown, w * h, strength)
+    compose(&brightest, strengths, w * h, strength)
 }
 
 /// The part of layer `i`'s full opacity (0 to 1) that a brightness of 0 to 1
@@ -259,18 +261,20 @@ pub(super) fn strength(i: usize, brightness: f32) -> f32 {
 
 /// RGBA pixels from each shown layer's value in each of `pixels` pixels:
 /// echo underneath, then transients, then lines, each layer's opacity from
-/// its value (`strength`, with values of 0 to 1) and its [`STYLE`], with the
-/// colours mixed as [`OVER_ECHO`] says.
+/// its value (`strength`, with values of 0 to 1), its [`STYLE`] and its slider
+/// in the Spec menu (`strengths`), with the colours mixed as [`OVER_ECHO`] says.
 pub(super) fn compose(
     values: &[Vec<u8>; SOURCE_LAYERS_COUNT],
-    shown: [bool; SOURCE_LAYERS_COUNT],
+    strengths: Strengths,
     pixels: usize,
     strength: fn(usize, f32) -> f32,
 ) -> Vec<u8> {
     // Each layer's opacity for each value.
     let opacity: [[f32; 256]; SOURCE_LAYERS_COUNT] = std::array::from_fn(|i| {
-        std::array::from_fn(|v| STYLE[i].1 * strength(i, v as f32 / 255.0))
+        let full = STYLE[i].1 * strengths.factor(i);
+        std::array::from_fn(|v| (full * strength(i, v as f32 / 255.0)).min(1.0))
     });
+    let shown = strengths.shown();
     let mut out = vec![0u8; pixels * 4];
     for p in 0..pixels {
         let (mut rgb, mut a) = ([0.0f32; 3], 0.0f32);
@@ -312,27 +316,26 @@ pub(super) fn compose(
 /// Spectrogram or the Resonators view ([`super::has_layers`]). The others keep
 /// their colours. Tracks.
 ///
-/// The spectrogram under the layers is then grey and dimmed, so that the only
+/// The spectrogram under the layers is then grey and dimmed ([`super::background`]), so that the only
 /// colours in the picture are the layers' own: by a CSS filter in the flat
 /// view (`.source-layers-canvas` in style.css) and by the shader in 3D. An MP4
 /// export with the layers does it with a canvas filter.
 pub fn on(state: AppState) -> bool {
-    state.source_layers.enabled().get()
-        && super::has_layers(state.viewmode.main_view().get())
+    state.source_layers.enabled().get() && super::has_layers(state.viewmode.main_view().get())
 }
 
 /// A colour of a spectrogram that is drawn without a CSS filter, as [`on`]
-/// says: grey, and dimmed where it has layers over it.
-pub fn under_layers([r, g, b]: [u8; 3], dimmed: bool) -> [u8; 3] {
-    // The same as grayscale(1) brightness(0.55) in style.css.
+/// says: grey, with its brightness multiplied by `background`.
+pub fn under_layers([r, g, b]: [u8; 3], background: f64) -> [u8; 3] {
+    // The same as grayscale(1) brightness(..) in style.css.
     let grey = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
-    [(grey * if dimmed { 0.55 } else { 1.0 }) as u8; 3]
+    [(grey * background as f32) as u8; 3]
 }
 
 /// The layers to draw now.
 pub struct Wanted {
     target: Target,
-    shown: [bool; SOURCE_LAYERS_COUNT],
+    strengths: Strengths,
     detail_from: DetailFrom,
     /// The rows of the resonator tiles on screen, in the Resonators view.
     resonators: Option<(detail::resonators::Bank, usize)>,
@@ -349,16 +352,20 @@ pub fn wanted(state: AppState) -> Option<Wanted> {
     }
     sl.tiles_ready().track();
     sl.pictures_left().track();
-    let shown = sl.shown().get();
+    let strengths = Strengths::now(state);
     let detail_from = sl.detail_from().get();
     let target = target(state)?;
     // The live view has no spectrogram tiles, so its layers are as the network gives them.
     let is_live = target.source.is_none();
-    let detail_from = if is_live { DetailFrom::Model } else { detail_from };
+    let detail_from = if is_live {
+        DetailFrom::Model
+    } else {
+        detail_from
+    };
     let resonators = resonator_rows(state, f64::from(target.rate)).filter(|_| !is_live);
-    shown.iter().any(|&s| s).then_some(Wanted {
+    strengths.any().then_some(Wanted {
         target,
-        shown,
+        strengths,
         detail_from,
         resonators,
     })
@@ -371,7 +378,11 @@ fn resonator_rows(state: AppState, rate: f64) -> Option<(detail::resonators::Ban
     if state.viewmode.main_view().get() != crate::state::MainView::Resonators {
         return None;
     }
-    let (lo, hi) = state.resonator.viewport_range().get().unwrap_or((0.0, rate / 2.0));
+    let (lo, hi) = state
+        .resonator
+        .viewport_range()
+        .get()
+        .unwrap_or((0.0, rate / 2.0));
     let band = detail::resonators::Band { lo, hi };
     let lod = crate::canvas::tile_cache::select_lod(state.view.zoom_level().get());
     let rows = state.resonator.fft_mode().get().fft_for_lod(lod) / 2 + 1;
@@ -436,7 +447,7 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
     }
     let Wanted {
         target: t,
-        shown,
+        strengths,
         detail_from,
         resonators,
     } = wanted;
@@ -483,7 +494,7 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
                 lod,
                 scroll,
                 visible,
-                shown: *shown,
+                strengths: *strengths,
             };
             let packed = |tile: u64, f: &mut dyn FnMut(&[u8])| {
                 let key = cache::drawn_key(t, tile)?;
@@ -502,7 +513,7 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
         _ => None,
     };
     // Tiles from the middle outwards. A tile whose picture waits is drawn
-    // with its picture at its old pooling.
+    // with its picture at its old pooling or strengths.
     let mut without = Vec::new();
     let mut draw_rest = || {
         for tile in tiles_for(scroll * rate, (scroll + visible) * rate, t.total) {
@@ -511,12 +522,12 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
                 continue;
             };
             let make = js_sys::Date::now() - t0 < MAKING_MS;
-            let img = cache::canvas(&key, *shown, pool, make).or_else(|| {
+            let img = cache::canvas(&key, *strengths, pool, make).or_else(|| {
                 if make {
                     return None;
                 }
                 waiting = true;
-                cache::canvas_any_pool(&key, *shown)
+                cache::old_canvas(&key, *strengths)
             });
             let Some(img) = img else {
                 continue;
@@ -525,7 +536,7 @@ pub fn draw(state: AppState, ctx: &CanvasRenderingContext2d, wanted: &Wanted, vi
         }
         // A recording that has just stopped: the tiles from before the stop.
         if let Some((of_live, origin)) = live::held(t) {
-            draw_held(ctx, &place, &of_live, origin, scroll, &without, *shown);
+            draw_held(ctx, &place, &of_live, origin, scroll, &without, *strengths);
         }
     };
     match rest {
@@ -551,7 +562,7 @@ fn draw_held(
     origin: f64,
     scroll: f64,
     without: &[u64],
-    shown: [bool; SOURCE_LAYERS_COUNT],
+    strengths: Strengths,
 ) {
     if without.is_empty() {
         live::let_go();
@@ -574,7 +585,7 @@ fn draw_held(
         let samples = |s: f64| (s + origin) * of_live.rate;
         for live_tile in tiles_for(samples(start), samples(start + secs), t.total) {
             let img = cache::drawn_key(t, live_tile)
-                .and_then(|key| cache::canvas(&key, shown, pool, true));
+                .and_then(|key| cache::canvas(&key, strengths, pool, true));
             if let Some(img) = img {
                 of_live.draw(ctx, &img, live_tile, 0..SOURCE_LAYERS_ROWS, scroll + origin);
             }
@@ -704,7 +715,10 @@ pub fn SourceLayersNote() -> impl IntoView {
         state.viewmode.spectrogram_canvas_width().track();
         note(state)
     });
-    move || text.get().map(|t| view! { <div class="source-layers-note">{t}</div> })
+    move || {
+        text.get()
+            .map(|t| view! { <div class="source-layers-note">{t}</div> })
+    }
 }
 
 #[cfg(test)]
@@ -740,7 +754,7 @@ mod tests {
             .map(|i| (i * 7 % 251) as u8)
             .collect();
         let pool = Pool { cols: 2, rows: 4 };
-        let shown = [true, false, true];
+        let shown = Strengths::usual([true, false, true]);
         let full = blend(&layers, shown, pool);
         let part = blend_rows(&layers, shown, pool, 400..800);
         let w = TILE_COLUMNS / pool.cols * 4;
@@ -758,11 +772,29 @@ mod tests {
         let top = plane - TILE_COLUMNS;
         layers[Layer::Echo.index() * plane + top..][..2].fill(255);
         layers[Layer::Lines.index() * plane + top + 1] = 100;
-        let rgba = blend(&layers, [true; 3], Pool { cols: 1, rows: 1 });
+        let rgba = blend(
+            &layers,
+            Strengths::usual([true; 3]),
+            Pool { cols: 1, rows: 1 },
+        );
         assert_eq!(rgba[..3], STYLE[Layer::Echo.index()].0);
         assert_eq!(rgba[4..7], STYLE[Layer::Lines.index()].0);
         assert!(rgba[7] > rgba[3]);
         assert_eq!(rgba[8..12], [0; 4]);
+    }
+
+    #[test]
+    fn a_slider_makes_its_own_layer_stronger_or_fainter() {
+        let values = [vec![40u8], vec![], vec![40u8]];
+        let alpha =
+            |lines: u8, echo: u8| compose(&values, Strengths([lines, 0, echo]), 1, strength)[3];
+        assert!(alpha(100, 0) > alpha(50, 0) && alpha(200, 0) > alpha(100, 0));
+        assert_eq!(alpha(0, 0), 0);
+        let usual = f32::from(alpha(0, 100));
+        assert!((f32::from(alpha(0, 200)) - 2.0 * usual).abs() <= 1.0);
+        // Never more than opaque.
+        let loud = [vec![255u8], vec![], vec![]];
+        assert_eq!(compose(&loud, Strengths([200, 0, 0]), 1, strength)[3], 255);
     }
 
     #[test]
@@ -781,7 +813,9 @@ mod tests {
                 [true, true, true],
                 [false, true, false],
                 [true, false, true],
-            ] {
+            ]
+            .map(Strengths::usual)
+            {
                 assert_eq!(
                     blend_packed(&packed, shown, pool),
                     blend(&layers, shown, pool),

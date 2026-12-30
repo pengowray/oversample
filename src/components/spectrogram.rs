@@ -628,7 +628,8 @@ pub fn Spectrogram() -> impl IntoView {
                 .then(|| crate::source_layers::overlay::wanted(state))
                 .flatten();
             let layers_on = crate::source_layers::overlay::on(state);
-            let dimmed_3d = shown_3d && layers_on;
+            let behind_layers =
+                (shown_3d && layers_on).then(|| crate::source_layers::background(state));
             // In the flat view the layers cover this canvas, so the marks go
             // on a canvas above them.
             let marks_canvas = (layers_on && !shown_3d)
@@ -1963,7 +1964,7 @@ pub fn Spectrogram() -> impl IntoView {
                         end_px: (duration - scroll) * px_per_sec,
                         height_pct: height_3d,
                         colormap: colormap_3d,
-                        dimmed: dimmed_3d,
+                        behind_layers,
                         crop_lo: freq_crop_lo,
                         crop_hi: freq_crop_hi,
                         mobile: state.status.is_mobile().get_untracked(),
@@ -2255,7 +2256,10 @@ pub fn Spectrogram() -> impl IntoView {
             <BandGutter/>
             <div class="chart-body" node_ref=body_ref>
             <crate::components::species_panel::SpeciesLane model=sketch/>
-            <div class="chart-stage">
+            <div
+                class="chart-stage"
+                style=("--behind-layers", move || crate::source_layers::background(state).to_string())
+            >
             <canvas
                 node_ref=canvas_ref
                 style:pointer-events=move || if state.status.viewport_zoomed().get() { "none" } else { "auto" }

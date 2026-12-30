@@ -16,7 +16,7 @@ use super::inset::{Inset, Packed};
 use super::overlay::{blend_rows, Placement, Pool};
 use super::{
     begin_export_job, cache, detail, end_export_job, file_target, take_export_results, tiles_for,
-    worker, DetailFrom, ExportFailure, Quality, Target, SOURCE_LAYERS_COUNT, TILE_COLUMNS,
+    worker, DetailFrom, ExportFailure, Quality, Strengths, Target, TILE_COLUMNS,
 };
 use crate::pip::PipBox;
 use crate::state::store_fields::*;
@@ -136,13 +136,13 @@ pub fn set_checked(state: AppState, context: TickContext, on: bool) {
 /// The file and the layers to draw, when the export should draw source
 /// layers: the checkbox is shown and ticked, and at least one layer is
 /// ticked in the View menu.
-pub fn wanted(state: AppState) -> Option<(Target, [bool; SOURCE_LAYERS_COUNT])> {
+pub fn wanted(state: AppState) -> Option<(Target, Strengths)> {
     let offer = offer(state)?;
-    let shown = state.source_layers.shown().get();
-    if !offer.checked || !shown.iter().any(|&s| s) {
+    let strengths = Strengths::now(state);
+    if !offer.checked || !strengths.any() {
         return None;
     }
-    Some((file_target(state)?, shown))
+    Some((file_target(state)?, strengths))
 }
 
 /// A wait in seconds as the checkbox shows it, rounded to what is worth
@@ -191,8 +191,10 @@ pub struct ExportLayers {
     /// close-up. Empty when the video has neither.
     packed: Rc<Packed>,
     keep_packed: bool,
-    shown: [bool; SOURCE_LAYERS_COUNT],
+    strengths: Strengths,
     detail_from: DetailFrom,
+    /// The brightness of the spectrogram under them ([`super::background`]).
+    pub background: f64,
 }
 
 /// What a zoomed-in video draws its layers from, with the spectrogram's
@@ -212,13 +214,13 @@ impl ExportLayers {
     }
 
     /// Adds a tile's pictures, packed by [`cache::pack_zeros`].
-    fn add(&mut self, tile: u64, packed: &[u8], shown: [bool; SOURCE_LAYERS_COUNT]) {
+    fn add(&mut self, tile: u64, packed: &[u8]) {
         // Nothing else has it before all tiles are added.
         if let Some(kept) = Rc::get_mut(&mut self.packed).filter(|_| self.keep_packed) {
             kept.insert(tile, packed.to_vec());
         }
         let layers = cache::unpack_layers(packed);
-        let rgba = blend_rows(&layers, shown, self.pool, self.rows.clone());
+        let rgba = blend_rows(&layers, self.strengths, self.pool, self.rows.clone());
         self.tiles.insert(tile, pack(&rgba));
     }
 
@@ -253,7 +255,7 @@ impl ExportLayers {
                     lod: d.lod,
                     scroll,
                     visible,
-                    shown: self.shown,
+                    strengths: self.strengths,
                 };
                 let with_packed = |tile: u64, f: &mut dyn FnMut(&[u8])| {
                     self.packed.get(&tile).map(|p| f(p)).map(|_| d.quality)
@@ -283,7 +285,12 @@ impl ExportLayers {
 
     /// The layers for the pulse close-up.
     pub fn inset(&self) -> Inset {
-        Inset::of_export(self.packed.clone(), self.shown, self.detail_from)
+        Inset::of_export(
+            self.packed.clone(),
+            self.strengths,
+            self.detail_from,
+            self.background,
+        )
     }
 
     /// Spectrogram tiles on each side of the frame that its layers depend on.
@@ -305,7 +312,7 @@ pub async fn prepare(
     from: f64,
     to: f64,
     place: Placement,
-    shown: [bool; SOURCE_LAYERS_COUNT],
+    strengths: Strengths,
 ) -> Prepared {
     let rate = f64::from(t.rate);
     let quality = t.quality;
@@ -329,8 +336,9 @@ pub async fn prepare(
         }),
         packed: Rc::default(),
         keep_packed: detail_from.lod(zoom).is_some() || untrack(|| PipBox::Pulse.shown(state)),
-        shown,
+        strengths,
         detail_from,
+        background: untrack(|| super::background(state)),
     };
     let mut missing = Vec::new();
     for (n, tile) in tiles_for(from * rate, to * rate, t.total)
@@ -338,7 +346,7 @@ pub async fn prepare(
         .enumerate()
     {
         let key = cache::key(&t, tile);
-        if !cache::with_packed(&key, &mut |p| layers.add(tile, p, shown)) {
+        if !cache::with_packed(&key, &mut |p| layers.add(tile, p)) {
             missing.push(tile);
         }
         // The cache can hold hundreds of this export's tiles: let the page
@@ -364,7 +372,7 @@ pub async fn prepare(
         for (tile, computed) in results {
             done += 1;
             if let Some(computed) = computed {
-                layers.add(tile, &computed, shown);
+                layers.add(tile, &computed);
             }
         }
         if failure.is_some() || done >= total {

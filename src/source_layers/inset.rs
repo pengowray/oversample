@@ -5,7 +5,7 @@
 
 use super::detail::{self, Columns, Levels};
 use super::overlay::{self, compose, strength};
-use super::{cache, DetailFrom, Target, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS};
+use super::{cache, DetailFrom, Strengths, Target, HOP, SOURCE_LAYERS_COUNT, SOURCE_LAYERS_ROWS};
 use crate::dsp::pulse_find::{Frame, Picture};
 use crate::pip::focus::SoundId;
 use crate::state::store_fields::*;
@@ -29,8 +29,10 @@ enum Tiles {
 #[derive(Clone)]
 pub struct Inset {
     tiles: Tiles,
-    shown: [bool; SOURCE_LAYERS_COUNT],
+    strengths: Strengths,
     detail_from: DetailFrom,
+    /// The brightness of the spectrogram under them ([`super::background`]).
+    pub background: f64,
 }
 
 impl Inset {
@@ -43,7 +45,8 @@ impl Inset {
         }
         let sl = state.source_layers;
         sl.tiles_ready().track();
-        let (shown, detail_from) = (sl.shown().get(), sl.detail_from().get());
+        let (strengths, detail_from) = (Strengths::now(state), sl.detail_from().get());
+        let background = super::background(state);
         let t = super::target(state)?;
         let same = match super::live::session_of(&t) {
             Some(session) => sound.session() == Some(session),
@@ -51,20 +54,23 @@ impl Inset {
         };
         same.then_some(Self {
             tiles: Tiles::OfView(t),
-            shown,
+            strengths,
             detail_from,
+            background,
         })
     }
 
     pub fn of_export(
         tiles: Rc<Packed>,
-        shown: [bool; SOURCE_LAYERS_COUNT],
+        strengths: Strengths,
         detail_from: DetailFrom,
+        background: f64,
     ) -> Self {
         Self {
             tiles: Tiles::Own(tiles),
-            shown,
+            strengths,
             detail_from,
+            background,
         }
     }
 
@@ -85,7 +91,8 @@ impl Inset {
         let (cols, rows) = (spectrogram.cols, spectrogram.rows);
         let first = frame.start_s * f64::from(rate);
         let each = frame.span_s * f64::from(rate) / cols.max(1) as f64;
-        if !self.shown.contains(&true) {
+        let shown = self.strengths.shown();
+        if !self.strengths.any() {
             return None;
         }
         let (columns, known) =
@@ -109,9 +116,9 @@ impl Inset {
         let in_view = row(frame.lo_hz).floor() as usize..row(frame.hi_hz).ceil() as usize;
         let strengths = if self.detail_from == DetailFrom::Spectrogram && each < HOP as f64 {
             let levels = levels(spectrogram, frame, rate);
-            detail::refine(&levels, &columns, first, each, self.shown, 1, in_view)
+            detail::refine(&levels, &columns, first, each, shown, 1, in_view)
         } else {
-            plain(&columns, first, each, cols, self.shown, in_view)
+            plain(&columns, first, each, cols, shown, in_view)
         };
 
         let hz_each = (frame.hi_hz - frame.lo_hz) / rows as f64;
@@ -145,7 +152,7 @@ impl Inset {
             }
             out
         });
-        let mut rgba = compose(&values, self.shown, cols * rows, |_, v| v);
+        let mut rgba = compose(&values, self.strengths, cols * rows, |_, v| v);
         for line in rgba.chunks_exact_mut(cols * 4) {
             line[..computed.start * 4].fill(0);
             line[computed.end * 4..].fill(0);
@@ -226,7 +233,7 @@ mod tests {
         let row = (Layer::Lines.index() * SOURCE_LAYERS_ROWS + 256) * TILE_COLUMNS;
         layers[row..row + TILE_COLUMNS].fill(255);
         let tiles = Rc::new(HashMap::from([(0, cache::pack_zeros(&layers))]));
-        Inset::of_export(tiles, [true; 3], detail_from)
+        Inset::of_export(tiles, Strengths::usual([true; 3]), detail_from, 0.55)
     }
 
     fn picture(cols: usize) -> Picture {

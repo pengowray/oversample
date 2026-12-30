@@ -637,6 +637,51 @@ test("only the Spectrogram and Resonators views are grey under Source layers", a
   expect(errors).toEqual([]);
 });
 
+test("the sliders set how strong each layer is and how bright the spectrogram behind them, and are kept", async ({ page }) => {
+  const { errors } = await open(page);
+  const stage = page.locator(".main-view .chart-stage");
+  const brightness = () =>
+    stage.locator("> canvas").first().evaluate((el) => getComputedStyle(el).filter.match(/brightness\(([\d.]+)/)?.[1]);
+  /** The most opaque pixel of the layers: 255 is the Lines line at full strength. */
+  const opacity = () =>
+    stage.locator("canvas.source-layers-canvas").evaluate((el) => {
+      const c = el as HTMLCanvasElement;
+      const { data } = c.getContext("2d")!.getImageData(0, 0, c.width, c.height);
+      let most = 0;
+      for (let i = 3; i < data.length; i += 4) most = Math.max(most, data[i]);
+      return most;
+    });
+  await expect.poll(opacity, { timeout: 30_000 }).toBe(255);
+  await expect.poll(brightness).toBe("0.55");
+
+  await specButton(page).click();
+  const slider = (name: string) => page.getByRole("slider", { name });
+  for (const name of ["Tones", "Clicks", "Echo"]) await expect(slider(`${name} strength`)).toHaveValue("100");
+  await slider("Tones strength").fill("40");
+  await slider("Clicks strength").fill("20");
+  // Where the two lines cross: 40% over 18% of the 60% that is left.
+  await expect.poll(opacity).toBeLessThan(140);
+  expect(await opacity()).toBeGreaterThan(120);
+  await slider("Background brightness").fill("15");
+  await expect.poll(brightness).toBe("0.15");
+  // A layer that is not drawn has no strength to set.
+  await layerRow(page, "Tones").locator("input").uncheck();
+  await expect(slider("Tones strength")).toBeDisabled();
+  await expect.poll(opacity).toBeLessThan(60);
+  await layerRow(page, "Tones").locator("input").check();
+  await slider("Clicks strength").dblclick();
+  await expect(slider("Clicks strength")).toHaveValue("100");
+  await page.screenshot({ path: "test-results/source-layers-sliders.png" });
+
+  await page.reload();
+  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(silentWav(2));
+  await expect.poll(brightness, { timeout: 30_000 }).toBe("0.15");
+  await specButton(page).click();
+  await expect(slider("Tones strength")).toHaveValue("40");
+  await expect(slider("Background brightness")).toHaveValue("15");
+  expect(errors).toEqual([]);
+});
+
 /** A WAV of a steady 40 kHz tone over quiet noise. */
 function toneWav(seconds: number) {
   const wav = silentWav(seconds);

@@ -5,6 +5,7 @@
 //! a line with Delete.
 
 use super::{overlay, DetailFrom, Layer, Quality, Status};
+use super::{BACKGROUND_USUAL, STRENGTH_MAX, STRENGTH_MIN, STRENGTH_USUAL};
 use crate::classifier::store::text as store_text;
 use crate::state::store_fields::*;
 use crate::state::AppState;
@@ -153,6 +154,43 @@ const BEST_TITLE: &str =
 const SHARPEN_TITLE: &str =
     "Fits the colours to sounds that change pitch. When off, the colours can look like blocks.";
 
+/// A slider in steps of 5 percent, with its value. A double-click sets the `usual` value.
+#[component]
+fn PercentSlider(
+    /// For screen readers, and in the tooltip.
+    name: String,
+    range: (u8, u8),
+    usual: u8,
+    value: Signal<u8>,
+    set: impl Fn(u8) + Copy + 'static,
+    /// The checkbox beside it is off.
+    off: Signal<bool>,
+) -> impl IntoView {
+    view! {
+        <input
+            type="range"
+            class="setting-range"
+            min=range.0.to_string()
+            max=range.1.to_string()
+            step="5"
+            title=format!("{name}. Double-click for {usual}\u{a0}%.")
+            aria-label=name
+            aria-valuetext=move || format!("{}\u{a0}%", value.get())
+            prop:value=move || value.get().to_string()
+            prop:disabled=off
+            on:input=move |ev: web_sys::Event| {
+                let input: Option<web_sys::HtmlInputElement> =
+                    ev.target().and_then(|t| t.dyn_into().ok());
+                if let Some(v) = input.and_then(|i| i.value().parse().ok()) {
+                    set(v);
+                }
+            }
+            on:dblclick=move |_| set(usual)
+        />
+        <span class="dsp-custom-value" class:off=off>{move || format!("{}\u{a0}%", value.get())}</span>
+    }
+}
+
 #[component]
 pub fn SourceLayersOption() -> impl IntoView {
     let state = expect_context::<AppState>();
@@ -169,23 +207,44 @@ pub fn SourceLayersOption() -> impl IntoView {
                         {Layer::ALL.into_iter().map(|layer| {
                             let i = layer.index();
                             view! {
-                                <label class="source-layers-layer">
-                                    <input
-                                        type="checkbox"
-                                        prop:checked=move || sl.shown().get()[i]
-                                        on:change=move |ev: web_sys::Event| {
-                                            let on = checked(&ev);
-                                            sl.shown().update(|s| s[i] = on);
-                                        }
+                                <div class="source-layers-row">
+                                    <label class="source-layers-layer">
+                                        <input
+                                            type="checkbox"
+                                            prop:checked=move || sl.shown().get()[i]
+                                            on:change=move |ev: web_sys::Event| {
+                                                let on = checked(&ev);
+                                                sl.shown().update(|s| s[i] = on);
+                                            }
+                                        />
+                                        <span
+                                            class="source-layers-swatch"
+                                            style:background-color=overlay::css_color(layer)
+                                        ></span>
+                                        {layer.label()}
+                                    </label>
+                                    <PercentSlider
+                                        name=format!("{} strength", layer.label())
+                                        range=(STRENGTH_MIN, STRENGTH_MAX)
+                                        usual=STRENGTH_USUAL
+                                        value=Signal::derive(move || sl.strength().get()[i])
+                                        set=move |v| super::set_strength(state, layer, v)
+                                        off=Signal::derive(move || !sl.shown().get()[i])
                                     />
-                                    <span
-                                        class="source-layers-swatch"
-                                        style:background-color=overlay::css_color(layer)
-                                    ></span>
-                                    {layer.label()}
-                                </label>
+                                </div>
                             }
                         }).collect_view()}
+                        <div class="source-layers-row">
+                            <span class="source-layers-layer source-layers-background">"Background"</span>
+                            <PercentSlider
+                                name="Background brightness".to_string()
+                                range=(0, 100)
+                                usual=BACKGROUND_USUAL
+                                value=Signal::derive(move || sl.background().get())
+                                set=move |v| super::set_background(state, v)
+                                off=Signal::derive(|| false)
+                            />
+                        </div>
                         {super::best_offered(state).then(|| view! { <QualityRow/> })}
                         <label class="source-layers-layer source-layers-sharpen" title=SHARPEN_TITLE>
                             <input

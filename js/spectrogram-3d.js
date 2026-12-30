@@ -182,7 +182,7 @@ uniform vec2 uSize;
 uniform vec2 uBand;       // the part in colour, bottom to top, 0..1
 uniform vec2 uData;       // start and end of the recording, px
 uniform float uPlayhead;  // px, below -1e5 when hidden
-uniform bool uDimmed;     // grey and dimmed, under the source layers
+uniform float uBehind;    // under the source layers: grey, at this brightness. Else -1
 in vec2 vFlat;
 in vec3 vNormal;
 in float vCut;
@@ -199,8 +199,8 @@ void main() {
     float lit = dot(normalize(vNormal), sun) / sun.z;
     c *= clamp(0.55 + 0.45 * lit, 0.45, 1.3);
     c *= 1.0 - 0.75 * vCut;
-    // The same as grayscale(1) brightness(0.55) in style.css.
-    if (uDimmed) c = vec3(0.55 * dot(c, vec3(0.2126, 0.7152, 0.0722)));
+    // The same as grayscale(1) brightness(..) in style.css.
+    if (uBehind >= 0.0) c = vec3(uBehind * dot(c, vec3(0.2126, 0.7152, 0.0722)));
     vec4 marks = texture(uMarks, uv);
     c = marks.rgb + c * (1.0 - marks.a);
     float d = abs(vFlat.x - uPlayhead) / max(fwidth(vFlat.x), 1e-4);
@@ -362,7 +362,7 @@ void main() {
             gl.uniform2f(at.uBand, s.bandLo, s.bandHi);
             gl.uniform2f(at.uData, s.start, s.end);
             gl.uniform1f(at.uPlayhead, playhead);
-            gl.uniform1i(at.uDimmed, s.dimmed);
+            gl.uniform1f(at.uBehind, s.behind);
         }
 
         function drawBalls() {
@@ -433,7 +433,7 @@ void main() {
                         width: v[0], height: v[1], cos: v[2], sin: v[3], distance: v[4],
                         depth: v[5], rise: v[6], nx: v[7], ny: v[8], cell: v[9],
                         phase: v[10], bandLo: v[11], bandHi: v[12], start: v[13], end: v[14],
-                        dimmed: v[15],
+                        behind: v[15],
                     },
                 };
                 if (disposed || gl.isContextLost()) return;

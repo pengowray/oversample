@@ -136,6 +136,11 @@ pub mod keys {
     /// "Sharpen when zoomed in" under the source layers' checkboxes
     /// (`source_layers::DetailFrom::key`). Unset means spectrogram.
     pub const SOURCE_LAYERS_DETAIL: &str = "oversample_source_layers_detail";
+    /// The sliders beside the source layers' checkboxes, in percent, in the order of
+    /// `source_layers::Layer::ALL`: "100,100,100".
+    pub const SOURCE_LAYERS_STRENGTH: &str = "oversample_source_layers_strength";
+    /// "Background" under them: the brightness of the spectrogram, in percent.
+    pub const SOURCE_LAYERS_BACKGROUND: &str = "oversample_source_layers_background";
     /// The Noise menu's Denoised copy Strength: "normal" or "heavy".
     pub const DENOISE_STRENGTH: &str = "oversample_denoise_strength";
     /// Xeno-Canto API key saved in the browser (web build only; the desktop app

@@ -1290,7 +1290,7 @@ fn render_frame(
             Some(_) => ColormapMode::Uniform(Colormap::Greyscale),
             None => r.colormap,
         },
-        r.layers.is_some(),
+        r.layers.as_ref().map(|l| l.background),
         scroll_col,
         zoom,
         visible_time,
@@ -1340,7 +1340,7 @@ fn render_frame_3d(
         three.surface.level_ctx(),
         r,
         ColormapMode::Uniform(Colormap::Greyscale),
-        false,
+        None,
         scroll_col,
         zoom,
         visible_time,
@@ -1376,7 +1376,7 @@ fn render_frame_3d(
             end_px: (r.duration - scroll_offset) * px_per_sec,
             height_pct: three.height_pct,
             colormap: r.colormap,
-            dimmed: r.layers.is_some(),
+            behind_layers: r.layers.as_ref().map(|l| l.background),
             crop_lo: r.freq_crop_lo,
             crop_hi: r.freq_crop_hi,
             mobile: false,
@@ -1408,7 +1408,7 @@ fn draw_spectrogram(
     ctx: &CanvasRenderingContext2d,
     r: &RenderParams,
     colormap: ColormapMode,
-    dimmed: bool,
+    behind_layers: Option<f64>,
     scroll_col: f64,
     zoom: f64,
     visible_time: f64,
@@ -1418,9 +1418,9 @@ fn draw_spectrogram(
     ctx.set_fill_style_str("#000");
     ctx.fill_rect(0.0, 0.0, r.canvas_w as f64, r.canvas_h as f64);
 
-    let grey = dimmed;
-    if grey {
-        ctx.set_filter("grayscale(1) brightness(0.55)");
+    let grey = behind_layers.is_some();
+    if let Some(brightness) = behind_layers {
+        ctx.set_filter(&format!("grayscale(1) brightness({brightness})"));
     }
 
     // Blit spectrogram tiles

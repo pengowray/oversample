@@ -4187,7 +4187,7 @@ a.open-link-btn {
    so the only colours in the picture are the layers' own. (In 3D the shader in
    js/spectrogram-3d.js does this to the surface.) */
 .chart-stage:has(> canvas.source-layers-canvas) > canvas:first-of-type {
-    filter: grayscale(1) brightness(0.55);
+    filter: grayscale(1) brightness(var(--behind-layers, 0.55));
 }
 
 /* Spectrogram + chromagram take three parts of the main flex. */
@@ -15856,6 +15856,35 @@ body.hfr-nudge-on .hfr-switch {
 }
 .source-layers-layer {
     padding-left: 22px;
+}
+/* A layer or the spectrogram behind the layers, with its slider. The names have
+   one width, so that the sliders are under each other. */
+.source-layers-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding-right: 6px;
+}
+.source-layers-row > .source-layers-layer {
+    flex: 0 0 102px;
+    padding-right: 0;
+}
+.source-layers-row > .setting-range {
+    flex: 1;
+    min-width: 60px;
+}
+.source-layers-row > .setting-range:disabled,
+.source-layers-row > .dsp-custom-value.off {
+    opacity: 0.4;
+}
+.source-layers-background {
+    cursor: default;
+}
+/* As high as the Intensity sliders under them, for a finger. */
+@media (max-width: 640px) {
+    .source-layers-row > .setting-range {
+        height: 40px;
+    }
 }
 /* Not a layer, so a little apart from the layers' checkboxes. */
 .source-layers-sharpen {

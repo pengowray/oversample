@@ -90,6 +90,8 @@ struct Made {
     /// Tiles before and after it, and network tiles of the best quality, that
     /// it was made from. It is made again when there are more.
     from: [usize; 3],
+    /// It is made again for others.
+    strengths: Strengths,
     frame: u64,
 }
 
@@ -401,6 +403,7 @@ fn refine_rows(
 /// The tile's picture, as [`super::picture`] gives it.
 fn picture(
     key: Key,
+    strengths: Strengths,
     bank: &Bank,
     rate: f64,
     with_packed: WithPacked,
@@ -431,11 +434,15 @@ fn picture(
         made.get_mut(&key).map(|old| {
             old.frame = *frame;
             let more = from.iter().zip(old.from).any(|(now, then)| *now > then);
-            (old.canvas.clone(), old.width, more)
+            (
+                old.canvas.clone(),
+                old.width,
+                more || old.strengths != strengths,
+            )
         })
     });
     match old {
-        Some((canvas, width, more)) if !more || !make => return Ok((canvas, width, more)),
+        Some((canvas, width, again)) if !again || !make => return Ok((canvas, width, again)),
         None if !make => return Err(true),
         _ => {}
     }
@@ -457,7 +464,7 @@ fn picture(
     });
     let step_hz = (bank.band.hi - bank.band.lo) / levels.rows as f64;
     let blur = blur_for(rate as u32, bank, step_hz, hop);
-    let strengths = refine_rows(
+    let values = refine_rows(
         &levels,
         &columns,
         first as f64,
@@ -468,7 +475,7 @@ fn picture(
         key.shown,
     );
     let (width, rows) = (levels.width, levels.rows);
-    let rgba = compose(&strengths, key.shown, width * rows, |_, v| v);
+    let rgba = compose(&values, strengths, width * rows, |_, v| v);
     let canvas = rgba_canvas(&rgba, width as u32, rows as u32).ok_or(false)?;
     MADE.with_borrow_mut(|(made, frame)| {
         let frame = *frame;
@@ -478,6 +485,7 @@ fn picture(
                 canvas: canvas.clone(),
                 width,
                 from,
+                strengths,
                 frame,
             },
         );
@@ -526,10 +534,17 @@ pub fn draw(
             sound: stretch.sound,
             lod: stretch.lod,
             tile,
-            shown: stretch.shown,
+            shown: stretch.strengths.shown(),
             band: (band.lo.to_bits(), band.hi.to_bits()),
         };
-        picture(key, bank, place.rate, with_packed, may_make())
+        picture(
+            key,
+            stretch.strengths,
+            bank,
+            place.rate,
+            with_packed,
+            may_make(),
+        )
     })
 }
 

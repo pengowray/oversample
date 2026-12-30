@@ -341,8 +341,9 @@ pub struct Frame {
     pub height_pct: f64,
     /// The colours, with the HFR band in fractions of the recording's range.
     pub colormap: ColormapMode,
-    /// Grey and dimmed, under the source layers. The marks keep their colours.
-    pub dimmed: bool,
+    /// Under the source layers the surface is grey, at this brightness (0 to 1). The marks
+    /// keep their colours.
+    pub behind_layers: Option<f64>,
     /// The part of the recording's range that is in view, in fractions.
     pub crop_lo: f64,
     pub crop_hi: f64,
@@ -447,7 +448,7 @@ fn draw_on(view: &View, level: &HtmlCanvasElement, marks: &HtmlCanvasElement, fr
             band.1,
             start_px,
             frame.end_px,
-            f64::from(u8::from(frame.dimmed)),
+            frame.behind_layers.unwrap_or(-1.0),
         ],
     );
 }
