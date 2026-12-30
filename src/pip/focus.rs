@@ -143,7 +143,7 @@ impl SoundId {
 
     /// The same for a sound that is read `slow` times slower
     /// ([`Focus::slowed`]).
-    fn is_open_slowed(&self, state: AppState, slow: u32) -> bool {
+    pub fn is_open_slowed(&self, state: AppState, slow: u32) -> bool {
         let Some(id) = self.key.file else {
             return self.key.session == state.mic.processing_gen().get_untracked();
         };
@@ -302,6 +302,7 @@ impl Focus {
             total: self.end,
             channels: source.channel_count(),
             source: Some(source),
+            slow: self.slow,
         })
     }
 

@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
-import { stayLocal } from "./fake_classifier";
+import { LEFT, stayLocal, wav } from "./fake_classifier";
 import fs from "node:fs";
 import path from "node:path";
 import zlib from "zlib";
@@ -177,6 +177,21 @@ test.describe("garden", () => {
     expect(await rows.locator("b").allTextContents()).toEqual(names);
     await page.keyboard.press("Escape");
     await expect(rows).toHaveCount(0);
+    expect(errors).toEqual([]);
+  });
+
+  test("with HFR on a bat's band the sound is drawn 10 times slower", async ({ page }) => {
+    // Calls of 50 to 34 kHz.
+    const errors = await open(page, "bat.wav", wav([LEFT], 0x4, 2));
+    await page.locator(".hearing-bar .hfr-switch .switch-btn-top").click();
+    const made = () =>
+      page.evaluate(() => {
+        const g = (window as any).__oversample_garden;
+        return g.slower === 10 && g.first !== null ? (g.g.ready as number) : 0;
+      });
+    await expect.poll(made, { timeout: 60_000 }).toBeGreaterThan(1);
+    await expect(box(page).locator(".pip-empty")).toHaveCount(0, { timeout: 30_000 });
+    expect((await picture(page)).size).toBeGreaterThan(20_000);
     expect(errors).toEqual([]);
   });
 

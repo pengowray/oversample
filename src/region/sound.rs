@@ -21,6 +21,9 @@ pub struct Sound {
     pub channels: u32,
     /// `None`: the microphone.
     pub source: Option<Arc<dyn AudioSource>>,
+    /// How many times slower than it is the sound is read
+    /// ([`Focus::slowed`](crate::pip::focus::Focus::slowed)), 1 mostly.
+    pub slow: u32,
 }
 
 impl PartialEq for Sound {
@@ -54,6 +57,7 @@ impl Sound {
                 total: source.total_samples(),
                 channels: source.channel_count(),
                 source: Some(source),
+                slow: 1,
             })
         })
     }
@@ -78,6 +82,7 @@ impl Sound {
                 total: source.total_samples(),
                 channels: source.channel_count(),
                 source: Some(source),
+                slow: 1,
             })
         })
     }
@@ -95,6 +100,7 @@ impl Sound {
             total: live_ring_base() + with_live_samples(state.is_tauri, |s| s.len()) as u64,
             channels: 1,
             source: None,
+            slow: 1,
         })
     }
 
@@ -113,7 +119,7 @@ impl Sound {
 
     /// See [`SoundId::is_open`].
     pub fn is_open(&self, state: AppState) -> bool {
-        self.id().is_open(state)
+        self.id().is_open_slowed(state, self.slow)
     }
 
     /// Read samples `from..to` of each of `views`. `None` when they cannot be

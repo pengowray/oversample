@@ -325,6 +325,7 @@ mod tests {
             total: samples.len() as u64,
             channels: 1,
             source: None,
+            slow: 1,
         };
         let scan = Calls::new(&sound, lossy, how(&CallScanParams::default(), part));
         let read = |_| samples.to_vec();

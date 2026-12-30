@@ -277,6 +277,7 @@ mod tests {
             total,
             channels: 1,
             source: Some(source),
+            slow: 1,
         }
     }
 

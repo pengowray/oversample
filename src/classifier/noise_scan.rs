@@ -603,6 +603,7 @@ mod tests {
             total: samples.len() as u64,
             channels: 1,
             source: None,
+            slow: 1,
         };
         let read = |_| samples.to_vec();
         oversample_core::measure::testing::scan_in_blocks(Noise::new(&sound, part), read, len, &[])
