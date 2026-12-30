@@ -23,6 +23,9 @@ const AFTER_S = .4
 // for 9.2 s.
 const NOTES_S = 5, VOICE_S = 9.6
 const NOTES = 1, VOICE = 2
+// Two videos can have a moment with another last digit, and much of the garden changes at whole
+// 1/25 s: a moment that is just before one of these in one video has to be so in the other.
+const exact = s => Math.round(s * 1e6) / 1e6 + 1e-7
 
 export class Film extends Box {
   start(s) { return Math.max(0, Math.floor((s - BEFORE_S) / WHOLE_S)) * WHOLE_S }
@@ -30,6 +33,7 @@ export class Film extends Box {
   until(s) { return Math.min(s, this.ends) + AFTER_S }
 
   missing(s) {
+    s = exact(s)
     if (this.first === null) this.begin(s)
     const l = this.listen, last = Object.create(l), sound = [], moments = [], players = []
     if (l.at < this.until(s)) {
@@ -46,6 +50,7 @@ export class Film extends Box {
   // Makes the parts for the picture at `s`, also when what BirdNET hears of them is missing.
   // Gives NOTES and VOICE, added, when it needs them, and -1 when some of the sound is missing.
   grow(s) {
+    s = exact(s)
     const {g, listen} = this, {scene} = g
     while (listen.at < this.until(s)) {
       const at = listen.at
@@ -71,7 +76,7 @@ export class Film extends Box {
     const {g} = this, {stage} = g, {box, r} = stage, c = this.canvas ||= document.createElement('canvas'), w = Math.round(box.clientWidth * scale), h = Math.round(box.clientHeight * scale)
     if (r.getContext().isContextLost()) throw new Error('the graphics card stopped')
     if (this.size !== `${w} ${h}`) { this.size = `${w} ${h}`; c.width = w; c.height = h; stage.ratio = scale; stage.size() }
-    g.film(Math.min(s, this.ends, g.ready))
+    g.film(Math.min(exact(s), this.ends, g.ready))
     const ctx = c.getContext('2d')
     ctx.setTransform(1, 0, 0, 1, 0, 0)
     ctx.drawImage(r.domElement, 0, 0, w, h)

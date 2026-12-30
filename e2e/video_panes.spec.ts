@@ -694,10 +694,13 @@ const tune = (seconds: number) =>
 test("the garden box is in the video, also without BirdNET, with the sound of each frame", async ({ page }) => {
   test.setTimeout(600_000);
   await stayLocal(page);
-  // A piano for 2 s, then a voice.
-  const errors = await open(page, "test.wav", fs.readFileSync("research/small-models/app/test.wav"));
+  // A piano for 1 s, then a voice for 1 s: the ends of a sound that has 2 s of each.
+  const both = fs.readFileSync("research/small-models/app/test.wav");
+  const rate = both.readUInt32LE(24);
+  const sound = wav(2, rate, (_, i) => both.readInt16LE(44 + 2 * (i + (i < rate ? 1 : 2) * rate)) / 32767);
+  const errors = await open(page, "test.wav", sound);
   await openMp4Options(page);
-  const without = new Picture(await exportMp4(page), 1);
+  const without = new Picture(await exportMp4(page), 0.7);
   await toggleBoxes(page, "garden");
   await expect(page.locator('.pip-box[data-pip="garden"] .pip-garden-host canvas')).toBeVisible({ timeout: 30_000 });
   const r = await boxInVideo(page, "garden");
@@ -708,14 +711,14 @@ test("the garden box is in the video, also without BirdNET, with the sound of ea
   // The model is not on the device, and an export downloads nothing.
   expect(models).toEqual([]);
   await expect(page.locator(".export-panel")).not.toContainText("Garden");
-  const [piano, voice] = [1, 3].map((t) => new Picture(mp4, t));
+  const [piano, voice] = [0.7, 1.7].map((t) => new Picture(mp4, t));
   piano.save("video-garden-0");
   voice.save("video-garden-1");
   expect(piano.diff(without, r)).toBeGreaterThan(5);
   expect(piano.lit(under(r), 60)).toBeGreaterThan(500);
   expect(piano.diff(voice, under(r))).toBeGreaterThan(5);
   const named = await gardens(page);
-  expect(named.length).toBeGreaterThan(100);
+  expect(named.length).toBeGreaterThan(50);
   expect(named.every((g) => g.names)).toBe(true);
   for (const [i, g] of named.entries()) expect(g.s).toBeCloseTo(i / 30, 3);
 
@@ -725,13 +728,16 @@ test("the garden box is in the video, also without BirdNET, with the sound of ea
   expect(await page.evaluate(() => (window as any).__oversample_garden.g.stage.r.getContext().isContextLost())).toBe(false);
 
   // With "Labels" off the plants are the same, without the names.
-  await page.locator('.pip-box[data-pip="garden"]').getByRole("button", { name: "Labels" }).click();
+  const box = page.locator('.pip-box[data-pip="garden"]');
+  await box.getByRole("button", { name: "Fill the window" }).click();
+  await box.getByRole("button", { name: "Labels" }).click();
+  await page.keyboard.press("Escape");
   await exportMp4(page);
   const bare = await gardens(page);
   expect(bare.length).toBe(named.length);
   expect(bare.some((g) => g.names)).toBe(false);
-  expect(apart(named[30], bare[30])).toBeGreaterThan(0.1);
-  expect(apart(named[30], bare[30])).toBeLessThan(apart(named[30], named[90]) / 3);
+  expect(apart(named[20], bare[20])).toBeGreaterThan(0.1);
+  expect(apart(named[20], bare[20])).toBeLessThan(apart(named[20], named[50]) / 3);
   expect(errors).toEqual([]);
 });
 
@@ -783,9 +789,12 @@ test("the garden in a video of a part has the picture of the same moment in anot
   const [first, second] = [await part(30, 30.6), await part(30.4, 30.8)];
   expect(first[0].s).toBeCloseTo(30, 3);
   expect(second[0].s).toBeCloseTo(30.4, 3);
+  // Compared before the encoder. Both videos listen from 16 s on. With another start of the
+  // listening there can be other names and places (research/salience/README.md, "After a jump"),
+  // which this test does not cover.
   for (const g of second.slice(0, 5)) {
     const same = first.find((f) => Math.abs(f.s - g.s) < 1e-3)!;
-    expect(apart(same, g), `at ${g.s} s`).toBeLessThan(0.5);
+    expect(apart(same, g), `at ${g.s} s`).toBeLessThan(0.01);
   }
   // A new note begins at 30.5 s.
   expect(apart(first[0], first[17])).toBeGreaterThan(1);

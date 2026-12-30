@@ -370,9 +370,12 @@ export class Garden extends Follow {
     // A star over the top of the picture would be a pale spot in the water, from nowhere.
     this.stars.visible = false
     // On a slow device in every second picture: what it shows is waves.
+    // The shadows are drawn once, by the first of the two that is drawn.
+    this.passesFor()
+    L.r.shadowMap.needsUpdate = true
     if (!L.quality.half || (this.odd = !this.odd) || L.moved) W.mirror(L.r, this.scene, L.camera)
     this.stars.visible = true
-    this.render()
+    this.show.render()
   }
 
   // How far later starts of the same source have pushed what start `e` made. Each pushes at
@@ -793,13 +796,6 @@ export class Garden extends Follow {
       this.water.fine = q.mirror
     }
     if (this.w !== w || this.h !== h) { this.w = w; this.h = h; this.show.setSize(w, h) }
-  }
-
-  render() {
-    const {r} = this.stage
-    this.passesFor()
-    r.shadowMap.needsUpdate = true
-    this.show.render()
   }
 
   // Frees what the graphics card holds.
