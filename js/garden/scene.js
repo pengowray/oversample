@@ -101,7 +101,7 @@ const whole = shader => {
 const MARKS = {
   ...Object.fromEntries(['tone', 'stack', 'pulses', 'noise', 'tone_high', 'stack_low', 'pulses_high', 'noise_high'].map(k => [k, [.04, .3, 1]])),
   ...Object.fromEntries(['tone', 'stack', 'pulses', 'noise'].flatMap(k => [['petal_' + k, [.6, .86, 3]], ['broad_' + k, [.62, .84, 3]]])),
-  floret: [.1, .52, 3], sword: [.58, .84, 3], stem: [.1, .9, 3, 0], anther: [-.4, .4, 3, 0], pod: [-.6, -.2, 3], blade: [.08, .92, 3], pinna: [.5, .84, 3], trumpet: [.34, .64, 3], sheath: [0, .62, 1, 1], bract: [.6, .8, 3],
+  floret: [.1, .52, 3], sword: [.58, .84, 3], stem: [.1, .9, 3, 0], anther: [-.4, .4, 3, 0], pod: [-.6, -.2, 3], blade: [.08, .92, 3], pinna: [.5, .84, 3], trumpet: [.34, .64, 3], sheath: [0, .62, 1, 1], bract: [.6, .8, 3], pitcher: [.34, .6, 3, 1], club: [.4, .75, 3, 1], cup: [.5, .8, 1, 1],
 }
 const GRAIN = {
   tone: [[5, 24, 24], .05, 0, [.1, .7]], stack: [[30, 3.5, 30], .06, 0, [.1, .75]], pulses: [[13, 26, 13], .06, 0, [.1, .55]], noise: [[44, 3, 44], .05, 0, [.05, .7]], shard: [[11, 30, 11], .05],
@@ -268,8 +268,9 @@ export class Garden extends Follow {
     b.tag = this.stage.tag(b.s, b.dye)
   }
 
-  // It has another name from `at` on, in s of the whole sound, and gets its colour.
-  named(b, at) { b.other = {at, from: {...b.hsl}, to: dyeOf(b.s).getHSL({})}; b.tag && this.stage.dye(b.tag, dyeOf(b.s)) }
+  // It has another name from `at` on, in s of the whole sound, and gets its colour. A plant of
+  // another form comes up where the old one goes down.
+  named(b, at) { const form = formOf(b.s, this.D.slower); b.other = {at, from: {...b.hsl}, to: dyeOf(b.s).getHSL({}), form, was: b.other?.form || b.form}; b.tag && this.stage.dye(b.tag, dyeOf(b.s)) }
 
   leave(b) {
     this.held = this.held.filter(a => !b.arrays.has(a))
@@ -315,7 +316,7 @@ export class Garden extends Follow {
     this.dim = 1
     const s = clamp(time - D.base, 0, (this.done - 1) / RATE), now = Math.min(this.done - 1, Math.floor(s * RATE + .5)), t = Math.min(T - 1, Math.floor(s * FPS))
     this.arrange(s)
-    for (const b of this.all) if (b.other) { const {at, from, to} = b.other, u = clamp((time - at) / 1.4); for (const k of ['h', 's', 'l']) b.hsl[k] = lerp(from[k], to[k], u); b.dye.setHSL(b.hsl.h, b.hsl.s, b.hsl.l); if (u >= 1) b.other = null }
+    for (const b of this.all) if (b.other) { const {at, from, to} = b.other, u = clamp((time - at) / 1.4); for (const k of ['h', 's', 'l']) b.hsl[k] = lerp(from[k], to[k], u); b.dye.setHSL(b.hsl.h, b.hsl.s, b.hsl.l); b.form = b.other.form === b.other.was || u > .3 ? b.other.form : b.other.was; b.turns = b.other.form === b.other.was ? 1 : u < .3 ? 1 - u / .3 : (u - .3) / .7; if (u >= 1) { b.other = null; b.turns = 1 } }
     this.sounding(s)
     this.said = this.voice_?.at(s + D.base)
     // A low start lifts what is near it, and the swell runs outwards.
@@ -342,7 +343,7 @@ export class Garden extends Follow {
       if (!b.table) continue
       this.dim = lerp(1, .5 + .5 * clamp(focus * 1.6), clamp(this.count - 1))
       since(b.hits, s, 5, (age, [, sal, e]) => { this.ring(b, e, sal, age, s); this.spray(b, e, sal, age, s) })
-      this.plants.draw(b, s, now, here, focus, wave)
+      this.plants.draw(b, s, now, here * (b.turns ?? 1), focus, wave)
       lilies(this.plants, b, s)
       this.ribbon(b, s, focus)
     }
