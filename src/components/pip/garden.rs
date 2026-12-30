@@ -541,7 +541,8 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
     // The debug view, which has room beside a large picture only.
     let debug = RwSignal::new(false);
     let debug_el = NodeRef::<leptos::html::Div>::new();
-    let has_debug = Memo::new(move |_| debug.get() && size.get() != Size::Box);
+    let phone = Memo::new(move |_| state.status.is_mobile().get());
+    let has_debug = Memo::new(move |_| debug.get() && size.get() != Size::Box && !phone.get());
     let labels = RwSignal::new(settings::get_bool(keys::PIP_GARDEN_LABELS, true));
     Effect::new(move |before: Option<bool>| {
         let on = labels.get();
@@ -838,12 +839,14 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                     text="Labels"
                     title="Show the names of the sounds and the frequencies"
                 />
-                <Switch
-                    size=size
-                    on=debug
-                    text="Debug view"
-                    title="Show what the picture reacts to"
-                />
+                <Show when=move || !phone.get()>
+                    <Switch
+                        size=size
+                        on=debug
+                        text="Debug view"
+                        title="Show what the picture reacts to"
+                    />
+                </Show>
                 <SizeButtons size=size/>
             }.into_any()
             size=size

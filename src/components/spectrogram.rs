@@ -483,6 +483,9 @@ pub fn Spectrogram() -> impl IntoView {
             // Diagnostic: time the whole render Effect body (recorded at the end).
             let _sperf = web_sys::window().and_then(|w| w.performance());
             let _st0 = _sperf.as_ref().map(|p| p.now());
+            if state.viewmode.pip_covers().get() {
+                return;
+            }
             let _gate = redraw_gate.get(); // re-run when the coalesced rAF fires
             let _tile_ready = state.viewmode.tile_ready_signal().get(); // trigger redraw when tiles arrive
             let _size_tick = canvas_size_tick.get(); // trigger redraw when canvas resizes

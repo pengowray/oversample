@@ -409,3 +409,31 @@
 .pip-box.bars-hidden :is(.pip-head, .pip-play-bar):has(:focus-visible) {
     opacity: 1;
 }
+/* On a touch screen the tap that brings the bars back must not press what is in them. */
+@media (pointer: coarse) {
+    .pip-box.large .pip-head,
+    .pip-play-bar {
+        transition: opacity 0.25s 0.15s, visibility 0s 0.15s;
+    }
+    .pip-box.bars-hidden .pip-head,
+    .pip-box.bars-hidden .pip-play-bar {
+        visibility: hidden;
+        transition: opacity 0.25s, visibility 0s 0.25s;
+    }
+    .pip-box.large .pip-head {
+        top: env(safe-area-inset-top, 0);
+        height: 44px;
+    }
+    .pip-box.large .pip-size {
+        width: 44px;
+        height: 40px;
+    }
+    .pip-play-bar {
+        bottom: calc(10px + env(safe-area-inset-bottom, 0px));
+        height: 48px;
+    }
+    .pip-play {
+        width: 44px;
+        height: 42px;
+    }
+}

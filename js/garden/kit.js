@@ -10,11 +10,16 @@ export const V = (x = 0, y = 0, z = 0) => new T3.Vector3(x, y, z)
 export const hzOfKey = k => 440 * 2 ** ((LOW_KEY + k - 69) / 12)
 
 // Colours, one for each source. A kind of source has the same colour in every recording.
-// Sources of one kind differ a little: `nth` counts them.
+// Species of one kind differ a little, and each has its own colour everywhere.
 const HUE = {Birds: .125, People: .015, Music: .75, Insects: .37, 'Weather and water': .58, Machines: .065}
 // The instruments have the colours of music, blue violet to rose. Singing is next to people.
 const PLAYER_HUE = {Keys: .66, Drums: .7, Synth: .74, Guitar: .775, Strings: .82, Wind: .87, Voice: .94}
-export const dyeOf = ({group, player}, nth) => new T3.Color().setHSL(player ? PLAYER_HUE[player] : ((HUE[group] ?? .48) + [0, .05, -.035, .09, .13][nth % 5] + 1) % 1, .78, .57)
+const ownOf = name => { let h = 7; for (const c of name) h = Math.imul(h ^ c.charCodeAt(0), 0x01000193) >>> 0; h = (h ^ h >>> 15) >>> 0; return [h % 1009 / 1009, (h >>> 12) % 1009 / 1009] }
+export const dyeOf = ({group, player, name}) => {
+  if (player) return new T3.Color().setHSL(PLAYER_HUE[player], .78, .57)
+  const [a, b] = !name || name === group ? [.25, .5] : ownOf(name)
+  return new T3.Color().setHSL(((HUE[group] ?? .48) - .035 + .14 * a + 1) % 1, .78, .51 + .12 * b)
+}
 
 // ---- the marks of a frequency ----
 
@@ -103,6 +108,7 @@ export class Bar {
   constructor(scene, points, sides) {
     this.points = points
     this.sides = sides
+    this.around = Array.from({length: sides + 1}, (_, j) => [Math.cos(j / sides * TAU), Math.sin(j / sides * TAU)])
     const n = points * (sides + 1), g = this.g = new T3.BufferGeometry(), index = []
     for (const k of ['position', 'normal', 'color']) g.setAttribute(k, new T3.BufferAttribute(new Float32Array(n * 3), 3))
     for (let i = 0; i < points - 1; i++) for (let j = 0; j < sides; j++) { const a = i * (sides + 1) + j, b = a + sides + 1; index.push(a, a + 1, b, a + 1, b + 1, b) }
@@ -125,7 +131,7 @@ export class Bar {
       const r = wide(i)
       dye(i, c)
       for (let j = 0; j <= this.sides; j++, k += 3) {
-        const x = Math.cos(j / this.sides * TAU), y = Math.sin(j / this.sides * TAU)
+        const [x, y] = this.around[j]
         n[k] = a.x * x + b.x * y; n[k + 1] = a.y * x + b.y * y; n[k + 2] = a.z * x + b.z * y
         p[k] = P[i].x + n[k] * r; p[k + 1] = P[i].y + n[k + 1] * r; p[k + 2] = P[i].z + n[k + 2] * r
         q[k] = c.r; q[k + 1] = c.g; q[k + 2] = c.b

@@ -51,6 +51,7 @@ export class Plants {
   // Small plants of a chorus or a crowd, round the sources of a layout.
   room(l) {
     const all = [...l.of], spots = l.spots = []
+    if (!all.length) all.push([null, {x: 0, z: 99, size: 1}])
     for (let i = 0; i < 90; i++) {
       const a = i * GOLD, r = 2.6 + 13 * Math.sqrt((i + .5) / 90), x = Math.cos(a) * r * 1.2, z = Math.sin(a) * r * .95 - 1.5, own = all.map(([, b]) => Math.hypot(b.x - x, b.z - z) / b.size), k = own.indexOf(Math.min(...own))
       spots.push({x, z, a, b: all[k][0], free: own[k] < 1.5 || z > 4.2 ? 0 : 1, p: clamp(.5 + x / 34), rank: i / 90})

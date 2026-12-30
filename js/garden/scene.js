@@ -49,6 +49,8 @@ import {Horsetail} from './scale.js'
 
 // How much of the colour of the haze the farthest source has.
 const HAZE = .5
+// How long there is a star for a start.
+const STARS_S = 9
 const TRAIL = 130, TRAIL_S = 2.6, ARCHES = 9, ARCH_S = 6
 // The part of a ring for each kind, when the sound is low and when it is high.
 const PARTS = [['tone', 'tone_high'], ['stack_low', 'stack'], ['pulses', 'pulses_high'], ['noise', 'noise_high']]
@@ -148,7 +150,7 @@ const surface = (name, leaf) => {
 }
 
 // A round vine whose points are given again for each frame, with ridges along it.
-const WIDTH = 10
+const WIDTH = 10, AROUND = Array.from({length: WIDTH + 1}, (_, j) => { const v = j / WIDTH * 2 - 1; return [v, Math.cos(v * Math.PI), Math.sin(v * Math.PI)] })
 class Frond {
   constructor(scene, points) {
     this.points = points
@@ -173,7 +175,7 @@ class Frond {
   }
   // `P`: points, each `Q` with its time. `wide`: the radius at a point.
   set(P, Q, wide, dye) {
-    const A = this.g.attributes, p = A.position.array, q = A.color.array, u = A.on.array, c = this.c ||= new T3.Color(), d = this.d ||= V(), a = this.a ||= V(), b = this.b ||= V()
+    const A = this.g.attributes, p = A.position.array, n = A.normal.array, q = A.color.array, u = A.on.array, c = this.c ||= new T3.Color(), d = this.d ||= V(), a = this.a ||= V(), b = this.b ||= V()
     let k = 0, h = 0
     for (let i = 0; i < this.points; i++) {
       d.subVectors(P[Math.min(this.points - 1, i + 1)], P[Math.max(0, i - 1)]).normalize()
@@ -181,14 +183,14 @@ class Frond {
       const r = wide(i)
       dye(i, c)
       for (let j = 0; j <= WIDTH; j++, k += 3, h += 2) {
-        const v = j / WIDTH * 2 - 1, X = Math.cos(v * Math.PI) * r, Y = Math.sin(v * Math.PI) * r
-        p[k] = P[i].x + a.x * X + b.x * Y; p[k + 1] = P[i].y + a.y * X + b.y * Y; p[k + 2] = P[i].z + a.z * X + b.z * Y
+        const [v, X, Y] = AROUND[j]
+        n[k] = a.x * X + b.x * Y; n[k + 1] = a.y * X + b.y * Y; n[k + 2] = a.z * X + b.z * Y
+        p[k] = P[i].x + n[k] * r; p[k + 1] = P[i].y + n[k + 1] * r; p[k + 2] = P[i].z + n[k + 2] * r
         q[k] = c.r; q[k + 1] = c.g; q[k + 2] = c.b
         u[h] = Q[i].time; u[h + 1] = v
       }
     }
-    for (const x of ['position', 'color', 'on']) A[x].needsUpdate = true
-    this.g.computeVertexNormals()
+    for (const x in A) A[x].needsUpdate = true
   }
 }
 
@@ -256,14 +258,18 @@ export class Garden extends Follow {
 
   // What a new source has in the scene, and what goes with it.
   dress(b) {
-    b.dye = dyeOf(b.s, b.nth)
+    b.dye = dyeOf(b.s)
     b.hsl = b.dye.getHSL({})
+    b.other = null
     b.form = formOf(b.s, this.D.slower)
     b.frond = new Frond(this.scene, TRAIL)
     b.points = Array.from({length: TRAIL}, () => V())
     b.o = {position: V()}
     b.tag = this.stage.tag(b.s, b.dye)
   }
+
+  // It has another name from `at` on, in s of the whole sound, and gets its colour.
+  named(b, at) { b.other = {at, from: {...b.hsl}, to: dyeOf(b.s).getHSL({})}; b.tag && this.stage.dye(b.tag, dyeOf(b.s)) }
 
   leave(b) {
     this.held = this.held.filter(a => !b.arrays.has(a))
@@ -304,11 +310,12 @@ export class Garden extends Follow {
   // `time`: seconds into the whole sound, `ready` at most.
   draw(time) {
     const D = this.D, L = this.stage, K = this.kit
-    if (!this.all.length || !this.done) return
+    if (!this.done) return
     this.c ||= new T3.Color()
     this.dim = 1
     const s = clamp(time - D.base, 0, (this.done - 1) / RATE), now = Math.min(this.done - 1, Math.floor(s * RATE + .5)), t = Math.min(T - 1, Math.floor(s * FPS))
     this.arrange(s)
+    for (const b of this.all) if (b.other) { const {at, from, to} = b.other, u = clamp((time - at) / 1.4); for (const k of ['h', 's', 'l']) b.hsl[k] = lerp(from[k], to[k], u); b.dye.setHSL(b.hsl.h, b.hsl.s, b.hsl.l); if (u >= 1) b.other = null }
     this.sounding(s)
     this.said = this.voice_?.at(s + D.base)
     // A low start lifts what is near it, and the swell runs outwards.
@@ -361,7 +368,8 @@ export class Garden extends Follow {
     for (; r < W.rings.length; r++) W.rings[r].w = 0
     // A star over the top of the picture would be a pale spot in the water, from nowhere.
     this.stars.visible = false
-    W.mirror(L.r, this.scene, L.camera)
+    // On a slow device in every second picture: what it shows is waves.
+    if (!L.quality.half || (this.odd = !this.odd) || L.moved) W.mirror(L.r, this.scene, L.camera)
     this.stars.visible = true
     this.render()
   }
@@ -497,7 +505,7 @@ export class Garden extends Follow {
       // Two strokes are never joined.
       if (i && Q[i - 1].from !== q.from) Q[i - 1].w = q.w = 0
     }
-    const side = Math.cos(b.side) > 0 ? 1 : -1
+    const {side} = b
     b.frond.o.visible = any
     if (!any) return
     // Fast at the head, so that a short note is a long stroke.
@@ -650,7 +658,7 @@ export class Garden extends Follow {
     })
   }
 
-  // A star for each start so far. It shines again when a start has its pitch.
+  // A star for each start of the last STARS_S. It shines again when a start has its pitch.
   night(s) {
     const M = this.stars, c = this.c, m = this.m ||= new T3.Matrix4(), now = [], {base} = this.D
     since(this.events, s, .8, (age, [, sal, e]) => { if (!e.soft) now.push([e, sal * Math.exp(-age * 5)]) })
@@ -658,9 +666,10 @@ export class Garden extends Follow {
     for (let i = this.seen.length - 1; i >= 0; i--) {
       const e = this.seen[i], age = s + base - e.at
       if (age < 0) continue
+      if (age > STARS_S) break
       let shine = 0
       for (const [q, v] of now) if (q.b === e.b && Math.abs(q.place - e.place) < .02) shine = Math.max(shine, v)
-      const a = -Math.PI / 2 + clamp(e.x * .06, -.5, .5) + (e.note % 12 / 12 - .46) * 1.5 + (e.tonal - .5) * .3, h = .1 + e.place * .62, r = 50, z = (.045 + .16 * e.sal) * (1 + 1.4 * shine) * clamp(age * 5)
+      const a = -Math.PI / 2 + clamp(e.x * .06, -.5, .5) + (e.note % 12 / 12 - .46) * 1.5 + (e.tonal - .5) * .3, h = .1 + e.place * .62, r = 50, z = (.045 + .16 * e.sal) * (1 + 1.4 * shine) * clamp(age * 5) * clamp((STARS_S - age) / 2.5)
       m.makeScale(z, z, z).setPosition(Math.cos(a) * Math.cos(h) * r, Math.sin(h) * r, Math.sin(a) * Math.cos(h) * r)
       M.setMatrixAt(n, m)
       M.setColorAt(n++, c.copy(e.dye).lerp(this.white ||= new T3.Color('#fff'), .55).multiplyScalar((.35 + .65 * Math.exp(-age / 14)) * (.4 + .6 * e.sal) + 2 * shine))
@@ -772,8 +781,9 @@ export class Garden extends Follow {
       this.target = new T3.WebGLRenderTarget(w, h, {type: T3.HalfFloatType, samples: q.samples})
       this.show = new T3.EffectComposer(r, this.target)
       this.show.setPixelRatio(1)
-      this.passes = [new T3.RenderPass(this.scene, L.camera), new T3.UnrealBloomPass(new T3.Vector2(w, h), .16, .35, 1), new T3.OutputPass()]
-      for (const m of [this.passes[1].materialHighPassFilter, this.passes[2].material]) m.fragmentShader = whole(m.fragmentShader)
+      const bloom = q.bloom && new T3.UnrealBloomPass(new T3.Vector2(w, h), .16, .35, 1), out = new T3.OutputPass()
+      this.passes = [new T3.RenderPass(this.scene, L.camera), ...(bloom ? [bloom] : []), out]
+      for (const m of [bloom?.materialHighPassFilter, out.material]) if (m) m.fragmentShader = whole(m.fragmentShader)
       this.passes.forEach(p => this.show.addPass(p))
       this.w = 0
       this.sun.shadow.mapSize.set(q.shadow, q.shadow)

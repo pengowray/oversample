@@ -130,6 +130,7 @@ pub fn listings() -> Vec<Listing> {
             shield_style => In(&["view.freq_flags"]),
             focus_stack => In(&["hear.hfr_band_hz", "hear.hfr", "hear.mode_saved", "hear.band_pass_saved"]),
             clean_view => LeftOut("true only while the backtick key is held: a key held down, not a choice to restore"),
+            pip_covers => LeftOut("true while a box fills the window, which is never restored"),
             low_gain_shown => In(&["overlays.low_gain"]),
         }),
         listing!(FlowState {
