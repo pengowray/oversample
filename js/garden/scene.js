@@ -45,7 +45,7 @@ import * as T3 from './three-0.188.min.js'
 import {BANDS, Bar, Copies, KEYS, LOW_KEY, RATE, ROWS, TAU, V, Water, at, clamp, dyeOf, hzOfKey, lerp, markOf, since} from './kit.js'
 import {lilies} from './again.js'
 import {NEAR, chordAt, chordDye} from './chords.js'
-import {FPS, Follow, S, T, WAVE_RATE} from './follow.js'
+import {FPS, Follow, S, T, WAVE_RATE, hasNotes} from './follow.js'
 import {Places} from './places.js'
 import {MOST, Plants, formOf} from './plants.js'
 import {Horsetail} from './scale.js'
@@ -370,7 +370,8 @@ export class Garden {
       line(b.shake ||= new Float32Array(b.count / b.fold + 1), b.count / b.fold + 1, hz, 2)
       line(b.run ||= new Float32Array(TRAIL), TRAIL, hz, 9)
       if (!b.table) continue
-      this.dim = lerp(1, .5 + .5 * clamp(focus * 1.6), clamp(this.sound.count - 1))
+      // An instrument that plays under others is not dark.
+      this.dim = lerp(1, .5 + .5 * clamp(focus * 1.6 + (hasNotes(b.s) ? .5 * b.loudNow : 0)), clamp(this.sound.count - 1))
       since(b.hits, s, 5, (age, [, sal, e]) => { this.ring(b, e, sal, age, s); this.spray(b, e, sal, age, s) })
       this.plants.draw(b, s, now, here * (b.turns ?? 1), focus, wave)
       lilies(this.plants, b, s)

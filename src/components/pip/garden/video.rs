@@ -98,6 +98,7 @@ impl ForVideo {
                 return Err(format!("it stopped with an error ({})", message(e)));
             }
         };
+        film.reed(settings::get_bool(keys::PIP_GARDEN_SCALE, true));
         let mut video = Self {
             el,
             film,

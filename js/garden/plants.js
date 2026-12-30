@@ -23,7 +23,8 @@
 //
 // Three bands across a petal or a leaf are the frequency that it has now, in the colours of
 // resistors (`BANDS` in kit.js).
-import {KEYS, ROWS, TAU, clamp, lerp, since} from './kit.js'
+import {hasNotes} from './follow.js'
+import {KEYS, RATE, ROWS, TAU, clamp, lerp, since} from './kit.js'
 import {PLAYER_FORMS, PLAYER_MOST, aim, players} from './players.js'
 import {voices} from './voice.js'
 import {otherForm, others} from './others.js'
@@ -101,7 +102,12 @@ export class Plants {
     const loud = b.loudNow, V = this.val, {K, S} = b
     // The notes stand out from their overtones in music.
     this.noted = b.s.group === 'Music' && b.s.player !== 'Drums' ? this.e.noted : null
-    this.k = k => K[k * S + now] * (this.noted ? this.noted[k] : 1)
+    // In a song each instrument has a part of the sound only. Its plant shows its notes next to
+    // the loudest that it played just now.
+    this.gain = hasNotes(b.s) ? 1 / Math.max(.12, b.full[now]) ** .8 : 1
+    this.k = k => Math.min(1, K[k * S + now] * this.gain) * (this.noted ? this.noted[k] : 1)
+    // Between two steps of the notes.
+    this.part = clamp(s * RATE - now, -.5, .5)
     this.kinds = (b.events.findLast(e => e.t <= s) || {petals: [0, 0, 0]}).petals
     this.most = 0
     for (let r = 0; r < 3; r++) {
@@ -128,6 +134,47 @@ export class Plants {
   // How far a note of a register is on, with a part of the notes beside it and of a noise.
   on(r, n) { const v = this.val[r]; return clamp(Math.max(v[n], .4 * v[(n + 1) % 12], .4 * v[(n + 11) % 12], .6 * this.all[r])) }
   shake(i) { return this.wave[(i * 23) % 512] * this.loud }
+
+  // How a part swings that hangs on semitones `a` to `b`, every `step`: each time their sound gets
+  // louder it is pushed, and then it swings `hz` times a second, less and less in about `fade`
+  // seconds. -1 to 1. `this.turn` is the same a quarter of a swing later.
+  swing(a, b, hz, fade, step = 1) {
+    const {K, S} = this.b, now = this.now, n = Math.min(now, Math.ceil(fade * 3 * RATE)), w = TAU * hz / RATE, go = Math.exp(-1 / RATE / fade), cw = Math.cos(w), sw = Math.sin(w)
+    a = Math.max(0, Math.floor(a)); b = Math.min(KEYS, b)
+    let x = 0, y = 0
+    for (let t = now - n + 1; t <= now; t++) {
+      // How much louder a semitone got: also when the note before it was as loud, as in a tune
+      // that is played without gaps.
+      let m = 0
+      for (let k = a; k < b; k += step) { const v = K[k * S + t] - K[k * S + t - 1]; if (v > m) m = v }
+      // Turned by one step, and pushed.
+      const u = (x * cw + y * sw) * go
+      y = (y * cw - x * sw) * go + m
+      x = u
+    }
+    const f = w * this.part, c = Math.cos(f), s = Math.sin(f)
+    this.turn = Math.tanh((y * c - x * s) * this.gain * 1.3)
+    return Math.tanh((x * c + y * s) * this.gain * 1.3)
+  }
+
+  // Bits that the sound of semitones `a` to `b` blows out: one every 1/12 s, as large as it was
+  // loud then. They leave point `o` in direction D, `far` sizes a second, and go up by `rise`.
+  blow(a, b, o, D, far, rise, life, c, big = 1) {
+    const {s, size, e} = this, base = e.sound.D.base, id = Math.floor((s + base) * 12), G = this.gain
+    for (let j = 0; j < life * 12; j++) {
+      // Fixed to its moment, not to the picture's.
+      const t = (id - j) / 12 - base, age = s - t, then = Math.round(t * RATE)
+      if (then < 0 || age > life) continue
+      let v = 0
+      for (let k = Math.max(0, a); k < Math.min(KEYS, b); k += 2) v = Math.max(v, this.b.K[k * this.b.S + then])
+      v = Math.min(1, v * G) * this.b.s.here[Math.min(this.b.s.here.length - 1, Math.floor(then / 4))] / 255
+      if (v < .25) continue
+      const q = (id - j) * GOLD + a, g = size * .06 * big * v * clamp((life - age) * 3) * clamp(age * 9), r = age * 3 + q, cr = Math.cos(r), sr = Math.sin(r), out = size * far * v * (1 - Math.exp(-age * 2.2)) / 2.2 * 2, w = size * .22 * (.2 + age)
+      const y = o[1] + D[1] * out + size * rise * age + w * .6 * Math.sin(q * 1.7)
+      if (y > 0) e.kit.seed.raw(cr * g, sr * g, 0, -sr * g, cr * g, 0, 0, 0, g, o[0] + D[0] * out + w * Math.cos(q), y, o[2] + D[2] * out + w * Math.sin(q), c.r, c.g, c.b, .1 + .6 * v * clamp(1.2 - age))
+    }
+  }
+
   petal(r, kind = 'petal_') { return this.e.kit[kind + KINDS[this.kinds[r]]] }
 
   // The notes that sound together or did so just now: an arm for each, out of the
@@ -170,16 +217,18 @@ export class Plants {
   }
 
   passion() {
-    const {b, size, loud, pop, focus, e} = this, high = size * (1.12 + .25 * pop), F = this.stem(b, this.roots[0], high, size * (this.lean + .1 * this.shake(2)), size * .25, size * .15, .8 - .25 * pop, this.leafy(b, loud), .02)
+    const {b, size, loud, pop, focus, e} = this, nod = b.s.player === 'Voice' ? 0 : this.swing(0, KEYS, 1.5, .55), high = size * (1.12 + .25 * pop + .1 * this.turn * !!nod), F = this.stem(b, this.roots[0], high, size * (this.lean + .1 * this.shake(2) + .3 * nod), size * .25, size * .15, .8 - .25 * pop, this.leafy(b, loud), .02)
     // Two leaves on the stem, open with the lower registers.
     const G = aim(this.roots[1], 0, 1, 0)
     for (const m of [0, 1]) { G.o[0] = b.x; G.o[1] = b.foot + high * (.12 + .15 * m); G.o[2] = b.z; this.put(e.kit.bract, G, m ? 2.8 : .3, 1.2 + .3 * this.all[m], 0, 0, size * .85, size * .8, size * .8, this.leafy(b, this.all[m]), .03) }
     // Outer petals: all registers of a note's name. Between them the darker ones under it.
     const v = this.near
     for (let n = 0; n < 12; n++) v[n] = Math.max(this.on(0, n), this.on(1, n), this.on(2, n))
+    // They beat when their note starts.
+    const beat = Array.from({length: 12}, (_, n) => this.swing(n, KEYS, 2.3, .4, 12))
     for (let i = 0; i < 24; i++) {
       const under = i % 2, n = i >> 1, w = under ? Math.max(v[n], v[(n + 1) % 12]) * .7 : v[n], sh = this.shake(i * 3)
-      this.put(this.petal(this.main), F, i / 24 * TAU, 1.2 + .38 * w + .1 * sh, size * .06, under ? -size * .05 : 0, size * (under ? .8 : .86) * (.8 + .4 * w), size * (.62 + .2 * w), size * .7, e.tint(b, under ? .1 : .3, (under ? .05 : .3) + .45 * w), .03 + (under ? .1 : .45) * w * w * focus, under ? 0 : this.marks([0, n], [1, n], [2, n]))
+      this.put(this.petal(this.main), F, i / 24 * TAU, 1.2 + .38 * w + .1 * sh - .5 * beat[n], size * .06, under ? -size * .05 : 0, size * (under ? .8 : .86) * (.8 + .4 * w), size * (.62 + .2 * w), size * .7, e.tint(b, under ? .1 : .3, (under ? .05 : .3) + .45 * w), .03 + (under ? .1 : .45) * w * w * focus, under ? 0 : this.marks([0, n], [1, n], [2, n]))
     }
     // The threads: dark, then pale, then the other colour. Each is one note and trembles with it.
     const P = this.T ||= new Float32Array(3 * 12)

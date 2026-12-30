@@ -15997,7 +15997,8 @@ body.hfr-nudge-on .hfr-switch {
 .line-parts {
     flex: none;
 }
-.line-parts-button {
+.line-parts-button,
+.garden-show-button {
     display: flex;
     align-items: center;
     gap: 5px;

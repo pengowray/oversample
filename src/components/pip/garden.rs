@@ -18,10 +18,12 @@ mod video;
 pub(super) use video::ForVideo;
 
 use super::formants::Measured;
-use super::large::{Bars, Size, SizeButtons};
+use super::large::Size;
 use super::{now_ms, Frame, PipFrame};
 use crate::audio::mic_backend::with_live_samples;
 use crate::classifier::moments::{self, Status};
+use crate::components::menu_button::MenuButton;
+use crate::components::popup::{Align, Side};
 use crate::line_feed::{is_partial, TICK_MS};
 use crate::live_sounds::{self, Heard};
 use crate::measure::StripWanted;
@@ -150,6 +152,9 @@ extern "C" {
     /// Puts the debug view (js/garden/debug.js) in an element, or takes it away.
     #[wasm_bindgen(method)]
     fn watch(this: &Garden, el: Option<&web_sys::Element>);
+    /// Shows the reed at the left (js/garden/scale.js), or leaves it out.
+    #[wasm_bindgen(method)]
+    fn reed(this: &Garden, on: bool);
     #[wasm_bindgen(method)]
     fn dispose(this: &Garden);
 }
@@ -542,15 +547,10 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
     let debug = RwSignal::new(false);
     let debug_el = NodeRef::<leptos::html::Div>::new();
     let phone = Memo::new(move |_| state.status.is_mobile().get());
-    let has_debug = Memo::new(move |_| debug.get() && size.get() != Size::Box && !phone.get());
-    let labels = RwSignal::new(settings::get_bool(keys::PIP_GARDEN_LABELS, true));
-    Effect::new(move |before: Option<bool>| {
-        let on = labels.get();
-        if before.is_some_and(|b| b != on) {
-            settings::set_bool(keys::PIP_GARDEN_LABELS, on);
-        }
-        on
-    });
+    let has_room = Memo::new(move |_| size.get() != Size::Box && !phone.get());
+    let has_debug = Memo::new(move |_| debug.get() && has_room.get());
+    let labels = stored_switch(keys::PIP_GARDEN_LABELS);
+    let scale = stored_switch(keys::PIP_GARDEN_SCALE);
     let said = RwSignal::new(Said::Opening);
     let failed = RwSignal::new(None::<String>);
     let near = RwSignal::new(None::<Near>);
@@ -727,6 +727,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                             say(Said::Analysing);
                         }
                     }
+                    g.reed(scale.get_untracked());
                     match g.frame(m.focus.at_s, m.playing()) {
                         Ok(0) => {}
                         Ok(_) => say(Said::Nothing),
@@ -833,21 +834,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
             frame=frame
             detail=detail
             tools=view! {
-                <Switch
-                    size=size
-                    on=labels
-                    text="Labels"
-                    title="Show the names of the sounds and the frequencies"
-                />
-                <Show when=move || !phone.get()>
-                    <Switch
-                        size=size
-                        on=debug
-                        text="Debug view"
-                        title="Show what the picture reacts to"
-                    />
-                </Show>
-                <SizeButtons size=size/>
+                <ShowMenu labels=labels scale=scale debug=debug has_room=has_room/>
             }.into_any()
             size=size
         >
@@ -860,31 +847,67 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                 </Show>
             </div>
             {move || missing().map(|v| view! { <div class="pip-garden-model">{v}</div> })}
-            <Bars size=size/>
         </PipFrame>
     }
 }
 
-/// A button of a large box that turns something on and off.
+/// A switch that is on at first and is stored.
+fn stored_switch(key: &'static str) -> RwSignal<bool> {
+    let switch = RwSignal::new(settings::get_bool(key, true));
+    Effect::new(move |before: Option<bool>| {
+        let on = switch.get();
+        if before.is_some_and(|b| b != on) {
+            settings::set_bool(key, on);
+        }
+        on
+    });
+    switch
+}
+
+/// The Show menu, as in the Line drawing box.
 #[component]
-fn Switch(
-    size: RwSignal<Size>,
-    on: RwSignal<bool>,
-    text: &'static str,
-    title: &'static str,
+fn ShowMenu(
+    labels: RwSignal<bool>,
+    scale: RwSignal<bool>,
+    debug: RwSignal<bool>,
+    /// Whether the debug view has room beside the picture.
+    has_room: Memo<bool>,
 ) -> impl IntoView {
+    let row = move |on: RwSignal<bool>, name: &'static str, note: &'static str| {
+        view! {
+            <div class="overlay-row" class:on=move || on.get()>
+                <button
+                    class="overlay-row-switch"
+                    role="menuitemcheckbox"
+                    aria-checked=move || on.get().to_string()
+                    on:click=move |_| on.update(|on| *on = !*on)
+                >
+                    <span class="overlay-row-text">
+                        <span class="overlay-row-name">{name}</span>
+                        <span class="overlay-row-note">{note}</span>
+                    </span>
+                    <span class="switch-mark"></span>
+                </button>
+            </div>
+        }
+    };
     view! {
-        <Show when=move || size.get() != Size::Box>
-            <button
-                class="pip-switch"
-                class:on=move || on.get()
-                aria-pressed=move || on.get().to_string()
-                title=title
-                on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()
-                on:click=move |_| on.update(|on| *on = !*on)
+        <div class="garden-show" on:pointerdown=|ev: web_sys::PointerEvent| ev.stop_propagation()>
+            <MenuButton
+                class="pip-toggle garden-show-button"
+                menu_class="garden-show-menu"
+                role="menu"
+                side=Side::Above
+                align=Align::End
+                title="What the Garden shows"
+                label=ToChildren::to_children(|| "Show")
             >
-                {text}
-            </button>
-        </Show>
+                {row(labels, "Labels", "Names of the sounds")}
+                {row(scale, "Frequency scale", "The reed at the left, and notes that drift from it")}
+                <Show when=move || has_room.get()>
+                    {row(debug, "Debug view", "Measurements that the picture reacts to")}
+                </Show>
+            </MenuButton>
+        </div>
     }
 }

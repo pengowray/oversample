@@ -730,8 +730,11 @@ test("the garden box is in the video, also without BirdNET, with the sound of ea
   // With "Labels" off the plants are the same, without the names.
   const box = page.locator('.pip-box[data-pip="garden"]');
   await box.getByRole("button", { name: "Fill the window" }).click();
-  await box.getByRole("button", { name: "Labels" }).click();
+  await box.getByRole("button", { name: "Show", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Labels" }).click();
   await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(box).not.toHaveClass(/large/);
   await exportMp4(page);
   const bare = await gardens(page);
   expect(bare.length).toBe(named.length);

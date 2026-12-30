@@ -6,19 +6,24 @@
 // the source that they come from. They point up while the sound there rises, and down while it
 // falls, more so the faster it does.
 //
+// It is there all the time, so it stands back: small, far to the side and in the haze, and its
+// branches never shine as the plants do. It can be turned off (`on`).
+//
 // A note of music leaves it as a pod at the height of its pitch. The pod is as long as the note
 // lasts, and has the marks of its frequency.
 import {BANDS, KEYS, LOW_KEY, RATE, ROWS, TAU, clamp, hzOfKey, lerp, markOf} from './kit.js'
 import {FPS, S, T} from './follow.js'
 import {Color, Vector3} from './three-0.188.min.js'
 
+// How much of the haze's colour is over it.
+const HAZE = .42
 const LOW = 100, TOP = 15000, NEEDLES = 12, GONE_S = 2.4
 const JOINTS = [...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => d * 100), ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => d * 1000), 10000]
 const up = hz => Math.log(hz / LOW) / Math.log(TOP / LOW)
 const green = new Color('#5d7a3c')
 
 export class Horsetail {
-  constructor(scene) { this.e = scene; this.q = new Vector3(); this.c = new Color(); this.long = new Float32Array(JOINTS.length); this.dyes = JOINTS.map(() => new Color()) }
+  constructor(scene) { this.e = scene; this.on = true; this.q = new Vector3(); this.c = new Color(); this.long = new Float32Array(JOINTS.length); this.dyes = JOINTS.map(() => new Color()) }
 
   // Between two joints: how loud it is there at frame `t`, and whose sound that is.
   level(j, t, top, out) {
@@ -45,10 +50,11 @@ export class Horsetail {
   draw(s, wave) {
     const {e} = this, {stage} = e, {D} = e.sound, cam = stage.camera, w = stage.box.clientWidth, h = stage.box.clientHeight, x = s * FPS - .5, t = clamp(Math.floor(x), 0, T - 2), f = clamp(x - t), top = e.places.top[t]
     // Where the way from the eye through that place meets the water.
-    const q = this.q.set(-1 + 2 * Math.max(.055, 34 / w), -.62, .5).unproject(cam).sub(cam.position).normalize(), far = q.y < -.02 ? Math.min(-cam.position.y / q.y, 60) : 60, X = cam.position.x + q.x * far, Z = cam.position.z + q.z * far
-    const flat = Math.hypot(cam.position.x - X, cam.position.z - Z), high = 1.36 * Math.hypot(flat, cam.position.y) * Math.tan(cam.fov * Math.PI / 360), foot = e.swell(X, Z), r = high * .013
-    if (w < 260 || h < 170) return
-    const c = this.c, K = e.kit
+    const q = this.q.set(-1 + 2 * Math.max(.045, 26 / w), -.5, .5).unproject(cam).sub(cam.position).normalize(), far = q.y < -.02 ? Math.min(-cam.position.y / q.y, 60) : 60, X = cam.position.x + q.x * far, Z = cam.position.z + q.z * far
+    const flat = Math.hypot(cam.position.x - X, cam.position.z - Z), high = 1.02 * Math.hypot(flat, cam.position.y) * Math.tan(cam.fov * Math.PI / 360), foot = e.swell(X, Z), r = high * .013
+    this.at = null
+    if (!this.on || w < 260 || h < 170) return
+    const c = this.c, K = e.kit, haze = e.scene.fog.color, h_ = [haze.r, haze.g, haze.b].map(v => v * HAZE), k_ = 1 - HAZE
     for (let j = 0; j < JOINTS.length; j++) {
       const a = this.level(j, t, top, c), b = this.level(j, t + 1, top, this.dyes[j])
       this.long[j] = lerp(a, b, f)
@@ -62,15 +68,16 @@ export class Horsetail {
     for (let j = 1; j < all.length; j++) {
       const u0 = all[j - 1], u1 = all[j], A = at(u0), B = at(u1), k = r * (1.25 - .75 * u0)
       c.copy(green).multiplyScalar(.8)
-      K.cane.raw(k * 2, 0, 0, B[0] - A[0], B[1] - A[1], B[2] - A[2], 0, 0, k * 2, A[0], A[1], A[2], c.r, c.g, c.b, .03)
+      K.cane.raw(k * 2, 0, 0, B[0] - A[0], B[1] - A[1], B[2] - A[2], 0, 0, k * 2, A[0], A[1], A[2], c.r * k_ + h_[0], c.g * k_ + h_[1], c.b * k_ + h_[2], .02)
       if (j > JOINTS.length) break
       const hz = JOINTS[j - 1], v = this.long[j - 1], first = String(hz)[0], dye = BANDS[first], g = k * (first === '1' ? 3.6 : 2.9), tall = Math.min(high * (first === '1' ? .03 : .021), (u1 - u0) * high * .8), space = Math.min(1, (all[j + 1] - u1) * 26)
-      K.sheath.raw(g, 0, 0, 0, tall, 0, 0, 0, g, B[0], B[1] - tall * .4, B[2], dye.r * .8, dye.g * .8, dye.b * .8, .12 + .5 * v * v)
+      K.sheath.raw(g, 0, 0, 0, tall, 0, 0, 0, g, B[0], B[1] - tall * .4, B[2], dye.r * .8 * k_ + h_[0], dye.g * .8 * k_ + h_[1], dye.b * .8 * k_ + h_[2], .05 + .12 * v * v)
       // The branches, thinner where the joints are close.
-      const d = this.dyes[j - 1], turned = v > .05 ? this.slide(j - 1, s) : 0, long = high * (.018 + .17 * v), wide = high * .16 * (.45 + .55 * space)
+      const d = this.dyes[j - 1], turned = v > .05 ? this.slide(j - 1, s) : 0, long = high * (.018 + .125 * v), wide = high * .13 * (.45 + .55 * space)
       for (let i = 0; i < NEEDLES; i++) {
         const turn = (i + .5 * (j % 2)) / NEEDLES * TAU, L = long * (1 + .12 * v * wave[(i * 41 + j * 13) % 512]), rise = .3 + .35 * v + (turned > 0 ? 1.5 : 1.3) * turned, ca = Math.cos(turn), sa = Math.sin(turn), n = Math.hypot(1, rise), ax = ca / n, ay = rise / n, az = sa / n
-        K.needle.raw(ax * L, ay * L, az * L, -ca * rise / n * wide, wide / n, -sa * rise / n * wide, -sa * wide, 0, ca * wide, B[0], B[1], B[2], lerp(green.r, d.r, clamp(v * 2.5)) * (.4 + .6 * v), lerp(green.g, d.g, clamp(v * 2.5)) * (.4 + .6 * v), lerp(green.b, d.b, clamp(v * 2.5)) * (.4 + .6 * v), .04 + .8 * v * v)
+        const [r, g, b] = ['r', 'g', 'b'].map((q, i) => lerp(green[q], d[q], clamp(v * 2.5)) * (.4 + .5 * v) * k_ + h_[i])
+        K.needle.raw(ax * L, ay * L, az * L, -ca * rise / n * wide, wide / n, -sa * rise / n * wide, -sa * wide, 0, ca * wide, B[0], B[1], B[2], r, g, b, .02 + .2 * v * v)
       }
     }
     this.at = {x: X, z: Z, y: hz => y(.045 + .955 * up(hz) * .97), high}
@@ -82,9 +89,9 @@ export class Horsetail {
       let own = null, most = .02
       for (const b of e.sound.all) { if (b.s.group !== 'Music') continue; const v = b.K[k * b.S + clamp(Math.round((from - D.base + .06) * 100), 0, b.S - 1)]; if (v > most) { most = v; own = b } }
       if (!own) continue
-      const a = Math.max(0, now - to) * go, L = Math.max(.12, Math.min(age, to - from)) * go, on = now <= to ? 1 : 0, fade = clamp((GONE_S - (now - to)) / .9), mid = high * .03 + a + L / 2, wide = high * (.03 + .035 * most + .008 * on) * fade ** .6 * (.6 + .4 * sure), hz = hzOfKey(k), Y = y(.045 + .955 * Math.max(-.03, up(hz)) * .97) + high * .004 * on * wave[(k * 29) % 512]
+      const a = Math.max(0, now - to) * go, L = Math.max(.12, Math.min(age, to - from)) * go, on = now <= to ? 1 : 0, fade = clamp((GONE_S - (now - to)) / .9), mid = high * .03 + a + L / 2, wide = high * (.022 + .026 * most + .006 * on) * fade ** .6 * (.6 + .4 * sure), hz = hzOfKey(k), Y = y(.045 + .955 * Math.max(-.03, up(hz)) * .97) + high * .004 * on * wave[(k * 29) % 512]
       c.copy(own.dye)
-      K.anther.raw(rx * L, 0, rz * L, 0, wide, 0, -rz * wide, 0, rx * wide, X + rx * mid, Y, Z + rz * mid, c.r, c.g, c.b, .05 + .6 * on * most, markOf(hz, fade))
+      K.anther.raw(rx * L, 0, rz * L, 0, wide, 0, -rz * wide, 0, rx * wide, X + rx * mid, Y, Z + rz * mid, c.r * k_ + h_[0], c.g * k_ + h_[1], c.b * k_ + h_[2], .03 + .25 * on * most, markOf(hz, .6 * fade))
     }
   }
 }

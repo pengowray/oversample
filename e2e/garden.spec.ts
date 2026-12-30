@@ -57,6 +57,8 @@ function notes(): Buffer {
 }
 
 const box = (page: Page) => page.locator('.pip-box[data-pip="garden"]');
+const show = (page: Page) => box(page).getByRole("button", { name: "Show", exact: true });
+const option = (page: Page, name: string) => page.getByRole("menuitemcheckbox", { name });
 const snap = (page: Page) => page.evaluate(() => (window as any).__oversample_test());
 
 async function open(page: Page, name = "notes.wav", buffer = notes()): Promise<string[]> {
@@ -134,8 +136,11 @@ test.describe("garden", () => {
     await expect(box(page).getByRole("button", { name: "Fill the window" })).toBeHidden();
     await box(page).getByRole("button", { name: "Full screen" }).click();
     await expect.poll(async () => (await box(page).boundingBox())!.width).toBe(375);
-    await expect(box(page).getByRole("button", { name: "Labels" })).toBeVisible();
-    await expect(box(page).getByRole("button", { name: "Debug view" })).toHaveCount(0);
+    await show(page).click();
+    await expect(option(page, "Labels")).toBeInViewport({ ratio: 1 });
+    await expect(option(page, "Debug view")).toHaveCount(0);
+    await show(page).click();
+    await expect(option(page, "Labels")).toHaveCount(0);
     // The spectrogram under it is not drawn, and is there again after Back.
     await page.goBack();
     await expect(box(page)).not.toHaveClass(/large/);
@@ -184,7 +189,11 @@ test.describe("garden", () => {
     // 2 s of a piano, then 2 s of speech.
     const errors = await open(page, "test.wav", fs.readFileSync("research/small-models/app/test.wav"));
     await box(page).getByRole("button", { name: "Fill the window" }).click();
-    await box(page).getByRole("button", { name: "Debug view" }).click();
+    await show(page).click();
+    await option(page, "Debug view").click();
+    await page.keyboard.press("Escape");
+    await expect(option(page, "Debug view")).toHaveCount(0);
+    await expect(box(page)).toHaveClass(/large/);
     const rows = box(page).locator(".garden-debug-row");
     await expect(rows).toHaveCount(48);
     const names = await rows.locator("b").allTextContents();
@@ -206,13 +215,27 @@ test.describe("garden", () => {
     await expect.poll(lit, { timeout: 60_000 }).toContain("Speech sounds");
     await page.screenshot({ path: "test-results/garden-debug.png" });
     // Without labels only the picture is there, and the choice is stored.
-    const labels = box(page).getByRole("button", { name: "Labels" });
-    await expect(labels).toHaveAttribute("aria-pressed", "true");
+    await show(page).click();
+    const labels = option(page, "Labels");
+    await expect(labels).toHaveAttribute("aria-checked", "true");
     await labels.click();
     await expect(box(page).locator(".garden-names")).toBeHidden();
     expect(await page.evaluate(() => localStorage.getItem("oversample_pip_garden_labels"))).toBe("false");
     await labels.click();
     await expect(box(page).locator(".garden-name").first()).toBeVisible();
+    // Without the reed at the left its frequencies are not there either.
+    const hz = box(page).locator(".garden-height").first();
+    await expect(hz).toHaveCSS("opacity", "1");
+    const reed = option(page, "Frequency scale");
+    await expect(reed).toHaveAttribute("aria-checked", "true");
+    await reed.click();
+    await expect(hz).toHaveCSS("opacity", "0");
+    expect(await page.evaluate(() => localStorage.getItem("oversample_pip_garden_scale"))).toBe("false");
+    await reed.click();
+    await expect(hz).toHaveCSS("opacity", "1");
+    // The first Escape closes the menu, the next one makes the box small.
+    await page.keyboard.press("Escape");
+    await expect(reed).toHaveCount(0);
     // No row has moved.
     expect(await rows.locator("b").allTextContents()).toEqual(names);
     await page.keyboard.press("Escape");

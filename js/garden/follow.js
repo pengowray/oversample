@@ -43,6 +43,15 @@ const LEAVES_S = 7.5
 const MOVES_S = 1.4
 // Live, they go this much after it. A new source is not drawn before that.
 const SOON_S = .5
+// An instrument's notes are as large as they are next to its loudest of this long. All of that is
+// read before a jump (BEFORE_S in app.js).
+const FULL_S = 7
+// Two starts of one instrument are at least this far apart, and a note is new when it gets this
+// much louder within `RISE` steps.
+const APART_S = .09, RISE = 10, NEW = .38
+// Voices and drums have their starts from listen.js. Those of the other instruments are often at the
+// same moment as a drum or a voice, which is then louder and has the start for itself.
+export const hasNotes = s => s.group === 'Music' && s.player !== 'Drums' && s.player !== 'Voice'
 const KINDS = ['tone', 'stack', 'pulses', 'noise'], CURVES = ['here', 'stand', 'place', 'near', 'echo', ...KINDS]
 // How high the 4 kinds usually are when that is the kind of the sound.
 const USUAL = [.12, .75, .19, .3]
@@ -218,7 +227,7 @@ export class Follow {
       w.start = Math.max(0, w.start - n); w.end = Math.max(0, w.end - n)
       b.hits = b.hits.filter(e => !old(e))
       b.events = b.events.filter((e, i) => e.t >= -BEHIND_S || i >= b.events.length - 14)
-      b.next -= by * RATE; b.was -= by; b.heardAt -= by
+      b.next -= by * RATE; b.begun -= by * RATE; b.last -= by; b.was -= by; b.heardAt -= by
       if (b.left !== null) b.left -= by
       for (const q of b.alike) q[0] -= by
       for (const q of b.sounds) q.of = q.of.filter(e => e.t >= -BEHIND_S)
@@ -284,8 +293,8 @@ export class Follow {
       band: part.map(p => bandOf(hzOfKey(p * (KEYS - 1)))),
       loud: (j, t) => { let m = 0; for (let k = reach[j][0]; k <= reach[j][1]; k++) m = Math.max(m, K[k * S + t]); return m },
       line: {key: f(), loud: f(), from: new Int32Array(S), ends: new Int32Array(S), now: {was: -1, quiet: 99, start: a * 4, end: 0}},
-      quick: f(), mark: f(), pres: f(), focus: f(), heat: f(), level: [f(), f(), f()], used: [f(), f(), f()], turned: f(), usual: f(),
-      sums: [0, 1e-6], petals: [0, 0, 0], events: [], hits: [], todo: [], alike: [], sounds: [], next: a * 4, was: a / FPS, heardAt: 0, left: null, names: [[this.D.base + a / FPS, s.name]],
+      quick: f(), top: f(), full: f(), mark: f(), pres: f(), focus: f(), heat: f(), level: [f(), f(), f()], used: [f(), f(), f()], turned: f(), usual: f(),
+      sums: [0, 1e-6], petals: [0, 0, 0], events: [], hits: [], todo: [], alike: [], sounds: [], next: a * 4, was: a / FPS, begun: a * 4, last: -9, heardAt: 0, left: null, names: [[this.D.base + a / FPS, s.name]],
       x: 0, z: 0, size: 1, side: 1,
     }
     b.kindAt = (j, sec) => { const m = clamp(Math.floor(sec * FPS), 0, T - 1); let q = 0, top = -1; for (let k = 0; k < 4; k++) { const v = (this.slow(this.D.kinds[k][b.band[j]], sec) + own[KINDS[k]][m] / 255) / USUAL[k]; if (v > top) { top = v; q = k } } return q }
@@ -411,8 +420,39 @@ export class Follow {
         this.pitch(q, t)
         q.sums[0] += q.line.loud[t] * q.line.key[t]; q.sums[1] += q.line.loud[t]
         q.usual[t] = q.sums[0] / q.sums[1]
+        let m = 0
+        for (let k = 0; k < KEYS; k++) m = Math.max(m, q.K[k * S + t])
+        q.top[t] = m
+        // The loudest of the last seconds, which counts less the longer ago it was.
+        for (let i = 0; i < FULL_S * RATE && i <= t; i += 4) m = Math.max(m, q.top[t - i] * (1 - i / FULL_S / RATE))
+        q.full[t] = m
       }
+      if (hasNotes(q.s)) this.begins(q, b)
     }
+  }
+
+  // The starts of an instrument's notes, up to frame `b`: a semitone gets louder in the whole
+  // sound, and in what the instrument has of it.
+  begins(q, b) {
+    const {keys} = this.D, {K, full} = q, wait = this.lag < LAG_S ? 2 : 8, rise = (k, t) => K[k * S + t] - K[k * S + t - RISE]
+    for (let t = Math.max(q.begun, RISE + 1); t < b - wait; t++) {
+      if (t / RATE - q.last < APART_S || full[t] < .06) continue
+      let best = -1, much = 0
+      for (let k = 0; k < KEYS; k++) {
+        const v = K[k * S + t]
+        if (v < NEW * full[t] || v < (K[(k - 1) * S + t] || 0) || v < (K[(k + 1) * S + t] || 0) || rise(k, t) < NEW * full[t] || rise(k, t - 1) >= NEW * full[t - 1] || keys[k * S + t] - keys[k * S + t - RISE] < 30) continue
+        // How loud it gets.
+        let m = v
+        for (let i = 1; i <= wait; i++) m = Math.max(m, K[k * S + t + i])
+        if (m > much) { much = m; best = k }
+      }
+      if (best < 0) continue
+      const at = Math.max(0, t - 2) / RATE
+      q.last = t / RATE
+      if (q.todo.some(h => Math.abs(h[0] - at) < APART_S) || q.hits.some(([h, , e]) => !e.soft && Math.abs(h - at) < APART_S)) continue
+      q.todo.push([at, clamp(much / full[t]) * lerp(.4, 1, clamp(full[t] / .6)), rowOf[best] / (ROWS - 1), 1])
+    }
+    q.begun = Math.max(q.begun, b - wait)
   }
 
   // The strongest semitone, which keeps to a line where it can, with how loud it is.

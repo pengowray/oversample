@@ -151,6 +151,9 @@ export class Box {
     return this.without ? 1 : 2
   }
 
+  // Shows the horsetail with the frequencies (scale.js), or leaves it out.
+  reed(on) { const {scene, stage} = this.g; if (scene.scale.on !== on) { scene.scale.on = on; stage.moved = true } }
+
   // Shows the debug view (debug.js) in an element, or no longer without one.
   watch(el) {
     if (this.debug?.el === (el || undefined)) return

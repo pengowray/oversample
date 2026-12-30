@@ -267,27 +267,19 @@
     background: #2a2a2a;
     color: #fff;
 }
-.pip-switch {
+.garden-show {
     flex: none;
-    height: 24px;
-    margin-right: 6px;
-    padding: 0 9px;
-    border: 1px solid #666;
-    border-radius: 4px;
-    background: rgba(20, 20, 20, 0.5);
-    color: #ddd;
-    font: inherit;
-    cursor: pointer;
 }
-.pip-switch:hover {
-    background: #333;
+.garden-show-menu {
+    width: min(260px, calc(100vw - 16px));
 }
-.pip-switch.on {
-    border-color: #ddd;
-    background: #ddd;
-    color: #111;
+/* `popup.rs` makes it a popover over a large box: without the browser's own place for one. */
+.layer-panel[popover] {
+    right: auto;
+    bottom: auto;
+    margin: 0;
+    color: inherit;
 }
-.pip-switch:focus-visible,
 .pip-size:focus-visible,
 .pip-play:focus-visible,
 .pip-play-slider:focus-visible {
@@ -382,6 +374,16 @@
     cursor: pointer;
 }
 
+/* Charts, lists and text get their own part of a large box. The bars of the Garden lie over
+   its picture. */
+.pip-box.large:not([data-pip="garden"]) .pip-body {
+    padding: 32px 14px 56px;
+}
+@media (pointer: coarse) {
+    .pip-box.large:not([data-pip="garden"]) .pip-body {
+        padding: calc(44px + env(safe-area-inset-top, 0px)) 10px calc(68px + env(safe-area-inset-bottom, 0px));
+    }
+}
 /* A large box over the picture: the bars go while the sound plays and the
    pointer is still. */
 .pip-box.large .pip-head {
