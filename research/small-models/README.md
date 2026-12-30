@@ -191,8 +191,33 @@ Only the shares change within a window of 3 s.
 - Real singing: 16 of the 20 singers of VocalSet (J. Wilkins, P. Seetharaman, A. Wahl and
   B. Pardo, 2018, CC BY 4.0).
 - Speech: a LibriVox reader (public domain) and espeak-ng. Also a simple made singing voice.
+- Recorded guitars and synthesizers, half of what is heard of the two families: GuitarSet
+  (players 00 to 04), Guitar-TECHS, SYN-SE1 and Semantic FM Synth (all CC BY 4.0, credits in
+  `app/sound-models.LICENSE`). `families.py played` makes short tunes from their single notes,
+  and plays the direct sound of an electric guitar through a simple amplifier.
 
-**Test.** On real recordings that were not used for training. Half of them ("dev") were used to
+**What the recorded guitars and synthesizers changed.** The mean of 2 trainings without them and
+3 with them, which differ only in the random numbers:
+
+| | without | with |
+|---|---|---|
+| Synthesizer, the presets of SYN-SE1 and FM sounds that were not in the training: found alone | 9% | 44% |
+| The same over music: found, false | 13%, 7% | 32%, 8% |
+| Synthesizer, other recordings: found alone, in mixes, in songs | 27%, 17%, 15% | 36%, 25%, 31% |
+| Guitar, a player and a set that were not in the training (GuitarSet 05, EGSet12): found alone, over music | 94%, 48% | 98%, 55% |
+| Guitar, loud cells in mixes: right | 30% | 46% |
+| Voice in mixes | 43% | 51% |
+| Bass where there is none, in songs | 5% | 13% |
+
+The other families changed less than two trainings of the same kind differ from each other
+(brass, for one: 34% and 23%). A comparison of single trainings says nothing about them.
+
+Recordings of brass, woodwind, strings and organ (TinySOL, ChoraleBricks) were tried in the same
+way, in 3 trainings. Brass was found in 24% of the mixes, not 33%, and nothing else was clearly
+better, so the network in the app is without them.
+
+**Test of the version before.** The figures from here on are of the network without the recorded
+guitars and synthesizers. On real recordings that were not used for training. Half of them ("dev") were used to
 choose the levels that count as 0.5. The table is of the other half, with the new families
 joined back into the 7 of the version before. "Right" is how often it is right when it says a
 family, if all families were equally common.

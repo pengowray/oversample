@@ -1143,15 +1143,16 @@ def loss_of(net, P):
 def train():
     from concurrent.futures import ThreadPoolExecutor
 
-    torch.manual_seed(1)
+    seed = int(os.environ.get("SEED", 1))
+    torch.manual_seed(seed)
     data = {f: [np.load(p, mmap_mode="r") for p in (f"{BANK}/{f}-font.npy", f"{BANK}/{f}-made.npy") if os.path.exists(p)] for f in FAMILIES}
     # A quarter of the voices each: `sing`, people speaking. Half: real singing.
     data["Voice"] += [np.load(f"{BANK}/Voice-{k}.npy", mmap_mode="r") for k in ("speech", "vocal", "vocal")]
-    # Recorded instruments: half of what is heard of a family, or a third where there are only
-    # single notes.
-    for f in FAMILIES:
-        if os.path.exists(p := f"{BANK}/{f}-played.npy"):
-            data[f] += [np.load(p, mmap_mode="r")] * (1 if f in ("Strings", "Organ") else 2)
+    # Recorded guitars and synthesizers: half of what is heard of the two families. With the
+    # recordings of `played` for Brass, Woodwind, Strings and Organ too, 3 trainings found brass
+    # in mixes less often (0.24, not 0.33) and nothing else clearly more often.
+    for f in ("Guitar", "Synth"):
+        data[f] += [np.load(f"{BANK}/{f}-played.npy", mmap_mode="r")] * 2
     net = network()
     fixed = lambda n: n.startswith(("body", "last", "mel"))
     new = [p for n, p in net.named_parameters() if not fixed(n)]
@@ -1161,7 +1162,7 @@ def train():
     steps = int(os.environ.get("STEPS", 8000))
     o = torch.optim.AdamW(new, lr=2e-3, weight_decay=1e-2)
     s = torch.optim.lr_scheduler.OneCycleLR(o, 2e-3, total_steps=steps, pct_start=0.1)
-    gen, mean = np.random.default_rng(1), None
+    gen, mean = np.random.default_rng(seed), None
     with ThreadPoolExecutor(1) as pool:
         wait = pool.submit(mixes, data, 24, gen)
         for k in range(steps):
@@ -1463,7 +1464,7 @@ def section_fit(net, see, n=500):
     players go on for 9 s. The directions are those in which parts differ most from each other
     for what they change inside. It uses no recordings."""
     g = np.random.default_rng(3)
-    data = {f: [np.load(p, mmap_mode="r") for p in sorted(glob.glob(f"{BANK}/{f}-*.npy")) if "vocal" not in p] for f in FAMILIES}
+    data = {f: [np.load(p, mmap_mode="r") for p in sorted(glob.glob(f"{BANK}/{f}-*.npy")) if "vocal" not in p and "played" not in p] for f in FAMILIES}
     X, part = [], []
     for s in range(n):
         y = np.zeros(9 * RATE, np.float32)
