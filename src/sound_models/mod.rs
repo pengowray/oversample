@@ -22,7 +22,7 @@ mod worker;
 
 pub use bars::BarsHeard;
 pub use notes::NotesHeard;
-pub use players::{as_bytes, PlayersHeard};
+pub use players::PlayersHeard;
 pub use speech::SpeechHeard;
 pub use spoken::{speech_strip, Spoken, NEAR_S};
 pub use strips::{notes_note, notes_strip, while_live};

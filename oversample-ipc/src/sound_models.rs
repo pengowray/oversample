@@ -26,21 +26,44 @@ pub enum SoundModel {
     /// EfficientAT mn04, with a small network on its layers. For each 40 ms: the share
     /// of the sound that each of [`PLAYERS`] and "other" has in [`PLAYER_ROWS`] rows of
     /// frequencies ([`player_row_hz`]), all rows of the first one first; how sure it is
-    /// that each player is there; and how sure of each of [`TAGS`]. The last two are of
-    /// the whole window of 3 s. All are 0 to 1.
+    /// that each player is there; how sure of each of [`TAGS`]; and [`SECTION`] numbers
+    /// that are alike in two windows of the same part of a piece of music. The last three
+    /// are of the whole window of 3 s. All but the numbers are 0 to 1.
     Players,
 }
 
 /// The voices and instruments of [`SoundModel::Players`]. "Voice" is speech too.
-pub const PLAYERS: [&str; 7] = [
-    "Drums", "Voice", "Strings", "Guitar", "Keys", "Wind", "Synth",
+pub const PLAYERS: [&str; 11] = [
+    "Drums", "Voice", "Strings", "Guitar", "Bass", "Piano", "Organ", "Bells", "Brass", "Woodwind",
+    "Synth",
 ];
 /// What [`SoundModel::Players`] says of a whole window: the largest of the AudioSet
-/// classes of each.
-pub const TAGS: [&str; 9] = [
+/// classes of each. Those from "Rain" on are scaled so that 0.5 is the level from which
+/// each one counts as heard, so they can't be compared with the first 9.
+pub const TAGS: [&str; 24] = [
     "Speech", "Singing", "Music", "Birds", "Insects", "Frogs", "Mammals", "Weather", "Machines",
+    "Rain", "Thunder", "Water", "Engine", "Aircraft", "Train", "Tools", "Clicks", "Alarm",
+    "Laughter", "Applause", "Crowd", "Crying", "Dogs", "Cats",
 ];
+/// Most are from -1 to 1. Two windows of the same part are about 1.3 apart, of two parts of
+/// one song 2.4, of two recordings 5.
+pub const SECTION: usize = 16;
 pub const PLAYER_ROWS: usize = 32;
+
+/// Readings of [`SoundModel::Players`] with one byte for each number. 0 to 255 is 0 to 1, and
+/// for the numbers of [`SECTION`] -5 to 5.
+pub fn player_bytes(readings: &[f32]) -> Vec<u8> {
+    let n = SoundModel::Players.values();
+    let byte = |(i, v): (usize, &f32)| {
+        let v = if i % n < n - SECTION {
+            *v
+        } else {
+            v / 10.0 + 0.5
+        };
+        (v.clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    readings.iter().enumerate().map(byte).collect()
+}
 
 /// Where row `r` of [`PLAYER_ROWS`] begins, Hz. The last one ends at 15 kHz.
 pub fn player_row_hz(r: usize) -> f64 {
@@ -141,7 +164,9 @@ impl SoundModel {
             Self::Notes => 2 * NOTES,
             Self::Speech => SPEECH_KINDS + 2,
             Self::Beats => 2,
-            Self::Players => (PLAYERS.len() + 1) * PLAYER_ROWS + PLAYERS.len() + TAGS.len(),
+            Self::Players => {
+                (PLAYERS.len() + 1) * PLAYER_ROWS + PLAYERS.len() + TAGS.len() + SECTION
+            }
         }
     }
 
@@ -186,7 +211,9 @@ mod tests {
         assert_eq!(SoundModel::Beats.latest(), 75);
         assert_eq!(SoundModel::Players.step_s(), 1.0);
         assert_eq!(SoundModel::Players.latest(), 25);
-        assert_eq!(SoundModel::Players.values(), 272);
+        assert_eq!(SoundModel::Players.values(), 435);
+        let bytes = player_bytes(&[0.5; 435]);
+        assert_eq!((bytes[0], bytes[418], bytes[419]), (128, 128, 140));
         assert!((player_row_hz(PLAYER_ROWS) - 15_000.0).abs() < 1e-6);
     }
 }

@@ -17,6 +17,8 @@
 //   an even rhythm   the plant sinks before the next sound is due, and comes up with it
 //   a slide      the branches of the horsetail at that frequency point up or down (scale.js)
 //   far away     further back and in the haze
+//   a chord      its colour in the aurora: now in the middle, and the last 8 s to both sides.
+//                Chords with notes in common have colours that are near each other (chords.js)
 //   an echo      more waves behind each ring on the water, for as long as the echo lasts
 //   a frequency  bands in the colours of resistors: three on a petal, a leaf or a string, one
 //                at the foot of a part of a ring (`BANDS` in kit.js). The horsetail at the left
@@ -42,6 +44,7 @@
 import * as T3 from './three-0.188.min.js'
 import {BANDS, Bar, Copies, KEYS, LOW_KEY, RATE, ROWS, TAU, V, Water, at, clamp, dyeOf, hzOfKey, lerp, markOf, since} from './kit.js'
 import {lilies} from './again.js'
+import {NEAR, chordAt, chordDye} from './chords.js'
 import {FPS, Follow, S, T, WAVE_RATE} from './follow.js'
 import {Places} from './places.js'
 import {MOST, Plants, formOf} from './plants.js'
@@ -51,6 +54,8 @@ import {Horsetail} from './scale.js'
 const HAZE = .5
 // How long there is a star for a start.
 const STARS_S = 9
+// How much of the harmony is in the sky.
+const AURORA_S = 8
 const TRAIL = 130, TRAIL_S = 2.6, ARCHES = 9, ARCH_S = 6
 // The part of a ring for each kind, when the sound is low and when it is high.
 const PARTS = [['tone', 'tone_high'], ['stack_low', 'stack'], ['pulses', 'pulses_high'], ['noise', 'noise_high']]
@@ -216,9 +221,9 @@ export class Garden extends Follow {
     S.add(sun, sun.target, front)
     this.sky = new T3.Mesh(new T3.SphereGeometry(58, 48, 32), new T3.ShaderMaterial({
       side: T3.BackSide, depthWrite: false, fog: false,
-      uniforms: {top: {value: new T3.Color()}, low: {value: new T3.Color()}, glow: {value: new T3.Color()}, from: {value: V(0, 0, -1)}, wide: {value: 0}, cloud: {value: 0}, time: {value: 0}},
+      uniforms: {top: {value: new T3.Color()}, low: {value: new T3.Color()}, glow: {value: new T3.Color()}, from: {value: V(0, 0, -1)}, wide: {value: 0}, cloud: {value: 0}, time: {value: 0}, chords: {value: null}, music: {value: 0}},
       vertexShader: 'varying vec3 way; void main(){ way = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-      fragmentShader: `uniform vec3 top, low, glow, from; uniform float wide, cloud, time; varying vec3 way;${NOISE}
+      fragmentShader: `uniform vec3 top, low, glow, from; uniform float wide, cloud, time, music; uniform sampler2D chords; varying vec3 way;${NOISE}
         float bank(vec3 p){ float a = 0., k = .55; for (int i = 0; i < 5; i++) { a += k * grainAt(p); p = p * 2.07 + 3.1; k *= .5; } return a; }
         void main(){
           vec3 d = normalize(way); float h = max(0., d.y);
@@ -230,11 +235,29 @@ export class Garden extends Follow {
           float lump = bank(p + .7 * bank(p * 1.7)), thick = smoothstep(.72 - .34 * cloud, 1.02 - .2 * cloud, lump) * smoothstep(0., .1, h);
           c = mix(c, mix(low * 1.25, top * .55, smoothstep(.55, 1.05, lump)) + glow * .5, thick * .8);
           c += glow * (exp(-h * mix(9., 2.2, wide)) * (.25 + .75 * pow(a, 6.))) * (1. + .8 * thick);
+          // The aurora: now in the middle, and ${AURORA_S} s ago at the sides. Its foot is as high as the
+          // bass, and each ray as bright and as long as that moment was loud.
+          if (music > .01) {
+            float u = abs(atan(d.x, -d.z) + .02 * sin(h * 21.)) / .82;
+            if (u < 1.) {
+              vec4 q = texture2D(chords, vec2(u, .5)), w = texture2D(chords, vec2(u + .012, .5));
+              float foot = .01 + .045 * mix(q.a, w.a, .5), up = h - foot, l = max(q.r, max(q.g, q.b));
+              float on = music * (1. - u * u) * smoothstep(-.007, .007, up) * exp(-max(0., up) / (.02 + .1 * l));
+              // Over a bright sky it would be white: it takes some of that away.
+              c = c * (1. - .6 * on * min(1., l * 2.)) + 1.25 * q.rgb * on;
+            }
+          }
           // A dither, or dark skies have steps.
           c += (fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453) - .5) * .004;
           gl_FragColor = vec4(max(c, 0.), 1.);
         }`,
     }))
+    // One pixel for each frame: the colour of its chord, as bright as it is loud, and how high
+    // the lowest note is.
+    this.rays = new T3.DataTexture(new Float32Array(AURORA_S * FPS * 4), AURORA_S * FPS, 1, T3.RGBAFormat, T3.FloatType)
+    this.rays.magFilter = this.rays.minFilter = T3.LinearFilter
+    this.sky.material.uniforms.chords.value = this.rays
+    this.chords_ = new Map()
     this.sky.renderOrder = -1
     this.sky.frustumCulled = false
     // Larger than the water, or the water far away has no sky to reflect.
@@ -682,6 +705,40 @@ export class Garden extends Follow {
     M.instanceMatrix.needsUpdate = M.instanceColor.needsUpdate = true
   }
 
+  // The chord at frame `t`, how sure it is, the lowest note and the colour, from the sound up to
+  // frame `to`. Kept once all sound around it is there.
+  harmony(t, to) {
+    const id = Math.round(this.D.base * FPS) + t, old = this.chords_.get(id)
+    if (old) return old
+    const {D} = this, [chord, sure] = chordAt(D.names, T, t, to), n = [chord, sure, 0, new T3.Color()]
+    // The lowest note that is held, 0 to 1 over 4 octaves.
+    let low = 0, sum = 1e-3
+    for (let f = Math.max(0, t - 6); f <= Math.min(to - 1, t + 6); f++) for (let k = 0, top = 1; k < 60 && top > .05; k++) { const v = (D.keys[k * S + f * 4 + 2] / 255) ** 2 * top; low += v * k; sum += v; top *= 1 - v }
+    n[2] = clamp(low / sum / 48)
+    // Pale where there is no clear chord.
+    const [h, l1, l2] = chordDye(chord)
+    n[3].setHSL(h, l1 * sure, l2).multiplyScalar(.05 + .95 * sure)
+    if (t + NEAR < to) { if (this.chords_.size > 1200) this.chords_.clear(); this.chords_.set(id, n) }
+    return n
+  }
+
+  // The harmony of the last seconds in the sky, while there is music.
+  aurora(s, U) {
+    const {D, rays} = this, now = Math.min(s * FPS, this.done / 4 - 1), t = Math.floor(now), music = clamp(D.regions[1][clamp(t, 0, T - 1)] * 1.6 - .3), to = Math.min(this.end, t + 1 + Math.floor(this.lag * FPS))
+    U.music.value = music
+    if (music < .01) return
+    const p = rays.image.data, n = p.length / 4, f = now - t
+    for (let i = 0; i < n; i++) {
+      const a = t - i, o = i * 4
+      if (a < 0) { p.fill(0, o); break }
+      // Between two frames, so that it flows.
+      const q = this.harmony(a, to), w = a ? this.harmony(a - 1, to) : q, l = D.bands, v = Math.max(l[0][a * 4], l[1][a * 4], l[2][a * 4]), g = (1 - f) * (.15 + .85 * v ** 1.5)
+      const v2 = a ? Math.max(l[0][a * 4 - 4], l[1][a * 4 - 4], l[2][a * 4 - 4]) : v, e = f * (.15 + .85 * v2 ** 1.5)
+      p[o] = q[3].r * g + w[3].r * e; p[o + 1] = q[3].g * g + w[3].g * e; p[o + 2] = q[3].b * g + w[3].b * e; p[o + 3] = lerp(q[2], w[2], f)
+    }
+    rays.needsUpdate = true
+  }
+
   // Sky, light, haze and view.
   place(s, t, big, after) {
     const L = this.stage, cam = L.camera, U = this.sky.material.uniforms, m = this.mood, sum = m.reduce((a, q) => a + q[t], 0), mix = (k, c) => { c.setRGB(0, 0, 0); MOOD.forEach((q, i) => { const w = m[i][t] / sum; c.r += q[k].r * w; c.g += q[k].g * w; c.b += q[k].b * w }); return c }
@@ -706,6 +763,7 @@ export class Garden extends Follow {
     U.time.value = s + this.D.base
     U.cloud.value = clamp(.25 + .6 * (m[2][t] + m[3][t]) / sum + .3 * m[6][t] / sum)
     U.wide.value = clamp(wide * 1.6 + flood)
+    this.aurora(s, U)
     this.sun.intensity = 2.1 * light * (1 + .5 * flood)
     this.front.intensity = .75 * light
     this.front.color.copy(this.sun.color)

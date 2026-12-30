@@ -10,7 +10,7 @@
 use birdnet_worker::sound_models::SoundModels;
 use oversample_core::dsp::detected_notes::{notes_in, NoteReadings};
 use oversample_core::measure::Span;
-use oversample_ipc::sound_models::SoundModel;
+use oversample_ipc::sound_models::{player_bytes, SoundModel};
 use std::sync::Arc;
 
 fn main() {
@@ -43,8 +43,7 @@ fn main() {
         "{windows} windows, {:.0} ms each",
         began.elapsed().as_secs_f64() * 1e3 / f64::from(windows)
     );
-    let bytes: Vec<u8> = r.iter().map(|v| (v * 255.0).round() as u8).collect();
-    std::fs::write(to, bytes).unwrap();
+    std::fs::write(to, player_bytes(&r)).unwrap();
     let Some(to) = notes.first() else {
         return;
     };

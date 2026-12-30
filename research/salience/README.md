@@ -141,6 +141,32 @@ strength, less when the same source did the same a moment ago, more after a sile
 | Frogs | 3 arums, one for each register | They swell with the sound |
 | Machines | Screw pine | 72 leaves on a spiral that turns, faster when it is louder |
 
+In the app, instruments and some other sounds have plants of their own (`js/garden/players.js`,
+`js/garden/others.js`):
+
+| Source | Plant |
+|---|---|
+| Drums | Lotus seed heads |
+| Bass | 5 canes of bamboo |
+| Piano, organ, bells | Cycad, pitcher plants, stems with 12 bells each |
+| Guitar, strings | A bough with 12 strings like a harp, a fan of strap leaves |
+| Brass, woodwind | Trumpet flowers, bulrushes |
+| Synthesizer, other music | Passion flower |
+| Singing | Hibiscus |
+| Rain | Umbrella plants with drops |
+| Wind | Plumes of pampas grass |
+| Fire | Red hot pokers with sparks |
+| Applause, clicks, tools | Flytraps, one shuts at each start |
+| Alarm, siren, horn | A trumpet that turns |
+| Dogs, cats | Snapdragon |
+
+The sky of music has an aurora in the colours of the chords of the last 8 s (`js/garden/chords.js`).
+On two pieces with known notes (a prelude of Bach and "In the Hall of the Mountain King", from MIDI
+files), 90% and 97% of the chords that it is sure of are right, and it is sure in 59% and 36% of the
+moments. In songs it is sure in about 10 to 60%, and in stories read aloud in 2 to 6%. The height
+and colour of each basin at the shore of the hot spring come from one of 16 numbers of the network
+of voices and instruments, which are alike when a part of a song comes back.
+
 A part opens, grows and shines while its note sounds. Everything on a plant hangs on its
 stem, which shakes with the wave, jumps with a start and leans with the pitch. Where a plant
 has petals, their shape is the kind of sound: smooth for a tone, ruffled for harmonics,
@@ -242,6 +268,21 @@ each kind of source is there in them:
 
     cargo run --release -p birdnet-worker --example garden_players ID.wav ID.tags ID.notes
     node who_check.mjs
+
+`walk_check.cjs` draws the Garden for each of these recordings from start to end, a picture every
+0.2 s, and stops with an error code if a picture gives an error. Run it after each change in
+`js/garden/`: some plants are drawn only with certain sounds, so a few pictures don't show every
+error. It needs a graphics card and takes about 6 s a recording:
+
+    node walk_check.cjs [FOLDER] [ID ...]
+
+**After a jump, or in a video of a part,** the Garden has listened to 10 to 18 s of the sound before
+the moment. From there on a moment always gives the same picture. It can still differ from the
+picture after listening from the recording's start, because a source keeps its name while it is
+heard, and at most a few of a group are there at once: which were first counts. In 79 clips of
+speech and music, listened to from 0 s and from 8 s, 5% of the parts after 17.6 s had other sources.
+In 10 clips of animals and other sounds it was 18 of 65 parts, mostly another name for the same bird
+or insect.
 
 What a voice says moves the flower of people and of singing (`js/garden/voice.js`): the vowel, the
 first three formants, hisses, syllables and pitch, all of which the app measures already for the

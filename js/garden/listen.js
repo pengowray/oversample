@@ -12,9 +12,10 @@
 // the one it is in, and who is heard is what BirdNET heard last.
 //
 // Who and what is heard comes from two networks. A small one (`players`) tells speech,
-// singing, music and instruments apart, and which of them each frequency is of. BirdNET+
-// (`window`, `reading`) names the animals and hears weather and machines, but has only one
-// class for all music and hears "music" in most of the talking. How near a source is, how
+// singing, music and instruments apart, and which of them each frequency is of. It also hears
+// some other sounds, such as rain, an alarm or a dog. BirdNET+ (`window`, `reading`) names the
+// animals and hears weather and machines, but has only one class for all music and hears
+// "music" in most of the talking. How near a source is, how
 // long its echo is and whether a start is a sound from before come from BirdNET+'s 4th stage.
 //
 // How it was tried out, on whole recordings: sources.py, maps.py, events.py and notes.py in
@@ -40,10 +41,32 @@ const NEAR = TOP * VALUES + WCOLS * TROWS, ECHO = NEAR + WCOLS * TROWS, ALIKE = 
 // How far back the sound counts for how near a source is.
 const ROOM_S = 1.5
 // The voices and instruments of `players` (oversample-ipc/src/sound_models.rs), with "other"
-// last, in rows of frequencies, then how sure it is of each, and of each kind of sound.
-const PLAYERS = ['Drums', 'Voice', 'Strings', 'Guitar', 'Keys', 'Wind', 'Synth'], VOICE = 1, PROWS = 32, THERE = 8 * PROWS, TAGS = THERE + 7, TOLD = TAGS + 9
+// last, in rows of frequencies, then how sure it is of each, of each kind of sound and of each
+// of SOUNDS, and SECTION numbers that are alike in the same part of a song.
+export const PLAYERS = [['Drums', 'Drums'], ['Voice', 'Singing'], ['Strings', 'Strings'], ['Guitar', 'Guitar'], ['Bass', 'Bass'], ['Piano', 'Piano'], ['Organ', 'Organ'], ['Bells', 'Bells'], ['Brass', 'Brass'], ['Woodwind', 'Woodwind'], ['Synth', 'Synthesizer']]
+export const SECTION = 16
+// Its group, where most of it is in the bands of HEARD_HZ, and names that BirdNET has for the
+// same sound.
+const SOUNDS = [
+  ['Rain', 6, [.8, .8, .8, .7, .6, .5, .3]],
+  ['Thunder', 6, [0, 0, 0, .05, .2, .5, 1]],
+  ['Water', 6, [.5, .6, .8, .8, .8, .8, .6]],
+  ['Engine', 7, [0, .05, .1, .2, .4, .7, 1], /^(Engine|Motor vehicle|Boat)$/],
+  ['Aircraft', 7, [0, .1, .2, .3, .5, .8, 1], /^Aircraft$/],
+  ['Train', 7, [.3, .3, .4, .5, .6, .8, 1], /^Train$/],
+  ['Tools', 7, [.7, .8, .9, 1, .9, .8, .5], /^(Chainsaw|Hammer|Power tool|Sawing)$/],
+  ['Clicks', 7, [1, 1, .9, .8, .6, .5, .2]],
+  ['Alarm', 7, [.2, .5, 1, 1, 1, .8, .1], /^(Siren|Vehicle horn)$/],
+  ['Laughter', 4, [.2, .3, .5, .7, .9, 1, .6]],
+  ['Applause', 4, [.6, .8, 1, 1, 1, .8, .3]],
+  ['Crowd', 4, [.1, .2, .4, .7, .9, 1, .8]],
+  ['Crying', 4, [.2, .4, .8, .9, 1, 1, .3]],
+  ['Domestic Dog', 3, [0, .1, .4, .7, 1, 1, .6], /^Domestic Dog$/],
+  ['Domestic Cat', 3, [.1, .3, .7, 1, 1, .9, .3], /^Domestic Cat$/],
+]
+const VOICE = 1, OTHER = PLAYERS.length, PROWS = 32, THERE = (OTHER + 1) * PROWS, TAGS = THERE + OTHER, SOUND = TAGS + 9, PARTS = SOUND + SOUNDS.length, TOLD = PARTS + SECTION
 const TAG = {speech: 0, singing: 1, music: 2, birds: 3, insects: 4, frogs: 5, mammals: 6, weather: 7, machines: 8}
-const PLAYED = ['Drums', 'Singing', 'Strings', 'Guitar', 'Keyboard', 'Wind instruments', 'Synthesizer']
+const ALWAYS = new Float32Array(9).fill(1)
 // Which tag tells of each group.
 const TOLD_BY = [TAG.birds, TAG.insects, TAG.frogs, TAG.mammals, TAG.speech, TAG.music, TAG.weather, TAG.machines]
 const NAMES = ['Birds', 'Insects', 'Frogs', 'Mammals', 'People', 'Music', 'Weather and water', 'Machines']
@@ -93,6 +116,7 @@ export class Listen {
     for (const s of this.sources) { s.on = false; s.sent = -9; s.last = s.born = -99; s.at = new Map(); s.room = null }
     // The starts that are not known yet by what sound they are.
     this.unknown = []
+    this.vague = 0
     this.slower = slower
     // The frame that the next part begins with.
     this.i = Math.round(base * FPS)
@@ -154,7 +178,7 @@ export class Listen {
     for (const k of this.beds.keys()) if ((k + 1) * PIECE_S < s) this.beds.delete(k)
     for (const m of this.readings.keys()) if ((m + 2) / THIRDS < s) { this.readings.delete(m); this.from.delete(m) }
     for (const w of this.windows.keys()) if (w / THIRDS + 4 < s && w !== this.newest?.w) this.windows.delete(w)
-    for (const f of this.told.keys()) if (f / FPS < s) this.told.delete(f)
+    for (const f of this.told.keys()) if (f / FPS < s - 1.1) this.told.delete(f)
     this.found = this.found.filter(e => e.t > s)
   }
 
@@ -260,6 +284,13 @@ export class Listen {
       regions[8][f] = Math.max(regions[8][f], .8 * tag(TAG.speech))
       if (!this.near(Math.max(0, Math.floor(mid(f))))) { regions[0][f] = tag(TAG.insects); regions[2][f] = tag(TAG.weather); regions[4][f] = tag(TAG.mammals); regions[5][f] = tag(TAG.machines); regions[6][f] = tag(TAG.birds) }
     })
+    // Which part of a song it is. It comes once a second, and goes from one to the next.
+    const section = new Float32Array(SECTION * n)
+    told.forEach((q, f) => {
+      if (!q) return
+      const was = this.tells(this.i + f - FPS) || q, x = ((this.i + f) % FPS + 1) / FPS
+      for (let k = 0; k < SECTION; k++) section[k * n + f] = (was[PARTS + k] * (1 - x) + q[PARTS + k] * x) / 25.5 - 5
+    })
     // Tone, stack, pulses, noise of each of 12 rows, 6 times a second.
     const texture = (k, y, c) => {
       const m = Math.floor(c / IN_STEP), at = c - m * IN_STEP
@@ -273,13 +304,13 @@ export class Listen {
     for (let m = m0; m <= Math.floor(mid(n - 1)) + 1; m++) this.moment(m)
 
     // ---- the sources ----
-    const here = this.sources.map(s => { const o = new Uint8Array(n); for (let f = 0; f < n; f++) { const v = between(m => s.at.get(m)?.sure || 0, f); this.hold(s, v, (this.i + f) / FPS); o[f] = s.on ? 255 : 0; s.now[f] = v } return o })
+    const here = this.sources.map(s => { const o = new Uint8Array(n); for (let f = 0; f < n; f++) { const v = between(m => s.at.get(m)?.sure || 0, f); this.hold(s, v, (this.i + f) / FPS, s.at.get(Math.floor(Math.max(0, mid(f))))?.over); o[f] = s.on ? 255 : 0; s.now[f] = v } return o })
     const active = this.sources.filter((s, i) => here[i].some(v => v)), all = [...active, this.nameless], H = [...active.map(s => here[this.sources.indexOf(s)]), Uint8Array.from({length: n}, (_, f) => here.some(h => h[f]) ? 0 : 255)]
     const share = all.map(() => new Float32Array(ROWS * n))
     for (let f = 0; f < n; f++) {
       const sum = new Float32Array(ROWS).fill(.02)
       const own = this.belongs(told[f], active)
-      active.forEach((s, i) => { const v = Math.max(s.now[f], s.on ? .15 : 0) ** 2, w = HEARD_HZ.map((_, b) => between(m => s.at.get(m)?.bands[b] ?? s.bands[b], f)); for (let r = 0; r < ROWS; r++) { let c = s.k > 5 ? .5 : 0; for (let b = 0; b < HEARD; b++) if (COVER[b][r] && w[b] > c) c = w[b]; sum[r] += share[i][r * n + f] = own ? own(s, r, c * v) : c * v } })
+      active.forEach((s, i) => { const v = Math.max(s.now[f], s.on ? .15 : 0) ** 2, w = HEARD_HZ.map((_, b) => between(m => s.at.get(m)?.bands[b] ?? s.bands[b], f)); for (let r = 0; r < ROWS; r++) { let c = s.k > 5 ? s.own ? .15 : .5 : 0; for (let b = 0; b < HEARD; b++) if (COVER[b][r] && w[b] > c) c = w[b]; sum[r] += share[i][r * n + f] = own ? own(s, r, c * v) : c * v } })
       active.forEach((s, i) => { for (let r = 0; r < ROWS; r++) share[i][r * n + f] /= sum[r] })
       if (H.at(-1)[f]) for (let r = 0; r < ROWS; r++) share.at(-1)[r * n + f] = 1
     }
@@ -304,7 +335,7 @@ export class Listen {
       else if (e.p > old.p && old.t * RATE >= a) list[list.length - 1] = {...e, t: old.t}
     }
     const sources = all.map((s, i) => {
-      const o = {id: s.id, name: s.name, group: s.group, player: s.player === undefined ? '' : PLAYERS[s.player], here: H[i], mine: new Uint8Array(ROWS * n)}, hits = mine[i]
+      const o = {id: s.id, name: s.name, group: s.group, player: s.player === undefined ? '' : PLAYERS[s.player][0], here: H[i], mine: new Uint8Array(ROWS * n)}, hits = mine[i]
       for (const k of ['stand', 'place', 'tone', 'stack', 'pulses', 'noise', 'near', 'echo']) o[k] = new Uint8Array(n)
       for (let f = 0; f < n; f++) {
         let sum = 1e-3, where = 0, much = 1e-9
@@ -341,7 +372,7 @@ export class Listen {
     const last = Math.floor(mid(n - 1))
     if (!this.live && this.readings.has(last)) this.held = {m: last, r: this.readings.get(last), w: this.from.get(last)}
     this.i += n
-    return {n, wave, level, keys, bands, regions, low: new Float32Array(n), kinds, sources, alike: this.alike()}
+    return {n, wave, level, keys, bands, regions, section, low: new Float32Array(n), kinds, sources, alike: this.alike()}
   }
 
   // The window with the sound at `t` s among its middle, and which of its columns that is.
@@ -415,12 +446,13 @@ export class Listen {
 
   // It is there while it is heard and stays through its own pauses: until it has been silent
   // 2.5 times as long as its pauses usually are, 2 to 8 s. The last one there is stays longer:
-  // sound that goes on is more likely still its own than of nobody.
-  hold(s, v, t) {
+  // sound that goes on is more likely still its own than of nobody. `over`: others have it now.
+  hold(s, v, t, over) {
     if (v >= SURE) {
       if (t - s.last > .3 && s.on) { s.gaps.push(t - s.last); if (s.gaps.length > 6) s.gaps.shift() }
       s.last = t; s.on = true
-    } else if (s.on && t - s.last > clamp(2.5 * (s.gaps.length ? quantile(s.gaps, .5) : 3), 2, 8) && (t - s.last > ALONE_S || this.sources.some(q => q !== s && q.on))) s.on = false
+    } else if (over && t - s.last > .5) s.on = false
+    else if (s.on && t - s.last > clamp(2.5 * (s.gaps.length ? quantile(s.gaps, .5) : 3), 2, 8) && (t - s.last > ALONE_S || this.sources.some(q => q !== s && q.on))) s.on = false
   }
 
   // ---- who is heard in a moment ----
@@ -442,33 +474,51 @@ export class Listen {
       found.push({c, k, name, most: W.who[at + 1], sure: W.who[at + 1] * Math.max(...near.subarray(step, then + 1)), near, bands})
     }
     if (told) this.band(m, told)
+    const voice = told && this.shares(m, 8), doubt = told && (Math.max(tag(TAG.music), 2 * tag(TAG.singing)) > .5 || voice.part[VOICE] > .6 * voice.all) ? .55 : 1
+    const sounds = told && this.slower === 1 ? SOUNDS.flatMap(([name, k, bands, same], i) => {
+      // Instruments and voices can sound like any of them.
+      const v = told[SOUND + i] / 255 * doubt, known = same ? found.filter(q => same.test(q.name)).sort((p, q) => q.most - p.most) : []
+      // One that BirdNET hears too is one sound, by BirdNET's name. It can have several names for
+      // it: a boat is an engine, and sawing a power tool.
+      for (const q of known.slice(1)) found.splice(found.indexOf(q), 1)
+      for (const q of known.slice(0, 1)) { q.most = Math.max(q.most, v); q.sure = Math.max(q.sure, .6 * v); if (k > 5) q.c = name }
+      // BirdNET knows more animals: a deer that barks is no dog.
+      return v < .1 || known.length || k < 4 && found.some(q => q.k === k && q.most > ALONE) ? [] : [{c: this.classes?.findIndex(q => q.name === name) ?? -1, k, name, most: v, sure: .6 * v, near: ALWAYS, bands}]
+    }) : []
+    for (const q of sounds) if (q.c < 0) q.c = q.name
     for (let k = 0; k < 8; k++) {
       if (told && k === 5) continue
       // BirdNET hears birds in flutes and people in songs.
       if (told && (k === 4 || k !== 5 && tag(TAG.music) > .5 && tag(TOLD_BY[k]) < .05)) for (let i = found.length; i--;) if (found[i].k === k) found.splice(i, 1)
-      const of = found.filter(q => q.k === k), own = this.sources.filter(s => s.k === k), now = m / THIRDS
+      const of = [...found.filter(q => q.k === k), ...sounds.filter(q => q.k === k)], own = this.sources.filter(s => s.k === k), now = m / THIRDS
+      // Talking is a source of its own beside laughter, applause and so on.
+      const talk = k === 4
       // One moment alone can sound like anything, more so when BirdNET hears nothing of the group.
       let also = 0
-      // The tag is of 3 s, so the sound of a voice says when.
-      if (told && k === 4) { const {part, all} = this.shares(m, 8); also = tag(TAG.speech) * (1 - .35 * tag(TAG.music)) * clamp(part[VOICE] / all / .1) }
+      // The tag is of 3 s, so the sound of a voice says when. Someone reading over loud music is
+      // a quarter of the sound or more, and a piano is up to a tenth like a voice.
+      if (told && k === 4) { also = tag(TAG.speech) * (1 - .35 * tag(TAG.music)) * clamp((voice.part[VOICE] / voice.all - .08) / .2) }
       else if (told && !r) also = tag(TOLD_BY[k])
       else for (let q = this.live ? w + 2 : m; q <= (this.live ? w + SURE_STEP : until); q++) also = Math.max(also, [q - 1, q, q + 1].reduce((sum, n) => sum + ALSO[k]((this.near(n) || r).details), 0) / (of.length ? 3 : 6))
       let live = own.filter(s => now - Math.max(s.last, s.born) < GONE_S)
       const back = s => { s.born = now; if (!live.includes(s)) live.push(s) }
-      // A species that is surer than a half gets the source of its group when that has no name yet.
-      if (k < 4 && this.slower === 1) for (const q of of) {
+      // A species or sound that is surer than a half gets the source of its group when that has
+      // no name yet.
+      if (this.slower === 1) for (const q of talk ? of.filter(q => sounds.includes(q)) : of) {
         if (q.most <= ALONE || live.some(s => s.c === q.c)) continue
-        const plain = live.find(s => s.c === null), known = own.find(s => s.c === q.c)
-        if (plain && !known) { plain.c = q.c; plain.name = q.name; continue }
+        const plain = !talk && live.find(s => s.c === null), known = own.find(s => s.c === q.c)
+        if (plain && !known) { plain.c = q.c; plain.name = q.name; plain.own = true; continue }
         const as = live.map(s => of.find(p => p.c === s.c)).filter(Boolean)
         if (live.length >= MOST || as.some(p => alike(p, q) > .6)) continue
-        back(known || this.come(k, q.c, q.name))
+        back(known || Object.assign(this.come(k, q.c, q.name), {own: true}))
       }
-      const best = of.reduce((p, q) => !p || q.sure > p.sure ? q : p, null)
-      if (!live.length && Math.max(best?.sure || 0, also) >= SURE) back(own.find(s => s.c === null || s.c === best?.c) || this.come(k, null, this.slower === 1 ? NAMES[k] : ''))
+      const best = of.reduce((p, q) => talk && sounds.includes(q) || p && p.sure >= q.sure ? p : q, null)
+      // Whether a source has everything that is heard of the group.
+      const whole = s => talk ? s.c === null : live.length === 1
+      if (!(talk ? live.some(whole) : live.length) && Math.max(best?.sure || 0, also) >= SURE) back(own.find(s => s.c === null || !talk && s.c === best?.c) || this.come(k, null, this.slower === 1 ? NAMES[k] : ''))
       for (const s of live) {
         const q = s.c === null || live.length === 1 && k < 4 ? best : of.find(p => p.c === s.c)
-        const sure = Math.max(q?.sure || 0, live.length === 1 ? also : 0)
+        const sure = Math.max(q?.sure || 0, whole(s) ? also : 0)
         if (q && q.sure > .1) s.bands = q.bands
         s.at.set(m, {sure, bands: s.bands})
         for (const old of s.at.keys()) if (old < m - 12) s.at.delete(old)
@@ -479,30 +529,33 @@ export class Listen {
   // The share of the sound that each family has, louder parts more, in moment `m` and `by`
   // frames before and after it.
   shares(m, by) {
-    const mid = Math.floor((m + .5) / THIRDS * FPS), part = new Float32Array(8)
+    const mid = Math.floor((m + .5) / THIRDS * FPS), part = new Float32Array(OTHER + 1)
     let all = 1e-6
     for (let f = mid - by; f <= mid + by; f += 2) {
       const q = this.tells(f)
       if (!q || f < 0) continue
-      for (let r = 0; r < ROWS; r += 2) { const w = 10 ** (.015 * this.cell('level', r, f * 4 + 2)), y = PLAYER_ROW[r]; for (let p = 0; p < 8; p++) { const v = w * q[p * PROWS + y] / 255; part[p] += v; all += v } }
+      for (let r = 0; r < ROWS; r += 2) { const w = 10 ** (.015 * this.cell('level', r, f * 4 + 2)), y = PLAYER_ROW[r]; for (let p = 0; p <= OTHER; p++) { const v = w * q[p * PROWS + y] / 255; part[p] += v; all += v } }
     }
     return {part, all}
   }
 
-  // Singing and the instruments, in moment `m`. One that nobody can name is "Music".
+  // Singing and the instruments, in moment `m`. When none can be named for a second, it is "Music".
   band(m, told) {
     const music = Math.max(told[TAGS + TAG.music], told[TAGS + TAG.singing] * 2) / 255, {part, all} = this.shares(m, 12)
     const talks = told[TAGS + TAG.speech] > 2.5 * told[TAGS + TAG.singing]
     let any = false
-    for (let p = 0; p < 7; p++) {
-      const sure = music * (p === VOICE && talks ? 0 : clamp(told[THERE + p] / 255 * 1.3) * clamp(part[p] / all / .16))
+    for (let p = 0; p < OTHER; p++) {
+      const sure = music * (p === VOICE && talks ? 0 : clamp((told[THERE + p] / 255 - .3) / .35) * clamp(part[p] / all / .16))
       let s = this.sources.find(s => s.player === p)
-      if (!s && sure >= SURE) { s = this.come(5, 'player' + p, PLAYED[p]); s.player = p }
+      if (!s && sure >= SURE) { s = this.come(5, 'player' + p, PLAYERS[p][1]); s.player = p }
       if (!s) continue
-      s.at.set(m, {sure, bands: s.bands})
+      // A voice that talks now, with hardly any music, doesn't sing any more.
+      s.at.set(m, {sure, bands: s.bands, over: p === VOICE && talks && told[TAGS + TAG.speech] > 1.5 * told[TAGS + TAG.music] && part[p] > .3 * all})
       // One that is held on through a quieter moment counts too.
       any ||= s.on || sure >= SURE
     }
+    this.vague = any || music < SURE ? 0 : (this.vague || 0) + 1
+    any ||= this.vague < THIRDS
     let s = this.sources.find(s => s.k === 5 && s.player === undefined)
     if (!s && music >= SURE && !any) s = this.come(5, null, NAMES[5])
     if (s) s.at.set(m, {sure: any ? 0 : music, bands: s.bands, over: any})
@@ -516,11 +569,11 @@ export class Listen {
     if (!told || !active.some(s => s.k === 4 || s.k === 5)) return null
     const here = new Set(active.map(s => s.player)), people = active.some(s => s.k === 4), plain = active.some(s => s.k === 5 && s.player === undefined), v = (p, r) => told[p * PROWS + PLAYER_ROW[r]] / 255
     return (s, r, usual) => {
-      if (s.k === 4) return usual * (.03 + v(VOICE, r))
+      if (s.k === 4) return usual * (.03 + (s.own ? .5 * v(VOICE, r) + v(OTHER, r) : v(VOICE, r)))
       if (s.player !== undefined) return usual * (.02 + v(s.player, r))
-      let own = v(7, r)
-      for (let p = 0; p < 7; p++) if (!here.has(p) && !(p === VOICE && people)) own += v(p, r)
-      return usual * (.02 + (s.k === 5 || !plain ? own : v(7, r)))
+      let own = v(OTHER, r)
+      for (let p = 0; p < OTHER; p++) if (!here.has(p) && !(p === VOICE && people)) own += v(p, r)
+      return usual * (.02 + (s.k === 5 || !plain ? own : v(OTHER, r)))
     }
   }
 

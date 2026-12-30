@@ -167,27 +167,80 @@ same score (`beats-aubio.txt`):
 ### In the app: who sings, talks or plays, at each frequency
 
 The Garden box could not tell talking from music: BirdNET has one class for all music, and it
-hears "music" in most talking. `families.py` adds a small decoder to mn04 (the file is 2.2 MB,
-`SoundModel::Players`). Every 40 ms it gives, for 32 bands of frequencies, how much of the
-sound is drums, voice, bowed strings, guitars and other plucked strings, keyboards, wind
-instruments and synthesizers, and how sure it is of each. It also gives mn04's own answers for
-speech, singing, music and six other kinds of sound. mn04 itself is not trained further, so
-these stay right.
+hears "music" in most talking. `families.py` adds a small decoder to mn04 (the file is 2.6 MB,
+`SoundModel::Players`). mn04 itself is not trained further. The file has 435 values for every
+40 ms:
 
-- **Training:** on mixes made from sounds of one family at a time, all made here: FluidSynth
-  with the sound fonts FluidR3 (MIT) and TimGM6mb (GPL-2), a LibriVox reader (public domain),
-  espeak-ng, and a simple singing voice. No recording of real music was used.
-- **On real recordings of one instrument each, mixed by the script,** it finds the drums and
-  the voice well (area under the curve 0.95 and 0.85). It called nearly every plucked or
-  struck instrument a guitar, also pianos. mn04's own classes know better, so `export` lets
-  those decide which instruments there are, and the decoder where in the spectrum each is. The
-  share of cells with the right family then goes from 28% to 44%.
-- **In the Garden,** on 20 s each of 79 recordings (`../salience/who_check.mjs`): people reading
-  are taken for music in 0% of the time, before in 72%. In songs, singing is found in 58%, and
-  "People" goes from 35% to 9%. In reading over music, people are there all the time.
-- **Weak:** guitars and keyboards are still mixed up, and one held instrument can be found as two.
-  Recordings of real singing and instruments to train on would help most.
-- It takes about 70 ms for a second of sound on one thread, with 5 at once on a busy computer.
+- **Shares:** how much of the sound in each of 32 bands of frequencies is of each of 11 families
+  and of "other". The families are drums, voice, bowed strings, guitar (and other plucked
+  strings), bass, piano (and harpsichord), organ (and accordion, harmonica), bells (and
+  marimba, kalimba), brass, woodwind and synthesizer.
+- **Families:** how sure it is that each family is there. 0.5 is the level from which it counts.
+- **24 tags,** from mn04's own classes: speech, singing, music and six groups of animals and
+  other sounds, then 15 everyday sounds such as thunder, an engine or a dog. The 15 are scaled
+  so that 0.5 is the level from which each one counts. The first 9 are not scaled.
+- **16 section values:** two windows of the same part of a song have values that are near each
+  other.
+
+Only the shares change within a window of 3 s.
+
+**Training.** On mixes made from sounds of one family at a time:
+
+- FluidSynth with the sound fonts FluidR3 (MIT) and TimGM6mb (GPL-2), and instruments made from
+  formulas in `families.py`.
+- Real singing: 16 of the 20 singers of VocalSet (J. Wilkins, P. Seetharaman, A. Wahl and
+  B. Pardo, 2018, CC BY 4.0).
+- Speech: a LibriVox reader (public domain) and espeak-ng. Also a simple made singing voice.
+
+**Test.** On real recordings that were not used for training. Half of them ("dev") were used to
+choose the levels that count as 0.5. The table is of the other half, with the new families
+joined back into the 7 of the version before. "Right" is how often it is right when it says a
+family, if all families were equally common.
+
+| | One instrument: found | right | In mixes: found | false |
+|---|---|---|---|---|
+| Drums | 64% → 58% | 89% → 84% | 56% → 67% | 2% → 5% |
+| Voice | 58% → 76% | 100% → 97% | 18% → 43% | 0% → 3% |
+| Strings | 50% → 83% | 90% → 85% | 23% → 64% | 3% → 9% |
+| Guitar, bass | 46% → 78% | 63% → 85% | 23% → 42% | 5% → 6% |
+| Piano, organ, bells | 75% → 69% | 71% → 70% | 40% → 53% | 11% → 11% |
+| Brass, woodwind | 33% → 48% | 46% → 47% | 27% → 43% | 2% → 9% |
+| Synthesizer | 44% → 25% | 24% → 82% | 35% → 15% | 32% → 5% |
+
+- **Cells with the right one of the 7 families:** in random mixes of 2 to 4 recordings 38% →
+  49%, in the parts of real songs played together 50% → 50%. With all 11 families it is 46% and
+  47%.
+- **Singing over music:** with the 4 singers who were not in the training, a voice is found in
+  95% of windows, before in 54%. In the same music without them it is found in 1%, before in 0%.
+- **In the Garden,** on 20 s each of 79 recordings (`../salience/who_check.mjs`): people
+  reading are taken for music in 0% of the time, as before. In reading over music, people are
+  there all the time. With the same `listen.js`, singing is found in 61% of the time in 7 songs,
+  before in 58%. In 30 other pieces of music it is found in 15% of the time, before in 7%. At
+  least two of those 30 probably have singing: both versions find it there all the time.
+  With the `listen.js` made for the new file it is 62% in the songs and 11% in the others.
+- **The pairs that were one family before are told apart.** In a cell that is one of the two, the
+  larger share is the right one in 79% for piano and organ, 81% for piano and bells, 91% for
+  organ and bells, 82% for brass and woodwind, and 88% for guitar and bass. Guessing is 50%.
+- **Weak:** guitar against synthesizer (71% in the same test, but 50% on the other half of
+  the recordings, which is guessing), guitar against piano (66%), and brass, which is found in
+  34% of recordings of it. There were only 3 to 8 test recordings each of voice, strings, organ,
+  bells, brass and woodwind.
+
+**Everyday sounds,** found in recordings of them, and false in about 610 to 650 others: thunder
+5 of 6 (1 false), engine 7 of 9 (2), water 12 of 20 (9), cats 4 of 4 (3), dogs 9 of 13 (7),
+clicks 8 of 15 (10), tools 4 of 8 (3), alarm 7 of 14 (10), crowd 13 of 23 (4), rain 3 of 11 (3).
+Applause, train, aircraft, laughter and crying had 0 to 3 recordings to test with. None of
+these five was found where it was not. The levels were chosen on the same recordings. Wind,
+fire and footsteps did not work and are not in the file.
+
+**Section values.** They come from layer 12. A change to another part of the same song is told
+from no change with an area under the curve of 0.90, a part that comes back from another part
+with 0.89, and a cut to another recording with 0.99. Plain levels of 32 bands, treated in the
+same way, have 0.84, 0.85 and 0.98, so the network helps only a little. The songs in this test
+were put together from the parts of 5 real songs.
+
+It takes about as long as the version before: 60 ms for a window of 3 s on one thread in tract,
+against 57 ms.
 
 ## The prototype
 
@@ -213,7 +266,7 @@ which is in git. The venv takes PyTorch from `batchi-noisier2noise/venv`.
 | `instruments.py run`, `score > instruments.txt` | mn04 and BirdNET |
 | `animals_page.py OUT.html` | a page with animal clips beside the instrument each was matched to |
 | `cut.py SECONDS` | the cut-down Whisper |
-| `families.py bank`, `train`, `test`, `export` | the voices and instruments at each frequency |
+| `families.py fonts`, `made`, `vocal`, `sets`, `train`, `test`, `tags`, `section`, `export` | the voices and instruments at each frequency, everyday sounds and section values |
 | `export.py`, then `engine/` | the models in tract |
 | `prototype.py OUT.mp4 FILE@START@SECONDS` | the drawing |
 

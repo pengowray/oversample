@@ -3,13 +3,15 @@
 // axis, the last 10 s with the newest at the right. A row's own words change 3 times a second.
 import {BANDS, KEYS, LOW_KEY, RATE, clamp, digitsOf, dyeOf, hzOfKey} from './kit.js'
 import {FPS, S, T} from './follow.js'
+import {PLAYERS, SECTION} from './listen.js'
+import {chordDye, chordName} from './chords.js'
 import {icon} from './icons.js'
 import {SAID, VALUES} from './voice.js'
 import {nth} from './again.js'
 
 const LAST_S = 10, WORDS_MS = 330
 const KINDS = [['Tone', '#79b8ff'], ['Harmonics', '#f0b550'], ['Pulses', '#ee86b7'], ['Noise', '#a9adb3']]
-const PLAYED = [['Drums', 'Drums'], ['Voice', 'Singing'], ['Strings', 'Strings'], ['Guitar', 'Guitar'], ['Keys', 'Keyboard'], ['Wind', 'Wind instruments'], ['Synth', 'Synthesizer'], ['', 'Other music']].map(([player, name]) => ({group: 'Music', player, name}))
+const PLAYED = [...PLAYERS, ['', 'Other music']].map(([player, name]) => ({group: 'Music', player, name}))
 const OTHERS = ['People', 'Birds', 'Insects', 'Frogs', 'Mammals', 'Weather and water', 'Machines'].map(group => ({group, player: '', name: group}))
 // BirdNET's kinds of recording, in its order.
 const SCENERY = ['Insects', 'Music', 'Rain', 'Low rumble', 'Clicks', 'Motor', 'Many birds', 'Animal calls', 'People talking', 'Faint outdoor noise']
@@ -27,7 +29,7 @@ export class Debug {
     el.innerHTML = '<div class="garden-debug-axis"><span></span><span>10 s ago</span><span>Now</span></div>'
     this.canvas = document.createElement('canvas')
     this.rows = []
-    this.part('Music', [...PLAYED.map(q => ({...q, draw: this.source})), {name: 'Notes', tall: true, draw: this.notes}], [['A sound starts', '#fff']])
+    this.part('Music', [...PLAYED.map(q => ({...q, draw: this.source})), {name: 'Notes', tall: true, draw: this.notes}, {name: 'Chord', draw: this.chord}, {name: 'Part of the song', draw: this.section}], [['A sound starts', '#fff']])
     this.part('Other sounds', [...OTHERS, {group: '', player: '', name: 'Not identified'}].map(q => ({...q, draw: this.source})))
     this.part('Voice', [{name: 'Pitch', tall: true, draw: this.pitch}, {name: 'Formants', tall: true, draw: this.formants}, {name: 'Speech sounds', draw: this.spoken}, {name: 'Syllables', draw: this.syllables}], SPOKEN)
     this.part('Loudness', ['6 to 15 kHz', '2 to 6 kHz', '500 Hz to 2 kHz', '100 to 500 Hz'].map((name, i) => ({name, band: 3 - i, draw: this.band})), KINDS)
@@ -156,6 +158,23 @@ export class Debug {
       if (to - D.base >= s) now.push(midi)
     }
     return [now.length > 0, now.sort((a, b) => a - b).slice(-4).map(nameOf).join(' ')]
+  }
+
+  // In the colours of the aurora, as high as how sure it is.
+  chord(q) {
+    const {scene} = this.g, {D, s} = this, music = s => D.regions[1][clamp(Math.floor(s * FPS), 0, T - 1)] > .25, of = s => scene.harmony(clamp(Math.floor(s * FPS), 0, T - 1), scene.end)
+    this.hill(q, s => music(s) ? of(s)[1] : 0, s => css(of(s)[3]))
+    const now = of(s), on = music(s) && now[1] > .4
+    return [on, on ? chordName(now[0]) : '']
+  }
+
+  // Three of the numbers that say which part of a song it is, as red, green and blue: parts
+  // that are alike have one colour.
+  section(q) {
+    const {D} = this, at = (i, s) => D.section[i * T + clamp(Math.floor(s * FPS), 0, T - 1)], music = s => D.regions[1][clamp(Math.floor(s * FPS), 0, T - 1)] > .25
+    const part = k => s => { let v = 0; for (let i = k; i < SECTION; i += 3) v += at(i, s) * (i % 2 ? 1 : -1); return Math.round(255 * clamp(.5 + .1 * v)) }, [r, g, b] = [0, 1, 2].map(part)
+    this.hill(q, s => music(s) ? 1 : 0, s => `rgb(${r(s)}, ${g(s)}, ${b(s)})`)
+    return [music(this.s), '']
   }
 
   // Draws the readings of the voice in these 10 s: `each(x, w, i)` for reading `i`, which is `w`

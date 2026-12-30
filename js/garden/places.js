@@ -15,6 +15,9 @@
 // low at the left and high at the right. It is as large as that frequency has been loud in
 // the last seconds, and it moves when the frequency sounds. The air moves with the loudness.
 //
+// Music has one more thing: how high each basin is and its colour are those of one of the 16
+// numbers that say which part of the song it is, so a chorus brings its own shore back.
+//
 // The season is how much has happened in the last seconds: bare and pale when little has,
 // then rust, then green, and in full colour when much has. The time of day is how high the
 // sound is: night when it is low, noon when it is high.
@@ -144,8 +147,8 @@ export class Places {
         SPOTS[i].forEach((q, n) => {
           const free = lain ? lerp(lain.free[i][n], lay.free[i][n], laid) : lay.free[i][n]
           if (!free) return
-          const [name, wide0, high0, hue = 0, lift = 0, moves = 'sways'] = w.parts[q.kind], size = wide0 * q.big, high = high0 * q.big ** .8, flat = moves === 'flat', opens = moves === 'opens', still = moves === 'still'
-          d.set(w.dye[turn]).lerp(c.set(w.dye[turn + 1]), part).offsetHSL(hue, 0, lift)
+          const [name, wide0, high0, hue = 0, lift = 0, moves = 'sways'] = w.parts[q.kind], part16 = i === 1 ? clamp(.5 + .4 * D.section[(n * 7) % 16 * T + t]) - .5 : 0, size = wide0 * q.big * (1 + .3 * part16), high = high0 * q.big ** .8 * (1 + 1.3 * part16), flat = moves === 'flat', opens = moves === 'opens', still = moves === 'still'
+          d.set(w.dye[turn]).lerp(c.set(w.dye[turn + 1]), part).offsetHSL(hue + .07 * part16, 0, lift)
           const now = level(q.p, D.level, 1 / top), was = clamp(level(q.p, this.slow, 1 / most)), grown = free * own ** .5 * (.5 + .75 * was), sway = (still ? .02 : flat ? .1 : .16) * now * wave[(n * 41) % 512] + .05 * was * Math.sin(this.gone[Math.min(this.gone.length - 1, Math.floor(s * RATE))] * 2 + q.x), 
             // The basins look towards the view.
             way = w.parts[0][0] === 'terrace' ? .7 * Math.sin(q.turn) : q.turn, ca = Math.cos(way), sa = Math.sin(way)

@@ -20,14 +20,14 @@ use crate::dsp::voice::{
 };
 use crate::pip::focus::SoundKey;
 use crate::region::Sound;
-use crate::sound_models::{as_bytes, hear_live, ready, SoundModelsStateStoreFields, NEAR_S};
+use crate::sound_models::{hear_live, ready, SoundModelsStateStoreFields, NEAR_S};
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::voice::{speech_net, LONGEST_VIEW_S};
 use crate::web_util::{sleep_ms, yield_now};
 use leptos::prelude::*;
 use oversample_core::measure::{Pace, Span};
-use oversample_ipc::sound_models::SoundModel;
+use oversample_ipc::sound_models::{player_bytes, SoundModel};
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
@@ -302,7 +302,7 @@ async fn players_step(state: AppState, sound: &Sound) -> Option<bool> {
     }
     let next = with(sound.key, |l| l.players.next())?;
     let (from, readings) = read_on(state, sound, MODEL, next).await?;
-    with(sound.key, |l| l.players.add(from, &as_bytes(&readings)))?;
+    with(sound.key, |l| l.players.add(from, &player_bytes(&readings)))?;
     Some(true)
 }
 

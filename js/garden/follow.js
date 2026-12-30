@@ -13,6 +13,7 @@
 //   keys     [107 semitones][4 n], 0 to 255
 //   bands    4 x [4 n], 0 to 1: how loud 100-500, 500-2000, 2000-6000 and 6000-15000 Hz are
 //   regions  10 x [n], 0 to 1: BirdNET's kinds of recording
+//   section  [16][n], about -1 to 1: alike in the same part of a song
 //   low      [n], 0 to 1: thunder
 //   kinds    4 x 4 x [n], 0 to 1: tone, harmonics, pulses and noise in each of the 4 bands
 //   sources  those that are heard here: {id, name, group, player (Drums, Voice, Strings, Guitar,
@@ -22,8 +23,10 @@
 //            starts, as [time in s from the sound's start, strength, place, how tonal]; near and
 //            echo [n], how near it is and how long its echo is, 0 where that is not known}
 //   alike    what sound some of the starts are, as [source, time, values] (again.js)
+import {noteNames} from './chords.js'
 import {KEYS, RATE, ROWS, TAU, clamp, hzOfKey, lerp} from './kit.js'
 import {again} from './again.js'
+import {SECTION} from './listen.js'
 
 export const HELD_S = 40, FPS = 25, T = HELD_S * FPS, S = HELD_S * RATE, WAVE_RATE = 32000
 // Kept before the moment shown: what a start has made is gone by then.
@@ -163,7 +166,7 @@ export class Follow {
     for (const b of this.all || []) this.leave(b)
     this.held = []
     const f = (n, rows = 1) => this.keep(new Float32Array(n * rows), rows), u = (n, rows) => this.keep(new Uint8Array(n * rows), rows)
-    this.D = {base, slower, fps: FPS, waveRate: WAVE_RATE, wave: f(HELD_S * WAVE_RATE), level: u(T, ROWS), keys: u(S, KEYS), bands: [0, 1, 2, 3].map(() => f(S)), regions: Array.from({length: 10}, () => f(T)), low: f(T), kinds: KINDS.map(() => [0, 1, 2, 3].map(() => f(T)))}
+    this.D = {base, slower, fps: FPS, waveRate: WAVE_RATE, wave: f(HELD_S * WAVE_RATE), level: u(T, ROWS), keys: u(S, KEYS), bands: [0, 1, 2, 3].map(() => f(S)), regions: Array.from({length: 10}, () => f(T)), low: f(T), names: f(T, 12), section: f(T, SECTION), kinds: KINDS.map(() => [0, 1, 2, 3].map(() => f(T)))}
     this.all = []
     this.events = []
     this.big = []
@@ -226,8 +229,10 @@ export class Follow {
     D.wave.set(c.wave.subarray(0, Math.min(c.wave.length, D.wave.length - a * WAVE_RATE / FPS)), a * WAVE_RATE / FPS)
     put(D.level, c.level, ROWS, T, a, n)
     put(D.keys, c.keys, KEYS, S, a * 4, n * 4)
+    noteNames(c.keys, n, (i, f, v) => { D.names[i * T + a + f] = v })
     c.bands.forEach((q, i) => D.bands[i].set(q, a * 4))
     c.regions.forEach((q, i) => D.regions[i].set(q, a))
+    if (c.section) for (let i = 0; i < SECTION; i++) D.section.set(c.section.subarray(i * n, i * n + n), i * T + a)
     D.low.set(c.low, a)
     c.kinds.forEach((k, i) => k.forEach((q, j) => D.kinds[i][j].set(q, a)))
     for (const s of c.sources) {

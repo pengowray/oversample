@@ -164,12 +164,12 @@ test.describe("garden", () => {
     await box(page).getByRole("button", { name: "Fill the window" }).click();
     await box(page).getByRole("button", { name: "Debug view" }).click();
     const rows = box(page).locator(".garden-debug-row");
-    await expect(rows).toHaveCount(42);
+    await expect(rows).toHaveCount(48);
     const names = await rows.locator("b").allTextContents();
     const lit = () => box(page).locator(".garden-debug-row.on b").allTextContents();
     const slider = box(page).getByRole("slider", { name: "Play position" });
     await slider.fill("1.2");
-    await expect.poll(lit, { timeout: 60_000 }).toContain("Keyboard");
+    await expect.poll(lit, { timeout: 60_000 }).toContain("Piano");
     expect(await lit()).not.toContain("People");
     // The notes of the music, in the strip and beside it.
     await expect(rows.filter({ hasText: "Notes" }).locator("span")).toHaveText(/[A-G]♯?\d/, { timeout: 60_000 });

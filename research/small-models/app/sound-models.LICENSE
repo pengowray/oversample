@@ -9,7 +9,11 @@ Whisper is under the MIT License, which comes after the Apache License.
 players.onnx is EfficientAT mn04_as by Florian Schmid and others
 (https://github.com/fschmid56/EfficientAT), with layers added for Oversample that say which
 instruments are at each frequency (research/small-models/families.py). EfficientAT is under
-the MIT License, which comes last.
+the MIT License, which comes last. Some of the singing that these layers learned from is
+VocalSet 1.1 by J. Wilkins, P. Seetharaman, A. Wahl and B. Pardo
+(https://zenodo.org/records/1203819), under the Creative Commons Attribution 4.0 International
+License (https://creativecommons.org/licenses/by/4.0/). The recordings were cut, changed in
+loudness and mixed with other sounds. They are not in the file.
 
 ========================================================================
 Basic Pitch
