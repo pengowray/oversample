@@ -553,6 +553,50 @@ test("Echo separation draws the calls of live sound at a high rate, at their pla
   await shot(page, "live-echo");
 });
 
+test("the Line drawing has a live bat in real time, up to 150 kHz, with HFR on", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.addInitScript(() => {
+    localStorage.setItem("oversample_pip_drawing", "true");
+    const kept = ((window as any).__drawn = { start: [] as number[], at: 0 });
+    let real: any;
+    Object.defineProperty(window, "oversampleLineDrawing", {
+      configurable: true,
+      get: () => real,
+      set(o) {
+        real = {
+          ...o,
+          start: (el: unknown, ...a: number[]) => ((kept.start = [a[1], a[4], a[5]]), o.start(el, ...a)),
+          frame: (el: unknown, t: number, ...a: unknown[]) => ((kept.at = t), o.frame(el, t, ...a)),
+        };
+      },
+    });
+  });
+  await openApp(page, { known: true });
+  await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
+  await listen(page);
+  const drawn = () => page.evaluate(() => (window as any).__drawn as { start: number[]; at: number });
+  const hfr = page.locator(".hearing-bar .hfr-switch .switch-btn-top");
+  await expect.poll(async () => (await drawn()).at, { timeout: 30_000 }).toBeGreaterThan(1);
+  if ((await drawn()).start[1] === 1) await hfr.click();
+  await expect.poll(async () => (await drawn()).start, { timeout: 30_000 }).toEqual([RATE, 10, 1]);
+  const late = () =>
+    page.evaluate(() => (window as any).__oversample_test().liveTotalTime - (window as any).__drawn.at);
+  await expect.poll(late, { timeout: 30_000 }).toBeLessThan(0.6);
+  const lit = () =>
+    page.locator('.pip-box[data-pip="drawing"] .pip-drawing-host canvas').evaluate((c: HTMLCanvasElement) => {
+      const px = c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data;
+      let n = 0;
+      for (let i = 0; i < px.length; i += 4) n += px[i + 3] > 40 && px[i] + px[i + 1] + px[i + 2] > 120 ? 1 : 0;
+      return n / (px.length / 4);
+    });
+  await expect.poll(lit, { timeout: 30_000 }).toBeGreaterThan(0.005);
+  await shot(page, "live-line-drawing");
+  // Live sound is never slower, whatever is chosen for playback.
+  await page.locator('button[title^="TE"]').first().click();
+  await page.waitForTimeout(1500);
+  expect((await drawn()).start).toEqual([RATE, 10, 1]);
+});
+
 test("after a reload, a known mic is chosen again", async ({ page }) => {
   await openApp(page, { known: true });
   await expect(menuButton(page)).toHaveAttribute("title", MIC_IN_USE);
