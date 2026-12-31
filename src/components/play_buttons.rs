@@ -328,13 +328,12 @@ fn ToStartButton() -> impl IntoView {
 fn StopButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let idle = move || {
-        !microphone::can_stop_live(&state)
+        !microphone::stop_is_for_mic(&state)
             && !state.playback.is_playing().get()
             && state.playback.held().with(Option::is_none)
     };
-    // The same as Space while the mic is on or opens.
     let press = move |_| {
-        if untrack(|| microphone::can_stop_live(&state)) {
+        if untrack(|| microphone::stop_is_for_mic(&state)) {
             wasm_bindgen_futures::spawn_local(async move {
                 microphone::stop_live(&state).await;
             });
@@ -342,16 +341,24 @@ fn StopButton() -> impl IntoView {
             playback::stop_and_return(&state);
         }
     };
+    // In the order of `stop_live`.
     let title = move || {
-        if state.recording_now() {
-            "Stop recording (Space)"
-        } else if microphone::start_under_way(&state) {
-            "Cancel start (Space)"
-        } else if state.sound_in() {
-            "Stop monitoring (Space)"
-        } else {
-            "Stop, and go back to where playback started"
+        if !microphone::stop_is_for_mic(&state) {
+            return "Stop, and go back to where playback started".to_string();
         }
+        let does = if state.recording_now() {
+            "Stop recording"
+        } else if state.mic.starting_recording().get() {
+            "Cancel recording"
+        } else if state.sound_in() {
+            "Stop monitoring"
+        } else if state.mic.opening_live_file().get() {
+            "Cancel new live recording"
+        } else {
+            "Cancel monitoring"
+        };
+        let key = if microphone::space_is_for_mic(&state) { " (Space)" } else { "" };
+        format!("{does}{key}")
     };
     view! {
         <button

@@ -1200,10 +1200,10 @@ pub fn App() -> impl IntoView {
                     }
                 }
             }
-            // While recording or listening live, or while either starts, Space stops
-            // the recording, or else the listening, and never starts playback (one
-            // sound at a time: Play is off while the mic is on).
-            if ev.key() == " " && untrack(|| microphone::can_stop_live(&state_kb)) {
+            // While recording or listening live, Space stops the recording, or
+            // else the listening, and never starts playback (one sound at a
+            // time: Play is off while the mic is on).
+            if ev.key() == " " && untrack(|| microphone::space_is_for_mic(&state_kb)) {
                 ev.prevent_default();
                 let st = state_kb;
                 wasm_bindgen_futures::spawn_local(async move {
@@ -1413,8 +1413,8 @@ pub fn App() -> impl IntoView {
                     state_kb.bat_book.info_open().set(false);
                     return;
                 }
-                if untrack(|| microphone::can_stop_live(&state_kb)) {
-                    microphone::call_off_and_stop(&state_kb);
+                if microphone::mic_in_use_or_starting(&state_kb) {
+                    microphone::cancel_starts_and_stop(&state_kb);
                 }
             }
             // Backtick: activate clean view (hide overlays)

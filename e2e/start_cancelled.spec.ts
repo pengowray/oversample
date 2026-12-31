@@ -1,0 +1,341 @@
+import { test, expect, type Page } from "@playwright/test";
+import { stubApp, systemDefault } from "./native_app";
+
+/**
+ * A start of Record, Monitor or "New live recording" that the user no longer wants, and
+ * two starts at once, in the apps (src/audio/microphone.rs `stop_live`,
+ * `cancel_record_start`, `after_choice`, `listen`).
+ */
+
+const calls = (page: Page): Promise<string[]> => page.evaluate(() => (window as any).__calls);
+const count = async (page: Page, cmd: string) => (await calls(page)).filter((c) => c === cmd).length;
+const snap = (page: Page) => page.evaluate(() => (window as any).__oversample_test());
+const recording = async (page: Page) => (await snap(page)).recording as boolean;
+const listening = async (page: Page) => (await snap(page)).listening as boolean;
+const record = (page: Page) => page.locator(".rec-btn");
+const monitor = (page: Page) => page.locator(".listen-btn");
+const stop = (page: Page) => page.locator(".stop-btn");
+const entries = (page: Page) => page.locator(".file-item");
+const busy = /.*/;
+
+/** `slow`: how long native commands take, in ms. */
+async function opensApp(page: Page, slow: Record<string, number> = {}) {
+  await stubApp(page);
+  await page.addInitScript((slow) => {
+    const w = window as any;
+    w.__slow = slow;
+    const native = w.__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    native.invoke = async (cmd: string, args: unknown) => {
+      if (w.__slow[cmd]) await new Promise((r) => setTimeout(r, w.__slow[cmd]));
+      return invoke(cmd, args);
+    };
+  }, slow);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
+}
+
+/** Chooses "System default" in the Mic menu, which starts nothing. */
+async function choosesMic(page: Page) {
+  await page.locator(".mic-options-btn").click();
+  await systemDefault(page).click();
+  await page.keyboard.press("Escape");
+}
+
+/** A recording has been stopped, and its save goes on until `saveEnds`. */
+async function savesSlowly(page: Page) {
+  await page.keyboard.press("r");
+  await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+  await page.waitForTimeout(500);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__saveEnds = new Promise<void>((r) => { w.__endSave = r; });
+  });
+  await page.keyboard.press("r");
+  await expect.poll(() => recording(page)).toBe(false);
+}
+const saveEnds = (page: Page) => page.evaluate(() => { (window as any).__endSave(); });
+
+/** Opens a file of `secs` seconds. */
+async function opensFile(page: Page, secs: number) {
+  const rate = 48_000;
+  const n = rate * secs;
+  const wav = Buffer.alloc(44 + n * 2);
+  wav.write("RIFF", 0);
+  wav.writeUInt32LE(36 + n * 2, 4);
+  wav.write("WAVEfmt ", 8);
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(rate, 24);
+  wav.writeUInt32LE(rate * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
+  wav.write("data", 36);
+  wav.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) wav.writeInt16LE(Math.round(3000 * Math.sin(i / 3)), 44 + i * 2);
+  await page.locator('input[type="file"][accept*=".wav"]').first()
+    .setInputFiles([{ name: "other.wav", mimeType: "audio/wav", buffer: wav }]);
+  await entries(page).filter({ hasText: "other.wav" }).click();
+  await expect(page.locator(".play-main-btn")).toBeEnabled();
+}
+const playing = async (page: Page) => (await snap(page)).isPlaying as boolean;
+
+const WAYS: [string, (page: Page) => Promise<void>][] = [
+  ["Escape", (page) => page.keyboard.press("Escape")],
+  ["Space", (page) => page.keyboard.press("Space")],
+  ["Stop", (page) => stop(page).click()],
+  ["\"Monitor only\" in the Record menu", async (page) => {
+    await page.locator(".record-to-btn").first().click();
+    await page.getByRole("button", { name: /^Monitor only/ }).click();
+  }],
+];
+
+for (const [name, cancels] of WAYS) {
+  test(`${name} cancels a recording that waits for the save of the one before it`, async ({ page }) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await savesSlowly(page);
+    await page.keyboard.press("r");
+    await expect(record(page)).toHaveAttribute("aria-busy", busy);
+    await expect(stop(page)).toBeEnabled();
+    await cancels(page);
+    await expect(record(page)).not.toHaveAttribute("aria-busy", busy);
+    await saveEnds(page);
+    await page.waitForTimeout(1_500);
+    expect(await recording(page)).toBe(false);
+    expect(await count(page, "mic_start_recording")).toBe(1);
+    await expect(entries(page)).toHaveCount(1);
+    expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+  });
+}
+
+test.describe("on a phone", () => {
+  test.use({
+    userAgent:
+      "Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36",
+  });
+
+  // The phone's name is asked for before the mic is told to record.
+  for (const [slow, records] of [["plugin:geolocation|getDeviceModel", 0], ["mic_start_recording", 1]] as const) {
+    test(`Stop cancels a recording that starts while monitoring (${slow}), and Monitor stays on`, async ({ page }) => {
+      await opensApp(page);
+      // The Files panel covers the page at first.
+      await page.locator(".toolbar-sidebar-tab-left").click();
+      await expect(page.locator(".sidebar-backdrop.open")).toHaveCount(0);
+      await choosesMic(page);
+      await page.keyboard.press("l");
+      await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+      await page.evaluate((slow) => { (window as any).__slow[slow] = 1_000; }, slow);
+      await page.keyboard.press("r");
+      await expect(record(page)).toHaveAttribute("aria-busy", busy);
+      await stop(page).click();
+      await expect(record(page)).not.toHaveAttribute("aria-busy", busy);
+      expect(await listening(page)).toBe(true);
+      await page.waitForTimeout(2_500);
+      expect(await recording(page)).toBe(false);
+      expect(await listening(page)).toBe(true);
+      expect(await count(page, "mic_start_recording")).toBe(records);
+      expect(await count(page, "stop_recording")).toBe(records);
+      // The next press works.
+      await page.evaluate(() => { (window as any).__slow = {}; });
+      await page.keyboard.press("r");
+      await expect.poll(() => recording(page)).toBe(true);
+    });
+  }
+});
+
+for (const [key, button] of [["r", record], ["l", monitor]] as const) {
+  test(`Escape during the choice of a mic cancels what ${key.toUpperCase()} started`, async ({ page }) => {
+    await opensApp(page, { mic_list_devices: 1_000 });
+    await page.keyboard.press(key);
+    await systemDefault(page).click();
+    await expect(button(page)).toHaveAttribute("aria-busy", busy);
+    await page.keyboard.press("Escape");
+    await expect(button(page)).not.toHaveAttribute("aria-busy", busy);
+    await page.waitForTimeout(2_500);
+    expect(await count(page, "mic_open")).toBe(0);
+    expect(await recording(page)).toBe(false);
+    expect(await listening(page)).toBe(false);
+    // The next press works.
+    await page.keyboard.press(key);
+    await expect.poll(() => (key === "r" ? recording(page) : listening(page)), { timeout: 15_000 }).toBe(true);
+  });
+}
+
+for (const keys of ["lr", "rl"]) {
+  test(`${keys.toUpperCase().split("").join(" and ")} pressed while the mic opens make one recording`, async ({ page }) => {
+    await opensApp(page, { mic_open: 800, mic_set_listening: 200 });
+    await choosesMic(page);
+    await page.keyboard.press(keys[0]);
+    await page.waitForTimeout(100);
+    await page.keyboard.press(keys[1]);
+    await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(1_500);
+    expect(await recording(page)).toBe(true);
+    await expect(entries(page)).toHaveCount(1);
+    await expect(entries(page)).toContainText("batcap_");
+    // Record takes the sound over from Monitor. Monitor pressed after it stays on.
+    expect(await listening(page)).toBe(keys === "rl");
+    await expect(record(page)).not.toHaveAttribute("aria-busy", busy);
+    await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
+  });
+}
+
+test("Enter held on the Record button makes one recording", async ({ page }) => {
+  await opensApp(page);
+  await choosesMic(page);
+  await record(page).focus();
+  for (let i = 0; i < 12; i++) {
+    await page.keyboard.down("Enter");
+    await page.waitForTimeout(i ? 60 : 500);
+  }
+  await page.keyboard.up("Enter");
+  expect(await recording(page)).toBe(true);
+  expect(await count(page, "mic_start_recording")).toBe(1);
+  expect(await count(page, "stop_recording")).toBe(0);
+});
+
+for (const [name, pauses] of [
+  ["Space", (page: Page) => page.keyboard.press("Space")],
+  ["Stop", (page: Page) => stop(page).click()],
+] as const) {
+  test(`${name} ends the playback of a file, not the recording that waits to start`, async ({ page }) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await savesSlowly(page);
+    await page.keyboard.press("r");
+    await expect(record(page)).toHaveAttribute("aria-busy", busy);
+    await opensFile(page, 20);
+    // Space plays it too.
+    await page.keyboard.press("Space");
+    await expect.poll(() => playing(page)).toBe(true);
+    await expect(stop(page)).toHaveAttribute("title", "Stop, and go back to where playback started");
+    await pauses(page);
+    await expect.poll(() => playing(page)).toBe(false);
+    await expect(record(page)).toHaveAttribute("aria-busy", busy);
+    await saveEnds(page);
+    await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+  });
+}
+
+test("the Stop button says what it cancels", async ({ page }) => {
+  await opensApp(page, { mic_open: 2_000 });
+  await choosesMic(page);
+  await page.keyboard.press("l");
+  await expect(stop(page)).toHaveAttribute("title", "Cancel monitoring (Space)");
+  await page.keyboard.press("r");
+  await expect(stop(page)).toHaveAttribute("title", "Cancel recording (Space)");
+  await page.keyboard.press("Space");
+  await expect(stop(page)).toHaveAttribute("title", "Cancel monitoring (Space)");
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  await expect(stop(page)).toHaveAttribute("title", "Stop monitoring (Space)");
+  expect(await recording(page)).toBe(false);
+});
+
+for (const second of ["Space", "l", "Escape"]) {
+  test(`Space, then ${second}, while a recording starts turns Monitor off too`, async ({ page }) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.evaluate(() => { (window as any).__slow.mic_start_recording = 1_000; });
+    await page.keyboard.press("r");
+    await expect(record(page)).toHaveAttribute("aria-busy", busy);
+    await page.waitForTimeout(200);
+    await page.keyboard.press("Space");
+    await page.keyboard.press(second);
+    await expect.poll(() => count(page, "stop_recording"), { timeout: 5_000 }).toBe(1);
+    await page.waitForTimeout(1_500);
+    expect(await recording(page)).toBe(false);
+    expect(await listening(page)).toBe(false);
+    expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+    await expect(entries(page)).toHaveCount(1);
+    await expect(page.locator(".status-toast", { hasText: /failed|not open/i })).toHaveCount(0);
+  });
+}
+
+test("Record pressed again after it was cancelled makes a recording", async ({ page }) => {
+  await opensApp(page);
+  await choosesMic(page);
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  await page.evaluate(() => { (window as any).__slow.mic_start_recording = 1_000; });
+  await page.keyboard.press("r");
+  await page.waitForTimeout(200);
+  await page.keyboard.press("Space");
+  await page.keyboard.press("r");
+  await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+  await page.waitForTimeout(1_500);
+  expect(await recording(page)).toBe(true);
+  expect(await count(page, "stop_recording")).toBe(0);
+});
+
+test("Monitor still starts after the choice of a mic when only the recording is cancelled", async ({ page }) => {
+  await opensApp(page, { mic_list_devices: 1_000, mic_open: 1_500 });
+  await page.keyboard.press("l");
+  await systemDefault(page).click();
+  await expect(monitor(page)).toHaveAttribute("aria-busy", busy);
+  await page.keyboard.press("r");
+  await expect(record(page)).toHaveAttribute("aria-busy", busy);
+  await page.keyboard.press("Space");
+  await expect(record(page)).not.toHaveAttribute("aria-busy", busy);
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  await page.waitForTimeout(500);
+  expect(await recording(page)).toBe(false);
+  expect(await count(page, "mic_start_recording")).toBe(0);
+});
+
+test("the note about the save no longer says that a recording waits, after it was cancelled", async ({ page }) => {
+  await opensApp(page);
+  await choosesMic(page);
+  await page.keyboard.press("r");
+  await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+  // Monitor stays on during the save.
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page)).toBe(true);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__saveEnds = new Promise<void>((r) => { w.__endSave = r; });
+  });
+  await page.keyboard.press("r");
+  await expect.poll(() => recording(page)).toBe(false);
+  await page.keyboard.press("r");
+  const waits = page.getByText("Saving previous recording first");
+  await expect(waits).toBeVisible({ timeout: 5_000 });
+  await page.keyboard.press("Space");
+  await expect(waits).toHaveCount(0);
+  expect(await listening(page)).toBe(true);
+  await saveEnds(page);
+  await page.waitForTimeout(1_000);
+  expect(await recording(page)).toBe(false);
+  expect(await listening(page)).toBe(true);
+});
+
+test("Monitor turned off during the save after \"Monitor only\" stays off", async ({ page }) => {
+  await opensApp(page);
+  await choosesMic(page);
+  await page.keyboard.press("r");
+  await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page)).toBe(true);
+  await page.waitForTimeout(300);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__saveEnds = new Promise<void>((r) => { w.__endSave = r; });
+  });
+  await page.locator(".record-to-btn").first().click();
+  await page.getByRole("button", { name: /^Monitor only/ }).click();
+  await expect.poll(() => recording(page)).toBe(false);
+  expect(await listening(page)).toBe(true);
+  // Not with Escape, which stops everything.
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page)).toBe(false);
+  await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
+  await saveEnds(page);
+  await page.waitForTimeout(1_500);
+  expect(await listening(page)).toBe(false);
+  expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+});

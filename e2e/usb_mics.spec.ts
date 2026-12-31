@@ -255,3 +255,40 @@ test("the channels chosen after the choice of another USB mic are that mic's", a
   const [, start] = await sent(page, "usb_start_stream");
   expect(start.args).toMatchObject({ deviceName: SECOND.name, channels: [2, 3], stereo: true });
 });
+
+test("the message stays when a recording's USB mic stops sending sound without being unplugged", async ({ page }) => {
+  await opensApp(page);
+  await recordsWith(page, SECOND);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__lost = { source: "usb", secs: 4.2, mic_stopped: true };
+    w.__listeners["usb-stream-error"]({ payload: "USB stream error: USB stream poll timeout after 3 retries — device may have disconnected" });
+  });
+  await expect(toast(page)).toContainText("USB mic stopped sending sound — recording stopped. About 4.2 s of sound is missing from this recording.");
+  // Android can say later that it was unplugged.
+  await plugs(page, "detached", SECOND);
+  await page.waitForTimeout(9_000);
+  await expect(toast(page)).toContainText("USB mic stopped sending sound — recording stopped. About 4.2 s");
+});
+
+test("the rate of a mic chosen while the one before it is open is its own", async ({ page }) => {
+  await opensApp(page);
+  await page.keyboard.press("l");
+  await rowNamed(page, "Pixel 6a").click();
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page)).toBe(false);
+  expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(true);
+  await page.locator(".mic-options-btn").click();
+  await rowNamed(page, "USB-Audio - First USB mic").click();
+  await expect.poll(async () => (await snap(page)).micSampleRate).toBe(384_000);
+});
+
+test("after the chosen USB mic is unplugged, the note about the other one has its name", async ({ page }) => {
+  await opensApp(page);
+  await page.keyboard.press("l");
+  await row(page, FIRST).click();
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  await plugs(page, "detached", FIRST);
+  await expect(page.locator(".mic-detected-chip")).toContainText(`Mic detected: ${SECOND.name}`);
+});

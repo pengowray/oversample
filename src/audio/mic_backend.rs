@@ -216,6 +216,8 @@ impl WebMic {
 thread_local! {
     /// Whether a native mic (cpal or USB) is currently open.
     static NATIVE_MIC_OPEN: RefCell<Option<NativeMode>> = const { RefCell::new(None) };
+    /// The name that the cpal mic was opened with. `None` for "System default".
+    static CPAL_OPENED_WITH: RefCell<Option<String>> = const { RefCell::new(None) };
     /// AudioContext for HET playback (output only, no mic input).
     static HET_CTX: RefCell<Option<AudioContext>> = const { RefCell::new(None) };
     /// Whether a refused live-playback buffer has been logged, so the log
@@ -266,13 +268,13 @@ thread_local! {
     /// drops it, which unsubscribes.
     static DISCONNECT_LISTENER: RefCell<Option<crate::tauri_bridge::TauriListener>> = const { RefCell::new(None) };
     /// Why the recording that is being stopped had to stop.
-    static STOP_REASON: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static STOP_REASON: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// Why the app stops a recording by itself, as the user was told. What the stop says
 /// of missing sound then comes after it and does not replace it.
-pub fn set_stop_reason(reason: Option<&'static str>) {
-    STOP_REASON.set(reason);
+pub fn set_stop_reason(reason: Option<String>) {
+    STOP_REASON.replace(reason);
 }
 
 // ── Thread-local state: USB-specific ────────────────────────────────────
@@ -1476,7 +1478,7 @@ async fn stop_native_recording(state: &AppState, source: RecordingSource) -> Sto
     match result {
         Some(mut r) => {
             if let Some(lost) = r.lost {
-                match STOP_REASON.get() {
+                match STOP_REASON.with_borrow(Clone::clone) {
                     Some(reason) => {
                         state.show_lasting_toast(format!("{reason}. {}", missing_text(lost.secs)));
                     }
@@ -2407,6 +2409,7 @@ async fn open_cpal(state: &AppState) -> bool {
             .or_else(|| state.mic.device_name().get_untracked());
         crate::state::channel_pick_for(p, device.as_deref())
     });
+    let opened_with = selected_device.clone();
     let open_args = oversample_ipc::mic::MicOpenArgs {
         max_sample_rate: (max_sr > 0).then_some(max_sr),
         device_name: selected_device,
@@ -2512,6 +2515,7 @@ async fn open_cpal(state: &AppState) -> bool {
     // Mark open BEFORE starting the pull loop so its first tick sees the mic
     // as open (the loop exits when NATIVE_MIC_OPEN is cleared on close).
     NATIVE_MIC_OPEN.with(|o| *o.borrow_mut() = Some(NativeMode::Cpal));
+    CPAL_OPENED_WITH.replace(opened_with);
     start_audio_pull_loop(*state);
     log::info!(
         "Native mic opened: {} at {} Hz, {}-bit",
@@ -2550,6 +2554,11 @@ async fn close_cpal(state: &AppState) {
 
     state.mic.samples_recorded().set(0);
     log::info!("Native mic closed");
+}
+
+/// Whether the cpal mic of that name in the mic list is open. `None`: "System default".
+pub(crate) fn cpal_is_open_with(name: Option<&str>) -> bool {
+    MicBackend::Cpal.is_open() && CPAL_OPENED_WITH.with_borrow(|n| n.as_deref() == name)
 }
 
 // ── Raw USB backend ─────────────────────────────────────────────────────

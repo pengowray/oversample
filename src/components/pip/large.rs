@@ -212,10 +212,10 @@ pub(super) fn SizeButtons(size: RwSignal<Size>) -> impl IntoView {
     }
 }
 
-/// Play or pause at the play position, which stays where it is. While the microphone is on
-/// or opens, stop the recording or the listening, as Space does everywhere in the app.
+/// Play or pause at the play position, which stays where it is. While the microphone is on,
+/// stop the recording or the listening, as Space does everywhere in the app.
 fn play_or_pause(state: AppState) {
-    if untrack(|| microphone::can_stop_live(&state)) {
+    if state.sound_in_untracked() {
         leptos::task::spawn_local(async move {
             microphone::stop_live(&state).await;
         });
