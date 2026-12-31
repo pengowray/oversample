@@ -318,12 +318,8 @@ test.describe("one sound at a time", () => {
   test("while recording, Space stops the recording and does not play it", async ({ page }) => {
     await startListening(page);
     await page.keyboard.press("r");
-    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
     await expect
-      .poll(async () => {
-        if (await confirm.isVisible()) await confirm.click().catch(() => {});
-        return (await snapshot(page)).recording;
-      })
+      .poll(async () => (await snapshot(page)).recording)
       .toBe(true);
     await page.waitForTimeout(500);
     await page.keyboard.press(" ");
@@ -344,12 +340,8 @@ test.describe("one sound at a time", () => {
 
     // The recording that plays stops when the new one starts.
     await page.keyboard.press("r");
-    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
     await expect
-      .poll(async () => {
-        if (await confirm.isVisible()) await confirm.click().catch(() => {});
-        return (await snapshot(page)).recording;
-      })
+      .poll(async () => (await snapshot(page)).recording)
       .toBe(true);
     expect((await snapshot(page)).listening).toBe(false);
     await expect.poll(playing).toBe(false);
@@ -422,12 +414,8 @@ test("the live view keeps running when a recording stops while listening", async
   const record = page.locator(".rec-btn");
   const listen = page.locator(".listen-btn");
   await record.click();
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
-    .poll(async () => {
-      if (await confirm.isVisible()) await confirm.click().catch(() => {});
-      return (await snapshot(page)).recording;
-    })
+    .poll(async () => (await snapshot(page)).recording)
     .toBe(true);
   await expect.poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 25_000 }).toBeGreaterThan(1);
   await listen.click();
@@ -499,12 +487,8 @@ test("the Chromagram shows a recording's notes as they come in, at the right tim
   await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
   const record = page.locator(".rec-btn");
   await record.click();
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
-    .poll(async () => {
-      if (await confirm.isVisible()) await confirm.click().catch(() => {});
-      return (await snapshot(page)).recording;
-    })
+    .poll(async () => (await snapshot(page)).recording)
     .toBe(true);
   await openChromagram(page);
   for (const time of [4, 7]) {

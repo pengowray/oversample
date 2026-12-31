@@ -257,7 +257,6 @@ test("sideways, the Record button shows the length of the recording", async ({ p
   const errors = await open(page);
   const record = page.locator(".rec-btn");
   await record.tap();
-  await page.locator('.modal-dialog button:text-is("Record")').first().tap();
   const value = record.locator(".action-btn-name");
   await expect(value).toHaveText(/^Stop [2-9]\.\ds$/, { timeout: 20_000 });
   expect(await value.evaluate((e) => [e.scrollWidth - e.clientWidth, e.scrollHeight - e.clientHeight])).toEqual([0, 0]);

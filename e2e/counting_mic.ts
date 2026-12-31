@@ -70,14 +70,9 @@ export const snap = (page: Page) => page.evaluate(() => (window as any).__oversa
 
 export async function starts(page: Page) {
   await page.keyboard.press("r");
-  // The first recording asks which mic to use, or to confirm it.
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
     .poll(
-      async () => {
-        if (await confirm.isVisible()) await confirm.click();
-        return (await snap(page)).recording;
-      },
+      async () => (await snap(page)).recording,
       { timeout: 25_000 },
     )
     .toBe(true);
@@ -85,13 +80,9 @@ export async function starts(page: Page) {
 
 export async function listens(page: Page) {
   await page.keyboard.press("l");
-  const confirm = page.locator('.modal-dialog button:text-is("Monitor")').first();
   await expect
     .poll(
-      async () => {
-        if (await confirm.isVisible()) await confirm.click();
-        return page.locator(".file-item", { hasText: "Live mic" }).count();
-      },
+      async () => page.locator(".file-item", { hasText: "Live mic" }).count(),
       { timeout: 25_000 },
     )
     .toBe(1);

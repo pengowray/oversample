@@ -1895,15 +1895,6 @@ pub struct StartOf {
     pub shown: bool,
 }
 
-/// Whether a recording is ready to begin.
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub enum RecordReadyState {
-    #[default]
-    None,
-    AwaitingConfirmation,
-    Confirmed,
-}
-
 /// Mono or stereo channel mode for mic recording.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum ChannelMode {
@@ -3039,8 +3030,6 @@ pub struct MicState {
     pub acquisition_state: MicAcquisitionState,
     /// Pending mic action (Monitor or Record).
     pub pending_action: Option<MicPendingAction>,
-    /// Whether a recording is ready to begin.
-    pub record_ready_state: RecordReadyState,
     /// Debounce: true from Record press until running/abandoned. Set only by
     /// `microphone::StartGate`.
     pub starting_recording: bool,
@@ -3069,8 +3058,6 @@ pub struct MicState {
     pub slow_save: bool,
     /// Monitor or Record was pressed during that save, and starts after it.
     pub start_after_save: bool,
-    /// Whether the mic permission dialog has been shown.
-    pub permission_dialog_shown: bool,
     /// Maximum bit depth for mic recording (0 = auto).
     pub max_bit_depth: u16,
     /// Mono or stereo channel mode for mic recording.
@@ -3836,7 +3823,6 @@ impl AppState {
             backend: None,
             acquisition_state: MicAcquisitionState::Idle,
             pending_action: None,
-            record_ready_state: RecordReadyState::None,
             starting_recording: false,
             opening_live_file: false,
             saves: Vec::new(),
@@ -3845,7 +3831,6 @@ impl AppState {
             last_to_memory: false,
             slow_save: false,
             start_after_save: false,
-            permission_dialog_shown: false,
             max_bit_depth: 0,
             channel_mode: crate::settings::get_raw(crate::settings::keys::MIC_CHANNEL_MODE)
                 .map(|v| ChannelMode::from_key(&v))

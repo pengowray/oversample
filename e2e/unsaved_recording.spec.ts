@@ -100,14 +100,9 @@ async function startsRecording(page: Page) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press("r");
-  // The first recording asks which mic to use, or to confirm it.
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
     .poll(
-      async () => {
-        if (await confirm.isVisible()) await confirm.click();
-        return page.evaluate(() => (window as any).__oversample_test().recording);
-      },
+      async () => page.evaluate(() => (window as any).__oversample_test().recording),
       { timeout: 25_000 },
     )
     .toBe(true);
@@ -174,13 +169,9 @@ async function startsListening(page: Page) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.keyboard.press("l");
-  const confirm = page.locator('.modal-dialog button:text-is("Monitor")').first();
   await expect
     .poll(
-      async () => {
-        if (await confirm.isVisible()) await confirm.click();
-        return page.locator(".file-item", { hasText: "Live mic" }).count();
-      },
+      async () => page.locator(".file-item", { hasText: "Live mic" }).count(),
       { timeout: 25_000 },
     )
     .toBe(1);
@@ -243,13 +234,9 @@ test("an empty live entry has no file details, and is not unsaved", async ({ pag
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.getByText("New live recording", { exact: true }).click();
   const entry = page.locator(".file-item", { hasText: "Live mic (" });
-  const confirm = page.locator(".modal-dialog button.primary, .modal-dialog button:text-is('OK')").first();
   await expect
     .poll(
-      async () => {
-        if (await confirm.isVisible()) await confirm.click();
-        return entry.count();
-      },
+      async () => entry.count(),
       { timeout: 25_000 },
     )
     .toBe(1);

@@ -12,9 +12,7 @@ use crate::components::mic_chooser::{
 use crate::components::play_buttons::{is_open, toggles};
 use crate::components::popup::Align;
 use crate::state::store_fields::*;
-use crate::state::{
-    AppState, LayerPanel, MicAcquisitionState, MicPendingAction, MicStrategy, RecordReadyState,
-};
+use crate::state::{AppState, LayerPanel, MicAcquisitionState, MicPendingAction, MicStrategy};
 use leptos::prelude::*;
 
 #[component]
@@ -28,8 +26,6 @@ pub fn ListenButton() -> impl IntoView {
         }
     });
     let ready = move || state.mic.acquisition_state().get() == MicAcquisitionState::Ready;
-    let rec_ready =
-        move || state.mic.record_ready_state().get() == RecordReadyState::AwaitingConfirmation;
     let muted = move || state.hearing_live() && state.mic.mute_output().get();
     let starting = Memo::new(move |_| {
         // Also for "New live recording": on a phone, the Files panel with its button
@@ -37,13 +33,11 @@ pub fn ListenButton() -> impl IntoView {
         let pressed = !state.sound_in()
             && (microphone::is_starting(&state, MicPendingAction::Listen)
                 || state.mic.opening_live_file().get());
-        !rec_ready() && (pressed || (muted() && !ready()))
+        pressed || (muted() && !ready())
     });
-    let armed = Memo::new(move |_| (state.hearing_live() && ready()) || rec_ready());
+    let armed = Memo::new(move |_| state.hearing_live() && ready());
     let name = move || {
-        if rec_ready() {
-            "Rec ready\u{2026}"
-        } else if starting.get() {
+        if starting.get() {
             "Readying\u{2026}"
         } else if muted() {
             "Muted"
@@ -52,7 +46,7 @@ pub fn ListenButton() -> impl IntoView {
         }
     };
     let icon = move || {
-        if rec_ready() || (muted() && ready()) {
+        if muted() && ready() {
             Some(Icon::Pause)
         } else {
             Some(Icon::Headphones)

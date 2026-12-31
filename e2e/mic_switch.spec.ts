@@ -259,7 +259,6 @@ test.describe("while a recording is being saved, in the apps", () => {
     await page.keyboard.press("Escape");
     await page.keyboard.press("r");
     await systemDefault(page).click();
-    await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     if (withListen) {
       await page.keyboard.press("l");
@@ -309,7 +308,6 @@ test.describe("while a recording is being saved, in the apps", () => {
     await stopsRecording(page, true);
     await page.keyboard.press("Escape");
     await page.keyboard.press("r");
-    await page.locator('button:text-is("Record")').click({ timeout: 15_000 });
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     expect(await open(page)).toEqual({ usb: false, cpal: true });
     await expect(page.getByText("Failed to start recording")).toHaveCount(0);
@@ -349,7 +347,6 @@ test.describe("a save that takes minutes, in the apps", () => {
     }
     await page.keyboard.press("r");
     await systemDefault(page).click();
-    await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await page.waitForTimeout(300);
   }
@@ -521,7 +518,6 @@ test.describe("a save that takes minutes, in the apps", () => {
   async function recordsWithUsb(page: Page) {
     await page.keyboard.press("r");
     await page.locator(".mic-chooser-device", { hasText: "Bat USB mic" }).click();
-    await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await page.waitForTimeout(1000);
   }
@@ -984,12 +980,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect(notice(page, SAVING)).toHaveCount(0);
     await page.evaluate(() => { (window as any).__saveEnds = null; });
     await page.keyboard.press("r");
-    const record = page.locator('button:text-is("Record")');
-    if (await record.isVisible().catch(() => false)) await record.click();
-    await expect.poll(async () => {
-      if (await record.isVisible()) await record.click();
-      return (await snap(page)).recording;
-    }, { timeout: 15_000 }).toBe(true);
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await page.keyboard.press("r");
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
   });
@@ -1070,12 +1061,8 @@ test.describe("a save that takes minutes, in the apps", () => {
 
   async function recordsNow(page: Page) {
     await page.keyboard.press("r");
-    const rec = page.locator('button:text-is("Record")');
     await expect
-      .poll(async () => {
-        if (await rec.isVisible()) await rec.click().catch(() => {});
-        return (await snap(page)).recording;
-      }, { timeout: 15_000 })
+      .poll(async () => (await snap(page)).recording, { timeout: 15_000 })
       .toBe(true);
   }
 
@@ -1428,7 +1415,6 @@ test.describe("in the Android app", () => {
     });
     await page.keyboard.press("r");
     await systemDefault(page).click();
-    await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await expect.poll(() => calls(page)).toContain("plugin:audio-service|startForegroundAudio");
     expect(await calls(page)).toContain("plugin:media-store|createRecordingEntry");
@@ -1473,12 +1459,8 @@ test.describe("in the Android app", () => {
       };
     });
     await page.keyboard.press("r");
-    const confirm = page.locator('button:text-is("Record")');
     await expect
-      .poll(async () => {
-        if (await confirm.isVisible()) await confirm.click().catch(() => {});
-        return (await snap(page)).recording;
-      }, { timeout: 15_000 })
+      .poll(async () => (await snap(page)).recording, { timeout: 15_000 })
       .toBe(true);
     await expect(page.locator(".toolbar-title-filename .file-unsaved-asterisk")).toHaveCount(1);
     await page.evaluate(() => (window as any).__letGo());
@@ -1505,12 +1487,8 @@ test.describe("in the Android app", () => {
     await saveEnds(page);
     await expect(page.locator(".file-item").filter({ hasText: "batcap_" })).toHaveCount(1);
     await page.evaluate(() => { (window as any).__saveEnds = null; });
-    const record = page.locator('button:text-is("Record")');
     await page.keyboard.press("r");
-    await expect.poll(async () => {
-      if (await record.isVisible()) await record.click();
-      return (await snap(page)).recording;
-    }, { timeout: 15_000 }).toBe(true);
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await page.keyboard.press("r");
     await expect.poll(() => entries(page)).toEqual({
       made: 2, finished: ["content://media/recording/1", "content://media/recording/2"], cancelled: [],
@@ -1570,7 +1548,6 @@ test.describe("in the Android app", () => {
     await page.keyboard.press("Escape");
     await page.keyboard.press("r");
     await page.getByText("System default", { exact: true }).click();
-    await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await page.locator(".record-to-btn").first().click();
     await page.getByRole("button", { name: /^To file/ }).click();
@@ -1803,7 +1780,6 @@ test.describe("recordings that were not saved, at start-up", () => {
       await appWithMics(page);
       await page.keyboard.press("r");
       await systemDefault(page).click();
-      await page.locator('button:text-is("Record")').click();
       await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
       const recording = (await snap(page)).currentFile;
       await page.evaluate(() => { (window as any).__endRecover(); });
@@ -1885,12 +1861,8 @@ test.describe("in the browser", () => {
     await page.locator("select", { has: page.locator('option[value="30"]') }).selectOption("2");
     await micMenu(page).click();
     await page.keyboard.press("r");
-    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
     await expect
-      .poll(async () => {
-        if (await confirm.isVisible()) await confirm.click().catch(() => {});
-        return (await snap(page)).recording;
-      }, { timeout: 15_000 })
+      .poll(async () => (await snap(page)).recording, { timeout: 15_000 })
       .toBe(true);
   }
 
@@ -1921,12 +1893,8 @@ test.describe("in the browser", () => {
     // Longer than the 4 s the live buffer keeps, so that its start has moved.
     await page.waitForTimeout(6000);
     await page.keyboard.press("r");
-    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
     await expect
-      .poll(async () => {
-        if (await confirm.isVisible()) await confirm.click().catch(() => {});
-        return (await snap(page)).recording;
-      }, { timeout: 15_000 })
+      .poll(async () => (await snap(page)).recording, { timeout: 15_000 })
       .toBe(true);
     await page.waitForTimeout(2000);
     const origin = (await liveSnap(page)).liveRingBase;
@@ -2020,19 +1988,17 @@ test.describe("in the browser", () => {
     expect(await listening(page)).toBe(false);
   });
 
-  test("Escape closes \"Ready to record\" with the mic it would record from", async ({ page }) => {
+  test("Escape while recording and listening ends both and closes the mic", async ({ page }) => {
     await browserWithMics(page);
     await page.keyboard.press("r");
-    const dialog = page.getByText("Ready to record");
-    await expect(dialog).toBeVisible({ timeout: 15_000 });
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await page.keyboard.press("l");
     await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
     await page.keyboard.press("Escape");
-    await expect(dialog).toHaveCount(0);
     await expect.poll(() => liveStreams(page)).toEqual([]);
+    expect(await snap(page)).toMatchObject({ recording: false, listening: false });
     // Record works again.
     await page.keyboard.press("r");
-    await page.locator('button:text-is("Record")').click();
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     expect(await liveStreams(page)).toHaveLength(1);
   });

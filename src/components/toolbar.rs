@@ -14,9 +14,7 @@ use crate::file_status::FileStatus;
 use crate::license::{license_dialog_title, license_label, license_name_row, parse_cc_license};
 use crate::off::Off;
 use crate::state::store_fields::*;
-use crate::state::{
-    AppState, MicAcquisitionState, PlaybackMode, RecordReadyState, RightSidebarTab,
-};
+use crate::state::{AppState, MicAcquisitionState, PlaybackMode, RightSidebarTab};
 use leptos::prelude::*;
 use oversample_core::erased_sort::SortErased;
 use wasm_bindgen::JsCast;
@@ -299,18 +297,12 @@ pub fn Toolbar() -> impl IntoView {
         let recording = state.recording_now();
         let listening = state.hearing_live();
         let playing = state.playback.is_playing().get();
-        let rec_ready = state.mic.record_ready_state().get();
         let muted = state.mic.mute_output().get();
         let mode = state.playback.mode().get();
         let hfr_on = state.viewmode.focus_stack().get().hfr_enabled();
         let acq_state = state.mic.acquisition_state().get();
 
         let mut parts = Vec::new();
-
-        // "Ready to record" dialog active
-        if rec_ready == RecordReadyState::AwaitingConfirmation {
-            return Some("\u{23F8} Rec ready\u{2026}".to_string()); // ⏸ Rec ready…
-        }
 
         // Mic warm-up / muted listen
         if listening && muted && acq_state == MicAcquisitionState::Ready {

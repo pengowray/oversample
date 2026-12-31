@@ -10,7 +10,7 @@
 //
 // Monitor plays the mic's sound for 2 s each time: turn the phone's volume down.
 // Record makes two recordings of 2 s, where the Record menu says ("To file" at the
-// start), and leaves them there. The script also answers "Ready to record".
+// start), and leaves them there.
 //
 // --wait: ms from when the page has the button to the tap (1000). The button is on
 // the screen only after the page's first full frame, which took 450 ms to draw on a
@@ -36,8 +36,8 @@ const { values: options } = parseArgs({
 });
 
 /**
- * The three buttons. `find`, `on` and `asks` are expressions in the page: the button,
- * whether what it starts is there, and the button of the window "Ready to record".
+ * The three buttons. `find` and `on` are expressions in the page: the button, and
+ * whether what it starts is there.
  */
 const BUTTONS = {
   live: {
@@ -55,7 +55,6 @@ const BUTTONS = {
     find: `document.querySelector(".rec-btn")`,
     on: `document.querySelector(".rec-btn.mic-recording")`,
     onText: "it records",
-    asks: `[...document.querySelectorAll(".setting-btn")].find((b) => b.textContent === "Record")`,
     turnsOff: true,
   },
 };
@@ -126,7 +125,6 @@ const WATCH = `(() => {
       "the button changes": taps > 0 && (button()?.textContent !== text || button()?.getAttribute("aria-busy") === "true"),
       "the mic chooser opens": !!document.querySelector(".modal-narrow"),
       "the mic chooser has mics": !!document.querySelector(".mic-chooser-device-name"),
-      "the app asks whether to record": !!(${button.asks ?? null}),
       ${JSON.stringify(button.onText)}: !!(${button.on}),
     };
     for (const what in now) if (now[what] && !there[what]) seen.push([what, performance.now()]);
@@ -157,10 +155,7 @@ try {
   if (button.turnsOff) await page.run(`document.querySelector(".toolbar-sidebar-tab-left.active")?.click()`);
   await page.run(WATCH);
   const isOn = () => page.run(`!!(${button.on})`);
-  const starts = async () => {
-    if (button.asks) tap(await until("question", () => page.run(middle(button.asks))));
-    await until(button.onText, isOn);
-  };
+  const starts = () => until(button.onText, isOn);
   // While Android's UI thread is blocked, neither the position nor the tap gets
   // through, so the times count from when the tap was due.
   const due = (await page.run("performance.now()")) + Number(options.wait);

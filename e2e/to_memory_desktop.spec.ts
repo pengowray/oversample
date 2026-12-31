@@ -163,10 +163,8 @@ async function recordToMemory(page: Page) {
   await page.keyboard.press("Escape");
   const record = page.locator(".rec-btn");
   await record.click();
-  // The first press asks which mic to use, opens it, and asks to record.
+  // The first press asks which mic to use, and then records.
   await systemDefault(page).click();
-  await expect(page.getByText("Ready to record")).toBeVisible();
-  await page.locator('button:text-is("Record")').click();
   await expect
     .poll(async () => (await calls(page)).find((c) => c.cmd === "mic_start_recording")?.args, { timeout: 10_000 })
     .toMatchObject({ toMemory: true, enableRecovery: false });
@@ -304,7 +302,6 @@ test("a To memory recording under way stays unsaved for the close warning when t
   await page.keyboard.press("Escape");
   await page.locator(".rec-btn").click();
   await systemDefault(page).click();
-  await page.locator('button:text-is("Record")').click();
   await expect.poll(running, { timeout: 10_000 }).toMatch(/^batcap_/);
   await page.locator(".record-to-btn").first().click();
   await page.getByRole("button", { name: /^To file/ }).click();
@@ -332,11 +329,7 @@ test("a To memory recording started while listening is in the close warning", as
   await page.waitForTimeout(500);
   expect((await last())?.running ?? null).toBeNull();
   await page.keyboard.press("r");
-  const confirm = page.locator('button:text-is("Record")');
   await expect
-    .poll(async () => {
-      if (await confirm.isVisible()) await confirm.click().catch(() => {});
-      return (await last())?.running ?? null;
-    }, { timeout: 15_000 })
+    .poll(async () => (await last())?.running ?? null, { timeout: 15_000 })
     .toMatch(/^batcap_/);
 });

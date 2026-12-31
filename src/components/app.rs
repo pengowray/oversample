@@ -1218,6 +1218,7 @@ pub fn App() -> impl IntoView {
                 }
             }
             if (ev.key() == "l" || ev.key() == "L")
+                && !ev.repeat()
                 && !ev.ctrl_key()
                 && !ev.meta_key()
                 && !ev.alt_key()
@@ -1231,6 +1232,7 @@ pub fn App() -> impl IntoView {
                 }
             }
             if (ev.key() == "r" || ev.key() == "R")
+                && !ev.repeat()
                 && !ev.ctrl_key()
                 && !ev.meta_key()
                 && !ev.alt_key()
@@ -2216,42 +2218,6 @@ fn MainArea() -> impl IntoView {
             // Privacy settings modal
             {move || state.dialogs.privacy_settings().get().then(|| view! {
                 <crate::components::privacy_settings::PrivacySettingsModal />
-            })}
-
-            // "Ready to record" modal
-            {move || (state.mic.record_ready_state().get() == crate::state::RecordReadyState::AwaitingConfirmation).then(|| {
-                let on_ok = move |_: web_sys::MouseEvent| {
-                    let st = state;
-                    wasm_bindgen_futures::spawn_local(async move {
-                        crate::audio::microphone::confirm_record_start(&st).await;
-                    });
-                };
-                let on_cancel = move |_: web_sys::MouseEvent| {
-                    crate::audio::microphone::cancel_record_start(&state);
-                };
-                // Not a Modal: the R, L and Space keys still work while it
-                // shows, and Escape closes the mic (app.rs key handler).
-                // Back is Cancel.
-                crate::components::modal::close_on_back(Callback::new(move |_| {
-                    crate::audio::microphone::cancel_record_start(&state)
-                }));
-                view! {
-                    <div class="modal-overlay" on:click=on_cancel>
-                        <div class="modal-dialog" style="width: min(90vw, 340px); text-align: center;" on:click=move |ev: web_sys::MouseEvent| ev.stop_propagation()>
-                            <div style="padding: 24px 16px 8px;">
-                                <div style="font-size: 16px; font-weight: 600; margin-bottom: 8px;">"Ready to record"</div>
-                                <div style="font-size: 13px; color: #aaa; margin-bottom: 16px;">
-                                    {move || state.mic.device_info().get().map(|info| info.name.clone()).unwrap_or_else(|| "Microphone".to_string())}
-                                    " is ready"
-                                </div>
-                            </div>
-                            <div style="display: flex; gap: 8px; justify-content: center; padding: 8px 16px 16px;">
-                                <button class="setting-btn" style="padding: 6px 20px;" on:click=on_cancel>"Cancel"</button>
-                                <button class="setting-btn" style="padding: 6px 20px; background: #c44; border-color: #c44; color: #fff; font-weight: 600;" on:click=on_ok>"Record"</button>
-                            </div>
-                        </div>
-                    </div>
-                }
             })}
 
             // Background-audio throttling guidance (one-time; raised by the

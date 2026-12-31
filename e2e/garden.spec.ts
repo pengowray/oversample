@@ -441,13 +441,8 @@ test.describe("garden", () => {
     await expect(box(page).locator(".pip-empty")).toHaveText("No sound", { timeout: 30_000 });
 
     await page.keyboard.press("r");
-    // The first recording asks which mic to use, or to confirm it.
-    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
     await expect
-      .poll(async () => {
-        if (await confirm.isVisible()) await confirm.click().catch(() => {});
-        return (await snap(page)).recording;
-      }, { timeout: 25_000 })
+      .poll(async () => (await snap(page)).recording, { timeout: 25_000 })
       .toBe(true);
     await drawn();
     await page.waitForTimeout(3000);

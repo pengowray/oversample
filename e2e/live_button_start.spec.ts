@@ -215,7 +215,7 @@ test("Monitor shows that it starts from the choice of a mic until the sound is o
   await showsNoStart(monitor(page), "Monitor");
 });
 
-test("Record shows that it starts from the choice of a mic until it records, but not while it asks", async ({ page }) => {
+test("Record shows that it starts from the choice of a mic until it records", async ({ page }) => {
   await slowPhone(page, { own: { mic_list_devices: 1_000, mic_open: 1_000, mic_start_recording: 1_000 } });
   await opensBar(page);
   await record(page).click();
@@ -225,16 +225,51 @@ test("Record shows that it starts from the choice of a mic until it records, but
   await showsNoStart(monitor(page), "Monitor");
   // A second press during the start starts no second recording.
   await record(page).click();
-  const begins = page.locator('button:text-is("Record")');
-  await expect(begins).toBeVisible();
-  await showsNoStart(record(page), "Record");
-  await begins.click();
   await showsStarting(record(page));
   await expect(record(page)).toHaveText(/^Stop /);
   await showsNoStart(record(page), /^Stop /);
   await page.waitForTimeout(500);
   expect(count(await calls(page), "mic_open")).toBe(1);
   expect(count(await calls(page), "mic_start_recording")).toBe(1);
+});
+
+test("with a mic chosen, one press of Record records, also when the mic is not open yet", async ({ page }) => {
+  await slowPhone(page, {});
+  await opensBar(page);
+  await choosesMic(page);
+  for (const recordings of [1, 2]) {
+    await record(page).click();
+    await expect(record(page)).toHaveText(/^Stop /);
+    await expect(page.locator(".modal-overlay")).toHaveCount(0);
+    expect(count(await calls(page), "mic_start_recording")).toBe(recordings);
+    await record(page).click();
+    await expect(record(page)).toHaveText("Record");
+    // Closes the mic.
+    await page.keyboard.press("Escape");
+  }
+});
+
+test("holding R starts one recording, and holding L turns Monitor on once", async ({ page }) => {
+  await slowPhone(page, {});
+  await opensBar(page);
+  await choosesMic(page);
+  // Playwright sends each further `down` of a key that is down as a repeat of it.
+  const holds = async (key: string) => {
+    for (let i = 0; i < 12; i++) {
+      await page.keyboard.down(key);
+      await page.waitForTimeout(i ? 60 : 500);
+    }
+    await page.keyboard.up(key);
+  };
+  await holds("r");
+  await expect(record(page)).toHaveText(/^Stop /);
+  expect(count(await calls(page), "mic_start_recording")).toBe(1);
+  expect(count(await calls(page), "stop_recording")).toBe(0);
+  await page.keyboard.press("r");
+  await expect(record(page)).toHaveText("Record");
+  await holds("l");
+  await expect(page.locator(".listen-action.on")).toBeVisible();
+  expect((await calls(page)).filter((c) => c === "mic_set_listening")).toHaveLength(1);
 });
 
 test("Record while monitoring shows that it starts, and the sound stays on", async ({ page }) => {

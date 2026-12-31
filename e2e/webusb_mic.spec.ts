@@ -329,13 +329,8 @@ async function listen(page: Page) {
 
 async function startRecording(page: Page) {
   await recordButton(page).click();
-  // The "Ready to record" dialog appears unless the mic was already open.
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
-    .poll(async () => {
-      if (await confirm.isVisible()) await confirm.click().catch(() => {});
-      return (await snapshot(page)).recording;
-    })
+    .poll(async () => (await snapshot(page)).recording)
     .toBe(true);
 }
 

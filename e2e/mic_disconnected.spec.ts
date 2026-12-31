@@ -37,7 +37,6 @@ async function records(page: Page, mode: "To file" | "To memory") {
   await page.keyboard.press("Escape");
   await page.keyboard.press("r");
   await systemDefault(page).click();
-  await page.locator('button:text-is("Record")').click();
   await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
   await page.waitForTimeout(500);
 }
@@ -115,7 +114,6 @@ test("the message goes when the next recording starts", async ({ page }) => {
   await expect(page.locator(".file-item")).toHaveCount(1, { timeout: 10_000 });
   await page.keyboard.press("r");
   await systemDefault(page).click();
-  await page.locator('button:text-is("Record")').click();
   await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
   await expect(page.locator(".status-toast")).toHaveCount(0);
 });

@@ -34,7 +34,6 @@ async function records(page: Page, lost: Lost | null, toFile = false) {
   }
   await page.keyboard.press("r");
   await systemDefault(page).click();
-  await page.locator('button:text-is("Record")').click();
   await expect.poll(() => isRecording(page), { timeout: 15_000 }).toBe(true);
   await page.waitForTimeout(500);
   await page.keyboard.press("r");

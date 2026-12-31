@@ -342,10 +342,6 @@ test.describe("recording", () => {
     await setMicOptions(page, [["Channels", "stereo"]]);
     const record = page.locator(".rec-btn");
     await record.click();
-    // The "Ready to record" dialog appears unless the browser just asked for
-    // mic permission.
-    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
-    await confirm.click({ timeout: 2_000 }).catch(() => {});
     await page.waitForTimeout(3_000);
     await record.click();
     const wav = await saveRecording(page);

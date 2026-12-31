@@ -30,13 +30,8 @@ const recording = (page: Page) => page.evaluate(() => (window as any).__oversamp
 
 async function record(page: Page) {
   await page.keyboard.press("r");
-  // The first recording asks which mic to use, or to confirm it.
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
-    .poll(async () => {
-      if (await confirm.isVisible()) await confirm.click().catch(() => {});
-      return recording(page);
-    }, { timeout: 25_000 })
+    .poll(async () => recording(page), { timeout: 25_000 })
     .toBe(true);
 }
 

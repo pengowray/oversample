@@ -308,9 +308,7 @@ test("the Birds heard box has the birds of an opened file, and plays them", asyn
 
 async function record(page: Page) {
   await page.locator(".rec-btn").click();
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect(async () => {
-    if (await confirm.isVisible()) await confirm.click().catch(() => {});
     await expect(file(page, /batcap/)).toBeVisible({ timeout: 500 });
   }).toPass();
 }

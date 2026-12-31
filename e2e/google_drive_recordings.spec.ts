@@ -75,13 +75,11 @@ async function openApp(page: Page) {
 
 async function startRecording(page: Page) {
   await page.keyboard.press("r");
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   const systemMic = systemDefault(page);
   await expect
     .poll(
       async () => {
         if (await systemMic.isVisible()) await systemMic.click();
-        if (await confirm.isVisible()) await confirm.click();
         return (await snap(page)).recording;
       },
       { timeout: 25_000 },

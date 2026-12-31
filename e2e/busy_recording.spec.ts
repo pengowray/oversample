@@ -115,14 +115,9 @@ async function isRecording(page: Page): Promise<boolean> {
 
 async function startsRecording(page: Page) {
   await page.keyboard.press("r");
-  // The first recording asks which mic to use, or to confirm it.
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
     .poll(
-      async () => {
-        if (await confirm.isVisible()) await confirm.click();
-        return isRecording(page);
-      },
+      async () => isRecording(page),
       { timeout: 25_000 },
     )
     .toBe(true);

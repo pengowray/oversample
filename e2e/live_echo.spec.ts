@@ -61,12 +61,8 @@ async function listens(page: Page) {
 
 async function records(page: Page) {
   await page.locator(".rec-btn").click();
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
-    .poll(async () => {
-      if (await confirm.isVisible()) await confirm.click().catch(() => {});
-      return (await snap(page)).recording;
-    })
+    .poll(async () => (await snap(page)).recording)
     .toBe(true);
 }
 

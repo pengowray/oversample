@@ -152,11 +152,7 @@ function holdReads(drive: MockDrive): () => void {
 /** Records for about a second. Gives the recording's name. */
 async function record(page: Page): Promise<string> {
   await page.keyboard.press("r");
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
-  const recording = async () => {
-    if (await confirm.isVisible()) await confirm.click();
-    return (await snap(page)).recording;
-  };
+  const recording = async () => (await snap(page)).recording;
   await expect.poll(recording, { timeout: 25_000 }).toBe(true);
   await page.waitForTimeout(1_200);
   await page.keyboard.press("r");

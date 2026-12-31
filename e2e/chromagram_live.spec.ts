@@ -126,13 +126,9 @@ for (const listenFirst of [false, true]) {
     }
     const record = page.locator(".rec-btn");
     await record.click();
-    const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
     const recording = () => page.evaluate(() => (window as any).__oversample_test().recording as boolean);
     await expect
-      .poll(async () => {
-        if (await confirm.isVisible()) await confirm.click().catch(() => {});
-        return recording();
-      })
+      .poll(async () => recording())
       .toBe(true);
     await page.locator(".view-radio-group .mode-radio-btn").first().click();
     await page.getByRole("tab", { name: "Chromagram" }).click();

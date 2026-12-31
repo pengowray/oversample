@@ -234,12 +234,8 @@ test("a mark can be made while recording, and stays at its sound", async ({ page
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.locator(".rec-btn").click();
-  const confirm = page.locator('.modal-dialog button:text-is("Record")').first();
   await expect
-    .poll(async () => {
-      if (await confirm.isVisible()) await confirm.click().catch(() => {});
-      return (await snap(page)).recording;
-    }, { timeout: 25_000 })
+    .poll(async () => (await snap(page)).recording, { timeout: 25_000 })
     .toBe(true);
   await page.waitForTimeout(1_500);
   await page.keyboard.press("m");

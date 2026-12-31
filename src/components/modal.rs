@@ -1,8 +1,6 @@
 //! The app's dialog window: a backdrop, a title row with a close button, and
 //! one set of rules for closing. Every dialog window of the app uses it but
-//! these, which call [`close_on_back`] themselves:
-//! - "Ready to record" (`app.rs`), where the R, L and Space keys still work;
-//! - About (`toolbar.rs`), which has no title row.
+//! About (`toolbar.rs`), which has no title row and calls [`close_on_back`] itself.
 //!
 //! A `Modal` closes (it calls `on_close`) on:
 //! - its close button;
