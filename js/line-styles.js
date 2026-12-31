@@ -2,11 +2,12 @@
 // (js/line-strokes.js has Strokes). Each draws the moment t of the box `v` in
 // W x H px, and `z` is the size of the box for the widths of lines.
 (function () {
+  const { MARKS } = window.oversampleLineMarks;
   const { BINS, FINE, FRAMES, STEP, TAU, clamp, frac, lerp, now, orbit, smooth, wave } = window.oversampleLineSound;
   const { PLAIN } = window.oversampleLineRegions;
   const { NOISE, PULSES, STACK, START, TEX_BANDS, details, keep, moved, past, shows,
     strokesIn, styleAt, texturesDrawn } = window.oversampleLineMoment;
-  const { isNote, noteBumps, noteLines, offNotes, swellAt } = window.oversampleLineMusic;
+  const { isNote, noteBumps, noteLines, noteShape, offNotes, swellAt } = window.oversampleLineMusic;
   const { GROUND, SLOT_T, TALL, aroundRing, css, dash, drawDrops, drawMarks,
     drawParticles, drawStrokes, dropPaths, dropsAround, faded, gone, grain, markPaths, ofATime,
     overtones, particlesAt, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, pathOf, LEVELS, texturesAround } = window.oversampleLineParts;
@@ -58,7 +59,9 @@
     for (let i = 0; i < SLOT_T; i++) { const x = T(START, i / SLOT_T); if (x > 0.5 && x >= T(START, (i - 1) / SLOT_T) && x > T(START, (i + 1) / SLOT_T)) { starts.moveTo(...xy(i / SLOT_T, 1 - 0.16 * x)); starts.lineTo(...xy(i / SLOT_T, 1 + 0.3 * x)); out.starts = starts; } }
     out.overtones = over;
     out.drops = dropPaths(st, D, dropsAround(st));
-    out.marks = markPaths(st, D, aroundRing(TALL), TALL / TAU);
+    // Music has the outline of its notes in the ring (`noteShape`) in place of a mark.
+    const marks = shows(v, 'played') ? st.marks.filter(([i]) => MARKS[i].id !== 'music') : st.marks;
+    out.marks = markPaths({ marks }, D, aroundRing(TALL), TALL / TAU);
     return out;
   }
 
@@ -148,7 +151,7 @@
       const k = age / 3;
       const r = R * (1 + grown * k ** 0.8), [dx, dy] = moved(v, end, t);
       ring(c.paths, c.st, r, 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), [dx, dy], true, 0.45 * (1 - k) ** 3);
-      g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); noteBumps(g, v, end, r, z, 0.8 * (1 - k) ** 1.5); g.restore(); S.use(t);
+      g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); noteShape(g, v, c.st, end, r, z, 0.65 * (1 - k) ** 2); noteBumps(g, v, end, r, z, 0.8 * (1 - k) ** 1.5); g.restore(); S.use(t);
     }
     const a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
     // The particles go out with their ring: rising ones ahead of it, falling ones
@@ -165,7 +168,7 @@
     }, z, 1.1, 0.75);
     g.globalCompositeOperation = 'lighter'; ring(paths, st, r, 0.1 + 0.14 * a.loud, st.width * 4 + 3, [0, 0], false); g.globalCompositeOperation = 'source-over';
     ring(paths, st, r, 1, st.width + 0.4, [0, 0], true, 1);
-    g.save(); g.translate(X, Y); noteBumps(g, v, t, r, z); g.restore();
+    g.save(); g.translate(X, Y); noteShape(g, v, st, t, r, z); noteBumps(g, v, t, r, z); g.restore();
   }
 
   // Traces: the spectrum nine times a second, the newest in front, bent by

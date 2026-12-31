@@ -152,7 +152,7 @@
     { id: "caws", shape: "arcs" },
     { id: "talking", shape: "stack" }, // one voice close to the microphone
     { id: "rising", shape: "flutter" }, // a rising call or a trill: Eastern Towhee
-    { id: "music", shape: "chords" },
+    { id: "music", shape: "chords" }, // on the rings the outline of its notes: `noteShape` in line-music.js
     { id: "low-whistle", shape: "domes" }, // the same low note again and again: Tufted Titmouse
     { id: "machines", shape: "steps" },
     { id: "whistle-buzz", shape: "saw" }, // White-crowned Sparrow

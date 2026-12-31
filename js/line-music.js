@@ -82,6 +82,41 @@
     g.restore();
   }
 
+  // The outline around the notes that sound at t, in the ring of radius r: a corner for
+  // each note name, at its place as in `noteBumps`, near the ring when the note is loud.
+  // A chord keeps its shape in every octave, and a major one is the turned shape of
+  // another. `st.tune` is how surely this is music. `strong`: less for an older ring.
+  const HOLD_S = 0.4, CORNERS = 4;
+  // How strong each note name is at t, 0 to 1. After a note it goes in HOLD_S, so that the
+  // notes of a broken chord have an outline too.
+  function namesAt(v, t) {
+    const S = v.sound, most = Array(12).fill(0);
+    for (const n of notesIn(v, t - HOLD_S, t)) {
+      const level = levelOf(S, n, Math.floor(Math.min(t, n.b - 0.02) / STEP)), name = n.midi % 12;
+      const comes = smooth(clamp((t - n.a) / 0.07)), goes = smooth(1 - clamp((t - n.b) / HOLD_S));
+      most[name] = Math.max(most[name], (0.25 + surely(n) * (0.3 + 0.9 * level)) * comes * goes);
+    }
+    // One that is hardly stronger than the first one left out is faint, so a corner never
+    // jumps when they change places.
+    const least = [...most].sort((a, b) => b - a)[CORNERS], over = most.map((x) => x * smooth(clamp((x - least) / 0.1)));
+    // The strongest is 1: a quiet chord is as clear as a loud one, down to a level.
+    const top = Math.max(0.3, ...over); return over.map((x) => x / top);
+  }
+  function noteShape(g, v, st, t, r, z, strong = 1) {
+    const all = strong * st.tune; if (all < 0.02) return;
+    v.sound.use(t); const w = namesAt(v, t), on = w.map((_, name) => name).filter((name) => w[name] > 0.02);
+    const at = w.map((x, name) => { const q = (TAU * name) / 12, out = r * lerp(0.55, 0.97, smooth(clamp(x / 0.7))); return [Math.sin(q) * out, -Math.cos(q) * out]; });
+    g.save(); g.setLineDash([]); g.lineCap = 'round';
+    on.forEach((a, i) => on.slice(i + 1).forEach((b) => {
+      // A side is between two neighbours. It fades as a corner comes between them.
+      const open = (inside) => on.reduce((left, c) => (c !== a && c !== b && (c > a && c < b) === inside ? left * (1 - smooth(clamp(w[c] / 0.4))) : left), 1);
+      const much = smooth(clamp(Math.min(w[a], w[b]) / 0.75)) * (on.length > 2 ? Math.max(open(true), open(false)) : 1); if (all * much < 0.02) return;
+      g.strokeStyle = css(st.light, all * much); g.lineWidth = (0.7 + 2.4 * much) * lerp(0.6, 1, strong) * z; g.beginPath(); g.moveTo(...at[a]); g.lineTo(...at[b]); g.stroke();
+    }));
+    if (strong === 1) for (const name of on) { g.fillStyle = css(NOTE_RGB[name], all * w[name]); g.beginPath(); g.arc(...at[name], (1 + 3 * w[name]) * z, 0, TAU); g.fill(); }
+    g.restore();
+  }
+
   // How much larger the rings are at t, -1 to 2. In music they follow the beat: each
   // one is as strong as the sound gets louder at it. In other sound they follow
   // sounds that repeat evenly (`slowBeat`). `st.tune` is how surely this is music.
@@ -104,5 +139,5 @@
 
   const offNotes = (v, particles) => particles.filter((m) => !isNote(v, m.born, m.at));
 
-  window.oversampleLineMusic = { isNote, noteBumps, noteLines, offNotes, swellAt };
+  window.oversampleLineMusic = { isNote, noteBumps, noteLines, noteShape, offNotes, swellAt };
 })();

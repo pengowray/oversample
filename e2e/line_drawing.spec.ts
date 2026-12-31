@@ -296,6 +296,8 @@ test("each uncommon kind of sound adds a shape of its own, and the two highest a
         // Just after the click at 7.35 s.
         return box.video(7.42);
       };
+      // On the rings the shape of music is the outline of its notes.
+      (window as any).oversampleLineDrawing.music(box.el, Float32Array.from([60, 7, 8, 0.9, 64, 7, 8, 0.9, 67, 7, 8, 0.9]), null);
       const none = picture({}), alone = ids.map((_, k) => picture({ [k]: 1 }));
       alone.forEach((a, k) => { if (unlike(none, a) < 40) wrong.push(`${style}: ${ids[k]} draws nothing`); });
       alone.forEach((a, k) => alone.forEach((b, j) => { if (j < k && unlike(a, b) < 40) wrong.push(`${style}: ${ids[j]} and ${ids[k]} look the same`); }));
@@ -855,6 +857,36 @@ test("notes are drawn in the colour of their name, and can be turned off", async
     });
   }, ["rings-traces", "rings", "traces", "strokes"]);
   expect(out).toEqual(["rings-traces", "rings", "traces", "strokes"].map((style) => ({ style, drawn: true, off: 0 })));
+});
+
+test("the notes that sound in music have an outline in the ring, with four corners at most", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Sound } = (window as any).oversampleLineSound, { noteShape } = (window as any).oversampleLineMusic;
+    const heard = (midi: number[], region = 1, tune = 1, from = 6) => {
+      // Each note has a tone of its own, the first ones the loudest.
+      const tone = (i: number) => midi.reduce((sum, m, n) => sum + 0.1 * 0.8 ** n * Math.sin((2 * Math.PI * 440 * 2 ** ((m - 69) / 12) * i) / 32_000), 0);
+      const S = new Sound(32_000, 0), t = 7.5;
+      for (let p = 0; p < 80; p++) S.add(p, Float32Array.from({ length: 3200 }, (_, i) => (p < 60 ? 0 : tone(p * 3200 + i)) + 1e-4 * Math.sin((p * 3200 + i) ** 2)));
+      while (!S.measure(t));
+      const shares = new Map(Array.from({ length: 30 }, (_, m) => [m, Array.from({ length: 58 }, (_, i) => (i === region ? 1 : 0))]));
+      const v = { sound: S, off: new Set(), notes: midi.map((m) => ({ midi: m, a: from, b: 8, sure: 0.9 })), shares, now: t, late: 6 };
+      const names = "C C# D D# E F F# G G# A A# B".split(" "), sides: string[] = []; let start = "", dots = 0;
+      const name = (x: number, y: number) => names[Math.round(((Math.atan2(x, -y) / (2 * Math.PI)) * 12 + 12) % 12) % 12];
+      const g = { save() {}, restore() {}, setLineDash() {}, beginPath() {}, stroke() {}, fill() { dots++; }, arc() {}, moveTo: (x: number, y: number) => { start = name(x, y); }, lineTo: (x: number, y: number) => { sides.push(`${start}-${name(x, y)}`); } };
+      noteShape(g, v, { tune, light: [255, 255, 255] }, t, 100, 1);
+      return [sides.sort().join(" "), dots];
+    };
+    return {
+      one: heard([60]), fifth: heard([48, 67]), major: heard([60, 64, 67]), octaves: heard([48, 64, 79]),
+      four: heard([60, 64, 67, 70]), many: [3, 4].includes(heard([60, 62, 64, 65, 67, 69])[1] as number),
+      talk: heard([60, 64, 67], 8), noMusic: heard([60, 64, 67], 9, 0),
+    };
+  });
+  expect(out).toEqual({
+    one: ["", 1], fifth: ["C-G", 2], major: ["C-E C-G E-G", 3], octaves: ["C-E C-G E-G", 3],
+    four: ["C-A# C-E E-G G-A#", 4], many: true, talk: ["", 0], noMusic: ["", 0],
+  });
 });
 
 test("the rings swell with the beats only in music", async ({ page }) => {
