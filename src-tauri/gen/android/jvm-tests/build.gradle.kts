@@ -1,8 +1,9 @@
-// Tests of the Android app's uploads to Google Drive (`driveupload`, which does
-// not use Android) on this computer's JVM, with a mock Drive. A build of its own,
-// because the app's build needs the signing key and files that Tauri generates.
+// Tests on this computer's JVM of the parts of the Android app that don't use
+// Android: the uploads to Google Drive (`driveupload`), with a mock Drive, and the
+// questions for permission to use a USB mic (`usb`). A build of its own, because
+// the app's build needs the signing key and files that Tauri generates.
 //
-//   sh src-tauri/gen/android/gradlew -p src-tauri/gen/android/drive-upload-tests test
+//   sh src-tauri/gen/android/gradlew -p src-tauri/gen/android/jvm-tests test
 //
 // -Prounds=500 repeats the tests that use two threads more often.
 
@@ -15,7 +16,9 @@ repositories {
 }
 
 kotlin {
-    sourceSets["main"].kotlin.srcDir("../app/src/main/java/com/oversample/app/driveupload")
+    for (part in listOf("driveupload", "usb")) {
+        sourceSets["main"].kotlin.srcDir("../app/src/main/java/com/oversample/app/$part")
+    }
 }
 
 dependencies {

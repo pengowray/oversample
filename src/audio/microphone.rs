@@ -688,8 +688,8 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
                 let t0 = js_sys::Date::now();
                 let opened = backend.open(state).await;
                 if stopped() {
-                    // Closed here too: the stop does not wait longer than
-                    // `TURN_WAIT_MS` for this turn.
+                    // Closed here too: the stop does not wait for this turn
+                    // without a limit (`queue_turn`).
                     if opened {
                         backend.close(state).await;
                     }

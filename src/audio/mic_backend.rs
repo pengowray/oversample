@@ -917,6 +917,9 @@ const TURN_WAIT_MS: i32 = 10_000;
 /// one shared-storage entry at a time, so a new recording has to wait.
 const SAVE_WAIT_MS: f64 = 15.0 * 60_000.0;
 
+/// The longest wait for the user's answer to a [`UsbQuestion`], in ms.
+const USB_QUESTION_WAIT_MS: f64 = 15.0 * 60_000.0;
+
 /// How long a save runs before the app says that it is saving, in ms.
 const SAVE_NOTICE_MS: i32 = 1_000;
 
@@ -927,6 +930,10 @@ thread_local! {
     static SAVE_BEGAN: Cell<Option<f64>> = const { Cell::new(None) };
     /// Goes up when a save begins and when it ends.
     static SAVE_CHANGES: Cell<u32> = const { Cell::new(0) };
+    /// When the open [`UsbQuestion`] began (`Date.now`).
+    static USB_ASKED: Cell<Option<f64>> = const { Cell::new(None) };
+    /// Goes up when a [`UsbQuestion`] begins and when it ends.
+    static USB_QUESTION_CHANGES: Cell<u32> = const { Cell::new(0) };
     /// See [`stop_count`].
     static STOP_COUNT: Cell<u32> = const { Cell::new(0) };
 }
@@ -946,7 +953,8 @@ impl Drop for Turn {
 
 /// Waits for its turn to open or close a native mic. The place in the queue is
 /// taken at the call, before the future runs. Ends after `TURN_WAIT_MS` at the
-/// latest, not counting the time in which a recording was being saved. In the
+/// latest, not counting the time in which a recording was being saved or Android
+/// asked the user about a USB mic. In the
 /// browser a closed mic is gone at once (`webusb_mic` waits for its device by
 /// itself), so there is a queue only while a recording is made or waits for the
 /// end of its sound, and `None` otherwise.
@@ -962,7 +970,8 @@ pub fn queue_turn(state: &AppState) -> impl std::future::Future<Output = Option<
         let (before, turn) = place?;
         if let Some(before) = before {
             loop {
-                let saves = SAVE_CHANGES.get();
+                let changes = || (SAVE_CHANGES.get(), USB_QUESTION_CHANGES.get());
+                let at_first = changes();
                 let limit = js_sys::Promise::new(&mut |resolve, _| {
                     let _ = window().set_timeout_with_callback_and_timeout_and_arguments_1(
                         &resolve,
@@ -972,9 +981,9 @@ pub fn queue_turn(state: &AppState) -> impl std::future::Future<Output = Option<
                 });
                 let first = js_sys::Promise::race(&js_sys::Array::of2(&before, &limit));
                 let timed_out = JsFuture::from(first).await.is_ok_and(|v| v.is_truthy());
-                // With a save in that time, the turns before this one may have
-                // waited for it too: they get the whole limit again.
-                if !timed_out || !(is_saving() || SAVE_CHANGES.get() != saves) {
+                // With a save or a question in that time, the turns before this
+                // one may have waited for it too: they get the whole limit again.
+                if !timed_out || !(is_saving() || is_asking_about_usb() || changes() != at_first) {
                     break;
                 }
             }
@@ -1018,6 +1027,33 @@ impl Drop for Save {
         self.state.mic.slow_save().set(false);
         self.state.mic.start_after_save().set(false);
     }
+}
+
+/// Held while Android asks the user for permission to use a USB mic. A turn that
+/// waits behind it waits for the answer. Otherwise both would open the mic when the
+/// user allows it, and the second would close the first one's connection.
+struct UsbQuestion;
+
+impl UsbQuestion {
+    fn begin() -> Self {
+        USB_QUESTION_CHANGES.set(USB_QUESTION_CHANGES.get().wrapping_add(1));
+        USB_ASKED.set(Some(js_sys::Date::now()));
+        Self
+    }
+}
+
+impl Drop for UsbQuestion {
+    fn drop(&mut self) {
+        USB_QUESTION_CHANGES.set(USB_QUESTION_CHANGES.get().wrapping_add(1));
+        USB_ASKED.set(None);
+    }
+}
+
+/// Whether a [`UsbQuestion`] is open, for `USB_QUESTION_WAIT_MS` at most.
+fn is_asking_about_usb() -> bool {
+    USB_ASKED
+        .get()
+        .is_some_and(|asked| js_sys::Date::now() - asked < USB_QUESTION_WAIT_MS)
 }
 
 /// Whether a recording is being saved, for `SAVE_WAIT_MS` at most.
@@ -2552,14 +2588,16 @@ async fn open_usb(state: &AppState) -> bool {
 
     // Step 2: request permission if needed.
     if !audio_dev.has_permission {
-        match tauri_invoke_typed_args::<_, oversample_ipc::plugins::UsbPermissionResult>(
+        let question = UsbQuestion::begin();
+        let answer = tauri_invoke_typed_args::<_, oversample_ipc::plugins::UsbPermissionResult>(
             "plugin:usb-audio|requestUsbPermission",
             &oversample_ipc::plugins::UsbDeviceNameArgs {
                 device_name: device_name.clone(),
             },
         )
-        .await
-        {
+        .await;
+        drop(question);
+        match answer {
             Ok(result) => {
                 if !result.granted {
                     state

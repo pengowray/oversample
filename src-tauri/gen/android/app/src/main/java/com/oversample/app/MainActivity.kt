@@ -64,6 +64,11 @@ class MainActivity : TauriActivity() {
     // runtime permissions and granting/denying the WebView request based on the result.
   }
 
+  override fun onWindowFocusChanged(hasFocus: Boolean) {
+    super.onWindowFocusChanged(hasFocus)
+    if (hasFocus) usbAudioPlugin?.windowHasFocus()
+  }
+
   @Suppress("DEPRECATION")
   override fun onRequestPermissionsResult(
     requestCode: Int,

@@ -1,5 +1,5 @@
 {
-  "about": "Cases for the rules of uploads to Google Drive. The Rust tests (upload.rs) and the Kotlin tests (src-tauri/gen/android/drive-upload-tests) both read them, so that the page and the Android worker follow the same rules.",
+  "about": "Cases for the rules of uploads to Google Drive. The Rust tests (upload.rs) and the Kotlin tests (src-tauri/gen/android/jvm-tests) both read them, so that the page and the Android worker follow the same rules.",
   "nextPart": [
     { "have": 0, "size": 16777221, "start": 0, "length": 8388608 },
     { "have": 8388608, "size": 16777221, "start": 8388608, "length": 8388608 },

@@ -295,6 +295,45 @@ test("a Monitor that Android never answers shows no start once a later one has w
   await showsNoStart(monitor(page), "Monitor", 300);
 });
 
+test("two presses of Monitor during Android's question about a USB mic open the mic once", async ({ page }) => {
+  await page.clock.install();
+  await stubApp(page);
+  await page.addInitScript(() => {
+    const w = window as any;
+    const native = w.__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    let allowed = false;
+    // One answer for all calls, as from `PermissionQuestions` in the Android app.
+    const answer = new Promise((r) => {
+      w.__allow = () => {
+        allowed = true;
+        r({ granted: true, deviceName: "/dev/usb/1" });
+      };
+    });
+    native.invoke = async (cmd: string, args: unknown) => {
+      const known = await invoke(cmd, args);
+      if (cmd === "plugin:usb-audio|listUsbDevices") known.devices[0].hasPermission = allowed;
+      return cmd === "plugin:usb-audio|requestUsbPermission" ? answer : known;
+    };
+  });
+  await opensBar(page);
+  await monitor(page).click();
+  await page.locator(".mic-chooser-device-name", { hasText: "Bat USB mic" }).click();
+  const asks = async () => count(await calls(page), "plugin:usb-audio|requestUsbPermission");
+  await expect.poll(asks).toBe(1);
+  await monitor(page).click();
+  // A press waits 10 s for the one before it, but longer for the user's answer.
+  await page.clock.fastForward(11_000);
+  await page.waitForTimeout(500);
+  expect(await asks()).toBe(1);
+  await page.evaluate(() => (window as any).__allow());
+  await expect(page.locator(".listen-action.on")).toBeVisible();
+  await page.waitForTimeout(1_000);
+  await showsNoStart(monitor(page), "Monitor");
+  expect(count(await calls(page), "plugin:usb-audio|openUsbDevice")).toBe(1);
+  expect(count(await calls(page), "usb_start_stream")).toBe(1);
+});
+
 test("the button stays where it is when a USB mic is found", async ({ page }) => {
   await slowPhone(page, { ui: { "plugin:usb-audio|listUsbDevices": 700 } });
   await page.goto("/");

@@ -23,6 +23,9 @@ import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbDeviceConnection
 import android.hardware.usb.UsbManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -32,6 +35,7 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import com.oversample.app.usb.PermissionQuestions
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -39,6 +43,7 @@ import java.nio.ByteOrder
 
 private const val TAG = "UsbAudioPlugin"
 private const val ACTION_USB_PERMISSION = "com.batmonic.app.USB_PERMISSION"
+private const val EXTRA_DEVICE_NAME = "deviceName"
 
 // USB Audio Class constants
 private const val USB_CLASS_AUDIO = 1
@@ -101,8 +106,16 @@ private const val EMT2_MIN_PACKET_SIZE = 1024 // Safety margin above observed 77
 @TauriPlugin
 class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
 
-    private var pendingPermissionInvoke: Invoke? = null
-    private var pendingPermissionDevice: UsbDevice? = null
+    private val usbQuestions = PermissionQuestions<Invoke>(
+        ask = ::askUsbPermission,
+        answer = { invoke, deviceName, granted ->
+            val result = JSObject()
+            result.put("granted", granted)
+            if (granted) result.put("deviceName", deviceName)
+            invoke.resolve(result)
+        },
+        now = SystemClock::elapsedRealtime,
+    )
     private var pendingAudioPermissionInvoke: Invoke? = null
     private var activeConnection: UsbDeviceConnection? = null
     private var activeDevice: UsbDevice? = null
@@ -129,31 +142,14 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
 
     private val usbReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            if (intent.action == ACTION_USB_PERMISSION) {
-                // With FLAG_IMMUTABLE, intent extras are empty (no EXTRA_DEVICE or
-                // EXTRA_PERMISSION_GRANTED). Use the cached device and check permission
-                // directly via UsbManager, matching the batgizmo pattern.
-                val device = pendingPermissionDevice
-                val invoke = pendingPermissionInvoke
-                pendingPermissionInvoke = null
-                pendingPermissionDevice = null
-
-                if (invoke == null) return
-
-                val usbManager = activity.getSystemService(Context.USB_SERVICE) as UsbManager
-                val granted = device != null && usbManager.hasPermission(device)
-
-                if (granted && device != null) {
-                    val result = JSObject()
-                    result.put("granted", true)
-                    result.put("deviceName", device.deviceName)
-                    invoke.resolve(result)
-                } else {
-                    val result = JSObject()
-                    result.put("granted", false)
-                    invoke.resolve(result)
-                }
-            }
+            if (intent.action != ACTION_USB_PERMISSION) return
+            // With FLAG_IMMUTABLE the intent has only what askUsbPermission put in it,
+            // without EXTRA_DEVICE and EXTRA_PERMISSION_GRANTED. So the answer comes
+            // from UsbManager, as in batgizmo.
+            val name = intent.getStringExtra(EXTRA_DEVICE_NAME) ?: return
+            val usbManager = activity.getSystemService(Context.USB_SERVICE) as UsbManager
+            val device = usbManager.deviceList[name]
+            usbQuestions.answered(name, device != null && usbManager.hasPermission(device))
         }
     }
 
@@ -180,6 +176,7 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
                 UsbManager.ACTION_USB_DEVICE_DETACHED -> "detached"
                 else -> return
             }
+            if (action == "detached") device?.let { usbQuestions.unplugged(it.deviceName) }
             val productName = device?.productName ?: "USB Audio"
             Log.i(TAG, "USB audio device $action: $productName")
 
@@ -229,6 +226,19 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         Log.i(TAG, "UsbAudioPlugin loaded")
+    }
+
+    /**
+     * The app's window has the focus again, so no question is over it: MainActivity
+     * calls this. Android can have closed its question about a USB device without an
+     * answer ([PermissionQuestions.askAgain]). An answer comes at about the same time
+     * as the focus, so it gets half a second.
+     */
+    fun windowHasFocus() {
+        Handler(Looper.getMainLooper()).postDelayed({
+            // Otherwise the next question can be on the screen, and the focus comes later.
+            if (activity.hasWindowFocus()) usbQuestions.askAgain()
+        }, 500)
     }
 
     /**
@@ -340,17 +350,35 @@ class UsbAudioPlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
 
-        pendingPermissionInvoke = invoke
-        pendingPermissionDevice = device
+        usbQuestions.request(device.deviceName, invoke)
+    }
+
+    /**
+     * Shows Android's question whether the app may use the device. Returns the answer
+     * instead when it is known without the question.
+     */
+    private fun askUsbPermission(deviceName: String): Boolean? {
+        val usbManager = activity.getSystemService(Context.USB_SERVICE) as UsbManager
+        val device = usbManager.deviceList[deviceName] ?: return false
+        if (usbManager.hasPermission(device)) return true
 
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             PendingIntent.FLAG_IMMUTABLE
         } else {
             0
         }
-        val permissionIntent = PendingIntent.getBroadcast(activity, 0,
-            Intent(ACTION_USB_PERMISSION), flags)
+        // The request code makes one PendingIntent for each device: with the same code,
+        // the first device's name would be in the answers about all of them.
+        val permissionIntent = PendingIntent.getBroadcast(
+            activity,
+            device.deviceId,
+            Intent(ACTION_USB_PERMISSION)
+                .setPackage(activity.packageName)
+                .putExtra(EXTRA_DEVICE_NAME, deviceName),
+            flags,
+        )
         usbManager.requestPermission(device, permissionIntent)
+        return null
     }
 
     /**

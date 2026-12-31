@@ -4,7 +4,7 @@
  * works. The tests of both read `src/cloud/rules/upload_cases.json`.
  *
  * Nothing in this folder uses Android, so that its tests run without a phone
- * (`src-tauri/gen/android/drive-upload-tests`).
+ * (`src-tauri/gen/android/jvm-tests`).
  */
 package com.oversample.app.driveupload
 
