@@ -14,7 +14,7 @@ use crate::format_time::format_time_display;
 use crate::marks;
 use crate::off;
 use crate::state::store_fields::*;
-use crate::state::{AppState, LayerPanel, PlayStartMode, PlaybackMode};
+use crate::state::{AppState, LayerPanel, MicPendingAction, PlayStartMode, PlaybackMode};
 use crate::web_util::{at_pace, at_reading_pace};
 use leptos::prelude::*;
 use oversample_core::erased_sort::SortErased;
@@ -391,13 +391,13 @@ fn StopButton() -> impl IntoView {
         if !microphone::stop_is_for_mic(&state) {
             return "Stop, and go back to where playback started".to_string();
         }
-        let does = if state.recording_now() {
+        let does = if state.recording_now() && !microphone::recording_was_cancelled(&state) {
             "Stop recording"
-        } else if state.mic.starting_recording().get() {
+        } else if microphone::is_starting(&state, MicPendingAction::Record) {
             "Cancel recording"
         } else if state.sound_in() {
             "Stop monitoring"
-        } else if state.mic.opening_live_file().get() {
+        } else if microphone::is_starting(&state, MicPendingAction::Arm) {
             "Cancel new live recording"
         } else {
             "Cancel monitoring"

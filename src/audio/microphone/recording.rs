@@ -1,7 +1,7 @@
 //! A recording that begins or stops: where its sound begins, what is shown, and its save.
 
 use super::service::stop_foreground_service;
-use super::do_start_listening;
+use super::{do_start_listening, is_starting_untracked};
 use crate::audio::live_recording::{
     cleanup_failed_recording, finalize_long_recording, finalize_received_sound,
     finalize_recording, say_recording_failed, FinalizeParams, NativeSound, StoppedRecording,
@@ -10,7 +10,7 @@ use crate::audio::mic_backend::{self, StopResult};
 use crate::live_state::Origin;
 use crate::record_to::AtStop;
 use crate::state::store_fields::*;
-use crate::state::{AppState, MicBackend};
+use crate::state::{AppState, MicBackend, MicPendingAction};
 use leptos::prelude::*;
 
 /// Where the recording that has just started has its first sample in the live
@@ -222,7 +222,8 @@ pub(super) async fn do_stop_recording(state: &AppState, backend: MicBackend, at_
         do_start_listening(state, backend).await;
     } else {
         // In the browser, Monitor or Record may have started meanwhile.
-        let in_use = state.sound_in_untracked() || state.mic.starting_recording().get_untracked();
+        let in_use = state.sound_in_untracked()
+            || is_starting_untracked(state, MicPendingAction::Record);
         if !in_use {
             backend.close(state).await;
             stop_foreground_service(state).await;

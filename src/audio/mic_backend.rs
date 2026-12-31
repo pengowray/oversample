@@ -942,14 +942,14 @@ thread_local! {
 
 /// Held while a native mic opens or closes, until it is dropped. Both take
 /// several calls to the native side, and a close that overlaps an open would
-/// close the mic that the open has just made.
-pub struct Turn {
-    done: js_sys::Function,
-}
+/// close the mic that the open has just made. Empty in the browser when there is no queue.
+pub struct Turn(Option<js_sys::Function>);
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        let _ = self.done.call0(&JsValue::NULL);
+        if let Some(done) = &self.0 {
+            let _ = done.call0(&JsValue::NULL);
+        }
     }
 }
 
@@ -959,17 +959,19 @@ impl Drop for Turn {
 /// asked the user about a USB mic. In the
 /// browser a closed mic is gone at once (`webusb_mic` waits for its device by
 /// itself), so there is a queue only while a recording is made or waits for the
-/// end of its sound, and `None` otherwise.
-pub fn queue_turn(state: &AppState) -> impl std::future::Future<Output = Option<Turn>> + 'static {
+/// end of its sound.
+pub fn queue_turn(state: &AppState) -> impl std::future::Future<Output = Turn> + 'static {
     let queued = state.is_tauri || state.recording_now_untracked() || web_sound_awaited();
     let place = queued.then(|| {
         let mut done = None;
         let ended = js_sys::Promise::new(&mut |resolve, _| done = Some(resolve));
         let before = LAST_TURN.with(|t| t.borrow_mut().replace(ended));
-        (before, done.map(|done| Turn { done }))
+        (before, Turn(done))
     });
     async move {
-        let (before, turn) = place?;
+        let Some((before, turn)) = place else {
+            return Turn(None);
+        };
         if let Some(before) = before {
             loop {
                 let changes = || (SAVE_CHANGES.get(), USB_QUESTION_CHANGES.get());
@@ -1027,7 +1029,6 @@ impl Drop for Save {
         SAVE_CHANGES.set(self.number.wrapping_add(1));
         SAVE_BEGAN.set(None);
         self.state.mic.slow_save().set(false);
-        self.state.mic.start_after_save().set(false);
     }
 }
 
@@ -1059,30 +1060,21 @@ fn is_asking_about_usb() -> bool {
 }
 
 /// Whether a recording is being saved, for `SAVE_WAIT_MS` at most.
-fn is_saving() -> bool {
+pub(super) fn is_saving() -> bool {
     SAVE_BEGAN
         .get()
         .is_some_and(|began| js_sys::Date::now() - began < SAVE_WAIT_MS)
 }
 
-/// Waits for the turn of a Monitor or Record that was just pressed. While a
-/// recording is being saved, the notice about the save says that it comes first.
-pub async fn turn_to_start(state: &AppState) -> Option<Turn> {
-    let turn = queue_turn(state);
-    if is_saving() {
-        state.mic.start_after_save().set(true);
-    }
-    turn.await
-}
-
 /// How often the mic has been told to stop and close. An open that finds this
-/// changed was stopped while it waited for a permission or a device.
-pub fn stop_count() -> u32 {
+/// changed was stopped while it waited for a permission or a device. A press of Monitor or
+/// Record doesn't read this: `microphone::starts` says whether it goes on.
+pub(super) fn stop_count() -> u32 {
     STOP_COUNT.get()
 }
 
 /// Counts a stop: an open under way ends with no mic.
-pub fn note_stop() {
+pub(super) fn note_stop() {
     STOP_COUNT.set(STOP_COUNT.get().wrapping_add(1));
 }
 
@@ -1112,6 +1104,16 @@ fn stop_tracks(stream: &web_sys::MediaStream) {
 }
 
 // ── Public API on MicBackend ─────────────────────────────────────────
+
+/// How [`MicBackend::open`] ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opened {
+    Yes,
+    /// The mic was told to close meanwhile ([`note_stop`]). It is closed.
+    Stopped,
+    /// It failed. The status message says why, when the reason is known.
+    No,
+}
 
 impl MicBackend {
     /// The backend whose mic is open now. It differs from the chosen one
@@ -1155,8 +1157,9 @@ impl MicBackend {
         reset_live_dsp();
     }
 
-    /// Open the mic. Returns true on success. The caller holds a [`Turn`].
-    pub async fn open(&self, state: &AppState) -> bool {
+    /// Opens the mic. The caller holds a [`Turn`].
+    pub async fn open(&self, state: &AppState) -> Opened {
+        let stops = stop_count();
         let channel_mode = state.mic.channel_mode().get_untracked();
         let opened = match self {
             MicBackend::Browser => open_web(state).await,
@@ -1164,13 +1167,32 @@ impl MicBackend {
             MicBackend::RawUsb => open_usb(state).await,
             MicBackend::WebUsb => webusb_mic::open(state).await,
         };
-        if opened {
-            OPENED_CHANNEL_MODE.with(|m| m.set(channel_mode));
-            // Opening sets the device name the pick is saved under.
-            let channel_pick = crate::state::current_channel_pick(state);
-            OPENED_CHANNEL_PICK.with(|c| *c.borrow_mut() = channel_pick);
+        if stop_count() != stops {
+            // The stop can have given up waiting for this turn (`TURN_WAIT_MS`).
+            if opened {
+                self.close(state).await;
+            }
+            return Opened::Stopped;
         }
-        opened
+        if !opened {
+            return Opened::No;
+        }
+        OPENED_CHANNEL_MODE.with(|m| m.set(channel_mode));
+        // Opening sets the device name the pick is saved under.
+        let channel_pick = crate::state::current_channel_pick(state);
+        OPENED_CHANNEL_PICK.with(|c| *c.borrow_mut() = channel_pick);
+        Opened::Yes
+    }
+
+    /// Closes the mic and opens it again, for a changed Channels setting. The caller holds
+    /// a [`Turn`].
+    pub async fn reopen(&self, state: &AppState) -> Opened {
+        let stops = stop_count();
+        self.close(state).await;
+        if stop_count() != stops {
+            return Opened::Stopped;
+        }
+        self.open(state).await
     }
 
     /// Whether the Channels setting (or a USB device's channel pick) has changed

@@ -1,6 +1,7 @@
 //! Android's foreground audio service, which keeps the app running in the background, and
 //! its notification.
 
+use super::starts::keeps_service_on;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::tauri_bridge::{tauri_invoke_no_args, tauri_invoke_typed_no_args};
@@ -58,7 +59,7 @@ pub(crate) fn foreground_service_needed(state: &AppState) -> bool {
     state.sound_in()
         || state.saves_running()
         || state.mic.file_writes().get() > 0
-        || state.mic.starts_under_way().with(|starts| !starts.is_empty())
+        || keeps_service_on(state)
 }
 
 /// Stop the Android foreground audio service, unless it is still needed. No-op off

@@ -1,12 +1,12 @@
 use super::file_badges;
 use super::file_groups;
-use crate::audio::microphone::{arm_live_doc, NewLive};
+use crate::audio::microphone;
 use crate::audio::playback;
 use crate::audio::streaming_source;
 use crate::components::icons::Icon;
 use crate::format_time::format_duration_compact;
 use crate::state::store_fields::*;
-use crate::state::{AppState, FileSortMode, LoadedFile, LoadingStage};
+use crate::state::{AppState, FileSortMode, LoadedFile, LoadingStage, MicPendingAction};
 use crate::types::PreviewImage;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -142,7 +142,8 @@ pub(super) fn FilesPanel() -> impl IntoView {
     let files = state.library.files();
     let current_idx = state.library.current_index();
     let loading_files = state.library.loading();
-    let opening_live = state.mic.opening_live_file();
+    let opening_live =
+        Memo::new(move |_| microphone::is_starting(&state, MicPendingAction::Arm));
 
     let on_dragenter = move |ev: DragEvent| {
         ev.prevent_default();
@@ -628,11 +629,9 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                         // the keyboard focus from it.
                                         aria-busy=move || opening_live.get().then_some("true")
                                         on:click=move |_| {
-                                            if let Some(press) = NewLive::begin(&state) {
-                                                spawn_local(async move {
-                                                    arm_live_doc(&state, press).await;
-                                                });
-                                            }
+                                            spawn_local(async move {
+                                                microphone::arm_live_doc(&state).await;
+                                            });
                                         }
                                     >
                                         {move || if opening_live.get() {

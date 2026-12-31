@@ -1,9 +1,9 @@
 //! A mic was plugged in or unplugged, or gives no more sound.
 
-use super::{query_mic_info, stopped, toggle_record};
+use super::{is_starting_untracked, query_mic_info, stopped, toggle_record};
 use crate::audio::mic_backend;
 use crate::state::store_fields::*;
-use crate::state::{AppState, MicAcquisitionState, MicBackend};
+use crate::state::{AppState, MicAcquisitionState, MicBackend, MicPendingAction};
 use leptos::prelude::*;
 
 /// Handle a USB hot-plug event pushed from the Android plugin via the
@@ -141,7 +141,7 @@ pub async fn handle_mic_disconnected(state: &AppState) {
     let was_recording = state.recording_now_untracked();
     let was_in_use = was_recording
         || state.hearing_live_untracked()
-        || state.mic.starting_recording().get_untracked();
+        || is_starting_untracked(state, MicPendingAction::Record);
     let closing = stopped(state);
     // Before the wait, as in `handle_usb_hotplug`.
     forget_mic(state);

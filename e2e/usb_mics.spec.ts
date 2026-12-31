@@ -3,7 +3,7 @@ import { stubApp } from "./native_app";
 
 /**
  * Two USB mics connected to an Android phone (src/audio/mic_backend.rs `open_usb`,
- * src/audio/microphone.rs `query_mic_info`, `handle_usb_hotplug`,
+ * src/audio/microphone/ `query_mic_info`, `handle_usb_hotplug`,
  * `handle_usb_stream_error`): the app uses the one that was chosen, and what happens to
  * the other one does not stop it. Each is in the list twice: under "USB (Raw)", and under
  * "Android audio", where the phone's own mic is too.

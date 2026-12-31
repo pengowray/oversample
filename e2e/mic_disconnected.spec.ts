@@ -3,7 +3,7 @@ import { stubApp, systemDefault } from "./native_app";
 
 /**
  * The mic of the desktop app is disconnected while it is open
- * (src/audio/microphone.rs `handle_mic_disconnected`): the native side sends
+ * (src/audio/microphone/plugged.rs `handle_mic_disconnected`): the native side sends
  * `mic-disconnected`, and a recording is stopped and saved. The native side is a
  * fake: src-tauri/src/recording.rs has the tests of when it sends the event.
  */

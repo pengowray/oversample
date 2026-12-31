@@ -456,8 +456,10 @@ pub fn App() -> impl IntoView {
     // effect only ever STOPS. Listening and recording are one value
     // (`live_state::Live`), so a listen<->record change never reads "both off".
     if state.is_tauri {
+        let needed =
+            Memo::new(move |_| crate::audio::microphone::foreground_service_needed(&state));
         Effect::new(move |_| {
-            if !crate::audio::microphone::foreground_service_needed(&state) {
+            if !needed.get() {
                 wasm_bindgen_futures::spawn_local(async move {
                     crate::audio::microphone::stop_foreground_service(&state).await;
                 });

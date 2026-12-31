@@ -3,7 +3,7 @@ import { stubApp, systemDefault } from "./native_app";
 
 /**
  * "New live recording", Monitor and Record on a phone where the native side is slow
- * (src/recovered.rs `start`, src/audio/microphone.rs `arm_live_doc`, `Start`): the
+ * (src/recovered.rs `start`, src/audio/microphone/starts.rs `Start`): the
  * button shows at once that it was pressed, and until the mic is on.
  *
  * `slowPhone` gives the stand-in for the native side the threads of the Android
