@@ -14,6 +14,8 @@ const LEVELS = [
 ]
 const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 500
 const spot = new T3.Vector3()
+// How long the name of a plant is there after a tap on it.
+const TAPPED_MS = 3000
 
 export class Stage {
   // `ratio`: for a video, pixels of the picture for each of the page. It is always drawn in full.
@@ -55,6 +57,13 @@ export class Stage {
       if (on.size === 2) this.zoomTo = clamp(from[1] * from[0] / apart(), .5, 1.5)
       else if (on.size === 1) { this.turn = clamp(from[2] - (e.clientX - from[0]) / 300, -1.2, 1.2); this.lift = clamp(from[3] + (e.clientY - from[1]) / 300, .08, 1.4); this.moved = true }
     })
+    // Where the pointer is, and until when: the plant there has its name (scene.js). After a
+    // tap that is for a few seconds.
+    this.point = null
+    const point = (e, until = Infinity) => { const q = c.getBoundingClientRect(); this.point = [e.clientX - q.x, e.clientY - q.y, until]; this.moved = true }
+    c.addEventListener('pointermove', e => { if (e.pointerType !== 'touch') point(e) })
+    c.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch' && this.point) { this.point = null; this.moved = true } })
+    c.addEventListener('click', e => { if (e.pointerType === 'touch') point(e, performance.now() + TAPPED_MS) })
     for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) c.addEventListener(end, e => { if (on.delete(e.pointerId)) begin() })
     // The browser can take the graphics card's memory away. three.js fills it again, but for the
     // light around, which was drawn there.
@@ -108,7 +117,10 @@ export class Stage {
   // From where the garden is seen.
   get view() { const {turn, lift, zoomTo} = this; return {turn, lift, zoomTo} }
   set view(v) { Object.assign(this, v); this.moved = true }
-  get still() { return !this.moved && Math.abs(this.zoomTo - this.zoomAt) < .001 }
+  get still() {
+    if (this.point && performance.now() > this.point[2]) { this.point = null; this.moved = true }
+    return !this.moved && Math.abs(this.zoomTo - this.zoomAt) < .001
+  }
 
   tag(s, dye) {
     const e = document.createElement('div')
@@ -128,11 +140,12 @@ export class Stage {
 
   // The names at the feet of the plants. One that would cover another goes to the nearest
   // free place, below or beside it. `b.named`: how much of it is there. A small box has no
-  // room for them.
-  names(all, front) {
+  // room for them. `pointed`: the one that the pointer is on, which has its name in any case.
+  names(all, front, pointed) {
     const w = this.box.clientWidth, h = this.box.clientHeight, used = [], small = w < 260
-    for (const b of all) {
+    for (const b of pointed ? [pointed, ...all.filter(b => b !== pointed)] : all) {
       const e = b.tag
+      e.classList.toggle('pointed', b === pointed)
       if (e.name_ !== b.s.name || b.tagFor !== w) { this.write(e, b.s); b.tagWide = b.tagHigh = 0; b.tagFor = w }
       if (small || b.named <= 0) { e.style.opacity = 0; continue }
       const q = spot.set(b.x, 0, b.z + front * b.size).project(this.camera)

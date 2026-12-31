@@ -6,8 +6,8 @@
 // the source that they come from. They point up while the sound there rises, and down while it
 // falls, more so the faster it does.
 //
-// It is there all the time, so it stands back: small, far to the side and in the haze, and its
-// branches never shine as the plants do. It can be turned off (`on`).
+// It is there all the time, so it stands back: small, far to the side, in the haze and behind all
+// plants, and its branches never shine as the plants do. It can be turned off (`on`).
 //
 // A note of music leaves it as a pod at the height of its pitch. The pod is as long as the note
 // lasts, and has the marks of its frequency.
@@ -17,6 +17,8 @@ import {Color, Vector3} from './three-0.188.min.js'
 
 // How much of the haze's colour is over it.
 const HAZE = .42
+// How high in the picture its foot is, -1 to 1: just under the horizon, which is behind the plants.
+const FOOT = -.16
 const LOW = 100, TOP = 15000, NEEDLES = 12, GONE_S = 2.4
 const JOINTS = [...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => d * 100), ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(d => d * 1000), 10000]
 const up = hz => Math.log(hz / LOW) / Math.log(TOP / LOW)
@@ -50,8 +52,8 @@ export class Horsetail {
   draw(s, wave) {
     const {e} = this, {stage} = e, {D} = e.sound, cam = stage.camera, w = stage.box.clientWidth, h = stage.box.clientHeight, x = s * FPS - .5, t = clamp(Math.floor(x), 0, T - 2), f = clamp(x - t), top = e.places.top[t]
     // Where the way from the eye through that place meets the water.
-    const q = this.q.set(-1 + 2 * Math.max(.045, 26 / w), -.5, .5).unproject(cam).sub(cam.position).normalize(), far = q.y < -.02 ? Math.min(-cam.position.y / q.y, 60) : 60, X = cam.position.x + q.x * far, Z = cam.position.z + q.z * far
-    const flat = Math.hypot(cam.position.x - X, cam.position.z - Z), high = 1.02 * Math.hypot(flat, cam.position.y) * Math.tan(cam.fov * Math.PI / 360), foot = e.swell(X, Z), r = high * .013
+    const q = this.q.set(-1 + 2 * Math.max(.045, 26 / w), FOOT, .5).unproject(cam).sub(cam.position).normalize(), far = q.y < -.02 ? Math.min(-cam.position.y / q.y, 60) : 60, X = cam.position.x + q.x * far, Z = cam.position.z + q.z * far
+    const flat = Math.hypot(cam.position.x - X, cam.position.z - Z), high = .96 * Math.hypot(flat, cam.position.y) * Math.tan(cam.fov * Math.PI / 360), foot = e.swell(X, Z), r = high * .013
     this.at = null
     if (!this.on || w < 260 || h < 170) return
     const c = this.c, K = e.kit, haze = e.scene.fog.color, h_ = [haze.r, haze.g, haze.b].map(v => v * HAZE), k_ = 1 - HAZE

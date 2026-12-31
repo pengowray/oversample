@@ -288,6 +288,38 @@ test.describe("garden", () => {
     expect(errors).toEqual([]);
   });
 
+  test("a plant's name is there while the pointer is on it, also without labels", async ({ page }) => {
+    const errors = await open(page, "test.wav", fs.readFileSync("research/small-models/app/test.wav"));
+    await box(page).getByRole("button", { name: "Fill the window" }).click();
+    await show(page).click();
+    await option(page, "Labels").click();
+    await page.keyboard.press("Escape");
+    await box(page).getByRole("slider", { name: "Play position" }).fill("1.4");
+    const canvas = box(page).locator(".pip-garden-host canvas");
+    // Where the plant of the piano is, on the page. It moves while the notes play.
+    const piano = () =>
+      canvas.evaluate((c) => {
+        const { scene, stage } = (window as any).__oversample_garden.g;
+        const b = scene.sound.all.find((b: any) => b.s.name === "Piano" && b.tag);
+        if (!b) return null;
+        const q = stage.camera.position.clone().set(b.x, 1.2, b.z).project(stage.camera), r = c.getBoundingClientRect();
+        return { x: r.x + ((q.x + 1) / 2) * r.width, y: r.y + ((1 - q.y) / 2) * r.height };
+      });
+    await expect.poll(piano, { timeout: 60_000 }).not.toBeNull();
+    const name = box(page).locator(".garden-name", { hasText: "Piano" });
+    await expect(name).toBeHidden();
+    const at = (await piano())!;
+    await page.mouse.move(at.x, at.y);
+    await expect(name).toBeVisible();
+    await expect(name).toHaveCSS("opacity", "1");
+    await page.screenshot({ path: "test-results/garden-pointed.png" });
+    // Over the sky there is none.
+    const r = (await canvas.boundingBox())!;
+    await page.mouse.move(r.x + r.width / 2, r.y + 60);
+    await expect(name).toBeHidden();
+    expect(errors).toEqual([]);
+  });
+
   test("the picture comes back after the browser took the graphics memory away, also while paused", async ({ page }) => {
     const errors = await open(page);
     const before = (await picture(page)).size;

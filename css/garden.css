@@ -41,6 +41,10 @@
 .pip-garden.no-labels .garden-names {
     visibility: hidden;
 }
+/* The pointer is on this plant. */
+.garden-name.pointed {
+    visibility: visible;
+}
 .garden-name {
     position: absolute;
     left: 0;
@@ -194,7 +198,7 @@
 .pip-box.large:has(.garden-debug) .pip-play-bar.live {
     width: auto;
 }
-.pip-box.large:has(.garden-debug) .pip-garden-model {
+.pip-box.large:has(.garden-debug) .pip-offer {
     right: var(--debug-wide);
 }
 @media (max-width: 800px) {
@@ -212,13 +216,14 @@
         left: 50%;
         width: calc(100% - 24px);
     }
-    .pip-box.large:has(.garden-debug) .pip-garden-model {
+    .pip-box.large:has(.garden-debug) .pip-offer {
         right: 0;
     }
 }
 
-/* The download of the model, over the lower edge of the picture. */
-.pip-garden-model {
+/* The download of BirdNET for a box that has a picture without it (Garden, Line drawing),
+   over the lower edge of the picture. */
+.pip-offer {
     position: absolute;
     left: 0;
     right: 0;
@@ -231,25 +236,42 @@
     background: rgba(12, 12, 12, 0.82);
     color: #ccc;
 }
-.pip-garden-model .psd-btn {
+.pip-offer .psd-btn {
     padding: 3px 9px;
     font-family: inherit;
     color: #eee;
 }
 /* In a low box the button alone, or the strip covers the plant. */
 @container (max-height: 200px) {
-    .pip-garden-model:has(.psd-btn) {
+    .pip-offer:has(.psd-btn) {
         padding: 4px 8px;
         font-size: 0;
     }
-    .pip-garden-model .psd-btn {
+    .pip-offer .psd-btn {
         font-size: 11px;
     }
 }
-.pip-box.large .pip-garden-model {
+.pip-box.large .pip-offer {
     bottom: 48px;
     justify-content: center;
     font-size: 13px;
+}
+/* The Line drawing goes down to the lower edge, so it gets smaller instead of being covered.
+   The button alone in a narrow box. */
+.pip-box[data-pip="drawing"] .pip-offer {
+    position: static;
+    flex: none;
+    padding: 2px 0;
+    background: none;
+}
+@container (max-width: 420px) {
+    .pip-box[data-pip="drawing"] .pip-offer:has(.psd-btn) {
+        font-size: 0;
+        gap: 0;
+    }
+    .pip-box[data-pip="drawing"] .pip-offer .psd-btn {
+        font-size: 11px;
+    }
 }
 
 /* ── Size of the box ─────────────────────────────────────────────────── */
@@ -403,7 +425,7 @@
 }
 .pip-box.large .pip-head,
 .pip-play-bar,
-.pip-box.large .pip-garden-model {
+.pip-box.large .pip-offer {
     transition: opacity 0.25s;
 }
 .pip-box.bars-hidden,
@@ -411,7 +433,7 @@
     cursor: none;
 }
 .pip-box.bars-hidden .pip-head,
-.pip-box.bars-hidden .pip-garden-model,
+.pip-box.bars-hidden .pip-offer,
 .pip-box.bars-hidden .pip-play-bar {
     opacity: 0;
 }
@@ -421,12 +443,12 @@
 /* On a touch screen the tap that brings the bars back must not press what is in them. */
 @media (pointer: coarse) {
     .pip-box.large .pip-head,
-    .pip-box.large .pip-garden-model,
+    .pip-box.large .pip-offer,
     .pip-play-bar {
         transition: opacity 0.25s 0.15s, visibility 0s 0.15s;
     }
     .pip-box.bars-hidden .pip-head,
-    .pip-box.bars-hidden .pip-garden-model,
+    .pip-box.bars-hidden .pip-offer,
     .pip-box.bars-hidden .pip-play-bar {
         visibility: hidden;
         transition: opacity 0.25s, visibility 0s 0.25s;
@@ -443,10 +465,10 @@
         bottom: calc(10px + env(safe-area-inset-bottom, 0px));
         height: 48px;
     }
-    .pip-box.large .pip-garden-model {
+    .pip-box.large .pip-offer {
         bottom: calc(64px + env(safe-area-inset-bottom, 0px));
     }
-    .pip-box.large .pip-garden-model .psd-btn {
+    .pip-box.large .pip-offer .psd-btn {
         padding: 10px 12px;
         font-size: 13px;
     }

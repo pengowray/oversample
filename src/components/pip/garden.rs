@@ -850,7 +850,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                     <div class="garden-debug" node_ref=debug_el></div>
                 </Show>
             </div>
-            {move || missing().map(|v| view! { <div class="pip-garden-model">{v}</div> })}
+            {move || missing().map(|v| view! { <div class="pip-offer">{v}</div> })}
         </PipFrame>
     }
 }

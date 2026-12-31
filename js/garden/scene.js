@@ -48,6 +48,7 @@ import {NEAR, chordAt, chordDye} from './chords.js'
 import {FPS, Follow, S, T, WAVE_RATE, hasNotes} from './follow.js'
 import {Places} from './places.js'
 import {MOST, Plants, formOf} from './plants.js'
+import {partsOf, plantAt} from './point.js'
 import {Horsetail} from './scale.js'
 
 // How much of the colour of the haze the farthest source has.
@@ -198,6 +199,11 @@ class Frond {
     for (const x in A) A[x].needsUpdate = true
   }
 }
+
+// How light the sky at the horizon and what stands in the water are at least, about.
+const NIGHT = .05, LEAST = 1
+// How much of the light of a start there is for someone who wants less motion.
+const CALM = .3
 
 // ---- the scene ----
 
@@ -374,7 +380,8 @@ export class Garden {
       // An instrument that plays under others is not dark.
       this.dim = lerp(1, .5 + .5 * clamp(focus * 1.6 + (hasNotes(b.s) ? .5 * b.loudNow : 0)), clamp(this.sound.count - 1))
       since(b.hits, s, 5, (age, [, sal, e]) => { this.ring(b, e, sal, age, s); this.spray(b, e, sal, age, s) })
-      this.plants.draw(b, s, now, here * (b.turns ?? 1), focus, wave)
+      const plant = () => this.plants.draw(b, s, now, here * (b.turns ?? 1), focus, wave)
+      if (L.point) partsOf(b, K, plant); else plant()
       lilies(this.plants, b, s)
       this.ribbon(b, s, focus)
     }
@@ -391,9 +398,11 @@ export class Garden {
     this.scale.draw(s, wave)
     for (const k in K) K[k].done()
     // A name is there for 3 s after its source comes in, in the debug view as long as the
-    // source is.
+    // source is, and while the pointer is on the plant.
     for (const b of this.sound.all) { let n = 0; while (n < 3.4 * FPS && t - n >= 0 && b.s.here[t - n] > 127) n++; b.named = !n || !b.s.name ? 0 : this.debug ? 1 : t - n >= 0 ? clamp(3.4 - n / FPS) : clamp(4 - s - D.base) }
-    L.names(this.sound.all, .3)
+    const pointed = L.point && plantAt(this.sound.all.filter(b => b.s.name && b.s.here[t] > 127), ...L.point, L)
+    if (pointed) pointed.named = 1
+    L.names(this.sound.all, .3, pointed)
     const W = this.water
     let r = 0
     since(this.sound.events, s, 4, (age, [, sal, e]) => { if (r >= W.rings.length || sal < .04) return; W.rings[r].set(e.b.x, e.b.z, age, 1.5 * sal); W.tones[r] = clamp(e.tonal * 1.5); W.echoes[r] = this.sound.echo(e.b, e.t + .3); W.dyes[r++].copy(e.b.dye).multiplyScalar(.8) })
@@ -756,14 +765,19 @@ export class Garden {
     // A start lights the sky over its source, a low or a big one all of it.
     const glow = U.glow.value.setRGB(0, 0, 0)
     let wide = 0, x = 0
-    since(this.sound.events, s, 1.2, (age, [, sal, e]) => { const v = sal * sal * Math.exp(-age * 4.5) * (.08 + .42 * clamp(1 - e.place * 2.6)); glow.r += e.b.dye.r * v; glow.g += e.b.dye.g * v; glow.b += e.b.dye.b * v; if (v > wide) { wide = v; x = e.b.x } })
-    const flood = big ? big[1] * Math.exp(-after * .75) * (1 - Math.exp(-after * 60)) : 0
+    const calm = L.follow ? 1 : CALM
+    since(this.sound.events, s, 1.2, (age, [, sal, e]) => { const v = calm * sal * sal * Math.exp(-age * 4.5) * (.08 + .42 * clamp(1 - e.place * 2.6)); glow.r += e.b.dye.r * v; glow.g += e.b.dye.g * v; glow.b += e.b.dye.b * v; if (v > wide) { wide = v; x = e.b.x } })
+    const flood = big ? calm * big[1] * Math.exp(-after * .75) * (1 - Math.exp(-after * 60)) : 0
     if (flood > .01) { const d = big[2].b.dye; glow.r += d.r * flood * .34; glow.g += d.g * flood * .34; glow.b += d.b * flood * .34 }
     // Dark and blue while the sound is low, light while it is high.
     const day = this.places.day[t], water = this.places.water, loud = Math.max(...this.sound.D.bands.slice(0, 2).map(b => b[Math.floor(s * RATE)]))
     // What is lit must be seen, also at night.
-    light = Math.max(.7, light * (.6 + .65 * day))
+    light = Math.hypot(LEAST, light * (.6 + .65 * day))
     U.top.value.multiplyScalar(.6 + .7 * day); U.low.value.multiplyScalar(.7 + .5 * day)
+    // A night with weather or machines was nearly black. The darker the sky is, the more it is
+    // lifted, so that one night can still be darker than another.
+    const {r, g, b} = U.low.value, dark = .2126 * r + .7152 * g + .0722 * b, lift = Math.hypot(dark, NIGHT) / Math.max(dark, 1e-4)
+    U.low.value.multiplyScalar(lift); U.top.value.multiplyScalar(lift)
     Object.assign(this.water.mesh.material.uniforms.rough, {value: water.rough * (.35 + .9 * loud)})
     this.water.mesh.material.uniforms.ice.value = water.ice
     this.water.mesh.material.uniforms.time.value = at(this.places.gone, s) * 1.4

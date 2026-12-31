@@ -27,6 +27,8 @@ export const dyeOf = ({group, player, name}) => {
   if (own && ['People', 'Weather and water', 'Machines'].includes(group)) return new T3.Color().setHSL(...own[1])
   if (group === 'Mammals') { const [a, b] = !name || name === group ? [.25, .5] : ownOf(name); return new T3.Color().setHSL(.05 + .07 * a, .5, .5 + .1 * b) }
   const [a, b] = !name || name === group ? [.25, .5] : ownOf(name)
+  // With more than this, engines had the gold of birds.
+  if (group === 'Machines') return new T3.Color().setHSL(HUE[group] - .012 + .045 * a, .78, .51 + .12 * b)
   return new T3.Color().setHSL(((HUE[group] ?? .48) - .035 + .14 * a + 1) % 1, .78, .51 + .12 * b)
 }
 

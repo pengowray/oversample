@@ -82,11 +82,15 @@ const homeOf = ({group, player}) => Math.max(0, AROUND.indexOf(player || group))
 // How many parts the ring of a kind has, and how many times the frequencies go around it.
 const PARTS = {Insects: [96, 4], 'Weather and water': [96, 3], Frogs: [48, 2], Mammals: [48, 2], Machines: [48, 2], Drums: [48, 2], Bass: [48, 2]}
 
+// The ring is turned so that each plant has a place of its own from left to right: with 4 at the
+// corners, two of them hid the other two.
+const TURNED = {4: 61, 5: 36, 6: 45, 7: 49}
+
 function places(n) {
   if (n < 2) return [[0, 0]]
   if (n === 2) return [[4, 0], [-4, 0]]
   const mid = n > 5 ? 1 : 0, m = n - mid
-  return [...Array.from({length: m}, (_, i) => { const a = (i + .5) / m * TAU + Math.PI / 2; return [5.6 * Math.cos(a), 3.6 * Math.sin(a)] }), ...(mid ? [[0, .2]] : [])]
+  return [...Array.from({length: m}, (_, i) => { const a = (i + .5) / m * TAU + Math.PI / 2 + (TURNED[n] || 0) / 360 * TAU; return [5.6 * Math.cos(a), 3.6 * Math.sin(a)] }), ...(mid ? [[0, .2]] : [])]
 }
 // The places for `n` sources, the sizes of their rings and the ways out from them. They are
 // worked out once.
