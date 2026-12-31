@@ -2554,12 +2554,25 @@ async fn close_cpal(state: &AppState) {
 
 // ── Raw USB backend ─────────────────────────────────────────────────────
 
+/// The USB mic chosen in the mic list, among the USB `devices` that are connected:
+/// `selected_device` has the path that Android gave it, which is another one each time
+/// that it is connected. The first USB mic when none was chosen.
+pub(crate) fn chosen_usb_mic(
+    state: &AppState,
+    devices: Vec<oversample_ipc::plugins::UsbDeviceEntry>,
+) -> Option<oversample_ipc::plugins::UsbDeviceEntry> {
+    let chosen = state.mic.selected_device().get_untracked();
+    devices
+        .into_iter()
+        .find(|d| d.is_audio_device && chosen.as_ref().is_none_or(|path| *path == d.device_name))
+}
+
 async fn open_usb(state: &AppState) -> bool {
     if NATIVE_MIC_OPEN.with(|o| *o.borrow() == Some(NativeMode::Usb)) {
         return true;
     }
 
-    // Step 1: list USB devices via the Kotlin plugin and pick the audio device.
+    // Step 1: list USB devices via the Kotlin plugin and find the chosen one.
     let list = match tauri_invoke_typed_no_args::<oversample_ipc::plugins::UsbDeviceListResult>(
         "plugin:usb-audio|listUsbDevices",
     )
@@ -2572,11 +2585,11 @@ async fn open_usb(state: &AppState) -> bool {
             return false;
         }
     };
-    let Some(audio_dev) = list.devices.into_iter().find(|d| d.is_audio_device) else {
+    let Some(audio_dev) = chosen_usb_mic(state, list.devices) else {
         state
             .status
             .message()
-            .set(Some("No USB audio device found".into()));
+            .set(Some("USB mic not found. Connect it again, or choose another mic.".into()));
         return false;
     };
     let device_name = audio_dev.device_name.clone();
@@ -3075,8 +3088,17 @@ pub async fn refresh_usb_input_state(state: &AppState) {
     }
 }
 
-/// Forget the USB device's descriptors (it was unplugged).
-pub fn forget_usb_device_info(state: &AppState) {
+/// Forget the descriptors of the USB device at `device_name`, which was unplugged. Those
+/// of another device stay.
+pub fn forget_usb_device_info(state: &AppState, device_name: &str) {
+    let is_other = USB_DEVICE_INFO.with(|c| {
+        c.borrow()
+            .as_ref()
+            .is_some_and(|d| !device_name.is_empty() && d.device_name != device_name)
+    });
+    if is_other {
+        return;
+    }
     USB_DEVICE_INFO.with(|c| *c.borrow_mut() = None);
     state.mic.usb_device_channels().set(0);
     state.mic.usb_channel_names().set(Vec::new());

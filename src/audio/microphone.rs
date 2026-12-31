@@ -173,7 +173,7 @@ pub async fn query_mic_info(state: &AppState) {
             >("plugin:usb-audio|listUsbDevices")
             .await
             {
-                if let Some(dev) = result.devices.iter().find(|d| d.is_audio_device) {
+                if let Some(dev) = mic_backend::chosen_usb_mic(state, result.devices) {
                     state.mic.device_name().set(Some(dev.product_name.clone()));
                     state.mic.connection_type().set(Some("USB".to_string()));
                     state.mic.usb_connected().set(true);
@@ -307,14 +307,22 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
         "attached" => {
             // Name the device so the usb_connected effect's toast is accurate,
             // badge the mic button, and mark connected (the effect re-shows the
-            // "Mic detected" chip + toasts).
-            if !product.is_empty() {
+            // "Mic detected" chip + toasts). A USB mic in use keeps its name, which its
+            // recording gets.
+            let has_usb_mic = state.mic.backend().get_untracked() == Some(MicBackend::RawUsb);
+            if !product.is_empty() && !has_usb_mic {
                 state.mic.device_name().set(Some(product.to_string()));
             }
             state.mic.new_device_available().set(true);
             state.mic.usb_connected().set(true);
             // Let the device finish enumerating, then refine device info.
             crate::web_util::sleep_ms(500).await;
+            query_mic_info(state).await;
+        }
+        "detached" if is_another_usb_mic(state, device_name) => {
+            state.mic.new_device_available().set(false);
+            mic_backend::forget_usb_device_info(state, device_name);
+            state.show_info_toast(format!("{product} disconnected"));
             query_mic_info(state).await;
         }
         "detached" => {
@@ -341,7 +349,7 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
             }
             state.mic.new_device_available().set(false);
             state.mic.usb_connected().set(false);
-            crate::audio::mic_backend::forget_usb_device_info(state);
+            mic_backend::forget_usb_device_info(state, device_name);
 
             if let Some(closing) = closing {
                 closing.await;
@@ -364,6 +372,15 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
             state.log_debug("warn", format!("USB hotplug: unknown event '{other}'"));
         }
     }
+}
+
+/// The USB device at `device_name` is not the USB mic that the user chose. Only for a
+/// mic that the app reads itself: it is not known which USB device a cpal mic is.
+fn is_another_usb_mic(state: &AppState, device_name: &str) -> bool {
+    let chosen = state.mic.selected_device().get_untracked();
+    state.mic.backend().get_untracked() == Some(MicBackend::RawUsb)
+        && !device_name.is_empty()
+        && chosen.is_some_and(|path| path != device_name)
 }
 
 /// The mic that is open through cpal was disconnected (the native event
