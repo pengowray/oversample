@@ -45,6 +45,9 @@ pub const TAGS: [&str; 24] = [
     "Rain", "Thunder", "Water", "Engine", "Aircraft", "Train", "Tools", "Clicks", "Alarm",
     "Laughter", "Applause", "Crowd", "Crying", "Dogs", "Cats",
 ];
+/// The numbers of [`TAGS`] in a reading of [`SoundModel::Players`] for speech and music.
+pub const SPEECH_AT: usize = (PLAYERS.len() + 1) * PLAYER_ROWS + PLAYERS.len();
+pub const MUSIC_AT: usize = SPEECH_AT + 2;
 /// Most are from -1 to 1. Two windows of the same part are about 1.3 apart, of two parts of
 /// one song 2.4, of two recordings 5.
 pub const SECTION: usize = 16;
@@ -212,6 +215,8 @@ mod tests {
         assert_eq!(SoundModel::Players.step_s(), 1.0);
         assert_eq!(SoundModel::Players.latest(), 25);
         assert_eq!(SoundModel::Players.values(), 435);
+        assert_eq!((TAGS[0], TAGS[MUSIC_AT - SPEECH_AT]), ("Speech", "Music"));
+        assert_eq!(SPEECH_AT + TAGS.len() + SECTION, 435);
         let bytes = player_bytes(&[0.5; 435]);
         assert_eq!((bytes[0], bytes[418], bytes[419]), (128, 128, 140));
         assert!((player_row_hz(PLAYER_ROWS) - 15_000.0).abs() < 1e-6);

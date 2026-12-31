@@ -7,6 +7,7 @@ mod birds;
 mod drawing;
 mod drawing_music;
 pub(crate) mod drawing_parts;
+mod drawing_voices;
 mod formants;
 mod garden;
 mod large;

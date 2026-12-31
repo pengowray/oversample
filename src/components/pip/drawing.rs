@@ -3,13 +3,15 @@
 //! the lines come from the sound itself: its clicks, pitch, partials and
 //! loudness. The scripts `js/line-*.js` measure and draw them.
 //!
-//! Three loops: one looks for the notes and beats around the moment shown
-//! (`super::drawing_music`), one sends them, the sound and the readings to the
+//! Four loops: one looks for the notes and beats around the moment shown
+//! (`super::drawing_music`), one tells people from music there
+//! (`super::drawing_voices`), one sends these, the sound and the readings to the
 //! script, and one draws that moment in each of the browser's frames.
 //! A video export draws its own moments with [`ForVideo`].
 
 use super::drawing_music::{self, Music, Sent as MusicSent, Wants};
 use super::drawing_parts::PartsMenu;
+use super::drawing_voices::{hear, Voices};
 use super::sound_icons::{SoundIcon, MARK_ICONS, REGION_ICONS};
 use super::video::part_from;
 use super::{now_ms, Frame, PipFrame};
@@ -24,7 +26,7 @@ use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::web_util::{call_js, every, next_frame};
 use leptos::prelude::*;
-use oversample_ipc::moments::{DETAILS, FIRST_MARK, MARKS, PER_SECOND, REGIONS};
+use oversample_ipc::moments::{DETAILS, FIRST_MARK, MARKS, MUSIC, PEOPLE, PER_SECOND, REGIONS};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
@@ -52,13 +54,11 @@ const NAMES: [&str; REGIONS] = [
     "faint outdoor noise",
 ];
 const INSECTS: usize = 0;
-pub(super) const MUSIC: usize = 1;
 const RUMBLE: usize = 3;
 const CLICKS: usize = 4;
 const MOTORS: usize = 5;
 const DAWN: usize = 6;
 const CALLS: usize = 7;
-const CROWD: usize = 8;
 const QUIET: usize = 9;
 /// The second region is named from this share of the moment.
 const NAMED_FROM: f32 = 0.25;
@@ -75,7 +75,7 @@ const MARK_NAMES: [(&str, &[usize]); MARKS.len()] = [
     ("a two-note whistle", &[DAWN, CALLS]),
     ("sliding whistles", &[DAWN, CALLS]),
     ("cawing crows", &[DAWN, CALLS]),
-    ("one person talking", &[RUMBLE, CALLS, CROWD]),
+    ("one person talking", &[RUMBLE, CALLS, PEOPLE]),
     ("a rising bird call", &[DAWN, CALLS]),
     ("music", &[MUSIC]),
     ("short low whistles", &[DAWN, CALLS]),
@@ -85,7 +85,7 @@ const MARK_NAMES: [(&str, &[usize]); MARKS.len()] = [
     ("a steady hiss", &[RUMBLE, MOTORS, CALLS]),
     ("running water", &[RUMBLE, CLICKS]),
     ("fast falling notes", &[DAWN, CALLS]),
-    ("a noisy indoor crowd", &[CROWD]),
+    ("a noisy indoor crowd", &[PEOPLE]),
     ("rasping grasshoppers", &[INSECTS, CALLS]),
     ("chirping crickets", &[INSECTS, CALLS]),
     ("very high squeaks", &[RUMBLE, CALLS]),
@@ -124,13 +124,13 @@ enum Said {
 }
 
 impl Said {
-    fn now(state: AppState, m: &Moment) -> Self {
+    fn now(state: AppState, m: &Moment, voices: &Voices) -> Self {
         let live = m.focus.why == Why::Live;
         if m.focus.end == 0 && !live {
             return Self::NoSound;
         }
         let rate = m.focus.key.rate;
-        match reading_of_second(m.focus.key, m.at_s, live) {
+        match reading_of_second(voices, m.focus.key, m.at_s, live) {
             Some(reading) => Self::Heard(reading, rate),
             None if is_partial(state, &m.focus) => Self::Saving,
             None => Self::Waiting,
@@ -197,14 +197,49 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         }
     });
 
+    // People and music, told apart.
+    let voices: Rc<RefCell<Voices>> = Rc::default();
+    every(TICK_MS, {
+        let (shown, voices, gone) = (shown.clone(), voices.clone(), gone.clone());
+        let still = Rc::new(Cell::new((None::<(SoundKey, u32)>, 0.0)));
+        move || {
+            let (shown, voices, still) = (shown.clone(), voices.clone(), still.clone());
+            let gone = gone.clone();
+            async move {
+                let Some(mut m) = shown.borrow().clone() else {
+                    return;
+                };
+                m.focus.at_s = m.at_s;
+                let focus = m.focus;
+                let unknown = voices.borrow_mut().look(state, &focus);
+                if is_partial(state, &focus) || is_moving(&focus, &still) {
+                    return;
+                }
+                let Some(span) = unknown.filter(|&s| voices.borrow_mut().asks(s)) else {
+                    return;
+                };
+                let sound = focus.sound();
+                let wanted = || {
+                    let near =
+                        |m: &Moment| m.focus.sound() == sound && (m.at_s - focus.at_s).abs() < 3.0;
+                    !gone.get() && shown.borrow().as_ref().is_some_and(near)
+                };
+                if !hear(state, &focus, span, false, &wanted).await {
+                    voices.borrow_mut().ask_again();
+                }
+            }
+        }
+    });
+
     // Notes and beats.
     let still = Rc::new(Cell::new((None::<(SoundKey, u32)>, 0.0)));
     let music: Rc<RefCell<Option<Rc<Music>>>> = Rc::default();
     every(TICK_MS, {
         let (shown, music, gone) = (shown.clone(), music.clone(), gone.clone());
+        let voices = voices.clone();
         move || {
             let (shown, music, still) = (shown.clone(), music.clone(), still.clone());
-            let gone = gone.clone();
+            let (gone, voices) = (gone.clone(), voices.clone());
             async move {
                 let Some(Moment {
                     mut focus, at_s, ..
@@ -224,6 +259,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                     style,
                     state.viewmode.pip_drawing_off().get_untracked(),
                     &focus,
+                    &voices.borrow(),
                 );
                 if focus.why == Why::Live {
                     let old = music.borrow().clone();
@@ -256,7 +292,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         let shown = shown.clone();
         move || {
             let (sent, moment) = (sent.clone(), shown.borrow().clone());
-            let music = music.clone();
+            let (music, voices) = (music.clone(), voices.clone());
             async move {
                 let (Some(m), Some(el)) = (moment, host.try_get_untracked().flatten()) else {
                     return;
@@ -264,10 +300,11 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 let el = JsValue::from(el);
                 let (mut feed, mut heard) = sent.take();
                 feed.send_sound(state, &m.focus, m.at_s, &el).await;
-                feed.send_readings(&m.focus, m.at_s, &el);
+                let read = |i| voices.borrow().details(m.focus.key, i);
+                feed.send_readings(&m.focus, m.at_s, &el, read);
                 heard.send(&feed, &m.focus, music.borrow().as_ref(), &el);
                 sent.replace((feed, heard));
-                let new = Said::now(state, &m);
+                let new = Said::now(state, &m, &voices.borrow());
                 if said.try_get_untracked().is_some_and(|old| old != new) {
                     said.set(new);
                 }
@@ -361,9 +398,9 @@ fn is_moving(focus: &Focus, still: &Cell<(Option<(SoundKey, u32)>, f64)>) -> boo
 }
 
 /// The reading at `at_s` seconds.
-fn reading_at(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAILS]> {
+fn reading_at(voices: &Voices, key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAILS]> {
     let now = moments::moment_at(at_s);
-    (0..=late(live)).find_map(|before| moments::details(key, now.checked_sub(before)?))
+    (0..=late(live)).find_map(|before| voices.details(key, now.checked_sub(before)?))
 }
 
 /// The mean of the readings of one second, without those of no sound. `None`
@@ -385,11 +422,16 @@ fn mean_of(readings: &[[f32; DETAILS]]) -> Option<[f32; DETAILS]> {
 /// second (0 to 1 s, 1 to 2 s and so on), because a name for each reading
 /// changes too fast to read. For the microphone it is the last second with all
 /// its readings.
-fn reading_of_second(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAILS]> {
+fn reading_of_second(
+    voices: &Voices,
+    key: SoundKey,
+    at_s: f64,
+    live: bool,
+) -> Option<[f32; DETAILS]> {
     let readings = |second: u32| -> Vec<_> {
         let first = second * PER_SECOND;
         (first..first + PER_SECOND)
-            .filter_map(|m| moments::details(key, m))
+            .filter_map(|m| voices.details(key, m))
             .collect()
     };
     let second = at_s.max(0.0) as u32;
@@ -402,7 +444,7 @@ fn reading_of_second(key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAI
     } else {
         mean_of(&readings(second))
     };
-    mean.or_else(|| reading_at(key, at_s, live))
+    mean.or_else(|| reading_at(voices, key, at_s, live))
 }
 
 /// The text for a reading, with one or two icons before each kind of sound.
@@ -562,6 +604,7 @@ pub(super) struct ForVideo {
     off: LinePartsOff,
     sent: Feed,
     music: MusicSent,
+    voices: Voices,
     at_s: f64,
     /// The text under the picture.
     facts: Option<SoundsLike>,
@@ -577,6 +620,7 @@ impl ForVideo {
             off: state.viewmode.pip_drawing_off().get_untracked(),
             sent: Feed::default(),
             music: MusicSent::default(),
+            voices: Voices::default(),
             at_s: 0.0,
             facts: None,
             model: VideoModel::new(),
@@ -593,18 +637,25 @@ impl ForVideo {
         }
         let at_s = focus.at_s;
         while (self.sent.send_sound(state, focus, at_s, &self.el)).await {}
-        self.sent.send_readings(focus, at_s, &self.el);
+        let wanted = || !state.export.cancel().get_untracked();
+        if let Some(span) = self.voices.look(state, focus) {
+            if self.voices.asks(span) {
+                hear(state, focus, span, true, &wanted).await;
+                self.voices.look(state, focus);
+            }
+        }
+        let read = |m| self.voices.details(focus.key, m);
+        self.sent.send_readings(focus, at_s, &self.el, read);
         drawing_music::get_ready(state, self.style, self.off).await;
-        let wants = Wants::of(state, self.style, self.off, focus);
+        let wants = Wants::of(state, self.style, self.off, focus, &self.voices);
         if !self.music.is_for(&self.sent, focus, wants) {
-            let wanted = || !state.export.cancel().get_untracked();
             let music = Music::around(state, focus, wants, true, &wanted).await;
             self.music
                 .send(&self.sent, focus, music.map(Rc::new).as_ref(), &self.el);
         }
         self.at_s = at_s;
-        self.facts =
-            reading_of_second(focus.key, at_s, false).map(|r| sounds_like(&r, focus.key.rate));
+        self.facts = reading_of_second(&self.voices, focus.key, at_s, false)
+            .map(|r| sounds_like(&r, focus.key.rate));
     }
 
     /// What to tell the user about the video once it is made.

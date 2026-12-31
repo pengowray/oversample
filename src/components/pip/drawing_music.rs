@@ -1,6 +1,7 @@
 //! The notes and beats that the Line drawing box draws, for the sound around a
 //! moment.
 
+use super::drawing_voices::Voices;
 use crate::beats::{self, BeatsHeard};
 use crate::classifier::moments;
 use crate::dsp::detected_notes::Detected;
@@ -27,9 +28,8 @@ const BEFORE_S: f64 = 10.0;
 const AFTER_S: f64 = 3.0;
 /// Longer than until the next notes of live sound.
 const GOES_ON_S: f64 = 1.0;
-/// The region of music, and the mark of that name: `MUSIC` and `MARK_NAMES` in
-/// `drawing.rs`.
-const REGION: usize = super::drawing::MUSIC;
+/// The region of music, and the mark of that name: `MARK_NAMES` in `drawing.rs`.
+const REGION: usize = oversample_ipc::moments::MUSIC;
 const MARK: usize = FIRST_MARK + 6;
 const _: () = assert!(MARKS.len() > 6);
 /// With less music than this the script has no beat (`tune` in
@@ -49,11 +49,17 @@ pub(super) struct Wants {
 impl Wants {
     /// What a drawing uses at the moment of `focus`: the beats only where the
     /// model has heard music.
-    pub fn of(state: AppState, style: LineStyle, off: LinePartsOff, focus: &Focus) -> Self {
+    pub fn of(
+        state: AppState,
+        style: LineStyle,
+        off: LinePartsOff,
+        focus: &Focus,
+        voices: &Voices,
+    ) -> Self {
         let has = |part: LinePart| part.is_in(style) && !off.has(part);
         let now = moments::moment_at(focus.at_s);
         let music = || {
-            (moments::around(now).filter_map(|m| moments::details(focus.key, m)))
+            (moments::around(now).filter_map(|m| voices.details(focus.key, m)))
                 .any(|r| r[REGION].max(r[MARK]) > LEAST_MUSIC)
         };
         let in_music = has(LinePart::Beats) && music();
@@ -81,7 +87,7 @@ pub(super) async fn get_ready(state: AppState, style: LineStyle, off: LinePartsO
 
 /// Whether `model` can be used. `None` while it loads: again at the next tick. A
 /// video waits for it (`asked`).
-async fn can_use(state: AppState, model: SoundModel, asked: bool) -> Option<bool> {
+pub(super) async fn can_use(state: AppState, model: SoundModel, asked: bool) -> Option<bool> {
     if asked {
         return Some(sound_models::get_ready(state, model).await);
     }
@@ -90,7 +96,7 @@ async fn can_use(state: AppState, model: SoundModel, asked: bool) -> Option<bool
     (can || failed()).then_some(can)
 }
 
-async fn measured<M: Measure<Settings = (), Join = ()>>(
+pub(super) async fn measured<M: Measure<Settings = (), Join = ()>>(
     state: AppState,
     sound: &Sound,
     span: (u64, u64),

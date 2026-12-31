@@ -289,6 +289,11 @@ impl LivePlayers {
         self.from += old;
     }
 
+    fn at(&self, n: usize) -> Option<&[u8]> {
+        let at = n.checked_sub(self.from)? * Self::EACH;
+        self.readings.get(at..at + Self::EACH)
+    }
+
     fn after(&self, next: usize) -> (usize, Vec<u8>) {
         let first = next.clamp(self.from, self.next());
         (first, self.readings[(first - self.from) * Self::EACH..].to_vec())
@@ -595,6 +600,11 @@ pub fn speech(state: AppState) -> Vec<Timed> {
 /// first of them.
 pub fn players(state: AppState, next: usize) -> (usize, Vec<u8>) {
     live(state, |l| l.players.after(next)).unwrap_or((next, Vec::new()))
+}
+
+/// Reading `n` of [`SoundModel::Players`]. `None` when it is not there yet or too old.
+pub fn players_at<T>(state: AppState, n: usize, f: impl FnOnce(&[u8]) -> T) -> Option<T> {
+    live(state, |l| l.players.at(n).map(f)).flatten()
 }
 
 /// Pitch and formants, of the last [`LONGEST_VIEW_S`].

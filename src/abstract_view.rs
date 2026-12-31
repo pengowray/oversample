@@ -614,7 +614,8 @@ impl Painter {
         while self.feed.send_sound(state, focus, end_s, &self.el).await {}
         let there = self.feed.has_sound(focus, end_s);
         if there {
-            self.feed.send_readings(focus, end_s, &self.el);
+            let read = |m| moments::details(focus.key, m);
+            self.feed.send_readings(focus, end_s, &self.el, read);
         }
         there
     }

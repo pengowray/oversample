@@ -14,6 +14,9 @@ use crate::classifier::{V3_EMBEDDING_LEN, V3_STEPS};
 pub const PER_SECOND: u32 = 3;
 pub const AXES: usize = 12;
 pub const REGIONS: usize = 10;
+/// The regions of music and of people talking.
+pub const MUSIC: usize = 1;
+pub const PEOPLE: usize = 8;
 /// Directions inside each region that its moments spread along most.
 pub const TRAITS: usize = 2;
 /// Uncommon kinds of sound, in the order of `js/line-marks.js`, which draws
@@ -50,6 +53,9 @@ pub const MARKS: [&str; 26] = [
 pub const FIRST_MARK: usize = REGIONS + REGIONS * TRAITS + 2;
 /// Values [`Table::details`] gives.
 pub const DETAILS: usize = FIRST_MARK + MARKS.len();
+/// The marks "talking" and "music".
+const TALKING_MARK: usize = FIRST_MARK + 4;
+const MUSIC_MARK: usize = FIRST_MARK + 6;
 /// The largest value of a mark in [`Table::details`].
 const FARTHEST: f32 = 3.0;
 /// Values in a [`Place`].
@@ -64,6 +70,51 @@ const SPREAD: f32 = 0.03;
 /// A moment's place on the axes, then how far out it is towards each of
 /// [`MARKS`]: 0 at the 97th percentile of all moments, 1 at the 99.5th.
 pub type Place = [f32; PLACE];
+
+/// Whether `details` ([`Table::details`]) has enough of people or music in it for
+/// [`tell_apart`] to change it.
+pub fn has_talk_or_music(details: &[f32; DETAILS]) -> bool {
+    details[MUSIC] + details[PEOPLE] >= 0.1
+        || details[TALKING_MARK] > 0.0
+        || details[MUSIC_MARK] > 0.0
+}
+
+/// `details` with people and music told apart by another network
+/// (`sound_models::SoundModel::Players`), which is `speech` and `music` sure of them, 0 to
+/// 1. BirdNET has one class for all music, and hears it in most talking: in 30 audiobooks
+/// the drawing said "music" in 40% of the seconds, and with this in none
+/// (`oversample-ipc/examples/talk_music.rs`).
+///
+/// Only a reading with some of either in it is changed ([`has_talk_or_music`]), so other
+/// sounds keep the kind that BirdNET gives them.
+pub fn tell_apart(details: &[f32; DETAILS], speech: f32, music: f32) -> [f32; DETAILS] {
+    /// People have at least this share where there is speech, also with music behind it.
+    const LEAST: f32 = 0.5;
+    let mut out = *details;
+    if details[..REGIONS].iter().sum::<f32>() <= 0.0 || !has_talk_or_music(details) {
+        return out;
+    }
+    let sure = |x: f32| {
+        let x = ((x - 0.3) / 0.3).clamp(0.0, 1.0);
+        x * x * (3.0 - 2.0 * x)
+    };
+    let (speech, music) = (sure(speech), sure(music));
+    let (only_speech, only_music) = (speech * (1.0 - music), music * (1.0 - speech));
+    let to_people = details[MUSIC] * only_speech - details[PEOPLE] * only_music;
+    out[MUSIC] -= to_people;
+    out[PEOPLE] += to_people;
+    out[MUSIC_MARK] *= 1.0 - only_speech;
+    out[TALKING_MARK] *= 1.0 - only_music;
+    let least = LEAST * speech;
+    let sum: f32 = out[..REGIONS].iter().sum();
+    let others = sum - out[PEOPLE];
+    if out[PEOPLE] < least && others > 0.0 {
+        let less = (sum - least).max(0.0) / others;
+        out[..REGIONS].iter_mut().for_each(|w| *w *= less);
+        out[PEOPLE] = least;
+    }
+    out
+}
 
 pub struct Table {
     /// Per step, what its position in the window adds whatever the sound,
@@ -197,6 +248,34 @@ impl Table {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn talking_is_told_from_music() {
+        let mut heard = [0.0; DETAILS];
+        (heard[MUSIC], heard[PEOPLE], heard[2]) = (0.6, 0.1, 0.3);
+        (heard[MUSIC_MARK], heard[TALKING_MARK]) = (0.8, 0.4);
+        let sum = |r: &[f32; DETAILS]| r[..REGIONS].iter().sum::<f32>();
+        // An audiobook, a song without words, and talking over music.
+        let talk = tell_apart(&heard, 0.8, 0.02);
+        assert_eq!((talk[MUSIC], talk[MUSIC_MARK]), (0.0, 0.0));
+        assert!((talk[PEOPLE] - 0.7).abs() < 1e-6 && talk[TALKING_MARK] == 0.4);
+        let tune = tell_apart(&heard, 0.02, 0.8);
+        assert!((tune[MUSIC] - 0.7).abs() < 1e-6 && tune[TALKING_MARK] == 0.0);
+        let both = tell_apart(&heard, 0.8, 0.8);
+        assert_eq!((both[PEOPLE], both[MUSIC_MARK]), (0.5, 0.8));
+        assert!(both[MUSIC] > 0.3);
+        for r in [talk, tune, both] {
+            assert!((sum(&r) - 1.0).abs() < 1e-5, "{}", sum(&r));
+        }
+        // The network is sure of neither.
+        assert_eq!(tell_apart(&heard, 0.2, 0.3), heard);
+        // Rain stays rain, and no sound stays no sound.
+        let mut rain = [0.0; DETAILS];
+        rain[2] = 1.0;
+        assert_eq!(tell_apart(&rain, 0.9, 0.0), rain);
+        assert_eq!(tell_apart(&[0.0; DETAILS], 0.9, 0.9), [0.0; DETAILS]);
+        assert_eq!((MARKS[4], MARKS[6]), ("talking", "music"));
+    }
 
     fn table() -> Table {
         Table::parse(include_bytes!(

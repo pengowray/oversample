@@ -199,8 +199,14 @@ impl Feed {
     }
 
     /// Send the script the readings around `at_s` seconds that are new or have
-    /// changed.
-    pub fn send_readings(&mut self, focus: &Focus, at_s: f64, el: &JsValue) {
+    /// changed. `read` gives the one of a moment.
+    pub fn send_readings(
+        &mut self,
+        focus: &Focus,
+        at_s: f64,
+        el: &JsValue,
+        read: impl Fn(u32) -> Option<[f32; DETAILS]>,
+    ) {
         let around = moments::around(moments::moment_at(at_s));
         let first = *around.start();
         let mut new = false;
@@ -209,7 +215,7 @@ impl Feed {
         // position comes back.
         self.readings.retain(|m, _| around.contains(m));
         for i in around {
-            let w = moments::details(focus.key, i);
+            let w = read(i);
             if let Some(w) = w {
                 new |= self.readings.insert(i, w) != Some(w);
             }
