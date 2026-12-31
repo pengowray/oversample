@@ -86,4 +86,5 @@ def main():
             print(f"{path.stem[:58]:58} {ref['call_type']:7} {dict(shapes.most_common(3))} n={n} " + " ".join(f"{k}={row[k]:.1f}/{middle(c.get(b)) or 0:.1f}" for k, b in FIGURES if k in row))
 
 
-main()
+if __name__ == "__main__":
+    main()

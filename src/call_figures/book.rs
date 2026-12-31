@@ -3,7 +3,7 @@
 //!
 //! This is a shortlist. Many species have the same figures, and one species
 //! changes its call with the space around it. In a test on 266 species
-//! without a region, the right one was among the 20 nearest for about half of
+//! without a region, the right one was among the 20 nearest for less than half of
 //! the recordings (`research/call-figures`). So nothing here names a species
 //! as the answer.
 
