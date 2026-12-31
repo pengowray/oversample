@@ -117,6 +117,9 @@ try {
   const button = () => page.run(middle(".file-actions button", "/New live recording/"));
   await until("button", button);
   await page.run(WATCH);
+  // While Android's UI thread is blocked, neither the position nor the tap gets
+  // through, so the times count from when the tap was due.
+  const due = (await page.run("performance.now()")) + Number(options.wait);
   await sleep(Number(options.wait));
   tap(await button());
   tap(await until("System default", () => page.run(middle(".mic-chooser-device-name", "/^System default$/"))));
@@ -124,11 +127,10 @@ try {
     page.run(`window.__seen.some((s) => s[0] === "the live file opens") &&
       ({ seen: window.__seen, calls: window.__oversampleCalls ?? [], start: window.__oversampleStartup ?? [] })`));
 
-  const [, down] = seen[0];
   const ms = (n) => (n === undefined ? "-" : n.toFixed(0)).padStart(7);
   console.log(`Start: wasm ready ${ms(start[0])}, screen built ${ms(start[1])}, first frame ${ms(start[2])} ms`);
-  console.log("\n     at   after the tap");
-  for (const [what, t] of seen) console.log(`${ms(t)} ${ms(t - down)} ms  ${what}`);
+  console.log("\n     at   after tap 1 was due");
+  for (const [what, t] of seen) console.log(`${ms(t)} ${ms(t - due)} ms  ${what}`);
   console.log("\n  asked   page still   answer");
   for (const [cmd, asked, on, answered] of calls) {
     console.log(`${ms(asked)} ${ms(on - asked)} ms ${ms(answered === undefined ? undefined : answered - asked)} ms  ${cmd}`);
