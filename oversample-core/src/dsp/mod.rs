@@ -4,6 +4,7 @@ pub mod band_lanes;
 pub mod band_shift;
 pub mod bit_analysis;
 pub mod call_detect;
+pub mod call_shape;
 pub mod channel_delay;
 pub mod chime_scan;
 pub mod column_pool;
