@@ -47,6 +47,15 @@
   //   aside         how far the peak is from the stroke: a clean note has a thin
   //                 trail, a noisy one a wide cloud
   const LASTS = 0.5, OLDEST = 1.4, GROUP_S = 0.1;
+  // Which particles a small box has (`few`): in each 0.2 s and each 1/16 of the
+  // frequency axis the first one, so that they don't cover each other. It is chosen
+  // where they start, not where they are now, or some would blink.
+  const FEW_BANDS = 16;
+  const ofATime = (m) => m.click || m.shape === 'start' || m.shape === 'pulses';
+  function markFew(v, c, t, list) {
+    const cell = (m) => `${Math.floor(m.at * FEW_BANDS)}|${ofATime(m)}`, taken = new Set(c % 2 ? born(v, c - 1, t).filter((m) => m.few).map(cell) : []);
+    for (const m of [...list].sort((p, q) => p.k - q.k || q.level - p.level)) { const at = cell(m); m.few = !taken.has(at); taken.add(at); }
+  }
   // The particles that start in the 0.1 s number c, up to t. Everything about them
   // is measured against the levels of their own time, so it does not depend on t.
   function born(v, c, t) {
@@ -74,14 +83,14 @@
         for (let b = Math.max(1, Math.ceil(mid - reach)); b <= Math.min(BINS - 2, mid + reach); b++) if (S.level(k, b) > (s.click ? 0.2 : 0.33) && db(k, b) >= db(k, b - 1) && db(k, b) > db(k, b + 1)) tops.push(b);
         // The 3 loudest, so that a dense sound has no more than a clear one. A click has all.
         tops.sort((a, b) => db(k, b) - db(k, a) || a - b); if (!s.click) tops.length = Math.min(3, tops.length);
-        for (const [rank, b] of tops.entries()) {
+        for (const b of tops) {
           const q = b / BINS, { T, ...f } = frameAt(k), level = S.level(k, b);
-          list.push({ ...f, k, b, rank, born: k * STEP, at: q, off: q - on, level, click: s.click, kind: strokeKind(s), way: s.click ? 0 : Math.sign(s.rise) * Math.sqrt(clamp(Math.abs(s.rise) / 1.5)),
+          list.push({ ...f, k, b, born: k * STEP, at: q, off: q - on, level, click: s.click, kind: strokeKind(s), way: s.click ? 0 : Math.sign(s.rise) * Math.sqrt(clamp(Math.abs(s.rise) / 1.5)),
             sudden: ok(k - 3) ? clamp(2.5 * (level - S.level(k - 3, b))) : 0, shape: PARTICLE.shapeOf({ stack: T(STACK, q), pulses: T(PULSES, q), noise: T(NOISE, q), start: T(START, q) }, f.round, s.click) });
         }
       }
     }
-    S.use(t);
+    markFew(v, c, t, list); S.use(t);
     if (t >= end) keep(v, `p${c}`, end, { list });
     return list;
   }
@@ -109,9 +118,8 @@
   function drawParticles(g, v, list, place, z, big, strong) {
     if (!shows(v, 'particles')) return;
     const sets = new Map();
-    // A small box has only the loudest of each 10 ms, large enough for their shapes
-    // to be seen.
-    if (z < 0.7) list = list.filter((m) => m.rank < (m.click ? 3 : 1));
+    // A small box has fewer, large enough for their shapes to be seen.
+    if (z < 0.7) list = list.filter((m) => m.few);
     z = Math.max(z, 0.8);
     for (const m of list) {
       const a = Math.ceil(5 * clamp(m.fade * (0.35 + 0.65 * m.level))) / 5, fill = PARTICLE.FILLED.has(m.shape), key = `${m.kind}|${a}|${fill}`;
@@ -136,8 +144,7 @@
   // Where Rings and Traces are both drawn, each has its own particles: the ring,
   // whose angle is the time, those of a time (clicks, starts, pulses), and the
   // traces, along the frequencies, those of a pitch or a width (tones, harmonics,
-  // noise and the rest).
-  const ofATime = (m) => m.click || m.shape === 'start' || m.shape === 'pulses';
+  // noise and the rest): see `ofATime`.
 
   // The dots of the drops, in three sizes. `place` gives a drop's x and y. A
   // dot is a line of no length with round ends, so it has its size in px.

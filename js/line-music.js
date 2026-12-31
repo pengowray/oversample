@@ -7,6 +7,7 @@
   const { BINS, FINE, FRAMES, LOW, HIGH, STEP, TAU, clamp, lerp, now, slowBeat, smooth } = window.oversampleLineSound;
   const { css, faded, strokeFaded } = window.oversampleLineParts;
   const { shows } = window.oversampleLineMoment;
+  const { MUSIC, PEOPLE } = window.oversampleLineRegions;
 
   // The Chromagram's colours of the note names, from C (`note_colour` in
   // oversample-core/src/canvas/note_picture.rs).
@@ -14,8 +15,11 @@
 
   // Where a note is on the frequency axis: 0 is LOW and 1 is HIGH.
   const placeOf = (midi) => Math.log((440 * 2 ** ((midi - 69) / 12)) / LOW) / Math.log(HIGH / LOW);
+  // Someone talks without music at t. The network finds notes in talking too, and they
+  // are not drawn.
+  const talks = (v, t) => { const r = v.shares.get(Math.floor(3 * t)); return !!r && r[PEOPLE] > 0.45 && r[MUSIC] < 0.15; };
   // The notes that sound between t0 and t1.
-  const notesIn = (v, t0, t1) => (shows(v, 'played') && v.notes ? v.notes.filter((n) => n.b > t0 && n.a <= t1) : []);
+  const notesIn = (v, t0, t1) => (shows(v, 'played') && v.notes ? v.notes.filter((n) => n.b > t0 && n.a <= t1 && !talks(v, n.a)) : []);
   // How loud the sound is at a note's frequency at frame k, over 50 ms. Below the
   // axis it is the loudness of the whole sound. Only one frame after k: later ones
   // are not measured for the picture of k's moment.

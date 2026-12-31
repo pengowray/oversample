@@ -23,11 +23,15 @@ use crate::live_embedding::ULTRASONIC_RATE;
 use crate::pip::focus::{visible_range, Focus, SoundKey, Why};
 use crate::pip::{LinePartsOff, LineStyle};
 use crate::settings::{self, keys};
+use crate::sound_models;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use crate::web_util::{call_js, every, next_frame};
 use leptos::prelude::*;
-use oversample_ipc::moments::{DETAILS, FIRST_MARK, MARKS, MUSIC, PEOPLE, PER_SECOND, REGIONS};
+use oversample_ipc::moments::{
+    DETAILS, FIRST_MARK, MARKS, MUSIC, PEOPLE, PER_SECOND, QUIET, REGIONS,
+};
+use oversample_ipc::sound_models::SoundModel;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
@@ -60,7 +64,6 @@ const CLICKS: usize = 4;
 const MOTORS: usize = 5;
 const DAWN: usize = 6;
 const CALLS: usize = 7;
-const QUIET: usize = 9;
 /// The second region is named from this share of the moment.
 const NAMED_FROM: f32 = 0.25;
 /// The same for the marks, in the order of [`MARKS`]. They describe the sound
@@ -122,6 +125,8 @@ enum Said {
     Waiting,
     /// A reading, of a sound with this sample rate.
     Heard([f32; DETAILS], u32),
+    /// The picture is there without BirdNET, and nothing says what the sound is.
+    Unknown,
 }
 
 impl Said {
@@ -132,7 +137,10 @@ impl Said {
         }
         let rate = m.focus.key.rate;
         match reading_of_second(voices, m.focus.key, m.at_s, live) {
-            Some(reading) => Self::Heard(reading, rate),
+            Some(reading) => match voices.to_name(reading) {
+                Some(named) => Self::Heard(named, rate),
+                None => Self::Unknown,
+            },
             None if is_partial(state, &m.focus) => Self::Saving,
             None => Self::Waiting,
         }
@@ -219,7 +227,11 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 };
                 m.focus.at_s = m.at_s;
                 let focus = m.focus;
-                let unknown = voices.borrow_mut().look(state, &focus);
+                let unknown = {
+                    let mut voices = voices.borrow_mut();
+                    voices.alone = is_alone(state, status);
+                    voices.look(state, &focus)
+                };
                 if is_partial(state, &focus) || is_moving(&focus, &still) {
                     return;
                 }
@@ -320,22 +332,40 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         }
     });
 
+    // Without BirdNET the smaller network, which comes with the app, chooses the lines.
+    // Strokes has nothing but what BirdNET gives.
+    let style = state.viewmode.pip_drawing_style();
+    let has_picture = Memo::new(move |_| {
+        style.get() != LineStyle::Strokes
+            && sound_models::trouble(state, SoundModel::Players).is_none()
+    });
     let instead = move || {
-        crate::components::line_model::missing(
-            state,
-            status,
-            "Needs an AI model. It uses sound up to 15\u{a0}kHz; most bat calls are higher.",
-        )
+        (!has_picture.get()).then(|| {
+            crate::components::line_model::missing(
+                state,
+                status,
+                "Needs an AI model. It uses sound up to 15\u{a0}kHz; most bat calls are higher.",
+            )
+        })?
+    };
+    let offer = move || {
+        has_picture.get().then(|| {
+            crate::components::line_model::missing(
+                state,
+                status,
+                "With this AI model, more kinds of sound below 15\u{a0}kHz have their own lines.",
+            )
+        })?
     };
     let facts = move || match (status.get(), said.get()) {
-        (Status::NeedsDownload | Status::Failed(_), _) => ().into_any(),
+        (Status::NeedsDownload | Status::Failed(_), _) if !has_picture.get() => ().into_any(),
         (_, Said::Heard(w, rate)) => sounds_like(&w, rate).view().into_any(),
+        (_, Said::Unknown) => ().into_any(),
         (_, Said::NoSound) => "No sound".into_any(),
         (_, Said::Saving) => crate::off::BEING_SAVED.into_any(),
         (Status::Loading, Said::Waiting) => "Loading BirdNET+ V3.0\u{2026}".into_any(),
-        (Status::Ready, Said::Waiting) => "Analysing the sound\u{2026}".into_any(),
+        (_, Said::Waiting) => "Analysing the sound\u{2026}".into_any(),
     };
-    let style = state.viewmode.pip_drawing_style();
     let choose = move |s: LineStyle| choose_style(state, s);
     let styles = LineStyle::ALL.map(|s| {
         view! {
@@ -379,11 +409,19 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 <div class="pip-drawing-host" node_ref=host></div>
                 {move || instead().map(|v| view! { <div class="pip-empty">{v}</div> })}
             </div>
+            {move || offer().map(|v| view! { <div class="pip-offer">{v}</div> })}
             <div class="pip-text">
                 <div class="pip-facts">{facts}</div>
             </div>
         </PipFrame>
     }
+}
+
+/// BirdNET can't be used: it is not on the device, or has stopped with an error.
+fn is_alone(state: AppState, status: RwSignal<Status>) -> bool {
+    let status = status.try_get_untracked();
+    matches!(status, Some(Status::NeedsDownload | Status::Failed(_)))
+        && untrack(|| sound_models::trouble(state, SoundModel::Players)).is_none()
 }
 
 pub(super) const STYLE_NAME: &str = "Line drawing style";
@@ -617,6 +655,8 @@ pub(super) struct ForVideo {
     /// The text under the picture.
     facts: Option<SoundsLike>,
     model: VideoModel,
+    /// Why there is no BirdNET in the whole video.
+    without: Option<String>,
 }
 
 impl ForVideo {
@@ -632,14 +672,32 @@ impl ForVideo {
             at_s: 0.0,
             facts: None,
             model: VideoModel::new(),
+            without: None,
         }
+    }
+
+    /// Whether a video can have the drawing of `style` without BirdNET.
+    pub(super) async fn can_do_without(state: AppState) -> bool {
+        state.viewmode.pip_drawing_style().get_untracked() != LineStyle::Strokes
+            && sound_models::get_ready(state, SoundModel::Players).await
+    }
+
+    /// Draws without BirdNET, which can't be used: `why`.
+    pub(super) fn without(&mut self, why: String) {
+        self.without = Some(why);
+        self.voices.alone = true;
     }
 
     /// Gives the script all that the picture at `focus` uses, `now` ms into the
     /// video. With the model stopped, only the readings there are.
     pub(super) async fn step(&mut self, state: AppState, focus: &Focus, now: f64) {
         let wanted = || moments::wanted_for_picture(focus);
-        self.model.read(state, focus, now, wanted).await;
+        if self.without.is_none() {
+            self.model.read(state, focus, now, wanted).await;
+        }
+        if self.model.stopped().is_some() {
+            self.voices.alone = Self::can_do_without(state).await;
+        }
         if state.export.cancel().get_untracked() {
             return;
         }
@@ -663,21 +721,25 @@ impl ForVideo {
         }
         self.at_s = at_s;
         self.facts = reading_of_second(&self.voices, focus.key, at_s, false)
+            .and_then(|r| self.voices.to_name(r))
             .map(|r| sounds_like(&r, focus.key.rate));
     }
 
     /// What to tell the user about the video once it is made.
     pub(super) fn note(&self) -> Option<String> {
-        let (why, at_ms) = self.model.stopped()?;
+        let (why, at_ms) = match (&self.without, self.model.stopped()) {
+            (Some(why), _) => (why.clone(), 0.0),
+            (None, Some((why, at_ms))) => (format!("BirdNET+ V3.0 stopped{why}"), at_ms),
+            (None, None) => return None,
+        };
         let part = part_from(at_ms);
         // Strokes has nothing but what the model gives.
         let shows = match self.style {
             LineStyle::Strokes => "is empty",
+            _ if self.voices.alone => "has fewer kinds of lines",
             _ => "shows only a grey line",
         };
-        Some(format!(
-            "The Line drawing box {shows} {part}: BirdNET+ V3.0 stopped{why}."
-        ))
+        Some(format!("The Line drawing box {shows} {part}: {why}."))
     }
 
     /// The picture, `scale` px for each px of the element.

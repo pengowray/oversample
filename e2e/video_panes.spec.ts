@@ -691,6 +691,27 @@ const tune = (seconds: number) =>
     return noise() + loud * (Math.sin(2 * Math.PI * hz * t) + 0.4 * Math.sin(4 * Math.PI * hz * t));
   });
 
+test("the line drawing box is in the video without BirdNET, with a note", async ({ page }) => {
+  test.setTimeout(400_000);
+  await stayLocal(page);
+  // 2 s of a piano, then 2 s of speech.
+  const errors = await open(page, "test.wav", fs.readFileSync("research/small-models/app/test.wav"));
+  await openMp4Options(page);
+  const without = new Picture(await exportMp4(page), 1.5);
+  await toggleBoxes(page, "drawing");
+  const r = await boxInVideo(page, "drawing");
+  const mp4 = await exportMp4(page);
+  await expect(page.locator(".export-panel")).toContainText(
+    "The Line drawing box has fewer kinds of lines in the whole video: BirdNET+ V3.0 is not downloaded.",
+  );
+  const [piano, voice] = [1.5, 3.5].map((t) => new Picture(mp4, t));
+  piano.save("video-drawing-alone-0");
+  voice.save("video-drawing-alone-1");
+  expect(piano.diff(without, r)).toBeGreaterThan(2);
+  expect(piano.diff(voice, r)).toBeGreaterThan(2);
+  expect(errors).toEqual([]);
+});
+
 test("the garden box is in the video, also without BirdNET, with the sound of each frame", async ({ page }) => {
   test.setTimeout(600_000);
   await stayLocal(page);

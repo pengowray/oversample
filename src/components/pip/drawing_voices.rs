@@ -1,6 +1,7 @@
 //! Tells people from music for the Line drawing box, with the network for voices and
 //! instruments (`sound_models::PlayersHeard`), which the Garden box uses too. BirdNET, which
-//! chooses the kind of line, hears music in most talking (`moments::tell_apart`).
+//! chooses the kind of line, hears music in most talking (`moments::tell_apart`). While
+//! BirdNET can't be used, this network chooses the kind of line (`moments::from_tags`).
 
 use super::drawing_music::{can_use, measured};
 use crate::classifier::moments;
@@ -9,16 +10,33 @@ use crate::measure;
 use crate::pip::focus::{Focus, SoundId, SoundKey, Why};
 use crate::sound_models::PlayersHeard;
 use crate::state::AppState;
-use oversample_ipc::moments::{DETAILS, PER_SECOND, has_talk_or_music, tell_apart};
-use oversample_ipc::sound_models::{MUSIC_AT, SPEECH_AT, SoundModel};
+use oversample_ipc::moments::{
+    DETAILS, PER_SECOND, QUIET, REGIONS, from_tags, has_talk_or_music, tell_apart,
+};
+use oversample_ipc::sound_models::{MUSIC_AT, SPEECH_AT, SoundModel, TAGS};
 use std::collections::HashMap;
 
-/// How sure the network is of speech and of music, 0 to 1.
-type Told = (f32, f32);
+/// What the network says of a moment.
+struct Told {
+    /// How sure it is of speech and of music, 0 to 1.
+    speech: f32,
+    music: f32,
+    /// The kinds of sound by its tags.
+    alone: [f32; DETAILS],
+}
 
 fn told(reading: &[u8]) -> Told {
     let sure = |i: usize| f32::from(reading[i]) / 255.0;
-    (sure(SPEECH_AT), sure(MUSIC_AT))
+    // The first of the tags is speech.
+    let tag = |name: &str| {
+        let n = TAGS.iter().position(|t| *t == name);
+        n.map_or(0.0, |n| sure(SPEECH_AT + n))
+    };
+    Told {
+        speech: sure(SPEECH_AT),
+        music: sure(MUSIC_AT),
+        alone: from_tags(tag),
+    }
 }
 
 /// The network's reading in the middle of moment `m`.
@@ -34,23 +52,43 @@ pub(super) struct Voices {
     told: HashMap<u32, Told>,
     /// The moments that were last measured for, first and last.
     asked: Option<(u32, u32)>,
+    /// BirdNET can't be used: it is not on the device, or has stopped with an error.
+    pub alone: bool,
 }
 
 impl Voices {
     /// BirdNET's reading of moment `m`, with people and music told apart where the
-    /// network has been asked.
+    /// network has been asked. Without BirdNET's, the kinds of sound by the network.
     pub fn details(&self, key: SoundKey, m: u32) -> Option<[f32; DETAILS]> {
-        let heard = moments::details(key, m)?;
         let told = self.told.get(&m);
-        Some(told.map_or(heard, |&(speech, music)| tell_apart(&heard, speech, music)))
+        match moments::details(key, m) {
+            Some(heard) => {
+                Some(told.map_or(heard, |t| tell_apart(&heard, t.speech, t.music)))
+            }
+            None => told.map(|t| t.alone),
+        }
+    }
+
+    /// What the text names of `reading`. Without BirdNET the quiet region only says that no
+    /// tag is sure, so it has no name, and `None` when it is the largest.
+    pub fn to_name(&self, reading: [f32; DETAILS]) -> Option<[f32; DETAILS]> {
+        if !self.alone {
+            return Some(reading);
+        }
+        let quiet = reading[QUIET];
+        let mut named = reading;
+        named[QUIET] = 0.0;
+        named[..REGIONS].iter().any(|w| *w > quiet).then_some(named)
     }
 
     /// Takes over what the network has said by now around the moment of `focus`. Returns
-    /// the first and last moment with people or music that it has not been asked about.
+    /// the first and last moment with people or music that it has not been asked about, or
+    /// of all moments while BirdNET can't be used.
     pub fn look(&mut self, state: AppState, focus: &Focus) -> Option<(u32, u32)> {
         if self.sound.as_ref() != Some(&focus.sound()) {
             *self = Self {
                 sound: Some(focus.sound()),
+                alone: self.alone,
                 ..Self::default()
             };
         }
@@ -58,7 +96,10 @@ impl Voices {
         self.told.retain(|m, _| around.contains(m));
         let unknown: Vec<u32> = around
             .filter(|m| !self.told.contains_key(m))
-            .filter(|&m| moments::details(focus.key, m).is_some_and(|r| has_talk_or_music(&r)))
+            .filter(|&m| match moments::details(focus.key, m) {
+                Some(r) => has_talk_or_music(&r),
+                None => self.alone,
+            })
             .collect();
         let ends = |of: &[u32]| Some((*of.first()?, *of.last()?));
         let Some(span) = ends(&unknown) else {

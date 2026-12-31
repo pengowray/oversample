@@ -180,12 +180,19 @@ impl VideoBoxes {
         let _in_use = kinds.iter().any(reads).then(InUse::new);
         let mut _model = None;
         let mut garden = None;
+        let mut no_birdnet = None;
         for kind in kinds.clone() {
             let ready = match kind {
                 PipBox::Map => live_embedding::ready_for_video(state, &file, range, speed)
                     .await
                     .map(|keep| _model = Some(keep)),
-                PipBox::Drawing => VideoModel::ready(state).await,
+                PipBox::Drawing => match VideoModel::ready(state).await {
+                    Err(why) if ForVideo::can_do_without(state).await => {
+                        no_birdnet = Some(why);
+                        Ok(())
+                    }
+                    ready => ready,
+                },
                 PipBox::Garden => match hidden_element("") {
                     Some(el) => (Garden::open(state, el, file.audio.sample_rate).await)
                         .map(|g| garden = Some(g)),
@@ -217,7 +224,13 @@ impl VideoBoxes {
                     let body = Body::Garden(Box::new(garden.take()?));
                     return VideoBox::with(kind, rect, scale, body);
                 }
-                VideoBox::new(state, &file, kind, rect, scale, speed, &layers)
+                let mut b = VideoBox::new(state, &file, kind, rect, scale, speed, &layers)?;
+                if let Body::Drawing(d) = &mut b.body {
+                    if let Some(why) = no_birdnet.take() {
+                        d.without(why);
+                    }
+                }
+                Some(b)
             })
             .collect();
         let bands = Bands {

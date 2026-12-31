@@ -17,6 +17,8 @@ pub const REGIONS: usize = 10;
 /// The regions of music and of people talking.
 pub const MUSIC: usize = 1;
 pub const PEOPLE: usize = 8;
+/// The region of faint outdoor noise.
+pub const QUIET: usize = 9;
 /// Directions inside each region that its moments spread along most.
 pub const TRAITS: usize = 2;
 /// Uncommon kinds of sound, in the order of `js/line-marks.js`, which draws
@@ -82,7 +84,7 @@ pub fn has_talk_or_music(details: &[f32; DETAILS]) -> bool {
 /// `details` with people and music told apart by another network
 /// (`sound_models::SoundModel::Players`), which is `speech` and `music` sure of them, 0 to
 /// 1. BirdNET has one class for all music, and hears it in most talking: in 30 audiobooks
-/// the drawing said "music" in 40% of the seconds, and with this in none
+/// the drawing said "music" in 52% of the seconds, and with this in none
 /// (`oversample-ipc/examples/talk_music.rs`).
 ///
 /// Only a reading with some of either in it is changed ([`has_talk_or_music`]), so other
@@ -113,6 +115,32 @@ pub fn tell_apart(details: &[f32; DETAILS], speech: f32, music: f32) -> [f32; DE
         out[..REGIONS].iter_mut().for_each(|w| *w *= less);
         out[PEOPLE] = least;
     }
+    out
+}
+
+/// The regions of a moment without BirdNET, from the tags of the network for voices and
+/// instruments (`sound_models::TAGS`, `tag` gives one of them, 0 to 1). It has no traits,
+/// movement or marks. Birds are "animal calls", because the tags don't say whether there are
+/// many. The kind of line is the one that BirdNET chooses for most of speech, music, single
+/// birds, insects, frogs, rain and cars, and often [`QUIET`] for faint sounds.
+pub fn from_tags(tag: impl Fn(&str) -> f32) -> [f32; DETAILS] {
+    let most = |names: &[&str]| names.iter().map(|n| tag(n)).fold(0.0, f32::max);
+    // From "Rain" on, 0.5 is the level from which a tag counts as heard.
+    let scaled = |name: &str| ((tag(name) - 0.25) * 2.0).clamp(0.0, 1.0);
+    let mut out = [0.0; DETAILS];
+    out[0] = tag("Insects");
+    // Wind has some of it.
+    out[MUSIC] = (most(&["Music", "Singing"]) - 0.15).max(0.0) / 0.85;
+    out[2] = tag("Weather").max(scaled("Rain"));
+    out[3] = scaled("Thunder");
+    out[4] = 0.6 * scaled("Clicks");
+    out[5] = tag("Machines").max(0.8 * scaled("Engine"));
+    out[7] = most(&["Birds", "Frogs", "Mammals"]);
+    out[PEOPLE] = tag("Speech").max(0.8 * scaled("Crowd"));
+    // The one that is left when no tag is over it.
+    out[QUIET] = 0.2;
+    let sum: f32 = out[..REGIONS].iter().sum();
+    out[..REGIONS].iter_mut().for_each(|w| *w /= sum);
     out
 }
 
@@ -366,5 +394,24 @@ mod tests {
     #[test]
     fn a_file_of_another_length_is_refused() {
         assert!(Table::parse(&[0; 100]).is_none());
+    }
+
+    #[test]
+    fn the_tags_give_a_region_and_the_quiet_one_without_any() {
+        let top = |tags: &[(&str, f32)]| {
+            let of = |name: &str| tags.iter().find(|t| t.0 == name).map_or(0.0, |t| t.1);
+            let out = from_tags(of);
+            let sum: f32 = out[..REGIONS].iter().sum();
+            assert!((sum - 1.0).abs() < 1e-5);
+            assert_eq!(out[REGIONS..], [0.0; DETAILS - REGIONS]);
+            (0..REGIONS).max_by(|&a, &b| out[a].total_cmp(&out[b]))
+        };
+        assert_eq!(top(&[]), Some(QUIET));
+        assert_eq!(top(&[("Speech", 0.9), ("Music", 0.3)]), Some(PEOPLE));
+        assert_eq!(top(&[("Singing", 0.8)]), Some(MUSIC));
+        assert_eq!(top(&[("Music", 0.3), ("Thunder", 0.4)]), Some(3));
+        assert_eq!(top(&[("Music", 0.3)]), Some(QUIET));
+        // Below the level from which it counts as heard.
+        assert_eq!(top(&[("Rain", 0.3)]), Some(QUIET));
     }
 }

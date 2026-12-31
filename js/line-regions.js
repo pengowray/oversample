@@ -87,7 +87,7 @@
       f: (u, s, D) => 0.35 * D.tone(u) + 0.12 * D.grain(u) },
   ];
 
-  const [RAIN, CALLS, INSECTS, MOTORS, CLICKS, MUSIC] = ["rain", "calls", "insects", "motors", "clicks", "music"].map((id) => REGIONS.findIndex((r) => r.id === id));
+  const [RAIN, CALLS, INSECTS, MOTORS, CLICKS, MUSIC, PEOPLE] = ["rain", "calls", "insects", "motors", "clicks", "music", "crowd"].map((id) => REGIONS.findIndex((r) => r.id === id));
   const MUSIC_MARK = FAR + MARKS.findIndex((m) => m.id === "music");
 
   // Colour mixing in OKLab, so mixes stay as bright as their parts.
@@ -165,5 +165,5 @@
   });
   const heard = (v) => v[0] + v[1] + v[2] + v[3] + v[4] + v[5] + v[6] + v[7] + v[8] + v[9] > 0;
 
-  window.oversampleLineRegions = { MOVES, VALUES, heard, fromReading, PLAIN, fading };
+  window.oversampleLineRegions = { MUSIC, PEOPLE, MOVES, VALUES, heard, fromReading, PLAIN, fading };
 })();
