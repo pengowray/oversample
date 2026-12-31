@@ -120,7 +120,7 @@ const GRAIN = {
 // All surfaces have the same two shaders, and their numbers as uniforms: a shader for each
 // took the page 4 s to compile.
 const surface = (name, leaf) => {
-  const [f, deep, veins = 0, bare = [-2, -1]] = GRAIN[name], marks = MARKS[name] || [0, 1, 0], along = marks[3] ?? (leaf ? 0 : 1), m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: leaf ? .5 : .46, metalness: 0, clearcoat: leaf ? .25 : .35, clearcoatRoughness: .35, sheen: leaf ? .5 : 0, vertexColors: true, side: leaf ? T3.DoubleSide : T3.FrontSide})
+  const [f, deep, veins = 0, bare = [-2, -1]] = GRAIN[name], marks = MARKS[name] || [0, 1, 0], along = marks[3] ?? (leaf ? 0 : 1), m = new T3.MeshPhysicalMaterial({color: '#fff', roughness: leaf ? .5 : .46, metalness: 0, clearcoat: leaf ? .25 : .35, clearcoatRoughness: .35, sheen: leaf ? .5 : 0, vertexColors: true, ...(leaf && {side: T3.DoubleSide})})
   m.onBeforeCompile = s => {
     Object.assign(s.uniforms, {uFine: {value: new T3.Vector3(...f)}, uDeep: {value: new T3.Vector2(deep, veins)}, uBare: {value: new T3.Vector2(...bare)}, uMark: {value: new T3.Vector4(...marks.slice(0, 3), along)}, uBands: {value: BANDS}})
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float light, mark; varying float vLight, vBig, vMark; varying vec3 vOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvLight = light; vMark = mark; vOn = position; vBig = min(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz));')
@@ -341,6 +341,7 @@ export class Garden {
     const D = this.sound.D, L = this.stage, K = this.kit
     if (!this.sound.done) return
     this.c ||= new T3.Color()
+    this.scene.environment = L.light
     this.dim = 1
     const s = clamp(time - D.base, 0, (this.sound.done - 1) / RATE), now = Math.min(this.sound.done - 1, Math.floor(s * RATE + .5)), t = Math.min(T - 1, Math.floor(s * FPS))
     this.sound.arrange(s)

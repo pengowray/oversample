@@ -12,9 +12,10 @@
 use super::drawing_music::{self, Music, Sent as MusicSent, Wants};
 use super::drawing_parts::PartsMenu;
 use super::drawing_voices::{hear, Voices};
+use super::large::Size;
 use super::sound_icons::{SoundIcon, MARK_ICONS, REGION_ICONS};
 use super::video::part_from;
-use super::{now_ms, Frame, PipFrame};
+use super::{is_seen, now_ms, Frame, PipFrame};
 use crate::classifier::moments::{self, Status};
 use crate::components::line_model::VideoModel;
 use crate::line_feed::{every_nth, is_partial, late, Feed, PIECE_S, TICK_MS};
@@ -143,6 +144,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
     let state = expect_context::<AppState>();
     let host = NodeRef::<leptos::html::Div>::new();
     let said = RwSignal::new(Said::Waiting);
+    let size = RwSignal::new(Size::Box);
 
     let shown: Rc<RefCell<Option<Moment>>> = Rc::default();
     let still = Cell::new((None::<(SoundKey, u32)>, 0.0));
@@ -177,8 +179,14 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 let now = now_ms();
                 let step = (now - before) / 1000.0;
                 before = now;
+                let el = host.try_get_untracked().flatten();
+                let large = size.get_untracked() != Size::Box;
+                if !el.as_ref().is_some_and(|el| is_seen(state, el, large)) {
+                    shown.replace(None);
+                    continue;
+                }
                 let next = moment_shown(state, shown.borrow().as_ref(), step);
-                if let (Some(m), Some(el)) = (&next, host.try_get_untracked().flatten()) {
+                if let (Some(m), Some(el)) = (&next, el) {
                     let style = state.viewmode.pip_drawing_style().get_untracked();
                     let off = state.viewmode.pip_drawing_off().get_untracked();
                     call_js(
@@ -366,7 +374,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         <PartsMenu/>
     };
     view! {
-        <PipFrame frame=frame tools=tools.into_any()>
+        <PipFrame frame=frame tools=tools.into_any() size=size>
             <div class="pip-picture pip-drawing">
                 <div class="pip-drawing-host" node_ref=host></div>
                 {move || instead().map(|v| view! { <div class="pip-empty">{v}</div> })}

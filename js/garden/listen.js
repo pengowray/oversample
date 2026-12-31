@@ -65,7 +65,7 @@ const SOUNDS = [
   ['Domestic Cat', 3, [.1, .3, .7, 1, 1, .9, .3], /^Domestic Cat$/],
 ]
 const VOICE = 1, OTHER = PLAYERS.length, PROWS = 32, THERE = (OTHER + 1) * PROWS, TAGS = THERE + OTHER, SOUND = TAGS + 9, PARTS = SOUND + SOUNDS.length, TOLD = PARTS + SECTION
-const TAG = {speech: 0, singing: 1, music: 2, birds: 3, insects: 4, frogs: 5, mammals: 6, weather: 7, machines: 8}
+const TAG = {speech: 0, singing: 1, music: 2, birds: 3, insects: 4, frogs: 5, mammals: 6, weather: 7, machines: 8, thunder: 10}
 const ALWAYS = new Float32Array(9).fill(1)
 // Which tag tells of each group.
 const TOLD_BY = [TAG.birds, TAG.insects, TAG.frogs, TAG.mammals, TAG.speech, TAG.music, TAG.weather, TAG.machines]
@@ -276,10 +276,11 @@ export class Listen {
     const mid = f => (this.i + f + .5) / FPS * THIRDS - .5
     const between = (of, f) => { const x = Math.max(0, mid(f)), m = Math.floor(x); return of(m) * (1 - x + m) + of(m + 1) * (x - m) }
     const regions = Array.from({length: 10}, (_, i) => Float32Array.from({length: n}, (_, f) => between(m => this.near(m)?.details[i] || 0, f)))
-    const told = Array.from({length: n}, (_, f) => this.tells(this.i + f))
+    const told = Array.from({length: n}, (_, f) => this.tells(this.i + f)), thunder = new Float32Array(n)
     told.forEach((q, f) => {
       if (!q) return
       const tag = k => q[TAGS + k] / 255
+      thunder[f] = tag(TAG.thunder)
       regions[1][f] = tag(TAG.music)
       regions[8][f] = Math.max(regions[8][f], .8 * tag(TAG.speech))
       if (!this.near(Math.max(0, Math.floor(mid(f))))) { regions[0][f] = tag(TAG.insects); regions[2][f] = tag(TAG.weather); regions[4][f] = tag(TAG.mammals); regions[5][f] = tag(TAG.machines); regions[6][f] = tag(TAG.birds) }
@@ -372,7 +373,7 @@ export class Listen {
     const last = Math.floor(mid(n - 1))
     if (!this.live && this.readings.has(last)) this.held = {m: last, r: this.readings.get(last), w: this.from.get(last)}
     this.i += n
-    return {n, wave, level, keys, bands, regions, section, low: new Float32Array(n), kinds, sources, alike: this.alike()}
+    return {n, wave, level, keys, bands, regions, section, low: thunder, kinds, sources, alike: this.alike()}
   }
 
   // The window with the sound at `t` s among its middle, and which of its columns that is.

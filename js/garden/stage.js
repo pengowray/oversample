@@ -40,9 +40,25 @@ export class Stage {
     // Something about the view has changed since the last picture.
     this.moved = true
     const c = r.domElement
+    // One finger or the mouse turns the view, and two fingers zoom it. In the phone's strip a
+    // finger scrolls to the other boxes (css/garden.css).
+    const on = new Map(), apart = () => { const [p, q] = [...on.values()]; return Math.max(20, Math.hypot(p[0] - q[0], p[1] - q[1])) }
     let from
-    c.addEventListener('pointerdown', e => { if (e.button) return; from = [e.clientX, e.clientY, this.turn, this.lift]; c.setPointerCapture(e.pointerId) })
-    c.addEventListener('pointermove', e => { if (from && e.buttons) { this.turn = clamp(from[2] - (e.clientX - from[0]) / 300, -1.2, 1.2); this.lift = clamp(from[3] + (e.clientY - from[1]) / 300, .08, 1.4); this.moved = true } })
+    const begin = () => { const [p] = on.values(); from = on.size === 1 ? [...p, this.turn, this.lift] : on.size === 2 ? [apart(), this.zoomTo] : null }
+    c.addEventListener('pointerdown', e => {
+      if (e.button || e.pointerType === 'touch' && getComputedStyle(c).touchAction !== 'none') return
+      on.set(e.pointerId, [e.clientX, e.clientY]); c.setPointerCapture(e.pointerId); begin()
+    })
+    c.addEventListener('pointermove', e => {
+      if (!on.has(e.pointerId)) return
+      on.set(e.pointerId, [e.clientX, e.clientY])
+      if (on.size === 2) this.zoomTo = clamp(from[1] * from[0] / apart(), .5, 1.5)
+      else if (on.size === 1) { this.turn = clamp(from[2] - (e.clientX - from[0]) / 300, -1.2, 1.2); this.lift = clamp(from[3] + (e.clientY - from[1]) / 300, .08, 1.4); this.moved = true }
+    })
+    for (const end of ['pointerup', 'pointercancel', 'lostpointercapture']) c.addEventListener(end, e => { if (on.delete(e.pointerId)) begin() })
+    // The browser can take the graphics card's memory away. three.js fills it again, but for the
+    // light around, which was drawn there.
+    c.addEventListener('webglcontextrestored', () => { this.light.dispose(); this.light = room(r); this.moved = true })
     c.addEventListener('wheel', e => { e.preventDefault(); e.stopPropagation(); this.zoomTo = clamp(this.zoomTo * Math.exp(clamp(e.deltaY * [1, 33, 400][e.deltaMode], -120, 120) * (e.ctrlKey ? .008 : .0012)), .5, 1.5) }, {passive: false})
     c.addEventListener('dblclick', () => { this.turn = 0; this.lift = .3; this.zoomTo = 1; this.moved = true })
     this.watch = new ResizeObserver(() => this.size())

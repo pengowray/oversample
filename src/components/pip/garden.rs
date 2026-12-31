@@ -19,7 +19,7 @@ pub(super) use video::ForVideo;
 
 use super::formants::Measured;
 use super::large::Size;
-use super::{now_ms, Frame, PipFrame};
+use super::{is_seen, now_ms, Frame, PipFrame};
 use crate::audio::mic_backend::with_live_samples;
 use crate::classifier::moments::{self, Status};
 use crate::components::menu_button::MenuButton;
@@ -687,6 +687,10 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                         return;
                     }
                     let large = size.get_untracked() != Size::Box;
+                    if !is_seen(state, &el, large) {
+                        shown.replace(None);
+                        continue;
+                    }
                     let next = shown_now(state, shown.borrow().as_ref(), large, &still);
                     let Some(m) = &next else {
                         shown.replace(None);

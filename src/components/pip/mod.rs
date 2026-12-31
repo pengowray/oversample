@@ -334,6 +334,17 @@ fn PipFrame(
     }
 }
 
+/// Some of a box can be seen: no other box fills the window, and it is not scrolled out of
+/// the phone's strip. `el` is its picture, and `large` says that it fills the window itself.
+fn is_seen(state: AppState, el: &web_sys::Element, large: bool) -> bool {
+    if !large && (state.viewmode.pip_covers().get_untracked()).is_some() {
+        return false;
+    }
+    let at = el.get_bounding_client_rect();
+    let wide = window().inner_width().ok().and_then(|w| w.as_f64());
+    at.width() > 0.0 && at.right() > 0.0 && wide.is_none_or(|w| at.left() < w)
+}
+
 fn now_ms() -> f64 {
     js_sys::Date::now()
 }

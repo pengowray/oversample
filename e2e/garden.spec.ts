@@ -288,6 +288,51 @@ test.describe("garden", () => {
     expect(errors).toEqual([]);
   });
 
+  test("the picture comes back after the browser took the graphics memory away, also while paused", async ({ page }) => {
+    const errors = await open(page);
+    const before = (await picture(page)).size;
+    expect(before).toBeGreaterThan(20_000);
+    await page.evaluate(() => {
+      const gl = (window as any).__oversample_garden.g.stage.r.getContext();
+      (window as any).__gl = gl.getExtension("WEBGL_lose_context");
+      (window as any).__gl.loseContext();
+    });
+    await expect.poll(async () => (await picture(page)).size, { timeout: 15_000 }).toBeLessThan(before / 2);
+    await page.evaluate(() => (window as any).__gl.restoreContext());
+    await expect.poll(async () => (await picture(page)).size, { timeout: 30_000 }).toBeGreaterThan(before * 0.8);
+    expect(errors).toEqual([]);
+  });
+
+  test("nothing is drawn while another box fills the window", async ({ page }) => {
+    await page.addInitScript(() => {
+      for (const k of ["spectrum", "drawing"]) localStorage.setItem(`oversample_pip_${k}`, "true");
+    });
+    await open(page);
+    // How often each of the two asks for a picture in half a second.
+    const asked = () =>
+      page.evaluate(async () => {
+        const w = window as any;
+        const count = { garden: 0, drawing: 0 };
+        const [garden, drawing] = [w.__oversample_garden, w.oversampleLineDrawing];
+        const [of_garden, of_drawing] = [garden.frame, drawing.frame];
+        garden.frame = (...a: unknown[]) => (count.garden++, of_garden.apply(garden, a));
+        drawing.frame = (...a: unknown[]) => (count.drawing++, of_drawing.apply(drawing, a));
+        await new Promise((done) => setTimeout(done, 500));
+        garden.frame = of_garden;
+        drawing.frame = of_drawing;
+        return count;
+      });
+    const seen = await asked();
+    expect(seen.garden).toBeGreaterThan(0);
+    expect(seen.drawing).toBeGreaterThan(0);
+    const spectrum = page.locator('.pip-box[data-pip="spectrum"]');
+    await spectrum.getByRole("button", { name: "Fill the window" }).click();
+    await expect.poll(asked).toEqual({ garden: 0, drawing: 0 });
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => Math.min(...Object.values(await asked()))).toBeGreaterThan(0);
+    await expect(box(page).locator(".pip-empty")).toHaveCount(0);
+  });
+
   test("with HFR on a bat's band the sound is drawn 10 times slower", async ({ page }) => {
     // Calls of 50 to 34 kHz.
     const errors = await open(page, "bat.wav", wav([LEFT], 0x4, 2));
@@ -357,5 +402,77 @@ test.describe("garden", () => {
     await drawn();
     await expect.poll(async () => (await picture(page)).size, { timeout: 15_000 }).toBeGreaterThan(20_000);
     expect(errors).toEqual([]);
+  });
+});
+
+test.describe("garden on a phone", () => {
+  test.slow();
+  test.use({ viewport: { width: 393, height: 727 }, hasTouch: true, isMobile: true });
+
+  test("a finger scrolls the strip of boxes, and in the full screen one turns the view and two zoom it", async ({ page }) => {
+    await stayLocal(page);
+    await page.addInitScript(() => {
+      for (const k of ["spectrum", "drawing", "formants", "garden"]) localStorage.setItem(`oversample_pip_${k}`, "true");
+    });
+    await page.goto("/");
+    await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+    await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles({ name: "notes.wav", mimeType: "audio/wav", buffer: notes() });
+    await expect(box(page).locator(".pip-garden-host canvas")).toBeAttached({ timeout: 30_000 });
+    const strip = page.locator(".pip-layer.strip");
+    const scrolled = () => strip.evaluate((e) => e.scrollLeft);
+    const asked = () =>
+      page.evaluate(async () => {
+        const garden = (window as any).__oversample_garden;
+        const frame = garden.frame;
+        let n = 0;
+        garden.frame = (...a: unknown[]) => (n++, frame.apply(garden, a));
+        await new Promise((done) => setTimeout(done, 500));
+        garden.frame = frame;
+        return n;
+      });
+    await strip.evaluate((e) => (e.scrollLeft = 0));
+    const at = async () => (await box(page).boundingBox())!;
+    expect((await at()).x).toBeGreaterThan(393);
+    // Off the screen: no pictures.
+    await expect.poll(asked).toBe(0);
+    await strip.evaluate((e) => (e.scrollLeft = e.scrollWidth));
+    await expect.poll(asked).toBeGreaterThan(0);
+    await expect(box(page).locator(".pip-empty")).toHaveCount(0, { timeout: 60_000 });
+
+    const cdp = await page.context().newCDPSession(page);
+    const touch = (type: string, points: number[][]) =>
+      cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: points.map(([x, y], id) => ({ x, y, id })) });
+    const view = () =>
+      page.evaluate(() => {
+        const s = (window as any).__oversample_garden.g.stage;
+        return { turn: s.turn as number, zoom: s.zoomTo as number };
+      });
+    const start = await scrolled();
+    const b = await at();
+    const [x, y] = [b.x + b.width / 2, b.y + b.height * 0.65];
+    const drag = async (from: number[][], to: number[][]) => {
+      for (let i = 1; i <= from.length; i++) await touch("touchStart", from.slice(0, i));
+      for (let i = 1; i <= 10; i++) {
+        await touch("touchMove", from.map(([x, y], k) => [x + ((to[k][0] - x) * i) / 10, y + ((to[k][1] - y) * i) / 10]));
+        await page.waitForTimeout(16);
+      }
+      await touch("touchEnd", []);
+    };
+    await drag([[x, y]], [[x + 130, y]]);
+    await expect.poll(scrolled).toBeLessThan(start - 60);
+    expect(await view()).toEqual({ turn: 0, zoom: 1 });
+
+    await strip.evaluate((e) => (e.scrollLeft = e.scrollWidth));
+    await box(page).getByRole("button", { name: "Full screen" }).click();
+    await expect(box(page)).toHaveClass(/large/);
+    await drag([[196, 350]], [[136, 350]]);
+    const turned = await view();
+    expect(turned.turn).toBeCloseTo(0.2, 1);
+    expect(turned.zoom).toBe(1);
+    // Two fingers go apart: nearer, and no turn.
+    await drag([[156, 350], [236, 350]], [[116, 350], [276, 350]]);
+    const near = await view();
+    expect(near.zoom).toBeCloseTo(0.5, 1);
+    expect(near.turn).toBeCloseTo(turned.turn, 2);
   });
 });

@@ -26,6 +26,10 @@
 .pip-garden-host canvas:active {
     cursor: grabbing;
 }
+/* A finger scrolls the phone's strip, as on the other boxes. */
+.pip-layer.strip .pip-box:not(.large) .pip-garden-host canvas {
+    touch-action: pan-x;
+}
 
 /* The names of the sources, under their plants. */
 .garden-names {
