@@ -106,8 +106,9 @@
       most[name] = Math.max(most[name], (0.25 + surely(n) * (0.3 + 0.9 * level)) * much * left);
       before[name] = Math.max(before[name], much);
     }
-    // The strongest is 1: a quiet chord is as clear as a loud one, down to a level.
-    const top = Math.max(0.3, ...most); return most.map((x) => x / top);
+    // The strongest is 1: a quiet chord is as clear as a loud one, down to a level. After the
+    // last note all of it fades.
+    const top = Math.max(0.3, ...most), left = Math.max(0, ...notes.map((n) => n.much)); return most.map((x) => (left * x) / top);
   }
   // How far the outline has the place of the mark of music at t, 0 to 1. Music without notes
   // has the mark: drums, or before the notes are known. Between two notes it stays away.
