@@ -1,6 +1,8 @@
 // Draws the Garden for whole recordings, a picture every 0.2 s, and prints an error if there is
-// one, or else which plants there were. At the end it draws the first recording again: one
-// Garden draws all recordings, and nothing may stay from the one before. Needs a graphics card.
+// one, or else which plants there were. After each recording it goes back through it, 3 s at a
+// time: there must be all the plants that a jump to the moment gives. At the end it draws the first
+// recording again: one Garden draws all recordings, and nothing may stay from the one before.
+// Needs a graphics card.
 //
 //   node walk_check.cjs [folder with ID.bin, ID.f32 and ID.tags] [IDs]
 //
@@ -36,8 +38,27 @@ window.walk = async (id, short) => {
   give(box.listen, beds, who, labels, tags)
   if (notes) box.notes(0, end, new Float32Array(notes))
   if (short) { const all = []; for (let t = 2; t < Math.min(end - .5, 16); t += 2) all.push(differs(t)); return all }
-  for (let t = 1; t < end - .5; t += .2, n++) { box.at(t); box.frame(t, false); for (const b of box.g.scene.sound.all) plants.add(b.s.name || 'no name'); if (n % 5 === 0) await new Promise(requestAnimationFrame) }
-  return n + ' pictures: ' + [...plants].join(', ')
+  // The sources that are heard at a moment and have a plant.
+  const sound = box.g.scene.sound, heard = t => sound.all.filter(b => b.s.here[Math.floor((t - sound.D.base) * 25)] > 127).map(b => b.s.id), stops = [], jumps = [], lost = []
+  for (let t = 1; t < end - .5; t += .2, n++) {
+    box.at(t); box.frame(t, false)
+    for (const b of sound.all) plants.add(b.s.name || 'no name')
+    if (n % 15 === 0) stops.push(t)
+    if (n % 5 === 0) await new Promise(requestAnimationFrame)
+  }
+  // The app gives the sound again that the script has forgotten.
+  const until = t => { give(box.listen, beds, who, labels, tags); for (let i = 0; i < 400 && (i < 1 || box.g.ready < t); i++) { box.at(t); box.frame(t, false) } return heard(t) }
+  for (const t of stops.reverse()) {
+    // It starts over a little after the last step back.
+    box.at(t); await new Promise(done => setTimeout(done, 200)); box.at(t)
+    jumps.push([t, until(t)])
+  }
+  for (const [t, was] of jumps) {
+    box.begin(t)
+    const gone = until(t).filter(id => !was.includes(id))
+    if (gone.length) lost.push(t.toFixed(1) + ' s without ' + gone.map(id => box.listen.sources.find(q => q.id === id)?.name || 'no name').join(' and '))
+  }
+  return (lost.length ? 'ERROR after going back: ' + lost.join(', ') + '. ' : '') + n + ' pictures: ' + [...plants].join(', ')
 }
 </script>`
 const TYPES = {'.js': 'text/javascript', '.css': 'text/css', '.glb': 'model/gltf-binary'}

@@ -194,6 +194,9 @@ export class Follow {
     this.end = 0; this.done = 0
     this.last = {top: .35, time: 0, mean: 0, now: null, only: null, p: {x: 0, z: 0, near: 0}, v: {x: 0, z: 0, near: 0}, to: {x: 0, z: 0, near: 0}, set: null, score: []}
     this.layouts = []
+    // The first moment, in seconds of the whole sound, that can still be drawn: `arrange` has
+    // dropped the sources, places and names that only the moments before it need.
+    this.kept = -Infinity
     this.work = null
     this.drawn = false
     this.owner.begin(f)
@@ -338,11 +341,13 @@ export class Follow {
   // it was, which can be on the way too.
   arrange(s) {
     this.drawn = true
-    for (const b of this.all.filter(b => b.left !== null && s > b.left + MOVES_S)) { this.all.splice(this.all.indexOf(b), 1); this.held = this.held.filter(a => !b.arrays.has(a)); this.owner.leave(b) }
+    const {base} = this.D, drop = at => { this.kept = Math.max(this.kept, base + at) }
+    for (const b of this.all.filter(b => b.left !== null && s > b.left + MOVES_S)) { drop(b.left + MOVES_S); this.all.splice(this.all.indexOf(b), 1); this.held = this.held.filter(a => !b.arrays.has(a)); this.owner.leave(b) }
     if (!this.layouts.length) this.changed(-1e6)
     const L = this.layouts, way = l => smooth((s - l.at) / MOVES_S), i = Math.max(0, L.findLastIndex(l => l.at <= s))
     let from = i
     while (from && way(L[from]) < 1) from--
+    if (from) drop(L[from].at + MOVES_S)
     L.splice(0, from)
     this.prepare(s, 2)
     while (!L[0].water.tables) this.prepare(Infinity, 0)
@@ -371,7 +376,7 @@ export class Follow {
       }
       // One that is far away is further back.
       b.far = this.afar(b, s); b.back = BACK * b.far; b.z -= b.back
-      while (b.names[1]?.[0] <= s + this.D.base) { b.names.shift(); b.s.name = b.names[0][1]; this.owner.named(b, b.names[0][0]) }
+      while (b.names[1]?.[0] <= s + base) { b.names.shift(); drop(b.names[0][0] - base); b.s.name = b.names[0][1]; this.owner.named(b, b.names[0][0]) }
     }
   }
 

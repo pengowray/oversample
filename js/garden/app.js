@@ -9,17 +9,21 @@ import {Voice} from './voice.js'
 // How much sound before a moment its picture is made from, and how far ahead of it the
 // parts are made. Sound that is given slower comes faster than it would be heard.
 const BEFORE_S = 9.6, AHEAD_S = 5
+// The play position can go back by a little while a recording plays. After it has gone back by
+// more, and then not for `SETTLES_MS`, the garden starts over if its picture lacks something:
+// that takes too long to do at each step while the play bar is dragged.
+const JITTER_S = .1, SETTLES_MS = 150
 // Work on parts in one frame, ms, once there is a picture. A part takes a few ms.
 const SLICE_MS = 7
 
 export class Box {
-  constructor(garden, labels) { this.g = garden; this.listen = new Listen(); if (labels) this.listen.labels = labels; this.ends = 0; this.first = null }
+  constructor(garden, labels) { this.g = garden; this.listen = new Listen(); if (labels) this.listen.labels = labels; this.ends = 0; this.first = null; this.was = this.back = 0 }
   get ahead() { return AHEAD_S * Math.min(3, this.slower) }
   // Where the parts for the picture at `s` begin.
   start(s) { return Math.max(0, Math.floor((s - BEFORE_S) / STEP_S)) * STEP_S }
 
   // Another sound, `ends` s long. `slower`: how many times slower than it was it is given.
-  sound(ends, slower) { this.g.scene.notes_ = this.g.scene.voice_ = null; this.live = false; this.ends = ends; this.slower = slower; this.first = null; this.known = false }
+  sound(ends, slower) { this.g.scene.notes_ = this.g.scene.voice_ = null; this.live = false; this.ends = ends; this.slower = slower; this.first = null; this.known = false; this.was = 0 }
 
   // Sound from the microphone, which `fresh` gives from `from` seconds on, a whole number of
   // 1/25 s. `frame` then shows the newest of it.
@@ -117,9 +121,12 @@ export class Box {
 
   at(s) {
     const {g} = this
-    // The garden forgets its oldest seconds as it goes on, so where it began doesn't say what it
-    // still has.
-    if (this.first === null || s > Math.max(this.aim, this.listen.at) + 3 * this.slower || g.base > 0 && s < g.base + 3) this.begin(s)
+    if (s < this.was - JITTER_S) this.back = performance.now()
+    this.was = s
+    // The garden forgets its oldest seconds and the sources that have gone as it goes on, so
+    // where it began doesn't say what it still has.
+    const lacks = () => (s < g.kept - JITTER_S || g.base > 0 && s < g.base + BEFORE_S - JITTER_S) && performance.now() - this.back > SETTLES_MS
+    if (this.first === null || s > Math.max(this.aim, this.listen.at) + 3 * this.slower || g.base > 0 && s < g.base + 3 || lacks()) this.begin(s)
     // What BirdNET hears has come for parts that were made without it.
     else if (this.without) {
       // Parts that are no longer in the picture stay as they are.

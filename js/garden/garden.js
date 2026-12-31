@@ -41,6 +41,8 @@ export async function openGarden(box, ratio) {
     // Where the next part has to begin, and the first moment that there is a picture of.
     get end() { return scene.sound.D.base + scene.sound.end / 25 },
     get base() { return scene.sound.D.base },
+    // Before this moment the picture lacks sources that have been dropped since.
+    get kept() { return scene.sound.kept },
     // False: there is nothing new to draw, or it is too soon. At most 60 pictures a second.
     draw(s, playing = true) {
       const now = performance.now(), gap = now - last

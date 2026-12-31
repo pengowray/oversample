@@ -93,7 +93,7 @@ test("the garden starts over after a jump back to a time that it has forgotten",
   const began = await page.evaluate(async () => {
     const { Box } = await import(new URL("garden/app.js", document.baseURI).href);
     const began: number[] = [];
-    const garden = { base: 0, ready: 0, scene: {}, reset: (at: number) => began.push((garden.base = at)) };
+    const garden = { base: 0, ready: 0, kept: 0, scene: {}, reset: (at: number) => began.push((garden.base = at)) };
     const box = new Box(garden, "");
     box.sound(180, 1);
     box.at(0);
@@ -107,6 +107,51 @@ test("the garden starts over after a jump back to a time that it has forgotten",
     return { playing, began };
   });
   expect(began).toEqual({ playing: 1, began: [0, 0] });
+});
+
+test("the garden starts over after going back to a moment that lacks plants, once the play bar rests", async ({ page }) => {
+  await page.goto("/");
+  const began = await page.evaluate(async () => {
+    const { Box } = await import(new URL("garden/app.js", document.baseURI).href);
+    const wait = () => new Promise((done) => setTimeout(done, 250));
+    const began: number[] = [];
+    const garden = {
+      base: 0,
+      ready: 0,
+      kept: -Infinity,
+      scene: {},
+      reset: (at: number) => {
+        began.push((garden.base = at));
+        garden.kept = -Infinity;
+      },
+    };
+    const box = new Box(garden, "");
+    const count = () => began.length;
+    box.sound(180, 1);
+    box.at(0);
+    box.listen.i = 31 * 25;
+    box.at(26);
+    // A plant that left at 12 s has been dropped.
+    garden.kept = 12;
+    box.at(20);
+    await wait();
+    box.at(20);
+    const after = count();
+    // The play bar is dragged back.
+    for (const s of [16, 10, 6, 4]) box.at(s);
+    const dragged = count();
+    await wait();
+    box.at(4);
+    const rested = count();
+    // The play position of a recording that plays goes back by a little.
+    garden.kept = 4.05;
+    box.at(4.06);
+    box.at(4);
+    await wait();
+    box.at(4);
+    return { after, dragged, rested, jitter: count() };
+  });
+  expect(began).toEqual({ after: 1, dragged: 1, rested: 2, jitter: 2 });
 });
 
 test.describe("garden", () => {
