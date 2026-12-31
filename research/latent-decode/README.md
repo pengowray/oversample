@@ -381,7 +381,7 @@ are then of the slower sound: a bat is "animal calls", "insects" or "trilling fr
 
 In real time each 1/3 s is 10 steps of the slower sound. Reading them all would take 6 windows
 for each second, 2.3 times as long as the sound lasts in a browser on a desktop computer (one
-window: 0.39 s). `src/components/pip/drawing_bats.rs` reads one for each 1/3 s, the one with the
+window: 0.39 s). `src/components/pip/drawing/bats.rs` reads one for each 1/3 s, the one with the
 loudest sound above 12 kHz, and none where it is quiet: 1.6 to 2.9 windows a second in three
 recordings of a serotine, a horseshoe bat and a Nathusius' pipistrelle. Loud is 7 dB or more over
 the background of the last 4 s, without digital silence before the first sound. A live moment waits until the last

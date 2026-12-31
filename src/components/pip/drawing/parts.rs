@@ -261,7 +261,7 @@ pub(super) fn PartsMenu(#[prop(into)] high: Signal<bool>) -> impl IntoView {
         let model = part == LinePart::Beats;
         view! {
             {part_row(part, "menuitemcheckbox", key, high, off.into(), set)}
-            {model.then(|| view! { <super::beat_model::BeatModel /> })}
+            {model.then(|| view! { <crate::components::pip::beat_model::BeatModel /> })}
         }
     };
     let label = move || {
@@ -289,12 +289,12 @@ pub(super) fn PartsMenu(#[prop(into)] high: Signal<bool>) -> impl IntoView {
                     class:sel=move || style.get() == s
                     role="menuitemradio"
                     aria-checked=move || (style.get() == s).to_string()
-                    on:click=move |_| super::drawing::choose_style(state, s)
+                    on:click=move |_| super::choose_style(state, s)
                 >{s.label()}</button>
             }
         });
         view! {
-            <div class="line-parts-styles" role="group" aria-label=super::drawing::STYLE_NAME>
+            <div class="line-parts-styles" role="group" aria-label=super::STYLE_NAME>
                 {rows.collect_view()}
             </div>
             <div class="layer-panel-divider"></div>
@@ -348,7 +348,7 @@ mod tests {
     #[test]
     fn the_strokes_have_the_same_colours_everywhere() {
         let [up, down, level, click] = [RISING, FALLING, LEVEL, CLICK].map(rgb);
-        let script = include_str!("../../../js/line-parts.js");
+        let script = include_str!("../../../../js/line-parts.js");
         let strokes = format!(
             "STROKES = {{ up: {up:?}, down: {down:?}, level: {level:?}, click: {click:?} }}"
         );

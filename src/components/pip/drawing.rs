@@ -4,16 +4,12 @@
 //! loudness. The scripts `js/line-*.js` measure and draw them.
 //!
 //! Four loops: one looks for the notes and beats around the moment shown
-//! (`super::drawing_music`), one tells people from music there
-//! (`super::drawing_voices`), one sends these, the sound and the readings to the
+//! ([`music`]), one tells people from music there
+//! ([`voices`]), one sends these, the sound and the readings to the
 //! script, and one draws that moment in each of the browser's frames.
 //! [`ForVideo`] is the drawing in an MP4 export. For bats and other sound over
-//! 15 kHz: `super::drawing_bats`.
+//! 15 kHz: [`bats`].
 
-use super::drawing_bats::{self, Bats, Hears};
-use super::drawing_music::{Music, Sent as MusicSent, Wants};
-use super::drawing_parts::PartsMenu;
-use super::drawing_voices::{hear, Voices};
 use super::large::Size;
 use super::sound_icons::{SoundIcon, MARK_ICONS, REGION_ICONS};
 use super::{is_seen, now_ms, Frame, PipFrame};
@@ -36,8 +32,20 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::JsValue;
 
+mod bats;
+mod music;
+mod parts;
 mod video;
+mod voices;
+
+pub(super) use bats::Hears;
+pub(crate) use parts::part_row;
 pub(super) use video::ForVideo;
+
+use bats::Bats;
+use music::{Music, Sent as MusicSent, Wants};
+use parts::PartsMenu;
+use voices::{hear, Voices};
 
 /// While the microphone is on, the drawing runs at least this far behind the
 /// newest sound ([`live_behind`]).
@@ -307,7 +315,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                     Hears::Slowed => no_birdnet(),
                 };
                 if let Some(m) = m.filter(used) {
-                    drawing_bats::measure(&bats, state, &m.read()).await;
+                    bats::measure(&bats, state, &m.read()).await;
                 }
             }
         }
@@ -566,9 +574,9 @@ fn is_alone(state: AppState, status: RwSignal<Status>, voices: &Voices, focus: &
     without && style != Some(LineStyle::Strokes) && works()
 }
 
-pub(super) const STYLE_NAME: &str = "Line drawing style";
+const STYLE_NAME: &str = "Line drawing style";
 
-pub(super) fn choose_style(state: AppState, s: LineStyle) {
+fn choose_style(state: AppState, s: LineStyle) {
     state.viewmode.pip_drawing_style().set(s);
     settings::set_raw(keys::PIP_DRAWING_STYLE, s.key());
 }

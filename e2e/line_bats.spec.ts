@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { LEFT, RATE, V3_BYTES, V3_CLASSES, V3_FILE, readingOf, stayLocal, storeModels, wav } from "./fake_classifier";
 
 /**
- * Bats in the Line drawing box (src/components/pip/drawing_bats.rs): with HFR on, the
+ * Bats in the Line drawing box (src/components/pip/drawing/bats.rs): with HFR on, the
  * drawing has the sound from 1 to 150 kHz in real time, and 10 times slower while playback
  * is slowed. A stand-in worker takes the place of BirdNET, and gets the sound 10 times slower
  * in both. The script's side: line_drawing.spec.ts. The video: video_panes.spec.ts.

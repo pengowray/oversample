@@ -608,7 +608,7 @@ pub fn layers(key: SoundKey, m: u32, sent: Option<u32>) -> Option<(u32, Rc<Layer
 
 /// [`details`] of moment `m` from window `window` alone, of slower sound: the same whichever
 /// other windows are read. A picture in real time reads one window for each of its moments
-/// (`components::pip::drawing_bats`), and the slower picture of the same sound reads more.
+/// (`components::pip::drawing::bats`), and the slower picture of the same sound reads more.
 pub fn details_in(key: SoundKey, window: u32, m: u32) -> Option<[f32; DETAILS]> {
     let place = in_window(key, window, m, |step| step.place)?;
     let Some(place) = place else {

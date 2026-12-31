@@ -2,7 +2,7 @@
 //! model and the making of the pictures while the view is open, what it says
 //! over the picture, and its settings in the View menu.
 
-use super::pip::drawing_parts::part_row;
+use super::pip::part_row;
 use crate::abstract_view::{self, Hears, Made, Maker, Note, PARTS};
 use crate::classifier::moments::Status;
 use crate::pip::focus::{view_scales, Bands};

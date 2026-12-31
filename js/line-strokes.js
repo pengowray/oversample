@@ -11,7 +11,7 @@
   const { STROKES, css, drawParticles, drawStrokes, gone, onGround, particlesAt, strokeKind } = window.oversampleLineParts;
   const { noteLines, offNotes } = window.oversampleLineMusic;
 
-  // Textures are grey, as in the Show menu (`LINE` in drawing_parts.rs).
+  // Textures are grey, as in the Show menu (`LINE` in drawing/parts.rs).
   const TEXTURE = [185, 189, 201];
 
   // The textures from t0 to t1. `use(a)` sets the sound's levels for the 1/6 s from

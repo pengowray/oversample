@@ -5,8 +5,7 @@
 //! the same steps as on screen (`Focus::playing`). Their clock is the video's:
 //! ms since its first frame.
 
-use super::drawing::ForVideo;
-use super::drawing_bats::Hears;
+use super::drawing::{ForVideo, Hears};
 use super::formants::{self, Vowel};
 use super::garden::ForVideo as Garden;
 use super::pulse::{self, Found, Look, Search, Shot};

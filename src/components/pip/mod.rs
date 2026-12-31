@@ -5,10 +5,6 @@
 mod beat_model;
 mod birds;
 mod drawing;
-mod drawing_bats;
-mod drawing_music;
-pub(crate) mod drawing_parts;
-mod drawing_voices;
 mod formants;
 mod garden;
 mod large;
@@ -19,6 +15,7 @@ mod sound_icons;
 mod spectrum;
 pub mod video;
 
+pub(crate) use drawing::part_row;
 pub use pulse::PulseMark;
 
 use crate::file_status::FileStatus;

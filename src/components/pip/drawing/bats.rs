@@ -8,7 +8,7 @@
 //! second, so only the one with the loudest sound is read for each 1/3 s, and none where it
 //! is quiet ([`Bats::window`]).
 
-use super::garden::slow;
+use crate::components::pip::garden::slow;
 use crate::classifier::moments;
 use crate::heard_map;
 use crate::pip::focus::{Focus, SoundId, Why};
@@ -33,7 +33,7 @@ const SLOWED_FROM: f64 = 3.16;
 
 /// How the box gets the sound.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Hears {
+pub(in crate::components::pip) enum Hears {
     /// As it is, up to 15 kHz.
     #[default]
     Low,

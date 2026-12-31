@@ -1,7 +1,7 @@
 //! The notes and beats that the Line drawing box draws, for the sound around a
 //! moment.
 
-use super::drawing_voices::Voices;
+use super::voices::Voices;
 use crate::beats::{self, BeatsHeard};
 use crate::classifier::moments;
 use crate::dsp::detected_notes::Detected;
@@ -259,7 +259,7 @@ mod tests {
     /// The script draws notes in the Chromagram's colours.
     #[test]
     fn the_script_has_the_note_colours() {
-        let script = include_str!("../../../js/line-music.js");
+        let script = include_str!("../../../../js/line-music.js");
         let colours: Vec<_> = (0..12).map(|n| format!("{:?}", note_colour(n))).collect();
         let line = format!("const NOTE_RGB = [{}];", colours.join(", "));
         assert!(script.contains(&line), "{line}");

@@ -16113,7 +16113,7 @@ body.hfr-nudge-on .hfr-switch {
 .line-parts-count {
     color: #6da;
 }
-/* The styles are in the menu here (`NARROW` in drawing_parts.rs). */
+/* The styles are in the menu here (`NARROW` in drawing/parts.rs). */
 @container (max-width: 290px) {
     .pip-toggle.pip-style-list {
         display: none;

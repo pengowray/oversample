@@ -2,13 +2,13 @@
 //! with all that its picture uses. Without BirdNET+ V3.0, or when a network stops, the
 //! picture is made without what it hears, as on screen.
 
+use super::bats::{self, Bats, Hears};
+use super::music::{self, Music, Sent as MusicSent, Wants};
+use super::voices::{hear, Voices};
 use super::{named_slower, reading_of_second, send_readings, sounds_like};
 use super::{Heard, Moment, SoundsLike};
 use crate::classifier::moments;
 use crate::components::line_model::VideoModel;
-use crate::components::pip::drawing_bats::{self, Bats, Hears};
-use crate::components::pip::drawing_music::{self, Music, Sent as MusicSent, Wants};
-use crate::components::pip::drawing_voices::{hear, Voices};
 use crate::components::pip::video::part_from;
 use crate::line_feed::Feed;
 use crate::pip::focus::Focus;
@@ -129,7 +129,7 @@ impl ForVideo {
         let read = |m| self.voices.details(focus.key, m);
         let layers = |m, sent| moments::layers(focus.key, m, sent);
         self.sent.send_readings(at_s, &self.el, read, layers);
-        drawing_music::get_ready(state, self.style, self.off).await;
+        music::get_ready(state, self.style, self.off).await;
         let wants = Wants::of(state, self.style, self.off, focus, &self.voices);
         if !self.music.is_for(&self.sent, focus, wants) {
             let music = Music::around(state, focus, wants, true, &wanted).await;
@@ -148,7 +148,7 @@ impl ForVideo {
         let sound = focus.sound();
         let focus = self.hears.drawn(focus.clone());
         let slowed = self.hears.read(&focus);
-        while drawing_bats::measure(&self.bats, state, &slowed).await {}
+        while bats::measure(&self.bats, state, &slowed).await {}
         if self.without.is_none() {
             let wanted = || match self.hears {
                 Hears::High => self.bats.borrow().wanted_for_picture(&slowed),

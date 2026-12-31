@@ -3,7 +3,7 @@
 //! chooses the kind of line, hears music in most talking (`moments::tell_apart`). While
 //! BirdNET can't be used, this network chooses the kind of line (`moments::from_tags`).
 
-use super::drawing_music::{can_use, measured};
+use super::music::{can_use, measured};
 use crate::classifier::moments;
 use crate::live_sounds::{self, Heard};
 use crate::measure;
