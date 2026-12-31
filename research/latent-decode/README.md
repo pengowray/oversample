@@ -337,6 +337,33 @@ while a file plays or is paused, or the microphone is on:
   uncommon sound. Both are named in 1.6% of the seconds in the
   recordings used here, and an uncommon sound in 40%.
 
+### People and music, and the box without BirdNET
+
+The model has one class for all music, and hears it in most talking. In 30
+audiobooks the text said "music" in 52% of the seconds and "people" in 32%.
+`SoundModel::Players` (`research/small-models/README.md`), which comes with the
+app, has 24 tags, and `tell_apart` in `oversample-ipc/src/moments.rs` moves the
+shares of people and music by its "Speech" and "Music". The table has the
+seconds in which the text names each (`oversample-ipc/examples/talk_music.rs`,
+79 recordings of 20 s):
+
+| Recordings | People, before and after | Music, before and after |
+|---|---|---|
+| reading aloud | 32% → 88% | 52% → 0% |
+| talking with music behind it | 5% → 83% | 90% → 67% |
+| songs | 1% → 1% | 90% → 90% |
+| tunes | 0% → 0% | 89% → 88% |
+
+The mark "one person talking" is only ever lowered by it, not raised. Notes are
+left out where someone talks without music (`talks` in `js/line-music.js`).
+
+Without BirdNET on the device, `from_tags` makes the regions' shares from the
+tags: a colour and a kind of line, but no traits, movement, uncommon sounds,
+strokes or textures. In the recordings above and 15 of animals and weather it
+gives the same first region as the model for speech, music, a canary, crickets,
+frogs, rain and a car. For wind, a squirrel and distant birds it mostly gives
+the quiet region, which the text then doesn't name.
+
 ### The five styles
 
 | Style | What it draws |
@@ -488,8 +515,10 @@ sounding. In Rings + Traces a particle is in one of the two: clicks, sudden
 starts and pulses around the rings, where the angle is the time, and tones,
 harmonics, noise and the rest on the traces, along the frequencies. In Strokes
 they are faint and stay close to the newest strokes. Scope has none. A small box
-(under 290 px on its shorter side) has only the loudest one of each 10 ms, and 3
-for a click, at a size where their shapes can still be seen.
+(under 290 px on its shorter side) has at most one for each 0.2 s and each 1/16
+of the frequency axis, or they cover each other. It is the first one there
+(`markFew`), chosen where the particles start: a choice by where they are now
+would make some of them blink.
 
 | Of the particle | From the sound |
 |---|---|

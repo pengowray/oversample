@@ -2,7 +2,8 @@
 
 Echoes becomes a box in "Picture in picture", with a button that makes it fill the window or
 the screen. The user agreed to steps 1 to 5 on 2026-12-27, and to the name "Garden". Those and
-step 6 are done (`src/components/pip/garden.rs`, `js/garden/`). Step 7 is open.
+steps 6 and 7 are done (`src/components/pip/garden.rs`, `js/garden/`), but for a measurement on the
+Pixel 6a.
 
 ## What was in the way
 

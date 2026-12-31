@@ -331,8 +331,6 @@ fn of_bed(bed: &Bed, begins: f64) -> (Vec<f32>, js_sys::Int16Array) {
     (starts.collect(), js_sys::Int16Array::from(&bed.wave[..]))
 }
 
-/// Gives the script what the model has of moment `m`, one of those of `window`, if it is
-/// read.
 /// Those of `pieces` that join on to the one with sample `now`.
 fn joined<P>(pieces: &[(Span, Arc<P>)], now: u64) -> Option<&[(Span, Arc<P>)]> {
     let at = pieces
@@ -421,6 +419,8 @@ fn give_notes(state: AppState, garden: &Garden, focus: &Focus) {
     garden.notes(from, to, &notes.iter().flat_map(flat).collect::<Vec<_>>());
 }
 
+/// Gives the script what the model has of moment `m`, one of those of `window`, if it is
+/// read.
 fn give_reading(garden: &Garden, focus: &Focus, m: u32, window: u32) {
     let (Some(who), Some(details)) = (
         moments::who(focus.key, window),
