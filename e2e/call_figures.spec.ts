@@ -1,0 +1,224 @@
+import { test, expect, type Page } from "@playwright/test";
+import fs from "fs";
+
+/**
+ * The Call measurements tab (src/components/file_sidebar/call_figures_panel.rs)
+ * and its marks over the spectrogram, with calls whose figures are known.
+ */
+
+const RATE = 256_000;
+const LENGTH_S = 0.006;
+const FIRST_S = 0.1;
+const EVERY_S = 0.09;
+
+function wav(seconds: number, at: (t: number, i: number) => number): Buffer {
+  const n = Math.round(RATE * seconds);
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(RATE, 24);
+  b.writeUInt32LE(RATE * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) b.writeInt16LE(Math.round(at(i / RATE, i) * 32767), 44 + i * 2);
+  return b;
+}
+
+/** Quiet white noise, the same on every run. */
+const noise = (() => {
+  let s = 1;
+  return () => {
+    s = (s * 1103515245 + 12345) % 2147483648;
+    return 0.001 * (s / 1073741824 - 1);
+  };
+})();
+
+/**
+ * Pipistrelle-like calls: from 75 kHz steeply down, then nearly constant at
+ * 46 kHz, 6 ms long, one every 90 ms.
+ */
+const calls = (seconds: number) => {
+  const phase = (t: number) => {
+    // The integral of 46 + 29 exp(-t / 0.7 ms) kHz.
+    const fall = 0.0007;
+    return 2 * Math.PI * (46_000 * t + 29_000 * fall * (1 - Math.exp(-t / fall)));
+  };
+  return wav(seconds, (t) => {
+    const k = Math.round((t - FIRST_S - LENGTH_S / 2) / EVERY_S);
+    const at = t - FIRST_S - k * EVERY_S;
+    if (k < 0 || at < 0 || at >= LENGTH_S || t > seconds - 0.05) return noise();
+    const edge = Math.min(1, at / 0.0004, (LENGTH_S - at) / 0.0004);
+    return noise() + 0.4 * edge * Math.sin(phase(at));
+  });
+};
+
+const panel = (page: Page) => page.locator(".cf-panel");
+const row = (page: Page, name: string) => panel(page).locator(".cf-figures").first().locator("tr", { hasText: name });
+const figure = async (page: Page, name: string) => parseFloat(await row(page, name).locator("td").first().innerText());
+const count = (page: Page) => panel(page).locator(".cf-list tbody tr").count();
+
+async function load(page: Page, name: string, buffer: Buffer) {
+  await page
+    .locator('input[type="file"][accept*=".wav"]')
+    .first()
+    .setInputFiles({ name, mimeType: "audio/wav", buffer });
+  await expect
+    .poll(() => page.evaluate(() => (window as any).__oversample_test().currentFile))
+    .toBe(name);
+}
+
+async function open(page: Page, name: string, buffer: Buffer): Promise<string[]> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await load(page, name, buffer);
+  if (!(await page.locator(".right-sidebar .sidebar-tab-dropdown").isVisible())) {
+    await page.locator("button.toolbar-sidebar-tab-right").click();
+  }
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Call measurements$/ }).click();
+  return errors;
+}
+
+/** The main view's picture, to see whether the marks changed it. */
+const picture = (page: Page) =>
+  page
+    .locator(".main-view .chart-stage > canvas")
+    .first()
+    .evaluate((c: HTMLCanvasElement) => c.toDataURL());
+
+test("a call has its name and figures, and the row of calls has its interval", async ({ page }) => {
+  const errors = await open(page, "calls.wav", calls(0.6));
+  await expect(panel(page).locator(".cf-name")).toHaveText("FM-QCF", { timeout: 30_000 });
+  await expect.poll(() => count(page)).toBe(5);
+
+  expect(await figure(page, "Length")).toBeGreaterThan(5);
+  expect(await figure(page, "Length")).toBeLessThan(7);
+  expect(Math.abs((await figure(page, "Peak")) - 46)).toBeLessThan(1);
+  expect(Math.abs((await figure(page, "Characteristic")) - 46)).toBeLessThan(0.7);
+  expect(Math.abs((await figure(page, "End")) - 46)).toBeLessThan(0.7);
+  expect(await figure(page, "Start")).toBeGreaterThan(60);
+
+  const interval = panel(page).locator(".cf-sequence tr", { hasText: "Interval" });
+  await expect(interval).toContainText("90");
+  await expect(panel(page).locator(".cf-sequence tr", { hasText: "Feeding buzz" })).toContainText("not found");
+
+  // Another call from the buttons and from the list.
+  const place = panel(page).locator(".cf-steps span");
+  await panel(page).locator(".cf-list tbody tr").nth(1).click();
+  await expect(place).toHaveText("2 of 5");
+  await panel(page).getByLabel("Next call").click();
+  await expect(place).toHaveText("3 of 5");
+  await panel(page).getByLabel("Previous call").click();
+  await expect(place).toHaveText("2 of 5");
+
+  // And with a click on it in the picture.
+  const view = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
+  const x = await page.evaluate((t) => {
+    const s = (window as any).__oversample_test();
+    return ((t - s.scrollOffset) * s.zoom) / s.timeRes;
+  }, FIRST_S + 3 * EVERY_S + LENGTH_S / 2);
+  await page.mouse.click(view.x + x, view.y + view.height * 0.4);
+  await expect(place).toHaveText("4 of 5");
+  expect(errors).toEqual([]);
+});
+
+test("the switch draws and removes the marks", async ({ page }) => {
+  await open(page, "calls.wav", calls(0.6));
+  await expect(panel(page).locator(".cf-name")).toBeVisible({ timeout: 30_000 });
+  const on = panel(page).getByRole("switch");
+  await expect(on).toHaveAttribute("aria-checked", "true");
+  let last = "";
+  await expect
+    .poll(async () => {
+      const now = await picture(page);
+      const same = now === last;
+      last = now;
+      return same;
+    })
+    .toBe(true);
+  await on.click();
+  await expect.poll(async () => (await picture(page)) === last).toBe(false);
+  await on.click();
+  await expect.poll(async () => (await picture(page)) === last).toBe(true);
+});
+
+test("a species is compared, and only for the recording it was chosen in", async ({ page }) => {
+  await open(page, "calls.wav", calls(0.6));
+  const species = panel(page).locator(".cf-species");
+  await expect(species.first()).toBeVisible({ timeout: 30_000 });
+  await expect(panel(page).locator(".cf-compare")).toHaveCount(0);
+  await species.nth(1).click();
+  await expect(species.nth(1)).toHaveAttribute("aria-expanded", "true");
+  await expect(panel(page).locator(".cf-compare")).toContainText("Typical");
+
+  await load(page, "other.wav", calls(0.4));
+  await expect.poll(() => count(page)).toBe(3);
+  await expect(panel(page).locator(".cf-compare")).toHaveCount(0);
+});
+
+test("the calls are saved as a table", async ({ page }) => {
+  await open(page, "calls.wav", calls(0.6));
+  await expect.poll(() => count(page), { timeout: 30_000 }).toBe(5);
+  const waiting = page.waitForEvent("download");
+  await panel(page).getByRole("button", { name: "Save CSV" }).click();
+  const file = await waiting;
+  expect(file.suggestedFilename()).toBe("calls_calls.csv");
+  const lines = fs.readFileSync(await file.path(), "utf8").trim().split("\r\n");
+  expect(lines).toHaveLength(6);
+  const [names, second] = [lines[0].split(","), lines[2].split(",")];
+  const of = (name: string) => second[names.indexOf(name)];
+  expect(of("name")).toBe("FM-QCF");
+  expect(Math.abs(Number(of("start_s")) - FIRST_S - EVERY_S)).toBeLessThan(0.001);
+  expect(Math.abs(Number(of("interval_ms")) - 90)).toBeLessThan(0.5);
+});
+
+test("kept calls are annotations with their name and figures", async ({ page }) => {
+  await open(page, "calls.wav", calls(0.6));
+  await expect.poll(() => count(page), { timeout: 30_000 }).toBe(5);
+  await panel(page).getByRole("button", { name: "Keep as annotations" }).click();
+  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Annotations/ }).click();
+  const list = page.locator(".right-sidebar");
+  await expect(list).toContainText("5 calls");
+  await expect(list).toContainText(/FM-QCF, 4[56]\.\d\u00a0kHz, [56]\.\d\u00a0ms/);
+});
+
+test("noise alone has no calls, and the message says where they were looked for", async ({ page }) => {
+  await open(page, "noise.wav", wav(0.5, noise));
+  await expect(panel(page).locator(".voice-message")).toContainText("No calls or clicks found in", {
+    timeout: 30_000,
+  });
+  await expect(panel(page).locator(".voice-message")).toContainText("kHz");
+  const save = panel(page).getByRole("button", { name: "Save CSV" });
+  await expect(save).toHaveAttribute("aria-disabled", "true");
+});
+
+test("a selection without a call in it is measured as one sound", async ({ page }) => {
+  // A tone that never stops: no part of it is a call.
+  await open(page, "tone.wav", wav(0.6, (t) => noise() + 0.2 * Math.sin(2 * Math.PI * 40_000 * t)));
+  await expect(panel(page).locator(".voice-message")).toBeVisible({ timeout: 30_000 });
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+  const view = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
+  const x = (secs: number) =>
+    page.evaluate((t) => {
+      const s = (window as any).__oversample_test();
+      return ((t - s.scrollOffset) * s.zoom) / s.timeRes;
+    }, secs);
+  const y = (khz: number) => view.y + view.height * (1 - khz / (RATE / 2000));
+  await page.mouse.move(view.x + (await x(0.2)), y(60));
+  await page.mouse.down();
+  await page.mouse.move(view.x + (await x(0.26)), y(25), { steps: 5 });
+  await page.mouse.up();
+  await expect(panel(page)).toContainText("The whole selection is measured as one sound.");
+  expect(Math.abs((await figure(page, "Peak")) - 40)).toBeLessThan(0.5);
+  expect(await figure(page, "Length")).toBeGreaterThan(50);
+});

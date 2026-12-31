@@ -515,13 +515,18 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                     })
                 });
             let explained = format!("{name}: {about}");
+            let (first, rest) = name.split_at(name.find(' ').unwrap_or(name.len()));
             view! {
                 <tr
                     title=about
                     on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
                 >
                     <th scope="row">
-                        <button class="voice-name">{r.point.map(|p| view! { {point_mark(p)}"\u{a0}" })}{name}</button>
+                        <button class="voice-name">
+                            // The mark stays on the first word's line.
+                            <span class="cf-first">{r.point.map(point_mark)}{first}</span>
+                            {rest}
+                        </button>
                     </th>
                     {match own {
                         Some(v) => view! { <td class="voice-num">{v}</td> }.into_any(),
@@ -665,7 +670,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                         {f.name()}
                         {is_own.then(|| view! { <span class="cf-own">" (recording\u{2019}s label)"</span> })}
                     </span>
-                    <span class="cf-inside">{format!("{} of {}", f.inside, f.known)}</span>
+                    <span class="cf-inside">{format!("{} of {} fit", f.inside, f.known)}</span>
                 </button>
                 {move || is_on().then(|| comparison(&against, &fit))}
             }

@@ -63,11 +63,15 @@
 .cf-figures .voice-subhead td {
     vertical-align: bottom;
 }
+/* A name wraps after its first word. */
+.cf-first {
+    white-space: nowrap;
+}
 /* The mark that this row's point has on the spectrogram. */
 .cf-point {
     width: 9px;
     height: 9px;
-    margin-right: 1px;
+    margin-right: 3px;
     vertical-align: -1px;
     fill: #fff;
 }
