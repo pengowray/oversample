@@ -13,8 +13,8 @@ export function partsOf(b, kit, draw) {
   b.parts = all.map((k, i) => [k, from[i], k.n]).filter(([, a, z]) => z > a)
 }
 
-// The one of the sources `all` whose plant is at `x`, `y`, or nothing. `until`: see `point` in stage.js.
-export function plantAt(all, x, y, until, {camera, box}) {
+// The one of the sources `all` whose plant is at `x`, `y`, or nothing.
+export function plantAt(all, x, y, {camera, box}) {
   const w = box.clientWidth, h = box.clientHeight, on = v => { v.project(camera); v.x = (v.x + 1) / 2 * w; v.y = (1 - v.y) / 2 * h; return v.z < 1 }
   // How far the pointer is from the line between two points.
   const far = () => { const u = B.x - A.x, v = B.y - A.y, k = Math.max(0, Math.min(1, ((x - A.x) * u + (y - A.y) * v) / (u * u + v * v + 1e-9))); return Math.hypot(x - A.x - u * k, y - A.y - v * k) }

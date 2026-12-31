@@ -176,7 +176,7 @@ pub fn missing(state: AppState, status: RwSignal<Status>, why: &'static str) -> 
                     class="psd-btn"
                     title="One-time download"
                     on:click=move |_| classifier::download(state, ModelChoice::BirdNetV3)
-                >"Download BirdNET+ V3.0 (72 MB)"</button>
+                >"Download BirdNET+"<span class="model-version">" V3.0"</span>" (72 MB)"</button>
             }
             .into_any(),
         ),

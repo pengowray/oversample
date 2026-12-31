@@ -273,6 +273,39 @@
         font-size: 11px;
     }
 }
+/* Beside the text where there is room for both, for a higher drawing. */
+@container (min-width: 340px) {
+    .pip-box[data-pip="drawing"]:not(.large) .pip-body:has(> .pip-offer .psd-btn) {
+        position: relative;
+    }
+    .pip-box[data-pip="drawing"]:not(.large) .pip-offer:has(.psd-btn) {
+        position: absolute;
+        inset: auto 8px 5px auto;
+        font-size: 0;
+        gap: 0;
+    }
+    .pip-box[data-pip="drawing"]:not(.large) .pip-offer .psd-btn {
+        font-size: 11px;
+    }
+    .pip-box[data-pip="drawing"]:not(.large) .pip-offer:has(.psd-btn) ~ .pip-text {
+        padding-right: 200px;
+    }
+    .pip-box[data-pip="drawing"]:not(.large, .compact) .pip-offer:has(.psd-btn) ~ .pip-text {
+        height: 32px;
+        justify-content: flex-start;
+    }
+}
+/* A phone's strip with several boxes. */
+@container (max-width: 205px) {
+    .pip-box[data-pip] .pip-offer .psd-btn {
+        padding: 3px 5px;
+        font-size: 10px;
+        white-space: nowrap;
+    }
+    .pip-offer .model-version {
+        display: none;
+    }
+}
 
 /* ── Size of the box ─────────────────────────────────────────────────── */
 .pip-size {

@@ -400,7 +400,8 @@ export class Garden {
     // A name is there for 3 s after its source comes in, in the debug view as long as the
     // source is, and while the pointer is on the plant.
     for (const b of this.sound.all) { let n = 0; while (n < 3.4 * FPS && t - n >= 0 && b.s.here[t - n] > 127) n++; b.named = !n || !b.s.name ? 0 : this.debug ? 1 : t - n >= 0 ? clamp(3.4 - n / FPS) : clamp(4 - s - D.base) }
-    const pointed = L.point && plantAt(this.sound.all.filter(b => b.s.name && b.s.here[t] > 127), ...L.point, L)
+    // A pointer that rests in a large box is hidden with the bars.
+    const pointed = L.point && !L.box.closest('.bars-hidden') && plantAt(this.sound.all.filter(b => b.s.name && b.s.here[t] > 127), L.point[0], L.point[1], L)
     if (pointed) pointed.named = 1
     L.names(this.sound.all, .3, pointed)
     const W = this.water

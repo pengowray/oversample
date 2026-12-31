@@ -11,10 +11,13 @@ use crate::pip::focus::{Focus, SoundId, SoundKey, Why};
 use crate::sound_models::PlayersHeard;
 use crate::state::AppState;
 use oversample_ipc::moments::{
-    DETAILS, PER_SECOND, QUIET, REGIONS, from_tags, has_talk_or_music, tell_apart,
+    from_tags, has_talk_or_music, tell_apart, DETAILS, PER_SECOND, QUIET, REGIONS,
 };
-use oversample_ipc::sound_models::{MUSIC_AT, SPEECH_AT, SoundModel, TAGS};
+use oversample_ipc::sound_models::{SoundModel, MUSIC_AT, SPEECH_AT, TAGS};
 use std::collections::HashMap;
+
+/// How many moments later than the drawing uses are measured while a recording plays: 5 s.
+const AHEAD_PLAYING: u32 = 15;
 
 /// What the network says of a moment.
 struct Told {
@@ -45,6 +48,14 @@ fn reading_of(m: u32) -> usize {
     (at_s * SoundModel::Players.per_second()) as usize
 }
 
+/// Where reading `n` is in a piece of `len` readings from reading `first` on. A recording
+/// can end before the middle of its last moment, so that one gets the `last` piece's last.
+fn reading_in(len: usize, first: f64, n: usize, last: bool) -> Option<usize> {
+    let i = n.checked_sub(first.round() as usize)?;
+    let i = if last { i.min(len.checked_sub(1)?) } else { i };
+    (i < len).then_some(i)
+}
+
 /// What the network says of the moments around the one shown.
 #[derive(Default)]
 pub(super) struct Voices {
@@ -52,7 +63,8 @@ pub(super) struct Voices {
     told: HashMap<u32, Told>,
     /// The moments that were last measured for, first and last.
     asked: Option<(u32, u32)>,
-    /// BirdNET can't be used: it is not on the device, or has stopped with an error.
+    /// The network chooses the kinds of sound, because BirdNET has no readings and can't be
+    /// used yet or any more.
     pub alone: bool,
 }
 
@@ -62,9 +74,7 @@ impl Voices {
     pub fn details(&self, key: SoundKey, m: u32) -> Option<[f32; DETAILS]> {
         let told = self.told.get(&m);
         match moments::details(key, m) {
-            Some(heard) => {
-                Some(told.map_or(heard, |t| tell_apart(&heard, t.speech, t.music)))
-            }
+            Some(heard) => Some(told.map_or(heard, |t| tell_apart(&heard, t.speech, t.music))),
             None => told.map(|t| t.alone),
         }
     }
@@ -93,8 +103,17 @@ impl Voices {
             };
         }
         let around = moments::around(moments::moment_at(focus.at_s));
+        // BirdNET's readings are there long before they are drawn, and these have to be too.
+        let ahead = if focus.why == Why::Playing {
+            AHEAD_PLAYING
+        } else {
+            0
+        };
+        let around = *around.start()..=*around.end() + ahead;
         self.told.retain(|m, _| around.contains(m));
+        let end_s = focus.end as f64 / f64::from(focus.key.rate);
         let unknown: Vec<u32> = around
+            .take_while(|&m| f64::from(m) / f64::from(PER_SECOND) < end_s)
             .filter(|m| !self.told.contains_key(m))
             .filter(|&m| match moments::details(focus.key, m) {
                 Some(r) => has_talk_or_music(&r),
@@ -123,8 +142,8 @@ impl Voices {
             let n = reading_of(m);
             let reading = pieces.iter().find_map(|(span, piece)| {
                 let first = span.start as f64 / rate * SoundModel::Players.per_second();
-                let at = n.checked_sub(first.round() as usize)? * each;
-                piece.get(at..at + each)
+                let i = reading_in(piece.len() / each, first, n, span.end >= focus.end)?;
+                piece.get(i * each..(i + 1) * each)
             });
             if let Some(r) = reading {
                 self.told.insert(m, told(r));
@@ -157,7 +176,8 @@ fn samples(focus: &Focus, (first, last): (u32, u32)) -> (u64, u64) {
     (at(first), at(last + 1))
 }
 
-/// Has the network hear the moments `span` of a recording. False when it still loads.
+/// Has the network hear the moments `span` of a recording. False when it has to be asked
+/// again: it still loads, or the sound was no longer `wanted` when its turn came.
 /// `asked`: a video waits for it.
 pub(super) async fn hear(
     state: AppState,
@@ -171,10 +191,28 @@ pub(super) async fn hear(
     };
     match can_use(state, SoundModel::Players, asked).await {
         Some(true) => {
-            measured::<PlayersHeard>(state, &sound, samples(focus, span), asked, wanted).await;
-            true
+            let span = samples(focus, span);
+            let heard = measured::<PlayersHeard>(state, &sound, span, asked, wanted).await;
+            heard.is_some()
         }
         Some(false) => true,
         None => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_last_moment_of_a_recording_has_a_reading() {
+        // 10.1 s: moment 30 is 10.0 to 10.33 s, and its middle is after the end.
+        let n = reading_of(30);
+        assert_eq!(n, 254);
+        assert_eq!(reading_in(3, 250.0, n, true), Some(2));
+        assert_eq!(reading_in(3, 250.0, n, false), None);
+        assert_eq!(reading_in(50, 250.0, n, true), Some(4));
+        assert_eq!(reading_in(50, 300.0, n, true), None);
+        assert_eq!(reading_in(0, 250.0, n, true), None);
     }
 }

@@ -154,6 +154,30 @@ for (const style of STYLES) {
   });
 }
 
+test("a long note is drawn in music and not in talking, also after a jump past its start", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Box: Plain, unlike } = window as any, app = (window as any).oversampleLineDrawing;
+    const kind = (region: number) => () => Array.from({ length: 58 }, (_, i) => (i === region ? 1 : 0));
+    // Notes of 6 s, each longer than the readings that are sent for a picture.
+    const notes = Array.from({ length: 12 }, (_, i) => [60 + i, 2 + 7 * i, 8 + 7 * i, 0.9]).flat();
+    const box = (style: string, region: number, played: number[]) => {
+      const b = new Plain(style, 0, kind(region));
+      app.music(b.el, Float32Array.from(played), new Float64Array());
+      return b;
+    };
+    return ["rings-traces", "traces", "rings"].flatMap((style) =>
+      [1, 8].map((region) => {
+        const seek = box(style, region, notes).rest(7.5), through = box(style, region, notes);
+        through.play(0, 7.5, 0.1);
+        return { style, region, played: unlike(seek, through.rest(7.5)), notes: unlike(seek, box(style, region, []).rest(7.5)) > 0 };
+      }),
+    );
+  });
+  // Region 1 is music, and 8 people.
+  expect(out).toEqual(out.map(({ style, region }) => ({ style, region, played: 0, notes: region === 1 })));
+});
+
 test("the drawing has its colours again after going back from far into a file", async ({ page }) => {
   await open(page);
   const out = await page.evaluate(() => {

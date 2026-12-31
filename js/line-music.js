@@ -15,9 +15,16 @@
 
   // Where a note is on the frequency axis: 0 is LOW and 1 is HIGH.
   const placeOf = (midi) => Math.log((440 * 2 ** ((midi - 69) / 12)) / LOW) / Math.log(HIGH / LOW);
-  // Someone talks without music at t. The network finds notes in talking too, and they
-  // are not drawn.
-  const talks = (v, t) => { const r = v.shares.get(Math.floor(3 * t)); return !!r && r[PEOPLE] > 0.45 && r[MUSIC] < 0.15; };
+  // Someone talks without music at t, or no reading says so yet. The network finds notes
+  // in talking too, and they are not drawn. The picture at `v.now` has the readings of
+  // the 13 moments before it (`moments::around`), and of older ones only when it has
+  // played through, so those don't count.
+  const SENT = 13;
+  function talks(v, t) {
+    const last = Math.floor(3 * v.now) - SENT, i = Math.max(Math.floor(3 * t), last + 1); let r;
+    for (let m = i; !r && m > i - v.late && m >= last; m--) r = v.shares.get(m);
+    return !r || (r[PEOPLE] > 0.45 && r[MUSIC] < 0.15);
+  }
   // The notes that sound between t0 and t1.
   const notesIn = (v, t0, t1) => (shows(v, 'played') && v.notes ? v.notes.filter((n) => n.b > t0 && n.a <= t1 && !talks(v, n.a)) : []);
   // How loud the sound is at a note's frequency at frame k, over 50 ms. Below the

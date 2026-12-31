@@ -179,6 +179,8 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         let (shown, gone) = (shown.clone(), gone.clone());
         async move {
             let mut before = now_ms();
+            // What it showed when it went out of sight, where nothing is measured for it.
+            let mut left = None::<Moment>;
             loop {
                 next_frame().await;
                 if gone.get() {
@@ -190,10 +192,11 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 let el = host.try_get_untracked().flatten();
                 let large = size.get_untracked() != Size::Box;
                 if !el.as_ref().is_some_and(|el| is_seen(state, el, large)) {
-                    shown.replace(None);
+                    left = shown.take().or(left);
                     continue;
                 }
-                let next = moment_shown(state, shown.borrow().as_ref(), step);
+                let next = moment_shown(state, shown.borrow().as_ref().or(left.as_ref()), step);
+                left = None;
                 if let (Some(m), Some(el)) = (&next, el) {
                     let style = state.viewmode.pip_drawing_style().get_untracked();
                     let off = state.viewmode.pip_drawing_off().get_untracked();
@@ -229,7 +232,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 let focus = m.focus;
                 let unknown = {
                     let mut voices = voices.borrow_mut();
-                    voices.alone = is_alone(state, status);
+                    voices.alone = is_alone(state, status, &voices, &focus);
                     voices.look(state, &focus)
                 };
                 if is_partial(state, &focus) || is_moving(&focus, &still) {
@@ -335,10 +338,17 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
     // Without BirdNET the smaller network, which comes with the app, chooses the lines.
     // Strokes has nothing but what BirdNET gives.
     let style = state.viewmode.pip_drawing_style();
-    let has_picture = Memo::new(move |_| {
-        style.get() != LineStyle::Strokes
-            && sound_models::trouble(state, SoundModel::Players).is_none()
-    });
+    // After an error the network is loaded again now and then: no picture until it works.
+    let works = Memo::new(
+        move |before: Option<&bool>| match state.sound_models.players().get() {
+            sound_models::Status::Ready => true,
+            sound_models::Status::Failed(_) => false,
+            sound_models::Status::NotLoaded | sound_models::Status::Loading => {
+                before.copied().unwrap_or(true)
+            }
+        },
+    );
+    let has_picture = Memo::new(move |_| style.get() != LineStyle::Strokes && works.get());
     let instead = move || {
         (!has_picture.get()).then(|| {
             crate::components::line_model::missing(
@@ -417,11 +427,27 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
     }
 }
 
-/// BirdNET can't be used: it is not on the device, or has stopped with an error.
-fn is_alone(state: AppState, status: RwSignal<Status>) -> bool {
-    let status = status.try_get_untracked();
-    matches!(status, Some(Status::NeedsDownload | Status::Failed(_)))
-        && untrack(|| sound_models::trouble(state, SoundModel::Players)).is_none()
+/// Whether `voices` choose the kinds of sound: BirdNET is not on the device, has stopped with
+/// an error, or was only just downloaded and has not read the sound at `focus` yet.
+fn is_alone(state: AppState, status: RwSignal<Status>, voices: &Voices, focus: &Focus) -> bool {
+    let without = match status.try_get_untracked() {
+        Some(Status::NeedsDownload | Status::Failed(_)) => true,
+        Some(Status::Loading | Status::Ready) => {
+            let now = moments::moment_at(focus.at_s);
+            let mut near = (0..=late(focus.why == Why::Live)).filter_map(|n| now.checked_sub(n));
+            voices.alone && !near.any(|m| moments::details(focus.key, m).is_some())
+        }
+        None => false,
+    };
+    let style = state.viewmode.pip_drawing_style().try_get_untracked();
+    // `ready` also loads the network again some time after an error.
+    let works = || {
+        let model = SoundModel::Players;
+        untrack(|| {
+            sound_models::ready(state, model) || sound_models::trouble(state, model).is_none()
+        })
+    };
+    without && style != Some(LineStyle::Strokes) && works()
 }
 
 pub(super) const STYLE_NAME: &str = "Line drawing style";
@@ -643,6 +669,26 @@ fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<M
     })
 }
 
+/// What to tell the user about a video that has no BirdNET from `at_ms` on, and from
+/// `grey_from` on no network for voices either.
+fn note_without(style: LineStyle, why: &str, at_ms: f64, grey_from: Option<f64>) -> String {
+    let part = part_from(at_ms);
+    let shows = match (style, grey_from) {
+        // Strokes has nothing but what the model gives.
+        (LineStyle::Strokes, _) => "is empty",
+        (_, Some(from)) if part_from(from) == part => "shows only a grey line",
+        _ => "has fewer kinds of lines",
+    };
+    let note = format!("The Line drawing box {shows} {part}: {why}.");
+    match grey_from {
+        Some(from) if shows == "has fewer kinds of lines" => {
+            let part = part_from(from);
+            format!("{note} It shows only a grey line {part}: the AI model for voices and instruments stopped.")
+        }
+        _ => note,
+    }
+}
+
 /// The drawing in an MP4 export (`super::video`), in an element of its own.
 pub(super) struct ForVideo {
     el: HtmlElement,
@@ -657,6 +703,8 @@ pub(super) struct ForVideo {
     model: VideoModel,
     /// Why there is no BirdNET in the whole video.
     without: Option<String>,
+    /// From when on, ms, the network for voices could not be used either.
+    grey_from: Option<f64>,
 }
 
 impl ForVideo {
@@ -673,19 +721,18 @@ impl ForVideo {
             facts: None,
             model: VideoModel::new(),
             without: None,
+            grey_from: None,
         }
     }
 
-    /// Whether a video can have the drawing of `style` without BirdNET.
-    pub(super) async fn can_do_without(state: AppState) -> bool {
-        state.viewmode.pip_drawing_style().get_untracked() != LineStyle::Strokes
-            && sound_models::get_ready(state, SoundModel::Players).await
+    /// Whether a video can have a drawing of `style` without BirdNET.
+    pub(super) async fn can_do_without(state: AppState, style: LineStyle) -> bool {
+        style != LineStyle::Strokes && sound_models::get_ready(state, SoundModel::Players).await
     }
 
     /// Draws without BirdNET, which can't be used: `why`.
     pub(super) fn without(&mut self, why: String) {
         self.without = Some(why);
-        self.voices.alone = true;
     }
 
     /// Gives the script all that the picture at `focus` uses, `now` ms into the
@@ -695,8 +742,13 @@ impl ForVideo {
         if self.without.is_none() {
             self.model.read(state, focus, now, wanted).await;
         }
-        if self.model.stopped().is_some() {
-            self.voices.alone = Self::can_do_without(state).await;
+        // Once that network has stopped too, the rest of the video is without it.
+        let no_birdnet = self.without.is_some() || self.model.stopped().is_some();
+        if no_birdnet && self.grey_from.is_none() {
+            self.voices.alone = Self::can_do_without(state, self.style).await;
+            if !self.voices.alone {
+                self.grey_from = Some(now);
+            }
         }
         if state.export.cancel().get_untracked() {
             return;
@@ -732,14 +784,7 @@ impl ForVideo {
             (None, Some((why, at_ms))) => (format!("BirdNET+ V3.0 stopped{why}"), at_ms),
             (None, None) => return None,
         };
-        let part = part_from(at_ms);
-        // Strokes has nothing but what the model gives.
-        let shows = match self.style {
-            LineStyle::Strokes => "is empty",
-            _ if self.voices.alone => "has fewer kinds of lines",
-            _ => "shows only a grey line",
-        };
-        Some(format!("The Line drawing box {shows} {part}: {why}."))
+        Some(note_without(self.style, &why, at_ms, self.grey_from))
     }
 
     /// The picture, `scale` px for each px of the element.
@@ -847,6 +892,37 @@ mod tests {
         assert_eq!((mean[0], mean[FIRST_MARK + 16]), (1.0, 0.45));
         assert_eq!(mean_of(&[none, none]), Some(none));
         assert_eq!(mean_of(&[]), None);
+    }
+
+    #[test]
+    fn a_video_s_note_says_what_is_missing_and_from_when() {
+        let why = "BirdNET+ V3.0 is not downloaded";
+        let rings = LineStyle::ALL[0];
+        assert_eq!(
+            note_without(rings, why, 0.0, None),
+            format!("The Line drawing box has fewer kinds of lines in the whole video: {why}.")
+        );
+        assert_eq!(
+            note_without(rings, why, 0.0, Some(0.0)),
+            format!("The Line drawing box shows only a grey line in the whole video: {why}.")
+        );
+        assert_eq!(
+            note_without(rings, why, 0.0, Some(5000.0)),
+            format!(
+                "The Line drawing box has fewer kinds of lines in the whole video: {why}. It shows \
+                 only a grey line after 5s in the video: the AI model for voices and instruments \
+                 stopped."
+            )
+        );
+        assert_eq!(
+            note_without(
+                LineStyle::Strokes,
+                "BirdNET+ V3.0 stopped",
+                5000.0,
+                Some(5000.0)
+            ),
+            "The Line drawing box is empty after 5s in the video: BirdNET+ V3.0 stopped."
+        );
     }
 
     #[test]

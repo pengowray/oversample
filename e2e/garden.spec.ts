@@ -335,7 +335,7 @@ test.describe("garden", () => {
     expect(errors).toEqual([]);
   });
 
-  test("nothing is drawn while another box fills the window", async ({ page }) => {
+  test("nothing is drawn while another box fills the window, and the same moment after it", async ({ page }) => {
     await page.addInitScript(() => {
       for (const k of ["spectrum", "drawing"]) localStorage.setItem(`oversample_pip_${k}`, "true");
     });
@@ -347,22 +347,48 @@ test.describe("garden", () => {
         const count = { garden: 0, drawing: 0 };
         const [garden, drawing] = [w.__oversample_garden, w.oversampleLineDrawing];
         const [of_garden, of_drawing] = [garden.frame, drawing.frame];
-        garden.frame = (...a: unknown[]) => (count.garden++, of_garden.apply(garden, a));
-        drawing.frame = (...a: unknown[]) => (count.drawing++, of_drawing.apply(drawing, a));
+        garden.frame = (...a: unknown[]) => (count.garden++, (w.moments[0] = a[0]), of_garden.apply(garden, a));
+        drawing.frame = (...a: unknown[]) => (count.drawing++, (w.moments[1] = a[1]), of_drawing.apply(drawing, a));
         await new Promise((done) => setTimeout(done, 500));
         garden.frame = of_garden;
         drawing.frame = of_drawing;
         return count;
       });
+    await page.evaluate(() => ((window as any).moments = []));
+    // The moment of a pointer that has left again stays.
+    const view = (await page.locator(".chart-stage > canvas").first().boundingBox())!;
+    await page.mouse.move(view.x + view.width * 0.2, view.y + 20);
+    await page.waitForTimeout(500);
+    await page.mouse.move(view.x + view.width * 0.2, 5);
     const seen = await asked();
     expect(seen.garden).toBeGreaterThan(0);
     expect(seen.drawing).toBeGreaterThan(0);
+    const moments = () => page.evaluate(() => (window as any).moments as number[]);
+    const before = await moments();
     const spectrum = page.locator('.pip-box[data-pip="spectrum"]');
     await spectrum.getByRole("button", { name: "Fill the window" }).click();
     await expect.poll(asked).toEqual({ garden: 0, drawing: 0 });
     await page.keyboard.press("Escape");
     await expect.poll(async () => Math.min(...Object.values(await asked()))).toBeGreaterThan(0);
     await expect(box(page).locator(".pip-empty")).toHaveCount(0);
+    expect(await moments()).toEqual(before);
+  });
+
+  test("the name of a tapped plant goes after 3 s, also while the sound plays", async ({ page }) => {
+    const errors = await open(page);
+    await page.keyboard.press("Space");
+    await expect.poll(async () => (await snap(page)).playheadTime, { timeout: 30_000 }).toBeGreaterThan(0.5);
+    const tapped = () => page.evaluate(() => !!(window as any).__oversample_garden.g.stage.point);
+    await box(page)
+      .locator(".pip-garden-host canvas")
+      .evaluate((c) => {
+        const r = c.getBoundingClientRect();
+        c.dispatchEvent(new PointerEvent("click", { pointerType: "touch", clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 }));
+      });
+    expect(await tapped()).toBe(true);
+    await expect.poll(tapped, { timeout: 10_000 }).toBe(false);
+    expect((await snap(page)).isPlaying).toBe(true);
+    expect(errors).toEqual([]);
   });
 
   test("with HFR on a bat's band the sound is drawn 10 times slower", async ({ page }) => {

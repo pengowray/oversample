@@ -67,3 +67,24 @@ test("without BirdNET the lines are drawn, music and people are named, and the d
   await expect(facts(page)).toHaveText("");
   expect(errors).toEqual([]);
 });
+
+test("the lines are drawn again some time after the network could not be loaded", async ({ page }) => {
+  test.setTimeout(120_000);
+  let asked = 0;
+  await page.route(/players[^/]*\.onnx/, (r) => (++asked === 1 ? r.abort() : r.fallback()));
+  await page.addInitScript(() => {
+    const now = Date.now.bind(Date);
+    (window as any).later = 0;
+    Date.now = () => now() + (window as any).later;
+  });
+  const errors = await open(page);
+  await expect(box(page).locator(".pip-empty")).toContainText("Needs an AI model.", { timeout: 30_000 });
+  // It is not tried again before 30 s.
+  await page.waitForTimeout(1000);
+  expect(asked).toBe(1);
+  await page.evaluate(() => ((window as any).later = 31_000));
+  await expect(box(page).locator(".pip-empty")).toHaveCount(0, { timeout: 30_000 });
+  await expect.poll(() => drawn(page), { timeout: 60_000 }).toBeGreaterThan(0.01);
+  expect(asked).toBe(2);
+  expect(errors).toEqual([]);
+});

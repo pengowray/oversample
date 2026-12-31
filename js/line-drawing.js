@@ -180,6 +180,7 @@
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, W, H);
     v.picture = (v.picture || 0) + 1;
+    v.now = t;
     DRAW[style](g, W, H, v, t, clamp(Math.min(W, H) / 420, 0.45, 1.2));
     for (const k of v.kept.keys()) { if (v.kept.size <= 100) break; v.kept.delete(k); }
   }

@@ -51,8 +51,10 @@ export class Horsetail {
   // `wave`: the wave now. It stands at one place of the picture, however the view moves.
   draw(s, wave) {
     const {e} = this, {stage} = e, {D} = e.sound, cam = stage.camera, w = stage.box.clientWidth, h = stage.box.clientHeight, x = s * FPS - .5, t = clamp(Math.floor(x), 0, T - 2), f = clamp(x - t), top = e.places.top[t]
-    // Where the way from the eye through that place meets the water.
-    const q = this.q.set(-1 + 2 * Math.max(.045, 26 / w), FOOT, .5).unproject(cam).sub(cam.position).normalize(), far = q.y < -.02 ? Math.min(-cam.position.y / q.y, 60) : 60, X = cam.position.x + q.x * far, Z = cam.position.z + q.z * far
+    // Where the way from the eye through that place meets the water, but not so far that it is
+    // lost in the fog.
+    const most = e.scene.fog.near + 8
+    const q = this.q.set(-1 + 2 * Math.max(.045, 26 / w), FOOT, .5).unproject(cam).sub(cam.position).normalize(), far = q.y < -.02 ? Math.min(-cam.position.y / q.y, most) : most, X = cam.position.x + q.x * far, Z = cam.position.z + q.z * far
     const flat = Math.hypot(cam.position.x - X, cam.position.z - Z), high = .96 * Math.hypot(flat, cam.position.y) * Math.tan(cam.fov * Math.PI / 360), foot = e.swell(X, Z), r = high * .013
     this.at = null
     if (!this.on || w < 260 || h < 170) return

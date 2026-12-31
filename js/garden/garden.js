@@ -46,7 +46,8 @@ export async function openGarden(box, ratio) {
     // False: there is nothing new to draw, or it is too soon. At most 60 pictures a second.
     draw(s, playing = true) {
       const now = performance.now(), gap = now - last
-      if (gap < stage.quality.gap || shown === s && stage.still) return false
+      // `still` also ends the name of a tapped plant, so it is asked for each picture.
+      if (gap < stage.quality.gap || stage.still && shown === s) return false
       if (playing) stage.time(gap)
       last = now
       shown = s

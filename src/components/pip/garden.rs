@@ -681,6 +681,8 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                 let still = Cell::new((-1.0, 0.0));
                 let mut sound = None::<SoundId>;
                 let mut hearing = None::<Hearing>;
+                // What it showed when it went out of sight, where nothing is measured for it.
+                let mut left = None::<Shown>;
                 loop {
                     next_frame().await;
                     if gone.get() {
@@ -688,10 +690,12 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                     }
                     let large = size.get_untracked() != Size::Box;
                     if !is_seen(state, &el, large) {
-                        shown.replace(None);
+                        left = shown.take().or(left);
                         continue;
                     }
-                    let next = shown_now(state, shown.borrow().as_ref(), large, &still);
+                    let before = shown.take().or(left.take());
+                    let next = shown_now(state, before.as_ref(), large, &still);
+                    shown.replace(before);
                     let Some(m) = &next else {
                         shown.replace(None);
                         say(Said::Analysing);

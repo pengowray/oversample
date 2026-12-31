@@ -149,7 +149,7 @@ export class Stage {
       if (e.name_ !== b.s.name || b.tagFor !== w) { this.write(e, b.s); b.tagWide = b.tagHigh = 0; b.tagFor = w }
       if (small || b.named <= 0) { e.style.opacity = 0; continue }
       const q = spot.set(b.x, 0, b.z + front * b.size).project(this.camera)
-      if (Math.abs(q.x) > 1.02) { e.style.opacity = 0; continue }
+      if (b !== pointed && Math.abs(q.x) > 1.02) { e.style.opacity = 0; continue }
       const wide = (b.tagWide ||= e.offsetWidth) + 6, high = (b.tagHigh ||= e.offsetHeight) + 3, X = (q.x + 1) / 2 * w, Y = (1 - q.y) / 2 * h
       let x = X, y = Y, far = Infinity
       // Beside each name that is there already, or under it.
@@ -157,7 +157,7 @@ export class Stage {
         const x1 = clamp(u, wide / 2, Math.max(wide / 2, w - wide / 2)), y1 = Math.min(v, h - high), d = Math.hypot(x1 - X, y1 - Y)
         if (d < far && !used.some(q => Math.abs(q.x - x1) < (q.wide + wide) / 2 - .5 && Math.abs(q.y - y1) < high - .5)) { x = x1; y = y1; far = d }
       }
-      if (far > 55) { e.style.opacity = 0; continue }
+      if (b !== pointed && far > 55) { e.style.opacity = 0; continue }
       used.push({x, y, wide, high})
       e.style.opacity = b.named
       e.style.transform = `translate(${x.toFixed(1)}px, ${y.toFixed(1)}px) translateX(-50%)`
