@@ -54,9 +54,11 @@ impl Hears {
     }
 
     /// While a recording of `rate` Hz is played at `speed` times normal speed. High sound is
-    /// what the Garden takes for it: HFR is on, on a band above 15 kHz.
+    /// what the Garden takes for it: HFR is on, on a band above 15 kHz. On a timeline a clip
+    /// can have a rate too low for such sound.
     pub fn at_speed(state: AppState, rate: u32, speed: f64) -> Self {
         match slow(state, rate) {
+            _ if rate < LEAST_RATE => Self::Low,
             1 => Self::Low,
             _ if speed * SLOWED_FROM <= 1.0 => Self::Slowed,
             _ => Self::High,
@@ -82,6 +84,9 @@ impl Hears {
 
 /// The levels are of the sound over this: below it are wind, steps and hands on the recorder.
 const FROM_HZ: f32 = 12_000.0;
+const LEAST_RATE: u32 = 32_000;
+/// Digital silence is not a level of the recording.
+const SILENT_DB: f32 = -115.0;
 /// The background is that of the 4 s before a moment, in 1/3 s.
 const BEFORE: u32 = 12;
 /// A sound is loud from this many dB over the background, and fully so this many dB later.
@@ -184,19 +189,29 @@ impl Bats {
     /// How loud each 1/30 s of moment `m` is, 0 to 1. `None` until it is measured, with the
     /// background before it.
     fn loud(&self, slowed: &Focus, m: u32) -> Option<[f32; EACH]> {
+        // Those of the sound before, until this one's are measured.
+        if self.sound.as_ref() != Some(&slowed.sound()) {
+            return None;
+        }
         let mut low = Vec::with_capacity(EACH * (BEFORE as usize + 1));
         for i in m.saturating_sub(BEFORE)..=m {
             match self.levels.get(&i) {
-                Some(levels) => low.extend(levels.low.iter().filter(|x| x.is_finite())),
+                Some(levels) => low.extend(levels.low.iter().filter(|x| **x > SILENT_DB)),
                 // The live buffer has dropped it.
                 None if start(slowed, i) < slowed.first() => {}
                 None => return None,
             }
         }
         low.sort_by(f32::total_cmp);
-        let background = *low.get(low.len() * 3 / 10)?;
         let loud = &self.levels.get(&m)?.loud;
-        Some(loud.map(|db| ((db - background - LOUD_FROM) / LOUD_OVER).clamp(0.0, 1.0).powf(1.5)))
+        let Some(background) = low.get(low.len() * 3 / 10) else {
+            return Some([0.0; EACH]);
+        };
+        Some(loud.map(|db| {
+            ((db - background - LOUD_FROM) / LOUD_OVER)
+                .clamp(0.0, 1.0)
+                .powf(1.5)
+        }))
     }
 
     /// The window BirdNET reads for moment `m`: the one with the most loud sound of it in its
@@ -229,7 +244,14 @@ impl Bats {
     pub fn wanted(&self, slowed: &Focus) -> Option<u32> {
         let (now, around) = (now(slowed), Self::around(slowed));
         let before = (now.saturating_sub(moments::BEHIND + HELD)..now).rev();
-        self.first_missing(slowed, (now..=*around.end()).chain(before))
+        // Of live sound only moments whose windows are all whole: until then another window
+        // can turn out to have the loudest sound.
+        let whole = |m: &u32| {
+            let last = m * SLOWER + SLOWER - 1;
+            slowed.why != Why::Live || moments::window_of(slowed, last).is_some()
+        };
+        let all = (now..=*around.end()).chain(before).filter(whole);
+        self.first_missing(slowed, all)
     }
 
     /// The same for a video's picture: only what that picture uses.
@@ -251,7 +273,7 @@ impl Bats {
         if !moments::has_window(slowed.key, chosen.window) {
             return None;
         }
-        let read = |s: usize| moments::details(slowed.key, m * SLOWER + s as u32);
+        let read = |s| moments::details_in(slowed.key, chosen.window, m * SLOWER + s as u32);
         mean((chosen.steps.iter()).filter_map(|&(s, loud)| Some((loud, read(s)?))))
     }
 
@@ -283,15 +305,43 @@ impl Bats {
         Some(quieter(calls(), loud[k as usize % EACH]))
     }
 
-    /// What the text names in moment `m`: what BirdNET hears, or no sound where it is quiet.
-    /// `None` while it is not read.
-    pub fn named(&self, slowed: &Focus, m: u32) -> Option<[f32; DETAILS]> {
-        let is_loud = self.loud(slowed, m)?.iter().any(|x| *x > LEAST);
-        if is_loud {
-            self.heard(slowed, m)
+    /// What the text names at `at_s` seconds of the picture: the mean of what BirdNET hears in
+    /// the loud sound of that whole second, or no sound when all of it is quiet. `None` when
+    /// it has loud sound that is not read. For the microphone it is the last second that is
+    /// all measured, and no sound only when nothing after it is loud.
+    pub fn named(&self, slowed: &Focus, at_s: f64) -> Option<[f32; DETAILS]> {
+        let (second, live) = (at_s.max(0.0) as u32, slowed.why == Why::Live);
+        let back = if live {
+            moments::BEHIND / PER_SECOND
         } else {
-            Some([0.0; DETAILS])
+            0
+        };
+        let mut loud_after = false;
+        for second in (second.saturating_sub(back)..=second).rev() {
+            let all = second * PER_SECOND..(second + 1) * PER_SECOND;
+            let measured: Vec<_> = all
+                .filter_map(|m| Some((m, self.loud(slowed, m)?)))
+                .collect();
+            let is_loud = |l: &[f32; EACH]| l.iter().any(|x| *x > LEAST);
+            let has_loud = measured.iter().any(|(_, l)| is_loud(l));
+            if live && measured.len() < PER_SECOND as usize {
+                loud_after |= has_loud;
+                continue;
+            }
+            if !has_loud {
+                let quiet = !measured.is_empty() && !loud_after;
+                return quiet.then_some([0.0; DETAILS]);
+            }
+            let heard = measured.iter().filter_map(|(m, _)| self.heard(slowed, *m));
+            if let Some(heard) = mean(heard.map(|r| (1.0, r))) {
+                return Some(heard);
+            }
+            if !live {
+                return None;
+            }
+            loud_after = true;
         }
+        None
     }
 
     /// The strokes and textures of moment `m`, from its window, and that window's number.
@@ -304,9 +354,9 @@ impl Bats {
         if sent == Some(chosen.window) || !moments::has_window(slowed.key, chosen.window) {
             return None;
         }
-        let read = |s: usize| moments::layers(slowed.key, m * SLOWER + s as u32, None);
+        let read = |s| moments::layers_in(slowed.key, chosen.window, m * SLOWER + s as u32);
         let steps: Vec<_> = (chosen.steps.iter())
-            .filter_map(|&(s, loud)| Some((s, loud, read(s)?.1)))
+            .filter_map(|&(s, loud)| Some((s, loud, read(s)?)))
             .collect();
         (!steps.is_empty()).then(|| (chosen.window, Rc::new(joined(&steps))))
     }
@@ -387,7 +437,10 @@ fn joined(steps: &[(usize, f32, Rc<Layers>)]) -> Layers {
     // Each half of the moment has the mean over its steps, and one with none the other's.
     let half = |n: usize| -> Option<Vec<f32>> {
         let all: Vec<&[f32]> = (steps.iter().filter(|s| s.0 * IN_STEP / EACH == n))
-            .flat_map(|s| s.2.textures.chunks_exact((s.2.textures.len() / IN_STEP).max(1)))
+            .flat_map(|s| {
+                s.2.textures
+                    .chunks_exact((s.2.textures.len() / IN_STEP).max(1))
+            })
             .collect();
         let first = all.first()?;
         let mean = |i: usize| all.iter().map(|t| t[i]).sum::<f32>() / all.len() as f32;
@@ -461,7 +514,10 @@ mod tests {
         let secs = samples.len() as f64 / f64::from(RATE);
         let mut slowed = Focus::of_test(1, RATE, secs).slowed(SLOWER);
         slowed.at_s = at_s * f64::from(SLOWER);
-        let mut bats = Bats::default();
+        let mut bats = Bats {
+            sound: Some(slowed.sound()),
+            ..Bats::default()
+        };
         for m in 0..(secs * 3.0).ceil() as u32 {
             let (a, z) = (start(&slowed, m) as usize, start(&slowed, m + 1) as usize);
             let lead = a.min(512);
@@ -481,7 +537,10 @@ mod tests {
         // Moment 61 of the slower sound is in the middle of the window from 55 on, and 99 in
         // that of the one from 95 on.
         let window = |m| bats.window(&slowed, m).map(|c| c.window);
-        assert_eq!([5, 6, 7, 8, 9].map(window), [None, Some(55), None, None, Some(95)]);
+        assert_eq!(
+            [5, 6, 7, 8, 9].map(window),
+            [None, Some(55), None, None, Some(95)]
+        );
         // First at the moment on show and after it, then before.
         assert_eq!(bats.wanted(&slowed), Some(95));
         assert_eq!(bats.wanted_for_picture(&slowed), Some(55));
@@ -493,12 +552,46 @@ mod tests {
         let all = bats.details(&slowed);
         assert!(all[&6][CALLS] > 0.95 && all[&6][QUIET] < 0.05);
         assert_eq!((all[&5][CALLS], all[&5][QUIET]), (0.0, 1.0));
-        assert_eq!(bats.named(&slowed, 6), None);
-        assert_eq!(bats.named(&slowed, 5), Some([0.0; DETAILS]));
+        // The third second has the call and two quiet moments: it is not quiet.
+        assert_eq!(bats.named(&slowed, 2.5), None);
+        assert_eq!(bats.named(&slowed, 1.9), Some([0.0; DETAILS]));
         // The levels of the 4 s before a moment are needed too.
         let mut part = bats;
         part.levels.remove(&2);
         assert!(!part.details(&slowed).contains_key(&6));
+        // Those of another sound are not used.
+        let other = Focus::of_test(2, RATE, 5.0).slowed(SLOWER);
+        assert_eq!(part.loud(&other, 1), None);
+    }
+
+    #[test]
+    fn digital_silence_is_no_background() {
+        let mut samples = sound(&[]);
+        samples[..RATE as usize * 3 / 10].fill(0.0);
+        let (bats, slowed) = measured(&samples, 0.5);
+        for m in 0..3 {
+            assert!(
+                bats.loud(&slowed, m).unwrap().iter().all(|x| *x < LEAST),
+                "moment {m}"
+            );
+        }
+        // A recording of nothing else is quiet too.
+        let (bats, slowed) = measured(&vec![0.0; 2 * RATE as usize], 1.0);
+        assert_eq!(bats.named(&slowed, 1.0), Some([0.0; DETAILS]));
+    }
+
+    #[test]
+    fn a_live_moment_is_read_when_all_of_it_is_there() {
+        let (bats, mut slowed) = measured(&sound(&[2.05, 3.1, 3.3]), 3.4);
+        slowed.why = Why::Live;
+        slowed.key.file = None;
+        let mut bats = bats;
+        bats.sound = Some(slowed.sound());
+        // Moment 9 is 3 to 3.33 s, and its last window goes on to 3.47 s.
+        slowed.end = (3.45 * f64::from(RATE)) as u64;
+        assert_eq!(bats.wanted(&slowed), Some(55));
+        slowed.end = (3.5 * f64::from(RATE)) as u64;
+        assert_eq!(bats.wanted(&slowed), Some(90));
     }
 
     #[test]
@@ -534,7 +627,10 @@ mod tests {
             _ => 0.0,
         });
         let quiet = quieter(kind, 0.0);
-        assert_eq!((quiet[0], quiet[QUIET], quiet[FIRST_MARK], quiet[REGIONS]), (0.0, 1.0, 0.0, 0.7));
+        assert_eq!(
+            (quiet[0], quiet[QUIET], quiet[FIRST_MARK], quiet[REGIONS]),
+            (0.0, 1.0, 0.0, 0.7)
+        );
         assert_eq!(quieter(kind, 0.5), kind);
     }
 }

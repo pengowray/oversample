@@ -778,14 +778,14 @@ test("there is a ring for the lowest and highest sounds and at the start of a re
   for (const [name, lit] of Object.entries(out)) expect(lit, name).toBeGreaterThan(250);
 });
 
-test("a frequency just over a whole kHz has the colour of that kHz", async ({ page }) => {
+test("a frequency just over or under a whole kHz has the colour of its own kHz", async ({ page }) => {
   await open(page);
-  const out = await page.evaluate(() => [2030, 3040, 5050, 7070].map((hz) => {
+  const out = await page.evaluate(() => [2030, 3040, 5050, 7070, 2985, 6985].map((hz) => {
     const { Sound } = (window as any).oversampleLineSound, { bandOf } = (window as any).oversampleLineParts, S = new Sound(32_000, 0);
     for (let p = 0; p < 30; p++) S.add(p, Float32Array.from({ length: 3200 }, (_, i) => 0.3 * Math.sin((2 * Math.PI * hz * (p * 3200 + i)) / 32_000)));
     while (!S.measure(2)); return bandOf(S, S.peaks(200)[0][3]);
   }));
-  expect(out).toEqual([2, 3, 5, 7]);
+  expect(out).toEqual([2, 3, 5, 7, 2, 6]);
 });
 
 /** Calls of a bat, 4 ms from 60 to 35 kHz about 11 times a second, over a little noise: by
@@ -814,7 +814,7 @@ for (const style of STYLES) {
   });
 }
 
-test("a bat's short call is as strong wherever in a frame it is, and has the colour of its kHz", async ({ page }) => {
+test("a bat's short call is as strong wherever in a frame it is, and has the colour of its 10 kHz", async ({ page }) => {
   await open(page);
   const out = await page.evaluate((rate) => {
     const { Sound } = (window as any).oversampleLineSound, { bandOf } = (window as any).oversampleLineParts;
@@ -829,17 +829,68 @@ test("a bat's short call is as strong wherever in a frame it is, and has the col
       return Math.max(...[179, 180, 181, 182].map((k) => S.db[k]));
     });
     const tone = (hz: number) => (t: number) => 0.3 * Math.sin(2 * Math.PI * hz * t);
-    const band = (S: any) => bandOf(S, S.peaks(200)[0][3]);
+    const band = (S: any) => bandOf(S, S.peaks(200)[0][3]), tones = [23_100, 45_500, 110_700, 39_950, 49_950, 89_950];
     return {
       apart: Math.max(...levels) - Math.min(...levels),
-      real: [23_100, 45_500, 110_700].map((hz) => band(measured(rate, 10, 1, tone(hz)))),
-      slowed: [23_100, 45_500, 110_700].map((hz) => band(measured(rate / 10, 1, 10, tone(hz / 10)))),
+      real: tones.map((hz) => band(measured(rate, 10, 1, tone(hz)))),
+      slowed: tones.map((hz) => band(measured(rate / 10, 1, 10, tone(hz / 10)))),
     };
   }, BAT_RATE);
   // With one window in each frame of 10 ms it can be missed.
   expect(out.apart).toBeLessThan(6);
-  expect(out.real).toEqual([3, 5, 0]);
+  // The flags of high sound are for each 10 kHz. The last three are just under one.
+  expect(out.real).toEqual([2, 4, 1, 3, 4, 8]);
   expect(out.slowed).toEqual(out.real);
+});
+
+test("at 500 kHz a video's first picture has all of its sound measured", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => {
+    const { Box, reading, layers, unlike } = window as any, rate = 500_000;
+    // Loud until 4.5 s before the picture, so that its levels depend on the oldest sound.
+    const sound = (i: number) => {
+      const t = i / rate, u = (t % 0.0917) / 0.004, loud = t < 15.5 ? 0.6 : 0.02;
+      return (u < 1 ? loud * Math.sin(Math.PI * u) ** 2 * Math.sin(2 * Math.PI * 0.004 * (60000 * u - 12500 * u * u)) : 0) + 0.0005 * Math.sin(i * i);
+    };
+    const make = () => new Box("rings", 0, reading, sound, layers, rate, 10), box = make();
+    for (let i = 0; i < 60; i++) box.frame(20);
+    return unlike(box.pixels(), make().video(20));
+  });
+  expect(out).toBe(0);
+});
+
+test("in real time Traces and Scope show a bat's calls between their lines and figures", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(({ bat, rate }) => {
+    const { Sound, STEP, orbit } = (window as any).oversampleLineSound, sound = eval(bat), S = new Sound(rate, 0, 10);
+    for (let p = 0; p < 50; p++) S.add(p, Float32Array.from({ length: rate / 10 }, (_, i) => sound(p * (rate / 10) + i)));
+    while (!S.measure(4)); S.use(4);
+    // Each time that a line or a figure stands for, the call in it is where it looks.
+    const found = (every: number) => {
+      let calls = 0, seen = 0;
+      for (let k = Math.ceil(1.5 / every); (k + 1) * every < 4; k++) {
+        const from = k * every, to = (k + 1) * every - 0.001, first = Math.ceil(from / 0.0917) * 0.0917;
+        if (first + 0.004 > to) continue;
+        calls++; const again = orbit(S, S.loudest(from, to), 360).again;
+        if (again.reduce((n: number, x: number) => n + x, 0) / 360 > 0.6 && S.loud(Math.floor(S.loudest(from, to) / STEP) % 1600) > 0.5) seen++;
+      }
+      return [calls > 10, seen / calls];
+    };
+    return { traces: found(1 / 9), scope: found(0.05) };
+  }, { bat, rate: BAT_RATE });
+  for (const [many, share] of Object.values(out)) { expect(many).toBe(true); expect(share).toBeGreaterThan(0.9); }
+});
+
+test("there is no sound over half the sample rate", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate(() => [[96_000, 10, 1], [192_000, 10, 1], [19_200, 1, 10], [32_000, 1, 1]].map(([rate, axis, slower]) => {
+    const { Sound, BINS } = (window as any).oversampleLineSound, S = new Sound(rate, 0, axis, slower);
+    for (let p = 0; p < 30; p++) S.add(p, Float32Array.from({ length: rate / 10 }, (_, i) => 0.1 * Math.sin((p * rate + i) ** 2)));
+    while (!S.measure(2)); S.use(2);
+    const over = Array.from({ length: BINS }, (_, b) => b).filter((b) => S.hz(b / BINS) >= rate / 2);
+    return [over.length, over.filter((b) => S.level(200, b) > 0).length];
+  }));
+  expect(out).toEqual([[36, 0], [14, 0], [14, 0], [0, 0]]);
 });
 
 test("Scope's colour goes slowly from one frequency to the next", async ({ page }) => {
@@ -932,16 +983,53 @@ test("the notes that sound in music have an outline in the ring, with four corne
       noteShape(g, v, { tune, light: [255, 255, 255] }, t, 100, 1);
       return [sides.sort().join(" "), dots];
     };
+    // The strength of every side of a chord of five equally sure notes, held for 3 s, at
+    // times 1/30 s apart.
+    const held = (midi: number[]) => {
+      const S = new Sound(32_000, 0), tone = (i: number) => midi.reduce((sum, m) => { for (let h = 1; h < 6; h++) sum += (0.05 / h) * Math.sin((2 * Math.PI * 440 * 2 ** ((m - 69) / 12) * h * i) / 32_000); return sum; }, 0);
+      for (let p = 0; p < 100; p++) S.add(p, Float32Array.from({ length: 3200 }, (_, i) => (p < 60 || p >= 90 ? 0 : tone(p * 3200 + i)) + 1e-4 * Math.sin((p * 3200 + i) ** 2)));
+      const shares = new Map(Array.from({ length: 30 }, (_, m) => [m, Array.from({ length: 58 }, (_, i) => (i === 1 ? 1 : 0))]));
+      let before: Map<string, number> | null = null, jump = 0, least = 9;
+      for (let t = 6.3; t < 8.9; t += 1 / 30) {
+        while (!S.measure(t));
+        const v = { sound: S, off: new Set(), notes: midi.map((m) => ({ midi: m, a: 6, b: 9, sure: 0.9 })), shares, now: t, late: 6 };
+        const sides = new Map<string, number>(); let start = "";
+        const g = { save() {}, restore() {}, setLineDash() {}, beginPath() {}, fill() {}, arc() {}, strokeStyle: "", moveTo: (x: number, y: number) => { start = String(Math.round(Math.atan2(x, -y) * 6 / Math.PI)); }, lineTo(x: number, y: number) { sides.set(`${start} ${Math.round(Math.atan2(x, -y) * 6 / Math.PI)}`, Number(/([\d.]+)\)$/.exec(this.strokeStyle)![1])); }, stroke() {} };
+        noteShape(g, v, { tune: 1, light: [255, 255, 255] }, t, 100, 1);
+        least = Math.min(least, [...sides.values()].filter((x) => x > 0.3).length);
+        if (before) for (const k of new Set([...before.keys(), ...sides.keys()])) jump = Math.max(jump, Math.abs((before.get(k) || 0) - (sides.get(k) || 0)));
+        before = sides;
+      }
+      return [least, jump < 0.35];
+    };
     return {
+      held: [[48, 52, 55, 58, 62], [48, 51, 55, 58, 62, 65]].map(held),
       one: heard([60]), fifth: heard([48, 67]), major: heard([60, 64, 67]), octaves: heard([48, 64, 79]),
       four: heard([60, 64, 67, 70]), many: [3, 4].includes(heard([60, 62, 64, 65, 67, 69])[1] as number),
       talk: heard([60, 64, 67], 8), noMusic: heard([60, 64, 67], 9, 0),
     };
   });
   expect(out).toEqual({
+    held: [[4, true], [4, true]],
     one: ["", 1], fifth: ["C-G", 2], major: ["C-E C-G E-G", 3], octaves: ["C-E C-G E-G", 3],
     four: ["C-A# C-E E-G G-A#", 4], many: true, talk: ["", 0], noMusic: ["", 0],
   });
+});
+
+test("the ring has the mark of music only while no notes have an outline in it", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate((FIRST_MARK) => {
+    const { Box, unlike } = window as any, L = (window as any).oversampleLineDrawing;
+    const music = FIRST_MARK + (window as any).oversampleLineMarks.MARKS.findIndex((m: any) => m.id === "music");
+    const none = () => [[], new Array(96).fill(0)], sound = (i: number) => 0.2 * Math.sin((2 * Math.PI * 262 * i) / 32_000) + 0.001 * Math.sin(i * i);
+    const drawn = (mark: number, notes: number[] | null) => {
+      const box = new Box("rings", 0, () => Array.from({ length: 58 }, (_, i) => (i === 1 ? 1 : i === music ? mark : 0)), sound, none);
+      L.music(box.el, notes && Float32Array.from(notes), null); return box.video(8);
+    };
+    const mark = (notes: number[] | null) => unlike(drawn(1, notes), drawn(0, notes)) > 200;
+    return { unknown: mark(null), none: mark([]), old: mark([60, 1, 3, 0.9]), chord: mark([60, 4, 9, 0.9, 64, 4, 9, 0.9]) };
+  }, FIRST_MARK);
+  expect(out).toEqual({ unknown: true, none: true, old: true, chord: false });
 });
 
 test("the rings swell with the beats only in music", async ({ page }) => {

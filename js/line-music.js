@@ -87,21 +87,30 @@
   // A chord keeps its shape in every octave, and a major one is the turned shape of
   // another. `st.tune` is how surely this is music. `strong`: less for an older ring.
   const HOLD_S = 0.4, CORNERS = 4;
+  // How far a note is there at t, 0 to 1: it comes in 0.07 s and goes in `hold` s after it.
+  const there = (n, t, hold) => smooth(clamp((t - n.a) / 0.07)) * smooth(1 - clamp((t - n.b) / hold));
   // How strong each note name is at t, 0 to 1. After a note it goes in HOLD_S, so that the
   // notes of a broken chord have an outline too.
   function namesAt(v, t) {
-    const S = v.sound, most = Array(12).fill(0);
-    for (const n of notesIn(v, t - HOLD_S, t)) {
-      const level = levelOf(S, n, Math.floor(Math.min(t, n.b - 0.02) / STEP)), name = n.midi % 12;
-      const comes = smooth(clamp((t - n.a) / 0.07)), goes = smooth(1 - clamp((t - n.b) / HOLD_S));
-      most[name] = Math.max(most[name], (0.25 + surely(n) * (0.3 + 0.9 * level)) * comes * goes);
+    const S = v.sound, most = Array(12).fill(0), notes = notesIn(v, t - HOLD_S, t).map((n) => ({ n, name: n.midi % 12, much: there(n, t, HOLD_S) }));
+    // With more than CORNERS names the surest notes have the corners, and of equally sure
+    // ones the lowest. Their loudness doesn't choose: it changes all the time, and corners
+    // would come and go in a held chord.
+    notes.sort((p, q) => surely(q.n) - surely(p.n) || p.n.midi - q.n.midi || p.n.a - q.n.a);
+    const before = Array(12).fill(0);
+    for (const { n, name, much } of notes) {
+      // A corner fades as the note that takes its place comes.
+      const taken = before.reduce((sum, x, i) => (i === name ? sum : sum + x), 0), left = smooth(clamp(CORNERS - taken));
+      const level = levelOf(S, n, Math.floor(Math.min(t, n.b - 0.02) / STEP));
+      most[name] = Math.max(most[name], (0.25 + surely(n) * (0.3 + 0.9 * level)) * much * left);
+      before[name] = Math.max(before[name], much);
     }
-    // One that is hardly stronger than the first one left out is faint, so a corner never
-    // jumps when they change places.
-    const least = [...most].sort((a, b) => b - a)[CORNERS], over = most.map((x) => x * smooth(clamp((x - least) / 0.1)));
     // The strongest is 1: a quiet chord is as clear as a loud one, down to a level.
-    const top = Math.max(0.3, ...over); return over.map((x) => x / top);
+    const top = Math.max(0.3, ...most); return most.map((x) => x / top);
   }
+  // How far the outline has the place of the mark of music at t, 0 to 1. Music without notes
+  // has the mark: drums, or before the notes are known. Between two notes it stays away.
+  const outlined = (v, t) => Math.max(0, ...notesIn(v, t - 2, t).map((n) => there(n, t, 2)));
   function noteShape(g, v, st, t, r, z, strong = 1) {
     const all = strong * st.tune; if (all < 0.02) return;
     v.sound.use(t); const w = namesAt(v, t), on = w.map((_, name) => name).filter((name) => w[name] > 0.02);
@@ -139,5 +148,5 @@
 
   const offNotes = (v, particles) => particles.filter((m) => !isNote(v, m.born, m.at));
 
-  window.oversampleLineMusic = { isNote, noteBumps, noteLines, noteShape, offNotes, swellAt };
+  window.oversampleLineMusic = { isNote, noteBumps, noteLines, noteShape, offNotes, outlined, swellAt };
 })();

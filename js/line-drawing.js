@@ -165,7 +165,7 @@
     if (!v || !el.clientWidth || !el.clientHeight) return null;
     addCanvas(el, v);
     choose(v, style, off);
-    for (let i = 0; i < 20 && !v.sound.measure(t); i++);
+    for (let i = 0; i < 20 * v.sound.windows.length && !v.sound.measure(t); i++);
     // Drawn by the CPU: every picture is read back for the video, and a browser
     // with software graphics needs a second for these lines.
     draw(el, v, t, style, scale, { willReadFrequently: true });

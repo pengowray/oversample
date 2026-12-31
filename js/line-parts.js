@@ -183,7 +183,7 @@
         circle(u, h, r, width = 1.3) { const p = at(width); for (let n = 0; n <= 20; n++) { const q = (TAU * n) / 20; p[n ? "lineTo" : "moveTo"](...place(u + r * flat * Math.cos(q), h + r * Math.sin(q))); } },
       };
       SHAPES[MARKS[i].shape](D, pen);
-      return { much, lines };
+      return { much, lines, music: MARKS[i].id === 'music' };
     });
   }
   function drawMarks(g, st, marks, alpha, z, path = (p) => p) {
@@ -224,11 +224,11 @@
   const grain = (paths, much, [x, y], [x1, y1]) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k >= 0) { const p = pathOf(paths, k); p.moveTo(x, y); p.lineTo(x1, y1); } };
   // ---- the sound's own frequencies --------------------------------------
   // The colours of the app's frequency flags (`RESISTOR_BANDS` in colors.rs), one for
-  // each digit of the kHz, here light enough for a thin line on the ground.
+  // each digit, here light enough for a thin line on the ground.
   const BAND_RGB = [[118, 118, 118], [186, 112, 56], [255, 62, 56], [255, 160, 20], [255, 238, 40], [48, 196, 76], [72, 124, 255], [190, 88, 255], [168, 168, 168], [255, 255, 255]];
-  // The digit of the recording's frequency where the sound S has `hz`. Below 1 kHz there
-  // is no flag: -1.
-  const bandOf = (S, hz) => { const khz = Math.floor((S.slower * hz) / 1000); return khz < 1 ? -1 : khz % 10; };
+  // The digit of the recording's frequency where the sound S has `hz`, or -1 below the
+  // first flag. The spectrogram has a flag for each kHz, and for each 10 kHz of high sound.
+  const bandOf = (S, hz) => { const n = Math.floor((S.slower * hz) / (S.axis * S.slower > 1 ? 10000 : 1000)); return n < 1 ? -1 : n % 10; };
   // Every peak of the spectrum from t0 to t1, joined to the one it goes on as: a held
   // pitch is one line, a voice has a line for each harmonic, and noise is short pieces,
   // each at the time and frequency where the sound had it and as long as it lasted.

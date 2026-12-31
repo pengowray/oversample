@@ -7,7 +7,7 @@
   const { PLAIN } = window.oversampleLineRegions;
   const { NOISE, PULSES, STACK, START, TEX_BANDS, details, keep, moved, past, shows,
     strokesIn, styleAt, texturesDrawn } = window.oversampleLineMoment;
-  const { isNote, noteBumps, noteLines, noteShape, offNotes, swellAt } = window.oversampleLineMusic;
+  const { isNote, noteBumps, noteLines, noteShape, offNotes, outlined, swellAt } = window.oversampleLineMusic;
   const { GROUND, SLOT_T, TALL, aroundRing, css, dash, drawDrops, drawMarks,
     drawParticles, drawStrokes, dropPaths, dropsAround, faded, gone, grain, markPaths, ofATime,
     overtones, particlesAt, strokeFaded, BAND_RGB, bandOf, strongest, heardPaths, strokeHeard, flagged, pathOf, LEVELS, texturesAround } = window.oversampleLineParts;
@@ -62,9 +62,7 @@
     for (let i = 0; i < SLOT_T; i++) { const x = T(START, i / SLOT_T); if (x > 0.5 && x >= T(START, (i - 1) / SLOT_T) && x > T(START, (i + 1) / SLOT_T)) { starts.moveTo(...xy(i / SLOT_T, 1 - 0.16 * x)); starts.lineTo(...xy(i / SLOT_T, 1 + 0.3 * x)); out.starts = starts; } }
     out.overtones = over;
     out.drops = dropPaths(st, D, dropsAround(st));
-    // Music has the outline of its notes in the ring (`noteShape`) in place of a mark.
-    const marks = shows(v, 'played') ? st.marks.filter(([i]) => MARKS[i].id !== 'music') : st.marks;
-    out.marks = markPaths({ marks }, D, aroundRing(TALL), TALL / TAU);
+    out.marks = markPaths(st, D, aroundRing(TALL), TALL / TAU);
     return out;
   }
 
@@ -134,7 +132,9 @@
     // and what lies on them.
     const S = v.sound, st = styleAt(v, t) || PLAIN, swell = swellAt(v, st, t); S.use(t);
     const R = least * part * (1 + SWELL * swell), m0 = Math.floor(t * 3), KEEP = shows(v, 'older') ? 9 : 0;
-    const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => {
+    // Where the notes have an outline in the ring (`noteShape`), music has no mark.
+    const marked = (list, st, t) => { const left = 1 - st.tune * outlined(v, t); return left < 1 ? list.map((m) => (m.music ? { ...m, much: m.much * left } : m)).filter((m) => m.much > 0.01) : list; };
+    const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0, end = t) => {
       g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
       paths.forEach((p, s) => { const a = alpha * (s ? 0.75 : 1); if (Array.isArray(p)) strokeFaded(g, p, st.rgb, a); else { g.strokeStyle = css(st.rgb, a); g.stroke(p); } });
       if (dots && paths.heard) {
@@ -147,11 +147,11 @@
       if (dots) for (const o of paths.overtones) { g.lineWidth = z / r; g.strokeStyle = css(st.rgb, (0.25 + 0.6 * o.much) * alpha); g.stroke(o.path); }
       if (dots && paths.starts) { g.lineWidth = (1.6 * z) / r; g.strokeStyle = css(st.light, alpha); g.stroke(paths.starts); }
       if (dots) drawDrops(g, st, paths.drops, alpha, z / r);
-      if (marks) drawMarks(g, st, paths.marks, marks, z / r);
+      if (marks) drawMarks(g, st, marked(paths.marks, st, end), marks, z / r);
       g.restore();
     };
     // The older rings lie where the marks are: they are fainter under a strong mark.
-    const under = 1 - 0.6 * Math.max(0, ...st.marks.map((m) => m[1]));
+    const under = 1 - 0.6 * Math.max(0, ...marked(st.marks.map(([i, much]) => ({ much, music: MARKS[i].id === 'music' })), st, t).map((m) => m.much));
     for (let j = KEEP; j >= 1; j--) {
       const m = m0 - j, end = (m + 1) / 3 - 0.001, age = t - end;
       if (m < 0 || age > 3) continue;
@@ -159,7 +159,7 @@
       if (!c) { const st = past(v, end); if (!st) continue; c = { st, paths: ringPaths(v, st, end, 360) }; keep(v, `r${m}`, end, c); }
       const k = age / 3;
       const r = R * (1 + grown * k ** 0.8), [dx, dy] = moved(v, end, t);
-      ring(c.paths, c.st, r, 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), [dx, dy], true, 0.45 * (1 - k) ** 3);
+      ring(c.paths, c.st, r, 0.72 * under * (1 - k) ** 1.5, c.st.width * (1 - 0.45 * k), [dx, dy], true, 0.45 * (1 - k) ** 3, end);
       g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); noteShape(g, v, c.st, end, r, z, 0.65 * (1 - k) ** 2); noteBumps(g, v, end, r, z, 0.8 * (1 - k) ** 1.5); g.restore(); S.use(t);
     }
     const a = now(S, t), paths = ringPaths(v, st, t, 600), r = R * lerp(0.86, 1.06, a.loud);
@@ -198,7 +198,9 @@
       if (!c) {
         const st = live ? styleAt(v, t) || PLAIN : past(v, tk);
         if (!st || !S.measured(tk)) continue;
-        const D = details(v, tk, "frequency"), w = wave(S, tk), T = texturesDrawn(v, tk), row = Math.floor(tk / STEP), points = live ? 360 : 220, lines = [];
+        // Of a bat in real time a line has the loudest sound in its time.
+        const at = S.axis > 1 ? S.loudest(k / RATE, tk) : tk;
+        const D = details(v, at, "frequency"), w = wave(S, at), T = texturesDrawn(v, tk), row = Math.floor(at / STEP), points = live ? 360 : 220, lines = [];
         // Tone or noise: the line is there where its frequency goes on, and noise is loose
         // pieces around it. In `both` the rings show it.
         const clean = !plain && shows(v, 'tone'), held = clean ? heldAlong(S, row, points) : null;
@@ -317,7 +319,9 @@
       let c = j ? v.kept.get(`s${k}`) : null;
       if (!c) {
         const st = j ? past(v, tk) : styleAt(v, t) || PLAIN; if (!st) continue;
-        const D = details(v, tk, "time"), o = orbit(S, tk, points), p = new Path2D(), list = [], solid = [], tone = shows(v, 'tone');
+        // Of a bat in real time a figure has the loudest sound in its time.
+        const at = S.axis > 1 ? S.loudest(j ? tk - GAP : k0 * GAP, tk) : tk;
+        const D = details(v, at, "time"), o = orbit(S, at, points), p = new Path2D(), list = [], solid = [], tone = shows(v, 'tone');
         for (let i = 0; i < points; i++) {
           const x = o[2 * i], y = o[2 * i + 1], q = 1 + 0.45 * st.f(Math.atan2(y, x) / TAU + 0.5, 0, D);
           p.lineTo(x * q, y * q); list.push([x * q, y * q, o.again[i]]); solid.push(o.again[i] > 0.1 ? list[i] : null);
@@ -325,7 +329,7 @@
         // Tone or noise: the samples of the sound, joined where the sound repeats.
         // A tone is a line, and in a noise the samples are loose.
         const dots = []; if (tone) for (const i of o.samples) grain(dots, 0.9 * (1 - o.again[i]), list[i], [list[i][0] + 1e-4, list[i][1]]);
-        const [flag, lead] = shows(v, 'flags') ? strongest(S, tk) : [-1, 0], rgb = flagged(st.rgb, flag, lead * D.loudNow);
+        const [flag, lead] = shows(v, 'flags') ? strongest(S, at) : [-1, 0], rgb = flagged(st.rgb, flag, lead * D.loudNow);
         c = { st, p, line: tone ? faded(solid) : null, dots, rgb, rest: 1 - 0.9 * st.apart * (1 - D.loudNow), size: lerp(0.35, 1, D.loud), spot: D.spot, drops: j ? null : dropPaths(st, D, dropsAround(st)), marks: j ? [] : markPaths(st, D, aroundRing(0.42), 0.42 / TAU) }; if (j) keep(v, `s${k}`, tk, c);
       }
       const { st } = c, age = j ? (t - tk) / (KEEP * GAP) : 0, fade = c.rest * (j ? 0.5 * Math.max(0, 1 - age) ** 1.7 : 1), r = R * c.size * (1 + 0.35 * age);

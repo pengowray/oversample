@@ -63,11 +63,20 @@ struct Readings {
     /// the one that has it nearest its middle, so that it does not depend on
     /// the order in which the windows are read.
     layers: BTreeMap<u32, (Centred, Rc<Layers>)>,
+    /// Each window's own readings, of sound that is read slower ([`Focus::slow`]). See
+    /// [`details_in`].
+    by_window: BTreeMap<u32, Vec<Step>>,
     /// Windows read whose layers were dropped: read again when they are wanted.
     bare: HashSet<u32>,
     /// Which classes the model hears in each window (`oversample_ipc::who`), of
     /// those that were read while the Garden was open.
     who: BTreeMap<u32, Rc<[f32]>>,
+}
+
+/// What one window has of one of its moments. No place: there is no sound for the model.
+struct Step {
+    place: Option<Place>,
+    layers: Option<Rc<Layers>>,
 }
 
 /// The most moments whose layers are kept, and how many of them stay when there
@@ -108,10 +117,10 @@ impl Readings {
     }
 
     /// `layers`: of the step alone, its times from the step's start.
-    fn add_layers(&mut self, window: u32, step: usize, layers: Layers) {
+    fn add_layers(&mut self, window: u32, step: usize, layers: Rc<Layers>) {
         let (moment, centred) = (window + step as u32, (step.abs_diff(V3_STEPS / 2), window));
         if (self.layers.get(&moment)).is_none_or(|(old, _)| centred < *old) {
-            self.layers.insert(moment, (centred, Rc::new(layers)));
+            self.layers.insert(moment, (centred, layers));
         }
     }
 
@@ -134,6 +143,7 @@ impl Readings {
         self.layers.retain(|m, _| (from..=to).contains(m));
         let whole = |w: &&u32| **w >= from && **w + V3_STEPS as u32 <= to + 1;
         self.who.retain(|w, _| (from..=to).contains(w));
+        self.by_window.retain(|w, _| whole(&w));
         self.bare = self.windows.iter().filter(|w| !whole(w)).copied().collect();
     }
 
@@ -521,15 +531,22 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
             layers
         };
         let layers = Layers::of(layers);
+        let mut own = Vec::new();
         for (k, reading) in readings.chunks_exact(V3_EMBEDDING_LEN).enumerate() {
             let place = table.place(k, reading);
             // A window read again for its layers is already in the mean.
             if first {
                 of_sound.1.add(window + k as u32, k, place);
             }
-            if let Some(layers) = layers.as_ref().filter(|_| place.is_some()) {
-                of_sound.1.add_layers(window, k, layers.step(k));
+            let layers = layers.as_ref().filter(|_| place.is_some());
+            let layers = layers.map(|l| Rc::new(l.step(k)));
+            if let Some(layers) = &layers {
+                of_sound.1.add_layers(window, k, layers.clone());
             }
+            own.push(Step { place, layers });
+        }
+        if focus.slow > 1 {
+            of_sound.1.by_window.insert(window, own);
         }
         of_sound.1.trim_layers(window);
         r.push(of_sound);
@@ -585,6 +602,30 @@ pub fn layers(key: SoundKey, m: u32, sent: Option<u32>) -> Option<(u32, Rc<Layer
         let of_sound = r.iter().find(|(k, _)| *k == key)?;
         let ((_, window), layers) = of_sound.1.layers.get(&m)?;
         (sent != Some(*window)).then(|| (*window, layers.clone()))
+    })
+}
+
+/// [`details`] of moment `m` from window `window` alone, of slower sound: the same whichever
+/// other windows are read. A picture in real time reads one window for each of its moments
+/// (`components::pip::drawing_bats`), and the slower picture of the same sound reads more.
+pub fn details_in(key: SoundKey, window: u32, m: u32) -> Option<[f32; DETAILS]> {
+    let place = in_window(key, window, m, |step| step.place)?;
+    let Some(place) = place else {
+        return Some([0.0; DETAILS]);
+    };
+    TABLE.with(|t| t.borrow().as_ref().map(|t| t.details(&place)))
+}
+
+/// [`layers`] of moment `m` from window `window` alone.
+pub fn layers_in(key: SoundKey, window: u32, m: u32) -> Option<Rc<Layers>> {
+    in_window(key, window, m, |step| step.layers.clone())?
+}
+
+fn in_window<T>(key: SoundKey, window: u32, m: u32, get: impl Fn(&Step) -> T) -> Option<T> {
+    READINGS.with_borrow(|r| {
+        let (_, r) = r.iter().find(|(k, _)| *k == key)?;
+        let steps = r.by_window.get(&window)?;
+        steps.get(m.checked_sub(window)? as usize).map(get)
     })
 }
 
@@ -694,9 +735,11 @@ mod tests {
 
     #[test]
     fn a_moment_s_layers_are_of_the_window_that_has_it_nearest_the_middle() {
-        let of = |v: f32| Layers {
-            textures: vec![v],
-            strokes: Vec::new(),
+        let of = |v: f32| {
+            Rc::new(Layers {
+                textures: vec![v],
+                strokes: Vec::new(),
+            })
         };
         let windows = [(5, 5), (8, 2), (10, 0), (6, 4)];
         for order in [[0, 1, 2, 3], [3, 2, 1, 0], [2, 3, 0, 1]] {
@@ -721,11 +764,11 @@ mod tests {
         assert_eq!(order, [2, 5, 7, 10, 12, 15, 17, 20]);
     }
 
-    fn no_layers() -> Layers {
-        Layers {
+    fn no_layers() -> Rc<Layers> {
+        Rc::new(Layers {
             textures: Vec::new(),
             strokes: Vec::new(),
-        }
+        })
     }
 
     #[test]

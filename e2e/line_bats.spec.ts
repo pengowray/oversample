@@ -26,7 +26,7 @@ async function open(page: Page): Promise<string[]> {
   page.on("pageerror", (e) => errors.push(String(e)));
   await page.addInitScript(() => {
     localStorage.setItem("oversample_pip_drawing", "true");
-    const kept = ((window as any).kept = { starts: [] as number[][], layers: new Set<number>() });
+    const kept = ((window as any).kept = { starts: [] as number[][], layers: new Set<number>(), t: 0 });
     let real: any;
     Object.defineProperty(window, "oversampleLineDrawing", {
       configurable: true,
@@ -35,6 +35,7 @@ async function open(page: Page): Promise<string[]> {
         real = {
           ...o,
           start: (el: unknown, ...a: number[]) => (kept.starts.push(a), kept.layers.clear(), o.start(el, ...a)),
+          frame: (el: unknown, t: number, ...a: unknown[]) => ((kept.t = t), o.frame(el, t, ...a)),
           layers: (el: unknown, m: number, ...a: unknown[]) => (kept.layers.add(m), o.layers(el, m, ...a)),
         };
       },
@@ -86,7 +87,7 @@ test("with HFR on a bat is drawn in real time, and 10 times slower while playbac
   await expect.poll(() => started(page), { timeout: 30_000 }).toEqual([RATE, 10, 1]);
   await box(page).getByRole("button", { name: "Fill the window" }).click();
   await at(page, "1.2");
-  await expect(facts(page)).toHaveText(/^Slowed 10×: insects\s*$/, { timeout: 60_000 });
+  await expect(facts(page)).toHaveText(/^Slowed 10×, sounds like insects\s*$/, { timeout: 60_000 });
   expect(asked).toContain(`steps-at-${RATE / 10}`);
   await expect.poll(() => drawn(page), { timeout: 30_000 }).toBeGreaterThan(0.01);
   // The moments that BirdNET was asked about have strokes: only those with calls.
@@ -102,13 +103,47 @@ test("with HFR on a bat is drawn in real time, and 10 times slower while playbac
   await box(page).getByRole("button", { name: "Fill the window" }).click();
   // The play bar has the recording's own time.
   await at(page, "1.2");
-  await expect(facts(page)).toHaveText(/^Slowed 10×: /, { timeout: 60_000 });
+  await expect(facts(page)).toHaveText(/^Slowed 10×, sounds like /, { timeout: 60_000 });
   await expect.poll(() => drawn(page), { timeout: 30_000 }).toBeGreaterThan(0.01);
   await page.screenshot({ path: "test-results/line-bats-slowed.png" });
   await page.keyboard.press("Escape");
 
   await hfr(page).click();
   await expect.poll(async () => (await started(page)).slice(1), { timeout: 30_000 }).toEqual([1, 1]);
+  expect(errors).toEqual([]);
+});
+
+test("the box stays at the call that was pointed at when HFR or the speed changes", async ({ page }) => {
+  test.setTimeout(120_000);
+  await stayLocal(page);
+  const errors = await open(page);
+  const show = box(page).locator(".line-parts-button"), flags = page.locator('.line-parts-menu [data-part="flags"] .line-part-flags');
+  const colours = async (words: RegExp) => {
+    await show.click();
+    await expect(flags).toHaveText(words);
+    await page.keyboard.press("Escape");
+  };
+  await colours(/^\s*1\s*2\s.*8\s*9\u00a0kHz\s*$/);
+  // The moment on show, in seconds of the recording.
+  const moment = () =>
+    page.evaluate(() => {
+      const { t, starts } = (window as any).kept;
+      return t / starts.at(-1)[5];
+    });
+  const view = (await page.locator(".chart-stage > canvas").first().boundingBox())!;
+  await page.mouse.move(view.x + 0.2 * view.width, view.y + view.height / 3, { steps: 3 });
+  await page.waitForTimeout(300);
+  const pointed = await moment();
+  expect(pointed).toBeLessThan(1.5);
+  await hfr(page).click();
+  await expect.poll(() => started(page), { timeout: 30_000 }).toEqual([RATE, 10, 1]);
+  await page.waitForTimeout(300);
+  expect(await moment()).toBeCloseTo(pointed, 1);
+  await colours(/^\s*10\s*20\s.*80\s*90\u00a0kHz\s*$/);
+  await page.locator(".hearing-bar button", { hasText: /^TE/ }).first().click();
+  await expect.poll(() => started(page), { timeout: 30_000 }).toEqual([RATE / 10, 1, 10]);
+  await page.waitForTimeout(300);
+  expect(await moment()).toBeCloseTo(pointed, 1);
   expect(errors).toEqual([]);
 });
 

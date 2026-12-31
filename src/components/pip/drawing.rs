@@ -22,7 +22,7 @@ use crate::classifier::moments::{self, Status};
 use crate::components::line_model::VideoModel;
 use crate::line_feed::{every_nth, is_partial, late, Feed, PIECE_S, TICK_MS};
 use crate::live_embedding::ULTRASONIC_RATE;
-use crate::pip::focus::{visible_range, Focus, SoundKey, Why};
+use crate::pip::focus::{visible_range, Focus, SoundId, SoundKey, Why};
 use crate::pip::{LinePartsOff, LineStyle};
 use crate::settings::{self, keys};
 use crate::sound_models;
@@ -110,6 +110,8 @@ const MARK_NAMED_FROM: f32 = 0.3;
 #[derive(Clone)]
 struct Moment {
     hears: Hears,
+    /// The sound as it was recorded.
+    sound: SoundId,
     /// The sound as it is drawn: slower in [`Hears::Slowed`].
     focus: Focus,
     at_s: f64,
@@ -123,6 +125,11 @@ impl Moment {
         let mut focus = self.focus.clone();
         focus.at_s = self.at_s;
         self.hears.read(&focus)
+    }
+
+    /// The moment in seconds of the recording.
+    fn recorded_s(&self) -> f64 {
+        self.at_s / f64::from(self.focus.slow)
     }
 }
 
@@ -199,11 +206,10 @@ fn named_slower(
     at_s: f64,
     live: bool,
 ) -> Option<[f32; DETAILS]> {
-    let read = |m| match hears {
-        Hears::High => bats.named(slowed, m),
-        _ => moments::details(slowed.key, m),
-    };
-    reading_of_second(read, at_s, live)
+    match hears {
+        Hears::High => bats.named(slowed, at_s),
+        _ => reading_of_second(|m| moments::details(slowed.key, m), at_s, live),
+    }
 }
 
 #[component]
@@ -417,7 +423,14 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 let (mut feed, mut heard) = sent.take();
                 feed.set_high(m.hears == Hears::High);
                 feed.send_sound(state, &m.focus, m.at_s, &el).await;
-                send_readings(&mut feed, &m, &el, &voices.borrow(), &bats.borrow(), no_birdnet());
+                send_readings(
+                    &mut feed,
+                    &m,
+                    &el,
+                    &voices.borrow(),
+                    &bats.borrow(),
+                    no_birdnet(),
+                );
                 if m.hears == Hears::Low {
                     heard.send(&feed, &m.focus, music.borrow().as_ref(), &el);
                 }
@@ -514,7 +527,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 })
                 .collect_view()}
         </select>
-        <PartsMenu/>
+        <PartsMenu high=Signal::derive(move || hears.get() != Hears::Low)/>
     };
     view! {
         <PipFrame frame=frame tools=tools.into_any() size=size>
@@ -634,9 +647,7 @@ fn reading_of_second(
 ) -> Option<[f32; DETAILS]> {
     let readings = |second: u32| -> Vec<_> {
         let first = second * PER_SECOND;
-        (first..first + PER_SECOND)
-            .filter_map(&read)
-            .collect()
+        (first..first + PER_SECOND).filter_map(&read).collect()
     };
     let second = at_s.max(0.0) as u32;
     let mean = if live {
@@ -721,7 +732,7 @@ fn sounds_like(reading: &[f32; DETAILS], heard: Heard) -> SoundsLike {
         .filter(|(_, &far)| far >= MARK_NAMED_FROM)
         .max_by(|a, b| a.1.total_cmp(b.1));
     let line = by_share[0];
-    // How noise sounds 10 times slower says nothing of where it was recorded.
+    // What noise sounds like 10 times slower says nothing of where it was recorded.
     let region = |r: usize| match heard {
         Heard::Slower(_) if r == QUIET => (&[] as &[SoundIcon], "faint noise"),
         _ => (REGION_ICONS[r], NAMES[r]),
@@ -743,7 +754,8 @@ fn sounds_like(reading: &[f32; DETAILS], heard: Heard) -> SoundsLike {
     };
     let start = match heard {
         Heard::Low => "Below 15\u{a0}kHz:",
-        Heard::Slower(_) => "Slowed 10\u{d7}:",
+        // True of a picture in real time too.
+        Heard::Slower(_) => "Slowed 10\u{d7}, sounds like",
         Heard::All => "Sounds like",
     };
     SoundsLike {
@@ -765,9 +777,10 @@ fn live_behind(block_s: f64, rate: u32) -> f64 {
 /// `before`.
 fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<Moment> {
     let focus = Focus::now(state)?;
-    let hears = Hears::now(state, &focus);
+    let (hears, sound) = (Hears::now(state, &focus), focus.sound());
     let focus = hears.drawn(focus);
-    let before = before.filter(|b| b.hears == hears && b.focus.sound() == focus.sound());
+    // Also when the sound is drawn slower now, or no longer.
+    let before = before.filter(|b| b.sound == sound);
     let rate = f64::from(focus.key.rate);
     // At most 1 s: more is a page that was in the background.
     let block_s = before.map_or(0.0, |b| {
@@ -791,10 +804,10 @@ fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<M
         // With no pointer the moment last shown stays while it is in view.
         (Why::Rest, Some(b))
             if visible_range(state).is_some_and(|(from, to)| {
-                (from..=to).contains(&(b.at_s / f64::from(focus.slow) + focus.view_offset_s))
+                (from..=to).contains(&(b.recorded_s() + focus.view_offset_s))
             }) =>
         {
-            b.at_s
+            b.recorded_s() * f64::from(focus.slow)
         }
         _ => focus.at_s,
     };
@@ -802,6 +815,7 @@ fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<M
     let end_s = focus.end as f64 / rate;
     Some(Moment {
         hears,
+        sound,
         at_s: at_s.min(end_s).max(0.0),
         focus,
         block_s,
@@ -929,6 +943,7 @@ impl ForVideo {
 
     /// The same for bats and other high sound, which has no people, notes or beats.
     async fn step_high(&mut self, state: AppState, focus: &Focus, now: f64) {
+        let sound = focus.sound();
         let focus = self.hears.drawn(focus.clone());
         let slowed = self.hears.read(&focus);
         while drawing_bats::measure(&self.bats, state, &slowed).await {}
@@ -951,11 +966,19 @@ impl ForVideo {
             .map(|r| sounds_like(&r, Heard::of(self.hears, focus.key.rate)));
         let m = Moment {
             hears: self.hears,
+            sound,
             focus,
             at_s,
             block_s: 0.0,
         };
-        send_readings(&mut self.sent, &m, &self.el, &self.voices, &bats, no_birdnet);
+        send_readings(
+            &mut self.sent,
+            &m,
+            &self.el,
+            &self.voices,
+            &bats,
+            no_birdnet,
+        );
         self.at_s = at_s;
     }
 
@@ -1067,10 +1090,13 @@ mod tests {
         w[FIRST_MARK..].fill(0.0);
         let high = Heard::of(Hears::High, 256_000);
         let slowed = Heard::of(Hears::Slowed, 25_600);
-        assert_eq!(words(&w, high), "Slowed 10\u{d7}: animal calls");
-        assert_eq!(words(&w, slowed), "Slowed 10\u{d7}: animal calls");
+        let said = "Slowed 10\u{d7}, sounds like animal calls";
+        assert_eq!([words(&w, high), words(&w, slowed)], [said, said]);
         w[QUIET] = 1.0;
-        assert_eq!(words(&w, high), "Slowed 10\u{d7}: faint noise or animal calls");
+        assert_eq!(
+            words(&w, high),
+            "Slowed 10\u{d7}, sounds like faint noise or animal calls"
+        );
         assert_eq!(words(&none, high), "Quiet above 12\u{a0}kHz");
         assert_eq!(words(&none, slowed), "No sound");
     }
