@@ -717,7 +717,8 @@ fn sounds_like(reading: &[f32; DETAILS], heard: Heard) -> SoundsLike {
         return SoundsLike {
             start: match heard {
                 Heard::Low => "No sound below 15\u{a0}kHz",
-                Heard::Slower(Hears::High) => "Quiet above 12\u{a0}kHz",
+                // Not "quiet": a steady sound is its own background, however loud it is.
+                Heard::Slower(Hears::High) => "Only faint or steady sound above 12\u{a0}kHz",
                 Heard::Slower(_) | Heard::All => "No sound",
             },
             names: Vec::new(),
@@ -1097,7 +1098,8 @@ mod tests {
             words(&w, high),
             "Slowed 10\u{d7}, sounds like faint noise or animal calls"
         );
-        assert_eq!(words(&none, high), "Quiet above 12\u{a0}kHz");
+        let said = "Only faint or steady sound above 12\u{a0}kHz";
+        assert_eq!(words(&none, high), said);
         assert_eq!(words(&none, slowed), "No sound");
     }
 

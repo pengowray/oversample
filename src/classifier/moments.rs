@@ -144,7 +144,8 @@ impl Readings {
         let whole = |w: &&u32| **w >= from && **w + V3_STEPS as u32 <= to + 1;
         self.who.retain(|w, _| (from..=to).contains(w));
         self.by_window.retain(|w, _| whole(&w));
-        self.bare = self.windows.iter().filter(|w| !whole(w)).copied().collect();
+        // Those dropped earlier stay in it until they are read again.
+        (self.bare).extend(self.windows.iter().filter(|w| !whole(w)));
     }
 
     /// The window to read next of the microphone's sound, whose newest whole one
@@ -866,7 +867,14 @@ mod tests {
             r.windows.insert(w);
             r.bare.remove(&w);
             (0..9).for_each(|k| r.add_layers(w, k, no_layers()));
+            r.by_window.insert(w, Vec::new());
             r.trim_layers(w);
+        };
+        let whole = |r: &Readings| {
+            for w in r.windows.iter().filter(|w| r.has(**w)) {
+                assert!((*w..w + 9).all(|m| r.layers.contains_key(&m)), "window {w}");
+                assert!(r.by_window.contains_key(w), "window {w}");
+            }
         };
         for w in (0..=20_000).step_by(5) {
             read(&mut r, w);
@@ -876,11 +884,16 @@ mod tests {
         // Every moment near the newest has its layers, and every window that
         // is read has all of its own.
         assert!((19_000..=20_000).all(|m| r.layers.contains_key(&m)));
-        for w in r.windows.iter().filter(|w| r.has(**w)) {
-            assert!((*w..w + 9).all(|m| r.layers.contains_key(&m)), "window {w}");
-        }
+        whole(&r);
         assert_eq!(r.next(10, 21_000, 2), Some(5));
         read(&mut r, 5);
         assert!(r.has(5) && r.layers.contains_key(&10));
+        // From the start again, until the layers at the end are dropped: those between that
+        // were dropped the first time are not taken for read.
+        for w in (10..=6_000).step_by(5) {
+            read(&mut r, w);
+        }
+        assert!(!r.has(20_000) && !r.has(8_000));
+        whole(&r);
     }
 }

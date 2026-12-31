@@ -99,8 +99,9 @@
     notes.sort((p, q) => surely(q.n) - surely(p.n) || p.n.midi - q.n.midi || p.n.a - q.n.a);
     const before = Array(12).fill(0);
     for (const { n, name, much } of notes) {
-      // A corner fades as the note that takes its place comes.
-      const taken = before.reduce((sum, x, i) => (i === name ? sum : sum + x), 0), left = smooth(clamp(CORNERS - taken));
+      // A corner fades as the note that takes its place comes. The others count against this
+      // note's own strength: when all notes of a chord fade together, none gets a corner.
+      const taken = before.reduce((sum, x, i) => (i === name ? sum : sum + Math.min(1, x / Math.max(much, 1e-3))), 0), left = smooth(clamp(CORNERS - taken));
       const level = levelOf(S, n, Math.floor(Math.min(t, n.b - 0.02) / STEP));
       most[name] = Math.max(most[name], (0.25 + surely(n) * (0.3 + 0.9 * level)) * much * left);
       before[name] = Math.max(before[name], much);

@@ -159,9 +159,10 @@
         if (!this.has(mid - half, mid + half)) continue;
         left--;
         const P = this.P; this.spectrum(j, mid);
-        let sum = 1e-12, top = 0, ti = 3;
+        // Of a bat in real time only the sound over `high` counts: wind can be louder.
+        const low = this.axis > 1 ? this.high : 3; let sum = 1e-12, top = 0, ti = low;
         const high = Math.min(FFT / 2, Math.ceil(this.edge[BINS]));
-        for (let i = 3; i < high; i++) { sum += P[i]; if (P[i] > top) { top = P[i]; ti = i; } }
+        for (let i = low; i < high; i++) { sum += P[i]; if (P[i] > top) { top = P[i]; ti = i; } }
         this.db[j] = 10 * Math.log10(sum);
         for (let b = 0; b < BINS; b++) {
           const a = Math.min(FFT / 2 - 1, Math.floor(this.edge[b])), z = Math.min(FFT / 2, Math.max(a + 1, Math.ceil(this.edge[b + 1])));
@@ -292,10 +293,12 @@
       return null;
     }
     // When the sound is loudest from t0 to t1. A bat's call in real time takes a few ms: a
-    // picture of one time in a while would have none of most calls.
+    // picture of one time in a while would have none of most calls. A frame is of the time that
+    // its middle is in, so that no frame is in two pictures. A time that has just begun has no
+    // middle yet: it has the frame of t0.
     loudest(t0, t1) {
-      const last = Math.floor(t1 / STEP); let k = last;
-      for (let i = Math.max(0, Math.floor(t0 / STEP)); i < last; i++) if (this.done[i % FRAMES] === i && this.db[i % FRAMES] > this.db[k % FRAMES]) k = i;
+      const first = Math.max(0, Math.round(t0 / STEP)), last = Math.max(0, Math.floor(t0 / STEP), Math.round(t1 / STEP) - 1), db = (i) => (this.done[i % FRAMES] === i ? this.db[i % FRAMES] : -Infinity);
+      let k = last; for (let i = first; i < last; i++) if (db(i) > db(k)) k = i;
       return Math.max(0, (k + 0.5) * STEP + this.windows[this.most[k % FRAMES]]);
     }
     measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return this.done[k % FRAMES] === k; }

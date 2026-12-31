@@ -85,7 +85,8 @@ impl Hears {
 /// The levels are of the sound over this: below it are wind, steps and hands on the recorder.
 const FROM_HZ: f32 = 12_000.0;
 const LEAST_RATE: u32 = 32_000;
-/// Digital silence is not a level of the recording.
+/// Under this is digital silence. Before the first sound it is not the background: a recording
+/// can start with some. Between sounds it is, as in a synth's file.
 const SILENT_DB: f32 = -115.0;
 /// The background is that of the 4 s before a moment, in 1/3 s.
 const BEFORE: u32 = 12;
@@ -196,17 +197,17 @@ impl Bats {
         let mut low = Vec::with_capacity(EACH * (BEFORE as usize + 1));
         for i in m.saturating_sub(BEFORE)..=m {
             match self.levels.get(&i) {
-                Some(levels) => low.extend(levels.low.iter().filter(|x| **x > SILENT_DB)),
+                Some(levels) => low.extend(levels.low.iter().filter(|x| x.is_finite())),
                 // The live buffer has dropped it.
                 None if start(slowed, i) < slowed.first() => {}
                 None => return None,
             }
         }
+        let first = low.iter().position(|x| *x > SILENT_DB);
+        let mut low = low.split_off(first.unwrap_or(low.len()));
         low.sort_by(f32::total_cmp);
         let loud = &self.levels.get(&m)?.loud;
-        let Some(background) = low.get(low.len() * 3 / 10) else {
-            return Some([0.0; EACH]);
-        };
+        let background = (low.get(low.len() * 3 / 10)).map_or(SILENT_DB, |x| x.max(SILENT_DB));
         Some(loud.map(|db| {
             ((db - background - LOUD_FROM) / LOUD_OVER)
                 .clamp(0.0, 1.0)
@@ -310,7 +311,9 @@ impl Bats {
     /// it has loud sound that is not read. For the microphone it is the last second that is
     /// all measured, and no sound only when nothing after it is loud.
     pub fn named(&self, slowed: &Focus, at_s: f64) -> Option<[f32; DETAILS]> {
-        let (second, live) = (at_s.max(0.0) as u32, slowed.why == Why::Live);
+        // The end of a recording of whole seconds is in its last second, not in the next one.
+        let last = (slowed.end.saturating_sub(1) as f64 / real_rate(slowed)) as u32;
+        let (second, live) = ((at_s.max(0.0) as u32).min(last), slowed.why == Why::Live);
         let back = if live {
             moments::BEHIND / PER_SECOND
         } else {
@@ -578,6 +581,43 @@ mod tests {
         // A recording of nothing else is quiet too.
         let (bats, slowed) = measured(&vec![0.0; 2 * RATE as usize], 1.0);
         assert_eq!(bats.named(&slowed, 1.0), Some([0.0; DETAILS]));
+    }
+
+    #[test]
+    fn calls_between_digital_silence_are_loud() {
+        for (secs, name) in [(0.005, "short"), (0.05, "long")] {
+            let samples: Vec<f32> = (0..2 * RATE)
+                .map(|i| {
+                    let t = f64::from(i) / f64::from(RATE);
+                    let tone = (std::f64::consts::TAU * 45_000.0 * t).sin() as f32;
+                    let call = [0.4, 0.75, 1.1, 1.45]
+                        .iter()
+                        .any(|c| (*c..c + secs).contains(&t));
+                    if call {
+                        0.03 * tone
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            let (bats, slowed) = measured(&samples, 1.0);
+            // The calls are in moments 1 to 4.
+            let is_loud = |m| bats.loud(&slowed, m).unwrap().iter().any(|x| *x > 0.9);
+            assert_eq!(
+                [0, 2, 3, 4, 5].map(is_loud),
+                [false, true, true, true, false],
+                "{name}"
+            );
+            assert_eq!(bats.named(&slowed, 1.0), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_recording_is_in_its_last_second() {
+        let (bats, slowed) = measured(&sound(&[]), 5.0);
+        assert_eq!(bats.named(&slowed, 5.0), Some([0.0; DETAILS]));
+        let (bats, slowed) = measured(&sound(&[4.5]), 5.0);
+        assert_eq!(bats.named(&slowed, 5.0), None);
     }
 
     #[test]

@@ -94,7 +94,7 @@ test("with HFR on a bat is drawn in real time, and 10 times slower while playbac
   await expect.poll(() => page.evaluate(() => (window as any).kept.layers.size), { timeout: 30_000 }).toBeGreaterThan(2);
   await page.screenshot({ path: "test-results/line-bats-real.png" });
   await at(page, "3.5");
-  await expect(facts(page)).toHaveText("Quiet above 12\u00a0kHz", { timeout: 30_000 });
+  await expect(facts(page)).toHaveText("Only faint or steady sound above 12\u00a0kHz", { timeout: 30_000 });
   expect(await page.evaluate(() => Math.max(...(window as any).kept.layers))).toBeLessThanOrEqual(6);
   await page.keyboard.press("Escape");
 

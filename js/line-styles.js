@@ -199,7 +199,7 @@
         const st = live ? styleAt(v, t) || PLAIN : past(v, tk);
         if (!st || !S.measured(tk)) continue;
         // Of a bat in real time a line has the loudest sound in its time.
-        const at = S.axis > 1 ? S.loudest(k / RATE, tk) : tk;
+        const at = S.axis > 1 ? S.loudest(k / RATE, live ? t : (k + 1) / RATE) : tk;
         const D = details(v, at, "frequency"), w = wave(S, at), T = texturesDrawn(v, tk), row = Math.floor(at / STEP), points = live ? 360 : 220, lines = [];
         // Tone or noise: the line is there where its frequency goes on, and noise is loose
         // pieces around it. In `both` the rings show it.

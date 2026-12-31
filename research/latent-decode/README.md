@@ -375,14 +375,16 @@ are then of the slower sound: a bat is "animal calls", "insects" or "trilling fr
 - **Normal speed, and live sound**: the drawing is in real time, with an axis from 1 to
   150 kHz. A spectrum of 10 ms is then the highest of 3 to 8 short ones, because a call of
   2 ms can lie between two of them. A line of Traces, which stands for 1/9 s, and a figure of
-  Scope, for 1/20 s, have the loudest sound in that time.
+  Scope, for 1/20 s, have the loudest spectrum in that time, of the sound over 8 kHz: with
+  wind louder than the calls, most lines had no call. Each spectrum is in one line and one
+  figure.
 
 In real time each 1/3 s is 10 steps of the slower sound. Reading them all would take 6 windows
 for each second, 2.3 times as long as the sound lasts in a browser on a desktop computer (one
 window: 0.39 s). `src/components/pip/drawing_bats.rs` reads one for each 1/3 s, the one with the
 loudest sound above 12 kHz, and none where it is quiet: 1.6 to 2.9 windows a second in three
 recordings of a serotine, a horseshoe bat and a Nathusius' pipistrelle. Loud is 7 dB or more over
-the background of the last 4 s, without digital silence. A live moment waits until the last
+the background of the last 4 s, without digital silence before the first sound. A live moment waits until the last
 window that can have it is whole: when it was read at once, a later window often had louder
 sound, and about a third of the calls had no reading. A moment's reading is the mean of that window's steps, weighted
 by how loud each is, with the quiet region in place of what is missing to a loud sound. It has
