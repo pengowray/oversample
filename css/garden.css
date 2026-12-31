@@ -273,13 +273,14 @@
         font-size: 11px;
     }
 }
-/* Beside the text where there is room for both, for a higher drawing. */
-@container (min-width: 340px) {
+/* Beside the text where the longest one has room for its two lines, for a higher drawing. */
+@container (min-width: 362px) {
     .pip-box[data-pip="drawing"]:not(.large) .pip-body:has(> .pip-offer .psd-btn) {
         position: relative;
     }
     .pip-box[data-pip="drawing"]:not(.large) .pip-offer:has(.psd-btn) {
         position: absolute;
+        z-index: 1;
         inset: auto 8px 5px auto;
         font-size: 0;
         gap: 0;

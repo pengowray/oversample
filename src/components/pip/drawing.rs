@@ -195,6 +195,8 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                     left = shown.take().or(left);
                     continue;
                 }
+                // Live sound goes on without it.
+                left = left.filter(|m| m.focus.why != Why::Live);
                 let next = moment_shown(state, shown.borrow().as_ref().or(left.as_ref()), step);
                 left = None;
                 if let (Some(m), Some(el)) = (&next, el) {
@@ -747,6 +749,7 @@ impl ForVideo {
         if no_birdnet && self.grey_from.is_none() {
             self.voices.alone = Self::can_do_without(state, self.style).await;
             if !self.voices.alone {
+                self.voices.end(focus.key);
                 self.grey_from = Some(now);
             }
         }

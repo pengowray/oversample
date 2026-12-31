@@ -52,6 +52,11 @@ test("without BirdNET the lines are drawn, music and people are named, and the d
   await expect(box(page).locator(".pip-empty")).toHaveCount(0);
   await expect.poll(() => drawn(page), { timeout: 60_000 }).toBeGreaterThan(0.01);
   await page.screenshot({ path: "test-results/line-without-birdnet-small.png" });
+  // The button can be pressed in each place that it has: under the drawing and beside the text.
+  for (const [w, h] of [[250, 190], [340, 190], [400, 190], [600, 190]]) {
+    await box(page).evaluate((e: HTMLElement, [w, h]) => Object.assign(e.style, { width: `${w}px`, height: `${h}px` }), [w, h]);
+    await download(page).click({ trial: true, timeout: 5000 });
+  }
   await box(page).getByRole("button", { name: "Fill the window" }).click();
   await at(page, "1.2");
   // The network hears 3 s at a time, so each part of this short sound has some of the other.

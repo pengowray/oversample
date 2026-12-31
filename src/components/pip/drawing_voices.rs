@@ -165,9 +165,15 @@ impl Voices {
         self.asked.replace(span) != Some(span)
     }
 
-    /// The network was not loaded yet.
     pub fn ask_again(&mut self) {
         self.asked = None;
+    }
+
+    /// The network can't be used any more, and neither can BirdNET: only what BirdNET has
+    /// read of the sound with `key` stays.
+    pub fn end(&mut self, key: SoundKey) {
+        self.alone = false;
+        self.told.retain(|&m, _| moments::details(key, m).is_some());
     }
 }
 
@@ -177,7 +183,7 @@ fn samples(focus: &Focus, (first, last): (u32, u32)) -> (u64, u64) {
 }
 
 /// Has the network hear the moments `span` of a recording. False when it has to be asked
-/// again: it still loads, or the sound was no longer `wanted` when its turn came.
+/// again: it can't be used yet, or the sound was no longer `wanted` when its turn came.
 /// `asked`: a video waits for it.
 pub(super) async fn hear(
     state: AppState,
@@ -195,8 +201,8 @@ pub(super) async fn hear(
             let heard = measured::<PlayersHeard>(state, &sound, span, asked, wanted).await;
             heard.is_some()
         }
-        Some(false) => true,
-        None => false,
+        // It loads, or failed and is loaded again some time after that.
+        Some(false) | None => false,
     }
 }
 
