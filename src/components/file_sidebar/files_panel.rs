@@ -611,50 +611,6 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     <div class="files-empty-sub">"Plug in a mic or drop a .wav"</div>
                                 </div>
                             })}
-                            // ── Mic detected chip ──
-                            // Shows when a USB mic is connected but no backend
-                            // is set yet (i.e. the user hasn't picked it). Click
-                            // opens the chooser; X dismisses for the session.
-                            // Reappears on the next USB-connect transition.
-                            {move || {
-                                let usb = state.mic.usb_connected().get();
-                                let has_backend = state.mic.backend().get().is_some();
-                                let dismissed = state.mic.chip_dismissed().get();
-                                let strat = state.mic.strategy().get();
-                                let show = state.is_tauri
-                                    && usb
-                                    && !has_backend
-                                    && !dismissed
-                                    && strat != crate::state::MicStrategy::None;
-                                show.then(|| {
-                                    let name = state.mic.device_name().get_untracked()
-                                        .unwrap_or_else(|| "USB mic".to_string());
-                                    view! {
-                                        <div class="mic-detected-chip"
-                                            role="button"
-                                            tabindex="0"
-                                            on:click=move |_| {
-                                                state.mic.pending_action().set(None);
-                                                state.mic.show_chooser().set(true);
-                                            }
-                                        >
-                                            <span class="mic-led ready" aria-hidden="true"></span>
-                                            <span class="mic-detected-text">
-                                                {format!("Mic detected: {name}")}
-                                                <span class="mic-detected-hint">"\u{00A0}\u{2014} tap to use"</span>
-                                            </span>
-                                            <button
-                                                class="mic-detected-close"
-                                                title="Dismiss"
-                                                on:click=move |ev: web_sys::MouseEvent| {
-                                                    ev.stop_propagation();
-                                                    state.mic.chip_dismissed().set(true);
-                                                }
-                                            >{"\u{00D7}"}</button>
-                                        </div>
-                                    }
-                                })
-                            }}
                             // Unified action footer — same buttons available
                             // whether or not files are loaded. Was previously
                             // split into "empty state" vs "with files" panels
@@ -704,6 +660,53 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     </button>
                                 })}
                             </div>
+                            // ── Mic detected chip ──
+                            // Shows when a USB mic is connected but no backend
+                            // is set yet (i.e. the user hasn't picked it). Click
+                            // opens the chooser; X dismisses for the session.
+                            // Reappears on the next USB-connect transition.
+                            // Below the buttons, because it appears just after them
+                            // at start-up: above them it moved them down, and a tap
+                            // on "New live recording" pressed "Open files".
+                            {move || {
+                                let usb = state.mic.usb_connected().get();
+                                let has_backend = state.mic.backend().get().is_some();
+                                let dismissed = state.mic.chip_dismissed().get();
+                                let strat = state.mic.strategy().get();
+                                let show = state.is_tauri
+                                    && usb
+                                    && !has_backend
+                                    && !dismissed
+                                    && strat != crate::state::MicStrategy::None;
+                                show.then(|| {
+                                    let name = state.mic.device_name().get_untracked()
+                                        .unwrap_or_else(|| "USB mic".to_string());
+                                    view! {
+                                        <div class="mic-detected-chip"
+                                            role="button"
+                                            tabindex="0"
+                                            on:click=move |_| {
+                                                state.mic.pending_action().set(None);
+                                                state.mic.show_chooser().set(true);
+                                            }
+                                        >
+                                            <span class="mic-led ready" aria-hidden="true"></span>
+                                            <span class="mic-detected-text">
+                                                {format!("Mic detected: {name}")}
+                                                <span class="mic-detected-hint">"\u{00A0}\u{2014} tap to use"</span>
+                                            </span>
+                                            <button
+                                                class="mic-detected-close"
+                                                title="Dismiss"
+                                                on:click=move |ev: web_sys::MouseEvent| {
+                                                    ev.stop_propagation();
+                                                    state.mic.chip_dismissed().set(true);
+                                                }
+                                            >{"\u{00D7}"}</button>
+                                        </div>
+                                    }
+                                })
+                            }}
                         </div>
                     }.into_any()
             }}

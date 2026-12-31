@@ -295,6 +295,18 @@ test("a Monitor that Android never answers shows no start once a later one has w
   await showsNoStart(monitor(page), "Monitor", 300);
 });
 
+test("the button stays where it is when a USB mic is found", async ({ page }) => {
+  await slowPhone(page, { ui: { "plugin:usb-audio|listUsbDevices": 700 } });
+  await page.goto("/");
+  await expect(button(page)).toBeVisible();
+  const notice = page.locator(".mic-detected-chip");
+  await expect(notice).toHaveCount(0);
+  const before = await button(page).boundingBox();
+  await expect(notice).toBeInViewport();
+  await shot(page, "mic-detected");
+  expect(await button(page).boundingBox()).toEqual(before);
+});
+
 test("on the website, a mic question without an answer keeps the button busy for 30 s at most", async ({ page }) => {
   await page.clock.install();
   await page.addInitScript(() => {

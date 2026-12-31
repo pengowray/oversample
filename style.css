@@ -7313,7 +7313,7 @@ a.open-link-btn {
     align-items: center;
     gap: 6px;
     padding: 6px 8px;
-    margin: 6px 8px 4px;
+    margin: 2px 12px 4px;
     background: rgba(46, 196, 107, 0.08);
     border: 1px solid rgba(46, 196, 107, 0.35);
     border-radius: 6px;
