@@ -169,13 +169,19 @@ fn point_mark(point: CallPoint) -> impl IntoView {
 fn comparison(call: &CallFigures, f: &Fit) -> impl IntoView {
     let rows = ROWS.iter().filter_map(|r| {
         let figure = r.figure?;
-        let range = figure.range(f.call)?.label()?;
+        let range = figure.range(f.call)?;
+        let typical = range.label()?;
+        // Some species have one value in the book and no range.
+        let typical = match (range.min, range.max) {
+            (Some(_), Some(_)) => typical,
+            _ => format!("about {typical}"),
+        };
         let own = figure.of(call)?;
         let fits = figure.fits(own, f.call)?;
         Some(view! {
             <tr>
                 <th scope="row">{r.name}</th>
-                <td class="voice-num cf-book">{range}</td>
+                <td class="voice-num cf-book">{typical}</td>
                 <td class="voice-num" class:cf-outside=!fits>
                     {(r.write)(own)}
                     {(!fits).then(|| view! { <span class="cf-range">"outside"</span> })}
@@ -183,11 +189,6 @@ fn comparison(call: &CallFigures, f: &Fit) -> impl IntoView {
             </tr>
         })
     });
-    let interval = f
-        .species
-        .train
-        .as_ref()
-        .and_then(|t| t.interval_ms.as_ref()?.label());
     view! {
         <table class="voice-table cf-figures cf-compare">
             <thead>
@@ -199,13 +200,6 @@ fn comparison(call: &CallFigures, f: &Fit) -> impl IntoView {
             </thead>
             <tbody>
                 {rows.collect_view()}
-                {interval.map(|i| view! {
-                    <tr>
-                        <th scope="row">"Interval, ms"</th>
-                        <td class="voice-num cf-book">{i}</td>
-                        <td></td>
-                    </tr>
-                })}
             </tbody>
         </table>
     }
@@ -670,7 +664,6 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                         {f.name()}
                         {is_own.then(|| view! { <span class="cf-own">" (recording\u{2019}s label)"</span> })}
                     </span>
-                    <span class="cf-inside">{format!("{} of {} fit", f.inside, f.known)}</span>
                 </button>
                 {move || is_on().then(|| comparison(&against, &fit))}
             }
@@ -679,8 +672,8 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         Some(view! {
             <div class="cf-section">
                 <div class="cf-section-head">
-                    <span title="How many of the call's length, peak, start, characteristic and end frequency are in the species\u{2019} typical range">
-                        "Bat species with similar figures"
+                    <span title="Compared by length, peak, start, characteristic and end frequency">
+                        "Bat species with similar calls, closest first"
                     </span>
                     <button
                         class="cf-link"
@@ -692,6 +685,9 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                     >
                         {region}
                     </button>
+                </div>
+                <div class="voice-hint cf-note">
+                    "Many species have similar calls. This does not identify the bat."
                 </div>
                 {own.map(|f| row(f, true))}
                 {none.then(|| view! { <div class="voice-hint cf-note">"None in this region."</div> })}
@@ -705,9 +701,6 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                         }}
                     </button>
                 })}
-                <div class="voice-hint cf-note">
-                    "Many species have calls with the same figures. This does not identify the bat."
-                </div>
             </div>
         })
     };
@@ -781,7 +774,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                 >
                     <span>
                         {move || {
-                            let state = if on.get() { "listed" } else { "not listed" };
+                            let state = if on.get() { "included" } else { "left out" };
                             format!("{n} faint {sounds} {state}")
                         }}
                     </span>

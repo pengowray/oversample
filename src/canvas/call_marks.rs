@@ -21,7 +21,7 @@ const EDGE_COLOR: &str = "rgba(0, 0, 0, 0.7)";
 /// The typical call of the bat book.
 pub const TYPICAL_COLOR: &str = "#7fe3ff";
 /// A call narrower than this is a dot at its peak: a line would cover it.
-const LEAST_LINE_PX: f64 = 8.0;
+const LEAST_LINE_PX: f64 = 5.0;
 /// Points are drawn from this width.
 const LEAST_POINTS_PX: f64 = 24.0;
 const DOT_RADIUS: f64 = 1.8;
@@ -192,17 +192,30 @@ impl Painter<'_> {
     }
 
     /// The name and figures over the call, or under it at the top of the
-    /// view. Left out when it would cover another label.
+    /// view. When that would cover another label, the name alone, and nothing
+    /// when that would too.
     fn label(&self, c: &CallFigures, is_shown: bool, placed: &mut Vec<Placed>) {
+        if !self.text_at(c, &text::label(c), is_shown, placed) {
+            self.text_at(c, text::name(c.shape), is_shown, placed);
+        }
+    }
+
+    /// False when there is no room for it.
+    fn text_at(
+        &self,
+        c: &CallFigures,
+        text: &str,
+        is_shown: bool,
+        placed: &mut Vec<Placed>,
+    ) -> bool {
         let v = self.view;
-        let text = text::label(c);
-        let Ok(m) = self.ctx.measure_text(&text) else {
-            return;
+        let Ok(m) = self.ctx.measure_text(text) else {
+            return false;
         };
         let width = m.width() + 2.0 * LABEL_PAD;
         let (from, to) = (self.x(c.start_s), self.x(c.end_s));
         if to < 0.0 || from > v.width {
-            return;
+            return false;
         }
         let most = (v.width - width - 2.0).max(v.axis_width);
         let left = ((from + to - width) / 2.0).clamp(v.axis_width, most);
@@ -212,7 +225,7 @@ impl Painter<'_> {
             top = lowest + 6.0;
         }
         if top < 1.0 || top + LABEL_HEIGHT > v.height {
-            return;
+            return false;
         }
         let new = Placed {
             left,
@@ -225,7 +238,7 @@ impl Painter<'_> {
                 || (p.top - new.top).abs() >= LABEL_HEIGHT + 1.0
         });
         if !is_free {
-            return;
+            return false;
         }
         let middle = top + LABEL_HEIGHT / 2.0;
         // In 3D the box would be bent by the surface.
@@ -239,19 +252,22 @@ impl Painter<'_> {
             LABEL_TEXT
         };
         self.ctx.set_fill_style_str(color);
-        crate::view_3d::fill_text(self.ctx, &text, left + LABEL_PAD, middle);
+        crate::view_3d::fill_text(self.ctx, text, left + LABEL_PAD, middle);
         placed.push(new);
+        true
     }
 
-    /// Beside the dashed line's end, so that the line is not taken for part of
-    /// the recording.
-    fn typical(&self, typical: &crate::call_figures::book::Placed, placed: &mut Vec<Placed>) {
+    fn typical(&self, typical: &crate::call_figures::book::Placed) {
         let dashes = js_sys::Array::of2(&5.0.into(), &4.0.into());
         let _ = self.ctx.set_line_dash(&dashes);
         self.line(typical.line.iter().copied());
         self.stroke(TYPICAL_COLOR, 1.6);
         let _ = self.ctx.set_line_dash(&js_sys::Array::new());
+    }
 
+    /// Beside the dashed line's end, so that the line is not taken for part of
+    /// the recording.
+    fn typical_name(&self, typical: &crate::call_figures::book::Placed, placed: &mut Vec<Placed>) {
         let Some(&(t, hz)) = typical.line.last() else {
             return;
         };
@@ -325,13 +341,18 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
         p.call(c, false);
     }
     if let Some(c) = shown {
+        // Under the call's own line.
+        let typical = marks.shown.and_then(|s| s.typical.as_ref());
+        if let Some(t) = typical {
+            p.typical(t);
+        }
         p.call(c, true);
         // Its label first: it is never the one left out.
         if !is_labelled(c) {
             p.label(c, true, &mut placed);
         }
-        if let Some(t) = marks.shown.and_then(|s| s.typical.as_ref()) {
-            p.typical(t, &mut placed);
+        if let Some(t) = typical {
+            p.typical_name(t, &mut placed);
         }
     }
     for c in calls.iter().filter(|c| !is_labelled(c)) {

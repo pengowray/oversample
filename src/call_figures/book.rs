@@ -100,15 +100,20 @@ impl Figure {
     }
 }
 
+/// The least figures of a species that have to be in the book.
+const ENOUGH: usize = 3;
+/// The largest `Fit::away` of a similar call.
+const CLOSE: f64 = 1.5;
+
 /// How a call compares with a species.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fit {
     pub species: &'static CallSketch,
     /// The one of its search calls that is the most like it.
     pub call: &'static SketchCall,
-    /// Figures inside the species' range, of `known`.
-    pub inside: usize,
-    pub known: usize,
+    /// How many of the figures the book has.
+    known: usize,
+    /// Mean distance from the species' ranges. 0: like its typical call.
     away: f64,
 }
 
@@ -117,9 +122,10 @@ impl Fit {
         species_name(self.species)
     }
 
-    /// Enough figures to compare, and at most one outside.
+    /// Enough figures to compare, and not far from the ranges. In the test
+    /// recordings the right species was this close about half of the time.
     pub fn is_close(&self) -> bool {
-        self.known >= 3 && self.inside + 1 >= self.known
+        self.known >= ENOUGH && self.away <= CLOSE
     }
 }
 
@@ -133,22 +139,20 @@ pub fn fit(call: &CallFigures, species: &'static CallSketch) -> Option<Fit> {
         .calls
         .iter()
         .filter_map(|typical| {
-            let (mut inside, mut known, mut away) = (0, 0, 0.0);
+            let (mut known, mut away) = (0, 0.0);
             for f in Figure::ALL {
                 let compared = f
                     .of(call)
                     .zip(f.range(typical))
                     .and_then(|(v, r)| f.compare(v, r));
-                if let Some((fits, d)) = compared {
+                if let Some((_, d)) = compared {
                     known += 1;
-                    inside += usize::from(fits);
                     away += d;
                 }
             }
             (known > 0).then(|| Fit {
                 species,
                 call: typical,
-                inside,
                 known,
                 away: away / known as f64,
             })
@@ -170,15 +174,16 @@ pub fn species_of(region: BatBookRegion) -> Vec<&'static CallSketch> {
     listed
 }
 
-/// `call` against each of `species`, the most similar first.
+/// `call` against each of `species`, the most similar first. Sorted by the
+/// distance and not by how many figures are in the species' ranges: that found
+/// the right species less often (`research/call-figures`).
 pub fn ranked(call: &CallFigures, species: &[&'static CallSketch]) -> Vec<Fit> {
     let mut all: Vec<Fit> = species.iter().filter_map(|s| fit(call, s)).collect();
     // Few known figures say little, however well they fit.
-    let enough = |f: &Fit| f.known >= 3;
+    let enough = |f: &Fit| f.known >= ENOUGH;
     all.sort_by(|a, b| {
         enough(b)
             .cmp(&enough(a))
-            .then(b.is_close().cmp(&a.is_close()))
             .then(a.away.total_cmp(&b.away))
             .then_with(|| a.name().cmp(b.name()))
     });
@@ -293,7 +298,10 @@ mod tests {
         let id = "pipistrellus_pipistrellus";
         let call = recorded(id);
         let fit = fit(&call, call_sketch::for_species(id).unwrap()).unwrap();
-        assert_eq!(fit.inside, fit.known);
+        for f in Figure::ALL {
+            let fits = f.of(&call).and_then(|v| f.fits(v, fit.call));
+            assert_ne!(fits, Some(false), "{f:?}");
+        }
         assert!(fit.is_close());
         let ranked = ranked(&call, &species_of(BatBookRegion::Europe));
         let place = ranked.iter().position(|f| f.species.id == id).unwrap();

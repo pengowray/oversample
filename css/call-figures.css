@@ -53,7 +53,7 @@
 }
 
 /* 2 columns of numbers beside the names, in a sidebar about 200px wide. */
-.cf-figures {
+.cf-panel .voice-table {
     font-size: 11px;
 }
 .cf-figures th[scope="row"] {
@@ -149,10 +149,6 @@
 }
 .cf-species.selected .cf-own {
     color: #bbb;
-}
-.cf-inside {
-    flex: none;
-    font-variant-numeric: tabular-nums;
 }
 .voice-table.cf-compare {
     margin-top: 0;
