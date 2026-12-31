@@ -178,9 +178,9 @@ async function showsStarting(button: Locator) {
 }
 
 /** `button` does not show that it was pressed, and has the text `name`. */
-async function showsNoStart(button: Locator, name: string | RegExp) {
-  await expect(button).not.toHaveAttribute("aria-busy");
-  await expect(button).toHaveText(name);
+async function showsNoStart(button: Locator, name: string | RegExp, timeout?: number) {
+  await expect(button).not.toHaveAttribute("aria-busy", /.*/, { timeout });
+  await expect(button).toHaveText(name, { timeout });
   await expect(button.locator(".find-spinner")).toHaveCount(0);
 }
 
@@ -260,13 +260,40 @@ for (const [name, of] of [["Monitor", monitor], ["Record", record]] as const) {
     await expect.poll(() => ended(page)).toContain(ASKS);
     await page.locator(".mic-options-btn").click();
     await page.locator(".mic-menu button", { hasText: /^No microphone$/ }).click();
-    expect(await ended(page)).not.toContain("mic_open");
-    await showsNoStart(of(page), name);
-    await expect.poll(() => ended(page)).toContain("mic_open");
-    await page.waitForTimeout(300);
-    await showsNoStart(of(page), name);
+    for (const opened of [false, true]) {
+      if (opened) {
+        await expect.poll(() => ended(page)).toContain("mic_open");
+        await page.waitForTimeout(300);
+      }
+      await showsNoStart(monitor(page), "Monitor", 300);
+      await showsNoStart(record(page), "Record", 300);
+      expect((await ended(page)).includes("mic_open")).toBe(opened);
+    }
   });
 }
+
+test("a Monitor that Android never answers shows no start once a later one has worked", async ({ page }) => {
+  await slowPhone(page, {});
+  await page.addInitScript(() => {
+    // The longest wait for a call that does not answer, in place of 10 s.
+    const real = window.setTimeout.bind(window);
+    (window as any).setTimeout = (f: any, ms?: number, ...rest: any[]) => real(f, ms === 10_000 ? 400 : ms, ...rest);
+    const native = (window as any).__TAURI_INTERNALS__;
+    const invoke = native.invoke;
+    let opens = 0;
+    native.invoke = (cmd: string, args: unknown) =>
+      cmd === "mic_open" && ++opens === 1 ? new Promise(() => {}) : invoke(cmd, args);
+  });
+  await opensBar(page);
+  await choosesMic(page);
+  await monitor(page).click();
+  await showsStarting(monitor(page));
+  await monitor(page).click();
+  await expect(page.locator(".listen-action.on")).toBeVisible();
+  await monitor(page).click();
+  await expect(page.locator(".listen-action.on")).toHaveCount(0);
+  await showsNoStart(monitor(page), "Monitor", 300);
+});
 
 test("on the website, a mic question without an answer keeps the button busy for 30 s at most", async ({ page }) => {
   await page.clock.install();

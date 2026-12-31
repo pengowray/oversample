@@ -1093,9 +1093,12 @@ impl StartUnderWay {
         Self { state: *state, number }
     }
 
-    /// Its sound is on.
+    /// Its sound is on. That ends every other press of Monitor too, also one that
+    /// Android never answers.
     fn began(&self) {
-        hide_starts(&self.state, |start| start.number == self.number);
+        hide_starts(&self.state, |start| {
+            start.number == self.number || start.action == MicPendingAction::Listen
+        });
     }
 }
 

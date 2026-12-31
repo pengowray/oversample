@@ -32,15 +32,12 @@ pub fn ListenButton() -> impl IntoView {
         move || state.mic.record_ready_state().get() == RecordReadyState::AwaitingConfirmation;
     let muted = move || state.hearing_live() && state.mic.mute_output().get();
     let starting = Memo::new(move |_| {
-        let is_starting = |action| microphone::is_starting(&state, action);
         // Also for "New live recording": on a phone, the Files panel with its button
         // closes when a mic is chosen.
         let pressed = !state.sound_in()
-            && (is_starting(MicPendingAction::Listen) || state.mic.opening_live_file().get());
-        // Record shows it when it was Record that opens the mic.
-        let opening = state.mic.acquisition_state().get() == MicAcquisitionState::Acquiring
-            && !is_starting(MicPendingAction::Record);
-        !rec_ready() && (pressed || opening || (muted() && !ready()))
+            && (microphone::is_starting(&state, MicPendingAction::Listen)
+                || state.mic.opening_live_file().get());
+        !rec_ready() && (pressed || (muted() && !ready()))
     });
     let armed = Memo::new(move |_| (state.hearing_live() && ready()) || rec_ready());
     let name = move || {
