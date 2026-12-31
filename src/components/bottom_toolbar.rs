@@ -1,9 +1,9 @@
 // The bottom bar: playback at the left, the mic and recording at the right.
 //
-//   [Play in other modes] [Play] [To start] [Stop] [Mark] [time] [Channel] [Order]
+//   [Play in other modes] [Play] [Rewind] [Stop] [Mark] [time] [Channel] [Order]
 //   ... [Monitor] [Record]
 //
-// Play, To start, Mark, Monitor and Record are `ActionButton`s: what they do is in the top
+// Play, Rewind, Mark, Monitor and Record are `ActionButton`s: what they do is in the top
 // row, and the options are in a menu under it. The overview is over this bar
 // (`overview.rs`), so that the marks and the play position are beside the controls.
 //

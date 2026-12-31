@@ -1320,12 +1320,12 @@ pub fn App() -> impl IntoView {
                 ev.prevent_default();
                 state_kb.redo_annotations();
             }
-            // Home = To start.
+            // Home = Rewind.
             if ev.key() == "Home" && !ev.ctrl_key() && !ev.meta_key() && !ev.shift_key() {
                 ev.prevent_default();
                 let rule = || off::start_playback(state_kb);
-                if !off::key_refused(state_kb, ".to-start-btn", rule) {
-                    playback::go_to_start(&state_kb);
+                if !off::key_refused(state_kb, ".rewind-btn", rule) {
+                    playback::rewind(&state_kb);
                 }
             }
             // Navigation: arrow keys, PgUp/PgDn, Ctrl+Home/End

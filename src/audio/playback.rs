@@ -2,6 +2,7 @@ use crate::after_mode::AfterMode;
 use crate::annotations::{AnnotationId, AnnotationKind, AnnotationSet, PlaySetting};
 use crate::audio::source::{AudioSource, TimelineAudioSource, TimelineClip};
 use crate::audio::streaming_playback::{self, PlaybackParams};
+use crate::canvas::tile_work::now_ms;
 use crate::live_state::EntryPart;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -501,8 +502,26 @@ pub(crate) fn go_on_in_saved_sound(state: &AppState, file_id: u64) {
 
 #[cfg(test)]
 mod play_start_tests {
-    use super::{start_rule, PlayStart::*};
+    use super::{rewind_rule, start_rule, PlayStart::*, RewindTo};
     use crate::state::PlayStartMode::*;
+
+    #[test]
+    fn rewind_goes_back_one_place_at_a_time() {
+        use RewindTo::{FileStart as Start, PlayStart as Play, Selection as Sel};
+        let both = [Some(Play(15.0)), Some(Sel(10.0))];
+        assert_eq!(rewind_rule(19.0, both, 0.0), Play(15.0));
+        assert_eq!(rewind_rule(15.0, both, 0.0), Sel(10.0));
+        assert_eq!(rewind_rule(10.0, both, 0.0), Start(0.0));
+        // The playhead was moved to before both.
+        assert_eq!(rewind_rule(5.0, both, 0.0), Start(0.0));
+        // The selection was played: one place, not two.
+        let same = [Some(Play(10.0)), Some(Sel(10.0))];
+        assert_eq!(rewind_rule(12.0, same, 0.0), Play(10.0));
+        assert_eq!(rewind_rule(10.0, same, 0.0), Start(0.0));
+        assert_eq!(rewind_rule(12.0, [None, None], 0.0), Start(0.0));
+        // A recording that starts later than the live view it is in.
+        assert_eq!(rewind_rule(12.0, [Some(Play(3.0)), None], 3.0), Start(3.0));
+    }
 
     #[test]
     fn all_and_here_ignore_the_selection() {
@@ -690,6 +709,7 @@ pub fn pause(state: &AppState) {
     // Auto gain that is held back stays so: the sound goes on as loud as before.
     state.playback.held().set(Some(HeldPlayback {
         paused: true,
+        moved: false,
         range: state.playback.active_selection().get_untracked(),
         item: state.playback.item().get_untracked(),
     }));
@@ -709,7 +729,8 @@ pub fn go_on(state: &AppState) -> bool {
     }
     let from = state.playback.playhead_time().get_untracked();
     state.playback.held().set(None);
-    if !held.paused {
+    // The play button of an annotation leaves no place for Stop to go back to.
+    if held.moved && held.item.is_none() {
         let scroll = state.view.scroll_offset().get_untracked();
         state.view.pre_play_scroll().set(scroll);
         note_start(state, from);
@@ -745,6 +766,7 @@ fn follow_again(state: &AppState) {
 fn move_playhead(state: &AppState, to: f64) {
     let to = to.clamp(0.0, ViewWindow::now(state).duration.max(0.0));
     let inside = |s: &Selection| s.time_start <= to && to < s.time_end;
+    state.playback.rewound().set(None);
     state.playback.playhead_time().set(to);
     if state.playback.is_playing().get_untracked() {
         let range = state.playback.active_selection().get_untracked();
@@ -763,6 +785,7 @@ fn move_playhead(state: &AppState, to: f64) {
         };
         state.playback.held().set(Some(HeldPlayback {
             paused,
+            moved: true,
             range,
             item,
         }));
@@ -776,7 +799,7 @@ pub fn drag_to(state: &AppState, to: f64) {
     }
 }
 
-/// To start and its menu: puts the playhead at `to` and shows it.
+/// Rewind and its menu: puts the playhead at `to` and shows it.
 pub fn go_to(state: &AppState, to: f64) {
     if can_play_untracked(state) {
         show_time(state, to);
@@ -784,9 +807,105 @@ pub fn go_to(state: &AppState, to: f64) {
     }
 }
 
-/// To start.
-pub fn go_to_start(state: &AppState) {
+/// "Start of recording" in the Rewind menu.
+pub fn go_to_file_start(state: &AppState) {
     go_to(state, file_start(state));
+}
+
+/// A second press of Rewind this soon after the first goes back further, also while the
+/// recording plays on from where the first one went.
+const PRESS_AGAIN_MS: f64 = 1000.0;
+
+/// Where a press of Rewind goes, in the main view's seconds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum RewindTo {
+    /// Where playback started, or was moved to by a press on the picture.
+    PlayStart(f64),
+    /// The start of the selection.
+    Selection(f64),
+    /// The start of the recording ([`file_start`]) or timeline.
+    FileStart(f64),
+}
+
+impl RewindTo {
+    pub fn time(self) -> f64 {
+        match self {
+            Self::PlayStart(t) | Self::Selection(t) | Self::FileStart(t) => t,
+        }
+    }
+}
+
+/// The latest of `places` before `at`, or the start of the recording.
+fn rewind_rule(at: f64, places: [Option<RewindTo>; 2], file_start: f64) -> RewindTo {
+    places
+        .into_iter()
+        .flatten()
+        .filter(|p| p.time() > file_start + 0.01 && p.time() < at - 0.01)
+        // Of two at one time, the first.
+        .fold(None, |best: Option<RewindTo>, p| match best {
+            Some(b) if b.time() >= p.time() => Some(b),
+            _ => Some(p),
+        })
+        .unwrap_or(RewindTo::FileStart(file_start))
+}
+
+/// Where the next press of Rewind goes: the user asked for one press to go back to where
+/// playback started, and a second to go to the start of the recording. A selection of
+/// which any part is in view is a stop between them. Where playback started counts only
+/// while it plays or is paused. Untracked: a reactive caller tracks [`track_rewind`] first.
+pub fn rewind_to(state: &AppState) -> RewindTo {
+    let window = ViewWindow::now(state);
+    let playing = state.playback.is_playing().get_untracked();
+    let paused = state
+        .playback
+        .held()
+        .with_untracked(|h| h.as_ref().is_some_and(|h| h.paused));
+    let just_now = state
+        .playback
+        .rewound()
+        .get_untracked()
+        .filter(|(_, ms)| playing && now_ms() - ms < PRESS_AGAIN_MS);
+    let at = match just_now {
+        Some((to, _)) => to,
+        None if has_position(state) => state.playback.playhead_time().get_untracked(),
+        None => start_time(state, window),
+    };
+    let started = state
+        .playback
+        .stop_returns_to()
+        .get_untracked()
+        .or_else(|| state.playback.last_start().get_untracked())
+        .filter(|_| playing || paused);
+    let selection = selection_to_play(state).filter(|s| window.shows(s.time_start, s.time_end));
+    rewind_rule(
+        at,
+        [
+            started.map(RewindTo::PlayStart),
+            selection.map(|s| RewindTo::Selection(s.time_start)),
+        ],
+        file_start(state),
+    )
+}
+
+/// Tracks what [`rewind_to`] reads.
+pub fn track_rewind(state: &AppState) {
+    track_play_start(state);
+    state.playback.is_playing().track();
+    state.playback.held().track();
+    state.playback.rewound().track();
+    state.playback.playhead_time().track();
+    state.playback.stop_returns_to().track();
+    state.playback.last_start().track();
+}
+
+/// The Rewind button: goes back to [`rewind_to`]. What plays goes on from there.
+pub fn rewind(state: &AppState) {
+    let to = rewind_to(state).time();
+    go_to(state, to);
+    if state.playback.is_playing().get_untracked() {
+        let now = now_ms();
+        state.playback.rewound().set(Some((to, now)));
+    }
 }
 
 /// A press on the picture, the overview or a mark while playing or paused: as

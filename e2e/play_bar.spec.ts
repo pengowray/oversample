@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test";
 
 /**
- * The play controls under the overview: Play and Pause, To start, Stop, and the marks
+ * The play controls under the overview: Play and Pause, Rewind, Stop, and the marks
  * (src/components/play_buttons.rs, src/audio/playback.rs, src/marks.rs).
  */
 
@@ -153,30 +153,123 @@ test("a press on the overview moves playback there", async ({ page }) => {
   expect(now.isPlaying).toBe(true);
 });
 
-test("To start, and its menu's last play start", async ({ page }) => {
-  await open(page);
-  const lastStart = page.locator(".last-start-opt");
-  await page.locator(".go-to-btn").click();
-  await expect(lastStart).toBeDisabled();
-  await page.locator(".go-to-btn").click();
+const rewind = (page: Page) => page.locator(".rewind-btn");
+const rewindTo = (page: Page) => page.locator(".go-to-btn");
 
-  // Play from a place further on.
+/** Playback from the middle of the recording: when it started. */
+async function playsFromMiddle(page: Page): Promise<number> {
   const strip = (await page.locator(".overview-strip").boundingBox())!;
   await page.mouse.click(strip.x + strip.width * 0.5, strip.y + strip.height / 2);
   await play(page).click();
   await plays(page);
   const start = (await snap(page)).lastPlayStart!;
-  await reaches(page, start + 0.8);
+  expect(start).toBeGreaterThan(LENGTH * 0.2);
+  return start;
+}
 
-  // To start while playing: playback goes on from 0.
-  await page.locator(".to-start-btn").click();
-  await expect.poll(async () => (await snap(page)).playheadTime).toBeLessThan(1);
-  expect((await snap(page)).isPlaying).toBe(true);
+test("nothing is written under Pause, and the button keeps its size", async ({ page }) => {
+  await open(page);
+  const from = page.locator(".play-from-btn");
+  await expect(from).toHaveText(/^From start/);
+  const before = await page.locator(".play-action").boundingBox();
+  await play(page).click();
+  await plays(page);
+  await expect(from.locator(".switch-btn-value-text")).toHaveText("");
+  expect(await page.locator(".play-action").boundingBox()).toEqual(before);
   await play(page).click();
   await silent(page);
+  await expect(from).toHaveText(/^From \d/);
+});
 
+test("Rewind in a pause: once to where playback started, twice to the start of the recording", async ({ page }) => {
+  await open(page);
+  await expect(rewindTo(page)).toHaveText(/^To start/);
+  const start = await playsFromMiddle(page);
+  await reaches(page, start + 0.5);
+  await play(page).click();
+  await silent(page);
+  await expect(rewindTo(page)).toHaveText(new RegExp(`^To ${start.toFixed(2)}s`));
+  await rewind(page).click();
+  expect((await snap(page)).playheadTime).toBeCloseTo(start, 2);
+  await expect(rewindTo(page)).toHaveText(/^To start/);
+  await page.waitForTimeout(1500);
   await page.keyboard.press("Home");
-  await expect.poll(async () => (await snap(page)).playheadTime).toBe(0);
+  expect((await snap(page)).playheadTime).toBe(0);
+  expect((await snap(page)).isPlaying).toBe(false);
+  // Playback that goes on from there has started there.
+  await play(page).click();
+  await reaches(page, 0.5);
+  await play(page).click();
+  await silent(page);
+  await expect(rewindTo(page)).toHaveText(/^To start/);
+});
+
+test("Rewind goes to the start when the playhead was moved during the pause", async ({ page }) => {
+  await open(page);
+  const start = await playsFromMiddle(page);
+  await play(page).click();
+  await silent(page);
+  const strip = (await page.locator(".overview-strip").boundingBox())!;
+  await page.mouse.click(strip.x + strip.width * 0.8, strip.y + strip.height / 2);
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeGreaterThan(start + 1);
+  await expect(rewindTo(page)).toHaveText(/^To start/);
+  await rewind(page).click();
+  expect((await snap(page)).playheadTime).toBe(0);
+});
+
+test("Rewind while playing: a second press soon after goes to the start, a later one goes back again", async ({ page }) => {
+  await open(page);
+  const start = await playsFromMiddle(page);
+  await reaches(page, start + 0.8);
+  await rewind(page).click();
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeLessThan(start + 0.7);
+  await reaches(page, start + 1.3);
+  await expect(rewindTo(page)).toHaveText(/^To \d/);
+  await rewind(page).click();
+  const again = await snap(page);
+  expect(again.isPlaying).toBe(true);
+  expect(again.playheadTime).toBeGreaterThanOrEqual(start - 0.01);
+  expect(again.playheadTime).toBeLessThan(start + 0.5);
+  await rewind(page).click();
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeLessThan(1);
+  expect((await snap(page)).isPlaying).toBe(true);
+});
+
+test("Rewind stops at the start of a selection that is in view", async ({ page }) => {
+  await open(page);
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).first().click();
+  const r = (await canvas(page).boundingBox())!;
+  await page.mouse.move(r.x + r.width * 0.3, r.y + r.height * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(r.x + r.width * 0.5, r.y + r.height * 0.7, { steps: 6 });
+  await page.mouse.up();
+  const selected = await page.evaluate(
+    () => (window as unknown as { __oversample_test: () => { selection: { timeStart: number } } }).__oversample_test().selection.timeStart,
+  );
+  // Playback starts before the selection, at the start of the recording.
+  await page.locator(".play-from-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Start of recording" }).click();
+  await play(page).click();
+  await reaches(page, selected + 0.3);
+  await play(page).click();
+  await silent(page);
+  await expect(rewindTo(page)).toHaveText(/^To selection/);
+  await rewind(page).click();
+  expect((await snap(page)).playheadTime).toBeCloseTo(selected, 2);
+  await expect(rewindTo(page)).toHaveText(/^To start/);
+  await rewind(page).click();
+  expect((await snap(page)).playheadTime).toBe(0);
+  await rewindTo(page).click();
+  await page.locator(".selection-start-opt").click();
+  await expect.poll(async () => (await snap(page)).playheadTime).toBeCloseTo(selected, 2);
+});
+
+test("the Rewind menu has no last play start before anything has played", async ({ page }) => {
+  await open(page);
+  await rewindTo(page).click();
+  await expect(page.locator(".last-start-opt")).toBeDisabled();
+  await expect(page.locator(".selection-start-opt")).toBeDisabled();
 });
 
 test("Last play start goes back to where Play was pressed", async ({ page }) => {
@@ -276,7 +369,7 @@ test.describe("on a phone", () => {
     expect(overview.y).toBeGreaterThanOrEqual(view.y + view.height - 1);
     expect(overview.y + overview.height).toBeLessThanOrEqual(bar.y + 1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(375);
-    for (const name of [".play-main-btn", ".to-start-btn", ".stop-btn", ".mark-btn", ".listen-btn", ".rec-btn"]) {
+    for (const name of [".play-main-btn", ".rewind-btn", ".stop-btn", ".mark-btn", ".listen-btn", ".rec-btn"]) {
       const r = (await page.locator(name).boundingBox())!;
       expect(r.x, name).toBeGreaterThanOrEqual(0);
       expect(r.x + r.width, name).toBeLessThanOrEqual(375);

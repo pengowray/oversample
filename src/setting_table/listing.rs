@@ -394,6 +394,7 @@ pub fn listings() -> Vec<Listing> {
             held => PLAYING,
             last_start => PLAYING,
             stop_returns_to => PLAYING,
+            rewound => PLAYING,
             start_mode => In(&["play.start_mode"]),
             record_mode => NotSetting("a recording setting (inventory 3)"),
             from_here_time => PLAYING,

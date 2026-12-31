@@ -1497,7 +1497,7 @@ pub enum LayerPanel {
     /// The Layers menu, in the View bar (`crate::overlays`).
     Overlays,
     PlayMode,
-    /// The To start button's menu: other places to go to.
+    /// The Rewind button's menu: the places that it goes to.
     GoTo,
     /// The list of marks, under the Mark button.
     Marks,
@@ -3341,12 +3341,15 @@ pub struct PlaybackState {
     /// `playback::go_to`). None while playing and after Stop.
     pub held: Option<HeldPlayback>,
     /// Where playback last started, in the main view's seconds: "Last play
-    /// start" in the To start menu. A start at the beginning of the recording
+    /// start" in the Rewind menu. A start at the beginning of the recording
     /// does not replace another one.
     pub last_start: Option<f64>,
     /// Where the Stop button goes back to: the time at which what plays began, or was
     /// moved to by a press on the picture. `None` for the play button of an annotation.
     pub stop_returns_to: Option<f64>,
+    /// Where Rewind last put a playhead that was moving, and when (`now_ms`): another
+    /// press soon after it goes back further (`playback::rewind_to`).
+    pub rewound: Option<(f64, f64)>,
     pub start_mode: PlayStartMode,
     pub record_mode: RecordMode,
     pub from_here_time: f64,
@@ -3359,8 +3362,10 @@ pub struct PlaybackState {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeldPlayback {
     /// Pause was pressed. False when the playhead was put somewhere while
-    /// nothing played (To start, or a mark).
+    /// nothing played (Rewind, or a mark).
     pub paused: bool,
+    /// The playhead was moved after the pause: the next Play is a new start.
+    pub moved: bool,
     /// The range that plays, whose end stops playback. None: to the end.
     pub range: Option<Selection>,
     /// What the play button beside a "..." button was playing.
@@ -3982,6 +3987,7 @@ impl AppState {
                 from_here_time: 0.0,
                 held: None,
                 last_start: None,
+                rewound: None,
                 stop_returns_to: None,
             }),
             status: Store::new(StatusState {

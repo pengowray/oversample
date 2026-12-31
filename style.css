@@ -16712,7 +16712,7 @@ svg.pip-pulse-mark-3d {
 .app.sideways .bottom-toolbar-drag-handle {
     display: none;
 }
-/* Two columns. Play, Listen and Record have the whole width; To start and Stop, and Mark
+/* Two columns. Play, Listen and Record have the whole width; Rewind and Stop, and Mark
    and Channel, share a line, without their icons. The time is left out: Play has it while
    paused. All of it fits on a screen 280 px high. */
 .app.sideways .bottom-toolbar {
@@ -16745,17 +16745,16 @@ svg.pip-pulse-mark-3d {
     padding: 0 4px;
     gap: 2px;
 }
-.app.sideways .bottom-toolbar :is(.to-start-action, .mark-action) .switch-btn-top {
+.app.sideways .bottom-toolbar :is(.rewind-action, .mark-action) .switch-btn-top {
     padding: 0;
     font-size: 11px;
 }
-/* "No marks" has the whole width of its half. */
-/* "No marks" in half a column. */
-.app.sideways .bottom-toolbar .mark-action .switch-btn-value {
+/* "No marks" and "To 36m54.8s" have the whole width of their half. */
+.app.sideways .bottom-toolbar :is(.rewind-action, .mark-action) .switch-btn-value {
     padding: 0 1px;
 }
-.app.sideways .bottom-toolbar .mark-action .switch-btn-caret,
-.app.sideways .bottom-toolbar :is(.to-start-action, .mark-action) .switch-btn-top svg {
+.app.sideways .bottom-toolbar :is(.rewind-action, .mark-action) .switch-btn-caret,
+.app.sideways .bottom-toolbar :is(.rewind-action, .mark-action) .switch-btn-top svg {
     display: none;
 }
 .app.sideways .bottom-toolbar .stop-btn {
