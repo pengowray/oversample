@@ -3,7 +3,7 @@ import { execFileSync } from "child_process";
 import fs from "fs";
 import { type Drawn, recordCanvasText, setRows, xformSwitch } from "./xform_util";
 import { annotate } from "./annotate";
-import { LEFT, readingOf, RIGHT, status, stayLocal, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
+import { LEFT, RATE as BAT_RATE, readingOf, RIGHT, status, stayLocal, storeModels, V3_BYTES, V3_CLASSES, V3_FILE, wav as toneWav } from "./fake_classifier";
 
 /**
  * "Waveform below" and the picture-in-picture boxes in an MP4 export
@@ -654,6 +654,44 @@ test("the line drawing box is in the video when BirdNET+ V3.0 is on the device",
   expect(first.lit(text, 120)).toBeGreaterThan(80);
   expect(first.diff(second, under(r))).toBeGreaterThan(1.6 * first.diff(still, under(r)));
   expect(first.diff(second, text)).toBeGreaterThan(4 * first.diff(still, text));
+  expect(errors).toEqual([]);
+});
+
+test("with HFR on a bat is in the video's line drawing, in real time and slowed", async ({ page }) => {
+  test.setTimeout(600_000);
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  // The worker gets the calls at 5 to 3.4 kHz, and they sound like insects.
+  const steps = { left: readingOf(0), right: readingOf(8), neither: readingOf(9) };
+  const worker = { analyse: false, waitMs: 0, tones: [4200, 12_000], classes: V3_CLASSES, steps };
+  const asked = await storeModels(page, worker, [{ name: V3_FILE, bytes: V3_BYTES }]);
+  await page.goto("/");
+  await load(page, "bat.wav", toneWav([LEFT], 0x4, 2));
+  await toggleBoxes(page, "drawing");
+  await page.locator(".hearing-bar .hfr-switch .switch-btn-top").click();
+  await openMp4Options(page);
+  const r = await boxInVideo(page, "drawing");
+  await page.evaluate(() => {
+    const L = (window as any).oversampleLineDrawing, { start, picture } = L;
+    const kept = ((window as any).kept = { starts: [] as number[][], at: [] as number[] });
+    L.start = (el: Element, ...a: number[]) => { if (!el.closest(".pip-box")) kept.starts.push(a.slice(4)); return start(el, ...a); };
+    L.picture = (el: Element, t: number, ...a: unknown[]) => { kept.at.push(t); return picture(el, t, ...a); };
+  });
+  const kept = () => page.evaluate(() => { const k = (window as any).kept; return { axes: k.starts.splice(0), last: Math.max(...k.at.splice(0)) }; });
+  const real = await exportMp4(page);
+  const first = new Picture(real, 1);
+  first.save("video-drawing-bat-real");
+  expect(await kept()).toEqual({ axes: [[10, 1]], last: expect.closeTo(2, 0) });
+  expect(asked).toContain(`steps-at-${BAT_RATE / 10}`);
+  expect(first.lit(under(r), 60)).toBeGreaterThan(300);
+
+  await page.locator(".hearing-bar button", { hasText: /^TE/ }).first().click();
+  const slowed = await exportMp4(page);
+  const second = new Picture(slowed, 10);
+  second.save("video-drawing-bat-slowed");
+  expect(await kept()).toEqual({ axes: [[1, 10]], last: expect.closeTo(20, 0) });
+  expect(second.lit(under(r), 60)).toBeGreaterThan(300);
+  await expect(page.locator(".export-panel")).not.toContainText("Line drawing");
   expect(errors).toEqual([]);
 });
 
