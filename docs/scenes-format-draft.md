@@ -415,7 +415,7 @@ views, XForm and the band-pass.
 | `abstract` | `{hidden, top_khz}` | the Abstract view. `hidden` is a list of the parts that are turned off: `rising`, `falling`, `level`, `clicks`, `textures`. `top_khz` is `15`, `150` or `auto` (150 when more than half of the frequencies in view are above 15 kHz). |
 | `picture_in_picture` | `{pulse_close_up, power_spectrum, formants, latent_space, line_drawing, garden, typical_call, line_drawing_style, line_drawing_hidden, line_drawing_added}` | the small boxes over the main view (5.1.1). The first five are `true` or `false`. |
 | `annotations` | `all`, `none`, or a tag pick (5.4) | which annotations are drawn |
-| `overlays` | `{<overlay id>: true or false}` | ids: `cue_points`, `detections`, `low_gain`, `voice`, `notch_bands`, `loudest_line`, `bat_book`. Overlays not named keep the value from the level before (rule 1). |
+| `overlays` | `{<overlay id>: true or false}` | ids: `cue_points`, `detections`, `low_gain`, `call_figures`, `voice`, `notch_bands`, `loudest_line`, `bat_book`. Overlays not named keep the value from the level before (rule 1). |
 | `detections`, `voice`, `bat_book` | each a block of settings | the settings of the overlay with the same id, such as `bat_book: {species: [...], call_form: ...}` |
 | `playhead` | `left`, `centre`, `right` | |
 

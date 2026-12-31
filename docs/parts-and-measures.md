@@ -363,6 +363,7 @@ the region, and would take the part for a set of the whole recording.
 |---|---|---|
 | Power spectrum | Selection, else whole file | Looks for peaks in the part's frequency range when it has one |
 | Voice | Selection, else in view | The strip under the spectrogram and the Formants box use the same pieces (`ahead`) |
+| Call measurements | Selection, else in view | The marks over the spectrogram use the same pieces (`ahead`). A selection or annotation of 0.5 s or less with no call in it is measured as one sound (`MarkedSound`) |
 | Stereo image | Play position while playing, else selection, else in view | |
 | Data analysis | Whole file | See below |
 | Call detection | Whole file | See below |
