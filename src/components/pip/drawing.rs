@@ -721,7 +721,11 @@ fn sounds_like(reading: &[f32; DETAILS], heard: Heard) -> SoundsLike {
         .filter(|(_, &far)| far >= MARK_NAMED_FROM)
         .max_by(|a, b| a.1.total_cmp(b.1));
     let line = by_share[0];
-    let region = |r: usize| (REGION_ICONS[r], NAMES[r]);
+    // How noise sounds 10 times slower says nothing of where it was recorded.
+    let region = |r: usize| match heard {
+        Heard::Slower(_) if r == QUIET => (&[] as &[SoundIcon], "faint noise"),
+        _ => (REGION_ICONS[r], NAMES[r]),
+    };
     let (names, between) = match mark {
         Some((((name, known), icons), _)) if line == QUIET || known.contains(&line) => {
             (vec![(icons, *name)], "")
@@ -1065,6 +1069,8 @@ mod tests {
         let slowed = Heard::of(Hears::Slowed, 25_600);
         assert_eq!(words(&w, high), "Slowed 10\u{d7}: animal calls");
         assert_eq!(words(&w, slowed), "Slowed 10\u{d7}: animal calls");
+        w[QUIET] = 1.0;
+        assert_eq!(words(&w, high), "Slowed 10\u{d7}: faint noise or animal calls");
         assert_eq!(words(&none, high), "Quiet above 12\u{a0}kHz");
         assert_eq!(words(&none, slowed), "No sound");
     }

@@ -234,8 +234,8 @@
         // The tip of each clear peak, in the colour of its frequency: the clearer the
         // peak is over the rest of the sound, the stronger the colour.
         lines.tips = [];
-        if (shows(v, 'flags')) for (const [b, , share] of S.peaks(row).slice(0, 4)) {
-          const much = smooth(clamp((share - 0.3) / 0.4)), d = bandOf(S, b), at = Math.round((b / (BINS - 1)) * points), y = (i) => (first[i] ? first[i][1] : 0), p = new Path2D();
+        if (shows(v, 'flags')) for (const [b, , share, hz] of S.peaks(row).slice(0, 4)) {
+          const much = smooth(clamp((share - 0.3) / 0.4)), d = bandOf(S, hz), at = Math.round((b / (BINS - 1)) * points), y = (i) => (first[i] ? first[i][1] : 0), p = new Path2D();
           if (much < 0.1 || d < 0) continue;
           let top = at; for (let i = at - 3; i <= at + 3; i++) if (y(i) < y(top)) top = i;
           let a = top, z = top; const reach = Math.ceil(0.014 * points); while (a > top - reach && y(a - 1) < 0.6 * y(top)) a--; while (z < top + reach && y(z + 1) < 0.6 * y(top)) z++;

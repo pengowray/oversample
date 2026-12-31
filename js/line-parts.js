@@ -226,33 +226,33 @@
   // The colours of the app's frequency flags (`RESISTOR_BANDS` in colors.rs), one for
   // each digit of the kHz, here light enough for a thin line on the ground.
   const BAND_RGB = [[118, 118, 118], [186, 112, 56], [255, 62, 56], [255, 160, 20], [255, 238, 40], [48, 196, 76], [72, 124, 255], [190, 88, 255], [168, 168, 168], [255, 255, 255]];
-  // The digit of the recording's frequency in the middle of bin `b`. Below 1 kHz there is
-  // no flag: -1.
-  const bandOf = (S, b) => { const khz = Math.floor((S.slower * S.hz((b + 0.5) / BINS)) / 1000); return khz < 1 ? -1 : khz % 10; };
+  // The digit of the recording's frequency where the sound S has `hz`. Below 1 kHz there
+  // is no flag: -1.
+  const bandOf = (S, hz) => { const khz = Math.floor((S.slower * hz) / 1000); return khz < 1 ? -1 : khz % 10; };
   // Every peak of the spectrum from t0 to t1, joined to the one it goes on as: a held
   // pitch is one line, a voice has a line for each harmonic, and noise is short pieces,
   // each at the time and frequency where the sound had it and as long as it lasted.
   // `place(time, p)` gives x and y. `strength(share, level, time)` is 0 to 1. The result
   // has paths by flag colour (-1 for all without `flags`) and strength.
   function heardPaths(S, t0, t1, flags, place, strength) {
-    const out = new Map(), add = (p, much, a, b) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k < 0) return; const d = flags ? bandOf(S, p * BINS) : -1; if (!out.has(d)) out.set(d, []); const path = pathOf(out.get(d), k); path.moveTo(...a); path.lineTo(...b); };
+    const out = new Map(), add = (hz, much, a, b) => { const k = Math.min(LEVELS, Math.round(much * LEVELS)) - 1; if (k < 0) return; const d = flags ? bandOf(S, hz) : -1; if (!out.has(d)) out.set(d, []); const path = pathOf(out.get(d), k); path.moveTo(...a); path.lineTo(...b); };
     const first = Math.max(0, Math.floor(t0 / STEP) - 1), last = Math.floor(t1 / STEP), came = new Map();
     for (let k = first; k <= last; k++) {
       const from = S.peaks(k), to = S.peaks(k + 1), on = S.links(k), next = new Map();
-      from.forEach(([b, , share], i) => {
+      from.forEach(([b, , share, hz], i) => {
         const level = S.level(k, Math.round(b)), p = b / BINS;
         if (on[i] >= 0) {
           next.set(on[i], true); const q = to[on[i]], p1 = q[0] / BINS, level1 = S.level(k + 1, Math.round(q[0]));
           // In pieces of 2 ms, as strong as the sound was then.
           for (let n = 0; n < 5; n++) {
             const a = (k + 0.5 + n / 5) * STEP, z = a + STEP / 5; if (a < t0 || z > t1) continue;
-            const f = (n + 0.5) / 5, much = strength(lerp(share, q[2], f), lerp(level, level1, f), (a + z) / 2); if (much > 0.08) add(lerp(p, p1, f), much, place(a, lerp(p, p1, n / 5)), place(z, lerp(p, p1, (n + 1) / 5)));
+            const f = (n + 0.5) / 5, much = strength(lerp(share, q[2], f), lerp(level, level1, f), (a + z) / 2); if (much > 0.08) add(lerp(hz, q[3], f), much, place(a, lerp(p, p1, n / 5)), place(z, lerp(p, p1, (n + 1) / 5)));
           }
         } else if (!came.has(i)) {
           // Heard in this frame alone: a dot in its loudest 2 ms.
           let at = 0, most = -200; for (let n = 0; n < 5; n++) { const v = S.fineAt(Math.round((k * STEP) / FINE) + n); if (v > most) { most = v; at = n; } }
           const a = k * STEP + at * FINE, z = a + FINE; if (a < t0 || z > t1) return;
-          const much = strength(share, level, a); if (much > 0.08) add(p, much, place(a, p), place(z, p));
+          const much = strength(share, level, a); if (much > 0.08) add(hz, much, place(a, p), place(z, p));
         }
       });
       came.clear(); for (const i of next.keys()) came.set(i, true);
@@ -269,7 +269,7 @@
       const own = new Float64Array(11); let w = 1e-9;
       for (let a = 0; part > 0 && a < 25 && k >= a && S.done[(k - a) % FRAMES] === k - a; a++) {
         const q = (S.loud((k - a) % FRAMES) ** 2 + 0.003) * 0.78 ** a; w += q;
-        for (const [b, , share] of S.peaks(k - a)) own[(bandOf(S, b) + 11) % 11] += q * share * share;
+        for (const [, , share, hz] of S.peaks(k - a)) own[(bandOf(S, hz) + 11) % 11] += q * share * share;
       }
       for (let d = 0; d < 11; d++) sum[d] += (part * own[d]) / w;
     }

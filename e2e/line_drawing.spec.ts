@@ -23,7 +23,7 @@ async function open(page: Page) {
     // the last one.
     let clock = 0;
     performance.now = () => clock;
-    const RATE = 32_000, PIECE = 3_200, SECS = 90;
+    const RATE = 32_000, SECS = 90;
     // Quiet chirps, clicks and a hum for 6 s, then the same 30 dB louder, over and over.
     const at = (i: number) => {
       const t = i / RATE, loud = t % 12 < 6 ? 0.01 : 0.35, u = t % 0.4;
@@ -57,9 +57,10 @@ async function open(page: Page) {
       el = document.createElement("div");
       pieces: number[] = new Array(160).fill(-1);
       sent = new Set<number>();
-      constructor(public style: string, public first = 0, public reads = reading, public sound = at, public layers = earlier) {
+      /** `axis`: how many times as high the axis of frequencies is. */
+      constructor(public style: string, public first = 0, public reads = reading, public sound = at, public layers = earlier, public rate = RATE, axis = 1) {
         document.body.append(this.el);
-        app.start(this.el, 1, RATE, first);
+        app.start(this.el, 1, rate, first, 6, axis);
       }
       send(t: number) {
         const now = Math.floor(t * 10), order: number[] = [];
@@ -68,7 +69,7 @@ async function open(page: Page) {
         const missing = (p: number) => this.pieces[p % 160] !== p && p < SECS * 10 + 12;
         const from = order.find(missing);
         for (let p = from ?? 0; from !== undefined && p < from + 10 && missing(p); p++) {
-          app.sound(this.el, p, Float32Array.from({ length: PIECE }, (_, i) => (p < SECS * 10 ? this.sound(p * PIECE + i) : 0)));
+          app.sound(this.el, p, Float32Array.from({ length: this.rate / 10 }, (_, i) => (p < SECS * 10 ? this.sound((p * this.rate) / 10 + i) : 0)));
           this.pieces[p % 160] = p;
         }
         const m = Math.floor(t * 3), a = Math.max(0, m - 13), all: number[] = [];
@@ -782,9 +783,63 @@ test("a frequency just over a whole kHz has the colour of that kHz", async ({ pa
   const out = await page.evaluate(() => [2030, 3040, 5050, 7070].map((hz) => {
     const { Sound } = (window as any).oversampleLineSound, { bandOf } = (window as any).oversampleLineParts, S = new Sound(32_000, 0);
     for (let p = 0; p < 30; p++) S.add(p, Float32Array.from({ length: 3200 }, (_, i) => 0.3 * Math.sin((2 * Math.PI * hz * (p * 3200 + i)) / 32_000)));
-    while (!S.measure(2)); return bandOf(S, S.peaks(200)[0][0]);
+    while (!S.measure(2)); return bandOf(S, S.peaks(200)[0][3]);
   }));
   expect(out).toEqual([2, 3, 5, 7]);
+});
+
+/** Calls of a bat, 4 ms from 60 to 35 kHz about 11 times a second, over a little noise: by
+ * sample of a recording at 256 kHz. */
+const BAT_RATE = 256_000;
+const bat = `(i) => {
+  const t = i / ${BAT_RATE}, u = (t % 0.0917) / 0.004;
+  const call = u < 1 ? 0.3 * Math.sin(Math.PI * u) ** 2 * Math.sin(2 * Math.PI * 0.004 * (60000 * u - 12500 * u * u)) : 0;
+  return call + 0.002 * Math.sin(i * i);
+}`;
+
+for (const style of STYLES) {
+  test(`${style}: a bat's calls in real time have the same picture however it is reached`, async ({ page }) => {
+    await open(page);
+    const out = await page.evaluate(({ style, bat, rate }) => {
+      const { Box, reading, layers, lit, unlike } = window as any, sound = eval(bat);
+      const make = () => new Box(style, 0, reading, sound, layers, rate, 10);
+      return [0.9, 7.13].map((t) => {
+        const seek = make().rest(t);
+        const played = make(); played.play(Math.max(0, t - 2), t, 0.05);
+        const back = make(); back.play(t + 1, t + 2, 0.1);
+        return { t, drawn: lit(seek) > 50, played: unlike(seek, played.rest(t)), back: unlike(seek, back.rest(t)), video: unlike(seek, make().video(t)) };
+      });
+    }, { style, bat, rate: BAT_RATE });
+    expect(out).toEqual(out.map((o) => ({ t: o.t, drawn: true, played: 0, back: 0, video: 0 })));
+  });
+}
+
+test("a bat's short call is as strong wherever in a frame it is, and has the colour of its kHz", async ({ page }) => {
+  await open(page);
+  const out = await page.evaluate((rate) => {
+    const { Sound } = (window as any).oversampleLineSound, { bandOf } = (window as any).oversampleLineParts;
+    const measured = (rate: number, axis: number, slower: number, sound: (t: number) => number) => {
+      const S = new Sound(rate, 0, axis, slower);
+      for (let p = 0; p < 30; p++) S.add(p, Float32Array.from({ length: rate / 10 }, (_, i) => sound(p / 10 + i / rate)));
+      while (!S.measure(2)); S.use(2); return S;
+    };
+    // 2 ms at 45.5 kHz from 1.8 s on, later by 1 ms each time. Level: the highest of the frames around it.
+    const levels = Array.from({ length: 10 }, (_, ms) => {
+      const from = 1.8 + ms / 1000, S = measured(rate, 10, 1, (t) => (t >= from && t < from + 0.002 ? 0.3 * Math.sin(2 * Math.PI * 45_500 * t) : 0.0003 * Math.sin((t * rate) ** 2)));
+      return Math.max(...[179, 180, 181, 182].map((k) => S.db[k]));
+    });
+    const tone = (hz: number) => (t: number) => 0.3 * Math.sin(2 * Math.PI * hz * t);
+    const band = (S: any) => bandOf(S, S.peaks(200)[0][3]);
+    return {
+      apart: Math.max(...levels) - Math.min(...levels),
+      real: [23_100, 45_500, 110_700].map((hz) => band(measured(rate, 10, 1, tone(hz)))),
+      slowed: [23_100, 45_500, 110_700].map((hz) => band(measured(rate / 10, 1, 10, tone(hz / 10)))),
+    };
+  }, BAT_RATE);
+  // With one window in each frame of 10 ms it can be missed.
+  expect(out.apart).toBeLessThan(6);
+  expect(out.real).toEqual([3, 5, 0]);
+  expect(out.slowed).toEqual(out.real);
 });
 
 test("Scope's colour goes slowly from one frequency to the next", async ({ page }) => {
