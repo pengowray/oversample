@@ -114,10 +114,11 @@ await sleep(1000);
 adb("shell", "am", "start", "-n", `${options.package}/com.oversample.app.MainActivity`);
 const page = await openPage();
 try {
-  const at = await until("button", () => page.run(middle(".file-actions button", "/New live recording/")));
+  const button = () => page.run(middle(".file-actions button", "/New live recording/"));
+  await until("button", button);
   await page.run(WATCH);
   await sleep(Number(options.wait));
-  tap(at);
+  tap(await button());
   tap(await until("System default", () => page.run(middle(".mic-chooser-device-name", "/^System default$/"))));
   const { seen, calls, start } = await until("live file", () =>
     page.run(`window.__seen.some((s) => s[0] === "the live file opens") &&
