@@ -17,6 +17,8 @@ pub const REGIONS: usize = 10;
 /// The regions of music and of people talking.
 pub const MUSIC: usize = 1;
 pub const PEOPLE: usize = 8;
+/// The region of an animal's calls.
+pub const CALLS: usize = 7;
 /// The region of faint outdoor noise.
 pub const QUIET: usize = 9;
 /// Directions inside each region that its moments spread along most.

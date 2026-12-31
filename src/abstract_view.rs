@@ -615,7 +615,8 @@ impl Painter {
         let there = self.feed.has_sound(focus, end_s);
         if there {
             let read = |m| moments::details(focus.key, m);
-            self.feed.send_readings(focus, end_s, &self.el, read);
+            let layers = |m, sent| moments::layers(focus.key, m, sent);
+            self.feed.send_readings(end_s, &self.el, read, layers);
         }
         there
     }

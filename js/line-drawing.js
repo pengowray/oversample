@@ -24,11 +24,14 @@
 //                                                   (`abstract` in js/line-strokes.js)
 //
 // The box calls, each with its element:
-//   oversampleLineDrawing.start(el, key, rate, first, late)
+//   oversampleLineDrawing.start(el, key, rate, first, late, axis, slower)
 //                                                   another sound: forget the last one. `first`
 //                                                   is the first piece there will be. A moment
 //                                                   without a reading uses the last one of the
-//                                                   `late` moments before it
+//                                                   `late` moments before it. The axis of
+//                                                   frequencies is 100 Hz to 15 kHz, times
+//                                                   `axis`, and the sound is `slower` times
+//                                                   slower than the recording
 //   oversampleLineDrawing.sound(el, piece, samples) 0.1 s of sound, the piece'th from the start
 //   oversampleLineDrawing.readings(el, first, w)    VALUES numbers for each 1/3 s from `first` on
 //                                                   (Table::details in oversample-ipc/src/
@@ -80,12 +83,12 @@
     v.kept.clear();
   }
 
-  function start(el, key, rate, first = 0, late = 6) {
+  function start(el, key, rate, first = 0, late = 6, axis = 1, slower = 1) {
     let v = views.get(el);
     if (v && v.key === key) return;
     if (!v) views.set(el, (v = {}));
     if (v.canvas) v.canvas.width = 0;
-    Object.assign(v, { key, sound: new Sound(rate, first), shares: new Map(), layers: new Map(), notes: null, beats: null, kept: new Map(), late, t: -1, style: '', off: NONE, offText: '', drawnAt: 0, dirty: true });
+    Object.assign(v, { key, sound: new Sound(rate, first, axis, slower), shares: new Map(), layers: new Map(), notes: null, beats: null, kept: new Map(), late, t: -1, style: '', off: NONE, offText: '', drawnAt: 0, dirty: true });
   }
 
   function sound(el, piece, samples) {

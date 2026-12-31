@@ -70,7 +70,7 @@ pub struct Focus {
     /// Samples there are, from the sound's first.
     pub end: u64,
     /// How many times slower than it is the sound is read ([`Focus::slowed`]):
-    /// 1, except in the Abstract view.
+    /// 1, except for sound over what BirdNET hears.
     pub slow: u32,
     source: Option<Arc<dyn AudioSource>>,
 }

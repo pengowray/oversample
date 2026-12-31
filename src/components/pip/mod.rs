@@ -5,6 +5,7 @@
 mod beat_model;
 mod birds;
 mod drawing;
+mod drawing_bats;
 mod drawing_music;
 pub(crate) mod drawing_parts;
 mod drawing_voices;

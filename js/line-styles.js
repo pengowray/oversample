@@ -45,8 +45,11 @@
     const pitch = new Map(), pitchOf = (k) => { if (!pitch.has(k)) pitch.set(k, S.pitch(k)); return pitch.get(k); };
     const middle = (at) => { const x = Math.max(0, at / STEP - 0.5), k = Math.floor(x), a = (1 - x + k) * (S.loud(k % FRAMES) ** 2 + 0.003), b = (x - k) * (S.loud((k + 1) % FRAMES) ** 2 + 0.003); return (a * pitchOf(k) + b * pitchOf(k + 1)) / (a + b); };
     const teeth = tone ? pulseShape(S, st, t - 1 / 3, t) : null;
+    // In real time a bat's call is short, and noise is everywhere on its axis: only what
+    // stands out is drawn.
+    const clear = S.axis > 1 ? (share, level) => smooth(clamp((share - 0.35) / 0.35)) * smooth(clamp((level - 0.45) / 0.4)) : (share, level) => smooth(clamp((share - 0.15) / 0.25)) * level ** 0.5;
     if (tone) out.heard = heardPaths(S, t - 1 / 3, t, flags, (at, p) => { const u = frac(3 * at); return xy(u, 1 + 0.42 * shape(u) + teeth(at) + OCTAVES * (p - middle(at))); },
-      (share, level, at) => smooth(clamp((share - 0.15) / 0.25)) * level ** 0.5 * D.loudAt(frac(3 * at)) * smooth(clamp(1.6 * S.fineLoud(Math.floor(at / FINE)) - 0.25)) * clamp((1 - 3 * (t - at)) / 0.1) * 1.25);
+      (share, level, at) => clear(share, level) * D.loudAt(frac(3 * at)) * smooth(clamp(1.6 * S.fineLoud(Math.floor(at / FINE)) - 0.25)) * clamp((1 - 3 * (t - at)) / 0.1) * 1.25);
     // Without them the region's line has the colours, at each time that of the strongest.
     else if (flags) {
       out.heard = new Map(); const colour = Array.from({ length: 48 }, (_, i) => { const u = (i + 0.5) / 48; return D.loudAt(u) > 0.05 ? strongest(S, t - frac(3 * t - u) / 3) : [-1, 0]; });
@@ -134,7 +137,13 @@
     const ring = (paths, st, r, alpha, width, [dx, dy] = [0, 0], dots = true, marks = 0) => {
       g.save(); g.translate(X + dx * 0.9 * R, Y - dy * 0.9 * R); g.scale(r, r); g.lineJoin = 'round'; dash(g, st, z / r); g.lineWidth = (width * z) / r;
       paths.forEach((p, s) => { const a = alpha * (s ? 0.75 : 1); if (Array.isArray(p)) strokeFaded(g, p, st.rgb, a); else { g.strokeStyle = css(st.rgb, a); g.stroke(p); } });
-      if (dots && paths.heard) { g.save(); g.setLineDash([]); g.lineCap = 'round'; g.lineWidth = (clamp(width, 2.3, 3.2) * z) / r; strokeHeard(g, paths.heard, st.rgb, alpha); g.restore(); }
+      if (dots && paths.heard) {
+        // A bat's call is a few px long in real time: wider, and the loudest are lighter too.
+        const short = S.axis > 1;
+        g.save(); g.setLineDash([]); g.lineCap = 'round'; g.lineWidth = ((short ? 1.9 : 1) * clamp(width, 2.3, 3.2) * z) / r; strokeHeard(g, paths.heard, st.rgb, alpha);
+        if (short) { g.globalCompositeOperation = 'lighter'; strokeHeard(g, paths.heard, st.rgb, 0.7 * alpha, 0.7 * LEVELS); }
+        g.restore();
+      }
       if (dots) for (const o of paths.overtones) { g.lineWidth = z / r; g.strokeStyle = css(st.rgb, (0.25 + 0.6 * o.much) * alpha); g.stroke(o.path); }
       if (dots && paths.starts) { g.lineWidth = (1.6 * z) / r; g.strokeStyle = css(st.light, alpha); g.stroke(paths.starts); }
       if (dots) drawDrops(g, st, paths.drops, alpha, z / r);
@@ -226,7 +235,7 @@
         // peak is over the rest of the sound, the stronger the colour.
         lines.tips = [];
         if (shows(v, 'flags')) for (const [b, , share] of S.peaks(row).slice(0, 4)) {
-          const much = smooth(clamp((share - 0.3) / 0.4)), d = bandOf(b), at = Math.round((b / (BINS - 1)) * points), y = (i) => (first[i] ? first[i][1] : 0), p = new Path2D();
+          const much = smooth(clamp((share - 0.3) / 0.4)), d = bandOf(S, b), at = Math.round((b / (BINS - 1)) * points), y = (i) => (first[i] ? first[i][1] : 0), p = new Path2D();
           if (much < 0.1 || d < 0) continue;
           let top = at; for (let i = at - 3; i <= at + 3; i++) if (y(i) < y(top)) top = i;
           let a = top, z = top; const reach = Math.ceil(0.014 * points); while (a > top - reach && y(a - 1) < 0.6 * y(top)) a--; while (z < top + reach && y(z + 1) < 0.6 * y(top)) z++;

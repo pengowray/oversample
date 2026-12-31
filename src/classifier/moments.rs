@@ -323,7 +323,7 @@ pub fn wanted(focus: &Focus) -> Option<u32> {
         Why::Live => {
             let end_s = end_s(focus);
             let last = last_window(end_s);
-            let new = end_s >= Method::BirdNetV3.window_secs() && !has_window(focus, last);
+            let new = end_s >= Method::BirdNetV3.window_secs() && !has_window(focus.key, last);
             new.then_some(last)
         }
         Why::Playing => next_window(focus, AHEAD_PLAYING),
@@ -394,6 +394,26 @@ pub fn windows_of(focus: &Focus, from: u32, to: u32) -> Vec<u32> {
     all
 }
 
+/// The one of those windows that has moment `m`. `None` for the microphone's sound while the
+/// window is not whole, or when the live buffer has dropped its start.
+pub fn window_of(focus: &Focus, m: u32) -> Option<u32> {
+    let (window, last) = (window_with(m, 0), last_start(focus));
+    if focus.key.file.is_some() {
+        return Some(window.min(last));
+    }
+    let whole = window <= last && end_s(focus) >= Method::BirdNetV3.window_secs();
+    (whole && window >= oldest_live(focus)).then_some(window)
+}
+
+/// The first window of the microphone's sound that can be read. The live buffer drops its
+/// oldest sound: 1 s more is spare.
+fn oldest_live(focus: &Focus) -> u32 {
+    match focus.first() {
+        0 => 0,
+        first => moment_at(first as f64 / f64::from(focus.key.rate) + 1.0) + 1,
+    }
+}
+
 /// Which classes the model hears in the window of the sound `key` that starts at moment
 /// `window`, as `oversample_ipc::who` writes it. `None` when it is not read yet.
 pub fn who(key: SoundKey, window: u32) -> Option<Rc<[f32]>> {
@@ -423,10 +443,11 @@ fn end_s(focus: &Focus) -> f64 {
     focus.end as f64 / f64::from(focus.key.rate)
 }
 
-fn has_window(focus: &Focus, window: u32) -> bool {
+/// The window that starts at moment `window` of the sound `key` is read.
+pub fn has_window(key: SoundKey, window: u32) -> bool {
     READINGS.with(|r| {
         let r = r.borrow();
-        let of_sound = r.iter().find(|(k, _)| *k == focus.key);
+        let of_sound = r.iter().find(|(k, _)| *k == key);
         of_sound.is_some_and(|(_, r)| r.has(window))
     })
 }
@@ -481,7 +502,7 @@ pub async fn read(state: AppState, focus: &Focus, window: u32) -> Result<bool, S
         return Ok(false);
     }
     // The box on screen and a video may ask for the same window.
-    if has_window(focus, window) && !(with_who && who(focus.key, window).is_none()) {
+    if has_window(focus.key, window) && !(with_who && who(focus.key, window).is_none()) {
         return Ok(true);
     }
     READINGS.with(|r| {

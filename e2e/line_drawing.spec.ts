@@ -782,7 +782,7 @@ test("a frequency just over a whole kHz has the colour of that kHz", async ({ pa
   const out = await page.evaluate(() => [2030, 3040, 5050, 7070].map((hz) => {
     const { Sound } = (window as any).oversampleLineSound, { bandOf } = (window as any).oversampleLineParts, S = new Sound(32_000, 0);
     for (let p = 0; p < 30; p++) S.add(p, Float32Array.from({ length: 3200 }, (_, i) => 0.3 * Math.sin((2 * Math.PI * hz * (p * 3200 + i)) / 32_000)));
-    while (!S.measure(2)); return bandOf(S.peaks(200)[0][0]);
+    while (!S.measure(2)); return bandOf(S, S.peaks(200)[0][0]);
   }));
   expect(out).toEqual([2, 3, 5, 7]);
 });
