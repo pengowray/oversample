@@ -24,9 +24,16 @@ async function opensApp(page: Page, slow: Record<string, number> = {}) {
   await page.addInitScript((slow) => {
     const w = window as any;
     w.__slow = slow;
+    // The next call of each of these commands waits until `letsGo`.
+    w.__held = {};
     const native = w.__TAURI_INTERNALS__;
     const invoke = native.invoke;
     native.invoke = async (cmd: string, args: unknown) => {
+      const held = w.__held[cmd];
+      if (held && !held.waits) {
+        held.waits = true;
+        await held.end;
+      }
       if (w.__slow[cmd]) await new Promise((r) => setTimeout(r, w.__slow[cmd]));
       return invoke(cmd, args);
     };
@@ -35,6 +42,22 @@ async function opensApp(page: Page, slow: Record<string, number> = {}) {
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
 }
+
+/** The next call of the native command `cmd` waits until `letsGo`. */
+const holds = (page: Page, cmd: string) =>
+  page.evaluate((cmd) => {
+    let go = () => {};
+    const end = new Promise<void>((r) => { go = r; });
+    (window as any).__held[cmd] = { end, go, waits: false };
+  }, cmd);
+const waits = (page: Page, cmd: string) =>
+  page.waitForFunction((cmd) => (window as any).__held[cmd].waits, cmd);
+const letsGo = (page: Page, cmd: string) =>
+  page.evaluate((cmd) => {
+    const w = window as any;
+    w.__held[cmd].go();
+    delete w.__held[cmd];
+  }, cmd);
 
 /** Chooses "System default" in the Mic menu, which starts nothing. */
 async function choosesMic(page: Page) {
@@ -161,6 +184,36 @@ for (const [key, button] of [["r", record], ["l", monitor]] as const) {
     // The next press works.
     await page.keyboard.press(key);
     await expect.poll(() => (key === "r" ? recording(page) : listening(page)), { timeout: 15_000 }).toBe(true);
+  });
+}
+
+const newLive = (page: Page) => page.getByRole("button", { name: "New live recording" });
+const LISTS = "mic_list_devices";
+
+for (const [name, presses, button] of [
+  ["Record", (page: Page) => page.keyboard.press("r"), record],
+  ["Monitor", (page: Page) => page.keyboard.press("l"), monitor],
+  ["\"New live recording\"", (page: Page) => newLive(page).click(), newLive],
+] as const) {
+  test(`${name} opens the mic that was chosen last, also while the app reads what the first one can do`, async ({ page }) => {
+    await opensApp(page);
+    await presses(page);
+    await expect(systemDefault(page)).toBeVisible();
+    await holds(page, LISTS);
+    await systemDefault(page).click();
+    await waits(page, LISTS);
+    await expect(button(page)).toHaveAttribute("aria-busy", busy);
+    await page.locator(".mic-options-btn").click();
+    await page.locator(".mic-menu .mic-chooser-device-name", { hasText: /^Bat USB mic$/ }).click();
+    await letsGo(page, LISTS);
+    if (name === "Record") await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+    else if (name === "Monitor") await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    else await expect(entries(page)).toHaveCount(1);
+    await page.waitForTimeout(500);
+    expect(await count(page, "mic_open")).toBe(0);
+    expect(await count(page, "plugin:usb-audio|openUsbDevice")).toBe(1);
+    await expect(entries(page)).toHaveCount(1);
+    await expect(button(page)).not.toHaveAttribute("aria-busy", busy);
   });
 }
 
