@@ -7,7 +7,7 @@
 
 use crate::audio::live_recording::FinalizeParams;
 use crate::audio::mic_backend::{self, StopResult};
-use crate::live_state::{BeingSavedMark, Origin};
+use crate::live_state::Origin;
 use crate::record_to::AtStop;
 use crate::state::store_fields::*;
 use crate::state::{
@@ -963,10 +963,10 @@ async fn do_start_recording(state: &AppState, backend: MicBackend, press: StartG
             crate::audio::playback::stop_any(state);
             // Unless Record was pressed again.
             let cancelled = !state.mic.starting_recording().get_untracked();
-            let hearing = state.hearing_live_untracked();
+            let monitors = state.hearing_live_untracked() || monitor_starts(state);
             crate::live_state::recording_on(state, js_sys::Date::now(), origin);
-            if cancelled && hearing {
-                // Monitor then goes on after the recording.
+            if cancelled && monitors {
+                // Monitor then goes on, or starts, when the recording is saved.
                 crate::live_state::set_hearing(state, true);
             }
             press.start.began();
@@ -1005,9 +1005,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend, press: StartG
                 file_idx
             );
             if cancelled {
-                // Monitor, pressed meanwhile, waits for the turn and goes first.
                 drop(turn);
-                drop(mic_backend::queue_turn(state).await);
                 if mic_backend::stop_count() == stops && state.recording_now_untracked() {
                     do_stop_recording(state, backend, at_press).await;
                 }
@@ -1123,31 +1121,22 @@ fn tauri_result_to_params(rec: crate::audio::mic_backend::TauriRecordingResult) 
 /// whatever live entry there is by then. The caller holds a [`mic_backend::Turn`].
 /// `backend`: `None` when its mic is no longer open. `stopping`: from
 /// [`recording_off`].
-async fn stop_and_save(state: &AppState, backend: Option<MicBackend>, mut stopping: Stopping) {
+async fn stop_and_save(state: &AppState, backend: Option<MicBackend>, stopping: Stopping) {
     let _save = mic_backend::begin_save(state);
-    let stopped = StoppedRecording::take(
-        state,
-        stopping.at_stop,
-        stopping.being_saved.take(),
-        stopping.live_view.take(),
-        stopping.times.take(),
-    );
-    let result = match (backend, stopping.web.take()) {
+    let result = match (backend, stopping.web) {
         (Some(backend), web) => backend.stop_recording(state, web).await,
         (None, Some(web)) => web.finish(state).await,
         (None, None) => StopResult::Empty,
     };
-    handle_stop_result(result, stopped, state);
+    handle_stop_result(result, stopping.stopped, state);
 }
 
 /// Counts a recording in [`AppState::saves_running`] until it is dropped.
 struct Stopping {
     _stop: crate::live_state::StopMark,
-    at_stop: AtStop,
-    being_saved: Option<BeingSavedMark>,
-    live_view: Option<crate::live_state::LiveViewMark>,
-    /// The times stored on the entry in its live view's seconds.
-    times: Option<crate::live_times::StoppedTimes>,
+    /// What the save needs of the app's state. Monitor can start in a new entry before
+    /// the save has its turn.
+    stopped: StoppedRecording,
     /// The sound of a browser or WebUSB recording.
     web: Option<mic_backend::StoppedWebSound>,
 }
@@ -1230,10 +1219,7 @@ fn recording_off(state: &AppState, at_stop: AtStop) -> Stopping {
     state.mic.samples_recorded().set(0);
     Stopping {
         _stop: marks.stop,
-        at_stop,
-        being_saved: marks.being_saved,
-        live_view: marks.live_view,
-        times,
+        stopped: StoppedRecording::take(state, at_stop, marks.being_saved, marks.live_view, times),
         web,
     }
 }
@@ -1440,7 +1426,9 @@ pub(crate) fn start_under_way(state: &AppState) -> bool {
 /// Whether the Stop button stops live sound or cancels a start ([`stop_live`]). While a
 /// recording plays or is paused, it stops that first.
 pub(crate) fn stop_is_for_mic(state: &AppState) -> bool {
-    let plays = state.playback.is_playing().get() || state.playback.held().with(Option::is_some);
+    let held = state.playback.held();
+    let plays = state.playback.is_playing().get()
+        || held.with(|held| held.as_ref().is_some_and(|held| held.paused));
     state.sound_in() || (start_under_way(state) && !plays)
 }
 
@@ -1486,10 +1474,7 @@ pub(crate) fn cancel_record_start(state: &AppState) {
     if !state.mic.starting_recording().get_untracked() {
         return;
     }
-    let monitor_starts = state.mic.starts_under_way().with_untracked(|all| {
-        all.iter()
-            .any(|start| start.shown && start.action == MicPendingAction::Listen)
-    });
+    let monitor_starts = monitor_starts(state);
     if !monitor_starts && !state.hearing_live_untracked() {
         return cancel_starts_and_stop(state);
     }
@@ -1499,6 +1484,14 @@ pub(crate) fn cancel_record_start(state: &AppState) {
     if !monitor_starts {
         state.mic.start_after_save().set(false);
     }
+}
+
+/// Monitor was pressed, and live sound is not heard yet.
+fn monitor_starts(state: &AppState) -> bool {
+    state.mic.starts_under_way().with_untracked(|all| {
+        all.iter()
+            .any(|start| start.shown && start.action == MicPendingAction::Listen)
+    })
 }
 
 /// How often a start of `action` was cancelled.

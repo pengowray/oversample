@@ -339,3 +339,44 @@ test("Monitor turned off during the save after \"Monitor only\" stays off", asyn
   expect(await listening(page)).toBe(false);
   expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
 });
+
+test("a cancelled recording keeps its own entry when Monitor was pressed after it", async ({ page }) => {
+  await opensApp(page);
+  await choosesMic(page);
+  // The mic stays open after Monitor.
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page)).toBe(false);
+  await page.evaluate(() => { (window as any).__slow.mic_start_recording = 1_000; });
+  await page.keyboard.press("r");
+  await page.waitForTimeout(200);
+  await page.keyboard.press("l");
+  await page.waitForTimeout(100);
+  await page.keyboard.press("Space");
+  await expect.poll(() => count(page, "stop_recording"), { timeout: 5_000 }).toBe(1);
+  await page.waitForTimeout(1_500);
+  expect(await recording(page)).toBe(false);
+  // Monitor is on, in a row of its own.
+  expect(await listening(page)).toBe(true);
+  expect((await snap(page)).liveViewShown).toBe(true);
+  await expect(entries(page)).toHaveCount(2);
+  await expect(entries(page).filter({ hasText: "Live mic" })).toHaveCount(1);
+  // The sound of the stand-in's recordings is 1 s long.
+  await expect(entries(page).filter({ hasText: "batcap_" })).toContainText("1.0s");
+});
+
+test("Stop cancels a recording that starts after \"To start\" was pressed", async ({ page }) => {
+  await opensApp(page);
+  await choosesMic(page);
+  await opensFile(page, 20);
+  await page.locator(".to-start-btn").click();
+  await page.evaluate(() => { (window as any).__slow.mic_open = 1_500; });
+  await page.keyboard.press("r");
+  await expect(stop(page)).toHaveAttribute("title", "Cancel recording");
+  await stop(page).click();
+  await expect(record(page)).not.toHaveAttribute("aria-busy", busy);
+  await page.waitForTimeout(2_500);
+  expect(await recording(page)).toBe(false);
+  expect(await count(page, "mic_start_recording")).toBe(0);
+});
