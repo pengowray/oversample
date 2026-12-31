@@ -13,6 +13,44 @@ pub fn get_tauri_internals() -> Option<JsValue> {
     }
 }
 
+/// How many native calls [`CallTimes`] keeps. Start-up makes about 25.
+const TIMED_CALLS: u32 = 100;
+
+/// The times of one native call, for `scripts/android-start-times.mjs`. The page's
+/// first [`TIMED_CALLS`] calls are in `window.__oversampleCalls`, each as the
+/// command's name and three times in ms since the page started loading: asked,
+/// the page went on, answered. On Android the page stands still between the first
+/// two, because a plain Rust command runs in the call itself.
+struct CallTimes(Option<js_sys::Array>);
+
+impl CallTimes {
+    fn asks(cmd: &str) -> Self {
+        let all = web_sys::window().and_then(|window| {
+            let key = JsValue::from_str("__oversampleCalls");
+            let all = js_sys::Reflect::get(&window, &key).ok()?;
+            all.dyn_into::<js_sys::Array>().ok().or_else(|| {
+                let new = js_sys::Array::new();
+                js_sys::Reflect::set(&window, &key, &new).ok()?;
+                Some(new)
+            })
+        });
+        let kept = all.filter(|all| all.length() < TIMED_CALLS).map(|all| {
+            let call = js_sys::Array::of1(&cmd.into());
+            all.push(&call);
+            call
+        });
+        let times = Self(kept);
+        times.note();
+        times
+    }
+
+    fn note(&self) {
+        if let Some(call) = &self.0 {
+            call.push(&crate::web_util::page_ms().into());
+        }
+    }
+}
+
 /// Invoke a Tauri command and return the result as a JsValue.
 pub async fn tauri_invoke(cmd: &str, args: &JsValue) -> Result<JsValue, String> {
     tauri_invoke_js(cmd, args)
@@ -53,13 +91,17 @@ pub async fn tauri_invoke_js(cmd: &str, args: &JsValue) -> Result<JsValue, JsVal
         .map_err(|_| "No invoke function")?;
     let invoke_fn = js_sys::Function::from(invoke);
 
+    let times = CallTimes::asks(cmd);
     let promise_val = invoke_fn.call2(&tauri, &JsValue::from_str(cmd), args)?;
+    times.note();
 
     let promise: js_sys::Promise = promise_val
         .dyn_into()
         .map_err(|_| "Result is not a Promise")?;
 
-    JsFuture::from(promise).await
+    let answer = JsFuture::from(promise).await;
+    times.note();
+    answer
 }
 
 /// True in Android's webview, which cannot send raw IPC bodies: Tauri turns a

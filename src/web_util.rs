@@ -70,6 +70,13 @@ pub async fn yield_now() {
     sleep_ms(0).await;
 }
 
+/// Milliseconds since the page started loading.
+pub fn page_ms() -> f64 {
+    web_sys::window()
+        .and_then(|w| w.performance())
+        .map_or(0.0, |p| p.now())
+}
+
 /// Waits for the browser's next frame, to draw in it. In a hidden page there
 /// is none until it is shown again.
 pub async fn next_frame() {

@@ -100,13 +100,6 @@ pub mod xc_client;
 use components::app::App;
 use leptos::prelude::*;
 
-/// Milliseconds since the page started loading.
-fn page_ms() -> f64 {
-    web_sys::window()
-        .and_then(|w| w.performance())
-        .map_or(0.0, |p| p.now())
-}
-
 #[wasm_bindgen::prelude::wasm_bindgen(start)]
 pub fn main() {
     // In the worker of `measure::worker` there is no page.
@@ -115,7 +108,7 @@ pub fn main() {
         return;
     }
     // Reached once the WASM is downloaded and compiled.
-    let wasm_ready = page_ms();
+    let wasm_ready = web_util::page_ms();
     console_error_panic_hook::set_once();
     let _ = console_log::init_with_level(log::Level::Debug);
 
@@ -128,7 +121,7 @@ pub fn main() {
     }
 
     mount_to_body(App);
-    let app_built = page_ms();
+    let app_built = web_util::page_ms();
 
     // The start-up screen from index.html, shown while the WASM loaded.
     if let Some(splash) = web_sys::window()
@@ -142,7 +135,7 @@ pub fn main() {
     // start-up stage took, for comparing builds and devices.
     wasm_bindgen_futures::spawn_local(async move {
         web_util::after_next_paint().await;
-        let first_frame = page_ms();
+        let first_frame = web_util::page_ms();
         log::info!(
             "Start-up: {:.0} ms. Loading and compiling the app {:.0} ms, building the screen {:.0} ms, first frame {:.0} ms.",
             first_frame,
