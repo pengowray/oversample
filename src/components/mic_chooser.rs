@@ -394,6 +394,7 @@ pub fn MicDeviceList() -> impl IntoView {
                                                 supported_bit_depths: vec![16],
                                                 max_channels: 1,
                                             }));
+                                            microphone::usb_mic_chosen(&state, &product_for_click);
                                             // Front-load USB access on selection so a later recording
                                             // starts without a permission prompt (the chooser's purpose).
                                             // A deferred record/listen requests permission itself, so

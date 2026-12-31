@@ -1407,13 +1407,12 @@ pub fn open_mic(
         });
         match found {
             Some(d) => d,
+            // Not the default device in its place: the user would record from another
+            // microphone without knowing.
             None => {
-                eprintln!(
-                    "Requested device '{}' not found, falling back to default",
-                    name
-                );
-                host.default_input_device()
-                    .ok_or_else(|| "No microphone found. Check your audio settings.".to_string())?
+                return Err(format!(
+                    "{name} was not found. Connect it again, or choose another microphone."
+                ));
             }
         }
     } else {

@@ -755,6 +755,8 @@ pub fn install(state: AppState) {
                 0.0
             }),
         );
+        // The rate at which the app reads the mic's sound.
+        set(&o, "micSampleRate", JsValue::from_f64(f64::from(mic_rate)));
         // Samples in the live buffer (the ring the live waveform reads).
         set(
             &o,

@@ -126,6 +126,13 @@ async fn ensure_record_permission(state: &AppState) -> bool {
     }
 }
 
+/// A USB mic was chosen in the mic list: its Channels row shows and stores the choice for
+/// `product` from now on, not for the mic used before.
+pub fn usb_mic_chosen(state: &AppState, product: &str) {
+    state.mic.device_name().set(Some(product.to_string()));
+    mic_backend::forget_usb_device_info(state, "");
+}
+
 /// Proactively request access to a USB audio device when it's picked in the mic
 /// chooser, so a later recording starts without a permission prompt (the
 /// chooser's original purpose). Idempotent — Android returns granted with no
@@ -150,9 +157,13 @@ pub async fn ensure_usb_permission(state: &AppState, device_name: &str) {
                     if r.granted { "granted" } else { "denied" }
                 ),
             );
-            // Read the channel count, for the Channels row.
+            // Read the channel count, for the Channels row, once the mic used before
+            // this one is closed.
             if r.granted {
-                crate::audio::mic_backend::query_usb_device_info(state, device_name).await;
+                let _turn = mic_backend::queue_turn(state).await;
+                if state.mic.selected_device().get_untracked().as_deref() == Some(device_name) {
+                    mic_backend::query_usb_device_info(state, device_name).await;
+                }
             }
         }
         Err(e) => state.log_debug("warn", format!("requestUsbPermission failed: {e}")),
@@ -234,10 +245,16 @@ pub async fn query_mic_info(state: &AppState) {
                             format_str = Some(range.format.clone());
                         }
                     }
+                    // An open mic runs at the rate and depth it was opened with.
+                    if MicBackend::Cpal.is_open() {
+                        max_rate = 0;
+                        format_str = None;
+                    }
                     if max_rate > 0 {
                         state.mic.sample_rate().set(max_rate);
                     }
-                    if let Some(depth) = dev.hardware_depth {
+                    let depth = dev.hardware_depth.filter(|_| !MicBackend::Cpal.is_open());
+                    if let Some(depth) = depth {
                         state.mic.bits_per_sample().set(depth.bits);
                         state.mic.is_float().set(depth.is_float);
                     } else if let Some(fmt) = format_str {
@@ -319,16 +336,20 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
             crate::web_util::sleep_ms(500).await;
             query_mic_info(state).await;
         }
-        "detached" if is_another_usb_mic(state, device_name) => {
+        "detached" if !can_be_chosen_mic(state, product, device_name) => {
             state.mic.new_device_available().set(false);
             mic_backend::forget_usb_device_info(state, device_name);
             state.show_info_toast(format!("{product} disconnected"));
             query_mic_info(state).await;
         }
         "detached" => {
-            // Was the mic we're showing/using this USB device? (Direct-USB backend,
-            // or a device_info marked USB.) If so, reset it below so the UI updates.
-            let was_active_usb = state.mic.backend().get_untracked() == Some(MicBackend::RawUsb)
+            // Was the mic we're showing/using this USB device? (Direct-USB backend, a
+            // cpal mic of its name, or a device_info marked USB.) If so, reset it below
+            // so the UI updates.
+            let backend = state.mic.backend().get_untracked();
+            let was_active_usb = backend == Some(MicBackend::RawUsb)
+                || (backend == Some(MicBackend::Cpal)
+                    && state.mic.selected_device().get_untracked().is_some())
                 || state
                     .mic
                     .device_info()
@@ -374,13 +395,39 @@ pub async fn handle_usb_hotplug(state: &AppState, event: &str, product: &str, de
     }
 }
 
-/// The USB device at `device_name` is not the USB mic that the user chose. Only for a
-/// mic that the app reads itself: it is not known which USB device a cpal mic is.
-fn is_another_usb_mic(state: &AppState, device_name: &str) -> bool {
-    let chosen = state.mic.selected_device().get_untracked();
-    state.mic.backend().get_untracked() == Some(MicBackend::RawUsb)
-        && !device_name.is_empty()
-        && chosen.is_some_and(|path| path != device_name)
+/// Whether the USB device `product` at `device_name` can be the mic that the user chose.
+/// "System default" can be any device. A mic of Android's own list has a name with the
+/// product's in it ("USB-Audio - DUO-CAPTURE EX"). If one has not, and was unplugged, cpal
+/// says so (`handle_mic_disconnected`).
+fn can_be_chosen_mic(state: &AppState, product: &str, device_name: &str) -> bool {
+    let Some(chosen) = state.mic.selected_device().get_untracked() else {
+        return true;
+    };
+    match state.mic.backend().get_untracked() {
+        Some(MicBackend::RawUsb) => device_name.is_empty() || chosen == device_name,
+        Some(MicBackend::Cpal) => chosen.to_lowercase().contains(&product.to_lowercase()),
+        _ => true,
+    }
+}
+
+/// The open USB mic gives no more sound (the native event `usb-stream-error`). When it was
+/// unplugged, Android's "detached" comes before or after this.
+pub async fn handle_usb_stream_error(state: &AppState, message: &str) {
+    state.log_debug("error", format!("USB stream error: {message}"));
+    if message.contains("device disconnected") {
+        state.mic.usb_connected().set(false);
+        return handle_mic_disconnected(state).await;
+    }
+    let was_recording = state.recording_now_untracked();
+    let closing = stopped(state);
+    forget_mic(state);
+    if was_recording {
+        state.show_lasting_toast(format!("{message} — recording stopped"));
+    } else {
+        state.show_error_toast(message);
+    }
+    closing.await;
+    query_mic_info(state).await;
 }
 
 /// The mic that is open through cpal was disconnected (the native event
@@ -388,7 +435,9 @@ fn is_another_usb_mic(state: &AppState, device_name: &str) -> bool {
 /// and listening ends, as when a USB mic is unplugged ([`handle_usb_hotplug`]).
 pub async fn handle_mic_disconnected(state: &AppState) {
     state.log_debug("error", "The mic was disconnected");
-    let is_usb = state.mic.connection_type().get_untracked().as_deref() == Some("USB");
+    // "USB (Raw)" for a mic that the app reads itself.
+    let connection = state.mic.connection_type().get_untracked();
+    let is_usb = connection.is_some_and(|c| c.starts_with("USB"));
     let was_recording = state.recording_now_untracked();
     let was_in_use = was_recording
         || state.hearing_live_untracked()

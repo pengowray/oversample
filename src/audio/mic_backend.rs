@@ -2800,25 +2800,23 @@ async fn open_usb(state: &AppState) -> bool {
         return false;
     }
 
-    // Listen for USB stream errors (disconnect / ENODEV)
+    // Listen for USB stream errors (disconnect / ENODEV). The native side still has the
+    // whole recording then: its file, and the last samples that are not in it yet.
     let state_err = *state;
+    let stops = stop_count();
     let error_handler = Closure::<dyn FnMut(JsValue)>::new(move |event: JsValue| {
-        let msg = js_sys::Reflect::get(&event, &JsValue::from_str("payload"))
+        // The mic is closing already: Android said first that it is gone, or another one
+        // was chosen.
+        if stop_count() != stops {
+            return;
+        }
+        let message = js_sys::Reflect::get(&event, &JsValue::from_str("payload"))
             .ok()
             .and_then(|v| v.as_string())
             .unwrap_or_else(|| "USB stream error".into());
-
-        state_err.log_debug("error", format!("USB stream error: {}", msg));
-        state_err.show_error_toast(&msg);
-
-        // The same stop as a press of Stop. The native side still has the whole
-        // recording: its file, and the last samples that are not in it yet. A
-        // "detached" event from Android, before or after this, also stops it;
-        // the second stop finds no recording and no open mic.
-        crate::audio::microphone::stop_all(&state_err);
-        // The next Monitor or Record asks which mic to use.
-        state_err.mic.usb_connected().set(false);
-        state_err.mic.backend().set(None);
+        wasm_bindgen_futures::spawn_local(async move {
+            crate::audio::microphone::handle_usb_stream_error(&state_err, &message).await;
+        });
     });
     let listener = crate::tauri_bridge::tauri_listen_scoped("usb-stream-error", error_handler);
     USB_ERROR_LISTENER.with(|c| *c.borrow_mut() = listener);

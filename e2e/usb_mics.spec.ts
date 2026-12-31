@@ -3,8 +3,10 @@ import { stubApp } from "./native_app";
 
 /**
  * Two USB mics connected to an Android phone (src/audio/mic_backend.rs `open_usb`,
- * src/audio/microphone.rs `query_mic_info`, `handle_usb_hotplug`): the app uses the one
- * that was chosen, and what happens to the other one does not stop it.
+ * src/audio/microphone.rs `query_mic_info`, `handle_usb_hotplug`,
+ * `handle_usb_stream_error`): the app uses the one that was chosen, and what happens to
+ * the other one does not stop it. Each is in the list twice: under "USB (Raw)", and under
+ * "Android audio", where the phone's own mic is too.
  */
 
 const FIRST = { name: "First USB mic", path: "/dev/usb/1" };
@@ -30,10 +32,27 @@ async function opensApp(page: Page) {
           devices: w.__usb.map((mic: Mic) => ({ ...device, deviceName: mic.path, productName: mic.name })),
         };
       }
+      if (cmd === "mic_list_devices") {
+        const [mic] = answer.devices;
+        const usb = w.__usb.map((m: Mic) => ({ ...mic, name: `USB-Audio - ${m.name}`, is_default: false,
+          sample_rate_ranges: [{ min: 384_000, max: 384_000, channels: 1, format: "I16" }] }));
+        return { devices: [{ ...mic, name: "Pixel 6a" }, ...usb], host_name: "Oboe" };
+      }
+      if (cmd === "mic_open") return { ...answer, device_name: args.deviceName ?? "Pixel 6a", host_name: "Oboe" };
+      if (cmd === "plugin:usb-audio|requestUsbPermission") return { granted: true };
+      if (cmd === "plugin:usb-audio|getUsbDeviceInfo") {
+        // 8 channels, as the Portacapture X8 has. The second one only.
+        const channels = args.deviceName === mics[1].path ? 8 : 2;
+        return {
+          deviceName: args.deviceName, uacVersion: 2, channelNames: [], x8Report: null,
+          endpoints: [{ address: 129, interfaceNumber: 1, alternateSetting: 1, channels, bitResolution: 16,
+            subslotSize: 2, isFloat: false, sampleRate: 48_000, maxPacketSize: 1_000, interval: 1 }],
+        };
+      }
       if (cmd === "plugin:usb-audio|openUsbDevice") {
         const mic = w.__usb.find((m: Mic) => m.path === args.deviceName);
         if (!mic) throw `Device not found: ${args.deviceName}`;
-        return { ...answer, deviceName: mic.path, productName: mic.name };
+        return { ...answer, numChannels: mic.path === mics[1].path ? 8 : 2, deviceName: mic.path, productName: mic.name };
       }
       return answer;
     };
@@ -49,7 +68,10 @@ const listening = async (page: Page) => (await snap(page)).listening as boolean;
 const sent = (page: Page, cmd: string): Promise<any[]> =>
   page.evaluate((c) => (window as any).__sent.filter((s: any) => s.cmd === c).map((s: any) => s.args), cmd);
 const opened = async (page: Page) => (await sent(page, "plugin:usb-audio|openUsbDevice")).map((a) => a.deviceName);
-const row = (page: Page, mic: Mic) => page.locator(".mic-chooser-device", { hasText: mic.name });
+const rowNamed = (page: Page, name: string) =>
+  page.locator(".mic-chooser-device", { has: page.locator(".mic-chooser-device-name", { hasText: new RegExp(`^${name}`) }) });
+/** Under "USB (Raw)". */
+const row = (page: Page, mic: Mic) => rowNamed(page, mic.name);
 const toast = (page: Page) => page.locator(".status-toast");
 
 /** Android says that `mic` was connected ("attached") or unplugged ("detached"). */
@@ -121,17 +143,115 @@ test("a recording goes on when another USB mic is unplugged, and stops when its 
   expect(await sent(page, "stop_recording")).toHaveLength(1);
 });
 
-test("a USB mic connected during a recording does not give the recording its name", async ({ page }) => {
+for (const wait of [0, 1_000]) {
+  const when = wait ? "a second after" : "as soon as";
+  test(`a recording made ${when} another USB mic is connected has the name of its own mic`, async ({ page }) => {
+    await opensApp(page);
+    await plugs(page, "detached", FIRST);
+    await page.keyboard.press("l");
+    await row(page, SECOND).click();
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await plugs(page, "attached", FIRST);
+    // The app lists the mics again half a second after one is connected.
+    await page.waitForTimeout(wait);
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page)).toBe(true);
+    const [start] = await sent(page, "usb_start_recording");
+    expect((start.args ?? start).micName).toBe(SECOND.name);
+  });
+}
+
+test("the message stays when the sound of a recording's USB mic ends before Android says that it is unplugged", async ({ page }) => {
   await opensApp(page);
-  await plugs(page, "detached", FIRST);
   await recordsWith(page, SECOND);
-  await plugs(page, "attached", FIRST);
-  // The app lists the mics again half a second after one is connected.
-  await page.waitForTimeout(1_000);
-  await page.keyboard.press("r");
+  await page.evaluate(() =>
+    (window as any).__listeners["usb-stream-error"]({ payload: "USB device disconnected" }));
+  await page.waitForTimeout(100);
+  await plugs(page, "detached", SECOND);
+  await expect(toast(page)).toContainText("USB mic disconnected — recording stopped");
+  await page.waitForTimeout(6_000);
+  await expect(toast(page)).toContainText("USB mic disconnected — recording stopped");
+  expect(await sent(page, "stop_recording")).toHaveLength(1);
+});
+
+test("the mic chosen during a save stays chosen when the mic of that recording is unplugged", async ({ page }) => {
+  await opensApp(page);
+  await recordsWith(page, SECOND);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__saveEnds = new Promise((r) => { w.__endSave = r; });
+    // The app stops listening for the errors only when it closes the mic, after the save.
+    w.__soundEnds = w.__listeners["usb-stream-error"];
+  });
+  await page.locator(".mic-options-btn").click();
+  await row(page, FIRST).click();
   await expect.poll(() => recording(page)).toBe(false);
   await page.keyboard.press("r");
+  await page.evaluate(() => (window as any).__soundEnds({ payload: "USB device disconnected" }));
+  await plugs(page, "detached", SECOND);
+  await page.evaluate(() => { (window as any).__endSave(); });
   await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
-  const starts = await sent(page, "usb_start_recording");
-  expect(starts.map((a) => (a.args ?? a).micName)).toEqual([SECOND.name, SECOND.name]);
+  expect(await opened(page)).toEqual([SECOND.path, FIRST.path]);
+});
+
+test("a recording with the phone's own mic goes on when a USB mic is unplugged", async ({ page }) => {
+  await opensApp(page);
+  await page.keyboard.press("r");
+  await rowNamed(page, "Pixel 6a").click();
+  await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+  await plugs(page, "detached", FIRST);
+  await expect(toast(page)).toContainText("First USB mic disconnected");
+  await page.waitForTimeout(1_000);
+  expect(await recording(page)).toBe(true);
+  expect(await sent(page, "stop_recording")).toEqual([]);
+});
+
+test("a USB mic of Android's own list that is unplugged while it is off is not replaced by another mic", async ({ page }) => {
+  await opensApp(page);
+  await page.keyboard.press("r");
+  await rowNamed(page, "USB-Audio - First USB mic").click();
+  await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+  expect((await sent(page, "mic_open"))[0].args?.deviceName ?? (await sent(page, "mic_open"))[0].deviceName)
+    .toBe("USB-Audio - First USB mic");
+  await page.waitForTimeout(500);
+  await page.keyboard.press("r");
+  await expect.poll(() => page.evaluate(() => (window as any).__open.cpal), { timeout: 15_000 }).toBe(false);
+  await plugs(page, "detached", FIRST);
+  await expect(toast(page)).toContainText("USB mic disconnected");
+  await page.keyboard.press("r");
+  await expect(row(page, SECOND)).toBeVisible();
+  expect(await sent(page, "mic_open")).toHaveLength(1);
+});
+
+test("connecting a USB mic does not change the sample rate of the mic that is on", async ({ page }) => {
+  await opensApp(page);
+  await page.keyboard.press("l");
+  // Lists 384 kHz, and was opened at 48 kHz.
+  await rowNamed(page, "USB-Audio - First USB mic").click();
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  const rate = async () => (await snap(page)).micSampleRate;
+  expect(await rate()).toBe(48_000);
+  await plugs(page, "detached", SECOND);
+  await plugs(page, "attached", SECOND);
+  await page.waitForTimeout(1_000);
+  expect(await rate()).toBe(48_000);
+});
+
+test("the channels chosen after the choice of another USB mic are that mic's", async ({ page }) => {
+  await opensApp(page);
+  // The mic used before is still open.
+  await page.keyboard.press("l");
+  await row(page, FIRST).click();
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page)).toBe(false);
+  await page.locator(".mic-options-btn").click();
+  await row(page, SECOND).click();
+  await page.locator(".channel-menu-btn").click();
+  await page.locator(".channel-opt", { hasText: /3 (and|&|\+) 4/ }).first().click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  const [, start] = await sent(page, "usb_start_stream");
+  expect(start.args).toMatchObject({ deviceName: SECOND.name, channels: [2, 3], stereo: true });
 });
