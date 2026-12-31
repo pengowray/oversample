@@ -19,14 +19,14 @@ pub fn start(state: AppState) {
     if !state.is_tauri {
         return;
     }
-    // A Monitor or Record pressed now waits for this turn.
+    if state.is_mobile_app() {
+        wasm_bindgen_futures::spawn_local(delete_hidden_entries());
+    }
+    // A mic opens after this turn.
     let turn = mic_backend::queue_turn(&state);
     wasm_bindgen_futures::spawn_local(async move {
         let turn = turn.await;
         mic_backend::close_left_open(&state).await;
-        if state.is_mobile_app() {
-            delete_hidden_entries().await;
-        }
         drop(turn);
         bring_back(state).await;
         crate::cloud::recordings::after_recovery();
@@ -36,8 +36,8 @@ pub fn start(state: AppState) {
 }
 
 /// Android: deletes the entries in shared storage that nothing will finish. They
-/// are hidden, and recovery has the recordings' own files. In the mic's turn, so
-/// that the entry of a new recording is not among them.
+/// are hidden, and recovery has the recordings' own files. Nothing waits for it. Call
+/// it before anything can make an entry: it keeps the entries made after the call.
 async fn delete_hidden_entries() {
     let deleted = tauri_invoke_typed_no_args::<oversample_ipc::plugins::CleanupResult>(
         "plugin:media-store|cleanupPendingEntries",

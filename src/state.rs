@@ -3032,6 +3032,9 @@ pub struct MicState {
     pub record_ready_state: RecordReadyState,
     /// Debounce: true from Record press until running/abandoned.
     pub starting_recording: bool,
+    /// "New live recording" was pressed, and its file is not open yet. Changed only
+    /// by `microphone::NewLive`.
+    pub opening_live_file: bool,
     /// The recordings that are being stopped and saved. A save is added before
     /// the recording turns off, so that Android's foreground service, which
     /// keeps the app running in the background, stays on until the file is
@@ -3823,6 +3826,7 @@ impl AppState {
             pending_action: None,
             record_ready_state: RecordReadyState::None,
             starting_recording: false,
+            opening_live_file: false,
             saves: Vec::new(),
             starts_under_way: 0,
             file_writes: 0,

@@ -25,7 +25,12 @@ pub fn ListenButton() -> impl IntoView {
             state.mic.new_device_available().set(false);
         }
     });
-    let acquiring = move || state.mic.acquisition_state().get() == MicAcquisitionState::Acquiring;
+    // Also for "New live recording": on a phone, the Files panel with its button closes
+    // when a mic is chosen.
+    let acquiring = move || {
+        state.mic.acquisition_state().get() == MicAcquisitionState::Acquiring
+            || state.mic.opening_live_file().get()
+    };
     let ready = move || state.mic.acquisition_state().get() == MicAcquisitionState::Ready;
     let rec_ready =
         move || state.mic.record_ready_state().get() == RecordReadyState::AwaitingConfirmation;

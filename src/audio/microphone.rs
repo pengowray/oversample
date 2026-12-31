@@ -549,9 +549,17 @@ fn resolve_active_backend(state: &AppState) -> Option<MicBackend> {
 /// cancelled, permission was denied, or the mic failed to open.
 pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<MicBackend> {
     let stops = mic_backend::stop_count();
+    // "Ask" only shows the mic chooser here, so it needs no turn. At the start of the
+    // app and during a save, a turn can take seconds.
+    let only_asks = state.mic.strategy().get_untracked() == MicStrategy::Ask
+        && state.mic.acquisition_state().get_untracked() != MicAcquisitionState::Ready;
     // Until this returns: the mic does not close while it opens, and an earlier
     // close or save ends first.
-    let _turn = mic_backend::turn_to_start(state).await;
+    let _turn = if only_asks {
+        None
+    } else {
+        mic_backend::turn_to_start(state).await
+    };
     let stopped = || mic_backend::stop_count() != stops;
     if stopped() {
         return None;
@@ -599,7 +607,11 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
         }
     }
 
-    let strategy = state.mic.strategy().get_untracked();
+    let strategy = if only_asks {
+        MicStrategy::Ask
+    } else {
+        state.mic.strategy().get_untracked()
+    };
 
     // Android: every backend needs the Microphone permission (the raw USB one
     // for its foreground service), and so does choosing a mic to record with.
@@ -1398,13 +1410,35 @@ fn warn_if_te_for_live(state: &AppState) {
     }
 }
 
+/// A press of "New live recording", held until its file is open or the mic chooser
+/// is shown. Until then the button shows a spinner and does nothing when pressed.
+pub struct NewLive(AppState);
+
+impl NewLive {
+    /// `None` while an earlier press is held.
+    pub fn begin(state: &AppState) -> Option<Self> {
+        let opening = state.mic.opening_live_file();
+        if opening.get_untracked() {
+            return None;
+        }
+        opening.set(true);
+        Some(Self(*state))
+    }
+}
+
+impl Drop for NewLive {
+    fn drop(&mut self) {
+        self.0.mic.opening_live_file().set(false);
+    }
+}
+
 /// Open the mic and create an empty live document — but don't start listening
 /// or recording. Lets the user adjust HFR mode/range/bandpass first, then
 /// press Monitor or Record on the armed doc. If a non-empty live doc already
 /// exists, this is a no-op (we don't want to discard in-progress audio).
 ///
-/// Triggered from the file panel's "New live recording" button.
-pub async fn arm_live_doc(state: &AppState) {
+/// Triggered from the file panel's "New live recording" button, with its `press`.
+pub async fn arm_live_doc(state: &AppState, _press: NewLive) {
     // If we already have a live doc that's currently streaming, refuse — don't
     // step on an in-progress listen or recording session.
     if state.sound_in_untracked() {

@@ -24,6 +24,7 @@ import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
+import java.util.concurrent.Executors
 
 private const val TAG = "MediaStorePlugin"
 private const val SUBFOLDER = "Oversample"
@@ -53,6 +54,19 @@ data class ExportEntryArgs(val uri: String = "", val mimeType: String = "")
 class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
 
     private var pendingPermissionInvoke: Invoke? = null
+
+    // For the whole app: Android can make this plugin anew while a clean-up runs.
+    private companion object {
+        /** Runs [cleanupPendingEntries]. */
+        val cleaner = Executors.newSingleThreadExecutor()
+
+        /**
+         * The ids of the entries made since the last [cleanupPendingEntries] was
+         * asked for, which it leaves alone. Hold its lock to make an entry, so that
+         * none can be found before it is in here.
+         */
+        val newEntries = mutableSetOf<Long>()
+    }
 
     override fun load(webView: android.webkit.WebView) {
         super.load(webView)
@@ -203,18 +217,29 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
      * Safe: scoped storage on API 29+ restricts this query to entries our
      * own app owns, so we can't accidentally delete other apps' in-progress
      * writes. No-op on API < 29 (pre-Q has no IS_PENDING concept).
+     *
+     * The search and the deletions run on a thread of their own: commands run on the
+     * UI thread, where they would delay every tap and every other plugin command.
+     * Entries that are made meanwhile are kept ([newEntries]).
      */
     @Command
     fun cleanupPendingEntries(invoke: Invoke) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val result = JSObject()
+            result.put("deleted", 0)
+            result.put("skipped", true)
+            invoke.resolve(result)
+            return
+        }
+        // Here and not on the other thread: the next command can make an entry.
+        synchronized(newEntries) { newEntries.clear() }
+        cleaner.execute { deletePendingEntries(invoke) }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun deletePendingEntries(invoke: Invoke) {
         try {
             val result = JSObject()
-            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-                result.put("deleted", 0)
-                result.put("skipped", true)
-                invoke.resolve(result)
-                return
-            }
-
             val resolver = activity.contentResolver
             // Only look inside our own folders (Recordings/Oversample/,
             // Movies/Oversample/exports/, ...) so we don't touch anything else.
@@ -239,6 +264,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                     val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idColumn)
+                        if (synchronized(newEntries) { id in newEntries }) continue
                         val name = cursor.getString(nameColumn) ?: "unknown"
                         val uri = ContentUris.withAppendedId(collection, id)
                         try {
@@ -392,7 +418,10 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                     put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
-                return resolver.insert(collectionUriFor(mimeType), values)
+                return synchronized(newEntries) {
+                    resolver.insert(collectionUriFor(mimeType), values)
+                        ?.also { newEntries.add(ContentUris.parseId(it)) }
+                }
             }
             var folder = relativePath
             val uri = try {

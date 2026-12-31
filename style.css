@@ -3647,6 +3647,11 @@ a.open-link-btn {
     font-size: 18px;
     color: #9a9a9a;
 }
+/* In place of the icon, and as large, while "New live recording" opens its file. */
+.file-actions .add-files-btn .find-spinner {
+    width: 18px;
+    height: 18px;
+}
 .file-actions .add-files-btn:hover {
     background: #2a2a2a;
     border-color: #6a6a6a;

@@ -3,6 +3,7 @@ use crate::recovery;
 use crate::MicMutex;
 use oversample_ipc::mic::DeviceListResult;
 use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 use tauri::Emitter;
 
 /// Get the human-readable cpal audio host name for the current platform.
@@ -46,6 +47,11 @@ pub fn stream_finalized_to_shared_fd(
     ))
 }
 
+/// Held while the input devices are listed and while one opens. On Linux the list
+/// opens each device for a moment, and a mic that opened then would find its device
+/// in use.
+static INPUT_DEVICES: Mutex<()> = Mutex::new(());
+
 fn mic_info(m: &recording::MicState) -> MicInfo {
     MicInfo {
         device_name: m.device_name.clone(),
@@ -62,7 +68,9 @@ fn mic_info(m: &recording::MicState) -> MicInfo {
     }
 }
 
-#[tauri::command]
+/// `async`, as [`mic_list_devices`] is: it can take long, and the page (Android) or
+/// the window (desktop) would stand still.
+#[tauri::command(async)]
 pub fn mic_open(
     app: tauri::AppHandle,
     state: tauri::State<MicMutex>,
@@ -79,6 +87,7 @@ pub fn mic_open(
         return Ok(mic_info(mic.as_ref().unwrap()));
     }
 
+    let _devices = INPUT_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
     let requested = max_sample_rate.unwrap_or(0);
     let m = recording::open_mic(
         requested,
@@ -101,8 +110,9 @@ pub fn mic_open(
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn mic_list_devices() -> DeviceListResult {
+    let _devices = INPUT_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
     DeviceListResult {
         devices: recording::list_input_devices(),
         host_name: cpal_host_name(),

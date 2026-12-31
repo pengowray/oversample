@@ -1,5 +1,6 @@
 use super::file_badges;
 use super::file_groups;
+use crate::audio::microphone::{arm_live_doc, NewLive};
 use crate::audio::playback;
 use crate::audio::streaming_source;
 use crate::components::icons::Icon;
@@ -141,6 +142,7 @@ pub(super) fn FilesPanel() -> impl IntoView {
     let files = state.library.files();
     let current_idx = state.library.current_index();
     let loading_files = state.library.loading();
+    let opening_live = state.mic.opening_live_file();
 
     let on_dragenter = move |ev: DragEvent| {
         ev.prevent_default();
@@ -666,13 +668,22 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     <button
                                         class="upload-btn add-files-btn"
                                         title="Open the mic and create an empty live document. Adjust HFR mode/range/bandpass before pressing Monitor or Record."
+                                        // Not `disabled` while it is busy, which would take
+                                        // the keyboard focus from it.
+                                        aria-busy=move || opening_live.get().then_some("true")
                                         on:click=move |_| {
-                                            spawn_local(async move {
-                                                crate::audio::microphone::arm_live_doc(&state).await;
-                                            });
+                                            if let Some(press) = NewLive::begin(&state) {
+                                                spawn_local(async move {
+                                                    arm_live_doc(&state, press).await;
+                                                });
+                                            }
                                         }
                                     >
-                                        <Icon kind=Icon::Mic/>
+                                        {move || if opening_live.get() {
+                                            view! { <span class="find-spinner" aria-hidden="true"></span> }.into_any()
+                                        } else {
+                                            view! { <Icon kind=Icon::Mic/> }.into_any()
+                                        }}
                                         <span>"New live recording"</span>
                                     </button>
                                 })}
