@@ -18,6 +18,28 @@ use figures::{measure, Rough};
 pub use figures::{CallFigures, Harmonic, PathPoint, Place, Sweep};
 pub use shape::Shape;
 
+/// A sound less than this over the noise beside it is faint, dB. Noise hides
+/// so much of it that its length and name say little, and noise itself has
+/// short moments up to about here.
+pub const FAINT_DB: f32 = 15.0;
+
+/// Which of the sounds found in a part are wanted.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Which {
+    /// Only with their peak in these frequencies, Hz.
+    pub within: Option<(f64, f64)>,
+    /// Those under [`FAINT_DB`] too.
+    pub faint: bool,
+}
+
+/// The calls of a part.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Calls {
+    pub calls: Vec<CallFigures>,
+    /// How many sounds are faint. They are in `calls` only when wanted.
+    pub faint: usize,
+}
+
 /// The calls of a part, found and measured.
 pub struct CallsOfPart;
 
@@ -26,10 +48,9 @@ impl Measure for CallsOfPart {
     const WIRE: Option<Wire<Self>> = Some(Wire::long());
     /// Where the finder looks.
     type Settings = PulseBand;
-    /// Only calls with their peak in these frequencies, Hz.
-    type Join = Option<(f64, f64)>;
+    type Join = Which;
     type Piece = Vec<CallFigures>;
-    type Out = Vec<CallFigures>;
+    type Out = Calls;
 
     fn cut(band: &PulseBand, rate: u32, total: u64) -> Cut {
         Pulses::cut(band, rate, total)
@@ -57,20 +78,25 @@ impl Measure for CallsOfPart {
         piece.iter().map(CallFigures::bytes).sum()
     }
 
-    fn join(
-        _: &PulseBand,
-        within: &Option<(f64, f64)>,
-        pieces: &Pieces<'_, Vec<CallFigures>>,
-    ) -> Vec<CallFigures> {
+    fn join(_: &PulseBand, which: &Which, pieces: &Pieces<'_, Vec<CallFigures>>) -> Calls {
         let (from, to) = pieces.secs();
-        pieces
+        let in_band = |c: &CallFigures| {
+            let hz = f64::from(c.peak_hz);
+            which.within.is_none_or(|(lo, hi)| (lo..=hi).contains(&hz))
+        };
+        let mut calls: Vec<CallFigures> = pieces
             .pieces
             .iter()
             .flat_map(|(_, p)| p.iter())
             .filter(|c| c.end_s > from && c.start_s < to)
-            .filter(|c| within.is_none_or(|(lo, hi)| (lo..=hi).contains(&f64::from(c.peak_hz))))
+            .filter(|c| in_band(c))
             .cloned()
-            .collect()
+            .collect();
+        let faint = calls.iter().filter(|c| c.is_faint()).count();
+        if !which.faint {
+            calls.retain(|c| !c.is_faint());
+        }
+        Calls { calls, faint }
     }
 }
 
@@ -155,7 +181,7 @@ impl Measure for MarkedSound {
     }
 }
 
-/// All calls of `samples`, for tests and tools outside the app.
+/// All calls of `samples`, faint ones too, for tests and tools outside the app.
 pub fn calls_in(samples: Vec<f32>, rate: u32, band: PulseBand) -> Vec<CallFigures> {
     let total = samples.len() as u64;
     let views = [samples];
@@ -174,7 +200,10 @@ pub fn calls_in(samples: Vec<f32>, rate: u32, band: PulseBand) -> Vec<CallFigure
     }
     CallsOfPart::join(
         &band,
-        &None,
+        &Which {
+            within: None,
+            faint: true,
+        },
         &Pieces {
             rate,
             total,
@@ -183,6 +212,7 @@ pub fn calls_in(samples: Vec<f32>, rate: u32, band: PulseBand) -> Vec<CallFigure
             pieces: &pieces,
         },
     )
+    .calls
 }
 
 #[cfg(test)]

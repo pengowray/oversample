@@ -1,0 +1,180 @@
+/* The Call measurements tab (components/file_sidebar/call_figures_panel.rs).
+   Its tables are the Voice tab's and its list is the Call detection tab's. */
+
+.cf-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 11px 2px;
+}
+.cf-name {
+    font-size: 16px;
+    font-weight: 600;
+    color: #eee;
+}
+.cf-meaning {
+    padding: 0 11px 2px;
+    font-size: 11px;
+    color: #aaa;
+}
+.cf-steps {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: 2px;
+    font-size: 11px;
+    color: #aaa;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.cf-step {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    background: none;
+    border: none;
+    border-radius: 3px;
+    color: #ccc;
+    font: inherit;
+    font-size: 16px;
+    line-height: 1;
+    cursor: pointer;
+}
+.cf-step:hover:not(.disabled) {
+    background: #2a2a2a;
+}
+.cf-step.disabled {
+    color: #555;
+    cursor: default;
+}
+.cf-note {
+    padding: 2px 11px 4px;
+}
+
+/* 2 columns of numbers beside the names, in a sidebar about 200px wide. */
+.cf-figures {
+    font-size: 11px;
+}
+.cf-figures th[scope="row"] {
+    width: auto;
+}
+.cf-figures .voice-subhead th,
+.cf-figures .voice-subhead td {
+    vertical-align: bottom;
+}
+/* The mark that this row's point has on the spectrogram. */
+.cf-point {
+    width: 9px;
+    height: 9px;
+    margin-right: 1px;
+    vertical-align: -1px;
+    fill: #fff;
+}
+.voice-table .cf-all {
+    color: #bbb;
+}
+.cf-range {
+    display: block;
+    font-size: 10px;
+    color: #999;
+}
+/* The colour of the species' dashed line on the spectrogram. */
+.voice-table td.cf-book {
+    color: var(--cf-typical);
+}
+.cf-sequence {
+    margin-top: 6px;
+}
+
+.cf-section {
+    margin-top: 12px;
+}
+.cf-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0 11px 2px;
+    font-size: 10px;
+    color: #999;
+}
+.cf-link {
+    min-height: 24px;
+    padding: 0;
+    background: none;
+    border: none;
+    color: #8cf;
+    font: inherit;
+    font-size: 11px;
+    text-align: right;
+    cursor: pointer;
+}
+.cf-link:hover {
+    text-decoration: underline;
+}
+.cf-link.cf-more {
+    padding: 0 11px;
+    text-align: left;
+}
+.cf-species {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    min-height: 24px;
+    padding: 4px 11px;
+    background: none;
+    border: none;
+    color: #ccc;
+    font: inherit;
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+}
+.cf-species:hover {
+    background: #222;
+}
+.cf-species.selected {
+    background: #14303a;
+    color: #fff;
+}
+.cf-own,
+.cf-phase {
+    color: #999;
+}
+.cf-species.selected .cf-own {
+    color: #bbb;
+}
+.cf-inside {
+    flex: none;
+    font-variant-numeric: tabular-nums;
+}
+.voice-table.cf-compare {
+    margin-top: 0;
+    margin-bottom: 6px;
+}
+.cf-compare .cf-outside {
+    color: #fc6;
+}
+.cf-compare .cf-outside .cf-range {
+    color: inherit;
+}
+.cf-faint {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 2px 11px;
+    font-size: 11px;
+    color: #999;
+}
+.cf-list td.detection-col-num {
+    padding-right: 6px;
+}
+.cf-actions {
+    flex-wrap: wrap;
+}
+.cf-actions .analysis-full-btn {
+    min-height: 24px;
+    align-items: center;
+}

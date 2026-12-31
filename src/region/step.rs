@@ -169,7 +169,7 @@ pub(super) fn stepped_to(state: AppState, part: &Part, item: Item) {
 
 /// Scroll the main view to `item` when it is not in view. A view that follows
 /// the play position stays.
-fn show(state: AppState, item: &Item) {
+pub fn show(state: AppState, item: &Item) {
     if state.playback.is_playing().get_untracked() {
         return;
     }

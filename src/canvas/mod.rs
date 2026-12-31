@@ -23,6 +23,7 @@ pub mod tile_cache;
 pub mod tile_scheduler;
 pub mod tile_work;
 pub mod time_markers;
+pub mod call_marks;
 pub mod voice_marks;
 pub mod wave_cells;
 pub mod wave_streamed;

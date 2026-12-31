@@ -620,6 +620,27 @@ fn stereo_suffix(shown: ChannelView) -> String {
     }
 }
 
+/// What an exported file has in it. On Android this decides its folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Exported {
+    Sound,
+    Video,
+    Csv,
+    Json,
+}
+
+impl Exported {
+    /// The folder in Android's shared storage, and the MIME type.
+    fn place(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Sound => ("Recordings/Oversample/exports", "audio/wav"),
+            Self::Video => ("Movies/Oversample/exports", "video/mp4"),
+            Self::Csv => ("Download/Oversample/exports", "text/csv"),
+            Self::Json => ("Download/Oversample/exports", "application/json"),
+        }
+    }
+}
+
 /// Outcome of saving one exported file.
 enum ExportSave {
     /// The path, and on Android the folder in shared storage.
@@ -633,7 +654,7 @@ enum ExportSave {
 /// - **Browser**: a blob download per file (a real browser honours them).
 /// - **Android**: each file written into the shared MediaStore (visible in the
 ///   gallery / Files app) — WAV → `Recordings/Oversample/exports`,
-///   MP4 → `Movies/Oversample/exports`. The Tauri WebView silently drops
+///   MP4 → `Movies/Oversample/exports`, text → `Download/Oversample/exports`. The Tauri WebView silently drops
 ///   `<a download>` blobs, which is why exports previously vanished.
 /// - **Desktop**: a native "Save As" dialog per file.
 ///
@@ -643,7 +664,7 @@ enum ExportSave {
 /// decided by `is_mobile_platform` (a stable startup flag), NOT the
 /// viewport-width `is_mobile` signal — otherwise narrowing a desktop window
 /// would wrongly try the Android-only MediaStore plugin.
-pub(crate) fn save_exports(state: &AppState, items: Vec<(String, Vec<u8>)>, is_video: bool) {
+pub(crate) fn save_exports(state: &AppState, items: Vec<(String, Vec<u8>)>, what: Exported) {
     if items.is_empty() {
         return;
     }
@@ -657,11 +678,7 @@ pub(crate) fn save_exports(state: &AppState, items: Vec<(String, Vec<u8>)>, is_v
     let mobile = state.is_mobile_platform;
     let st = *state;
     wasm_bindgen_futures::spawn_local(async move {
-        let (relative_path, mime) = if is_video {
-            ("Movies/Oversample/exports", "video/mp4")
-        } else {
-            ("Recordings/Oversample/exports", "audio/wav")
-        };
+        let (relative_path, mime) = what.place();
         let total = items.len();
         let mut saved = 0usize;
         let mut failed = 0usize;
@@ -700,9 +717,9 @@ pub(crate) fn save_exports(state: &AppState, items: Vec<(String, Vec<u8>)>, is_v
     });
 }
 
-/// Single-file convenience wrapper (used by the video export path).
-pub(crate) fn save_export_bytes(state: &AppState, data: Vec<u8>, filename: String, is_video: bool) {
-    save_exports(state, vec![(filename, data)], is_video);
+/// Single-file convenience wrapper (video and table exports).
+pub(crate) fn save_export_bytes(state: &AppState, data: Vec<u8>, filename: String, what: Exported) {
+    save_exports(state, vec![(filename, data)], what);
 }
 
 /// Android: write export bytes into the shared MediaStore via the media-store
@@ -1300,7 +1317,7 @@ pub fn export_selected(state: &AppState) {
         }
         state.export.progress().set(None);
         state.export.status().set(None);
-        save_exports(&state, exports, false);
+        save_exports(&state, exports, Exported::Sound);
     });
 }
 

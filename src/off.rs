@@ -75,6 +75,8 @@ pub enum Off {
     NoPartBand,
     /// Its "Keep peaks as annotations": there are none.
     NoPeaks,
+    /// The Call measurements tab found no call in the part.
+    NoCallFigures,
     /// The Voice tab's Keep: no pitch was found.
     NoVoice,
     /// Keep, while the part is still being measured.
@@ -224,6 +226,7 @@ impl Off {
                 "This part has no frequency range. A selection or a pulse has one.".into()
             }
             Off::NoPeaks => "No peaks were found in this part.".into(),
+            Off::NoCallFigures => "No calls were found in this part.".into(),
             Off::NoVoice => "No voiced sound was found in this part.".into(),
             Off::NotAllMeasured => "Wait until the whole part is measured.".into(),
             Off::MeasuringPaused => format!("{press} \"Measure the rest\" first."),
@@ -865,6 +868,7 @@ mod tests {
             | Off::NoBandSelection
             | Off::NoPartBand
             | Off::NoPeaks
+            | Off::NoCallFigures
             | Off::NoVoice
             | Off::NotAllMeasured
             | Off::MeasuringPaused
@@ -934,6 +938,7 @@ mod tests {
             Off::NoBandSelection,
             Off::NoPartBand,
             Off::NoPeaks,
+            Off::NoCallFigures,
             Off::NoVoice,
             Off::NotAllMeasured,
             Off::MeasuringPaused,

@@ -1,0 +1,181 @@
+//! Figures and names for bat calls, clicks and other short sounds: the Call
+//! measurements tab (`components::file_sidebar::call_figures_panel`) and the
+//! marks over the spectrogram (`canvas::call_marks`).
+//!
+//! Both come from the same pieces of [`CallsOfPart`] (`crate::measure`), so a
+//! call has the same figures in the tab and in the picture. The pieces in
+//! view are measured while "Call measurements" is on in the Layers menu, also
+//! while another tab is shown: see [`CallStrip`].
+
+use crate::canvas::xform_picture::PictureXform;
+use crate::dsp::call_shape::{CallFigures, CallsOfPart};
+use crate::measure::{ahead, StripWanted};
+use crate::pip::focus::{Bands, SoundId};
+use crate::region::{pulses, tabs, Sound};
+use crate::state::store_fields::*;
+use crate::state::{AppState, RightSidebarTab};
+use crate::voice::{open_recording, view_secs};
+use leptos::prelude::*;
+use std::sync::Arc;
+
+pub mod book;
+pub mod csv;
+mod keep;
+pub mod text;
+
+/// The calls that the tab lists, in time order.
+#[derive(Clone, Debug)]
+pub struct Listed {
+    pub sound: SoundId,
+    pub calls: Arc<Vec<CallFigures>>,
+}
+
+/// The call that starts at `start_s` seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Chosen {
+    pub sound: SoundId,
+    pub start_s: f64,
+}
+
+/// The choice of a species to compare the calls of a recording with.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compared {
+    /// The recording's id. `None`: live sound.
+    pub file: Option<u64>,
+    /// `None`: the user closed the comparison.
+    pub species: Option<&'static str>,
+}
+
+/// The call that the tab shows, for the picture.
+#[derive(Clone, Debug)]
+pub struct ShownCall {
+    pub sound: SoundId,
+    pub call: CallFigures,
+    /// The typical call of the bat book species it is compared with.
+    pub typical: Option<book::Placed>,
+}
+
+/// The longest view whose calls are measured. In a longer one a call is less
+/// than a pixel wide.
+const LONGEST_VIEW_S: f64 = 60.0;
+/// Sound after the view that is measured too, at least.
+const AHEAD_S: f64 = 2.0;
+
+pub type CallPieces = Vec<(oversample_core::measure::Span, Arc<Vec<CallFigures>>)>;
+
+/// The calls in view. In the context of the main view.
+#[derive(Clone, Copy)]
+pub struct CallStrip {
+    pub pieces: Signal<CallPieces, LocalStorage>,
+    /// The marks are on, and the picture is of the recording's own sound.
+    pub shows: Memo<bool>,
+    /// Sounds near the noise have marks too.
+    pub faint: Signal<bool>,
+}
+
+/// The open recording with the channels the tab measures. Tracked.
+pub fn open_sound(state: AppState) -> Option<Sound> {
+    let needs = tabs::needs(RightSidebarTab::CallFigures)?;
+    open_recording(state, needs.view(state))
+}
+
+/// Starts measuring what is in view while the marks are on. Call once.
+pub fn install(state: AppState) {
+    let sound = Memo::new(move |_| open_sound(state));
+    let shows = Memo::new(move |_| {
+        state.call_figures.show_on_spectrogram().get()
+            && sound.with(Option::is_some)
+            && !PictureXform::of_tiles(state).on
+    });
+    let measured = ahead::<CallsOfPart>(state, move || {
+        if !shows.get() {
+            return None;
+        }
+        let sound = sound.get()?;
+        let (from, to) = view_secs(state)?;
+        if to - from > LONGEST_VIEW_S {
+            return None;
+        }
+        let settings = pulses::band_of(state, Bands::tracked(state), sound.key.rate);
+        let view = (sound.sample(from), sound.sample(to));
+        let ahead = sound.sample((to - from).max(AHEAD_S));
+        Some(StripWanted {
+            sound,
+            settings,
+            view,
+            before: 0,
+            ahead,
+        })
+    });
+    provide_context(CallStrip {
+        pieces: measured.pieces.into(),
+        shows,
+        faint: state.call_figures.faint().into(),
+    });
+}
+
+/// The tab was opened. The first time in a session, this turns on its marks.
+/// Not while a scene is open: the switch is one of the scene's settings.
+pub fn tab_opened(state: AppState) {
+    let in_scene = state.scenes.open().with_untracked(Option::is_some);
+    if !in_scene && !state.call_figures.used().get_untracked() {
+        state.call_figures.used().set(true);
+        state.call_figures.show_on_spectrogram().set(true);
+    }
+}
+
+/// The spectrogram was clicked at `t` seconds: the tab shows the call there.
+pub fn clicked(state: AppState, t: f64) {
+    let Some(list) = state.call_figures.listed().get_untracked() else {
+        return;
+    };
+    // A few pixels beside a short call count too.
+    let near = crate::pip::focus::visible_range(state).map_or(0.0, |(a, b)| (b - a) * 0.005);
+    let away = |c: &CallFigures| (c.start_s - t).max(t - c.end_s).max(0.0);
+    let call = list
+        .calls
+        .iter()
+        .min_by(|a, b| away(a).total_cmp(&away(b)))
+        .filter(|c| away(c) <= near);
+    if let Some(c) = call {
+        choose(state, &list.sound, c);
+    }
+}
+
+/// Where the areas with a label start, seconds.
+pub fn labelled_at(set: &crate::annotations::AnnotationSet) -> Vec<f64> {
+    let all = set.annotations.iter();
+    all.filter_map(|a| match &a.kind {
+        crate::annotations::AnnotationKind::Region(r) => {
+            let has_label = r.label.as_ref().is_some_and(|l| !l.is_empty());
+            has_label.then_some(r.time_start)
+        }
+        _ => None,
+    })
+    .collect()
+}
+
+pub fn choose(state: AppState, sound: &SoundId, call: &CallFigures) {
+    state.call_figures.chosen().set(Some(Chosen {
+        sound: sound.clone(),
+        start_s: call.start_s,
+    }));
+}
+
+/// The place in `calls` of the one to show: the chosen one, else the loudest.
+/// A chosen one is still found when its start was measured a little
+/// differently, in another band.
+pub fn index_shown(calls: &[CallFigures], chosen_start_s: Option<f64>) -> Option<usize> {
+    const SAME_S: f64 = 0.002;
+    let chosen = chosen_start_s.and_then(|t| {
+        (0..calls.len())
+            .min_by(|&a, &b| {
+                let away = |i: usize| (calls[i].start_s - t).abs();
+                away(a).total_cmp(&away(b))
+            })
+            .filter(|&i| (calls[i].start_s - t).abs() < SAME_S)
+    });
+    chosen.or_else(|| {
+        (0..calls.len()).max_by(|&a, &b| calls[a].level_db.total_cmp(&calls[b].level_db))
+    })
+}

@@ -13,6 +13,7 @@ mod closed_row;
 mod loading;
 pub mod metadata_panel;
 mod open_files;
+mod call_figures_panel;
 pub mod psd_panel;
 mod rate_notes_view;
 pub mod settings_panel;
@@ -46,6 +47,7 @@ use project_panel::ProjectPanel;
 pub(crate) use psd_panel::PsdPanel;
 pub(crate) use stereo_image_panel::StereoImagePanel;
 pub(crate) use settings_panel::{run_resonator_bench, SelectionPanel};
+pub(crate) use call_figures_panel::CallFiguresPanel;
 pub(crate) use voice_panel::VoicePanel;
 
 fn copy_to_clipboard(text: &str) {

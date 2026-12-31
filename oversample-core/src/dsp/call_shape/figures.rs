@@ -18,6 +18,18 @@ const HOLE_S: f64 = 0.000_25;
 /// has gone over to the echo.
 const ECHO_UP_HZ: f64 = 2_000.0;
 const ECHO_UNDER_DB: f32 = 8.0;
+/// Where the echoes of a call overlap, the strongest frequency jumps about.
+/// The call ends where the path does that for [`WOBBLE_S`]: where it is this
+/// far from a smooth line over [`SMOOTH_S`], Hz or as a share of the
+/// frequency, whichever is more.
+const WOBBLE_HZ: f64 = 250.0;
+const WOBBLE_SHARE: f64 = 0.01;
+const WOBBLE_S: f64 = 0.000_6;
+const SMOOTH_S: f64 = 0.001;
+/// Before that, the call was at least this long, and came within this many
+/// dB of its loudest moment.
+const BEFORE_WOBBLE_S: f64 = 0.002;
+const BEFORE_WOBBLE_DB: f32 = 8.0;
 /// The ends of a call quieter than this don't count for its name, dB.
 const CLEAR_DB: f32 = 15.0;
 /// Points kept for the drawing of a path.
@@ -102,6 +114,11 @@ pub struct CallFigures {
 }
 
 impl CallFigures {
+    /// Too near the noise for its length and name to say much.
+    pub fn is_faint(&self) -> bool {
+        self.over_noise_db < super::FAINT_DB
+    }
+
     pub fn length_ms(&self) -> f64 {
         (self.end_s - self.start_s) * 1000.0
     }
@@ -265,9 +282,17 @@ impl Ends {
         };
         let first = reach(&mut (0..loudest).rev());
         let last = reach(&mut (loudest + 1..all.len()));
+        let last = before_echo(all, first, loudest, last);
+        let last = before_wobble(&all[first..=last], step).map_or(last, |i| first + i);
+        // Echoes can be louder than the call itself.
+        let loudest = if loudest <= last {
+            loudest
+        } else {
+            (first..=last).max_by(|&a, &b| all[a].db.total_cmp(&all[b].db))?
+        };
         Some(Self {
             first,
-            last: before_echo(all, first, loudest, last),
+            last,
             loudest,
             noise_db,
             in_noise: by_noise > top - RANGE_DB,
@@ -290,6 +315,65 @@ fn before_echo(all: &[Point], first: usize, loudest: usize, last: usize) -> usiz
     } else {
         last
     }
+}
+
+/// The last point before the path starts to jump about, or `None`: it never
+/// does, or there is no clear call before it.
+fn before_wobble(path: &[Point], step: f64) -> Option<usize> {
+    let half = ((SMOOTH_S / step / 2.0).round() as usize).max(3);
+    let long = ((WOBBLE_S / step).round() as usize).max(3);
+    let top = path.iter().map(|p| p.db).reduce(f32::max)?;
+    if path.len() < 2 * half + long + 1 {
+        return None;
+    }
+    let wobbles = |i: usize| {
+        let near = &path[i - half..=i + half];
+        from_smooth(near) > WOBBLE_HZ.max(WOBBLE_SHARE * path[i].hz)
+    };
+    let mut row = 0;
+    for i in half..path.len() - half {
+        row = if wobbles(i) { row + 1 } else { 0 };
+        if row >= long {
+            let at = i + 1 - row;
+            let before = &path[..at];
+            let is_long = at as f64 * step >= BEFORE_WOBBLE_S;
+            let is_loud = before.iter().any(|p| p.db >= top - BEFORE_WOBBLE_DB);
+            if is_long && is_loud {
+                return Some(at);
+            }
+        }
+    }
+    None
+}
+
+/// How far a short part of a path is from the parabola through it, root mean
+/// square, Hz.
+fn from_smooth(path: &[Point]) -> f64 {
+    let n = path.len() as f64;
+    let middle = (n - 1.0) / 2.0;
+    // Of i - middle: odd powers have a sum of 0.
+    let (mut s2, mut s4) = (0.0, 0.0);
+    let (mut y0, mut y1, mut y2) = (0.0, 0.0, 0.0);
+    for (i, p) in path.iter().enumerate() {
+        let x = i as f64 - middle;
+        s2 += x * x;
+        s4 += x.powi(4);
+        y0 += p.hz;
+        y1 += p.hz * x;
+        y2 += p.hz * x * x;
+    }
+    let bend = (n * y2 - s2 * y0) / (n * s4 - s2 * s2);
+    let base = (y0 - bend * s2) / n;
+    let slope = y1 / s2;
+    let sum: f64 = path
+        .iter()
+        .enumerate()
+        .map(|(i, p)| {
+            let x = i as f64 - middle;
+            (p.hz - base - slope * x - bend * x * x).powi(2)
+        })
+        .sum();
+    (sum / n).sqrt()
 }
 
 fn median<'a>(points: impl Iterator<Item = &'a Point>) -> Option<f32> {

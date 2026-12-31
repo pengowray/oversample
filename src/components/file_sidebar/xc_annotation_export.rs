@@ -177,7 +177,7 @@ pub fn XcAnnotationExport(on_close: Callback<()>) -> impl IntoView {
         crate::audio::export::save_exports(
             &state,
             vec![(filename.clone(), json.into_bytes())],
-            false,
+            crate::audio::export::Exported::Json,
         );
         if !state.is_tauri {
             state.show_info_toast(format!("Saved {filename}"));

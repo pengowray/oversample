@@ -331,6 +331,15 @@ pub fn listings() -> Vec<Listing> {
             hover_box => DRAG,
             picked_box => NotSetting("a selection in the picture"),
         }),
+        listing!(CallFiguresState {
+            show_on_spectrogram => In(&["overlays.call_figures"]),
+            used => NotSetting("set when the Call measurements tab is first shown"),
+            faint => NotSetting("which calls the open tab lists, for the session"),
+            listed => RESULT,
+            chosen => NotSetting("a selection in a list"),
+            species => NotSetting("a selection in a list"),
+            shown => RESULT,
+        }),
         listing!(VoiceState {
             show_on_spectrogram => In(&["overlays.voice"]),
             settings => In(&[

@@ -32,6 +32,8 @@ pub enum Overlay {
     LowGain,
     /// The Voice tab's pitch line and formant dots.
     Voice,
+    /// The path, points and name of each call (`crate::call_figures`).
+    CallFigures,
     /// The notes a small network hears, over the Chromagram
     /// (`crate::sound_models`).
     Notes,
@@ -60,6 +62,7 @@ impl SettingsPlace {
         match self {
             SettingsPlace::Tab(RightSidebarTab::Selection) => "Open the Annotations tab",
             SettingsPlace::Tab(RightSidebarTab::CallDetection) => "Open the Call detection tab",
+            SettingsPlace::Tab(RightSidebarTab::CallFigures) => "Open the Call measurements tab",
             SettingsPlace::Tab(RightSidebarTab::Analysis) => "Open the Data analysis tab",
             SettingsPlace::Tab(RightSidebarTab::Voice) => "Open the Voice (beta) tab",
             SettingsPlace::Tab(RightSidebarTab::BatBook) => "Open the Bat book tab",
@@ -95,10 +98,11 @@ fn count(n: usize, one: &str, many: &str) -> String {
 }
 
 impl Overlay {
-    pub const ALL: [Overlay; 10] = [
+    pub const ALL: [Overlay; 11] = [
         Overlay::Annotations,
         Overlay::CuePoints,
         Overlay::Detections,
+        Overlay::CallFigures,
         Overlay::LowGain,
         Overlay::Voice,
         Overlay::Notes,
@@ -116,6 +120,7 @@ impl Overlay {
             Overlay::CuePoints if chapters(state) => "Chapters",
             Overlay::CuePoints => "Cue points",
             Overlay::Detections => "Call detection results",
+            Overlay::CallFigures => "Call measurements",
             Overlay::LowGain => "Low-gain ADC",
             Overlay::Voice => "Pitch and formants",
             Overlay::Notes => "Music notes",
@@ -134,6 +139,7 @@ impl Overlay {
             Overlay::CuePoints => cue_count(state) > 0,
             Overlay::Detections => detections_available(state),
             Overlay::LowGain => !crate::classifier::noise_scan::low_gain_boxes(state).is_empty(),
+            Overlay::CallFigures => crate::call_figures::open_sound(state).is_some(),
             Overlay::Voice => crate::voice::has_sound(state),
             Overlay::Notes => {
                 state.viewmode.main_view().get() == MainView::Chromagram
@@ -160,6 +166,7 @@ impl Overlay {
             Overlay::CuePoints => state.annotations.cues_shown().get(),
             Overlay::Detections => state.boxes_on(),
             Overlay::LowGain => state.viewmode.low_gain_shown().get(),
+            Overlay::CallFigures => state.call_figures.show_on_spectrogram().get(),
             Overlay::Voice => state.voice.show_on_spectrogram().get(),
             Overlay::Notes => state.chroma.notes().get(),
             Overlay::NotchBands => state.notch.shown().get(),
@@ -182,6 +189,7 @@ impl Overlay {
             Overlay::CuePoints => state.annotations.cues_shown().set(on),
             Overlay::Detections => state.call_detection.boxes_shown().set(Some(on)),
             Overlay::LowGain => state.viewmode.low_gain_shown().set(on),
+            Overlay::CallFigures => state.call_figures.show_on_spectrogram().set(on),
             Overlay::Voice => state.voice.show_on_spectrogram().set(on),
             Overlay::Notes => state.chroma.notes().set(on),
             Overlay::NotchBands => state.notch.shown().set(on),
@@ -234,7 +242,7 @@ impl Overlay {
             }
             // The gear says where it comes from; inside the Voice tab a
             // note naming the tab says nothing.
-            Overlay::Voice => None,
+            Overlay::Voice | Overlay::CallFigures => None,
             Overlay::Notes => crate::sound_models::notes_note(state),
             Overlay::NotchBands => state.notch.bands().with(|b| {
                 let on = b.iter().filter(|b| b.enabled).count();
@@ -258,6 +266,7 @@ impl Overlay {
             }
             Overlay::Detections => Some(SettingsPlace::Tab(RightSidebarTab::CallDetection)),
             Overlay::LowGain => Some(SettingsPlace::Tab(RightSidebarTab::Analysis)),
+            Overlay::CallFigures => Some(SettingsPlace::Tab(RightSidebarTab::CallFigures)),
             Overlay::Voice => Some(SettingsPlace::Tab(RightSidebarTab::Voice)),
             Overlay::NotchBands => Some(SettingsPlace::Menu(LayerPanel::Noise)),
             Overlay::LoudestLine | Overlay::Notes => None,

@@ -752,6 +752,7 @@ pub enum RightSidebarTab {
     Voice,
     Analysis,
     CallDetection,
+    CallFigures,
     LatentSpace,
     LiveExplorer,
     BatBook,
@@ -769,6 +770,7 @@ impl RightSidebarTab {
             Self::Voice => "Voice (beta)",
             Self::Analysis => "Data analysis",
             Self::CallDetection => "Call detection",
+            Self::CallFigures => "Call measurements",
             Self::LatentSpace => "Latent space (beta)",
             Self::LiveExplorer => "Live explorer (beta)",
             Self::BatBook => "Bat book",
@@ -784,6 +786,7 @@ impl RightSidebarTab {
         Self::StereoImage,
         Self::Voice,
         Self::CallDetection,
+        Self::CallFigures,
         Self::Analysis,
         Self::LatentSpace,
         Self::LiveExplorer,
@@ -2457,6 +2460,27 @@ pub struct VoiceState {
     pub speech_file: crate::voice::SpeechFile,
 }
 
+/// The Call measurements tab and its marks (`crate::call_figures`).
+#[derive(Clone, Debug, Default, Store)]
+pub struct CallFiguresState {
+    /// The marks over the spectrogram. Off at the start, and turned on when
+    /// the tab is first opened. Lasts for the session.
+    pub show_on_spectrogram: bool,
+    /// The tab has been opened.
+    pub used: bool,
+    /// The calls that the tab lists. `None` while it is closed.
+    pub listed: Option<crate::call_figures::Listed>,
+    /// The call that the user chose. `None`: the loudest one.
+    pub chosen: Option<crate::call_figures::Chosen>,
+    /// The bat book species to compare with, and the file it was chosen for.
+    /// `None`: the one that the recording is labelled with.
+    pub species: Option<crate::call_figures::Compared>,
+    /// Sounds near the noise are listed and drawn too. For the session.
+    pub faint: bool,
+    /// The call shown in the tab, with the species' typical call over it.
+    pub shown: Option<std::sync::Arc<crate::call_figures::ShownCall>>,
+}
+
 /// Project (.batproj) state.
 #[derive(Clone, Debug, Store)]
 pub struct ProjectState {
@@ -2943,6 +2967,7 @@ pub mod store_fields {
     // Its own line, so adding it did not reflow the list above.
     pub use super::ClassifierStateStoreFields;
     pub use super::DriveStateStoreFields;
+    pub use super::CallFiguresStateStoreFields;
     pub use super::VoiceStateStoreFields;
     pub use crate::region::RegionStateStoreFields;
     pub use crate::scenes::apply::SceneStateStoreFields;
@@ -3576,6 +3601,7 @@ pub struct AppState {
     /// Which part of the sound the sidebar's tabs are about (`crate::region`).
     pub region: Store<crate::region::RegionState>,
     pub voice: Store<VoiceState>,
+    pub call_figures: Store<CallFiguresState>,
     /// Whether the networks for notes and speech sounds are there.
     pub sound_models: Store<crate::sound_models::SoundModelsState>,
     /// Source layers overlay (beta, local development only).
@@ -4164,6 +4190,7 @@ impl AppState {
             }),
             drive: Store::new(DriveState::new()),
             region: Store::new(crate::region::RegionState::default()),
+            call_figures: Store::new(CallFiguresState::default()),
             voice: Store::new(VoiceState {
                 settings: crate::voice::saved_settings(),
                 ..VoiceState::default()

@@ -269,6 +269,7 @@ const MARK_COLOUR: &str = "#ffcb3d";
 pub fn Spectrogram() -> impl IntoView {
     let state = expect_context::<AppState>();
     let voice_strip = expect_context::<crate::voice::VoiceStrip>();
+    let call_strip = expect_context::<crate::call_figures::CallStrip>();
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
     let marks_canvas_ref = NodeRef::<leptos::html::Canvas>::new();
 
@@ -568,6 +569,10 @@ pub fn Spectrogram() -> impl IntoView {
             let voice_marks = (voice_strip.shows.get() == crate::voice::StripShows::Pitch)
                 .then(|| (voice_strip.pieces.get(), state.voice.result().get()));
             let voice_followed = voice_strip.followed.get();
+            let call_marks = call_strip.shows.get().then(|| {
+                let shown = state.call_figures.shown().get();
+                (call_strip.pieces.get(), shown, call_strip.faint.get())
+            });
             let voice_hop_s = f64::from(state.voice.settings().get().params().hop_s);
             let main_view = state.viewmode.main_view().get();
             // Intensity is always a spectrogram setting (shared by the XForm view) —
@@ -1601,22 +1606,24 @@ pub fn Spectrogram() -> impl IntoView {
                         });
                     }
 
+                    let marks_view = || crate::canvas::voice_marks::MarksView {
+                        scroll_s: scroll,
+                        px_per_sec: zoom / time_res,
+                        min_freq,
+                        max_freq,
+                        width: display_w as f64,
+                        height: display_h as f64,
+                        axis_width: if show_freq_axis {
+                            LABEL_AREA_WIDTH
+                        } else {
+                            0.0
+                        },
+                    };
+
                     // The formant dots. They are off for XForm and decimated
                     // sound (`voice::StripShows`).
                     if let Some((pieces, counted)) = voice_marks.as_ref() {
-                        let view = crate::canvas::voice_marks::MarksView {
-                            scroll_s: scroll,
-                            px_per_sec: zoom / time_res,
-                            min_freq,
-                            max_freq,
-                            width: display_w as f64,
-                            height: display_h as f64,
-                            axis_width: if show_freq_axis {
-                                LABEL_AREA_WIDTH
-                            } else {
-                                0.0
-                            },
-                        };
+                        let view = marks_view();
                         if let Some(path) = &voice_followed {
                             crate::canvas::voice_marks::dim_filtered_out(&ctx, path, &view);
                         }
@@ -1627,6 +1634,26 @@ pub fn Spectrogram() -> impl IntoView {
                             counted.as_deref(),
                             &view,
                             crate::canvas::voice_marks::FormantDots::over(abstract_on || layers_on),
+                        );
+                    }
+
+                    // The calls' paths and names.
+                    if let Some((pieces, shown, faint)) = call_marks.as_ref() {
+                        let labelled: Vec<f64> = files
+                            .get(idx.unwrap_or(usize::MAX))
+                            .filter(|_| annotations_visible)
+                            .and_then(|f| annotation_store.get(f.id))
+                            .map(|set| crate::call_figures::labelled_at(set))
+                            .unwrap_or_default();
+                        crate::canvas::call_marks::draw_call_marks(
+                            &ctx,
+                            &crate::canvas::call_marks::CallMarks {
+                                pieces,
+                                faint: *faint,
+                                labelled: &labelled,
+                                shown: shown.as_deref(),
+                            },
+                            &marks_view(),
                         );
                     }
 

@@ -1287,6 +1287,7 @@ pub fn on_pointerup(
             );
             if let Some((_, _, t, _)) = at {
                 crate::region::pulses::clicked(state, t);
+                crate::call_figures::clicked(state, t);
             }
         }
         if let Some(i) = strip_tap {
@@ -1375,6 +1376,7 @@ pub fn on_pointerup(
             state.interaction.selection().set(None);
             // A press without a drag. The sidebar shows the pulse there.
             crate::region::pulses::clicked(state, t);
+            crate::call_figures::clicked(state, t);
         }
     }
 }

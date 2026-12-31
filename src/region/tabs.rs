@@ -142,6 +142,20 @@ static VOICE: Needs = Needs {
     zero_crossing: false,
 };
 
+static CALL_FIGURES: Needs = Needs {
+    kinds: LONGER_SPANS,
+    auto: Auto::SelectedElseInView,
+    channels: Channels::Any,
+    microphone: false,
+    moment_s: 0.0,
+    moment_samples: 0,
+    moment_every_ms: 100,
+    uses_band: |_| true,
+    lists: false,
+    works_without: false,
+    zero_crossing: false,
+};
+
 static DATA_ANALYSIS: Needs = Needs {
     kinds: LONGER_SPANS,
     auto: Auto::WholeFile,
@@ -185,6 +199,7 @@ pub fn needs(tab: RightSidebarTab) -> Option<&'static Needs> {
         RightSidebarTab::Voice => Some(&VOICE),
         RightSidebarTab::Analysis => Some(&DATA_ANALYSIS),
         RightSidebarTab::CallDetection => Some(&CALL_DETECTION),
+        RightSidebarTab::CallFigures => Some(&CALL_FIGURES),
         RightSidebarTab::Metadata
         | RightSidebarTab::Selection
         | RightSidebarTab::Export

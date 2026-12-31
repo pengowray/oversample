@@ -215,8 +215,8 @@ fn pieces_give_what_the_whole_gives() {
         );
     }
     let (whole, views) = ((0, x.len() as u64), [x]);
-    let a = run::<CallsOfPart>(&BAND, &None, &views, RATE, whole);
-    let b = run_in_one::<CallsOfPart>(&BAND, &None, &views, RATE, whole);
+    let a = run::<CallsOfPart>(&BAND, &Which::default(), &views, RATE, whole).calls;
+    let b = run_in_one::<CallsOfPart>(&BAND, &Which::default(), &views, RATE, whole).calls;
     assert_eq!((a.len(), b.len()), (25, 25));
     for (a, b) in a.iter().zip(&b) {
         near("start", a.start_s, b.start_s, 0.000_1);
@@ -225,10 +225,19 @@ fn pieces_give_what_the_whole_gives() {
     }
     // Only those in the part, and in the frequencies asked for.
     let part = (RATE as u64, 2 * RATE as u64);
-    let some = run::<CallsOfPart>(&BAND, &None, &views, RATE, part);
+    let some = run::<CallsOfPart>(&BAND, &Which::default(), &views, RATE, part).calls;
     assert!((8..=10).contains(&some.len()), "{}", some.len());
-    let none = run::<CallsOfPart>(&BAND, &Some((90e3, 99e3)), &views, RATE, part);
-    assert!(none.is_empty());
+    let none = run::<CallsOfPart>(
+        &BAND,
+        &Which {
+            within: Some((90e3, 99e3)),
+            faint: true,
+        },
+        &views,
+        RATE,
+        part,
+    );
+    assert!(none.calls.is_empty());
 }
 
 #[test]
@@ -296,4 +305,54 @@ mod in_sequence {
         near("interval", Spread::of(gaps).unwrap().median, 0.1, 1e-9);
         near("duty", duty_cycle(&calls).unwrap(), 0.05, 1e-6);
     }
+}
+
+#[test]
+fn a_faint_sound_is_counted_and_only_listed_when_wanted() {
+    let mut x = quiet(0.5, 0.002);
+    add(&mut x, 0.2, 5.0, 0.3, &[1.0], |u| 60_000.0 - 20_000.0 * u);
+    let total = x.len() as u64;
+    let clear = calls_in(x, RATE, BAND).remove(0);
+    let faint = CallFigures {
+        over_noise_db: FAINT_DB - 1.0,
+        ..clear.clone()
+    };
+    let span = CallsOfPart::cut(&BAND, RATE, total).plan(0, total, total)[0];
+    let pieces = [(span, std::sync::Arc::new(vec![clear, faint]))];
+    let get = |faint| {
+        let which = Which {
+            within: None,
+            faint,
+        };
+        let pieces = Pieces {
+            rate: RATE,
+            total,
+            start: 0,
+            end: total,
+            pieces: &pieces,
+        };
+        let found = CallsOfPart::join(&BAND, &which, &pieces);
+        (found.calls.len(), found.faint)
+    };
+    assert_eq!((get(false), get(true)), ((1, 1), (2, 1)));
+}
+
+#[test]
+fn a_call_ends_where_its_echoes_overlap() {
+    let mut x = quiet(0.4, 0.001);
+    // Down to a flat part, 8 ms.
+    let call = || |u: f64| 26_000.0 + 24_000.0 * (-8.0 * u).exp();
+    add(&mut x, 0.2, 8.0, 0.3, &[1.0], call());
+    let alone = calls_in(x.clone(), RATE, BAND);
+    // Many echoes, from 5 ms after the call's start.
+    for i in 0..9 {
+        let after = 0.005 + 0.0023 * f64::from(i);
+        let level = 0.1 * 0.8f64.powi(i);
+        add(&mut x, 0.2 + after, 8.0, level, &[1.0], call());
+    }
+    let found = calls_in(x, RATE, BAND);
+    let first = &found[0];
+    assert!(alone.len() == 1 && (first.start_s - 0.2).abs() < 0.001);
+    let (own, with) = (alone[0].length_ms(), first.length_ms());
+    assert!(with < own * 1.35, "{with} ms with echoes, {own} ms without");
 }

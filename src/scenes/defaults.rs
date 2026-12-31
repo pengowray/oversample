@@ -119,6 +119,8 @@ pub fn format_defaults() -> Snapshot {
     d.is("overlays.strips.sound_groups", false);
     d.is("overlays.strips.sound_group_count", 2_usize);
     d.is("overlays.low_gain", true);
+    // Scenes from before this key had no marks on the calls.
+    d.is("overlays.call_figures", false);
     d.is("overlays.voice", true);
     d.is("overlays.voice.formants_up_to", Some(5500.0_f32));
     d.is("overlays.voice.pitch_hz", (60.0_f32, 600.0_f32));

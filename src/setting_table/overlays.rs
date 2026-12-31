@@ -175,6 +175,12 @@ pub(super) fn entries() -> Vec<Entry> {
             plain!(viewmode.low_gain_shown, true, false),
         ),
         Entry::new(
+            "overlays.call_figures",
+            "Call measurements",
+            Stage::Overlays,
+            plain!(call_figures.show_on_spectrogram, false, true),
+        ),
+        Entry::new(
             "overlays.voice",
             "Pitch and formants",
             Stage::Overlays,

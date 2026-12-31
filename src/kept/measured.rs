@@ -29,9 +29,10 @@ use std::future::Future;
 use std::pin::Pin;
 
 /// Every measure whose results can be kept.
-pub static PROGRAMS: [Program; 2] = [
+pub static PROGRAMS: [Program; 3] = [
     Program::of::<crate::power_spectrum::PowerSpectrum>(),
     Program::of::<oversample_core::dsp::voice::VoiceOfPart>(),
+    Program::of::<oversample_core::dsp::call_shape::CallsOfPart>(),
 ];
 
 /// A [`Measure`] whose results can be kept as annotations.

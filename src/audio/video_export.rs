@@ -1224,7 +1224,12 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
 
     let filename = video_file_name(&file, &views, &audio_params);
 
-    save_export_bytes(state, mp4_bytes, filename, true);
+    save_export_bytes(
+        state,
+        mp4_bytes,
+        filename,
+        crate::audio::export::Exported::Video,
+    );
     let of_strokes = render.strokes.as_ref().and_then(|s| s.note());
     let of_boxes = boxes.as_ref().and_then(|b| b.note());
     for text in [of_strokes, of_boxes].into_iter().flatten() {

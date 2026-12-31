@@ -92,6 +92,7 @@ pub mod version;
 pub mod view_3d;
 pub mod view_zoom;
 pub mod viewport;
+pub mod call_figures;
 pub mod voice;
 pub mod web_util;
 pub mod wikimedia;

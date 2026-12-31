@@ -54,7 +54,7 @@ const fn tab(tab: RightSidebarTab) -> Option<SettingsPlace> {
 }
 
 /// What is on the spectrogram, then the drawings that have only a box.
-const SUBJECTS: [Subject; 10] = [
+const SUBJECTS: [Subject; 11] = [
     overlay_only(Overlay::Annotations),
     overlay_only(Overlay::CuePoints),
     Subject {
@@ -63,6 +63,13 @@ const SUBJECTS: [Subject; 10] = [
         overlay: Some(Overlay::Detections),
         pip: Some(PipBox::Birds),
         settings: tab(RightSidebarTab::CallDetection),
+    },
+    Subject {
+        name: None,
+        note: Some("Shape, frequency and length of each call"),
+        overlay: Some(Overlay::CallFigures),
+        pip: None,
+        settings: None,
     },
     Subject {
         name: None,
