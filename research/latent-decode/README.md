@@ -295,7 +295,8 @@ windows (`is_other_animal` in `src/classifier/boxes.rs`).
   set (BirdSet POW, Pennsylvania), so they may partly follow its recorder.
 - The music region comes from 11 recordings.
 - The model hears up to 15 kHz. In files with a sample rate of 64 kHz or more,
-  the app also removes sound above about 15 kHz from the drawing.
+  the app also removes sound above about 15 kHz from the drawing, unless HFR is on (see
+  "Bats and other high sound").
 - A file can be read ahead. A microphone can't: the newest usable step ends
   0.67 s before the newest sound, and the model's run time comes on top.
 - The GPU gives slightly different embeddings from the CPU (cosine 0.98 or more
@@ -364,6 +365,32 @@ gives the same first region as the model for speech, music, a canary, crickets,
 frogs, rain and a car. For wind, a squirrel and distant birds it mostly gives
 the quiet region, which the text then doesn't name.
 
+### Bats and other high sound
+
+With HFR on, on a band above 15 kHz, the model gets the sound 10 times slower. Its names
+are then of the slower sound: a bat is "animal calls", "insects" or "trilling frogs".
+
+- **Playback about 3 times slower or more** (TE): the drawing has the slower sound too, with
+  the usual axis, 100 Hz to 15 kHz, which is 1 to 150 kHz of the recording.
+- **Normal speed, and live sound**: the drawing is in real time, with an axis from 1 to
+  150 kHz. A spectrum of 10 ms is then the highest of 3 to 8 short ones, because a call of
+  2 ms can lie between two of them. A line of Traces, which stands for 1/9 s, and a figure of
+  Scope, for 1/20 s, have the loudest spectrum in that time, of the sound over 8 kHz: with
+  wind louder than the calls, most lines had no call. Each spectrum is in one line and one
+  figure.
+
+In real time each 1/3 s is 10 steps of the slower sound. Reading them all would take 6 windows
+for each second, 2.3 times as long as the sound lasts in a browser on a desktop computer (one
+window: 0.39 s). `src/components/pip/drawing_bats.rs` reads one for each 1/3 s, the one with the
+loudest sound above 12 kHz, and none where it is quiet: 1.6 to 2.9 windows a second in three
+recordings of a serotine, a horseshoe bat and a Nathusius' pipistrelle. Loud is 7 dB or more over
+the background of the last 4 s, without digital silence before the first sound. A live moment waits until the last
+window that can have it is whole: when it was read at once, a later window often had louder
+sound, and about a third of the calls had no reading. A moment's reading is the mean of that window's steps, weighted
+by how loud each is, with the quiet region in place of what is missing to a loud sound. It has
+the two surest strokes at most, because more are only short dashes. Without BirdNET, loud
+sound is "animal calls", and the text says nothing.
+
 ### The five styles
 
 | Style | What it draws |
@@ -395,7 +422,7 @@ come from the sound of the same moment, or from where the reading lies.
 | Region | Line | From the sound | From the two traits |
 |---|---|---|---|
 | insects | teeth | number: pitch; height: loudness at that time, so chirps are bunches of teeth | lean of the teeth; place of the second strand |
-| music | 5 strands | a strand for each of the 5 strongest partials: humps from its frequency, height from its level | turn of the strands against each other |
+| music | 5 strands, and an outline inside the ring with a corner for each note name that sounds, 4 at most (C at the top): the surest notes, then the lowest | a strand for each of the 5 strongest partials: humps from its frequency, height from its level | turn of the strands against each other |
 | rain | a thin line with dots around it | a dot for each drop: a sudden sound in one of 20 frequency bands. Its place along the line is its time (Traces: its frequency), its distance its frequency (Traces: how sudden it is), its size how sudden it is | how far the dots spread |
 | rumble | one thick bend | 2, 3, 4 and 5 humps for the 4 octaves from 100 Hz, each as high as its octave's share | turn of the humps against each other |
 | clicks | spikes | a spike for each click, at its time (Traces: at its frequency). Height: loudness and suddenness; width: frequency; slope behind it: how slowly it fades; a part that points inwards: how many frequencies it has | height of the line between the spikes |
@@ -490,7 +517,8 @@ The strongest frequencies have the colours of the app's frequency flags
 (`RESISTOR_BANDS` in `oversample-core/src/canvas/colors.rs`): red for 2 to 3 kHz,
 orange for 3 to 4, and so on. The colour goes by the last digit of the kHz, so 12 to
 13 kHz is red again. Below 1 kHz there is no flag, and the line keeps the region's
-colour. On a ring the stronger a piece is, the more it has of the colour. Without
+colour. For high sound ("Bats and other high sound") each 10 kHz has a colour, as in the
+spectrogram: red for 20 to 30 kHz, and the region's colour below 10 kHz. On a ring the stronger a piece is, the more it has of the colour. Without
 "Tone or noise" the ring's line has the colour of the strongest frequency at each
 time. In Traces only the tip of a clear peak has it. Scope has the colour of the
 strongest frequency of the moment (`strongest`), fainter the nearer another flag's

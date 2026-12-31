@@ -7,8 +7,10 @@
 //! (`super::drawing_music`), one tells people from music there
 //! (`super::drawing_voices`), one sends these, the sound and the readings to the
 //! script, and one draws that moment in each of the browser's frames.
-//! A video export draws its own moments with [`ForVideo`].
+//! A video export draws its own moments with [`ForVideo`]. For bats and other sound over
+//! 15 kHz: `super::drawing_bats`.
 
+use super::drawing_bats::{self, Bats, Hears};
 use super::drawing_music::{self, Music, Sent as MusicSent, Wants};
 use super::drawing_parts::PartsMenu;
 use super::drawing_voices::{hear, Voices};
@@ -20,7 +22,7 @@ use crate::classifier::moments::{self, Status};
 use crate::components::line_model::VideoModel;
 use crate::line_feed::{every_nth, is_partial, late, Feed, PIECE_S, TICK_MS};
 use crate::live_embedding::ULTRASONIC_RATE;
-use crate::pip::focus::{visible_range, Focus, SoundKey, Why};
+use crate::pip::focus::{visible_range, Focus, SoundId, SoundKey, Why};
 use crate::pip::{LinePartsOff, LineStyle};
 use crate::settings::{self, keys};
 use crate::sound_models;
@@ -29,7 +31,7 @@ use crate::state::AppState;
 use crate::web_util::{call_js, every, next_frame};
 use leptos::prelude::*;
 use oversample_ipc::moments::{
-    DETAILS, FIRST_MARK, MARKS, MUSIC, PEOPLE, PER_SECOND, QUIET, REGIONS,
+    CALLS, DETAILS, FIRST_MARK, MARKS, MUSIC, PEOPLE, PER_SECOND, QUIET, REGIONS,
 };
 use oversample_ipc::sound_models::SoundModel;
 use std::cell::{Cell, RefCell};
@@ -63,7 +65,6 @@ const RUMBLE: usize = 3;
 const CLICKS: usize = 4;
 const MOTORS: usize = 5;
 const DAWN: usize = 6;
-const CALLS: usize = 7;
 /// The second region is named from this share of the moment.
 const NAMED_FROM: f32 = 0.25;
 /// The same for the marks, in the order of [`MARKS`]. They describe the sound
@@ -108,10 +109,28 @@ const MARK_NAMED_FROM: f32 = 0.3;
 /// The moment on show, in the sound and in the main view.
 #[derive(Clone)]
 struct Moment {
+    hears: Hears,
+    /// The sound as it was recorded.
+    sound: SoundId,
+    /// The sound as it is drawn: slower in [`Hears::Slowed`].
     focus: Focus,
     at_s: f64,
     /// The most that the end of the live sound has moved by at once lately, s.
     block_s: f64,
+}
+
+impl Moment {
+    /// The moment in the sound as BirdNET gets it.
+    fn read(&self) -> Focus {
+        let mut focus = self.focus.clone();
+        focus.at_s = self.at_s;
+        self.hears.read(&focus)
+    }
+
+    /// The moment in seconds of the recording.
+    fn recorded_s(&self) -> f64 {
+        self.at_s / f64::from(self.focus.slow)
+    }
 }
 
 /// What the text under the drawing says while the model runs.
@@ -123,27 +142,73 @@ enum Said {
     Saving,
     /// No reading yet.
     Waiting,
-    /// A reading, of a sound with this sample rate.
-    Heard([f32; DETAILS], u32),
+    /// A reading, and the sound it is of.
+    Heard([f32; DETAILS], Heard),
     /// The picture is there without BirdNET, and nothing says what the sound is.
     Unknown,
 }
 
+/// Which of the sound BirdNET hears.
+#[derive(Clone, Copy, PartialEq)]
+enum Heard {
+    All,
+    /// Up to 15 kHz of a recording with ultrasound.
+    Low,
+    /// Up to 150 kHz, 10 times slower. In real time only where it is loud.
+    Slower(Hears),
+}
+
+impl Heard {
+    fn of(hears: Hears, rate: u32) -> Self {
+        match hears {
+            Hears::Low if rate >= ULTRASONIC_RATE => Self::Low,
+            Hears::Low => Self::All,
+            slower => Self::Slower(slower),
+        }
+    }
+}
+
 impl Said {
-    fn now(state: AppState, m: &Moment, voices: &Voices) -> Self {
+    fn now(state: AppState, m: &Moment, voices: &Voices, bats: &Bats, alone: bool) -> Self {
         let live = m.focus.why == Why::Live;
         if m.focus.end == 0 && !live {
             return Self::NoSound;
         }
-        let rate = m.focus.key.rate;
-        match reading_of_second(voices, m.focus.key, m.at_s, live) {
-            Some(reading) => match voices.to_name(reading) {
-                Some(named) => Self::Heard(named, rate),
-                None => Self::Unknown,
-            },
+        let heard = Heard::of(m.hears, m.focus.key.rate);
+        let reading = match m.hears {
+            Hears::Low => {
+                let read = |i| voices.details(m.focus.key, i);
+                match reading_of_second(read, m.at_s, live) {
+                    Some(reading) => match voices.to_name(reading) {
+                        Some(named) => Some(named),
+                        None => return Self::Unknown,
+                    },
+                    None => None,
+                }
+            }
+            hears => named_slower(hears, &m.read(), bats, m.at_s, live),
+        };
+        match reading {
+            Some(reading) => Self::Heard(reading, heard),
             None if is_partial(state, &m.focus) => Self::Saving,
+            None if m.hears != Hears::Low && alone => Self::Unknown,
             None => Self::Waiting,
         }
+    }
+}
+
+/// The reading that the text names of high sound at `at_s` seconds of the picture: what
+/// BirdNET hears in the sound 10 times slower.
+fn named_slower(
+    hears: Hears,
+    slowed: &Focus,
+    bats: &Bats,
+    at_s: f64,
+    live: bool,
+) -> Option<[f32; DETAILS]> {
+    match hears {
+        Hears::High => bats.named(slowed, at_s),
+        _ => reading_of_second(|m| moments::details(slowed.key, m), at_s, live),
     }
 }
 
@@ -152,20 +217,31 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
     let state = expect_context::<AppState>();
     let host = NodeRef::<leptos::html::Div>::new();
     let said = RwSignal::new(Said::Waiting);
+    let hears = RwSignal::new(Hears::Low);
     let size = RwSignal::new(Size::Box);
 
     let shown: Rc<RefCell<Option<Moment>>> = Rc::default();
     let still = Cell::new((None::<(SoundKey, u32)>, 0.0));
+    let bats: Rc<RefCell<Bats>> = Rc::default();
     let status = crate::components::line_model::run(state, {
-        let shown = shown.clone();
+        let (shown, bats) = (shown.clone(), bats.clone());
         move || {
             let m = shown.borrow().clone()?;
-            let mut focus = m.focus;
-            focus.at_s = m.at_s;
-            let window = moments::wanted(&focus)?;
+            let focus = m.read();
+            let window = match m.hears {
+                Hears::High => bats.borrow().wanted(&focus)?,
+                Hears::Low | Hears::Slowed => moments::wanted(&focus)?,
+            };
             (!is_moving(&focus, &still)).then_some((focus, window))
         }
     });
+    // BirdNET is not on the device, or has stopped with an error.
+    let no_birdnet = move || {
+        matches!(
+            status.try_get_untracked(),
+            Some(Status::NeedsDownload | Status::Failed(_))
+        )
+    };
     // The frames.
     let gone = Rc::new(Cell::new(false));
     let flag = StoredValue::new_local(gone.clone());
@@ -218,7 +294,26 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         }
     });
 
-    // People and music, told apart.
+    // How loud high sound is.
+    every(TICK_MS, {
+        let (shown, bats) = (shown.clone(), bats.clone());
+        move || {
+            let (m, bats) = (shown.borrow().clone(), bats.clone());
+            async move {
+                // Slowed, only the picture without BirdNET uses it.
+                let used = |m: &Moment| match m.hears {
+                    Hears::Low => false,
+                    Hears::High => true,
+                    Hears::Slowed => no_birdnet(),
+                };
+                if let Some(m) = m.filter(used) {
+                    drawing_bats::measure(&bats, state, &m.read()).await;
+                }
+            }
+        }
+    });
+
+    // People and music, told apart. Slower sound has neither.
     let voices: Rc<RefCell<Voices>> = Rc::default();
     every(TICK_MS, {
         let (shown, voices, gone) = (shown.clone(), voices.clone(), gone.clone());
@@ -227,7 +322,8 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             let (shown, voices, still) = (shown.clone(), voices.clone(), still.clone());
             let gone = gone.clone();
             async move {
-                let Some(mut m) = shown.borrow().clone() else {
+                let low = |m: &Moment| m.hears == Hears::Low;
+                let Some(mut m) = shown.borrow().clone().filter(low) else {
                     return;
                 };
                 m.focus.at_s = m.at_s;
@@ -266,9 +362,10 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             let (shown, music, still) = (shown.clone(), music.clone(), still.clone());
             let (gone, voices) = (gone.clone(), voices.clone());
             async move {
+                let low = |m: &Moment| m.hears == Hears::Low;
                 let Some(Moment {
                     mut focus, at_s, ..
-                }) = shown.borrow().clone()
+                }) = shown.borrow().clone().filter(low)
                 else {
                     return;
                 };
@@ -317,19 +414,31 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
         let shown = shown.clone();
         move || {
             let (sent, moment) = (sent.clone(), shown.borrow().clone());
-            let (music, voices) = (music.clone(), voices.clone());
+            let (music, voices, bats) = (music.clone(), voices.clone(), bats.clone());
             async move {
                 let (Some(m), Some(el)) = (moment, host.try_get_untracked().flatten()) else {
                     return;
                 };
                 let el = JsValue::from(el);
                 let (mut feed, mut heard) = sent.take();
+                feed.set_high(m.hears == Hears::High);
                 feed.send_sound(state, &m.focus, m.at_s, &el).await;
-                let read = |i| voices.borrow().details(m.focus.key, i);
-                feed.send_readings(&m.focus, m.at_s, &el, read);
-                heard.send(&feed, &m.focus, music.borrow().as_ref(), &el);
+                send_readings(
+                    &mut feed,
+                    &m,
+                    &el,
+                    &voices.borrow(),
+                    &bats.borrow(),
+                    no_birdnet(),
+                );
+                if m.hears == Hears::Low {
+                    heard.send(&feed, &m.focus, music.borrow().as_ref(), &el);
+                }
                 sent.replace((feed, heard));
-                let new = Said::now(state, &m, &voices.borrow());
+                if hears.try_get_untracked().is_some_and(|old| old != m.hears) {
+                    hears.set(m.hears);
+                }
+                let new = Said::now(state, &m, &voices.borrow(), &bats.borrow(), no_birdnet());
                 if said.try_get_untracked().is_some_and(|old| old != new) {
                     said.set(new);
                 }
@@ -350,28 +459,33 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
             }
         },
     );
-    let has_picture = Memo::new(move |_| style.get() != LineStyle::Strokes && works.get());
+    let has_picture = Memo::new(move |_| {
+        // High sound is an animal's calls as far as it is loud: that needs no network.
+        style.get() != LineStyle::Strokes && (hears.get() != Hears::Low || works.get())
+    });
     let instead = move || {
         (!has_picture.get()).then(|| {
             crate::components::line_model::missing(
                 state,
                 status,
-                "Needs an AI model. It uses sound up to 15\u{a0}kHz; most bat calls are higher.",
+                "Needs an AI model. It uses sound up to 15\u{a0}kHz, or up to 150\u{a0}kHz with HFR on.",
             )
         })?
     };
     let offer = move || {
-        has_picture.get().then(|| {
-            crate::components::line_model::missing(
-                state,
-                status,
-                "With this AI model, more kinds of sound below 15\u{a0}kHz have their own lines.",
-            )
-        })?
+        let why = match hears.get() {
+            Hears::Low => {
+                "With this AI model, more kinds of sound below 15\u{a0}kHz have their own lines."
+            }
+            Hears::High | Hears::Slowed => {
+                "With this AI model, more kinds of sound have their own lines."
+            }
+        };
+        (has_picture.get()).then(|| crate::components::line_model::missing(state, status, why))?
     };
     let facts = move || match (status.get(), said.get()) {
         (Status::NeedsDownload | Status::Failed(_), _) if !has_picture.get() => ().into_any(),
-        (_, Said::Heard(w, rate)) => sounds_like(&w, rate).view().into_any(),
+        (_, Said::Heard(w, heard)) => sounds_like(&w, heard).view().into_any(),
         (_, Said::Unknown) => ().into_any(),
         (_, Said::NoSound) => "No sound".into_any(),
         (_, Said::Saving) => crate::off::BEING_SAVED.into_any(),
@@ -413,7 +527,7 @@ pub(super) fn DrawingBox(frame: Frame) -> impl IntoView {
                 })
                 .collect_view()}
         </select>
-        <PartsMenu/>
+        <PartsMenu high=Signal::derive(move || hears.get() != Hears::Low)/>
     };
     view! {
         <PipFrame frame=frame tools=tools.into_any() size=size>
@@ -471,10 +585,40 @@ fn is_moving(focus: &Focus, still: &Cell<(Option<(SoundKey, u32)>, f64)>) -> boo
     matches!(focus.why, Why::Pointer | Why::Rest) && moving
 }
 
+/// Sends the script the readings, strokes and textures around the moment `m`.
+fn send_readings(
+    feed: &mut Feed,
+    m: &Moment,
+    el: &JsValue,
+    voices: &Voices,
+    bats: &Bats,
+    no_birdnet: bool,
+) {
+    let focus = m.read();
+    let layers = |i, sent| moments::layers(focus.key, i, sent);
+    match m.hears {
+        Hears::Low => feed.send_readings(m.at_s, el, |i| voices.details(focus.key, i), layers),
+        Hears::High => {
+            let all = bats.details(&focus);
+            let layers = |i, sent| bats.layers(&focus, i, sent);
+            feed.send_readings(m.at_s, el, |i| all.get(&i).copied(), layers);
+        }
+        Hears::Slowed => {
+            let alone = |i| bats.details_slowed(&focus, i).filter(|_| no_birdnet);
+            let read = |i| moments::details(focus.key, i).or_else(|| alone(i));
+            feed.send_readings(m.at_s, el, read, layers);
+        }
+    }
+}
+
 /// The reading at `at_s` seconds.
-fn reading_at(voices: &Voices, key: SoundKey, at_s: f64, live: bool) -> Option<[f32; DETAILS]> {
+fn reading_at(
+    read: impl Fn(u32) -> Option<[f32; DETAILS]>,
+    at_s: f64,
+    live: bool,
+) -> Option<[f32; DETAILS]> {
     let now = moments::moment_at(at_s);
-    (0..=late(live)).find_map(|before| voices.details(key, now.checked_sub(before)?))
+    (0..=late(live)).find_map(|before| read(now.checked_sub(before)?))
 }
 
 /// The mean of the readings of one second, without those of no sound. `None`
@@ -497,16 +641,13 @@ fn mean_of(readings: &[[f32; DETAILS]]) -> Option<[f32; DETAILS]> {
 /// changes too fast to read. For the microphone it is the last second with all
 /// its readings.
 fn reading_of_second(
-    voices: &Voices,
-    key: SoundKey,
+    read: impl Fn(u32) -> Option<[f32; DETAILS]>,
     at_s: f64,
     live: bool,
 ) -> Option<[f32; DETAILS]> {
     let readings = |second: u32| -> Vec<_> {
         let first = second * PER_SECOND;
-        (first..first + PER_SECOND)
-            .filter_map(|m| voices.details(key, m))
-            .collect()
+        (first..first + PER_SECOND).filter_map(&read).collect()
     };
     let second = at_s.max(0.0) as u32;
     let mean = if live {
@@ -518,7 +659,7 @@ fn reading_of_second(
     } else {
         mean_of(&readings(second))
     };
-    mean.or_else(|| reading_at(voices, key, at_s, live))
+    mean.or_else(|| reading_at(read, at_s, live))
 }
 
 /// The text for a reading, with one or two icons before each kind of sound.
@@ -567,17 +708,18 @@ impl SoundsLike {
 /// reading. Or the mark that stands out most, and the region that chose the
 /// kind of line when the mark's name doesn't say it: "Sounds like rain and
 /// steady insect noise". With an ultrasonic recording also how much of it the
-/// model uses.
-fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> SoundsLike {
+/// model uses, or how it gets it.
+fn sounds_like(reading: &[f32; DETAILS], heard: Heard) -> SoundsLike {
     let shares = &reading[..REGIONS];
     let mut by_share: Vec<usize> = (0..REGIONS).collect();
     by_share.sort_by(|&a, &b| shares[b].total_cmp(&shares[a]));
     if shares[by_share[0]] <= 0.0 {
         return SoundsLike {
-            start: if rate >= ULTRASONIC_RATE {
-                "No sound below 15\u{a0}kHz"
-            } else {
-                "No sound"
+            start: match heard {
+                Heard::Low => "No sound below 15\u{a0}kHz",
+                // Not "quiet": a steady sound is its own background, however loud it is.
+                Heard::Slower(Hears::High) => "Only faint or steady sound above 12\u{a0}kHz",
+                Heard::Slower(_) | Heard::All => "No sound",
             },
             names: Vec::new(),
             between: "",
@@ -591,7 +733,11 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> SoundsLike {
         .filter(|(_, &far)| far >= MARK_NAMED_FROM)
         .max_by(|a, b| a.1.total_cmp(b.1));
     let line = by_share[0];
-    let region = |r: usize| (REGION_ICONS[r], NAMES[r]);
+    // What noise sounds like 10 times slower says nothing of where it was recorded.
+    let region = |r: usize| match heard {
+        Heard::Slower(_) if r == QUIET => (&[] as &[SoundIcon], "faint noise"),
+        _ => (REGION_ICONS[r], NAMES[r]),
+    };
     let (names, between) = match mark {
         Some((((name, known), icons), _)) if line == QUIET || known.contains(&line) => {
             (vec![(icons, *name)], "")
@@ -607,10 +753,11 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> SoundsLike {
             (named, "or")
         }
     };
-    let start = if rate >= ULTRASONIC_RATE {
-        "Below 15\u{a0}kHz:"
-    } else {
-        "Sounds like"
+    let start = match heard {
+        Heard::Low => "Below 15\u{a0}kHz:",
+        // True of a picture in real time too.
+        Heard::Slower(_) => "Slowed 10\u{d7}, sounds like",
+        Heard::All => "Sounds like",
     };
     SoundsLike {
         start,
@@ -623,7 +770,7 @@ fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> SoundsLike {
 /// comes in blocks, is sent on in whole pieces once a tick, and the script
 /// needs 512 samples after a moment to measure it.
 fn live_behind(block_s: f64, rate: u32) -> f64 {
-    let after = 512.0 * f64::from(every_nth(rate)) / f64::from(rate);
+    let after = 512.0 * f64::from(every_nth(rate, false)) / f64::from(rate);
     (block_s + PIECE_S + f64::from(TICK_MS + 10) / 1000.0 + after).max(LIVE_BEHIND_S)
 }
 
@@ -631,7 +778,10 @@ fn live_behind(block_s: f64, rate: u32) -> f64 {
 /// `before`.
 fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<Moment> {
     let focus = Focus::now(state)?;
-    let before = before.filter(|b| b.focus.sound() == focus.sound());
+    let (hears, sound) = (Hears::now(state, &focus), focus.sound());
+    let focus = hears.drawn(focus);
+    // Also when the sound is drawn slower now, or no longer.
+    let before = before.filter(|b| b.sound == sound);
     let rate = f64::from(focus.key.rate);
     // At most 1 s: more is a page that was in the background.
     let block_s = before.map_or(0.0, |b| {
@@ -655,16 +805,18 @@ fn moment_shown(state: AppState, before: Option<&Moment>, step: f64) -> Option<M
         // With no pointer the moment last shown stays while it is in view.
         (Why::Rest, Some(b))
             if visible_range(state).is_some_and(|(from, to)| {
-                (from..=to).contains(&(b.at_s + focus.view_offset_s))
+                (from..=to).contains(&(b.recorded_s() + focus.view_offset_s))
             }) =>
         {
-            b.at_s
+            b.recorded_s() * f64::from(focus.slow)
         }
         _ => focus.at_s,
     };
     // The view and the pointer can be past the end of a recording.
     let end_s = focus.end as f64 / rate;
     Some(Moment {
+        hears,
+        sound,
         at_s: at_s.min(end_s).max(0.0),
         focus,
         block_s,
@@ -693,6 +845,8 @@ fn note_without(style: LineStyle, why: &str, at_ms: f64, grey_from: Option<f64>)
 
 /// The drawing in an MP4 export (`super::video`), in an element of its own.
 pub(super) struct ForVideo {
+    hears: Hears,
+    bats: RefCell<Bats>,
     el: HtmlElement,
     style: LineStyle,
     off: LinePartsOff,
@@ -711,8 +865,10 @@ pub(super) struct ForVideo {
 
 impl ForVideo {
     /// `el` is in the page and out of sight.
-    pub(super) fn new(state: AppState, el: HtmlElement) -> Self {
+    pub(super) fn new(state: AppState, el: HtmlElement, hears: Hears) -> Self {
         Self {
+            hears,
+            bats: RefCell::default(),
             el,
             style: state.viewmode.pip_drawing_style().get_untracked(),
             off: state.viewmode.pip_drawing_off().get_untracked(),
@@ -728,8 +884,9 @@ impl ForVideo {
     }
 
     /// Whether a video can have a drawing of `style` without BirdNET.
-    pub(super) async fn can_do_without(state: AppState, style: LineStyle) -> bool {
-        style != LineStyle::Strokes && sound_models::get_ready(state, SoundModel::Players).await
+    pub(super) async fn can_do_without(state: AppState, style: LineStyle, hears: Hears) -> bool {
+        let works = async || sound_models::get_ready(state, SoundModel::Players).await;
+        style != LineStyle::Strokes && (hears != Hears::Low || works().await)
     }
 
     /// Draws without BirdNET, which can't be used: `why`.
@@ -740,6 +897,9 @@ impl ForVideo {
     /// Gives the script all that the picture at `focus` uses, `now` ms into the
     /// video. With the model stopped, only the readings there are.
     pub(super) async fn step(&mut self, state: AppState, focus: &Focus, now: f64) {
+        if self.hears != Hears::Low {
+            return self.step_high(state, focus, now).await;
+        }
         let wanted = || moments::wanted_for_picture(focus);
         if self.without.is_none() {
             self.model.read(state, focus, now, wanted).await;
@@ -747,7 +907,7 @@ impl ForVideo {
         // Once that network has stopped too, the rest of the video is without it.
         let no_birdnet = self.without.is_some() || self.model.stopped().is_some();
         if no_birdnet && self.grey_from.is_none() {
-            self.voices.alone = Self::can_do_without(state, self.style).await;
+            self.voices.alone = Self::can_do_without(state, self.style, self.hears).await;
             if !self.voices.alone {
                 self.voices.end(focus.key);
                 self.grey_from = Some(now);
@@ -766,7 +926,8 @@ impl ForVideo {
             }
         }
         let read = |m| self.voices.details(focus.key, m);
-        self.sent.send_readings(focus, at_s, &self.el, read);
+        let layers = |m, sent| moments::layers(focus.key, m, sent);
+        self.sent.send_readings(at_s, &self.el, read, layers);
         drawing_music::get_ready(state, self.style, self.off).await;
         let wants = Wants::of(state, self.style, self.off, focus, &self.voices);
         if !self.music.is_for(&self.sent, focus, wants) {
@@ -775,9 +936,51 @@ impl ForVideo {
                 .send(&self.sent, focus, music.map(Rc::new).as_ref(), &self.el);
         }
         self.at_s = at_s;
-        self.facts = reading_of_second(&self.voices, focus.key, at_s, false)
+        let read = |m| self.voices.details(focus.key, m);
+        self.facts = reading_of_second(read, at_s, false)
             .and_then(|r| self.voices.to_name(r))
-            .map(|r| sounds_like(&r, focus.key.rate));
+            .map(|r| sounds_like(&r, Heard::of(self.hears, focus.key.rate)));
+    }
+
+    /// The same for bats and other high sound, which has no people, notes or beats.
+    async fn step_high(&mut self, state: AppState, focus: &Focus, now: f64) {
+        let sound = focus.sound();
+        let focus = self.hears.drawn(focus.clone());
+        let slowed = self.hears.read(&focus);
+        while drawing_bats::measure(&self.bats, state, &slowed).await {}
+        if self.without.is_none() {
+            let wanted = || match self.hears {
+                Hears::High => self.bats.borrow().wanted_for_picture(&slowed),
+                _ => moments::wanted_for_picture(&slowed),
+            };
+            self.model.read(state, &slowed, now, wanted).await;
+        }
+        if state.export.cancel().get_untracked() {
+            return;
+        }
+        let at_s = focus.at_s;
+        self.sent.set_high(self.hears == Hears::High);
+        while (self.sent.send_sound(state, &focus, at_s, &self.el)).await {}
+        let no_birdnet = self.without.is_some() || self.model.stopped().is_some();
+        let bats = self.bats.borrow();
+        self.facts = named_slower(self.hears, &slowed, &bats, at_s, false)
+            .map(|r| sounds_like(&r, Heard::of(self.hears, focus.key.rate)));
+        let m = Moment {
+            hears: self.hears,
+            sound,
+            focus,
+            at_s,
+            block_s: 0.0,
+        };
+        send_readings(
+            &mut self.sent,
+            &m,
+            &self.el,
+            &self.voices,
+            &bats,
+            no_birdnet,
+        );
+        self.at_s = at_s;
     }
 
     /// What to tell the user about the video once it is made.
@@ -828,7 +1031,11 @@ mod tests {
     use super::*;
 
     fn sounds_like(reading: &[f32; DETAILS], rate: u32) -> String {
-        let words = super::sounds_like(reading, rate).words();
+        words(reading, Heard::of(Hears::Low, rate))
+    }
+
+    fn words(reading: &[f32; DETAILS], heard: Heard) -> String {
+        let words = super::sounds_like(reading, heard).words();
         words.iter().map(|w| w.1).collect::<Vec<_>>().join(" ")
     }
 
@@ -837,7 +1044,7 @@ mod tests {
         let mut w = [0.0; DETAILS];
         w[2] = 0.5;
         w[FIRST_MARK + 5] = 0.4;
-        let said = super::sounds_like(&w, 48_000);
+        let said = super::sounds_like(&w, Heard::All);
         let mut with = said.words();
         with.retain(|w| !w.0.is_empty());
         assert_eq!(with, [(REGION_ICONS[2], "rain"), (MARK_ICONS[5], "a")]);
@@ -880,6 +1087,20 @@ mod tests {
         let none = [0.0; DETAILS];
         assert_eq!(sounds_like(&none, 256_000), "No sound below 15\u{a0}kHz");
         assert_eq!(sounds_like(&none, 48_000), "No sound");
+        // High sound, which the model hears 10 times slower.
+        w[FIRST_MARK..].fill(0.0);
+        let high = Heard::of(Hears::High, 256_000);
+        let slowed = Heard::of(Hears::Slowed, 25_600);
+        let said = "Slowed 10\u{d7}, sounds like animal calls";
+        assert_eq!([words(&w, high), words(&w, slowed)], [said, said]);
+        w[QUIET] = 1.0;
+        assert_eq!(
+            words(&w, high),
+            "Slowed 10\u{d7}, sounds like faint noise or animal calls"
+        );
+        let said = "Only faint or steady sound above 12\u{a0}kHz";
+        assert_eq!(words(&none, high), said);
+        assert_eq!(words(&none, slowed), "No sound");
     }
 
     #[test]

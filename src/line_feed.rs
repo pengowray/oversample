@@ -8,8 +8,10 @@ use crate::pip::focus::{Focus, SoundId, Why};
 use crate::state::AppState;
 use crate::web_util::call_js;
 use leptos::prelude::*;
+use oversample_ipc::layers::Layers;
 use oversample_ipc::moments::DETAILS;
 use std::collections::HashMap;
+use std::rc::Rc;
 use wasm_bindgen::JsValue;
 
 /// How often sound and readings are sent on.
@@ -27,15 +29,19 @@ const PIECES_AHEAD: u32 = 12;
 const PIECES_AT_ONCE: u32 = 10;
 /// The script's sample rate is at least this: BirdNET hears up to 15 kHz.
 const LEAST_RATE: u32 = 32_000;
+/// The same for a picture of 1 to 150 kHz.
+const LEAST_RATE_HIGH: u32 = 300_000;
 /// The live buffer drops its oldest sound all the time. The first piece sent
 /// is this many after the oldest one, so it is still there when it is read.
 const PIECES_SPARE: u32 = 3;
 /// The same in seconds, with the part of a piece that is lost.
 pub const SPARE_S: f64 = (PIECES_SPARE + 1) as f64 * PIECE_S;
 
-/// The script gets every so many samples of a sound of `rate` Hz.
-pub fn every_nth(rate: u32) -> u32 {
-    (rate / LEAST_RATE).max(1)
+/// The script gets every so many samples of a sound of `rate` Hz. `high`: for a picture of 1
+/// to 150 kHz, and not of 100 Hz to 15 kHz.
+pub fn every_nth(rate: u32, high: bool) -> u32 {
+    let least = if high { LEAST_RATE_HIGH } else { LEAST_RATE };
+    (rate / least).max(1)
 }
 
 /// The moments before one without a reading of its own whose reading is used
@@ -59,6 +65,8 @@ pub fn is_partial(state: AppState, focus: &Focus) -> bool {
 #[derive(Default)]
 pub struct Feed {
     sound: Option<SoundId>,
+    /// The picture is of 1 to 150 kHz: see [`every_nth`].
+    high: bool,
     /// Sounds the script has been told of.
     starts: u32,
     /// The first piece of the sound that is sent.
@@ -77,6 +85,18 @@ impl Feed {
         self.starts
     }
 
+    /// Whether the picture is of 1 to 150 kHz. When that changes, the script starts again
+    /// with the sound.
+    pub fn set_high(&mut self, high: bool) {
+        if self.high != high {
+            *self = Self {
+                high,
+                starts: self.starts,
+                ..Self::default()
+            };
+        }
+    }
+
     /// Send the script the sound around `at_s` seconds that it does not have,
     /// [`PIECES_AT_ONCE`] at most. False when it has all of it, or the rest
     /// cannot be read now.
@@ -89,7 +109,7 @@ impl Feed {
     ) -> bool {
         let key = focus.key;
         // Every `by`th sample, after a low-pass filter.
-        let by = every_nth(key.rate);
+        let by = every_nth(key.rate, self.high);
         let rate = f64::from(key.rate) / f64::from(by);
         // Where piece `p` starts, in the script's samples.
         let start = |p: u32| (f64::from(p) * PIECE_S * rate).round() as u64;
@@ -101,6 +121,7 @@ impl Feed {
         if self.sound.as_ref() != Some(&sound) {
             *self = Feed {
                 sound: Some(sound),
+                high: self.high,
                 starts: self.starts + 1,
                 first: if oldest > 0 { oldest + PIECES_SPARE } else { 0 },
                 pieces: vec![None; PIECES],
@@ -117,6 +138,10 @@ impl Feed {
                     &JsValue::from_f64(f64::from(self.first)),
                     // A file's reading can be this late while the model runs.
                     &JsValue::from_f64(f64::from(if live { late(true) } else { 6 })),
+                    // The frequency axis, against 100 Hz to 15 kHz, and how many times
+                    // higher the sound is than the script gets it.
+                    &JsValue::from_f64(if self.high { 10.0 } else { 1.0 }),
+                    &JsValue::from_f64(f64::from(focus.slow)),
                 ],
             );
         }
@@ -199,13 +224,14 @@ impl Feed {
     }
 
     /// Send the script the readings around `at_s` seconds that are new or have
-    /// changed. `read` gives the one of a moment.
+    /// changed. `read` gives the one of a moment, and `layers` its strokes and textures as
+    /// `moments::layers` does.
     pub fn send_readings(
         &mut self,
-        focus: &Focus,
         at_s: f64,
         el: &JsValue,
         read: impl Fn(u32) -> Option<[f32; DETAILS]>,
+        layers: impl Fn(u32, Option<u32>) -> Option<(u32, Rc<Layers>)>,
     ) {
         let around = moments::around(moments::moment_at(at_s));
         let first = *around.start();
@@ -236,7 +262,7 @@ impl Feed {
         self.layers.retain(|m, _| around.contains(m));
         for i in around {
             let sent = self.layers.get(&i).copied();
-            if let Some((number, layers)) = moments::layers(focus.key, i, sent) {
+            if let Some((number, layers)) = layers(i, sent) {
                 self.layers.insert(i, number);
                 call_js(
                     "oversampleLineDrawing",

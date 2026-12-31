@@ -71,17 +71,18 @@ const COLOURS: [(&str, &str); 4] = [
     (CLICK, "click"),
 ];
 
-/// The colours of the frequencies by their kHz, as BAND_RGB in js/line-parts.js.
-const FLAGS: [(&str, &str); 9] = [
-    ("#ba7038", "1"),
-    ("#ff3e38", "2"),
-    ("#ffa014", "3"),
-    ("#ffee28", "4"),
-    ("#30c44c", "5"),
-    ("#487cff", "6"),
-    ("#be58ff", "7"),
-    ("#a8a8a8", "8"),
-    ("#ffffff", "9 kHz"),
+/// The colours of the frequencies from 1 to 9 kHz, and in high sound from 10 to 90 kHz, as
+/// `bandOf` and BAND_RGB in js/line-parts.js.
+const FLAGS: [(&str, [&str; 2]); 9] = [
+    ("#ba7038", ["1", "10"]),
+    ("#ff3e38", ["2", "20"]),
+    ("#ffa014", ["3", "30"]),
+    ("#ffee28", ["4", "40"]),
+    ("#30c44c", ["5", "50"]),
+    ("#487cff", ["6", "60"]),
+    ("#be58ff", ["7", "70"]),
+    ("#a8a8a8", ["8", "80"]),
+    ("#ffffff", ["9\u{a0}kHz", "90\u{a0}kHz"]),
 ];
 
 /// The lines of the part's mark in a box of 26 by 16: path, colour, width and
@@ -203,11 +204,13 @@ fn colours<const N: usize>(list: [(&'static str, &'static str); N]) -> impl Into
 }
 
 /// The switch of a part, with its mark. `off` has the parts that are off, and `set`
-/// changes them. With `key` it has the colours of the strokes.
+/// changes them. With `key` it has the colours of the strokes. `high`: the sound drawn is
+/// that of bats.
 pub(crate) fn part_row(
     part: LinePart,
     role: &'static str,
     key: bool,
+    high: Signal<bool>,
     off: Signal<LinePartsOff>,
     set: impl Fn(LinePartsOff) + 'static,
 ) -> impl IntoView {
@@ -226,7 +229,9 @@ pub(crate) fn part_row(
                     <span class="overlay-row-name">{name(part)}</span>
                     {note(part).map(|n| view! { <span class="overlay-row-note">{n}</span> })}
                     {key.then(|| view! { <span class="overlay-row-note">{colours(COLOURS)}</span> })}
-                    {flags.then(|| view! { <span class="overlay-row-note line-part-flags">{colours(FLAGS)}</span> })}
+                    {flags.then(|| view! { <span class="overlay-row-note line-part-flags">
+                        {move || colours(FLAGS.map(|(c, khz)| (c, khz[usize::from(high.get())])))}
+                    </span> })}
                 </span>
                 <span class="switch-mark"></span>
             </button>
@@ -235,7 +240,7 @@ pub(crate) fn part_row(
 }
 
 #[component]
-pub(super) fn PartsMenu() -> impl IntoView {
+pub(super) fn PartsMenu(#[prop(into)] high: Signal<bool>) -> impl IntoView {
     let state = expect_context::<AppState>();
     let style = state.viewmode.pip_drawing_style();
     let off = state.viewmode.pip_drawing_off();
@@ -255,7 +260,7 @@ pub(super) fn PartsMenu() -> impl IntoView {
         let key = part == LinePart::Particles && !LinePart::Rising.is_in(style.get_untracked());
         let model = part == LinePart::Beats;
         view! {
-            {part_row(part, "menuitemcheckbox", key, off.into(), set)}
+            {part_row(part, "menuitemcheckbox", key, high, off.into(), set)}
             {model.then(|| view! { <super::beat_model::BeatModel /> })}
         }
     };

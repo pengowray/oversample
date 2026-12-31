@@ -186,8 +186,9 @@ enum Said {
     Nothing,
 }
 
-/// How many times slower the script gets the sound.
-fn slow(state: AppState, rate: u32) -> u32 {
+/// How many times slower the script gets the sound: 10 times while HFR is on, on a band above
+/// what BirdNET hears.
+pub(super) fn slow(state: AppState, rate: u32) -> u32 {
     let band = Bands::now(state).hfr;
     let high = band.is_some_and(|(lo, hi)| (lo + hi) / 2.0 > HEARD_HZ);
     if high && rate >= 2 * SLOWED * 1000 {

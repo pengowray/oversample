@@ -12,7 +12,9 @@
   // ---- the sound --------------------------------------------------------
   // The last KEEP_S seconds, by time from the sound's start. For every 10 ms
   // the loudness, the loudest frequency, and a spectrum of BINS values from
-  // LOW to HIGH Hz (BirdNET hears up to 15 kHz), spaced by octaves.
+  // LOW to HIGH Hz (BirdNET hears up to 15 kHz), spaced by octaves. For bats in real
+  // time both are 10 times as high (`Sound.axis`), and all that is measured of a wave is
+  // for waves 10 times as short.
   const FFT = 1024, STEP = 0.01, BINS = 160, LOW = 100, HIGH = 15000, KEEP_S = 16, PIECE_S = 0.1;
   const FRAMES = KEEP_S / STEP, PIECES = KEEP_S / PIECE_S;
   // Loudness every 2 ms, for single clicks: of the change from sample to
@@ -44,7 +46,7 @@
 
   // How much of the 32 ms of sound around the time `mid` repeats, 0 to 1: the highest
   // peak of its autocorrelation after the first dip, for pitches of 95 Hz to 4 kHz
-  // (a higher tone repeats at one of those, too). 1 for a clean tone or voice, 0.9
+  // (a higher tone repeats at one of those, too), times S.axis. 1 for a clean tone or voice, 0.9
   // with noise 10 dB under it, 0.5 with as much noise as tone, 0 for wide noise. What is
   // under 250 Hz counts for little: a rumble looks like a tone in so short a time,
   // and a voice repeats in its harmonics too.
@@ -57,10 +59,10 @@
       own = { n, w, r: Float32Array.from({ length: LONG - n + 1 }, (_, l) => { let s = 0; for (let i = 0; i + l < n; i++) s += w[i] * w[i + l]; return s; }) };
     }
     there.run((i) => (i < n ? S.at(at + i) * own.w[i] : 0));
-    for (let i = 1; i < LONG / 2; i++) { const r = (i * S.rate) / LONG / 250; P2[i] = P2[LONG - i] = (there.re[i] ** 2 + there.im[i] ** 2) / (1 + r ** -8); }
+    for (let i = 1; i < LONG / 2; i++) { const r = (i * S.rate) / LONG / (250 * S.axis); P2[i] = P2[LONG - i] = (there.re[i] ** 2 + there.im[i] ** 2) / (1 + r ** -8); }
     back.run((i) => P2[i]);
     const c = back.re, all = c[0] / own.r[0] + 1e-20; let best = 0, dip = false;
-    for (let l = Math.floor(S.rate / 4000); l <= Math.min(LONG - n, S.rate / 95); l++) {
+    for (let l = Math.max(2, Math.floor(S.rate / (4000 * S.axis))); l <= Math.min(LONG - n, S.rate / (95 * S.axis)); l++) {
       const r = c[l] / own.r[l] / all;
       if (r < 0.3) dip = true; else if (dip && r > best) best = r;
     }
@@ -68,7 +70,6 @@
   }
 
   const pct = (a, p) => a.sort()[Math.floor(p * (a.length - 1))];
-  const pos = (f) => clamp(Math.log(f / LOW) / Math.log(HIGH / LOW));
 
   // Loudness and spectrum at a time are shown against the levels of the SCALE_S
   // before it, so a quiet recording moves as much as a loud one. The levels
@@ -78,8 +79,10 @@
   const DRAWN_S = 3.4;
 
   class Sound {
-    constructor(rate, first) {
-      this.rate = rate;
+    // `axis`: the lowest and highest frequency are LOW and HIGH times this. `slower`: how
+    // many times slower than the recording the sound is.
+    constructor(rate, first, axis = 1, slower = 1) {
+      this.rate = rate; this.axis = axis; this.slower = slower;
       // The first time that can be measured: a frame needs sound on both sides.
       this.start = first ? first * PIECE_S + Math.max(FFT / 2 / rate, REPEAT_S / 2) : 0;
       this.x = new Float32Array(Math.round(KEEP_S * rate));
@@ -90,17 +93,33 @@
       this.wide = new Float32Array(FRAMES); // share of the spectrum within 15 dB of it
       this.fine = new Float32Array(FINES).fill(-120);
       this.spec = new Float32Array(FRAMES * BINS);
+      this.exact = new Float32Array(FRAMES * BINS); // where in the FFT each of those is
       this.tops = new Map(); // the peaks of the frames that were asked for
       // How much of the sound repeats, for every second frame that can be drawn.
       this.clean = new Float32Array(FRAMES / 2);
       this.cleanOf = new Int32Array(FRAMES / 2).fill(-1);
-      this.edge = Array.from({ length: BINS + 1 }, (_, i) => (LOW * (HIGH / LOW) ** (i / BINS) * FFT) / rate);
+      this.edge = Array.from({ length: BINS + 1 }, (_, i) => (this.hz(i / BINS) * FFT) / rate);
+      // Of high sound the axis can go on over half the sample rate, where the recording has
+      // nothing: those bins stay empty.
+      const under = axis > 1 || slower > 1 ? this.edge.findIndex((e) => e >= FFT / 2) : -1;
+      this.bins = under < 0 ? BINS : Math.min(BINS, under);
       this.P = new Float32Array(FFT / 2);
+      // At a high rate a window is shorter than a frame, and a bat's call would be between
+      // two of them. A frame then has the highest of several: `windows` has how long after
+      // its middle each is, and `most` which of them is the loudest.
+      const n = axis > 1 ? Math.ceil((STEP * rate) / (0.65 * FFT)) : 1;
+      this.windows = Array.from({ length: n }, (_, i) => ((i + 0.5) / n - 0.5) * STEP);
+      this.Q = new Float32Array(FFT / 2);
+      this.most = new Int8Array(FRAMES);
+      this.high = Math.ceil((8000 * FFT) / rate); // wind and hum are under it
       this.kept = new Map(); // levels, by GRID_S
       this.part = new Map(); // the same with sound missing, until more comes
       this.to = Infinity; // `at` gives no sound from here on
       this.scale = null; // the levels in use: see `use`
     }
+    // The frequency at the place p on the axis, and the place of a frequency.
+    hz(p) { return this.axis * LOW * (HIGH / LOW) ** p; }
+    place(hz) { return clamp(Math.log(hz / (this.axis * LOW)) / Math.log(HIGH / LOW)); }
     at(i) { return i < 0 || i >= this.to ? 0 : this.x[i % this.x.length]; }
     add(piece, samples) {
       this.part.clear();
@@ -121,34 +140,40 @@
     }
     // The first and last frame whose levels and sound pictures at t0 to t1 use.
     span(t0, t1) {
-      return [Math.ceil(Math.max(this.start, t0 - SCALE_S - 2 * GRID_S - 0.1) / STEP), Math.floor(Math.max(t1, this.start + 1) / STEP) + 1];
+      const last = Math.floor(Math.max(t1, this.start + 1) / STEP) + 1;
+      // With more windows, what repeats is measured where its frame is loudest: that of the
+      // last even frame needs the frame.
+      return [Math.ceil(Math.max(this.start, t0 - SCALE_S - 2 * GRID_S - 0.1) / STEP), this.windows.length > 1 ? last + (last % 2) : last];
     }
     // Measures the frames that a picture at `t` uses, the newest first and at
-    // most 150 a call: a seek needs about 860, 40 ms of work. Without `clean` not
+    // most 150 windows a call: a seek needs about 860 frames, 40 ms of work. Without `clean` not
     // how much of the sound repeats, for pictures with no use for it.
     measure(t, clean = true) {
-      let left = 150;
+      let left = Math.floor(150 / this.windows.length);
       this.part.clear(); this.to = Infinity;
-      const half = FFT / 2 / this.rate, [first, last] = this.span(t - 3, t);
+      const half = FFT / 2 / this.rate - this.windows[0], [first, last] = this.span(t - 3, t);
       for (let k = last; k >= first && left; k--) {
         const j = k % FRAMES;
         if (this.done[j] === k) continue;
         const mid = (k + 0.5) * STEP;
         if (!this.has(mid - half, mid + half)) continue;
         left--;
-        const P = this.P; power(this, Math.round(mid * this.rate) - FFT / 2, P);
-        let sum = 1e-12, top = 0, ti = 3;
+        const P = this.P; this.spectrum(j, mid);
+        // Of a bat in real time only the sound over `high` counts: wind can be louder.
+        const low = this.axis > 1 ? this.high : 3; let sum = 1e-12, top = 0, ti = low;
         const high = Math.min(FFT / 2, Math.ceil(this.edge[BINS]));
-        for (let i = 3; i < high; i++) { sum += P[i]; if (P[i] > top) { top = P[i]; ti = i; } }
+        for (let i = low; i < high; i++) { sum += P[i]; if (P[i] > top) { top = P[i]; ti = i; } }
         this.db[j] = 10 * Math.log10(sum);
         for (let b = 0; b < BINS; b++) {
           const a = Math.min(FFT / 2 - 1, Math.floor(this.edge[b])), z = Math.min(FFT / 2, Math.max(a + 1, Math.ceil(this.edge[b + 1])));
-          let v = 0; for (let i = a; i < z; i++) v = Math.max(v, P[i]);
-          this.spec[j * BINS + b] = 10 * Math.log10(v + 1e-9);
+          let v = 0, at = a; for (let i = a; i < z && b < this.bins; i++) if (P[i] > v) { v = P[i]; at = i; }
+          // The top is between two of the FFT's bins.
+          const l = P[at - 1], r = P[at + 1], top = v > l && v > r && l > 0 && r > 0;
+          this.exact[j * BINS + b] = at + (top ? (0.5 * Math.log(l / r)) / Math.log((l * r) / (v * v)) : 0); this.spec[j * BINS + b] = 10 * Math.log10(v + 1e-9);
         }
         let near = 0; const line = 10 * Math.log10(top + 1e-9) - 15;
-        for (let b = 0; b < BINS; b++) if (this.spec[j * BINS + b] > line) near++;
-        this.wide[j] = near / BINS; this.peak[j] = pos((ti * this.rate) / FFT);
+        for (let b = 0; b < this.bins; b++) if (this.spec[j * BINS + b] > line) near++;
+        this.wide[j] = near / this.bins; this.peak[j] = this.place((ti * this.rate) / FFT);
         this.done[j] = k;
       }
       // And at most 40 of these a call, each as long as 4 frames. They don't wait for
@@ -156,9 +181,20 @@
       let more = 40;
       for (let k = last + (last % 2); clean && k >= Math.max(first, (t - DRAWN_S) / STEP) && more; k -= 2) {
         const j = (k % FRAMES) / 2, mid = (k + 0.5) * STEP; if (this.cleanOf[j] === k || !this.has(mid - REPEAT_S / 2, mid + REPEAT_S / 2)) continue;
-        more--; this.clean[j] = repeats(this, mid); this.cleanOf[j] = k;
+        // Where the frame is loudest, once it is measured.
+        if (this.windows.length > 1 && this.done[k % FRAMES] !== k) continue;
+        more--; this.clean[j] = repeats(this, mid + this.windows[this.most[k % FRAMES]]); this.cleanOf[j] = k;
       }
       return left > 0 && more > 0;
+    }
+    // The power spectrum around the time `mid`, of frame place j, to `P`.
+    spectrum(j, mid) {
+      const { P, Q, windows } = this; let loudest = -1; P.fill(0);
+      for (let w = 0; w < windows.length; w++) {
+        power(this, Math.round((mid + windows[w]) * this.rate) - FFT / 2, Q); let all = 0;
+        for (let i = 0; i < FFT / 2; i++) { if (i >= this.high) all += Q[i]; P[i] = Math.max(P[i], Q[i]); }
+        if (all > loudest) { loudest = all; this.most[j] = w; }
+      }
     }
     // All that pictures at t0 to t1 use is there and measured.
     whole(t0, t1 = t0) {
@@ -181,7 +217,7 @@
         // Digital silence is not a level of the recording.
         if (this.db[j] < -115) continue;
         db.push(this.db[j]);
-        if (k % 4 === 0) for (let b = k % 7; b < BINS; b += 7) sp.push(this.spec[j * BINS + b]);
+        if (k % 4 === 0) for (let b = k % 7; b < this.bins; b += 7) sp.push(this.spec[j * BINS + b]);
       }
       for (let i = 5 * Math.ceil(from / FINE / 5); i < end / FINE; i += 5) { const v = this.fineAt(i); if (v > -115) fine.push(v); }
       const D = Float32Array.from(db.length ? db : [-120]), S = Float32Array.from(sp.length ? sp : [-90]), E = Float32Array.from(fine.length ? fine : [-120]);
@@ -213,10 +249,11 @@
       for (let a = 0; a < 25 && this.done[(k - a) % FRAMES] === k - a; a++) { const j = (k - a) % FRAMES, q = (this.loud(j) ** 2 + 0.003) * 0.78 ** a; v += q * this.peak[j]; w += q; }
       return w ? v / w : 0.5;
     }
-    // The peaks of frame k's spectrum, 16 at most: [bin, dB, share]. `share` is the
+    // The peaks of frame k's spectrum, 16 at most: [bin, dB, share, Hz]. `share` is the
     // square root of the peak's part of the power of these peaks: 1 for a clean tone,
     // 0.7 for each of two equal ones, 0.2 to 0.3 for those of hiss. The bin is not a
-    // whole number: it is where the top is between two bins.
+    // whole number: it is where the top is between two bins. At 100 kHz a bin of a bat's
+    // axis is 3 kHz wide, so the frequency is that of the FFT.
     peaks(k) {
       const j = k % FRAMES, old = this.tops.get(j); if (old && old.k === k) return old;
       const e = (b) => this.spec[j * BINS + b], out = []; out.k = k; let top = -200, all = 1e-12;
@@ -227,7 +264,7 @@
         for (to = b; to < BINS - 1 && e(to + 1) === e(b); to++);
         const l = b ? e(b - 1) : -200, r = to < BINS - 1 ? e(to + 1) : -200, bend = l - 2 * e(b) + r;
         if (to - b === BINS - 1 || e(b) < top - 30 || e(b) <= l || e(b) <= r) continue;
-        out.push([(b + to) / 2 + (bend < 0 && to === b && b && b < BINS - 1 ? clamp((0.5 * (l - r)) / bend, -0.5, 0.5) : 0), e(b), 0]);
+        out.push([(b + to) / 2 + (bend < 0 && to === b && b && b < BINS - 1 ? clamp((0.5 * (l - r)) / bend, -0.5, 0.5) : 0), e(b), 0, (this.exact[j * BINS + b] * this.rate) / FFT]);
       }
       out.sort((p, q) => q[1] - p[1]); out.length = Math.min(16, out.length);
       for (const p of out) all += 10 ** ((p[1] - top) / 10);
@@ -254,6 +291,15 @@
       if (has(i) && has(i + 1)) return lerp(this.clean[i % half], this.clean[(i + 1) % half], x - i);
       for (let k = i + 1; k > i - 3; k--) if (has(k)) return this.clean[k % half];
       return null;
+    }
+    // When the sound is loudest from t0 to t1. A bat's call in real time takes a few ms: a
+    // picture of one time in a while would have none of most calls. A frame is of the time that
+    // its middle is in, so that no frame is in two pictures. A time that has just begun has no
+    // middle yet: it has the frame of t0.
+    loudest(t0, t1) {
+      const first = Math.max(0, Math.round(t0 / STEP)), last = Math.max(0, Math.floor(t0 / STEP), Math.round(t1 / STEP) - 1), db = (i) => (this.done[i % FRAMES] === i ? this.db[i % FRAMES] : -Infinity);
+      let k = last; for (let i = first; i < last; i++) if (db(i) > db(k)) k = i;
+      return Math.max(0, (k + 0.5) * STEP + this.windows[this.most[k % FRAMES]]);
     }
     measured(t) { const k = Math.max(0, Math.floor(t / STEP)); return this.done[k % FRAMES] === k; }
     // The pulses in the loudness from t0 to t1, each with the time of its loudest 2 ms,
@@ -295,9 +341,9 @@
   // line that joins up at the ends. Starts where the wave rises through zero, so a
   // steady tone stands still, as on an oscilloscope.
   function wave(s, t, u0 = 0.08) {
-    const hz = LOW * (HIGH / LOW) ** now(s, t).pitch, len = Math.max(48, Math.min(6000, ((4 * Math.sqrt(hz / 100)) / hz) * s.rate));
+    const hz = s.hz(now(s, t).pitch), len = Math.max(48, Math.min(6000, ((4 * Math.sqrt(hz / s.axis / 100)) / hz) * s.rate));
     let i0 = Math.round(t * s.rate);
-    for (let i = 0; i < s.rate / Math.max(hz, 80); i++) if (s.at(i0 + i) <= 0 && s.at(i0 + i + 1) > 0) { i0 += i; break; }
+    for (let i = 0; i < s.rate / Math.max(hz, 80 * s.axis); i++) if (s.at(i0 + i) <= 0 && s.at(i0 + i + 1) > 0) { i0 += i; break; }
     let top = 1e-4; for (let i = 0; i < len; i += 2) top = Math.max(top, Math.abs(s.at(i0 + i)));
     const get = (v) => { const k = i0 + v * len, i = Math.floor(k); return lerp(s.at(i), s.at(i + 1), k - i) / top; };
     return (u) => (u < u0 ? lerp(get(1 + u), get(u), u / u0) : get(u));
@@ -306,7 +352,7 @@
   // call that slides in pitch is a spiral, noise is a loose knot. Only the sound around
   // the loudest frequency is used, or the figure fills in.
   function orbit(s, t, points) {
-    const per = s.rate / (LOW * (HIGH / LOW) ** now(s, t).pitch), len = Math.min(5.2 * per, 0.03 * s.rate);
+    const per = s.rate / s.hz(now(s, t).pitch), len = Math.min(5.2 * per, (0.03 * s.rate) / s.axis);
     const n = Math.ceil(len + per / 4) + 4, i0 = Math.round(t * s.rate - len / 2) - 1, near = Math.max(0, Math.round(per / 10)), far = Math.max(2, Math.round(per * 1.5)), y = new Float32Array(n);
     const mean = (i, h) => { let v = 0; const st = Math.max(1, Math.floor(h / 12)); let c = 0; for (let k = -h; k <= h; k += st) { v += s.at(i + k); c++; } return v / c; };
     for (let i = 0; i < n; i++) y[i] = mean(i0 + i, near) - mean(i0 + i, far);
@@ -474,7 +520,7 @@
       };
       for (let k = last - frames + 1; k <= last; k++) {
         let e = 0, p = 0, sum = 0;
-        const from = Math.round(BINS * pos(800));
+        const from = Math.round((BINS * Math.log(800 / LOW)) / Math.log(HIGH / LOW));
         if (ok(k)) for (let b = from; b < BINS; b++) { const x = S.level(k, b); sum += x; if (x > e) { e = x; p = b / BINS; } }
         const on = e > 0.4 && e - sum / (BINS - from) > 0.22;
         if (!on || (run.length && Math.abs(p - run[run.length - 1][1]) > 0.06)) end();

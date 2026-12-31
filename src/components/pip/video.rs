@@ -6,6 +6,7 @@
 //! ms since its first frame.
 
 use super::drawing::ForVideo;
+use super::drawing_bats::Hears;
 use super::formants::{self, Vowel};
 use super::garden::ForVideo as Garden;
 use super::pulse::{self, Found, Look, Search, Shot};
@@ -182,13 +183,14 @@ impl VideoBoxes {
         let mut garden = None;
         let mut no_birdnet = None;
         let drawing_style = state.viewmode.pip_drawing_style().get_untracked();
+        let hears = Hears::at_speed(state, file.audio.sample_rate, speed);
         for kind in kinds.clone() {
             let ready = match kind {
                 PipBox::Map => live_embedding::ready_for_video(state, &file, range, speed)
                     .await
                     .map(|keep| _model = Some(keep)),
                 PipBox::Drawing => match VideoModel::ready(state).await {
-                    Err(why) if ForVideo::can_do_without(state, drawing_style).await => {
+                    Err(why) if ForVideo::can_do_without(state, drawing_style, hears).await => {
                         no_birdnet = Some(why);
                         Ok(())
                     }
@@ -469,7 +471,10 @@ impl VideoBox {
                 facts: Default::default(),
                 host: MapHost::new()?,
             })),
-            PipBox::Drawing => Body::Drawing(Box::new(ForVideo::new(state, hidden_element("")?))),
+            PipBox::Drawing => {
+                let hears = Hears::at_speed(state, file.audio.sample_rate, speed);
+                Body::Drawing(Box::new(ForVideo::new(state, hidden_element("")?, hears)))
+            }
             PipBox::Garden | PipBox::Birds => return None,
         };
         Self::with(kind, rect, scale, body)

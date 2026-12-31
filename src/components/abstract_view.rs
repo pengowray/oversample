@@ -112,7 +112,7 @@ pub fn AbstractSettings() -> impl IntoView {
     view! {
         <hr />
         <div class="layer-panel-title">"Show"</div>
-        {PARTS.map(|part| part_row(part, "switch", false, off.into(), move |new| {
+        {PARTS.map(|part| part_row(part, "switch", false, false.into(), off.into(), move |new| {
             off.set(new);
             settings::set_raw(keys::ABSTRACT_OFF, &new.text());
         })).collect_view()}
