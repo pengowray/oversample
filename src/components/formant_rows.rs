@@ -1,7 +1,7 @@
 //! "Formants" in the PASS menu: which of F1 to F4 the filter follows,
 //! and how (`crate::formant_pass`).
 
-use crate::canvas::voice_marks::formant_colors;
+use crate::canvas::voice_marks::FormantDots;
 use crate::components::layer_panel::layer_opt_class;
 use crate::components::off_button::OffButton;
 use crate::dsp::formant_follow::{FormantGaps, WIDTH_HZ};
@@ -44,7 +44,7 @@ pub fn FormantRows() -> impl IntoView {
                     off=off
                     on_press=Callback::new(move |_| formant_pass::toggle(state, k))
                 >
-                    <span class="formant-swatch" style=format!("background: {}", formant_colors()[k])></span>
+                    <span class="formant-swatch" style:background=move || FormantDots::on_screen(state).colors[k]></span>
                     {NAMES[k]}
                 </OffButton>
             }

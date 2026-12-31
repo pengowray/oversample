@@ -1626,6 +1626,7 @@ pub fn Spectrogram() -> impl IntoView {
                             voice_hop_s,
                             counted.as_deref(),
                             &view,
+                            crate::canvas::voice_marks::FormantDots::over(abstract_on || layers_on),
                         );
                     }
 

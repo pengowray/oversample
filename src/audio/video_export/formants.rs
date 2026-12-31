@@ -3,7 +3,7 @@
 //! whole video before its first frame.
 
 use super::RenderParams;
-use crate::canvas::voice_marks::{draw_voice_marks, MarksView};
+use crate::canvas::voice_marks::{draw_voice_marks, FormantDots, MarksView};
 use crate::canvas::xform_picture::PictureXform;
 use crate::dsp::voice::VoiceOfPart;
 use crate::state::store_fields::*;
@@ -31,12 +31,18 @@ pub fn wanted(state: AppState) -> bool {
 pub struct ForVideo {
     pieces: VoicePieces,
     hop_s: f64,
+    dots: FormantDots,
 }
 
 impl ForVideo {
     /// Measures `from` to `to` seconds. `done` gets the share that is done, 0
-    /// to 1. `None` when the export is cancelled or the sound can't be read.
-    pub async fn new(state: AppState, (from, to): (f64, f64), done: impl Fn(f64)) -> Option<Self> {
+    /// to 1. `dots`: how they look over the video's picture. `None` when the export is cancelled or the sound can't be read.
+    pub async fn new(
+        state: AppState,
+        (from, to): (f64, f64),
+        dots: FormantDots,
+        done: impl Fn(f64),
+    ) -> Option<Self> {
         let sound = untrack(|| open_sound(state))?;
         let settings = state.voice.settings().get_untracked();
         let pieces = crate::measure::pieces::<VoiceOfPart>(
@@ -51,6 +57,7 @@ impl ForVideo {
         Some(Self {
             pieces,
             hop_s: f64::from(settings.params().hop_s),
+            dots,
         })
     }
 
@@ -72,6 +79,6 @@ impl ForVideo {
             height: f64::from(r.canvas_h),
             axis_width: 0.0,
         };
-        draw_voice_marks(ctx, &self.pieces, self.hop_s, None, &view)
+        draw_voice_marks(ctx, &self.pieces, self.hop_s, None, &view, self.dots)
     }
 }

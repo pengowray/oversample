@@ -15,6 +15,7 @@
 
 use super::near::Near;
 use super::{Frame, PipFrame};
+use crate::canvas::voice_marks::FormantDots;
 use crate::dsp::speech_sounds::{place_hz, SoundKind, Timed};
 use crate::dsp::voice::{analyze_voice, VoiceFrame, VoiceOfPart, VoicePiece};
 use crate::format_time::format_time_display;
@@ -178,13 +179,13 @@ impl Vowel {
 
     /// F1 to F4 in the colours of the marks on the spectrogram, and the
     /// pitch. Empty when there is no voice.
-    pub(super) fn facts(&self) -> Vec<Fact> {
+    pub(super) fn facts(&self, dots: FormantDots) -> Vec<Fact> {
         if self.formants.is_empty() {
             return Vec::new();
         }
         self.formants
             .iter()
-            .zip(crate::canvas::voice_marks::formant_colors())
+            .zip(dots.colors)
             .enumerate()
             .map(|(k, (hz, colour))| (Some(colour), format!("F{} {hz:.0}", k + 1)))
             .chain(self.f0.map(|hz| (None, format!("Pitch {hz:.0}\u{a0}Hz"))))
@@ -499,7 +500,7 @@ pub(super) fn FormantsBox(frame: Frame) -> impl IntoView {
             return Some(view! { <span class="pip-muted">{NO_FORMANTS}</span> }.into_any());
         }
         let vowel = vowel.get()?;
-        let facts = vowel.facts();
+        let facts = vowel.facts(FormantDots::on_screen(state));
         if facts.is_empty() {
             return Some(view! { <span class="pip-muted">{vowel.why_none()}</span> }.into_any());
         }

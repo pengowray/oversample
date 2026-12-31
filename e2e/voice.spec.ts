@@ -160,6 +160,46 @@ function syllables(t: number): number {
   return 0.5 - 0.5 * Math.cos(Math.PI * ramp);
 }
 
+test("voice: the formant dots are green over coloured lines, and the table's swatches too", async ({ page }) => {
+  await openVoice(page);
+  await expect(value(page, "F1")).toHaveText(/^\d[\d,]*\sHz$/, { timeout: 30_000 });
+  const swatches = () =>
+    page.locator(".voice-swatch").evaluateAll((all) => all.map((e) => getComputedStyle(e).backgroundColor));
+  /** The pixels of the main view that have the colour of a dot. */
+  const pixels = (rgb: number[]) =>
+    page.locator(".main-view .chart-stage canvas").evaluateAll((all, [r, g, b]) => {
+      let n = 0;
+      for (const c of all as HTMLCanvasElement[]) {
+        const d = c.width && c.getContext("2d")?.getImageData(0, 0, c.width, c.height).data;
+        if (!d) continue;
+        for (let i = 0; i < d.length; i += 4) if (d[i] === r && d[i + 1] === g && d[i + 2] === b) n++;
+      }
+      return n;
+    }, rgb);
+  const [MAGENTA, GREEN] = [[255, 92, 225], [53, 217, 95]];
+  const four = ["rgb(255, 255, 255)", "rgb(255, 92, 225)", "rgb(255, 150, 64)", "rgb(255, 225, 77)"];
+  const greens = ["rgb(217, 255, 158)", "rgb(53, 217, 95)", "rgb(217, 255, 158)", "rgb(53, 217, 95)"];
+  await expect.poll(() => pixels(MAGENTA)).toBeGreaterThan(20);
+  expect(await pixels(GREEN)).toBe(0);
+  expect(await swatches()).toEqual(four);
+
+  // The Abstract view, also before its model is on the device.
+  const view = page.locator(".view-radio-group button").first();
+  await view.click();
+  await page.getByRole("tab", { name: "Abstract" }).click();
+  await expect.poll(() => pixels(GREEN)).toBeGreaterThan(20);
+  expect(await pixels(MAGENTA)).toBe(0);
+  expect(await swatches()).toEqual(greens);
+
+  await page.getByRole("tab", { name: "Spectrogram" }).click();
+  await expect.poll(swatches).toEqual(four);
+  await page.keyboard.press("Escape");
+  await page.locator(".overlays-btn").first().click();
+  await page.getByRole("switch", { name: "Tones, clicks and echo" }).click();
+  await expect.poll(() => pixels(GREEN)).toBeGreaterThan(20);
+  expect(await swatches()).toEqual(greens);
+});
+
 test("voice: a preset sets the fields, and a changed field makes it Custom", async ({ page }) => {
   // One 3 kHz harmonic: above the pitches of speech.
   await openVoice(page, vowelWav(2, undefined, 0, 3000));

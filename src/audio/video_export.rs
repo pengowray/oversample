@@ -23,6 +23,7 @@ use crate::canvas::freq_adjustments::compute_freq_adjustments;
 use crate::canvas::spectrogram_renderer::{
     self, Colormap, ColormapMode, SpectDisplaySettings, TileSource,
 };
+use crate::canvas::voice_marks::FormantDots;
 use crate::canvas::xform_picture;
 use crate::components::pip::video as pip_video;
 use crate::state::{
@@ -760,7 +761,9 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         }
     }
     if untrack(|| formants::wanted(*state)) {
-        render.formants = formants::ForVideo::new(*state, drawn_times, |done| {
+        // As on screen, but the video can lack the strokes or the layers.
+        let dots = FormantDots::over(render.strokes.is_some() || render.layers.is_some());
+        render.formants = formants::ForVideo::new(*state, drawn_times, dots, |done| {
             state.export.status().set(Some(format!(
                 "Measuring formants\u{2026} {}%",
                 (done * 100.0) as u32

@@ -921,11 +921,11 @@ pub(crate) fn VoicePanel() -> impl IntoView {
             }
         };
         let name = move |row: &Row| {
-            use crate::canvas::voice_marks::{formant_colors, PAUSE_COLOR, SYLLABLE_COLOR};
+            use crate::canvas::voice_marks::{FormantDots, PAUSE_COLOR, SYLLABLE_COLOR};
             // A formant's dot is before its name, in a column of its own.
             // The other two are after it, so the names stay in line.
             let (class, color) = match row.mark {
-                Some(Mark::Formant(i)) => ("voice-swatch", formant_colors()[i]),
+                Some(Mark::Formant(i)) => ("voice-swatch", FormantDots::on_screen(state).colors[i]),
                 Some(Mark::Syllable) => ("voice-mark voice-mark-syllable", SYLLABLE_COLOR),
                 Some(Mark::Pause) => ("voice-mark voice-mark-pause", PAUSE_COLOR),
                 None => ("", ""),

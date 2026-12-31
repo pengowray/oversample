@@ -13,6 +13,7 @@ use super::pulse::{self, Found, Look, Search, Shot};
 use super::sound_icons::{self, SoundIcon};
 use super::spectrum;
 use super::{name, COMPACT_UNDER};
+use crate::canvas::voice_marks::FormantDots;
 use crate::classifier::moments::InUse;
 use crate::components::line_model::VideoModel;
 use crate::format_time::format_time_display;
@@ -361,6 +362,7 @@ struct SpectrumBody {
 struct FormantsBody {
     spoken: Option<Spoken>,
     settings: VoiceSettings,
+    dots: FormantDots,
     /// The voice drawn last, and when it is.
     vowel: Option<(Vowel, f64)>,
     chart: ChartHost,
@@ -462,6 +464,7 @@ impl VideoBox {
             PipBox::Formants => Body::Formants(Box::new(FormantsBody {
                 spoken: None,
                 settings: state.voice.settings().get_untracked(),
+                dots: untrack(|| FormantDots::on_screen(state)),
                 vowel: None,
                 chart: ChartHost::new("formants")?,
                 next_ms: 0.0,
@@ -709,7 +712,7 @@ impl VideoBox {
                 let Some((v, _)) = &f.vowel else {
                     return Vec::new();
                 };
-                let facts = v.facts();
+                let facts = v.facts(f.dots);
                 if facts.is_empty() {
                     return vec![Item {
                         colour: MUTED,

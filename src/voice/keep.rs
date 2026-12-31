@@ -6,7 +6,7 @@
 
 use super::text::{hz, hz_value, khz_text, pitch_text, secs_text as short_secs};
 use super::{secs_text, speech_net_asked, VoiceSettings};
-use crate::canvas::voice_marks::{formant_colors, PAUSE_COLOR, PITCH_COLOR};
+use crate::canvas::voice_marks::{FORMANT_COLORS, PAUSE_COLOR, PITCH_COLOR};
 use crate::dsp::voice::{
     summarize_voice, voice_rhythm, Speech, SpeechOfPart, VoiceOfPart, VoicePart, VoicePieceSettings,
 };
@@ -146,7 +146,7 @@ impl KeptMeasure for VoiceOfPart {
                     (f.freq_hz + half).into(),
                 )),
                 format!("F{} {}", i + 1, hz(f.freq_hz)),
-                Some(formant_colors()[i]),
+                Some(FORMANT_COLORS[i]),
             );
         }
         if rhythm.pauses_s.is_empty() {

@@ -8,8 +8,11 @@
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::dsp::formant_follow::FormantPath;
 use crate::dsp::voice::VoicePiece;
+use crate::state::store_fields::*;
+use crate::state::{AppState, MainView};
 use crate::view_3d::Ball;
 use crate::voice::VoiceResult;
+use leptos::prelude::*;
 use oversample_core::measure::Span;
 use std::sync::Arc;
 use web_sys::CanvasRenderingContext2d;
@@ -25,36 +28,57 @@ pub const PAUSE_COLOR: &str = "#a9b0b8";
 const EDGE_COLOR: &str = "rgba(0, 0, 0, 0.7)";
 
 // ── Formant colours ─────────────────────────────────────────────────────
-// F1 to F4 in order. To try another option, change the one line that sets
-// `FORMANT_COLORS`. All are light, because the spectrogram's colour maps are
-// mostly dark where formants are not, and the dark edge round each dot keeps
-// it apart from the bright parts (yellow in viridis and inferno, orange and
-// red in turbo). The F1 to F4 labels and the swatches in the Voice table
-// name them, so colour is never the only cue.
+// The F1 to F4 labels and the swatches in the Voice table name the dots, so
+// colour is never the only cue.
 
-/// A: four hues. F1 and F2 sit in the loudest parts of the picture, which
-/// are yellow, orange or red in most colour maps, so they get white and
-/// magenta; F3 and F4, over the quieter teal, green and purple, get orange
-/// and yellow. Each formant differs from its neighbours in lightness as
-/// well as hue, so they stay apart for colour-blind viewers (OKLab ΔE 13.8
-/// or more between neighbours, simulated deutan; 10.8 or more for every
-/// pair with the pitch line's light blue).
-const FORMANTS_FOUR_HUES: [&str; 4] = ["#ffffff", "#ff5ce1", "#ff9640", "#ffe14d"];
-/// B: one hue, orange, from light (F1) to dark (F4). The dark steps sink
-/// into the dark colour maps, and neighbours are close (ΔE 10.5 unsimulated).
-#[allow(dead_code)]
-const FORMANTS_ONE_HUE: [&str; 4] = ["#ffe0b8", "#ffaa55", "#f57c00", "#b35500"];
-/// C: two colours taking turns, so neighbouring formants always differ.
-#[allow(dead_code)]
-const FORMANTS_TWO_ALTERNATING: [&str; 4] = ["#ff9640", "#ffffff", "#ff9640", "#ffffff"];
+/// F1 to F4 in a file: the annotations that Keep makes, and the dots over the
+/// spectrogram's colour maps. F1 and F2 sit in the loudest parts of the
+/// picture, which are yellow, orange or red in most colour maps, so they get
+/// white and magenta; F3 and F4, over the quieter teal, green and purple, get
+/// orange and yellow. Each formant differs from its neighbours in lightness as
+/// well as hue, so they stay apart for colour-blind viewers.
+pub const FORMANT_COLORS: [&str; 4] = ["#ffffff", "#ff5ce1", "#ff9640", "#ffe14d"];
 
-/// The colours used, F1 to F4.
-pub const FORMANT_COLORS: [&str; 4] = FORMANTS_FOUR_HUES;
+/// How the formant dots look: their colours, F1 to F4, and their size.
+#[derive(Clone, Copy, PartialEq)]
+pub struct FormantDots {
+    pub colors: [&'static str; 4],
+    radius: f64,
+}
 
-const DOT_RADIUS: f64 = 1.8;
+impl FormantDots {
+    /// On the spectrogram's colour maps. Green dots are hard to see there.
+    const ON_COLOUR_MAP: Self = Self {
+        colors: FORMANT_COLORS,
+        radius: 1.8,
+    };
+    /// On a grey picture with coloured lines: the Abstract view's strokes and
+    /// Echo separation's layers. White, pink, cyan, gold and violet each mean
+    /// something there, so all formants are green, light and dark in turn so
+    /// that neighbours differ. They are larger because they lie on wide lines.
+    const ON_COLOURED_LINES: Self = Self {
+        colors: ["#d9ff9e", "#35d95f", "#d9ff9e", "#35d95f"],
+        radius: 2.2,
+    };
+
+    pub fn over(coloured_lines: bool) -> Self {
+        if coloured_lines {
+            Self::ON_COLOURED_LINES
+        } else {
+            Self::ON_COLOUR_MAP
+        }
+    }
+
+    /// The dots in the main view now, for a legend of them. Tracked.
+    pub fn on_screen(state: AppState) -> Self {
+        let is_abstract = state.viewmode.main_view().get() == MainView::Abstract;
+        Self::over(is_abstract || crate::source_layers::overlay::on(state))
+    }
+}
+
 const DOT_EDGE: f64 = 0.8;
 /// Dots closer than this (in CSS pixels) would merge into a bar, so only
-/// every n-th frame is drawn. A dot with its edge is 5.2 px across, so at
+/// every n-th frame is drawn. A dot with its edge is 5.2 or 6 px across, so at
 /// 3 px apart they still touched.
 const MIN_DOT_SPACING: f64 = 6.0;
 
@@ -68,11 +92,6 @@ const LABEL_PAD: f64 = 3.0;
 /// Room in each label for the dot it names.
 const SWATCH_W: f64 = 10.0;
 const LABEL_TEXT: &str = "#e6e6e6";
-
-/// The formant colours, F1 to F4.
-pub fn formant_colors() -> [&'static str; 4] {
-    FORMANT_COLORS
-}
 
 /// Where the spectrogram is on screen.
 pub struct MarksView {
@@ -100,6 +119,7 @@ pub fn draw_voice_marks(
     hop_s: f64,
     counted: Option<&VoiceResult>,
     view: &MarksView,
+    dots: FormantDots,
 ) -> Vec<Ball> {
     let mut balls = Vec::new();
     if view.px_per_sec <= 0.0 || view.max_freq <= view.min_freq || hop_s <= 0.0 {
@@ -131,8 +151,8 @@ pub fn draw_voice_marks(
     let step = (MIN_DOT_SPACING / (hop_s * view.px_per_sec))
         .ceil()
         .max(1.0) as u64;
-    let colors = formant_colors();
-    for (k, color) in colors.iter().enumerate() {
+    let radius = dots.radius;
+    for (k, color) in dots.colors.iter().enumerate() {
         ctx.begin_path();
         for frame in frames() {
             if !((frame.time_s / hop_s).round() as u64).is_multiple_of(step) {
@@ -154,8 +174,8 @@ pub fn draw_voice_marks(
                 });
                 continue;
             }
-            ctx.move_to(x + DOT_RADIUS, y);
-            let _ = ctx.arc(x, y, DOT_RADIUS, 0.0, std::f64::consts::TAU);
+            ctx.move_to(x + radius, y);
+            let _ = ctx.arc(x, y, radius, 0.0, std::f64::consts::TAU);
         }
         if in_3d {
             continue;
@@ -173,7 +193,7 @@ pub fn draw_voice_marks(
         let (start, end) = result.part.secs();
         let (x_start, x_end) = (x_of(start), x_of(end));
         if x_end > 0.0 && x_start < view.width {
-            draw_labels(ctx, result, view, x_end);
+            draw_labels(ctx, result, view, x_end, dots);
         }
     }
     ctx.restore();
@@ -223,14 +243,19 @@ fn rgb(color: &str) -> [f32; 3] {
 /// "F1" to "F4" at the right end of the Voice tab's part, at the median
 /// values. A label that would overlap another or the edge of the view
 /// is left out; all are left out when they would cover the frequency axis.
-fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &MarksView, x_end: f64) {
+fn draw_labels(
+    ctx: &CanvasRenderingContext2d,
+    result: &VoiceResult,
+    view: &MarksView,
+    x_end: f64,
+    dots: FormantDots,
+) {
     let s = &result.summary;
     // (text, frequency, colour of its dot)
-    let colors = formant_colors();
     let mut wanted: Vec<(&str, f32, &str)> = Vec::new();
     for (i, f) in s.formant_medians.iter().enumerate() {
         if let Some(f) = f {
-            wanted.push((["F1", "F2", "F3", "F4"][i], f.freq_hz, colors[i]));
+            wanted.push((["F1", "F2", "F3", "F4"][i], f.freq_hz, dots.colors[i]));
         }
     }
     // The labels go just after the part when the view has room there
@@ -282,7 +307,7 @@ fn draw_labels(ctx: &CanvasRenderingContext2d, result: &VoiceResult, view: &Mark
         // The dot it names, then the name in the label colour.
         let mark_x = left + LABEL_PAD + SWATCH_W / 2.0 - 1.0;
         ctx.begin_path();
-        let _ = ctx.arc(mark_x, y, DOT_RADIUS + 0.7, 0.0, std::f64::consts::TAU);
+        let _ = ctx.arc(mark_x, y, dots.radius + 0.7, 0.0, std::f64::consts::TAU);
         ctx.set_fill_style_str(color);
         ctx.fill();
         ctx.set_fill_style_str(LABEL_TEXT);
