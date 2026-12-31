@@ -1884,6 +1884,17 @@ pub enum MicPendingAction {
     Arm,
 }
 
+/// A press of Monitor or Record that is under way.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StartOf {
+    /// Which press it is.
+    pub number: u32,
+    pub action: MicPendingAction,
+    /// Its button shows that it starts: until its sound is on, or the mic was
+    /// stopped.
+    pub shown: bool,
+}
+
 /// Whether a recording is ready to begin.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum RecordReadyState {
@@ -3030,7 +3041,8 @@ pub struct MicState {
     pub pending_action: Option<MicPendingAction>,
     /// Whether a recording is ready to begin.
     pub record_ready_state: RecordReadyState,
-    /// Debounce: true from Record press until running/abandoned.
+    /// Debounce: true from Record press until running/abandoned. Set only by
+    /// `microphone::StartGate`.
     pub starting_recording: bool,
     /// "New live recording" was pressed, and its file is not open yet. Changed only
     /// by `microphone::NewLive`.
@@ -3040,11 +3052,11 @@ pub struct MicState {
     /// keeps the app running in the background, stays on until the file is
     /// saved. Changed only in `crate::live_state`.
     pub saves: Vec<crate::live_state::Save>,
-    /// How many presses of Monitor or Record are under way: waiting for a save,
+    /// The presses of Monitor or Record that are under way: waiting for a save,
     /// for a permission or for the mic to open. Android's foreground service
     /// stays on for them too: it can't be started again while the app is in the
-    /// background.
-    pub starts_under_way: u32,
+    /// background. Changed only by `microphone::StartUnderWay`.
+    pub starts_under_way: Vec<StartOf>,
     /// How many "To memory" recordings are being written to a file after their
     /// stop (`record_to::needs_file`). Android's foreground service stays on for
     /// them: `saves` ends when the native side has given the samples.
@@ -3828,7 +3840,7 @@ impl AppState {
             starting_recording: false,
             opening_live_file: false,
             saves: Vec::new(),
-            starts_under_way: 0,
+            starts_under_way: Vec::new(),
             file_writes: 0,
             last_to_memory: false,
             slow_save: false,

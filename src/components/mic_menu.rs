@@ -12,7 +12,9 @@ use crate::components::mic_chooser::{
 use crate::components::play_buttons::{is_open, toggles};
 use crate::components::popup::Align;
 use crate::state::store_fields::*;
-use crate::state::{AppState, LayerPanel, MicAcquisitionState, MicStrategy, RecordReadyState};
+use crate::state::{
+    AppState, LayerPanel, MicAcquisitionState, MicPendingAction, MicStrategy, RecordReadyState,
+};
 use leptos::prelude::*;
 
 #[component]
@@ -25,21 +27,26 @@ pub fn ListenButton() -> impl IntoView {
             state.mic.new_device_available().set(false);
         }
     });
-    // Also for "New live recording": on a phone, the Files panel with its button closes
-    // when a mic is chosen.
-    let acquiring = move || {
-        state.mic.acquisition_state().get() == MicAcquisitionState::Acquiring
-            || (state.mic.opening_live_file().get() && !state.sound_in())
-    };
     let ready = move || state.mic.acquisition_state().get() == MicAcquisitionState::Ready;
     let rec_ready =
         move || state.mic.record_ready_state().get() == RecordReadyState::AwaitingConfirmation;
     let muted = move || state.hearing_live() && state.mic.mute_output().get();
+    let starting = Memo::new(move |_| {
+        let is_starting = |action| microphone::is_starting(&state, action);
+        // Also for "New live recording": on a phone, the Files panel with its button
+        // closes when a mic is chosen.
+        let pressed = !state.sound_in()
+            && (is_starting(MicPendingAction::Listen) || state.mic.opening_live_file().get());
+        // Record shows it when it was Record that opens the mic.
+        let opening = state.mic.acquisition_state().get() == MicAcquisitionState::Acquiring
+            && !is_starting(MicPendingAction::Record);
+        !rec_ready() && (pressed || opening || (muted() && !ready()))
+    });
     let armed = Memo::new(move |_| (state.hearing_live() && ready()) || rec_ready());
     let name = move || {
         if rec_ready() {
             "Rec ready\u{2026}"
-        } else if acquiring() || (muted() && !ready()) {
+        } else if starting.get() {
             "Readying\u{2026}"
         } else if muted() {
             "Muted"
@@ -91,6 +98,7 @@ pub fn ListenButton() -> impl IntoView {
             icon=Signal::derive(icon)
             name=Signal::derive(move || name().to_string())
             on=armed
+            busy=starting
             title="Monitor the live mic: hear it and see its spectrogram (L)"
             press=Callback::new(move |()| {
                 wasm_bindgen_futures::spawn_local(async move {

@@ -25,7 +25,7 @@ use crate::off;
 use crate::project::Arrangement;
 use crate::record_to::{self, RecordTo};
 use crate::state::store_fields::*;
-use crate::state::{AppState, Bar, ChannelMode, LayerPanel, MicBackend};
+use crate::state::{AppState, Bar, ChannelMode, LayerPanel, MicBackend, MicPendingAction};
 use leptos::prelude::*;
 use oversample_core::audio::channel_labels::ChannelLabels;
 use wasm_bindgen::prelude::*;
@@ -404,7 +404,13 @@ pub fn BottomToolbar() -> impl IntoView {
 fn RecordButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let recording = Memo::new(move |_| state.recording_now());
+    let starting = Memo::new(move |_| {
+        !recording.get() && microphone::is_starting(&state, MicPendingAction::Record)
+    });
     let name = Signal::derive(move || {
+        if starting.get() {
+            return "Readying\u{2026}".to_string();
+        }
         if !recording.get() {
             return "Record".to_string();
         }
@@ -444,6 +450,7 @@ fn RecordButton() -> impl IntoView {
             icon=Signal::derive(move || Some(if recording.get() { Icon::Stop } else { Icon::Record }))
             name=name
             on=recording
+            busy=starting
             title=Signal::derive(move || if recording.get() {
                 "Stop recording (R)"
             } else {

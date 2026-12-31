@@ -11,7 +11,7 @@ use crate::live_state::{BeingSavedMark, Origin};
 use crate::record_to::AtStop;
 use crate::state::store_fields::*;
 use crate::state::{
-    AppState, GpsLocation, MicAcquisitionState, MicBackend, MicPendingAction, MicStrategy,
+    AppState, GpsLocation, MicAcquisitionState, MicBackend, MicPendingAction, MicStrategy, StartOf,
 };
 use crate::tauri_bridge::{
     tauri_invoke_no_args, tauri_invoke_typed_args, tauri_invoke_typed_no_args,
@@ -476,7 +476,7 @@ pub(crate) fn foreground_service_needed(state: &AppState) -> bool {
     state.sound_in()
         || state.saves_running()
         || state.mic.file_writes().get() > 0
-        || state.mic.starts_under_way().get() > 0
+        || state.mic.starts_under_way().with(|starts| !starts.is_empty())
 }
 
 /// Stop the Android foreground audio service, unless it is still needed. No-op off
@@ -761,8 +761,10 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
 // ── Unified flows (private) ─────────────────────────────────────────────
 
 /// Start recording with the given backend (mic already open).
-async fn do_start_recording(state: &AppState, backend: MicBackend) {
-    let _under_way = StartUnderWay::new(state);
+///
+/// `press` ends with this, whether or not the recording has started: the next press of
+/// Record then stops the recording, or starts one.
+async fn do_start_recording(state: &AppState, backend: MicBackend, press: StartGate) {
     warn_if_te_for_live(state);
     let stops = mic_backend::stop_count();
 
@@ -812,17 +814,14 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
     // in the list first, and a stop pressed meanwhile stops this recording.
     let _turn = mic_backend::turn_to_start(state).await;
     if mic_backend::stop_count() != stops {
-        // Stopped before it began. `stopped` has cleared `starting_recording`,
-        // which can belong to a later press by now.
+        // Stopped before it began.
         return;
     }
     if state.recording_now_untracked() {
-        state.mic.starting_recording().set(false);
         return;
     }
     if !backend.is_open() {
         // The browser's mics would record nothing, with no error.
-        state.mic.starting_recording().set(false);
         state.status.message().set(Some(
             "Recording didn't start: the microphone was closed. Press Record again.".into(),
         ));
@@ -900,6 +899,7 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
             // Play is off while recording (`off::start_playback`).
             crate::audio::playback::stop_any(state);
             crate::live_state::recording_on(state, js_sys::Date::now(), origin);
+            press.start.began();
             // Its entry changes with it, before any await: Stop can come during one.
             let sr = state.mic.sample_rate().get_untracked();
 
@@ -961,12 +961,6 @@ async fn do_start_recording(state: &AppState, backend: MicBackend) {
             }
         }
     }
-
-    // Release the start-debounce gate so the next Record press is honoured.
-    // Cleared on both Ok and Err paths — `recording_now` is what really tells
-    // the next press to stop instead of start, but the gate covers the gap
-    // between user gesture and that flag flipping.
-    state.mic.starting_recording().set(false);
 }
 
 /// Where the recording that has just started has its first sample in the live
@@ -1080,22 +1074,56 @@ struct Stopping {
     web: Option<mic_backend::StoppedWebSound>,
 }
 
-/// Counts a press of Monitor or Record in `MicState::starts_under_way` until it is
-/// dropped.
-struct StartUnderWay(AppState);
+/// Keeps a press of Monitor or Record in `MicState::starts_under_way` until it is
+/// dropped. Its button shows that it starts until [`StartUnderWay::began`].
+struct StartUnderWay {
+    state: AppState,
+    number: u32,
+}
 
 impl StartUnderWay {
-    fn new(state: &AppState) -> Self {
-        state.mic.starts_under_way().update(|n| *n += 1);
-        Self(*state)
+    fn new(state: &AppState, action: MicPendingAction) -> Self {
+        thread_local! {
+            static LAST: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        let number = LAST.get().wrapping_add(1);
+        LAST.set(number);
+        let start = StartOf { number, action, shown: true };
+        state.mic.starts_under_way().update(|starts| starts.push(start));
+        Self { state: *state, number }
+    }
+
+    /// Its sound is on.
+    fn began(&self) {
+        hide_starts(&self.state, |start| start.number == self.number);
     }
 }
 
 impl Drop for StartUnderWay {
     fn drop(&mut self) {
-        let starts = self.0.mic.starts_under_way();
-        starts.update(|n| *n = n.saturating_sub(1));
+        let starts = self.state.mic.starts_under_way();
+        starts.update(|starts| starts.retain(|start| start.number != self.number));
     }
+}
+
+/// The buttons no longer show that the starts chosen by `which` are under way.
+fn hide_starts(state: &AppState, which: impl Fn(&StartOf) -> bool) {
+    let starts = state.mic.starts_under_way();
+    if starts.with_untracked(|all| all.iter().any(|start| start.shown && which(start))) {
+        starts.update(|all| {
+            for start in all.iter_mut().filter(|start| which(start)) {
+                start.shown = false;
+            }
+        });
+    }
+}
+
+/// `action` was pressed and its sound is not on yet, for its button. Not while the user
+/// chooses a mic or is asked "Ready to record".
+pub(crate) fn is_starting(state: &AppState, action: MicPendingAction) -> bool {
+    let starts = state.mic.starts_under_way();
+    state.mic.strategy().get() != MicStrategy::None
+        && starts.with(|all| all.iter().any(|start| start.shown && start.action == action))
 }
 
 /// Turns the recording off in the app's state, and counts it as being saved.
@@ -1366,8 +1394,12 @@ pub async fn toggle_listen(state: &AppState) {
         return;
     }
 
+    listen(state, StartUnderWay::new(state, MicPendingAction::Listen)).await;
+}
+
+/// Opens the mic and starts listening, for the press `start`.
+async fn listen(state: &AppState, start: StartUnderWay) {
     // Acquire mic (unified flow)
-    let _under_way = StartUnderWay::new(state);
     let mic_backend = match acquire_mic(state, MicPendingAction::Listen).await {
         Some(b) => b,
         None => {
@@ -1389,7 +1421,49 @@ pub async fn toggle_listen(state: &AppState) {
         "info",
         format!("toggle_listen: backend={:?}, starting listen", backend),
     );
+    // Listening is on at the call.
+    start.began();
     do_start_listening(state, backend).await;
+}
+
+/// Runs the action that waited for the choice of a mic, after `first`. Its button shows
+/// that it starts from now on, also during `first`.
+pub(crate) async fn after_choice(
+    state: &AppState,
+    action: MicPendingAction,
+    first: impl std::future::Future<Output = ()>,
+) {
+    match action {
+        MicPendingAction::Listen => {
+            let waits = StartUnderWay::new(state, action);
+            first.await;
+            // A new one, because a stop has hidden `waits`: the choice of another mic
+            // during `first`, which is then the one that is opened.
+            let start = StartUnderWay::new(state, action);
+            drop(waits);
+            listen(state, start).await;
+        }
+        MicPendingAction::Record => {
+            let Some(mut press) = StartGate::engage(state) else {
+                return first.await;
+            };
+            first.await;
+            if press.is_over() {
+                let Some(again) = StartGate::engage(state) else {
+                    return;
+                };
+                press = again;
+            }
+            record(state, press).await;
+        }
+        MicPendingAction::Arm => {
+            let press = NewLive::begin(state);
+            first.await;
+            if let Some(press) = press {
+                arm_live_doc(state, press).await;
+            }
+        }
+    }
 }
 
 /// Reset the DSP state on whichever mic backend is currently active. Use this
@@ -1542,50 +1616,61 @@ pub async fn arm_live_doc(state: &AppState, _press: NewLive) {
     let _ = start_live_armed(state, sr);
 }
 
-/// RAII guard for the `starting_recording` debounce gate.
+/// A press of Record, from the press until the recording has started or won't.
 ///
-/// The gate blocks a second Record tap while a start flow is mid-flight (see
-/// [`toggle_record`]). It must be cleared on *every* terminal path, and the flow
-/// has several early returns plus a cross-call hold for the "Ready to record"
-/// dialog — historically each exit cleared the flag by hand, so any new early
-/// return risked leaving it stuck `true` (every later Record tap then silently
-/// swallowed with a "Recording is starting…" toast). This guard clears the flag
-/// on drop; call [`StartGate::disarm`] to hand the gate off to a path that clears
-/// it itself — `do_start_recording`'s tail, or the dialog's confirm/cancel.
+/// Meanwhile `starting_recording` is set, and a second press does nothing (see
+/// [`toggle_record`]). Dropping this clears it, on every way out of a start. While
+/// "Ready to record" waits for its answer there is no `StartGate`, but
+/// `starting_recording` stays set ([`StartGate::leave_to_dialog`]).
 struct StartGate {
-    state: AppState,
-    armed: bool,
+    start: StartUnderWay,
+    /// Which press it is.
+    number: u32,
+    left_to_dialog: bool,
+}
+
+thread_local! {
+    /// The number of the last press of Record. After a stop ([`stopped`]) a new press
+    /// can start a recording while an earlier one is still ending.
+    static LAST_RECORD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 impl StartGate {
-    /// Set the gate and arm a guard that clears it on drop.
-    fn engage(state: &AppState) -> Self {
+    /// `None` while an earlier press is under way.
+    fn engage(state: &AppState) -> Option<Self> {
+        if state.mic.starting_recording().get_untracked() {
+            return None;
+        }
         state.mic.starting_recording().set(true);
+        LAST_RECORD.set(LAST_RECORD.get().wrapping_add(1));
+        Some(Self::of_last_press(state))
+    }
+
+    /// For the answer to "Ready to record".
+    fn of_last_press(state: &AppState) -> Self {
         Self {
-            state: *state,
-            armed: true,
+            start: StartUnderWay::new(state, MicPendingAction::Record),
+            number: LAST_RECORD.get(),
+            left_to_dialog: false,
         }
     }
 
-    /// Adopt a gate already set by an earlier call (the dialog hold), arming the
-    /// guard so the current flow's early returns still release it.
-    fn adopt(state: &AppState) -> Self {
-        Self {
-            state: *state,
-            armed: true,
-        }
+    /// The mic was stopped since the press.
+    fn is_over(&self) -> bool {
+        self.number != LAST_RECORD.get()
+            || !self.start.state.mic.starting_recording().get_untracked()
     }
 
-    /// Hand off responsibility for clearing the gate; drop becomes a no-op.
-    fn disarm(mut self) {
-        self.armed = false;
+    /// `confirm_record_start` or `cancel_record_start` ends the press.
+    fn leave_to_dialog(mut self) {
+        self.left_to_dialog = true;
     }
 }
 
 impl Drop for StartGate {
     fn drop(&mut self) {
-        if self.armed {
-            self.state.mic.starting_recording().set(false);
+        if !self.left_to_dialog && !self.is_over() {
+            self.start.state.mic.starting_recording().set(false);
         }
     }
 }
@@ -1607,15 +1692,19 @@ pub async fn toggle_record(state: &AppState) {
     // `mic_start_recording` and `try_create_shared_fd`, leaving Android with
     // two MediaStore entries (one stuck IS_PENDING=1 → `.pending`, the other
     // saved as "…(1).wav").
-    if state.mic.starting_recording().get_untracked() {
+    let Some(press) = StartGate::engage(state) else {
         state.log_debug("info", "toggle_record: ignored — start already in flight");
         state.show_info_toast("Recording is starting\u{2026}");
         return;
-    }
-    // Engage the start-debounce gate. The guard clears it on every early return
-    // below; `disarm()` hands it off to a path that clears it itself.
-    let gate = StartGate::engage(state);
+    };
+    record(state, press).await;
+}
 
+/// Opens the mic and starts a recording, or first asks "Ready to record".
+async fn record(state: &AppState, press: StartGate) {
+    if state.recording_now_untracked() {
+        return;
+    }
     // If already listening, the mic is ready — go straight to recording
     if state.hearing_live_untracked() {
         if let Some(backend) = resolve_active_backend(state) {
@@ -1628,14 +1717,12 @@ pub async fn toggle_record(state: &AppState) {
             );
             // A long press that was stopped before it began can leave its length.
             state.mic.preroll_samples().set(0);
-            gate.disarm(); // do_start_recording clears the gate at its tail
-            do_start_recording(state, backend).await;
+            do_start_recording(state, backend, press).await;
             return;
         }
     }
 
     // Acquire mic (unified flow)
-    let _under_way = StartUnderWay::new(state);
     let mic_backend = match acquire_mic(state, MicPendingAction::Record).await {
         Some(b) => b,
         None => {
@@ -1643,7 +1730,7 @@ pub async fn toggle_record(state: &AppState) {
                 "info",
                 "toggle_record: acquire_mic returned None (chooser shown or failed)",
             );
-            return; // `gate` drops → releases the debounce gate
+            return;
         }
     };
 
@@ -1658,12 +1745,10 @@ pub async fn toggle_record(state: &AppState) {
                 backend
             ),
         );
-        gate.disarm(); // do_start_recording clears the gate at its tail
-        do_start_recording(state, backend).await;
+        do_start_recording(state, backend, press).await;
     } else {
-        // Show "Ready to record" dialog — user must confirm. The gate stays set
-        // so a stray tap during the dialog can't kick off a second flow;
-        // confirm_record_start / cancel_record_start own clearing it.
+        // Show "Ready to record" dialog — user must confirm. A stray tap on Record
+        // during the dialog does nothing.
         state.log_debug(
             "info",
             format!(
@@ -1675,14 +1760,14 @@ pub async fn toggle_record(state: &AppState) {
             .mic
             .record_ready_state()
             .set(crate::state::RecordReadyState::AwaitingConfirmation);
-        gate.disarm(); // dialog confirm/cancel now owns the gate
+        press.leave_to_dialog();
     }
 }
 
 /// Record menu, "Monitor only" during a recording: ends the recording and goes on
 /// listening. `at_stop`: the menu's choice before "Monitor only".
 pub(crate) async fn stop_recording_and_listen(state: &AppState, at_stop: AtStop) {
-    let _under_way = StartUnderWay::new(state);
+    let start = StartUnderWay::new(state, MicPendingAction::Listen);
     let stops = mic_backend::stop_count();
     if state.recording_now_untracked() {
         if let Some(backend) = resolve_active_backend(state) {
@@ -1692,7 +1777,7 @@ pub(crate) async fn stop_recording_and_listen(state: &AppState, at_stop: AtStop)
     // Listening goes on by itself when Monitor was on during the recording. The mic
     // can have been stopped while the recording was saved.
     if !state.hearing_live_untracked() && mic_backend::stop_count() == stops {
-        toggle_listen(state).await;
+        listen(state, start).await;
     }
 }
 
@@ -1709,25 +1794,20 @@ pub async fn toggle_record_with_preroll(state: &AppState) {
         return;
     }
 
+    // Must be listening to have a pre-roll buffer
+    if !state.hearing_live_untracked() {
+        toggle_record(state).await;
+        return;
+    }
+
     // Debounce against rapid double-press (see `toggle_record` for why).
-    if state.mic.starting_recording().get_untracked() {
+    let Some(press) = StartGate::engage(state) else {
         state.log_debug(
             "info",
             "toggle_record_with_preroll: ignored — start already in flight",
         );
         return;
-    }
-    let gate = StartGate::engage(state);
-
-    // Must be listening to have a pre-roll buffer
-    if !state.hearing_live_untracked() {
-        // Not listening — fall back to normal toggle_record. Release the gate
-        // *before* re-dispatching so toggle_record's own debounce check doesn't
-        // bounce; that call then owns the gate.
-        drop(gate);
-        toggle_record(state).await;
-        return;
-    }
+    };
 
     // Capture the current listen buffer length as pre-roll.
     // Compensate for audio accumulated during the hold gesture: the user's intent
@@ -1760,10 +1840,7 @@ pub async fn toggle_record_with_preroll(state: &AppState) {
             preroll,
             raw_preroll
         );
-        gate.disarm(); // do_start_recording clears the gate at its tail
-        do_start_recording(state, backend).await;
-    } else {
-        // No backend to start with — `gate` drops → releases the debounce gate.
+        do_start_recording(state, backend, press).await;
     }
 }
 
@@ -1773,14 +1850,9 @@ pub async fn confirm_record_start(state: &AppState) {
         .mic
         .record_ready_state()
         .set(crate::state::RecordReadyState::None);
-    // The gate is still held from toggle_record's dialog branch; adopt it so the
-    // no-backend path below releases it.
-    let gate = StartGate::adopt(state);
+    let press = StartGate::of_last_press(state);
     if let Some(backend) = resolve_active_backend(state) {
-        gate.disarm(); // do_start_recording clears the gate at its tail
-        do_start_recording(state, backend).await;
-    } else {
-        // No backend resolvable — `gate` drops → releases the debounce gate.
+        do_start_recording(state, backend, press).await;
     }
 }
 
@@ -1807,6 +1879,7 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
     // mid-acquisition (e.g. tab close, app teardown, error recovery).
     state.mic.starting_recording().set(false);
     state.mic.opening_live_file().set(false);
+    hide_starts(state, |_| true);
     // "Ready to record" closes with the mic it would record from.
     state
         .mic

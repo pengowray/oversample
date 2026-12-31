@@ -7061,6 +7061,11 @@ a.open-link-btn {
     flex: none;
     font-size: 17px;
 }
+/* In place of the icon. Smaller, because "Readying…" is the longest name. */
+.action-btn .switch-btn-top .find-spinner {
+    width: 14px;
+    height: 14px;
+}
 .action-btn .switch-btn-value,
 .action-btn.on .switch-btn-value {
     color: #bbb;

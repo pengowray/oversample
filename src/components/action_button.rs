@@ -47,6 +47,9 @@ pub fn ActionButton(
     /// What the action does goes on now: the top row is lit.
     #[prop(into, default = Signal::stored(false))]
     on: Signal<bool>,
+    /// The press is still being carried out: a spinner takes the icon's place.
+    #[prop(into, default = Signal::stored(false))]
+    busy: Signal<bool>,
     #[prop(into)] title: Signal<String>,
     press: Callback<()>,
     /// Called in place of `press` for a press of 0.4 s.
@@ -110,6 +113,7 @@ pub fn ActionButton(
                 class=move || format!("switch-btn-top {}{}", top_class.get(), off::class(off.get()))
                 class:active=on
                 aria-disabled=move || off::aria(off.get())
+                aria-busy=move || busy.get().then_some("true")
                 title=move || off::title(state, title.get(), off.get())
                 on:pointerdown=down
                 on:pointerup=move |_| cancel()
@@ -132,7 +136,11 @@ pub fn ActionButton(
                     }
                 }
             >
-                {move || icon.get().map(|kind| view! { <Icon kind=kind/> })}
+                {move || if busy.get() {
+                    Some(view! { <span class="find-spinner" aria-hidden="true"></span> }.into_any())
+                } else {
+                    icon.get().map(|kind| view! { <Icon kind=kind/> }.into_any())
+                }}
                 <span class="action-btn-name">{move || name.get()}</span>
                 {move || Some(tag.get()).filter(|t| !t.is_empty()).map(|tag| view! {
                     <span class="action-btn-tag" class:inaudible-warning=move || tag_warning.get()>

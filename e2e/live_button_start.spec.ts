@@ -1,10 +1,10 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { stubApp, systemDefault } from "./native_app";
 
 /**
- * "New live recording" pressed while the Android app starts (src/recovered.rs
- * `start`, src/audio/microphone.rs `arm_live_doc`): the button shows at once that
- * it was pressed, and the live file opens when the mic is free.
+ * "New live recording", Monitor and Record on a phone where the native side is slow
+ * (src/recovered.rs `start`, src/audio/microphone.rs `arm_live_doc`, `Start`): the
+ * button shows at once that it was pressed, and until the mic is on.
  *
  * `slowPhone` gives the stand-in for the native side the threads of the Android
  * app. scripts/android-start-times.mjs measures the same press on a phone.
@@ -71,9 +71,12 @@ async function shot(page: Page, name: string) {
   if (dir) await page.screenshot({ path: `${dir}/live-button-${name}.png` });
 }
 
-/** Presses the button. Gives the ms until a frame in which it shows as pressed. */
-const pressed = (page: Page) =>
-  button(page).evaluate(async (b: HTMLElement) => {
+const monitor = (page: Page) => page.locator(".listen-btn");
+const record = (page: Page) => page.locator(".rec-btn");
+
+/** Presses `button`. Gives the ms until a frame in which it shows as pressed. */
+const pressed = (button: Locator) =>
+  button.evaluate(async (b: HTMLElement) => {
     const start = performance.now();
     b.click();
     while (b.getAttribute("aria-busy") !== "true" || !b.querySelector(".find-spinner")) {
@@ -97,7 +100,7 @@ test("the mic chooser opens while old entries in shared storage are still being 
 test("the button shows the press at once, and until the mic chooser opens", async ({ page }) => {
   await slowPhone(page, { ui: { [ASKS]: 1_500 } });
   await page.goto("/");
-  expect(await pressed(page)).toBeLessThan(100);
+  expect(await pressed(button(page))).toBeLessThan(100);
   await shot(page, "pressed");
   await expect(page.locator(".modal-narrow")).toHaveCount(0);
   await expect(systemDefault(page)).toBeVisible();
@@ -152,6 +155,118 @@ test("the mic chooser stays closed when \"No microphone\" is chosen during the p
   await expect(page.locator(".modal-narrow")).toHaveCount(0);
   await expect(page.getByText("Readying\u2026")).toHaveCount(0);
 });
+
+/** Opens the page and closes the Files panel, which is over the buttons. */
+async function opensBar(page: Page) {
+  await page.goto("/");
+  await page.locator(".toolbar-sidebar-tab-left").click();
+  await expect(page.locator(".sidebar-backdrop.open")).toHaveCount(0);
+}
+
+/** Chooses the mic in the Mic menu, with nothing pressed that needs it. */
+async function choosesMic(page: Page) {
+  await page.locator(".mic-options-btn").click();
+  await systemDefault(page).click();
+  await page.keyboard.press("Escape");
+  await expect(systemDefault(page)).toHaveCount(0);
+}
+
+async function showsStarting(button: Locator) {
+  await expect(button).toHaveAttribute("aria-busy", "true", { timeout: 300 });
+  await expect(button).toHaveText("Readying\u2026");
+  await expect(button.locator(".find-spinner")).toBeVisible();
+}
+
+/** `button` does not show that it was pressed, and has the text `name`. */
+async function showsNoStart(button: Locator, name: string | RegExp) {
+  await expect(button).not.toHaveAttribute("aria-busy");
+  await expect(button).toHaveText(name);
+  await expect(button.locator(".find-spinner")).toHaveCount(0);
+}
+
+for (const [name, of] of [["Monitor", monitor], ["Record", record]] as const) {
+  test(`${name} shows the press at once, before Android has answered about the mic`, async ({ page }) => {
+    await slowPhone(page, { ui: { [ASKS]: 1_500 } });
+    await opensBar(page);
+    await choosesMic(page);
+    expect(await pressed(of(page))).toBeLessThan(100);
+    expect(await ended(page)).not.toContain(ASKS);
+    await shot(page, `${name}-pressed`);
+    await showsStarting(of(page));
+    await showsNoStart(name === "Monitor" ? record(page) : monitor(page), name === "Monitor" ? "Record" : "Monitor");
+    await expect.poll(() => ended(page)).toContain("mic_open");
+    await expect(of(page)).not.toHaveAttribute("aria-busy");
+  });
+}
+
+test("Monitor shows that it starts from the choice of a mic until the sound is on", async ({ page }) => {
+  await slowPhone(page, { own: { mic_list_devices: 1_000, mic_open: 1_000 } });
+  await opensBar(page);
+  await monitor(page).click();
+  await systemDefault(page).click();
+  await showsStarting(monitor(page));
+  expect(await ended(page)).not.toContain("mic_open");
+  await expect(page.locator(".listen-action.on")).toBeVisible();
+  await showsNoStart(monitor(page), "Monitor");
+  expect(await ended(page)).toContain("mic_open");
+  // Off again at a press, with no sign of a start.
+  await monitor(page).click();
+  await expect(page.locator(".listen-action.on")).toHaveCount(0);
+  await showsNoStart(monitor(page), "Monitor");
+});
+
+test("Record shows that it starts from the choice of a mic until it records, but not while it asks", async ({ page }) => {
+  await slowPhone(page, { own: { mic_list_devices: 1_000, mic_open: 1_000, mic_start_recording: 1_000 } });
+  await opensBar(page);
+  await record(page).click();
+  await systemDefault(page).click();
+  await showsStarting(record(page));
+  await shot(page, "record-opening");
+  await showsNoStart(monitor(page), "Monitor");
+  // A second press during the start starts no second recording.
+  await record(page).click();
+  const begins = page.locator('button:text-is("Record")');
+  await expect(begins).toBeVisible();
+  await showsNoStart(record(page), "Record");
+  await begins.click();
+  await showsStarting(record(page));
+  await expect(record(page)).toHaveText(/^Stop /);
+  await showsNoStart(record(page), /^Stop /);
+  await page.waitForTimeout(500);
+  expect(count(await calls(page), "mic_open")).toBe(1);
+  expect(count(await calls(page), "mic_start_recording")).toBe(1);
+});
+
+test("Record while monitoring shows that it starts, and the sound stays on", async ({ page }) => {
+  await slowPhone(page, { own: { mic_start_recording: 1_000 } });
+  await opensBar(page);
+  await monitor(page).click();
+  await systemDefault(page).click();
+  await expect(page.locator(".listen-action.on")).toBeVisible();
+  await record(page).click();
+  await showsStarting(record(page));
+  await expect(page.locator(".listen-action.on")).toBeVisible();
+  await showsNoStart(monitor(page), "Monitor");
+  await expect(record(page)).toHaveText(/^Stop /);
+});
+
+for (const [name, of] of [["Monitor", monitor], ["Record", record]] as const) {
+  test(`${name} no longer shows a start after the mic was turned off`, async ({ page }) => {
+    await slowPhone(page, { own: { mic_open: 2_000 } });
+    await opensBar(page);
+    await choosesMic(page);
+    await of(page).click();
+    await showsStarting(of(page));
+    await expect.poll(() => ended(page)).toContain(ASKS);
+    await page.locator(".mic-options-btn").click();
+    await page.locator(".mic-menu button", { hasText: /^No microphone$/ }).click();
+    expect(await ended(page)).not.toContain("mic_open");
+    await showsNoStart(of(page), name);
+    await expect.poll(() => ended(page)).toContain("mic_open");
+    await page.waitForTimeout(300);
+    await showsNoStart(of(page), name);
+  });
+}
 
 test("on the website, a mic question without an answer keeps the button busy for 30 s at most", async ({ page }) => {
   await page.clock.install();

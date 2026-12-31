@@ -1,4 +1,4 @@
-use crate::audio::microphone::NewLive;
+use crate::audio::microphone;
 use crate::state::store_fields::*;
 use crate::state::{
     AppState, MicAcquisitionState, MicBackend, MicDeviceInfo, MicPendingAction, MicStrategy,
@@ -28,7 +28,7 @@ fn select_device(
     selected: Option<String>,
     device_info: Option<MicDeviceInfo>,
 ) {
-    crate::audio::microphone::stop_all(state);
+    microphone::stop_all(state);
     state.mic.backend().set(Some(backend));
     state.mic.strategy().set(MicStrategy::Selected);
     state.mic.selected_device().set(selected);
@@ -66,36 +66,14 @@ fn take_pending_action(state: &AppState) -> Option<MicPendingAction> {
     pending
 }
 
-/// Run a deferred mic action (the chooser was opened mid-request), after `first`.
-async fn dispatch_pending_action(
-    state: &AppState,
-    action: MicPendingAction,
-    first: impl std::future::Future<Output = ()>,
-) {
-    // Its button shows that the file is opening from now on, also during `first`.
-    let new_live = (action == MicPendingAction::Arm)
-        .then(|| NewLive::begin(state))
-        .flatten();
-    first.await;
-    match action {
-        MicPendingAction::Listen => crate::audio::microphone::toggle_listen(state).await,
-        MicPendingAction::Record => crate::audio::microphone::toggle_record(state).await,
-        MicPendingAction::Arm => {
-            if let Some(press) = new_live {
-                crate::audio::microphone::arm_live_doc(state, press).await;
-            }
-        }
-    }
-}
-
 /// Reads what the cpal mic that was just chosen can do, then runs the deferred
 /// action (if any).
 fn query_then_run_pending_action(state: AppState) {
     let pending = take_pending_action(&state);
     spawn_local(async move {
-        let query = crate::audio::microphone::query_mic_info(&state);
+        let query = microphone::query_mic_info(&state);
         match pending {
-            Some(action) => dispatch_pending_action(&state, action, query).await,
+            Some(action) => microphone::after_choice(&state, action, query).await,
             None => query.await,
         }
     });
@@ -107,7 +85,7 @@ fn query_then_run_pending_action(state: AppState) {
 fn run_pending_action(state: AppState) {
     if let Some(action) = take_pending_action(&state) {
         spawn_local(async move {
-            dispatch_pending_action(&state, action, std::future::ready(())).await;
+            microphone::after_choice(&state, action, std::future::ready(())).await;
         });
     }
 }
@@ -425,7 +403,7 @@ pub fn MicDeviceList() -> impl IntoView {
                                             } else {
                                                 let name = dev_name.clone();
                                                 spawn_local(async move {
-                                                    crate::audio::microphone::ensure_usb_permission(&state, &name).await;
+                                                    microphone::ensure_usb_permission(&state, &name).await;
                                                 });
                                             }
                                         }
