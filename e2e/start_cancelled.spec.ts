@@ -366,11 +366,11 @@ test("a cancelled recording keeps its own entry when Monitor was pressed after i
   await expect(entries(page).filter({ hasText: "batcap_" })).toContainText("1.0s");
 });
 
-test("Stop cancels a recording that starts after \"To start\" was pressed", async ({ page }) => {
+test("Stop cancels a recording that starts after Rewind was pressed", async ({ page }) => {
   await opensApp(page);
   await choosesMic(page);
   await opensFile(page, 20);
-  await page.locator(".to-start-btn").click();
+  await page.locator(".rewind-btn").click();
   await page.evaluate(() => { (window as any).__slow.mic_open = 1_500; });
   await page.keyboard.press("r");
   await expect(stop(page)).toHaveAttribute("title", "Cancel recording");

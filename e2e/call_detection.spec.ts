@@ -344,6 +344,50 @@ test("bird sound boxes are drawn and named from BirdNET+ V3.0", async ({ page })
   expect(await page.evaluate(() => localStorage.getItem("oversample_bird_boxes"))).toBe("false");
 });
 
+/** The Layers menu's row of Call detection, and its overlay button. */
+async function layersRow(page: Page) {
+  await page.locator(".overlays-btn").click();
+  const row = page.locator('.layer-panel .overlay-row[data-overlay="Detections"]');
+  await expect(row).toBeVisible();
+  return { row, overlay: row.locator(".overlay-row-switch") };
+}
+
+for (const method of ["BirdNET+ V3.0", "Birds and bats"]) {
+  test(`${method}: the Layers menu hides bird boxes that are not named yet`, async ({ page }) => {
+    await page.addInitScript(() => localStorage.removeItem("oversample_bird_boxes"));
+    await openFile(page);
+    await pickMethod(page, method);
+    // As after an Analyse that was stopped: BirdBox has found boxes, and BirdNET+
+    // V3.0 has no scores.
+    const err = await page.evaluate(
+      (b) => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seedBoxes(b),
+      BOX_SEED,
+    );
+    expect(err).toBe("");
+    await expect.poll(() => limePixels(page)).toBeGreaterThan(50);
+    const { row, overlay } = await layersRow(page);
+    await expect(overlay).toHaveAttribute("aria-checked", "true");
+    await expect(overlay).not.toHaveAttribute("aria-disabled", "true");
+    await expect(row).not.toContainText("no results yet");
+    await overlay.click();
+    await expect(overlay).toHaveAttribute("aria-checked", "false");
+    await expect.poll(() => limePixels(page)).toBe(0);
+    await overlay.click();
+    await expect.poll(() => limePixels(page)).toBeGreaterThan(50);
+  });
+}
+
+test("BirdNET+ V3.0: the Layers menu's button is off when no box reaches the minimum confidence", async ({ page }) => {
+  await openFile(page);
+  await pickMethod(page, "BirdNET+ V3.0");
+  await page.evaluate(
+    () => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.seedBoxes('{"raw":[[1.5,2.4,2.8,2000,4000,0.2]],"samples":384000}'),
+  );
+  const { row, overlay } = await layersRow(page);
+  await expect(overlay).toHaveAttribute("aria-disabled", "true");
+  await expect(row).toContainText("BirdNET+ V3.0: no results yet");
+});
+
 test("Birds and bats lists the birds that BirdNET+ V3.0 names and no bird box has", async ({ page }) => {
   await openFile(page);
   await pickMethod(page, "Birds and bats");

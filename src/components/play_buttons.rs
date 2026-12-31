@@ -1,10 +1,10 @@
-//! The playback controls of the bottom bar: Play, To start, Stop, Mark and the time.
+//! The playback controls of the bottom bar: Play, Rewind, Stop, Mark and the time.
 //!
 //! The extra Play buttons, one for each other mode chosen with Ctrl+click under MODE, are
 //! before Play. What the buttons do is in `audio::playback` and `crate::marks`.
 
 use crate::audio::microphone;
-use crate::audio::playback::{self, PlayStart};
+use crate::audio::playback::{self, PlayStart, RewindTo};
 use crate::components::action_button::ActionButton;
 use crate::components::icons::Icon;
 use crate::components::layer_panel::{layer_opt_class, menu_opt_class, toggle_panel};
@@ -95,7 +95,7 @@ pub fn PlayButtons() -> impl IntoView {
         <crate::components::hfr_tour::HfrNudge/>
         <crate::components::gain_nudge::GainNudge/>
         <PlayButton/>
-        <ToStartButton/>
+        <RewindButton/>
         <StopButton/>
         <MarkButton/>
         <PlayTime/>
@@ -170,11 +170,10 @@ fn PlayButton() -> impl IntoView {
             ModeBucket::from_mode(mode).label().to_string()
         }
     });
-    // While playing it says where this playback started: the view scrolls, and what
-    // Play would do next changes with it.
-    let from = Memo::new(move |before: Option<&&'static str>| {
-        if let (true, Some(before)) = (playing.get(), before) {
-            return *before;
+    let from = Memo::new(move |_| {
+        // Not shown while playing, and the view scrolls then.
+        if playing.get() {
+            return "";
         }
         playback::track_play_start(&state);
         match playback::play_start(&state).0 {
@@ -183,7 +182,8 @@ fn PlayButton() -> impl IntoView {
             PlayStart::Selection => "Selection",
         }
     });
-    // The bar of a phone held sideways has no room for `PlayTime`.
+    // Nothing under Pause: "From here" read as "Pause from here" to the user. The bar of
+    // a phone held sideways has no room for `PlayTime`, so it has the time there.
     let at_pace_shown = at_reading_pace(
         move || {
             (playing.get() && state.status.sideways().get())
@@ -276,26 +276,74 @@ fn PlayButton() -> impl IntoView {
 }
 
 #[component]
-fn ToStartButton() -> impl IntoView {
+fn RewindButton() -> impl IntoView {
     let state = expect_context::<AppState>();
-    let go = move |to: Option<f64>| {
-        match to {
-            Some(t) => playback::go_to(&state, t),
-            None => playback::go_to_start(&state),
-        }
+    let go = move |to: f64| {
+        playback::go_to(&state, to);
         close_menu(state);
     };
     let off = Signal::derive(move || off::start_playback(state));
+    // Where the next press goes.
+    let at_pace_shown = at_reading_pace(
+        move || {
+            playback::track_rewind(&state);
+            playback::rewind_to(&state)
+        },
+        move |_, _| state.playback.is_playing().get_untracked(),
+    );
+    let next = RwSignal::new(untrack(|| playback::rewind_to(&state)));
+    Effect::new(move |_| {
+        let now = at_pace_shown.get();
+        next.maybe_update(|next| std::mem::replace(next, now) != now);
+    });
+    let place = move |name: &'static str, class: &'static str, at: Option<f64>, none: &'static str| {
+        view! {
+            <button
+                class=format!("layer-panel-opt {class}")
+                disabled=at.is_none()
+                on:click=move |_| if let Some(at) = at { go(at) }
+            >
+                {name}
+                <span class="opt-time">
+                    {at.map_or(none.to_string(), |t| format_time_display(t, 2))}
+                </span>
+            </button>
+        }
+    };
     view! {
         <ActionButton
-            class="to-start-action"
-            top_class="to-start-btn"
+            class="rewind-action"
+            top_class="rewind-btn"
             icon=Signal::stored(Some(Icon::SkipStart))
-            name="To start"
-            title="Go to the start of the recording (Home)"
-            press=Callback::new(move |()| go(None))
+            name="Rewind"
+            title=Signal::derive(move || {
+                let to = match next.get() {
+                    RewindTo::PlayStart(_) => "Go back to where playback started",
+                    RewindTo::Selection(_) => "Go to the start of the selection",
+                    RewindTo::FileStart(_) => "Go to the start of the recording",
+                };
+                format!("{to} (Home)")
+            })
+            press=Callback::new(move |()| playback::rewind(&state))
             off=off
-            value="Go to"
+            value=Signal::derive(move || {
+                let (text, short) = match next.get() {
+                    RewindTo::PlayStart(at) => {
+                        // A longer time has fewer decimals: the row is 64 px wide on a phone.
+                        let decimals = match at {
+                            t if t < 60.0 => 2,
+                            t if t < 3600.0 => 1,
+                            _ => 0,
+                        };
+                        let at = format_time_display(at, decimals);
+                        (format!("To {at}"), at)
+                    }
+                    RewindTo::Selection(_) => ("To selection".into(), "Selection".into()),
+                    RewindTo::FileStart(_) => ("To start".into(), "Start".into()),
+                };
+                // The row of a phone held sideways is 43 px wide.
+                if state.status.sideways().get() { short } else { text }
+            })
             menu_class="go-to-btn"
             menu_title="Other places to go to"
             menu_off=off
@@ -304,22 +352,19 @@ fn ToStartButton() -> impl IntoView {
             panel_style="min-width: 210px;"
         >
             <div class="layer-panel-title">"Go to"</div>
-            <button class="layer-panel-opt" on:click=move |_| go(None)>"Start of recording"</button>
+            {move || place("Last play start", "last-start-opt", state.playback.last_start().get(), "Not played yet")}
             {move || {
-                let last = state.playback.last_start().get();
-                view! {
-                    <button
-                        class="layer-panel-opt last-start-opt"
-                        disabled=last.is_none()
-                        on:click=move |_| go(last)
-                    >
-                        "Last play start"
-                        <span class="opt-time">
-                            {last.map_or("Not played yet".to_string(), |t| format_time_display(t, 2))}
-                        </span>
-                    </button>
-                }
+                playback::track_play_start(&state);
+                let start = playback::selection_to_play(&state).map(|s| s.time_start);
+                place("Start of selection", "selection-start-opt", start, "No selection")
             }}
+            <button
+                class="layer-panel-opt"
+                on:click=move |_| {
+                    playback::go_to_file_start(&state);
+                    close_menu(state);
+                }
+            >"Start of recording"</button>
         </ActionButton>
     }
 }
