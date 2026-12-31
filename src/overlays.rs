@@ -344,9 +344,10 @@ pub fn chapters(state: AppState) -> bool {
 }
 
 /// True when the method picked in the Call detection tab has results for the
-/// current file. Reactive.
+/// current file. Everything that the spectrogram draws for a method must count
+/// here, or the user can't hide it. Reactive.
 fn detections_available(state: AppState) -> bool {
-    use crate::classifier::Method;
+    use crate::classifier::{Method, MethodFacts};
     let Some(file) = state.current_file_id_tracked() else {
         return false;
     };
@@ -367,8 +368,13 @@ fn detections_available(state: AppState) -> bool {
             calls()
                 || has_run(Method::Bats)
                 || has_run(Method::BirdNetV3)
+                || crate::classifier::boxes::any_for(state, file)
                 || !crate::classifier::noise_scan::noise_boxes(state).is_empty()
         }
-        method => method.classifier().is_some_and(has_run),
+        method => method.classifier().is_some_and(|m| {
+            has_run(m)
+                || (m.info().call_boxes && calls())
+                || crate::classifier::boxes::any_for(state, file)
+        }),
     }
 }

@@ -299,6 +299,29 @@ test("the menu's note for detector results has the Call detection tab's counts, 
   );
 });
 
+test("BattyBirdNET without results: the menu hides the call boxes that the in-built detector found", async ({ page }) => {
+  test.setTimeout(90_000);
+  await open(page, "bats.wav", batWav());
+  await openTab(page, "Call detection");
+  const pick = async (method: string) => {
+    await page.locator(".cd-method-btn").click();
+    await page.locator(".cd-method-opt .preset-main").getByText(method, { exact: true }).click();
+  };
+  await pick("In-built bat call detection");
+  await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 30_000 });
+  // The boxes of the in-built detector are off at the start, BattyBirdNET's are on.
+  const plain = await settled(page);
+  await pick("BattyBirdNET");
+  await expect.poll(async () => differing(plain, await pixels(page))).toBeGreaterThan(0);
+  await openMenu(page);
+  const sw = rowSwitch(menu(page), "Detections");
+  await expect(sw).toHaveAttribute("aria-checked", "true");
+  await expect(sw).not.toHaveAttribute("aria-disabled", "true");
+  await sw.click();
+  await expect(sw).toHaveAttribute("aria-checked", "false");
+  await expect.poll(async () => differing(plain, await pixels(page))).toBe(0);
+});
+
 test("notch filter bands switch on and off from the menu, and the Noise menu has the same switch", async ({ page }) => {
   // A steady 10 kHz tone for the notch filter to find.
   await open(page, "tone.wav", wav(4, [], (i) => 0.3 * Math.sin((2 * Math.PI * 10_000 * i) / RATE)));

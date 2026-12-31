@@ -617,20 +617,46 @@ pub fn drawn(state: crate::state::AppState) -> Arc<Vec<DrawnBox>> {
 /// The boxes of [`drawn`], and those left out for being another animal's
 /// sound. Reactive.
 pub fn named_boxes(state: crate::state::AppState) -> NamedBoxes {
-    use crate::state::store_fields::*;
-    use leptos::prelude::*;
-    let cd = state.call_detection;
-    // The combined scan always finds the boxes; BirdNET+ V3.0 on its own
-    // when "Find bird boxes" is on.
-    let shown = match cd.method().get() {
-        crate::state::DetectionMethod::Combined => true,
-        crate::state::DetectionMethod::BirdNetV3 => cd.bird_boxes().get(),
-        _ => false,
-    };
-    if !shown {
+    if !method_has_boxes(state) {
         return NamedBoxes::default();
     }
     drawn_in(state, None)
+}
+
+/// True when the method picked draws bird boxes: the combined scan always, and
+/// BirdNET+ V3.0 on its own when "Find bird boxes" is on. Reactive.
+fn method_has_boxes(state: crate::state::AppState) -> bool {
+    use crate::state::store_fields::*;
+    use leptos::prelude::*;
+    let cd = state.call_detection;
+    match cd.method().get() {
+        crate::state::DetectionMethod::Combined => true,
+        crate::state::DetectionMethod::BirdNetV3 => cd.bird_boxes().get(),
+        _ => false,
+    }
+}
+
+/// True when the method picked has a bird box of at least the minimum confidence
+/// on file `file`, also before BirdNET+ V3.0 has scored any of the recording.
+/// Takes much less time than [`drawn`]. Reactive.
+pub fn any_for(state: crate::state::AppState, file: u64) -> bool {
+    use crate::state::store_fields::*;
+    use crate::state::ClassifierStateStoreFields;
+    use leptos::prelude::*;
+    if !method_has_boxes(state) {
+        return false;
+    }
+    let rate = state.library.files().with(|files| {
+        files
+            .iter()
+            .find(|f| f.id == file && applies_to(f))
+            .map(|f| f.audio.sample_rate)
+    });
+    let min = f64::from(state.call_detection.box_min_confidence().get());
+    state.classifier.boxes().with(|m| {
+        m.get(&measured(state, file))
+            .is_some_and(|b| Some(b.source_rate) == rate && b.raw.iter().any(|b| b.conf > min))
+    })
 }
 
 /// [`named_boxes`] for `part` (seconds) alone: the boxes at least partly in it, as a
