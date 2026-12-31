@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 // How long "New live recording" takes on a phone when it is pressed while the
-// app starts. Starts the app from cold, taps the button as soon as it is there,
+// app starts. Starts the app from cold, taps the button once it is on the screen,
 // chooses "System default" and prints the time of each step and of each call to
 // the native side (`CallTimes` in src/tauri_bridge.rs).
 //
 //   node scripts/android-start-times.mjs [--wait ms] [--package name] [--serial id]
 //
-// --wait: ms from the button's first appearance to the tap (0).
+// --wait: ms from when the page has the button to the tap (1000). The button is on
+// the screen only after the page's first full frame, which took 450 ms to draw on a
+// Pixel 6a. With a shorter wait, that frame is counted as time after the tap.
+//
+// Don't run it within some seconds of an install: Android restarts the app then.
 //
 // Needs a phone with USB debugging, and an app whose webview can be debugged:
 //   ORG_GRADLE_PROJECT_testInstall=1 cargo tauri android build --apk --target aarch64 --features tauri/devtools
@@ -18,7 +22,7 @@ import { parseArgs } from "node:util";
 
 const { values: options } = parseArgs({
   options: {
-    wait: { type: "string", default: "0" },
+    wait: { type: "string", default: "1000" },
     package: { type: "string", default: "com.oversample.app.test" },
     serial: { type: "string" },
   },
