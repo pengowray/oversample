@@ -1410,6 +1410,8 @@ thread_local! {
     static STARTS_CANCELLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// How often the user cancelled the start of a recording, but not Monitor.
     static RECORD_STARTS_CANCELLED: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    /// How often the user turned Monitor off.
+    static MONITOR_TURNED_OFF: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// Monitor, Record or "New live recording" was pressed and what it starts is not on yet:
@@ -1511,8 +1513,12 @@ pub async fn toggle_listen(state: &AppState) {
     // do_start_listening / do_stop_listening here would clear_buffer() (wiping
     // in-progress recording samples) and replace the live entry with a new
     // "Live mic" entry — corrupting the file list.
+    let hearing = state.hearing_live_untracked();
+    if hearing {
+        MONITOR_TURNED_OFF.set(MONITOR_TURNED_OFF.get().wrapping_add(1));
+    }
     if state.recording_now_untracked() {
-        listen_to_recording(state, !state.hearing_live_untracked()).await;
+        listen_to_recording(state, !hearing).await;
         return;
     }
 
@@ -1559,25 +1565,29 @@ async fn listen_to_recording(state: &AppState, on: bool) {
 
 /// Opens the mic and starts listening, for the press `start`.
 async fn listen(state: &AppState, start: StartUnderWay) {
-    // Acquire mic (unified flow)
-    let mic_backend = match acquire_mic(state, MicPendingAction::Listen).await {
-        Some(b) => b,
-        None => {
+    let turned_off = MONITOR_TURNED_OFF.get();
+    let mut tries = 0;
+    let (backend, _turn) = loop {
+        let Some(backend) = acquire_mic(state, MicPendingAction::Listen).await else {
             state.log_debug(
                 "info",
                 "toggle_listen: acquire_mic returned None (chooser shown or failed)",
             );
             return;
+        };
+        // Until this returns: a recording started at the same time waits until the
+        // listening has its entry in the file list, which then becomes the recording's.
+        let stops = mic_backend::stop_count();
+        let turn = mic_backend::turn_to_start(state).await;
+        if mic_backend::stop_count() != stops || MONITOR_TURNED_OFF.get() != turned_off {
+            return;
         }
+        tries += 1;
+        if backend.is_open() || tries == 2 {
+            break (backend, turn);
+        }
+        // A recording that ended meanwhile has closed the mic.
     };
-
-    // Until this returns: a recording started at the same time waits until the listening
-    // has its entry in the file list, which then becomes the recording's.
-    let stops = mic_backend::stop_count();
-    let _turn = mic_backend::turn_to_start(state).await;
-    if mic_backend::stop_count() != stops {
-        return;
-    }
     if state.recording_now_untracked() {
         // Record was pressed too, and was first.
         start.began();
@@ -1591,7 +1601,6 @@ async fn listen(state: &AppState, start: StartUnderWay) {
         return;
     }
 
-    let backend = mic_backend;
     state.log_debug(
         "info",
         format!("toggle_listen: backend={:?}, starting listen", backend),

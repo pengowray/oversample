@@ -380,3 +380,34 @@ test("Stop cancels a recording that starts after \"To start\" was pressed", asyn
   expect(await recording(page)).toBe(false);
   expect(await count(page, "mic_start_recording")).toBe(0);
 });
+
+test("Monitor turned off during the save of a cancelled recording stays off", async ({ page }) => {
+  await opensApp(page);
+  await choosesMic(page);
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page)).toBe(false);
+  await page.evaluate(() => {
+    const w = window as any;
+    w.__slow.mic_start_recording = 1_000;
+    w.__saveEnds = new Promise<void>((r) => { w.__endSave = r; });
+  });
+  await page.keyboard.press("r");
+  await page.waitForTimeout(200);
+  await page.keyboard.press("l");
+  await page.waitForTimeout(100);
+  await page.keyboard.press("Space");
+  await expect.poll(() => count(page, "stop_recording"), { timeout: 5_000 }).toBe(1);
+  await expect.poll(() => listening(page)).toBe(true);
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page)).toBe(false);
+  await saveEnds(page);
+  await page.waitForTimeout(1_500);
+  expect(await listening(page)).toBe(false);
+  expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+  // The next press works.
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(true);
+});
