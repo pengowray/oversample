@@ -1411,7 +1411,7 @@ pub fn open_mic(
             // microphone without knowing.
             None => {
                 return Err(format!(
-                    "{name} was not found. Connect it again, or choose another microphone."
+                    "{name} not found. Connect it again, or choose another mic."
                 ));
             }
         }
