@@ -298,14 +298,6 @@ fn keep_focus(
     }
 }
 
-/// A key that is held down presses a button once. Stop gets the focus from
-/// Analyse, so the next press would stop what the first one started.
-fn no_key_repeat(ev: web_sys::KeyboardEvent) {
-    if ev.repeat() && ev.key() == "Enter" {
-        ev.prevent_default();
-    }
-}
-
 /// The top of a method that runs a model: its action (`action`: Download,
 /// Analyse) with the settings button beside it, and the settings in force.
 /// While `busy` has a run, its progress bar, Stop and what it is doing are over
@@ -339,7 +331,8 @@ pub(super) fn action_block(
             class="cd-run"
             class:running=move || runs.get()
             on:click:capture=move |ev: web_sys::MouseEvent| clicked(&ev)
-            on:keydown=no_key_repeat
+            // Stop gets the focus from Analyse.
+            on:keydown=crate::web_util::no_key_repeat
         >
             <div class="cd-idle">
                 <div class="cd-action-row">

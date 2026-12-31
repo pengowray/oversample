@@ -68,6 +68,10 @@ pub fn choose(state: AppState, to: RecordTo) {
                 wasm_bindgen_futures::spawn_local(async move {
                     crate::audio::microphone::stop_recording_and_listen(&state, at_stop).await;
                 });
+            } else {
+                wasm_bindgen_futures::spawn_local(async move {
+                    crate::audio::microphone::call_off_recording(&state).await;
+                });
             }
             mode.set(RecordMode::ListenOnly);
         }

@@ -115,6 +115,7 @@ pub fn ActionButton(
                 aria-disabled=move || off::aria(off.get())
                 aria-busy=move || busy.get().then_some("true")
                 title=move || off::title(state, title.get(), off.get())
+                on:keydown=crate::web_util::no_key_repeat
                 on:pointerdown=down
                 on:pointerup=move |_| cancel()
                 on:pointerleave=move |_| cancel()

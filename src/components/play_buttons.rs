@@ -328,13 +328,13 @@ fn ToStartButton() -> impl IntoView {
 fn StopButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let idle = move || {
-        !state.sound_in()
+        !microphone::can_stop_live(&state)
             && !state.playback.is_playing().get()
             && state.playback.held().with(Option::is_none)
     };
-    // The same as Space while the mic is on.
+    // The same as Space while the mic is on or opens.
     let press = move |_| {
-        if state.sound_in_untracked() {
+        if untrack(|| microphone::can_stop_live(&state)) {
             wasm_bindgen_futures::spawn_local(async move {
                 microphone::stop_live(&state).await;
             });
@@ -345,6 +345,8 @@ fn StopButton() -> impl IntoView {
     let title = move || {
         if state.recording_now() {
             "Stop recording (Space)"
+        } else if microphone::start_under_way(&state) {
+            "Cancel start (Space)"
         } else if state.sound_in() {
             "Stop monitoring (Space)"
         } else {

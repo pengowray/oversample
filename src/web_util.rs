@@ -31,6 +31,14 @@ pub async fn sleep_ms(ms: i32) {
     let _ = JsFuture::from(promise).await;
 }
 
+/// For `on:keydown` of a button: Enter held down presses it once. For a button whose next
+/// press stops what the first one started.
+pub fn no_key_repeat(ev: web_sys::KeyboardEvent) {
+    if ev.repeat() && ev.key() == "Enter" {
+        ev.prevent_default();
+    }
+}
+
 /// Runs `step` every `tick_ms` until the component that called this is gone.
 /// `step` is not started again before it has finished.
 pub fn every<F, Fut>(tick_ms: i32, mut step: F)
