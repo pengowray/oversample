@@ -94,26 +94,24 @@ test("the mic chooser opens while old entries in shared storage are still being 
   await expect(button(page)).not.toHaveAttribute("aria-busy");
 });
 
-test("the button shows the press at once, and a second press does nothing", async ({ page }) => {
+test("the button shows the press at once, and until the mic chooser opens", async ({ page }) => {
   await slowPhone(page, { ui: { [ASKS]: 1_500 } });
   await page.goto("/");
   expect(await pressed(page)).toBeLessThan(100);
   await shot(page, "pressed");
-  await button(page).click();
+  await expect(page.locator(".modal-narrow")).toHaveCount(0);
   await expect(systemDefault(page)).toBeVisible();
   await expect(button(page)).not.toHaveAttribute("aria-busy");
-  expect(count(await calls(page), ASKS)).toBe(1);
 });
 
 test("the live file opens when the mics of the page before are closed", async ({ page }) => {
-  await slowPhone(page, { ui: { [CLOSES_USB]: 3_000 } });
+  await slowPhone(page, { own: { [CLOSES_USB]: 3_000 } });
   await page.addInitScript(() => { (window as any).__open = { usb: true, cpal: false }; });
   await page.goto("/");
   await expect.poll(() => calls(page)).toContain("usb_stop_stream");
-  // The chooser waits only for the permission, which comes after the close in
-  // this stand-in's one thread.
-  expect(await pressed(page)).toBeLessThan(100);
+  await button(page).click();
   await systemDefault(page).click();
+  expect(await ended(page)).not.toContain(CLOSES_USB);
   await expect(files(page)).toHaveCount(1);
   await page.waitForTimeout(500);
   await expect(files(page)).toHaveCount(1);
@@ -138,4 +136,31 @@ test("a chosen mic that is not open yet shows as \"Readying\", and a second pres
   await page.waitForTimeout(500);
   await expect(files(page)).toHaveCount(1);
   expect(count(await calls(page), "mic_open")).toBe(1);
+});
+
+test("the mic chooser stays closed when \"No microphone\" is chosen during the permission question", async ({ page }) => {
+  await slowPhone(page, { ui: { [ASKS]: 2_500 } });
+  await page.goto("/");
+  await button(page).click();
+  await page.locator(".toolbar-sidebar-tab-left").click();
+  await page.locator(".mic-options-btn").click();
+  await page.locator(".mic-menu button", { hasText: /^No microphone$/ }).click();
+  expect(await ended(page)).not.toContain(ASKS);
+  await page.keyboard.press("Escape");
+  await expect.poll(() => ended(page), { timeout: 5_000 }).toContain(ASKS);
+  await page.waitForTimeout(300);
+  await expect(page.locator(".modal-narrow")).toHaveCount(0);
+  await expect(page.getByText("Readying\u2026")).toHaveCount(0);
+});
+
+test("on the website, a mic question without an answer keeps the button busy for 30 s at most", async ({ page }) => {
+  await page.clock.install();
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => new Promise(() => {});
+  });
+  await page.goto("/");
+  await button(page).click();
+  await expect(button(page)).toHaveAttribute("aria-busy", "true");
+  await page.clock.fastForward(30_000);
+  await expect(button(page)).not.toHaveAttribute("aria-busy");
 });

@@ -29,7 +29,7 @@ pub fn ListenButton() -> impl IntoView {
     // when a mic is chosen.
     let acquiring = move || {
         state.mic.acquisition_state().get() == MicAcquisitionState::Acquiring
-            || state.mic.opening_live_file().get()
+            || (state.mic.opening_live_file().get() && !state.sound_in())
     };
     let ready = move || state.mic.acquisition_state().get() == MicAcquisitionState::Ready;
     let rec_ready =

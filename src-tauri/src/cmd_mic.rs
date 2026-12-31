@@ -47,9 +47,10 @@ pub fn stream_finalized_to_shared_fd(
     ))
 }
 
-/// Held while the input devices are listed and while one opens. On Linux the list
-/// opens each device for a moment, and a mic that opened then would find its device
-/// in use.
+/// Held while the input devices are listed, and while one opens or closes. On Linux
+/// the list opens each device for a moment, and a mic that opened then would find its
+/// device in use. A device that closed then could be left out of the list. Lock it
+/// after `MicMutex`.
 static INPUT_DEVICES: Mutex<()> = Mutex::new(());
 
 fn mic_info(m: &recording::MicState) -> MicInfo {
@@ -133,6 +134,7 @@ pub fn mic_cards_state() -> Option<String> {
 pub fn mic_close(state: tauri::State<MicMutex>) -> Result<(), String> {
     let mut mic = state.lock().map_err(|e| e.to_string())?;
     if let Some(m) = mic.take() {
+        let _devices = INPUT_DEVICES.lock().unwrap_or_else(|e| e.into_inner());
         m.emitter_stop.store(true, Ordering::Relaxed);
         crate::cmd_stop::leave_for_recovery(&m.is_recording, &m.buffer, &m.recovery);
         m.is_streaming.store(false, Ordering::Relaxed);

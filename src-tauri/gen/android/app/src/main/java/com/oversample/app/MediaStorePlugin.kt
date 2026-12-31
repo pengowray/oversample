@@ -61,11 +61,12 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
         val cleaner = Executors.newSingleThreadExecutor()
 
         /**
-         * The ids of the entries made since the last [cleanupPendingEntries] was
-         * asked for, which it leaves alone. Hold its lock to make an entry, so that
-         * none can be found before it is in here.
+         * For each [cleanupPendingEntries] that has not ended, the ids of the entries
+         * made since it was asked for, which it keeps. A page that is reloaded asks
+         * for another one. Hold this list's lock to make an entry, so that none can
+         * be found before its id is in here.
          */
-        val newEntries = mutableSetOf<Long>()
+        val madeSince = mutableListOf<MutableSet<Long>>()
     }
 
     override fun load(webView: android.webkit.WebView) {
@@ -220,7 +221,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
      *
      * The search and the deletions run on a thread of their own: commands run on the
      * UI thread, where they would delay every tap and every other plugin command.
-     * Entries that are made meanwhile are kept ([newEntries]).
+     * Entries that are made meanwhile are kept ([madeSince]).
      */
     @Command
     fun cleanupPendingEntries(invoke: Invoke) {
@@ -232,12 +233,19 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
             return
         }
         // Here and not on the other thread: the next command can make an entry.
-        synchronized(newEntries) { newEntries.clear() }
-        cleaner.execute { deletePendingEntries(invoke) }
+        val made = mutableSetOf<Long>()
+        synchronized(madeSince) { madeSince.add(made) }
+        cleaner.execute {
+            deletePendingEntries(invoke, made)
+            // Not `remove`, which would take another set with the same ids.
+            synchronized(madeSince) { madeSince.removeAll { it === made } }
+        }
     }
 
+    /** Deletes the hidden entries, except those in [made]. */
+
     @RequiresApi(Build.VERSION_CODES.Q)
-    private fun deletePendingEntries(invoke: Invoke) {
+    private fun deletePendingEntries(invoke: Invoke, made: Set<Long>) {
         try {
             val result = JSObject()
             val resolver = activity.contentResolver
@@ -264,7 +272,7 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                     val nameColumn = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
                     while (cursor.moveToNext()) {
                         val id = cursor.getLong(idColumn)
-                        if (synchronized(newEntries) { id in newEntries }) continue
+                        if (synchronized(madeSince) { id in made }) continue
                         val name = cursor.getString(nameColumn) ?: "unknown"
                         val uri = ContentUris.withAppendedId(collection, id)
                         try {
@@ -418,9 +426,10 @@ class MediaStorePlugin(private val activity: Activity) : Plugin(activity) {
                     put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
                     put(MediaStore.MediaColumns.IS_PENDING, 1)
                 }
-                return synchronized(newEntries) {
-                    resolver.insert(collectionUriFor(mimeType), values)
-                        ?.also { newEntries.add(ContentUris.parseId(it)) }
+                return synchronized(madeSince) {
+                    resolver.insert(collectionUriFor(mimeType), values)?.also { uri ->
+                        for (made in madeSince) made.add(ContentUris.parseId(uri))
+                    }
                 }
             }
             var folder = relativePath

@@ -620,6 +620,10 @@ pub async fn acquire_mic(state: &AppState, action: MicPendingAction) -> Option<M
         state.mic.acquisition_state().set(MicAcquisitionState::Idle);
         return None;
     }
+    // Another mic, or none, was chosen in the Mic menu meanwhile.
+    if stopped() || state.mic.strategy().get_untracked() != strategy {
+        return None;
+    }
     // A slow answer means Android showed its prompt (same timing rule as the
     // mic opens below).
     let prompted = js_sys::Date::now() - t_perm > 1500.0;
@@ -1410,26 +1414,67 @@ fn warn_if_te_for_live(state: &AppState) {
     }
 }
 
+/// The longest that the button of "New live recording" stays busy, in ms. A browser's
+/// question about the mic can stay unanswered, and the button then works again.
+const NEW_LIVE_LIMIT_MS: i32 = 30_000;
+
 /// A press of "New live recording", held until its file is open or the mic chooser
-/// is shown. Until then the button shows a spinner and does nothing when pressed.
-pub struct NewLive(AppState);
+/// is shown. Until then the button shows a spinner and does nothing when pressed,
+/// for `NEW_LIVE_LIMIT_MS` at most. A stop ([`stopped`]) also makes it work again.
+pub struct NewLive {
+    state: AppState,
+    /// Which press it is.
+    number: u32,
+}
+
+thread_local! {
+    /// The number of the last press of "New live recording".
+    static LAST_NEW_LIVE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
 
 impl NewLive {
-    /// `None` while an earlier press is held.
+    /// `None` while the button is busy with an earlier press.
     pub fn begin(state: &AppState) -> Option<Self> {
-        let opening = state.mic.opening_live_file();
-        if opening.get_untracked() {
+        if state.mic.opening_live_file().get_untracked() {
             return None;
         }
-        opening.set(true);
-        Some(Self(*state))
+        state.mic.opening_live_file().set(true);
+        let number = LAST_NEW_LIVE.get().wrapping_add(1);
+        LAST_NEW_LIVE.set(number);
+        let state = *state;
+        wasm_bindgen_futures::spawn_local(async move {
+            crate::web_util::sleep_ms(NEW_LIVE_LIMIT_MS).await;
+            Self::ends(&state, number);
+        });
+        Some(Self { state, number })
+    }
+
+    /// The button is no longer busy, unless a later press made it so.
+    fn ends(state: &AppState, number: u32) {
+        if LAST_NEW_LIVE.get() == number && state.mic.opening_live_file().get_untracked() {
+            state.mic.opening_live_file().set(false);
+        }
     }
 }
 
 impl Drop for NewLive {
     fn drop(&mut self) {
-        self.0.mic.opening_live_file().set(false);
+        Self::ends(&self.state, self.number);
     }
+}
+
+/// Opens the live file that has no sound yet, if there is one, ready for Monitor or
+/// Record. False when there is none.
+fn open_empty_live_doc(state: &AppState) -> bool {
+    let Some(idx) = state
+        .live_index_untracked()
+        .filter(|&idx| is_reusable_live_doc(state, idx))
+    else {
+        return false;
+    };
+    convert_listen_to_armed(state); // no-op unless it's a stale listen entry
+    crate::audio::live_recording::open_entry(state, idx);
+    true
 }
 
 /// Open the mic and create an empty live document — but don't start listening
@@ -1453,12 +1498,8 @@ pub async fn arm_live_doc(state: &AppState, _press: NewLive) {
     // If a reusable live placeholder already exists, reset it to the idle
     // "armed" shape (a stale listen entry gets cleared) and navigate to it
     // instead of making a second one — pressing +New repeatedly is idempotent.
-    if let Some(idx) = state.live_index_untracked() {
-        if is_reusable_live_doc(state, idx) {
-            convert_listen_to_armed(state); // no-op unless it's a stale listen entry
-            crate::audio::live_recording::open_entry(state, idx);
-            return;
-        }
+    if open_empty_live_doc(state) {
+        return;
     }
 
     let mic_backend = match acquire_mic(state, MicPendingAction::Arm).await {
@@ -1470,6 +1511,10 @@ pub async fn arm_live_doc(state: &AppState, _press: NewLive) {
     };
     // Monitor or Record, pressed while the mic opened, has a live file of its own.
     if state.sound_in_untracked() || state.mic.starting_recording().get_untracked() {
+        return;
+    }
+    // An earlier press that took longer than `NEW_LIVE_LIMIT_MS` has made the file.
+    if open_empty_live_doc(state) {
         return;
     }
     let backend = mic_backend;
@@ -1761,6 +1806,7 @@ pub fn stopped(state: &AppState) -> impl std::future::Future<Output = ()> + 'sta
     // Defensive: clear the start-debounce gate in case this is called
     // mid-acquisition (e.g. tab close, app teardown, error recovery).
     state.mic.starting_recording().set(false);
+    state.mic.opening_live_file().set(false);
     // "Ready to record" closes with the mic it would record from.
     state
         .mic
