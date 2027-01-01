@@ -60,8 +60,9 @@ pub use trains::{group_trains, CallTrain, TrainParams};
 ///   sets this with [`scan_params_for`].
 /// - `calls-5`: echoes have their own kind (see [`classify`]), a gap that an echo
 ///   makes in a call does not split it (see [`detector`]), calls in the first
-///   50 ms of a recording are found (see [`scan`]), and a recording is searched
-///   in pieces (see [`pieces`]).
+///   50 ms of a recording are found (see [`scan`]), a recording is searched
+///   in pieces (see [`pieces`]), and calls at one frequency and calls with long
+///   reverberation are no longer lost (see [`detector`]).
 pub const DETECTOR_ID: &str = "calls-5";
 
 /// The part of [`DETECTOR_ID`] before the version number.

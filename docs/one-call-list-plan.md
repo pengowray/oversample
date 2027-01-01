@@ -87,6 +87,11 @@ new run of the corpus test.
 - A call is an echo when it starts within 30 ms of the end of a bat call, has no other
   frequencies, and is at least 10 dB quieter (18 dB after the first 8 ms).
 - Sounds under 15 kHz that are less than 15 dB over the noise are left out.
+- Comparing the lists showed two faults of the detector, which Call detection had too. Both are
+  corrected in `calls-5`. Calls at one frequency raised the noise floor until they were under it,
+  and a loud call with reverberation of more than 100 ms was dropped as background. Of 2,062 long
+  calls, 1,823 are now found whole (1,742 before), and the recordings without bats have 11,870
+  false bat calls (12,283 before).
 - A set kept as `call-figures-2` stays as it is. Regenerate says that it was made by an earlier
   version.
 

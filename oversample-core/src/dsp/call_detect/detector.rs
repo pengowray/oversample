@@ -12,6 +12,11 @@
 //! hum) or steady insect noise raises the floor in its own bins and stops
 //! counting as a call.
 //!
+//! A bat that calls at one frequency for much of the time, as horseshoe bats do,
+//! can raise the floor there until its calls are under it. The floor is
+//! therefore at most [`MAX_OVER_QUIET_DB`] over the level that the bin is under
+//! for a quarter of the time.
+//!
 //! Each bin's excess over its floor is averaged with its two neighbours. This
 //! evens out random noise peaks and barely changes an FM sweep, whose energy
 //! spreads over many bins; a pure tone reads about 4 dB lower.
@@ -27,6 +32,10 @@
 //! therefore part of the call when the sound after it has the frequency that
 //! the call had before it and is about as loud ([`CallDetector::gaps`]). The next call of a feeding
 //! buzz starts at a higher frequency than the one before ended at.
+//!
+//! A call also ends when it is [`FALL_DB`] under its own peak. What follows is
+//! its reverberation, which in a loud call can last longer than any call. A new
+//! call starts in it only with a rise of [`RISE_DB`].
 //!
 //! A sound that keeps a call going for longer than the maximum call length
 //! (default 100 ms), such as a tone that switches on, is treated as
@@ -86,6 +95,11 @@ pub const ECHO_GAP_MS: f32 = 3.5;
 const ECHO_GAP_SHARE: f32 = 0.03;
 /// An echo is at least this much quieter than its call, dB.
 pub const ECHO_UNDER_DB: f32 = 10.0;
+/// A call ends when it is this far under its own peak, dB, also when it is still
+/// above the release threshold: what follows is reverberation.
+const FALL_DB: f32 = 30.0;
+/// A new call in that reverberation is this much louder than it, dB.
+const RISE_DB: f32 = 10.0;
 /// How many columns the rest of a call has to get that loud.
 const RISE_COLUMNS: usize = 2;
 
@@ -99,6 +113,71 @@ const MEAN_OVER_MEDIAN: f32 = 1.3;
 /// Smallest deviation the floor allows for, in dB, so a bin with a very
 /// steady level does not get a floor right at that level.
 const MIN_SPREAD_DB: f32 = 0.5;
+
+/// The floor is at most this far over a bin's quiet level (`quiet_db`), in dB.
+const MAX_OVER_QUIET_DB: f32 = 30.0;
+
+/// How often each level occurred in each bin lately, for the level that the bin
+/// is under for a quarter of the time.
+///
+/// The floor is learned from columns without a call. A bat that calls at one
+/// frequency for half of the time can raise the floor there until its calls are
+/// under it, and then they raise it further. A quarter of the time is silent
+/// also between such calls.
+#[derive(Clone, Debug)]
+struct QuietLevels {
+    /// For each bin, a count for each step of `STEP_DB` from `LEAST_DB` up.
+    counts: Vec<[f32; Self::STEPS]>,
+    columns: u32,
+}
+
+impl QuietLevels {
+    const STEPS: usize = 64;
+    const STEP_DB: f32 = 3.0;
+    const LEAST_DB: f32 = -180.0;
+    /// Older columns count less: by this factor each `UPDATE_COLUMNS`.
+    const KEEP: f32 = 0.97;
+    const UPDATE_COLUMNS: u32 = 64;
+    const QUIET_SHARE: f32 = 0.25;
+
+    fn new(bins: usize) -> Self {
+        Self {
+            counts: vec![[0.0; Self::STEPS]; bins],
+            columns: 0,
+        }
+    }
+
+    /// Adds a column. True when it is time to look at the levels again.
+    fn add(&mut self, db: &[f32]) -> bool {
+        for (counts, &x) in self.counts.iter_mut().zip(db) {
+            let step = ((x - Self::LEAST_DB) / Self::STEP_DB).max(0.0) as usize;
+            counts[step.min(Self::STEPS - 1)] += 1.0;
+        }
+        self.columns = self.columns.saturating_add(1);
+        self.columns.is_multiple_of(Self::UPDATE_COLUMNS)
+    }
+
+    /// The bin's quiet level, in dB.
+    fn quiet_db(&self, bin: usize) -> f32 {
+        let counts = &self.counts[bin];
+        let quarter = counts.iter().sum::<f32>() * Self::QUIET_SHARE;
+        let mut under = 0.0;
+        for (step, n) in counts.iter().enumerate() {
+            if under + n >= quarter && *n > 0.0 {
+                let part = (quarter - under) / n;
+                return Self::LEAST_DB + (step as f32 + part) * Self::STEP_DB;
+            }
+            under += n;
+        }
+        f32::INFINITY
+    }
+
+    fn age(&mut self) {
+        for n in self.counts.iter_mut().flatten() {
+            *n *= Self::KEEP;
+        }
+    }
+}
 
 /// Top of the default detection band: [`BAND_TOP_MARGIN_HZ`] below Nyquist.
 pub fn default_band_hi_hz(sample_rate: f32) -> f32 {
@@ -252,7 +331,13 @@ pub struct CallDetector {
     /// Average absolute deviation from `mean`, in dB.
     spread: Vec<f32>,
     floor_updates: u32,
+    quiet: QuietLevels,
     last_centre: Option<u64>,
+    /// The lowest level since the call in progress went quiet.
+    low_db: f32,
+    /// The reverberation of the last call goes on: since when, and the lowest
+    /// level so far.
+    tail: Option<(u64, f32)>,
     /// Samples are missing before the next column; see [`gap`](Self::gap).
     after_gap: bool,
     state: State,
@@ -294,7 +379,10 @@ impl CallDetector {
             mean: vec![0.0; bins],
             spread: vec![MIN_SPREAD_DB; bins],
             floor_updates: 0,
+            quiet: QuietLevels::new(fft_size / 2 + 1),
             last_centre: None,
+            low_db: f32::INFINITY,
+            tail: None,
             after_gap: false,
             state: State::Idle,
             call: Call::new(bins),
@@ -425,7 +513,10 @@ impl CallDetector {
         self.mean.fill(0.0);
         self.spread.fill(MIN_SPREAD_DB);
         self.floor_updates = 0;
+        self.quiet = QuietLevels::new(self.last_bin + 1);
         self.last_centre = None;
+        self.low_db = f32::INFINITY;
+        self.tail = None;
         self.after_gap = false;
         self.held.clear();
         self.state = State::Settling { until: 0 };
@@ -500,6 +591,9 @@ impl CallDetector {
             }
         };
         self.last_centre = Some(t);
+        if self.quiet.add(db) {
+            self.limit_floor();
+        }
 
         let scan = self.scan(db);
         let mut event = None;
@@ -525,9 +619,10 @@ impl CallDetector {
                 if t.saturating_sub(self.call.start) > self.max_call {
                     self.state = State::Background;
                     self.adapt(db, dt);
-                } else if scan.peak_db > self.release_db {
+                } else if scan.peak_db > self.keep_db() {
                     self.extend(db, &scan, t);
                 } else {
+                    self.low_db = scan.peak_db;
                     self.state = State::Gap;
                 }
             }
@@ -549,7 +644,10 @@ impl CallDetector {
         let since_end = t.saturating_sub(self.call.end);
         // The quiet time before the sound.
         let quiet = begun.saturating_sub(self.call.end).saturating_sub(dt);
-        let is_loud = scan.peak_db > self.threshold_db;
+        let is_loud = scan.peak_db > self.threshold_db.max(self.keep_db());
+        if !is_loud {
+            self.low_db = self.low_db.min(scan.peak_db);
+        }
         if is_loud && quiet < self.echo_gap && self.has_frequency(db, scan) {
             if scan.peak_db > self.call.peak_db - ECHO_UNDER_DB {
                 self.call.gaps.push((self.call.end, begun));
@@ -575,7 +673,9 @@ impl CallDetector {
             return None;
         }
         if !is_loud && since_end < self.echo_gap && self.held.is_empty() {
-            self.adapt(db, dt);
+            if scan.peak_db <= self.release_db {
+                self.adapt(db, dt);
+            }
             return None;
         }
         // Another sound, or none.
@@ -588,8 +688,11 @@ impl CallDetector {
             }
         }
         match self.state {
-            State::Active if scan.peak_db > self.release_db => self.extend(db, scan, t),
-            State::Active => self.state = State::Gap,
+            State::Active if scan.peak_db > self.keep_db() => self.extend(db, scan, t),
+            State::Active => {
+                self.low_db = scan.peak_db;
+                self.state = State::Gap;
+            }
             _ => self.idle(db, scan, t, dt),
         }
         event
@@ -703,16 +806,52 @@ impl CallDetector {
         self.floor_updates = self.floor_updates.saturating_add(1);
     }
 
+    /// Lowers the floor of each bin where it is far over the quiet level.
+    fn limit_floor(&mut self) {
+        for bin in 0..=self.last_bin {
+            let over = self.floor_db(bin) - (self.quiet.quiet_db(bin) + MAX_OVER_QUIET_DB);
+            if over > 0.0 {
+                // The deviation is too high for the same reason as the level.
+                let spread = (self.spread[bin] - over / 2.0).max(MIN_SPREAD_DB);
+                self.mean[bin] -= over - (self.spread[bin] - spread);
+                self.spread[bin] = spread;
+            }
+        }
+        self.quiet.age();
+    }
+
     /// Handle a column with no call in progress.
     fn idle(&mut self, db: &[f32], scan: &Scan, t: u64, dt: u64) {
         self.state = State::Idle;
-        if scan.peak_db > self.threshold_db {
+        let is_new = self.is_over_tail(scan.peak_db);
+        if scan.peak_db > self.threshold_db && is_new {
             self.call.restart(t);
             self.extend(db, scan, t);
             self.state = State::Active;
-        } else {
+        } else if self
+            .tail
+            .is_none_or(|(since, _)| t.saturating_sub(since) > self.max_call)
+        {
             self.adapt(db, dt);
         }
+    }
+
+    /// The level above which the call in progress goes on.
+    fn keep_db(&self) -> f32 {
+        self.release_db.max(self.call.peak_db - FALL_DB)
+    }
+
+    /// Whether a column's level is not the reverberation of the last call.
+    fn is_over_tail(&mut self, peak_db: f32) -> bool {
+        let Some((since, low)) = self.tail else {
+            return true;
+        };
+        if peak_db <= self.release_db || peak_db > low + RISE_DB {
+            self.tail = None;
+            return true;
+        }
+        self.tail = Some((since, low.min(peak_db)));
+        false
     }
 
     /// Add a column above the release threshold to the call in progress.
@@ -798,6 +937,9 @@ impl CallDetector {
 
     fn finish(&mut self) -> Option<CallEvent> {
         self.state = State::Idle;
+        self.tail = (self.low_db > self.release_db && self.low_db.is_finite())
+            .then_some((self.call.end, self.low_db));
+        self.low_db = f32::INFINITY;
         std::mem::swap(&mut self.gaps, &mut self.call.gaps);
         let c = &self.call;
         // The lowest level at or above (peak - range_db), and at most the
@@ -1060,6 +1202,50 @@ mod tests {
         }
         events.extend(det.flush());
         events
+    }
+
+    /// 88 kHz for 18 ms, with soft ends.
+    fn constant_call(amp: f32) -> Vec<f32> {
+        let mut x = sine(FS, 88_000.0, amp, ms(18.0));
+        let (n, edge) = (x.len(), ms(1.0));
+        for i in 0..edge {
+            x[i] *= i as f32 / edge as f32;
+            x[n - 1 - i] *= i as f32 / edge as f32;
+        }
+        x
+    }
+
+    #[test]
+    fn calls_at_one_frequency_do_not_hide_the_next_ones() {
+        // The recording starts in a call, so the floor is learned from it.
+        let mut x = noise(0.0003, ms(2000.0), 5);
+        for i in 0..50 {
+            add(&mut x, ms(40.0) * i, &constant_call(0.3));
+        }
+        let events = detect(&mut new_detector(), &x);
+        let whole = |e: &&CallEvent| e.end_sample - e.start_sample > ms(14.0) as u64;
+        let late = events.iter().filter(|e| e.start_sample > ms(200.0) as u64);
+        // 45 calls start after 200 ms.
+        assert!(late.filter(whole).count() >= 43, "{events:?}");
+    }
+
+    #[test]
+    fn a_loud_call_with_long_reverberation_is_found() {
+        let mut x = noise(0.0003, ms(1200.0), 6);
+        add(&mut x, ms(500.0), &fm_call(0.5));
+        // 200 ms of sound at the end of the call, from 20 dB under it, that loses
+        // 30 dB in the first 100 ms.
+        let mut tail = sine(FS, 41_000.0, 0.05, ms(200.0));
+        for (i, v) in tail.iter_mut().enumerate() {
+            *v *= 10f32.powf(-1.5 * i as f32 / ms(100.0) as f32);
+        }
+        add(&mut x, ms(505.0), &tail);
+        let events = detect(&mut new_detector(), &x);
+        let [call] = events[..] else {
+            panic!("{events:?}")
+        };
+        assert_near(call.start_sample, ms(500.0), "start");
+        assert!(call.end_sample < ms(600.0) as u64, "{call:?}");
     }
 
     /// Quiet ultrasonic noise under a loud 1 kHz tone. Jumping out of the tone
