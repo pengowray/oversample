@@ -444,6 +444,17 @@ fn live_format(status: FileStatus) -> AudioFormat {
     }
 }
 
+/// Gives an entry without sound the sample rate and format of the open mic. It can have
+/// been made for another format.
+fn use_mic_format(state: &AppState, file: &mut LoadedFile) {
+    let sr = state.mic.sample_rate().get_untracked();
+    if sr == 0 || !file.audio.samples.is_empty() {
+        return;
+    }
+    file.audio = no_audio(state, sr, live_format(file.status));
+    file.spectrogram = no_columns(sr);
+}
+
 /// Changes what a live entry is, and the format it shows with it.
 fn set_live_status(file: &mut LoadedFile, status: FileStatus) {
     file.status = status;
@@ -604,6 +615,7 @@ pub(crate) fn promote_armed_to_listening(state: &AppState, idx: usize, opens: bo
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
             set_live_status(f, FileStatus::Listening);
+            use_mic_format(state, f);
         }
     });
     if !opens {
@@ -631,6 +643,7 @@ pub(crate) fn promote_armed_to_recording(state: &AppState, idx: usize) {
         if let Some(f) = files.get_mut(idx) {
             f.name = generate_recording_name();
             set_live_status(f, FileStatus::Unsaved);
+            use_mic_format(state, f);
         }
     });
     open_entry(state, idx);

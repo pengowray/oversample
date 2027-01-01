@@ -4,11 +4,12 @@
 //! checks this.
 
 use super::open::{self, NotOpen};
-use super::recording::{do_stop_recording, recording_origin, JustStopped};
+use super::recording::{do_stop_recording, recording_origin};
 use super::service::start_foreground_service;
 use super::starts::{is_starting_untracked, EndedBy, Start};
 use super::{
     do_start_listening, listen_to_recording, location, resolve_active_backend, warn_if_te_for_live,
+    Why,
 };
 use crate::audio::live_recording::{
     cleanup_listen_file, convert_listen_to_armed, convert_listen_to_recording,
@@ -27,7 +28,7 @@ use std::future::Future;
 /// Does what `start` was pressed for.
 pub(super) async fn run(state: &AppState, start: Start) {
     match start.action() {
-        MicPendingAction::Listen => listen(state, start, None).await,
+        MicPendingAction::Listen => listen(state, start, Why::Pressed).await,
         MicPendingAction::Record => record(state, start).await,
         MicPendingAction::Arm => arm(state, start).await,
     }
@@ -70,9 +71,8 @@ async fn acquire_mic(state: &AppState, start: &Start) -> Option<MicBackend> {
     }
 }
 
-/// Opens the mic and starts listening. `after`: Monitor starts again by itself after this
-/// recording.
-pub(super) async fn listen(state: &AppState, start: Start, after: Option<JustStopped>) {
+/// Opens the mic and starts listening.
+pub(super) async fn listen(state: &AppState, start: Start, why: Why) {
     let mut tries = 0;
     let (backend, _turn) = loop {
         let Some(backend) = acquire_mic(state, &start).await else {
@@ -88,10 +88,12 @@ pub(super) async fn listen(state: &AppState, start: Start, after: Option<JustSto
             return;
         };
         tries += 1;
-        if backend.is_open() || tries == 2 {
+        let ready = backend.is_open() && !open::format_changed(state, backend);
+        if ready || tries == 3 {
             break (backend, turn);
         }
-        // A recording that ended meanwhile has closed the mic.
+        // A recording that ended meanwhile has closed the mic, or the user has changed its
+        // format again.
     };
     if state.recording_now_untracked() {
         // Record was pressed too, and was first.
@@ -110,11 +112,11 @@ pub(super) async fn listen(state: &AppState, start: Start, after: Option<JustSto
     state.log_debug("info", format!("listen: starting with {backend:?}"));
     // Listening is on at the call.
     start.began();
-    if after.is_none() {
+    if matches!(why, Why::Pressed) {
         warn_if_te_for_live(state);
     }
     // No check: it is the last step.
-    do_start_listening(state, backend, after).await;
+    do_start_listening(state, backend, why).await;
 }
 
 /// Opens the mic, unless it is open, and starts a recording.

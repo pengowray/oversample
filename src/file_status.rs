@@ -43,27 +43,59 @@ pub fn shown_unsaved(state: AppState, file: &LoadedFile, live_entry: Option<u64>
     file.status == FileStatus::Unsaved && !(state.is_tauri && live_entry == Some(file.id))
 }
 
-/// The unsaved recording that the browser's banner offers to download: the open file, or
-/// while the live mic is open, the newest recording. Monitor goes on after a recording, so
-/// the live mic takes the recording's place in the views. Tracked.
-pub fn offered_download(state: AppState) -> Option<u64> {
-    if state.is_tauri {
-        return None;
-    }
+/// The unsaved recording that the banner over the main view is about. While the live mic is
+/// open, the recording that stopped last: Monitor goes on after it, and takes its place in
+/// the views. Otherwise the open file, in the browser only: the apps have Save in the
+/// heading. Tracked.
+pub fn offered_unsaved(state: AppState) -> Option<u64> {
     let open = state.library.current_index().get()?;
     let id = state.library.files().with(|files| {
         let open = files.get(open)?;
         let offered = if open.status.is_mic_only() {
-            files.iter().rev().find(|file| {
-                file.status == FileStatus::Unsaved && file.closing.is_none()
-            })?
+            let last = state.mic.last_recording().get()?;
+            files
+                .iter()
+                .find(|file| file.id == last && file.closing.is_none())?
+        } else if state.is_tauri {
+            return None;
         } else {
             open
         };
         (offered.status == FileStatus::Unsaved).then_some(offered.id)
     })?;
+    // The apps get the whole sound, or the file, at the end of the save.
+    let being_saved = state.is_tauri
+        && (state.being_saved(id)
+            || state
+                .library
+                .saving_recordings()
+                .with(|ids| ids.contains(&id)));
     // The heading or the file list shows its upload to Google Drive.
-    (!crate::components::recording_uploads::is_kept_in_drive(state, id)).then_some(id)
+    (!being_saved && !crate::components::recording_uploads::is_kept_in_drive(state, id))
+        .then_some(id)
+}
+
+/// The text of the banner for `file_id` ([`offered_unsaved`]). Tracked.
+pub fn offer_text(state: AppState, file_id: u64) -> &'static str {
+    match (state.is_tauri, state.is_mobile_platform) {
+        (false, _) if crate::opfs_audio::is_kept(file_id) => {
+            "Kept only in this browser. Click to download"
+        }
+        (false, _) => "Unsaved recording. Click to download",
+        (true, false) => "Unsaved recording. Click to save",
+        (true, true) => "Unsaved recording. Tap to save",
+    }
+}
+
+/// The banner was pressed.
+pub fn save_offered(state: AppState, file_id: u64) {
+    if state.is_tauri {
+        leptos::task::spawn_local(crate::audio::live_recording::save_unsaved_recording(
+            state, file_id,
+        ));
+    } else {
+        download_recording(state, file_id);
+    }
 }
 
 /// Whether `file` has a Download button: a recording of the browser. One that was

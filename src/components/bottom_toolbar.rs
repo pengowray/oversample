@@ -565,12 +565,9 @@ pub fn MicFormat() -> impl IntoView {
 /// Restart live listening (not a recording) so a new channel setting applies
 /// straight away.
 pub(super) fn restart_listening(state: AppState) {
-    if state.hearing_live_untracked() && !state.recording_now_untracked() {
-        wasm_bindgen_futures::spawn_local(async move {
-            crate::audio::microphone::toggle_listen(&state).await;
-            crate::audio::microphone::toggle_listen(&state).await;
-        });
-    }
+    wasm_bindgen_futures::spawn_local(async move {
+        crate::audio::microphone::restart_listening(&state).await;
+    });
 }
 
 /// [`restart_listening`], for a setting that the browser's mics don't use.

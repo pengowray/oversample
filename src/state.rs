@@ -3057,6 +3057,9 @@ pub struct MicState {
     /// The recording under way, or else the last one, is "To memory". The Record
     /// menu is for the next one. Native mics only.
     pub last_to_memory: bool,
+    /// The entry of the recording that stopped last, for
+    /// `file_status::offered_unsaved`.
+    pub last_recording: Option<u64>,
     /// A recording has been saving for more than a second (the apps only):
     /// "Saving recording…" shows until the save ends. See `mic_backend::begin_save`.
     pub slow_save: bool,
@@ -3838,6 +3841,7 @@ impl AppState {
             starts_under_way: Vec::new(),
             file_writes: 0,
             last_to_memory: false,
+            last_recording: None,
             slow_save: false,
             max_bit_depth: 0,
             channel_mode: crate::settings::get_raw(crate::settings::keys::MIC_CHANNEL_MODE)

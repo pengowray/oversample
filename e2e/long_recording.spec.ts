@@ -240,6 +240,8 @@ test("a long recording started while listening begins with its first sound", asy
   await starts(page);
   await page.waitForTimeout(4_000);
   await stops(page);
+  // Monitor goes on in an entry of its own.
+  await page.locator(".file-item", { hasText: "batcap_" }).click();
   expectAllSound(await soundInApp(page), 3.5);
 });
 

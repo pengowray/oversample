@@ -110,17 +110,32 @@ async fn listen_to_recording(state: &AppState, on: bool) {
     backend.set_listening(state, on).await;
 }
 
-/// Start listening with the given backend (mic already open). `after`: the recording after
-/// which Monitor goes on. The live entry then gets the recording's sound settings, and
-/// becomes the open file only in place of the recording.
-async fn do_start_listening(state: &AppState, backend: MicBackend, after: Option<JustStopped>) {
-    let opens = after.as_ref().is_none_or(|recording| recording.is_open(state));
-    if opens {
-        // Reset frequency display so the waterfall shows the full mic range
-        // (not a zoomed range from a previously-open high-SR file).
-        state.view.min_display_freq().set(None);
-        state.view.max_display_freq().set(None);
+/// Why Monitor starts.
+enum Why {
+    /// The user pressed it. The live entry becomes the open file.
+    Pressed,
+    /// The mic has been opened again for a changed Channels, "Max sample rate" or "Max bit
+    /// depth". The open file stays open.
+    NewFormat,
+    /// It was on before this recording. The live entry gets the recording's sound settings,
+    /// and becomes the open file only in place of the recording.
+    AfterRecording(JustStopped),
+}
+
+/// Starts Monitor again when the mic's format has been changed in the Mic menu. Does nothing
+/// during a recording: the change is used after it.
+pub(crate) async fn restart_listening(state: &AppState) {
+    if !state.hearing_live_untracked() || state.recording_now_untracked() {
+        return;
     }
+    toggle_listen(state).await;
+    if let Some(start) = Start::press(state, MicPendingAction::Listen) {
+        steps::listen(state, start, Why::NewFormat).await;
+    }
+}
+
+/// Start listening with the given backend (mic already open).
+async fn do_start_listening(state: &AppState, backend: MicBackend, why: Why) {
     // Clear buffer and DSP state BEFORE enabling listening to prevent stale
     // audio from a previous listen session leaking into the new one. Also stop
     // any still-scheduled playback and reset the schedule cursor so a backlog
@@ -145,7 +160,22 @@ async fn do_start_listening(state: &AppState, backend: MicBackend, after: Option
         backend.clear_buffer();
     }
     let sr = state.mic.sample_rate().get_untracked();
+    // No wait from here until the live entry is open: what is changed here for the entry
+    // would be stored as a change of the file that is still open.
+    let opens = match &why {
+        Why::Pressed => true,
+        Why::NewFormat => state.mic_shown_untracked(),
+        Why::AfterRecording(recording) => recording.is_open(state),
+    };
+    let sound = match why {
+        Why::AfterRecording(recording) => recording.sound_now(state),
+        _ => None,
+    };
     if opens {
+        // Reset frequency display so the waterfall shows the full mic range
+        // (not a zoomed range from a previously-open high-SR file).
+        state.view.min_display_freq().set(None);
+        state.view.max_display_freq().set(None);
         // Clear tile caches so previous file's spectrogram doesn't flash
         crate::canvas::tile_cache::clear_all_caches();
     }
@@ -174,9 +204,9 @@ async fn do_start_listening(state: &AppState, backend: MicBackend, after: Option
         start_live_listening(state, sr, opens)
     };
 
-    if let Some(recording) = after {
+    if let Some(sound) = sound {
         // Before the Effect that reads the settings of a file that opens.
-        recording.give_settings(state, file_idx);
+        sound.give_to(state, file_idx);
     }
 
     spawn_live_processing_loop(*state, file_idx, sr);

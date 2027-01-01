@@ -111,8 +111,8 @@ pub fn PipLayer() -> impl IntoView {
     });
     let on = move |b: PipBox| open.get() && b.shown(state);
     let any = Memo::new(move |_| PipBox::ALL.into_iter().any(on));
-    // The browser's "Unsaved recording" banner is at the top of the view.
-    let banner = Memo::new(move |_| crate::file_status::offered_download(state).is_some());
+    // The "Unsaved recording" banner is at the top of the view.
+    let banner = Memo::new(move |_| crate::file_status::offered_unsaved(state).is_some());
     view! {
         <div
             class="pip-layer"
