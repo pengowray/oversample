@@ -32,7 +32,7 @@ pub struct Saved {
 const QUIET: &str = "#999999";
 
 impl KeptMeasure for CallsOfPart {
-    const ID: &'static str = "call-figures-3";
+    const ID: &'static str = "call-figures-4";
     const TITLE: &'static str = "Call measurements";
     type Saved = Saved;
     type Extra = ();

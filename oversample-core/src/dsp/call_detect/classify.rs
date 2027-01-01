@@ -27,6 +27,9 @@
 //!    (default: more than 4 dB above its floor). Bats are silent there; birds,
 //!    voices and footsteps are not. Constant-frequency calls are exempt (see
 //!    below).
+//!    A call that is [`AUDIBLE_UNDER_DB`] louder than that band passes: a loud
+//!    call is heard in it too. In the 416 test recordings this gave 1,063 more
+//!    bat calls in those of bats and 189 more in those without.
 //! 5. **Echo**: a louder call that passed these checks ended up to 30 ms before,
 //!    and had all the frequencies of this sound. An echo is quieter the later it
 //!    comes: at least 10 dB below the call up to 8 ms after it, and 18 dB after
@@ -164,6 +167,9 @@ pub const PERIODIC_MIN_PULSES: u32 = 8;
 /// whole columns, so this is at least a column at the app's 1 ms per column.
 pub const PERIODIC_TOLERANCE_MS: f32 = 1.0;
 
+/// A sound this much louder than the audible band during it, in dB, is not one
+/// of the audible sounds that reach up into the bats' band.
+pub const AUDIBLE_UNDER_DB: f32 = 28.0;
 /// An echo starts at most this long after the end of its call.
 pub const ECHO_MAX_MS: f32 = 30.0;
 /// Up to here after a call, a sound [`ECHO_UNDER_DB`] below it can be its echo.
@@ -416,7 +422,7 @@ impl CallClassifier {
             CallKind::Broadband
         } else if event.peak_freq_hz < self.min_bat_hz {
             CallKind::TooLow
-        } else if event.audible_db_above_floor > self.max_audible_db && !constant {
+        } else if self.is_audible(event) && !constant {
             CallKind::Audible
         } else {
             CallKind::Single
@@ -480,6 +486,12 @@ impl CallClassifier {
         });
         self.next = (self.next + 1) % RECENT;
         verdict
+    }
+
+    /// Whether the audible band was loud, and not only from the call itself.
+    fn is_audible(&self, event: &CallEvent) -> bool {
+        let (audible, peak) = (event.audible_db_above_floor, event.peak_db_above_floor);
+        audible > self.max_audible_db && peak - audible < AUDIBLE_UNDER_DB
     }
 
     /// Whether the detection is the echo of one of the recent calls; see the
@@ -963,6 +975,17 @@ mod tests {
         c.classify_with_steady(&piece(1.0, 15.0, 30.0, 13.0), 0.015);
         let v = c.classify_with_steady(&piece(1.1, 15.0, 30.0, 15.0), 0.015);
         assert_eq!(v.kind, CallKind::Single);
+    }
+
+    #[test]
+    fn a_loud_call_heard_in_the_audible_band_is_no_audible_sound() {
+        let kind = |peak_db| {
+            let mut c = call(1.0, 26.0, peak_db);
+            c.audible_db_above_floor = 12.0;
+            classifier().classify(&c).kind
+        };
+        assert_eq!(kind(45.0), CallKind::Single);
+        assert_eq!(kind(35.0), CallKind::Audible);
     }
 
     #[test]

@@ -33,15 +33,15 @@ pub mod trains;
 #[cfg(test)]
 pub(crate) mod test_util;
 
-pub use content_top::{content_top_hz, scan_params_for, ContentTopEstimator};
 pub use classify::{CallClassifier, CallKind, Verdict};
+pub use content_top::{content_top_hz, scan_params_for, ContentTopEstimator};
 pub use detector::{CallDetector, CallEvent, SETTLE_MS};
 pub use pieces::{detected_in, DetectedCalls, SearchSettings};
+pub use runs::{group_bat_calls, group_runs, group_runs_of, DetectionRun};
 pub use scan::{
     scan_calls, CallScanParams, CallScanResult, CallScanner, ContourPoint, DetectedCall,
 };
 pub use spectrum::{Column, SpectrumAnalyzer};
-pub use runs::{group_bat_calls, group_runs, group_runs_of, DetectionRun};
 pub use trains::{group_trains, CallTrain, TrainParams};
 
 /// Names this detector and its settings in annotations it makes
@@ -63,7 +63,9 @@ pub use trains::{group_trains, CallTrain, TrainParams};
 ///   50 ms of a recording are found (see [`scan`]), a recording is searched
 ///   in pieces (see [`pieces`]), and calls at one frequency and calls with long
 ///   reverberation are no longer lost (see [`detector`]).
-pub const DETECTOR_ID: &str = "calls-5";
+/// - `calls-6`: a call much louder than the audible band is not taken for an
+///   audible sound (see [`classify`]).
+pub const DETECTOR_ID: &str = "calls-6";
 
 /// The part of [`DETECTOR_ID`] before the version number.
 pub const DETECTOR_NAME: &str = "calls";

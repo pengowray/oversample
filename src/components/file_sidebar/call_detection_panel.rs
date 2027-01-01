@@ -156,8 +156,9 @@ fn kind_tooltip(kind: CallKind, params: &CallScanParams) -> String {
                 .to_string()
         }
         CallKind::Audible => format!(
-            "Probably a bird, voice or footstep. The audible range (2 to {} kHz) was more than \
-             4 dB above its noise floor at the same moment.",
+            "Probably a bird, voice or footstep. The audible range (2 to {} kHz) was loud at the \
+             same moment: more than 4\u{a0}dB above its noise floor, and less than 28\u{a0}dB below \
+             this sound.",
             khz(params.audible_band_hz().1)
         ),
     }
