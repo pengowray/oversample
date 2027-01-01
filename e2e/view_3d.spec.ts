@@ -208,7 +208,7 @@ test("Shift+drag tilts the 3D picture and leaves the scroll and selection alone"
   const drag = async (dy: number) => {
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
     await page.mouse.down();
-    await page.mouse.move(box.x + box.width / 2 + 60, box.y + box.height / 2 + dy, { steps: 5 });
+    await page.mouse.move(box.x + box.width / 2 + 20, box.y + box.height / 2 + dy, { steps: 5 });
     await page.mouse.up();
   };
   const scroll = () =>
@@ -233,6 +233,126 @@ test("Shift+drag tilts the 3D picture and leaves the scroll and selection alone"
   await expect(page.locator('.canvas-overflow-btn[title="Selection options"]')).toHaveCount(0);
   expect(await scroll()).toBe(before);
   expect(errors).toEqual([]);
+});
+
+/** Opens 12 s of sound in 3D, scrolled so that the surface fills the view. */
+async function openScrolled(page: Page) {
+  const errors = await open(page, longWav());
+  await switch3d(page).click();
+  await expect(surface(page)).toBeVisible();
+  const box = (await surface(page).boundingBox())!;
+  const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  await page.mouse.move(middle.x, middle.y);
+  await page.mouse.wheel(600, 0);
+  await expect.poll(() => edges(page), { timeout: 30_000 }).toEqual({ left: true, right: true });
+  // Until the picture has all its tiles.
+  let was = await surface(page).screenshot();
+  await expect
+    .poll(async () => {
+      const now = await surface(page).screenshot();
+      const same = now.equals(was);
+      was = now;
+      return same;
+    }, { intervals: [500], timeout: 30_000 })
+    .toBe(true);
+  const view = () =>
+    page.evaluate(() => {
+      const { scrollOffset, visibleTime } = (window as any).__oversample_test();
+      return { scrollOffset, visibleTime } as { scrollOffset: number; visibleTime: number };
+    });
+  return { errors, middle, rest: was, view };
+}
+
+const spinning = (page: Page) => page.locator("canvas.view-3d-canvas[data-spinning]");
+
+test("Shift+drag to the side spins the 3D picture, which then swings back", async ({ page }) => {
+  test.setTimeout(120_000);
+  const { errors, middle, rest, view } = await openScrolled(page);
+  const before = await view();
+  const labels = page.locator("canvas.view-3d-labels");
+
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  // A quarter of a turn, with the small drift up and down of a hand.
+  await page.mouse.move(middle.x + 257, middle.y + 20, { steps: 8 });
+  await expect(spinning(page)).toHaveCount(1);
+  // All of the surface is inside the view, and the labels for its usual place are hidden.
+  await expect.poll(() => edges(page)).toEqual({ left: false, right: false });
+  await expect(labels).toHaveCSS("opacity", "0");
+  // It stays turned for as long as the button is down.
+  await page.waitForTimeout(1500);
+  await expect(spinning(page)).toHaveCount(1);
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+
+  await expect(spinning(page)).toHaveCount(0);
+  await expect(labels).toHaveCSS("opacity", "1");
+  await expect(page.locator(".view-3d-switch .switch-btn-value")).toContainText("Tilt 45°");
+  expect(await view()).toEqual(before);
+  await page.mouse.move(middle.x, middle.y);
+  await expect.poll(async () => (await surface(page).screenshot()).equals(rest)).toBe(true);
+
+  // A drag that the browser ends has no mouse-up. The surface swings back all the same.
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.mouse.move(middle.x - 150, middle.y, { steps: 5 });
+  await expect(spinning(page)).toHaveCount(1);
+  await page.locator(".main-view .chart-stage > canvas").first().dispatchEvent("lostpointercapture");
+  await expect(spinning(page)).toHaveCount(0);
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  expect(errors).toEqual([]);
+});
+
+test.describe("with two fingers", () => {
+  test.use({ hasTouch: true });
+
+  test("a twist spins the 3D picture, and a pinch still zooms", async ({ page }) => {
+    test.setTimeout(120_000);
+    const { errors, middle, view } = await openScrolled(page);
+    const before = await view();
+    const cdp = await page.context().newCDPSession(page);
+    // Two fingers `dist` px apart around the middle of the view.
+    const fingers = (type: string, dist: number, deg: number) => {
+      const [dx, dy] = [Math.cos((deg * Math.PI) / 180), Math.sin((deg * Math.PI) / 180)].map((v) => (v * dist) / 2);
+      return cdp.send("Input.dispatchTouchEvent", {
+        type: type as "touchStart",
+        touchPoints: [
+          { x: middle.x - dx, y: middle.y - dy, id: 1 },
+          { x: middle.x + dx, y: middle.y + dy, id: 2 },
+        ],
+      });
+    };
+    const lift = () => cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+
+    await fingers("touchStart", 200, 0);
+    for (let deg = 5; deg <= 80; deg += 5) await fingers("touchMove", 200, deg);
+    await expect(spinning(page)).toHaveCount(1);
+    await expect.poll(() => edges(page)).toEqual({ left: false, right: false });
+    expect(await view()).toEqual(before);
+    await lift();
+    await expect(spinning(page)).toHaveCount(0);
+    expect(await view()).toEqual(before);
+
+    await fingers("touchStart", 200, 0);
+    for (let dist = 210; dist <= 400; dist += 10) await fingers("touchMove", dist, 2);
+    await expect(spinning(page)).toHaveCount(0);
+    await expect.poll(async () => (await view()).visibleTime).toBeLessThan(before.visibleTime * 0.7);
+    await lift();
+    expect(errors).toEqual([]);
+  });
+});
+
+test("the 3D picture goes back at once when the system asks for reduced motion", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const { middle } = await openScrolled(page);
+  await page.keyboard.down("Shift");
+  await page.mouse.down();
+  await page.mouse.move(middle.x + 257, middle.y, { steps: 8 });
+  await expect(spinning(page)).toHaveCount(1);
+  await page.mouse.up();
+  await page.keyboard.up("Shift");
+  expect(await spinning(page).count()).toBe(0);
 });
 
 /** 6 s at 48 kHz of loud noise below about 2 kHz, over faint noise. */

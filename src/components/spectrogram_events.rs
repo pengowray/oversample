@@ -6,9 +6,11 @@ use crate::canvas::hit_test::{
 };
 use crate::canvas::spectrogram_renderer;
 use crate::canvas::xform_picture::PictureXform;
+use crate::components::pinch::{is_twist, two_finger_direction, Twist};
 use crate::components::shift_extend::{self, SelectionExtend};
 use crate::state::store_fields::*;
 use crate::state::{ActiveFocus, AppState, CanvasTool, Selection, SpectrogramHandle, UndoEntry};
+use crate::view_3d::Spin;
 use crate::viewport;
 use leptos::prelude::*;
 use wasm_bindgen::JsCast;
@@ -206,20 +208,40 @@ pub enum Drag {
         f: f64,
     },
     /// Shift+drag in 3D: `tilt` is the tilt at the press.
-    Tilt {
+    Turn3d {
         client_x: f64,
         client_y: f64,
         tilt: f64,
+        way: Turn3d,
     },
     /// Shift+press: these edges of the selection follow the pointer.
     Extend(SelectionExtend),
+}
+
+/// What a Shift+drag in 3D does. Its first 3 px say which.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Turn3d {
+    /// Not moved yet: a click so far.
+    Undecided,
+    /// Up or down: the "Tilt" setting.
+    Tilt,
+    /// To the side: the surface spins, and swings back at the end (`SpectInteraction::spin`).
+    Spin,
+}
+
+/// Two fingers that spin the 3D surface by turning around each other.
+pub struct TwoFingerSpin {
+    spin: Spin,
+    fingers: Twist,
+    /// The height of the middle between them at the start, in client px.
+    mid_y: f64,
 }
 
 impl Drag {
     /// The x of the press, for telling a click from a drag of the Hand tool.
     fn press_x(self) -> Option<f64> {
         match self {
-            Drag::Pan { client_x, .. } | Drag::Tilt { client_x, .. } => Some(client_x),
+            Drag::Pan { client_x, .. } | Drag::Turn3d { client_x, .. } => Some(client_x),
             _ => None,
         }
     }
@@ -243,6 +265,12 @@ pub struct SpectInteraction {
     /// Locked pinch axis (time vs frequency) — set once per gesture from the
     /// dominant spread direction so zoom snaps to one axis at a time.
     pub pinch_axis: RwSignal<Option<crate::components::pinch::PinchAxis>>,
+    /// Direction from the first finger to the second at the start of a pinch, in degrees
+    pub pinch_deg: StoredValue<f64>,
+    /// The 3D surface while a Shift+drag spins it
+    pub spin: StoredValue<Option<Spin>>,
+    /// The 3D surface while two fingers spin it
+    pub finger_spin: StoredValue<Option<TwoFingerSpin>>,
     /// Label hover animation target (0.0 or 1.0)
     pub label_hover_target: RwSignal<f64>,
     /// Double-tap detection: timestamp of last tap
@@ -280,6 +308,9 @@ impl SpectInteraction {
             drag: RwSignal::new(Drag::None),
             pinch_state: RwSignal::new(None),
             pinch_axis: RwSignal::new(None),
+            pinch_deg: StoredValue::new(0.0),
+            spin: StoredValue::new(None),
+            finger_spin: StoredValue::new(None),
             label_hover_target: RwSignal::new(0.0f64),
             last_tap_time: RwSignal::new(0.0f64),
             last_tap_x: RwSignal::new(0.0f64),
@@ -724,7 +755,7 @@ pub fn on_pointerdown(
 
     // Shift+press moves the nearest edge of the selection, or of the band
     // when the band has the focus, with either tool. In 3D a Shift+drag
-    // tilts the picture, so there the edge moves at the end of a click.
+    // turns the picture, so there the edge moves at the end of a click.
     if !untrack(|| crate::view_3d::shown(state)) && shift_press(&ev, ix, canvas_ref, state) {
         state.interaction.is_dragging().set(true);
         capture_pointer(&ev);
@@ -945,12 +976,13 @@ pub fn on_pointerdown(
         state.interaction.active_focus().set(None);
     }
 
-    // Shift+drag tilts the 3D picture, with either tool.
+    // Shift+drag tilts or spins the 3D picture, with either tool.
     if ev.shift_key() && untrack(|| crate::view_3d::shown(state)) {
-        ix.drag.set(Drag::Tilt {
+        ix.drag.set(Drag::Turn3d {
             client_x: ev.client_x() as f64,
             client_y: ev.client_y() as f64,
             tilt: state.spect.tilt_3d().get_untracked(),
+            way: Turn3d::Undecided,
         });
         state.interaction.is_dragging().set(true);
         capture_pointer(&ev);
@@ -989,8 +1021,43 @@ pub fn on_pointermove(
     state: AppState,
 ) {
     let drag = ix.drag.get_untracked();
-    if let Drag::Tilt { client_y, tilt, .. } = drag {
-        crate::view_3d::drag_tilt(state, tilt, ev.client_y() as f64 - client_y);
+    if let Drag::Turn3d {
+        client_x,
+        client_y,
+        tilt,
+        way,
+    } = drag
+    {
+        let (dx, dy) = (
+            ev.client_x() as f64 - client_x,
+            ev.client_y() as f64 - client_y,
+        );
+        let now = match way {
+            Turn3d::Undecided if dx.abs().max(dy.abs()) < 3.0 => return,
+            Turn3d::Undecided if dx.abs() > dy.abs() => Turn3d::Spin,
+            Turn3d::Undecided => Turn3d::Tilt,
+            way => way,
+        };
+        if now != way {
+            ix.drag.set(Drag::Turn3d {
+                client_x,
+                client_y,
+                tilt,
+                way: now,
+            });
+            if now == Turn3d::Spin {
+                ix.spin.set_value(Some(Spin::start()));
+            }
+        }
+        if now == Turn3d::Spin {
+            ix.spin.with_value(|spin| {
+                if let Some(spin) = spin {
+                    spin.drag(dx, dy);
+                }
+            });
+        } else {
+            crate::view_3d::drag_tilt(state, tilt, dy);
+        }
         return;
     }
     if let Some((px_x, px_y, t, f)) = pointer_to_xtf(
@@ -1169,6 +1236,25 @@ pub fn on_pointerleave(_ev: PointerEvent, ix: SpectInteraction, state: AppState)
     ix.pending_annotation_hit.set(None);
 }
 
+/// Ends a Shift+drag in 3D. A surface that was spun swings back.
+fn end_turn_3d(ix: SpectInteraction, state: AppState, way: Turn3d) {
+    ix.drag.set(Drag::None);
+    ix.spin.set_value(None);
+    if way == Turn3d::Tilt {
+        crate::view_3d::save_tilt(state);
+    }
+}
+
+/// The browser ended a drag, for example because the window lost the focus. There is no
+/// `pointerup` then. (After a usual `pointerup` this comes too, and finds nothing to do.)
+pub fn on_lostpointercapture(ix: SpectInteraction, state: AppState) {
+    if let Drag::Turn3d { way, .. } = ix.drag.get_untracked() {
+        end_turn_3d(ix, state, way);
+        state.interaction.is_dragging().set(false);
+        state.interaction.pointer_is_down().set(false);
+    }
+}
+
 pub fn on_pointerup(
     ev: PointerEvent,
     ix: SpectInteraction,
@@ -1181,10 +1267,9 @@ pub fn on_pointerup(
     }
 
     let drag = ix.drag.get_untracked();
-    if let Drag::Tilt { client_y, .. } = drag {
-        ix.drag.set(Drag::None);
-        let moved = (ev.client_y() as f64 - client_y).abs() >= 3.0;
-        crate::view_3d::save_tilt(state);
+    if let Drag::Turn3d { way, .. } = drag {
+        end_turn_3d(ix, state, way);
+        let moved = way != Turn3d::Undecided;
         // Shift+click without moving moves an edge, as in the flat view. With
         // nothing to extend it is a click of the Hand tool, below.
         let extended = !moved && shift_press(&ev, ix, canvas_ref, state);
@@ -1645,6 +1730,9 @@ pub fn on_touchstart(
             }));
             // New gesture — axis is decided on first significant move.
             ix.pinch_axis.set(None);
+            ix.finger_spin.set_value(None);
+            ix.pinch_deg
+                .set_value(two_finger_direction(&touches).unwrap_or(0.0));
         }
         // End any in-progress single-touch gesture
         state.interaction.is_dragging().set(false);
@@ -1866,6 +1954,9 @@ pub fn on_touchmove(
                 apply_freq_pinch, apply_pinch, two_finger_axes, FreqPinchState, PinchAxis,
             };
             if let Some((mid_x, mid_y, dist_x, dist_y)) = two_finger_axes(&touches) {
+                if ix.pinch_axis.get_untracked().is_none() && spin_3d(&touches, &ps, ix, state) {
+                    return;
+                }
                 let Some(canvas_el) = canvas_ref.get() else {
                     return;
                 };
@@ -2010,6 +2101,51 @@ pub fn on_touchmove(
     }
 }
 
+/// Two fingers that turn around each other spin the 3D surface. `false` when they do
+/// something else, or nothing yet.
+fn spin_3d(
+    touches: &web_sys::TouchList,
+    start: &crate::components::pinch::PinchState,
+    ix: SpectInteraction,
+    state: AppState,
+) -> bool {
+    let (Some((_, mid_y, dist_x, dist_y)), Some(deg)) = (
+        crate::components::pinch::two_finger_axes(touches),
+        two_finger_direction(touches),
+    ) else {
+        return false;
+    };
+    if ix.finger_spin.with_value(Option::is_none) {
+        let twisted = is_twist(
+            ix.pinch_deg.get_value(),
+            deg,
+            start.initial_dist_x.hypot(start.initial_dist_y),
+            dist_x.hypot(dist_y),
+        );
+        if !twisted || !untrack(|| crate::view_3d::shown(state)) {
+            return false;
+        }
+        ix.finger_spin.set_value(Some(TwoFingerSpin {
+            spin: Spin::start(),
+            fingers: Twist::new(deg),
+            mid_y,
+        }));
+    }
+    ix.finger_spin.update_value(|f| {
+        if let Some(f) = f {
+            f.spin.twist(f.fingers.follow(deg), mid_y - f.mid_y);
+        }
+    });
+    true
+}
+
+/// The system took the fingers away, for example for a gesture of its own.
+pub fn on_touchcancel(ix: SpectInteraction) {
+    ix.finger_spin.set_value(None);
+    ix.pinch_state.set(None);
+    ix.pinch_axis.set(None);
+}
+
 pub fn on_touchend(
     ev: web_sys::TouchEvent,
     ix: SpectInteraction,
@@ -2021,6 +2157,7 @@ pub fn on_touchend(
     if remaining < 2 {
         ix.pinch_state.set(None);
         ix.pinch_axis.set(None);
+        ix.finger_spin.set_value(None);
     }
 
     // One finger remains after pinch — re-anchor pan to avoid jump

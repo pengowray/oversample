@@ -4144,6 +4144,41 @@ a.open-link-btn {
 .chart-stage:has(> canvas.view-3d-canvas) > .playhead-line {
     visibility: hidden;
 }
+/* While a drag spins the surface, and until it is back: what is drawn at the
+   surface's usual place is hidden, and the kHz and time scales, which don't
+   apply to a turned surface, are faint. */
+.view-3d-labels,
+.comb-label-frame,
+.pip-pulse-mark-3d,
+.part-mark,
+.mark-flag,
+.playhead-away,
+.annotation-inline-label-editor,
+button.canvas-overflow-btn,
+button.canvas-item-play,
+button.canvas-item-zoom,
+.band-gutter,
+.time-gutter {
+    transition: opacity 0.15s;
+}
+.main-view:has(canvas.view-3d-canvas[data-spinning])
+    :is(
+        .view-3d-labels,
+        .comb-label-frame,
+        .pip-pulse-mark-3d,
+        .part-mark,
+        .mark-flag,
+        .playhead-away,
+        .annotation-inline-label-editor,
+        button.canvas-overflow-btn,
+        button.canvas-item-play,
+        button.canvas-item-zoom
+    ) {
+    opacity: 0;
+}
+.main-view:has(canvas.view-3d-canvas[data-spinning]) :is(.band-gutter, .time-gutter) {
+    opacity: 0.25;
+}
 /* 24px: the smallest height that is easy to press. */
 .dsp-custom-slider-row:has(> .view-3d-value) > .setting-range {
     height: 24px;

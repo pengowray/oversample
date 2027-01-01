@@ -211,6 +211,53 @@ pub fn two_finger_axes(touches: &web_sys::TouchList) -> Option<(f64, f64, f64, f
     Some((mid_x, mid_y, (x1 - x0).abs(), (y1 - y0).abs()))
 }
 
+/// Direction from the first finger to the second, in degrees: 0 to the right, more is
+/// clockwise.
+pub fn two_finger_direction(touches: &web_sys::TouchList) -> Option<f64> {
+    if touches.length() != 2 {
+        return None;
+    }
+    let (a, b) = (touches.get(0)?, touches.get(1)?);
+    let (dx, dy) = (b.client_x() - a.client_x(), b.client_y() - a.client_y());
+    Some(f64::from(dy).atan2(f64::from(dx)).to_degrees())
+}
+
+/// The shorter way round from one direction to another, in degrees.
+fn turn_between(from: f64, to: f64) -> f64 {
+    (to - from + 180.0).rem_euclid(360.0) - 180.0
+}
+
+/// Whether two fingers turn around each other, and don't pinch: one has gone at least
+/// 10 px around the other, and at least twice as far as it came nearer or went away.
+/// Directions are from [`two_finger_direction`], distances in px.
+pub fn is_twist(from_deg: f64, deg: f64, from_dist: f64, dist: f64) -> bool {
+    let around = turn_between(from_deg, deg).to_radians().abs() * (from_dist + dist) / 2.0;
+    around >= 10.0 && around >= 2.0 * (dist - from_dist).abs()
+}
+
+/// How far two fingers have turned around each other, also more than once round.
+#[derive(Clone, Copy, Debug)]
+pub struct Twist {
+    last_deg: f64,
+    total: f64,
+}
+
+impl Twist {
+    pub fn new(deg: f64) -> Self {
+        Self {
+            last_deg: deg,
+            total: 0.0,
+        }
+    }
+
+    /// The degrees turned since the start, clockwise, now that the direction is `deg`.
+    pub fn follow(&mut self, deg: f64) -> f64 {
+        self.total += turn_between(self.last_deg, deg);
+        self.last_deg = deg;
+        self.total
+    }
+}
+
 /// Given a pinch state snapshot and current gesture geometry, compute (new_zoom, new_scroll).
 ///
 /// Anchor-point zoom: the time under the initial midpoint stays fixed as fingers spread/contract.
@@ -300,6 +347,29 @@ mod tests {
             decide_pinch_axis(100.0, 100.0, 120.0, 120.0, 10.0),
             Some(PinchAxis::Horizontal)
         );
+    }
+
+    // ── Twist ──────────────────────────────────────────────────────────────
+
+    #[test]
+    fn a_twist_is_not_a_pinch() {
+        // Fingers 150 px apart, side by side, turned by 10 degrees.
+        assert!(is_twist(0.0, 10.0, 150.0, 152.0));
+        assert!(is_twist(175.0, -175.0, 150.0, 150.0));
+        // Too little to tell yet.
+        assert!(!is_twist(0.0, 2.0, 150.0, 150.0));
+        // Spread to the sides, and up and down, with a little turning.
+        assert!(!is_twist(0.0, 5.0, 150.0, 200.0));
+        assert!(!is_twist(80.0, 84.0, 150.0, 190.0));
+    }
+
+    #[test]
+    fn a_twist_counts_past_half_a_turn() {
+        let mut t = Twist::new(170.0);
+        assert!((t.follow(-170.0) - 20.0).abs() < 1e-9);
+        assert!((t.follow(-60.0) - 130.0).abs() < 1e-9);
+        assert!((t.follow(60.0) - 250.0).abs() < 1e-9);
+        assert!((t.follow(-60.0) - 130.0).abs() < 1e-9);
     }
 
     // ── Time (horizontal) zoom ─────────────────────────────────────────────
