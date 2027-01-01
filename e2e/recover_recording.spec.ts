@@ -25,6 +25,7 @@ import {
   stops,
 } from "./counting_mic";
 import { kept, keptButton, keptList, opensKept } from "./kept_list";
+import { annotate } from "./annotate";
 import { canBeLeft, comesBack, heldLocks, leaves } from "./page_left";
 
 /**
@@ -838,6 +839,25 @@ test("Keep for next visit applies to the recording being made, and leaves those 
   await next.close();
   await listsRecordings(context, 2);
 });
+
+for (const long of [false, true]) {
+  test(`annotations of a ${long ? "long" : "short"} recording are there when it is opened from the list`, async ({ page, context }) => {
+    if (long) await openApp(page);
+    else await opensForShort(page);
+    await starts(page);
+    await page.waitForTimeout(long ? 6_000 : 2_500);
+    await stops(page);
+    await endIsStored(page);
+    await annotate(page, 0.3, 0.5);
+    const regions = async (p: Page) => JSON.stringify((await snap(p)).regions);
+    const made = await regions(page);
+    // Saved a moment after the change.
+    await page.waitForTimeout(2_000);
+    await page.close();
+    const next = await nextPage(context, WHOLE);
+    await expect.poll(() => regions(next), { timeout: 15_000 }).toBe(made);
+  });
+}
 
 test("the app says where a recording is kept", async ({ page }) => {
   await openApp(page);
