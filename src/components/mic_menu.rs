@@ -31,8 +31,8 @@ pub fn ListenButton() -> impl IntoView {
         // Also for "New live recording": on a phone, the Files panel with its button
         // closes when a mic is chosen.
         let pressed = !state.sound_in()
-            && (microphone::is_starting(&state, MicPendingAction::Listen)
-                || state.mic.opening_live_file().get());
+            && (microphone::shows_starting(&state, MicPendingAction::Listen)
+                || microphone::is_starting(&state, MicPendingAction::Arm));
         pressed || (muted() && !ready())
     });
     let armed = Memo::new(move |_| state.hearing_live() && ready());

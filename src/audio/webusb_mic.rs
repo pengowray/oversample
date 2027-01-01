@@ -27,8 +27,8 @@ use crate::audio::mic_backend::{
 use crate::audio::microphone;
 use crate::state::store_fields::*;
 use crate::state::{
-    AppState, ChannelMode, MicAcquisitionState, MicBackend, MicDeviceInfo, MicStrategy,
-    WebUsbProblem,
+    AppState, ChannelMode, MicAcquisitionState, MicBackend, MicDeviceInfo, MicPendingAction,
+    MicStrategy, WebUsbProblem,
 };
 use leptos::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -409,7 +409,7 @@ async fn select_if_known(state: AppState) {
     if free_to_change
         && !state.hearing_live_untracked()
         && !state.recording_now_untracked()
-        && !state.mic.starting_recording().get_untracked()
+        && !microphone::is_starting_untracked(&state, MicPendingAction::Record)
         && !state.mic.show_chooser().get_untracked()
         // Monitor or Record was pressed and waits for the browser's permission.
         && state.mic.acquisition_state().get_untracked() != MicAcquisitionState::Acquiring
@@ -477,8 +477,13 @@ pub(super) fn take_pending() -> (Vec<f32>, u16) {
 /// Open the chosen mic and start its stream. On failure, `webusb_problem` says
 /// why, and Choose Microphone shows it.
 pub(super) async fn open(state: &AppState) -> bool {
+    let stops = crate::audio::mic_backend::stop_count();
     while OPENING.with(Cell::get) {
         crate::web_util::sleep_ms(20).await;
+    }
+    if crate::audio::mic_backend::stop_count() != stops {
+        // A mic that is open now belongs to a later press.
+        return false;
     }
     if is_open() {
         return true;

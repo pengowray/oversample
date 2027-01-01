@@ -313,6 +313,10 @@ pub enum RecordingSource {
     Usb,
 }
 
+/// The error of `stop_recording` for a recording that the mic gave no sound for. The native
+/// side keeps no file of it.
+pub const NO_SAMPLES: &str = "No samples recorded";
+
 /// The `args` of `stop_recording`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

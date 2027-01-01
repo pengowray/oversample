@@ -1887,17 +1887,6 @@ pub enum MicPendingAction {
     Arm,
 }
 
-/// A press of Monitor or Record that is under way.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StartOf {
-    /// Which press it is.
-    pub number: u32,
-    pub action: MicPendingAction,
-    /// Its button shows that it starts: until its sound is on, or the mic was
-    /// stopped.
-    pub shown: bool,
-}
-
 /// Mono or stereo channel mode for mic recording.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum ChannelMode {
@@ -3055,22 +3044,15 @@ pub struct MicState {
     pub acquisition_state: MicAcquisitionState,
     /// Pending mic action (Monitor or Record).
     pub pending_action: Option<MicPendingAction>,
-    /// Debounce: true from Record press until running/abandoned. Set only by
-    /// `microphone::StartGate`.
-    pub starting_recording: bool,
-    /// "New live recording" was pressed, and its file is not open yet. Changed only
-    /// by `microphone::NewLive`.
-    pub opening_live_file: bool,
     /// The recordings that are being stopped and saved. A save is added before
     /// the recording turns off, so that Android's foreground service, which
     /// keeps the app running in the background, stays on until the file is
     /// saved. Changed only in `crate::live_state`.
     pub saves: Vec<crate::live_state::Save>,
-    /// The presses of Monitor or Record that are under way: waiting for a save,
-    /// for a permission or for the mic to open. Android's foreground service
-    /// stays on for them too: it can't be started again while the app is in the
-    /// background. Changed only by `microphone::StartUnderWay`.
-    pub starts_under_way: Vec<StartOf>,
+    /// The presses of Monitor, Record and "New live recording" that are under way.
+    /// Android's foreground service stays on for Monitor and Record: it can't be started
+    /// again while the app is in the background. Changed only in `microphone/starts.rs`.
+    pub starts_under_way: Vec<crate::audio::microphone::StartOf>,
     /// How many "To memory" recordings are being written to a file after their
     /// stop (`record_to::needs_file`). Android's foreground service stays on for
     /// them: `saves` ends when the native side has given the samples.
@@ -3081,8 +3063,6 @@ pub struct MicState {
     /// A recording has been saving for more than a second (the apps only):
     /// "Saving recording…" shows until the save ends. See `mic_backend::begin_save`.
     pub slow_save: bool,
-    /// Monitor or Record was pressed during that save, and starts after it.
-    pub start_after_save: bool,
     /// Maximum bit depth for mic recording (0 = auto).
     pub max_bit_depth: u16,
     /// Mono or stereo channel mode for mic recording.
@@ -3854,14 +3834,11 @@ impl AppState {
             backend: None,
             acquisition_state: MicAcquisitionState::Idle,
             pending_action: None,
-            starting_recording: false,
-            opening_live_file: false,
             saves: Vec::new(),
             starts_under_way: Vec::new(),
             file_writes: 0,
             last_to_memory: false,
             slow_save: false,
-            start_after_save: false,
             max_bit_depth: 0,
             channel_mode: crate::settings::get_raw(crate::settings::keys::MIC_CHANNEL_MODE)
                 .map(|v| ChannelMode::from_key(&v))

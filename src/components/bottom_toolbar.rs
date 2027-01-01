@@ -405,7 +405,7 @@ fn RecordButton() -> impl IntoView {
     let state = expect_context::<AppState>();
     let recording = Memo::new(move |_| state.recording_now());
     let starting = Memo::new(move |_| {
-        !recording.get() && microphone::is_starting(&state, MicPendingAction::Record)
+        !recording.get() && microphone::shows_starting(&state, MicPendingAction::Record)
     });
     let name = Signal::derive(move || {
         if starting.get() {

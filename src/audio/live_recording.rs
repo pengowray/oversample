@@ -285,6 +285,13 @@ impl Drop for SavingMark {
     }
 }
 
+/// Removes the entry of a recording that the mic gave no sound for. Sound that the entry
+/// has is Monitor's, from before the recording.
+pub(crate) fn remove_recording_without_sound(state: &AppState, stopped: StoppedRecording) {
+    stopped.end_live(state);
+    stopped.remove_entry(state);
+}
+
 /// Clean up the live recording file when finalization fails (empty samples,
 /// command error, etc.).  If the file has no audio data and no preview,
 /// removes it entirely.  Otherwise it stays.

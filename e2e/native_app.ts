@@ -235,6 +235,8 @@ export async function stubApp(page: Page) {
         if (!w.__open[args.source]) {
           return Promise.reject(args.source === "usb" ? "USB stream not open" : "Microphone not open");
         }
+        // The mic gave no sound since the start of the recording.
+        if (w.__noSound) return Promise.reject("No samples recorded");
         // `__unpulled`: frames at the end that the page has not been given.
         const frames = w.__exactWav ? w.__served[args.source] - w.__firstFrame + (w.__unpulled ?? 0) : rate;
         w.__wavFrames = frames;

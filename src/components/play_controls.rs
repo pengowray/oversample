@@ -31,7 +31,7 @@ pub fn ToastDisplay() -> impl IntoView {
             <crate::components::scene_bar::SceneNotice/>
             // Like "Buffering…", this stays until the work has ended.
             {move || state.mic.slow_save().get().then(|| {
-                let text = if state.mic.start_after_save().get() {
+                let text = if crate::audio::microphone::start_waits_for_save(&state) {
                     "Saving previous recording first\u{2026}"
                 } else {
                     "Saving recording\u{2026}"
