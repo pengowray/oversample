@@ -267,7 +267,12 @@ pub(super) fn Bars(size: RwSignal<Size>) -> impl IntoView {
             return;
         }
         let at = document().active_element();
-        if let Some(el) = at.filter(|el| el.closest(".pip-box.large").ok().flatten().is_some()) {
+        // A menu of a box that fills the screen is in the box: it keeps the focus for its keys.
+        let in_box = |el: &web_sys::Element| {
+            let inside = |of: &str| el.closest(of).ok().flatten().is_some();
+            inside(".pip-box.large") && !inside(".layer-panel")
+        };
+        if let Some(el) = at.filter(in_box) {
             let _ = el.unchecked_into::<web_sys::HtmlElement>().blur();
         }
     });

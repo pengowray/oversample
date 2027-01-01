@@ -1,6 +1,6 @@
 //! Viewport-aware popup positioning.
 //!
-//! `PopupPanel` portals its content to `<body>` and computes placement against
+//! `PopupPanel` portals its content to `<body>` (`panel_parent`) and computes placement against
 //! the viewport: flip to the opposite side when the preferred side has no
 //! room, shift along the cross-axis to stay on-screen, and cap `max-height`
 //! to the remaining space. It places the popup again when the window or the
@@ -179,19 +179,20 @@ fn add_resize_listener<F: Fn() + 'static>(cb: F) -> Option<(web_sys::Window, Clo
     Some((win, closure))
 }
 
-/// Smart popup wrapper. The caller supplies a `NodeRef` pointing at the
-/// anchor element (typically the trigger button or its row container) and a
-/// signal for open/closed.
-///
-/// When `is_open` is true, the children are rendered into a portal under
-/// `<body>` at a viewport-aware position. The popup re-measures while open
-/// when the window is resized or its own content changes size (a row that
-/// gets longer, a list that fills in). When `is_open` is false, the portal is
-/// unmounted.
-///
-/// `extra_style` is appended to the inline style on the popup `<div>` (useful
-/// for `min-width`, etc.). `class` defaults to `"layer-panel"` so the popup
-/// inherits the existing visual style.
+/// Where an open panel goes in the page: the end of `<body>`, or the full-screen element when
+/// its button is in that. Chrome draws a popover outside the full-screen element over it, but
+/// gives every press on it to the full-screen element.
+fn panel_parent(anchor: NodeRef<leptos::html::Div>) -> Option<web_sys::Element> {
+    let full = document().fullscreen_element();
+    let inside = |full: &web_sys::Element| {
+        anchor
+            .get_untracked()
+            .is_some_and(|a| full.contains(Some(a.as_ref())))
+    };
+    full.filter(inside)
+        .or_else(|| document().body().map(Into::into))
+}
+
 /// A picture-in-picture box that fills the window or the screen is over the whole page, also
 /// over this panel at the end of `<body>`. The panel of a button in it becomes a popover too,
 /// which is over all that was shown before it.
@@ -216,6 +217,19 @@ fn put_over_popover(anchor: NodeRef<leptos::html::Div>, panel: NodeRef<leptos::h
     }
 }
 
+/// Smart popup wrapper. The caller supplies a `NodeRef` pointing at the
+/// anchor element (typically the trigger button or its row container) and a
+/// signal for open/closed.
+///
+/// When `is_open` is true, the children are rendered into a portal
+/// (`panel_parent`) at a viewport-aware position. The popup re-measures while open
+/// when the window is resized or its own content changes size (a row that
+/// gets longer, a list that fills in). When `is_open` is false, the portal is
+/// unmounted.
+///
+/// `extra_style` is appended to the inline style on the popup `<div>` (useful
+/// for `min-width`, etc.). `class` defaults to `"layer-panel"` so the popup
+/// inherits the existing visual style.
 #[component]
 pub fn PopupPanel(
     is_open: Signal<bool>,
@@ -373,7 +387,7 @@ pub fn PopupPanel(
 
     view! {
         <Show when=move || is_open.get() fallback=|| ()>
-            <Portal>
+            <Portal mount=panel_parent(anchor).expect("a page with a body")>
                 <div
                     node_ref=panel_ref
                     class=class

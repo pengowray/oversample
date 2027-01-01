@@ -288,6 +288,28 @@ test.describe("garden", () => {
     expect(errors).toEqual([]);
   });
 
+  // Chrome gives no press to a menu that is outside the full-screen element.
+  test("the Show menu takes presses in full screen", async ({ page }) => {
+    const errors = await open(page);
+    await box(page).getByRole("button", { name: "Full screen" }).click();
+    await expect.poll(() => page.evaluate(() => !!document.fullscreenElement)).toBe(true);
+    await show(page).click();
+    await option(page, "Labels").click();
+    await expect(option(page, "Labels")).toHaveAttribute("aria-checked", "false");
+    await option(page, "Debug view").click();
+    await expect(option(page, "Debug view")).toHaveAttribute("aria-checked", "true");
+    await expect(box(page).locator(".garden-debug-row").first()).toBeVisible();
+    // The menu keeps the keyboard focus after a press, so its keys work.
+    await page.keyboard.press("ArrowUp");
+    await expect(option(page, "Frequency scale")).toBeFocused();
+    await page.screenshot({ path: "test-results/garden-full-screen-menu.png" });
+    // A press outside closes the menu, and the box stays large.
+    await page.mouse.click(300, 300);
+    await expect(option(page, "Labels")).toHaveCount(0);
+    await expect(box(page)).toHaveClass(/large/);
+    expect(errors).toEqual([]);
+  });
+
   test("a plant's name is there while the pointer is on it, also without labels", async ({ page }) => {
     const errors = await open(page, "test.wav", fs.readFileSync("research/small-models/app/test.wav"));
     await box(page).getByRole("button", { name: "Fill the window" }).click();
@@ -471,6 +493,8 @@ test.describe("garden on a phone", () => {
     await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
     await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles({ name: "notes.wav", mimeType: "audio/wav", buffer: notes() });
     await expect(box(page).locator(".pip-garden-host canvas")).toBeAttached({ timeout: 30_000 });
+    // The canvas is there before the Garden has loaded.
+    await page.waitForFunction(() => !!(window as any).__oversample_garden);
     const strip = page.locator(".pip-layer.strip");
     const scrolled = () => strip.evaluate((e) => e.scrollLeft);
     const asked = () =>
