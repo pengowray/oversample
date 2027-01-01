@@ -186,36 +186,68 @@ test.describe("on a phone", () => {
     await waits(page, "mic_start_recording");
   }
 
-  test("a second Stop turns Monitor off, also when the cancelled recording has begun meanwhile", async ({ page }) => {
+  test("a cancelled recording ends as soon as it has begun, and a second Stop turns Monitor off", async ({ page }) => {
     await recordsWhileMonitoring(page);
     await stop(page).click();
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__saveEnds = new Promise<void>((r) => { w.__endSave = r; });
+    });
     await letsGo(page, "mic_start_recording");
-    await waits(page, NOTIFIES);
-    expect(await recording(page)).toBe(true);
+    await expect.poll(() => count(page, "stop_recording"), { timeout: 5_000 }).toBe(1);
+    expect(await recording(page)).toBe(false);
+    expect(await listening(page)).toBe(true);
     await expect(stop(page)).toHaveAttribute("title", /^Stop monitoring/);
     await stop(page).click();
     await expect.poll(() => listening(page)).toBe(false);
-    await letsGo(page, NOTIFIES);
-    await expect.poll(() => recording(page)).toBe(false);
+    await saveEnds(page);
     await page.waitForTimeout(1_000);
+    expect(await recording(page)).toBe(false);
     expect(await listening(page)).toBe(false);
-    expect(await count(page, "stop_recording")).toBe(1);
     expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+    // Android was not told about this recording.
+    expect(await count(page, NOTIFIES)).toBe(1);
   });
 
-  test("Stop ends the recording, and a second press of Record made before it began does not start another", async ({ page }) => {
-    await recordsWhileMonitoring(page);
-    await page.keyboard.press("Space");
+  for (const [name, stops] of [
+    ["Stop", (page: Page) => stop(page).click()],
+    ["\"Monitor only\"", WAYS[3][1]],
+  ] as const) {
+    test(`${name} ends the recording, and the Record pressed before it began does not start another`, async ({ page }) => {
+      const MODEL = "plugin:geolocation|getDeviceModel";
+      await recordsWhileMonitoring(page);
+      await page.keyboard.press("Space");
+      await holds(page, MODEL);
+      await page.keyboard.press("r");
+      await waits(page, MODEL);
+      await letsGo(page, "mic_start_recording");
+      await expect.poll(() => recording(page)).toBe(true);
+      await stops(page);
+      await expect.poll(() => recording(page)).toBe(false);
+      await letsGo(page, MODEL);
+      await letsGo(page, NOTIFIES);
+      await page.waitForTimeout(1_500);
+      expect(await recording(page)).toBe(false);
+      expect(await count(page, "mic_start_recording")).toBe(1);
+    });
+  }
+
+  test("Escape, then Stop, saves a recording while Android has not answered about its notification", async ({ page }) => {
+    await opensApp(page);
+    await page.locator(".toolbar-sidebar-tab-left").click();
+    await expect(page.locator(".sidebar-backdrop.open")).toHaveCount(0);
+    await choosesMic(page);
+    await holds(page, NOTIFIES);
     await page.keyboard.press("r");
-    await letsGo(page, "mic_start_recording");
     await waits(page, NOTIFIES);
-    expect(await recording(page)).toBe(true);
-    await stop(page).click();
+    await expect.poll(() => recording(page)).toBe(true);
+    await page.waitForTimeout(500);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Space");
     await letsGo(page, NOTIFIES);
-    await expect.poll(() => recording(page)).toBe(false);
-    await page.waitForTimeout(1_500);
-    expect(await recording(page)).toBe(false);
-    expect(await count(page, "mic_start_recording")).toBe(1);
+    await expect.poll(() => count(page, "stop_recording"), { timeout: 5_000 }).toBe(1);
+    await expect(entries(page).filter({ hasText: "batcap_" })).toContainText("1.0s");
+    await expect(page.locator(".status-toast", { hasText: /failed/i })).toHaveCount(0);
   });
 
   test("Record works again after Android did not answer about the notification of the recording before", async ({ page }) => {
@@ -229,10 +261,8 @@ test.describe("on a phone", () => {
     await expect.poll(() => recording(page)).toBe(true);
     await page.keyboard.press("r");
     await expect.poll(() => recording(page)).toBe(false);
-    // A turn at the mic is waited for, for 10 s at most.
     await page.keyboard.press("r");
-    await expect(record(page)).toHaveAttribute("aria-busy", busy);
-    await expect.poll(() => recording(page), { timeout: 40_000 }).toBe(true);
+    await expect.poll(() => recording(page), { timeout: 5_000 }).toBe(true);
     expect(await count(page, "mic_start_recording")).toBe(2);
   });
 });
@@ -443,6 +473,23 @@ test("Monitor turned off stays off when the app has read what its first mic can 
   await page.waitForTimeout(1_500);
   expect(await listening(page)).toBe(false);
   await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
+});
+
+test("Monitor turned off before the mic has answered leaves no entry", async ({ page }) => {
+  await opensApp(page);
+  await choosesMic(page);
+  await holds(page, "mic_set_listening");
+  await page.keyboard.press("l");
+  await waits(page, "mic_set_listening");
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page)).toBe(false);
+  await letsGo(page, "mic_set_listening");
+  await page.waitForTimeout(1_000);
+  await expect(entries(page)).toHaveCount(0);
+  // The next press works.
+  await page.keyboard.press("l");
+  await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+  await expect(entries(page)).toHaveCount(1);
 });
 
 test("the note about the save no longer says that a recording waits, after it was cancelled", async ({ page }) => {

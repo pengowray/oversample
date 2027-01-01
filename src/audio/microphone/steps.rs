@@ -238,13 +238,17 @@ pub(super) async fn do_start_recording(state: &AppState, backend: MicBackend, st
             // Recording on and listening off in one write: the loop goes on.
             // Play is off while recording (`off::start_playback`).
             crate::audio::playback::stop_any(state);
-            // This press was cancelled, and Record was not pressed again.
-            let cancelled = !is_starting_untracked(state, MicPendingAction::Record);
+            let ended_by = start.ended_by();
+            // The user cancelled this recording alone, and did not press Record again.
+            let cancelled = ended_by == Some(EndedBy::RecordCancelled)
+                && !is_starting_untracked(state, MicPendingAction::Record);
+            // `stopped` waits for its turn, and then saves this recording.
+            let mic_stopped = matches!(
+                ended_by,
+                Some(EndedBy::MicStopped | EndedBy::AllCancelled)
+            );
             let monitors = state.hearing_live_untracked()
                 || is_starting_untracked(state, MicPendingAction::Listen);
-            if cancelled {
-                start.stops_recording();
-            }
             crate::live_state::recording_on(state, js_sys::Date::now(), origin);
             if cancelled && monitors {
                 // Monitor then goes on, or starts, when the recording is saved.
@@ -277,24 +281,26 @@ pub(super) async fn do_start_recording(state: &AppState, backend: MicBackend, st
                 spawn_smooth_scroll_animation(*state);
                 Some(idx)
             };
-            // Keep capturing if the app is backgrounded (Android foreground service).
-            // No check: the recording is on.
-            start_foreground_service(state, "recording").await;
             log::info!(
                 "Recording started ({:?}, pre-roll={}, file_idx={:?})",
                 backend,
                 has_listen_file,
                 file_idx
             );
-            if cancelled {
-                drop(turn);
-                // When the mic was stopped, `stopped` ends and saves the recording.
-                let alone = start.ended_by() == Some(EndedBy::RecordCancelled);
-                if alone && state.recording_now_untracked() {
-                    // No check: it is the last step.
-                    do_stop_recording(state, backend, at_press).await;
-                }
+            // A stop needs the turn, and what follows can take long.
+            drop(turn);
+            if mic_stopped {
+                return;
             }
+            if cancelled {
+                // No check: it is the last step. Before the wait below, so that the user
+                // never sees this recording: a second press of Stop is for Monitor.
+                do_stop_recording(state, backend, at_press).await;
+                return;
+            }
+            // Keep capturing if the app is backgrounded (Android foreground service).
+            // No check: the recording is on.
+            start_foreground_service(state, "recording").await;
         }
         Err(e) => {
             log::error!("start_recording failed: {}", e);

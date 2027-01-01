@@ -391,7 +391,7 @@ fn StopButton() -> impl IntoView {
         if !microphone::stop_is_for_mic(&state) {
             return "Stop, and go back to where playback started".to_string();
         }
-        let does = if state.recording_now() && !microphone::recording_was_cancelled(&state) {
+        let does = if state.recording_now() {
             "Stop recording"
         } else if microphone::is_starting(&state, MicPendingAction::Record) {
             "Cancel recording"

@@ -32,8 +32,6 @@ pub struct StartOf {
     ended: Option<EndedBy>,
     /// It waits for its turn behind a recording that is being saved.
     after_save: bool,
-    /// Its recording has begun although the user had cancelled it, and is being stopped.
-    stops_recording: bool,
 }
 
 /// Why starts end. When a start is ended twice, the later one in this list stays.
@@ -115,7 +113,6 @@ impl Start {
             in_choice,
             ended: None,
             after_save: false,
-            stops_recording: false,
         };
         state.mic.starts_under_way().update(|starts| starts.push(start));
         let state = *state;
@@ -174,12 +171,6 @@ impl Start {
     /// pressed after Record turns the sound on during the recording.
     pub(super) fn began(&self) {
         change_starts(&self.state, |start| start.after_began(self.number));
-    }
-
-    /// The user had cancelled the recording that has just begun, and it is stopped now
-    /// ([`recording_was_cancelled`]).
-    pub(super) fn stops_recording(&self) {
-        change_start(&self.state, self.number, |start| start.stops_recording = true);
     }
 }
 
@@ -246,12 +237,6 @@ pub(crate) fn start_under_way(state: &AppState) -> bool {
     any_start(state, |start| start.shown)
 }
 
-/// The recording that is on has only just begun, and is being stopped, because the user
-/// cancelled it before it began. Tracked.
-pub(crate) fn recording_was_cancelled(state: &AppState) -> bool {
-    any_start(state, |start| start.stops_recording) && state.recording_now()
-}
-
 /// A start waits for a recording that is being saved, for the notice about the save.
 /// Tracked.
 pub(crate) fn start_waits_for_save(state: &AppState) -> bool {
@@ -277,7 +262,6 @@ mod tests {
             in_choice: false,
             ended: None,
             after_save: false,
-            stops_recording: false,
         }
     }
 

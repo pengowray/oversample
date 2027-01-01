@@ -1,6 +1,7 @@
 //! A recording that begins or stops: where its sound begins, what is shown, and its save.
 
 use super::service::stop_foreground_service;
+use super::starts::{end_starts, EndedBy};
 use super::{do_start_listening, is_starting_untracked};
 use crate::audio::live_recording::{
     cleanup_failed_recording, finalize_long_recording, finalize_received_sound,
@@ -200,6 +201,9 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
 
 /// Stop recording and finalize.
 pub(super) async fn do_stop_recording(state: &AppState, backend: MicBackend, at_stop: AtStop) {
+    // Record pressed again while this recording began can still wait, for the phone's
+    // location for example.
+    end_starts(state, EndedBy::RecordCancelled);
     let stops = mic_backend::stop_count();
     let was_listening = state.hearing_live_untracked();
     let stopping = recording_off(state, at_stop);

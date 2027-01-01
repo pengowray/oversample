@@ -22,8 +22,7 @@ pub(crate) use service::{
 };
 pub use starts::StartOf;
 pub(crate) use starts::{
-    is_starting, is_starting_untracked, recording_was_cancelled, shows_starting, start_under_way,
-    start_waits_for_save,
+    is_starting, is_starting_untracked, shows_starting, start_under_way, start_waits_for_save,
 };
 pub(crate) use steps::{after_choice, stop_recording_and_listen};
 
@@ -134,6 +133,10 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
     // as soon as the native side starts streaming.
     listening_on(state);
     backend.set_listening(state, true).await;
+    if !state.hearing_live_untracked() {
+        // Turned off meanwhile.
+        return;
+    }
     if kept {
         backend.clear_buffer();
     }
@@ -208,8 +211,6 @@ pub async fn toggle_record(state: &AppState) {
     // If already recording, stop
     if state.recording_now_untracked() {
         state.log_debug("info", "toggle_record: stopping");
-        // Record pressed again while this recording began still waits for its turn.
-        end_starts(state, EndedBy::RecordCancelled);
         if let Some(backend) = resolve_active_backend(state) {
             do_stop_recording(state, backend, AtStop::now(*state)).await;
         }
@@ -307,15 +308,11 @@ pub(crate) fn space_is_for_mic(state: &AppState) -> bool {
 /// Stops the recording, or else the listening. A recording or listening that has not
 /// started yet is cancelled. Never starts anything.
 pub async fn stop_live(state: &AppState) {
-    let hearing = state.hearing_live_untracked();
-    // A recording that was cancelled before it began is stopped already. A second press
-    // is then for Monitor.
-    let was_cancelled = untrack(|| recording_was_cancelled(state));
-    if state.recording_now_untracked() && !(was_cancelled && hearing) {
+    if state.recording_now_untracked() {
         toggle_record(state).await;
     } else if is_starting_untracked(state, MicPendingAction::Record) {
         cancel_record_start(state);
-    } else if hearing {
+    } else if state.hearing_live_untracked() {
         toggle_listen(state).await;
     } else if untrack(|| start_under_way(state)) {
         cancel_starts_and_stop(state);

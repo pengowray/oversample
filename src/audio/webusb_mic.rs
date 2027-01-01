@@ -477,8 +477,13 @@ pub(super) fn take_pending() -> (Vec<f32>, u16) {
 /// Open the chosen mic and start its stream. On failure, `webusb_problem` says
 /// why, and Choose Microphone shows it.
 pub(super) async fn open(state: &AppState) -> bool {
+    let stops = crate::audio::mic_backend::stop_count();
     while OPENING.with(Cell::get) {
         crate::web_util::sleep_ms(20).await;
+    }
+    if crate::audio::mic_backend::stop_count() != stops {
+        // A mic that is open now belongs to a later press.
+        return false;
     }
     if is_open() {
         return true;
