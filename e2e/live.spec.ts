@@ -444,6 +444,42 @@ test("the live view keeps running when a recording stops while listening", async
   await expect.poll(async () => (await snapshot(page)).currentFile).toContain("batcap_");
 });
 
+test("Monitor goes on after a recording that was started from it", async ({ page }) => {
+  test.setTimeout(90_000);
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await page.waitForFunction(() => typeof (window as any).__oversample_test === "function");
+  const record = page.locator(".rec-btn");
+  const listen = page.locator(".listen-btn");
+  await listen.click();
+  await expect.poll(async () => (await snapshot(page)).liveTotalTime, { timeout: 25_000 }).toBeGreaterThan(1);
+  for (const made of [1, 2]) {
+    await record.click();
+    await expect.poll(async () => (await snapshot(page)).recording).toBe(true);
+    expect((await snapshot(page)).listening).toBe(false);
+    await page.waitForTimeout(1500);
+    await record.click();
+    await expect.poll(async () => (await snapshot(page)).recording).toBe(false);
+    await expect.poll(async () => (await snapshot(page)).listening).toBe(true);
+    await expect(page.locator(".file-item", { hasText: "batcap_" })).toHaveCount(made);
+    await page.waitForTimeout(1500);
+    const a = await snapshot(page);
+    expect(a.listening).toBe(true);
+    await page.waitForTimeout(1000);
+    const b = await snapshot(page);
+    expect(b.liveTotalTime).toBeGreaterThan(a.liveTotalTime + 0.5);
+    expect(b.following).toBe(true);
+  }
+  await listen.click();
+  await expect.poll(async () => (await snapshot(page)).liveActive).toBe(false);
+  // Each recording has its sound.
+  for (const n of [0, 1]) {
+    await page.locator(".file-item", { hasText: "batcap_" }).nth(n).click();
+    await expect(page.locator(".play-main-btn")).toBeEnabled();
+    await expect.poll(async () => (await snapshot(page)).duration).toBeGreaterThan(1);
+  }
+});
+
 // ── Chromagram ──────────────────────────────────────────────────────────
 
 async function openChromagram(page: Page) {

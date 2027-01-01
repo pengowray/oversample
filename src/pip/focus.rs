@@ -60,6 +60,8 @@ impl Opened {
 /// A moment in a recording or in the live buffer.
 #[derive(Clone)]
 pub struct Focus {
+    /// Two channels are heard, left and right.
+    pub in_stereo: bool,
     pub why: Why,
     pub key: SoundKey,
     /// Seconds from the sound's first sample.
@@ -232,7 +234,10 @@ impl Focus {
     pub fn playing(file: &LoadedFile, view: ChannelView, at_s: f64) -> Option<Self> {
         let rate = file.audio.sample_rate;
         let source = file.audio.source.clone();
+        let in_stereo =
+            source.channel_count() == 2 && source.resolve_view(view) == ChannelView::Stereo;
         (rate > 0).then(|| Self {
+            in_stereo,
             why: Why::Playing,
             key: SoundKey {
                 file: Some(file.id),
@@ -252,6 +257,7 @@ impl Focus {
     #[cfg(test)]
     pub fn of_test(file: u64, rate: u32, secs: f64) -> Self {
         Self {
+            in_stereo: false,
             why: Why::Rest,
             key: SoundKey {
                 file: Some(file),
@@ -285,6 +291,7 @@ impl Focus {
         let end = crate::audio::mic_backend::live_ring_base()
             + crate::audio::mic_backend::with_live_samples(state.is_tauri, |s| s.len()) as u64;
         Some(Self {
+            in_stereo: false,
             why: Why::Live,
             key: SoundKey {
                 file: None,
@@ -310,6 +317,16 @@ impl Focus {
             source: Some(source),
             slow: self.slow,
         })
+    }
+
+    /// The recording, for a measure of where its sound is heard. `key` has the mono mix for
+    /// a recording that is heard in stereo, as the display reads it.
+    pub fn recording_as_heard(&self) -> Option<crate::region::Sound> {
+        let mut sound = self.recording()?;
+        if self.in_stereo {
+            sound.key.view = ChannelView::Stereo;
+        }
+        Some(sound)
     }
 
     pub fn sound(&self) -> SoundId {

@@ -25,16 +25,26 @@ pub enum Live {
     Stopped { entry: u64 },
     /// Sound comes in and is heard, and is not recorded.
     Listening { entry: Option<u64> },
-    /// Sound is recorded. `monitor`: it is also heard (Monitor on during a
-    /// recording). `origin`: where the recording's first sample is in the live
+    /// Sound is recorded. `origin`: where the recording's first sample is in the live
     /// view's time.
     Recording {
         entry: Option<u64>,
         started_ms: f64,
         to_memory: bool,
-        monitor: bool,
+        monitor: Monitor,
         origin: Origin,
     },
+}
+
+/// Monitor during a recording.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Monitor {
+    Off,
+    /// It was on when the recording began. Live sound is not heard, so that the mic does
+    /// not record it from the speakers, and Monitor starts again after the recording.
+    AfterStop,
+    /// Live sound is heard too, because the user pressed Monitor during the recording.
+    On,
 }
 
 /// Where a recording's first sample is in the live view's time (seconds since
@@ -116,7 +126,7 @@ impl Live {
     pub fn heard(self) -> bool {
         match self {
             Live::Listening { .. } => true,
-            Live::Recording { monitor, .. } => monitor,
+            Live::Recording { monitor, .. } => monitor == Monitor::On,
             _ => false,
         }
     }
@@ -162,7 +172,7 @@ impl Live {
                 entry,
                 started_ms,
                 to_memory,
-                monitor: on,
+                monitor: if on { Monitor::On } else { Monitor::Off },
                 origin,
             },
             other => other,
@@ -175,18 +185,34 @@ impl Live {
             entry: self.entry(),
             started_ms,
             to_memory,
-            monitor: false,
+            monitor: if self.heard() { Monitor::AfterStop } else { Monitor::Off },
             origin,
         }
     }
 
+    /// Monitor was on before the recording that is being made, and starts again after it.
+    fn monitor_waits(self) -> bool {
+        matches!(self, Live::Recording { monitor: Monitor::AfterStop, .. })
+    }
+
+    /// Monitor goes on after the recording that is being made.
+    fn with_monitor_after(self) -> Live {
+        match self {
+            Live::Recording { entry, started_ms, to_memory, monitor: Monitor::Off, origin } => {
+                let monitor = Monitor::AfterStop;
+                Live::Recording { entry, started_ms, to_memory, monitor, origin }
+            }
+            other => other,
+        }
+    }
+
     /// The recording stops. Its entry stays the live entry, and listening goes
-    /// on when the monitor was on. Nothing changes when no recording is made.
+    /// on when live sound was heard. Nothing changes when no recording is made.
     fn with_recording_off(self) -> Live {
         match self {
             Live::Recording {
                 entry,
-                monitor: true,
+                monitor: Monitor::On,
                 ..
             } => Live::Listening { entry },
             Live::Recording { entry, .. } => Live::idle(entry, true),
@@ -351,6 +377,11 @@ impl AppState {
     /// [`Self::hearing_live_untracked`], or None once the app's state is gone.
     pub fn try_hearing_live_untracked(&self) -> Option<bool> {
         self.mic.live().try_get_untracked().map(Live::heard)
+    }
+
+    /// Monitor was on before the recording that is being made, and starts again after it.
+    pub fn monitor_waits_untracked(&self) -> bool {
+        self.mic.live().get_untracked().monitor_waits()
     }
 
     /// A recording is being made. Tracked.
@@ -556,12 +587,18 @@ pub(crate) fn set_hearing(state: &AppState, on: bool) {
 }
 
 /// A recording starts in the live entry, at `started_ms`, with its first sample
-/// at `origin` in the live view. Live sound is not heard until Monitor is pressed
-/// again.
+/// at `origin` in the live view. Live sound is not heard until the recording stops, or
+/// Monitor is pressed.
 pub(crate) fn recording_on(state: &AppState, started_ms: f64, origin: Origin) {
     let to_memory = state.mic.last_to_memory().get_untracked();
     let live = state.mic.live().get_untracked();
     set(state, live.with_recording_on(started_ms, to_memory, origin));
+}
+
+/// Monitor goes on after the recording that is being made, as when it was on before.
+pub(crate) fn monitor_after(state: &AppState) {
+    let live = state.mic.live().get_untracked();
+    set(state, live.with_monitor_after());
 }
 
 /// The recording, if one is made, stops. Its entry stays the live entry.
@@ -750,7 +787,7 @@ pub(crate) fn entry_has_sound(state: &AppState, file_id: u64) {
 
 #[cfg(test)]
 mod tests {
-    use super::{shows_live_view, Live, Origin, Save};
+    use super::{shows_live_view, Live, Monitor, Origin, Save};
 
     /// The values the mic's state had before `Live`: listening, recording and
     /// the live entry.
@@ -781,7 +818,7 @@ mod tests {
         }
         for entry in [None, Some(1), Some(2)] {
             out.push(Live::Listening { entry });
-            for monitor in [false, true] {
+            for monitor in [Monitor::Off, Monitor::AfterStop, Monitor::On] {
                 out.push(Live::Recording {
                     entry,
                     started_ms: 5.0,
@@ -817,6 +854,21 @@ mod tests {
     }
 
     #[test]
+    fn monitor_starts_again_after_a_recording_only_when_it_was_on_and_not_pressed_since() {
+        for live in all() {
+            let recording = live.with_recording_on(7.0, true, Origin::Secs(0.0));
+            assert_eq!(recording.monitor_waits(), live.heard(), "{live:?}");
+            for on in [false, true] {
+                assert!(!recording.with_heard(on, |_| false).monitor_waits(), "{live:?}");
+            }
+            assert!(!recording.with_recording_off().monitor_waits(), "{live:?}");
+            assert!(recording.with_monitor_after().monitor_waits());
+            let heard = recording.with_heard(true, |_| false);
+            assert_eq!(heard.with_monitor_after(), heard);
+        }
+    }
+
+    #[test]
     fn recording_off_changes_only_recording() {
         for live in all() {
             let (heard, _, entry) = fields(live);
@@ -845,7 +897,7 @@ mod tests {
             entry: Some(4),
             started_ms: 1.0,
             to_memory: false,
-            monitor: false,
+            monitor: Monitor::Off,
             origin: Origin::Secs(0.0),
         };
         assert_eq!(recording.with_recording_off(), Live::Stopped { entry: 4 });
@@ -853,7 +905,7 @@ mod tests {
             entry: Some(4),
             started_ms: 1.0,
             to_memory: false,
-            monitor: true,
+            monitor: Monitor::On,
             origin: Origin::Secs(0.0),
         };
         assert_eq!(
@@ -915,7 +967,7 @@ mod tests {
             entry: Some(1),
             started_ms: 1.0,
             to_memory: false,
-            monitor: false,
+            monitor: Monitor::Off,
             origin: Origin::Secs(4.0),
         };
         for on in [false, true] {

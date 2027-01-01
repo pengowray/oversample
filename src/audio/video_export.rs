@@ -73,6 +73,7 @@ struct ThreeD {
     /// Height of the loudest sound, in percent of the picture's height.
     height_pct: f64,
     see_through_pct: f64,
+    front_opacity_pct: f64,
 }
 
 /// Default audio bitrate (bits per second).
@@ -882,6 +883,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             surface,
             height_pct: state.spect.height_3d().get_untracked(),
             see_through_pct: state.spect.see_through_3d().get_untracked(),
+            front_opacity_pct: state.spect.front_opacity_3d().get_untracked(),
         })
     } else {
         None
@@ -1447,6 +1449,7 @@ fn render_frame_3d(
             end_px: (r.duration - scroll_offset) * px_per_sec,
             height_pct: three.height_pct,
             see_through_pct: three.see_through_pct,
+            front_opacity_pct: three.front_opacity_pct,
             colormap: r.colormap,
             behind_layers: r.layers.as_ref().map(|l| l.background),
             crop_lo: r.freq_crop_lo,

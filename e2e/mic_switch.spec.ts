@@ -6,7 +6,7 @@ import { starts, storeModels, V3_BYTES, V3_CLASSES, V3_FILE } from "./fake_class
 
 /**
  * Changing the mic while one is open, opening or closing (src/audio/microphone.rs
- * `stopped` and `set_strategy`, src/audio/mic_backend.rs `queue_turn`).
+ * `stopped` and `set_strategy`, src/audio/mic_backend/turns.rs `queue_turn`).
  *
  * The app tests run with a fake `__TAURI_INTERNALS__` that keeps which mic is
  * open, as the native side does: closing takes `__closeDelay` ms and then closes
@@ -67,7 +67,9 @@ const mainCanvas = (page: Page) => page.locator(".main-view .chart-stage > canva
  * `top` and `bottom` are parts of the view's height: a drag that starts on a
  * handle of an earlier annotation resizes that one, so a second annotation at
  * about the same time needs other heights. Gives the selection's times. */
-async function annotates(page: Page, a: number, b: number, top = 0.3, bottom = 0.6): Promise<Times> {
+async function annotates(
+  page: Page, a: number, b: number, top = 0.3, bottom = 0.6, types = async () => {},
+): Promise<Times> {
   const box = (await mainCanvas(page).boundingBox())!;
   const view = await liveSnap(page);
   const length = view.liveViewShown ? view.liveTotalTime : view.duration;
@@ -84,6 +86,7 @@ async function annotates(page: Page, a: number, b: number, top = 0.3, bottom = 0
   const regions = (await liveSnap(page)).regions?.length ?? 0;
   await page.locator('.canvas-overflow-btn[title="Selection options"]').click();
   await page.locator(".canvas-overflow-item", { hasText: /^Annotate (Region|Segment)$/ }).click();
+  await types();
   await page.keyboard.press("Enter");
   await expect.poll(async () => (await liveSnap(page)).regions?.length ?? 0).toBe(regions + 1);
   return sel!;
@@ -672,6 +675,11 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.keyboard.press("r");
     await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
     await expect(run).toHaveAttribute("title", "Stop recording first.");
+    // Monitor stays off after it, so the recording stays the open file.
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(true);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(false);
     await stops(page);
     await saveEnds(page);
     await expect(files(page).filter({ hasText: "batcap_saved.wav" })).toHaveCount(1, { timeout: 10_000 });
@@ -1059,11 +1067,16 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.waitForTimeout(secs * 1000);
   }
 
+  /** Records, with Monitor off after it: the recording stays the open file. */
   async function recordsNow(page: Page) {
     await page.keyboard.press("r");
     await expect
       .poll(async () => (await snap(page)).recording, { timeout: 15_000 })
       .toBe(true);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(true);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(false);
   }
 
   /** Where the saved recording starts in the live view's seconds, and its
@@ -1222,6 +1235,26 @@ test.describe("a save that takes minutes, in the apps", () => {
     await files(page).filter({ hasText: "batcap_" }).click();
     await expect.poll(async () => (await liveSnap(page)).liveViewShown).toBe(true);
     expect((await snap(page)).recording).toBe(true);
+  });
+
+  test("Monitor starts behind the recording while the label of an annotation is typed", async ({ page }) => {
+    await opensApp(page);
+    await recordsFromListening(page, 1, "To file");
+    await page.keyboard.press("r");
+    await expect.poll(async () => (await snap(page)).recording, { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(2000);
+    await stops(page);
+    await annotates(page, 0.6, 0.8, 0.3, 0.6, async () => {
+      await page.keyboard.type("Bat 7");
+      await saveEnds(page);
+      await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+      await page.waitForTimeout(500);
+      expect((await snap(page)).currentFile).toContain("batcap_");
+    });
+    await expect(page.locator(".file-item", { hasText: "Live mic" })).toHaveCount(1);
+    await expect
+      .poll(() => page.evaluate(() => JSON.stringify((window as any).__annotationWrites)), { timeout: 15_000 })
+      .toContain("Bat 7");
   });
 
   test("the live picture during a save, on a phone-sized window", async ({ page }) => {
@@ -1902,8 +1935,10 @@ test.describe("in the browser", () => {
     const during = await annotates(page, 0.75, 0.85);
     await page.keyboard.press("r");
     await expect.poll(async () => (await snap(page)).recording).toBe(false);
-    await expect.poll(async () => (await liveSnap(page)).liveViewShown, { timeout: 10_000 }).toBe(false);
+    // Monitor goes on in an entry of its own.
+    await expect.poll(async () => (await snap(page)).currentFile).toContain("Live mic");
     await page.locator(".file-item", { hasText: "batcap_" }).click();
+    await expect.poll(async () => (await liveSnap(page)).liveViewShown, { timeout: 10_000 }).toBe(false);
     const length = (await snap(page)).duration;
     sameTimes(await regionsOf(page), [[inFile(during.timeStart, origin, length), inFile(during.timeEnd, origin, length)]]);
   });

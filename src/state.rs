@@ -3060,6 +3060,9 @@ pub struct MicState {
     /// The recording under way, or else the last one, is "To memory". The Record
     /// menu is for the next one. Native mics only.
     pub last_to_memory: bool,
+    /// The entry of the recording that stopped last, for
+    /// `file_status::offered_unsaved`.
+    pub last_recording: Option<u64>,
     /// A recording has been saving for more than a second (the apps only):
     /// "Saving recording…" shows until the save ends. See `mic_backend::begin_save`.
     pub slow_save: bool,
@@ -3141,6 +3144,9 @@ pub struct SpectState {
     /// How far up the 3D picture the low frequencies are see-through, in percent
     /// of the kHz range in view. 0 is off.
     pub see_through_3d: f64,
+    /// How solid the see-through part of the 3D picture is at the front edge, in
+    /// percent.
+    pub front_opacity_3d: f64,
     /// Colormap preference (when not overridden by HFR/flow).
     pub colormap_preference: Colormap,
     /// Colormap preference used when HFR mode is active.
@@ -3841,6 +3847,7 @@ impl AppState {
             starts_under_way: Vec::new(),
             file_writes: 0,
             last_to_memory: false,
+            last_recording: None,
             slow_save: false,
             max_bit_depth: 0,
             channel_mode: crate::settings::get_raw(crate::settings::keys::MIC_CHANNEL_MODE)
@@ -3904,6 +3911,11 @@ impl AppState {
                     0.0,
                 )
                 .clamp(0.0, crate::view_3d::MAX_SEE_THROUGH_PCT),
+                front_opacity_3d: crate::settings::get_f64(
+                    crate::settings::keys::FRONT_OPACITY_3D,
+                    crate::view_3d::DEFAULT_FRONT_OPACITY_PCT,
+                )
+                .clamp(0.0, crate::view_3d::MAX_FRONT_OPACITY_PCT),
                 colormap_preference: Colormap::Viridis,
                 hfr_colormap_preference: Colormap::Inferno,
                 auto_range: true,

@@ -130,6 +130,13 @@ for (const listenFirst of [false, true]) {
     await expect
       .poll(async () => recording())
       .toBe(true);
+    if (listenFirst) {
+      // Monitor stays off after the recording, which then stays the open file.
+      await page.locator(".listen-btn").click();
+      await expect.poll(async () => (await snapshot(page)).listening).toBe(true);
+      await page.locator(".listen-btn").click();
+      await expect.poll(async () => (await snapshot(page)).listening).toBe(false);
+    }
     await page.locator(".view-radio-group .mode-radio-btn").first().click();
     await page.getByRole("tab", { name: "Chromagram" }).click();
     await expect(page.getByRole("button", { name: /^Match recording/ })).toHaveText(

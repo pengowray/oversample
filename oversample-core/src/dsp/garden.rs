@@ -10,6 +10,8 @@
 //! wave: a level's window is 32 ms long, which is too coarse for a picture that has to
 //! move with the sound.
 
+use crate::audio::source::ChannelView;
+use crate::dsp::stereo_image::sides;
 use crate::measure::worker::Wire;
 use crate::measure::{Cut, Edges, Measure, Pace, PieceSound, Pieces, Span};
 use realfft::num_complex::Complex;
@@ -52,6 +54,10 @@ const GAP_S: f64 = 0.05;
 const LEVEL_FROM_DB: f32 = -100.0;
 const KEY_FROM_DB: f32 = -120.0;
 
+/// [`Bed::side`] of sound in the middle, and how many steps it is from there to either side.
+const MIDDLE: f32 = 128.0;
+const SIDE_STEPS: f32 = 127.0;
+
 fn byte(db: f32, from: f32) -> u8 {
     ((db - from) * 2.0).round().clamp(0.0, 255.0) as u8
 }
@@ -86,6 +92,9 @@ pub struct Bed {
     pub level: Vec<u8>,
     /// `[KEYS][cols]`, in half dB over -120 dB.
     pub keys: Vec<u8>,
+    /// `[ROWS][cols]`, where between left and right each level is heard: 1 is only in the
+    /// left channel, 128 as loud in both, 255 only in the right. Empty for a mono sound.
+    pub side: Vec<u8>,
     pub starts: Vec<Start>,
     /// The samples at [`RATE`].
     pub wave: Vec<i16>,
@@ -102,6 +111,19 @@ impl Measure for Beds {
     type Piece = Bed;
     type Out = Vec<(Span, Arc<Bed>)>;
 
+    /// What is measured, then its left and right side when it is heard in stereo.
+    fn views(_: &(), view: ChannelView, channels: u32) -> Vec<ChannelView> {
+        let in_stereo = matches!(
+            view,
+            ChannelView::Stereo | ChannelView::StereoMix | ChannelView::Pair(..)
+        );
+        let mut all = vec![view];
+        if in_stereo && channels > 1 {
+            all.extend(sides(view, channels));
+        }
+        all
+    }
+
     fn cut(_: &(), rate: u32, _total: u64) -> Cut {
         let secs = |s: usize| s as u64 * u64::from(rate.max(1));
         Cut {
@@ -115,12 +137,14 @@ impl Measure for Beds {
     async fn piece(_: &(), sound: &PieceSound<'_>, pace: &impl Pace) -> Option<Bed> {
         let (span, rate) = (sound.span, sound.rate as usize);
         // Whole seconds, with silence where the sound has not begun or has ended.
-        let mut all = vec![0.0; (LEAD_S + PIECE_S + TRAIL_S) * rate];
-        let skip = LEAD_S * rate - (span.start - span.from) as usize;
-        let samples = &sound.views[0];
-        let n = samples.len().min(all.len() - skip);
-        all[skip..skip + n].copy_from_slice(&samples[..n]);
-        let x = to_rate(all, LEAD_S + PIECE_S + TRAIL_S);
+        let whole = |samples: &[f32]| {
+            let mut all = vec![0.0; (LEAD_S + PIECE_S + TRAIL_S) * rate];
+            let skip = LEAD_S * rate - (span.start - span.from) as usize;
+            let n = samples.len().min(all.len() - skip);
+            all[skip..skip + n].copy_from_slice(&samples[..n]);
+            to_rate(all, LEAD_S + PIECE_S + TRAIL_S)
+        };
+        let x = whole(&sound.views[0]);
         pace.rest().await?;
 
         let mut ffts = Ffts::default();
@@ -129,6 +153,17 @@ impl Measure for Beds {
         let secs = span.len() as f64 / f64::from(sound.rate);
         let cols = ((secs * PER_SECOND as f64).ceil() as usize).min(PIECE_S * PER_SECOND);
         let keys = semitones(&x, from, cols, &mut ffts, pace).await?;
+        let side = match sound.views {
+            // A mono sound can be stored in two channels.
+            [_, left, right] if left != right => {
+                let left = whole(left);
+                pace.rest().await?;
+                let right = whole(right);
+                pace.rest().await?;
+                places(&left, &right, from, cols, &mut ffts, pace).await?
+            }
+            _ => Vec::new(),
+        };
         let mut starts = Vec::new();
         let rise = rise(&level);
         let begins = span.start as f64 / f64::from(sound.rate);
@@ -152,13 +187,18 @@ impl Measure for Beds {
                 .map(|&db| byte(db, LEVEL_FROM_DB))
                 .collect(),
             keys,
+            side,
             starts,
             wave: own.iter().map(|v| (v * 32_767.0) as i16).collect(),
         })
     }
 
     fn bytes(p: &Bed) -> usize {
-        p.level.len() + p.keys.len() + 2 * p.wave.len() + size_of::<Start>() * p.starts.len()
+        p.level.len()
+            + p.keys.len()
+            + p.side.len()
+            + 2 * p.wave.len()
+            + size_of::<Start>() * p.starts.len()
     }
 
     fn join(_: &(), _: &(), pieces: &Pieces<'_, Bed>) -> Self::Out {
@@ -307,11 +347,56 @@ impl Rows {
 /// The levels of a column in dB, from the powers of the column before it, its own and the
 /// next one's. Noise has less speckle when the power is averaged over 30 ms and 3 rows.
 fn smooth(near: [&[f32; ROWS]; 3]) -> [f32; ROWS] {
+    around(near).map(|power| 10.0 * (power + 1e-9).log10())
+}
+
+/// The mean power over 3 columns and 3 rows.
+fn around(near: [&[f32; ROWS]; 3]) -> [f32; ROWS] {
     std::array::from_fn(|r| {
         let rows = [r.saturating_sub(1), r, (r + 1).min(ROWS - 1)];
-        let sum: f32 = near.iter().flat_map(|c| rows.map(|r| c[r])).sum();
-        10.0 * (sum / 9.0 + 1e-9).log10()
+        near.iter().flat_map(|c| rows.map(|r| c[r])).sum::<f32>() / 9.0
     })
+}
+
+/// Where each row is heard ([`Bed::side`]), from the powers of the left and the right channel
+/// in the column before, its own and the next one. For one sound that was mixed to a place,
+/// this is the difference of its two amplitudes over their sum.
+fn place(left: [&[f32; ROWS]; 3], right: [&[f32; ROWS]; 3]) -> [u8; ROWS] {
+    let (left, right) = (around(left), around(right));
+    std::array::from_fn(|r| {
+        let (l, r) = (left[r].sqrt(), right[r].sqrt());
+        // Silence is in the middle.
+        let side = (r - l) / (r + l + 1e-7);
+        (MIDDLE + SIDE_STEPS * side).round() as u8
+    })
+}
+
+/// Where each row is heard in columns `from..from + cols`, `[ROWS][cols]`.
+async fn places(
+    left: &[f32],
+    right: &[f32],
+    from: usize,
+    cols: usize,
+    ffts: &mut Ffts,
+    pace: &impl Pace,
+) -> Option<Vec<u8>> {
+    let rows = Rows::new();
+    let mut powers = Vec::with_capacity(cols + 2);
+    for c in 0..cols + 2 {
+        if c % 8 == 0 {
+            pace.rest().await?;
+        }
+        let middle = (from + c - 1) * HOP;
+        powers.push([left, right].map(|x| rows.power(x, middle, ffts)));
+    }
+    let mut out = vec![0; ROWS * cols];
+    for c in 0..cols {
+        let near = |side: usize| [0, 1, 2].map(|i| &powers[c + i][side]);
+        for (r, v) in place(near(0), near(1)).into_iter().enumerate() {
+            out[r * cols + c] = v;
+        }
+    }
+    Some(out)
 }
 
 /// The level of each row in dB, `[ROWS][columns]`.
@@ -736,6 +821,59 @@ pub(super) mod tests {
         // 0.3 is -10.5 dB.
         assert!((f32::from(at(top)) / 2.0 + KEY_FROM_DB + 10.5).abs() < 1.0);
         assert!(at(top) - at(top + 1) > 20);
+    }
+
+    /// Two tones at once, the lower one at `low` between -1 (left) and 1, the other at
+    /// `high`.
+    pub(in crate::dsp::garden) fn two_tones(
+        rate: u32,
+        secs: usize,
+        low: f32,
+        high: f32,
+    ) -> [Vec<f32>; 2] {
+        let tone = |hz: f64, i: usize| {
+            0.2 * (std::f64::consts::TAU * hz * i as f64 / f64::from(rate)).sin() as f32
+        };
+        [-1.0, 1.0].map(|ear| {
+            (0..secs * rate as usize)
+                .map(|i| tone(500.0, i) * (1.0 + ear * low) + tone(4000.0, i) * (1.0 + ear * high))
+                .collect()
+        })
+    }
+
+    /// The place of the row at `hz` in column `c`, -1 to 1.
+    pub(in crate::dsp::garden) fn side_at(bed: &Bed, hz: f64, c: usize) -> f32 {
+        let r = (0..ROWS)
+            .min_by(|&a, &b| (row_hz(a) - hz).abs().total_cmp(&(row_hz(b) - hz).abs()))
+            .unwrap();
+        (f32::from(bed.side[r * bed.cols + c]) - MIDDLE) / SIDE_STEPS
+    }
+
+    #[test]
+    fn each_row_is_where_it_is_heard() {
+        for rate in [32_000, 44_100] {
+            let [left, right] = two_tones(rate, 3, -0.6, 0.3);
+            let mono: Vec<f32> = left
+                .iter()
+                .zip(&right)
+                .map(|(l, r)| (l + r) / 2.0)
+                .collect();
+            let end = mono.len() as u64;
+            let of = |views: &[Vec<f32>]| testing::run::<Beds>(&(), &(), views, rate, (0, end));
+            let pieces = of(&[mono.clone(), left, right]);
+            for (_, bed) in &pieces {
+                for c in [20, bed.cols - 20] {
+                    assert!((side_at(bed, 500.0, c) + 0.6).abs() < 0.02);
+                    assert!((side_at(bed, 4000.0, c) - 0.3).abs() < 0.02);
+                }
+            }
+            // The rest is as in a mono sound, which has no sides, also in two channels.
+            let same = of(&[mono.clone(), mono.clone(), mono.clone()]);
+            for ((_, a), (_, b)) in pieces.iter().zip(&same) {
+                assert!(b.side.is_empty());
+                assert_eq!((&a.level, &a.keys), (&b.level, &b.keys));
+            }
+        }
     }
 
     #[test]

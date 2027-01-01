@@ -133,6 +133,8 @@ pub mod keys {
     pub const HEIGHT_3D: &str = "oversample_height_3d";
     /// The 3D menu's See-through, in percent of the kHz range in view.
     pub const SEE_THROUGH_3D: &str = "oversample_see_through_3d";
+    /// The 3D menu's Front opacity, in percent.
+    pub const FRONT_OPACITY_3D: &str = "oversample_front_opacity_3d";
     /// The View menu's "Echo separation" switch, "true" or "false".
     pub const SOURCE_LAYERS_ON: &str = "oversample_source_layers_on";
     /// "Quality" under the source layers' checkboxes (`source_layers::Quality::key`). Unset

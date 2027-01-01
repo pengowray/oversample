@@ -5,7 +5,8 @@
 //! shows "* File unsaved" and Save). A "To memory" recording still running is sent
 //! separately, because it has to be stopped before it can be saved.
 //!
-//! In a browser the same check runs before the tab closes or reloads.
+//! A browser asks before the tab closes or reloads, but only for a recording that would
+//! be lost: not for one that the next page lists (`audio/unsaved_list.rs`).
 
 use crate::file_status::FileStatus;
 use crate::state::store_fields::*;
@@ -74,8 +75,9 @@ pub fn watch(state: AppState) {
     });
 }
 
-/// Browser: ask before the tab closes or reloads while a recording is not
-/// saved. The browser writes the box's text itself.
+/// Browser: ask before the tab closes or reloads while a recording would be lost. One
+/// that is being made would be: its newest sound is not stored yet. The browser writes
+/// the box's text itself.
 fn watch_browser(state: AppState) {
     use wasm_bindgen::closure::Closure;
     use wasm_bindgen::JsCast;
@@ -85,7 +87,8 @@ fn watch_browser(state: AppState) {
     let on_unload = Closure::<dyn Fn(web_sys::BeforeUnloadEvent)>::new(
         move |ev: web_sys::BeforeUnloadEvent| {
             let any = state.library.files().try_with_untracked(|files| {
-                files.iter().any(is_unsaved)
+                let is_kept = |f: &LoadedFile| untrack(|| crate::opfs_audio::is_kept(f.id));
+                files.iter().any(|f| is_unsaved(f) && !is_kept(f))
             });
             if any == Some(true) {
                 ev.prevent_default();

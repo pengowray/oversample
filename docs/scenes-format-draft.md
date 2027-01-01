@@ -406,7 +406,7 @@ views, XForm and the band-pass.
 |---|---|---|
 | `view` | `spectrogram`, `waveform`, `dots`, `abstract`, `flow`, `chromagram`, `resonators` | the main view |
 | `freq_hz` | `[low, high]` or `full` | vertical range |
-| `three_d` | `{enabled, tilt_deg, height_pct, see_through_pct}` | tilt 20 to 70 degrees. `height_pct` is how high the loudest sound stands, 5 to 80 % of the spectrogram's height. `see_through_pct` is how far up the kHz range in view the low frequencies are see-through, 0 (off) to 100 %. |
+| `three_d` | `{enabled, tilt_deg, height_pct, see_through_pct, front_opacity_pct}` | tilt 20 to 70 degrees. `height_pct` is how high the loudest sound stands, 5 to 80 % of the spectrogram's height. `see_through_pct` is how far up the kHz range in view the low frequencies are see-through, 0 (off) to 100 %. `front_opacity_pct` is how solid they are at the front edge, 0 to 90 %, 10 when left out. |
 | `overview` | `spectrogram`, `waveform`, `none` | what the overview strip shows. `none` hides the strip, which the app cannot do yet. |
 | `colors`, `colors_hfr` | a colour map name | `colors_hfr` is used while HFR is on |
 | `fft` | `dual`, `adaptive_xs`, `adaptive_s`, `adaptive_m`, `adaptive_l`, or a size | the size is in samples, a power of two from 32 to 8192 |

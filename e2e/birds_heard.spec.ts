@@ -233,6 +233,24 @@ test("a bird heard while monitoring can be saved as a recording", async ({ page 
   await expect(inBox.getByRole("button", { name: "Save" })).toBeVisible({ timeout: 20_000 });
 });
 
+test("the banner offers the recording that was just made, not a bird's sound that was saved before it", async ({ page }) => {
+  test.setTimeout(120_000);
+  await open(page, "BirdNET+ V3.0");
+  await page.locator(".listen-btn").click();
+  await openBirdsBox(page);
+  await birdsBox(page).locator("tbody tr").first().getByRole("button", { name: "Save" }).click({ timeout: 40_000 });
+  await expect(file(page, "Hummingbird").or(file(page, /_\d{8}_\d{6}\.wav/)).first()).toBeVisible();
+  await expect(page.locator(".unsaved-banner")).toHaveCount(0);
+  await record(page);
+  await page.waitForTimeout(1500);
+  await page.locator(".stop-btn").click();
+  await expect(title(page)).toHaveText("Monitoring live mic");
+  const started = page.waitForEvent("download");
+  await page.locator(".unsaved-banner").click();
+  expect((await started).suggestedFilename()).toMatch(/^batcap_/);
+  await expect(page.locator(".unsaved-banner")).toHaveCount(0);
+});
+
 test("the Birds heard box says why a file could not be analysed", async ({ page }) => {
   await storeModels(page, { analyse: true, waitMs: 0, tones: [4000, 9000], classes: V3_CLASSES }, []);
   await page.goto("/");
@@ -327,6 +345,10 @@ for (const method of ["BirdNET+ V3.0", "Birds and bats"]) {
     await expect(inBox(HEARS.right)).toBeVisible({ timeout: 40_000 });
     await page.waitForTimeout(3000);
     await page.locator(".stop-btn").click();
+    // Monitor goes on after the recording.
+    await expect(page.locator(".stop-btn")).toHaveAttribute("title", /monitoring/i);
+    await page.locator(".stop-btn").click();
+    await page.locator(".file-item", { hasText: "batcap_" }).click();
     await expect.poll(async () => (await status(page)).results.length, { timeout: 30_000 }).toBe(1);
     expect(asked.filter((a) => a === "analyse")).toEqual([]);
     await expect(inBox(HEARS.right)).toBeVisible();

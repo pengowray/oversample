@@ -26,22 +26,26 @@ const RATE = 32_000;
 // Long, because a second of the picture takes several seconds to draw here.
 const SECS = 180;
 
-/** Notes of 0.4 s, two a second, over a little noise. */
-function notes(): Buffer {
-  const n = RATE * SECS;
-  const b = Buffer.alloc(44 + n * 2);
+/**
+ * Notes of 0.4 s, two a second, over a little noise. `side`: in stereo, and the notes are this
+ * far to the left and the right, in turn.
+ */
+function notes(side?: number, secs = SECS): Buffer {
+  const channels = side === undefined ? 1 : 2;
+  const n = RATE * secs;
+  const b = Buffer.alloc(44 + n * 2 * channels);
   b.write("RIFF", 0);
-  b.writeUInt32LE(36 + n * 2, 4);
+  b.writeUInt32LE(36 + n * 2 * channels, 4);
   b.write("WAVEfmt ", 8);
   b.writeUInt32LE(16, 16);
   b.writeUInt16LE(1, 20);
-  b.writeUInt16LE(1, 22);
+  b.writeUInt16LE(channels, 22);
   b.writeUInt32LE(RATE, 24);
-  b.writeUInt32LE(RATE * 2, 28);
-  b.writeUInt16LE(2, 32);
+  b.writeUInt32LE(RATE * 2 * channels, 28);
+  b.writeUInt16LE(2 * channels, 32);
   b.writeUInt16LE(16, 34);
   b.write("data", 36);
-  b.writeUInt32LE(n * 2, 40);
+  b.writeUInt32LE(n * 2 * channels, 40);
   let seed = 7;
   for (let i = 0; i < n; i++) {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
@@ -51,7 +55,11 @@ function notes(): Buffer {
     const hz = 400 * 2 ** (((k * 5) % 12) / 12);
     const loud = u < 0.8 ? Math.min(1, u * 40) * (1 - u) : 0;
     const v = 0.4 * loud * (Math.sin(2 * Math.PI * hz * t) + 0.4 * Math.sin(4 * Math.PI * hz * t));
-    b.writeInt16LE(Math.round(32767 * (v + (seed / 0xffffffff - 0.5) * 0.004)), 44 + i * 2);
+    for (let c = 0; c < channels; c++) {
+      const loud = 1 + (c ? 1 : -1) * (k % 2 ? 1 : -1) * (side ?? 0);
+      const at = 44 + (i * channels + c) * 2;
+      b.writeInt16LE(Math.round(32767 * (v * loud + (seed / 0xffffffff - 0.5) * 0.004)), at);
+    }
   }
   return b;
 }
@@ -240,7 +248,7 @@ test.describe("garden", () => {
     await expect(option(page, "Debug view")).toHaveCount(0);
     await expect(box(page)).toHaveClass(/large/);
     const rows = box(page).locator(".garden-debug-row");
-    await expect(rows).toHaveCount(48);
+    await expect(rows).toHaveCount(49);
     const names = await rows.locator("b").allTextContents();
     const lit = () => box(page).locator(".garden-debug-row.on b").allTextContents();
     const slider = box(page).getByRole("slider", { name: "Play position" });
@@ -307,6 +315,50 @@ test.describe("garden", () => {
     await page.mouse.click(300, 300);
     await expect(option(page, "Labels")).toHaveCount(0);
     await expect(box(page)).toHaveClass(/large/);
+    expect(errors).toEqual([]);
+  });
+
+  test("the notes of a stereo sound are at their own sides, and the glints on the water too", async ({ page }) => {
+    const errors = await open(page, "sides.wav", notes(0.6, 20));
+    await box(page).getByRole("button", { name: "Fill the window" }).click();
+    await show(page).click();
+    await option(page, "Debug view").click();
+    await page.keyboard.press("Escape");
+    const row = box(page).locator(".garden-debug-row", { hasText: "Left / right" });
+    const slider = box(page).getByRole("slider", { name: "Play position" });
+    // The notes at 6 and 7 s are at the left, the one at 6.5 s at the right.
+    for (const [at, side] of [["6.2", "Left"], ["6.7", "Right"], ["7.2", "Left"]]) {
+      await slider.fill(at);
+      await expect(row.locator("span")).toHaveText(side, { timeout: 60_000 });
+    }
+    const { sides, glints } = await page.evaluate(() => {
+      const { scene } = (window as any).__oversample_garden.g;
+      const { D, events } = scene.sound;
+      return {
+        // Where the notes begin. The click at the end of a note can count as a start too.
+        sides: events
+          .map((e: any) => [e[0] + D.base, e[2].side])
+          .filter(([t]: number[]) => t > 1 && Math.abs(t - Math.round(t * 2) / 2) < 0.03),
+        glints: scene.glints.o.count,
+      };
+    });
+    expect(glints).toBeGreaterThan(0);
+    expect(sides.length).toBeGreaterThan(6);
+    for (const [t, side] of sides) {
+      const left = Math.round(t * 2) % 2 === 0;
+      expect(left ? -side : side, `the note at ${t} s`).toBeGreaterThan(0.6);
+    }
+    await page.screenshot({ path: "test-results/garden-stereo.png" });
+    // Heard in mono, it has no sides.
+    await page.keyboard.press("Escape");
+    await page.locator(".ch-btn").click();
+    await page.locator(".layer-panel button", { hasText: "Mono (L+R)" }).click();
+    const mono = () =>
+      page.evaluate(() => {
+        const events: any[] = (window as any).__oversample_garden.g.scene.sound.events;
+        return events.length > 0 && events.every((e) => e[2].side === null);
+      });
+    await expect.poll(mono, { timeout: 60_000 }).toBe(true);
     expect(errors).toEqual([]);
   });
 
@@ -429,6 +481,8 @@ test.describe("garden", () => {
   });
 
   test("live sound is drawn as it comes in, and its recording after it", async ({ page }) => {
+    // Without a graphics card, each picture can take 40 s while the sound goes on.
+    test.setTimeout(480_000);
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     await stayLocal(page);
@@ -475,7 +529,7 @@ test.describe("garden", () => {
       .poll(() => page.evaluate(() => (window as any).__oversample_garden.live as boolean), { timeout: 60_000 })
       .toBe(false);
     await drawn();
-    await expect.poll(async () => (await picture(page)).size, { timeout: 15_000 }).toBeGreaterThan(20_000);
+    await expect.poll(async () => (await picture(page)).size, { timeout: 120_000 }).toBeGreaterThan(20_000);
     expect(errors).toEqual([]);
   });
 });

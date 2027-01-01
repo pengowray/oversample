@@ -160,6 +160,23 @@ In the app, instruments and some other sounds have plants of their own (`js/gard
 | Alarm, siren, horn | A trumpet that turns |
 | Dogs, cats | Snapdragon |
 
+A stereo sound has more. `Bed::side` says where each level is heard: the difference of the
+amplitudes of the two channels over their sum, -1 left to 1 right.
+
+- A start goes to the side where it is heard, 20 to 50 ms after it: its pieces fly there, and its ring
+  goes out further there. What sounded before it is taken away first.
+- A plant leans to where its starts of the last 7 s were heard. It is not moved there: see below.
+- The glints on the water (`js/garden/glints.js`) are all levels of the last 0.6 s. From left to right is
+  where they are heard, and high frequencies are further away. A mono sound is a path of light in the
+  middle.
+
+In 12 mixes of a voice at the left (-0.6) and softer music at the right (0.6), half of the 1374 starts of
+the voice were measured between -0.60 and -0.59, and four fifths between -0.61 and -0.38. The 794 other
+starts are at both sides: the voice is louder, and some of its starts are given to the music. The
+mean over all sound of a source is no use: for the music it was between -0.4 and 0.1. So a plant
+keeps the place that its kind of sound has. Of 37 songs, 24 have channels that differ, and so do 34
+of 40 stereo field recordings.
+
 The sky of music has an aurora in the colours of the chords of the last 8 s (`js/garden/chords.js`).
 On two pieces with known notes (a prelude of Bach and "In the Hall of the Mountain King", from MIDI
 files), 90% and 97% of the chords that it is sure of are right, and it is sure in 59% and 36% of the
@@ -258,7 +275,7 @@ the same files (scene "Garden"). The page gives it what the Python scripts measu
 recording. The app measures as it plays, in Rust, and `js/garden/listen.js` works out the sources.
 To compare the two, on recordings of 32 kHz in one folder:
 
-    cargo run --release -p oversample-core --example garden_dump ID.wav ID.bin
+    cargo run --release -p oversample-core --example garden_dump ID.wav ID.bin ID.side
     BIRDNET_V3_MODEL=... cargo run --release -p birdnet-worker --example garden_who ID.wav ID.f32
     node listen_check.mjs FOLDER
 

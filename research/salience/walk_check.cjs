@@ -32,12 +32,12 @@ function differs(t) {
 }
 // With \`short\`, how much pictures of the first seconds differ from the first time, 0 to 255.
 window.walk = async (id, short) => {
-  const [beds, who, tags, notes] = await Promise.all(['bin', 'f32', 'tags', 'notes'].map(x => get('/sounds/' + id + '.' + x))), v = new DataView(beds)
+  const [beds, who, tags, notes, sides] = await Promise.all(['bin', 'f32', 'tags', 'notes', 'side'].map(x => get('/sounds/' + id + '.' + x))), v = new DataView(beds)
   let cols = 0, n = 0
   for (let i = 0; i < beds.byteLength;) { const k = v.getUint32(i, true); i += 8 + (96 + 107 + 640) * k + 20 * v.getUint32(i + 4, true); cols += k }
   const end = cols / 100, plants = new Set()
   box.sound(end, 1); box.at(1)
-  give(box.listen, beds, who, labels, tags)
+  give(box.listen, beds, who, labels, tags, sides)
   if (notes) box.notes(0, end, new Float32Array(notes))
   if (short) { const all = []; for (let t = 2; t < Math.min(end - .5, 16); t += 2) all.push(differs(t)); return all }
   // The sources that are heard at a moment and have a plant.
@@ -50,7 +50,7 @@ window.walk = async (id, short) => {
     if (n % 5 === 0) await new Promise(requestAnimationFrame)
   }
   // The app gives the sound again that the script has forgotten.
-  const until = t => { give(box.listen, beds, who, labels, tags); for (let i = 0; i < 400 && (i < 1 || box.g.ready < t); i++) { box.at(t); box.frame(t, false) } return heard(t) }
+  const until = t => { give(box.listen, beds, who, labels, tags, sides); for (let i = 0; i < 400 && (i < 1 || box.g.ready < t); i++) { box.at(t); box.frame(t, false) } return heard(t) }
   for (const [t, first] of stops.reverse()) {
     // It starts over a little after the last step back.
     box.at(t); await new Promise(done => setTimeout(done, 200)); box.at(t)

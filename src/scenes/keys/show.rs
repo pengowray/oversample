@@ -152,6 +152,12 @@ fn picture() -> Vec<Field> {
             THREE_D,
             (0.0, 100.0),
         ),
+        float(
+            "show.three_d.front_opacity_pct",
+            "view.three_d_front_opacity_pct",
+            THREE_D,
+            (0.0, 90.0),
+        ),
         choice(
             "show.overview",
             "view.overview",

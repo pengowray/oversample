@@ -439,6 +439,15 @@ impl HeadingUpload {
     }
 }
 
+/// The recording `file_id`, which is not saved otherwise, is being uploaded, or waits to
+/// be. False with a problem.
+pub(crate) fn is_kept_in_drive(state: AppState, file_id: u64) -> bool {
+    matches!(
+        recordings::copy_of(state, file_id),
+        Some(CopyState::Uploading(_) | CopyState::Waiting | CopyState::WaitingForWifi)
+    )
+}
+
 /// The upload of the current file, for the heading: while it goes on, and when it
 /// has a problem. For a recording that is not saved otherwise, also while it
 /// waits, and `None` with a problem, so that the heading says "File unsaved".

@@ -727,6 +727,7 @@ pub fn go_on(state: &AppState) -> bool {
     if !can_play_untracked(state) || playback_target(state).is_none() {
         return true;
     }
+    crate::audio::microphone::play_pressed(state);
     let from = state.playback.playhead_time().get_untracked();
     state.playback.held().set(None);
     // The play button of an annotation leaves no place for Stop to go back to.
@@ -1143,6 +1144,7 @@ fn play_from_time_inner(state: &AppState, start_secs: f64, selection: Option<Sel
     if !can_play_untracked(state) {
         return;
     }
+    crate::audio::microphone::play_pressed(state);
     state.playback.item().set(None);
     let Some(target) = playback_target(state) else {
         return;
@@ -1236,6 +1238,7 @@ fn start_range(
     if !can_play_untracked(state) {
         return false;
     }
+    crate::audio::microphone::play_pressed(state);
     let sr = target.sample_rate;
 
     let (start_sample, end_sample) = selected_frames(&target, selection);

@@ -26,6 +26,8 @@ async function opensApp(page: Page, slow: Record<string, number> = {}) {
     w.__slow = slow;
     // The next call of each of these commands waits until `letsGo`.
     w.__held = {};
+    // The sample rates of the mic, where a test needs more than one.
+    w.__rates = null;
     const native = w.__TAURI_INTERNALS__;
     const invoke = native.invoke;
     native.invoke = async (cmd: string, args: unknown) => {
@@ -35,7 +37,17 @@ async function opensApp(page: Page, slow: Record<string, number> = {}) {
         await held.end;
       }
       if (w.__slow[cmd]) await new Promise((r) => setTimeout(r, w.__slow[cmd]));
-      return invoke(cmd, args);
+      const answer = await invoke(cmd, args);
+      if (w.__rates && cmd === "mic_list_devices") {
+        const range = answer.devices[0].sample_rate_ranges[0];
+        answer.devices[0].sample_rate_ranges = w.__rates.map((r: number) => ({ ...range, min: r, max: r }));
+      }
+      if (w.__rates && cmd === "mic_open") {
+        const most = Number(/"maxSampleRate":(\d+)/.exec(JSON.stringify(args))?.[1] ?? Infinity);
+        answer.supported_sample_rates = w.__rates;
+        answer.sample_rate = Math.max(...w.__rates.filter((r: number) => r <= most));
+      }
+      return answer;
     };
   }, slow);
   await page.goto("/");
@@ -44,12 +56,15 @@ async function opensApp(page: Page, slow: Record<string, number> = {}) {
 }
 
 /** The next call of the native command `cmd` waits until `letsGo`. */
-const holds = (page: Page, cmd: string) =>
-  page.evaluate((cmd) => {
+const holds = async (page: Page, cmd: string) => {
+  // The list of mics that is shown reads `LISTS` too, when it opens.
+  await expect(page.getByText("Loading devices\u2026")).toHaveCount(0);
+  await page.evaluate((cmd) => {
     let go = () => {};
     const end = new Promise<void>((r) => { go = r; });
     (window as any).__held[cmd] = { end, go, waits: false };
   }, cmd);
+};
 const waits = (page: Page, cmd: string) =>
   page.waitForFunction((cmd) => (window as any).__held[cmd].waits, cmd);
 const letsGo = (page: Page, cmd: string) =>
@@ -516,6 +531,362 @@ test("Monitor turned off stays off when the app has read what its first mic can 
   await page.waitForTimeout(1_500);
   expect(await listening(page)).toBe(false);
   await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
+});
+
+/** Chooses "Max bit depth" in the Mic menu. */
+async function choosesDepth(page: Page, bits: string) {
+  await page.locator(".mic-options-btn").click();
+  await page.locator("select", { has: page.locator('option[value="24"]') }).selectOption(bits);
+  await page.keyboard.press("Escape");
+}
+
+test.describe("the mic's format changed while Monitor is on", () => {
+  test("the live view has the mic's new sample rate", async ({ page }) => {
+    await opensApp(page);
+    await page.evaluate(() => { (window as any).__rates = [44_100, 48_000]; });
+    await choosesMic(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await expect.poll(async () => (await snap(page)).sampleRate).toBe(48_000);
+    await page.locator(".mic-options-btn").click();
+    await page.locator("select", { has: page.locator('option[value="44100"]') }).selectOption("44100");
+    await page.keyboard.press("Escape");
+    await expect.poll(() => count(page, "mic_open"), { timeout: 15_000 }).toBe(2);
+    await expect.poll(() => listening(page)).toBe(true);
+    await expect.poll(async () => (await snap(page)).sampleRate).toBe(44_100);
+    await expect.poll(async () => (await snap(page)).displayFreqHi).toBe(22_050);
+    await expect(entries(page)).toHaveCount(1);
+  });
+
+  test("another file that is open stays open", async ({ page }) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await opensFile(page, 20).catch(() => {});
+    await expect.poll(async () => (await snap(page)).currentFile).toBe("other.wav");
+    const before = await snap(page);
+    await choosesDepth(page, "16");
+    await expect.poll(() => count(page, "mic_open"), { timeout: 15_000 }).toBe(2);
+    await expect.poll(() => listening(page)).toBe(true);
+    await page.waitForTimeout(500);
+    const after = await snap(page);
+    for (const key of ["currentFile", "zoom", "scrollOffset"]) expect(after[key]).toEqual(before[key]);
+  });
+
+  test("a second change while the mic opens again is used too", async ({ page }) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await holds(page, "mic_open");
+    await choosesDepth(page, "16");
+    await waits(page, "mic_open");
+    await choosesDepth(page, "24");
+    await letsGo(page, "mic_open");
+    await expect.poll(() => count(page, "mic_open"), { timeout: 15_000 }).toBe(3);
+    await expect.poll(() => listening(page)).toBe(true);
+  });
+});
+
+test.describe("Monitor was on before a recording", () => {
+  const open = async (page: Page) => (await snap(page)).currentFile as string;
+
+  /** Monitor is on, then Record is pressed and a recording is made. */
+  async function recordsFromMonitor(page: Page) {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(500);
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+    // The speakers are silent, so that the mic does not record them.
+    expect(await listening(page)).toBe(false);
+    await page.waitForTimeout(500);
+  }
+
+  /** PASS becomes a fixed band, in kHz. */
+  async function choosesPass(page: Page, low: number, high: number) {
+    await page.locator(".pass-switch .switch-btn-value").click();
+    await page.getByRole("radio", { name: /^Fixed band/ }).click();
+    for (const [edge, khz] of [["low", low], ["high", high]]) {
+      await page.locator(`#pass-${edge}`).fill(String(khz));
+      await page.keyboard.press("Enter");
+    }
+    await page.keyboard.press("Escape");
+  }
+
+  /** PASS and HFR, with HFR off and then on. */
+  async function soundSettings(page: Page) {
+    const all = [];
+    for (const on of [false, true]) {
+      await page.locator(".hfr-switch .switch-btn-top").click();
+      await expect.poll(async () => (await snap(page)).hfrOn).toBe(on);
+      const s = await snap(page);
+      all.push([s.passBandLo, s.passBandHi, s.hfrOn, Math.round(s.hfrBandLo), Math.round(s.hfrBandHi)]);
+    }
+    return all;
+  }
+
+  for (const [name, stops] of [["R", (page: Page) => page.keyboard.press("r")], ...WAYS.slice(1)] as const) {
+    test(`it goes on after ${name} ends the recording, and the mic stays open`, async ({ page }) => {
+      await recordsFromMonitor(page);
+      const opened = await count(page, "mic_open");
+      await stops(page);
+      await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+      await page.waitForTimeout(1_000);
+      expect(await listening(page)).toBe(true);
+      expect(await recording(page)).toBe(false);
+      await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
+      await expect(entries(page)).toHaveCount(2);
+      await expect(entries(page).filter({ hasText: "batcap_" })).toHaveCount(1);
+      expect(await open(page)).toContain("Live mic");
+      expect(await count(page, "mic_open")).toBe(opened);
+      expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(true);
+      // Another Stop turns Monitor off.
+      await stop(page).click();
+      await expect.poll(() => listening(page)).toBe(false);
+    });
+  }
+
+  test("it stays off when Escape ends the recording", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => count(page, "stop_recording")).toBe(1);
+    await page.waitForTimeout(1_000);
+    expect(await listening(page)).toBe(false);
+    expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+  });
+
+  test("it stays off when Monitor was turned on and off during the recording", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(true);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(false);
+    await page.keyboard.press("r");
+    await expect.poll(() => count(page, "stop_recording")).toBe(1);
+    await page.waitForTimeout(1_000);
+    expect(await listening(page)).toBe(false);
+  });
+
+  for (const [name, cancels] of [WAYS[0], WAYS[2]]) {
+    test(`${name} during the save keeps it off`, async ({ page }) => {
+      await recordsFromMonitor(page);
+      await page.evaluate(() => {
+        const w = window as any;
+        w.__saveEnds = new Promise<void>((r) => { w.__endSave = r; });
+      });
+      await page.keyboard.press("r");
+      await expect.poll(() => recording(page)).toBe(false);
+      await expect(monitor(page)).toHaveAttribute("aria-busy", busy);
+      await cancels(page);
+      await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
+      await saveEnds(page);
+      await page.waitForTimeout(1_500);
+      expect(await listening(page)).toBe(false);
+      expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+      await expect(entries(page).filter({ hasText: "batcap_" })).toHaveCount(1);
+    });
+  }
+
+  test("it goes on behind another file that is open at the stop", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await opensFile(page, 20).catch(() => {});
+    await entries(page).filter({ hasText: "other.wav" }).click();
+    await expect.poll(() => open(page)).toBe("other.wav");
+    const zoom = (await snap(page)).zoom;
+    await page.keyboard.press("r");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(1_000);
+    expect(await open(page)).toBe("other.wav");
+    expect((await snap(page)).zoom).toBe(zoom);
+    // Its live view is there when it is opened.
+    await entries(page).filter({ hasText: "Live mic" }).click();
+    await expect.poll(() => open(page)).toContain("Live mic");
+    await expect.poll(async () => (await snap(page)).liveViewShown).toBe(true);
+    await expect.poll(async () => (await snap(page)).liveDataCols, { timeout: 15_000 }).toBeGreaterThan(0);
+    expect((await snap(page)).following).toBe(true);
+  });
+
+  test("closing the recording while it is made turns Monitor off", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await entries(page).filter({ hasText: "batcap_" }).locator(".file-item-close").click();
+    const deletes = page.getByRole("button", { name: "Close and delete" });
+    await deletes.or(page.locator(".file-closed")).first().waitFor();
+    if (await deletes.isVisible()) await deletes.click();
+    await expect.poll(() => recording(page)).toBe(false);
+    await page.waitForTimeout(1_500);
+    expect(await listening(page)).toBe(false);
+    expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+  });
+
+  test("a file played during the save goes on, and Monitor stays off", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await opensFile(page, 20).catch(() => {});
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__saveEnds = new Promise<void>((r) => { w.__endSave = r; });
+    });
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page)).toBe(false);
+    await entries(page).filter({ hasText: "other.wav" }).click();
+    await page.locator(".play-main-btn").click();
+    await expect.poll(() => playing(page)).toBe(true);
+    await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
+    await saveEnds(page);
+    await page.waitForTimeout(1_500);
+    expect(await playing(page)).toBe(true);
+    expect(await listening(page)).toBe(false);
+    await expect.poll(() => page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+  });
+
+  test("the filters and the HFR band stay as they were", async ({ page }) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    // A fixed band for PASS, and then HFR on with a band of its own, which PASS follows.
+    await choosesPass(page, 4, 15);
+    const gutter = (await page.locator(".band-gutter").first().boundingBox())!;
+    const x = gutter.x + gutter.width / 2;
+    await page.mouse.move(x, gutter.y + gutter.height * 0.7);
+    await page.mouse.down();
+    await page.mouse.move(x, gutter.y + gutter.height * 0.3, { steps: 5 });
+    await page.mouse.up();
+    const set = await soundSettings(page);
+    expect(set[1].slice(2)).toEqual([true, expect.any(Number), expect.any(Number)]);
+    expect(await listening(page)).toBe(true);
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(500);
+    await page.keyboard.press("r");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => open(page)).toContain("Live mic");
+    await page.waitForTimeout(500);
+    expect(await soundSettings(page)).toEqual(set);
+  });
+
+  test("the HFR band of a species chosen in the Bat book stays", async ({ page }) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.locator(".bat-book-switch .switch-btn-value").click();
+    await page.locator(".bb-search").fill("tadarida teniotis");
+    await page.locator(".bb-row", { hasText: "Free-tailed" }).first().click();
+    await expect.poll(async () => (await snap(page)).hfrOn).toBe(true);
+    const band = async () => {
+      const s = await snap(page);
+      return [s.hfrBandLo, s.hfrBandHi];
+    };
+    const chosen = await band();
+    expect(chosen[0]).toBeGreaterThan(5_000);
+    expect(chosen[1]).toBeLessThan(23_000);
+    for (const _ of [1, 2]) {
+      await page.keyboard.press("r");
+      await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+      await page.waitForTimeout(500);
+      await page.keyboard.press("r");
+      await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+      await expect.poll(() => open(page)).toContain("Live mic");
+      await page.waitForTimeout(500);
+      expect(await band()).toEqual(chosen);
+    }
+  });
+
+  test("a PASS band chosen during the save stays when Monitor starts", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await page.evaluate(() => {
+      const w = window as any;
+      w.__saveEnds = new Promise<void>((r) => { w.__endSave = r; });
+    });
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page)).toBe(false);
+    await choosesPass(page, 5, 11);
+    await saveEnds(page);
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => open(page)).toContain("Live mic");
+    await page.waitForTimeout(500);
+    const s = await snap(page);
+    expect([s.passBandLo, s.passBandHi]).toEqual([5_000, 11_000]);
+  });
+
+  test("the recording keeps the frequency range that it was shown with", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await page.locator(".view-radio-group .mode-radio-btn").first().click();
+    await page.locator("select", { has: page.locator('option[value="8k"]') }).selectOption("8k");
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await snap(page)).displayFreqHi).toBe(8_000);
+    expect(await recording(page)).toBe(true);
+    await page.keyboard.press("r");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => open(page)).toContain("Live mic");
+    expect((await snap(page)).displayFreqHi).toBeGreaterThan(20_000);
+    await entries(page).filter({ hasText: "batcap_" }).click();
+    await expect.poll(async () => (await snap(page)).displayFreqHi).toBe(8_000);
+  });
+
+  test("a \"To memory\" recording is offered for saving while Monitor goes on", async ({ page }, info) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.locator(".record-to-btn").first().click();
+    await page.getByRole("button", { name: "To memory", exact: true }).click();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(700);
+    const banner = page.locator(".unsaved-banner");
+    await expect(banner).toHaveCount(0);
+    await page.keyboard.press("r");
+    await expect.poll(() => open(page)).toContain("Live mic");
+    await expect(banner).toHaveText("Unsaved recording. Click to save");
+    await page.screenshot({ path: info.outputPath("offered.png") });
+    await banner.click();
+    await expect.poll(() => page.evaluate(() => (window as any).__saved.length)).toBe(1);
+    await expect(banner).toHaveCount(0);
+    expect(await listening(page)).toBe(true);
+  });
+
+  test("a changed \"Max bit depth\" is used when Monitor starts again after the recording", async ({ page }) => {
+    await recordsFromMonitor(page);
+    const opened = await count(page, "mic_open");
+    await choosesDepth(page, "16");
+    expect(await count(page, "mic_open")).toBe(opened);
+    // Escape closed the menu only.
+    expect(await recording(page)).toBe(true);
+    await page.keyboard.press("r");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await expect.poll(() => count(page, "mic_open")).toBe(opened + 1);
+  });
+
+  test("so is one that was changed while Monitor was on during the recording", async ({ page }) => {
+    await recordsFromMonitor(page);
+    const opened = await count(page, "mic_open");
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(true);
+    await choosesDepth(page, "16");
+    await page.keyboard.press("r");
+    await expect.poll(() => count(page, "mic_open"), { timeout: 15_000 }).toBe(opened + 1);
+    await expect.poll(() => listening(page)).toBe(true);
+    await expect.poll(async () => (await snap(page)).liveDataCols, { timeout: 15_000 }).toBeGreaterThan(0);
+  });
+
+  test("a recording that was made without Monitor leaves it off", async ({ page }) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(500);
+    await page.keyboard.press("r");
+    await expect.poll(() => count(page, "stop_recording")).toBe(1);
+    await page.waitForTimeout(1_000);
+    expect(await listening(page)).toBe(false);
+    expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+  });
 });
 
 test("Monitor turned off before the mic has answered leaves no entry", async ({ page }) => {

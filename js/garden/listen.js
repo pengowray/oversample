@@ -135,17 +135,19 @@ export class Listen {
   // A piece of PIECE_S: `level` [ROWS][cols] and `keys` [KEYS][cols], in half dB over -100
   // and -120, `starts` [time in s, strength, place, how tonal, band] one after another,
   // times from the piece's start, `wave` whole numbers up to 32767. The last piece of a
-  // sound can be shorter.
-  bed(k, cols, level, keys, starts, wave) { this.beds.set(k, {cols, level, keys, starts, wave}) }
+  // sound can be shorter. `side` [ROWS][cols]: where each level is heard, 1 left, 128 in the
+  // middle, 255 right, or nothing for a mono sound.
+  bed(k, cols, level, keys, starts, wave, side) { this.beds.set(k, {cols, level, keys, starts, wave, side: side?.length ? side : null}) }
   // Live sound: the columns from `first` on, of any length, in the form of a piece. The times
   // of its starts are from the first column.
-  fresh(first, cols, level, keys, starts, wave) {
+  fresh(first, cols, level, keys, starts, wave, side) {
     for (let c = 0; c < cols;) {
       const k = Math.floor((first + c) / COLS), at = first + c - k * COLS, n = Math.min(cols - c, COLS - at)
       let b = this.beds.get(k)
       if (!b) this.beds.set(k, b = {cols: 0, wide: COLS, level: new Uint8Array(ROWS * COLS), keys: new Uint8Array(KEYS * COLS), wave: new Int16Array(COLS * WAVE_RATE / RATE)})
       for (let r = 0; r < ROWS; r++) b.level.set(level.subarray(r * cols + c, r * cols + c + n), r * COLS + at)
       for (let r = 0; r < KEYS; r++) b.keys.set(keys.subarray(r * cols + c, r * cols + c + n), r * COLS + at)
+      if (side?.length) { b.side ||= new Uint8Array(ROWS * COLS).fill(128); for (let r = 0; r < ROWS; r++) b.side.set(side.subarray(r * cols + c, r * cols + c + n), r * COLS + at) }
       b.wave.set(wave.subarray(c * WAVE_RATE / RATE, (c + n) * WAVE_RATE / RATE), at * WAVE_RATE / RATE)
       b.cols = at + n
       c += n
@@ -273,6 +275,11 @@ export class Listen {
     }
     for (let t = 0; t < N; t++) { const b = this.beds.get(Math.floor((a + t) / COLS)), c = ((a + t) % COLS) * 320; if (b && c < b.wave.length) for (let i = 0; i < 320; i++) wave[t * 320 + i] = (b.wave[c + i] || 0) / 32768 }
 
+    // Where each level is heard, and the level itself. 0: the sound is mono.
+    const side = new Uint8Array(ROWS * N), db = new Uint8Array(ROWS * N)
+    for (let t = 0; t < N; t++) if (this.beds.get(Math.floor((a + t) / COLS))?.side) for (let r = 0; r < ROWS; r++) side[r * N + t] = this.cell('side', r, a + t)
+    for (let r = 0; r < ROWS; r++) for (let t = 0; t < N; t++) db[r * N + t] = L[r * W + t] * 2
+
     // ---- what BirdNET says ----
     const mid = f => (this.i + f + .5) / FPS * THIRDS - .5
     const between = (of, f) => { const x = Math.max(0, mid(f)), m = Math.floor(x); return of(m) * (1 - x + m) + of(m + 1) * (x - m) }
@@ -374,7 +381,7 @@ export class Listen {
     const last = Math.floor(mid(n - 1))
     if (!this.live && this.readings.has(last)) this.held = {m: last, r: this.readings.get(last), w: this.from.get(last)}
     this.i += n
-    return {n, wave, level, keys, bands, regions, section, low: thunder, kinds, sources, alike: this.alike()}
+    return {n, wave, level, keys, side, db, bands, regions, section, low: thunder, kinds, sources, alike: this.alike()}
   }
 
   // The window with the sound at `t` s among its middle, and which of its columns that is.

@@ -86,7 +86,7 @@
     right: var(--debug-wide);
 }
 .garden-debug {
-    --row: clamp(13px, calc((100vh - 268px) / 49), 21px);
+    --row: clamp(13px, calc((100vh - 268px) / 51.5), 21px);
     position: absolute;
     inset: 0 0 0 auto;
     box-sizing: border-box;
