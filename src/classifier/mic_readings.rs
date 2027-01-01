@@ -13,7 +13,7 @@
 
 use super::played::{self, Reading};
 use super::{Method, Score};
-use crate::channel_choice::measured_untracked;
+use crate::channel_choice::MeasuredChannels;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -188,7 +188,7 @@ pub fn into_results(state: AppState, entry: u64, cut: f64, duration: f64) {
         .map(|r| r.moved(-cut))
         .collect();
     let readings = in_file(readings, duration);
-    let channels = measured_untracked(state, entry);
+    let channels = MeasuredChannels::mono(entry);
     let mut methods: Vec<Method> = readings.iter().map(|r| r.method).collect();
     methods.dedup();
     for method in methods {

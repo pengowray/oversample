@@ -35,8 +35,7 @@ pub enum Channels {
     /// channels, what a stereo choice of the Ch menu plays left and right:
     /// the bar has a menu for those.
     LeftAndRight,
-    /// What the detectors read (`channel_choice`): the mono mix, or for a
-    /// recording with more than 2 channels the choice of the Ch menu.
+    /// What the detectors read (`channel_choice`): the choice of the Ch menu.
     Detectors,
 }
 
@@ -278,7 +277,7 @@ impl Needs {
             };
             let source = &file.audio.source;
             if self.channels == Channels::Detectors {
-                return source.measured_view(same);
+                return source.shown_view(same);
             }
             let (count, layout) = (source.channel_count(), source.channel_layout());
             self.channels

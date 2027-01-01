@@ -410,8 +410,8 @@ outside the part. While a part is chosen a classifier has the button "Analyse
 this part" beside "Analyse whole file"; windows that have been scored are not
 scored again. The search behind the in-built method's boxes and trains
 always reads the whole recording, in the channel that the list is of
-(`channel_choice::searched`). The classifiers read the mono mix of a stereo file
-(`channel_choice::measured`), and so does the detector's step of "Birds and bats".
+(`channel_choice::searched`). The classifiers and "Birds and bats" read the choice
+of the Ch menu (`channel_choice::measured`), and keep the results of each choice.
 
 Until the user picks a method, `detection_method.rs` chooses it for each
 recording that is opened: in-built from 96 kHz, otherwise BirdNET+ V3.0, as for

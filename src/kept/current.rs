@@ -49,22 +49,13 @@ fn channels_of(state: AppState, channels: MeasuredChannels) -> Option<(u32, Chan
     let (rate, count, layout) = file_facts(state, channels.file)?;
     Some((
         rate,
-        ChannelsRead::of_view(channels.view, count, layout.as_ref()),
+        ChannelsRead::of_shown(channels.view, count, layout.as_ref()),
     ))
 }
 
 /// True for an annotation tagged `auto=<id>`.
 pub fn tagged(id: &str) -> impl Fn(&Annotation) -> bool + '_ {
     move |a| summary::has_auto_tag(a, id)
-}
-
-/// [`channels_of`] for the call detector, which can read one channel of two.
-fn channels_searched(state: AppState, channels: MeasuredChannels) -> Option<(u32, ChannelsRead)> {
-    let (rate, count, layout) = file_facts(state, channels.file)?;
-    Some((
-        rate,
-        ChannelsRead::of_shown(channels.view, count, layout.as_ref()),
-    ))
 }
 
 // ── In-built call detection ──────────────────────────────────────────────
@@ -115,7 +106,7 @@ pub fn keep_calls(state: AppState, kept: CallKeep) -> Option<Kept> {
         return None;
     }
     let (channels, params) = (search.channels, search.params);
-    let (rate, read) = channels_searched(state, channels)?;
+    let (rate, read) = channels_of(state, channels)?;
     let now = now_iso8601();
     let built = state.call_detection.detected().with_untracked(|calls| {
         state.call_detection.trains().with_untracked(|trains| {

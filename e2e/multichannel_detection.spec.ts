@@ -31,9 +31,8 @@ import {
 
 /**
  * Call detection and the classifiers read the channels chosen in the Ch menu
- * of a file with more than 2 channels. Of a stereo file the in-built detector
- * reads the chosen channel, and the classifiers the mono mix whichever channel
- * is chosen.
+ * of a file with 2 or more channels. With "Stereo" they read the mono mix of a
+ * file with 2.
  *
  * Surround left and surround right of the test file have bat calls at
  * different frequencies and a low tone each. The other channels have noise
@@ -370,19 +369,26 @@ test("the live view's readings are of the channels chosen", async ({ page }) => 
   await expectSpecies(page, "right");
 });
 
-test("a stereo file is analysed once, whichever channel is chosen", async ({ page }) => {
+test("in a stereo file a classifier reads the channel chosen, and keeps each choice's results", async ({ page }) => {
   test.setTimeout(120_000);
   const asked = await openV3(page, at("two.wav"), true);
   await openTab(page, "Calls");
   await expectSpecies(page, "both");
   await expect.poll(async () => (await status(page)).results.map((r) => r.complete)).toEqual([true]);
   const runs = starts(asked);
-  for (const name of ["Left", "Right", "Stereo"]) {
+  for (const [name, has] of [["Left", "left"], ["Right", "right"]]) {
+    await chooseStereo(page, name);
+    await expectSpecies(page, has);
+    await expect.poll(async () => (await chosen(page)).map((r) => r.complete)).toEqual([true]);
+  }
+  expect((await status(page)).results).toHaveLength(3);
+  expect(starts(asked)).toBe(runs + 2);
+  // Both are read mixed: the results are still there.
+  for (const name of ["Stereo", "Mono (L+R)"]) {
     await chooseStereo(page, name);
     expect(await species(page)).toBe("both");
   }
-  expect((await status(page)).results).toHaveLength(1);
-  expect(starts(asked)).toBe(runs);
+  expect(starts(asked)).toBe(runs + 2);
 });
 
 test("a match below the minimum confidence is listed in grey, marked low", async ({ page }) => {

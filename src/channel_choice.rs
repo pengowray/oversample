@@ -27,9 +27,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// A file and the channels of it that call detection and the classifiers
-/// read: what their results are kept under. The classifiers read the mono mix
-/// of a file with 1 or 2 channels (`AudioSource::measured_view`), and the
-/// in-built detector the chosen channel ([`searched`]).
+/// read (`AudioSource::shown_view`): what their results are kept under. With
+/// "Stereo" chosen, it is the mono mix of a file with 2 channels.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MeasuredChannels {
     pub file: u64,
@@ -53,7 +52,7 @@ impl MeasuredChannels {
 }
 
 thread_local! {
-    /// The [`MeasuredChannels`] now of each file with more than 2 channels. Set
+    /// The [`MeasuredChannels`] now of each file with 2 or more channels. Set
     /// by [`install`]. A choice that changes no such file's channels does
     /// not notify what reads it.
     static MEASURED: Cell<Option<Memo<Vec<MeasuredChannels>>>> = const { Cell::new(None) };
@@ -66,15 +65,15 @@ thread_local! {
         RefCell::new(HashMap::new());
 }
 
-/// The [`MeasuredChannels`] of the files with more than 2 channels when the
+/// The [`MeasuredChannels`] of the files with 2 or more channels when the
 /// app's choice is `view`.
 fn measured_now(files: &[LoadedFile], view: ChannelView) -> Vec<MeasuredChannels> {
     files
         .iter()
-        .filter(|f| f.audio.source.channel_count() > 2)
+        .filter(|f| f.audio.source.channel_count() > 1)
         .map(|f| MeasuredChannels {
             file: f.id,
-            view: f.audio.source.measured_view(view),
+            view: f.audio.source.shown_view(view),
         })
         .collect()
 }
@@ -102,8 +101,8 @@ pub fn measured_untracked(state: AppState, file: u64) -> MeasuredChannels {
 
 /// The channels of file `file` that the in-built call detector searches.
 /// Under Birds and bats they are those of the classifiers ([`measured`]). Else
-/// they are the ones that the Calls tab lists the calls of, also one channel
-/// of a stereo file, so that the boxes and trains are of the same calls.
+/// they are the ones that the Calls tab lists the calls of, which can be chosen
+/// in the tab alone, so that the boxes and trains are of the same calls.
 /// Reactive. Do not call it inside an update of `library`.
 pub fn searched(state: AppState, file: u64) -> MeasuredChannels {
     if state.call_detection.method().get() != DetectionMethod::Combined
@@ -158,8 +157,6 @@ pub fn set(state: AppState, view: ChannelView) {
             let source = &file.audio.source;
             if source.shown_view(before) != source.shown_view(view) {
                 crate::canvas::spectral_store::forget_columns(file.id);
-            }
-            if source.measured_view(before) != source.measured_view(view) {
                 other_channels.push(file.id);
             }
         }

@@ -13,9 +13,8 @@
 //! - elsewhere, a reading made while the file played, for the part it played
 //!   through then ([`Heard`]), or at most [`LIVE_REACH_S`] away.
 //!
-//! Which readings are made. The current file's own samples (the mono mix, or
-//! the chosen channels of a file with more than 2, at the file's sample rate,
-//! as Analyse reads them), for the window that ends at the playhead, which is
+//! Which readings are made. The current file's own samples (of the chosen
+//! channels, at the file's sample rate, as Analyse reads them), for the window that ends at the playhead, which is
 //! in file seconds in every playback mode. Time expansion, pitch shift,
 //! heterodyne, filters and the other playback settings change what is heard,
 //! never the samples read. While a file plays, the window starts on a grid of
