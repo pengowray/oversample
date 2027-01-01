@@ -206,6 +206,29 @@ test("a recording started while listening is unsaved while it is made", async ({
   expect(await asksBeforeClosing(page)).toBe(true);
 });
 
+test("the browser asks only before a recording would be lost", async ({ page }) => {
+  await startsRecording(page);
+  await page.waitForTimeout(1_500);
+  expect(await asksBeforeClosing(page)).toBe(true);
+  await stopsRecording(page, 500);
+  // Once all of it is stored, the next page lists it.
+  await expect.poll(() => asksBeforeClosing(page)).toBe(false);
+
+  await page.locator(".record-to-btn").first().click();
+  await page.getByRole("switch", { name: "Keep for next visit" }).click();
+  await page.keyboard.press("Escape");
+  expect(await asksBeforeClosing(page)).toBe(false);
+  await page.keyboard.press("r");
+  const recording = () => page.evaluate(() => (window as any).__oversample_test().recording);
+  await expect.poll(recording, { timeout: 15_000 }).toBe(true);
+  await page.waitForTimeout(1_500);
+  await page.keyboard.press("r");
+  await expect.poll(recording).toBe(false);
+  await expect(unsavedMark(page)).toHaveCount(2);
+  await page.waitForTimeout(2_000);
+  expect(await asksBeforeClosing(page)).toBe(true);
+});
+
 test("a download saves a recording that has stopped, and not one being made", async ({ page }) => {
   await startsRecording(page);
   await page.waitForTimeout(1_500);
