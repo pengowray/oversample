@@ -140,6 +140,7 @@ pub fn country_to_region(country: &str) -> Option<RegionMatch> {
             "mexico" => BatBookRegion::Mexico,
             "kenya" => BatBookRegion::Kenya,
             "eswatini" | "swaziland" => BatBookRegion::Eswatini,
+            "south africa" => BatBookRegion::SouthAfrica,
 
             // Europe
             "albania"
@@ -248,7 +249,6 @@ pub fn country_to_region(country: &str) -> Option<RegionMatch> {
             | "somalia"
             | "somaliland"
             | "western sahara"
-            | "south africa"
             | "south sudan"
             | "sudan"
             | "tanzania"
