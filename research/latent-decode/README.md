@@ -529,7 +529,7 @@ on a dark ground.
 
 Each part of a drawing can be turned off (`LinePart` in `src/pip/mod.rs`,
 `shows` in the script). The menu has the mark and the colours of each part, so
-the drawings have no key of their own. In a box of 235 px or less it has the
+the drawings have no key of their own. In a box of 290 px or less it has the
 styles too. What is off is off in all styles and in
 an MP4 export. The line of the moment itself has no switch.
 
