@@ -390,8 +390,8 @@ mod tests {
     }
 
     /// A quiet call of Gould's wattled bat from Melbourne, whose ends noise
-    /// hides. The book has only the length and the characteristic frequency of
-    /// this species, which put it after all species with more figures.
+    /// hides. It was after all species with more figures in the book while this
+    /// one had only 2, the length and the characteristic frequency.
     #[test]
     fn a_species_with_few_figures_in_the_book_can_be_first() {
         let id = "chalinolobus_gouldii";
@@ -412,21 +412,24 @@ mod tests {
         assert_eq!(Figure::Length.fits(&call, typical.call), Some(false));
     }
 
+    /// Which of two species is first for the typical call of `a`.
+    fn first_of(a: (&str, Commonness), b: (&str, Commonness)) -> &'static str {
+        let all = [a, b].map(|(id, commonness)| Candidate {
+            species: call_sketch::for_species(id).unwrap(),
+            commonness: Some(commonness),
+        });
+        ranked(&recorded(a.0), &all)[0].species.id.as_str()
+    }
+
     #[test]
     fn the_more_common_of_two_similar_species_is_first() {
-        let call = recorded("chalinolobus_gouldii");
-        let species = call_sketch::for_species("chalinolobus_gouldii").unwrap();
-        let other = call_sketch::for_species("scotorepens_balstoni").unwrap();
-        let order = |own, others| {
-            let all = [(species, own), (other, others)].map(|(species, commonness)| Candidate {
-                species,
-                commonness: Some(commonness),
-            });
-            ranked(&call, &all)[0].species.id.as_str()
-        };
         let (common, rare) = (Commonness::VeryCommon, Commonness::Vagrant);
-        assert_eq!(order(common, rare), "chalinolobus_gouldii");
-        assert_eq!(order(rare, common), "scotorepens_balstoni");
+        let (a, b) = ("vespadelus_vulturnus", "vespadelus_regulus");
+        assert_eq!(first_of((a, common), (b, rare)), a);
+        assert_eq!(first_of((a, rare), (b, common)), b);
+        // The calls of these start at 41 and 66 kHz.
+        let (a, b) = ("chalinolobus_gouldii", "scotorepens_balstoni");
+        assert_eq!(first_of((a, rare), (b, common)), a);
     }
 
     #[test]
