@@ -6,7 +6,7 @@
 // otherwise. research/device-drawings/README.md says how to add one.
 (function () {
   const { poly, rect, circle, sector, mirrored, slab, box, lathe, cyl, knob, gripKnob, tube, text, sheet } = window.oversampleDeviceKit;
-  const { BLACK, DEEP, GREY, PALE, SILVER, STEEL, WHITE, RED, GOLD, PRINT, hole, speaker, capsule, display, pad, ringPad, redCapsule, key, onLeft, onRight, onTop, onBottom, backOf, combo, xlr, stroke, ring } = window.oversampleDeviceParts;
+  const { BLACK, DEEP, GREY, PALE, SILVER, STEEL, WHITE, RED, GOLD, PRINT, hole, speaker, slots, capsule, display, pad, ringPad, redCapsule, key, onLeft, onRight, onTop, onBottom, backOf, combo, xlr, stroke, ring } = window.oversampleDeviceParts;
   const D = window.oversampleDeviceModels;
 
   // ---- Hand-held recorders ----
@@ -152,32 +152,158 @@
     onRight(d, 19.62, () => { d.add(box(4, 13, 1.6, 1, 0.5).at(0, 68, 0), DEEP); d.add(box(4, 9, 1.6, 1, 0.5).at(0, 42, 0), DEEP); });
   } };
 
-  D["tascam-x8"] = { size: [77, 205.6, 40], view: { yaw: 26, pitch: 14 }, mics: [[-38, 196, -2, 13], [38, 196, -2, 13]], build(d) {
-    backOf(d, 19, 60, 14, 82, 112);
-    d.add(slab(poly([[-34, 0, 7], [34, 0, 7], [38.5, 12, 8], [38.5, 151, 5], [34, 157, 4], [-34, 157, 4], [-38.5, 151, 5], [-38.5, 12, 8]]), 34, { f: 2, b: 3 }).at(0, 0, -2), BLACK);
-    d.add(slab(poly([[-34, 47, 2], [34, 47, 2], [35.5, 150, 4], [32, 154, 3], [-32, 154, 3], [-35.5, 150, 4]]), 6, 1.4).at(0, 0, 16), "#46494f");
-    const z = 19.06;
-    d.label("TASCAM", 4.6, 0, 149.4, z, WHITE, { wide: 1.2 }); d.label("Portacapture X8", 2.4, 0, 143.6, z, PRINT);
-    d.add(slab(rect(62, 90, 2, 0, 95), 1.2, 0.4).at(0, 0, z), "#0e0f12");
-    const s = z + 0.7, put = (o, c) => d.ink(sheet(o).at(0, 0, s), c, "screen"), word = (t, h, x, y, c) => d.ink(text(t, h).at(x, y, s + 0.06), c, "screen");
-    put(rect(54, 7, 0, 0, 130), "#1c4fb0"); word("MANUAL", 3, 0, 130, WHITE);
-    put(rect(52, 12, 0, 0, 119), "#d02a2e"); word("00:00:00", 5.4, 6, 119, WHITE);
-    for (const y of [109.6, 106.4]) { put(rect(34, 2, 0, -8, y), "#36b449"); put(rect(9, 2, 0, 13.5, y), "#e6c62e"); }
-    [22, 27, 25, 30, 24, 21].forEach((h, i) => { const x = -21 + i * 8.4; put(rect(5, h * 0.72, 0, x, 70 + h * 0.36), "#36b449"); put(rect(5, h * 0.28, 0, x, 70 + h * 0.86), "#e6c62e"); put(rect(7, 3.6, 0.4, x, 65.4), i > 1 ? "#5a2024" : "#7d2a2e"); });
-    for (const x of [-18, 0, 18]) put(rect(17, 6, 0, x, 57.6), x ? "#3b3f46" : "#6b7076");
-    // The lower deck: wheel and keys.
-    const low = 15.06;
-    d.add(gripKnob(14.4, 5, 40, 0.5, 1).at(0, 17, low - 0.6), DEEP);
-    d.add(lathe([[11.6, 0], [11.6, 0.7], [10.8, 0.7], [10.8, 0]], 40).rx(90).at(0, 17, low + 4.2), RED);
-    for (const x of [-24, 24]) for (const [y, w] of [[34, 5], [23, 6]]) d.add(knob(w / 2 + 0.9, 1.4, 0.5).at(x * (y > 30 ? 0.9 : 1.02), y, low - 0.2), x > 0 && y > 30 ? RED : GREY);
-    // Microphones on swivels, spread outwards.
-    for (const q of [-1, 1]) d.in((m) => m.at(q * 19.5, 156, -2), () => {
-      d.add(gripKnob(12, 8, 26, 0.7, 0.8).rx(-90), DEEP);
-      d.add(slab(circle(9), 14, 1.4).at(0, 18, 0), BLACK);
-      d.add(knob(6.6, 2.6, 0.8).at(0, 18, 7), STEEL, { mat: "metal" }); d.ink(sheet(rect(8, 1.6, 0.6, 0, 0)).rz(q * 40).at(0, 18, 9.66), GREY);
-      d.in((m) => m.at(0, 6, 0).rz(-q * 38).at(0, 18, 0), () => { d.add(cyl(7.4, 8, 0.6).at(0, 1, 0), DEEP); capsule(d, 9, 27, { bands: 2, n: 14 }); });
+  // What the two Portacaptures share. The screen's panel stands out from the front and
+  // ends above the keys, and the lower half of the back is the battery cover.
+  // `half` is half the width, `deck` the front face at the keys, `face` that of the panel.
+  function portacapture(d, { half, top, deep, deck, panel, face, ledge, split, feet }) {
+    const side = -7, round = 7;
+    // The bottom is a shallow curve.
+    const arc = (x) => 0.0038 * x * x;
+    const outline = (w, y0, y1, r) => mirrored([...(y0 ? [[w, y0]] : [...[6, 12, 18, 24].map((x) => [x, arc(x)]), [w, arc(w), 8]]), y1 === top ? [w, top, r] : [w, y1]]);
+    d.add(slab(outline(half, 0, top, 4), deck - side, { f: [5, 3.4], b: 0 }).at(0, 0, (deck + side) / 2), BLACK);
+    // The back is rounded at the sides and the bottom only.
+    for (const [y0, y1, c] of [[split, top, BLACK], [0, split, "#33363b"]]) {
+      const back = slab(outline(half - 1, y0, y1, 8), deep + side, { f: 0, b: [round, 8] }).at(0, 0, (side - deep) / 2);
+      d.add(back.map(([x, y, z]) => [x, y0 && y < y0 + round + 1 ? y0 : y1 === split && y > y1 - round - 1 ? y1 : y1 === top && y > top - 9 ? top - (top - y) * 0.2 : y, z]), c);
+    }
+    d.in((m) => m.ry(180).at(0, 0, -deep), () => {
+      for (const [x, y] of feet) for (const s of [-1, 1]) d.add(box(9.3, 5, 1, 2.4, 0.4).at(s * x, y, 0.3), "#54585f");
+      for (let i = 0; i < 3; i++) d.ink(sheet(rect(7.5, 0.7, 0.3, 0, split - 3 - i * 1.5)).at(0, 0, 0), "#191a1d");
     });
-    for (const [on, s] of [[onLeft, -1], [onRight, 1]]) on(d, s * 38.5, () => { for (const y of [128, 102]) { combo(d, 11.4, 0, y, 0); d.add(box(6, 3, 2.4, 0.8).at(0, y + 11.6, 0.8), SILVER, { mat: "metal" }); } });
+    // The panel's lower edge slopes back to the keys.
+    d.add(slab(rect(panel * 2, top - ledge, [3, 3, 1.5, 1.5], 0, (top + ledge) / 2), face - deck + 2, { f: 1, b: 0 }).map(([x, y, z]) => [x, z < 0 && y < ledge + 4 ? y - 6 : y, z]).at(0, 0, (face + deck) / 2 - 1), "#42454b");
+    // The wheel, with a red ring.
+    d.add(gripKnob(14, face - deck - 1.4, 64, 0.4, 0.8).at(0, 14.2, deck - 0.2), DEEP);
+    const disc = face - 1.6;
+    d.ink(sheet(circle(11.9, 0, 14.2, 44), [circle(11.1, 0, 14.2, 44)]).at(0, 0, disc), RED);
+    // Lamps on the lower edge, and the cover of the socket for a Bluetooth adapter.
+    d.in((m) => m.rz(-9).at(-21, arc(21) + 0.3, -1.5), () => onBottom(d, 0, () => d.add(box(16, 8.4, 1, 1, 0.4), "#33363b")));
+  }
+  // A round or wide key in its hollow, and a small square one.
+  const roundKey = (d, x, y, z, w, h, mark) => {
+    d.ink(sheet(rect(w + 2.2, h + 2.2, h / 2 + 1.1, x, y)).at(0, 0, z), "#17181b");
+    d.add(slab(rect(w, h, h / 2, x, y), 1.6, 0.6).at(0, 0, z + 0.6), DEEP);
+    const t = z + 1.46, put = (o, c) => d.ink(sheet(o).at(0, 0, t), c);
+    if (mark === "rec") put(circle(2, x, y), RED);
+    else if (mark === "stop") put(rect(2.2, 2.2, 0, x, y), WHITE);
+    else { put([[x - 2.6, y - 1.2], [x - 0.4, y], [x - 2.6, y + 1.2]], WHITE); for (const k of [0.9, 2.3]) put(rect(0.7, 2.4, 0, x + k, y), WHITE); }
+  };
+  const smallKey = (d, x, y, z) => { d.ink(sheet(rect(8.2, 5, 0.8, x, y)).at(0, 0, z), "#17181b"); d.add(box(7.2, 4, 1.4, 0.6, 0.4).at(x, y, z + 0.4), DEEP); };
+  // Parts of the sides. On either side `f` is the direction of the front.
+  const socketPad = (d, f, ys, r) => { const [a, b] = ys; for (const y of ys) d.add(slab(circle(r, f * -1, y, 40), 1.6, 0.5).at(0, 0, 0.4), BLACK, { same: y === b }); d.add(slab(rect(r * 1.3, a - b, 0, f * -1, (a + b) / 2), 1.6, 0.5).at(0, 0, 0.4), BLACK, { same: true }); };
+  const socket = (d, f, y, draw) => {
+    d.in((m) => m.rz(-90 * f).at(f * -1, y, 1.1), () => draw());
+    d.add(box(3, 6, 2.4, 0.4).at(f * 11.6, y, 1.6), STEEL, { mat: "metal" });
+    d.add(slab(rect(5.6, 10.6, 2.4, f * 12.8, y), 0.9, 0.3).at(0, 0, 3), STEEL, { mat: "metal" });
+  };
+  const jack = (d, x, y) => { d.add(knob(3, 0.5, 0.2).at(x, y, 0), GREY); hole(d, 1.9, x, y, 0.56); };
+  const slider = (d, x, y, w, h) => { d.ink(sheet(rect(w + 1.2, h + 1.2, (w + 1.2) / 2, x, y)).at(0, 0, 0.04), "#101113"); d.add(slab(rect(w - 0.4, h * 0.55, w * 0.4, x, y), 1.4, 0.5).at(0, 0, 0.5), GREY); };
+  const cardDoor = (d, x, y, w, h) => { d.ink(sheet(rect(w + 0.9, h + 0.9, 1.2, x, y)).at(0, 0, 0.04), "#101113"); d.add(box(w, h, 1, 0.9, 0.4).at(x, y, 0), DEEP); };
+  const usbSocket = (d, x, y) => { d.ink(sheet(rect(4, 9.8, 2, x, y)).at(0, 0, 0.04), PALE, "metal"); d.ink(sheet(rect(2.8, 8.6, 1.4, x, y)).at(0, 0, 0.1), "#0d0e10"); };
+  const strapSlot = (d, x, y) => d.ink(sheet(rect(11, 3, 1, x, y)).at(0, 0, 0.04), "#0d0e10");
+
+  D["tascam-x8"] = { size: [77, 205.6, 40], view: { yaw: 26, pitch: 14 }, mics: [[-31, 193, -9, 14], [31, 193, 9, 14]], build(d) {
+    const deck = 15.2, face = 19.9;
+    portacapture(d, { half: 38.5, top: 155.2, deep: 19, deck, panel: 33.8, face, ledge: 46, split: 77, feet: [[28, 148], [24, 23]] });
+    d.in((m) => m.ry(180).at(0, 0, -19), () => { d.add(knob(4.4, 0.7, 0.2).at(0, 112, 0), PALE, { mat: "metal" }); hole(d, 2.9, 0, 112, 0.76); });
+    const z = face + 0.06;
+    d.label("TASCAM", 4.2, 0, 150, z, WHITE, { wide: 1.3 }); d.label("Portacapture X8", 2.8, 0, 144, z, WHITE);
+    for (const s of [-1, 1]) d.label(s < 0 ? "1" : "2", 2.2, s * 24.6, 151, z, WHITE);
+    d.ink(sheet(poly([[-30.8, 52, 1.5], [30.8, 52, 1.5], [30.8, 142.4, 1.5], [24, 142.4, 1], [21.4, 139.6, 1], [-21.4, 139.6, 1], [-24, 142.4, 1], [-30.8, 142.4, 1.5]])).at(0, 0, z), "#0b0c0e");
+    const put = (o, c) => d.ink(sheet(o).at(0, 0, z), c, "screen"), word = (t, h, x, y, c = WHITE, o) => d.ink(text(t, h, o).at(x, y, z), c, "screen");
+    put(rect(50.4, 74.2, 0, 0, 96), "#15171a");
+    put(rect(50.4, 6.8, 0, 0, 129.7), "#0b479c"); word("MANUAL", 2.4, 0, 129.7); put(rect(4.4, 1.8, 0.4, 21.6, 131), WHITE);
+    put(rect(45, 8.2, 0.6, 0, 120.6), "#e8202c"); word("00:00:00", 4, 21, 121.6, WHITE, { align: 1 }); put(rect(6, 3.6, 1, -18, 122), WHITE); put(circle(1.1, -18, 122), "#e8202c"); word("TASCAM_0001", 1.6, -20.6, 118, WHITE, { align: -1 });
+    for (const [y, w] of [[111.6, 10.6], [106.6, 15]]) { put(rect(20, 1.6, 0, -9.4, y), "#14b53a"); put(rect(w, 1.6, 0, 0.6 + w / 2, y), "#f2e21f"); }
+    [14.2, 22.6, 20.4, 24.6, 19, 14.2].forEach((h, i) => { const x = -20.7 + i * 8.2; put(rect(3.2, 13.4, 0, x, 82.3), "#14b53a"); put(rect(3.2, h - 13.4, 0, x, 89 + (h - 13.4) / 2), "#f2e21f"); if (h > 21) put(rect(3.2, 2, 0, x, 74.6 + h), "#f29a1f"); });
+    for (const [x, w, t] of [[-16.7, 15, "MIC"], [-4.3, 7, "3"], [3.8, 7, "4"], [12, 7, "5"], [20.2, 7, "6"]]) { put(rect(w, 3.8, 0.7, x, 68.8), "#c2262e"); put(rect(w - 0.8, 3, 0.4, x, 68.8), "#101113"); word(t, 1.9, x, 68.8); }
+    for (const [x, t] of [[-16.9, "MIXER"], [0, "HOME"], [16.9, "INPUT"]]) { put(rect(16.4, 6.8, 0, x, 62.3), x ? "#33363b" : "#777b80"); word(t, 2, x, 62.3); }
+    roundKey(d, -22.1, 32, deck, 9.4, 9.4, "stop"); roundKey(d, 20.5, 32, deck, 11, 8.2, "rec");
+    for (const s of [-1, 1]) { smallKey(d, s * 23.1, 17.8, deck); d.label(s < 0 ? "HOME" : "REC", 2, s < 0 ? -11.4 : 9.6, 35.2, deck, WHITE);  d.add(box(1.5, 5, 4, 0.3).at(s * 24.4, 4.9, deck - 2.1), s < 0 ? PALE : RED); }
+    d.label("MARK", 2, 23.1, 21.6, deck, WHITE);
+    d.ink(sheet([[-25.6, 21.4], [-23.6, 22.4], [-25.6, 23.4]]).at(0, 0, deck), WHITE); for (const x of [-22.2, -20.9]) d.ink(sheet(rect(0.6, 2, 0, x, 22.4)).at(0, 0, deck), WHITE);
+    // The plate between the microphones, which stand one behind the other so that they can cross.
+    onTop(d, 155.2, () => d.add(slab(rect(43, 30, 3), 1.6, 0.6).at(0, 0, 0.5), "#7f848a"));
+    for (const q of [-1, 1]) d.in((m) => m.at(q * 18.9, 155.2, q * 4.3), () => {
+      d.add(cyl(12.8, 2.6, 0.3).at(0, 1.3, 0), "#8d9298", { mat: "metal" });
+      d.add(gripKnob(13.6, 5.6, 40, 0.6, 0.6).rx(-90).at(0, 2.6, 0), DEEP);
+      d.add(lathe([[10, 8], [9.6, 10], [8.4, 16]], 34), BLACK);
+      // The joint lies front to back, with a silver cap at the front.
+      d.add(slab(circle(8.7, 0, 0, 36), 25.4, 1).at(0, 21, q), BLACK);
+      d.add(knob(6.6, 0.9, 0.4).at(0, 21, q + 12.6), STEEL, { mat: "metal" });
+      d.in((m) => m.at(-q * 4.4, 0, q * 4.7).rz(-q * 48).at(0, 21, 0), () => {
+        d.add(lathe([[5, 1.5], [7.4, 4.5], [7.6, 9.8]], 32), DEEP);
+        d.add(lathe([[7.9, 9.7], [8.6, 10.2], [8.6, 29.4], [8.1, 30]], 40), STEEL, { mat: "metal" });
+        for (const y of [14.6, 20.8]) slots(d, 8.6, y, y + 4.6, 8, 4.9, "#8c8674");
+        onTop(d, 30.06, () => d.ink(sheet(circle(7.3, 0, 0, 36)), "#7d8288", "mesh"));
+      });
+    });
+    for (const [on, s] of [[onLeft, -1], [onRight, 1]]) on(d, s * 38.5, () => {
+      const f = -s;
+      socketPad(d, f, [131, 105], 14);
+      for (const y of [131, 105]) socket(d, f, y, () => combo(d, 10.8, 0, 0, 0));
+      strapSlot(d, f * 3, 13);
+      if (s < 0) {
+        for (const y of [77, 61.6, 44.1]) jack(d, 6.5, y);
+        d.add(box(8.8, 18, 1, 1, 0.4).at(4.6, 26.3, 0.1), DEEP); d.add(slab(rect(4, 11.4, 0.6, 5.6, 26.3), 1.6, 0.4).at(0, 0, 0.5), "#101113");
+      } else { slider(d, -2.9, 76, 3.7, 20); cardDoor(d, -1.4, 50.6, 12, 21.4); usbSocket(d, -2.9, 30.8); }
+    });
+  } };
+
+  D["tascam-x6"] = { size: [75, 174.3, 37.2], view: { yaw: 26, pitch: 14 }, mics: [[-30, 163, -9, 13], [30, 163, 9, 13]], build(d) {
+    const deck = 14.6, face = 18.6;
+    portacapture(d, { half: 37.5, top: 136.8, deep: 18.1, deck, panel: 35, face, ledge: 56, split: 68.6, feet: [[26, 130.3], [20, 21.2]] });
+    d.in((m) => m.ry(180).at(0, 0, -18.1), () => { d.add(knob(4.4, 0.7, 0.2).at(0, 90.8, 0), PALE, { mat: "metal" }); hole(d, 2.7, 0, 90.8, 0.76); });
+    const z = face + 0.06;
+    // The hollow at the top edge, and the slot under it.
+    d.ink(sheet([[-23.6, 135.8], [-14.4, 128.2], [14.4, 128.2], [23.6, 135.8]]).at(0, 0, z), "#2c2e33");
+    stroke(d, [[-23.6, 135.8], [-14.4, 128.2], [14.4, 128.2], [23.6, 135.8]], 0.8, z, "#6b7076");
+    d.ink(sheet(rect(6, 1.8, 0.5, 0, 123.7)).at(0, 0, z), "#0d0e10");
+    for (const s of [-1, 1]) d.label(s < 0 ? "1" : "2", 2.2, s * 27.3, 131, z, WHITE);
+    d.label("TASCAM", 4, 0, 117.4, z, WHITE, { wide: 1.3 }); d.label("Portacapture X6", 2.7, 0, 111.3, z, WHITE);
+    d.add(slab(rect(64.5, 43.8, 2.5, 0, 86), 1, 0.4).at(0, 0, face), "#33363b");
+    const s = face + 0.56;
+    d.ink(sheet(rect(61, 40.4, 1.6, 0, 86)).at(0, 0, s), "#0b0c0e");
+    const put = (o, c) => d.ink(sheet(o).at(0, 0, s), c, "screen"), word = (t, h, x, y, c = WHITE, o) => d.ink(text(t, h, o).at(x, y, s), c, "screen");
+    put(rect(49.8, 36.8, 0, 0, 85.2), "#15171a");
+    put(rect(49.8, 3.6, 0, 0, 101.8), "#0b479c"); word("MANUAL", 1.7, -23.8, 101.8, WHITE, { align: -1 }); put(rect(3.8, 1.5, 0.3, 22, 101.8), WHITE);
+    put(rect(38, 7.2, 0.5, -5.2, 95.8), "#e8202c"); word("00:00:00", 3.6, 12.6, 96.8, WHITE, { align: 1 }); put(rect(5.4, 3.2, 0.9, -20, 97), WHITE); put(circle(1, -20, 97), "#e8202c"); word("TASCAM_0001", 1.4, -22.4, 93.4, WHITE, { align: -1 });
+    for (const [y, t] of [[94.2, "HOME"], [83.4, "INPUT"], [72.6, "MIXER"]]) { put(rect(9.8, 10.2, 0, 19.9, y), y > 90 ? "#777b80" : "#33363b"); word(t, 1.9, 19.9, y); }
+    [8.8, 14, 12.4, 14.7].forEach((h, i) => { const x = -21.1 + i * 6.2; put(rect(3, 8.2, 0, x, 76.6), "#14b53a"); put(rect(3, h - 8.2, 0, x, 80.7 + (h - 8.2) / 2), "#f2e21f"); if (h > 13) put(rect(3, 1.6, 0, x, 71.7 + h), "#f29a1f"); });
+    for (const [x, h] of [[4.9, 12.2], [10, 14]]) { put(rect(1.6, 8, 0, x, 73.8), "#14b53a"); put(rect(1.6, h - 8, 0, x, 77.8 + (h - 8) / 2), "#f2e21f"); }
+    for (const [x, w, t] of [[-18, 11.2, "MIC"], [-8.8, 5, "3"], [-2.4, 5, "4"]]) { put(rect(w, 3.6, 0.6, x, 70), "#c2262e"); put(rect(w - 0.8, 2.8, 0.3, x, 70), "#101113"); word(t, 1.7, x, 70); }
+    roundKey(d, -21.4, 41, deck, 9.2, 9.2, "stop"); roundKey(d, 0, 41, deck, 9.2, 9.2, "play"); roundKey(d, 20.7, 41, deck, 12.4, 9.2, "rec");
+    d.label("HOME", 2, -21.4, 48.2, deck, WHITE); d.label("REC", 2, 20.7, 48.2, deck, WHITE);
+    for (const q of [-1, 1]) {
+      smallKey(d, q * 22.8, 28, deck); smallKey(d, q * 22.8, 16.9, deck);
+      for (const k of [-0.8, 1.2]) d.ink(sheet([[q * (22.8 + k - 0.9), 31.2], [q * (22.8 + k + 0.9), 32.1], [q * (22.8 + k - 0.9), 33]]).at(0, 0, deck), WHITE);
+      d.label(q < 0 ? "MENU" : "MARK", 1.9, q * 22.8, 21.2, deck, WHITE);
+      d.add(box(1.5, 4.6, 4, 0.3).at(q < 0 ? 19.6 : 26.6, q < 0 ? 4 : 5.2, deck - 2.1), q < 0 ? PALE : RED);
+    }
+    onTop(d, 136.8, () => d.add(slab(rect(43.8, 29, 3), 1.8, 0.6).at(0, 0, 0.5), "#7f848a"));
+    for (const q of [-1, 1]) d.in((m) => m.at(q * 17.9, 136.8, q * 4.3), () => {
+      d.add(cyl(11.8, 3.4, 0.3).at(0, 1.7, 0), "#8d9298", { mat: "metal" });
+      d.add(gripKnob(12.4, 6.6, 36, 0.6, 0.6).rx(-90).at(0, 3.4, 0), DEEP);
+      // A neck that bends outwards, and the can with three open rings.
+      d.add(lathe([[10.8, 9.9], [10.4, 11], [8, 13.4], [4, 14.6]], 34), BLACK);
+      d.add(tube([[0, 7, q * 3.4], [-q * 2.6, 13.4, q * 4.6, 5], [q * 4.8, 19.9, q * 4.6]], 6.5, { n: 26 }), BLACK);
+      d.in((m) => m.rz(-q * 49).at(q * 4.6, 19.7, q * 4.6), () => {
+        d.add(lathe([[6.6, -0.6], [7.5, 0.4], [7.5, 5.4], [6.9, 5.4], [6.9, 5.5]], 38), STEEL, { mat: "metal" });
+        d.add(lathe([[6.8, 5.4], [6.8, 15]], 38), "#57534a", { mat: "mesh" });
+        for (const [a, b] of [[7.2, 9], [10.8, 12.6], [14.4, 19]]) d.add(lathe([[7.1, a], [7.5, a + 0.2], [7.5, b - 0.3], [7.1, b]], 38), STEEL, { mat: "metal" });
+        for (let i = 0; i < 4; i++) d.in((m) => m.at(0, 0, 7).ry(45 + i * 90), () => d.add(box(1.8, 10, 0.9, 0.2).at(0, 10, 0), STEEL, { mat: "metal" }));
+        onTop(d, 19.06, () => d.ink(sheet(circle(6.2, 0, 0, 34)), "#7d8288", "mesh"));
+      });
+    });
+    onLeft(d, -37.5, () => {
+      socketPad(d, 1, [114, 88.3], 13.6);
+      for (const y of [114, 88.3]) socket(d, 1, y, () => xlr(d, 10.6, 0, 0, 0));
+      for (const y of [67.3, 51.7, 36.4]) jack(d, 7.7, y);
+      d.ink(sheet(rect(7.4, 17, 3.7, 1.1, 22.6)).at(0, 0, 0.04), "#101113");
+      for (const k of [-1, 1]) d.add(box(5.8, 7.4, 1.6, 2, 0.5).at(1.1, 22.6 + k * 3.9, 0.5), GREY);
+      strapSlot(d, 2.2, 13);
+    });
+    onRight(d, 37.5, () => { cardDoor(d, -2.4, 92, 11.7, 21.9); usbSocket(d, -4.2, 71.6); slider(d, -4.2, 50, 3.1, 18); strapSlot(d, -2.2, 13); });
   } };
 
   D["tascam-dr100mk3"] = { size: [80, 155.7, 35], view: { yaw: 24, pitch: 14 }, mics: [[-29, 146, 0, 12], [29, 146, 0, 12]], build(d) {

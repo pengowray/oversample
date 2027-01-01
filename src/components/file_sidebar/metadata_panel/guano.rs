@@ -4,7 +4,7 @@
 use super::position::lat_lon_rows;
 use super::rows::{inline_row_wrapping, json_row, spacious_row, spacious_row_as};
 use super::values::FieldKind;
-use crate::components::device_drawing::DevicePictures;
+use crate::components::device_drawing::{DevicePictures, GUANO_MICS};
 use crate::state::store_fields::*;
 use crate::state::{AppState, MetadataView};
 use crate::types::AudioFormat;
@@ -90,7 +90,7 @@ pub(super) fn guano_section(
                 let named = if device_row.as_deref() == Some(r.key.as_str()) {
                     device.clone()
                 } else {
-                    matches!(r.key.as_str(), "Oversample|Mic|Name" | "Oversample|Mic|Audio Device")
+                    GUANO_MICS.contains(&r.key.as_str())
                         .then(|| r.value.clone())
                 };
                 let row = if r.key == crate::synth_file::SETTINGS {

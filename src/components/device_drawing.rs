@@ -1,12 +1,13 @@
 //! Pictures of the recorders and microphones that a file's metadata names: a
-//! small one beside each row in the Info tab, and a dialog with all of them,
-//! larger. A microphone that is part of the recorder has no picture in the tab.
+//! small one beside each row in the Info tab, the recorder's also in the Data
+//! analysis tab, and a dialog with all of them, larger. A microphone that is part of
+//! the recorder has no picture in the tab.
 //! The dialog shows where it is on the recorder and what it looks like.
 //! `js/device-view.js` draws them and handles turning them; which drawing goes with
 //! which text is in `oversample_core::device_drawings`.
 
 use crate::components::modal::Modal;
-use crate::state::MetadataView;
+use crate::state::{LoadedFile, MetadataView};
 use crate::web_util::call_js;
 use leptos::prelude::*;
 use oversample_core::device_drawings::{drawing_for, own_mic, unnamed_mic, Capsule, Drawing};
@@ -133,7 +134,43 @@ pub struct OpenDevices {
 /// The `data-device` of a microphone's name that opens the dialog.
 const OWN_MIC: &str = "own-mic";
 
-/// The pictures of one file's Info tab. Each device has one, beside the first
+/// The recorder and microphones that a file's metadata names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedRecorder {
+    text: String,
+    /// The Microphone row of the site that the file came from.
+    site_mic: Option<String>,
+    guano_mics: Vec<String>,
+}
+
+/// The GUANO fields with the name of a microphone.
+pub const GUANO_MICS: [&str; 2] = ["Oversample|Mic|Name", "Oversample|Mic|Audio Device"];
+/// The fields of a site with the name of a microphone: the app's, and Xeno-canto's own.
+pub const SITE_MICS: [&str; 2] = ["Microphone", "mic"];
+
+impl NamedRecorder {
+    /// `text` is the recorder's name in the metadata of `file`.
+    pub fn new(text: String, file: &LoadedFile) -> Self {
+        let named = |fields: &[(String, String)], keys: [&str; 2]| -> Vec<String> {
+            let has = fields.iter().filter(|(k, _)| keys.contains(&k.as_str()));
+            has.map(|(_, v)| v.clone()).collect()
+        };
+        let site = file.site_metadata.as_ref().map(|m| m.fields.as_slice());
+        let guano = file
+            .audio
+            .metadata
+            .guano
+            .as_ref()
+            .map(|g| g.fields.as_slice());
+        Self {
+            text,
+            site_mic: named(site.unwrap_or_default(), SITE_MICS).pop(),
+            guano_mics: named(guano.unwrap_or_default(), GUANO_MICS),
+        }
+    }
+}
+
+/// The pictures of one file in a tab. Each device has one, beside the first
 /// row that names it. A click on any of them opens a dialog with them all.
 pub struct DevicePictures {
     /// The Original view has only what is in the file.
@@ -204,6 +241,24 @@ impl DevicePictures {
             }
             .into_any(),
         )
+    }
+
+    /// The recorder's picture, for a tab that shows no other. The dialog also has the
+    /// microphones that the file names, as from the Info tab.
+    pub fn of_recorder(
+        recorder: &NamedRecorder,
+        dialog: RwSignal<Option<OpenDevices>>,
+    ) -> Option<AnyView> {
+        let mut pictures = Self::new(MetadataView::Formatted, dialog);
+        let picture = pictures.picture(&recorder.text)?;
+        if let Some(mic) = &recorder.site_mic {
+            pictures.add_mic_row(mic, drawing_has_mic);
+            pictures.next(mic);
+        }
+        for mic in &recorder.guano_mics {
+            pictures.next(mic);
+        }
+        Some(picture)
     }
 
     /// Opens the dialog, from the element with this `data-device`.

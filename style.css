@@ -3017,6 +3017,21 @@ a.open-link-btn {
 .device-picture:hover {
     filter: brightness(1.15);
 }
+/* In Data analysis the recorder's picture is at the right of the whole Recorder
+   group, which wraps around it. The next group starts under it. */
+.data-analysis .part-result > .device-picture {
+    margin: 8px 12px 4px 10px;
+}
+.data-analysis .part-result > .device-picture ~ .setting-group ~ .setting-group {
+    clear: right;
+}
+/* A row that opens keeps its arrow clear of the picture, and its details go under it. */
+.data-analysis .part-result > .device-picture ~ .setting-group .da-row > summary {
+    display: flow-root;
+}
+.data-analysis .part-result > .device-picture ~ .setting-group .da-detail {
+    clear: right;
+}
 /* The name of a microphone that is part of the recorder. It opens the dialog, so it
    has the colour of a link (.xc-link-btn). 24 px tall, in the row's own height. */
 .device-mic-name {

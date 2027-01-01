@@ -85,6 +85,13 @@ async function openFromXenoCanto(page: Page, dvc: string, mic: string) {
   await expect(page.locator(".right-sidebar")).toContainText(dvc);
 }
 
+/** Goes from the Info tab to Data analysis, and waits for its results. */
+async function openDataAnalysis(page: Page) {
+  await page.locator(".sidebar-tab-dropdown").last().click();
+  await page.locator(".sidebar-tab-option", { hasText: "Data analysis" }).dispatchEvent("mousedown");
+  await expect(page.locator(".data-analysis .da-row").first()).toBeVisible({ timeout: 30_000 });
+}
+
 const small = (page: Page) => page.locator(".right-sidebar").getByTestId("device-picture");
 const dialog = (page: Page) => page.getByRole("dialog", { name: "Recording equipment" });
 const large = (page: Page) => dialog(page).getByTestId("device-figure");
@@ -404,6 +411,62 @@ test.describe("Info panel device pictures", () => {
       ({ id, ratio }) => Math.min(...ratio) < 0.95 || Math.max(...ratio) > (caseOnly.has(id) ? 1.7 : 1.3),
     );
     expect(wrong).toEqual([]);
+  });
+
+  test("Data analysis has the recorder's picture beside its name", async ({ page }) => {
+    await open(page, "x6.wav", guanoWav([["Make", "TASCAM"], ["Model", "Portacapture X6"]]));
+    await expect(small(page)).toHaveAttribute("data-device", "tascam-x6");
+    await openDataAnalysis(page);
+    await expect(small(page)).toHaveCount(1);
+    await expect(small(page)).toHaveAttribute("data-device", "tascam-x6");
+    expect((await picture(small(page).locator("canvas"))).share).toBeGreaterThan(0.2);
+    // Beside the Recorder group, clear of the group under it and of the rows' arrows.
+    const groups = page.locator(".data-analysis .part-result .setting-group");
+    const box = async (l: Locator) => (await l.boundingBox())!;
+    const [pic, first, second] = [await box(small(page)), await box(groups.nth(0)), await box(groups.nth(1))];
+    expect(pic.y).toBeGreaterThanOrEqual(first.y);
+    expect(pic.y + pic.height).toBeLessThanOrEqual(second.y);
+    const opens = groups.nth(0).locator("summary").first();
+    const row = await box(opens);
+    expect(row.y >= pic.y + pic.height || row.x + row.width <= pic.x).toBe(true);
+    await small(page).click();
+    await expect(large(page)).toHaveCount(1);
+    await expect(dialog(page)).toContainText("TASCAM Portacapture X6");
+    await expect(dialog(page)).toContainText("75 × 174 × 37\u00a0mm");
+    await page.keyboard.press("Escape");
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(small(page)).toBeFocused();
+  });
+
+  test("the picture in Data analysis opens the same dialog as the one in Info", async ({ page }) => {
+    await open(page, "phone.wav", guanoWav(PHONE_AND_MIC));
+    const shown = async () => {
+      await small(page).first().click();
+      await expect(large(page).first()).toBeVisible();
+      const ids = await large(page).evaluateAll((all) => all.map((f) => (f as HTMLElement).dataset.device));
+      await page.keyboard.press("Escape");
+      await expect(dialog(page)).toHaveCount(0);
+      return ids;
+    };
+    const fromInfo = await shown();
+    expect(fromInfo.length).toBeGreaterThan(1);
+    await openDataAnalysis(page);
+    await expect(small(page)).toHaveCount(1);
+    expect(await shown()).toEqual(fromInfo);
+  });
+
+  test("the picture in Data analysis stays while the report is measured again", async ({ page }) => {
+    await open(page, "x8.wav", guanoWav([["Make", "TASCAM"], ["Model", "Portacapture X8"]]));
+    await openDataAnalysis(page);
+    await expect(small(page)).toHaveCount(1);
+    await small(page).evaluate((el) => ((el as HTMLElement).dataset.same = "yes"));
+    // Another view of the bit charts makes a new report.
+    const views = page.locator(".bit-view-choice button");
+    const other = views.and(page.locator('[aria-pressed="false"]:not([aria-disabled="true"])')).first();
+    const name = (await other.textContent())!;
+    await other.click();
+    await expect(views.filter({ hasText: name })).toHaveAttribute("aria-pressed", "true");
+    await expect(small(page)).toHaveAttribute("data-same", "yes");
   });
 
   test("an unknown device has none", async ({ page }) => {

@@ -6,6 +6,7 @@
 //! `data_report::build` turns their results into rows: each answer first, and
 //! under it how the test works, which samples it used and its numbers.
 
+use crate::components::device_drawing::{DeviceDialog, DevicePictures, NamedRecorder};
 use crate::dsp::data_tests::{
     file_test_samples, FileTests, Quality, Stored, Tally, MOST_SAMPLES_AT_ONCE,
 };
@@ -189,6 +190,15 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
         }))
     });
 
+    // For the picture beside the Recorder row. Apart from the report, which is drawn
+    // again while more of the part is measured.
+    let recorder = Memo::new(move |_| {
+        report.with(Option::is_some).then_some(())?;
+        let file = current_file()?;
+        Some(NamedRecorder::new(device_claim(&file)?.text, &file))
+    });
+    let device_dialog = RwSignal::new(None);
+
     let identical = Memo::new(move |_| crate::level_pass::current_channels_identical(state));
     let copy_report = move |_: web_sys::MouseEvent| {
         let Some(file) = current_file() else { return };
@@ -249,6 +259,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
                 }.into_any()
             }}
             <div class="part-result" class:old=is_old>
+                {move || recorder.get().and_then(|r| DevicePictures::of_recorder(&r, device_dialog))}
                 {move || report.get().map(|r| {
                     r.groups
                         .iter()
@@ -261,6 +272,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
             {move || (tally.has_part() && !failed.get() && report.with(Option::is_none)).then(|| view! {
                 <div class="da-status">"Running the tests\u{2026}"</div>
             })}
+            <DeviceDialog open=device_dialog />
         </div>
     }
 }

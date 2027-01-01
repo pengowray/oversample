@@ -3,7 +3,7 @@
 
 use super::rows::{open_link, spacious_row_as, spacious_row_showing};
 use super::values::{classify, FieldKind};
-use crate::components::device_drawing::DevicePictures;
+use crate::components::device_drawing::{DevicePictures, SITE_MICS};
 use crate::components::synth_options::{open_page, SynthPage};
 use crate::state::{AppState, MetadataView};
 use crate::synth_file::{NOT_A_RECORDING, SYNTHETIC, TYPE_LABEL};
@@ -40,11 +40,9 @@ pub(super) fn site_section(
             classify(&label)
         };
         let open = open_link(kind, &value, license_url.as_deref());
-        let device =
-            matches!(key.as_str(), "Device" | "dvc" | "Microphone" | "mic").then(|| value.clone());
-        let own_mic = matches!(key.as_str(), "Microphone" | "mic")
-            .then(|| pictures.own_mic(&value))
-            .flatten();
+        let is_mic = SITE_MICS.contains(&key.as_str());
+        let device = (is_mic || matches!(key.as_str(), "Device" | "dvc")).then(|| value.clone());
+        let own_mic = is_mic.then(|| pictures.own_mic(&value)).flatten();
         if view_mode == MetadataView::Formatted
             && key == TYPE_LABEL
             && site.as_ref().is_some_and(|s| s.is_synth())

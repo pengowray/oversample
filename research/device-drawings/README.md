@@ -4,7 +4,8 @@ The Info tab shows a small 3D drawing beside the row that names the recorder or
 microphone, so you can see at a glance what a file was recorded with. A click
 opens a dialog with every device the file names, larger, with its name and size.
 Dragging a drawing, or the left and right arrow keys, turns it. The Original
-view of the Info tab has no drawings.
+view of the Info tab has no drawings. The Data analysis tab has the recorder's
+drawing beside its Recorder group, and a click opens the same dialog.
 
 A microphone that is part of the recorder ("built-in", "MEMS", "Advanced
 electret") has no small drawing. The dialog has a ring around the microphone on
@@ -25,7 +26,7 @@ that names another microphone gets neither.
 | `js/device-view.js` | Draws a device on a canvas with WebGL 2, and handles turning it |
 | `js/earcut-3.3.0.min.js` | Cuts flat shapes into triangles (ISC licence) |
 | `oversample-core/src/device_drawings.rs` | Which drawing goes with which metadata text |
-| `src/components/device_drawing.rs` | The small pictures in the Info tab, and the dialog with the captions |
+| `src/components/device_drawing.rs` | The small pictures in the Info and Data analysis tabs, and the dialog with the captions |
 
 No real lettering or logo is drawn. `text()` turns each printed word into a bar
 as long as the word, and a number into a mark for each digit. A logo becomes a
@@ -96,6 +97,9 @@ drawings to trust least:
   the model most Xeno-canto recordings name. The 116H has two knobs on its end.
 - **Song Meter SM3BAT** has its size from a dealer's page. The maker's guide was
   not reachable.
+- **TASCAM Portacapture X8 and X6** were measured on 1 January 2027 in the photos on
+  TASCAM's product pages (front, both sides, top and bottom). There is no photo of the
+  X8's back, so its tripod thread, feet and battery cover are estimated.
 - **Kinds of device**, such as a phone, laptop, camera, voice recorder or shotgun
   microphone, show no particular model, and the dialog says "Typical". The voice recorder is based on the Olympus VN-8600PC, the cassette
   recorder on the Sony TCM-5000EV and the reel-to-reel on the Racal Store 4.
