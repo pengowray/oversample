@@ -5,9 +5,11 @@
 
 use crate::bat_book::auto_resolve::{country_region, find_species, get_scientific_name};
 use crate::bat_book::call_sketch::{self, CallSketch};
+use crate::bat_book::types::BatBookRegion;
 use crate::call_figures::book::{self, Figure, Fit};
 use crate::call_figures::{self, csv, index_shown, text, Compared, Listed, ShownCall};
 use crate::canvas::call_marks::{CallPoint, TYPICAL_COLOR};
+use crate::components::bat_book_menu::region_text;
 use crate::components::off_button::OffButton;
 use crate::dsp::call_shape::sequence::{duty_cycle, intervals, phases, Phase, Spread};
 use crate::dsp::call_shape::{CallFigures, CallsOfPart, MarkedSound, Which, FAINT_DB};
@@ -639,7 +641,12 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
             true => total,
             false => close.min(FIRST_SPECIES),
         };
-        let region = state.bat_book.region().get().label();
+        // With the region of the recording, the right species is among the
+        // first 5 about twice as often (`research/call-figures/rank.py`).
+        let (region, from) = match state.bat_book.region().get() {
+            BatBookRegion::Global => ("Worldwide. Choose a region".to_string(), None),
+            _ => region_text(state),
+        };
         let place = SettingsPlace::Menu(LayerPanel::BatBook);
         let row = |f: Fit, is_own: bool| {
             let id = f.species.id.as_str();
@@ -675,22 +682,22 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                     <span title="Compared by length, peak, start, characteristic and end frequency">
                         "Bat species with similar calls, closest first"
                     </span>
-                    <button
-                        class="cf-link"
-                        title="Choose the bat book\u{2019}s region"
-                        on:click=move |ev: web_sys::MouseEvent| {
-                            ev.stop_propagation();
-                            place.open(state);
-                        }
-                    >
-                        {region}
-                    </button>
                 </div>
+                <button
+                    class="cf-link cf-more"
+                    title=from
+                    on:click=move |ev: web_sys::MouseEvent| {
+                        ev.stop_propagation();
+                        place.open(state);
+                    }
+                >
+                    {region}
+                </button>
                 <div class="voice-hint cf-note">
                     "Many species have similar calls. This does not identify the bat."
                 </div>
                 {own.map(|f| row(f, true))}
-                {none.then(|| view! { <div class="voice-hint cf-note">"None in this region."</div> })}
+                {none.then(|| view! { <div class="voice-hint cf-note">"No species has a similar call."</div> })}
                 {fits.into_iter().take(shown).map(|f| row(f, false)).collect_view()}
                 {(total > close.min(FIRST_SPECIES)).then(|| view! {
                     <button class="cf-link cf-more" on:click=move |_| all_species.update(|a| *a = !*a)>
