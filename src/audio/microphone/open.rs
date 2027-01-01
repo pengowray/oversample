@@ -31,18 +31,18 @@ pub(super) fn ready_mic(state: &AppState) -> Option<MicBackend> {
     Some(backend)
 }
 
-/// The Channels setting has changed since `backend` was opened. The mic stays open between
-/// listening sessions, so the change takes effect at the next start. False while the mic is
-/// in use.
-pub(super) fn channels_changed(state: &AppState, backend: MicBackend) -> bool {
-    backend.channel_mode_changed(state)
+/// The channels, "Max sample rate" or "Max bit depth" have changed since `backend` was
+/// opened. The mic stays open between listening sessions, so the change takes effect at the
+/// next start. False while the mic is in use.
+pub(super) fn format_changed(state: &AppState, backend: MicBackend) -> bool {
+    backend.format_changed(state)
         && !state.hearing_live_untracked()
         && !state.recording_now_untracked()
 }
 
 /// Closes and opens the mic for a changed Channels setting. False when it was stopped or
 /// failed.
-pub(super) async fn reopen_for_channels(state: &AppState, backend: MicBackend) -> bool {
+pub(super) async fn reopen_for_format(state: &AppState, backend: MicBackend) -> bool {
     // "None" or another mic chosen meanwhile stops the open (`set_strategy` looks at this
     // state).
     state.mic.acquisition_state().set(MicAcquisitionState::Acquiring);

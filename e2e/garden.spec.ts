@@ -429,6 +429,8 @@ test.describe("garden", () => {
   });
 
   test("live sound is drawn as it comes in, and its recording after it", async ({ page }) => {
+    // Without a graphics card, each picture can take 40 s while the sound goes on.
+    test.setTimeout(480_000);
     const errors: string[] = [];
     page.on("pageerror", (e) => errors.push(String(e)));
     await stayLocal(page);
@@ -475,7 +477,7 @@ test.describe("garden", () => {
       .poll(() => page.evaluate(() => (window as any).__oversample_garden.live as boolean), { timeout: 60_000 })
       .toBe(false);
     await drawn();
-    await expect.poll(async () => (await picture(page)).size, { timeout: 15_000 }).toBeGreaterThan(20_000);
+    await expect.poll(async () => (await picture(page)).size, { timeout: 120_000 }).toBeGreaterThan(20_000);
     expect(errors).toEqual([]);
   });
 });

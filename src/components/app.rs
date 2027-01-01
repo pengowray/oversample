@@ -1003,15 +1003,19 @@ pub fn App() -> impl IntoView {
                 state.library.per_file_view().with_untracked(|m| {
                     m.get(&nid)
                         .and_then(|s| s.focus.as_ref())
-                        .map(|f| (f.user_range, f.before_peak.clone()))
+                        .map(|f| (f.user_range, f.overrides.clone(), f.before_peak.clone()))
                 })
             });
-            let (incoming_range, incoming_before) =
-                incoming.unwrap_or((crate::focus_stack::FocusRange::inactive(), None));
+            let (incoming_range, incoming_layers, incoming_before) = incoming.unwrap_or((
+                crate::focus_stack::FocusRange::inactive(),
+                Vec::new(),
+                None,
+            ));
             // Keep the HFR mode (global); set the per-file user range and clear
-            // the transient override layers.
+            // the transient override layers. Only a live entry that goes on after a
+            // recording has one: the band of the species chosen in the Bat book.
             state.viewmode.focus_stack().update(|s| {
-                s.set_focus_selections(incoming_range, Vec::new());
+                s.set_focus_selections(incoming_range, incoming_layers);
                 s.set_before_peak(incoming_before);
             });
             // Re-derive the effective BandFF band for the new file's focus (and
@@ -2064,28 +2068,17 @@ fn MainArea() -> impl IntoView {
                             <div class="main-overlays"
                                 style:display=move || if state.viewmode.clean_view().get() { "none" } else { "" }
                             >
-                                // Unsaved recording banner (web only)
-                                {move || {
-                                    if state.is_tauri { return None; }
-                                    let files = state.library.files().get();
-                                    let idx = state.library.current_index().get()?;
-                                    let file = files.get(idx)?;
-                                    if file.status != FileStatus::Unsaved { return None; }
-                                    // The heading shows its upload to Google Drive.
-                                    if crate::components::recording_uploads::heading_upload(state).is_some() {
-                                        return None;
-                                    }
-                                    let file_id = file.id;
+                                // Unsaved recording banner
+                                {
+                                let offered = Memo::new(move |_| crate::file_status::offered_unsaved(state));
+                                move || {
+                                    let file_id = offered.get()?;
                                     Some(view! {
                                         <div
                                             class="unsaved-banner"
-                                            on:click=move |_| crate::file_status::download_recording(state, file_id)
+                                            on:click=move |_| crate::file_status::save_offered(state, file_id)
                                         >
-                                            {move || if crate::opfs_audio::is_kept(file_id) {
-                                                "Kept only in this browser. Click to download"
-                                            } else {
-                                                "Unsaved recording. Click to download"
-                                            }}
+                                            {move || crate::file_status::offer_text(state, file_id)}
                                         </div>
                                     })
                                 }}

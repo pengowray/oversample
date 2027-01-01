@@ -272,7 +272,9 @@ test("See-through shows the sounds behind loud low frequencies, and the pointer 
   await page.getByRole("slider", { name: "Tilt" }).fill("70");
   await page.getByRole("slider", { name: "Height" }).fill("80");
   const slider = page.getByRole("slider", { name: "See-through" });
+  const front = page.getByRole("slider", { name: "Front opacity" });
   await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+  await expect(front).toBeDisabled();
   await page.keyboard.press("Escape");
   await page.locator(".tool-combo-btn").click();
   await page.locator(".layer-panel button", { hasText: "Selection" }).click();
@@ -293,14 +295,22 @@ test("See-through shows the sounds behind loud low frequencies, and the pointer 
 
   await page.locator(".view-3d-switch .switch-btn-value").click();
   await slider.fill("50");
-  await expect(page.locator(".view-3d-value").last()).toHaveText(/^0–\u2060?12\s?kHz$/);
+  await expect(page.locator(".view-3d-value").nth(2)).toHaveText(/^0–\u2060?12\s?kHz$/);
   await page.keyboard.press("Escape");
   expect(await select()).toBeGreaterThan(solid + 1500);
+
+  // With a front that is more solid than see-through, the pointer is on the front again.
+  await page.locator(".view-3d-switch .switch-btn-value").click();
+  await front.fill("80");
+  await expect(page.locator(".view-3d-value").last()).toHaveText("80%");
+  await page.keyboard.press("Escape");
+  expect(await select()).toBe(solid);
 
   // It is kept for the next visit.
   await open(page, loudLowWav());
   await page.locator(".view-3d-switch .switch-btn-value").click();
   await expect(slider).toHaveValue("50");
+  await expect(front).toHaveValue("80");
   expect(errors).toEqual([]);
 });
 

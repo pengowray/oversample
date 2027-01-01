@@ -3,7 +3,7 @@ import { stubApp, systemDefault } from "./native_app";
 
 /**
  * The desktop and Android apps say when sound is missing from a recording
- * (src/audio/mic_backend.rs `lost_sound_text`), and a recording kept in memory
+ * (src/audio/mic_backend/lost_sound.rs), and a recording kept in memory
  * gets it in its metadata. The native side is a fake that gives the amount:
  * src-tauri/src/lost_sound.rs has the tests of how it is measured.
  */

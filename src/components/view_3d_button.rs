@@ -1,4 +1,5 @@
-// The View bar's 3D switch, with Tilt, Height and See-through in its menu.
+// The View bar's 3D switch, with Tilt, Height, See-through and Front
+// opacity in its menu.
 
 use crate::components::layer_panel::toggle_panel;
 use crate::components::switch_button::SwitchButton;
@@ -22,6 +23,7 @@ fn Slider(
     #[prop(into)]
     text: Signal<String>,
     #[prop(optional)] title: &'static str,
+    #[prop(optional, into)] disabled: Signal<bool>,
 ) -> impl IntoView {
     view! {
         <div class="dsp-custom-slider-row" title=title>
@@ -34,6 +36,7 @@ fn Slider(
                 min=min
                 max=max
                 step="1"
+                prop:disabled=move || disabled.get()
                 prop:value=move || value.get().to_string()
                 on:input=move |ev| {
                     if let Ok(v) = event_target_value(&ev).parse::<f64>() {
@@ -70,6 +73,10 @@ pub fn View3dButton() -> impl IntoView {
     let set_see_through = Callback::new(move |v: f64| {
         state.spect.see_through_3d().set(v);
         settings::set_raw(keys::SEE_THROUGH_3D, &v.to_string());
+    });
+    let set_front_opacity = Callback::new(move |v: f64| {
+        state.spect.front_opacity_3d().set(v);
+        settings::set_raw(keys::FRONT_OPACITY_3D, &v.to_string());
     });
     // In kHz, as on the frequency strip. The setting is a share of the range in
     // view, because what hides the rest is always at the front of the picture.
@@ -131,6 +138,20 @@ pub fn View3dButton() -> impl IntoView {
                 default=0.0
                 text=see_through_text
                 title="See through loud low frequencies to the sounds behind them"
+            />
+            // "Off" in the row above says why this one is off.
+            <Slider
+                label="Front opacity"
+                value=Signal::derive(move || state.spect.front_opacity_3d().get())
+                set=set_front_opacity
+                min=0.0
+                max=view_3d::MAX_FRONT_OPACITY_PCT
+                default=view_3d::DEFAULT_FRONT_OPACITY_PCT
+                text=Signal::derive(move || {
+                    format!("{:.0}%", state.spect.front_opacity_3d().get())
+                })
+                title="Opacity of the lowest frequencies, at the front edge"
+                disabled=Signal::derive(move || state.spect.see_through_3d().get() <= 0.0)
             />
         </SwitchButton>
     }

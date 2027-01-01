@@ -9,6 +9,7 @@ use super::service::start_foreground_service;
 use super::starts::{is_starting_untracked, EndedBy, Start};
 use super::{
     do_start_listening, listen_to_recording, location, resolve_active_backend, warn_if_te_for_live,
+    Why,
 };
 use crate::audio::live_recording::{
     cleanup_listen_file, convert_listen_to_armed, convert_listen_to_recording,
@@ -27,7 +28,7 @@ use std::future::Future;
 /// Does what `start` was pressed for.
 pub(super) async fn run(state: &AppState, start: Start) {
     match start.action() {
-        MicPendingAction::Listen => listen(state, start).await,
+        MicPendingAction::Listen => listen(state, start, Why::Pressed).await,
         MicPendingAction::Record => record(state, start).await,
         MicPendingAction::Arm => arm(state, start).await,
     }
@@ -44,8 +45,8 @@ async fn acquire_mic(state: &AppState, start: &Start) -> Option<MicBackend> {
     // close or save ends first.
     let _turn = if only_asks { None } else { Some(start.turn().await?) };
     if let Some(backend) = open::ready_mic(state) {
-        let ready = !open::channels_changed(state, backend)
-            || start.wait(open::reopen_for_channels(state, backend)).await?;
+        let ready = !open::format_changed(state, backend)
+            || start.wait(open::reopen_for_format(state, backend)).await?;
         return ready.then_some(backend);
     }
     let strategy = if only_asks {
@@ -71,7 +72,7 @@ async fn acquire_mic(state: &AppState, start: &Start) -> Option<MicBackend> {
 }
 
 /// Opens the mic and starts listening.
-async fn listen(state: &AppState, start: Start) {
+pub(super) async fn listen(state: &AppState, start: Start, why: Why) {
     let mut tries = 0;
     let (backend, _turn) = loop {
         let Some(backend) = acquire_mic(state, &start).await else {
@@ -87,10 +88,12 @@ async fn listen(state: &AppState, start: Start) {
             return;
         };
         tries += 1;
-        if backend.is_open() || tries == 2 {
+        let ready = backend.is_open() && !open::format_changed(state, backend);
+        if ready || tries == 3 {
             break (backend, turn);
         }
-        // A recording that ended meanwhile has closed the mic.
+        // A recording that ended meanwhile has closed the mic, or the user has changed its
+        // format again.
     };
     if state.recording_now_untracked() {
         // Record was pressed too, and was first.
@@ -109,8 +112,11 @@ async fn listen(state: &AppState, start: Start) {
     state.log_debug("info", format!("listen: starting with {backend:?}"));
     // Listening is on at the call.
     start.began();
+    if matches!(why, Why::Pressed) {
+        warn_if_te_for_live(state);
+    }
     // No check: it is the last step.
-    do_start_listening(state, backend).await;
+    do_start_listening(state, backend, why).await;
 }
 
 /// Opens the mic, unless it is open, and starts a recording.
@@ -430,29 +436,15 @@ pub(crate) async fn after_choice(
     run(state, start).await;
 }
 
-/// Record menu, "Monitor only" during a recording: ends the recording and goes on
-/// listening. `at_stop`: the menu's choice before "Monitor only".
+/// Record menu, "Monitor only" during a recording: ends the recording, and Monitor goes on.
+/// `at_stop`: the menu's choice before "Monitor only".
 pub(crate) async fn stop_recording_and_listen(state: &AppState, at_stop: AtStop) {
-    // Listening goes on by itself then, unless the user turns it off during the save.
-    if state.hearing_live_untracked() {
-        if let Some(backend) = resolve_active_backend(state) {
-            // No check: there is no start.
-            do_stop_recording(state, backend, at_stop).await;
-        }
+    if !state.recording_now_untracked() {
         return;
     }
-    let Some(start) = Start::press(state, MicPendingAction::Listen) else {
-        return;
-    };
-    if state.recording_now_untracked() {
-        if let Some(backend) = resolve_active_backend(state) {
-            // The mic can be stopped while the recording is saved.
-            if start.wait(do_stop_recording(state, backend, at_stop)).await.is_none() {
-                return;
-            }
-        }
-    }
-    if !state.hearing_live_untracked() {
-        listen(state, start).await;
+    crate::live_state::monitor_after(state);
+    if let Some(backend) = resolve_active_backend(state) {
+        // No check: there is no start.
+        do_stop_recording(state, backend, at_stop).await;
     }
 }

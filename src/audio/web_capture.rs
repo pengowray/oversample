@@ -27,7 +27,7 @@ use web_sys::{
 const MODULE: &str = include_str!("../../js/mic-capture.js");
 
 /// Length of a block. The live effects are made for blocks of about this length
-/// (`mic_backend::AUDIO_PULL_INTERVAL_MS`).
+/// (`mic_backend::native::AUDIO_PULL_INTERVAL_MS`).
 const BLOCK_SECS: f64 = 0.08;
 
 /// [`Capture::rest`] gives up when nothing has come from the audio thread in

@@ -73,6 +73,11 @@ test("live sound has its layers while listening and recording, and they stay aft
   await expect.poll(async () => (await coloured(page, 0.1, 2)).part, { timeout: 30_000 }).toBeGreaterThan(0.9);
 
   await records(page);
+  // Monitor stays off after the recording, which then stays the open file.
+  await page.locator(".listen-btn").click();
+  await expect.poll(async () => (await snap(page)).listening).toBe(true);
+  await page.locator(".listen-btn").click();
+  await expect.poll(async () => (await snap(page)).listening).toBe(false);
   const start = (await snap(page)).liveTotalTime;
   await expect.poll(async () => (await snap(page)).liveTotalTime).toBeGreaterThan(start + 4);
   // The layers go on, no more than 2 s behind on a busy computer.

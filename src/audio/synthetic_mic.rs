@@ -123,7 +123,7 @@ pub fn start(state: AppState, signal: SynthSignal, sample_rate: u32) {
     crate::audio::mic_backend::clear_live_ring(state.is_tauri);
     crate::audio::microphone::listening_on(&state);
 
-    let file_idx = start_live_listening(&state, sample_rate);
+    let file_idx = start_live_listening(&state, sample_rate, true);
     spawn_live_processing_loop(state, file_idx, sample_rate);
     spawn_smooth_scroll_animation(state);
     spawn_feeder(state, signal, sample_rate, gen);

@@ -36,7 +36,7 @@ use crate::record_to::AtStop;
 use crate::state::store_fields::*;
 use crate::state::{AppState, MicAcquisitionState, MicBackend, MicPendingAction, MicStrategy};
 use leptos::prelude::*;
-use recording::{do_stop_recording, recording_off, stop_and_save};
+use recording::{do_stop_recording, recording_off, stop_and_save, JustStopped};
 use service::start_foreground_service;
 use starts::{end_starts, EndedBy, Start};
 use steps::do_start_recording;
@@ -110,13 +110,32 @@ async fn listen_to_recording(state: &AppState, on: bool) {
     backend.set_listening(state, on).await;
 }
 
+/// Why Monitor starts.
+enum Why {
+    /// The user pressed it. The live entry becomes the open file.
+    Pressed,
+    /// The mic has been opened again for a changed Channels, "Max sample rate" or "Max bit
+    /// depth". The open file stays open.
+    NewFormat,
+    /// It was on before this recording. The live entry gets the recording's sound settings,
+    /// and becomes the open file only in place of the recording.
+    AfterRecording(JustStopped),
+}
+
+/// Starts Monitor again when the mic's format has been changed in the Mic menu. Does nothing
+/// during a recording: the change is used after it.
+pub(crate) async fn restart_listening(state: &AppState) {
+    if !state.hearing_live_untracked() || state.recording_now_untracked() {
+        return;
+    }
+    toggle_listen(state).await;
+    if let Some(start) = Start::press(state, MicPendingAction::Listen) {
+        steps::listen(state, start, Why::NewFormat).await;
+    }
+}
+
 /// Start listening with the given backend (mic already open).
-async fn do_start_listening(state: &AppState, backend: MicBackend) {
-    warn_if_te_for_live(state);
-    // Reset frequency display so the waterfall shows the full mic range
-    // (not a zoomed range from a previously-open high-SR file).
-    state.view.min_display_freq().set(None);
-    state.view.max_display_freq().set(None);
+async fn do_start_listening(state: &AppState, backend: MicBackend, why: Why) {
     // Clear buffer and DSP state BEFORE enabling listening to prevent stale
     // audio from a previous listen session leaking into the new one. Also stop
     // any still-scheduled playback and reset the schedule cursor so a backlog
@@ -141,8 +160,25 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
         backend.clear_buffer();
     }
     let sr = state.mic.sample_rate().get_untracked();
-    // Clear tile caches so previous file's spectrogram doesn't flash
-    crate::canvas::tile_cache::clear_all_caches();
+    // No wait from here until the live entry is open: what is changed here for the entry
+    // would be stored as a change of the file that is still open.
+    let opens = match &why {
+        Why::Pressed => true,
+        Why::NewFormat => state.mic_shown_untracked(),
+        Why::AfterRecording(recording) => recording.is_open(state),
+    };
+    let sound = match why {
+        Why::AfterRecording(recording) => recording.sound_now(state),
+        _ => None,
+    };
+    if opens {
+        // Reset frequency display so the waterfall shows the full mic range
+        // (not a zoomed range from a previously-open high-SR file).
+        state.view.min_display_freq().set(None);
+        state.view.max_display_freq().set(None);
+        // Clear tile caches so previous file's spectrogram doesn't flash
+        crate::canvas::tile_cache::clear_all_caches();
+    }
 
     // Collapse any stale, empty live-mic placeholders so the file list never
     // accumulates more than one. Keep the current live entry (if any) as the
@@ -162,11 +198,16 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
         // (spectrogram/overview/duration) to a clean armed shape first — a
         // no-op for an already-armed doc.
         convert_listen_to_armed(state);
-        promote_armed_to_listening(state, idx);
+        promote_armed_to_listening(state, idx, opens);
         idx
     } else {
-        start_live_listening(state, sr)
+        start_live_listening(state, sr, opens)
     };
+
+    if let Some(sound) = sound {
+        // Before the Effect that reads the settings of a file that opens.
+        sound.give_to(state, file_idx);
+    }
 
     spawn_live_processing_loop(*state, file_idx, sr);
     spawn_smooth_scroll_animation(*state);
@@ -322,6 +363,12 @@ pub async fn stop_live(state: &AppState) {
 /// Whether [`cancel_starts_and_stop`] has anything to do.
 pub(crate) fn mic_in_use_or_starting(state: &AppState) -> bool {
     untrack(|| state.sound_in() || start_under_way(state))
+}
+
+/// The user plays a recording while the one before is saved: Monitor, which waits for the
+/// save and would stop the playback, does not start again.
+pub(crate) fn play_pressed(state: &AppState) {
+    end_starts(state, EndedBy::PlayPressed);
 }
 
 /// Escape: [`stop_all`], and what waits to start doesn't.
