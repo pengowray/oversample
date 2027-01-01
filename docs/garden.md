@@ -226,6 +226,26 @@ The debug view has 49 rows. When you add a row, also change:
   Add 1 for a row, or 2.5 for a `tall` row. This number is the height of all rows
   together, so it can differ from the number of rows.
 
+## Speed and heat on phones
+
+Measured on a Pixel 6a on 2027-01-01, with the Garden filling the window and a song
+playing:
+
+- From a cool phone, level 1 runs at about 50 pictures a second. After about a minute
+  the phone's surface is at 41 °C, and Android lowers the clock of the graphics chip
+  from 760 to about 500 MHz. The Garden then goes to level 2, which has at most 30
+  pictures a second, and stays there. Nothing builds up in the app.
+- The hot phone can use about 4 W. The app without the Garden uses 2.7 W of that, and
+  with level 2 it uses 3.8 W. Level 1 uses 7 W, or 6 W at 30 pictures a second.
+- At 30 pictures a second, fewer pixels (424 wide, not 616) save 1.4 W, no picture in
+  the water 1.1 W, the glow 0.5 W and the shadows 0.5 W. These are single
+  measurements.
+- With level 1 limited to 30 pictures a second, it lasts about 150 s, not 65 s.
+
+After 2 minutes without playing, `Stage.time` goes back to the first level, because the
+phone has cooled. Compare speeds only from the same temperature (`VIRTUAL-SKIN` in
+`adb shell dumpsys thermalservice`).
+
 ## MP4 export
 
 An export has a Garden of its own (`js/garden/film.js`,

@@ -16,6 +16,9 @@ const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen
 const spot = new T3.Vector3()
 // How long the name of a plant is there after a tap on it.
 const TAPPED_MS = 3000
+// After this long without playing, a phone that was too hot has cooled enough for the fuller
+// picture.
+const RESTED_MS = 120000
 
 export class Stage {
   // `ratio`: for a video, pixels of the picture for each of the page. It is always drawn in full.
@@ -33,7 +36,7 @@ export class Stage {
     box.append(this.names_)
     this.light = room(r)
     this.camera = new T3.PerspectiveCamera(34, 1, 1, 1000)
-    this.level = isPhone() && !ratio ? 1 : 0
+    this.level = this.first = isPhone() && !ratio ? 1 : 0
     this.lift = .3
     this.turn = 0
     this.follow = !matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -93,8 +96,12 @@ export class Stage {
 
   // A device that can't draw the full picture gets the next lighter one. The computer can also
   // have been busy for a moment, so the one before is tried once more after 15 s without
-  // trouble. `gap`: ms since the picture before.
+  // trouble. A hot phone runs its graphics slower (docs/garden.md), so after a rest the Garden
+  // starts at its first level again. `gap`: ms since the picture before.
   time(gap) {
+    const now = performance.now()
+    if (now - this.played > RESTED_MS && this.level > this.first) { this.level = this.first; this.tried = false; this.good = 0; this.size() }
+    this.played = now
     if (gap > 1000) return
     const light = this.level > 0 && !this.tried
     this.gaps.push(gap)

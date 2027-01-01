@@ -117,6 +117,27 @@ test("the garden starts over after a jump back to a time that it has forgotten",
   expect(began).toEqual({ playing: 1, began: [0, 0] });
 });
 
+test("the garden has its first quality level again after a rest of two minutes", async ({ page }) => {
+  await page.goto("/");
+  const levels = await page.evaluate(async () => {
+    const { Stage } = await import(new URL("garden/stage.js", document.baseURI).href);
+    // A phone's stage that draws nothing, and that got too hot for its first level.
+    const stage = Object.assign(Object.create(Stage.prototype), { first: 1, level: 1, gaps: [], size() {} });
+    const levels: number[] = [];
+    for (let i = 0; i < 90; i++) stage.time(50);
+    levels.push(stage.level);
+    stage.tried = true;
+    stage.played -= 60_000;
+    stage.time(60_000);
+    levels.push(stage.level);
+    stage.played -= 121_000;
+    stage.time(121_000);
+    levels.push(stage.level);
+    return { levels, tried: stage.tried };
+  });
+  expect(levels).toEqual({ levels: [2, 2, 1], tried: false });
+});
+
 test("the garden starts over after going back to a moment that lacks plants, once the play bar rests", async ({ page }) => {
   await page.goto("/");
   const began = await page.evaluate(async () => {
