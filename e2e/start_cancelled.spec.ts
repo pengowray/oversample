@@ -206,7 +206,50 @@ test.describe("on a phone", () => {
     expect(await listening(page)).toBe(false);
     expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
     // Android was not told about this recording.
-    expect(await count(page, NOTIFIES)).toBe(1);
+    expect(await page.evaluate((cmd) => (window as any).__held[cmd].waits, NOTIFIES)).toBe(false);
+  });
+
+  test("a recording cancelled before the mic gave any sound leaves no entry and no message", async ({ page }) => {
+    await recordsWhileMonitoring(page);
+    // Monitor's sound is in the entry by then.
+    await expect.poll(async () => (await snap(page)).liveDataCols, { timeout: 15_000 }).toBeGreaterThan(0);
+    await page.evaluate(() => { (window as any).__noSound = true; });
+    await stop(page).click();
+    await letsGo(page, "mic_start_recording");
+    await expect.poll(() => count(page, "stop_recording"), { timeout: 5_000 }).toBe(1);
+    await page.waitForTimeout(1_000);
+    await expect(page.locator(".status-toast", { hasText: /failed/i })).toHaveCount(0);
+    expect(await listening(page)).toBe(true);
+    await expect(entries(page)).toHaveCount(1);
+    await expect(entries(page)).toContainText("Live mic");
+  });
+
+  test("a recording for which the mic gave no sound says so", async ({ page }) => {
+    await opensApp(page);
+    await page.locator(".toolbar-sidebar-tab-left").click();
+    await expect(page.locator(".sidebar-backdrop.open")).toHaveCount(0);
+    await choosesMic(page);
+    await page.evaluate(() => { (window as any).__noSound = true; });
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(1_000);
+    await page.keyboard.press("r");
+    await expect(page.locator(".status-toast", { hasText: "Recording failed: No samples recorded" })).toBeVisible();
+    await expect(entries(page)).toHaveCount(0);
+  });
+
+  test("a recording has its live picture when Monitor was turned off while it started", async ({ page }) => {
+    await recordsWhileMonitoring(page);
+    await page.waitForTimeout(500);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(false);
+    await page.waitForTimeout(500);
+    await letsGo(page, "mic_start_recording");
+    await letsGo(page, NOTIFIES);
+    await expect.poll(() => recording(page)).toBe(true);
+    await expect.poll(async () => (await snap(page)).liveDataCols, { timeout: 15_000 }).toBeGreaterThan(0);
+    await expect(entries(page)).toHaveCount(1);
+    await expect(entries(page)).toContainText("batcap_");
   });
 
   for (const [name, stops] of [
@@ -244,8 +287,8 @@ test.describe("on a phone", () => {
     await page.waitForTimeout(500);
     await page.keyboard.press("Escape");
     await page.keyboard.press("Space");
-    await letsGo(page, NOTIFIES);
     await expect.poll(() => count(page, "stop_recording"), { timeout: 5_000 }).toBe(1);
+    await letsGo(page, NOTIFIES);
     await expect(entries(page).filter({ hasText: "batcap_" })).toContainText("1.0s");
     await expect(page.locator(".status-toast", { hasText: /failed/i })).toHaveCount(0);
   });

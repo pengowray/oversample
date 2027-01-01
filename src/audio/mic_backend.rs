@@ -523,6 +523,8 @@ pub enum StopResult {
     TauriResult(TauriRecordingResult),
     /// Recording produced no usable data.
     Empty,
+    /// The native mic gave no sound between the start and the stop, and there is no file.
+    NoSound,
     /// An error occurred while stopping.
     Error(String),
 }
@@ -1493,6 +1495,9 @@ async fn stop_native_recording(state: &AppState, source: RecordingSource) -> Sto
             // With an answer that can't be read, the recording was saved.
             if !is_unreadable_answer(&e) {
                 cancel_shared_entry(shared_uri).await;
+            }
+            if e.contains(oversample_ipc::mic::NO_SAMPLES) {
+                return StopResult::NoSound;
             }
             return StopResult::Error(e);
         }

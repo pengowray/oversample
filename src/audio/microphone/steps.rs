@@ -234,6 +234,13 @@ pub(super) async fn do_start_recording(state: &AppState, backend: MicBackend, st
             state.view.min_display_freq().set(None);
             state.view.max_display_freq().set(None);
             state.mic.samples_recorded().set(0);
+            // Monitor was turned off meanwhile: its entry is empty again, and its
+            // processing loop has ended.
+            let emptied = (has_listen_file && !state.hearing_live_untracked())
+                .then(|| state.live_index_untracked())
+                .flatten()
+                .filter(|&idx| is_reusable_live_doc(state, idx));
+            let has_listen_file = has_listen_file && emptied.is_none();
             let origin = recording_origin(state, backend, has_listen_file, first_frame);
             // Recording on and listening off in one write: the loop goes on.
             // Play is off while recording (`off::start_playback`).
@@ -258,7 +265,10 @@ pub(super) async fn do_start_recording(state: &AppState, backend: MicBackend, st
             // Its entry changes with it, before any await: Stop can come during one.
             let sr = state.mic.sample_rate().get_untracked();
 
-            let armed_now = armed_id.and_then(|id| state.file_idx_for_id(id));
+            if let Some(idx) = emptied {
+                promote_armed_to_recording(state, idx);
+            }
+            let armed_now = emptied.or_else(|| armed_id.and_then(|id| state.file_idx_for_id(id)));
             let file_idx = if has_listen_file {
                 // Convert the existing listening file into a recording file.
                 // Don't respawn the processing loop or recreate the waterfall —

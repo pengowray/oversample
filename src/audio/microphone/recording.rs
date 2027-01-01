@@ -5,7 +5,7 @@ use super::starts::{end_starts, EndedBy};
 use super::{do_start_listening, is_starting_untracked};
 use crate::audio::live_recording::{
     cleanup_failed_recording, finalize_long_recording, finalize_received_sound,
-    finalize_recording, say_recording_failed, FinalizeParams, NativeSound, StoppedRecording,
+    finalize_recording, remove_recording_without_sound, say_recording_failed, FinalizeParams, NativeSound, StoppedRecording,
 };
 use crate::audio::mic_backend::{self, StopResult};
 use crate::live_state::Origin;
@@ -100,7 +100,13 @@ pub(super) struct Stopping {
     stopped: StoppedRecording,
     /// The sound of a browser or WebUSB recording.
     web: Option<mic_backend::StoppedWebSound>,
+    /// From the start to the stop, in seconds.
+    length: Option<f64>,
 }
+
+/// A mic gives its first sound at most this long after the start of a recording, in
+/// seconds: up to 43 ms for the block lengths that the app uses.
+const FIRST_SOUND_S: f64 = 0.5;
 
 /// Turns the recording off in the app's state, and counts it as being saved.
 pub(super) fn recording_off(state: &AppState, at_stop: AtStop) -> Stopping {
@@ -127,6 +133,7 @@ pub(super) fn recording_off(state: &AppState, at_stop: AtStop) -> Stopping {
         _stop: marks.stop,
         stopped: StoppedRecording::take(state, at_stop, marks.being_saved, marks.live_view, times),
         web,
+        length,
     }
 }
 
@@ -141,11 +148,16 @@ pub(super) async fn stop_and_save(state: &AppState, backend: Option<MicBackend>,
         (None, Some(web)) => web.finish(state).await,
         (None, None) => StopResult::Empty,
     };
-    handle_stop_result(result, stopping.stopped, state);
+    handle_stop_result(result, stopping.stopped, stopping.length, state);
 }
 
 /// Dispatch a StopResult into finalize_recording or cleanup.
-fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &AppState) {
+fn handle_stop_result(
+    result: StopResult,
+    stopped: StoppedRecording,
+    length: Option<f64>,
+    state: &AppState,
+) {
     let bits_per_sample = state.mic.bits_per_sample().get_untracked();
     let is_float = state.mic.is_float().get_untracked();
     match result {
@@ -190,6 +202,14 @@ fn handle_stop_result(result: StopResult, stopped: StoppedRecording, state: &App
         StopResult::Empty => {
             log::warn!("No samples recorded");
             cleanup_failed_recording(state, stopped);
+        }
+        StopResult::NoSound => {
+            log::warn!("No samples recorded in {length:?} s");
+            // Otherwise the recording was cancelled, or stopped at once.
+            if length.is_none_or(|secs| secs > FIRST_SOUND_S) {
+                say_recording_failed(state, oversample_ipc::mic::NO_SAMPLES);
+            }
+            remove_recording_without_sound(state, stopped);
         }
         StopResult::Error(e) => {
             log::error!("stop_recording failed: {}", e);

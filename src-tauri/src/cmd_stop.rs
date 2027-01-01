@@ -14,7 +14,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use chrono::{DateTime, Local};
-use oversample_ipc::mic::{LostSound, RecordingSource, StopRecordingArgs};
+use oversample_ipc::mic::{LostSound, RecordingSource, StopRecordingArgs, NO_SAMPLES};
 
 use crate::lost_sound::now_ms;
 use crate::recording::{
@@ -85,7 +85,7 @@ fn take(
         if let Some(writer) = writer {
             recovery::cleanup(writer);
         }
-        return Err("No samples recorded".into());
+        return Err(NO_SAMPLES.into());
     }
     let since_end =
         chrono::Duration::milliseconds(buffer.loss.ended_before(now_ms()).round() as i64);
