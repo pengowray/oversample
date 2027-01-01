@@ -642,6 +642,7 @@ pub fn Spectrogram() -> impl IntoView {
                 .flatten();
             let _tilt_3d = state.spect.tilt_3d().get();
             let _height_3d = state.spect.height_3d().get();
+            let _see_through_3d = state.spect.see_through_3d().get();
 
             // Coalesce to one paint per animation frame. Every run above subscribed
             // to its signals (cheap); only a gate-driven run falls through to draw.
@@ -2003,6 +2004,7 @@ pub fn Spectrogram() -> impl IntoView {
                     start_px: -scroll * px_per_sec,
                     end_px: (duration - scroll) * px_per_sec,
                     height_pct: height_3d,
+                    see_through_pct: state.spect.see_through_3d().get_untracked(),
                     colormap: colormap_3d,
                     behind_layers,
                     crop_lo: freq_crop_lo,

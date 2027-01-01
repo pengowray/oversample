@@ -73,6 +73,7 @@ pub fn listings() -> Vec<Listing> {
             view_3d => In(&["view.three_d"]),
             tilt_3d => In(&["view.three_d_tilt_deg"]),
             height_3d => In(&["view.three_d_height_pct"]),
+            see_through_3d => In(&["view.three_d_see_through_pct"]),
             colormap_preference => In(&["view.colormap"]),
             hfr_colormap_preference => In(&["view.colormap_hfr"]),
             auto_range => In(&["view.range_auto"]),

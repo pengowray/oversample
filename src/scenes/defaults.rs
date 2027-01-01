@@ -43,6 +43,7 @@ pub fn format_defaults() -> Snapshot {
     d.is("view.three_d", false);
     d.is("view.three_d_tilt_deg", 45.0_f64);
     d.is("view.three_d_height_pct", 30.0_f64);
+    d.is("view.three_d_see_through_pct", 0.0_f64);
     d.is("view.overview", OverviewView::Waveform);
     d.is("view.wave.mode", WaveformView::Frequency);
     d.is("view.wave.overlay_lr", false);

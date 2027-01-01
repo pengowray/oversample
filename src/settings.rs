@@ -128,6 +128,8 @@ pub mod keys {
     pub const TILT_3D: &str = "oversample_tilt_3d";
     /// The 3D menu's Height, in percent of the picture's height.
     pub const HEIGHT_3D: &str = "oversample_height_3d";
+    /// The 3D menu's See-through, in percent of the kHz range in view.
+    pub const SEE_THROUGH_3D: &str = "oversample_see_through_3d";
     /// The View menu's "Echo separation" switch, "true" or "false".
     pub const SOURCE_LAYERS_ON: &str = "oversample_source_layers_on";
     /// "Quality" under the source layers' checkboxes (`source_layers::Quality::key`). Unset

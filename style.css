@@ -4146,11 +4146,15 @@ a.open-link-btn {
     }
 }
 .view-3d-value {
-    flex: 0 0 34px;
+    flex: 0 0 74px;
     text-align: right;
     font-size: 11px;
     color: #ccc;
     font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.dsp-custom-slider-row:has(> .view-3d-value) > .dsp-slider-label {
+    flex: 0 0 68px;
 }
 .playhead-position {
     display: flex;

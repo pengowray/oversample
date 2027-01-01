@@ -108,6 +108,17 @@ void main() {
     gl_Position = place(vec3(p.x, p.y * uDepth / uSize.y, h));
 }`;
 
+    // "See-through" in the 3D menu: loud low frequencies stand at the front and
+    // hide what is behind them. The surface is faint at the front edge and gets
+    // more solid up to uClear.
+    var OPACITY = `
+uniform float uClear;     // end of the see-through part, 0..1 up the picture. 0: none
+uniform bool uFlat;       // drawing the flat picture under the see-through part
+float opacity(float at) {
+    return uFlat || at >= uClear ? 1.0 : mix(0.1, 1.0, smoothstep(0.0, uClear, at));
+}
+`;
+
     // Balls that lie on the surface: the formants of a voice. Each is a point
     // of WebGL (a square facing the viewer) with a lit sphere drawn in it.
     var BALL_VERTEX = SURFACE + `
@@ -190,6 +201,7 @@ in vec2 vFlat;
 in vec3 vNormal;
 in float vCut;
 out vec4 colour;
+` + OPACITY + `
 void main() {
     if (vFlat.x < uData.x || vFlat.x > uData.y) discard;
     vec2 uv = vec2(vFlat.x / uSize.x, 1.0 - vFlat.y / uSize.y);
@@ -202,28 +214,33 @@ void main() {
     float lit = dot(normalize(vNormal), sun) / sun.z;
     c *= clamp(0.55 + 0.45 * lit, 0.45, 1.3);
     c *= 1.0 - 0.75 * vCut;
+    // Darker, so that the surface over it stands out.
+    if (uFlat) c *= 0.8;
     // The same as grayscale(1) brightness(..) in style.css.
     if (uBehind >= 0.0) c = vec3(uBehind * dot(c, vec3(0.2126, 0.7152, 0.0722)));
     vec4 marks = texture(uMarks, uv);
     c = marks.rgb + c * (1.0 - marks.a);
     float d = abs(vFlat.x - uPlayhead) / max(fwidth(vFlat.x), 1e-4);
     c = mix(c, vec3(1.0, 0.314, 0.314), 0.9 * (1.0 - smoothstep(0.8, 1.8, d)));
-    colour = vec4(c, 1.0);
+    colour = vec4(c, opacity(at));
 }`;
 
-    // Writes the flat position under one pixel as two 16-bit numbers.
+    // Writes the flat position under one pixel as two 16-bit numbers. Leaves out
+    // what is more see-through than solid: the pointer is on what is seen there.
     var PICK = `#version 300 es
 precision highp float;
 uniform vec2 uSize;
 uniform vec2 uData;
 in vec2 vFlat;
 out vec4 colour;
+` + OPACITY + `
 vec2 split(float f) {
     float n = floor(clamp(f, 0.0, 1.0) * 65535.0 + 0.5);
     return vec2(floor(n / 256.0), mod(n, 256.0)) / 255.0;
 }
 void main() {
     if (vFlat.x < uData.x || vFlat.x > uData.y) discard;
+    if (opacity(vFlat.y / uSize.y) < 0.5) discard;
     colour = vec4(split(vFlat.x / uSize.x), split(vFlat.y / uSize.y));
 }`;
 
@@ -313,14 +330,17 @@ void main() {
         // The triangles of the grid that are on the screen: fewer in each row
         // nearer the front. (Louder points are nearer the eye, so farther from
         // the middle. None beside the screen comes back onto it.)
+        // A see-through surface is drawn from the back to the front, so that each
+        // part is mixed with what is behind it.
         function setGrid(s) {
             var nx = s.nx, ny = s.ny;
-            var key = [nx, ny, s.width, s.side, s.cell, s.depth, s.sin, s.distance].join();
+            var key = [nx, ny, s.width, s.side, s.cell, s.depth, s.sin, s.distance, s.clear > 0].join();
             if (key === grid) return;
             grid = key;
             var data = new Uint32Array((nx - 1) * (ny - 1) * 6);
             var k = 0;
-            for (var y = 0; y < ny - 1; y++) {
+            for (var i = 0; i < ny - 1; i++) {
+                var y = s.clear > 0 ? ny - 2 - i : i;
                 // Row y + 1 is the farther one.
                 var along = Math.min(y / (ny - 2), 1) * s.depth;
                 var half = s.width / 2 * (1 + along * s.sin / s.distance);
@@ -378,6 +398,8 @@ void main() {
             gl.uniform2f(at.uData, s.start, s.end);
             gl.uniform1f(at.uPlayhead, playhead + s.side);
             gl.uniform1f(at.uBehind, s.behind);
+            gl.uniform1f(at.uClear, s.clear);
+            gl.uniform1i(at.uFlat, 0);
         }
 
         function drawBalls() {
@@ -400,6 +422,37 @@ void main() {
             gl.drawElements(gl.TRIANGLES, indexCount, gl.UNSIGNED_INT, 0);
         }
 
+        // The flat picture where the surface's floor is. It is seen through the
+        // surface, so the low frequencies are still there, at their own height
+        // on the frequency strip.
+        function runFlat(p) {
+            setUniforms(p);
+            gl.uniform1f(p.at.uHeight, 0);
+            gl.uniform1i(p.at.uFlat, 1);
+            // A flat picture needs only its corners: rows 1 and 2 of a grid of
+            // 2 by 3 points.
+            gl.uniform2i(p.at.uGrid, 2, 3);
+            gl.uniform1f(p.at.uCell, last.view.width + 2 * last.view.side);
+            gl.uniform1f(p.at.uPhase, 0);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 2, 4);
+            // The surface is over it everywhere, also where its height is 0.
+            gl.clear(gl.DEPTH_BUFFER_BIT);
+        }
+
+        function runSeeThrough() {
+            runFlat(surface);
+            gl.enable(gl.BLEND);
+            gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+            run(surface);
+            gl.disable(gl.BLEND);
+            if (!last.balls.length) return;
+            // Only the solid part hides balls behind it.
+            gl.clear(gl.DEPTH_BUFFER_BIT);
+            gl.colorMask(false, false, false, false);
+            run(picker);
+            gl.colorMask(true, true, true, true);
+        }
+
         function paint() {
             if (frame) cancelAnimationFrame(frame);
             frame = 0;
@@ -416,7 +469,8 @@ void main() {
             // Lighter than black, so the surface's edges can be seen.
             gl.clearColor(0.09, 0.09, 0.09, 1);
             gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-            run(surface);
+            if (last.view.clear > 0) runSeeThrough();
+            else run(surface);
             drawBalls();
         }
 
@@ -449,7 +503,7 @@ void main() {
                         width: v[0], height: v[1], cos: v[2], sin: v[3], distance: v[4],
                         depth: v[5], rise: v[6], nx: v[7], ny: v[8], cell: v[9],
                         phase: v[10], bandLo: v[11], bandHi: v[12], start: v[13], end: v[14],
-                        behind: v[15], side: v[16],
+                        behind: v[15], side: v[16], clear: v[17],
                     },
                 };
                 if (disposed || gl.isContextLost()) return;
@@ -481,6 +535,7 @@ void main() {
                 gl.viewport(-Math.floor(x), -Math.floor(h - 1 - y), w, h);
                 gl.clearColor(0, 0, 0, 0);
                 gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+                if (last.view.clear > 0) runFlat(picker);
                 run(picker);
                 var px = new Uint8Array(4);
                 gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
