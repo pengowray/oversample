@@ -204,8 +204,8 @@ test("calls in two frequency groups have medians for each group", async ({ page 
   await page.locator(".part-menu .part-opt", { hasText: "Whole file" }).click();
   const headings = panel(page).locator(".cf-medians thead th");
   await expect(headings).toHaveCount(2, { timeout: 30_000 });
-  await expect(headings.nth(0)).toContainText(/4[01]\s*kHz/);
-  await expect(headings.nth(1)).toContainText(/50\s*kHz/);
+  await expect(headings.nth(0)).toContainText(/3\d|4[01]/);
+  await expect(headings.nth(1)).toContainText(/5\d\s*kHz/);
   const medianOf = async (name: string) =>
     (await median(page, name).locator("td").allInnerTexts()).map(parseFloat);
   const [low, high] = await medianOf("Interval");

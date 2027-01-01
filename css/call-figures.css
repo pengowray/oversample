@@ -95,6 +95,17 @@
 .voice-table .cf-hover-cell:hover .cf-group {
     color: #ffe14d;
 }
+.cf-medians:has(.cf-groups) tbody > tr > * {
+    vertical-align: top;
+}
+/* Narrow enough for 2 groups in the sidebar's least width. */
+.cf-medians:has(.cf-groups) td.voice-num {
+    padding-left: 4px;
+    white-space: normal;
+}
+.cf-medians:has(.cf-groups) th[scope="row"] {
+    padding-right: 0;
+}
 .voice-table .cf-groups > * {
     vertical-align: bottom;
 }
