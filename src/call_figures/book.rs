@@ -191,13 +191,6 @@ impl Fit {
         species_name(self.species)
     }
 
-    /// Where the typical call is flattest, else its peak, in Hz.
-    pub fn typical_hz(&self) -> Option<f32> {
-        let range = self.call.characteristic_khz.as_ref();
-        let khz = range.or(self.call.peak_khz.as_ref())?.value()?;
-        Some((khz * 1000.0) as f32)
-    }
-
     /// The typical call, laid over `call`.
     pub fn place(&self, call: &CallFigures) -> Option<Placed> {
         place(call, self.name(), self.call)
@@ -212,6 +205,29 @@ impl Fit {
 
 pub fn species_name(s: &'static CallSketch) -> &'static str {
     s.common_name.as_deref().unwrap_or(&s.scientific_name)
+}
+
+/// Where a typical call is flattest, in kHz. The peak of a steep call can be far
+/// over it, so that is used only when the book has no drawn line.
+fn flattest_khz(c: &SketchCall) -> Option<f64> {
+    let drawn = || {
+        // As in `dsp::call_shape`: the flattest eighth of the second half.
+        let part = 1.0 / 8.0;
+        let khz = |share: f64| shape_at(&c.shape, share);
+        let rate = |from: f64| (khz(from + part) / khz(from)).ln().abs();
+        let each = (0..=24).map(|i| 0.5 + f64::from(i) / 64.0);
+        let from = each.min_by(|a, b| rate(*a).total_cmp(&rate(*b)))?;
+        (c.shape.len() > 1).then(|| khz(from + part / 2.0))
+    };
+    let known = |r: &Option<Range>| r.as_ref().and_then(Range::value);
+    let khz = known(&c.characteristic_khz).or_else(drawn);
+    khz.or_else(|| known(&c.peak_khz)).filter(|k| *k > 0.0)
+}
+
+/// The frequencies of a species' typical calls, in Hz.
+pub fn typical_hz(species: &CallSketch) -> Vec<f32> {
+    let each = species.calls.iter().filter_map(flattest_khz);
+    each.map(|khz| (khz * 1000.0) as f32).collect()
 }
 
 /// `call` against one species. `None` when the book has no figures for it.
@@ -460,6 +476,24 @@ mod tests {
         let placed = place(&call, "", &s.calls[0]).unwrap();
         assert!((placed.line[0].0 - call.start_s).abs() < 1e-4);
         assert!((placed.line[LINE_POINTS - 1].0 - call.end_s).abs() < 1e-4);
+    }
+
+    #[test]
+    fn every_typical_call_with_figures_has_a_frequency() {
+        let of = |id: &str| typical_hz(call_sketch::for_species(id).unwrap());
+        // Its typical calls have no peak or characteristic frequency.
+        let hz = of("myotis_macropus");
+        assert!(
+            hz.iter().all(|h| (30_000.0..50_000.0).contains(h)),
+            "{hz:?}"
+        );
+        // The book has its peak at 37 kHz, and its line is flattest near 31 kHz.
+        let hz = of("myotis_myotis")[0];
+        assert!((28_000.0..34_000.0).contains(&hz), "{hz}");
+        for s in call_sketch::all() {
+            let figures = s.calls.iter().any(|c| c.shape.len() > 1);
+            assert!(!figures || !typical_hz(s).is_empty(), "{}", s.id);
+        }
     }
 
     #[test]

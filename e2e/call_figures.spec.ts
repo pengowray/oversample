@@ -387,6 +387,15 @@ test("two bats at once: each keeps the species chosen for its calls", async ({ p
   expect(isOf(LOW_BAT, low.start)).toBe(true);
   expect(isOf(HIGH_BAT, high.start)).toBe(true);
 
+  // The tab names the other bat's species, and the names stay without the sidebar.
+  const other = panel(page).locator(".cf-other-bat");
+  await expect(other).toHaveText(/^Calls near [45]\d\skHz: Little forest bat×$/);
+  const sidebar = page.locator("button.toolbar-sidebar-tab-right");
+  await sidebar.click();
+  await page.waitForTimeout(500);
+  expect(await names()).toEqual([LOW, HIGH]);
+  await sidebar.click();
+
   // A call of the first bat is compared with the first bat's species again.
   await openNear(45, 65);
   await expect(species(HIGH).first()).toHaveAttribute("aria-expanded", "true");
@@ -397,6 +406,15 @@ test("two bats at once: each keeps the species chosen for its calls", async ({ p
   // Closing one leaves the other.
   await species(HIGH).first().click();
   await expect.poll(names).toEqual([LOW]);
+  await species(HIGH).first().click();
+  await expect.poll(names).toEqual([HIGH, LOW]);
+
+  // Without the other bat's species, all calls are compared with this one.
+  await other.getByRole("button", { name: "Remove Gould's wattled bat" }).click();
+  await expect.poll(names).toEqual([HIGH]);
+  await expect(other).toHaveCount(0);
+  await openNear(30, 42);
+  await expect(species(HIGH).first()).toHaveAttribute("aria-expanded", "true");
   expect(errors).toEqual([]);
 });
 

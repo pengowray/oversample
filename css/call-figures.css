@@ -172,6 +172,25 @@
     padding: 0 16px;
     text-align: left;
 }
+/* The species of another bat, in the colour of its name on the spectrogram.
+   The name has a line of its own: the sidebar is too narrow for one line. */
+.cf-other-bat {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 4px 10px 8px 16px;
+    line-height: 18px;
+    font-size: 11px;
+    color: #aaa;
+}
+.cf-other-bat .cf-step {
+    flex: none;
+}
+.cf-other-name {
+    display: block;
+    color: var(--cf-typical);
+}
 .cf-species {
     display: flex;
     justify-content: space-between;

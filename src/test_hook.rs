@@ -163,7 +163,7 @@ pub fn install(state: AppState) {
         let typical = js_sys::Array::new();
         if let Some(shown) = state.call_figures.shown().get_untracked() {
             let open = shown.typical.iter().map(|t| (shown.call.start_s, t));
-            let beside = shown.beside.iter().map(|b| (b.start_s, &b.typical));
+            let beside = shown.beside.iter().map(|b| (b.call.start_s, &b.typical));
             for (start_s, t) in open.chain(beside) {
                 let call = js_sys::Object::new();
                 set(&call, "name", JsValue::from_str(t.name));

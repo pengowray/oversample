@@ -10,7 +10,7 @@
 //! [`draw_pointed`] shows one figure of a call, or of all calls, while the
 //! pointer is on it in the tab.
 
-use crate::call_figures::{text, CallPieces, OtherMarks, Pointed, PointedAt, ShownCall};
+use crate::call_figures::{book, text, CallPieces, OtherMarks, Pointed, PointedAt, ShownCall};
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::canvas::voice_marks::MarksView;
 use crate::dsp::call_shape::{CallFigures, CallsOfPart, PathPoint};
@@ -259,10 +259,10 @@ impl Painter<'_> {
     /// The name and figures over the call, or under it at the top of the
     /// view. When that would cover another label, the name alone, and nothing
     /// when that would too.
-    fn label(&self, c: &CallFigures, is_shown: bool, placed: &mut Vec<Placed>) {
-        if !self.text_at(c, &text::label(c), is_shown, placed) {
-            self.text_at(c, text::name(c), is_shown, placed);
-        }
+    /// False then.
+    fn label(&self, c: &CallFigures, is_shown: bool, placed: &mut Vec<Placed>) -> bool {
+        self.text_at(c, &text::label(c), is_shown, placed)
+            || self.text_at(c, text::name(c), is_shown, placed)
     }
 
     /// False when there is no room for it.
@@ -317,7 +317,7 @@ impl Painter<'_> {
         true
     }
 
-    fn typical(&self, typical: &crate::call_figures::book::Placed) {
+    fn typical(&self, typical: &book::Placed) {
         let dashes = js_sys::Array::of2(&5.0.into(), &4.0.into());
         let _ = self.ctx.set_line_dash(&dashes);
         self.line(typical.line.iter().copied());
@@ -325,10 +325,18 @@ impl Painter<'_> {
         let _ = self.ctx.set_line_dash(&js_sys::Array::new());
     }
 
-    /// Beside the dashed line's end, so that the line is not taken for part of
-    /// the recording. At the right edge of the view it is before the line.
-    fn typical_name(&self, typical: &crate::call_figures::book::Placed, placed: &mut Vec<Placed>) {
-        let Some((&(start, _), &(t, hz))) = typical.line.first().zip(typical.line.last()) else {
+    /// The species' name, beside the dashed line's end so that the line is not
+    /// taken for part of the recording. Where that covers another text or the
+    /// `open` call: under or over the call. `label`: the call's own label is the
+    /// last one in `placed`.
+    fn typical_name(
+        &self,
+        (call, typical): (&CallFigures, &book::Placed),
+        open: Option<&CallFigures>,
+        label: bool,
+        placed: &mut Vec<Placed>,
+    ) {
+        let Some(&(t, hz)) = typical.line.last() else {
             return;
         };
         let Ok(m) = self.ctx.measure_text(typical.name) else {
@@ -336,31 +344,54 @@ impl Painter<'_> {
         };
         let width = m.width() + 2.0 * LABEL_PAD;
         let v = self.view;
-        let mut left = self.x(t) + 7.0;
-        if left + width > v.width && self.x(start) < v.width {
-            left = self.x(start) - 7.0 - width;
-        }
-        let top = (self.y(hz) - LABEL_HEIGHT / 2.0).clamp(0.0, (v.height - LABEL_HEIGHT).max(0.0));
-        if left < v.axis_width || left + width > v.width {
+        if self.x(call.end_s) < v.axis_width || self.x(call.start_s) > v.width {
             return;
         }
-        // Under the call's own label when it would cover it.
-        let over = placed.iter().find(|p| {
-            left < p.right && p.left < left + width && (p.top - top).abs() < LABEL_HEIGHT
+        let most = (v.width - width - 2.0).max(v.axis_width);
+        let after = self.x(t) + 7.0;
+        let at_end = self.y(hz) - LABEL_HEIGHT / 2.0;
+        let at_end = at_end.clamp(0.0, (v.height - LABEL_HEIGHT).max(0.0));
+        let line = typical.line.iter().map(|(_, hz)| self.y(*hz));
+        let lowest = line.fold(self.y(f64::from(call.lo_hz)), f64::max);
+        let under_call = (self.x(call.start_s).clamp(v.axis_width, most), lowest + 6.0);
+        let own = placed.last().filter(|_| label);
+        let under_label = own.map(|l| (after, l.top + LABEL_HEIGHT + 1.0));
+        let over_label = own.map(|l| (l.left.min(most), l.top - LABEL_HEIGHT - 1.0));
+        let covers_open = |p: &Placed| {
+            open.is_some_and(|c| {
+                p.left < self.x(c.end_s)
+                    && self.x(c.start_s) < p.right
+                    && p.top < self.y(f64::from(c.lo_hz))
+                    && self.y(f64::from(c.hi_hz)) < p.top + LABEL_HEIGHT
+            })
+        };
+        let places = [
+            Some((after, at_end)),
+            under_label,
+            Some(under_call),
+            over_label,
+        ];
+        let new = places.into_iter().flatten().find_map(|(left, top)| {
+            let new = Placed {
+                left,
+                top,
+                right: left + width,
+            };
+            let is_in_view = left >= v.axis_width
+                && new.right <= v.width
+                && top >= 0.0
+                && top + LABEL_HEIGHT <= v.height;
+            (is_in_view && new.is_free_of(placed) && !covers_open(&new)).then_some(new)
         });
-        let top = over.map_or(top, |p| p.top + LABEL_HEIGHT + 1.0);
+        let Some(new) = new else { return };
         if !crate::view_3d::drawing_marks() {
             self.ctx.set_fill_style_str(LABEL_BACK);
-            self.ctx.fill_rect(left, top, width, LABEL_HEIGHT);
+            self.ctx.fill_rect(new.left, new.top, width, LABEL_HEIGHT);
         }
         self.ctx.set_fill_style_str(TYPICAL_COLOR);
-        let middle = top + LABEL_HEIGHT / 2.0;
-        crate::view_3d::fill_text(self.ctx, typical.name, left + LABEL_PAD, middle);
-        placed.push(Placed {
-            left,
-            top,
-            right: left + width,
-        });
+        let middle = new.top + LABEL_HEIGHT / 2.0;
+        crate::view_3d::fill_text(self.ctx, typical.name, new.left + LABEL_PAD, middle);
+        placed.push(new);
     }
 }
 
@@ -675,16 +706,21 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
     let (left, right) = crate::view_3d::across(view.width);
     let time_at = |x: f64| view.scroll_s + x / view.px_per_sec;
     let (from, to) = (time_at(left), time_at(right));
+    let in_view = |c: &CallFigures| c.end_s > from && c.start_s < to;
     let shown = marks.shown.map(|s| &s.call);
-    let is_shown = |c: &CallFigures| shown.is_some_and(|s| s.start_s == c.start_s);
+    // The calls of other bats with a typical call. Like the call in the tab, they
+    // are drawn also when the calls in view are not measured.
+    let beside = marks.shown.map_or(&[][..], |s| &s.beside);
+    let is_drawn = |c: &CallFigures| {
+        let mut own = shown.into_iter().chain(beside.iter().map(|b| &b.call));
+        own.any(|s| s.start_s == c.start_s)
+    };
     let calls: Vec<&CallFigures> = CallsOfPart::all(marks.pieces, marks.rate)
         .filter(|c| marks.others != OtherMarks::Hidden || !c.is_other())
-        .filter(|c| c.end_s > from && c.start_s < to && !is_shown(c))
+        .filter(|c| in_view(c) && !is_drawn(c))
         .collect();
-    let shown = shown.filter(|c| c.end_s > from && c.start_s < to);
-    // Calls of other bats with a typical call.
-    let beside = marks.shown.map_or(&[][..], |s| &s.beside);
-    let typical_of = |c: &CallFigures| beside.iter().find(|b| b.start_s == c.start_s);
+    let shown = shown.filter(|c| in_view(c));
+    let beside = || beside.iter().filter(|b| in_view(&b.call));
 
     set_up(ctx, view, (left, right));
 
@@ -702,11 +738,12 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
     };
     let mut placed = Vec::new();
     for c in &calls {
-        // Under the call's own line.
-        if let Some(b) = typical_of(c) {
-            p.typical(&b.typical);
-        }
         p.call(c, false);
+    }
+    for b in beside() {
+        // Under the call's own line.
+        p.typical(&b.typical);
+        p.call(&b.call, false);
     }
     if let Some(c) = shown {
         // Under the call's own line.
@@ -716,25 +753,18 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
         }
         p.call(c, true);
         // Its label first: it is never the one left out.
-        if !is_labelled(c) {
-            p.label(c, true, &mut placed);
-        }
+        let has_label = !is_labelled(c) && p.label(c, true, &mut placed);
         if let Some(t) = typical {
-            p.typical_name(t, &mut placed);
+            p.typical_name((c, t), None, has_label, &mut placed);
         }
     }
-    for c in &calls {
-        if let Some(b) = typical_of(c) {
-            if !is_labelled(c) {
-                p.label(c, false, &mut placed);
-            }
-            p.typical_name(&b.typical, &mut placed);
-        }
+    for b in beside() {
+        let has_label = !is_labelled(&b.call) && p.label(&b.call, false, &mut placed);
+        p.typical_name((&b.call, &b.typical), shown, has_label, &mut placed);
     }
     // Calls before echoes, which get a label where there is room for one.
     for quiet in [false, true] {
-        let rest = calls.iter().filter(|c| typical_of(c).is_none());
-        for c in rest.filter(|c| p.is_quiet(c) == quiet) {
+        for c in calls.iter().filter(|c| p.is_quiet(c) == quiet) {
             if !is_labelled(c) {
                 p.label(c, false, &mut placed);
             }

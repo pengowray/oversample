@@ -11,6 +11,7 @@
 
 use crate::canvas::call_marks::Measured;
 use crate::canvas::xform_picture::PictureXform;
+use crate::dsp::call_shape::groups::steady_hz;
 use crate::dsp::call_shape::sequence::counted;
 use crate::dsp::call_shape::{CallFigures, CallPiece, CallSettings, CallsOfPart};
 use crate::measure::{ahead, Priority, StripWanted};
@@ -44,6 +45,8 @@ const SAME_S: f64 = 0.002;
 pub struct Chosen {
     pub sound: SoundId,
     pub start_s: f64,
+    /// Where it is flattest.
+    pub hz: f32,
     /// Where the calls start that were open before it, the last one first.
     pub before: Vec<f64>,
 }
@@ -52,22 +55,21 @@ impl Chosen {
     /// More than the user can remember having opened.
     const MOST_BEFORE: usize = 32;
 
-    fn new(sound: SoundId, start_s: f64) -> Self {
+    /// `call` after the calls that start at `was_open`, the last one first.
+    fn new(sound: SoundId, call: &CallFigures, was_open: impl Iterator<Item = f64>) -> Self {
+        let mut before: Vec<f64> = Vec::new();
+        for t in was_open.filter(|t| *t != call.start_s) {
+            if !before.contains(&t) {
+                before.push(t);
+            }
+        }
+        before.truncate(Self::MOST_BEFORE);
         Self {
             sound,
-            start_s,
-            before: Vec::new(),
+            start_s: call.start_s,
+            hz: steady_hz(call),
+            before,
         }
-    }
-
-    /// Another call of the same sound.
-    fn open(&mut self, start_s: f64) {
-        let was = std::mem::replace(&mut self.start_s, start_s);
-        self.before.retain(|t| *t != was && *t != start_s);
-        if was != start_s {
-            self.before.insert(0, was);
-        }
-        self.before.truncate(Self::MOST_BEFORE);
     }
 }
 
@@ -82,11 +84,10 @@ pub struct ShownCall {
     pub beside: Vec<ComparedCall>,
 }
 
-/// The call that starts at `start_s` seconds, with a species' typical call over
-/// it.
+/// A call with a species' typical call over it.
 #[derive(Clone, Debug)]
 pub struct ComparedCall {
-    pub start_s: f64,
+    pub call: CallFigures,
     pub typical: book::Placed,
 }
 
@@ -286,20 +287,25 @@ pub fn labelled_at(set: &crate::annotations::AnnotationSet) -> Vec<f64> {
 }
 
 pub fn choose(state: AppState, sound: &SoundId, call: &CallFigures) {
-    let before = state.call_figures.chosen().get_untracked();
-    let chosen = match before.filter(|c| c.sound == *sound) {
-        Some(mut c) => {
-            c.open(call.start_s);
-            c
-        }
-        None => Chosen::new(sound.clone(), call.start_s),
-    };
+    // The tab also opens calls that nobody pressed.
+    let shown = state.call_figures.shown().get_untracked();
+    let shown = shown.filter(|s| s.sound == *sound).map(|s| s.call.start_s);
+    let last = state.call_figures.chosen().get_untracked();
+    let last = last.filter(|c| c.sound == *sound);
+    let pressed = last
+        .iter()
+        .flat_map(|c| [c.start_s].into_iter().chain(c.before.clone()));
+    let chosen = Chosen::new(sound.clone(), call, shown.into_iter().chain(pressed));
     state.call_figures.chosen().set(Some(chosen));
 }
 
 /// The place in `calls` of the one to show: the chosen one, else the loudest
-/// of those that are counted.
-pub fn index_shown(calls: &[CallFigures], chosen_start_s: Option<f64>) -> Option<usize> {
+/// of those that are counted, if there is one of a call that `is_same_bat`.
+pub fn index_shown(
+    calls: &[CallFigures],
+    chosen_start_s: Option<f64>,
+    is_same_bat: impl Fn(&CallFigures) -> bool,
+) -> Option<usize> {
     let chosen = chosen_start_s.and_then(|t| {
         (0..calls.len())
             .min_by(|&a, &b| {
@@ -310,10 +316,11 @@ pub fn index_shown(calls: &[CallFigures], chosen_start_s: Option<f64>) -> Option
     });
     chosen.or_else(|| {
         let counted = counted(calls);
-        let level = |i: usize| (counted[i], calls[i].level_db.unwrap_or(f32::MIN));
+        let first = |i: usize| (counted[i], is_same_bat(&calls[i]));
+        let level = |i: usize| calls[i].level_db.unwrap_or(f32::MIN);
         (0..calls.len()).max_by(|&a, &b| {
-            let (a, b) = (level(a), level(b));
-            a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+            let by_level = level(a).total_cmp(&level(b));
+            first(a).cmp(&first(b)).then(by_level)
         })
     })
 }
