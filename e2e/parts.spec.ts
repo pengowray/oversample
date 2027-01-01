@@ -176,8 +176,12 @@ test("parts: the Calls tab lists the calls of the part", async ({ page }) => {
 test("parts: the results do not move when another part is chosen", async ({ page }) => {
   await opens(page, "Power spectrum");
   const group = page.locator(".right-sidebar .setting-group-title").first();
-  // `boundingBox` is null while the chart is being built again; this waits.
-  const top = () => group.evaluate((e) => e.getBoundingClientRect().y);
+  const top = async () => {
+    let y = 0;
+    // There is no place to read while the results are being built again.
+    await expect.poll(async () => (y = (await group.boundingBox())?.y ?? 0)).toBeGreaterThan(0);
+    return y;
+  };
   await expect(group).toBeVisible();
   const before = await top();
   for (const kind of ["In view", "Pulse", "Play position", "Whole file"]) {
