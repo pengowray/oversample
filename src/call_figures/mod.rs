@@ -58,6 +58,14 @@ pub struct ShownCall {
     pub typical: Option<book::Placed>,
 }
 
+/// The figure that the pointer is on in the tab, for the picture.
+#[derive(Clone, Debug)]
+pub struct Pointed {
+    pub sound: SoundId,
+    pub call: CallFigures,
+    pub figure: crate::canvas::call_marks::Measured,
+}
+
 /// The longest view whose calls are measured. In a longer one a call is less
 /// than a pixel wide.
 const LONGEST_VIEW_S: f64 = 60.0;
@@ -72,6 +80,8 @@ pub struct CallStrip {
     pub pieces: Signal<CallPieces, LocalStorage>,
     /// The marks are on, and the picture is of the recording's own sound.
     pub shows: Memo<bool>,
+    /// The figure under the pointer, also while the marks are off.
+    pub pointed: Signal<Option<Arc<Pointed>>>,
     pub others: Memo<OtherMarks>,
 }
 
@@ -141,10 +151,14 @@ pub fn marks_others(state: AppState) -> OtherMarks {
 /// Starts measuring what is in view while the marks are on. Call once.
 pub fn install(state: AppState) {
     let sound = Memo::new(move |_| open_sound(state));
-    let shows = Memo::new(move |_| {
-        state.call_figures.show_on_spectrogram().get()
-            && sound.with(Option::is_some)
-            && !PictureXform::of_tiles(state).on
+    let is_own_sound =
+        Memo::new(move |_| sound.with(Option::is_some) && !PictureXform::of_tiles(state).on);
+    let shows =
+        Memo::new(move |_| state.call_figures.show_on_spectrogram().get() && is_own_sound.get());
+    let pointed = Signal::derive(move || {
+        let pointed = state.call_figures.pointed().get()?;
+        let is_open = sound.with(|s| s.as_ref().is_some_and(|s| s.id() == pointed.sound));
+        (is_open && is_own_sound.get()).then_some(pointed)
     });
     let measured = ahead::<CallsOfPart>(state, move || {
         if !shows.get() {
@@ -169,6 +183,7 @@ pub fn install(state: AppState) {
     provide_context(CallStrip {
         pieces: measured.pieces.into(),
         shows,
+        pointed,
         others: Memo::new(move |_| marks_others(state)),
     });
     Effect::new(move |_| {

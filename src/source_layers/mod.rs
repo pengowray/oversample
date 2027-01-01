@@ -52,6 +52,7 @@ pub mod detail;
 pub mod export;
 pub mod fast;
 pub mod inset;
+mod level;
 pub mod live;
 pub mod menu;
 mod moving;
@@ -66,7 +67,7 @@ use crate::state::AppState;
 use leptos::prelude::*;
 use reactive_stores::Store;
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 use wasm_bindgen_futures::spawn_local;
 
@@ -111,13 +112,6 @@ const STILL_MS: i32 = 1000;
 /// tiles are 22 s of a 384 kHz recording and take 6 to 8 minutes with 4
 /// workers.
 pub const VIEW_TILE_LIMIT: usize = 256;
-/// The network reads absolute levels. Its training scenes, and the
-/// pictures made outside the app (`examples10.py`), have the loudest stretch
-/// at an RMS of about 1. So every tile of a file gets the same gain: the one
-/// that brings the file's loudest block ([`loudest_rms`]) to an RMS of 1. A
-/// gain for each tile was tried: it raised the hiss between calls until the
-/// network drew faint lines all through it, in blocks one tile wide.
-
 /// "Quality" in the View menu: which network makes the pictures.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Quality {
@@ -594,6 +588,9 @@ thread_local! {
     static GENERATION: Cell<u32> = const { Cell::new(0) };
     /// The RMS of each file's loudest block, by (file id, channel view).
     static FILE_RMS: RefCell<Vec<((u64, ChannelView), f32)>> = const { RefCell::new(Vec::new()) };
+    /// Those of the blocks read so far, by their number.
+    static BLOCK_LEVELS: RefCell<HashMap<(u64, ChannelView, i64), level::Level>> =
+        RefCell::default();
 }
 
 /// Looks for the model file. A dev server answers a missing file with the
@@ -1189,7 +1186,7 @@ async fn runner(state: AppState) {
             continue;
         }
         let from = tile as i64 * TILE_SAMPLES as i64 - (CONTEXT_COLUMNS as i64 * HOP as i64);
-        let Some(samples) = chunk(&t, from, SOURCE_LAYERS_INPUT).await else {
+        let Some(samples) = chunk(&t, from, SOURCE_LAYERS_INPUT, level::BEST_HISS).await else {
             match export {
                 Some(id) => export_result(id, tile, None),
                 None => bump_done(),
@@ -1314,17 +1311,19 @@ fn bump_done() {
     });
 }
 
-/// A network's input: `len` samples from sample `from` on, zeros outside the file, scaled by
-/// the file's gain.
-async fn chunk(t: &Target, from: i64, len: usize) -> Option<Vec<f32>> {
+/// A network's input: `len` samples from sample `from` on, at the level of [`level::apply`]
+/// with `most_hiss`.
+/// Zeros after the file. Before it the sound after its start, backwards: after silence, the
+/// networks drew the hiss at the start as an echo.
+async fn chunk(t: &Target, from: i64, len: usize, most_hiss: f32) -> Option<Vec<f32>> {
     use crate::audio::streaming_source::read_region_ready;
     let source = t.source.as_ref()?;
     let to = from + len as i64;
     let read_from = from.max(0) as u64;
     let read_to = (to.max(0) as u64).min(t.total);
     let mut samples = vec![0.0f32; len];
-    // The RMS of the samples read. It sets the gain only for a tile louder
-    // than every block [`loudest_rms`] looked at in a long file.
+    // The RMS of the samples read. It counts only for a tile louder than
+    // every block [`loudest_rms`] looked at in a long file.
     let mut chunk_rms = 0.0;
     if read_to > read_from {
         let got =
@@ -1332,14 +1331,48 @@ async fn chunk(t: &Target, from: i64, len: usize) -> Option<Vec<f32>> {
         let at = (read_from as i64 - from) as usize;
         let n = got.len().min(len - at);
         samples[at..at + n].copy_from_slice(&got[..n]);
+        if from < 0 {
+            for i in 1..=at.min(n.saturating_sub(1)) {
+                samples[at - i] = got[i];
+            }
+        }
         chunk_rms = rms(&samples[at..at + n]);
     }
-    let level = chunk_rms.max(loudest_rms(t, &**source).await);
-    if level > 1e-9 {
-        let gain = 1.0 / level;
-        samples.iter_mut().for_each(|s| *s *= gain);
+    let loudest = chunk_rms.max(loudest_rms(t, &**source).await);
+    for block in level::blocks_for(from, len) {
+        measure_block(t, &**source, block).await;
     }
+    BLOCK_LEVELS.with_borrow(|levels| {
+        let level = |block| {
+            let level = levels.get(&(t.file_id, t.view, block))?;
+            Some(level.for_hiss(most_hiss))
+        };
+        level::apply(&mut samples, from, loudest, level);
+    });
     Some(samples)
+}
+
+/// Forgets how loud the file is: it was closed, or has another sound.
+pub fn forget_file(file_id: u64) {
+    FILE_RMS.with_borrow_mut(|all| all.retain(|((id, _), _)| *id != file_id));
+    BLOCK_LEVELS.with_borrow_mut(|all| all.retain(|(id, ..), _| *id != file_id));
+}
+
+/// Puts the level of a block into [`BLOCK_LEVELS`], unless it is there or outside the file.
+async fn measure_block(t: &Target, source: &dyn crate::audio::source::AudioSource, block: i64) {
+    use crate::audio::streaming_source::read_region_ready;
+    let key = (t.file_id, t.view, block);
+    let Ok(from) = u64::try_from(block * level::BLOCK as i64) else {
+        return;
+    };
+    let len = t.total.saturating_sub(from).min(level::BLOCK as u64) as usize;
+    if len == 0 || BLOCK_LEVELS.with_borrow(|levels| levels.contains_key(&key)) {
+        return;
+    }
+    if let Some(samples) = read_region_ready(source, t.view, from, len).await {
+        let level = level::Level::of(&samples);
+        BLOCK_LEVELS.with_borrow_mut(|levels| levels.insert(key, level));
+    }
 }
 
 fn rms(samples: &[f32]) -> f32 {
@@ -1352,7 +1385,7 @@ fn rms(samples: &[f32]) -> f32 {
 
 /// Blocks of a long file that [`loudest_rms`] reads.
 const RMS_BLOCKS: u64 = 64;
-const RMS_BLOCK_SAMPLES: u64 = 32_768;
+const RMS_BLOCK_SAMPLES: u64 = level::BLOCK as u64;
 
 /// The RMS of the file's loudest block of [`RMS_BLOCK_SAMPLES`] samples:
 /// of all its blocks for a short file, of [`RMS_BLOCKS`] blocks spread

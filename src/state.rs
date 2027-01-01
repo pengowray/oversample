@@ -2468,6 +2468,8 @@ pub struct CallFiguresState {
     pub without_bats: Option<crate::pip::focus::SoundId>,
     /// The call shown in the tab, with the species' typical call over it.
     pub shown: Option<std::sync::Arc<crate::call_figures::ShownCall>>,
+    /// The figure in the tab that the pointer is on, shown in the picture.
+    pub pointed: Option<std::sync::Arc<crate::call_figures::Pointed>>,
 }
 
 /// Project (.batproj) state.

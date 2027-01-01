@@ -24,6 +24,7 @@ pub fn new_sound(state: AppState, file: u64) {
     detections(state, file);
     crate::measure::forget_file(file);
     crate::channel_choice::forget_file(file);
+    crate::source_layers::forget_file(file);
     let gain = state.gain;
     gain.selection_peak_cache().update(|c| c.forget_file(file));
     gain.processed_peak_cache().update(|c| c.forget_file(file));
