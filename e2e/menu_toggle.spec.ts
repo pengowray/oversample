@@ -98,6 +98,8 @@ for (const { name, width, height, phone } of SIZES) {
       const menu = page.locator(MENU);
       const inside = async () => {
         await expect(menu).toHaveCount(1);
+        // It is off the screen until it has its place.
+        await expect.poll(async () => (await menu.boundingBox())?.x ?? -1).toBeGreaterThanOrEqual(0);
         const r = (await menu.boundingBox())!;
         expect(r.x).toBeGreaterThanOrEqual(0);
         expect(r.y).toBeGreaterThanOrEqual(0);

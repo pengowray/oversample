@@ -709,7 +709,7 @@ test("recordings are listed, the newest first, and only the one that is asked fo
   await keptButton(next, "Open", 1).click();
   await expect(entries(next)).toHaveCount(1);
   await expect(kept(next)).toHaveCount(4);
-  expect((await snap(next)).currentFile).toBe(names[1]);
+  await expect.poll(async () => (await snap(next)).currentFile).toBe(names[1]);
   // Opening does not save it.
   expect(await marks(next)).toBe(5);
   await next.close();
