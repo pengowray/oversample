@@ -7,6 +7,7 @@ use crate::components::drive_settings::sign_in_note;
 use crate::components::layer_panel::{layer_opt_class, menu_opt_class};
 use crate::components::recording_folder::RecordMenuFolderLine;
 use crate::components::recording_uploads::{blocked_by, POPUP_BLOCKED_SHORT};
+use crate::components::switch_button::SwitchRow;
 use crate::off;
 use crate::record_to::{self, on_recording, OnRecording, RecordTo};
 use crate::state::store_fields::*;
@@ -17,10 +18,12 @@ const SIGN_IN: &str = "Sign in";
 const SIGNING_IN: &str = "Signing in\u{2026}";
 /// Android, which has no folder setting to show.
 const ALSO_ON_DEVICE: &str = "Also saved on this device";
+const NOT_KEPT: &str = "Deleted when this tab closes";
 
-fn recording_note(what: OnRecording) -> &'static str {
+fn recording_note(what: OnRecording, in_browser: bool) -> &'static str {
     match what {
         OnRecording::File => "File only",
+        OnRecording::Memory if in_browser => "Browser only",
         OnRecording::Memory => "Memory only",
         OnRecording::FileAndDrive => "File and Drive",
         OnRecording::Drive => "Drive",
@@ -32,9 +35,12 @@ fn recording_note(what: OnRecording) -> &'static str {
 pub fn RecordMenu() -> impl IntoView {
     let state = expect_context::<AppState>();
     let chosen = Memo::new(move |_| record_to::chosen(state));
+    let in_browser = move || record_to::is_browser(state);
     let note = move |to: RecordTo| {
         let what = on_recording(to, record_to::recording_in_file(state), state.is_tauri);
-        state.recording_now().then(|| recording_note(what))
+        state
+            .recording_now()
+            .then(|| recording_note(what, in_browser()))
     };
     let note_view = move |to: RecordTo| {
         move || note(to).map(|text| view! { <span class="rec-opt-note">{text}</span> })
@@ -68,9 +74,23 @@ pub fn RecordMenu() -> impl IntoView {
             class=move || format!("{} rec-opt", layer_opt_class(chosen.get() == RecordTo::Memory))
             on:click=move |_| record_to::choose(state, RecordTo::Memory)
         >
-            "To memory"
+            {move || if in_browser() { "To this browser" } else { "To memory" }}
             {note_view(RecordTo::Memory)}
         </button>
+        {move || (in_browser() && chosen.get() == RecordTo::Memory)
+            .then(|| view! {
+                <div class="rec-browser">
+                    <SwitchRow
+                        name="Keep for next visit"
+                        on=Signal::derive(record_to::keeps_unsaved)
+                        toggle=Callback::new(|()| {
+                            record_to::set_keep_unsaved(!untrack(record_to::keeps_unsaved));
+                        })
+                    />
+                    {move || (!record_to::keeps_unsaved())
+                        .then(|| view! { <div class="drive-note">{NOT_KEPT}</div> })}
+                </div>
+            })}
         <DriveOption chosen note=Signal::derive(move || note(RecordTo::Drive)) />
         <button
             class=move || format!("{} rec-opt", layer_opt_class(chosen.get() == RecordTo::Nowhere))
@@ -129,7 +149,11 @@ fn DriveOption(chosen: Memo<RecordTo>, note: Signal<Option<&'static str>>) -> im
                         <span class="drive-note drive-warning">
                             {why}
                             // The apps have the file: "Also in".
-                            {(!state.is_tauri).then_some(". Recordings stay in memory.")}
+                            {move || (!state.is_tauri).then(|| if record_to::is_browser(state) {
+                                ". Recordings stay in this browser."
+                            } else {
+                                ". Recordings stay in memory."
+                            })}
                         </span>
                         {needs_sign_in.get().then(|| view! {
                             <button

@@ -19,6 +19,9 @@ pub mod keys {
     /// "Save recordings to Google Drive" and the account it is for
     /// (`cloud::recordings`).
     pub const DRIVE_RECORDINGS: &str = "oversample_drive_recordings";
+    /// "false": the browser does not keep unsaved recordings for the next visit
+    /// (`record_to::keeps_unsaved`).
+    pub const KEEP_UNSAVED: &str = "oversample_keep_unsaved";
     /// The apps: saved recordings that are not uploaded yet, as JSON. Has the
     /// addresses of started uploads, which let anyone write to them: don't log it.
     pub const DRIVE_RECORDING_QUEUE: &str = "oversample_drive_recording_queue";

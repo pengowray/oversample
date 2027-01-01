@@ -18,23 +18,26 @@ import {
   PIECE,
   RATE,
   runsOfSound,
+  snap,
   soundInApp,
   starts,
   storedFiles,
   stops,
 } from "./counting_mic";
+import { kept, keptButton, keptList, opensKept } from "./kept_list";
 import { canBeLeft, comesBack, heldLocks, leaves } from "./page_left";
 
 /**
  * A recording that was not saved when its tab was closed, or when the browser crashed,
- * is in the file list of the next page (src/audio/long_recovery.rs).
+ * is listed by the next page (src/audio/long_recovery.rs, src/audio/unsaved_list.rs).
  */
 
 test.afterAll(deleteMicFile);
 test.use({ launchOptions: { args: MIC_ARGS } });
 
-const CUT = "Recovered 1 unsaved recording. Its last seconds may be missing. Download it to keep it.";
-const WHOLE = "Recovered 1 unsaved recording. Download it to keep it.";
+/** What its row says is missing. */
+const CUT = "Last seconds may be missing";
+const WHOLE = "";
 
 const entries = (page: Page) => page.locator(".file-item");
 const unsaved = (page: Page) => page.locator(".file-item .file-unsaved-asterisk");
@@ -43,14 +46,24 @@ const nameOf = async (page: Page) =>
   (await page.locator(".file-item .file-item-name-text, .file-item .file-item-name").first().innerText())
     .replace(/[*\s]/g, "");
 
+/** The app lists a recording, and opens it when asked. */
+async function opensListed(page: Page, note: string) {
+  await expect(kept(page)).toHaveCount(1, { timeout: 30_000 });
+  await expect(entries(page)).toHaveCount(0);
+  // After its length.
+  await expect(kept(page).locator(".unsaved-row-note")).toHaveText(
+    note ? new RegExp(`^[\\d.]+s · ${note}$`) : /^[\d.]+s$/,
+  );
+  await opensKept(page);
+  await expect(kept(page)).toHaveCount(0);
+  await expect(unsaved(page)).toHaveCount(1);
+}
+
 /** A new page of the app, in which a recording is brought back. */
 async function nextPage(context: BrowserContext, text: string): Promise<Page> {
   const page = await context.newPage();
   await openApp(page);
-  // On a busy computer the browser's storage can take seconds to answer.
-  await expect(toast(page)).toContainText(text, { timeout: 30_000 });
-  await expect(unsaved(page)).toHaveCount(1);
-  await page.waitForFunction(async () => (await (window as any).__oversample_read_samples(0, 1000))?.length === 1000);
+  await opensListed(page, text);
   return page;
 }
 
@@ -61,6 +74,7 @@ async function emptyPage(context: BrowserContext): Promise<Page> {
   // What closed tabs left is read at the start of the page.
   await page.waitForTimeout(1_500);
   await expect(entries(page)).toHaveCount(0);
+  await expect(kept(page)).toHaveCount(0);
   await expect(toast(page)).toHaveCount(0);
   return page;
 }
@@ -138,9 +152,7 @@ test("a recording is brought back when its page was loaded again", async ({ page
   await page.waitForTimeout(3_500);
   page.on("dialog", (dialog) => dialog.accept());
   await page.reload();
-  await expect(toast(page)).toContainText(CUT);
-  await expect(unsaved(page)).toHaveCount(1);
-  await page.waitForFunction(() => "__oversample_read_samples" in window);
+  await opensListed(page, CUT);
   expectAllSound(await soundInApp(page), 2);
 });
 
@@ -242,7 +254,7 @@ test("a recording of an open tab is left alone, and only one tab brings it back"
 
   const pages = [await context.newPage(), await context.newPage()];
   await Promise.all(pages.map((p) => openApp(p)));
-  const count = async () => (await Promise.all(pages.map((p) => entries(p).count()))).sort();
+  const count = async () => (await Promise.all(pages.map((p) => kept(p).count()))).sort();
   await expect.poll(count).toEqual([0, 1]);
   // Longer than a new page waits for the locks of other tabs.
   await pages[0].waitForTimeout(11_000);
@@ -303,7 +315,7 @@ test("silence is in the place of a piece that could not be written", async ({ pa
     // @ts-expect-error: remove() is missing from the DOM types in use.
     await files.find((f) => f.name === "recording-3.pcm")!.remove();
   });
-  const next = await nextPage(context, "About 0.3 s of sound is missing.");
+  const next = await nextPage(context, "0.3 s of sound missing");
   const after = await soundInApp(next);
   const [from, to] = [(3 * PIECE) / 4, (4 * PIECE) / 4];
   const silent = before.map((s, i) => (i >= from && i < to ? 0 : s));
@@ -335,7 +347,7 @@ test("the message says when sound at the end could not be stored", async ({ page
   await page.waitForTimeout(4_500);
   expect(await allFiles(page)).toContain("not-stored");
   await page.close();
-  const next = await nextPage(context, "Its end may be missing, because not all of it could be stored.");
+  const next = await nextPage(context, "End may be missing");
   const samples = await soundInApp(next);
   expect(samples.length).toBe((3 * PIECE) / 4);
   const wav = expectWholeWav(await downloads(next, ".unsaved-banner"), 0.9);
@@ -414,7 +426,7 @@ test("a page leaves files alone that another tab has taken over", async ({ page,
   const third = await context.newPage();
   await openApp(third);
   await third.waitForTimeout(1_500);
-  await expect(entries(third)).toHaveCount(0);
+  await expect(kept(third)).toHaveCount(0);
   expect((await allFiles(page)).filter((name) => name === "recording.json").length).toBe(2);
 });
 
@@ -426,7 +438,7 @@ const closesEntry = async (page: Page) => {
   await closeAndDelete(page);
   await expect(entries(page)).toHaveCount(0);
 };
-const TAKEN = "This tab's unsaved recordings are now open in another tab. Save them there.";
+const TAKEN = "This tab's unsaved recordings are now in another tab. Save them there.";
 
 test("a page takes its lock again when no other tab has it", async ({ page, context }) => {
   await canBeLeft(page);
@@ -639,10 +651,10 @@ test("several short recordings are brought back, with the app's own sizes", asyn
   await page.close();
   const next = await context.newPage();
   await opens(next);
-  await expect(toast(next)).toContainText(
-    "Recovered 2 unsaved recordings. Their last seconds may be missing. Download them to keep them.",
-  );
+  await expect(kept(next)).toHaveCount(2, { timeout: 30_000 });
+  await next.getByRole("button", { name: "Open all" }).click();
   await expect(unsaved(next)).toHaveCount(2);
+  await expect(keptList(next)).toHaveCount(0);
   const secs = async () => (await soundInApp(next)).length / RATE;
   const lengths = [];
   for (const i of [0, 1]) {
@@ -667,82 +679,171 @@ async function leavesRecordings(page: Page, count: number) {
   await page.close();
 }
 
-const closeAll = (page: Page) => page.getByRole("button", { name: "Close all" });
-const question = (page: Page) => page.getByRole("dialog", { name: /^Close \d+ recovered/ });
+const deleteAll = (page: Page) => page.getByRole("button", { name: "Delete all" });
+const question = (page: Page) => page.getByRole("dialog", { name: /^Delete / });
+const answers = (page: Page) => question(page).getByRole("button", { name: "Delete", exact: true }).click();
+const marks = async (page: Page) => (await allFiles(page)).filter((name) => name === "recording.json").length;
 
-test("Close all asks, and then deletes the recovered recordings", async ({ page, context }) => {
+async function listsRecordings(context: BrowserContext, count: number): Promise<Page> {
+  const page = await context.newPage();
+  await openApp(page);
+  await expect(keptList(page)).toContainText(
+    count === 1 ? "1 recording kept in this browser" : `${count} recordings kept in this browser`,
+    { timeout: 30_000 },
+  );
+  await expect(entries(page)).toHaveCount(0);
+  await expect(toast(page)).toHaveCount(0);
+  return page;
+}
+
+test("recordings are listed, the newest first, and only the one that is asked for is opened", async ({ page, context }) => {
+  await leavesRecordings(page, 5);
+  const next = await listsRecordings(context, 5);
+  await expect(kept(next)).toHaveCount(3);
+  await next.getByRole("button", { name: "Show all 5" }).click();
+  await expect(kept(next)).toHaveCount(5);
+  const names = await next.locator(".unsaved-row-name").allInnerTexts();
+  expect(names).toEqual([...names].sort().reverse());
+
+  await keptButton(next, "Open", 1).click();
+  await expect(entries(next)).toHaveCount(1);
+  await expect(kept(next)).toHaveCount(4);
+  expect((await snap(next)).currentFile).toBe(names[1]);
+  // Opening does not save it.
+  expect(await marks(next)).toBe(5);
+  await next.close();
+  await listsRecordings(context, 5);
+});
+
+test("a recording is downloaded from the list, and is not listed at the next visit", async ({ page, context }) => {
+  await leavesRecordings(page, 2);
+  const next = await listsRecordings(context, 2);
+  const first = await downloads(next, ".unsaved-row button:text-is('Download')");
+  expectWholeWav(first, 1);
+  await expect(kept(next).first()).toContainText("Downloaded");
+  await expect.poll(() => marks(next)).toBe(1);
+  // The user can have cancelled it in the browser's window.
+  expect((await downloads(next, ".unsaved-row button:text-is('Download')")).equals(first)).toBe(true);
+  // Opened after that, it counts as saved.
+  await opensKept(next);
+  await expect(unsaved(next)).toHaveCount(0);
+  await next.close();
+  await listsRecordings(context, 1);
+});
+
+test("Delete asks, and then deletes one recording", async ({ page, context }) => {
+  await leavesRecordings(page, 2);
+  const next = await listsRecordings(context, 2);
+  await keptButton(next, "Delete").click();
+  await expect(question(next)).toContainText("Delete this recording?");
+  await question(next).getByRole("button", { name: "Cancel" }).click();
+  await expect(kept(next)).toHaveCount(2);
+  await keptButton(next, "Delete").click();
+  await answers(next);
+  await expect(kept(next)).toHaveCount(1);
+  await expect.poll(() => marks(next)).toBe(1);
+  await next.close();
+  await listsRecordings(context, 1);
+});
+
+test("Delete all deletes the recordings in the list, and no others", async ({ page, context }) => {
   await leavesRecordings(page, 3);
-  const next = await context.newPage();
-  await openApp(next);
-  await expect(unsaved(next)).toHaveCount(3);
-  await expect(next.locator(".recovered-bar")).toContainText("3 recovered recordings");
-
-  // One is saved, and one is made now: both stay.
-  await next.locator(".file-item").first().click();
-  await downloads(next, ".unsaved-banner");
-  await expect(next.locator(".recovered-bar")).toContainText("2 recovered recordings");
+  const next = await listsRecordings(context, 3);
+  // One is opened, and one is made now: both stay.
+  await opensKept(next);
   await starts(next);
   await next.waitForTimeout(1_500);
   await stops(next);
-  await expect(entries(next)).toHaveCount(4);
-  await expect(unsaved(next)).toHaveCount(3);
-
-  for (const leaves of ["Cancel", "Close", "Escape"]) {
-    await closeAll(next).click();
-    await expect(question(next)).toContainText("Close 2 recovered recordings?");
-    await expect(question(next).locator("li")).toHaveCount(2);
-    if (leaves === "Escape") await next.keyboard.press("Escape");
-    else await question(next).getByRole("button", { name: leaves, exact: true }).click();
-    await expect(question(next)).toHaveCount(0);
-    await expect(entries(next)).toHaveCount(4);
-  }
-
-  await closeAll(next).click();
-  await question(next).getByRole("button", { name: "Close and delete" }).click();
+  await expect(unsaved(next)).toHaveCount(2);
+  await deleteAll(next).click();
+  await expect(question(next)).toContainText("Delete 2 recordings?");
+  await expect(question(next).locator("li")).toHaveCount(2);
+  await next.keyboard.press("Escape");
   await expect(question(next)).toHaveCount(0);
-  await expect(entries(next)).toHaveCount(2);
-  await expect(unsaved(next)).toHaveCount(1);
-  await expect(next.locator(".recovered-bar")).toHaveCount(0);
-  // Only the new recording comes back.
-  await next.close();
-  const last = await context.newPage();
-  await openApp(last);
-  await expect(unsaved(last)).toHaveCount(1);
-  await expect(toast(last)).toContainText("Recovered 1 unsaved recording.");
-  await expect(last.locator(".recovered-bar")).toHaveCount(0);
+  await expect(kept(next)).toHaveCount(2);
+  await deleteAll(next).click();
+  await answers(next);
+  await expect(keptList(next)).toHaveCount(0);
+  await expect(unsaved(next)).toHaveCount(2);
+  await expect.poll(() => marks(next)).toBe(2);
 });
 
-test("Close all empties the list, and nothing comes back", async ({ page, context }) => {
+test("recordings that another tab has taken over are not deleted", async ({ page, context }) => {
   await leavesRecordings(page, 2);
-  const next = await context.newPage();
-  await openApp(next);
-  await expect(unsaved(next)).toHaveCount(2);
-  await closeAll(next).click();
-  await question(next).getByRole("button", { name: "Close and delete" }).click();
-  await expect(entries(next)).toHaveCount(0);
-  await expect.poll(() => allFiles(next)).toEqual([]);
-  await next.close();
-  await emptyPage(context);
-});
-
-test("Close all leaves recordings alone that another tab has taken over", async ({ page, context }) => {
-  await leavesRecordings(page, 2);
-  const next = await context.newPage();
-  await openApp(next);
-  await expect(unsaved(next)).toHaveCount(2);
+  const next = await listsRecordings(context, 2);
   const files = (await allFiles(next)).sort();
   const other = await plainPage(context);
   await next.bringToFront();
-  await closeAll(next).click();
+  await deleteAll(next).click();
   await takesLocks(other);
-  await question(next).getByRole("button", { name: "Close and delete" }).click();
-  await expect(question(next)).toHaveCount(0);
-  await expect(entries(next)).toHaveCount(2);
-
-  await expect(toast(next)).toHaveCount(0, { timeout: 20_000 });
-  await closeAll(next).click();
+  await answers(next);
   await expect(next.getByText(TAKEN)).toBeVisible();
-  await expect(question(next)).toHaveCount(0);
-  await expect(entries(next)).toHaveCount(2);
+  await expect(kept(next)).toHaveCount(2);
   expect((await allFiles(next)).sort()).toEqual(files);
+});
+
+/** Presses "Keep for next visit" in the Record menu. */
+async function setsKeep(page: Page, on: boolean) {
+  await page.locator(".record-to-btn").first().click();
+  const keep = page.getByRole("switch", { name: "Keep for next visit" });
+  await keep.click();
+  await expect(keep).toHaveAttribute("aria-checked", String(on));
+  await expect(page.getByText("Deleted when this tab closes")).toHaveCount(on ? 0 : 1);
+  await page.keyboard.press("Escape");
+}
+
+for (const long of [false, true]) {
+  test(`with "Keep for next visit" off, a ${long ? "long" : "short"} recording is whole and does not come back`, async ({ page, context }) => {
+    if (long) await openApp(page);
+    else await opensForShort(page);
+    await setsKeep(page, false);
+    await starts(page);
+    await page.waitForTimeout(3_500);
+    // A long one does not fit in memory.
+    expect((await storedFiles(page)).length > 0).toBe(long);
+    expect(await allFiles(page)).not.toContain("recording.json");
+    await stops(page);
+    expectAllSound(await soundInApp(page), 2);
+    await expect(page.locator(".unsaved-banner")).toHaveText("Unsaved recording. Click to download");
+    await starts(page);
+    await page.waitForTimeout(2_000);
+    await page.close();
+    // The choice is stored.
+    const next = await emptyPage(context);
+    await expect.poll(() => allFiles(next)).toEqual([]);
+    await starts(next);
+    await next.waitForTimeout(2_500);
+    await stops(next);
+    expect(await allFiles(next)).not.toContain("recording.json");
+    // After a download, its files stay for some minutes: so this is last.
+    expectWholeWav(await downloads(next, ".unsaved-banner"), 1);
+  });
+}
+
+test("Keep for next visit applies to the recording being made, and leaves those that are kept", async ({ page, context }) => {
+  await leavesRecordings(page, 1);
+  const next = await listsRecordings(context, 1);
+  await starts(next);
+  await next.waitForTimeout(2_000);
+  await setsKeep(next, false);
+  await stops(next);
+  await expect.poll(() => marks(next)).toBe(1);
+  await starts(next);
+  await next.waitForTimeout(1_500);
+  await setsKeep(next, true);
+  await next.waitForTimeout(1_000);
+  await stops(next);
+  await expect.poll(async () => (await allFiles(next)).filter((name) => name === "end.json").length).toBe(2);
+  await expect.poll(() => marks(next)).toBe(2);
+  await next.close();
+  await listsRecordings(context, 2);
+});
+
+test("the app says where a recording is kept", async ({ page }) => {
+  await openApp(page);
+  await expect(page.locator(".record-to-btn")).toContainText("To browser");
+  await starts(page);
+  await page.waitForTimeout(1_500);
+  await stops(page);
+  await expect(page.locator(".unsaved-banner")).toHaveText("Kept only in this browser. Click to download");
 });

@@ -55,10 +55,15 @@
     font-weight: 400;
     color: #999;
 }
-/* Under "To Google Drive", indented as the folder is under "To file". */
+/* Under "To Google Drive" and "To this browser", indented as the folder is under
+   "To file". */
+.rec-browser .drive-note,
 .rec-drive .drive-note {
     padding: 0 10px 4px 22px;
     contain: inline-size;
+}
+.rec-browser .switch-row {
+    padding-left: 22px;
 }
 .rec-drive-problem {
     display: flex;

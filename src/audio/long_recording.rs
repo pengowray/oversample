@@ -24,8 +24,10 @@ use crate::audio::long_recovery::{self, About, End};
 use crate::audio::wav::{encode_f32_samples, header_bytes, WavWriteFormat};
 use crate::audio::wav_encoder::chunks_after_samples;
 use crate::opfs_audio::{self, StoredFiles};
+use crate::record_to::{self, RecordTo};
 use crate::state::AppState;
 use crate::types::WavMarker;
+use leptos::prelude::untrack;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::{JsCast, JsValue};
@@ -86,6 +88,9 @@ pub(super) fn piece_frames(fmt: &WavWriteFormat) -> usize {
 /// The pieces of one recording.
 struct Pieces {
     about: About,
+    /// The next page brings the recording back if it is not saved
+    /// ([`record_to::keeps_unsaved`]): its folder gets `about`.
+    keep: Cell<bool>,
     /// The recording's folder has `about`.
     about_written: Cell<bool>,
     /// What the `File` is made of, in order: a `File` in the browser's storage, or
@@ -111,6 +116,7 @@ impl Pieces {
     fn new(about: About) -> Rc<Self> {
         Rc::new(Self {
             about,
+            keep: Cell::new(false),
             about_written: Cell::new(false),
             parts: RefCell::default(),
             next: Cell::new(0),
@@ -208,11 +214,15 @@ impl Pieces {
     /// Call before any other file is written: the others are of no use to the next page
     /// without it.
     async fn write_about(&self) -> Result<(), String> {
-        if !self.about_written.get() && !self.files.is_settled() {
+        if self.keep.get() && !self.about_written.get() && !self.files.is_settled() {
             let about = serde_json::to_string(&self.about).map_err(|e| e.to_string())?;
             self.write_file(opfs_audio::MARK, &text_bytes(&about))
                 .await?;
             self.about_written.set(true);
+            // Settled during the write, so the file may not have been there to delete.
+            if self.files.is_settled() {
+                self.files.settle();
+            }
         }
         Ok(())
     }
@@ -229,6 +239,8 @@ impl Pieces {
         if let Err(e) = written.await {
             log::warn!("The end of the recording is only in memory: {e}");
             self.note_not_stored().await;
+        } else if !self.not_stored.get() {
+            self.files.mark_kept();
         }
     }
 
@@ -333,6 +345,13 @@ impl StoredRecording {
     /// Hands over the sound in the live buffers that makes whole pieces. `mono` is
     /// the mix, and `stereo` L and R in turn, or empty for a mono mic.
     pub(super) fn hand_over(&mut self, state: AppState, mono: &[f32], stereo: &[f32]) {
+        let keep =
+            untrack(|| record_to::keeps_unsaved() || record_to::chosen(state) == RecordTo::Drive);
+        self.pieces.keep.set(keep);
+        // A short one that is not kept stays in the live buffers.
+        if !keep && !self.long {
+            return;
+        }
         let frames = self.piece_frames;
         for _ in 0..PIECES_AT_ONCE {
             let start = self.in_buffers;
@@ -505,7 +524,7 @@ impl StoredSound {
         })
     }
 
-    /// Writes the end of the recording, and gives its files.
+    /// Writes the end of the recording if it is kept, and gives its files.
     pub(super) fn into_copy(
         self,
         state: AppState,
@@ -513,6 +532,7 @@ impl StoredSound {
         guano: GuanoMetadata,
         drive: Option<String>,
     ) -> Rc<StoredFiles> {
+        let keep = drive.is_some() || untrack(record_to::keeps_unsaved);
         let end = End {
             name: name.to_string(),
             pieces: self.pieces.parts.borrow().len(),
@@ -520,7 +540,12 @@ impl StoredSound {
             guano: guano.fields,
             drive: long_recovery::known_account(drive),
         };
-        self.pieces.finish(state, end, &self.tail);
+        self.pieces.keep.set(keep);
+        if keep {
+            self.pieces.finish(state, end, &self.tail);
+        } else {
+            self.pieces.files.settle();
+        }
         self.pieces.files.clone()
     }
 

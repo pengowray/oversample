@@ -16,6 +16,7 @@
 //! after its folder for as long as it is open. A page takes over only folders
 //! whose lock nobody holds.
 
+use leptos::prelude::{ArcRwSignal, ArcTrigger, Get, Notify, Set, Track};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use wasm_bindgen::prelude::*;
@@ -75,6 +76,9 @@ thread_local! {
     /// Numbers the files this tab has written.
     static NEXT_FILE: Cell<u32> = const { Cell::new(0) };
     static OTHER_TABS: RefCell<OtherTabs> = const { RefCell::new(OtherTabs::new()) };
+    static REFUSED: ArcRwSignal<bool> = ArcRwSignal::new(false);
+    /// Changes when an entry's files are all written, for [`is_kept`].
+    static KEPT: ArcTrigger = ArcTrigger::new();
 }
 
 /// The folders of other tabs, as this page found them when it was loaded.
@@ -105,6 +109,21 @@ pub fn supported() -> bool {
 /// write a whole file ([`write_file`]).
 pub fn has_storage() -> bool {
     opfs_audio_has_storage()
+}
+
+/// Whether the browser keeps recordings until they are saved: it has storage, and no
+/// private window that refuses it. Reactive.
+pub fn keeps_recordings() -> bool {
+    has_storage() && !REFUSED.with(|refused| refused.clone()).get()
+}
+
+/// Call once, when the page loads: finds out whether the browser refuses its storage, as
+/// Firefox does in a private window.
+pub async fn check_storage() {
+    if let Err(e) = crate::opfs::get_opfs_subdir(AUDIO_DIR).await {
+        log::warn!("No storage for recordings: {e}");
+        REFUSED.with(|refused| refused.clone()).set(true);
+    }
 }
 
 /// Bytes the site may still store. `None` when the browser does not say.
@@ -543,6 +562,8 @@ pub async fn delete(file: &StoredFile) {
 pub struct StoredFiles {
     files: RefCell<Vec<StoredFile>>,
     settled: Cell<bool>,
+    /// See [`StoredFiles::mark_kept`].
+    kept: Cell<bool>,
     /// When the last download that reads them began (ms).
     download_began: Cell<Option<f64>>,
 }
@@ -587,6 +608,12 @@ impl StoredFiles {
                 remove_file(file, MARK).await;
             }
         });
+    }
+
+    /// All of the recording is in these files, so that the next page can bring it back.
+    pub fn mark_kept(&self) {
+        self.kept.set(true);
+        KEPT.with(|kept| kept.clone()).notify();
     }
 
     pub fn is_settled(&self) -> bool {
@@ -652,6 +679,15 @@ fn keep(file_id: u64, files: Rc<StoredFiles>, is_copy: bool) {
             });
         }
     });
+    KEPT.with(|kept| kept.clone()).notify();
+}
+
+/// Whether the recording in entry `file_id` comes back at the next visit if the user
+/// does nothing with it. Reactive.
+pub fn is_kept(file_id: u64) -> bool {
+    KEPT.with(|kept| kept.clone()).track();
+    let files = files_of(file_id);
+    files.iter().any(|f| f.kept.get() && !f.is_settled())
 }
 
 /// The stored files of entry `file_id`. A task that reads the entry's sound for some

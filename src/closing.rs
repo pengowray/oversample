@@ -67,8 +67,9 @@ pub enum Asked {
     Nothing,
     /// The recording of this entry, whose × was pressed.
     One(u64),
-    /// The recordings of these entries, which were brought back ("Close all").
-    Recovered(Vec<u64>),
+    /// These recordings of the list "Kept in this browser"
+    /// ([`crate::audio::unsaved_list`]).
+    Unsaved(Vec<u64>),
 }
 
 /// Whether the sound of `file` is lost when it is closed. Reactive.

@@ -10,6 +10,7 @@
 //! deleted by a change.
 
 use crate::cloud::recordings::{self, ForDrive};
+use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::{AppState, RecordMode};
 use leptos::prelude::*;
@@ -18,7 +19,8 @@ use leptos::prelude::*;
 pub enum RecordTo {
     /// A file on the device. Apps only.
     File,
-    /// Only the app's memory, until the user saves the recording.
+    /// Only the app, until the user saves the recording: its memory, and in a browser the
+    /// browser's storage too ([`is_browser`]).
     Memory,
     /// Google Drive. The apps keep the recording as a file on the device too: the
     /// upload can go on after a restart, and Drive can be full or out of reach.
@@ -35,6 +37,32 @@ pub fn chosen(state: AppState) -> RecordTo {
         RecordMode::ToFile => RecordTo::File,
         RecordMode::ToMemory => RecordTo::Memory,
     }
+}
+
+/// [`RecordTo::Memory`] is "To this browser": the browser keeps the recording until it is
+/// downloaded or deleted, and the next visit lists it ([`crate::audio::unsaved_list`]).
+/// Reactive.
+pub fn is_browser(state: AppState) -> bool {
+    !state.is_tauri && crate::opfs_audio::keeps_recordings()
+}
+
+thread_local! {
+    static KEEP_UNSAVED: ArcRwSignal<bool> = ArcRwSignal::new(
+        settings::get_raw(keys::KEEP_UNSAVED).as_deref() != Some("false"),
+    );
+}
+
+/// "Keep for next visit": whether a browser keeps the recordings made with "To this
+/// browser". Like the option, it applies to a recording that is being made from when it
+/// stops. Recordings that are kept already stay. Recordings for Google Drive are always
+/// kept, so that their upload can go on. Reactive.
+pub fn keeps_unsaved() -> bool {
+    KEEP_UNSAVED.with(|keep| keep.clone()).get()
+}
+
+pub fn set_keep_unsaved(keep: bool) {
+    settings::set_raw(keys::KEEP_UNSAVED, if keep { "true" } else { "false" });
+    KEEP_UNSAVED.with(|signal| signal.clone()).set(keep);
 }
 
 /// The user's choice in the Record menu. Call it from a click handler: Drive can

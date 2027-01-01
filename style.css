@@ -3736,8 +3736,7 @@ a.open-link-btn {
     outline-offset: -1px;
 }
 
-/* Timeline creation bar, and "Close all" for recovered recordings */
-.recovered-bar,
+/* Timeline creation bar */
 .timeline-create-bar {
     display: flex;
     align-items: center;
@@ -3766,12 +3765,6 @@ a.open-link-btn {
     background: #3a6a9a;
 }
 
-.recovered-bar {
-    background: #222;
-    border-color: #444;
-    color: #bbb;
-}
-.recovered-bar .setting-btn,
 .file-closed .setting-btn {
     flex: none;
     min-height: 24px;

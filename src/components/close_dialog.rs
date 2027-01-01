@@ -1,14 +1,13 @@
 //! The question before a recording that is not saved is closed, which deletes it: after
-//! the × of its row, and after "Close all" for recovered recordings.
+//! the × of its row, and before recordings are deleted from the list "Kept in this
+//! browser".
 
-use super::recovered_recordings::closable;
+use crate::audio::unsaved_list;
 use crate::closing::{self, Asked};
 use crate::cloud::recordings::copy_of;
 use crate::components::file_sidebar::file_badges::shown_duration_secs;
-use crate::components::file_sidebar::files_panel::remove_file_at;
 use crate::components::modal::Modal;
 use crate::format_time::format_duration_compact;
-use crate::opfs_audio::is_entry_lost;
 use crate::state::store_fields::*;
 use crate::state::AppState;
 use leptos::prelude::*;
@@ -27,10 +26,10 @@ pub fn CloseDialog() -> impl IntoView {
             let still = file.is_some_and(|f| closing::deletes(state, f));
             still.then_some(id).into_iter().collect()
         }),
-        Asked::Recovered(asked) => {
-            let mut ids = closable(state);
-            ids.retain(|id| asked.contains(id));
-            ids
+        Asked::Unsaved(asked) => {
+            let rows = unsaved_list::shown();
+            let still = rows.iter().filter(|r| !r.saved && asked.contains(&r.id));
+            still.map(|r| r.id).collect()
         }
     });
     let is_open = Memo::new(move |_| ids.with(|ids| !ids.is_empty()));
@@ -40,32 +39,34 @@ pub fn CloseDialog() -> impl IntoView {
             asked.set(Asked::Nothing);
         }
     });
+    // A recording of the list, which is not open.
+    let is_listed = move || asked.with_untracked(|a| matches!(a, Asked::Unsaved(_)));
     let dismiss = move || asked.set(Asked::Nothing);
     let close_them = move |ev: web_sys::MouseEvent| {
         let ids = ids.get_untracked();
-        let one = matches!(asked.get_untracked(), Asked::One(_));
+        let listed = is_listed();
         dismiss();
+        if listed {
+            unsaved_list::delete(state, &ids);
+            return;
+        }
         for id in ids {
-            if one {
-                closing::close(state, id, closing::by_key(&ev));
-            } else if !is_entry_lost(id) {
-                if let Some(idx) = state.file_idx_for_id(id) {
-                    remove_file_at(&state, idx);
-                }
-            }
+            closing::close(state, id, closing::by_key(&ev));
         }
     };
     let title = move || match (asked.get(), ids.with(Vec::len)) {
-        (Asked::Recovered(_), 1) => "Close 1 recovered recording?".to_string(),
-        (Asked::Recovered(_), n) => format!("Close {n} recovered recordings?"),
+        (Asked::Unsaved(_), 1) => "Delete this recording?".to_string(),
+        (Asked::Unsaved(_), n) => format!("Delete {n} recordings?"),
         _ => "Close this recording?".to_string(),
     };
     let text = move || {
         let ids = ids.get();
         match (asked.get(), ids.as_slice()) {
-            // One is left when the others have reached Google Drive meanwhile.
-            (Asked::Recovered(_), [_]) => "It is not saved. Closing deletes it permanently.",
-            (Asked::Recovered(_), _) => "They are not saved. Closing deletes them permanently.",
+            (Asked::Unsaved(_), [id]) if copy_of(state, *id).is_some() => {
+                "It is not in Google Drive yet. Deleting it stops the upload."
+            }
+            (Asked::Unsaved(_), [_]) => "It is only in this browser. Deleting it is permanent.",
+            (Asked::Unsaved(_), _) => "They are only in this browser. Deleting them is permanent.",
             (_, [id]) if state.recording_now() && state.live_entry() == Some(*id) => {
                 "It is still recording. Closing stops it and deletes it."
             }
@@ -78,21 +79,28 @@ pub fn CloseDialog() -> impl IntoView {
     let names = move || {
         let ids = ids.get();
         let recording = state.recording_now().then(|| state.live_entry()).flatten();
-        state.library.files().with(|files| {
-            let rows = files.iter().filter(|f| ids.contains(&f.id));
-            rows.map(|f| {
-                // The length of one that is being made is in its row.
-                let length = (recording != Some(f.id))
-                    .then(|| format_duration_compact(shown_duration_secs(state, f)));
+        // The length of one that is being made is in its row.
+        let length =
+            |id: u64, secs: f64| (recording != Some(id)).then(|| format_duration_compact(secs));
+        let mut rows: Vec<(String, Option<String>)> = state.library.files().with(|files| {
+            let asked = files.iter().filter(|f| ids.contains(&f.id));
+            asked
+                .map(|f| (f.name.clone(), length(f.id, shown_duration_secs(state, f))))
+                .collect()
+        });
+        let listed = unsaved_list::shown();
+        let asked = listed.iter().filter(|r| ids.contains(&r.id));
+        rows.extend(asked.map(|r| (r.name.clone(), length(r.id, r.secs))));
+        rows.into_iter()
+            .map(|(name, length)| {
                 view! {
                     <li>
-                        <span class="close-name">{f.name.clone()}</span>
+                        <span class="close-name">{name}</span>
                         <span class="close-length">{length}</span>
                     </li>
                 }
             })
             .collect_view()
-        })
     };
     move || {
         is_open.get().then(|| {
@@ -109,7 +117,7 @@ pub fn CloseDialog() -> impl IntoView {
                     <div class="modal-actions">
                         <button class="setting-btn" on:click=move |_| dismiss()>"Cancel"</button>
                         <button class="setting-btn modal-danger" on:click=close_them>
-                            "Close and delete"
+                            {if is_listed() { "Delete" } else { "Close and delete" }}
                         </button>
                     </div>
                 </Modal>

@@ -139,6 +139,7 @@ pub(crate) fn remove_file_at(state: &AppState, i: usize) {
 pub(super) fn FilesPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
     let drag_over = RwSignal::new(false);
+    let all_unsaved = RwSignal::new(false);
     let files = state.library.files();
     let current_idx = state.library.current_index();
     let loading_files = state.library.loading();
@@ -523,12 +524,12 @@ pub(super) fn FilesPanel() -> impl IntoView {
                                     <span style="font-style: italic; font-size: 14px; opacity: 0.45; font-weight: 300; color: #ddd;">"beta"</span>
                                 </div>
                             })}
+                            <crate::components::unsaved_recordings::UnsavedRecordings all=all_unsaved />
                             {if show_sort {
                                 Some(view! { <SortBar sort_mode=sort_mode /> })
                             } else {
                                 None
                             }}
-                            <crate::components::recovered_recordings::RecoveredBar />
                             // Files are being selected and no timeline is
                             // open: say how many, and with two or more, one
                             // press makes a timeline of them.

@@ -461,6 +461,7 @@ fn RecordButton() -> impl IntoView {
             off=Signal::derive(move || off::record(state))
             value=Signal::derive(move || match record_to.get() {
                 RecordTo::File => "To file",
+                RecordTo::Memory if record_to::is_browser(state) => "To browser",
                 RecordTo::Memory => "To memory",
                 RecordTo::Drive => "To Drive",
                 RecordTo::Nowhere => "Monitor only",

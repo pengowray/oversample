@@ -22,6 +22,7 @@ use super::http::{Body, NoResponse};
 use super::rules::upload::{self as rules, Entry, PartReply, Session, Source, Stopped};
 use super::{drive_library, google_auth, native_uploads, sync};
 use crate::audio::long_recovery::{self, DriveNote};
+use crate::audio::unsaved_list;
 use crate::audio::streaming_source::FileHandle;
 use crate::file_status::FileStatus;
 use crate::settings::{self, keys};
@@ -189,12 +190,14 @@ pub(super) fn init(state: AppState) {
     publish_choice();
     publish();
     watch_network(state);
-    // A recording that is only in memory is gone with its entry in the list.
+    // A recording that is only in memory is gone with its entry in the file list, or in
+    // the list of recordings kept in the browser.
     Effect::new(move |_| {
-        let ids: Vec<u64> = state
+        let mut ids = unsaved_list::ids();
+        state
             .library
             .files()
-            .with(|files| files.iter().map(|f| f.id).collect());
+            .with(|files| ids.extend(files.iter().map(|f| f.id)));
         forget_closed(&ids);
     });
 }
@@ -279,21 +282,6 @@ impl ForDrive {
             earlier: upload.map(|id| Earlier { id, whole }),
             ..Self::to(account)
         }
-    }
-
-    /// Whether the upload can go on without the user, as far as is known.
-    pub(crate) fn can_start(&self) -> bool {
-        let Some(to) = &self.account else {
-            return false;
-        };
-        with(|q| match (&q.account, &q.choice) {
-            _ if to.is_empty() => true,
-            (Some(account), _) => account == to,
-            (None, Some(choice)) => {
-                !choice.signed_out && (choice.account.is_empty() || choice.account == *to)
-            }
-            (None, None) => true,
-        })
     }
 
     /// The account the recording goes to; `None` when it is not uploaded.
@@ -1343,6 +1331,7 @@ pub(super) fn uploaded(id: &str, copy: DriveCopy) {
         return;
     };
     crate::opfs_audio::recording_saved(file_id);
+    unsaved_list::set_saved(file_id);
     let unsaved = state.library.files().with_untracked(|files| {
         files
             .iter()

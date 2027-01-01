@@ -1,4 +1,5 @@
 import { test, expect, firefox, type BrowserContext, type Page } from "@playwright/test";
+import { keptList, opensKept } from "./kept_list";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -99,9 +100,8 @@ for (const [what, longFrom] of [
     await page.close();
 
     page = await opens(longFrom);
-    await expect(page.locator(".status-toast")).toContainText("Recovered 1 unsaved recording. Download it to keep it.");
+    await opensKept(page);
     await expect(unsaved(page)).toHaveCount(1);
-    await page.waitForFunction(async () => (await (window as any).__oversample_read_samples(0, 1000))?.length === 1000);
     expect(await soundInApp(page)).toEqual(before);
     const wav = parseWav(await downloads(page, ".unsaved-banner"));
     expectOneRun(floats(wav.data), 3);
@@ -117,8 +117,8 @@ for (const [what, longFrom] of [
     await closed;
     context = await opensFirefox();
     page = await opens(longFrom);
-    await expect(page.locator(".status-toast")).toContainText("Its last seconds may be missing. Download it to keep it.");
-    await page.waitForFunction(async () => (await (window as any).__oversample_read_samples(0, 1000))?.length === 1000);
+    await expect(keptList(page)).toContainText("Last seconds may be missing", { timeout: 30_000 });
+    await opensKept(page);
     expectOneRun(await soundInApp(page), 3);
   });
 }

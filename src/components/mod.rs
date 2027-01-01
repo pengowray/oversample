@@ -75,7 +75,7 @@ pub mod privacy_settings;
 pub mod record_menu;
 pub mod recording_folder;
 pub mod recording_uploads;
-pub mod recovered_recordings;
+pub mod unsaved_recordings;
 pub mod right_sidebar;
 pub mod scene_bar;
 pub mod score_strips;

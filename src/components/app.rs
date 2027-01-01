@@ -2081,7 +2081,11 @@ fn MainArea() -> impl IntoView {
                                             class="unsaved-banner"
                                             on:click=move |_| crate::file_status::download_recording(state, file_id)
                                         >
-                                            "Unsaved recording \u{2014} click to download"
+                                            {move || if crate::opfs_audio::is_kept(file_id) {
+                                                "Kept only in this browser. Click to download"
+                                            } else {
+                                                "Unsaved recording. Click to download"
+                                            }}
                                         </div>
                                     })
                                 }}

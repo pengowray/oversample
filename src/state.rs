@@ -255,9 +255,6 @@ pub struct LoadedFile {
     pub cached_peak_db: Option<f64>,
     /// Cached peak level (dBFS) of entire file. None = not yet computed.
     pub cached_full_peak_db: Option<f64>,
-    /// A recording of an earlier page or run of the app, brought back when this one
-    /// started.
-    pub recovered: bool,
     /// The file was closed, and Undo can still bring it back. The file list shows it as
     /// "Closed ...", and everything else that lists or counts files leaves it out.
     pub closing: Option<crate::closing::Closing>,
@@ -352,7 +349,6 @@ impl LoadedFile {
             file_handle: None,
             cached_peak_db: None,
             cached_full_peak_db: None,
-            recovered: false,
             closing: None,
             read_only: false,
             had_sidecar: false,

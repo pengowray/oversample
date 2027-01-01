@@ -26,6 +26,7 @@ pub mod streaming_playback;
 pub mod streaming_source;
 pub mod synth_bench;
 pub mod synthetic_mic;
+pub mod unsaved_list;
 pub mod video_export;
 pub mod wav_encoder;
 mod web_capture;

@@ -1,7 +1,8 @@
 use crate::audio::guano::LostIn;
 use crate::audio::live_recompute::{ColumnKind, Recompute};
-use crate::audio::long_recording::{LongFile, StoredSound};
+use crate::audio::long_recording::{LongFile, StoredRecording, StoredSound};
 use crate::audio::long_recovery::{About, Recovered};
+use crate::audio::unsaved_list;
 use crate::audio::mic_backend::{trim_live_samples, with_live_samples, WebRecordingMeta};
 use crate::audio::source::{AudioSource, InMemorySource, TimelineAudioSource};
 use crate::audio::streaming_source::FileHandle;
@@ -68,6 +69,10 @@ pub(crate) struct StoppedRecording {
     _live_view: Option<LiveViewMark>,
     /// Recovered after the app stopped, not recorded now.
     recovered: bool,
+    /// It is opened from the list of unsaved recordings
+    /// ([`crate::audio::unsaved_list`]): the id of its entry, and whether it becomes the
+    /// open file.
+    listed: Option<(u64, bool)>,
     /// It is a sound that was kept while monitoring ([`save_clip`]).
     clip: Option<ClipFacts>,
 }
@@ -149,6 +154,7 @@ impl StoppedRecording {
             _being_saved: being_saved,
             _live_view: live_view,
             recovered: false,
+            listed: None,
             clip: None,
         }
     }
@@ -169,6 +175,7 @@ impl StoppedRecording {
             _being_saved: None,
             _live_view: None,
             recovered: true,
+            listed: None,
             clip: None,
         }
     }
@@ -1732,6 +1739,8 @@ fn update_or_create_file(
     live_idx: Option<usize>,
     new_name: &str,
     select_new: bool,
+    // The id of a new entry, when it has one already.
+    new_id: Option<u64>,
     audio: AudioData,
     preview: crate::types::PreviewImage,
     wav_markers: Vec<crate::types::WavMarker>,
@@ -1785,11 +1794,12 @@ fn update_or_create_file(
         let name_clone = name.clone();
         state.library.files().update(|files| {
             idx = files.len();
-            files.push(LoadedFile {
-                preview: Some(preview),
-                add_order: idx,
-                ..LoadedFile::new(name_clone, audio, placeholder_spec, FileStatus::Unsaved)
-            });
+            let mut file =
+                LoadedFile::new(name_clone, audio, placeholder_spec, FileStatus::Unsaved);
+            file.id = new_id.unwrap_or(file.id);
+            file.preview = Some(preview);
+            file.add_order = idx;
+            files.push(file);
         });
         if select_new {
             state.library.current_index().set(Some(idx));
@@ -2018,6 +2028,15 @@ pub(crate) async fn save_clip(state: AppState, clip: Clip) -> Option<u64> {
     let name = recording_name_at(clip.facts.started_ms);
     let name = name.replacen("batcap", &clip.facts.name_start, 1);
     let stopped = StoppedRecording::of_clip(&state, clip.facts, AtStop::now(state));
+    // The browser keeps it like any other recording.
+    let copy = (!state.is_tauri).then(|| {
+        let fmt = WavWriteFormat::for_f32_samples(clip.sample_rate, 1, 16, false);
+        let about = About {
+            name: name.clone(),
+            ..About::of(&fmt)
+        };
+        StoredRecording::new(about).stop(&clip.samples, &[])
+    });
     let params = FinalizeParams {
         samples: clip.samples,
         interleaved: None,
@@ -2029,7 +2048,7 @@ pub(crate) async fn save_clip(state: AppState, clip: Clip) -> Option<u64> {
         to_be_recovered: false,
         native: None,
         web: None,
-        copy: None,
+        copy,
     };
     finalize_in_memory_recording(params, stopped, name, state).await
 }
@@ -2269,11 +2288,13 @@ pub(crate) fn about_recording(state: &AppState, fmt: &WavWriteFormat, frames: us
 
 /// Adds a recording of a closed tab to the file list. It is not saved, and reads
 /// its sound from `pieces`. `for_drive`: whether it is uploaded.
-pub(crate) async fn open_left_recording(
+/// `id`: of its entry. `show`: make it the open file.
+pub(super) async fn open_left_recording(
     state: AppState,
     recording: Recovered,
-    for_drive: ForDrive,
     pieces: Rc<StoredFiles>,
+    id: u64,
+    show: bool,
 ) -> Result<(), String> {
     let recording = StreamedRecording {
         size: recording.file.size() as u64,
@@ -2286,7 +2307,7 @@ pub(crate) async fn open_left_recording(
         pieces: Some(pieces),
     };
     let stopped = StoppedRecording {
-        for_drive,
+        listed: Some((id, show)),
         ..StoppedRecording::recovered()
     };
     finalize_streamed_recording(recording, &stopped, state).await
@@ -2523,6 +2544,7 @@ async fn finalize_in_memory_recording(
         live_idx,
         &recording_name,
         stopped.clip.is_none(),
+        None,
         audio,
         preview,
         meta.wav_markers,
@@ -2757,7 +2779,11 @@ async fn finalize_streamed_recording(
         &name,
         // A recovered recording doesn't take the view from what the user has
         // opened, or is recording, since the app started.
-        !stopped.recovered || untrack(|| state.no_recording_open()),
+        match stopped.listed {
+            Some((_, show)) => show,
+            None => !stopped.recovered || untrack(|| state.no_recording_open()),
+        },
+        stopped.listed.map(|(id, _)| id),
         audio,
         preview,
         Vec::new(),
@@ -2787,9 +2813,9 @@ async fn finalize_streamed_recording(
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(file_index) {
             f.name = name.clone();
-            f.recovered = stopped.recovered;
             f.file_handle = Some(handle.clone());
-            if web_file.is_none() {
+            // It can have been downloaded from the list.
+            if web_file.is_none() || unsaved_list::is_saved(f.id) {
                 f.status = FileStatus::Saved;
             }
             f.audio.metadata.bits_per_sample = header.bits_per_sample;
@@ -2817,7 +2843,8 @@ async fn finalize_streamed_recording(
     if let (Some(id), Some(pieces)) = (file_id, pieces) {
         keep_for_entry(id, pieces);
     }
-    if let Some(file) = web_file {
+    // One from the list was queued when the page loaded.
+    if let Some(file) = web_file.filter(|_| stopped.listed.is_none()) {
         recordings::made_in_browser(&stopped.for_drive, &name, file_id, file);
     }
 

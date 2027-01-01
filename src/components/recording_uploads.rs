@@ -23,7 +23,7 @@ pub(super) const POPUP_BLOCKED_SHORT: &str =
 /// How many recordings Settings lists.
 const LISTED: usize = 5;
 
-fn state_text(s: &CopyState) -> String {
+pub(super) fn state_text(s: &CopyState) -> String {
     match s {
         CopyState::Waiting => "Waiting to upload".into(),
         CopyState::WaitingForWifi => "Waiting for Wi-Fi".into(),
