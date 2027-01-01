@@ -374,8 +374,11 @@ const LONG = { ...FILES[2], buffer: wav(48_000, 120, 1_000) };
 /** Opens a large file and holds the reads that are made once it is in the list, until `release`.
  * The view shows more than 30 s, so that the file is not open before the first of them is done. */
 async function opensLarge(page: Page) {
-  const box = (await page.locator(".main-view .chart-stage > canvas").first().boundingBox())!;
-  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  // None while the main view is built again for the file that was opened last.
+  const canvas = page.locator(".main-view .chart-stage > canvas").first();
+  let box: Awaited<ReturnType<typeof canvas.boundingBox>> = null;
+  await expect.poll(async () => (box = await canvas.boundingBox())).not.toBeNull();
+  await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await page.keyboard.down("Control");
   for (let i = 0; i < 30; i++) await page.mouse.wheel(0, 120);
   await page.keyboard.up("Control");

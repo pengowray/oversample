@@ -13,6 +13,7 @@ const FIRST_S = 0.1;
 const EVERY_S = 0.09;
 
 function wav(seconds: number, at: (t: number, i: number) => number): Buffer {
+  noiseState = 1;
   const n = Math.round(RATE * seconds);
   const b = Buffer.alloc(44 + n * 2);
   b.write("RIFF", 0);
@@ -31,14 +32,12 @@ function wav(seconds: number, at: (t: number, i: number) => number): Buffer {
   return b;
 }
 
-/** Quiet white noise, the same on every run. */
-const noise = (() => {
-  let s = 1;
-  return () => {
-    s = (s * 1103515245 + 12345) % 2147483648;
-    return 0.001 * (s / 1073741824 - 1);
-  };
-})();
+/** Quiet white noise, the same in every recording: `wav` starts it again. */
+let noiseState = 1;
+const noise = () => {
+  noiseState = (noiseState * 1103515245 + 12345) % 2147483648;
+  return 0.001 * (noiseState / 1073741824 - 1);
+};
 
 /**
  * Pipistrelle-like calls: from 75 kHz steeply down, then nearly constant at
