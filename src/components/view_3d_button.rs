@@ -106,7 +106,7 @@ pub fn View3dButton() -> impl IntoView {
             toggle_menu=toggle_menu
             off=Signal::derive(move || crate::off::view_3d(state))
             width="72px"
-            switch_title="3D spectrogram: louder sounds are higher. Shift+drag up or down to tilt it."
+            switch_title="3D spectrogram: louder sounds are higher. Shift+drag up or down to tilt it, or to the side to spin it."
             menu_title="3D settings"
             panel_style="width: min(300px, calc(100vw - 16px));"
         >

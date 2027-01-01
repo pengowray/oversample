@@ -31,6 +31,10 @@ uniform ivec2 uGrid;     // points across, points front to back
 uniform float uCell;     // px between points on the flat picture
 uniform float uPhase;    // how far the grid's columns are moved left, px
 uniform float uTap;      // px between the pixels read for one point
+uniform vec2 uData;      // start and end of the recording, px
+uniform bool uSpun;      // turned by a drag (see 'turn')
+uniform vec4 uSpin;      // cos and sin of that turn, and the surface's size (1: as usual) and
+                         // the distance from the front edge to its middle in it, px
 
 // Height of a point, 0 to 1. It comes from the loudness around the point:
 // halfway between the loudest pixel and the mean of one cell. The mean alone
@@ -67,6 +71,11 @@ vec3 normalAt(vec2 p) {
     return vec3(-dx, -dy, 1.0);
 }
 
+// Turned around the middle of the surface.
+vec2 turned(vec2 v) {
+    return vec2(uSpin.x * v.x - uSpin.y * v.y, uSpin.y * v.x + uSpin.x * v.y);
+}
+
 // How many times farther from the eye than the front edge.
 float farness(float along, float h) {
     return (uDistance + along * uTilt.y - h * uTilt.x) / uDistance;
@@ -75,6 +84,10 @@ float farness(float along, float h) {
 // Where a point is on the screen: px from the left, px along the surface from
 // the front edge, and px above the floor.
 vec4 place(vec3 at) {
+    if (uSpun) {
+        vec2 p = turned(at.xy - vec2(uView.x, uDepth * 0.5)) * uSpin.z;
+        at = vec3(p + vec2(uView.x, uSpin.w), at.z * uSpin.z);
+    }
     float up = at.y * uTilt.x + at.z * uTilt.y;
     float w = farness(at.y, at.z);
     return vec4(
@@ -89,22 +102,27 @@ vec4 place(vec3 at) {
     var VERTEX = SURFACE + `
 out vec2 vFlat;
 out vec3 vNormal;
-out float vCut;          // 1 at the bottom of the cut face, 0 on the surface
+out float vCut;          // 1 at the bottom of a cut face, 0 on the surface
 
 void main() {
-    int col = gl_VertexID % uGrid.x;
-    int row = gl_VertexID / uGrid.x;
+    // After the grid's points come the same points again at height 0, for the
+    // cut faces under the edges.
+    int points = uGrid.x * uGrid.y;
+    bool low = gl_VertexID >= points;
+    int id = low ? gl_VertexID - points : gl_VertexID;
     // Columns stay on the same moments of the recording while it scrolls, so
-    // the surface moves as one piece. Row 0 repeats the front edge at height
-    // 0: the cut face under the front edge.
+    // the surface moves as one piece. Those before the recording's start or
+    // after its end are on its edge, so that it has a cut face there too.
     vec2 p = vec2(
-        float(col) * uCell - uPhase,
-        float(max(row - 1, 0)) / float(uGrid.y - 2) * uSize.y);
-    p.x = clamp(p.x, 0.0, uSize.x);
-    float h = row == 0 ? 0.0 : level(p) * uHeight;
-    vNormal = normalAt(p);
+        float(id % uGrid.x) * uCell - uPhase,
+        float(id / uGrid.x) / float(uGrid.y - 1) * uSize.y);
+    p.x = max(min(p.x, min(uSize.x, uData.y)), max(0.0, uData.x));
+    float h = low ? 0.0 : level(p) * uHeight;
+    vec3 normal = normalAt(p);
+    // The light stays where it is while the surface turns.
+    vNormal = uSpun ? vec3(turned(normal.xy), normal.z) : normal;
     vFlat = p;
-    vCut = row == 0 ? 1.0 : 0.0;
+    vCut = low ? 1.0 : 0.0;
     gl_Position = place(vec3(p.x, p.y * uDepth / uSize.y, h));
 }`;
 
@@ -130,11 +148,12 @@ layout(location = 1) in vec3 aColour;
 out vec3 vColour;
 out float vW;            // farness of the ball's middle
 out float vPixels;       // radius on the screen, canvas pixels
+out float vRadius;       // CSS px at the front edge
 
 // Height of the grid's triangles at p, which is not the same as level(p)
 // between the grid's points.
 float gridHeight(vec2 p) {
-    vec2 size = vec2(uCell, uSize.y / float(uGrid.y - 2));
+    vec2 size = vec2(uCell, uSize.y / float(uGrid.y - 1));
     vec2 q = (p + vec2(uPhase, 0.0)) / size;
     vec2 f = fract(q);
     vec2 o = floor(q) * size - vec2(uPhase, 0.0);
@@ -154,7 +173,8 @@ void main() {
     gl_Position = place(middle);
     vColour = aColour;
     vW = gl_Position.w;
-    vPixels = uRadius * uScale / vW;
+    vRadius = uSpun ? uRadius * uSpin.z : uRadius;
+    vPixels = vRadius * uScale / vW;
     // 1 px more on each side for the smooth edge.
     gl_PointSize = 2.0 * vPixels + 2.0;
 }`;
@@ -162,10 +182,10 @@ void main() {
     var BALL_FRAGMENT = `#version 300 es
 precision highp float;
 uniform float uDistance;
-uniform float uRadius;
 in vec3 vColour;
 in float vW;
 in float vPixels;
+in float vRadius;
 out vec4 colour;
 void main() {
     vec2 p = (gl_PointCoord * 2.0 - 1.0) * (vPixels + 1.0) / vPixels;
@@ -181,7 +201,7 @@ void main() {
     c *= mix(0.3, 1.0, smoothstep(0.0, 0.5, front));
     colour = vec4(c, cover);
     // The ball's own depth, so that the surface cuts it where they meet.
-    float w = vW - front * uRadius / uDistance;
+    float w = vW - front * vRadius / uDistance;
     gl_FragDepth = clamp((1.0645 - 0.5161 / w) * 0.5 + 0.5, 0.0, 1.0);
 }`;
     // Radius of a ball at the front edge, CSS px. Balls are 6 px apart at the
@@ -204,8 +224,10 @@ in float vCut;
 out vec4 colour;
 ` + OPACITY + `
 void main() {
-    if (vFlat.x < uData.x || vFlat.x > uData.y) discard;
-    vec2 uv = vec2(vFlat.x / uSize.x, 1.0 - vFlat.y / uSize.y);
+    // Half a pixel inside the recording: a cut face at its start or end would
+    // else be mixed with the empty picture beside it.
+    float x = clamp(vFlat.x, uData.x + 0.5, max(uData.x, uData.y - 1.0) + 0.5);
+    vec2 uv = vec2(x / uSize.x, 1.0 - vFlat.y / uSize.y);
     float v = texture(uLevel, uv).r;
     float at = vFlat.y / uSize.y;
     bool inBand = at >= uBand.x && at <= uBand.y;
@@ -231,7 +253,6 @@ void main() {
     var PICK = `#version 300 es
 precision highp float;
 uniform vec2 uSize;
-uniform vec2 uData;
 in vec2 vFlat;
 out vec4 colour;
 ` + OPACITY + `
@@ -240,10 +261,63 @@ vec2 split(float f) {
     return vec2(floor(n / 256.0), mod(n, 256.0)) / 255.0;
 }
 void main() {
-    if (vFlat.x < uData.x || vFlat.x > uData.y) discard;
     if (opacity(vFlat.y / uSize.y) < 0.5) discard;
     colour = vec4(split(vFlat.x / uSize.x), split(vFlat.y / uSize.y));
 }`;
+
+    // A Shift+drag to the side, or a twist of two fingers, spins the surface around
+    // its middle like a record. Let go, it swings back as if on a spring.
+    //
+    // The spring: swings in radians per second, and how soon they die down. With
+    // these it goes past its place once, by about a tenth, and rests after about a
+    // second.
+    var SPRING = 10;
+    var DAMPING = 0.6;
+    // The fastest that a flick can leave it spinning, radians per second.
+    var MAX_SPIN_SPEED = 8;
+    // How near to flat and to edge-on it can lean during a spin, radians.
+    var MIN_LEAN = Math.PI / 18;
+    var MAX_LEAN = Math.PI * 8 / 18;
+
+    // Where a spring is 't' seconds after it was let go at 'from' with 'speed',
+    // and the farthest that it can still get from its place.
+    function spring(from, speed, t) {
+        var fade = DAMPING * SPRING;
+        var rate = SPRING * Math.sqrt(1 - DAMPING * DAMPING);
+        var across = (speed + fade * from) / rate;
+        var left = Math.exp(-fade * t);
+        return {
+            at: left * (from * Math.cos(rate * t) + across * Math.sin(rate * t)),
+            most: left * (Math.abs(from) + Math.abs(across)),
+        };
+    }
+
+    // |v|, rounded at 0, so that the size of a spinning surface changes smoothly.
+    function soft(v) {
+        return v * Math.tanh(v / 0.15);
+    }
+
+    // The size of the surface, 1 or less, that fits into the picture when it is
+    // turned by 'spin', and how far from the front edge its middle is then. At 0
+    // and at half a turn it fills the picture, and its sides go on past the edges,
+    // as usual. Between them all of it is seen.
+    function fit(s, tilt, spin) {
+        var c = soft(Math.cos(spin)), n = soft(Math.sin(spin));
+        var wide = s.width / 2 + s.side * (1 - Math.exp(-25 * n * n));
+        var deep = s.depth / 2;
+        // Half the width and half the length that the turned surface needs.
+        var x = wide * c + deep * n;
+        var y = wide * n + deep * c;
+        var far = Math.sin(tilt) / s.distance;
+        // How long a surface is that ends where the back edge usually is (see
+        // 'Floor::new' in src/view_3d.rs): shorter when it leans back less.
+        var top = s.height * (1 - 0.2 * s.sin);
+        var long = top / Math.max(1e-6, Math.cos(tilt) - (top - s.height / 2) * far);
+        var middle = Math.min(deep, long / 2);
+        // The front corners are inside the left and right edges.
+        var byWidth = s.width / 2 * (1 + middle * far) / (x + s.width / 2 * y * far);
+        return { size: Math.min(1, byWidth, middle / y), middle: middle };
+    }
 
     function compile(gl, vertex, fragment) {
         var program = gl.createProgram();
@@ -282,6 +356,15 @@ void main() {
         var playhead = -1e6;
         var frame = 0;
         var disposed = false;
+        // How far a drag has turned the surface, in radians: around its middle
+        // (more than 0 moves the front edge to the right), and leaning back more
+        // than the tilt.
+        var turn = { spin: 0, lean: 0 };
+        // The turn when the drag began, and its latest places with their times.
+        var held = null;
+        var track = [];
+        // After the drag: where it was let go, how fast it spun, and when.
+        var loose = null;
 
         function texture(filter) {
             var t = gl.createTexture();
@@ -328,33 +411,70 @@ void main() {
             gl.enable(gl.DEPTH_TEST);
         }
 
+        function isTurned() {
+            return turn.spin !== 0 || turn.lean !== 0;
+        }
+
         // The triangles of the grid that are on the screen: fewer in each row
         // nearer the front. (Louder points are nearer the eye, so farther from
-        // the middle. None beside the screen comes back onto it.)
+        // the middle. None beside the screen comes back onto it.) All of them
+        // while the surface is turned, with a cut face under each edge.
         // A see-through surface is drawn from the back to the front, so that each
         // part is mixed with what is behind it.
         function setGrid(s) {
             var nx = s.nx, ny = s.ny;
-            var key = [nx, ny, s.width, s.side, s.cell, s.depth, s.sin, s.distance, s.clear > 0].join();
+            var all = isTurned();
+            var clear = s.clear > 0;
+            // Whether the next row, and the next column, is nearer the eye.
+            var rowsNearer = Math.cos(turn.spin) < 0;
+            var colsNearer = Math.sin(turn.spin) <= 0;
+            var rowsUp = clear ? rowsNearer : !rowsNearer;
+            var colsUp = !clear || colsNearer;
+            var key = [nx, ny, s.width, s.side, s.cell, s.depth, s.sin, s.distance, clear, all, rowsUp, colsUp].join();
             if (key === grid) return;
             grid = key;
-            var data = new Uint32Array((nx - 1) * (ny - 1) * 6);
+            var data = new Uint32Array((nx - 1) * (ny - 1) * 6 + (nx + ny) * 12);
             var k = 0;
-            for (var i = 0; i < ny - 1; i++) {
-                var y = s.clear > 0 ? ny - 2 - i : i;
-                // Row y + 1 is the farther one.
-                var along = Math.min(y / (ny - 2), 1) * s.depth;
+            var low = nx * ny;
+            // From two neighbours on an edge down to height 0.
+            function wall(a, b) {
+                data[k++] = a; data[k++] = b; data[k++] = a + low;
+                data[k++] = b; data[k++] = b + low; data[k++] = a + low;
+            }
+            // The columns of row y that are drawn.
+            function across(y) {
+                if (all) return [0, nx - 1];
+                var along = y / (ny - 1) * s.depth;
                 var half = s.width / 2 * (1 + along * s.sin / s.distance);
                 var middle = s.side + s.width / 2;
                 // The columns can be moved left by up to one cell (uPhase).
-                var from = Math.max(0, Math.floor((middle - half) / s.cell) - 1);
-                var to = Math.min(nx - 1, Math.ceil((middle + half) / s.cell) + 1);
-                for (var x = from; x < to; x++) {
-                    var a = y * nx + x;
+                return [
+                    Math.max(0, Math.floor((middle - half) / s.cell) - 1),
+                    Math.min(nx - 1, Math.ceil((middle + half) / s.cell) + 1),
+                ];
+            }
+            function edgeRow(y) {
+                if (y > 0 && !all) return;
+                var ends = across(y);
+                for (var x = ends[0]; x < ends[1]; x++) wall(y * nx + x, y * nx + x + 1);
+            }
+            function edgeCol(x, y) {
+                if (all) wall(y * nx + x, (y + 1) * nx + x);
+            }
+            edgeRow(rowsUp ? 0 : ny - 1);
+            for (var i = 0; i < ny - 1; i++) {
+                var y = rowsUp ? i : ny - 2 - i;
+                var ends = across(y);
+                var n = ends[1] - ends[0];
+                edgeCol(colsUp ? 0 : nx - 1, y);
+                for (var j = 0; j < n; j++) {
+                    var a = y * nx + (colsUp ? ends[0] + j : ends[1] - 1 - j);
                     data[k++] = a; data[k++] = a + 1; data[k++] = a + nx;
                     data[k++] = a + 1; data[k++] = a + nx + 1; data[k++] = a + nx;
                 }
+                edgeCol(colsUp ? nx - 1 : 0, y);
             }
+            edgeRow(rowsUp ? ny - 1 : 0);
             indexCount = k;
             gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indices);
             gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, data.subarray(0, k), gl.STATIC_DRAW);
@@ -387,7 +507,15 @@ void main() {
             gl.uniform1i(at.uColours, 2);
             gl.uniform2f(at.uSize, s.width + 2 * s.side, s.height);
             gl.uniform2f(at.uView, s.side + s.width / 2, s.width);
-            gl.uniform2f(at.uTilt, s.cos, s.sin);
+            if (isTurned()) {
+                var tilt = Math.atan2(s.sin, s.cos) + turn.lean;
+                gl.uniform2f(at.uTilt, Math.cos(tilt), Math.sin(tilt));
+                var f = fit(s, tilt, turn.spin);
+                gl.uniform4f(at.uSpin, Math.cos(turn.spin), Math.sin(turn.spin), f.size, f.middle);
+            } else {
+                gl.uniform2f(at.uTilt, s.cos, s.sin);
+            }
+            gl.uniform1i(at.uSpun, isTurned() ? 1 : 0);
             gl.uniform1f(at.uDistance, s.distance);
             gl.uniform1f(at.uDepth, s.depth);
             gl.uniform1f(at.uHeight, s.rise);
@@ -431,12 +559,11 @@ void main() {
             setUniforms(p);
             gl.uniform1f(p.at.uHeight, 0);
             gl.uniform1i(p.at.uFlat, 1);
-            // A flat picture needs only its corners: rows 1 and 2 of a grid of
-            // 2 by 3 points.
-            gl.uniform2i(p.at.uGrid, 2, 3);
+            // A flat picture needs only its corners.
+            gl.uniform2i(p.at.uGrid, 2, 2);
             gl.uniform1f(p.at.uCell, last.view.width + 2 * last.view.side);
             gl.uniform1f(p.at.uPhase, 0);
-            gl.drawArrays(gl.TRIANGLE_STRIP, 2, 4);
+            gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
             // The surface is over it everywhere, also where its height is 0.
             gl.clear(gl.DEPTH_BUFFER_BIT);
         }
@@ -455,10 +582,35 @@ void main() {
             gl.colorMask(true, true, true, true);
         }
 
+        // Moves a surface that was let go to where its spring has it now.
+        function swingBack() {
+            if (!loose) return;
+            var t = (performance.now() - loose.since) / 1000;
+            var spin = spring(loose.spin, loose.speed, t);
+            var lean = spring(loose.lean, 0, t);
+            // 0.002 radians is about 1 px at the surface's corners.
+            if (Math.max(spin.most, lean.most) < 0.002) rest();
+            else turn = { spin: spin.at, lean: lean.at };
+        }
+
+        function rest() {
+            loose = null;
+            turn = { spin: 0, lean: 0 };
+            // style.css hides what is drawn at the surface's usual place meanwhile.
+            canvas.removeAttribute('data-spinning');
+        }
+
+        function repaintSoon() {
+            if (!frame && !disposed) frame = requestAnimationFrame(paint);
+        }
+
         function paint() {
             if (frame) cancelAnimationFrame(frame);
             frame = 0;
             if (disposed || !last || gl.isContextLost()) return;
+            swingBack();
+            setGrid(last.view);
+            if (loose) repaintSoon();
             var scale = fixedScale || Math.min(window.devicePixelRatio || 1, 2);
             var w = Math.round(last.view.width * scale);
             var h = Math.round(last.view.height * scale);
@@ -481,7 +633,6 @@ void main() {
             if (disposed) return;
             init();
             if (!last) return;
-            setGrid(last.view);
             uploadAll();
             paint();
         }
@@ -509,7 +660,6 @@ void main() {
                     },
                 };
                 if (disposed || gl.isContextLost()) return;
-                setGrid(last.view);
                 uploadAll();
                 paint();
             },
@@ -517,13 +667,53 @@ void main() {
             playhead: function (x) {
                 if (x === playhead) return;
                 playhead = x;
-                if (!frame) frame = requestAnimationFrame(paint);
+                repaintSoon();
             },
             // Moves the playhead and draws now, not at the next animation
             // frame: a video export copies the canvas straight after.
             repaint: function (x) {
                 playhead = x;
                 paint();
+            },
+            // A drag that turns the surface begins: it stays as it is now, also in
+            // the middle of swinging back.
+            hold: function () {
+                swingBack();
+                loose = null;
+                held = turn;
+                track = [];
+            },
+            // Turned by this much since hold(), in radians: see 'turn'.
+            turn: function (spin, lean) {
+                if (!held || !last) return;
+                var tilt = Math.atan2(last.view.sin, last.view.cos);
+                turn = {
+                    spin: held.spin + spin,
+                    lean: Math.max(MIN_LEAN, Math.min(MAX_LEAN, tilt + held.lean + lean)) - tilt,
+                };
+                var now = performance.now();
+                track.push([now, turn.spin]);
+                while (now - track[0][0] > 100) track.shift();
+                canvas.setAttribute('data-spinning', '');
+                repaintSoon();
+            },
+            // The drag ends: the surface swings back the shorter way round.
+            letGo: function () {
+                if (!held) return;
+                held = null;
+                var now = performance.now();
+                var speed = 0;
+                if (track.length > 1 && now - track[track.length - 1][0] < 50) {
+                    speed = (turn.spin - track[0][1]) / Math.max(0.016, (now - track[0][0]) / 1000);
+                }
+                loose = {
+                    spin: turn.spin - 2 * Math.PI * Math.round(turn.spin / (2 * Math.PI)),
+                    lean: turn.lean,
+                    speed: Math.max(-MAX_SPIN_SPEED, Math.min(MAX_SPIN_SPEED, speed)),
+                    since: now,
+                };
+                if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) rest();
+                repaintSoon();
             },
             // The flat position [x, y up from the bottom], each 0 to 1 over the
             // view, of the point of the surface seen at x, y (CSS px from the top
