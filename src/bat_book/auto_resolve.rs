@@ -356,6 +356,8 @@ mod tests {
         assert_eq!(found(52.48, -1.90), Some(BatBookRegion::UK));
         assert_eq!(found(37.98, 23.73), Some(BatBookRegion::Greece));
         assert_eq!(found(9.93, -84.08), Some(BatBookRegion::CostaRica));
+        // Skukuza, in Kruger National Park.
+        assert_eq!(found(-24.99, 31.59), Some(BatBookRegion::SouthAfrica));
         // Wellington.
         assert_eq!(found(-41.29, 174.78), Some(BatBookRegion::NewZealand));
         assert_eq!(region_at(0.0, -30.0), PositionRegion::NoCountry);

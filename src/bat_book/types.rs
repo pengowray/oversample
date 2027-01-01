@@ -181,6 +181,7 @@ pub enum BatBookRegion {
     Mexico,
     Kenya,
     Eswatini,
+    SouthAfrica,
 }
 
 impl BatBookRegion {
@@ -210,6 +211,7 @@ impl BatBookRegion {
             Self::Mexico => "Mexico",
             Self::Kenya => "Kenya",
             Self::Eswatini => "Eswatini",
+            Self::SouthAfrica => "South Africa",
         }
     }
 
@@ -239,6 +241,7 @@ impl BatBookRegion {
             Self::Mexico => "Mexico",
             Self::Kenya => "Kenya",
             Self::Eswatini => "Eswatini",
+            Self::SouthAfrica => "S. Africa",
         }
     }
 
@@ -257,6 +260,7 @@ impl BatBookRegion {
         Self::SouthAmerica,
         Self::Kenya,
         Self::Eswatini,
+        Self::SouthAfrica,
         Self::Africa,
         Self::MiddleEast,
         Self::SouthAsia,
@@ -301,6 +305,7 @@ impl BatBookRegion {
             Self::Mexico => "mexico",
             Self::Kenya => "kenya",
             Self::Eswatini => "eswatini",
+            Self::SouthAfrica => "south_africa",
         }
     }
 
