@@ -85,6 +85,8 @@ export class Copies {
       o.castShadow = o.receiveShadow = true
       o.frustumCulled = false
       o.count = 0
+      // Its two lists of triangles: see `Garden.passesFor`.
+      o.lists = [o.geometry.index, m.geometry.userData.lite || o.geometry.index]
       if (own) { o.setColorAt(0, new T3.Color('#fff')); for (const k of ['light', 'mark']) { o[k] = new T3.InstancedBufferAttribute(new Float32Array(n), 1); o.geometry.setAttribute(k, o[k]) } }
       scene.add(o)
       this.all.push(o)
@@ -166,6 +168,7 @@ export class Water {
     // How large the mirror is next to the picture.
     this.fine = .6
     this.haze = new T3.Color(.0044, .0048, .0075)
+    // The ones in use are first.
     this.rings = Array.from({length: RINGS}, () => new T3.Vector4(0, 0, 9, 0))
     this.dyes = Array.from({length: RINGS}, () => new T3.Color())
     this.tones = new Float32Array(RINGS)
@@ -185,7 +188,7 @@ export class Water {
         void main(){
           vec2 slope = vec2(0.); vec3 lit = vec3(0.);
           for (int i = 0; i < ${RINGS}; i++) {
-            float age = rings[i].z, p = rings[i].w; if (p <= 0.) continue;
+            float age = rings[i].z, p = rings[i].w; if (p <= 0.) break;
             vec2 d = at.xz - rings[i].xy; float r = length(d), edge = .35 + age * 3.4, x = r - edge;
             // Behind it the waves of the echo, which get lower as the echo does.
             float hem = exp(-x * x * (x > 0. ? 9. : mix(5., .9, tones[i])));

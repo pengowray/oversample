@@ -6,11 +6,12 @@ import {icon} from './icons.js'
 // `most`: the largest number of pixels in the picture. `mirror`: how large the picture in
 // the water is next to it. `gap`: the least time between two pictures, ms. The last is for
 // phones: 30 pictures a second, no glow round what shines, and the picture in the water is
-// made for `half` of them.
+// made for `half` of them. `lite`: with the lighter copies of the models, and with clouds that
+// are worked out for a picture a quarter as wide.
 const LEVELS = [
   {ratio: 2, most: 3.2e6, shadow: 2048, mirror: .6, samples: 4, bloom: true, gap: 14},
-  {ratio: 1.5, most: 9e5, shadow: 1024, mirror: .3, samples: 0, bloom: true, gap: 14},
-  {ratio: 1.25, most: 4e5, shadow: 512, mirror: .25, samples: 0, bloom: false, gap: 30, half: true},
+  {ratio: 1.5, most: 9e5, shadow: 1024, mirror: .3, samples: 0, bloom: true, gap: 14, lite: true},
+  {ratio: 1.25, most: 4e5, shadow: 512, mirror: .25, samples: 0, bloom: false, gap: 30, half: true, lite: true},
 ]
 const isPhone = () => matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 500
 const spot = new T3.Vector3()

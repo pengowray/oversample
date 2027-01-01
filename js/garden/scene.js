@@ -91,6 +91,10 @@ const NOISE = `
 float seed(vec3 p){ p = fract(p * .3183099 + .1); p *= 17.; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
 float grainAt(vec3 x){ vec3 i = floor(x), f = fract(x); f = f * f * (3. - 2. * f);
   return mix(mix(mix(seed(i), seed(i + vec3(1,0,0)), f.x), mix(seed(i + vec3(0,1,0)), seed(i + vec3(1,1,0)), f.x), f.y), mix(mix(seed(i + vec3(0,0,1)), seed(i + vec3(1,0,1)), f.x), mix(seed(i + vec3(0,1,1)), seed(i + vec3(1,1,1)), f.x), f.y), f.z); }`
+// How much cloud there is in a direction of the sky, `h` high.
+const LUMP = `
+float bank(vec3 p){ float a = 0., k = .55; for (int i = 0; i < 5; i++) { a += k * grainAt(p); p = p * 2.07 + 3.1; k *= .5; } return a; }
+float lumpAt(vec3 d, float h){ vec3 p = vec3(d.x, 0., d.z) / (h + .16) * vec3(1.1, 1., 1.5) + vec3(time * .012, time * .006, 0.); return bank(p + .7 * bank(p * 1.7)); }`
 // A surface seen from its edge has no slope: a division by 0 there would be one pixel that
 // the bloom spreads over the picture.
 const BUMP = `
@@ -235,18 +239,17 @@ export class Garden {
     S.add(sun, sun.target, front)
     this.sky = new T3.Mesh(new T3.SphereGeometry(58, 48, 32), new T3.ShaderMaterial({
       side: T3.BackSide, depthWrite: false, fog: false,
-      uniforms: {top: {value: new T3.Color()}, low: {value: new T3.Color()}, glow: {value: new T3.Color()}, from: {value: V(0, 0, -1)}, wide: {value: 0}, cloud: {value: 0}, time: {value: 0}, chords: {value: null}, music: {value: 0}},
+      uniforms: {top: {value: new T3.Color()}, low: {value: new T3.Color()}, glow: {value: new T3.Color()}, from: {value: V(0, 0, -1)}, wide: {value: 0}, cloud: {value: 0}, time: {value: 0}, chords: {value: null}, music: {value: 0}, lumps: {value: null}, soft: {value: V()}},
       vertexShader: 'varying vec3 way; void main(){ way = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }',
-      fragmentShader: `uniform vec3 top, low, glow, from; uniform float wide, cloud, time, music; uniform sampler2D chords; varying vec3 way;${NOISE}
-        float bank(vec3 p){ float a = 0., k = .55; for (int i = 0; i < 5; i++) { a += k * grainAt(p); p = p * 2.07 + 3.1; k *= .5; } return a; }
+      fragmentShader: `uniform vec3 top, low, glow, from; uniform float wide, cloud, time, music; uniform sampler2D chords, lumps; uniform vec3 soft; varying vec3 way;${NOISE}
+        ${LUMP}
         void main(){
           vec3 d = normalize(way); float h = max(0., d.y);
           vec3 c = mix(low, top, 1. - exp(-h * 5.2));
           // Light over the source, and all along the horizon.
           float a = max(0., dot(normalize(vec3(d.x, 0., d.z)), from));
           // Cloud in long banks, lit from below by the horizon and by the sound.
-          vec3 p = vec3(d.x, 0., d.z) / (h + .16) * vec3(1.1, 1., 1.5) + vec3(time * .012, time * .006, 0.);
-          float lump = bank(p + .7 * bank(p * 1.7)), thick = smoothstep(.72 - .34 * cloud, 1.02 - .2 * cloud, lump) * smoothstep(0., .1, h);
+          float lump = h > 0. ? soft.z > 0. ? texture2D(lumps, gl_FragCoord.xy * soft.xy).r : lumpAt(d, h) : 0., thick = smoothstep(.72 - .34 * cloud, 1.02 - .2 * cloud, lump) * smoothstep(0., .1, h);
           c = mix(c, mix(low * 1.25, top * .55, smoothstep(.55, 1.05, lump)) + glow * .5, thick * .8);
           c += glow * (exp(-h * mix(9., 2.2, wide)) * (.25 + .75 * pow(a, 6.))) * (1. + .8 * thick);
           // The aurora: now in the middle, and ${AURORA_S} s ago at the sides. Its foot is as high as the
@@ -272,13 +275,25 @@ export class Garden {
     this.rays.magFilter = this.rays.minFilter = T3.LinearFilter
     this.sky.material.uniforms.chords.value = this.rays
     this.chords_ = new Map()
-    this.sky.renderOrder = -1
+    // After all that hides it, as the water: what is hidden takes no work then.
+    this.sky.renderOrder = 2
     this.sky.frustumCulled = false
     // Larger than the water, or the water far away has no sky to reflect.
     this.sky.scale.setScalar(16)
     S.add(this.sky)
+    // The same sky with the amount of cloud only, for a small picture (`lumps`).
+    const u = this.sky.material.uniforms, veil = new T3.Mesh(this.sky.geometry, new T3.ShaderMaterial({
+      side: T3.BackSide, depthWrite: false, depthTest: false, fog: false, uniforms: {time: u.time}, vertexShader: this.sky.material.vertexShader,
+      fragmentShader: `uniform float time; varying vec3 way;${NOISE}${LUMP} void main(){ vec3 d = normalize(way); gl_FragColor = vec4(d.y > -.02 ? lumpAt(d, max(0., d.y)) : 0., 0., 0., 1.); }`,
+    }))
+    veil.frustumCulled = false
+    veil.scale.copy(this.sky.scale)
+    this.veil = new T3.Scene()
+    this.veil.add(veil)
+    this.lumps = new T3.WebGLRenderTarget(4, 4, {type: T3.HalfFloatType, depthBuffer: false})
     this.water = new Water(S, 0)
     this.water.mesh.scale.set(16, 1, 16)
+    this.water.mesh.renderOrder = 1
     this.stars = new T3.InstancedMesh(new T3.SphereGeometry(1, 8, 6), new T3.MeshBasicMaterial({fog: false}), 400)
     this.stars.frustumCulled = false
     this.stars.setColorAt(0, new T3.Color('#fff'))
@@ -430,7 +445,9 @@ export class Garden {
     if (!L.quality.half || (this.odd = !this.odd) || L.moved) W.mirror(L.r, this.scene, L.camera)
     this.glints.o.visible = glints
     this.stars.visible = true
+    this.clouds()
     this.show.render()
+    this.sky.material.uniforms.soft.value.z = 0
   }
 
   // How far later starts of the same source have pushed what start `e` made. Each pushes at
@@ -877,6 +894,19 @@ export class Garden {
     this.show.render()
   }
 
+  // The clouds change slowly across the picture, and are the costliest part of the sky.
+  clouds() {
+    const L = this.stage, r = L.r
+    if (!L.quality.lite) return
+    const w = Math.ceil(this.w / 4), h = Math.ceil(this.h / 4), u = this.sky.material.uniforms
+    if (this.lumps.width !== w || this.lumps.height !== h) this.lumps.setSize(w, h)
+    r.setRenderTarget(this.lumps)
+    r.render(this.veil, L.camera)
+    r.setRenderTarget(null)
+    u.lumps.value = this.lumps.texture
+    u.soft.value.set(1 / this.w, 1 / this.h, 1)
+  }
+
   passesFor() {
     const L = this.stage, r = L.r, w = r.domElement.width, h = r.domElement.height, q = L.quality
     if (this.made !== q) {
@@ -894,6 +924,7 @@ export class Garden {
       this.sun.shadow.map?.dispose()
       this.sun.shadow.map = null
       this.water.fine = q.mirror
+      this.scene.traverse(o => { if (o.lists) o.geometry.setIndex(o.lists[q.lite ? 1 : 0]) })
     }
     if (this.w !== w || this.h !== h) { this.w = w; this.h = h; this.show.setSize(w, h) }
   }
@@ -903,6 +934,6 @@ export class Garden {
     for (const b of this.sound.all) this.leave(b)
     this.scene.traverse(o => { o.geometry?.dispose(); for (const m of [o.material].flat()) m?.dispose?.(); o.dispose?.() })
     this.passes?.forEach(p => p.dispose())
-    this.show?.dispose(); this.target?.dispose(); this.water.target.dispose()
+    this.show?.dispose(); this.target?.dispose(); this.water.target.dispose(); this.lumps.dispose(); this.veil.children[0].material.dispose()
   }
 }

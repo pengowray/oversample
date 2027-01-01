@@ -246,6 +246,23 @@ After 2 minutes without playing, `Stage.time` goes back to the first level, beca
 phone has cooled. Compare speeds only from the same temperature (`VIRTUAL-SKIN` in
 `adb shell dumpsys thermalservice`).
 
+The levels for phones and slow computers (`lite` in `js/garden/stage.js`) therefore draw
+the lighter copies of the models, and work out the clouds for a picture a quarter as wide
+and high (`clouds` in `scene.js`). Before, a picture had 2.5 million triangles. Measured on a
+Samsung A55, where the old and the new drawing were switched in the same app:
+
+| | Before | With `lite` |
+|---|---|---|
+| Level 1, pictures a second over 4 minutes | about 39 | about 53 |
+| Level 1 at most 30 a second, load of the graphics chip (clock times busy) | 554 MHz | 386 MHz |
+| Level 2, the same load | 340 MHz | 257 MHz |
+
+At full speed the A55 draws more pictures and so uses more power than before: 1.6 A, not
+1.3 A, and its surface is 2 °C warmer after 4 minutes. It didn't get slower in that time.
+
+The figures in the list above are from before `lite`. Level 0, which computers and MP4
+exports use, has the full models and clouds.
+
 ## MP4 export
 
 An export has a Garden of its own (`js/garden/film.js`,
@@ -259,7 +276,9 @@ There must be no difference.
 
 - The models are in `js/garden/parts.glb`. `model_echo.py` and `model_players.py`
   (instruments and the horsetail) in `research/salience/` make them in Blender, and
-  `pack_models.py` there packs them into that file.
+  `pack_models.py` there packs them into that file. Then `lighten_models.mjs` adds a
+  lighter copy of each model, with a third of the triangles in all. Without them, a
+  phone draws the full models.
 - The research page draws with the same files as the app:
   `research/salience/viewer/garden` is a link to `js/garden/`.
 
