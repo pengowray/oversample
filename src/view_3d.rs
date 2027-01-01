@@ -209,9 +209,11 @@ extern "C" {
     #[wasm_bindgen(method)]
     fn pick(this: &View, x: f64, y: f64) -> Option<Vec<f64>>;
     #[wasm_bindgen(method)]
-    fn hold(this: &View);
+    fn hold(this: &View, x: Option<f64>, y: Option<f64>);
     #[wasm_bindgen(method)]
     fn turn(this: &View, spin: f64, lean: f64);
+    #[wasm_bindgen(method)]
+    fn angle(this: &View) -> f64;
     #[wasm_bindgen(method, js_name = letGo)]
     fn let_go(this: &View);
     #[wasm_bindgen(method)]
@@ -709,19 +711,27 @@ pub fn drag_tilt(state: AppState, start_tilt: f64, dy: f64) {
     }
 }
 
-/// The surface turned by the user, for as long as this is kept: around its middle like a
-/// record, to see its shape from the sides and from behind. Dropped, it lets the surface
-/// swing back to its place.
+/// The surface turned by the user, for as long as this is kept: like a record around the
+/// point that they grabbed, to see its shape from the sides and from behind. Dropped, it
+/// lets the surface swing back to its place.
 ///
 /// The turn is only in `js/spectrogram-3d.js`. What is drawn over the picture at the
 /// places of [`Floor`] is hidden meanwhile (`data-spinning` in style.css).
-pub struct Spin(());
+pub struct Spin {
+    /// [`spin_deg`] at the start.
+    from_deg: f64,
+}
 
 impl Spin {
-    /// Holds the surface as it is now, also while it swings back from the last time.
-    pub fn start() -> Self {
-        with_view(View::hold);
-        Self(())
+    /// Holds the surface as it is now, also while it swings back from the last time, to turn
+    /// it around what is seen at `at` (CSS px from the top left corner of the picture), or in
+    /// the middle of the view.
+    pub fn start(at: Option<(f64, f64)>) -> Self {
+        let (x, y) = at.unzip();
+        with_view(|view| view.hold(x, y));
+        Self {
+            from_deg: spin_deg(),
+        }
     }
 
     /// For a drag of `dx` and `dy` px since [`Self::start`]. The front edge goes along with the
@@ -736,6 +746,11 @@ impl Spin {
         self.turn(-deg, dy);
     }
 
+    /// Spins it to `deg` degrees from its usual place.
+    pub fn to(&self, deg: f64) {
+        self.turn(deg - self.from_deg, 0.0);
+    }
+
     fn turn(&self, deg: f64, dy: f64) {
         let lean = dy * TILT_DEG_PER_PX;
         with_view(|view| view.turn(deg.to_radians(), lean.to_radians()));
@@ -748,12 +763,14 @@ impl Drop for Spin {
     }
 }
 
-fn with_view(run: impl FnOnce(&View)) {
-    VIEW.with(|v| {
-        if let Some(view) = v.borrow().as_ref() {
-            run(view);
-        }
-    });
+/// How far the surface is spun now, in degrees: more than 0 has moved the front edge to the
+/// right. 0 at rest.
+pub fn spin_deg() -> f64 {
+    with_view(View::angle).unwrap_or(0.0).to_degrees()
+}
+
+fn with_view<R>(run: impl FnOnce(&View) -> R) -> Option<R> {
+    VIEW.with(|v| v.borrow().as_ref().map(run))
 }
 
 pub fn save_tilt(state: AppState) {

@@ -1,4 +1,4 @@
-// The View bar's 3D switch, with Tilt, Height, See-through and Front
+// The View bar's 3D switch, with Tilt, Spin, Height, See-through and Front
 // opacity in its menu.
 
 use crate::components::layer_panel::toggle_panel;
@@ -7,7 +7,7 @@ use crate::format_units::khz_range;
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LayerPanel};
-use crate::view_3d;
+use crate::view_3d::{self, Spin};
 use leptos::prelude::*;
 
 /// One slider of the menu. A double-click sets the default value.
@@ -46,6 +46,87 @@ fn Slider(
                 on:dblclick=move |_| set.run(default)
             />
             <span class="view-3d-value">{move || text.get()}</span>
+        </div>
+    }
+}
+
+/// Spins the surface while it is held, as Shift+drag does, and goes back with it. Not a
+/// setting: it is always at the middle when nobody holds it.
+#[component]
+fn SpinSlider() -> impl IntoView {
+    let deg = RwSignal::new(0.0f64);
+    let spin = StoredValue::new(None::<Spin>);
+    // While an arrow key is down, each of its steps ends with a `change`.
+    let key_down = StoredValue::new(false);
+    let hold = move |to: f64| {
+        if spin.with_value(Option::is_none) {
+            spin.set_value(Some(Spin::start(None)));
+        }
+        spin.with_value(|s| {
+            if let Some(s) = s {
+                s.to(to);
+            }
+        });
+        deg.set(to);
+    };
+    let release = move || {
+        if spin.with_value(Option::is_none) {
+            return;
+        }
+        spin.set_value(None);
+        leptos::task::spawn_local(async move {
+            loop {
+                crate::web_util::next_frame().await;
+                // Held again, or the menu is closed.
+                if spin.try_with_value(Option::is_none) != Some(true) {
+                    return;
+                }
+                let now = view_3d::spin_deg();
+                deg.set(now);
+                if now == 0.0 {
+                    return;
+                }
+            }
+        });
+    };
+    // + 0.0 makes 0 of -0.
+    let text = move || format!("{:.0}\u{b0}", deg.get().round() + 0.0);
+
+    view! {
+        <div class="dsp-custom-slider-row view-3d-spin">
+            <span class="dsp-slider-label">"Spin"</span>
+            <input
+                type="range"
+                class="setting-range"
+                aria-label="Spin"
+                aria-valuetext=text
+                min="-180"
+                max="180"
+                step="1"
+                prop:value=move || deg.get().to_string()
+                on:input=move |ev| {
+                    if let Ok(v) = event_target_value(&ev).parse::<f64>() {
+                        hold(v);
+                    }
+                }
+                on:change=move |_| {
+                    if !key_down.get_value() {
+                        release();
+                    }
+                }
+                on:pointerup=move |_| release()
+                on:pointercancel=move |_| release()
+                on:keydown=move |_| key_down.set_value(true)
+                on:keyup=move |_| {
+                    key_down.set_value(false);
+                    release();
+                }
+                on:blur=move |_| {
+                    key_down.set_value(false);
+                    release();
+                }
+            />
+            <span class="view-3d-value">{text}</span>
         </div>
     }
 }
@@ -106,7 +187,7 @@ pub fn View3dButton() -> impl IntoView {
             toggle_menu=toggle_menu
             off=Signal::derive(move || crate::off::view_3d(state))
             width="72px"
-            switch_title="3D spectrogram: louder sounds are higher. Shift+drag up or down to tilt it, or to the side to spin it."
+            switch_title="3D spectrogram: louder sounds are higher. Shift+drag to tilt or spin it."
             menu_title="3D settings"
             panel_style="width: min(300px, calc(100vw - 16px));"
         >
@@ -120,6 +201,7 @@ pub fn View3dButton() -> impl IntoView {
                 default=view_3d::DEFAULT_TILT_DEG
                 text=Signal::derive(move || format!("{:.0}\u{b0}", state.spect.tilt_3d().get()))
             />
+            <SpinSlider/>
             <Slider
                 label="Height"
                 value=Signal::derive(move || state.spect.height_3d().get())

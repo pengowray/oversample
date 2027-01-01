@@ -1046,7 +1046,8 @@ pub fn on_pointermove(
                 way: now,
             });
             if now == Turn3d::Spin {
-                ix.spin.set_value(Some(Spin::start()));
+                let at = on_picture(canvas_ref, client_x, client_y);
+                ix.spin.set_value(Some(Spin::start(at)));
             }
         }
         if now == Turn3d::Spin {
@@ -1234,6 +1235,17 @@ pub fn on_pointerleave(_ev: PointerEvent, ix: SpectInteraction, state: AppState)
     state.interaction.spec_hover_handle().set(None);
     state.annotations.hover_handle().set(None);
     ix.pending_annotation_hit.set(None);
+}
+
+/// A point of the window in px from the top left corner of the canvas.
+fn on_picture(
+    canvas_ref: &NodeRef<leptos::html::Canvas>,
+    client_x: f64,
+    client_y: f64,
+) -> Option<(f64, f64)> {
+    let canvas = canvas_ref.get_untracked()?;
+    let rect = canvas.get_bounding_client_rect();
+    Some((client_x - rect.left(), client_y - rect.top()))
 }
 
 /// Ends a Shift+drag in 3D. A surface that was spun swings back.
@@ -1954,7 +1966,9 @@ pub fn on_touchmove(
                 apply_freq_pinch, apply_pinch, two_finger_axes, FreqPinchState, PinchAxis,
             };
             if let Some((mid_x, mid_y, dist_x, dist_y)) = two_finger_axes(&touches) {
-                if ix.pinch_axis.get_untracked().is_none() && spin_3d(&touches, &ps, ix, state) {
+                if ix.pinch_axis.get_untracked().is_none()
+                    && spin_3d(&touches, &ps, ix, canvas_ref, state)
+                {
                     return;
                 }
                 let Some(canvas_el) = canvas_ref.get() else {
@@ -2107,6 +2121,7 @@ fn spin_3d(
     touches: &web_sys::TouchList,
     start: &crate::components::pinch::PinchState,
     ix: SpectInteraction,
+    canvas_ref: &NodeRef<leptos::html::Canvas>,
     state: AppState,
 ) -> bool {
     let (Some((_, mid_y, dist_x, dist_y)), Some(deg)) = (
@@ -2125,8 +2140,14 @@ fn spin_3d(
         if !twisted || !untrack(|| crate::view_3d::shown(state)) {
             return false;
         }
+        // Around the middle between the fingers.
+        let at = on_picture(
+            canvas_ref,
+            start.initial_mid_client_x,
+            start.initial_mid_client_y,
+        );
         ix.finger_spin.set_value(Some(TwoFingerSpin {
-            spin: Spin::start(),
+            spin: Spin::start(at),
             fingers: Twist::new(deg),
             mid_y,
         }));
