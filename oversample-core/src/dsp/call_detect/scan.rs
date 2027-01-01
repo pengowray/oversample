@@ -169,6 +169,9 @@ pub struct DetectedCall {
     /// [`CF_STEADY_HZ`] of one another. Long for the constant-frequency
     /// part of a horseshoe bat's call; short for a sweep.
     pub steady_s: f64,
+    /// Gaps that an echo made in the call, seconds: from the last loud column
+    /// before each to the first one after it.
+    pub gaps: Vec<(f64, f64)>,
 }
 
 impl DetectedCall {
@@ -496,6 +499,9 @@ fn record(
 ) {
     let points = trace_contour(history, &event, |k| detector.floor_db(k), contour);
     let steady_s = steady_span(&points, contour.hop_s);
+    let secs = |sample: u64| sample as f64 / contour.sample_rate;
+    let gaps = detector.gaps().iter().map(|g| (secs(g.0), secs(g.1)));
+    let gaps = gaps.collect();
     let verdict = classifier.classify_with_steady(&event, steady_s);
     if let Some(first) = verdict.earlier {
         if let Some(c) = calls
@@ -508,11 +514,12 @@ fn record(
     }
     calls.push(DetectedCall {
         event,
-        start_s: event.start_sample as f64 / contour.sample_rate,
-        end_s: event.end_sample as f64 / contour.sample_rate,
+        start_s: secs(event.start_sample),
+        end_s: secs(event.end_sample),
         kind: verdict.kind,
         contour: points,
         steady_s,
+        gaps,
     });
 }
 
@@ -780,6 +787,33 @@ mod tests {
         assert!(pts.len() >= 15, "{pts:?}");
         for p in &pts[3..pts.len() - 3] {
             assert!((p.freq_hz - 50_200.0).abs() < 60.0, "{p:?}");
+        }
+    }
+
+    /// A 30 ms call at one frequency, with an echo that cancels it for
+    /// `gap_ms` in the middle, and the second part at `after_hz`.
+    fn cut_call(gap_ms: f64, after_hz: f32) -> Vec<DetectedCall> {
+        let rate = 250_000;
+        let fs = rate as f32;
+        let mut x = noise(0.003, secs(rate, 1.0), 6);
+        let half = |hz| faded_chirp(fs, hz, hz, 0.1, secs(rate, 0.015));
+        add(&mut x, secs(rate, 0.4), &half(82_000.0));
+        add(&mut x, secs(rate, 0.415 + gap_ms / 1e3), &half(after_hz));
+        scan_calls(&x, rate, &CallScanParams::default()).calls
+    }
+
+    #[test]
+    fn a_call_goes_on_after_a_gap_that_an_echo_made() {
+        let calls = cut_call(3.0, 82_500.0);
+        assert_eq!(calls.len(), 1, "{calls:#?}");
+        let gaps = &calls[0].gaps;
+        assert_eq!(gaps.len(), 1, "{gaps:?}");
+        assert!((gaps[0].0 - 0.415).abs() < 0.002 && (gaps[0].1 - 0.418).abs() < 0.002);
+        // Another frequency, and a longer gap: two calls.
+        for (gap_ms, hz) in [(3.0, 90_000.0), (8.0, 82_000.0)] {
+            let calls = cut_call(gap_ms, hz);
+            assert_eq!(calls.len(), 2, "{gap_ms} ms, {hz} Hz: {calls:#?}");
+            assert!(calls.iter().all(|c| c.gaps.is_empty()));
         }
     }
 

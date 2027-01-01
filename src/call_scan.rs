@@ -294,6 +294,7 @@ mod tests {
             kind: CallKind::Bat,
             contour: Vec::new(),
             steady_s: 0.0,
+            gaps: Vec::new(),
         }
     }
 

@@ -23,6 +23,11 @@
 //! than the merge gap (default 2 ms) are joined into one, and calls shorter
 //! than the minimum (default 1 ms) are dropped.
 //!
+//! An echo can cancel a call for a moment. A gap of up to [`ECHO_GAP_MS`] is
+//! therefore part of the call when the sound after it has the frequency that
+//! the call had before it and is about as loud ([`CallDetector::gaps`]). The next call of a feeding
+//! buzz starts at a higher frequency than the one before ended at.
+//!
 //! A sound that keeps a call going for longer than the maximum call length
 //! (default 100 ms), such as a tone that switches on, is treated as
 //! background: it is not reported, and the floor adapts to it.
@@ -72,6 +77,14 @@ const RANGE_GAP_BINS: usize = 2;
 /// The audible band checked during a call: bats are silent here, while
 /// birds, voices, footsteps, pecking and other everyday sounds are not.
 pub const DEFAULT_AUDIBLE_BAND_HZ: (f32, f32) = (2_000.0, 12_000.0);
+
+/// The longest gap that an echo makes in a call.
+pub const ECHO_GAP_MS: f32 = 3.5;
+/// How much the frequency can differ on the two sides of such a gap, as a
+/// share of it.
+const ECHO_GAP_SHARE: f32 = 0.03;
+/// An echo is at least this much quieter than its call, dB.
+pub const ECHO_UNDER_DB: f32 = 10.0;
 
 /// Time after construction or reset during which the detector only learns
 /// the floor and reports nothing.
@@ -138,6 +151,11 @@ struct Call {
     peak_freq_hz: f32,
     /// Bin of the peak.
     peak_bin: usize,
+    /// Loudest frequency in the last column above the release threshold.
+    last_hz: f32,
+    /// Gaps after which the same frequency went on: from the last loud column
+    /// before to the first one after.
+    gaps: Vec<(u64, u64)>,
     /// Highest average excess across the audible band in any column.
     audible_db: f32,
     /// Words per level in `reached`.
@@ -157,6 +175,8 @@ impl Call {
             peak_db: f32::MIN,
             peak_freq_hz: 0.0,
             peak_bin: 0,
+            last_hz: 0.0,
+            gaps: Vec::new(),
             audible_db: f32::MIN,
             words,
             reached: vec![0; words * RANGE_LEVELS],
@@ -170,6 +190,8 @@ impl Call {
         self.peak_db = f32::MIN;
         self.peak_freq_hz = 0.0;
         self.peak_bin = 0;
+        self.last_hz = 0.0;
+        self.gaps.clear();
         self.audible_db = f32::MIN;
         self.reached.fill(0);
     }
@@ -212,6 +234,7 @@ pub struct CallDetector {
     min_call: u64,
     merge_gap_ms: f32,
     merge_gap: u64,
+    echo_gap: u64,
     max_call_ms: f32,
     max_call: u64,
     settle: u64,
@@ -228,6 +251,8 @@ pub struct CallDetector {
     after_gap: bool,
     state: State,
     call: Call,
+    /// See [`gaps`](Self::gaps).
+    gaps: Vec<(u64, u64)>,
     /// Working space for [`extend`](Self::extend): each bin's averaged excess.
     excess: Vec<f32>,
 }
@@ -251,6 +276,7 @@ impl CallDetector {
             min_call: 0,
             merge_gap_ms: 0.0,
             merge_gap: 0,
+            echo_gap: 0,
             max_call_ms: 0.0,
             max_call: 0,
             settle: 0,
@@ -263,9 +289,11 @@ impl CallDetector {
             after_gap: false,
             state: State::Idle,
             call: Call::new(bins),
+            gaps: Vec::new(),
             excess: vec![f32::MIN; bins],
         };
         det.settle = det.ms_to_samples(SETTLE_MS);
+        det.echo_gap = det.ms_to_samples(ECHO_GAP_MS);
         det.set_band(DEFAULT_BAND_LO_HZ, default_band_hi_hz(sample_rate));
         det.set_min_call_ms(DEFAULT_MIN_CALL_MS);
         det.set_merge_gap_ms(DEFAULT_MERGE_GAP_MS);
@@ -466,12 +494,21 @@ impl CallDetector {
                 let since_end = t.saturating_sub(self.call.end);
                 // The quiet time before this column is since_end - dt.
                 let quiet = since_end.saturating_sub(dt);
-                if scan.peak_db > self.threshold_db && quiet < self.merge_gap {
+                let is_loud = scan.peak_db > self.threshold_db;
+                let goes_on = is_loud && quiet < self.echo_gap && self.is_same_sound(db, &scan);
+                if goes_on || (is_loud && quiet < self.merge_gap) {
+                    if goes_on {
+                        self.call.gaps.push((self.call.end, t));
+                    }
                     self.extend(db, &scan, t);
                     self.state = State::Active;
                 } else if since_end >= self.merge_gap {
-                    event = self.finish();
-                    self.idle(db, &scan, t, dt);
+                    if is_loud || since_end >= self.echo_gap {
+                        event = self.finish();
+                        self.idle(db, &scan, t, dt);
+                    } else {
+                        self.adapt(db, dt);
+                    }
                 }
             }
             State::Background => {
@@ -482,6 +519,21 @@ impl CallDetector {
             }
         }
         event
+    }
+
+    /// The gaps that an echo made in the call last returned: the last loud
+    /// column before each and the first one after it.
+    pub fn gaps(&self) -> &[(u64, u64)] {
+        &self.gaps
+    }
+
+    /// Whether a column after a gap can be the rest of the call in progress,
+    /// not an echo after its end: it has the frequency that the call had last
+    /// and is not much quieter.
+    fn is_same_sound(&self, db: &[f32], scan: &Scan) -> bool {
+        let hz = peak_position(db, scan.peak_bin) * self.bin_hz;
+        (hz - self.call.last_hz).abs() <= ECHO_GAP_SHARE * self.call.last_hz
+            && scan.peak_db > self.call.peak_db - ECHO_UNDER_DB
     }
 
     /// End a call in progress now (at the end of a recording, say) and
@@ -607,6 +659,7 @@ impl CallDetector {
         let last = self.last_bin;
         let call = &mut self.call;
         call.end = t;
+        call.last_hz = peak_position(db, scan.peak_bin) * bin_hz;
         if scan.peak_db > call.peak_db {
             call.peak_db = scan.peak_db;
             call.peak_bin = scan.peak_bin;
@@ -673,6 +726,7 @@ impl CallDetector {
 
     fn finish(&mut self) -> Option<CallEvent> {
         self.state = State::Idle;
+        std::mem::swap(&mut self.gaps, &mut self.call.gaps);
         let c = &self.call;
         // The lowest level at or above (peak - range_db), and at most the
         // highest level any bin reached.
@@ -1133,6 +1187,6 @@ mod tests {
         // Active until the merge gap after the end has passed, then not.
         let last = active.iter().rev().find(|(_, a)| a.is_some()).unwrap();
         assert!(last.0 >= e.end_sample);
-        assert!(last.0 < e.end_sample + ms(DEFAULT_MERGE_GAP_MS) as u64);
+        assert!(last.0 < e.end_sample + ms(ECHO_GAP_MS) as u64);
     }
 }

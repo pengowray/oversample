@@ -232,6 +232,7 @@ mod tests {
             kind,
             contour: Vec::new(),
             steady_s: 0.0,
+            gaps: Vec::new(),
         }
     }
 
