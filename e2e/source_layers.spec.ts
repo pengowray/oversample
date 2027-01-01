@@ -436,26 +436,28 @@ test("the formant dots are drawn over Source layers in their own colours", async
       { b64: png.toString("base64"), rgb },
     );
   };
-  const F2 = [0xff, 0x5c, 0xe1];
+  // F2 is green over the layers, where pink is Clicks, and pink without them.
+  const GREEN = [0x35, 0xd9, 0x5f];
+  const PINK = [0xff, 0x5c, 0xe1];
   await expect.poll(() => pixels(colours.lines), { timeout: 30_000 }).toBeGreaterThan(100_000);
-  await expect.poll(() => pixels(F2), { timeout: 30_000 }).toBeGreaterThan(50);
-  const over = await pixels(F2);
+  await expect.poll(() => pixels(GREEN), { timeout: 30_000 }).toBeGreaterThan(50);
+  const over = await pixels(GREEN);
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/over.png` });
 
-  // The same dots when the layers are turned off.
+  // The dots when the layers are turned off.
   await specButton(page).click();
   await page.locator(".source-layers-switch [role=switch]").uncheck();
   await closeMenu(page);
   await page.mouse.move(5, 5);
   await expect(page.locator("canvas.marks-canvas")).toHaveCount(0);
-  await expect.poll(async () => Math.abs((await pixels(F2)) - over) / over).toBeLessThan(0.1);
+  await expect.poll(() => pixels(PINK)).toBeGreaterThan(50);
   if (process.env.SHOT) await page.screenshot({ path: `${process.env.SHOT}/off.png` });
   // And back on, with a canvas that is new.
   await specButton(page).click();
   await page.locator(".source-layers-switch [role=switch]").check();
   await closeMenu(page);
   await page.mouse.move(5, 5);
-  await expect.poll(async () => Math.abs((await pixels(F2)) - over) / over).toBeLessThan(0.1);
+  await expect.poll(async () => Math.abs((await pixels(GREEN)) - over) / over).toBeLessThan(0.1);
   expect(errors).toEqual([]);
 });
 
@@ -472,6 +474,34 @@ function calls(seconds: number) {
   }
   return { ...wav, name: "calls.wav" };
 }
+
+test("quiet calls have their colours in a file that is loud somewhere else, and hiss has none", async ({ page }) => {
+  // The calls of `calls`, 50 dB quieter, then a second of someone touching the recorder.
+  const wav = calls(12);
+  for (let i = 0; i < RATE * 12; i++) {
+    const t = i / RATE;
+    const touch = t > 10 && t < 11 ? 20_000 * Math.sin(2 * Math.PI * 150 * t) : 0;
+    const quiet = wav.buffer.readInt16LE(44 + i * 2) / 300;
+    wav.buffer.writeInt16LE(Math.round(quiet + 2 * (Math.random() - 0.5) + touch), 44 + i * 2);
+  }
+  await page.goto("/");
+  await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles(wav);
+  await expect(page.locator(".main-view .chart-stage > canvas").first()).toBeVisible({ timeout: 30_000 });
+  await specButton(page).click();
+  await page.locator(".source-layers-switch [role=switch]").check();
+  await closeMenu(page);
+  expect((await timeInView(page)).visibleTime).toBeLessThan(9);
+  const drawn = (khz: number) =>
+    page.locator("canvas.source-layers-canvas").evaluate((el, y) => {
+      const c = el as HTMLCanvasElement;
+      const at = Math.round(c.height * y);
+      const { data } = c.getContext("2d")!.getImageData(0, at - 4, c.width, 9);
+      return data.filter((v, i) => i % 4 === 3 && v > 40).length;
+    }, 1 - khz / (RATE / 2000));
+  await expect.poll(() => drawn(40), { timeout: 30_000 }).toBeGreaterThan(50);
+  expect(await drawn(70)).toBe(0);
+  expect(await drawn(20)).toBe(0);
+});
 
 test("Fast quality needs no download, and has drawn what is in view all the time a recording plays", async ({ page }) => {
   const outside: string[] = [];
