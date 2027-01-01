@@ -5,7 +5,7 @@
 //! The path is a thin line with a dark edge, so that the call under it can
 //! still be seen. The call shown in the tab has the points, in the shapes that
 //! the tab's table has beside their names. A species' typical call is a dashed
-//! line.
+//! line, over the call in the tab and over one call of each other bat.
 //!
 //! [`draw_pointed`] shows one figure of a call, or of all calls, while the
 //! pointer is on it in the tab.
@@ -326,9 +326,9 @@ impl Painter<'_> {
     }
 
     /// Beside the dashed line's end, so that the line is not taken for part of
-    /// the recording.
+    /// the recording. At the right edge of the view it is before the line.
     fn typical_name(&self, typical: &crate::call_figures::book::Placed, placed: &mut Vec<Placed>) {
-        let Some(&(t, hz)) = typical.line.last() else {
+        let Some((&(start, _), &(t, hz))) = typical.line.first().zip(typical.line.last()) else {
             return;
         };
         let Ok(m) = self.ctx.measure_text(typical.name) else {
@@ -336,7 +336,10 @@ impl Painter<'_> {
         };
         let width = m.width() + 2.0 * LABEL_PAD;
         let v = self.view;
-        let left = self.x(t) + 7.0;
+        let mut left = self.x(t) + 7.0;
+        if left + width > v.width && self.x(start) < v.width {
+            left = self.x(start) - 7.0 - width;
+        }
         let top = (self.y(hz) - LABEL_HEIGHT / 2.0).clamp(0.0, (v.height - LABEL_HEIGHT).max(0.0));
         if left < v.axis_width || left + width > v.width {
             return;
@@ -679,6 +682,9 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
         .filter(|c| c.end_s > from && c.start_s < to && !is_shown(c))
         .collect();
     let shown = shown.filter(|c| c.end_s > from && c.start_s < to);
+    // Calls of other bats with a typical call.
+    let beside = marks.shown.map_or(&[][..], |s| &s.beside);
+    let typical_of = |c: &CallFigures| beside.iter().find(|b| b.start_s == c.start_s);
 
     set_up(ctx, view, (left, right));
 
@@ -696,6 +702,10 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
     };
     let mut placed = Vec::new();
     for c in &calls {
+        // Under the call's own line.
+        if let Some(b) = typical_of(c) {
+            p.typical(&b.typical);
+        }
         p.call(c, false);
     }
     if let Some(c) = shown {
@@ -713,9 +723,18 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
             p.typical_name(t, &mut placed);
         }
     }
+    for c in &calls {
+        if let Some(b) = typical_of(c) {
+            if !is_labelled(c) {
+                p.label(c, false, &mut placed);
+            }
+            p.typical_name(&b.typical, &mut placed);
+        }
+    }
     // Calls before echoes, which get a label where there is room for one.
     for quiet in [false, true] {
-        for c in calls.iter().filter(|c| p.is_quiet(c) == quiet) {
+        let rest = calls.iter().filter(|c| typical_of(c).is_none());
+        for c in rest.filter(|c| p.is_quiet(c) == quiet) {
             if !is_labelled(c) {
                 p.label(c, false, &mut placed);
             }

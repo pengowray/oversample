@@ -7,8 +7,9 @@ use crate::bat_book::auto_resolve::{country_region, find_species, get_scientific
 use crate::bat_book::call_sketch::{self, CallSketch};
 use crate::bat_book::types::BatBookRegion;
 use crate::call_figures::book::{self, Candidate, Figure, Fit};
+use crate::call_figures::compared::Compared;
 use crate::call_figures::{
-    self, csv, index_shown, text, Compared, Listed, Pointed, PointedAt, ShownCall,
+    self, csv, index_shown, text, ComparedCall, Listed, Pointed, PointedAt, ShownCall,
 };
 use crate::canvas::call_marks::{CallPoint, Measured, TYPICAL_COLOR};
 use crate::components::bat_book_menu::region_text;
@@ -38,8 +39,6 @@ const LONGEST_MARKED_S: f64 = 0.5;
 const FIRST_CALLS: usize = 100;
 /// Species before "Show all".
 const FIRST_SPECIES: usize = 2;
-/// The typical calls in the book are of bats. Lower sounds are not compared.
-const LOWEST_BAT_HZ: f32 = 8_000.0;
 /// Of [`ROWS`], those that the list and the short table of medians have.
 const IN_LIST: usize = 2;
 /// Fewer values than this have no range worth showing.
@@ -730,10 +729,13 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
     // The bat book.
     let file = Memo::new(move |_| part.with(|p| p.as_ref().and_then(|p| p.sound.key.file)));
     let own_species = Memo::new(move |_| labelled(state).map(|s| s.id.as_str()));
-    let compared = Memo::new(move |_| {
+    let chosen_species = move || {
         let chosen = state.call_figures.species().get();
-        let chosen = chosen.filter(|c| c.file == file.get());
-        chosen.map_or_else(|| own_species.get(), |c| c.species)
+        chosen.filter(|c| c.file == file.get())
+    };
+    let compared = Memo::new(move |_| {
+        let chosen = chosen_species().and_then(|c| c.species_of(&call()?));
+        chosen.unwrap_or_else(|| own_species.get())
     });
     let region_species = Memo::new_with_compare(
         move |_| book::species_of(state.bat_book.region().get()),
@@ -747,20 +749,37 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
             _ => true,
         },
     );
-    let is_bat = |c: &CallFigures| c.sweep.is_some() && c.peak_hz >= LOWEST_BAT_HZ;
-    let fit_shown = move || -> Option<Fit> {
-        let call = call().filter(is_bat)?;
-        book::fit(&call, call_sketch::for_species(compared.get()?)?)
+    let typical = |call: &CallFigures, species: &str| {
+        let call = Some(call).filter(|c| book::has_typical(c))?;
+        book::fit(call, call_sketch::for_species(species)?)?.place(call)
+    };
+    // The calls of the other bats in the list, with their own species.
+    let beside = move |open: &CallFigures| -> Vec<ComparedCall> {
+        let Some((chosen, l)) = chosen_species().zip(list.get()) else {
+            return Vec::new();
+        };
+        let was_open = state.call_figures.chosen().get();
+        let was_open = was_open.filter(|c| c.sound == l.part.sound.id());
+        let before = was_open.map_or_else(Vec::new, |c| c.before);
+        let each = chosen.beside(open, &l.calls, &before).into_iter();
+        each.filter_map(|(i, species)| {
+            let call = &l.calls[i];
+            Some(ComparedCall {
+                start_s: call.start_s,
+                typical: typical(call, species)?,
+            })
+        })
+        .collect()
     };
 
     Effect::new(move |_| {
         let sound = list.with(|l| l.as_ref().map(|l| l.part.sound.id()));
         let shown = sound.zip(call()).map(|(sound, call)| {
-            let typical = fit_shown().and_then(|f| book::place(&call, f.name(), f.call));
             Arc::new(ShownCall {
                 sound,
+                typical: compared.get().and_then(|s| typical(&call, s)),
+                beside: beside(&call),
                 call,
-                typical,
             })
         });
         state.call_figures.shown().set(shown);
@@ -1002,7 +1021,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
 
     let all_species = RwSignal::new(false);
     let species = move || {
-        let call = call().filter(is_bat)?;
+        let call = call().filter(book::has_typical)?;
         let number = index.get()? + 1;
         let mut fits = region_species.with(|s| book::ranked(&call, s));
         // The recording's own species comes first, also when it is in no list
@@ -1027,13 +1046,24 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
             "Bat book species, closest first. Compared by length, peak, start, characteristic and end frequency. When two species are about equally close, the one that is more common in the region is first."
         };
         let place = SettingsPlace::Menu(LayerPanel::BatBook);
-        let compare = move |species: Option<&'static str>| {
+        let label = own.as_ref().and_then(|f| {
+            let hz = f.typical_hz()?;
+            Some((f.species.id.as_str(), hz))
+        });
+        let open = Arc::new(call.clone());
+        // `None`: closes the comparison.
+        let compare = Callback::new(move |species: Option<&'static str>| {
             let file = file.get_untracked();
-            state
-                .call_figures
-                .species()
-                .set(Some(Compared { file, species }));
-        };
+            state.call_figures.species().update(|c| {
+                let mut new = c.take().filter(|c| c.file == file);
+                let all = new.get_or_insert_with(|| Compared::new(file));
+                match species {
+                    Some(s) => all.choose(&open, s, label),
+                    None => all.close(&open),
+                }
+                *c = new;
+            });
+        });
         let row = |f: Fit, is_own: bool| {
             let id = f.species.id.as_str();
             let against = Arc::new(call.clone());
@@ -1045,7 +1075,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                     class:selected=is_on
                     aria-expanded=move || is_on().to_string()
                     title=format!("{}: compare with this species", f.species.scientific_name)
-                    on:click=move |_| compare((!untrack(is_on)).then_some(id))
+                    on:click=move |_| compare.run((!untrack(is_on)).then_some(id))
                 >
                     <span class="cf-species-name">
                         {f.name()}
@@ -1071,7 +1101,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                         class="cf-near"
                         title="Compare with this species"
                         on:click=move |_| {
-                            compare(Some(id));
+                            compare.run(Some(id));
                             all_species.set(true);
                         }
                     >{name}</button>

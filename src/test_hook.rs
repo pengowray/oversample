@@ -159,6 +159,19 @@ pub fn install(state: AppState) {
             "noiseReduceEnabled",
             JsValue::from_bool(state.noise_reduce.enabled().get_untracked()),
         );
+        // The typical calls over the spectrogram, that of the open call first.
+        let typical = js_sys::Array::new();
+        if let Some(shown) = state.call_figures.shown().get_untracked() {
+            let open = shown.typical.iter().map(|t| (shown.call.start_s, t));
+            let beside = shown.beside.iter().map(|b| (b.start_s, &b.typical));
+            for (start_s, t) in open.chain(beside) {
+                let call = js_sys::Object::new();
+                set(&call, "name", JsValue::from_str(t.name));
+                set(&call, "start", JsValue::from_f64(start_s));
+                typical.push(&call);
+            }
+        }
+        set(&o, "typicalCalls", typical.into());
         let focus = state
             .viewmode
             .focus_stack()

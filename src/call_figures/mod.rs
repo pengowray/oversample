@@ -23,6 +23,7 @@ use leptos::prelude::*;
 use std::sync::Arc;
 
 pub mod book;
+pub mod compared;
 pub mod csv;
 mod keep;
 pub mod text;
@@ -34,20 +35,40 @@ pub struct Listed {
     pub calls: Arc<Vec<CallFigures>>,
 }
 
+/// A call starts at most this far from where it was when it was chosen. Its start
+/// is measured a little differently in another band.
+const SAME_S: f64 = 0.002;
+
 /// The call that starts at `start_s` seconds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Chosen {
     pub sound: SoundId,
     pub start_s: f64,
+    /// Where the calls start that were open before it, the last one first.
+    pub before: Vec<f64>,
 }
 
-/// The choice of a species to compare the calls of a recording with.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Compared {
-    /// The recording's id. `None`: live sound.
-    pub file: Option<u64>,
-    /// `None`: the user closed the comparison.
-    pub species: Option<&'static str>,
+impl Chosen {
+    /// More than the user can remember having opened.
+    const MOST_BEFORE: usize = 32;
+
+    fn new(sound: SoundId, start_s: f64) -> Self {
+        Self {
+            sound,
+            start_s,
+            before: Vec::new(),
+        }
+    }
+
+    /// Another call of the same sound.
+    fn open(&mut self, start_s: f64) {
+        let was = std::mem::replace(&mut self.start_s, start_s);
+        self.before.retain(|t| *t != was && *t != start_s);
+        if was != start_s {
+            self.before.insert(0, was);
+        }
+        self.before.truncate(Self::MOST_BEFORE);
+    }
 }
 
 /// The call that the tab shows, for the picture.
@@ -57,6 +78,16 @@ pub struct ShownCall {
     pub call: CallFigures,
     /// The typical call of the bat book species it is compared with.
     pub typical: Option<book::Placed>,
+    /// Calls of other bats, which are compared with another species.
+    pub beside: Vec<ComparedCall>,
+}
+
+/// The call that starts at `start_s` seconds, with a species' typical call over
+/// it.
+#[derive(Clone, Debug)]
+pub struct ComparedCall {
+    pub start_s: f64,
+    pub typical: book::Placed,
 }
 
 /// The figure that the pointer is on in the tab, for the picture.
@@ -255,18 +286,20 @@ pub fn labelled_at(set: &crate::annotations::AnnotationSet) -> Vec<f64> {
 }
 
 pub fn choose(state: AppState, sound: &SoundId, call: &CallFigures) {
-    state.call_figures.chosen().set(Some(Chosen {
-        sound: sound.clone(),
-        start_s: call.start_s,
-    }));
+    let before = state.call_figures.chosen().get_untracked();
+    let chosen = match before.filter(|c| c.sound == *sound) {
+        Some(mut c) => {
+            c.open(call.start_s);
+            c
+        }
+        None => Chosen::new(sound.clone(), call.start_s),
+    };
+    state.call_figures.chosen().set(Some(chosen));
 }
 
 /// The place in `calls` of the one to show: the chosen one, else the loudest
 /// of those that are counted.
-/// A chosen one is still found when its start was measured a little
-/// differently, in another band.
 pub fn index_shown(calls: &[CallFigures], chosen_start_s: Option<f64>) -> Option<usize> {
-    const SAME_S: f64 = 0.002;
     let chosen = chosen_start_s.and_then(|t| {
         (0..calls.len())
             .min_by(|&a, &b| {

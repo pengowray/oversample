@@ -61,7 +61,7 @@ impl Groups {
 }
 
 /// The frequency that tells calls apart best: where the call is flattest.
-fn steady_hz(c: &CallFigures) -> f32 {
+pub fn steady_hz(c: &CallFigures) -> f32 {
     c.sweep.as_ref().map_or(c.peak_hz, |s| s.flattest.hz)
 }
 

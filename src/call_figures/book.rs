@@ -144,6 +144,14 @@ const CLOSE: f64 = 1.5;
 /// of rare species as of common ones. It did not make their results worse.
 const RARER: f64 = 0.2;
 
+/// The typical calls in the book are of bats. Lower sounds are not compared.
+const LOWEST_BAT_HZ: f32 = 8_000.0;
+
+/// Whether `call` can be compared with the book.
+pub fn has_typical(call: &CallFigures) -> bool {
+    call.sweep.is_some() && call.peak_hz >= LOWEST_BAT_HZ
+}
+
 /// A species that calls are compared with.
 #[derive(Clone, Copy, Debug)]
 pub struct Candidate {
@@ -181,6 +189,18 @@ pub struct Fit {
 impl Fit {
     pub fn name(&self) -> &'static str {
         species_name(self.species)
+    }
+
+    /// Where the typical call is flattest, else its peak, in Hz.
+    pub fn typical_hz(&self) -> Option<f32> {
+        let range = self.call.characteristic_khz.as_ref();
+        let khz = range.or(self.call.peak_khz.as_ref())?.value()?;
+        Some((khz * 1000.0) as f32)
+    }
+
+    /// The typical call, laid over `call`.
+    pub fn place(&self, call: &CallFigures) -> Option<Placed> {
+        place(call, self.name(), self.call)
     }
 
     /// Enough figures to compare, and not far from the ranges. In the test
@@ -277,7 +297,7 @@ const LINE_POINTS: usize = 48;
 
 /// Lays `typical` over `call` where the two lines are nearest to each other.
 /// Its length and frequencies stay as they are in the book.
-pub fn place(call: &CallFigures, name: &'static str, typical: &SketchCall) -> Option<Placed> {
+fn place(call: &CallFigures, name: &'static str, typical: &SketchCall) -> Option<Placed> {
     let length = typical.duration_ms.as_ref()?.value()? / 1000.0;
     if typical.shape.len() < 2 || length <= 0.0 {
         return None;

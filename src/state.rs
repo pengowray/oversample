@@ -2458,9 +2458,9 @@ pub struct CallFiguresState {
     pub listed: Option<crate::call_figures::Listed>,
     /// The call that the user chose. `None`: the loudest one.
     pub chosen: Option<crate::call_figures::Chosen>,
-    /// The bat book species to compare with, and the file it was chosen for.
+    /// The bat book species to compare with, and the file they were chosen for.
     /// `None`: the one that the recording is labelled with.
-    pub species: Option<crate::call_figures::Compared>,
+    pub species: Option<crate::call_figures::compared::Compared>,
     /// Sounds that are no bat calls are listed and drawn too. For the session.
     pub others: bool,
     /// The recording for which the tab lists other sounds because it found no

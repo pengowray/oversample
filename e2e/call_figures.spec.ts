@@ -13,6 +13,7 @@ const FIRST_S = 0.1;
 const EVERY_S = 0.09;
 
 function wav(seconds: number, at: (t: number, i: number) => number): Buffer {
+  noiseState = 1;
   const n = Math.round(RATE * seconds);
   const b = Buffer.alloc(44 + n * 2);
   b.write("RIFF", 0);
@@ -31,14 +32,12 @@ function wav(seconds: number, at: (t: number, i: number) => number): Buffer {
   return b;
 }
 
-/** Quiet white noise, the same on every run. */
-const noise = (() => {
-  let s = 1;
-  return () => {
-    s = (s * 1103515245 + 12345) % 2147483648;
-    return 0.001 * (s / 1073741824 - 1);
-  };
-})();
+/** Quiet white noise, the same in every recording: `wav` starts it again. */
+let noiseState = 1;
+const noise = () => {
+  noiseState = (noiseState * 1103515245 + 12345) % 2147483648;
+  return 0.001 * (noiseState / 1073741824 - 1);
+};
 
 /**
  * Pipistrelle-like calls: from 75 kHz steeply down, then nearly constant at
@@ -185,18 +184,17 @@ test("a call has its name and figures, and the row of calls has its interval", a
  * Two bats at once: 15 calls from 42 to 31 kHz, about 120 ms apart, and 20 from
  * 62 to 47 kHz, about 90 ms apart. Calls at an even pace are taken for a machine.
  */
-const twoBats = () => {
-  const starts = (from: number, every: number, n: number) =>
-    Array.from({ length: n }, (_, i) => from + every * (i + 0.12 * Math.sin(i * 2.4)));
-  const low = starts(0.1, 0.12, 15);
-  const high = starts(0.145, 0.09, 20);
-  return wav(2.2, (t) => {
+const startsOf = (from: number, every: number, n: number) =>
+  Array.from({ length: n }, (_, i) => from + every * (i + 0.12 * Math.sin(i * 2.4)));
+const LOW_BAT = startsOf(0.1, 0.12, 15);
+const HIGH_BAT = startsOf(0.145, 0.09, 20);
+const twoBats = () =>
+  wav(2.2, (t) => {
     let v = noise();
-    for (const s of low) v += tone(t, s, 6, (u) => 42_000 - 11_000 * u, 0.2);
-    for (const s of high) v += tone(t, s, 3, (u) => 62_000 - 15_000 * u, 0.2);
+    for (const s of LOW_BAT) v += tone(t, s, 6, (u) => 42_000 - 11_000 * u, 0.2);
+    for (const s of HIGH_BAT) v += tone(t, s, 3, (u) => 62_000 - 15_000 * u, 0.2);
     return v;
   });
-};
 
 test("calls in two frequency groups have medians for each group", async ({ page }) => {
   const errors = await open(page, "two.wav", twoBats());
@@ -357,6 +355,49 @@ test("a species is compared, and only for the recording it was chosen in", async
   await load(page, "other.wav", calls(0.4));
   await expect.poll(() => count(page)).toBe(3);
   await expect(panel(page).locator(".cf-compare")).toHaveCount(0);
+});
+
+test("two bats at once: each keeps the species chosen for its calls", async ({ page }) => {
+  const [HIGH, LOW] = ["Little forest bat", "Gould's wattled bat"];
+  const errors = await open(page, "two.wav", twoBats());
+  const typical = () =>
+    page.evaluate(() => (window as any).__oversample_test().typicalCalls as { name: string; start: number }[]);
+  const names = async () => (await typical()).map((t) => t.name);
+  const isOf = (bat: number[], start: number) => bat.some((s) => Math.abs(s - start) < 0.002);
+  const all = panel(page).locator(".cf-section-head .cf-link");
+  const species = (name: string) => panel(page).locator(".cf-species", { hasText: name });
+  /** Opens the first call whose peak is in the range. */
+  const openNear = async (lo: number, hi: number) => {
+    const khz = (await rows(page).locator("td:nth-child(4)").allInnerTexts()).map(parseFloat);
+    await rows(page).nth(khz.findIndex((k) => k > lo && k < hi)).click();
+    await expect.poll(() => figure(page, "Peak")).toBeGreaterThan(lo);
+    await expect.poll(() => figure(page, "Peak")).toBeLessThan(hi);
+  };
+  await expect(rows(page).first()).toBeVisible({ timeout: 30_000 });
+  await openNear(45, 65);
+  await all.click();
+  await species(HIGH).first().click();
+  await expect.poll(names).toEqual([HIGH]);
+
+  // The species stays on the first bat's calls when the other bat gets its own.
+  await openNear(30, 42);
+  await species(LOW).first().click();
+  await expect.poll(names).toEqual([LOW, HIGH]);
+  const [low, high] = await typical();
+  expect(isOf(LOW_BAT, low.start)).toBe(true);
+  expect(isOf(HIGH_BAT, high.start)).toBe(true);
+
+  // A call of the first bat is compared with the first bat's species again.
+  await openNear(45, 65);
+  await expect(species(HIGH).first()).toHaveAttribute("aria-expanded", "true");
+  await expect.poll(names).toEqual([HIGH, LOW]);
+  // The call of the other bat that was open.
+  expect((await typical())[1].start).toBeCloseTo(low.start, 3);
+
+  // Closing one leaves the other.
+  await species(HIGH).first().click();
+  await expect.poll(names).toEqual([LOW]);
+  expect(errors).toEqual([]);
 });
 
 /** `file` with a GUANO chunk. */
