@@ -599,8 +599,8 @@ test.describe("Recordings to Google Drive (browser)", () => {
         await expect(unsaved(page)).toHaveCount(0);
       }
       expect(copies(drive, name)).toBe(1);
-      const kept = onlyRecording(drive, name);
-      expect([kept.id, kept.data!.length]).toEqual([id, data!.length]);
+      const inDrive = onlyRecording(drive, name);
+      expect([inDrive.id, inDrive.data!.length]).toEqual([id, data!.length]);
     });
   }
 
@@ -773,7 +773,8 @@ test.describe("Recordings to Google Drive (browser)", () => {
     await reloads(page);
     await page.waitForTimeout(4_000);
     expect(drive.recordings()).toHaveLength(0);
-    await expect(unsaved(page)).toBeVisible();
+    await expect(kept(page)).toHaveCount(1);
+    await expect(kept(page)).not.toContainText("Google Drive");
   });
 
   test("Save to Google Drive waits while another tab has the recording", async ({ page, context }) => {
