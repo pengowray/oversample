@@ -397,6 +397,50 @@ test("a BattyBirdNET set names each model file, and its region once", async ({ p
   await expect(allRow("Region").locator("td").last()).toHaveText("All");
 });
 
+test("a set of an earlier version of Call measurements says why it can't be made again", async ({ page }) => {
+  await page.goto("/");
+  await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
+  await open(page, "bursts.wav", burstWav());
+  await openAnnotationFiles(page);
+  const made = "2026-12-31T01:02:03.000Z";
+  const text = [
+    "version: 4",
+    "id: older",
+    "app_version: 0.5.645",
+    "file_identity:",
+    "  filename: bursts.wav",
+    "  file_size: 576044",
+    "annotations:",
+    "- id: c1",
+    "  type: Region",
+    "  time_start: 2.0",
+    "  time_end: 2.01",
+    "  label: FM",
+    "  tags: [auto=call-figures-2]",
+    `  created_at: ${made}`,
+    `  modified_at: ${made}`,
+    "generated:",
+    "- id: call-figures-2",
+    `  made_at: ${made}`,
+    "  app_version: 0.5.645",
+    "  sample_rate_hz: 48000",
+    "  channels: [1]",
+    "  kept: {what: calls}",
+    "  settings: {}",
+    "",
+  ].join("\n");
+  const [chooser] = await Promise.all([
+    page.waitForEvent("filechooser"),
+    page.locator(".export-section-body button", { hasText: "Import .batm/.json" }).click(),
+  ]);
+  await chooser.setFiles({ name: "bursts.wav.batm", mimeType: "text/yaml", buffer: Buffer.from(text) });
+  const set = keptSet(page, "call-figures-2");
+  await expect(set).toContainText("Call measurements");
+  await expect(set).toContainText(
+    "made by an earlier version of Call measurements. Press Keep in the Call measurements tab for a new set.",
+  );
+});
+
 test.describe("on a touch screen", () => {
   test.use({ hasTouch: true });
 

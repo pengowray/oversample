@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test";
+import { spawnSync } from "child_process";
 import fs from "fs";
 
 /**
@@ -292,6 +293,17 @@ test("both tabs have the same calls", async ({ page }) => {
   const detected = () =>
     page.evaluate(() => JSON.parse((window as any).__oversample_results())?.detected?.calls ?? 0);
   await expect.poll(detected, { timeout: 30_000 }).toBe(8);
+});
+
+test("calls in an MP3 are found, up to the encoder's cutoff", async ({ page }) => {
+  const made = spawnSync(
+    "ffmpeg",
+    ["-loglevel", "error", "-i", "pipe:0", "-b:a", "192k", "-f", "mp3", "pipe:1"],
+    { input: wav(2, (t) => noise() + [0, 1, 2, 3].reduce((v, i) => v + tone(t, 0.3 + 0.11 * i * (1 + i / 20), 12, (u) => 18_000 - 1_000 * u, 0.3), 0)) },
+  );
+  test.skip(made.status !== 0, "ffmpeg is not installed");
+  await open(page, "calls.mp3", made.stdout);
+  await expect.poll(() => count(page), { timeout: 30_000 }).toBeGreaterThanOrEqual(4);
 });
 
 test("noise alone has no calls, and the message says where they were looked for", async ({ page }) => {
