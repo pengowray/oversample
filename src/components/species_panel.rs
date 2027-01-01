@@ -602,7 +602,7 @@ fn name_block(shown: Memo<Option<Shown>>) -> impl IntoView {
 }
 
 /// How the species compares with the call that is open in the Calls tab, and
-/// what named it. A press shows the call there.
+/// what named it, with a link to the call there.
 fn call_line(state: AppState, shown: Memo<Option<Shown>>) -> impl IntoView {
     move || {
         let id = shown.get()?.entry.id;
@@ -616,9 +616,9 @@ fn call_line(state: AppState, shown: Memo<Option<Shown>>) -> impl IntoView {
                 i => format!("{} closest", ordinal(i as u32 + 1)),
             };
             let (total, number) = (fits.len(), open.number);
-            Some(format!("{closest} of {total} to call {number}"))
+            Some((format!("{closest} of {total} to call {number}"), number))
         });
-        let to_call = place.map(|text| {
+        let to_call = place.map(|(text, number)| {
             let show = move |ev: web_sys::MouseEvent| {
                 ev.stop_propagation();
                 state.bat_book.info_open().set(false);
@@ -626,9 +626,12 @@ fn call_line(state: AppState, shown: Memo<Option<Shown>>) -> impl IntoView {
                 state.panels.right_tab().set(RightSidebarTab::CallDetection);
             };
             view! {
-                <button class="species-call-link" title="Show the call in the Calls tab" on:click=show>
+                <div class="species-muted species-call">
                     {text}
-                </button>
+                    <button class="species-call-link" title="Show it in the Calls tab" on:click=show>
+                        {format!("Show call {number}")}
+                    </button>
+                </div>
             }
         });
         Some(view! { {named} {to_call} })

@@ -105,16 +105,8 @@ impl Figure {
         call.ends_in_noise && hides && lower() == Some(true)
     }
 
-    /// How far outside a range still counts as in it, as a share. Lengths
-    /// differ more: distance and noise hide a call's quiet ends.
-    fn slack(self) -> f64 {
-        match self {
-            Self::Length => 0.15,
-            _ => 0.03,
-        }
-    }
-
-    /// The same around a typical value without a range.
+    /// The range around a typical value without one, as a share. Lengths differ
+    /// more: distance and noise hide a call's quiet ends.
     fn around(self) -> f64 {
         match self {
             Self::Length => 0.4,
@@ -139,7 +131,8 @@ impl Figure {
         let outside = (lo / value).ln().max((value / hi).ln()).max(0.0);
         let from_typical = (value / typical).ln().abs();
         let unit = self.around();
-        let fits = outside <= self.slack();
+        // As the two are written, with one decimal.
+        let fits = value >= lo - 0.05 && value <= hi + 0.05;
         Some((fits, (outside + from_typical * 0.2) / unit))
     }
 }
@@ -304,7 +297,11 @@ fn against(
         let sweep = call.sweep.as_ref();
         sweep.is_some_and(|s| s.end_hz > s.flattest.hz * CLOSING_SWEEP)
     };
-    let is_higher = || figure.range(typical).is_some_and(|r| figure.is_cut_off(call, r));
+    let is_higher = || {
+        figure
+            .range(typical)
+            .is_some_and(|r| figure.is_cut_off(call, r))
+    };
     Some(match fits {
         true => Against::In,
         false if is_higher() => Against::Higher,
@@ -336,7 +333,10 @@ pub fn fit(call: &CallFigures, species: &'static CallSketch) -> Option<Fit> {
                 call: typical,
                 known,
                 away: away / known as f64,
-                in_range: (count(Against::In), count(Against::In) + count(Against::Outside)),
+                in_range: (
+                    count(Against::In),
+                    count(Against::In) + count(Against::Outside),
+                ),
                 commonness: None,
             })
         })

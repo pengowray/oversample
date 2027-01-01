@@ -284,7 +284,7 @@
 }
 .cf-compare td.voice-num + td.voice-num,
 .cf-compare th.voice-num + th.voice-num {
-    padding-left: 10px;
+    padding-left: 6px;
 }
 .cf-compare .cf-outside {
     color: #fc6;

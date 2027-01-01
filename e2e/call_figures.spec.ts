@@ -381,8 +381,8 @@ test("the Calls tab and the Bat book tab have the same species", async ({ page }
   await panel(page).getByRole("button", { name: "Open in Bat book" }).click();
   await expect(book.locator(".species-name")).toContainText(chosen);
   await expect(book.locator(".cf-compare")).toContainText(/Call \d/);
-  const place = book.locator(".species-call-link");
-  await expect(place).toHaveText(/^Closest of \d+ to call \d$/);
+  const place = book.locator(".species-call");
+  await expect(place).toHaveText(/^Closest of \d+ to call \dShow call \d$/);
   // The call stays marked while the Bat book is shown.
   await expect.poll(typical).toEqual([expect.stringContaining(chosen)]);
 
@@ -391,7 +391,7 @@ test("the Calls tab and the Bat book tab have the same species", async ({ page }
   await expect(place).not.toHaveText(/^Closest/);
   const next = (await typical())[0].replace(" (metadata)", "");
   expect(next).not.toBe(chosen);
-  await place.click();
+  await place.getByRole("button").click();
   const open_ = panel(page).locator('.cf-species[aria-expanded="true"]');
   await expect(open_).toContainText(next);
   await expect(own).toHaveCount(1);

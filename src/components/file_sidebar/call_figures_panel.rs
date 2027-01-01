@@ -315,7 +315,8 @@ pub(crate) fn comparison(
         let typical = range.label()?;
         // Some species have one value in the book and no range.
         let typical = match (range.min, range.max) {
-            (Some(_), Some(_)) => typical,
+            // As in the medians above it. The word joiners keep it on one line.
+            (Some(_), Some(_)) => typical.replace(" to ", "\u{2060}–\u{2060}"),
             _ => format!("about {typical}"),
         };
         let own = figure.of(call)?;
@@ -330,7 +331,14 @@ pub(crate) fn comparison(
             Against::Higher => format!("over {}", (r.write)(own)),
             _ => (r.write)(own),
         };
+        let note = match place {
+            Against::Outside => Some("outside"),
+            Against::Higher => Some("in noise"),
+            Against::In | Against::NotFound => None,
+        };
         let is_outside = place == Against::Outside;
+        let why = (place == Against::Higher)
+            .then_some("Noise hides the start or end of the call, so this figure is not counted.");
         let is_one_source = form.is_some_and(|form| form.is_one_source(figure.field()));
         Some(view! {
             <tr class="cf-hover" {..shows_on_hover(point, Some((call.clone(), r.on)))}>
@@ -341,9 +349,9 @@ pub(crate) fn comparison(
                     {typical}
                     {is_one_source.then(|| view! { <span class="cf-range">"1 source"</span> })}
                 </td>
-                <td class="voice-num" class:cf-outside=is_outside>
+                <td class="voice-num" class:cf-outside=is_outside title=why>
                     {own}
-                    {is_outside.then(|| view! { <span class="cf-range">"outside"</span> })}
+                    {note.map(|note| view! { <span class="cf-range">{note}</span> })}
                 </td>
             </tr>
         })
@@ -1097,6 +1105,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         let region = state.bat_book.region().get();
         let fits = region_species.with(|s| book::ranked(&call, s));
         let total = fits.len();
+        let has_commonness = fits.iter().any(|f| f.commonness.is_some());
         let names = Names::of(state);
         let all = all_species.get();
 
@@ -1243,6 +1252,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                 <button class="cf-link cf-region" title=region_from on:click=choose_region>
                     {region_name(region)}
                 </button>
+                {has_commonness.then(|| view! { <div>"Common bats rank higher"</div> })}
             }
             .into_any()
         };
@@ -1266,7 +1276,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                     </button>
                 </div>
                 <div class="cf-section-head cf-order">
-                    <span title=order>{heading}</span>
+                    <div title=order>{heading}</div>
                     <span
                         class="cf-fitting"
                         title="How many of the call's figures are in the species' usual range"
@@ -1278,7 +1288,6 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                 {(nearest == 0).then(|| view! {
                     <div class="voice-hint cf-note">"No species has a similar call."</div>
                 })}
-                {others}
                 {rows}
                 {unlisted}
                 {(all && without > 0).then(|| view! {
@@ -1286,6 +1295,9 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                         {format!("{without} more species without call figures")}
                     </div>
                 })}
+                // Under the list: it comes and goes when a species is pressed,
+                // and the pressed row has to stay where it is.
+                {others}
                 {accuracy_note()}
             </div>
         })

@@ -13865,8 +13865,13 @@ button.canvas-overflow-action-btn.disabled {
     color: #888;
     font-size: 11px;
 }
+.species-call {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    column-gap: 10px;
+}
 .species-call-link {
-    align-self: flex-start;
     min-height: 24px;
     padding: 0;
     background: none;
