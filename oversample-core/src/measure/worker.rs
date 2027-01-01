@@ -111,6 +111,7 @@ where
 mod tests {
     use super::*;
     use crate::dsp::call_detect::{CallScanParams, SearchSettings};
+    use crate::dsp::call_shape::CallSettings;
     use crate::dsp::pulse_find::{Frame, PulseBand};
     use crate::dsp::pulse_picture::PulsePicture;
     use crate::dsp::voice::{SpeechModel, SpeechNet, VoiceParams, VoicePieceSettings};
@@ -196,6 +197,12 @@ mod tests {
         same_in_both::<Pulses>(&all, &band, (0, 3 * u64::from(RATE)));
         let search = SearchSettings::new(&CallScanParams::default());
         same_in_both::<DetectedCalls>(&all, &search, (0, 3 * u64::from(RATE)));
+        let low = PulseBand {
+            lo_hz: 300.0,
+            ..band
+        };
+        let settings = CallSettings::new(search, low, RATE);
+        same_in_both::<CallsOfPart>(&all, &settings, (0, 3 * u64::from(RATE)));
         let frame = Frame {
             start_s: 0.13,
             span_s: 0.04,

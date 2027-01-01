@@ -23,6 +23,9 @@ pub const LEAD_S: f64 = 8.0;
 /// Sound searched after each piece: a call is a bat call when one like it
 /// comes within 0.6 s.
 const TRAIL_S: f64 = 1.0;
+/// A piece can be cut into this many equal parts (`call_shape` measures its
+/// calls in such parts).
+pub const PARTS: u64 = 4;
 /// Samples searched between two pauses.
 const RUN: usize = 1 << 12;
 
@@ -120,12 +123,12 @@ impl Measure for DetectedCalls {
         let samples = |s: f64| (s * f64::from(rate)) as u64;
         // On the columns that a search of the whole recording has.
         let hop = FrameConfig::for_rate(rate).hop as u64;
-        let whole = |s: f64| (samples(s) / hop).max(1) * hop;
+        let whole = |s: f64, step: u64| (samples(s) / step).max(1) * step;
         let params = settings.params();
         let longest_s = f64::from(params.max_call_ms.max(0.0) + params.merge_gap_ms.max(0.0)) / 1e3;
         Cut {
-            len: whole(PIECE_S),
-            lead: whole(LEAD_S),
+            len: whole(PIECE_S, hop * PARTS),
+            lead: whole(LEAD_S, hop),
             trail: samples(TRAIL_S + 2.0 * longest_s),
             edges: Edges::Whole,
         }
@@ -151,7 +154,7 @@ impl Measure for DetectedCalls {
             pace.rest().await?;
         }
         let mut calls = scanner.finish().calls;
-        calls.retain(|c| is_in(c, start, end));
+        calls.retain(|c| is_in(at(c), start, end));
         Some(calls)
     }
 
@@ -160,37 +163,53 @@ impl Measure for DetectedCalls {
     }
 
     fn join(
-        _: &SearchSettings,
+        settings: &SearchSettings,
         _: &(),
         pieces: &Pieces<'_, Vec<DetectedCall>>,
     ) -> Vec<DetectedCall> {
-        let all = in_order(pieces.pieces, |c| {
-            (c.event.start_sample, c.event.end_sample)
-        });
-        all.filter(|c| is_in(c, pieces.start, pieces.end))
+        let cut = Self::cut(settings, pieces.rate, pieces.total);
+        in_order(pieces.pieces, cut.len, |p| p, at)
+            .filter(|c| is_in(at(c), pieces.start, pieces.end))
             .cloned()
             .collect()
     }
 }
 
-fn is_in(c: &DetectedCall, start: u64, end: u64) -> bool {
-    c.event.start_sample < end && c.event.end_sample > start
+/// A call's first and last sample.
+fn at(c: &DetectedCall) -> (u64, u64) {
+    (c.event.start_sample, c.event.end_sample)
+}
+
+pub(crate) fn is_in((first, last): (u64, u64), start: u64, end: u64) -> bool {
+    first < end && last > start
 }
 
 /// The calls of all pieces in time order, each once: one that goes on into the
 /// next piece is in both. `at`: a call's first and last sample.
-pub(crate) fn in_order<'a, T>(
-    pieces: &'a [(Span, Arc<Vec<T>>)],
+///
+/// `searched`: samples that are searched in one go. Pieces can be parts of
+/// that. They then have the same calls, which can overlap in time. Two searches
+/// can find a little different calls where they meet, and the first one's count.
+pub(crate) fn in_order<'a, P, T: 'a>(
+    pieces: &'a [(Span, Arc<P>)],
+    searched: u64,
+    calls: impl Fn(&'a P) -> &'a Vec<T> + 'a,
     at: impl Fn(&T) -> (u64, u64) + 'a,
 ) -> impl Iterator<Item = &'a T> {
-    let mut last_end = 0;
-    pieces.iter().flat_map(move |(_, calls)| {
-        let before = last_end;
-        let new: Vec<&T> = calls
-            .iter()
-            .filter(|c| before == 0 || at(c).0 > before)
-            .collect();
-        last_end = calls.iter().map(|c| at(c).1).fold(before, u64::max);
+    // The last piece's search and end, and where the calls of its search and
+    // of the searches before it end.
+    let (mut search, mut piece_end) = (None, 0);
+    let (mut last_end, mut before) = (0, 0);
+    pieces.iter().flat_map(move |(span, piece)| {
+        let own = Some(span.start / searched.max(1));
+        if search != own {
+            (search, piece_end, before) = (own, 0, last_end);
+        }
+        let calls = calls(piece);
+        let is_new = |c: &&T| (before == 0 || at(c).0 > before) && at(c).0 >= piece_end;
+        let new: Vec<&T> = calls.iter().filter(is_new).collect();
+        last_end = calls.iter().map(|c| at(c).1).fold(last_end, u64::max);
+        piece_end = span.end;
         new
     })
 }
@@ -257,7 +276,10 @@ mod tests {
         for (from, to) in [(7.0, 9.0), (8.0, 8.05), (0.0, 1.0), (16.5, 20.0)] {
             let part = (at(from) as u64, at(to) as u64);
             let found = run::<DetectedCalls>(&settings, &(), &[x.clone()], RATE, part);
-            let own: Vec<_> = all.iter().filter(|c| is_in(c, part.0, part.1)).collect();
+            let own: Vec<_> = all
+                .iter()
+                .filter(|c| is_in(super::at(c), part.0, part.1))
+                .collect();
             assert!(!own.is_empty());
             assert_eq!(found.iter().collect::<Vec<_>>(), own, "{from} to {to} s");
         }
@@ -286,5 +308,28 @@ mod tests {
             let bytes = postcard::to_allocvec(&settings).unwrap();
             assert_eq!(postcard::from_bytes(&bytes), Ok(settings));
         }
+    }
+
+    /// Two calls at the same time: the short one starts after the edge that the
+    /// long one goes over.
+    #[test]
+    fn overlapping_calls_at_the_edge_of_a_piece_stay() {
+        let span = |start, end| Span {
+            start,
+            end,
+            from: start,
+            to: end,
+        };
+        let (long, short) = ((90, 130), (110, 120));
+        let pieces = [
+            (span(0, 100), Arc::new(vec![long])),
+            (span(100, 200), Arc::new(vec![long, short])),
+        ];
+        let joined = |searched| {
+            let all = in_order(&pieces, searched, |p| p, |c| *c);
+            all.copied().collect::<Vec<(u64, u64)>>()
+        };
+        assert_eq!(joined(400), [long, short]);
+        assert_eq!(joined(100), [long]);
     }
 }

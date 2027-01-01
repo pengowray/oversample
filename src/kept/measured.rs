@@ -280,6 +280,12 @@ pub struct Program {
     pub again: fn(Again) -> Pin<Box<dyn Future<Output = Outcome>>>,
 }
 
+/// `call-figures-3` is version 3 of `call-figures`.
+fn versioned(id: &str) -> Option<(&str, u32)> {
+    let (name, version) = id.rsplit_once('-')?;
+    Some((name, version.parse().ok()?))
+}
+
 impl Program {
     const fn of<M: KeptMeasure>() -> Self {
         Self {
@@ -287,6 +293,13 @@ impl Program {
             title: M::TITLE,
             rows: |r| Some(M::rows(&read(&r.settings)?)),
             check: |r| {
+                if *part_of::split_id(&r.id).0 != *M::ID {
+                    let why = format!(
+                        "made by an earlier version of {0}. Press Keep in the {0} tab for a new set.",
+                        M::TITLE
+                    );
+                    return Err(Some(why));
+                }
                 let saved = read(&r.settings).ok_or(None)?;
                 M::load(saved).map(|_| ()).map_err(Some)
             },
@@ -294,10 +307,15 @@ impl Program {
         }
     }
 
-    /// The program that made the set with the `auto` value `id`.
+    /// The program that made the set with the `auto` value `id`, or an earlier
+    /// version of it. Of those, [`check`](Self::check) says that they can't be
+    /// regenerated.
     pub fn of_set(id: &str) -> Option<&'static Self> {
         let (program, _) = part_of::split_id(id);
-        PROGRAMS.iter().find(|p| *p.id == *program)
+        let (name, version) = versioned(&program)?;
+        PROGRAMS
+            .iter()
+            .find(|p| versioned(p.id).is_some_and(|(own, newest)| own == name && version <= newest))
     }
 
     /// The first two settings on one line.
@@ -339,6 +357,9 @@ mod tests {
             }
         }
         assert_eq!(Program::of_set("calls-4"), None);
+        let older = Program::of_set("call-figures-2@5-80").unwrap();
+        assert_eq!(older.title, "Call measurements");
+        assert_eq!(Program::of_set("call-figures-99"), None);
     }
 
     #[test]

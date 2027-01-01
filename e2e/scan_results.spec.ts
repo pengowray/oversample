@@ -138,8 +138,11 @@ test("going back to a recording needs no new search for calls", async ({ page })
   const two = await calls("two.wav");
   const one = await calls("one.wav");
   expect(one.hash).not.toBe(two.hash);
+  // All pieces that were searched are kept, and no others come later.
+  const kept = async () => (await snap(page)).measureBytes;
+  const before = await kept();
   expect(await calls("two.wav")).toEqual(two);
   expect(await calls("one.wav")).toEqual(one);
-  const searches = scans.filter((s) => !s.startsWith("levels"));
-  expect(searches.sort()).toEqual(["bat calls of file 1", "bat calls of file 2"]);
+  expect(await kept()).toBe(before);
+  expect(scans.filter((s) => !s.startsWith("levels"))).toEqual([]);
 });

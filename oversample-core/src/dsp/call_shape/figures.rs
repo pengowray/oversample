@@ -2,6 +2,7 @@
 
 use super::shape::{self, Shape};
 use super::trace::{level_at, trace, Point, Search, Stretch};
+use crate::dsp::call_detect::CallKind;
 use crate::dsp::fft::{plan_fft_forward, plan_fft_inverse};
 use realfft::num_complex::Complex;
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,9 @@ pub struct Sweep {
 /// One call, click or other short sound.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CallFigures {
+    /// What the call detector takes it for. `None` for a sound under its band,
+    /// and one that the user marked.
+    pub kind: Option<CallKind>,
     /// Seconds from the recording's first sample.
     pub start_s: f64,
     pub end_s: f64,
@@ -103,8 +107,8 @@ pub struct CallFigures {
     pub hi_hz: f32,
     /// Its loudest moment, seconds after its start.
     pub loudest_at_s: f32,
-    /// The level then, dB (a full-scale sine: 0).
-    pub level_db: f32,
+    /// The level then, dB (a full-scale sine: 0). `None`: not measured.
+    pub level_db: Option<f32>,
     /// How far that is over the noise beside the call, dB.
     pub over_noise_db: f32,
     /// The noise hides its ends: it is longer than `end_s - start_s`.
@@ -114,9 +118,18 @@ pub struct CallFigures {
 }
 
 impl CallFigures {
-    /// Too near the noise for its length and name to say much.
-    pub fn is_faint(&self) -> bool {
-        self.over_noise_db < super::FAINT_DB
+    /// Probably a bat call, and no echo of one.
+    pub fn is_bat_call(&self) -> bool {
+        matches!(self.kind, Some(CallKind::Bat | CallKind::Single))
+    }
+
+    pub fn is_echo(&self) -> bool {
+        self.kind == Some(CallKind::Echo)
+    }
+
+    /// Probably no bat call, and no echo of one.
+    pub fn is_other(&self) -> bool {
+        !self.is_bat_call() && !self.is_echo()
     }
 
     pub fn length_ms(&self) -> f64 {
@@ -166,6 +179,7 @@ pub fn measure(samples: &[f32], rate: u32, first_s: f64, rough: &Rough) -> Optio
     }
     if let Some(click) = shape::click(samples, rate, (from, to), rough) {
         return Some(CallFigures {
+            kind: None,
             start_s: first_s + click.start_s,
             end_s: first_s + click.end_s,
             shape: Shape::Click,
@@ -173,7 +187,7 @@ pub fn measure(samples: &[f32], rate: u32, first_s: f64, rough: &Rough) -> Optio
             lo_hz: click.lo_hz,
             hi_hz: click.hi_hz,
             loudest_at_s: (click.loudest_s - click.start_s) as f32,
-            level_db: click.level_db,
+            level_db: Some(click.level_db),
             over_noise_db: click.over_noise_db,
             ends_in_noise: false,
             sweep: None,
@@ -214,6 +228,7 @@ pub fn measure(samples: &[f32], rate: u32, first_s: f64, rough: &Rough) -> Optio
         hz: path[i].hz as f32,
     };
     Some(CallFigures {
+        kind: None,
         start_s: first_s + start,
         end_s: first_s + end,
         shape: shape::name(clear, &line, &flattest, knee),
@@ -221,7 +236,7 @@ pub fn measure(samples: &[f32], rate: u32, first_s: f64, rough: &Rough) -> Optio
         lo_hz: lo as f32,
         hi_hz: hi as f32,
         loudest_at_s: (all[cut.loudest].time_s - start) as f32,
-        level_db: all[cut.loudest].db,
+        level_db: Some(all[cut.loudest].db),
         over_noise_db: all[cut.loudest].db - cut.noise_db,
         ends_in_noise: cut.in_noise,
         sweep: Some(Sweep {

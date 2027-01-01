@@ -31,6 +31,10 @@ def measure(path):
     return str(path), [json.loads(l) for l in out.splitlines()]
 
 
+def is_bat_call(c):
+    return c["kind"] in ("Bat", "Single")
+
+
 def figures(c):
     s = c["sweep"]
     f = {"length": (c["end_s"] - c["start_s"]) * 1e3, "peak": c["peak_hz"] / 1e3}
@@ -54,7 +58,7 @@ def main():
     for path, calls in json.load(open(CACHE)).items():
         if not calls or calls[0]["rate"] < 190_000:
             continue
-        calls = sorted((c["call"] for c in calls), key=lambda c: -c["over_noise_db"])
+        calls = sorted((c["call"] for c in calls if is_bat_call(c["call"])), key=lambda c: -c["over_noise_db"])
         calls = calls[: max(5, min(30, len(calls) // 3))]
         if len(calls) < 3:
             continue

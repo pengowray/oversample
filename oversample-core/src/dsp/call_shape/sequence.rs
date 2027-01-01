@@ -53,9 +53,51 @@ pub enum Phase {
     Buzz,
 }
 
-/// The time from the start of the call before to the start of this one, for
-/// each call, in seconds.
-pub fn intervals(calls: &[CallFigures]) -> Vec<Option<f64>> {
+/// Which of the calls listed are counted in medians, intervals and buzzes: the
+/// bat calls, or without any, all but the echoes.
+pub fn counted(calls: &[CallFigures]) -> Vec<bool> {
+    let has_bats = calls.iter().any(CallFigures::is_bat_call);
+    let counts = |c: &CallFigures| c.is_bat_call() || (!has_bats && !c.is_echo());
+    calls.iter().map(counts).collect()
+}
+
+/// A row of calls in time order, with what they have as a row. Each list has an
+/// entry for every call, also for those that are not counted.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Sequence {
+    pub counted: Vec<bool>,
+    /// The time from the start of the counted call before to the start of this
+    /// one, in seconds.
+    pub intervals: Vec<Option<f64>>,
+    pub phases: Vec<Option<Phase>>,
+    /// The share of the time with sound, over the calls that have an interval.
+    pub duty_cycle: Option<f64>,
+}
+
+impl Sequence {
+    pub fn of(calls: &[CallFigures]) -> Self {
+        let counted = counted(calls);
+        let (at, own): (Vec<usize>, Vec<&CallFigures>) = calls
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| counted[*i])
+            .unzip();
+        let gaps = intervals(&own);
+        let mut out = Self {
+            intervals: vec![None; calls.len()],
+            phases: vec![None; calls.len()],
+            duty_cycle: duty_cycle(&own, &gaps),
+            counted,
+        };
+        for ((i, gap), phase) in at.iter().zip(&gaps).zip(phases(&own, &gaps)) {
+            out.intervals[*i] = *gap;
+            out.phases[*i] = phase;
+        }
+        out
+    }
+}
+
+fn intervals(calls: &[&CallFigures]) -> Vec<Option<f64>> {
     (0..calls.len())
         .map(|i| {
             let before = calls.get(i.checked_sub(1)?)?;
@@ -65,12 +107,11 @@ pub fn intervals(calls: &[CallFigures]) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// The share of the time with sound, over the calls that have an interval.
-pub fn duty_cycle(calls: &[CallFigures]) -> Option<f64> {
+fn duty_cycle(calls: &[&CallFigures], gaps: &[Option<f64>]) -> Option<f64> {
     let (mut sound, mut time) = (0.0, 0.0);
-    for (i, gap) in intervals(calls).into_iter().enumerate() {
-        if let Some(gap) = gap {
-            let c = &calls[i - 1];
+    for (i, gap) in gaps.iter().enumerate() {
+        if let Some(gap) = *gap {
+            let c = calls[i - 1];
             sound += (c.end_s - c.start_s).min(gap);
             time += gap;
         }
@@ -78,10 +119,8 @@ pub fn duty_cycle(calls: &[CallFigures]) -> Option<f64> {
     (time > 0.0).then(|| sound / time)
 }
 
-/// Which calls belong to a feeding buzz or the approach before it. `calls`
-/// are in time order.
-pub fn phases(calls: &[CallFigures]) -> Vec<Option<Phase>> {
-    let gaps = intervals(calls);
+/// Which calls belong to a feeding buzz or the approach before it.
+fn phases(calls: &[&CallFigures], gaps: &[Option<f64>]) -> Vec<Option<Phase>> {
     let mut out = vec![None; calls.len()];
     let quick = |i: usize| {
         gaps[i].is_some_and(|g| g <= BUZZ_INTERVAL_S)

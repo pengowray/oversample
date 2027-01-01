@@ -160,13 +160,17 @@
 .cf-compare .cf-outside .cf-range {
     color: inherit;
 }
-.cf-faint {
+.cf-others {
     display: flex;
     align-items: center;
     justify-content: space-between;
     padding: 2px 11px;
     font-size: 11px;
     color: #999;
+}
+/* Echoes, and sounds that are no bat calls. */
+.cf-list .cf-quiet:not(.selected) td {
+    color: #8f8f8f;
 }
 .cf-list td.detection-col-num {
     padding-right: 6px;

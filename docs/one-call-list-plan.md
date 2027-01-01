@@ -1,6 +1,6 @@
 # Plan: one list of calls for Call detection and Call measurements
 
-Status: proposal, 2027-01-01. Nothing here is built.
+Status: built, 2027-01-01. What differs from the plan is under "As built".
 
 Call detection (In-built) and Call measurements find calls with different code, so the two
 tabs list different calls for the same recording. This plan makes them use one list.
@@ -78,9 +78,21 @@ new run of the corpus test.
 - For the same part, both tabs, the marks, the CSV and the MP4 have the same number of calls.
 - Sets kept as `calls-4` and `call-figures-2` still open, and Regenerate works or says why not.
 
-## Decisions for the owner
+## As built
 
-1. **Echoes:** listed in grey with the name Echo (proposed), or left out.
-2. **What Call measurements lists at first:** bat calls and single calls (proposed), or every
-   sound that the detector finds.
-3. **Sounds under 15 kHz:** only in Call measurements, as now (proposed), or in both tabs.
+- The detector's pieces are 8 s, and 99.8% (bat recordings) and 94.9% (others) of the
+  detections are those of one run over the whole file.
+- Call measurements has pieces of 2 s, so that the first figures come as soon as before. Each
+  searches the whole 8 s piece around it. In the 416 recordings both tabs have the same sounds.
+- A call is an echo when it starts within 30 ms of the end of a bat call, has no other
+  frequencies, and is at least 10 dB quieter (18 dB after the first 8 ms).
+- Sounds under 15 kHz that are less than 15 dB over the noise are left out.
+- A set kept as `call-figures-2` stays as it is. Regenerate says that it was made by an earlier
+  version.
+
+## Decisions of the owner, 2027-01-01
+
+1. **Echoes:** grey, with the name Echo. They are not counted as bat calls or in the medians.
+2. **What Call measurements lists at first:** bat calls and single calls, with their echoes.
+   Other sounds are one press away. Without any bat call, the other sounds are listed.
+3. **Sounds under 15 kHz:** not asked. Only in Call measurements, as before.

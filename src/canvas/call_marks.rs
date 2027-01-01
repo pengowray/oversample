@@ -10,13 +10,15 @@
 use crate::call_figures::{text, CallPieces, ShownCall};
 use crate::canvas::spectrogram_renderer::freq_to_y;
 use crate::canvas::voice_marks::MarksView;
-use crate::dsp::call_shape::CallFigures;
+use crate::dsp::call_shape::{CallFigures, CallsOfPart};
 use std::f64::consts::TAU;
 use web_sys::CanvasRenderingContext2d;
 
 /// The line of the call in the tab, and of the others.
 const SHOWN_COLOR: &str = "#ffffff";
 const OTHER_COLOR: &str = "rgba(255, 255, 255, 0.75)";
+/// Echoes, and sounds that are no bat calls.
+const QUIET_COLOR: &str = "rgba(170, 170, 170, 0.75)";
 const EDGE_COLOR: &str = "rgba(0, 0, 0, 0.7)";
 /// The typical call of the bat book.
 pub const TYPICAL_COLOR: &str = "#7fe3ff";
@@ -35,6 +37,7 @@ const LABEL_HEIGHT: f64 = 15.0;
 const LABEL_PAD: f64 = 3.0;
 const LABEL_BACK: &str = "rgba(0, 0, 0, 0.72)";
 const LABEL_TEXT: &str = "#e6e6e6";
+const LABEL_TEXT_QUIET: &str = "#a8a8a8";
 const LABEL_TEXT_SHOWN: &str = "#ffffff";
 
 /// A point of a call. Each has a shape of its own, here and in the table.
@@ -73,13 +76,19 @@ impl CallPoint {
 /// What is drawn over a view.
 pub struct CallMarks<'a> {
     pub pieces: &'a CallPieces,
-    /// Sounds near the noise too.
-    pub faint: bool,
+    /// The recording's sample rate.
+    pub rate: u32,
+    /// Sounds that are no bat calls too.
+    pub others: bool,
     /// Where the annotations with a label start, seconds. A kept call has its
     /// name there, and none here.
     pub labelled: &'a [f64],
     /// The call in the open tab.
     pub shown: Option<&'a ShownCall>,
+}
+
+fn is_quiet(c: &CallFigures) -> bool {
+    c.kind.is_some() && !c.is_bat_call()
 }
 
 struct Placed {
@@ -157,7 +166,11 @@ impl Painter<'_> {
 
     fn call(&self, c: &CallFigures, is_shown: bool) {
         let width = (c.end_s - c.start_s) * self.view.px_per_sec;
-        let color = if is_shown { SHOWN_COLOR } else { OTHER_COLOR };
+        let color = match is_shown {
+            true => SHOWN_COLOR,
+            false if is_quiet(c) => QUIET_COLOR,
+            false => OTHER_COLOR,
+        };
         let Some(s) = c.sweep.as_ref().filter(|_| width >= LEAST_LINE_PX) else {
             // A click has all frequencies at once, and no path.
             let t = c.start_s + f64::from(c.loudest_at_s);
@@ -196,7 +209,7 @@ impl Painter<'_> {
     /// when that would too.
     fn label(&self, c: &CallFigures, is_shown: bool, placed: &mut Vec<Placed>) {
         if !self.text_at(c, &text::label(c), is_shown, placed) {
-            self.text_at(c, text::name(c.shape), is_shown, placed);
+            self.text_at(c, text::name(c), is_shown, placed);
         }
     }
 
@@ -246,10 +259,10 @@ impl Painter<'_> {
             self.ctx.set_fill_style_str(LABEL_BACK);
             self.ctx.fill_rect(left, top, width, LABEL_HEIGHT);
         }
-        let color = if is_shown {
-            LABEL_TEXT_SHOWN
-        } else {
-            LABEL_TEXT
+        let color = match is_shown {
+            true => LABEL_TEXT_SHOWN,
+            false if is_quiet(c) => LABEL_TEXT_QUIET,
+            false => LABEL_TEXT,
         };
         self.ctx.set_fill_style_str(color);
         crate::view_3d::fill_text(self.ctx, text, left + LABEL_PAD, middle);
@@ -310,11 +323,8 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
     let (from, to) = (time_at(left), time_at(right));
     let shown = marks.shown.map(|s| &s.call);
     let is_shown = |c: &CallFigures| shown.is_some_and(|s| s.start_s == c.start_s);
-    let calls: Vec<&CallFigures> = marks
-        .pieces
-        .iter()
-        .flat_map(|(_, p)| p.iter())
-        .filter(|c| marks.faint || !c.is_faint())
+    let calls: Vec<&CallFigures> = CallsOfPart::all(marks.pieces, marks.rate)
+        .filter(|c| marks.others || !c.is_other())
         .filter(|c| c.end_s > from && c.start_s < to && !is_shown(c))
         .collect();
     let shown = shown.filter(|c| c.end_s > from && c.start_s < to);
@@ -355,8 +365,13 @@ pub fn draw_call_marks(ctx: &CanvasRenderingContext2d, marks: &CallMarks<'_>, vi
             p.typical_name(t, &mut placed);
         }
     }
-    for c in calls.iter().filter(|c| !is_labelled(c)) {
-        p.label(c, false, &mut placed);
+    // Calls before echoes, which get a label where there is room for one.
+    for quiet in [false, true] {
+        for c in calls.iter().filter(|c| is_quiet(c) == quiet) {
+            if !is_labelled(c) {
+                p.label(c, false, &mut placed);
+            }
+        }
     }
     ctx.restore();
 }

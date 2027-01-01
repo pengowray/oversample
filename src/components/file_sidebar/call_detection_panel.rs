@@ -45,7 +45,6 @@ use leptos::prelude::*;
 use leptos::task::spawn_local;
 use listed::Listed;
 use parts::{in_force_line, section_head, settings_button, Fold};
-use std::rc::Rc;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -192,10 +191,10 @@ fn row_tooltip(n: usize, call: &DetectedCall, train: Option<usize>) -> String {
 }
 
 /// The calls of the parts of a search as one, from what was found in each.
-fn joined(found: &[(PartOf, Rc<Found>)]) -> Option<Found> {
+fn joined(found: &[(PartOf, Found)]) -> Option<Found> {
     let (part, last) = found.last()?;
     if part.is_none() {
-        return Some((**last).clone());
+        return Some(last.clone());
     }
     let parts = found
         .iter()

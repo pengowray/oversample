@@ -335,7 +335,8 @@ pub fn listings() -> Vec<Listing> {
         listing!(CallFiguresState {
             show_on_spectrogram => In(&["overlays.call_figures"]),
             used => NotSetting("set when the Call measurements tab is first shown"),
-            faint => NotSetting("which calls the open tab lists, for the session"),
+            others => NotSetting("which sounds the open tab lists, for the session"),
+            without_bats => NotSetting("what the open tab found"),
             listed => RESULT,
             chosen => NotSetting("a selection in a list"),
             species => NotSetting("a selection in a list"),

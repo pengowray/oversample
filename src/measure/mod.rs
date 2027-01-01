@@ -41,6 +41,7 @@ use crate::region::Sound;
 use crate::state::AppState;
 use oversample_core::measure::{Edges, Measure, Pace, PieceSound, Pieces, Span};
 use queue::{PieceKey, Slices, Urgency};
+use scan::on_screen;
 use std::sync::Arc;
 
 /// Why a piece was not measured.
@@ -288,6 +289,38 @@ pub async fn get_with_progress<M: Measure>(
         done,
     )
     .await
+}
+
+/// The result for samples `start..end` of a recording that is searched as a
+/// whole, for a tab or a button. Pieces whose sound can't be read are left out.
+/// `priority` is asked for again and again, and counts while the recording is
+/// the one on screen. `done` is called with the share measured, 0 to 1. `None`:
+/// it is not `wanted` any more, or the recording was closed.
+#[allow(clippy::too_many_arguments)]
+pub async fn get_readable<M: Measure>(
+    state: AppState,
+    sound: &Sound,
+    settings: &M::Settings,
+    how: &M::Join,
+    span: (u64, u64),
+    priority: impl Fn() -> Priority + 'static,
+    wanted: &dyn Fn() -> bool,
+    done: &dyn Fn(f64),
+) -> Option<M::Out> {
+    let wanted = || wanted() && sound.is_open(state);
+    let slices = Slices::new(on_screen(state, sound.key.file, priority), &wanted);
+    let plan = plan::<M>(sound, settings, span);
+    let count = plan.len() as f64;
+    let mut pieces = Vec::new();
+    for (i, (s, alone)) in plan.into_iter().enumerate() {
+        match piece::<M>(state, sound, settings, (s, alone), &slices).await {
+            Ok(made) => pieces.push((s, made)),
+            Err(Ended::Unreadable) if wanted() => {}
+            Err(_) => return None,
+        }
+        done((i + 1) as f64 / count);
+    }
+    Some(join::<M>(sound, settings, how, span, &pieces))
 }
 
 #[allow(clippy::too_many_arguments)]

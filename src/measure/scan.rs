@@ -84,7 +84,7 @@ impl<S: Scan> Ask<S> {
 }
 
 /// `priority` while `file` is the recording on screen, else after all others.
-fn on_screen(
+pub(super) fn on_screen(
     state: AppState,
     file: Option<u64>,
     priority: impl Fn() -> Priority + 'static,
@@ -96,7 +96,7 @@ fn on_screen(
 }
 
 /// For the results that `tab` shows: they come first while it is open.
-pub fn of_tab(state: AppState, tab: RightSidebarTab) -> impl Fn() -> Priority + 'static {
+pub fn of_tab(state: AppState, tab: RightSidebarTab) -> impl Fn() -> Priority + Clone + 'static {
     move || match state.panels.right_tab().try_get_untracked() == Some(tab) {
         true => Priority::Tab,
         false => Priority::Ahead,
