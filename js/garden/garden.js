@@ -12,7 +12,15 @@ import {Stage} from './stage.js'
 
 let models
 // The models are kept: a box that is opened again needs no second download.
-const load = () => models ||= new GLTFLoader().loadAsync(new URL('parts.glb', import.meta.url).href).then(g => g.scene.children.map(full), e => { models = null; throw e })
+const load = () => models ||= new GLTFLoader().loadAsync(new URL('parts.glb', import.meta.url).href).then(g => models_(g.scene.children), e => { models = null; throw e })
+
+// Each model has its lighter copy's list of triangles in `userData.lite` of its geometry
+// (research/salience/lighten_models.mjs).
+function models_(nodes) {
+  const meshes = o => { const all = []; o.traverse(m => { if (m.isMesh) all.push(m) }); return all }
+  const lite = new Map(nodes.filter(o => o.name.endsWith('_lite')).map(o => [o.name.slice(0, -5), meshes(o)]))
+  return nodes.filter(o => !o.name.endsWith('_lite')).map(o => { meshes(o).forEach((m, i) => { m.geometry.userData = {lite: lite.get(o.name)?.[i].geometry.index} }); return full(o) })
+}
 
 // The positions in the file are whole numbers and the model's size is its node's scale
 // (research/salience/pack_models.py). The copies of a model have a place and size of their own.

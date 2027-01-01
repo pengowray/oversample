@@ -5,6 +5,8 @@ viewer/players.glb: the same models with fewer bits (KHR_mesh_quantization).
 
 Positions get 16 bits over a model's largest coordinate, normals and colours 8. The largest
 coordinate is the scale of the model's node; js/garden/garden.js puts it into the positions.
+
+Run lighten_models.mjs after it: that adds the lighter copies for phones to the file.
 """
 
 import gzip
