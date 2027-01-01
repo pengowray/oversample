@@ -1,7 +1,7 @@
-//! "Call measurements" sidebar tab: the figures and the name of a call, what
-//! a row of calls has in common, the bat book species with figures like it,
-//! and a list of the calls in the part chosen in the bar above
-//! (`crate::region`).
+//! The calls in the Calls tab, with the in-built detector: what they have in
+//! common, the bat book species with figures like the chosen one's, and the list
+//! of the calls in the part chosen in the bar above (`crate::region`). The
+//! chosen call's figures are under its row.
 
 use crate::bat_book::auto_resolve::{country_region, find_species, get_scientific_name};
 use crate::bat_book::call_sketch::{self, CallSketch};
@@ -10,6 +10,7 @@ use crate::call_figures::book::{self, Figure, Fit};
 use crate::call_figures::{self, csv, index_shown, text, Compared, Listed, ShownCall};
 use crate::canvas::call_marks::{CallPoint, TYPICAL_COLOR};
 use crate::components::bat_book_menu::region_text;
+use crate::components::file_sidebar::call_detection_panel::kind_tooltip;
 use crate::components::off_button::OffButton;
 use crate::dsp::call_shape::sequence::{counted, Phase, Sequence, Spread};
 use crate::dsp::call_shape::{CallFigures, CallsOfPart, MarkedSound, Which};
@@ -23,9 +24,10 @@ use crate::overlays::SettingsPlace;
 use crate::pip::focus::Bands;
 use crate::region::{self, pulses, tabs, Kind, Part};
 use crate::state::store_fields::*;
-use crate::state::{AppState, LayerPanel, RightSidebarTab};
-use crate::web_util::at_reading_pace;
+use crate::state::{ActiveFocus, AppState, LayerPanel, Selection};
+use crate::web_util::{at_reading_pace, next_frame};
 use leptos::prelude::*;
+use leptos::task::spawn_local;
 use std::sync::Arc;
 
 /// The longest part that is measured as one sound when no call is found in it.
@@ -33,9 +35,11 @@ const LONGEST_MARKED_S: f64 = 0.5;
 /// Rows of the call list before "Show all".
 const FIRST_CALLS: usize = 100;
 /// Species before "Show all".
-const FIRST_SPECIES: usize = 6;
+const FIRST_SPECIES: usize = 2;
 /// The typical calls in the book are of bats. Lower sounds are not compared.
 const LOWEST_BAT_HZ: f32 = 8_000.0;
+/// Of [`ROWS`], those that the list and the short table of medians have.
+const IN_LIST: usize = 2;
 /// Fewer values than this have no range worth showing.
 const LEAST_FOR_RANGE: usize = 4;
 
@@ -66,7 +70,7 @@ fn marked_band(part: &Part, searched: PulseBand) -> PulseBand {
     }
 }
 
-/// A row of the first table.
+/// A figure of a call.
 struct Row {
     name: &'static str,
     about: &'static str,
@@ -86,6 +90,7 @@ fn whole(v: f64) -> String {
     format!("{v:.0}")
 }
 
+/// The first [`IN_LIST`] are columns of the list too.
 static ROWS: [Row; 8] = [
     Row {
         name: "Length, ms",
@@ -221,14 +226,43 @@ fn alike(calls: &[CallFigures]) -> Vec<&CallFigures> {
     }
 }
 
-/// "44.1–49.0", for the middle half of the calls.
+/// "44.1–49.0", for the middle half of the calls. With a minus sign, "−0.8 to
+/// −0.5".
 fn range_text(s: &Spread, write: fn(f64) -> String) -> String {
     let (from, to) = (write(s.from), write(s.to));
     if from == to {
         from
+    } else if s.from >= 0.0 {
+        // The word joiners keep it on one line.
+        format!("{from}\u{2060}–\u{2060}{to}")
     } else {
         format!("{from} to {to}")
     }
+}
+
+/// A row of the medians.
+fn median_row(
+    state: AppState,
+    name: &'static str,
+    about: &'static str,
+    median: String,
+    range: Option<String>,
+) -> impl IntoView {
+    let explained = format!("{name}: {about}");
+    view! {
+        <tr
+            title=about
+            on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
+        >
+            <th scope="row"><button class="voice-name">{name}</button></th>
+            <td class="voice-num">{median}</td>
+            <td class="voice-num cf-all">{range}</td>
+        </tr>
+    }
+}
+
+fn count(n: usize, one: &str, many: &str) -> String {
+    format!("{n} {}", if n == 1 { one } else { many })
 }
 
 /// The harmonics, such as "1st measured" and "3rd −18 dB".
@@ -280,14 +314,59 @@ fn labelled(state: AppState) -> Option<&'static CallSketch> {
     })
 }
 
+/// The place of `call` among the detector's results, whose boxes are on the
+/// spectrogram. Both lists have the same calls, but the measured start and end
+/// are more exact.
+fn detection_of(state: AppState, call: &CallFigures) -> Option<usize> {
+    if !region::step::searched(state) {
+        return None;
+    }
+    let shared = |from: f64, to: f64| to.min(call.end_s) - from.max(call.start_s);
+    state.call_detection.detected().with(|all| {
+        let each = all.iter().enumerate();
+        each.map(|(i, d)| (i, shared(d.start_s, d.end_s)))
+            .filter(|(_, s)| *s > 0.0)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    })
+}
+
+/// The list's row that is open, and the figures under it.
+fn open_row(list: NodeRef<leptos::html::Table>) -> Option<(web_sys::Element, web_sys::Element)> {
+    let row = list.get_untracked()?.query_selector("tr.selected").ok()??;
+    let figures = row.next_element_sibling()?;
+    Some((row, figures))
+}
+
+/// Scrolls the open row and its figures into view, after they are drawn. A row
+/// that was pressed at `pressed_y` first goes back to that place: the figures
+/// of another row above it are closed now.
+fn show_open_row(list: NodeRef<leptos::html::Table>, pressed_y: Option<f64>) {
+    spawn_local(async move {
+        next_frame().await;
+        let Some((row, figures)) = open_row(list) else {
+            return;
+        };
+        if let Some(y) = pressed_y {
+            if let Ok(Some(panel)) = row.closest(".sidebar-panel") {
+                let moved = row.get_bounding_client_rect().top() - y;
+                panel.set_scroll_top(panel.scroll_top() + moved.round() as i32);
+            }
+        }
+        let options = web_sys::ScrollIntoViewOptions::new();
+        options.set_block(web_sys::ScrollLogicalPosition::Nearest);
+        figures.scroll_into_view_with_scroll_into_view_options(&options);
+        row.scroll_into_view_with_scroll_into_view_options(&options);
+    });
+}
+
 #[component]
-pub(crate) fn CallFiguresPanel() -> impl IntoView {
+pub(super) fn CallFiguresPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
     call_figures::tab_opened(state);
     let is_open = Memo::new(move |_| call_figures::open_sound(state).is_some());
 
-    let part =
-        Memo::new(move |_| region::shown_part(state, tabs::needs(RightSidebarTab::CallFigures)?));
+    let part = Memo::new(move |_| region::shown_part(state, tabs::bat_calls()));
     let sound = Memo::new(move |_| part.with(|p| p.as_ref().map(|p| p.sound.clone())));
     let settings = Memo::new(move |_| call_figures::settings(state, &sound.get()?));
     Effect::new(move |_| {
@@ -426,6 +505,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         let _ = state.call_figures.listed().try_set(None);
     });
 
+    let table = NodeRef::<leptos::html::Table>::new();
     let show_call = move |i: usize| {
         let Some((sound, call)) = list.with_untracked(|l| {
             let l = l.as_ref()?;
@@ -444,6 +524,39 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         );
     };
 
+    // A call chosen in the picture or with the arrows: show its row.
+    let pressed_y = StoredValue::new(None::<f64>);
+    Effect::new(move |before: Option<()>| {
+        state.call_figures.chosen().track();
+        let y = pressed_y.try_update_value(Option::take).flatten();
+        if before.is_some() {
+            show_open_row(table, y);
+        }
+    });
+    // Its box, for the "Call detection results" overlay and the bar's
+    // "Detected call".
+    Effect::new(move |_| {
+        let Some(chosen) = state.call_figures.chosen().get() else {
+            return;
+        };
+        let call = call().filter(|c| (c.start_s - chosen.start_s).abs() < 0.002);
+        let detection = call.and_then(|c| detection_of(state, &c));
+        if detection.is_some() && state.call_detection.selected_index().get_untracked() != detection
+        {
+            state.call_detection.selected_index().set(detection);
+        }
+    });
+    let hover = move |i: Option<usize>| {
+        let call = i.and_then(|i| list.with_untracked(|l| l.as_ref()?.calls.get(i).cloned()));
+        let detection = untrack(|| call.and_then(|c| detection_of(state, &c)));
+        if state.call_detection.hovered_index().get_untracked() != detection {
+            state.call_detection.hovered_index().set(detection);
+        }
+    };
+    on_cleanup(move || {
+        let _ = state.call_detection.hovered_index().try_set(None);
+    });
+
     let no_bats = move || {
         let has_others_only = list.with(|l| {
             l.as_ref()
@@ -454,17 +567,242 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         })
     };
 
-    // Above the table: the call's name, and which of the calls it is.
+    // How many calls there are.
     let heading = move || {
-        let (n, is_marked, counts) = list.with(|l| {
-            l.as_ref().map_or((0, false, true), |l| {
-                let counts = index.get().and_then(|i| counted(&l.calls).get(i).copied());
-                (l.calls.len(), l.is_marked, counts.unwrap_or(true))
-            })
+        let (bats, echoes) = list.with(|l| {
+            let calls = l.as_ref().map(|l| l.calls.clone()).unwrap_or_default();
+            let bats = calls.iter().filter(|c| c.is_bat_call()).count();
+            (bats, calls.iter().filter(|c| c.is_echo()).count())
         });
-        let Some((i, c)) = index.get().zip(call()) else {
-            return ().into_any();
+        (bats > 0).then(|| {
+            view! {
+                <div class="cf-heading">
+                    <div class="cf-count">{count(bats, "bat call", "bat calls")}</div>
+                    {(echoes > 0).then(|| view! {
+                        <div class="cf-echoes" title="Echoes are left out of the medians">
+                            {count(echoes, "echo", "echoes")}
+                        </div>
+                    })}
+                </div>
+            }
+        })
+    };
+
+    // What the calls have in common, one by one and as a row of calls.
+    let all_medians = RwSignal::new(false);
+    let medians = move || {
+        let calls = list
+            .with(|l| l.as_ref().map(|l| l.calls.clone()))
+            .unwrap_or_default();
+        let group = alike(&calls);
+        let n = group.len();
+        if n < 2 {
+            return None;
+        }
+        let all = all_medians.get();
+        let median = |r: &'static Row| {
+            let s = Spread::of(group.iter().filter_map(|c| (r.value)(c)))?;
+            let range = (n >= LEAST_FOR_RANGE).then(|| range_text(&s, r.write));
+            Some(median_row(state, r.name, r.about, (r.write)(s.median), range).into_any())
         };
+        let (first, rest) = ROWS.split_at(IN_LIST);
+        let mut rows: Vec<AnyView> = first.iter().filter_map(median).collect();
+
+        let row = Sequence::of(&calls);
+        let gaps = Spread::of(row.intervals.iter().flatten().map(|s| s * 1000.0));
+        if let Some(gaps) = &gaps {
+            let counted = row.counted.iter().filter(|c| **c).count();
+            let range = (counted > LEAST_FOR_RANGE).then(|| range_text(gaps, text::ms));
+            rows.push(median_row(
+                state,
+                "Interval, ms",
+                "The time from the start of a call to the start of the next one. Longer gaps than 0.6 s are left out.",
+                text::ms(gaps.median),
+                range,
+            ).into_any());
+        }
+        if all {
+            rows.extend(rest.iter().filter_map(median));
+        }
+        let single = |name, about, value: Option<String>| {
+            let explained = format!("{name}: {about}");
+            view! {
+                <tr
+                    title=about
+                    on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
+                >
+                    <th scope="row"><button class="voice-name">{name}</button></th>
+                    {match value {
+                        Some(v) => view! { <td class="voice-num" colspan="2">{v}</td> }.into_any(),
+                        None => view! { <td class="voice-num voice-missing" colspan="2">"not found"</td> }.into_any(),
+                    }}
+                </tr>
+            }
+            .into_any()
+        };
+        if let Some((gaps, share)) = gaps.as_ref().zip(row.duty_cycle) {
+            let buzzes = buzzes(&calls, &row);
+            if all {
+                rows.push(single(
+                    "Calls per second",
+                    "1 second divided by the median interval.",
+                    Some(format!("{:.1}", 1000.0 / gaps.median)),
+                ));
+                rows.push(single(
+                    "Duty cycle",
+                    "The share of the time that the calls take up.",
+                    Some(format!("{:.0}%", share * 100.0)),
+                ));
+            }
+            // One that was found is worth a row at any time.
+            if all || !buzzes.is_empty() {
+                rows.push(single(
+                    "Feeding buzz",
+                    "Very quick, short calls after calls that come closer and closer together: the bat is catching an insect.",
+                    match buzzes.as_slice() {
+                        [] => None,
+                        [(from, to)] => Some(format_time_range_short(*from, *to)),
+                        all => Some(format!("{} found", all.len())),
+                    },
+                ));
+            }
+        }
+        Some(view! {
+            <table class="voice-table cf-medians">
+                <thead>
+                    <tr class="voice-subhead">
+                        <td></td>
+                        <th scope="col" class="voice-num" title=format!("The median of {n} calls")>"Median"</th>
+                        <th scope="col" class="voice-num" title="The middle half of the calls">
+                            {(n >= LEAST_FOR_RANGE).then_some("Usual range")}
+                        </th>
+                    </tr>
+                </thead>
+                <tbody>{rows}</tbody>
+            </table>
+            <button class="cf-link cf-more" on:click=move |_| all_medians.update(|a| *a = !*a)>
+                {if all { "Fewer medians" } else { "More medians" }}
+            </button>
+        })
+    };
+
+    let all_species = RwSignal::new(false);
+    let species = move || {
+        let call = call().filter(is_bat)?;
+        let number = index.get()? + 1;
+        let mut fits = region_species.with(|s| book::ranked(&call, s));
+        // The recording's own species comes first, also when it is in no list
+        // of the region.
+        let own = own_species.get().and_then(call_sketch::for_species);
+        let own = own.and_then(|s| book::fit(&call, s));
+        if let Some(own) = &own {
+            fits.retain(|f| f.species.id != own.species.id);
+        }
+        let close = fits.iter().filter(|f| f.is_close()).count();
+        let total = fits.len() + usize::from(own.is_some());
+        let all = all_species.get();
+        // With the region of the recording, the right species is among the
+        // first 5 about twice as often (`research/call-figures/rank.py`).
+        let (region, from) = match state.bat_book.region().get() {
+            BatBookRegion::Global => ("Worldwide. Choose a region".to_string(), None),
+            _ => region_text(state),
+        };
+        let choose_region = from.is_none();
+        let place = SettingsPlace::Menu(LayerPanel::BatBook);
+        let compare = move |species: Option<&'static str>| {
+            let file = file.get_untracked();
+            state
+                .call_figures
+                .species()
+                .set(Some(Compared { file, species }));
+        };
+        let row = |f: Fit, is_own: bool| {
+            let id = f.species.id.as_str();
+            let against = call.clone();
+            let fit = f.clone();
+            let is_on = move || compared.get() == Some(id);
+            view! {
+                <button
+                    class="cf-species"
+                    class:selected=is_on
+                    aria-expanded=move || is_on().to_string()
+                    title=format!("{}: compare with this species", f.species.scientific_name)
+                    on:click=move |_| compare((!untrack(is_on)).then_some(id))
+                >
+                    <span class="cf-species-name">
+                        {f.name()}
+                        {is_own.then(|| view! { <span class="cf-own">" (recording\u{2019}s label)"</span> })}
+                    </span>
+                </button>
+                {move || is_on().then(|| comparison(&against, &fit))}
+            }
+        };
+        // Folded: the closest few, in a line. A press on one opens the list
+        // and compares it.
+        let near = own
+            .iter()
+            .chain(fits.iter().take(close))
+            .take(FIRST_SPECIES);
+        let near: Vec<_> = near.map(|f| (f.name(), f.species.id.as_str())).collect();
+        let n_near = near.len();
+        let line = (!all).then(|| {
+            let names = near.into_iter().enumerate().map(|(i, (name, id))| {
+                let comma = if i + 1 < n_near { ", " } else { "" };
+                view! {
+                    <button
+                        class="cf-near"
+                        title="Compare with this species"
+                        on:click=move |_| {
+                            compare(Some(id));
+                            all_species.set(true);
+                        }
+                    >{name}</button>
+                    {comma}
+                }
+            });
+            view! {
+                <div class="cf-near-line">
+                    {names.collect_view()}
+                    {(n_near == 0).then_some("No species has a similar call.")}
+                </div>
+            }
+        });
+        Some(view! {
+            <div class="cf-section">
+                <div class="cf-section-head">
+                    <span title="Bat book species, closest first. Compared by length, peak, start, characteristic and end frequency">
+                        {format!("Species with calls like call {number}")}
+                    </span>
+                    <button class="cf-link" on:click=move |_| all_species.update(|a| *a = !*a)>
+                        {if all { "Show fewer".to_string() } else { format!("Show all {total}") }}
+                    </button>
+                </div>
+                {line}
+                {(all || choose_region).then(|| view! {
+                    <button
+                        class="cf-link cf-more cf-region"
+                        title=from
+                        on:click=move |ev: web_sys::MouseEvent| {
+                            ev.stop_propagation();
+                            place.open(state);
+                        }
+                    >
+                        {region}
+                    </button>
+                })}
+                <div class="voice-hint cf-note">"This does not identify the bat."</div>
+                {all.then(|| view! {
+                    {own.map(|f| row(f, true))}
+                    {fits.into_iter().map(|f| row(f, false)).collect_view()}
+                })}
+            </div>
+        })
+    };
+
+    // Which call is open, with the calls beside it.
+    let steps = move || {
+        let n = list.with(|l| l.as_ref().map_or(0, |l| l.calls.len()));
+        let i = index.get().filter(|_| n > 1)?;
         let step = move |to: Option<usize>, label: &'static str, sign: &'static str| {
             let to = to.filter(|&t| t < n);
             view! {
@@ -484,61 +822,33 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                 </button>
             }
         };
-        view! {
-            <div class="cf-heading">
-                <div class="cf-name">
-                    {text::name(&c)}
-                </div>
-                {(n > 1).then(|| view! {
-                    <div class="cf-steps">
-                        {step(i.checked_sub(1), "Previous call", "\u{2039}")}
-                        <span>{format!("{} of {n}", i + 1)}</span>
-                        {step(Some(i + 1), "Next call", "\u{203a}")}
-                    </div>
-                })}
+        Some(view! {
+            <div class="cf-steps">
+                {step(i.checked_sub(1), "Previous call", "\u{2039}")}
+                <span>{format!("{} of {n}", i + 1)}</span>
+                {step(Some(i + 1), "Next call", "\u{203a}")}
             </div>
-            <div class="cf-meaning">{text::meaning(&c)}</div>
-            {(!counts).then(|| view! {
-                <div class="voice-hint cf-note">"Left out of the medians and the sequence."</div>
-            })}
-            {is_marked.then(|| view! {
-                <div class="voice-hint cf-note">
-                    "No separate call found. The whole selection is measured as one sound."
-                </div>
-            })}
-            {c.ends_in_noise.then(|| view! {
-                <div class="voice-hint cf-note">
-                    "Noise hides the start or end, so the call is longer than shown."
-                </div>
-            })}
-        }
-        .into_any()
+        })
     };
 
-    let figures = move || {
-        let Some(c) = call() else {
-            return ().into_any();
-        };
-        let calls = list
-            .with(|l| l.as_ref().map(|l| l.calls.clone()))
-            .unwrap_or_default();
-        let group = alike(&calls);
-        let several = group.len() > 1;
-        let rows = ROWS.iter().map(|r| {
-            let name = r.name;
+    let select = move |c: &CallFigures| {
+        state.interaction.selection().set(Some(Selection {
+            time_start: c.start_s,
+            time_end: c.end_s,
+            freq_low: Some(f64::from(c.lo_hz)),
+            freq_high: Some(f64::from(c.hi_hz)),
+        }));
+        let focus = state.interaction.active_focus();
+        focus.set(Some(ActiveFocus::TransientSelection));
+    };
+    // Under the open row: what its name means, and its other figures.
+    let details = move |c: CallFigures, counts: bool, is_marked: bool| {
+        let rows = ROWS[IN_LIST..].iter().filter_map(|r| {
+            let own = (r.write)((r.value)(&c)?);
             let about = r.about;
-            let own = (r.value)(&c).map(r.write);
-            let spread = several
-                .then(|| Spread::of(group.iter().filter_map(|c| (r.value)(c))))
-                .map(|s| {
-                    s.map(|s| {
-                        let range = (group.len() >= LEAST_FOR_RANGE).then(|| range_text(&s, r.write));
-                        ((r.write)(s.median), range)
-                    })
-                });
-            let explained = format!("{name}: {about}");
-            let (first, rest) = name.split_at(name.find(' ').unwrap_or(name.len()));
-            view! {
+            let explained = format!("{}: {about}", r.name);
+            let (first, rest) = r.name.split_at(r.name.find(' ').unwrap_or(r.name.len()));
+            Some(view! {
                 <tr
                     title=about
                     on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
@@ -550,253 +860,129 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                             {rest}
                         </button>
                     </th>
-                    {match own {
-                        Some(v) => view! { <td class="voice-num">{v}</td> }.into_any(),
-                        None => view! { <td class="voice-num voice-missing">"none"</td> }.into_any(),
-                    }}
-                    {spread.map(|s| view! {
-                        <td class="voice-num cf-all">
-                            {s.map(|(median, range)| view! {
-                                {median}
-                                {range.map(|r| view! { <span class="cf-range">{r}</span> })}
-                            })}
-                        </td>
-                    })}
+                    <td class="voice-num">{own}</td>
+                </tr>
+            })
+        });
+        let rows = rows.collect_view();
+        let harmonics = harmonics_text(&c).map(|h| {
+            view! {
+                <tr title="The figures are of the measured harmonic. The others have their level against it.">
+                    <th scope="row">"Harmonics"</th>
+                    <td class="voice-num">
+                        {h.into_iter().map(|h| view! { <div>{h}</div> }).collect_view()}
+                    </td>
                 </tr>
             }
         });
-        let n = group.len();
+        let meaning = text::meaning(&c);
+        let in_noise = c.ends_in_noise;
         view! {
-            <table class="voice-table cf-figures">
-                <thead>
-                    <tr class="voice-subhead">
-                        <td></td>
-                        <th scope="col" class="voice-num">"This call"</th>
-                        {several.then(|| view! {
-                            <th
-                                scope="col"
-                                class="voice-num"
-                                title="The median. Under it: the range of the middle half of the calls"
-                            >
-                                {format!("Median of {n}")}
-                            </th>
-                        })}
-                    </tr>
-                </thead>
-                <tbody>{rows.collect_view()}</tbody>
-            </table>
-            {harmonics_text(&c).map(|h| view! {
-                <table class="voice-table">
-                    <tbody>
-                        <tr title="The figures are of the measured harmonic. The others have their level against it.">
-                            <th scope="row">"Harmonics"</th>
-                            <td class="voice-num">
-                                {h.into_iter().map(|h| view! { <div>{h}</div> }).collect_view()}
-                            </td>
-                        </tr>
-                    </tbody>
-                </table>
-            })}
+            <tr class="cf-open">
+                <td colspan="5">
+                    <div class="cf-meaning">{meaning}</div>
+                    {(!counts).then(|| view! {
+                        <div class="voice-hint cf-note">"Left out of the medians."</div>
+                    })}
+                    {is_marked.then(|| view! {
+                        <div class="voice-hint cf-note">
+                            "No separate call found. The whole selection is measured as one sound."
+                        </div>
+                    })}
+                    {in_noise.then(|| view! {
+                        <div class="voice-hint cf-note">
+                            "Noise hides the start or end, so the call is longer than shown."
+                        </div>
+                    })}
+                    <table class="voice-table cf-figures">
+                        <tbody>{rows}{harmonics}</tbody>
+                    </table>
+                    {(!is_marked).then(|| view! {
+                        <button
+                            class="cf-link"
+                            title="Select this call on the spectrogram, to play it, zoom to it or annotate it"
+                            on:click=move |_| select(&c)
+                        >"Select"</button>
+                    })}
+                </td>
+            </tr>
         }
-        .into_any()
-    };
-
-    // What the calls have in common as a row of calls.
-    let sequence = move || {
-        let calls = list
-            .with(|l| l.as_ref().map(|l| l.calls.clone()))
-            .unwrap_or_default();
-        let row = Sequence::of(&calls);
-        let gaps = Spread::of(row.intervals.iter().flatten().map(|s| s * 1000.0))?;
-        let share = row.duty_cycle?;
-        let buzzes = buzzes(&calls, &row);
-        let counted = row.counted.iter().filter(|c| **c).count();
-        let range = (counted > LEAST_FOR_RANGE).then(|| range_text(&gaps, text::ms));
-        let buzz_text = match buzzes.as_slice() {
-            [] => None,
-            [(from, to)] => Some(format_time_range_short(*from, *to)),
-            all => Some(format!("{} found", all.len())),
-        };
-        Some(view! {
-            <table class="voice-table cf-sequence">
-                <thead>
-                    <tr class="voice-subhead">
-                        <th scope="colgroup" colspan="2">"Sequence"</th>
-                    </tr>
-                </thead>
-                <tbody>
-                    <tr title="The median time from the start of a call to the start of the next one. Longer gaps than 0.6 s are left out.">
-                        <th scope="row">"Interval, ms"</th>
-                        <td class="voice-num cf-all">
-                            {text::ms(gaps.median)}
-                            {range.map(|r| view! { <span class="cf-range">{r}</span> })}
-                        </td>
-                    </tr>
-                    <tr title="1 second divided by the median interval.">
-                        <th scope="row">"Calls per second"</th>
-                        <td class="voice-num">{format!("{:.1}", 1000.0 / gaps.median)}</td>
-                    </tr>
-                    <tr title="The duty cycle: the share of the time that the calls take up.">
-                        <th scope="row">"Duty cycle"</th>
-                        <td class="voice-num">{format!("{:.0}%", share * 100.0)}</td>
-                    </tr>
-                    <tr title="Very quick, short calls after calls that come closer and closer together: the bat is catching an insect.">
-                        <th scope="row">"Feeding buzz"</th>
-                        {match buzz_text {
-                            Some(t) => view! { <td class="voice-num">{t}</td> }.into_any(),
-                            None => view! { <td class="voice-num voice-missing">"not found"</td> }.into_any(),
-                        }}
-                    </tr>
-                </tbody>
-            </table>
-        })
-    };
-
-    let all_species = RwSignal::new(false);
-    let species = move || {
-        let call = call().filter(is_bat)?;
-        let mut fits = region_species.with(|s| book::ranked(&call, s));
-        // The recording's own species comes first, also when it is in no list
-        // of the region.
-        let own = own_species.get().and_then(call_sketch::for_species);
-        let own = own.and_then(|s| book::fit(&call, s));
-        if let Some(own) = &own {
-            fits.retain(|f| f.species.id != own.species.id);
-        }
-        let close = fits.iter().filter(|f| f.is_close()).count();
-        let total = fits.len();
-        let shown = match all_species.get() {
-            true => total,
-            false => close.min(FIRST_SPECIES),
-        };
-        // With the region of the recording, the right species is among the
-        // first 5 about twice as often (`research/call-figures/rank.py`).
-        let (region, from) = match state.bat_book.region().get() {
-            BatBookRegion::Global => ("Worldwide. Choose a region".to_string(), None),
-            _ => region_text(state),
-        };
-        let place = SettingsPlace::Menu(LayerPanel::BatBook);
-        let row = |f: Fit, is_own: bool| {
-            let id = f.species.id.as_str();
-            let against = call.clone();
-            let fit = f.clone();
-            let is_on = move || compared.get() == Some(id);
-            view! {
-                <button
-                    class="cf-species"
-                    class:selected=is_on
-                    aria-expanded=move || is_on().to_string()
-                    title=format!("{}: compare with this species", f.species.scientific_name)
-                    on:click=move |_| {
-                        let species = (!untrack(is_on)).then_some(id);
-                        state.call_figures.species().set(Some(Compared {
-                            file: file.get_untracked(),
-                            species,
-                        }));
-                    }
-                >
-                    <span class="cf-species-name">
-                        {f.name()}
-                        {is_own.then(|| view! { <span class="cf-own">" (recording\u{2019}s label)"</span> })}
-                    </span>
-                </button>
-                {move || is_on().then(|| comparison(&against, &fit))}
-            }
-        };
-        let none = own.is_none() && shown == 0;
-        Some(view! {
-            <div class="cf-section">
-                <div class="cf-section-head">
-                    <span title="Compared by length, peak, start, characteristic and end frequency">
-                        "Bat species with similar calls, closest first"
-                    </span>
-                </div>
-                <button
-                    class="cf-link cf-more"
-                    title=from
-                    on:click=move |ev: web_sys::MouseEvent| {
-                        ev.stop_propagation();
-                        place.open(state);
-                    }
-                >
-                    {region}
-                </button>
-                <div class="voice-hint cf-note">
-                    "Many species have similar calls. This does not identify the bat."
-                </div>
-                {own.map(|f| row(f, true))}
-                {none.then(|| view! { <div class="voice-hint cf-note">"No species has a similar call."</div> })}
-                {fits.into_iter().take(shown).map(|f| row(f, false)).collect_view()}
-                {(total > close.min(FIRST_SPECIES)).then(|| view! {
-                    <button class="cf-link cf-more" on:click=move |_| all_species.update(|a| *a = !*a)>
-                        {move || if all_species.get() {
-                            "Show fewer".to_string()
-                        } else {
-                            format!("Show all {total}")
-                        }}
-                    </button>
-                })}
-            </div>
-        })
     };
 
     let all_calls = RwSignal::new(false);
+    // A call further down can be chosen in the picture.
+    let lists_all = Memo::new(move |_| all_calls.get() || index.get() >= Some(FIRST_CALLS));
     let calls = move || {
-        let l = list.get().filter(|l| !l.calls.is_empty() && !l.is_marked)?;
+        let l = list.get().filter(|l| !l.calls.is_empty())?;
         let n = l.calls.len();
         let Sequence {
             phases, counted, ..
         } = Sequence::of(&l.calls);
-        let most = if all_calls.get() { n } else { FIRST_CALLS };
+        let most = if lists_all.get() { n } else { FIRST_CALLS };
         let precision = if l.part.len_secs() < 10.0 { 3 } else { 2 };
+        let params = state.call_detection_params();
+        let is_marked = l.is_marked;
         let rows: Vec<_> = (0..n.min(most))
             .map(|i| {
-                let c = &l.calls[i];
+                let c = l.calls[i].clone();
+                let counts = counted[i];
                 let phase = phases[i].map(|p| match p {
                     Phase::Approach => " approach",
                     Phase::Buzz => " buzz",
                 });
+                let is_open = Memo::new(move |_| index.get() == Some(i));
                 view! {
                     <tr
                         class="detection-row"
-                        class:selected=move || index.get() == Some(i)
-                        class:cf-quiet=!counted[i]
-                        on:click=move |_| show_call(i)
+                        class:selected=is_open
+                        class:cf-quiet=!counts
+                        on:click=move |ev: web_sys::MouseEvent| {
+                            use wasm_bindgen::JsCast;
+                            let row = ev.current_target();
+                            let row = row.and_then(|t| t.dyn_into::<web_sys::Element>().ok());
+                            pressed_y.set_value(row.map(|r| r.get_bounding_client_rect().top()));
+                            show_call(i);
+                        }
+                        on:pointerenter=move |ev: web_sys::PointerEvent| {
+                            if ev.pointer_type() == "mouse" {
+                                hover(Some(i));
+                            }
+                        }
+                        on:pointerleave=move |_| hover(None)
                     >
                         <td class="detection-col-num">{i + 1}</td>
                         <td class="detection-col-num">
                             {crate::format_time::format_time_display(c.start_s, precision)}
                         </td>
-                        <td class="detection-col-kind">
-                            {text::name(c)}
+                        <td class="detection-col-kind" title=c.kind.map(|k| kind_tooltip(k, &params))>
+                            <span class="cf-name">{text::name(&c)}</span>
                             {phase.map(|p| view! { <span class="cf-phase">{p}</span> })}
                         </td>
                         <td class="detection-col-num">{text::khz(f64::from(c.peak_hz))}</td>
                         <td class="detection-col-num">{text::ms(c.length_ms())}</td>
                     </tr>
+                    {move || is_open.get().then(|| details(c.clone(), counts, is_marked))}
                 }
             })
             .collect();
         Some(view! {
-            <div class="cf-section">
-                <table class="detection-table cf-list">
-                    <thead>
-                        <tr>
-                            <th scope="col" class="detection-col-num">"#"</th>
-                            <th scope="col" class="detection-col-num">"Start"</th>
-                            <th scope="col">"Name"</th>
-                            <th scope="col" class="detection-col-num">"Peak, kHz"</th>
-                            <th scope="col" class="detection-col-num">"ms"</th>
-                        </tr>
-                    </thead>
-                    <tbody>{rows}</tbody>
-                </table>
-                {(n > most).then(|| view! {
-                    <button class="cf-link cf-more" on:click=move |_| all_calls.set(true)>
-                        {format!("Show all {n}")}
-                    </button>
-                })}
-            </div>
+            <table class="detection-table cf-list" node_ref=table>
+                <thead>
+                    <tr>
+                        <th scope="col" class="detection-col-num">"#"</th>
+                        <th scope="col" class="detection-col-num">"Start"</th>
+                        <th scope="col">"Name"</th>
+                        <th scope="col" class="detection-col-num" title=ROWS[1].about>"kHz"</th>
+                        <th scope="col" class="detection-col-num" title=ROWS[0].about>"ms"</th>
+                    </tr>
+                </thead>
+                <tbody>{rows}</tbody>
+            </table>
+            {(n > most).then(|| view! {
+                <button class="cf-link cf-more" on:click=move |_| all_calls.set(true)>
+                    {format!("Show all {n}")}
+                </button>
+            })}
         })
     };
 
@@ -836,7 +1022,10 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
         let (lo, hi) = settings.get()?.range_hz(rate)?;
         (is_empty && is_done && !found.is_old()).then(|| {
             let range = khz_range(lo as i64, hi as i64, 1);
-            view! { <div class="voice-message">{format!("No calls or clicks found in {range}.")}</div> }
+            view! {
+                <div class="voice-message">{format!("No calls or clicks found in {range}.")}</div>
+                <div class="voice-hint cf-note">"Lower the threshold in the settings to find fainter sounds."</div>
+            }
         })
     };
 
@@ -888,10 +1077,7 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
     // Without a recording, the bar above says why there is nothing here.
     view! {
         <Show when=move || is_open.get()>
-            <div
-                class="sidebar-panel cf-panel"
-                style=format!("--cf-typical: {TYPICAL_COLOR}")
-            >
+            <div class="cf-panel" style=format!("--cf-typical: {TYPICAL_COLOR}")>
                 <crate::components::overlay_row::OverlayRow
                     overlay=crate::overlays::Overlay::CallFigures
                     label="Show on spectrogram"
@@ -901,13 +1087,15 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                     {nothing}
                     {no_bats}
                     {heading}
-                    {figures}
-                    {sequence}
+                    {medians}
                     {species}
-                    {calls}
-                    {others}
                 </div>
-                <div class="voice-actions cf-actions">
+                <div
+                    class="voice-actions cf-actions"
+                    style:display=move || {
+                        if save_off.get() == Some(Off::NoCallFigures) { "none" } else { "" }
+                    }
+                >
                     <OffButton
                         class="analysis-full-btn"
                         title=keep_title
@@ -920,6 +1108,11 @@ pub(crate) fn CallFiguresPanel() -> impl IntoView {
                         off=save_off
                         on_press=save_csv
                     >"Save CSV"</OffButton>
+                </div>
+                <div class="part-result cf-calls" class:old=move || found.is_old()>
+                    {others}
+                    {steps}
+                    {calls}
                 </div>
             </div>
         </Show>

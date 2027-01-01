@@ -123,7 +123,7 @@ test("going back to a recording needs no new search for calls", async ({ page })
   await open(page, "two.wav", 0.1);
   await page.locator(".toolbar-sidebar-tab-right").click();
   await page.locator(".sidebar-tab-dropdown").last().click();
-  await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+  await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
   await page.locator(".cd-method-btn").click();
   await page
     .locator(".cd-method-opt .preset-main")

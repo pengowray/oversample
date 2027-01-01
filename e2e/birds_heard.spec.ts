@@ -69,7 +69,7 @@ async function open(page: Page, method: string, occurrence = [0.5, 0.001]) {
   );
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await pickMethod(page, method);
   return asked;
 }
@@ -276,7 +276,7 @@ for (const fails of [false, true]) {
         fails && cmd === "save_open_recording" ? Promise.reject("disk full") : invoke(cmd, ...rest);
     }, fails);
     await page.goto("/");
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await pickMethod(page, "BirdNET+ V3.0");
     await page.keyboard.press("l");
     await systemDefault(page).click();
@@ -360,7 +360,7 @@ for (const method of ["BirdNET+ V3.0", "Birds and bats"]) {
     expect((await annotations(page)).length).toBeLessThan(6);
     await page.keyboard.press("Escape");
     // The results and Keep are above the list of birds heard.
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     const keep = page.locator("summary, button").filter({ hasText: "Keep as annotations" }).first();
     await expect(keep).toBeVisible();
     await page.screenshot({ path: info.outputPath("tab.png") });
@@ -411,6 +411,6 @@ test("Latent space is a tab of its own", async ({ page }, info) => {
   await expect(page.locator(".latent-line")).not.toBeEmpty();
   await page.waitForTimeout(1500);
   await page.screenshot({ path: info.outputPath("latent.png") });
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await expect(page.locator(".live-emb-maphost")).toHaveCount(0);
 });

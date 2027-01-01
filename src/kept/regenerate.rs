@@ -1,7 +1,7 @@
 //! Regenerate: run a kept set's program again with the settings and
 //! channels in its record, and keep the result in place of the set. Built
 //! for the in-built call detector, the low-gain ADC scan, the four
-//! classifiers and Birds and bats. The Call detection tab's own settings
+//! classifiers and Birds and bats. The Calls tab's own settings
 //! and results stay as they are.
 //!
 //! A classifier runs apart from the tab's runs ([`crate::classifier::apart`]):
@@ -134,7 +134,7 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
             Err(CombinedProblem::Unreadable) => return cannot(unreadable(record)),
             Err(CombinedProblem::Missing(missing)) => {
                 return cannot(format!(
-                    "settings missing ({}). Analyse and Keep Birds and bats again in the Call detection tab to replace this set.",
+                    "settings missing ({}). Analyse and Keep Birds and bats again in the Calls tab to replace this set.",
                     missing.join(", ")
                 ))
             }
@@ -243,7 +243,7 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
         }
         if status.iter().any(|s| *s != DownloadStatus::Downloaded) {
             return cannot(format!(
-                "the {name} model is not on this device. Download it in the Call detection tab."
+                "the {name} model is not on this device. Download it in the Calls tab."
             ));
         }
     }
@@ -251,7 +251,7 @@ pub fn availability(state: AppState, file: u64, record: &KeptRecord) -> Result<(
 }
 
 /// Check which models are on this device, once per session, for a
-/// classifier set shown before the Call detection tab checked.
+/// classifier set shown before the Calls tab checked.
 fn refresh_downloads_once(state: AppState) {
     thread_local! {
         static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -333,7 +333,7 @@ fn toast(state: AppState, kept: Option<Kept>, previous: usize) {
 pub enum Using {
     /// The set's own, from its record.
     Saved,
-    /// The Call detection tab's settings now. The channels and Keep options
+    /// The Calls tab's settings now. The channels and Keep options
     /// are still the record's.
     Tab,
 }
@@ -610,7 +610,7 @@ async fn low_gain_result(
 }
 
 /// Regenerate a Birds and bats set: each stage its record has, run apart
-/// from the Call detection tab with the record's settings and channels, then
+/// from the Calls tab with the record's settings and channels, then
 /// the boxes made from them as the tab makes them
 /// (`classifier::combined::found_boxes_of`). `None` when stopped or failed
 /// (a failure is shown as a toast); `Some(None)` when it found nothing.

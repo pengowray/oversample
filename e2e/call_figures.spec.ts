@@ -3,8 +3,8 @@ import { spawnSync } from "child_process";
 import fs from "fs";
 
 /**
- * The Call measurements tab (src/components/file_sidebar/call_figures_panel.rs)
- * and its marks over the spectrogram, with calls whose figures are known.
+ * The calls in the Calls tab (src/components/file_sidebar/call_figures_panel.rs)
+ * and their marks over the spectrogram, with calls whose figures are known.
  */
 
 const RATE = 256_000;
@@ -85,9 +85,19 @@ const mixed = () =>
   });
 
 const panel = (page: Page) => page.locator(".cf-panel");
-const row = (page: Page, name: string) => panel(page).locator(".cf-figures").first().locator("tr", { hasText: name });
-const figure = async (page: Page, name: string) => parseFloat(await row(page, name).locator("td").first().innerText());
-const count = (page: Page) => panel(page).locator(".cf-list tbody tr").count();
+const rows = (page: Page) => panel(page).locator(".cf-list tr.detection-row");
+const openCall = (page: Page) => panel(page).locator(".cf-list tr.detection-row.selected");
+/** A figure of the open call: from its row, or from the table under it. */
+const figure = async (page: Page, name: string) => {
+  const column = ["Peak", "Length"].indexOf(name);
+  const cell =
+    column >= 0
+      ? openCall(page).locator("td").nth(3 + column)
+      : panel(page).locator(".cf-open .cf-figures tr", { hasText: name }).locator("td");
+  return parseFloat((await cell.innerText()).replace("\u2212", "-"));
+};
+const median = (page: Page, name: string) => panel(page).locator(".cf-medians tr", { hasText: name });
+const count = (page: Page) => rows(page).count();
 
 async function load(page: Page, name: string, buffer: Buffer) {
   await page
@@ -109,7 +119,12 @@ async function open(page: Page, name: string, buffer: Buffer): Promise<string[]>
     await page.locator("button.toolbar-sidebar-tab-right").click();
   }
   await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
-  await page.locator(".sidebar-tab-option", { hasText: /^Call measurements$/ }).click();
+  await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).click();
+  await page.locator(".cd-method-btn").click();
+  await page
+    .locator(".cd-method-opt .preset-main")
+    .getByText("In-built bat call detection", { exact: true })
+    .click();
   return errors;
 }
 
@@ -122,8 +137,9 @@ const picture = (page: Page) =>
 
 test("a call has its name and figures, and the row of calls has its interval", async ({ page }) => {
   const errors = await open(page, "calls.wav", calls(0.6));
-  await expect(panel(page).locator(".cf-name")).toHaveText("FM-QCF", { timeout: 30_000 });
+  await expect(openCall(page).locator(".cf-name")).toHaveText("FM-QCF", { timeout: 30_000 });
   await expect.poll(() => count(page)).toBe(5);
+  await expect(panel(page).locator(".cf-count")).toHaveText("5 bat calls");
 
   expect(await figure(page, "Length")).toBeGreaterThan(5);
   expect(await figure(page, "Length")).toBeLessThan(7);
@@ -132,13 +148,16 @@ test("a call has its name and figures, and the row of calls has its interval", a
   expect(Math.abs((await figure(page, "End")) - 46)).toBeLessThan(0.7);
   expect(await figure(page, "Start")).toBeGreaterThan(60);
 
-  const interval = panel(page).locator(".cf-sequence tr", { hasText: "Interval" });
-  await expect(interval).toContainText("90");
-  await expect(panel(page).locator(".cf-sequence tr", { hasText: "Feeding buzz" })).toContainText("not found");
+  await expect(median(page, "Interval")).toContainText("90");
+  await expect(median(page, "Feeding buzz")).toHaveCount(0);
+  await panel(page).getByRole("button", { name: "More medians" }).click();
+  await expect(median(page, "Feeding buzz")).toContainText("not found");
+  await expect(median(page, "Characteristic")).toContainText("46");
 
   // Another call from the buttons and from the list.
   const place = panel(page).locator(".cf-steps span");
-  await panel(page).locator(".cf-list tbody tr").nth(1).click();
+  await rows(page).nth(1).click();
+  await expect(panel(page).locator(".cf-open")).toHaveCount(1);
   await expect(place).toHaveText("2 of 5");
   await panel(page).getByLabel("Next call").click();
   await expect(place).toHaveText("3 of 5");
@@ -153,12 +172,18 @@ test("a call has its name and figures, and the row of calls has its interval", a
   }, FIRST_S + 3 * EVERY_S + LENGTH_S / 2);
   await page.mouse.click(view.x + x, view.y + view.height * 0.4);
   await expect(place).toHaveText("4 of 5");
+  await expect(rows(page).nth(3)).toHaveClass(/selected/);
+
+  // "Select" makes the open call the selection.
+  await panel(page).locator(".cf-open").getByRole("button", { name: "Select" }).click();
+  await expect(page.locator(".part-button")).toContainText("Selection");
+  await expect.poll(() => count(page)).toBe(1);
   expect(errors).toEqual([]);
 });
 
 test("the switch draws and removes the marks", async ({ page }) => {
   await open(page, "calls.wav", calls(0.6));
-  await expect(panel(page).locator(".cf-name")).toBeVisible({ timeout: 30_000 });
+  await expect(rows(page).first()).toBeVisible({ timeout: 30_000 });
   const on = panel(page).getByRole("switch");
   await expect(on).toHaveAttribute("aria-checked", "true");
   let last = "";
@@ -179,7 +204,12 @@ test("the switch draws and removes the marks", async ({ page }) => {
 test("a species is compared, and only for the recording it was chosen in", async ({ page }) => {
   await open(page, "calls.wav", calls(0.6));
   const species = panel(page).locator(".cf-species");
-  await expect(species.first()).toBeVisible({ timeout: 30_000 });
+  await expect(panel(page).locator(".cf-near")).toHaveCount(2, { timeout: 30_000 });
+  await expect(panel(page)).toContainText("This does not identify the bat.");
+  await expect(species).toHaveCount(0);
+  await panel(page).locator(".cf-near").first().click();
+  await expect(species.first()).toHaveAttribute("aria-expanded", "true");
+  await species.first().click();
   await expect(panel(page).locator(".cf-compare")).toHaveCount(0);
   await species.nth(1).click();
   await expect(species.nth(1)).toHaveAttribute("aria-expanded", "true");
@@ -204,15 +234,16 @@ function withGuano(file: Buffer, fields: [string, string][]): Buffer {
 
 test("only the species of the recording's region are compared, and the tab says so", async ({ page }) => {
   await open(page, "nowhere.wav", calls(0.6));
-  const region = panel(page).locator(".cf-section .cf-more", { hasText: /region/i });
-  const all = panel(page).locator(".cf-more", { hasText: "Show all" }).first();
+  const region = panel(page).locator(".cf-region");
+  const all = panel(page).locator(".cf-section-head .cf-link");
   const species = async () => parseInt((await all.innerText()).replace(/\D+/g, ""));
   await expect(region).toHaveText("Worldwide. Choose a region", { timeout: 30_000 });
   const worldwide = await species();
   await load(page, "london.wav", withGuano(calls(0.6), [["Loc Position", "51.5 -0.12"]]));
+  await expect.poll(species, { timeout: 30_000 }).toBeLessThan(worldwide / 4);
+  await all.click();
   await expect(region).toHaveText("Region: United Kingdom (from the recording)", { timeout: 30_000 });
   await expect(region).toHaveAttribute("title", /^From GPS position 51\.5/);
-  await expect.poll(species).toBeLessThan(worldwide / 4);
   await region.click();
   await expect(page.locator(".bb-menu, .bat-book-region-menu").first()).toBeVisible();
 });
@@ -245,27 +276,29 @@ test("kept calls are annotations with their name and figures", async ({ page }) 
 });
 
 const names = (page: Page) =>
-  panel(page).locator(".cf-list tbody tr .detection-col-kind").allInnerTexts();
+  panel(page).locator(".cf-list tr.detection-row .detection-col-kind").allInnerTexts();
 
 test("echoes are grey and not counted, and other sounds are listed on request", async ({ page }) => {
   await open(page, "mixed.wav", mixed());
   await expect.poll(() => count(page), { timeout: 30_000 }).toBe(8);
   expect(await names(page)).toEqual(["FM", "Echo", "FM", "Echo", "FM", "Echo", "FM", "Echo"]);
   await expect(panel(page).locator(".cf-list .cf-quiet")).toHaveCount(4);
-  await expect(panel(page).locator(".cf-figures thead").first()).toContainText("Median of 4");
-  await expect(panel(page).locator(".cf-sequence tr", { hasText: "Interval" })).toContainText("100");
+  await expect(panel(page).locator(".cf-count")).toHaveText("4 bat calls");
+  await expect(panel(page).locator(".cf-echoes")).toHaveText("4 echoes");
+  await expect(panel(page).getByTitle("The median of 4 calls")).toBeVisible();
+  await expect(median(page, "Interval")).toContainText("100");
 
   // An echo says what it is.
-  await panel(page).locator(".cf-list tbody tr").nth(1).click();
-  await expect(panel(page).locator(".cf-name")).toHaveText("Echo");
-  await expect(panel(page)).toContainText("Left out of the medians and the sequence.");
+  await rows(page).nth(1).click();
+  await expect(openCall(page).locator(".cf-name")).toHaveText("Echo");
+  await expect(panel(page).locator(".cf-open")).toContainText("Left out of the medians.");
 
   const others = panel(page).locator(".cf-others");
   await expect(others).toContainText("1 other sound left out");
   await others.getByRole("button", { name: "Show" }).click();
   await expect.poll(() => count(page)).toBe(9);
   await expect(panel(page).locator(".cf-list .cf-quiet")).toHaveCount(5);
-  await expect(panel(page).locator(".cf-figures thead").first()).toContainText("Median of 4");
+  await expect(panel(page).getByTitle("The median of 4 calls")).toBeVisible();
   await expect(others).toContainText("1 other sound included");
 });
 
@@ -280,19 +313,19 @@ test("without a bat call the other sounds are listed, and the tab says so", asyn
   await expect(panel(page).locator(".cf-others")).toHaveCount(0);
 });
 
-test("both tabs have the same calls", async ({ page }) => {
+test("the boxes' search has the same calls, and the Layers menu opens the tab with them", async ({ page }) => {
   await open(page, "mixed.wav", mixed());
   await expect.poll(() => count(page), { timeout: 30_000 }).toBe(8);
-  await page.locator(".right-sidebar .sidebar-tab-dropdown").click();
-  await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
-  await page.locator(".cd-method-btn").click();
-  await page
-    .locator(".cd-method-opt .preset-main")
-    .getByText("In-built bat call detection", { exact: true })
-    .click();
   const detected = () =>
     page.evaluate(() => JSON.parse((window as any).__oversample_results())?.detected?.calls ?? 0);
   await expect.poll(detected, { timeout: 30_000 }).toBe(8);
+
+  await page.locator(".cd-method-btn").click();
+  await page.locator(".cd-method-opt .preset-main").getByText("BirdNET+ V3.0", { exact: true }).click();
+  await expect(panel(page)).toHaveCount(0);
+  await page.locator(".overlays-btn").click();
+  await page.getByTitle("Open the Calls tab with the in-built method").click();
+  await expect.poll(() => count(page), { timeout: 30_000 }).toBe(8);
 });
 
 test("calls in an MP3 are found, up to the encoder's cutoff", async ({ page }) => {
@@ -312,8 +345,8 @@ test("noise alone has no calls, and the message says where they were looked for"
     timeout: 30_000,
   });
   await expect(panel(page).locator(".voice-message")).toContainText("kHz");
-  const save = panel(page).getByRole("button", { name: "Save CSV" });
-  await expect(save).toHaveAttribute("aria-disabled", "true");
+  // There is nothing to save.
+  await expect(panel(page).getByRole("button", { name: "Save CSV" })).toHaveCount(0);
 });
 
 test("a selection without a call in it is measured as one sound", async ({ page }) => {

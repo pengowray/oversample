@@ -243,6 +243,13 @@ pub enum CallKind {
     Bat,
 }
 
+impl CallKind {
+    /// Probably a bat call, also without a second one near it, and no echo.
+    pub fn is_bat_call(self) -> bool {
+        matches!(self, Self::Bat | Self::Single)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Verdict {
     pub kind: CallKind,

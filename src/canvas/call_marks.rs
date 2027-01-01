@@ -1,4 +1,4 @@
-//! The marks of the Call measurements tab over the spectrogram: each call's
+//! The marks of the Calls tab over the spectrogram: each call's
 //! path, where it starts, bends, is flattest and ends, and its name with its
 //! peak frequency and length (`crate::call_figures`).
 //!

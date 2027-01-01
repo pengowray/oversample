@@ -126,7 +126,7 @@ fn is_chosen(state: AppState) -> bool {
 /// phone it covers the spectrogram, so a pulse is tapped with it closed.
 /// Tracked.
 fn tab(state: AppState) -> Option<&'static Needs> {
-    tabs::needs(state.panels.right_tab().get())
+    tabs::needs(state, state.panels.right_tab().get())
 }
 
 /// The open recording, with the channels the sidebar measures. Tracked.

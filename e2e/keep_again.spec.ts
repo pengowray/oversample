@@ -66,7 +66,7 @@ type Runs = { run: (c: string) => boolean; analyseRange: (c: string, from: numbe
 /** Analyse with `choice`, or `part` of the recording, then Keep, then
  * Regenerate, and compare. */
 async function keepAndRegenerate(page: Page, choice: string, id: string, part: [number, number] | null) {
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   const started = await page.evaluate(
     ([c, p]) => {
       const hook = (window as unknown as { __oversample_classifier: Runs }).__oversample_classifier;
@@ -107,7 +107,7 @@ for (const [name, choice, id, steps] of METHODS) {
       test.setTimeout(180_000);
       const answers = { analyse: true, waitMs: 0, tones: [LEFT.tone, RIGHT.tone], classes: V3_CLASSES };
       await openWithModels(page, file(), { ...answers, boxes: true, passes: true, findBoxes: true }, FILES);
-      await openTab(page, "Call detection");
+      await openTab(page, "Calls");
       await page.locator(".cd-method-btn").click();
       await page.locator(".cd-method-opt .preset-main").getByText(name, { exact: true }).click();
       await expect(page.locator(".cd-method-name")).toHaveText(name);

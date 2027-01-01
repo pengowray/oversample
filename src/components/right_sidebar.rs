@@ -8,7 +8,7 @@ use wasm_bindgen::JsCast;
 
 use crate::components::debug_panel::DebugPanel;
 use crate::components::file_sidebar::{
-    CallDetectionPanel, CallFiguresPanel, LatentSpacePanel, ExportPanel, MetadataPanel, PsdPanel, SelectionPanel,
+    CallDetectionPanel, LatentSpacePanel, ExportPanel, MetadataPanel, PsdPanel, SelectionPanel,
     SidebarAnalysisPanel, StereoImagePanel, VoicePanel,
 };
 
@@ -182,7 +182,7 @@ pub fn RightSidebar() -> impl IntoView {
             </div>
             // Which part of the sound the tab is about, for every tab that is
             // about one.
-            {move || crate::region::tabs::needs(state.panels.right_tab().get()).map(|needs| view! {
+            {move || crate::region::tabs::needs(state, state.panels.right_tab().get()).map(|needs| view! {
                 <crate::components::part_bar::PartBar needs/>
             })}
             {move || match state.panels.right_tab().get() {
@@ -193,7 +193,6 @@ pub fn RightSidebar() -> impl IntoView {
                 RightSidebarTab::Voice => view! { <VoicePanel /> }.into_any(),
                 RightSidebarTab::Analysis => view! { <SidebarAnalysisPanel /> }.into_any(),
                 RightSidebarTab::CallDetection => view! { <CallDetectionPanel /> }.into_any(),
-                RightSidebarTab::CallFigures => view! { <CallFiguresPanel /> }.into_any(),
                 RightSidebarTab::LatentSpace => view! { <LatentSpacePanel /> }.into_any(),
                 RightSidebarTab::LiveExplorer => view! { <crate::components::live_explorer::LiveExplorerPanel /> }.into_any(),
                 RightSidebarTab::BatBook => view! { <crate::components::species_panel::BatBookPanel /> }.into_any(),

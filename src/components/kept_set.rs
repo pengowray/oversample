@@ -5,7 +5,7 @@
 //!   8 annotations
 //!   Made 9 Dec 2026, 14:32 · Channels 1 + 2 mixed
 //!   Lowest bat frequency 16 kHz · Threshold 12 dB
-//!   Threshold is now 9 dB in the Call detection tab        (amber)
+//!   Threshold is now 9 dB in the Calls tab        (amber)
 //!   [Regenerate] [Settings] [Remove]
 //! ```
 //!
@@ -139,27 +139,27 @@ const OTHER_RUNNING_LINE: &str = "Another set is being regenerated.";
 /// The labels on the settings line, whose old values it already shows.
 const ON_SUMMARY: [&str; 2] = ["Lowest bat frequency", "Threshold"];
 
-/// The line naming the settings now different in the Call detection tab.
+/// The line naming the settings now different in the Calls tab.
 fn differs_line(differences: &[(&'static str, String, String)]) -> Option<String> {
     match differences {
         [] => None,
         [(label, old, now)] => Some(if ON_SUMMARY.contains(label) {
-            format!("{label} is now {now} in the Call detection tab")
+            format!("{label} is now {now} in the Calls tab")
         } else {
-            format!("{label} is now {now} in the Call detection tab (was {old})")
+            format!("{label} is now {now} in the Calls tab (was {old})")
         }),
         [(a, _, a_now), (b, _, b_now)] => Some(format!(
-            "{a} is now {a_now} and {b} {b_now} in the Call detection tab"
+            "{a} is now {a_now} and {b} {b_now} in the Calls tab"
         )),
         more => Some(format!(
-            "{} settings are now different in the Call detection tab",
+            "{} settings are now different in the Calls tab",
             more.len()
         )),
     }
 }
 
 /// The labels of the two Regenerate buttons of a detector set whose
-/// settings differ from the Call detection tab's: with this set's settings,
+/// settings differ from the Calls tab's: with this set's settings,
 /// and with the tab's. One differing setting is named by its two values
 /// ("Regenerate with 16 kHz", "Regenerate with 20 kHz"); more than one
 /// gives "Regenerate as before" and "Regenerate with new settings" (the
@@ -316,12 +316,12 @@ pub fn KeptSet(id: String) -> impl IntoView {
                 }
                 Maker::BirdsAndBats => {
                     return format!(
-                        "Run every step of Birds and bats {again} with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed."
+                        "Run every step of Birds and bats {again} with this set's settings and channels, and replace its {these}. Results in the Calls tab are not changed."
                     )
                 }
                 Maker::Classifier(m) => {
                     return format!(
-                        "Run {} {again} with this set's settings and channels, and replace its {these}. Results in the Call detection tab are not changed.",
+                        "Run {} {again} with this set's settings and channels, and replace its {these}. Results in the Calls tab are not changed.",
                         m.info().name
                     )
                 }
@@ -329,7 +329,7 @@ pub fn KeptSet(id: String) -> impl IntoView {
             }
             {
                 format!(
-                    "Run call detection again with this set's settings and channels, and replace the {these}. The Call detection tab's settings stay as they are."
+                    "Run call detection again with this set's settings and channels, and replace the {these}. The Calls tab's settings stay as they are."
                 )
             }
         }
@@ -338,7 +338,7 @@ pub fn KeptSet(id: String) -> impl IntoView {
         let n = n.clone();
         move || {
             format!(
-                "Run call detection again with the Call detection tab's settings and this set's channels, and replace the {}.",
+                "Run call detection again with the Calls tab's settings and this set's channels, and replace the {}.",
                 kept::annotations_text(n())
             )
         }
@@ -406,7 +406,7 @@ pub fn KeptSet(id: String) -> impl IntoView {
                             {heading.map(|h| view! { <tr><th colspan="2">{h}</th></tr> })}
                             {rows.into_iter().enumerate().map(|(i, (label, value))| {
                                 let ruled = ruled && i == 0;
-                                // Rows of the Call detection tab's settings,
+                                // Rows of the Calls tab's settings,
                                 // marked when the tab now has another value.
                                 let marked = heading.is_none() && differing.contains(&label);
                                 let tip = tips.iter().find(|t| t.0 == label).map(|t| t.1.clone());
@@ -611,7 +611,7 @@ mod tests {
         let one = [d("Lowest bat frequency", "16\u{a0}kHz", "20\u{a0}kHz")];
         assert_eq!(
             differs_line(&one).unwrap(),
-            "Lowest bat frequency is now 20\u{a0}kHz in the Call detection tab"
+            "Lowest bat frequency is now 20\u{a0}kHz in the Calls tab"
         );
         assert_eq!(
             regenerate_labels(&one),
@@ -624,7 +624,7 @@ mod tests {
         let gap = [d("Min duration", "1\u{a0}ms", "2\u{a0}ms")];
         assert_eq!(
             differs_line(&gap).unwrap(),
-            "Min duration is now 2\u{a0}ms in the Call detection tab (was 1\u{a0}ms)"
+            "Min duration is now 2\u{a0}ms in the Calls tab (was 1\u{a0}ms)"
         );
     }
 
@@ -636,7 +636,7 @@ mod tests {
         ];
         assert_eq!(
             differs_line(&two).unwrap(),
-            "Lowest bat frequency is now 20\u{a0}kHz and Threshold 13\u{a0}dB in the Call detection tab"
+            "Lowest bat frequency is now 20\u{a0}kHz and Threshold 13\u{a0}dB in the Calls tab"
         );
         let three = [
             two[0].clone(),
@@ -645,7 +645,7 @@ mod tests {
         ];
         assert_eq!(
             differs_line(&three).unwrap(),
-            "3 settings are now different in the Call detection tab"
+            "3 settings are now different in the Calls tab"
         );
         for many in [&two[..], &three[..]] {
             assert_eq!(

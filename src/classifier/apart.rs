@@ -1,4 +1,4 @@
-//! A classifier run apart from the Call detection tab's, for a kept set's
+//! A classifier run apart from the Calls tab's, for a kept set's
 //! Regenerate (`crate::kept::regenerate`).
 //!
 //! It runs in a worker of its own ([`worker::Lane::Apart`]), started for the
@@ -210,7 +210,7 @@ pub async fn run_with_boxes(
 }
 
 /// The bird boxes of `channels` in `part` (seconds; `None` is the whole
-/// recording) from Just-Bird alone, as the Call detection tab finds them
+/// recording) from Just-Bird alone, as the Calls tab finds them
 /// before an Analyse (`super::find_boxes`).
 pub async fn find_boxes(
     state: AppState,

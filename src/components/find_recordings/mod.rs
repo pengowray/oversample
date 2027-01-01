@@ -207,7 +207,7 @@ pub fn FindRecordings() -> impl IntoView {
     );
     let near_point = RwSignal::new(memory.as_ref().and_then(|m| m.near_point));
     let point_cc = RwSignal::new(memory.as_ref().and_then(|m| m.point_cc));
-    // The point chosen on a map here or in the Call detection tab's Location
+    // The point chosen on a map here or in the Calls tab's Location
     // menu, which have the same one.
     let shared_point = (state.classifier.map_point().get_untracked())
         .map(|(lat, lon)| (f64::from(lat), f64::from(lon)));

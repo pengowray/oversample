@@ -51,7 +51,7 @@ impl Kind {
         Some(match self {
             Self::Pulse if touch => "Newest while playing, or the one you tap in the spectrogram",
             Self::Pulse => "Newest while playing, or the one you click in the spectrogram",
-            Self::Call => "From the Call detection tab",
+            Self::Call => "From the Calls tab",
             _ => return None,
         })
     }

@@ -1,9 +1,8 @@
-//! Figures and names for bat calls, clicks and other short sounds: the Call
-//! measurements tab (`components::file_sidebar::call_figures_panel`) and the
-//! marks over the spectrogram (`canvas::call_marks`).
+//! Figures and names for bat calls, clicks and other short sounds: the Calls
+//! tab with the in-built method (`components::file_sidebar::call_figures_panel`)
+//! and the marks over the spectrogram (`canvas::call_marks`).
 //!
-//! The calls are those of the in-built call detector, with its settings, so the
-//! Call detection tab has the same ones.
+//! The calls are those of the in-built call detector, with its settings.
 //!
 //! Both come from the same pieces of [`CallsOfPart`] (`crate::measure`), so a
 //! call has the same figures in the tab and in the picture. The pieces in
@@ -17,7 +16,7 @@ use crate::measure::{ahead, Priority, StripWanted};
 use crate::pip::focus::{Bands, SoundId};
 use crate::region::{pulses, tabs, Sound};
 use crate::state::store_fields::*;
-use crate::state::{AppState, RightSidebarTab};
+use crate::state::AppState;
 use crate::voice::{open_recording, view_secs};
 use leptos::prelude::*;
 use std::sync::Arc;
@@ -78,8 +77,7 @@ pub struct CallStrip {
 
 /// The open recording with the channels the tab measures. Tracked.
 pub fn open_sound(state: AppState) -> Option<Sound> {
-    let needs = tabs::needs(RightSidebarTab::CallFigures)?;
-    open_recording(state, needs.view(state))
+    open_recording(state, tabs::bat_calls().view(state))
 }
 
 /// What the calls of `sound` are found with: the settings of the call detector

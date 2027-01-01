@@ -42,6 +42,8 @@ pub trait KeptMeasure: Measure {
     const ID: &'static str;
     /// Its name in the Annotations tab.
     const TITLE: &'static str;
+    /// The sidebar tab that has its Keep.
+    const TAB: &'static str = Self::TITLE;
     /// The settings as they are in the file.
     type Saved: Serialize + DeserializeOwned;
     /// What the annotations need besides the result, such as the result of
@@ -295,8 +297,9 @@ impl Program {
             check: |r| {
                 if *part_of::split_id(&r.id).0 != *M::ID {
                     let why = format!(
-                        "made by an earlier version of {0}. Press Keep in the {0} tab for a new set.",
-                        M::TITLE
+                        "made by an earlier version of {}. Press Keep in the {} tab for a new set.",
+                        M::TITLE,
+                        M::TAB
                     );
                     return Err(Some(why));
                 }

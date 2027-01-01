@@ -30,7 +30,7 @@ import { openIn } from "./streamed_util";
 /**
  * Keep (src/kept/): a program's results kept as annotations, with a record of
  * how they were made in the .batm file's `generated` list. Keep is on the
- * overlay rows whose marks are regions and in the Call detection tab; the
+ * overlay rows whose marks are regions and in the Calls tab; the
  * Annotations tab shows each kept set's record, with Regenerate, All
  * settings and Remove.
  */
@@ -99,7 +99,7 @@ async function openBursts(page: Page) {
   await page.goto("/");
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await open(page, "bursts.wav", burstWav());
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await page.locator(".cd-method-btn").click();
   await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 30_000 });
@@ -107,7 +107,7 @@ async function openBursts(page: Page) {
 
 const menu = (page: Page) => page.locator(".layer-panel .overlay-list").first();
 const detectionsRow = (page: Page) => menu(page).locator('.overlay-row[data-overlay="Detections"]');
-const keptSet = (page: Page, id = "calls-6") => page.locator(`.kept-set[data-kept="${id}"]`);
+const keptSet = (page: Page, id = "calls-7") => page.locator(`.kept-set[data-kept="${id}"]`);
 
 async function keepFromMenu(page: Page) {
   await page.locator(".overlays-btn").click();
@@ -178,7 +178,7 @@ test("Keep on the Call detection results row keeps the results with a record, wh
   // The record is in the saved file.
   await expect
     .poll(async () => (await saved(page)).find((t) => t.includes("bursts.wav")) ?? "")
-    .toMatch(/generated:\n- id: calls-6\n {2}made_at: /);
+    .toMatch(/generated:\n- id: calls-7\n {2}made_at: /);
   const text = (await saved(page)).find((t) => t.includes("bursts.wav"))!;
   expect(text).toContain("threshold_db: 12");
   expect(text).toContain("what: calls");
@@ -192,26 +192,27 @@ test("Keep on the Call detection results row keeps the results with a record, wh
   await expect(keptSet(page).locator(".kept-set-summary")).toContainText("Threshold 12");
 });
 
-test("Keep in the Call detection tab uses its options, says what it replaces, and undo takes the record back", async ({ page }) => {
+test("the Calls tab keeps the call trains, says what that replaces, and undo takes the record back", async ({ page }) => {
   test.setTimeout(90_000);
   await openBursts(page);
-  const fold = page.locator('.cd-fold[data-fold="annotate"]');
-  await expect(fold.locator(".cd-fold-head")).toHaveText(/Keep as annotations/);
-  await fold.locator(".cd-fold-head").click();
-  const button = fold.locator(".cd-add-btn");
-  await expect(button).toHaveText("Keep as 7 annotations");
-  await button.click();
+  await keepFromMenu(page);
   await expect(page.getByText("7 annotations kept.")).toBeVisible();
 
-  await fold.getByLabel("Trains", { exact: true }).check();
+  const fold = page.locator('.cd-fold[data-fold="trains"]');
+  await expect(fold.locator(".cd-fold-head")).toHaveText("1 call train in this recording");
+  await fold.locator(".cd-fold-head").click();
+  const button = fold.locator(".cd-add-btn");
   await expect(button).toHaveText("Keep as 1 annotation");
+  await fold.getByLabel("Trains with nested calls").check();
+  await expect(button).toHaveText("Keep as 8 annotations");
+  await fold.getByLabel("Trains", { exact: true }).check();
   await expect(fold.locator(".detection-status-note", { hasText: "Replaces" })).toHaveText(
     /^Replaces the 7 annotations kept on \d{1,2} [A-Z][a-z]{2} \d{4} at \d\d:\d\d, including any you edited\. Undo with (Ctrl|Cmd)\+Z\.$/,
   );
   await button.click();
   await expect(page.getByText(/^1 annotation kept\. 7 earlier annotations removed\. Undo with (Ctrl|Cmd)\+Z\.$/)).toBeVisible();
 
-  // The Keep button of the overlay row has the same options.
+  // So does the Keep button of the overlay row.
   await page.locator(".overlays-btn").click();
   await expect(detectionsRow(page).locator(".overlay-row-keep")).toHaveAttribute(
     "title",
@@ -236,17 +237,17 @@ test("a changed setting shows, and Regenerate gives the recorded result while th
   await expect(page.getByText("7 annotations kept.")).toBeVisible();
 
   // Lowest bat frequency 20 kHz: the 18 kHz bursts are no longer bat calls.
-  await page.locator(".cd-in-force").click();
+  await page.locator(".cd-gear").click();
   const lowest = page.locator('.cd-settings input[aria-label="Lowest bat frequency"]');
   await lowest.fill("20");
   await lowest.dispatchEvent("change");
   await expect(page.locator(".cd-in-force")).toContainText("20 kHz");
-  await expect(page.locator(".cd-head", { hasText: "In this recording" })).toContainText("0 bat calls", { timeout: 30_000 });
+  await expect(page.locator(".cf-count")).toHaveCount(0, { timeout: 30_000 });
 
   await openTab(page, "Annotations");
   const set = keptSet(page);
   await expect(set.locator(".kept-set-differs")).toHaveText(
-    `Lowest bat frequency is now 20${NBSP}kHz in the Call detection tab`,
+    `Lowest bat frequency is now 20${NBSP}kHz in the Calls tab`,
   );
   await set.locator(".kept-set-all").click();
   await expect(set.locator(".kept-set-settings tr.differs")).toHaveCount(1);
@@ -261,11 +262,11 @@ test("a changed setting shows, and Regenerate gives the recorded result while th
   });
   await expect(set.locator(".kept-set-count")).toHaveText("7 annotations");
   await expect(set.locator(".kept-set-summary")).toContainText(`Lowest bat frequency 16${NBSP}kHz`);
-  // The Call detection tab keeps 20 kHz and its own results.
+  // The Calls tab keeps 20 kHz and its own results.
   await expect(set.locator(".kept-set-differs")).toBeVisible();
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await expect(page.locator(".cd-in-force")).toContainText("20 kHz");
-  await expect(page.locator(".cd-head", { hasText: "In this recording" })).toContainText("0 bat calls");
+  await expect(page.locator(".cf-panel")).toContainText("No bat calls found.");
 });
 
 test("Regenerate with the tab's setting makes the set with it, and the buttons go back to one", async ({ page }) => {
@@ -273,14 +274,14 @@ test("Regenerate with the tab's setting makes the set with it, and the buttons g
   await openBursts(page);
   await keepFromMenu(page);
   await expect(page.getByText("7 annotations kept.")).toBeVisible();
-  await page.locator(".cd-in-force").click();
+  await page.locator(".cd-gear").click();
   const threshold = page.locator('.cd-settings input[aria-label="Threshold"]');
   await threshold.fill("13");
   await threshold.dispatchEvent("change");
 
   await openTab(page, "Annotations");
   const set = keptSet(page);
-  await expect(set.locator(".kept-set-differs")).toHaveText(`Threshold is now 13${NBSP}dB in the Call detection tab`);
+  await expect(set.locator(".kept-set-differs")).toHaveText(`Threshold is now 13${NBSP}dB in the Calls tab`);
   const tab = set.locator(".kept-set-regenerate-tab");
   await expect(tab).toHaveText(`Regenerate with 13${NBSP}dB`);
   await expect(set.locator(".kept-set-regenerate")).toHaveText(`Regenerate with 12${NBSP}dB`);
@@ -302,7 +303,7 @@ test("with two settings changed, the buttons are Regenerate as before and with n
   await openBursts(page);
   await keepFromMenu(page);
   await expect(page.getByText("7 annotations kept.")).toBeVisible();
-  await page.locator(".cd-in-force").click();
+  await page.locator(".cd-gear").click();
   for (const [label, value] of [
     ["Lowest bat frequency", "20"],
     ["Threshold", "13"],
@@ -314,12 +315,12 @@ test("with two settings changed, the buttons are Regenerate as before and with n
   }
   await openTab(page, "Annotations");
   const set = keptSet(page);
-  await expect(set.locator(".kept-set-differs")).toHaveText("3 settings are now different in the Call detection tab");
+  await expect(set.locator(".kept-set-differs")).toHaveText("3 settings are now different in the Calls tab");
   await expect(set.locator(".kept-set-regenerate")).toHaveText("Regenerate as before");
   await expect(set.locator(".kept-set-regenerate-tab")).toHaveText("Regenerate with new settings");
   await expect(set.locator(".kept-set-regenerate-tab")).toHaveAttribute(
     "title",
-    "Run call detection again with the Call detection tab's settings and this set's channels, and replace the 7 annotations.",
+    "Run call detection again with the Calls tab's settings and this set's channels, and replace the 7 annotations.",
   );
   await set.locator(".kept-set-all").click();
   await expect(set.locator(".kept-set-settings tr.differs")).toHaveCount(3);
@@ -437,7 +438,7 @@ test("a set of an earlier version of Call measurements says why it can't be made
   const set = keptSet(page, "call-figures-2");
   await expect(set).toContainText("Call measurements");
   await expect(set).toContainText(
-    "made by an earlier version of Call measurements. Press Keep in the Call measurements tab for a new set.",
+    "made by an earlier version of Call measurements. Press Keep in the Calls tab for a new set.",
   );
 });
 
@@ -544,7 +545,7 @@ test("an exported .batm keeps the record, and importing it brings the record bac
   ]);
   const file = await download.path();
   const text = fs.readFileSync(file!, "utf8");
-  expect(text).toMatch(/generated:\n- id: calls-6\n/);
+  expect(text).toMatch(/generated:\n- id: calls-7\n/);
   expect(text).toContain("channels:\n  - 1\n");
 
   await keptSet(page).locator(".kept-set-remove").click();
@@ -694,7 +695,7 @@ test.describe("a classifier set", () => {
   async function keepLeft(page: Page, waitMs = 0): Promise<string[]> {
     const asked = await openV3(page, sixWav(), true, waitMs);
     await choose(page, "Surround left");
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await expect(page.locator(".cd-method-name")).toHaveText("BirdNET+ V3.0");
     await expectSpecies(page, "left");
     await expect.poll(() => chosenComplete(page), { timeout: 60_000 }).toEqual([true]);
@@ -733,7 +734,7 @@ test.describe("a classifier set", () => {
     expect(await status(page)).toEqual(before);
     // The tab's settings are as they were.
     await expect(chButton(page)).toHaveAttribute("title", "Channels: Surround right");
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await expect(page.locator(".cd-method-name")).toHaveText("BirdNET+ V3.0");
     await expectSpecies(page, "right");
     await page.locator(".cd-gear").click();
@@ -767,7 +768,7 @@ test.describe("a classifier set", () => {
       await expect.poll(async () => (await status(page)).run, { timeout: 60_000 }).toMatch(/^Done /);
     };
     await analyseRange(6, 12);
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await scored(3);
     await expect(page.locator(".right-sidebar")).toContainText("Results for 6 s of the 30 s recording.");
     await page.locator('.cd-fold[data-fold="annotate"] .cd-fold-head').click();
@@ -797,7 +798,7 @@ test.describe("a classifier set", () => {
     expect(await status(page)).toEqual(before);
 
     // The part after it: one set of both, in place of the first.
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await analyseRange(12, 18);
     await scored(7);
     await expect(page.locator(".right-sidebar")).toContainText(/Replaces the \d+ annotations? kept on /);
@@ -838,7 +839,7 @@ test.describe("a classifier set", () => {
     await page.evaluate(() => (window as unknown as { __oversample_classifier: Runs }).__oversample_classifier.cancel());
     await expect.poll(async () => (await status(page)).run).toBe("Idle");
     expect(await windows()).toBeLessThan(PART_SECS / 3);
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await page.locator('.cd-fold[data-fold="annotate"] .cd-fold-head').click();
     // Regenerate is offered for it, and scores all of the part.
     await expect(page.locator('.cd-fold[data-fold="annotate"]')).toContainText("The analysis is not complete. Regenerate may find more.");
@@ -858,7 +859,7 @@ test.describe("a classifier set", () => {
       [{ name: V3_FILE, bytes: V3_BYTES }],
     );
     // Analyse starts by itself.
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await expect.poll(() => chosenComplete(page), { timeout: 60_000 }).toEqual([true]);
     const fold = page.locator('.cd-fold[data-fold="annotate"]');
     await fold.locator(".cd-fold-head").click();
@@ -878,7 +879,7 @@ test.describe("a classifier set", () => {
     );
     await page.goto("/");
     await openIn(page, file, null);
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await expect(page.locator(".cd-recording")).toContainText("1 species, 1 window", { timeout: 30_000 });
     await page.locator(".detection-stop-btn").click();
     await expect.poll(async () => (await status(page)).run).toBe("Idle");
@@ -913,7 +914,7 @@ test.describe("a classifier set", () => {
         [from, to],
       );
       await expect.poll(async () => (await status(page)).run, { timeout: 60_000 }).toMatch(/^Done /);
-      await openTab(page, "Call detection");
+      await openTab(page, "Calls");
       // The fold stays open after a reload.
       const fold = page.locator('.cd-fold[data-fold="annotate"]');
       await expect(fold).toBeVisible();
@@ -981,7 +982,7 @@ test.describe("a classifier set", () => {
   const BOTH_RUN_MS = 5000;
 
   /** Start a Regenerate of the kept surround-left set, and while it runs,
-   * choose surround right in the Call detection tab, which starts the tab's
+   * choose surround right in the Calls tab, which starts the tab's
    * own run. Ends with the Annotations tab open. */
   async function regenerateWhileTabRuns(page: Page, asked: string[]) {
     const n = starts(asked);
@@ -990,7 +991,7 @@ test.describe("a classifier set", () => {
     await set.locator(".kept-set-regenerate").click();
     await expect(set.locator(".kept-set-progress")).toContainText("Regenerating");
     await expect.poll(() => starts(asked)).toBe(n + 1);
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await choose(page, "Surround right");
     await expect.poll(() => starts(asked)).toBe(n + 2);
     await openTab(page, "Annotations");
@@ -1008,7 +1009,7 @@ test.describe("a classifier set", () => {
     // (The tab's worker is sent a Cancel when its new run starts, for its
     // run before; that is not counted here.)
     await expect.poll(() => chosenComplete(page), { timeout: 90_000 }).toEqual([true]);
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await expectSpecies(page, "right");
   });
 
@@ -1021,7 +1022,7 @@ test.describe("a classifier set", () => {
     await expect(set.locator(".kept-set-progress")).toHaveCount(0);
     await expect.poll(() => chosenComplete(page), { timeout: 90_000 }).toEqual([true]);
     expect(await setAnnotations(page, "birdnet-v3")).toEqual(kept);
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await expectSpecies(page, "right");
   });
 
@@ -1037,7 +1038,7 @@ test.describe("a classifier set", () => {
     await openTab(page, "Annotations");
     const set = keptSet(page, "birdnet-v3");
     await expect(set.locator(".kept-set-cannot")).toHaveText(
-      "Can't regenerate: the BirdNET+ V3.0 model is not on this device. Download it in the Call detection tab.",
+      "Can't regenerate: the BirdNET+ V3.0 model is not on this device. Download it in the Calls tab.",
     );
     await expect(set.locator(".kept-set-regenerate")).toHaveCount(0);
     const n = starts(asked);
@@ -1108,7 +1109,7 @@ test.describe("a Birds and bats set", () => {
   async function openCombined(page: Page, file: string, options: WorkerOptions, files: StoredFile[]): Promise<string[]> {
     const asked = await storeModels(page, options, files);
     await page.goto("/");
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await pickMethod(page, "Birds and bats");
     await openIn(page, file, null);
     return asked;
@@ -1145,7 +1146,7 @@ test.describe("a Birds and bats set", () => {
       COMBINED_FILES,
     );
     await choose(page, "Surround left");
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await pickMethod(page, "Birds and bats");
     const uk = await page.locator(".detection-region option", { hasText: /^UK:/ }).getAttribute("value");
     await page.locator(".detection-region select").selectOption(uk!);
@@ -1242,7 +1243,7 @@ test.describe("a Birds and bats set", () => {
     expect(await savedRecord(page)).toBe(record);
 
     // The settings changed in the tab are still the tab's.
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await pickMethod(page, "BirdNET+ V3.0");
     await page.locator(".cd-gear").click();
     await expect(page.locator('input[aria-label="Minimum confidence"]')).toHaveValue("0.9");
@@ -1367,7 +1368,7 @@ test.describe("a Birds and bats set", () => {
     expect(await status(page)).toEqual(before);
 
     // The end of the recording is not analysed yet. Its results come beside the first part's.
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await page.keyboard.press("Control+End");
     await expect.poll(async () => (await chosenPart(page)).partEnd).toBeGreaterThan(PART_SECS - 0.1);
     await expect(analysePart).not.toHaveAttribute("aria-disabled", "true");
@@ -1576,7 +1577,7 @@ test.describe("a Birds and bats set", () => {
       { analyse: true, waitMs: 0, tones: [LEFT.tone / 4, RIGHT.tone / 4], classes: V3_CLASSES, boxes: true, passes: true },
       COMBINED_FILES.slice(0, 2),
     );
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     // BirdNET+ V3.0 starts by itself.
     await expect.poll(() => runIs(page), { timeout: 60_000 }).toBe("Done 1 BirdNetV3");
     const windows = count(asked, "window");
@@ -1602,7 +1603,7 @@ test.describe("a Birds and bats set", () => {
       COMBINED_FILES.filter((f) => f.name.startsWith("birdbox")),
     );
     await choose(page, "Surround left");
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     // Opening Birds and bats runs BirdBox alone, as its model is stored.
     await pickMethod(page, "Birds and bats");
     await expect.poll(() => status(page).then((s) => s.boxes?.[0]?.samples ?? 0), { timeout: 60_000 }).toBeGreaterThan(0);
@@ -1640,7 +1641,7 @@ test.describe("a Birds and bats set", () => {
     await openTab(page, "Annotations");
     const set = keptSet(page, "birds-and-bats");
     await expect(set.locator(".kept-set-cannot")).toHaveText(
-      "Can't regenerate: the BirdBox model is not on this device. Download it in the Call detection tab.",
+      "Can't regenerate: the BirdBox model is not on this device. Download it in the Calls tab.",
     );
     await expect(set.locator(".kept-set-regenerate")).toHaveCount(0);
     const n = asked.length;
@@ -1719,7 +1720,7 @@ test.describe("a Birds and bats set", () => {
     await importBatm(batm(`{birdnet_v3: {method: birdnet-v3, model_urls: ['${hf}/v3.onnx'], step_s: 3.0}, bird_boxes: {model_urls: ['${hf}/jb.onnx']}}`));
     const set = keptSet(page, "birds-and-bats");
     await expect(set.locator(".kept-set-cannot")).toHaveText(
-      "Can't regenerate: settings missing (Noise scan, BirdNET+ V3.0 minimum confidence, Bird box settings). Analyse and Keep Birds and bats again in the Call detection tab to replace this set.",
+      "Can't regenerate: settings missing (Noise scan, BirdNET+ V3.0 minimum confidence, Bird box settings). Analyse and Keep Birds and bats again in the Calls tab to replace this set.",
     );
     await expect(set.locator(".kept-set-regenerate")).toHaveCount(0);
   });
@@ -1829,7 +1830,7 @@ test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again"
   await expect(page.locator(".app").first()).toBeVisible({ timeout: 30_000 });
   await open(page, name, wavBytes);
   await memory(page, "after opening the file");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await expect(page.locator(".cd-method-name")).toHaveText("BirdNET+ V3.0");
   const download = page.locator(".detection-primary-btn");
   await expect(download).toHaveText("Download model (72 MB)");
@@ -1868,7 +1869,7 @@ test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again"
   peak = peakMb();
   await set.locator(".kept-set-regenerate").click();
   await expect(set.locator(".kept-set-progress")).toBeVisible();
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   // Windows are scored once, so each run of the tab's here needs a finer step.
   await page.locator(".cd-gear").first().click();
   await page.getByRole("button", { name: "Step 1 s", exact: true }).click();
@@ -1895,7 +1896,7 @@ test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again"
   await expect(set.locator(".kept-set-regenerate")).toBeVisible();
 
   // The tab's own run stopped partway.
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   const halfSecond = page.getByRole("button", { name: "Step 0.5 s", exact: true });
   if (!(await halfSecond.isVisible())) await page.locator(".cd-gear").first().click();
   await halfSecond.click();
@@ -1929,7 +1930,7 @@ test("Regenerate with the real BirdNET+ V3.0 model gives the kept results again"
   await chooser.setFiles({ name: `${name}.batm`, mimeType: "text/yaml", buffer: Buffer.from(batm) });
   const freshSet = keptSet(fresh, "birdnet-v3");
   await expect(freshSet.locator(".kept-set-cannot")).toHaveText(
-    "Can't regenerate: the BirdNET+ V3.0 model is not on this device. Download it in the Call detection tab.",
+    "Can't regenerate: the BirdNET+ V3.0 model is not on this device. Download it in the Calls tab.",
   );
   await expect(freshSet.locator(".kept-set-regenerate")).toHaveCount(0);
   await fresh.waitForTimeout(1000);

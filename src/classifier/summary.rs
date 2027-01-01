@@ -1,4 +1,4 @@
-//! What the Call detection tab shows for a BirdNET, BattyBirdNET or Perch run: the
+//! What the Calls tab shows for a BirdNET, BattyBirdNET or Perch run: the
 //! windows at or above the minimum confidence, the species they name, and the
 //! annotations made from them.
 

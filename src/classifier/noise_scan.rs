@@ -2,7 +2,7 @@
 //! modulated carriers in the current file, for Birds and bats
 //! (`super::combined`): `oversample_core::dsp::noise_events` and
 //! `oversample_core::dsp::digital_signals` run together as one scan
-//! ([`Noise`]), while the Call detection tab shows Birds and bats. It reads
+//! ([`Noise`]), while the Calls tab shows Birds and bats. It reads
 //! the whole file or the parts of it that were analysed
 //! (`super::combined::scans`), each on its own. Regenerate asks for the same
 //! scan, so it reads the file again only when there is no result.
@@ -464,7 +464,7 @@ fn file_rate(state: AppState, file: u64) -> Option<u32> {
 }
 
 /// Scan the current file, or the parts of it that were analysed, while the
-/// Call detection tab shows Birds and bats, unless the channels now chosen
+/// Calls tab shows Birds and bats, unless the channels now chosen
 /// have been scanned at its present sample rate.
 pub fn scan_when_shown(state: AppState) {
     Effect::new(move || {

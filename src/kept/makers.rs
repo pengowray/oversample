@@ -3,7 +3,7 @@
 //!
 //! | Maker | `id` | `settings` | `kept` |
 //! |---|---|---|---|
-//! | In-built call detection | `calls-6` | `CallScanParams` | [`CallKeep`] |
+//! | In-built call detection | `calls-7` | `CallScanParams` | [`CallKeep`] |
 //! | BirdNET V2.4, BattyBirdNET, Perch 2.0, BirdNET+ V3.0 | `birdnet`, `battybirdnet-<region>`, `perch2`, `birdnet-v3` | [`ClassifierSettings`] | [`ClassifierKeep`] |
 //! | Birds and bats | `birds-and-bats` | [`CombinedSettings`] | [`CombinedKeep`] |
 //! | Low-gain ADC | `low-gain-1` | none | none |
@@ -157,7 +157,7 @@ pub struct ClassifierSettings {
     pub unfinished: bool,
 }
 
-/// Bird boxes: the model that found them, and the Call detection tab's
+/// Bird boxes: the model that found them, and the Calls tab's
 /// settings that picked and merged them.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -196,7 +196,7 @@ pub struct NoiseScanKept {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CombinedSettings {
-    /// The in-built detector's version (`calls-6`), with `calls`.
+    /// The in-built detector's version (`calls-7`), with `calls`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detector: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -375,14 +375,14 @@ fn what_name(what: AnnotateWhat) -> &'static str {
 /// One setting: its label, and its value with its unit.
 pub type Row = (&'static str, String);
 
-/// How many of [`call_rows`] the Call detection tab has sliders for: they
+/// How many of [`call_rows`] the Calls tab has sliders for: they
 /// come first.
 const TAB_ROWS: usize = 5;
 
 /// The rows of [`call_rows`] that are about trains only.
 pub const TRAIN_ROWS: [&str; 3] = ["Train gap", MAX_FREQ_STEP, "Min calls in a train"];
 
-/// The detector's settings as rows, in the order the Call detection tab
+/// The detector's settings as rows, in the order the Calls tab
 /// shows the ones it has, then the others.
 pub fn call_rows(p: &CallScanParams) -> Vec<Row> {
     let mut rows = vec![
@@ -465,7 +465,7 @@ pub fn call_tips(p: &CallScanParams) -> Vec<(&'static str, String)> {
     ]
 }
 
-/// The rows of the settings the Call detection tab shows that differ
+/// The rows of the settings the Calls tab shows that differ
 /// between `recorded` and `now`: label, recorded value, value now.
 pub fn call_differences(
     recorded: &CallScanParams,
@@ -487,7 +487,7 @@ fn file_name(url: &str) -> String {
 
 /// The label of the row of the model file `url` in a list of `count` model
 /// files: "Model" for a method's only file; for a method with two, what the
-/// file is. BattyBirdNET's are named as the Call detection tab names them
+/// file is. BattyBirdNET's are named as the Calls tab names them
 /// ("Model on this device, … used by BirdNET and BattyBirdNET"; the credits'
 /// "BattyBirdNET bat classifiers").
 fn model_label(url: &str, count: usize) -> &'static str {
@@ -532,7 +532,7 @@ pub fn scope_of(stem: &str) -> Option<BatScope> {
 }
 
 /// A region as the value of the Settings list's "Region" row: "All" for
-/// all regions, else the region's name as the Call detection tab's Region
+/// all regions, else the region's name as the Calls tab's Region
 /// list has it ("UK", "USA East").
 fn region_value(stem: &str) -> String {
     match scope_of(stem) {

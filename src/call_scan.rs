@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 /// Samples searched between two pauses.
 const RUN: usize = 1 << 12;
-/// What the Call detection tab's detections are of.
+/// What the Calls tab's detections are of.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Search {
     pub channels: MeasuredChannels,
@@ -164,7 +164,7 @@ pub async fn find_cutoff(
 
 /// The calls that are at least partly in `part` of `channels`, found with
 /// `params`. They are joined from the pieces of [`DetectedCalls`], so a part
-/// has the same calls as the whole, and those of the Call measurements tab.
+/// has the same calls as the whole, and those of the Calls tab.
 /// `progress` gets the share done, 0 to 1. `None` when it is not `wanted` any
 /// more or the sound was closed.
 pub async fn read(

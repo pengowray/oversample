@@ -1388,7 +1388,7 @@ pub struct SpeciesWindow {
 /// species: a bat call whose middle falls in one of those windows is drawn in
 /// that species' colour, and other bat calls are drawn solid grey.
 ///
-/// Each box is labelled above with its number in the Call detection tab's
+/// Each box is labelled above with its number in the Calls tab's
 /// list, or with `kind_labels` (no list shown) a noise box with its kind
 /// ("Tone"), when the label fits the box's width.
 ///
@@ -1403,7 +1403,7 @@ pub struct SpeciesWindow {
 /// (140)"). Zooming in brings the single boxes back. The selected and
 /// hovered detections are always drawn.
 ///
-/// `hovered_index` is the call under the pointer in the Call detection tab's
+/// `hovered_index` is the call under the pointer in the Calls tab's
 /// list, outlined in white. With `only_hovered` (the boxes are switched off)
 /// it is the only thing drawn.
 /// The part of a recording a canvas shows, for placing boxes on it.

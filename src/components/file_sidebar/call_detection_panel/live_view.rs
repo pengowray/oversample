@@ -1,4 +1,4 @@
-//! "At the play position" in the Call detection tab, for BirdNET V2.4 and
+//! "At the play position" in the Calls tab, for BirdNET V2.4 and
 //! Perch 2.0: the model's top classes for the audio at the play position (a
 //! few times a second while a file plays, or the window Play starts with
 //! while it is paused). The map and the component maps of the same readings

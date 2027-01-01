@@ -1,5 +1,5 @@
 //! The "Sound groups" row above the spectrogram and its controls in the
-//! Call detection tab: the windows of the current file's classifier run,
+//! Calls tab: the windows of the current file's classifier run,
 //! grouped by how alike their embeddings are (`crate::classifier::
 //! sound_groups`).
 //!
@@ -543,7 +543,7 @@ fn legend(state: AppState, file: u64, method: Method) -> Option<AnyView> {
 pub const CLUSTERS_HELP: &str =
     "Windows clustered by how alike they sound (k-means on the model's embeddings)";
 
-/// The "Sound clusters" row of the Call detection tab's list: a swatch in
+/// The "Sound clusters" row of the Calls tab's list: a swatch in
 /// the clusters' colours, the name, the 2 / 3 / 4 choice while the row is
 /// shown above the spectrogram, and the pin (`pin`, from the panel). While
 /// pinned, the legend (one line per cluster) and its notes sit under it.

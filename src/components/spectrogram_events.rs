@@ -308,7 +308,7 @@ const TAP_SLOP_TOUCH: f64 = 8.0;
 /// strip along the top of the spectrogram (`px_y` in canvas pixels, `t` in
 /// seconds). `reach` is how far down the hit area goes: the strip's height
 /// for a mouse, more for a finger. Only windows the strip draws count: all
-/// with scores, for the method picked in the Call detection tab. Those below
+/// with scores, for the method picked in the Calls tab. Those below
 /// the minimum confidence can cover most of the strip, so for them the hit
 /// area is the strip alone and leaves what is under it to other presses.
 /// A window's label covers its cell (`ClassifierRun::cells`),

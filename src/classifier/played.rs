@@ -24,7 +24,7 @@
 //! Analyse gives a window with the same start, and the worker works out the
 //! top classes as for Analyse, so a kept reading is the one Analyse makes.
 //!
-//! Where they go. With the live view of the Call detection tab on, into the
+//! Where they go. With the live view of the Calls tab on, into the
 //! file's results for BirdNET V2.4, BirdNET+ V3.0 or Perch 2.0 ([`keep`]), so
 //! the rows above the spectrogram, the overlay, the overview marks and Sound
 //! groups fill in wherever the file has been played, without Analyse. Kept

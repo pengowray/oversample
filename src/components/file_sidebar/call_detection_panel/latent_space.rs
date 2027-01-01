@@ -1,7 +1,7 @@
 //! The Latent space tab: where a model places the sound at the play position
 //! among the species it knows, and the same species coloured by each of the
 //! model's principal components. `crate::live_embedding` runs the model and
-//! draws both. The readings are those of the Call detection tab's "At the play
+//! draws both. The readings are those of the Calls tab's "At the play
 //! position", and the tab has a choice of model of its own.
 
 use super::live_view::use_readings;

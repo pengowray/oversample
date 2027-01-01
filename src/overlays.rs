@@ -23,7 +23,7 @@ pub enum Overlay {
     Annotations,
     /// Cue points (WAV) or chapters (M4A) read from the audio file.
     CuePoints,
-    /// What the method picked in the Call detection tab found: call and
+    /// What the method picked in the Calls tab found: call and
     /// train boxes, bird boxes, the species strip, the rows of pinned
     /// species above the spectrogram (`components::score_strips`), and under
     /// Birds and bats the noise and digital-signal boxes.
@@ -52,6 +52,8 @@ pub enum Overlay {
 pub enum SettingsPlace {
     /// A tab of the right sidebar.
     Tab(RightSidebarTab),
+    /// The Calls tab, with the method that measures the calls.
+    BatCalls,
     /// A menu in one of the bars.
     Menu(LayerPanel),
 }
@@ -61,8 +63,8 @@ impl SettingsPlace {
     pub fn open_label(self) -> &'static str {
         match self {
             SettingsPlace::Tab(RightSidebarTab::Selection) => "Open the Annotations tab",
-            SettingsPlace::Tab(RightSidebarTab::CallDetection) => "Open the Call detection tab",
-            SettingsPlace::Tab(RightSidebarTab::CallFigures) => "Open the Call measurements tab",
+            SettingsPlace::Tab(RightSidebarTab::CallDetection) => "Open the Calls tab",
+            SettingsPlace::BatCalls => "Open the Calls tab with the in-built method",
             SettingsPlace::Tab(RightSidebarTab::Analysis) => "Open the Data analysis tab",
             SettingsPlace::Tab(RightSidebarTab::Voice) => "Open the Voice (beta) tab",
             SettingsPlace::Tab(RightSidebarTab::BatBook) => "Open the Bat book tab",
@@ -82,6 +84,13 @@ impl SettingsPlace {
                 state.panels.layer_panel_open().set(None);
                 state.panels.right_tab().set(tab);
                 state.panels.right_collapsed().set(false);
+            }
+            SettingsPlace::BatCalls => {
+                let method = state.call_detection.method();
+                if method.get_untracked() != DetectionMethod::Inbuilt {
+                    method.set(DetectionMethod::Inbuilt);
+                }
+                SettingsPlace::Tab(RightSidebarTab::CallDetection).open(state);
             }
             SettingsPlace::Menu(panel) => state.panels.layer_panel_open().set(Some(panel)),
         }
@@ -266,7 +275,7 @@ impl Overlay {
             }
             Overlay::Detections => Some(SettingsPlace::Tab(RightSidebarTab::CallDetection)),
             Overlay::LowGain => Some(SettingsPlace::Tab(RightSidebarTab::Analysis)),
-            Overlay::CallFigures => Some(SettingsPlace::Tab(RightSidebarTab::CallFigures)),
+            Overlay::CallFigures => Some(SettingsPlace::BatCalls),
             Overlay::Voice => Some(SettingsPlace::Tab(RightSidebarTab::Voice)),
             Overlay::NotchBands => Some(SettingsPlace::Menu(LayerPanel::Noise)),
             Overlay::LoudestLine | Overlay::Notes => None,
@@ -285,7 +294,7 @@ impl Overlay {
     }
 }
 
-/// The name the Call detection tab's method menu shows.
+/// The name the Calls tab's method menu shows.
 pub fn method_name(method: DetectionMethod) -> &'static str {
     match method.kind() {
         MethodKind::Combined => "Birds and bats",
@@ -352,7 +361,7 @@ pub fn chapters(state: AppState) -> bool {
     })
 }
 
-/// True when the method picked in the Call detection tab has results for the
+/// True when the method picked in the Calls tab has results for the
 /// current file. Everything that the spectrogram draws for a method must count
 /// here, or the user can't hide it. Reactive.
 fn detections_available(state: AppState) -> bool {

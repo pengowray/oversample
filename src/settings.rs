@@ -160,11 +160,11 @@ pub mod keys {
     /// English only, or a language code such as "de". Unset means the
     /// browser's languages.
     pub const XC_NAMES_LANGUAGE: &str = "oversample_xc_names_language";
-    /// The rows above the spectrogram picked in the Call detection tab: the
+    /// The rows above the spectrogram picked in the Calls tab: the
     /// species (with their method) and BirdNET's principal components, as
     /// JSON (`classifier::strips::to_stored`).
     pub const SCORE_STRIPS: &str = "oversample_score_strips";
-    /// The Step beside the Analyse button in the Call detection tab, for
+    /// The Step beside the Analyse button in the Calls tab, for
     /// every classifier: "window" (the model's whole window) or seconds
     /// ("1", "0.5") (`classifier::summary::StepPick`).
     pub const CLASSIFIER_STEP: &str = "oversample_classifier_step";
@@ -176,10 +176,10 @@ pub mod keys {
     pub const MAP_POINT: &str = "oversample_map_point";
     /// "true" when "Hide birds unlikely here" is on.
     pub const HIDE_UNLIKELY: &str = "oversample_hide_unlikely_birds";
-    /// Folds in the Call detection tab that are open, as a comma-separated
+    /// Folds in the Calls tab that are open, as a comma-separated
     /// list of fold names ("map,windows"). Folds start closed.
     pub const CALL_DETECTION_FOLDS: &str = "oversample_call_detection_folds";
-    /// "true" when "Find bird boxes" is on in the Call detection tab's
+    /// "true" when "Find bird boxes" is on in the Calls tab's
     /// BirdNET+ V3.0 settings.
     pub const BIRD_BOXES: &str = "oversample_bird_boxes";
     /// Developer override for the proxy base URL (e.g. `http://localhost:8080`).
@@ -337,13 +337,13 @@ pub fn set_classifier_step(pick: crate::classifier::summary::StepPick) {
     set_raw(keys::CLASSIFIER_STEP, &pick.to_stored());
 }
 
-/// True when the Call detection tab's fold `name` was left open on this
+/// True when the Calls tab's fold `name` was left open on this
 /// device.
 pub fn get_fold_open(name: &str) -> bool {
     get_raw(keys::CALL_DETECTION_FOLDS).is_some_and(|v| v.split(',').any(|n| n == name))
 }
 
-/// Remember whether the Call detection tab's fold `name` is open.
+/// Remember whether the Calls tab's fold `name` is open.
 pub fn set_fold_open(name: &str, open: bool) {
     let raw = get_raw(keys::CALL_DETECTION_FOLDS).unwrap_or_default();
     let mut names: Vec<&str> = raw

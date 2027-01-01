@@ -1,7 +1,7 @@
 //! The place that the list of unlikely birds is worked out for
 //! (`super::location`), when the sound has none of its own: the live mic, and
 //! recordings without a GPS position. The user chooses it in the Location menu
-//! of the Call detection tab's settings: this device's position, or a point on
+//! of the Calls tab's settings: this device's position, or a point on
 //! the map. A recording's own position is always used for that recording, unless
 //! Location is Off there.
 //!

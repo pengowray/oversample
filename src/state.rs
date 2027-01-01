@@ -748,7 +748,6 @@ pub enum RightSidebarTab {
     Voice,
     Analysis,
     CallDetection,
-    CallFigures,
     LatentSpace,
     LiveExplorer,
     BatBook,
@@ -765,8 +764,7 @@ impl RightSidebarTab {
             Self::StereoImage => "Stereo image",
             Self::Voice => "Voice (beta)",
             Self::Analysis => "Data analysis",
-            Self::CallDetection => "Call detection",
-            Self::CallFigures => "Call measurements",
+            Self::CallDetection => "Calls",
             Self::LatentSpace => "Latent space (beta)",
             Self::LiveExplorer => "Live explorer (beta)",
             Self::BatBook => "Bat book",
@@ -782,7 +780,6 @@ impl RightSidebarTab {
         Self::StereoImage,
         Self::Voice,
         Self::CallDetection,
-        Self::CallFigures,
         Self::Analysis,
         Self::LatentSpace,
         Self::LiveExplorer,
@@ -2200,7 +2197,7 @@ pub enum DenoiseStatus {
     Failed(String),
 }
 
-/// Bat call detection (the Call detection tab) and its spectrogram overlay.
+/// Bat call detection (the Calls tab) and its spectrogram overlay.
 #[derive(Clone, Debug, Store)]
 pub struct CallDetectionState {
     /// Detector settings, kept while the tab is closed.
@@ -2303,7 +2300,7 @@ pub struct CallDetectionState {
     pub picked_box: Option<(f64, f64)>,
 }
 
-/// The methods in the Call detection tab.
+/// The methods in the Calls tab.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DetectionMethod {
     /// Every method that suits the recording, one after another
@@ -2445,7 +2442,7 @@ pub struct VoiceState {
     pub speech_file: crate::voice::SpeechFile,
 }
 
-/// The Call measurements tab and its marks (`crate::call_figures`).
+/// The Calls tab and its marks (`crate::call_figures`).
 #[derive(Clone, Debug, Default, Store)]
 pub struct CallFiguresState {
     /// The marks over the spectrogram. Off at the start, and turned on when
@@ -4942,7 +4939,7 @@ impl AppState {
     }
 
     /// True when the "Call detection" overlay is shown for the method picked
-    /// in the Call detection tab. Until the user uses its switch, the
+    /// in the Calls tab. Until the user uses its switch, the
     /// in-built detector's boxes are off and the classifiers' (and Birds and
     /// bats') are on, as they were when each had its own switch. Always
     /// false while the method is "None". Reactive.

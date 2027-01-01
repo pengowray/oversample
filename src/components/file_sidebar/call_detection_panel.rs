@@ -1,9 +1,11 @@
-//! The Call detection tab. Its first choice is the method: the in-built call
-//! detector (this file), or BirdNET or BattyBirdNET (`call_detection_panel/classifier_section.rs`).
+//! The Calls tab. Its first choice is the method: the in-built call detector
+//! (`call_detection_panel/inbuilt.rs`), or BirdNET or BattyBirdNET
+//! (`call_detection_panel/classifier_section.rs`).
 //!
 //! The in-built detector finds bat calls in the current file with the call
-//! detector (`oversample_core::dsp::call_detect`), lists every detection with
-//! its kind, and adds calls or trains as annotations.
+//! detector (`oversample_core::dsp::call_detect`). The tab lists the calls of
+//! a part with their measurements (`call_figures_panel.rs`), and keeps them or
+//! the call trains as annotations.
 //!
 //! The search runs when the tab is open and the file, the channels chosen of a
 //! file with more than 2 or the detector settings change (`crate::call_scan`).
@@ -18,6 +20,7 @@ mod combined_annotate;
 mod coverage;
 mod every_window;
 mod in_recording;
+mod inbuilt;
 mod latent_space;
 mod listed;
 mod live_view;
@@ -25,47 +28,34 @@ mod model_line;
 mod parts;
 mod rows;
 pub(crate) use classifier_section::mb;
+pub(in crate::components::file_sidebar) use inbuilt::kind_tooltip;
 pub(crate) use latent_space::LatentSpacePanel;
 pub(crate) use rows::{hidden_birds, low_tag, save_strips, unlikely_flag};
 mod settings;
 mod species_map;
 mod species_search;
 
-use crate::call_annotations::{count_call_annotations, kind_label, AnnotateWhat};
 use crate::call_scan::{without_trains, Found, Search};
 use crate::channel_choice::{measured, measured_untracked};
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
-use crate::dsp::call_detect::{group_trains, CallKind, CallScanParams, DetectedCall, TrainParams};
+use crate::dsp::call_detect::{group_trains, TrainParams};
 use crate::part_of::PartOf;
-use crate::progress_text::percent;
 use crate::state::store_fields::*;
 use crate::state::{AppState, DetectionMethod, MethodKind, RightSidebarTab};
 use classifier_section::ClassifierSection;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
-use listed::Listed;
-use parts::{in_force_line, section_head, settings_button, Fold};
 use std::sync::Arc;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum ListFilter {
-    BatCalls,
-    All,
-}
 
 /// `1 bat call`, `2 bat calls`.
 pub(super) fn count(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
-fn khz(hz: f32) -> String {
-    format!("{:.0}", hz / 1000.0)
-}
-
 /// What the in-built detector found in the current file: all detections,
-/// bat calls and call trains, of those in the part `listed`. None while it
-/// searches, and when it has no results for this file. Reactive.
-fn found_counts(state: AppState, listed: Listed) -> Option<(usize, usize, usize)> {
+/// bat calls and call trains. None while it searches, and when it has no
+/// results for this file. Reactive.
+fn found_counts(state: AppState) -> Option<(usize, usize, usize)> {
     let scanned = state.detected_on();
     let has_results = state.call_detection.scanning().with(|s| s.is_none())
         && scanned.is_some()
@@ -74,25 +64,17 @@ fn found_counts(state: AppState, listed: Listed) -> Option<(usize, usize, usize)
         return None;
     }
     let (total, bats) = state.call_detection.detected().with(|d| {
-        let found = || d.iter().filter(|c| listed.takes(c.start_s, c.end_s));
-        (
-            found().count(),
-            found().filter(|c| c.kind == CallKind::Bat).count(),
-        )
+        let bats = d.iter().filter(|c| c.kind.is_bat_call()).count();
+        (d.len(), bats)
     });
-    let trains = (state.call_detection.trains()).with(|t| {
-        t.iter()
-            .filter(|t| listed.takes(t.start_s, t.end_s))
-            .count()
-    });
+    let trains = state.call_detection.trains().with(|t| t.len());
     Some((total, bats, trains))
 }
 
-/// The tab's "In this recording" heading: "7 bat calls, 1 call train", or
-/// "Nothing detected". None with no results ([`found_counts`]). Reactive.
-/// The Layers menu's note shows it too, so the two agree.
+/// "7 bat calls, 1 call train", or "Nothing detected", for the Layers menu's
+/// note. None with no results ([`found_counts`]). Reactive.
 pub fn found_summary(state: AppState) -> Option<String> {
-    summary_of(found_counts(state, Listed::WholeRecording)?)
+    summary_of(found_counts(state)?)
 }
 
 fn summary_of((total, bats, trains): (usize, usize, usize)) -> Option<String> {
@@ -106,89 +88,15 @@ fn summary_of((total, bats, trains): (usize, usize, usize)) -> Option<String> {
     ))
 }
 
-/// The tab's line under the heading: "3 other detections", when the
-/// detector found anything other than bat calls. Reactive. The Overlays
-/// menu's note shows it too.
+/// "3 other detections", when the detector found anything other than bat
+/// calls, for the Layers menu's note. Reactive.
 pub fn others_summary(state: AppState) -> Option<String> {
-    others_of(found_counts(state, Listed::WholeRecording)?)
+    others_of(found_counts(state)?)
 }
 
 fn others_of((total, bats, _): (usize, usize, usize)) -> Option<String> {
     let others = total - bats;
     (others > 0).then(|| count(others, "other detection", "other detections"))
-}
-
-fn kind_tooltip(kind: CallKind, params: &CallScanParams) -> String {
-    match kind {
-        CallKind::Bat => {
-            "A similar call (peak within 5 kHz) is within 0.6 s before or after this detection. \
-             At least one of the two is 18 dB or more above the noise floor, or both are \
-             constant-frequency (CF) calls with peaks within 1.5 kHz."
-                .to_string()
-        }
-        CallKind::Single => "Probably a bat call, but no similar call (peak within 5 kHz) is \
-                             within 0.6 s before or after this detection, or neither of the \
-                             two is 18 dB or more above the noise floor."
-            .to_string(),
-        CallKind::Tone => "Part of a steady tone lasting longer than 150 ms, such as a rat's \
-                           22 kHz alarm call or electrical hum."
-            .to_string(),
-        CallKind::PeriodicPulse => {
-            "Probably electrical interference. Part of a series of 8 or more \
-                             detections with peaks within 1.5 kHz and the same spacing between \
-                             them (within 1 ms). Bats vary the spacing of their calls."
-                .to_string()
-        }
-        CallKind::Broadband => format!(
-            "Probably a click, rustle or footstep. Its frequency range reaches within 1 kHz of \
-             the lowest frequency searched ({} kHz).",
-            khz(params.band_lo_hz())
-        ),
-        CallKind::TooLow => format!(
-            "Peak frequency is below the lowest bat frequency ({} kHz), set under Detection \
-             Settings.",
-            khz(params.min_bat_hz)
-        ),
-        CallKind::Echo => {
-            "Probably the echo of the call just before it. It starts within 30\u{a0}ms \
-                           of the end of that call, has no other frequencies, and is at least \
-                           10\u{a0}dB quieter (18\u{a0}dB after the first 8\u{a0}ms)."
-                .to_string()
-        }
-        CallKind::Audible => format!(
-            "Probably a bird, voice or footstep. The audible range (2 to {} kHz) was loud at the \
-             same moment: more than 4\u{a0}dB above its noise floor, and less than 28\u{a0}dB below \
-             this sound.",
-            khz(params.audible_band_hz().1)
-        ),
-    }
-}
-
-fn row_tooltip(n: usize, call: &DetectedCall, train: Option<usize>) -> String {
-    let mut text = format!(
-        "Detection {n}: {}\nStart: {}\nPeak frequency: {:.1} kHz\nFrequency range: {:.1} to {:.1} kHz\nDuration: {:.1} ms",
-        kind_label(call.kind),
-        crate::format_time::format_time_display(call.start_s, 3),
-        call.event.peak_freq_hz / 1000.0,
-        call.event.min_freq_hz / 1000.0,
-        call.event.max_freq_hz / 1000.0,
-        call.duration_ms(),
-    );
-    // How long a horseshoe or leaf-nosed bat's call held its constant frequency.
-    if call.is_constant_frequency() {
-        text.push_str(&format!("\nCF duration: {:.1} ms", call.steady_s * 1000.0));
-    }
-    text.push_str(&format!(
-        "\nLevel: {:.1} dB above the noise floor",
-        call.event.peak_db_above_floor
-    ));
-    if call.kind == CallKind::Bat {
-        match train {
-            Some(t) => text.push_str(&format!("\nCall train: {}", t + 1)),
-            None => text.push_str("\nCall train: none"),
-        }
-    }
-    text
 }
 
 /// The calls of the parts of a search as one, from what was found in each.
@@ -331,15 +239,7 @@ fn start_search(state: AppState, search: Search) {
     });
 }
 
-/// Keep the detections as annotations in the current file, in place of the
-/// ones this detector made before.
-fn keep_annotations(state: AppState) {
-    if let Some(kept) = crate::kept::current::keep_calls(state) {
-        state.show_info_toast(kept.toast(state, "kept"));
-    }
-}
-
-/// Run the call detector on the current file while the Call detection tab is
+/// Run the call detector on the current file while the Calls tab is
 /// open, again when the file, the channels chosen of a file with more than 2
 /// or the search settings change, and regroup the trains when only the train
 /// settings change. For the in-built detector's panel and the combined scan's.
@@ -406,631 +306,6 @@ fn search_when_open(state: AppState, after_analyse: bool) {
     });
 }
 
-#[component]
-fn InbuiltDetection() -> impl IntoView {
-    let state = expect_context::<AppState>();
-
-    // Settings as shown while a slider is dragged; copied to the detector's
-    // settings when it is released.
-    let draft = RwSignal::new(state.call_detection.params().get_untracked());
-    // Shared with the Keep button of the Call detection results overlay row.
-    let annotate_what = RwSignal::from(crate::kept::options::call_what());
-    let bat_calls_only = RwSignal::from(crate::kept::options::call_bat_only());
-    let list_filter = RwSignal::new(ListFilter::All);
-
-    search_when_open(state, false);
-
-    let commit = move || {
-        let d = draft.get_untracked();
-        // The lowest bat frequency is shared with the loudest-frequency line,
-        // ZC and HFR. The slider changes the value in force: the file's own
-        // (Settings > Bats > this file) if it has one, else the app setting.
-        if d.min_bat_hz != state.lowest_bat_hz_untracked() {
-            let own = state.library.current_index().get_untracked().filter(|&i| {
-                let id = state.file_id_at(i);
-                id.is_some_and(|id| state.file_lowest_bat_hz(id).is_some())
-            });
-            match own {
-                Some(i) => state.set_file_lowest_bat_hz(i, Some(d.min_bat_hz)),
-                None => state.set_lowest_bat_hz(d.min_bat_hz),
-            }
-        }
-        let old = state.call_detection.params().get_untracked();
-        let new = CallScanParams {
-            min_bat_hz: old.min_bat_hz,
-            ..d
-        };
-        if old != new {
-            state.call_detection.params().set(new);
-        }
-    };
-    // Follow changes made elsewhere (Settings > Bats, or another file), so
-    // the next commit here doesn't put an old value back.
-    Effect::new(move || {
-        let p = state.call_detection_params();
-        if draft.get_untracked() != p {
-            draft.set(p);
-        }
-    });
-
-    // Memos, so the list is rebuilt (and its scroll position lost) only when
-    // these values change, not on every change to the file list.
-    let current_file = Memo::new(move |_| state.current_file_id_tracked());
-    let has_results = Memo::new(move |_| {
-        let scanned = state.detected_on();
-        state.call_detection.scanning().with(|s| s.is_none())
-            && scanned.is_some()
-            && scanned == current_file.get()
-    });
-    let bat_count = Memo::new(move |_| {
-        state
-            .call_detection
-            .detected()
-            .with(|d| d.iter().filter(|c| c.kind == CallKind::Bat).count())
-    });
-    let total_count = Memo::new(move |_| state.call_detection.detected().with(|d| d.len()));
-    let to_add = Memo::new(move |_| {
-        let (what, bat_only) = (annotate_what.get(), bat_calls_only.get());
-        state.call_detection.detected().with(|calls| {
-            state
-                .call_detection
-                .trains()
-                .with(|trains| count_call_annotations(calls, trains, what, bat_only))
-        })
-    });
-
-    // Click a row: pick it, make its box the selection on the spectrogram
-    // (so it can be played, annotated or zoomed to like one drawn by hand)
-    // and scroll the spectrogram to it.
-    let on_row_click = move |i: usize| {
-        state.call_detection.selected_index().set(Some(i));
-        let found = state.call_detection.detected().with_untracked(|d| {
-            d.get(i).map(|c| crate::state::Selection {
-                time_start: c.start_s,
-                time_end: c.end_s,
-                freq_low: Some(c.event.min_freq_hz as f64),
-                freq_high: Some(c.event.max_freq_hz as f64),
-            })
-        });
-        let Some(sel) = found else { return };
-        let mid = 0.5 * (sel.time_start + sel.time_end);
-        // While the list follows the selection, another selection would take
-        // the other rows away.
-        if !listed::follows_selection(state) {
-            state.interaction.selection().set(Some(sel));
-            state
-                .interaction
-                .active_focus()
-                .set(Some(crate::state::ActiveFocus::TransientSelection));
-        }
-        let files = state.library.files().get_untracked();
-        let idx = state.library.current_index().get_untracked();
-        if let Some(file) = idx.and_then(|i| files.get(i)) {
-            let canvas_w = state.viewmode.spectrogram_canvas_width().get_untracked();
-            let zoom = state.view.zoom_level().get_untracked();
-            let visible_time = (canvas_w / zoom) * file.spectrogram.time_resolution;
-            state
-                .view
-                .scroll_offset()
-                .set((mid - visible_time / 2.0).max(0.0));
-        }
-    };
-
-    let settings_open = RwSignal::new(false);
-    // The settings in force: the two that decide what is found, then any
-    // other that is not at its default.
-    let facts = move || {
-        let p = state.call_detection_params();
-        let d = CallScanParams::default();
-        let mut f = vec![
-            format!("Lowest bat frequency {} kHz", khz(p.min_bat_hz)),
-            format!("Threshold {:.0} dB", p.threshold_db),
-        ];
-        if p.min_call_ms != d.min_call_ms {
-            f.push(format!("Min duration {:.1} ms", p.min_call_ms));
-        }
-        if p.max_call_ms != d.max_call_ms {
-            f.push(format!("Max duration {:.0} ms", p.max_call_ms));
-        }
-        if p.trains.max_gap_s != d.trains.max_gap_s {
-            f.push(format!("Train gap {:.1} s", p.trains.max_gap_s));
-        }
-        if list_filter.get() == ListFilter::BatCalls {
-            f.push("Listed: bat calls".to_string());
-        }
-        f
-    };
-
-    // Under the settings line: the search's progress, or why it cannot run.
-    let progress = move || {
-        let file = current_file.get()?;
-        // A model another method started on this file (Birds and bats finds
-        // sounds when the tab opens): its progress, and Stop.
-        if combined::run_on(state, file) {
-            let busy = combined::other_run_progress(state);
-            // In an action row, so it looks as in the other methods.
-            return Some(
-                view! {
-                    <div class="cd-action-row">
-                        <div class="cd-action">{parts::busy_row(state, busy)}</div>
-                    </div>
-                }
-                .into_any(),
-            );
-        }
-        if state.call_detection.scanning().with(|s| s.is_some()) {
-            let done = state.call_detection.progress().get();
-            let text = format!("Searching for bat calls\u{2026} {} done", percent(done));
-            return Some(
-                view! {
-                    <div class="cd-notes">
-                        <div class="cd-progress-text">{text}</div>
-                        <div class="detection-progress">
-                            <div class="detection-progress-fill" style=format!("width:{:.0}%", done * 100.0)></div>
-                        </div>
-                    </div>
-                }
-                .into_any(),
-            );
-        }
-        if !has_results.get() || state.call_detection.band_hz().get().is_some() {
-            return None;
-        }
-        let params = state.call_detection_params();
-        // A lossy file whose sound stops below the lowest frequency searched.
-        if let Some(top) = state.call_detection.content_top_hz().get() {
-            return Some(
-                view! {
-                    <div class="cd-notes">
-                        <div class="detection-status-note">{format!(
-                            "Not searched: compression removed all sound above {}, and the search starts at {}.",
-                            crate::format_units::khz(top as i64, 1),
-                            crate::format_units::khz(params.band_lo_hz() as i64, 0),
-                        )}</div>
-                        <div class="detection-status-note">{format!(
-                            "Set the lowest bat frequency below {} to search this recording.",
-                            crate::format_units::khz(top as i64, 1),
-                        )}</div>
-                    </div>
-                }
-                .into_any(),
-            );
-        }
-        let rate = state.library.files().with(|files| {
-            state
-                .library
-                .current_index()
-                .get()
-                .and_then(|i| files.get(i))
-                .map(|f| f.audio.sample_rate)
-                .unwrap_or(0)
-        });
-        let min_rate = 2.0 * (params.band_lo_hz() + 1000.0);
-        let half_rate = rate as f32 / 2.0;
-        let hint = (half_rate > 8_000.0).then(|| {
-            format!(
-                "Set the lowest bat frequency below {} kHz to search this recording.",
-                khz(half_rate)
-            )
-        });
-        Some(
-            view! {
-                <div class="cd-notes">
-                    <div class="detection-error">{format!(
-                        "Sample rate too low: {} kHz. The search needs a sample rate above {} kHz.",
-                        khz(rate as f32),
-                        khz(min_rate)
-                    )}</div>
-                    {hint.map(|h| view! { <div class="detection-status-note">{h}</div> })}
-                </div>
-            }
-            .into_any(),
-        )
-    };
-
-    // The heading's right side: what was found.
-    let part = listed::listed();
-    let head_fact = move || {
-        found_counts(state, part.get())
-            .and_then(summary_of)
-            .unwrap_or_default()
-    };
-    let notes = move || {
-        if !has_results.get() {
-            return None;
-        }
-        let (lo, hi) = state.call_detection.band_hz().get()?;
-        let total = total_count.get();
-        if total == 0 {
-            return Some(
-                view! {
-                    <div class="cd-notes">
-                        <div class="detection-status-note">{format!("Nothing detected from {} to {} kHz.", khz(lo), khz(hi))}</div>
-                        <div class="detection-status-note">"Lower the threshold to find fainter sounds."</div>
-                    </div>
-                }
-                .into_any(),
-            );
-        }
-        found_counts(state, part.get())
-            .and_then(others_of)
-            .map(|others| {
-                view! {
-                    <div class="cd-notes">
-                        <div class="detection-status-note">{others}</div>
-                    </div>
-                }
-                .into_any()
-            })
-    };
-
-    // Outline on the spectrogram the regions a choice would add, while the
-    // pointer is over it or the keyboard focus is on it. Touch has no hover,
-    // so a tap only picks the choice.
-    let show_preview = move |what: AnnotateWhat| {
-        state
-            .call_detection
-            .preview()
-            .set(Some(crate::call_annotations::AnnotatePreview {
-                what,
-                bat_calls_only: bat_calls_only.get_untracked(),
-            }));
-    };
-    let hide_preview = move || state.call_detection.preview().set(None);
-    // True while the preview shown is for the radio button with keyboard
-    // focus. Only then does a blur clear the preview: clicking a radio button
-    // also moves the focus, which blurs the button that had it, and the
-    // choice under the pointer must keep its preview.
-    let preview_from_focus = StoredValue::new(false);
-    // A new search or another file clears the results and hides the
-    // choices, so clear the preview too.
-    Effect::new(move |_| {
-        if !has_results.get() {
-            hide_preview();
-        }
-    });
-    on_cleanup(hide_preview);
-
-    let n_to_add = move || {
-        let (calls, trains) = to_add.get();
-        calls + trains
-    };
-    // The inside of the "Keep as annotations" fold.
-    let annotate_body = move || {
-        let reason = move || {
-            (n_to_add() == 0).then(|| {
-                let others = total_count.get() - bat_count.get();
-                let text = if annotate_what.get() == AnnotateWhat::Calls {
-                    if bat_calls_only.get() && others > 0 {
-                        format!(
-                            "No bat calls found. Turn off \u{201C}Bat calls only\u{201D} to keep the {}.",
-                            count(others, "other detection", "other detections")
-                        )
-                    } else {
-                        "No bat calls found".to_string()
-                    }
-                } else {
-                    "No call trains found".to_string()
-                };
-                view! { <div class="detection-status-note detection-annotate-row">{text}</div> }
-            })
-        };
-        let note = move || {
-            let existing = crate::kept::existing(state, crate::call_annotations::is_from_detector);
-            if n_to_add() == 0 {
-                return None;
-            }
-            crate::kept::replaces_note(state, &existing)
-                .map(|text| view! {
-                    <div
-                        class="detection-status-note detection-annotate-row"
-                        title="Annotations without this tag are kept. Any that were inside a removed train move to the top level of the Annotations tab."
-                    >{text}</div>
-                })
-        };
-        // Radio buttons in a column: the sidebar is too narrow for the three
-        // options side by side.
-        let option = move |value: AnnotateWhat, label: &'static str| {
-            view! {
-                <label
-                    class="setting-label detection-radio"
-                    on:pointerenter=move |ev| {
-                        if ev.pointer_type() != "touch" {
-                            preview_from_focus.set_value(false);
-                            show_preview(value);
-                        }
-                    }
-                    on:pointerleave=move |ev| {
-                        if ev.pointer_type() != "touch" {
-                            preview_from_focus.set_value(false);
-                            hide_preview();
-                        }
-                    }
-                >
-                    <input
-                        type="radio"
-                        name="detection-annotate-what"
-                        prop:checked=move || annotate_what.get() == value
-                        on:change=move |_| annotate_what.set(value)
-                        on:focus=move |ev| {
-                            // Keyboard focus only; a click or tap also focuses.
-                            if focus_visible(&ev) {
-                                preview_from_focus.set_value(true);
-                                show_preview(value);
-                            }
-                        }
-                        on:blur=move |_| {
-                            if preview_from_focus.get_value() {
-                                preview_from_focus.set_value(false);
-                                hide_preview();
-                            }
-                        }
-                    />
-                    {label}
-                </label>
-            }
-        };
-        view! {
-            <div class="detection-annotate-row detection-radio-group">
-                {option(AnnotateWhat::Calls, "Calls")}
-                {option(AnnotateWhat::Trains, "Trains")}
-                {option(AnnotateWhat::TrainsWithCalls, "Trains with nested calls")}
-                {move || (annotate_what.get() == AnnotateWhat::TrainsWithCalls).then(|| view! {
-                    <div class="detection-status-note detection-radio-note">"Calls not in a train are kept at the top level"</div>
-                })}
-            </div>
-            <div class="setting-row">
-                <label
-                    class="setting-label"
-                    title="Turn off to keep every detection as a call annotation, with its kind in the label. Trains contain only bat calls."
-                >
-                    <input
-                        type="checkbox"
-                        prop:checked=move || bat_calls_only.get()
-                        on:change=move |ev| bat_calls_only.set(event_target_checked(&ev))
-                    />
-                    " Bat calls only"
-                </label>
-            </div>
-            {listed::keeps_all_note(part)}
-            {reason}
-            {note}
-            <button
-                class="psd-btn cd-add-btn"
-                disabled=move || n_to_add() == 0
-                on:click=move |_| keep_annotations(state)
-            >{move || match n_to_add() {
-                0 => "Keep as annotations".to_string(),
-                n => format!("Keep as {}", count(n, "annotation", "annotations")),
-            }}</button>
-        }
-    };
-    let annotate_section = move || {
-        // Only these two are tracked here, so the radio buttons are not
-        // rebuilt (losing their hover and focus) when a choice is picked.
-        if !has_results.get() || total_count.get() == 0 {
-            return None;
-        }
-        let title = Signal::derive(|| "Keep as annotations".to_string());
-        Some(view! {
-            <div class="cd-folds">
-                <Fold name="annotate" title=title>{annotate_body()}</Fold>
-            </div>
-        })
-    };
-
-    let list_section = move || {
-        if !has_results.get() || total_count.get() == 0 {
-            return None;
-        }
-        let filter = list_filter.get();
-        let listed = part.get();
-        let params = state.call_detection_params();
-        // Which train each call is in.
-        let train_of: std::collections::HashMap<usize, usize> =
-            state.call_detection.trains().with(|trains| {
-                trains
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(t, train)| train.calls.iter().map(move |&i| (i, t)))
-                    .collect()
-            });
-        let rows = state.call_detection.detected().with(|calls| {
-            calls
-                .iter()
-                .enumerate()
-                .filter(|(_, c)| filter == ListFilter::All || c.kind == CallKind::Bat)
-                .filter(|(_, c)| listed.takes(c.start_s, c.end_s))
-                .map(|(i, c)| {
-                    let is_bat = c.kind == CallKind::Bat;
-                    let tooltip = row_tooltip(i + 1, c, train_of.get(&i).copied());
-                    let kind_title = kind_tooltip(c.kind, &params);
-                    let row_class = move || {
-                        let mut class = String::from("detection-row");
-                        if !is_bat {
-                            class.push_str(" detection-row-other");
-                        }
-                        if state.call_detection.selected_index().get() == Some(i) {
-                            class.push_str(" selected");
-                        }
-                        class
-                    };
-                    view! {
-                        <tr
-                            class=row_class
-                            title=tooltip
-                            on:click=move |_| on_row_click(i)
-                            on:pointerenter=move |ev: web_sys::PointerEvent| {
-                                if ev.pointer_type() == "mouse" {
-                                    state.call_detection.hovered_index().set(Some(i));
-                                }
-                            }
-                            on:pointerleave=move |_| {
-                                if state.call_detection.hovered_index().get_untracked() == Some(i) {
-                                    state.call_detection.hovered_index().set(None);
-                                }
-                            }
-                        >
-                            <td class="detection-col-num">{i + 1}</td>
-                            <td>{crate::format_time::format_time_display(c.start_s, 3)}</td>
-                            <td class="detection-col-kind" title=kind_title>{kind_label(c.kind)}</td>
-                            <td class="detection-col-num">{format!("{:.1}", c.event.peak_freq_hz / 1000.0)}</td>
-                            <td class="detection-col-num">{format!("{:.1}", c.duration_ms())}</td>
-                        </tr>
-                    }
-                })
-                .collect::<Vec<_>>()
-        });
-        Some(view! {
-            <div class="detection-list">
-                <table class="detection-table">
-                    <thead>
-                        <tr>
-                            <th class="detection-col-num">"#"</th>
-                            <th>"Start"</th>
-                            <th>"Kind"</th>
-                            <th class="detection-col-num" title="Peak frequency">"kHz"</th>
-                            <th class="detection-col-num" title="Duration">"ms"</th>
-                        </tr>
-                    </thead>
-                    <tbody>{rows}</tbody>
-                </table>
-            </div>
-        })
-    };
-
-    // One slider row: label, current value, range input.
-    let slider = move |label: &'static str,
-                       tooltip: &'static str,
-                       (min, max, step): (f64, f64, f64),
-                       get: fn(&CallScanParams) -> f64,
-                       set: fn(&mut CallScanParams, f64),
-                       shown: fn(f64) -> String| {
-        view! {
-            <div class="setting-row" title=tooltip>
-                <span class="setting-label">{label}</span>
-                <span class="setting-value">{move || shown(draft.with(get))}</span>
-            </div>
-            <div class="setting-row" title=tooltip>
-                <input
-                    type="range"
-                    class="setting-range"
-                    aria-label=label
-                    min=min.to_string()
-                    max=max.to_string()
-                    step=step.to_string()
-                    prop:value=move || draft.with(get).to_string()
-                    on:input=move |ev| {
-                        if let Ok(v) = event_target_value(&ev).parse::<f64>() {
-                            draft.update(|d| set(d, v));
-                        }
-                    }
-                    on:change=move |_| commit()
-                />
-            </div>
-        }
-    };
-    let filter_button = move |value: ListFilter, label: &'static str| {
-        view! {
-            <button
-                class=move || if list_filter.get() == value { "psd-btn psd-btn-active" } else { "psd-btn" }
-                aria-pressed=move || (list_filter.get() == value).to_string()
-                on:click=move |_| list_filter.set(value)
-            >{label}</button>
-        }
-    };
-    let settings = move || {
-        settings_open.get().then(|| {
-            view! {
-                <div class="cd-settings">
-                    {slider(
-                        "Lowest bat frequency",
-                        "Detections with a peak frequency below this are marked Low frequency. Default 16 kHz. Lower it to find free-tailed bats near 11 kHz; expect more false detections from birds and insects.\nThis is the Lowest bat frequency setting from Settings, which the Loudest-frequency line, ZC and HFR also use.",
-                        (8.0, 30.0, 1.0),
-                        |p| p.min_bat_hz as f64 / 1000.0,
-                        |p, v| p.min_bat_hz = (v * 1000.0) as f32,
-                        |v| format!("{v:.0} kHz"),
-                    )}
-                    {slider(
-                        "Threshold",
-                        "Sounds must be at least this many dB above the noise floor to be detected. Default 12 dB. Lower values find fainter calls and more noise.",
-                        (6.0, 24.0, 1.0),
-                        |p| p.threshold_db as f64,
-                        |p, v| {
-                            // Keep the release level 3 dB under the threshold, as in the defaults.
-                            p.threshold_db = v as f32;
-                            p.release_db = v as f32 - 3.0;
-                        },
-                        |v| format!("{v:.0} dB"),
-                    )}
-                    {slider(
-                        "Min duration",
-                        "Sounds shorter than this are ignored. Default 1 ms.",
-                        (0.5, 5.0, 0.5),
-                        |p| p.min_call_ms as f64,
-                        |p, v| p.min_call_ms = v as f32,
-                        |v| format!("{v:.1} ms"),
-                    )}
-                    {slider(
-                        "Max duration",
-                        "Sounds longer than this are treated as background noise and ignored. Default 100 ms.",
-                        (20.0, 200.0, 10.0),
-                        |p| p.max_call_ms as f64,
-                        |p, v| p.max_call_ms = v as f32,
-                        |v| format!("{v:.0} ms"),
-                    )}
-                    {slider(
-                        "Train gap",
-                        "Longest gap between calls in one call train. A call joins a train if it starts within this time after the train's last call ends and its peak is within 5 kHz of that call's peak. Default 0.5 s. Changing it regroups the trains straight away.",
-                        (0.1, 2.0, 0.1),
-                        |p| p.trains.max_gap_s,
-                        |p, v| p.trains.max_gap_s = v,
-                        |v| format!("{v:.1} s"),
-                    )}
-                    // A filter of the list only: the boxes show every detection.
-                    <div class="setting-row">
-                        <span class="setting-label">"Listed"</span>
-                        <div class="psd-btn-group" role="group" aria-label="Listed">
-                            {filter_button(ListFilter::BatCalls, "Bat calls")}
-                            {filter_button(ListFilter::All, "All detections")}
-                        </div>
-                    </div>
-                    <crate::components::overlay_row::OverlayRow
-                        overlay=crate::overlays::Overlay::Detections
-                        no_settings=true
-                        no_keep=true
-                    />
-                </div>
-            }
-        })
-    };
-
-    view! {
-        <div class="cd-inbuilt">
-            {move || match current_file.get() {
-                None => parts::no_recording(state).into_any(),
-                Some(_) => view! {
-                    <div class="cd-action-row">
-                        <div class="cd-action">{in_force_line(state, settings_open, facts)}</div>
-                        {settings_button(settings_open)}
-                    </div>
-                }
-                .into_any(),
-            }}
-            {progress}
-            {settings}
-            {move || has_results.get().then(|| view! {
-                <div class="cd-section">
-                    {move || section_head(part.get().heading(), head_fact, String::new)}
-                    {notes}
-                    {list_section}
-                </div>
-            })}
-            {annotate_section}
-        </div>
-    }
-}
-
 /// The methods, in the order the drop-down lists them.
 const METHODS: [DetectionMethod; 7] = [
     DetectionMethod::BirdNetV3,
@@ -1057,7 +332,7 @@ fn method_description(method: DetectionMethod) -> &'static str {
         }
         // Also the line under the menu's button while "None" is picked.
         MethodKind::Off => "Call detection is off.",
-        MethodKind::Inbuilt => "Finds bat calls. Runs automatically.",
+        MethodKind::Inbuilt => "Finds and measures bat calls. Runs automatically.",
         MethodKind::Classifier(m) => m.info().description,
     }
 }
@@ -1137,17 +412,23 @@ fn MethodPicker() -> impl IntoView {
             >
                 {options}
             </div>
-            <div class="detection-status-note cd-method-help">{move || method_description(method())}</div>
+            // The in-built method starts by itself and shows its result.
+            {move || (method() != DetectionMethod::Inbuilt).then(|| view! {
+                <div class="detection-status-note cd-method-help">{method_description(method())}</div>
+            })}
         </div>
     }
 }
 
-/// The Call detection tab: a choice of method, then that method's panel.
+/// The Calls tab: a choice of method, then that method's panel.
 #[component]
 pub(crate) fn CallDetectionPanel() -> impl IntoView {
     let state = expect_context::<AppState>();
     listed::provide(state);
     let method = move || state.call_detection.method().get();
+    let is_inbuilt = Memo::new(move |_| method() == DetectionMethod::Inbuilt);
+    // The in-built detector's settings. Each other method has its own button.
+    let settings_open = RwSignal::new(false);
 
     // What "Auto" gives the current recording, and where that came from.
     let auto = Memo::new(move |_| bat_pick::current_auto_scope(state));
@@ -1220,14 +501,17 @@ pub(crate) fn CallDetectionPanel() -> impl IntoView {
     view! {
         <div class="sidebar-panel cd-panel">
             <div class="cd-top">
-                <MethodPicker />
+                <div class="cd-method-row">
+                    <MethodPicker />
+                    {move || is_inbuilt.get().then(|| parts::settings_button(settings_open))}
+                </div>
                 {region_select}
             </div>
             {move || match method().kind() {
                 MethodKind::Combined => view! { <combined::CombinedSection /> }.into_any(),
                 // "None": only the method menu.
                 MethodKind::Off => ().into_any(),
-                MethodKind::Inbuilt => view! { <InbuiltDetection /> }.into_any(),
+                MethodKind::Inbuilt => view! { <inbuilt::InbuiltDetection settings_open /> }.into_any(),
                 MethodKind::Classifier(m) => view! { <ClassifierSection method=m /> }.into_any(),
             }}
         </div>
@@ -1268,16 +552,6 @@ pub(super) fn event_target_value(ev: &web_sys::Event) -> String {
         .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
         .map(|el| el.value())
         .unwrap_or_default()
-}
-
-/// True when the focus event's target shows a focus ring (`:focus-visible`):
-/// the keyboard moved the focus, not a click or tap.
-fn focus_visible(ev: &web_sys::FocusEvent) -> bool {
-    use wasm_bindgen::JsCast;
-    ev.target()
-        .and_then(|t| t.dyn_into::<web_sys::Element>().ok())
-        .and_then(|el| el.matches(":focus-visible").ok())
-        .unwrap_or(false)
 }
 
 pub(super) fn event_target_checked(ev: &web_sys::Event) -> bool {

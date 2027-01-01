@@ -1,4 +1,4 @@
-//! Marks along the top edge of the overview for what the Call detection tab
+//! Marks along the top edge of the overview for what the Calls tab
 //! found, so the parts of the file with calls can be seen at a glance.
 //!
 //! The in-built detector gives a tall green mark per bat call, a short green

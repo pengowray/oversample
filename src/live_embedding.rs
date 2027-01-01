@@ -1,7 +1,7 @@
 //! Experimental live view: a model run on the last window of audio (3 s for
 //! BirdNET V2.4 and BirdNET+ V3.0, 5 s for Perch 2.0) a few times a second,
 //! while a file plays or the microphone is listening. [`LiveModel`] holds
-//! what differs between them; the Call detection tab's method picks one
+//! what differs between them; the Calls tab's method picks one
 //! ([`set_picked`]).
 //!
 //! It has a worker of its own (the same `birdnet-worker` WASM as the
@@ -416,7 +416,7 @@ impl Drop for Link {
 }
 
 thread_local! {
-    /// The method picked in the Call detection tab, for its live view.
+    /// The method picked in the Calls tab, for its live view.
     static PICKED: Cell<Method> = const { Cell::new(Method::BirdNet) };
     /// The model shown, whose readings are drawn: see [`wanted`].
     static MODEL: Cell<Method> = const { Cell::new(Method::BirdNet) };
@@ -638,7 +638,7 @@ fn preview_window(start: f64, duration: f64, window: f64) -> (f64, f64) {
     (from, (from + window).min(duration))
 }
 
-/// "At the play position" in the Call detection tab, or the Latent space tab.
+/// "At the play position" in the Calls tab, or the Latent space tab.
 pub const LIVE_VIEW: u8 = 1;
 /// The Live explorer tab.
 pub const EXPLORER: u8 = 2;
@@ -788,7 +788,7 @@ fn generation() -> u32 {
     GENERATION.with(|g| g.get())
 }
 
-/// One class of the reading shown in the Call detection tab's "At the play
+/// One class of the reading shown in the Calls tab's "At the play
 /// position" rows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReadoutClass {
@@ -802,7 +802,7 @@ pub struct ReadoutClass {
     pub unlikely: bool,
 }
 
-/// The reading the Call detection tab shows at the play position: its top
+/// The reading the Calls tab shows at the play position: its top
 /// classes (the first always, the others at 0.05 or above; none for digital
 /// silence).
 #[derive(Clone, Debug, PartialEq)]
@@ -880,13 +880,13 @@ pub fn set_user(state: AppState, who: u8, on: bool) {
     }
 }
 
-/// Note the method picked in the Call detection tab (the live view calls this
+/// Note the method picked in the Calls tab (the live view calls this
 /// before [`set_user`] when it is shown).
 pub fn set_picked(method: Method) {
     PICKED.with(|p| p.set(method));
 }
 
-/// The model to show: the one picked in the Call detection tab while its live
+/// The model to show: the one picked in the Calls tab while its live
 /// view is shown, and BirdNET V2.4 for the Live explorer. The map box on its
 /// own shows a model that has results for the current file, or BirdNET V2.4
 /// when none has.
@@ -1790,7 +1790,7 @@ fn live_view_on() -> bool {
 }
 
 /// Keep a reading of `window` (`played`): in the file's results while the live
-/// view of the Call detection tab is on, else apart from them, as the Live
+/// view of the Calls tab is on, else apart from them, as the Live
 /// explorer and the map box on their own do not add to a file's results. No
 /// top classes is BirdNET+ V3.0's answer for digital silence, which Analyse
 /// keeps the same way.
@@ -2663,7 +2663,7 @@ fn draw(state: AppState) {
 
 /// Draw, with `view` the pause's part of the chart (see [`PausedView`]).
 fn draw_view(state: AppState, view: PausedView) {
-    // The Call detection tab has only the names ([`readout`]).
+    // The Calls tab has only the names ([`readout`]).
     let no_chart = charts().next().is_none();
     if no_chart && !live_view_on() {
         return;

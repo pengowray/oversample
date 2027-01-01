@@ -40,7 +40,7 @@ pub enum Pick {
     Annotation,
     /// The pulse at the play position, or the one that was clicked.
     Pulse,
-    /// The same for the calls in the Call detection tab.
+    /// The same for the calls in the Calls tab.
     Call,
     /// The last moment before the play position.
     PlayPosition,
@@ -579,7 +579,7 @@ pub fn open_tab(state: AppState) -> Option<&'static Needs> {
     if state.panels.right_collapsed().get() {
         return None;
     }
-    tabs::needs(state.panels.right_tab().get())
+    tabs::needs(state, state.panels.right_tab().get())
 }
 
 /// Choose `pick` for every tab. A locked part is given up.

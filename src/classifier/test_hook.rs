@@ -181,7 +181,7 @@ fn status_json(state: AppState) -> String {
 }
 
 /// Put made-up results in place of a run on the current file, for tests of
-/// the Call detection tab without a model:
+/// the Calls tab without a model:
 /// `{"method":"birdnet","labels":["Turdus merula_Common Blackbird",...],
 /// "windows":[[0,3,[[0,0.91],[1,0.2]]],...]}` (each window: start and end in
 /// seconds, then its top classes as [class, confidence]). Embeddings are

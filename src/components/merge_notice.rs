@@ -73,7 +73,7 @@ pub(crate) fn run_name(tag: &str) -> String {
     }
 }
 
-/// The program an `auto=<value>` tag names, as the Call detection tab's
+/// The program an `auto=<value>` tag names, as the Calls tab's
 /// method menu names it (`classifier::summary::auto_tag_value` makes the
 /// classifiers' values).
 fn auto_name(v: &str) -> String {

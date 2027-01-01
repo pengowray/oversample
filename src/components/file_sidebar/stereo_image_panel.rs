@@ -282,7 +282,7 @@ pub(crate) fn StereoImagePanel() -> impl IntoView {
     let plot = RwSignal::new(Plot::default());
 
     let part =
-        Memo::new(move |_| region::shown_part(state, tabs::needs(RightSidebarTab::StereoImage)?));
+        Memo::new(move |_| region::shown_part(state, tabs::needs(state, RightSidebarTab::StereoImage)?));
     // Why there is no plot. Without a recording, the bar above says it.
     let message = Memo::new(move |_| {
         part.with(|p| {

@@ -6,7 +6,7 @@
 //! register a waiter; dropping the waiters (a new run, a cancel, a worker crash)
 //! wakes every waiting task with an error, so nothing hangs.
 //!
-//! The Call detection tab's runs use [`Lane::Tab`], whose windows go into the
+//! The Calls tab's runs use [`Lane::Tab`], whose windows go into the
 //! store as they come. A kept set's Regenerate uses [`Lane::Apart`]: a worker
 //! of its own, whose windows stay in the client until
 //! [`take_windows`] collects them, so the tab's runs and results never see
@@ -76,7 +76,7 @@ pub type Pending = (f64, f64, Vec<Score>);
 /// Which worker a request goes to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Lane {
-    /// The Call detection tab's.
+    /// The Calls tab's.
     Tab,
     /// A kept set's Regenerate: its windows never go into the store.
     Apart,

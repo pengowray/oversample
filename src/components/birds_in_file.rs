@@ -59,7 +59,7 @@ fn rows_of(run: &ClassifierRun, min: f32) -> (Vec<Row>, usize) {
     (rows, low)
 }
 
-/// The method whose results are listed: that of the Call detection tab when it
+/// The method whose results are listed: that of the Calls tab when it
 /// names birds and has results, or another one with results. Reactive.
 fn method_with_results(state: AppState, file: u64) -> Option<Method> {
     let picked = state.call_detection.method().get().classifier();

@@ -8,7 +8,7 @@ use crate::audio::channel_layout::resolve;
 use crate::audio::source::ChannelView;
 use crate::power_spectrum::PeakRange;
 use crate::state::store_fields::*;
-use crate::state::{AppState, RightSidebarTab};
+use crate::state::{AppState, DetectionMethod, RightSidebarTab};
 use leptos::prelude::*;
 
 /// The part a tab shows when the user has chosen none.
@@ -142,7 +142,8 @@ static VOICE: Needs = Needs {
     zero_crossing: false,
 };
 
-static CALL_FIGURES: Needs = Needs {
+/// The Calls tab with the in-built detector, which measures the calls.
+static BAT_CALLS: Needs = Needs {
     kinds: LONGER_SPANS,
     auto: Auto::SelectedElseInView,
     channels: Channels::Any,
@@ -170,6 +171,7 @@ static DATA_ANALYSIS: Needs = Needs {
     zero_crossing: true,
 };
 
+/// The Calls tab with the other methods.
 static CALL_DETECTION: Needs = Needs {
     kinds: &[
         Kind::WholeFile,
@@ -190,16 +192,22 @@ static CALL_DETECTION: Needs = Needs {
     zero_crossing: true,
 };
 
+/// What the Calls tab needs to measure calls, whatever its method is now.
+pub fn bat_calls() -> &'static Needs {
+    &BAT_CALLS
+}
+
 /// What `tab` needs, or `None` for a tab that is not about a part of the
-/// sound.
-pub fn needs(tab: RightSidebarTab) -> Option<&'static Needs> {
+/// sound. Tracked: the Calls tab's depend on its method.
+pub fn needs(state: AppState, tab: RightSidebarTab) -> Option<&'static Needs> {
+    let method = || state.call_detection.method().get();
     match tab {
+        RightSidebarTab::CallDetection if method() == DetectionMethod::Inbuilt => Some(&BAT_CALLS),
         RightSidebarTab::Psd => Some(&POWER_SPECTRUM),
         RightSidebarTab::StereoImage => Some(&STEREO_IMAGE),
         RightSidebarTab::Voice => Some(&VOICE),
         RightSidebarTab::Analysis => Some(&DATA_ANALYSIS),
         RightSidebarTab::CallDetection => Some(&CALL_DETECTION),
-        RightSidebarTab::CallFigures => Some(&CALL_FIGURES),
         RightSidebarTab::Metadata
         | RightSidebarTab::Selection
         | RightSidebarTab::Export
@@ -285,8 +293,14 @@ mod tests {
 
     #[test]
     fn a_tab_can_show_what_it_chooses_itself() {
-        for &tab in RightSidebarTab::ALL {
-            let Some(n) = needs(tab) else { continue };
+        for n in [
+            &POWER_SPECTRUM,
+            &STEREO_IMAGE,
+            &VOICE,
+            &BAT_CALLS,
+            &DATA_ANALYSIS,
+            &CALL_DETECTION,
+        ] {
             let own: &[Kind] = match n.auto {
                 Auto::WholeFile => &[Kind::WholeFile],
                 Auto::SelectedElseWhole => &[Kind::Selection, Kind::WholeFile],
@@ -296,9 +310,9 @@ mod tests {
                 }
             };
             for &kind in own {
-                assert!(n.takes(kind), "{tab:?} {kind:?}");
+                assert!(n.takes(kind), "{n:?} {kind:?}");
             }
-            assert_eq!(n.takes(Kind::PlayPosition), n.moment_s > 0.0, "{tab:?}");
+            assert_eq!(n.takes(Kind::PlayPosition), n.moment_s > 0.0, "{n:?}");
         }
     }
 
