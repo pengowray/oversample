@@ -190,6 +190,30 @@ test.describe("live listen", () => {
     expect(s.rightOnly).toBeGreaterThan(0);
   });
 
+  test("the Garden has the sides of live sound, also when Channels is set to Stereo while listening", async ({ page }) => {
+    test.setTimeout(120_000);
+    await page.addInitScript(() => localStorage.setItem("oversample_pip_garden", "true"));
+    await listenInStereo(page, false);
+    // How many starts are at the left and at the right, and how many have no side.
+    const starts = () =>
+      page.evaluate(() => {
+        const events: any[] = (window as any).__oversample_garden?.g.scene?.sound?.events ?? [];
+        const sides = events.filter((e) => !e[2].soft).map((e) => e[2].side);
+        const count = (f: (side: number | null) => boolean) => sides.filter(f).length;
+        return {
+          left: count((v) => v !== null && v < -0.6),
+          right: count((v) => v !== null && v > 0.6),
+          mono: count((v) => v === null),
+        };
+      });
+    await expect.poll(async () => (await starts()).mono, { timeout: 60_000 }).toBeGreaterThan(1);
+    await page.locator(".mic-options-btn").first().click();
+    await page.locator('select:has(option[value="stereo"])').first().selectOption("stereo");
+    await page.keyboard.press("Escape");
+    await expect.poll(async () => (await starts()).left, { timeout: 30_000 }).toBeGreaterThan(1);
+    await expect.poll(async () => (await starts()).right, { timeout: 30_000 }).toBeGreaterThan(1);
+  });
+
   test("Channels setting is remembered after a reload", async ({ page }) => {
     await listenInStereo(page, true);
     await page.reload();

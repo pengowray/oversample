@@ -20,7 +20,7 @@ pub(super) use video::ForVideo;
 use super::formants::Measured;
 use super::large::Size;
 use super::{is_seen, now_ms, Frame, PipFrame};
-use crate::audio::mic_backend::{live_channels, live_input_is_stereo, with_live_samples};
+use crate::audio::mic_backend::{live_channels, with_live_samples};
 use crate::classifier::moments::{self, Status};
 use crate::components::menu_button::MenuButton;
 use crate::components::popup::{Align, Side};
@@ -463,18 +463,14 @@ impl Hearing {
     const STEP_S: f64 = 0.1;
 
     /// Begins with the last seconds of the sound that `focus` is the newest moment of.
-    fn begin(state: AppState, garden: &Garden, focus: &Focus) -> Self {
+    fn begin(garden: &Garden, focus: &Focus) -> Self {
         let rate = f64::from(focus.key.rate);
         // The script's frames are of 1/25 s.
         let oldest = (focus.first() as f64 / rate * 25.0).ceil();
         let from_s = oldest.max(((focus.at_s - Self::BACK_S) * 25.0).floor()) / 25.0;
         garden.hear(from_s, focus.slow);
         Self {
-            beds: LiveBeds::new(
-                focus.key.rate,
-                if focus.slow > 1 { 4 } else { 1 },
-                live_input_is_stereo(state.is_tauri),
-            ),
+            beds: LiveBeds::new(focus.key.rate, if focus.slow > 1 { 4 } else { 1 }),
             next: (from_s * rate).round() as u64,
             players: 0,
         }
@@ -733,7 +729,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                             if !same {
                                 say(Said::Analysing);
                             }
-                            hearing = Some(Hearing::begin(state, &g, &m.focus));
+                            hearing = Some(Hearing::begin(&g, &m.focus));
                             sound = Some(id);
                         }
                     } else if sound.as_ref() != Some(&id) {

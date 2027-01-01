@@ -52,7 +52,7 @@ pub struct LiveBeds {
     /// When the last start in each band was, s.
     last: [f64; BANDS.len()],
     ffts: Ffts,
-    /// The left and the right channel. None for a mono sound.
+    /// The left and the right channel, from the first time that `push` gets them.
     sides: Option<[Side; 2]>,
 }
 
@@ -64,23 +64,13 @@ struct Side {
     powers: Vec<[f32; ROWS]>,
 }
 
-impl Side {
-    fn new(rate: u32) -> Self {
-        Self {
-            resampler: Resampler::new(rate),
-            x: vec![0.0; KEPT_COLS * HOP],
-            powers: Vec::new(),
-        }
-    }
-}
-
 impl LiveBeds {
     /// `rate`: the sound's sample rate. `every`: how many columns have the same
     /// semitones, 1 for each its own. More for sound that is given slower than it is, whose
-    /// columns come faster. `stereo`: [`push`](Self::push) gets the two channels too.
-    pub fn new(rate: u32, every: usize, stereo: bool) -> Self {
+    /// columns come faster.
+    pub fn new(rate: u32, every: usize) -> Self {
         Self {
-            sides: stereo.then(|| [Side::new(rate), Side::new(rate)]),
+            sides: None,
             resampler: Resampler::new(rate),
             // Silence before the sound, as in a recording.
             x: vec![0.0; KEPT_COLS * HOP],
@@ -105,6 +95,14 @@ impl LiveBeds {
     /// The next samples of the sound, and the same of its left and right channel. Without
     /// these a stereo sound is in the middle. Gives the columns that can be measured now.
     pub fn push(&mut self, samples: &[f32], channels: Option<[&[f32]; 2]>) -> Option<Fresh> {
+        if channels.is_some() && self.sides.is_none() {
+            // What came before is in the middle.
+            self.sides = Some([(); 2].map(|()| Side {
+                resampler: self.resampler.clone(),
+                x: self.x.clone(),
+                powers: Vec::new(),
+            }));
+        }
         self.resampler.push(samples, &mut self.x);
         for (side, own) in (self.sides.iter_mut().flatten()).zip(channels.unwrap_or([samples; 2])) {
             side.resampler.push(own, &mut side.x);
@@ -245,6 +243,7 @@ impl LiveBeds {
 }
 
 /// Brings a sound to [`RATE`] as it comes in, with a windowed sinc.
+#[derive(Clone)]
 struct Resampler {
     /// Samples of the sound for each one of the result.
     step: f64,
@@ -328,7 +327,7 @@ mod tests {
     /// The sound in blocks of 80 ms, as a browser gives it, and how much there was when
     /// each start was found, s.
     fn run(rate: u32, x: &[f32], block_s: f64) -> (Vec<Fresh>, Vec<(Start, f64)>) {
-        let mut live = LiveBeds::new(rate, 1, false);
+        let mut live = LiveBeds::new(rate, 1);
         let (mut all, mut starts) = (Vec::new(), Vec::new());
         let mut given = 0;
         for block in x.chunks((block_s * f64::from(rate)) as usize) {
@@ -435,16 +434,19 @@ mod tests {
             .zip(&right)
             .map(|(l, r)| (l + r) / 2.0)
             .collect();
-        let mut live = LiveBeds::new(rate, 1, true);
+        let mut live = LiveBeds::new(rate, 1);
         for (i, block) in mono.chunks(3840).enumerate() {
             let own = |x: &'_ [f32]| x[i * 3840..i * 3840 + block.len()].to_vec();
             let (l, r) = (own(&left), own(&right));
             // The channels are not always there.
-            let missing = i % 50 == 49;
+            let missing = i < 20 || i % 50 == 49;
             let Some(f) = live.push(block, (!missing).then_some([&l, &r])) else {
                 continue;
             };
-            if i < 5 || i % 50 == 49 || i % 50 < 3 {
+            if i < 20 {
+                assert!(f.bed.side.is_empty());
+            }
+            if missing || i < 23 || i % 50 < 3 {
                 continue;
             }
             for c in [0, f.bed.cols - 1] {
