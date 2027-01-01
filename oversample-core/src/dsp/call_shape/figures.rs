@@ -133,7 +133,7 @@ impl CallFigures {
 }
 
 /// Where a sound is, as whoever asks knows it: seconds from the first sample.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Rough {
     pub start_s: f64,
     pub end_s: f64,
@@ -144,6 +144,8 @@ pub struct Rough {
     pub free: (f64, f64),
     /// The frequencies that can be looked at.
     pub band: (f64, f64),
+    /// Gaps that echoes made in the call, which don't end it.
+    pub gaps: Vec<(f64, f64)>,
 }
 
 /// Measure the sound at `rough`. `first_s`: time of the first sample.
@@ -190,8 +192,11 @@ pub fn measure(samples: &[f32], rate: u32, first_s: f64, rough: &Rough) -> Optio
         end_s: rough.start_s + length,
         width_hz: rough.hi_hz - rough.lo_hz,
     };
-    let all = trace(&sound, &search)?;
-    let cut = Ends::of(&all, (rough.start_s, rough.end_s))?;
+    let mut all = trace(&sound, &search)?;
+    for &gap in &rough.gaps {
+        cross(&mut all, gap);
+    }
+    let cut = Ends::of(&all, (rough.start_s, rough.end_s), &rough.gaps)?;
     let path = &all[cut.first..=cut.last];
     if path.len() < 6 {
         return None;
@@ -236,6 +241,17 @@ pub fn measure(samples: &[f32], rate: u32, first_s: f64, rough: &Rough) -> Optio
     })
 }
 
+/// In a gap the path follows noise. This makes it a straight line there.
+fn cross(all: &mut [Point], (from, to): (f64, f64)) {
+    let a = all.iter().rposition(|p| p.time_s < from);
+    let b = all.iter().position(|p| p.time_s > to);
+    let Some((a, b)) = a.zip(b) else { return };
+    let (start, end) = (all[a].hz, all[b].hz);
+    for i in a + 1..b {
+        all[i].hz = start + (end - start) * (i - a) as f64 / (b - a) as f64;
+    }
+}
+
 /// Where a path stops being the call.
 struct Ends {
     first: usize,
@@ -247,7 +263,7 @@ struct Ends {
 
 impl Ends {
     /// `near`: the times in which the loudest moment has to be.
-    fn of(all: &[Point], near: (f64, f64)) -> Option<Self> {
+    fn of(all: &[Point], near: (f64, f64), gaps: &[(f64, f64)]) -> Option<Self> {
         let step = all.get(1)?.time_s - all[0].time_s;
         let inside = |p: &Point| p.time_s >= near.0 - step && p.time_s <= near.1 + step;
         let loudest = (0..all.len())
@@ -265,13 +281,14 @@ impl Ends {
         let by_noise = noise_db + OVER_NOISE_DB;
         let least = (top - RANGE_DB).max(by_noise.min(top - 3.0));
         let hole = (HOLE_S / step).ceil() as usize;
+        let in_gap = |p: &Point| gaps.iter().any(|g| (g.0..=g.1).contains(&p.time_s));
         let reach = |range: &mut dyn Iterator<Item = usize>| {
             let (mut edge, mut quiet) = (loudest, 0);
             for i in range {
                 if all[i].db >= least {
                     edge = i;
                     quiet = 0;
-                } else {
+                } else if !in_gap(&all[i]) {
                     quiet += 1;
                     if quiet > hole {
                         break;

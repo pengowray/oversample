@@ -64,14 +64,40 @@ impl Measure for CallsOfPart {
         let pulses = Pulses::piece(band, sound, pace).await?;
         let rate = f64::from(sound.rate);
         let first_s = sound.span.from as f64 / rate;
-        let mut out = Vec::with_capacity(pulses.len());
+        let call = |p: &Found, before: Option<&Pulse>, after: Option<&Pulse>| {
+            let mut rough = rough(&p.pulse, before, after, first_s, band, rate);
+            let gaps = p.gaps.iter();
+            rough.gaps = gaps.map(|g| (g.0 - first_s, g.1 - first_s)).collect();
+            measure(&sound.views[0], sound.rate, first_s, &rough)
+        };
+        let mut out: Vec<(Found, CallFigures)> = Vec::with_capacity(pulses.len());
+        let mut before: Option<Pulse> = None;
         for (i, p) in pulses.iter().enumerate() {
             pace.rest().await?;
-            let before = i.checked_sub(1).map(|i| &pulses[i]);
-            let rough = rough(p, before, pulses.get(i + 1), first_s, band, rate);
-            out.extend(measure(&sound.views[0], sound.rate, first_s, &rough));
+            let after = pulses.get(i + 1);
+            let found = Found::new(*p);
+            let own = call(&found, before.as_ref(), after);
+            before = Some(*p);
+            let Some(own) = own else { continue };
+            if let Some((first, figures)) = out.last().filter(|(_, c)| goes_on(c, &own)) {
+                let whole = first.with(p, (figures.end_s, own.start_s));
+                let earlier = out.len().checked_sub(2).map(|i| out[i].0.pulse);
+                pace.rest().await?;
+                // An echo that overlaps the call ends it earlier. Then the
+                // rest is echo.
+                let least_ms = figures.length_ms().max(own.length_ms()) * 0.9;
+                let latest_s = figures.start_s + 0.002;
+                let all = call(&whole, earlier.as_ref(), after);
+                if let Some(all) = all.filter(|c| c.start_s < latest_s && c.length_ms() > least_ms)
+                {
+                    out.pop();
+                    out.push((whole, all));
+                    continue;
+                }
+            }
+            out.push((found, own));
         }
-        Some(out)
+        Some(out.into_iter().map(|(_, c)| c).collect())
     }
 
     fn bytes(piece: &Vec<CallFigures>) -> usize {
@@ -97,6 +123,68 @@ impl Measure for CallsOfPart {
             calls.retain(|c| !c.is_faint());
         }
         Calls { calls, faint }
+    }
+}
+
+/// The longest gap that an echo makes in a call, seconds. Calls of a feeding
+/// buzz are further apart.
+const ECHO_GAP_S: f64 = 0.003_5;
+/// How much the frequency can differ on the two sides of it.
+const ECHO_GAP_SHARE: f32 = 0.03;
+/// The frequency is not clear this near to a gap either, seconds.
+const GAP_EDGE_S: f64 = 0.000_3;
+
+/// Whether `b` is the rest of the call `a`: an echo that cancels a call for a
+/// moment leaves a gap, and the same frequency goes on after it. A new call
+/// starts at another frequency than the one before ended at, or later.
+///
+/// The rest can have been measured at another harmonic, because the call
+/// before it counts as noise beside it. Then the harmonic at the call's
+/// frequency is the louder one.
+fn goes_on(a: &CallFigures, b: &CallFigures) -> bool {
+    let (Some(x), Some(y)) = (&a.sweep, &b.sweep) else {
+        return false;
+    };
+    let is_same = |hz: f32| (x.end_hz / hz - 1.0).abs() < ECHO_GAP_SHARE;
+    let traced = f32::from(y.harmonic.unwrap_or(1));
+    let mut louder = y.harmonics.iter().filter(|h| h.db > 0.0);
+    b.start_s - a.end_s < ECHO_GAP_S
+        && (is_same(y.start_hz)
+            || louder.any(|h| is_same(y.start_hz * f32::from(h.number) / traced)))
+}
+
+/// A pulse, or several that are one call.
+struct Found {
+    pulse: Pulse,
+    /// The gaps between them, seconds.
+    gaps: Vec<(f64, f64)>,
+}
+
+impl Found {
+    fn new(pulse: Pulse) -> Self {
+        Self {
+            pulse,
+            gaps: Vec::new(),
+        }
+    }
+
+    /// With `b`, which goes on after the gap.
+    fn with(&self, b: &Pulse, gap: (f64, f64)) -> Self {
+        let a = &self.pulse;
+        let louder = if b.peak_db > a.peak_db { b } else { a };
+        let mut gaps = self.gaps.clone();
+        gaps.push((gap.0.min(gap.1) - GAP_EDGE_S, gap.0.max(gap.1) + GAP_EDGE_S));
+        Self {
+            pulse: Pulse {
+                start_s: a.start_s.min(b.start_s),
+                end_s: a.end_s.max(b.end_s),
+                lo_hz: a.lo_hz.min(b.lo_hz),
+                hi_hz: a.hi_hz.max(b.hi_hz),
+                unfinished: b.unfinished,
+                ..*louder
+            },
+            gaps,
+        }
     }
 }
 
@@ -127,6 +215,7 @@ fn rough(
             f64::from(band.lo_hz),
             f64::from(band.hi_hz).min(rate / 2.0 - 500.0),
         ),
+        gaps: Vec::new(),
     }
 }
 
@@ -164,6 +253,7 @@ impl Measure for MarkedSound {
             hi_hz: f64::from(band.hi_hz),
             free: (0.0, length),
             band: (f64::from(band.lo_hz), f64::from(band.hi_hz)),
+            gaps: Vec::new(),
         };
         Some(measure(own, sound.rate, first_s, &rough))
     }

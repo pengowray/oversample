@@ -24,7 +24,7 @@ pub struct Saved {
 }
 
 impl KeptMeasure for CallsOfPart {
-    const ID: &'static str = "call-figures-1";
+    const ID: &'static str = "call-figures-2";
     const TITLE: &'static str = "Call measurements";
     type Saved = Saved;
     type Extra = ();
