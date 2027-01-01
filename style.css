@@ -4144,6 +4144,82 @@ a.open-link-btn {
 .chart-stage:has(> canvas.view-3d-canvas) > .playhead-line {
     visibility: hidden;
 }
+/* While a drag spins the surface, and until it is back: what is drawn at the
+   surface's usual place is hidden, and the kHz and time scales, which don't
+   apply to a turned surface, are faint. */
+.view-3d-labels,
+.comb-label-frame,
+.pip-pulse-mark-3d,
+.part-mark,
+.mark-flag,
+.playhead-away,
+.annotation-inline-label-editor,
+button.canvas-overflow-btn,
+button.canvas-item-play,
+button.canvas-item-zoom,
+.band-gutter,
+.time-gutter {
+    transition: opacity 0.15s;
+}
+.main-view:has(canvas.view-3d-canvas[data-spinning])
+    :is(
+        .view-3d-labels,
+        .comb-label-frame,
+        .pip-pulse-mark-3d,
+        .part-mark,
+        .mark-flag,
+        .playhead-away,
+        .annotation-inline-label-editor,
+        button.canvas-overflow-btn,
+        button.canvas-item-play,
+        button.canvas-item-zoom
+    ) {
+    opacity: 0;
+}
+.main-view:has(canvas.view-3d-canvas[data-spinning]) :is(.band-gutter, .time-gutter) {
+    opacity: 0.25;
+}
+/* "Spin" in the 3D menu springs back to the middle when it is let go, so it
+   has a mark there and no filled part. */
+.view-3d-spin > .setting-range {
+    appearance: none;
+    background:
+        linear-gradient(#aaa, #aaa) center / 2px 14px no-repeat,
+        linear-gradient(#4a4a4a, #4a4a4a) center / 100% 6px no-repeat;
+}
+.view-3d-spin > .setting-range::-webkit-slider-thumb {
+    appearance: none;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #99c8ff;
+}
+.view-3d-spin > .setting-range::-moz-range-thumb {
+    width: 16px;
+    height: 16px;
+    border: none;
+    border-radius: 50%;
+    background: #99c8ff;
+}
+/* On a phone the menu covers half of the surface. Only the slider stays while
+   the surface is turned. */
+.layer-panel:has(> .view-3d-spin),
+.layer-panel:has(> .view-3d-spin) > * {
+    transition: opacity 0.15s, background-color 0.15s, border-color 0.15s;
+}
+body:has(canvas.view-3d-canvas[data-spinning]) .layer-panel:has(> .view-3d-spin) {
+    background-color: transparent;
+    border-color: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+}
+body:has(canvas.view-3d-canvas[data-spinning]) .layer-panel > .view-3d-spin {
+    background-color: rgba(16, 16, 16, 0.85);
+    border-radius: 6px;
+}
+body:has(canvas.view-3d-canvas[data-spinning]) .layer-panel:has(> .view-3d-spin) > :not(.view-3d-spin) {
+    opacity: 0;
+}
 /* 24px: the smallest height that is easy to press. */
 .dsp-custom-slider-row:has(> .view-3d-value) > .setting-range {
     height: 24px;

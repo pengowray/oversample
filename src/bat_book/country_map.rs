@@ -58,10 +58,8 @@ pub fn country_to_region(country: &str) -> Option<RegionMatch> {
         | "saint barthelemy"
         | "sint maarten" => Some(BatBookRegion::SouthAmerica),
 
-        // Oceania → Australia (closest regional book; note NZ has its own
-        // distinct fauna but no dedicated book yet)
-        "new zealand"
-        | "papua new guinea"
+        // Oceania → Australia (closest regional book)
+        "papua new guinea"
         | "fiji"
         | "solomon islands"
         | "vanuatu"
@@ -133,6 +131,7 @@ pub fn country_to_region(country: &str) -> Option<RegionMatch> {
             "japan" => BatBookRegion::Japan,
             "costa rica" => BatBookRegion::CostaRica,
             "australia" => BatBookRegion::Australia,
+            "new zealand" => BatBookRegion::NewZealand,
             "greece" => BatBookRegion::Greece,
             "sweden" => BatBookRegion::Sweden,
             "netherlands" | "holland" => BatBookRegion::Netherlands,

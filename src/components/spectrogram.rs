@@ -2319,10 +2319,12 @@ pub fn Spectrogram() -> impl IntoView {
                 on:pointermove=on_pointermove
                 on:pointerup=on_pointerup
                 on:pointerleave=on_pointerleave
+                on:lostpointercapture=move |_| spectrogram_events::on_lostpointercapture(ix, state)
                 on:dblclick=on_dblclick
                 on:touchstart=on_touchstart
                 on:touchmove=on_touchmove
                 on:touchend=on_touchend
+                on:touchcancel=move |_| spectrogram_events::on_touchcancel(ix)
             />
             // After the spectrogram's canvas: other code finds that one as the
             // stage's first canvas.
@@ -2383,6 +2385,7 @@ fn cleared_context(
 /// The spectrogram container's cursor and touch-action, from the drag or
 /// hover in progress and the canvas tool.
 fn container_cursor_style(state: AppState, ix: SpectInteraction) -> String {
+    use spectrogram_events::{Drag, Turn3d};
     // When viewport is pinch-zoomed, allow native pinch so user can zoom back out
     let ta = if state.status.viewport_zoomed().get() {
         "pinch-zoom"
@@ -2395,12 +2398,15 @@ fn container_cursor_style(state: AppState, ix: SpectInteraction) -> String {
     if state.interaction.axis_drag_start_freq().get().is_some() {
         return format!("cursor: cell; touch-action: {ta};");
     }
-    if state.interaction.spec_drag_handle().get().is_some()
-        || matches!(
-            ix.drag.get(),
-            crate::components::spectrogram_events::Drag::Tilt { .. }
-        )
-    {
+    if let Drag::Turn3d { way, .. } = ix.drag.get() {
+        let cursor = match way {
+            Turn3d::Undecided => "move",
+            Turn3d::Tilt => "ns-resize",
+            Turn3d::Spin => "grabbing",
+        };
+        return format!("cursor: {cursor}; touch-action: {ta};");
+    }
+    if state.interaction.spec_drag_handle().get().is_some() {
         return format!("cursor: ns-resize; touch-action: {ta};");
     }
     if let Some(handle) = state.interaction.spec_hover_handle().get() {
