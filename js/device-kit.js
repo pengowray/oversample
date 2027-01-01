@@ -166,6 +166,15 @@
     for (const h of hs) wall(m, h, -depth / 2, h, depth / 2, true);
     return m;
   }
+  // A solid through outlines [[outline, z], ...] from the back to the front. Each
+  // outline has the same number of points. Two at one height make a flat step.
+  function loft(levels) {
+    const m = new Mesh(), [o, z] = levels[levels.length - 1];
+    for (let i = 1; i < levels.length; i++) wall(m, ...levels[i - 1], ...levels[i]);
+    cap(m, [levels[0][0]], levels[0][1], true);
+    cap(m, [tidy(o)], z, false);
+    return m;
+  }
   const box = (w, h, d, r = 0.6, edge = Math.min(r, 0.6)) => slab(rect(w, h, r), d, edge);
 
   // A profile [[radius, y], ...] from the bottom up, turned around the y axis.
@@ -389,5 +398,5 @@
     }
   }
 
-  window.oversampleDeviceKit = { poly, rect, circle, sector, mirrored, shift, inset, tidy, slab, box, lathe, cyl, knob, gripKnob, ball, tube, mound, drape, text, sheet, Mesh, Device };
+  window.oversampleDeviceKit = { poly, rect, circle, sector, mirrored, shift, inset, tidy, slab, loft, box, lathe, cyl, knob, gripKnob, ball, tube, mound, drape, text, sheet, Mesh, Device };
 })();

@@ -20,6 +20,8 @@ const TAPPED_MS = 3000
 // After this long without playing, a phone that was too hot has cooled enough for the fuller
 // picture.
 const RESTED_MS = 120000
+// A phone draws level 0 only in a box of at most this size, in the page's own pixels.
+const SMALL = 1e5
 
 export class Stage {
   // `ratio`: for a video, pixels of the picture for each of the page. It is always drawn in full.
@@ -38,6 +40,8 @@ export class Stage {
     this.light = room(r)
     this.camera = new T3.PerspectiveCamera(34, 1, 1, 1000)
     this.level = this.first = isPhone() && !ratio ? 1 : 0
+    // The levels that were tried once more.
+    this.tried = new Set()
     this.lift = .3
     this.turn = 0
     this.follow = !matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -96,15 +100,15 @@ export class Stage {
   }
 
   // A device that can't draw the full picture gets the next lighter one. The computer can also
-  // have been busy for a moment, so the one before is tried once more after 15 s without
+  // have been busy for a moment, so each level is tried once more after 15 s without
   // trouble. A hot phone runs its graphics slower (docs/garden.md), so after a rest the Garden
   // starts at its first level again. `gap`: ms since the picture before.
   time(gap) {
     const now = performance.now()
-    if (now - this.played > RESTED_MS && this.level > this.first) { this.level = this.first; this.tried = false; this.good = 0; this.size() }
+    if (now - this.played > RESTED_MS && this.level > this.first) { this.level = this.first; this.tried.clear(); this.good = 0; this.size() }
     this.played = now
     if (gap > 1000) return
-    const light = this.level > 0 && !this.tried
+    const best = this.first && this.box.clientWidth * this.box.clientHeight > SMALL ? this.first : 0, light = this.level > best && !this.tried.has(this.level - 1)
     this.gaps.push(gap)
     this.took = (this.gaps.length > 1 ? this.took : 0) + gap
     if (this.gaps.length < 90 && (this.gaps.length < 12 || this.took < 3000)) return
@@ -112,7 +116,7 @@ export class Stage {
     this.good = mid < least + 5 ? (this.good || 0) + this.took : 0
     this.gaps = []
     if (mid > least + 13 && this.level < LEVELS.length - 1) this.slow()
-    else if (light && this.good > 15000) { this.tried = true; this.slow(false) }
+    else if (light && this.good > 15000) { this.tried.add(this.level - 1); this.slow(false) }
   }
   slow(yes = true) { this.level = clamp(this.level + (yes ? 1 : -1), 0, LEVELS.length - 1); this.good = 0; this.size() }
 

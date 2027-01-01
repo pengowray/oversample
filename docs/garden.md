@@ -260,6 +260,17 @@ Samsung A55, where the old and the new drawing were switched in the same app:
 At full speed the A55 draws more pictures and so uses more power than before: 1.6 A, not
 1.3 A, and its surface is 2 °C warmer after 4 minutes. It didn't get slower in that time.
 
+The same on the Pixel 6a, each from a surface of 32 °C:
+
+| | Before | With `lite` |
+|---|---|---|
+| Level 2 for good after | about 65 s | about 105 s |
+| Level 1 at 30 pictures a second | 6.3 W | 5.0 W |
+| Level 2 | 3.9 W | 3.6 W |
+
+Each level is tried once more after 15 s without trouble. A phone doesn't try level 0 in a
+large box: it is too slow there.
+
 The figures in the list above are from before `lite`. Level 0, which computers and MP4
 exports use, has the full models and clouds.
 

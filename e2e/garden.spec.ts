@@ -122,20 +122,54 @@ test("the garden has its first quality level again after a rest of two minutes",
   const levels = await page.evaluate(async () => {
     const { Stage } = await import(new URL("garden/stage.js", document.baseURI).href);
     // A phone's stage that draws nothing, and that got too hot for its first level.
-    const stage = Object.assign(Object.create(Stage.prototype), { first: 1, level: 1, gaps: [], size() {} });
+    const stage = Object.assign(Object.create(Stage.prototype), {
+      first: 1,
+      level: 1,
+      gaps: [],
+      tried: new Set<number>(),
+      box: { clientWidth: 400, clientHeight: 900 },
+      size() {},
+    });
     const levels: number[] = [];
     for (let i = 0; i < 90; i++) stage.time(50);
     levels.push(stage.level);
-    stage.tried = true;
+    stage.tried.add(1);
     stage.played -= 60_000;
     stage.time(60_000);
     levels.push(stage.level);
     stage.played -= 121_000;
     stage.time(121_000);
     levels.push(stage.level);
-    return { levels, tried: stage.tried };
+    return { levels, tried: stage.tried.size };
   });
-  expect(levels).toEqual({ levels: [2, 2, 1], tried: false });
+  expect(levels).toEqual({ levels: [2, 2, 1], tried: 0 });
+});
+
+test("a phone goes back up to its first quality level once, and to the best one only in a small box", async ({ page }) => {
+  await page.goto("/");
+  const levels = await page.evaluate(async () => {
+    const { Stage } = await import(new URL("garden/stage.js", document.baseURI).href);
+    const run = (clientHeight: number) => {
+      const stage = Object.assign(Object.create(Stage.prototype), {
+        first: 1,
+        level: 1,
+        gaps: [],
+        tried: new Set<number>(),
+        box: { clientWidth: 400, clientHeight },
+        size() {},
+      });
+      const levels: number[] = [];
+      // 20 s without trouble, then slow, then without trouble again at level 2, twice.
+      for (const [gap, secs] of [[16, 20], [60, 15], [33, 20], [60, 10], [33, 40]]) {
+        for (let t = 0; t < secs * 1000; t += gap) stage.time(gap);
+        levels.push(stage.level);
+      }
+      return levels;
+    };
+    return { large: run(900), small: run(100) };
+  });
+  expect(levels.large).toEqual([1, 2, 1, 2, 2]);
+  expect(levels.small[0]).toBe(0);
 });
 
 test("the garden starts over after going back to a moment that lacks plants, once the play bar rests", async ({ page }) => {
