@@ -734,7 +734,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                 <tbody>{rows}</tbody>
             </table>
             <button class="cf-link cf-more" on:click=move |_| all_medians.update(|a| *a = !*a)>
-                {if all { "Fewer medians" } else { "More medians" }}
+                {if all { "Less medians" } else { "More medians" }}
             </button>
         })
     };
@@ -831,7 +831,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                         {format!("Species with calls like call {number}")}
                     </span>
                     <button class="cf-link" on:click=move |_| all_species.update(|a| *a = !*a)>
-                        {if all { "Show fewer".to_string() } else { format!("Show all {total}") }}
+                        {if all { "Show less".to_string() } else { format!("Show all {total}") }}
                     </button>
                 </div>
                 {line}
