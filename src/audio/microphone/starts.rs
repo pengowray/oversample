@@ -326,7 +326,7 @@ mod tests {
         for before in &waits[..waits.len() - 1] {
             let statement = before.rsplit([';', '{', '}']).next().unwrap_or_default();
             let text: String = statement.split_whitespace().collect();
-            let asks = ["start.wait(", "start.turn(", "&start", ",start)", "//Nocheck:"];
+            let asks = ["start.wait(", "start.turn(", "&start", ",start)", ",start,", "//Nocheck:"];
             assert!(asks.iter().any(|a| text.contains(a)), "Use start.wait here:{statement}.await");
         }
         assert!(!source.contains("stop_count"));

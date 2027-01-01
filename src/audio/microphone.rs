@@ -110,13 +110,15 @@ async fn listen_to_recording(state: &AppState, on: bool) {
     backend.set_listening(state, on).await;
 }
 
-/// Start listening with the given backend (mic already open).
-async fn do_start_listening(state: &AppState, backend: MicBackend) {
-    warn_if_te_for_live(state);
-    // Reset frequency display so the waterfall shows the full mic range
-    // (not a zoomed range from a previously-open high-SR file).
-    state.view.min_display_freq().set(None);
-    state.view.max_display_freq().set(None);
+/// Start listening with the given backend (mic already open). `opens`: the live entry
+/// becomes the open file.
+async fn do_start_listening(state: &AppState, backend: MicBackend, opens: bool) {
+    if opens {
+        // Reset frequency display so the waterfall shows the full mic range
+        // (not a zoomed range from a previously-open high-SR file).
+        state.view.min_display_freq().set(None);
+        state.view.max_display_freq().set(None);
+    }
     // Clear buffer and DSP state BEFORE enabling listening to prevent stale
     // audio from a previous listen session leaking into the new one. Also stop
     // any still-scheduled playback and reset the schedule cursor so a backlog
@@ -141,8 +143,10 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
         backend.clear_buffer();
     }
     let sr = state.mic.sample_rate().get_untracked();
-    // Clear tile caches so previous file's spectrogram doesn't flash
-    crate::canvas::tile_cache::clear_all_caches();
+    if opens {
+        // Clear tile caches so previous file's spectrogram doesn't flash
+        crate::canvas::tile_cache::clear_all_caches();
+    }
 
     // Collapse any stale, empty live-mic placeholders so the file list never
     // accumulates more than one. Keep the current live entry (if any) as the
@@ -162,10 +166,10 @@ async fn do_start_listening(state: &AppState, backend: MicBackend) {
         // (spectrogram/overview/duration) to a clean armed shape first — a
         // no-op for an already-armed doc.
         convert_listen_to_armed(state);
-        promote_armed_to_listening(state, idx);
+        promote_armed_to_listening(state, idx, opens);
         idx
     } else {
-        start_live_listening(state, sr)
+        start_live_listening(state, sr, opens)
     };
 
     spawn_live_processing_loop(*state, file_idx, sr);

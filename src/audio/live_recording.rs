@@ -450,9 +450,15 @@ fn set_live_status(file: &mut LoadedFile, status: FileStatus) {
     file.audio.metadata.format = live_format(status);
 }
 
-/// Adds an entry with no sound yet to the file list, opens it and makes it the
-/// live entry. Returns its place in the list.
-fn add_live_entry(state: &AppState, name: String, sample_rate: u32, status: FileStatus) -> usize {
+/// Adds an entry with no sound yet to the file list and makes it the live entry. `opens`:
+/// it becomes the open file. Returns its place in the list.
+fn add_live_entry(
+    state: &AppState,
+    name: String,
+    sample_rate: u32,
+    status: FileStatus,
+    opens: bool,
+) -> usize {
     let mut file = LoadedFile::new(
         name,
         no_audio(state, sample_rate, live_format(status)),
@@ -465,9 +471,13 @@ fn add_live_entry(state: &AppState, name: String, sample_rate: u32, status: File
         file.add_order = file_index;
         files.push(file);
     });
-    open_entry(state, file_index);
+    if opens {
+        open_entry(state, file_index);
+    }
     crate::live_state::set_entry(state, state.file_id_at(file_index));
-    set_live_recording_zoom(state, sample_rate);
+    if opens {
+        set_live_recording_zoom(state, sample_rate);
+    }
     file_index
 }
 
@@ -479,6 +489,7 @@ pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize 
         generate_recording_name(),
         sample_rate,
         FileStatus::Unsaved,
+        true,
     )
 }
 
@@ -487,7 +498,7 @@ pub(crate) fn start_live_recording(state: &AppState, sample_rate: u32) -> usize 
 /// before they press Monitor or Record. The file persists in the list until
 /// closed, listened-to, or recorded-into. Returns the file index.
 pub(crate) fn start_live_armed(state: &AppState, sample_rate: u32) -> usize {
-    let file_index = add_live_entry(state, empty_entry_name(), sample_rate, FileStatus::Empty);
+    let file_index = add_live_entry(state, empty_entry_name(), sample_rate, FileStatus::Empty, true);
     // Reset display so the gutter immediately picks up the mic Nyquist.
     state.view.min_display_freq().set(None);
     state.view.max_display_freq().set(None);
@@ -496,13 +507,14 @@ pub(crate) fn start_live_armed(state: &AppState, sample_rate: u32) -> usize {
 
 /// Create a transient listening file — appears in the file list, shows the
 /// waterfall / waveform, and is auto-removed when listening stops.
-/// Returns the file index.
-pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32) -> usize {
+/// `opens`: it becomes the open file. Returns the file index.
+pub(crate) fn start_live_listening(state: &AppState, sample_rate: u32, opens: bool) -> usize {
     add_live_entry(
         state,
         "Live mic".to_string(),
         sample_rate,
         FileStatus::Listening,
+        opens,
     )
 }
 
@@ -587,12 +599,16 @@ pub(crate) fn prune_empty_live_placeholders(state: &AppState, keep_idx: Option<u
 
 /// Promote an armed live doc to a listening file, without altering the file's
 /// position or name. Use only on a file that satisfies `is_reusable_live_doc`.
-pub(crate) fn promote_armed_to_listening(state: &AppState, idx: usize) {
+/// `opens`: it becomes the open file.
+pub(crate) fn promote_armed_to_listening(state: &AppState, idx: usize, opens: bool) {
     state.library.files().update(|files| {
         if let Some(f) = files.get_mut(idx) {
             set_live_status(f, FileStatus::Listening);
         }
     });
+    if !opens {
+        return;
+    }
     open_entry(state, idx);
     let sr = state.library.files().with_untracked(|files| {
         files

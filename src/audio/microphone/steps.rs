@@ -4,7 +4,7 @@
 //! checks this.
 
 use super::open::{self, NotOpen};
-use super::recording::{do_stop_recording, recording_origin};
+use super::recording::{do_stop_recording, recording_origin, JustStopped};
 use super::service::start_foreground_service;
 use super::starts::{is_starting_untracked, EndedBy, Start};
 use super::{
@@ -27,7 +27,7 @@ use std::future::Future;
 /// Does what `start` was pressed for.
 pub(super) async fn run(state: &AppState, start: Start) {
     match start.action() {
-        MicPendingAction::Listen => listen(state, start).await,
+        MicPendingAction::Listen => listen(state, start, None).await,
         MicPendingAction::Record => record(state, start).await,
         MicPendingAction::Arm => arm(state, start).await,
     }
@@ -70,8 +70,9 @@ async fn acquire_mic(state: &AppState, start: &Start) -> Option<MicBackend> {
     }
 }
 
-/// Opens the mic and starts listening.
-async fn listen(state: &AppState, start: Start) {
+/// Opens the mic and starts listening. `after`: Monitor starts again by itself after this
+/// recording.
+pub(super) async fn listen(state: &AppState, start: Start, after: Option<JustStopped>) {
     let mut tries = 0;
     let (backend, _turn) = loop {
         let Some(backend) = acquire_mic(state, &start).await else {
@@ -109,8 +110,11 @@ async fn listen(state: &AppState, start: Start) {
     state.log_debug("info", format!("listen: starting with {backend:?}"));
     // Listening is on at the call.
     start.began();
+    if after.is_none() {
+        warn_if_te_for_live(state);
+    }
     // No check: it is the last step.
-    do_start_listening(state, backend).await;
+    do_start_listening(state, backend, after.is_none_or(|it| it.is_open(state))).await;
 }
 
 /// Opens the mic, unless it is open, and starts a recording.
@@ -430,29 +434,15 @@ pub(crate) async fn after_choice(
     run(state, start).await;
 }
 
-/// Record menu, "Monitor only" during a recording: ends the recording and goes on
-/// listening. `at_stop`: the menu's choice before "Monitor only".
+/// Record menu, "Monitor only" during a recording: ends the recording, and Monitor goes on.
+/// `at_stop`: the menu's choice before "Monitor only".
 pub(crate) async fn stop_recording_and_listen(state: &AppState, at_stop: AtStop) {
-    // Listening goes on by itself then, unless the user turns it off during the save.
-    if state.hearing_live_untracked() {
-        if let Some(backend) = resolve_active_backend(state) {
-            // No check: there is no start.
-            do_stop_recording(state, backend, at_stop).await;
-        }
+    if !state.recording_now_untracked() {
         return;
     }
-    let Some(start) = Start::press(state, MicPendingAction::Listen) else {
-        return;
-    };
-    if state.recording_now_untracked() {
-        if let Some(backend) = resolve_active_backend(state) {
-            // The mic can be stopped while the recording is saved.
-            if start.wait(do_stop_recording(state, backend, at_stop)).await.is_none() {
-                return;
-            }
-        }
-    }
-    if !state.hearing_live_untracked() {
-        listen(state, start).await;
+    crate::live_state::monitor_after(state);
+    if let Some(backend) = resolve_active_backend(state) {
+        // No check: there is no start.
+        do_stop_recording(state, backend, at_stop).await;
     }
 }

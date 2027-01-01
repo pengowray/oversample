@@ -1,8 +1,8 @@
 //! A recording that begins or stops: where its sound begins, what is shown, and its save.
 
 use super::service::stop_foreground_service;
-use super::starts::{end_starts, EndedBy};
-use super::{do_start_listening, is_starting_untracked};
+use super::starts::{end_starts, EndedBy, Start};
+use super::{do_start_listening, is_starting_untracked, steps};
 use crate::audio::live_recording::{
     cleanup_failed_recording, finalize_long_recording, finalize_received_sound,
     finalize_recording, remove_recording_without_sound, say_recording_failed, FinalizeParams, NativeSound, StoppedRecording,
@@ -219,18 +219,56 @@ fn handle_stop_result(
     }
 }
 
-/// Stop recording and finalize.
+/// The entry of a recording that has just stopped, for Monitor, which goes on after it.
+#[derive(Clone, Copy)]
+pub(super) struct JustStopped {
+    entry: Option<u64>,
+    /// It was the open file at the stop.
+    was_open: bool,
+}
+
+impl JustStopped {
+    /// Call it before the stop.
+    fn now(state: &AppState) -> Self {
+        Self { entry: state.live_entry_untracked(), was_open: state.mic_shown_untracked() }
+    }
+
+    /// Whether it is still the open file. The live entry then opens in its place. Another
+    /// file that the user has opened stays open.
+    pub(super) fn is_open(self, state: &AppState) -> bool {
+        let open = state.current_file_id();
+        // An entry without any sound is removed, and the one beside it opens.
+        let removed = self.entry.is_none_or(|id| state.file_idx_for_id(id).is_none());
+        self.was_open
+            && state.timeline.active().with_untracked(Option::is_none)
+            && (removed || open.is_none() || open == self.entry)
+    }
+}
+
+/// Stop recording and finalize. Monitor goes on after it, when it was on before.
 pub(super) async fn do_stop_recording(state: &AppState, backend: MicBackend, at_stop: AtStop) {
     // Record pressed again while this recording began can still wait, for the phone's
     // location for example.
     end_starts(state, EndedBy::RecordCancelled);
     let stops = mic_backend::stop_count();
     let was_listening = state.hearing_live_untracked();
+    let monitor_waits = state.monitor_waits_untracked();
+    let recording = JustStopped::now(state);
     let stopping = recording_off(state, at_stop);
 
     // Until this returns: Monitor or Record pressed while the recording is saved
     // waits, so that the recording goes to its own file in the list.
-    let _turn = mic_backend::queue_turn(state).await;
+    let turn = mic_backend::queue_turn(state);
+    if monitor_waits {
+        // As a press of Monitor now. In the apps it waits for the save.
+        if let Some(start) = Start::press(state, MicPendingAction::Listen) {
+            let state = *state;
+            wasm_bindgen_futures::spawn_local(async move {
+                steps::listen(&state, start, Some(recording)).await;
+            });
+        }
+    }
+    let _turn = turn.await;
     stop_and_save(state, Some(backend), stopping).await;
 
     if mic_backend::stop_count() != stops {
@@ -243,11 +281,13 @@ pub(super) async fn do_stop_recording(state: &AppState, backend: MicBackend, at_
         // and leaves listening "on" but with no live file or waterfall. Kick
         // off a fresh listen session to restore the live visualization.
         // (do_start_listening re-issues the foreground service as "listening".)
-        do_start_listening(state, backend).await;
+        do_start_listening(state, backend, recording.is_open(state)).await;
     } else {
-        // In the browser, Monitor or Record may have started meanwhile.
+        // In the browser, Monitor or Record may have started meanwhile. In the apps they
+        // wait for this turn.
         let in_use = state.sound_in_untracked()
-            || is_starting_untracked(state, MicPendingAction::Record);
+            || is_starting_untracked(state, MicPendingAction::Record)
+            || is_starting_untracked(state, MicPendingAction::Listen);
         if !in_use {
             backend.close(state).await;
             stop_foreground_service(state).await;

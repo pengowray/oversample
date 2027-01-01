@@ -518,6 +518,116 @@ test("Monitor turned off stays off when the app has read what its first mic can 
   await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
 });
 
+test.describe("Monitor was on before a recording", () => {
+  const open = async (page: Page) => (await snap(page)).currentFile as string;
+
+  /** Monitor is on, then Record is pressed and a recording is made. */
+  async function recordsFromMonitor(page: Page) {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(500);
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+    // The speakers are silent, so that the mic does not record them.
+    expect(await listening(page)).toBe(false);
+    await page.waitForTimeout(500);
+  }
+
+  for (const [name, stops] of [["R", (page: Page) => page.keyboard.press("r")], ...WAYS.slice(1)] as const) {
+    test(`it goes on after ${name} ends the recording, and the mic stays open`, async ({ page }) => {
+      await recordsFromMonitor(page);
+      const opened = await count(page, "mic_open");
+      await stops(page);
+      await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+      await page.waitForTimeout(1_000);
+      expect(await listening(page)).toBe(true);
+      expect(await recording(page)).toBe(false);
+      await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
+      await expect(entries(page)).toHaveCount(2);
+      await expect(entries(page).filter({ hasText: "batcap_" })).toHaveCount(1);
+      expect(await open(page)).toContain("Live mic");
+      expect(await count(page, "mic_open")).toBe(opened);
+      expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(true);
+      // Another Stop turns Monitor off.
+      await stop(page).click();
+      await expect.poll(() => listening(page)).toBe(false);
+    });
+  }
+
+  test("it stays off when Escape ends the recording", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await page.keyboard.press("Escape");
+    await expect.poll(() => count(page, "stop_recording")).toBe(1);
+    await page.waitForTimeout(1_000);
+    expect(await listening(page)).toBe(false);
+    expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+  });
+
+  test("it stays off when Monitor was turned on and off during the recording", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(true);
+    await page.keyboard.press("l");
+    await expect.poll(() => listening(page)).toBe(false);
+    await page.keyboard.press("r");
+    await expect.poll(() => count(page, "stop_recording")).toBe(1);
+    await page.waitForTimeout(1_000);
+    expect(await listening(page)).toBe(false);
+  });
+
+  for (const [name, cancels] of [WAYS[0], WAYS[2]]) {
+    test(`${name} during the save keeps it off`, async ({ page }) => {
+      await recordsFromMonitor(page);
+      await page.evaluate(() => {
+        const w = window as any;
+        w.__saveEnds = new Promise<void>((r) => { w.__endSave = r; });
+      });
+      await page.keyboard.press("r");
+      await expect.poll(() => recording(page)).toBe(false);
+      await expect(monitor(page)).toHaveAttribute("aria-busy", busy);
+      await cancels(page);
+      await expect(monitor(page)).not.toHaveAttribute("aria-busy", busy);
+      await saveEnds(page);
+      await page.waitForTimeout(1_500);
+      expect(await listening(page)).toBe(false);
+      expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+      await expect(entries(page).filter({ hasText: "batcap_" })).toHaveCount(1);
+    });
+  }
+
+  test("it goes on behind another file that is open at the stop", async ({ page }) => {
+    await recordsFromMonitor(page);
+    await opensFile(page, 20).catch(() => {});
+    await entries(page).filter({ hasText: "other.wav" }).click();
+    await expect.poll(() => open(page)).toBe("other.wav");
+    const zoom = (await snap(page)).zoom;
+    await page.keyboard.press("r");
+    await expect.poll(() => listening(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(1_000);
+    expect(await open(page)).toBe("other.wav");
+    expect((await snap(page)).zoom).toBe(zoom);
+    // Its live view is there when it is opened.
+    await entries(page).filter({ hasText: "Live mic" }).click();
+    await expect.poll(async () => (await snap(page)).liveDataCols, { timeout: 15_000 }).toBeGreaterThan(0);
+    expect((await snap(page)).following).toBe(true);
+  });
+
+  test("a recording that was made without Monitor leaves it off", async ({ page }) => {
+    await opensApp(page);
+    await choosesMic(page);
+    await page.keyboard.press("r");
+    await expect.poll(() => recording(page), { timeout: 15_000 }).toBe(true);
+    await page.waitForTimeout(500);
+    await page.keyboard.press("r");
+    await expect.poll(() => count(page, "stop_recording")).toBe(1);
+    await page.waitForTimeout(1_000);
+    expect(await listening(page)).toBe(false);
+    expect(await page.evaluate(() => (window as any).__open.cpal)).toBe(false);
+  });
+});
+
 test("Monitor turned off before the mic has answered leaves no entry", async ({ page }) => {
   await opensApp(page);
   await choosesMic(page);
