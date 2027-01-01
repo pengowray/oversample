@@ -1,6 +1,7 @@
 //! MP4 video export: render spectrogram frames + DSP-processed audio into an MP4 file
 //! using the WebCodecs API and mp4-muxer JS library.
 
+pub mod calls;
 pub mod formants;
 pub mod wave_pane;
 
@@ -23,7 +24,7 @@ use crate::canvas::freq_adjustments::compute_freq_adjustments;
 use crate::canvas::spectrogram_renderer::{
     self, Colormap, ColormapMode, SpectDisplaySettings, TileSource,
 };
-use crate::canvas::voice_marks::FormantDots;
+use crate::canvas::voice_marks::{FormantDots, MarksView};
 use crate::canvas::xform_picture;
 use crate::components::pip::video as pip_video;
 use crate::state::{
@@ -120,6 +121,7 @@ struct RenderParams {
     /// The Abstract view's pictures, over a grey spectrogram.
     strokes: Option<abstract_view::ForVideo>,
     formants: Option<formants::ForVideo>,
+    calls: Option<calls::ForVideo>,
 }
 
 impl RenderParams {
@@ -133,6 +135,20 @@ impl RenderParams {
     fn drawn_times(&self, zoom: f64, scroll: f64) -> (f64, f64) {
         let secs = |px: f64| px / zoom * self.time_res;
         (scroll - secs(self.side), secs(self.drawn_w()))
+    }
+
+    /// The part of the recording in a frame that starts at `scroll` s, for marks
+    /// over the spectrogram.
+    fn marks_view(&self, zoom: f64, scroll: f64) -> MarksView {
+        MarksView {
+            scroll_s: scroll,
+            px_per_sec: zoom / self.time_res,
+            min_freq: self.min_freq,
+            max_freq: self.max_freq,
+            width: f64::from(self.canvas_w),
+            height: f64::from(self.canvas_h),
+            axis_width: 0.0,
+        }
     }
 
     /// Where the Abstract view draws a frame that starts at `scroll` s.
@@ -585,6 +601,7 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
         layers: None,
         strokes: None,
         formants: None,
+        calls: None,
     };
 
     // ── Audio settings ───────────────────────────────────────────────────────
@@ -777,6 +794,31 @@ async fn export_video_impl(state: &AppState) -> Result<Option<String>, JsValue> 
             add_note(
                 &mut note,
                 "The formants are not in the video: the recording could not be read.".to_string(),
+            );
+        }
+    }
+    if untrack(|| calls::wanted(*state)) {
+        // An annotation in the video has its own label.
+        let labelled = render
+            .annotations
+            .as_ref()
+            .map(crate::call_figures::labelled_at)
+            .unwrap_or_default();
+        render.calls = calls::ForVideo::new(*state, drawn_times, labelled, |done| {
+            state.export.status().set(Some(format!(
+                "Measuring calls\u{2026} {}%",
+                (done * 100.0) as u32
+            )));
+        })
+        .await;
+        if state.export.cancel().get_untracked() {
+            return Ok(None);
+        }
+        if render.calls.is_none() {
+            add_note(
+                &mut note,
+                "The call measurements are not in the video: the recording could not be read."
+                    .to_string(),
             );
         }
     }
@@ -1536,6 +1578,9 @@ fn draw_marks(
         .formants
         .as_ref()
         .map_or_else(Vec::new, |f| f.draw(ctx, r, zoom, scroll_offset));
+    if let Some(calls) = &r.calls {
+        calls.draw(ctx, r, zoom, scroll_offset);
+    }
 
     if let Some(set) = &r.annotations {
         spectrogram_renderer::draw_annotations(
