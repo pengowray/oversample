@@ -45,7 +45,8 @@
 //! an insect at 20 kHz under a bat at 46 kHz.
 //!
 //! The first [`SETTLE_MS`] after construction or [`CallDetector::reset`] are
-//! used only to learn the floor.
+//! used only to learn the floor. At the start of a recording the scanner then
+//! goes back and searches them too, with [`CallDetector::with_median_floor`].
 //!
 //! Ported from the X8 bat app's `bat-dsp` crate. The logic is unchanged; the
 //! fixed-size arrays became `Vec`s sized from `N`, and the top of the default
@@ -85,10 +86,15 @@ pub const ECHO_GAP_MS: f32 = 3.5;
 const ECHO_GAP_SHARE: f32 = 0.03;
 /// An echo is at least this much quieter than its call, dB.
 pub const ECHO_UNDER_DB: f32 = 10.0;
+/// How many columns the rest of a call has to get that loud.
+const RISE_COLUMNS: usize = 2;
 
 /// Time after construction or reset during which the detector only learns
 /// the floor and reports nothing.
 pub const SETTLE_MS: f32 = 50.0;
+
+/// The mean deviation of noise levels in dB is this many times the median one.
+const MEAN_OVER_MEDIAN: f32 = 1.3;
 
 /// Smallest deviation the floor allows for, in dB, so a bin with a very
 /// steady level does not get a floor right at that level.
@@ -253,6 +259,9 @@ pub struct CallDetector {
     call: Call,
     /// See [`gaps`](Self::gaps).
     gaps: Vec<(u64, u64)>,
+    /// Columns of a sound that may be the rest of the call in progress, and is
+    /// getting louder.
+    held: Vec<(u64, Vec<f32>)>,
     /// Working space for [`extend`](Self::extend): each bin's averaged excess.
     excess: Vec<f32>,
 }
@@ -290,6 +299,7 @@ impl CallDetector {
             state: State::Idle,
             call: Call::new(bins),
             gaps: Vec::new(),
+            held: Vec::new(),
             excess: vec![f32::MIN; bins],
         };
         det.settle = det.ms_to_samples(SETTLE_MS);
@@ -417,7 +427,38 @@ impl CallDetector {
         self.floor_updates = 0;
         self.last_centre = None;
         self.after_gap = false;
+        self.held.clear();
         self.state = State::Settling { until: 0 };
+    }
+
+    /// A detector with the same settings that knows the floor of `columns`, a
+    /// short stretch of sound, and has not searched them. The floor is from each
+    /// bin's median level, which a call in less than half of the columns hardly
+    /// changes.
+    pub fn with_median_floor(&self, columns: &[(u64, Vec<f32>)]) -> Self {
+        let mut det = self.clone();
+        det.reset();
+        let mut levels = vec![0.0f32; columns.len()];
+        let middle = levels.len() / 2;
+        if levels.is_empty() {
+            return det;
+        }
+        for k in 0..=self.last_bin {
+            for (level, (_, db)) in levels.iter_mut().zip(columns) {
+                *level = db[k];
+            }
+            let median = *levels.select_nth_unstable_by(middle, f32::total_cmp).1;
+            for level in &mut levels {
+                *level = (*level - median).abs();
+            }
+            let away = *levels.select_nth_unstable_by(middle, f32::total_cmp).1;
+            det.mean[k] = median;
+            det.spread[k] = (away * MEAN_OVER_MEDIAN).max(MIN_SPREAD_DB);
+        }
+        det.floor_updates = columns.len() as u32;
+        det.last_centre = Some(columns[0].0);
+        det.state = State::Idle;
+        det
     }
 
     /// True from the first loud column of a call until the call ends,
@@ -490,27 +531,7 @@ impl CallDetector {
                     self.state = State::Gap;
                 }
             }
-            State::Gap => {
-                let since_end = t.saturating_sub(self.call.end);
-                // The quiet time before this column is since_end - dt.
-                let quiet = since_end.saturating_sub(dt);
-                let is_loud = scan.peak_db > self.threshold_db;
-                let goes_on = is_loud && quiet < self.echo_gap && self.is_same_sound(db, &scan);
-                if goes_on || (is_loud && quiet < self.merge_gap) {
-                    if goes_on {
-                        self.call.gaps.push((self.call.end, t));
-                    }
-                    self.extend(db, &scan, t);
-                    self.state = State::Active;
-                } else if since_end >= self.merge_gap {
-                    if is_loud || since_end >= self.echo_gap {
-                        event = self.finish();
-                        self.idle(db, &scan, t, dt);
-                    } else {
-                        self.adapt(db, dt);
-                    }
-                }
-            }
+            State::Gap => event = self.after_quiet(db, &scan, t, dt),
             State::Background => {
                 self.adapt(db, dt);
                 if scan.peak_db <= self.release_db {
@@ -521,19 +542,69 @@ impl CallDetector {
         event
     }
 
+    /// A column after the call in progress went quiet.
+    fn after_quiet(&mut self, db: &[f32], scan: &Scan, t: u64, dt: u64) -> Option<CallEvent> {
+        // The sound after the gap has begun, if it was not loud enough yet.
+        let begun = self.held.first().map_or(t, |h| h.0);
+        let since_end = t.saturating_sub(self.call.end);
+        // The quiet time before the sound.
+        let quiet = begun.saturating_sub(self.call.end).saturating_sub(dt);
+        let is_loud = scan.peak_db > self.threshold_db;
+        if is_loud && quiet < self.echo_gap && self.has_frequency(db, scan) {
+            if scan.peak_db > self.call.peak_db - ECHO_UNDER_DB {
+                self.call.gaps.push((self.call.end, begun));
+                for (t, db) in std::mem::take(&mut self.held) {
+                    let scan = self.scan(&db);
+                    self.extend(&db, &scan, t);
+                }
+                self.extend(db, scan, t);
+                self.state = State::Active;
+                return None;
+            }
+            if quiet >= self.merge_gap && self.held.len() < RISE_COLUMNS {
+                self.held.push((t, db.to_vec()));
+                return None;
+            }
+        }
+        if is_loud && quiet < self.merge_gap {
+            self.extend(db, scan, t);
+            self.state = State::Active;
+            return None;
+        }
+        if since_end < self.merge_gap {
+            return None;
+        }
+        if !is_loud && since_end < self.echo_gap && self.held.is_empty() {
+            self.adapt(db, dt);
+            return None;
+        }
+        // Another sound, or none.
+        let event = self.finish();
+        for (at, db) in std::mem::take(&mut self.held) {
+            let scan = self.scan(&db);
+            match self.state {
+                State::Active => self.extend(&db, &scan, at),
+                _ => self.idle(&db, &scan, at, dt),
+            }
+        }
+        match self.state {
+            State::Active if scan.peak_db > self.release_db => self.extend(db, scan, t),
+            State::Active => self.state = State::Gap,
+            _ => self.idle(db, scan, t, dt),
+        }
+        event
+    }
+
     /// The gaps that an echo made in the call last returned: the last loud
     /// column before each and the first one after it.
     pub fn gaps(&self) -> &[(u64, u64)] {
         &self.gaps
     }
 
-    /// Whether a column after a gap can be the rest of the call in progress,
-    /// not an echo after its end: it has the frequency that the call had last
-    /// and is not much quieter.
-    fn is_same_sound(&self, db: &[f32], scan: &Scan) -> bool {
+    /// Whether a column has the frequency that the call in progress had last.
+    fn has_frequency(&self, db: &[f32], scan: &Scan) -> bool {
         let hz = peak_position(db, scan.peak_bin) * self.bin_hz;
         (hz - self.call.last_hz).abs() <= ECHO_GAP_SHARE * self.call.last_hz
-            && scan.peak_db > self.call.peak_db - ECHO_UNDER_DB
     }
 
     /// End a call in progress now (at the end of a recording, say) and
@@ -568,6 +639,7 @@ impl CallDetector {
     /// A sound treated as background stays background until it goes quiet.
     pub fn gap(&mut self) -> Option<CallEvent> {
         self.after_gap = true;
+        self.held.clear();
         if self.state == State::Gap {
             self.finish()
         } else {

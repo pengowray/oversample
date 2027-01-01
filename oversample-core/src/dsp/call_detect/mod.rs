@@ -34,7 +34,7 @@ pub(crate) mod test_util;
 
 pub use content_top::{content_top_hz, scan_params_for, ContentTopEstimator};
 pub use classify::{CallClassifier, CallKind, Verdict};
-pub use detector::{CallDetector, CallEvent};
+pub use detector::{CallDetector, CallEvent, SETTLE_MS};
 pub use pieces::{detected_in, DetectedCalls, SearchSettings};
 pub use scan::{
     scan_calls, CallScanParams, CallScanResult, CallScanner, ContourPoint, DetectedCall,

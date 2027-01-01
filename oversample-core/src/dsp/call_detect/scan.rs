@@ -22,6 +22,11 @@
 //! would be far above the floor for longer than a call lasts and be treated
 //! as background, so calls in the next second or so would be missed.
 //!
+//! The detector learns the noise floor from the first 50 ms. At the start of a
+//! recording the scanner keeps those columns and then searches them as well, with
+//! a floor that a call among them hardly changes. When they have a call, that floor
+//! is also the one the search goes on with.
+//!
 //! When the classifier confirms a train on its second call, it hands back the
 //! first, reported earlier as a single; the scanner marks that call as a bat
 //! call too. At the end, [`CallScanner::finish`] groups the bat calls into
@@ -37,7 +42,7 @@ use super::detector::{
 };
 use super::spectrum::{Column, SpectrumAnalyzer};
 use super::trains::{group_trains, CallTrain, TrainParams};
-use super::FrameConfig;
+use super::{FrameConfig, SETTLE_MS};
 
 /// The bottom of the detection band sits this far below the lowest bat
 /// frequency (16 and 15 kHz by default).
@@ -354,6 +359,8 @@ pub struct CallScanner {
     detector: CallDetector,
     classifier: CallClassifier,
     history: ColumnHistory,
+    /// The first columns of the recording, until they are searched.
+    opening: Option<Vec<(u64, Vec<f32>)>>,
     contour: ContourSettings,
     trains: TrainParams,
     calls: Vec<DetectedCall>,
@@ -401,6 +408,7 @@ impl CallScanner {
             detector,
             classifier,
             history: ColumnHistory::new(bins, capacity),
+            opening: Some(Vec::new()),
             trains: params.trains.clone(),
             calls: Vec::new(),
         }
@@ -432,11 +440,37 @@ impl CallScanner {
             detector,
             classifier,
             history,
+            opening,
             contour,
             calls,
             ..
         } = self;
+        let settle = (f64::from(SETTLE_MS) * 0.001 * contour.sample_rate) as u64;
         analyzer.push(samples, |column| {
+            if let Some(columns) = opening {
+                let first = columns.first().map_or(column.centre_sample, |c| c.0);
+                if !column.is_silent() {
+                    columns.push((column.centre_sample, column.db.to_vec()));
+                    if column.centre_sample < first + settle {
+                        return;
+                    }
+                } else if columns.is_empty() {
+                    return;
+                }
+                let columns = opening.take().unwrap_or_default();
+                search_opening(
+                    columns,
+                    column.bin_hz,
+                    detector,
+                    classifier,
+                    history,
+                    contour,
+                    calls,
+                );
+                if !column.is_silent() {
+                    return;
+                }
+            }
             history.push(column);
             let event = if column.is_silent() {
                 detector.gap()
@@ -452,6 +486,7 @@ impl CallScanner {
     /// `samples` samples are missing from here on (a piece that could not be
     /// read). Later calls keep their true times; see [`CallDetector::gap`].
     pub fn gap(&mut self, samples: u64) {
+        self.search_opening();
         if let Some(event) = self.detector.gap() {
             record(
                 event,
@@ -465,9 +500,24 @@ impl CallScanner {
         self.analyzer.skip(samples);
     }
 
+    fn search_opening(&mut self) {
+        if let Some(columns) = self.opening.take() {
+            search_opening(
+                columns,
+                self.contour.bin_hz,
+                &mut self.detector,
+                &mut self.classifier,
+                &mut self.history,
+                &self.contour,
+                &mut self.calls,
+            );
+        }
+    }
+
     /// End the scan: report a call still in progress, and group the bat
     /// calls into trains.
     pub fn finish(mut self) -> CallScanResult {
+        self.search_opening();
         if let Some(event) = self.detector.flush() {
             record(
                 event,
@@ -485,6 +535,45 @@ impl CallScanner {
             frame: self.frame,
             band_hz: self.band_hz,
         }
+    }
+}
+
+/// The fewest columns that give a floor to search the start of a recording with.
+const LEAST_OPENING: usize = 20;
+
+/// Search the first columns of a recording, from which the detector has also to
+/// learn the noise floor.
+fn search_opening(
+    columns: Vec<(u64, Vec<f32>)>,
+    bin_hz: f32,
+    detector: &mut CallDetector,
+    classifier: &mut CallClassifier,
+    history: &mut ColumnHistory,
+    contour: &ContourSettings,
+    calls: &mut Vec<DetectedCall>,
+) {
+    let searches = columns.len() >= LEAST_OPENING;
+    let mut searching = detector.with_median_floor(&columns);
+    let mut found = false;
+    for (centre_sample, db) in &columns {
+        let column = Column {
+            centre_sample: *centre_sample,
+            bin_hz,
+            db,
+        };
+        history.push(&column);
+        // Nothing is reported from this one: it learns the floor as usual.
+        detector.process(&column);
+        if !searches {
+            continue;
+        }
+        if let Some(event) = searching.process(&column) {
+            found = true;
+            record(event, &searching, classifier, history, contour, calls);
+        }
+    }
+    if found || (searches && searching.is_active()) {
+        *detector = searching;
     }
 }
 
@@ -685,6 +774,36 @@ mod tests {
     }
 
     #[test]
+    fn calls_at_the_very_start_are_found() {
+        let rate = 192_000;
+        // Also where the recording starts with silence, and where it ends
+        // before the noise floor is known.
+        for (silent_s, total_s) in [(0.0, 1.0), (0.2, 1.0), (0.0, 0.045)] {
+            let mut x = noise(0.003, secs(rate, silent_s + total_s), 7);
+            x[..secs(rate, silent_s)].fill(0.0);
+            let call = faded_chirp(rate as f32, 80_000.0, 40_000.0, 0.1, secs(rate, 0.005));
+            let times = [0.004, 0.031, 0.06, 0.16, 0.26];
+            let starts = times.map(|t| t + silent_s);
+            let starts = starts.iter().filter(|t| **t < silent_s + total_s - 0.005);
+            let starts: Vec<f64> = starts.copied().collect();
+            for &t in &starts {
+                add(&mut x, secs(rate, t), &call);
+            }
+            let result = scan_calls(&x, rate, &CallScanParams::default());
+            assert_found(&result, &starts, &format!("{silent_s} s, {total_s} s"));
+        }
+    }
+
+    #[test]
+    fn noise_at_the_start_has_no_calls() {
+        for seed in 0..40 {
+            let x = noise(0.01, 192_000 / 4, 100 + seed);
+            let result = scan_calls(&x, 192_000, &CallScanParams::default());
+            assert!(result.calls.is_empty(), "{seed}: {:#?}", result.calls);
+        }
+    }
+
+    #[test]
     fn leading_digital_silence_does_not_set_the_floor() {
         let rate = 192_000;
         let mut x = noise(0.003, secs(rate, 1.5), 7);
@@ -790,29 +909,40 @@ mod tests {
         }
     }
 
-    /// A 30 ms call at one frequency, with an echo that cancels it for
-    /// `gap_ms` in the middle, and the second part at `after_hz`.
-    fn cut_call(gap_ms: f64, after_hz: f32) -> Vec<DetectedCall> {
+    /// A 30 ms call at 82 kHz that an echo cancels from 15 ms on for `gap_ms`.
+    /// After the gap its frequency is `after_hz` and its level `after`.
+    fn cut_call(gap_ms: f64, after_hz: f32, after: f32) -> Vec<DetectedCall> {
         let rate = 250_000;
-        let fs = rate as f32;
         let mut x = noise(0.003, secs(rate, 1.0), 6);
-        let half = |hz| faded_chirp(fs, hz, hz, 0.1, secs(rate, 0.015));
-        add(&mut x, secs(rate, 0.4), &half(82_000.0));
-        add(&mut x, secs(rate, 0.415 + gap_ms / 1e3), &half(after_hz));
+        let mut part = |at_s: f64, hz: f32, level: f32| {
+            let n = secs(rate, 0.015);
+            let mut tone = sine(rate as f32, hz, 0.1 * level, n);
+            for (i, v) in tone.iter_mut().enumerate() {
+                let edge = i.min(n - i) as f32 / secs(rate, 0.000_5) as f32;
+                *v *= edge.min(1.0);
+            }
+            add(&mut x, secs(rate, at_s), &tone);
+        };
+        part(0.4, 82_000.0, 1.0);
+        part(0.415 + gap_ms / 1e3, after_hz, after);
         scan_calls(&x, rate, &CallScanParams::default()).calls
     }
 
     #[test]
     fn a_call_goes_on_after_a_gap_that_an_echo_made() {
-        let calls = cut_call(3.0, 82_500.0);
+        let calls = cut_call(4.0, 82_500.0, 0.6);
         assert_eq!(calls.len(), 1, "{calls:#?}");
         let gaps = &calls[0].gaps;
         assert_eq!(gaps.len(), 1, "{gaps:?}");
-        assert!((gaps[0].0 - 0.415).abs() < 0.002 && (gaps[0].1 - 0.418).abs() < 0.002);
-        // Another frequency, and a longer gap: two calls.
-        for (gap_ms, hz) in [(3.0, 90_000.0), (8.0, 82_000.0)] {
-            let calls = cut_call(gap_ms, hz);
-            assert_eq!(calls.len(), 2, "{gap_ms} ms, {hz} Hz: {calls:#?}");
+        assert!((gaps[0].0 - 0.415).abs() < 0.002 && (gaps[0].1 - 0.419).abs() < 0.002);
+        // Another frequency, a longer gap, an echo after the end: two sounds.
+        for (gap_ms, hz, level) in [
+            (4.5, 90_000.0, 1.0),
+            (8.0, 82_000.0, 1.0),
+            (4.5, 82_000.0, 0.03),
+        ] {
+            let calls = cut_call(gap_ms, hz, level);
+            assert_eq!(calls.len(), 2, "{gap_ms} ms, {hz} Hz, {level}: {calls:#?}");
             assert!(calls.iter().all(|c| c.gaps.is_empty()));
         }
     }
