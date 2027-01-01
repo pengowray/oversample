@@ -56,12 +56,15 @@ async function opensApp(page: Page, slow: Record<string, number> = {}) {
 }
 
 /** The next call of the native command `cmd` waits until `letsGo`. */
-const holds = (page: Page, cmd: string) =>
-  page.evaluate((cmd) => {
+const holds = async (page: Page, cmd: string) => {
+  // The list of mics that is shown reads `LISTS` too, when it opens.
+  await expect(page.getByText("Loading devices\u2026")).toHaveCount(0);
+  await page.evaluate((cmd) => {
     let go = () => {};
     const end = new Promise<void>((r) => { go = r; });
     (window as any).__held[cmd] = { end, go, waits: false };
   }, cmd);
+};
 const waits = (page: Page, cmd: string) =>
   page.waitForFunction((cmd) => (window as any).__held[cmd].waits, cmd);
 const letsGo = (page: Page, cmd: string) =>
