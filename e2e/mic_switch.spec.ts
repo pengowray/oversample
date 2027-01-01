@@ -6,7 +6,7 @@ import { starts, storeModels, V3_BYTES, V3_CLASSES, V3_FILE } from "./fake_class
 
 /**
  * Changing the mic while one is open, opening or closing (src/audio/microphone.rs
- * `stopped` and `set_strategy`, src/audio/mic_backend.rs `queue_turn`).
+ * `stopped` and `set_strategy`, src/audio/mic_backend/turns.rs `queue_turn`).
  *
  * The app tests run with a fake `__TAURI_INTERNALS__` that keeps which mic is
  * open, as the native side does: closing takes `__closeDelay` ms and then closes
