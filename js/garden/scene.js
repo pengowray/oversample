@@ -20,6 +20,10 @@
 //   a chord      its colour in the aurora: now in the middle, and the last 8 s to both sides.
 //                Chords with notes in common have colours that are near each other (chords.js)
 //   an echo      more waves behind each ring on the water, for as long as the echo lasts
+//   left or right   where a start is heard in a stereo sound: its ring goes out further and its
+//                parts are higher on that side, and its pieces fly there. A plant leans to where
+//                its last starts were heard. All frequencies together are the glints on the water
+//                (glints.js)
 //   a frequency  bands in the colours of resistors: three on a petal, a leaf or a string, one
 //                at the foot of a part of a ring (`BANDS` in kit.js). The horsetail at the left
 //                (scale.js) has the same colours at its joints
@@ -46,13 +50,16 @@ import {BANDS, Bar, Copies, KEYS, LOW_KEY, RATE, ROWS, TAU, V, Water, at, clamp,
 import {lilies} from './again.js'
 import {NEAR, chordAt, chordDye} from './chords.js'
 import {FPS, Follow, S, T, WAVE_RATE, hasNotes} from './follow.js'
+import {Glints} from './glints.js'
 import {Places} from './places.js'
 import {MOST, Plants, formOf} from './plants.js'
-import {partsOf, plantAt} from './point.js'
+import {partsOf, plantAt, tilt} from './point.js'
 import {Horsetail} from './scale.js'
 
 // How much of the colour of the haze the farthest source has.
 const HAZE = .5
+// How far the top of a plant goes to the side for its height, when all its starts are heard there.
+const TILT = .5
 // How long there is a star for a start.
 const STARS_S = 9
 // How much of the harmony is in the sky.
@@ -283,6 +290,7 @@ export class Garden {
     this.places = new Places(S, parts, surface)
     this.plants = new Plants(this)
     this.scale = new Horsetail(this)
+    this.glints = new Glints(S)
     this.sound.reset()
   }
 
@@ -381,7 +389,8 @@ export class Garden {
       this.dim = lerp(1, .5 + .5 * clamp(focus * 1.6 + (hasNotes(b.s) ? .5 * b.loudNow : 0)), clamp(this.sound.count - 1))
       since(b.hits, s, 5, (age, [, sal, e]) => { this.ring(b, e, sal, age, s); this.spray(b, e, sal, age, s) })
       const plant = () => this.plants.draw(b, s, now, here * (b.turns ?? 1), focus, wave)
-      if (L.point) partsOf(b, K, plant); else plant()
+      partsOf(b, K, plant)
+      tilt(b, TILT * this.sound.leans(b, s))
       lilies(this.plants, b, s)
       this.ribbon(b, s, focus)
     }
@@ -396,6 +405,7 @@ export class Garden {
     this.night(s)
     this.places.draw(this, s, wave, this.swell)
     this.scale.draw(s, wave)
+    this.glints.draw(D, s, this.places.top[t], this.sun.color, this.swell, this.dim, L.camera, this.to)
     for (const k in K) K[k].done()
     // A name is there for 3 s after its source comes in, in the debug view as long as the
     // source is, and while the pointer is on the plant.
@@ -414,7 +424,11 @@ export class Garden {
     // The shadows are drawn once, by the first of the two that is drawn.
     this.passesFor()
     L.r.shadowMap.needsUpdate = true
+    // The glints lie on the water, and are not seen from under it.
+    const glints = this.glints.o.visible
+    this.glints.o.visible = false
     if (!L.quality.half || (this.odd = !this.odd) || L.moved) W.mirror(L.r, this.scene, L.camera)
+    this.glints.o.visible = glints
     this.stars.visible = true
     this.show.render()
   }
@@ -446,11 +460,14 @@ export class Garden {
       let v = 0
       for (let i = -3; i <= 3; i++) v += (wave[x0 + i * m] || 0) * (4 - Math.abs(i)) / 16
       v *= top * sway * (1 - Math.exp(-age * 60) * .2)
+      // Further out, and higher, on the side where it was heard.
       this.sound.go(b, a + spin, u0, q)
+      let to = 0
+      if (e.side) { to = e.side * (q[0] - b.x) / (Math.hypot(q[0] - b.x, q[1] - b.z + b.back) || 1); this.sound.go(b, a + spin, u0 * (1 + .45 * to), q) }
       const dx = q[0] - b.x, dz = q[1] - b.z, d = Math.hypot(dx, dz) || 1, k = j * 4
       pts[k] = q[0] + dx / d * v; pts[k + 2] = q[1] + dz / d * v
       pts[k + 1] = .03 + this.swell(q[0], q[1]) + b.size * .5 * b.loudNow * (.25 + sal) * (.5 + .5 * b.shake[Math.round(mirror((j % N) / N * b.fold) * (b.shake.length - 1))]) * sink
-      pts[k + 3] = e.L[j % N]
+      pts[k + 3] = e.L[j % N] * (1 + .6 * to)
     }
     // Each point goes a little towards the middle of its neighbours, so that the line has
     // no corners.
@@ -506,6 +523,7 @@ export class Garden {
     for (let i = 0; i < n; i++) {
       const w = Math.abs(this.sound.D.wave[a0 + i * 29] || 0) / top, a = i * .381966, wing = e.place > .5, G = wing ? 5.5 : 9.2
       let vy = b.size * (1.2 + 4.2 * w) * (.35 + .9 * sal), y = .15, vx = Math.cos(a * TAU) * (.25 + 1.5 * w) * b.size * (.5 + sal), vz = Math.sin(a * TAU) * (.25 + 1.5 * w) * b.size * (.5 + sal), x = b.x + Math.cos(a * TAU) * b.size * .3, z = b.z + Math.sin(a * TAU) * b.size * .3, left = age, turns = age * (5 + 9 * w), hit = 0
+      if (e.side) { vx = (vx + e.side * (1 + 2.2 * w) * b.size * (.5 + sal)) * (1 - .3 * Math.abs(e.side)); vz *= 1 - .5 * Math.abs(e.side) }
       // From one push to the next.
       for (let k = 0; k <= kicks.length; k++) {
         const t = left - (k < kicks.length ? kicks[k][0] : 0), lands = (vy + Math.sqrt(vy * vy + 2 * G * y)) / G, air = Math.min(t, lands), drag = (1 - Math.exp(-1.4 * Math.max(0, t - air))) / 1.4 * .35
@@ -808,6 +826,7 @@ export class Garden {
     d *= L.zoom()
     cam.position.set(f.x + Math.sin(turn) * Math.cos(up) * d, Math.sin(up) * d + .3, f.z + Math.cos(turn) * Math.cos(up) * d)
     cam.lookAt(f.x, 1.9 + 1.4 * pull, f.z)
+    this.to = f
     // As far as the water goes, or the horizon is cut off.
     if (cam.far !== 1000) { cam.far = 1000; cam.updateProjectionMatrix() }
     cam.updateMatrixWorld()

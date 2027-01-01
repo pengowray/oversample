@@ -240,7 +240,7 @@ test.describe("garden", () => {
     await expect(option(page, "Debug view")).toHaveCount(0);
     await expect(box(page)).toHaveClass(/large/);
     const rows = box(page).locator(".garden-debug-row");
-    await expect(rows).toHaveCount(48);
+    await expect(rows).toHaveCount(49);
     const names = await rows.locator("b").allTextContents();
     const lit = () => box(page).locator(".garden-debug-row.on b").allTextContents();
     const slider = box(page).getByRole("slider", { name: "Play position" });

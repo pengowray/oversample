@@ -156,6 +156,29 @@ pub fn live_stereo_tail(is_tauri: bool, frames: usize) -> (Vec<f32>, Vec<f32>) {
     from_analysers.unwrap_or_else(|| MIC_STEREO_BUFFER.with(from_interleaved))
 }
 
+/// The left and the right channel of frames `frames` of [`with_live_samples`]. None when the
+/// live audio is mono, or when they are no longer kept: the native mics have about the last
+/// 96,000 frames of them.
+pub fn live_channels(
+    is_tauri: bool,
+    frames: std::ops::Range<usize>,
+) -> Option<(Vec<f32>, Vec<f32>)> {
+    let mono = with_live_samples(is_tauri, |s| s.len());
+    let of = |buf: &RefCell<Vec<f32>>| {
+        let buf = buf.borrow();
+        // Both buffers end with the newest frame.
+        let missing = mono.checked_sub(buf.len() / 2)?;
+        let (from, to) = (frames.start.checked_sub(missing)?, frames.end - missing);
+        let frames = buf.get(from * 2..to * 2)?.chunks_exact(2);
+        Some(frames.map(|frame| (frame[0], frame[1])).unzip())
+    };
+    if is_tauri {
+        NATIVE_STEREO_TAIL.with(of)
+    } else {
+        MIC_STEREO_BUFFER.with(of)
+    }
+}
+
 /// Borrow the live recording buffer mutably (e.g. for circular-buffer trimming).
 pub fn with_live_samples_mut<R>(is_tauri: bool, f: impl FnOnce(&mut Vec<f32>) -> R) -> R {
     if is_tauri {

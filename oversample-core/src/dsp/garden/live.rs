@@ -52,14 +52,35 @@ pub struct LiveBeds {
     /// When the last start in each band was, s.
     last: [f64; BANDS.len()],
     ffts: Ffts,
+    /// The left and the right channel. None for a mono sound.
+    sides: Option<[Side; 2]>,
+}
+
+/// One channel of a stereo sound.
+struct Side {
+    resampler: Resampler,
+    /// As `x` and `powers` in [`LiveBeds`].
+    x: Vec<f32>,
+    powers: Vec<[f32; ROWS]>,
+}
+
+impl Side {
+    fn new(rate: u32) -> Self {
+        Self {
+            resampler: Resampler::new(rate),
+            x: vec![0.0; KEPT_COLS * HOP],
+            powers: Vec::new(),
+        }
+    }
 }
 
 impl LiveBeds {
     /// `rate`: the sound's sample rate. `every`: how many columns have the same
     /// semitones, 1 for each its own. More for sound that is given slower than it is, whose
-    /// columns come faster.
-    pub fn new(rate: u32, every: usize) -> Self {
+    /// columns come faster. `stereo`: [`push`](Self::push) gets the two channels too.
+    pub fn new(rate: u32, every: usize, stereo: bool) -> Self {
         Self {
+            sides: stereo.then(|| [Side::new(rate), Side::new(rate)]),
             resampler: Resampler::new(rate),
             // Silence before the sound, as in a recording.
             x: vec![0.0; KEPT_COLS * HOP],
@@ -81,9 +102,13 @@ impl LiveBeds {
         }
     }
 
-    /// The next samples of the sound. Gives the columns that can be measured now.
-    pub fn push(&mut self, samples: &[f32]) -> Option<Fresh> {
+    /// The next samples of the sound, and the same of its left and right channel. Without
+    /// these a stereo sound is in the middle. Gives the columns that can be measured now.
+    pub fn push(&mut self, samples: &[f32], channels: Option<[&[f32]; 2]>) -> Option<Fresh> {
         self.resampler.push(samples, &mut self.x);
+        for (side, own) in (self.sides.iter_mut().flatten()).zip(channels.unwrap_or([samples; 2])) {
+            side.resampler.push(own, &mut side.x);
+        }
         let first = self.next;
         // `x` begins `KEPT_COLS` before column `x_from`.
         let there = self.x.len() / HOP + self.x_from;
@@ -94,9 +119,29 @@ impl LiveBeds {
         }
         let cols = until - first;
         let mut keys = vec![0; KEYS * cols];
+        let mut side = vec![0; if self.sides.is_some() { ROWS * cols } else { 0 }];
         let mut starts = Vec::new();
         for c in first..until {
             let middle = (KEPT_COLS + c - self.x_from) * HOP;
+            if let Some(sides) = &mut self.sides {
+                for s in sides.iter_mut() {
+                    if s.powers.is_empty() {
+                        let own = self.rows.power(&s.x, middle, &mut self.ffts);
+                        s.powers = vec![own, own];
+                    }
+                    s.powers
+                        .push(self.rows.power(&s.x, middle + HOP, &mut self.ffts));
+                }
+                let near = |s: &'_ Side| [s.powers[0], s.powers[1], s.powers[2]];
+                let (left, right) = (near(&sides[0]), near(&sides[1]));
+                let at = place(left.each_ref(), right.each_ref());
+                for (r, v) in at.into_iter().enumerate() {
+                    side[r * cols + c - first] = v;
+                }
+                for s in sides {
+                    s.powers.remove(0);
+                }
+            }
             if self.powers.is_empty() {
                 let own = self.rows.power(&self.x, middle, &mut self.ffts);
                 self.powers = vec![own, own];
@@ -125,6 +170,7 @@ impl LiveBeds {
                 cols,
                 level: level.map(|db| byte(db, LEVEL_FROM_DB)).collect(),
                 keys,
+                side,
                 starts,
                 wave: (self.x[wave..wave + cols * HOP].iter())
                     .map(|v| (v * 32_767.0) as i16)
@@ -190,6 +236,9 @@ impl LiveBeds {
         }
         // `x` keeps `KEPT_COLS` columns before the first column that is kept.
         self.x.drain(..old * HOP);
+        for side in self.sides.iter_mut().flatten() {
+            side.x.drain(..old * HOP);
+        }
         self.from += old;
         self.x_from += old;
     }
@@ -273,18 +322,20 @@ impl Resampler {
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{pieces_of, tones};
+    use super::super::tests::{pieces_of, side_at, tones, two_tones};
     use super::*;
 
     /// The sound in blocks of 80 ms, as a browser gives it, and how much there was when
     /// each start was found, s.
     fn run(rate: u32, x: &[f32], block_s: f64) -> (Vec<Fresh>, Vec<(Start, f64)>) {
-        let mut live = LiveBeds::new(rate, 1);
+        let mut live = LiveBeds::new(rate, 1, false);
         let (mut all, mut starts) = (Vec::new(), Vec::new());
         let mut given = 0;
         for block in x.chunks((block_s * f64::from(rate)) as usize) {
             given += block.len();
-            let Some(f) = live.push(block) else { continue };
+            let Some(f) = live.push(block, None) else {
+                continue;
+            };
             let now = given as f64 / f64::from(rate);
             starts.extend(f.bed.starts.iter().map(|s| (*s, now)));
             all.push(f);
@@ -372,6 +423,35 @@ mod tests {
         );
         println!("{far} dB at {at:?}, semitones {} dB", keys_far / n);
         assert!(keys_far / n < 6.0, "semitones are {} dB off", keys_far / n);
+    }
+
+    #[test]
+    fn live_sound_has_its_sides() {
+        let rate = 48_000;
+        // Over 6 s, so that old columns are dropped on the way.
+        let [left, right] = two_tones(rate, 8, -0.6, 0.3);
+        let mono: Vec<f32> = left
+            .iter()
+            .zip(&right)
+            .map(|(l, r)| (l + r) / 2.0)
+            .collect();
+        let mut live = LiveBeds::new(rate, 1, true);
+        for (i, block) in mono.chunks(3840).enumerate() {
+            let own = |x: &'_ [f32]| x[i * 3840..i * 3840 + block.len()].to_vec();
+            let (l, r) = (own(&left), own(&right));
+            // The channels are not always there.
+            let missing = i % 50 == 49;
+            let Some(f) = live.push(block, (!missing).then_some([&l, &r])) else {
+                continue;
+            };
+            if i < 5 || i % 50 == 49 || i % 50 < 3 {
+                continue;
+            }
+            for c in [0, f.bed.cols - 1] {
+                assert!((side_at(&f.bed, 500.0, c) + 0.6).abs() < 0.03, "block {i}");
+                assert!((side_at(&f.bed, 4000.0, c) - 0.3).abs() < 0.03, "block {i}");
+            }
+        }
     }
 
     #[test]

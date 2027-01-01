@@ -20,7 +20,7 @@ pub(super) use video::ForVideo;
 use super::formants::Measured;
 use super::large::Size;
 use super::{is_seen, now_ms, Frame, PipFrame};
-use crate::audio::mic_backend::with_live_samples;
+use crate::audio::mic_backend::{live_channels, live_input_is_stereo, with_live_samples};
 use crate::classifier::moments::{self, Status};
 use crate::components::menu_button::MenuButton;
 use crate::components::popup::{Align, Side};
@@ -88,6 +88,7 @@ extern "C" {
         keys: &[u8],
         starts: &[f32],
         wave: js_sys::Int16Array,
+        side: &[u8],
     );
     /// Numbers of pieces of sound, -1, moments of the model, -1, then pieces of sound whose
     /// voices and instruments are missing.
@@ -136,6 +137,7 @@ extern "C" {
         keys: &[u8],
         starts: &[f32],
         wave: js_sys::Int16Array,
+        side: &[u8],
     );
     #[wasm_bindgen(method)]
     fn reading(
@@ -314,7 +316,7 @@ fn give(garden: &Garden, focus: &Focus, with_model: bool) {
 /// Gives piece `k` of the levels and starts.
 fn give_bed(garden: &Garden, k: u32, bed: &Bed) {
     let (starts, wave) = of_bed(bed, f64::from(k) * PIECE_S as f64);
-    garden.bed(k, bed.cols, &bed.level, &bed.keys, &starts, wave);
+    garden.bed(k, bed.cols, &bed.level, &bed.keys, &starts, wave, &bed.side);
 }
 
 /// Gives piece `k` of the voices and instruments.
@@ -461,14 +463,18 @@ impl Hearing {
     const STEP_S: f64 = 0.1;
 
     /// Begins with the last seconds of the sound that `focus` is the newest moment of.
-    fn begin(garden: &Garden, focus: &Focus) -> Self {
+    fn begin(state: AppState, garden: &Garden, focus: &Focus) -> Self {
         let rate = f64::from(focus.key.rate);
         // The script's frames are of 1/25 s.
         let oldest = (focus.first() as f64 / rate * 25.0).ceil();
         let from_s = oldest.max(((focus.at_s - Self::BACK_S) * 25.0).floor()) / 25.0;
         garden.hear(from_s, focus.slow);
         Self {
-            beds: LiveBeds::new(focus.key.rate, if focus.slow > 1 { 4 } else { 1 }),
+            beds: LiveBeds::new(
+                focus.key.rate,
+                if focus.slow > 1 { 4 } else { 1 },
+                live_input_is_stereo(state.is_tauri),
+            ),
             next: (from_s * rate).round() as u64,
             players: 0,
         }
@@ -493,17 +499,20 @@ impl Hearing {
         while self.next < focus.end && now_ms() - began < Self::SLICE_MS {
             let to = (self.next + (Self::STEP_S * rate) as u64 + 1).min(focus.end);
             let first = focus.first();
-            let fresh = with_live_samples(state.is_tauri, |s| {
-                let new = s.get((self.next - first) as usize..(to - first) as usize)?;
-                Some(self.beds.push(new))
-            });
+            let new = (self.next - first) as usize..(to - first) as usize;
+            let sides = live_channels(state.is_tauri, new.clone());
+            let sides = sides.as_ref().map(|(l, r)| [&l[..], &r[..]]);
+            let fresh =
+                with_live_samples(state.is_tauri, |s| Some(self.beds.push(s.get(new)?, sides)));
             let Some(fresh) = fresh else {
                 return false;
             };
             self.next = to;
             if let Some(Fresh { first, bed }) = fresh {
                 let (starts, wave) = of_bed(&bed, first as f64 / COLUMNS as f64);
-                garden.fresh(first, bed.cols, &bed.level, &bed.keys, &starts, wave);
+                garden.fresh(
+                    first, bed.cols, &bed.level, &bed.keys, &starts, wave, &bed.side,
+                );
             }
         }
         true
@@ -724,7 +733,7 @@ pub(super) fn GardenBox(frame: Frame) -> impl IntoView {
                             if !same {
                                 say(Said::Analysing);
                             }
-                            hearing = Some(Hearing::begin(&g, &m.focus));
+                            hearing = Some(Hearing::begin(state, &g, &m.focus));
                             sound = Some(id);
                         }
                     } else if sound.as_ref() != Some(&id) {

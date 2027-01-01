@@ -11,6 +11,9 @@
 //   wave     samples at 32 kHz
 //   level    [96 rows][n], 0 to 255: how loud each row is
 //   keys     [107 semitones][4 n], 0 to 255
+//   side     [96][4 n]: where each row is heard, 1 only left, 128 in the middle, 255 only right.
+//            0 in a mono sound
+//   db       [96][4 n]: how loud each row is, in half dB
 //   bands    4 x [4 n], 0 to 1: how loud 100-500, 500-2000, 2000-6000 and 6000-15000 Hz are
 //   regions  10 x [n], 0 to 1: BirdNET's kinds of recording
 //   section  [16][n], about -1 to 1: alike in the same part of a song
@@ -24,7 +27,7 @@
 //            echo [n], how near it is and how long its echo is, 0 where that is not known}
 //   alike    what sound some of the starts are, as [source, time, values] (again.js)
 import {noteNames} from './chords.js'
-import {KEYS, RATE, ROWS, TAU, clamp, hzOfKey, lerp} from './kit.js'
+import {KEYS, RATE, ROWS, TAU, clamp, hzOfKey, lerp, since, spread} from './kit.js'
 import {again} from './again.js'
 import {SECTION} from './listen.js'
 
@@ -57,6 +60,8 @@ const KINDS = ['tone', 'stack', 'pulses', 'noise'], CURVES = ['here', 'stand', '
 const USUAL = [.12, .75, .19, .3]
 // How much of the sound a rhythm is found in.
 const BEATS_S = 8
+// A plant leans to where its starts of this long were heard.
+const LEANS_S = 7
 // How often the view chooses what it looks at, and how often there can be a big moment.
 const LOOK_S = 2.4, BIG_S = 6
 // How far back the farthest source is.
@@ -186,7 +191,7 @@ export class Follow {
     for (const b of this.all || []) this.owner.leave(b)
     this.held = []
     const f = (n, rows = 1) => this.keep(new Float32Array(n * rows), rows), u = (n, rows) => this.keep(new Uint8Array(n * rows), rows)
-    this.D = {base, slower, fps: FPS, waveRate: WAVE_RATE, wave: f(HELD_S * WAVE_RATE), level: u(T, ROWS), keys: u(S, KEYS), bands: [0, 1, 2, 3].map(() => f(S)), regions: Array.from({length: 10}, () => f(T)), low: f(T), names: f(T, 12), section: f(T, SECTION), kinds: KINDS.map(() => [0, 1, 2, 3].map(() => f(T)))}
+    this.D = {base, slower, fps: FPS, waveRate: WAVE_RATE, wave: f(HELD_S * WAVE_RATE), level: u(T, ROWS), keys: u(S, KEYS), side: u(S, ROWS), db: u(S, ROWS), bands: [0, 1, 2, 3].map(() => f(S)), regions: Array.from({length: 10}, () => f(T)), low: f(T), names: f(T, 12), section: f(T, SECTION), kinds: KINDS.map(() => [0, 1, 2, 3].map(() => f(T)))}
     this.all = []
     this.events = []
     this.big = []
@@ -252,6 +257,8 @@ export class Follow {
     D.wave.set(c.wave.subarray(0, Math.min(c.wave.length, D.wave.length - a * WAVE_RATE / FPS)), a * WAVE_RATE / FPS)
     put(D.level, c.level, ROWS, T, a, n)
     put(D.keys, c.keys, KEYS, S, a * 4, n * 4)
+    put(D.side, c.side, ROWS, S, a * 4, n * 4)
+    put(D.db, c.db, ROWS, S, a * 4, n * 4)
     noteNames(c.keys, n, (i, f, v) => { D.names[i * T + a + f] = v })
     c.bands.forEach((q, i) => D.bands[i].set(q, a * 4))
     c.regions.forEach((q, i) => D.regions[i].set(q, a))
@@ -464,6 +471,37 @@ export class Follow {
     q.begun = Math.max(q.begun, b - wait)
   }
 
+  // Where the sound of rows `from` to `to` in columns `a` to `b` is heard, -1 left to 1 right.
+  // Null in a mono sound. What sounded before, in the columns from `was` on,
+  // is taken away: a soft note beside a loud voice is not where the voice is.
+  heardAt(from, to, a, b, was = -1) {
+    const {side, db} = this.D, sum = (a, b, out) => {
+      for (let t = Math.max(0, a); t < b; t++) for (let r = from; r < to; r++) {
+        const q = side[r * S + t]
+        if (!q) return null
+        const p = (q - 128) / 127, v = 10 ** (db[r * S + t] / 20) / (b - a)
+        out[0] += v * (1 - p) ** 2; out[1] += v * (1 + p) ** 2
+      }
+      return out
+    }
+    from = Math.max(0, from); to = Math.min(ROWS, to); b = Math.min(b, this.end * 4)
+    const now = a < b ? sum(a, b, [0, 0]) : null
+    if (!now) return null
+    const all = now[0] + now[1], old = was >= 0 && sum(was, was + 3, [0, 0])
+    // Only where there is enough left.
+    if (old && old[0] + old[1] < .7 * all) for (const i of [0, 1]) now[i] = Math.max(0, now[i] - old[i])
+    const [l, r] = now.map(Math.sqrt)
+    return l + r ? (r - l) / (r + l) : 0
+  }
+
+  // How far a plant leans to the left or right, -1 to 1: to where its starts of the last
+  // seconds were heard.
+  leans(b, s) {
+    let x = 0, sum = .25
+    since(b.hits, s, LEANS_S, (age, [, sal, e]) => { if (e.side === null) return; const w = (.1 + sal) * (1 - Math.exp(-age * 9)) * Math.exp(-age / 1.8) * clamp((LEANS_S - age) * 2); x += w * e.side; sum += w })
+    return x / sum
+  }
+
   // The strongest semitone, which keeps to a line where it can, with how loud it is.
   pitch(b, t) {
     const {key, loud, from, ends, now: w} = b.line, K = b.K
@@ -566,7 +604,9 @@ export class Follow {
     }
     // The shape of the petals of each register: the kind of sound of the last start there.
     if (!soft) b.petals = own.map((v, r) => { const m = Math.max(...v); return m > .2 ? v.indexOf(m) : b.petals[r] })
-    const e = {t, p, place, tonal, soft, raw, sal: 0, L, kind, main: votes.indexOf(Math.max(...votes)), notes: this.chord(b.K, f), wave: this.trigger(t + .015), b, petals: b.petals, turn: last ? clamp((place - last.place) * 2.5, -1, 1) : 0}
+    // Where it is heard, from 20 to 50 ms after it. Null in a mono sound.
+    const c = Math.round(t * RATE), row = Math.round(place * (ROWS - 1)), side = this.heardAt(row - 4, row + 5, c + 2, c + 5, soft ? -1 : Math.max(0, c - 7))
+    const e = {t, p, place, tonal, soft, raw, side: side === null ? null : spread(side), sal: 0, L, kind, main: votes.indexOf(Math.max(...votes)), notes: this.chord(b.K, f), wave: this.trigger(t + .015), b, petals: b.petals, turn: last ? clamp((place - last.place) * 2.5, -1, 1) : 0}
     b.events.push(e)
     return e
   }

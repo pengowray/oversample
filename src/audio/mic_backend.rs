@@ -29,7 +29,7 @@ mod web_recording;
 pub(crate) use cpal::cpal_is_open_with;
 pub(super) use live_buffers::store_lost_web_audio;
 pub use live_buffers::{
-    clear_live_ring, live_buffer_end_secs, live_input_is_stereo, live_ring_base, live_stereo_tail,
+    clear_live_ring, live_buffer_end_secs, live_channels, live_input_is_stereo, live_ring_base, live_stereo_tail,
     set_live_ring_base, trim_live_samples, with_live_samples, with_live_samples_mut,
 };
 pub(super) use live_output::setup_het_context;

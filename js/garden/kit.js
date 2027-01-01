@@ -7,6 +7,10 @@ export const RATE = 100, ROWS = 96, KEYS = 107, LOW_KEY = 24
 export const TAU = Math.PI * 2
 export const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, t) => a + (b - a) * t
 export const V = (x = 0, y = 0, z = 0) => new T3.Vector3(x, y, z)
+// Places between left (-1) and right (1) as the picture has them. Most sounds are within a third
+// of the middle in a stereo recording.
+const WIDE = 1.8
+export const spread = x => Math.tanh(WIDE * x) / Math.tanh(WIDE)
 export const hzOfKey = k => 440 * 2 ** ((LOW_KEY + k - 69) / 12)
 
 // Colours, one for each source. A kind of source has the same colour in every recording.

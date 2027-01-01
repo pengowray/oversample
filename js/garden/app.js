@@ -35,7 +35,7 @@ export class Box {
     this.shown = null
   }
   // `first`: the first column, 100 a second, from `from`.
-  fresh(first, cols, level, keys, starts, wave) { this.listen.fresh(Math.round(this.first * 100) + first, cols, level, keys, starts, wave) }
+  fresh(first, cols, level, keys, starts, wave, side) { this.listen.fresh(Math.round(this.first * 100) + first, cols, level, keys, starts, wave, side) }
 
   // The newest live sound. It comes in blocks, and the picture goes on at an even speed: just
   // so far behind that it seldom has to wait for a block.
@@ -83,7 +83,7 @@ export class Box {
     return Int32Array.from(out)
   }
   // The app's lists are only there during the call.
-  bed(k, cols, level, keys, starts, wave) { this.listen.bed(k, cols, level.slice(), keys.slice(), starts.slice(), wave) }
+  bed(k, cols, level, keys, starts, wave, side) { this.listen.bed(k, cols, level.slice(), keys.slice(), starts.slice(), wave, side.slice()) }
   // `who` is of the window that starts at moment `window`.
   reading(m, details, textures, window, who) {
     if (!this.listen.windows.has(window)) this.listen.window(window, who)

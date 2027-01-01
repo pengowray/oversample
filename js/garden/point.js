@@ -1,4 +1,5 @@
-// Which plant the pointer is on.
+// Which copies of the parts are a plant's own: to tilt it, and to find the plant that the pointer
+// is on.
 import {Vector3} from './three-0.188.min.js'
 
 // So near to a part of a plant, in pixels of the page, the pointer is on it. Of several plants
@@ -11,6 +12,17 @@ export function partsOf(b, kit, draw) {
   const all = Object.values(kit), from = all.map(k => k.n)
   draw()
   b.parts = all.map((k, i) => [k, from[i], k.n]).filter(([, a, z]) => z > a)
+}
+
+// Tilts a plant that is drawn round its foot: `k` to the right for each 1 of its height. The
+// place where its ribbon comes out goes along.
+export function tilt(b, k) {
+  if (Math.abs(k) < 1e-3 || !b.parts.length) return
+  for (const [kit, from, to] of b.parts) for (const {instanceMatrix: {array: m}} of kit.all) for (let i = from * 16; i < to * 16; i += 16) {
+    for (const side of [0, 4, 8]) m[i + side] += k * m[i + side + 1]
+    m[i + 12] += k * (m[i + 13] - b.foot)
+  }
+  if (b.head) b.head[0] += k * (b.head[1] - b.foot)
 }
 
 // The one of the sources `all` whose plant is at `x`, `y`, or nothing.

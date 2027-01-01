@@ -35,7 +35,7 @@ export class Debug {
     this.part('Loudness', ['6 to 15 kHz', '2 to 6 kHz', '500 Hz to 2 kHz', '100 to 500 Hz'].map((name, i) => ({name, band: 3 - i, draw: this.band})), KINDS)
     this.part('Moments', [{name: 'Loudest moments', big: true, draw: this.moments}, {name: 'Bass hits', draw: this.moments}], 'Make arches and waves')
     this.part('Patterns', [{name: 'Rhythm', draw: this.rhythm}, {name: 'Repeated sounds', draw: this.repeats}, {name: 'Rising or falling', draw: this.slides}])
-    this.part('Space', [{name: 'Distance', draw: this.distance}, {name: 'Echo', draw: this.echo}])
+    this.part('Space', [{name: 'Distance', draw: this.distance}, {name: 'Echo', draw: this.echo}, {name: 'Left / right', tall: true, draw: this.sides}])
     this.part('Kind of recording', SCENERY.map((name, region) => ({name, region, half: true, draw: this.region})), 'Changes the water and sky')
     el.append(this.canvas)
     this.watch = new ResizeObserver(() => { this.sized = false; this.draw(this.at) })
@@ -271,6 +271,24 @@ export class Debug {
     for (const b of this.all) this.line(q, b, s => { const v = scene.sound.echo(b, s); return v ? (Math.log2(v) + 4) / 6 : null })
     const b = this.here().find(b => scene.sound.echo(b, this.s)), v = b ? scene.sound.echo(b, this.s) / this.D.slower : 0
     return b ? [true, `${v.toFixed(v < 1 ? 2 : 1)} s`] : [false, '']
+  }
+  // The starts of sounds: left is up, right is down. Larger the more they stand out.
+  sides(q, c) {
+    const {s, w} = this
+    let last = null, mono = false
+    c.fillStyle = 'rgba(255, 255, 255, .16)'
+    c.fillRect(0, q.y + q.h / 2, w, 1)
+    for (const [t, sal, e] of this.g.scene.sound.events) {
+      if (e.soft || t > s || t < s - LAST_S) continue
+      mono = e.side === null
+      if (mono) continue
+      const r = 1.5 + 2 * clamp(sal)
+      c.fillStyle = css(e.b.dye)
+      c.fillRect((t - s + LAST_S) / LAST_S * w - r, q.y + r + (q.h - 2 * r) * (1 + e.side) / 2 - r, 2 * r, 2 * r)
+      if (!last || t > last[0]) last = [t, e.side]
+    }
+    if (!last || mono) return [false, mono ? 'Mono' : '']
+    return s - last[0] < 1 ? [true, last[1] < -.25 ? 'Left' : last[1] > .25 ? 'Right' : 'Middle'] : [false, '']
   }
   // A line of a source, where it is heard. `level(seconds)`: 0 to 1, null where not known.
   line(q, b, level) {
