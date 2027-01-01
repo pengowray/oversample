@@ -36,7 +36,7 @@ mod species_map;
 mod species_search;
 
 use crate::call_scan::{without_trains, Found, Search};
-use crate::channel_choice::{measured, measured_untracked};
+use crate::channel_choice::searched;
 use crate::classifier::{bat_pick, BatPick, BatRegion, BatScope, MethodFacts};
 use crate::dsp::call_detect::{group_trains, TrainParams};
 use crate::part_of::PartOf;
@@ -165,7 +165,7 @@ fn start_search(state: AppState, search: Search) {
     spawn_local(async move {
         crate::web_util::yield_now().await;
         // Other channels were chosen meanwhile, with a search of their own.
-        if measured_untracked(state, channels.file) != channels {
+        if untrack(|| searched(state, channels.file)) != channels {
             return;
         }
         let generation = state
@@ -240,8 +240,8 @@ fn start_search(state: AppState, search: Search) {
 }
 
 /// Run the call detector on the current file while the Calls tab is
-/// open, again when the file, the channels chosen of a file with more than 2
-/// or the search settings change, and regroup the trains when only the train
+/// open, again when the file, the channels chosen or the search settings
+/// change, and regroup the trains when only the train
 /// settings change. For the in-built detector's panel and the combined scan's.
 /// With `after_analyse` (the combined scan), only what Analyse was pressed for
 /// is searched: the file, or parts of it.
@@ -272,7 +272,7 @@ fn search_when_open(state: AppState, after_analyse: bool) {
             vec![None]
         };
         let search = Search {
-            channels: measured(state, file_id),
+            channels: searched(state, file_id),
             // The train settings only regroup.
             params: without_trains(&state.call_detection_params()),
             parts,
@@ -381,7 +381,7 @@ fn MethodPicker() -> impl IntoView {
                     role="option"
                     aria-selected=move || sel().to_string()
                     on:click=move |_| {
-                        state.call_detection.method().set(value);
+                        crate::detection_method::pick(state, value);
                         state.call_detection.selected_window().set(None);
                         open.set(false);
                     }

@@ -86,10 +86,7 @@ impl SettingsPlace {
                 state.panels.right_collapsed().set(false);
             }
             SettingsPlace::BatCalls => {
-                let method = state.call_detection.method();
-                if method.get_untracked() != DetectionMethod::Inbuilt {
-                    method.set(DetectionMethod::Inbuilt);
-                }
+                crate::detection_method::pick(state, DetectionMethod::Inbuilt);
                 SettingsPlace::Tab(RightSidebarTab::CallDetection).open(state);
             }
             SettingsPlace::Menu(panel) => state.panels.layer_panel_open().set(Some(panel)),

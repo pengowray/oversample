@@ -17,7 +17,7 @@ use crate::audio::source::{ChannelView, DEFAULT_ANALYSIS_WINDOW_SECS};
 use crate::canvas::display_dc::{self, DcTarget};
 use crate::region::Sound;
 use crate::state::store_fields::*;
-use crate::state::{AppState, LoadedFile};
+use crate::state::{AppState, DetectionMethod, LoadedFile};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use oversample_core::dsp::overview_spectrogram::{
@@ -27,8 +27,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 /// A file and the channels of it that call detection and the classifiers
-/// read (`AudioSource::measured_view`): what their results are kept under.
-/// For a file with 1 or 2 channels the view is always the mono mix.
+/// read: what their results are kept under. The classifiers read the mono mix
+/// of a file with 1 or 2 channels (`AudioSource::measured_view`), and the
+/// in-built detector the chosen channel ([`searched`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct MeasuredChannels {
     pub file: u64,
@@ -97,6 +98,27 @@ pub fn measured(state: AppState, file: u64) -> MeasuredChannels {
 /// [`measured`] without tracking.
 pub fn measured_untracked(state: AppState, file: u64) -> MeasuredChannels {
     untrack(|| measured(state, file))
+}
+
+/// The channels of file `file` that the in-built call detector searches.
+/// Under Birds and bats they are those of the classifiers ([`measured`]). Else
+/// they are the ones that the Calls tab lists the calls of, also one channel
+/// of a stereo file, so that the boxes and trains are of the same calls.
+/// Reactive. Do not call it inside an update of `library`.
+pub fn searched(state: AppState, file: u64) -> MeasuredChannels {
+    if state.call_detection.method().get() != DetectionMethod::Combined
+        && state.current_file_id_tracked() == Some(file)
+    {
+        let view = crate::region::tabs::bat_calls().view(state);
+        let sound = Sound::of_file(state, file, |source| Some(source.shown_view(view)));
+        if let Some(sound) = sound {
+            return MeasuredChannels {
+                file,
+                view: sound.key.view,
+            };
+        }
+    }
+    measured(state, file)
 }
 
 /// True while `channels` is what is read of the current file. A scan of

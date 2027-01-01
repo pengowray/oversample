@@ -476,11 +476,17 @@ export async function openV3(page: Page, file: string, analyse: boolean, waitMs 
 export type StoredFile = { name: string; bytes: number; text?: string };
 
 /** Open the file at path `file` with the stand-in worker set up by
- * `options` and the model files `files` on this device. Returns what the
- * worker was asked to do, in order. */
+ * `options` and the model files `files` on this device, and BirdNET+ V3.0 as
+ * the picked method. Returns what the worker was asked to do, in order. */
 export async function openWithModels(page: Page, file: string, options: WorkerOptions, files: StoredFile[]): Promise<string[]> {
   const asked = await storeModels(page, options, files);
   await page.goto("/");
+  await page.waitForFunction(() => "__oversample_classifier" in window);
+  // Else a recording of 96 kHz or more starts with the in-built method.
+  const picked = await page.evaluate(() =>
+    (window as unknown as { __oversample_classifier: { pick(choice: string): string } }).__oversample_classifier.pick("birdnet-v3"),
+  );
+  expect(picked).toBe("");
   await openIn(page, file, null);
   return asked;
 }

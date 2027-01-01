@@ -117,7 +117,7 @@ pub fn birds_in_file(state: AppState, file: u64) -> impl IntoView {
                 <table class="detection-table cd-list heard-list"><tbody>{shown}</tbody></table>
                 {(low > LOW_ROWS).then(|| view! {
                     <button class="detection-link-btn heard-more" on:click=move |_| show_all.update(|v| *v = !*v)>
-                        {if show_all.get_untracked() { "Show fewer".to_string() } else { format!("Show all ({all})") }}
+                        {if show_all.get_untracked() { "Show less".to_string() } else { format!("Show all ({all})") }}
                     </button>
                 })}
                 {(hidden > 0).then(|| view! { <div class="heard-note">{hidden_birds(hidden)}</div> })}

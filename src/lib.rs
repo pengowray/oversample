@@ -20,6 +20,7 @@ pub mod cloud;
 pub mod components;
 pub mod denoise;
 pub mod denoise_copy;
+pub mod detection_method;
 pub mod device_location;
 pub mod dsp;
 pub mod factor;

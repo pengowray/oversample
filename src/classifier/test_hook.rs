@@ -8,6 +8,7 @@
 //!   unknown id
 //! - `markDownloaded(id)`: list one catalog file as downloaded without
 //!   storing it, so a run that needs it fails as with a lost file
+//! - `pick(choice)`: pick its method, as in the Calls tab's menu
 //! - `run(choice)`: analyse the current file
 //! - `analyseRange(choice, start, end)`: analyse the part from `start` to
 //!   `end` seconds of the current file ([`analyse_range`])
@@ -476,6 +477,24 @@ pub fn install(state: AppState) {
                 Ok(()) => String::new(),
                 Err(e) => e.to_string(),
             }
+        })
+        .into_js_value(),
+    );
+    set(
+        "pick",
+        Closure::<dyn Fn(String) -> String>::new(move |choice: String| {
+            use crate::state::DetectionMethod;
+            let Some(choice) = parse_choice(&choice) else {
+                return "unknown choice".into();
+            };
+            let method = match choice.method() {
+                Method::BirdNet => DetectionMethod::BirdNet,
+                Method::Bats => DetectionMethod::Bats,
+                Method::Perch => DetectionMethod::Perch,
+                Method::BirdNetV3 => DetectionMethod::BirdNetV3,
+            };
+            crate::detection_method::pick(state, method);
+            String::new()
         })
         .into_js_value(),
     );

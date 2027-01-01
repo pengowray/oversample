@@ -1140,6 +1140,7 @@ pub fn App() -> impl IntoView {
     }
 
     crate::scenes::watch::install(state);
+    crate::detection_method::install(state);
 
     // Auto-save annotations to OPFS (browser) or central store (Tauri) when dirty.
     Effect::new(move |_| {

@@ -694,7 +694,7 @@ test("Birds and bats lists what BirdNET+ V3.0 heard below the minimum confidence
   await page.screenshot({ path: "test-results/birds-and-bats-low.png" });
   await list.getByRole("button", { name: "Show all (8)" }).click();
   await expect(names).toHaveCount(8);
-  await list.getByRole("button", { name: "Show fewer" }).click();
+  await list.getByRole("button", { name: "Show less" }).click();
   await expect(names).toHaveCount(6);
 });
 
@@ -845,9 +845,16 @@ function burstWav(rate = 48_000, freq = 18_000): Buffer {
 }
 
 /** Load `buffer` as `name` and open the Calls tab. */
-async function openWav(page: Page, name: string, buffer: Buffer) {
+/** `picked`: the method picked before the file is opened. */
+async function openWav(page: Page, name: string, buffer: Buffer, picked?: string) {
   await page.goto("/");
   await page.waitForFunction(() => typeof (window as { __oversample_classifier?: unknown }).__oversample_classifier === "object");
+  if (picked) {
+    await page.evaluate(
+      (m) => (window as unknown as { __oversample_classifier: { pick(choice: string): string } }).__oversample_classifier.pick(m),
+      picked,
+    );
+  }
   await page.locator('input[type="file"][accept*=".wav"]').first().setInputFiles({ name, mimeType: "audio/wav", buffer });
   await expect(page.locator(".file-item", { hasText: name })).toBeVisible({ timeout: 30_000 });
   const tabs = page.locator(".sidebar-tab-dropdown").last();
@@ -864,7 +871,8 @@ const runStatus = (page: Page) =>
 test("Birds and bats searches for nothing until Analyse is pressed", async ({ page }) => {
   // No model can be downloaded: Analyse fails at once, after asking for the scan.
   await page.route((url) => url.hostname !== "127.0.0.1" && url.hostname !== "localhost", (r) => r.abort());
-  await openWav(page, "bursts-192k.wav", burstWav(192_000, 40_000));
+  // The in-built method, which the tab would start with, searches at once.
+  await openWav(page, "bursts-192k.wav", burstWav(192_000, 40_000), "birdnet-v3");
   await pickMethod(page, "Birds and bats");
   // From 96 kHz the bat call detector is one of the methods used.
   await expect(page.locator(".cd-in-force")).toContainText("Bat call detector");

@@ -74,7 +74,7 @@ pub fn UnsavedRecordings(
                         on:click=move |_| all.update(|all| *all = !*all)
                     >
                         {move || if all.get() {
-                            "Show fewer".to_string()
+                            "Show less".to_string()
                         } else {
                             format!("Show all {}", count.get())
                         }}
