@@ -191,10 +191,32 @@
     display: block;
     color: var(--cf-typical);
 }
+.cf-section-name {
+    font-size: 12px;
+    font-weight: 600;
+    color: #ddd;
+}
+.cf-order {
+    align-items: flex-end;
+    padding-bottom: 4px;
+}
+/* A name in the heading's text. */
+.cf-link.cf-region {
+    display: inline;
+    min-height: 0;
+    text-align: left;
+}
+/* "3 of 4", under "Figures in range". */
+.cf-fitting {
+    flex: none;
+    width: 46px;
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+}
 .cf-species {
     display: flex;
-    justify-content: space-between;
-    gap: 8px;
+    align-items: baseline;
+    gap: 6px;
     width: 100%;
     min-height: 24px;
     padding: 4px 16px;
@@ -209,20 +231,52 @@
 .cf-species:hover {
     background: #222;
 }
+/* Far from the species' usual calls. */
+.cf-species.cf-weak {
+    color: #999;
+}
 .cf-species.selected {
     background: #14303a;
     color: #fff;
 }
-.cf-own,
+.cf-species-name {
+    flex: 1;
+    min-width: 0;
+}
+/* The one whose typical call is over the open call, in the colour it has there. */
+.cf-species.cf-in-picture .cf-species-name {
+    color: var(--cf-typical);
+}
+.cf-place {
+    flex: none;
+    width: 16px;
+    text-align: right;
+    color: #999;
+    font-variant-numeric: tabular-nums;
+}
+.cf-known {
+    display: block;
+    color: #999;
+}
 .cf-phase {
     color: #999;
 }
-.cf-species.selected .cf-own {
+.cf-species.selected :is(.cf-known, .cf-place) {
     color: #bbb;
 }
 .voice-table.cf-compare {
     margin-top: 0;
     margin-bottom: 6px;
+}
+/* In the Bat book tab, whose text has less room. */
+.species-text .cf-compare {
+    width: 100%;
+    margin: 0;
+    font-size: 11px;
+}
+.species-text .cf-compare th[scope="row"] {
+    width: auto;
+    white-space: nowrap;
 }
 .cf-compare .cf-outside {
     color: #fc6;
@@ -237,27 +291,6 @@
     padding: 2px 16px;
     font-size: 11px;
     color: #999;
-}
-/* The closest species, in a line that wraps between names. */
-.cf-near-line {
-    padding: 0 16px;
-    font-size: 11px;
-    line-height: 20px;
-    color: #ccc;
-}
-.cf-near {
-    display: inline;
-    padding: 0;
-    background: none;
-    border: none;
-    color: inherit;
-    font: inherit;
-    line-height: inherit;
-    text-align: left;
-    cursor: pointer;
-}
-.cf-near:hover {
-    text-decoration: underline;
 }
 .cf-section-head .cf-link {
     flex: none;

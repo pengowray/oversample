@@ -27,6 +27,7 @@ pub mod book;
 pub mod compared;
 pub mod csv;
 mod keep;
+pub mod link;
 pub mod text;
 
 /// The calls that the tab lists, in time order.

@@ -39,6 +39,7 @@ use crate::classifier::summary;
 use crate::classifier::{
     self, catalog, ClassifierError, DownloadStatus, Method, MethodFacts, ModelChoice, RunStatus,
 };
+use crate::components::accuracy_note::accuracy_note;
 use crate::components::off_button::OffButton;
 use crate::off::{self, Off};
 use crate::progress_text::{as_wide_as, percent};
@@ -956,6 +957,7 @@ pub(super) fn ClassifierSection(method: Method) -> impl IntoView {
                 {annotate}
             </div>
             {heard(true)}
+            {accuracy_note()}
             {model}
         </div>
     }

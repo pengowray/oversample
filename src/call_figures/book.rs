@@ -44,6 +44,17 @@ impl Figure {
         }
     }
 
+    /// The figure's name in the bat book's files.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Length => "duration_ms",
+            Self::Peak => "peak_khz",
+            Self::Start => "start_khz",
+            Self::Characteristic => "characteristic_khz",
+            Self::End => "end_khz",
+        }
+    }
+
     /// Of a species' typical call, in ms or kHz.
     pub fn range(self, c: &SketchCall) -> Option<&Range> {
         match self {
@@ -184,6 +195,11 @@ pub struct Fit {
     known: usize,
     /// Mean distance from the species' ranges. 0: like its typical call.
     away: f64,
+    /// Of the figures that the book has a number for, how many are in the
+    /// species' range, and how many there are.
+    pub in_range: (usize, usize),
+    /// In the region. `None`: the book doesn't say.
+    pub commonness: Option<Commonness>,
 }
 
 impl Fit {
@@ -191,9 +207,16 @@ impl Fit {
         species_name(self.species)
     }
 
-    /// The typical call, laid over `call`.
-    pub fn place(&self, call: &CallFigures) -> Option<Placed> {
-        place(call, self.name(), self.call)
+    /// The typical call, laid over `call`. Its name in the picture says when
+    /// the species is the one that the recording's metadata names.
+    pub fn place(&self, call: &CallFigures, in_metadata: bool) -> Option<Placed> {
+        let name = self.name();
+        let name = if in_metadata {
+            format!("{name} (metadata)")
+        } else {
+            name.to_string()
+        };
+        place(call, name, self.call)
     }
 
     /// Enough figures to compare, and not far from the ranges. In the test
@@ -203,8 +226,13 @@ impl Fit {
     }
 }
 
+/// The species' name in the bat book. The sketches have names of their own,
+/// some of them different.
 pub fn species_name(s: &'static CallSketch) -> &'static str {
-    s.common_name.as_deref().unwrap_or(&s.scientific_name)
+    let in_book = crate::bat_book::data::species(&s.id).map(|b| b.name.as_str());
+    in_book
+        .or(s.common_name.as_deref())
+        .unwrap_or(&s.scientific_name)
 }
 
 /// Where a typical call is flattest, in kHz. The peak of a steep call can be far
@@ -246,11 +274,14 @@ pub fn fit(call: &CallFigures, species: &'static CallSketch) -> Option<Fit> {
                     away += if f.is_cut_off(call, &range) { 0.0 } else { d };
                 }
             }
+            let fits = || Figure::ALL.iter().filter_map(|f| f.fits(call, typical));
             (known > 0).then(|| Fit {
                 species,
                 call: typical,
                 known,
                 away: away / known as f64,
+                in_range: (fits().filter(|f| *f).count(), fits().count()),
+                commonness: None,
             })
         })
         .min_by(|a, b| a.away.total_cmp(&b.away))
@@ -288,7 +319,11 @@ pub fn species_of(region: BatBookRegion) -> Vec<Candidate> {
 pub fn ranked(call: &CallFigures, species: &[Candidate]) -> Vec<Fit> {
     let each = species.iter();
     let mut all: Vec<(f64, Fit)> = each
-        .filter_map(|c| fit(call, c.species).map(|f| (f.away + c.rarity(), f)))
+        .filter_map(|c| {
+            let f = fit(call, c.species)?;
+            let commonness = c.commonness;
+            Some((f.away + c.rarity(), Fit { commonness, ..f }))
+        })
         .collect();
     // Few known figures say little, however well they fit.
     let enough = |f: &Fit| f.known >= ENOUGH;
@@ -304,7 +339,7 @@ pub fn ranked(call: &CallFigures, species: &[Candidate]) -> Vec<Fit> {
 /// A species' typical call, placed in time over a recorded one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placed {
-    pub name: &'static str,
+    pub name: String,
     /// Seconds in the recording, and Hz.
     pub line: Vec<(f64, f64)>,
 }
@@ -313,7 +348,7 @@ const LINE_POINTS: usize = 48;
 
 /// Lays `typical` over `call` where the two lines are nearest to each other.
 /// Its length and frequencies stay as they are in the book.
-fn place(call: &CallFigures, name: &'static str, typical: &SketchCall) -> Option<Placed> {
+fn place(call: &CallFigures, name: String, typical: &SketchCall) -> Option<Placed> {
     let length = typical.duration_ms.as_ref()?.value()? / 1000.0;
     if typical.shape.len() < 2 || length <= 0.0 {
         return None;
@@ -473,7 +508,7 @@ mod tests {
         let id = "pipistrellus_pipistrellus";
         let call = recorded(id);
         let s = call_sketch::for_species(id).unwrap();
-        let placed = place(&call, "", &s.calls[0]).unwrap();
+        let placed = place(&call, String::new(), &s.calls[0]).unwrap();
         assert!((placed.line[0].0 - call.start_s).abs() < 1e-4);
         assert!((placed.line[LINE_POINTS - 1].0 - call.end_s).abs() < 1e-4);
     }

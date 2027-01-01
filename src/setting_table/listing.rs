@@ -342,6 +342,7 @@ pub fn listings() -> Vec<Listing> {
             listed => RESULT,
             chosen => NotSetting("a selection in a list"),
             species => NotSetting("a selection in a list"),
+            open_call => NotSetting("a selection in a list"),
             shown => RESULT,
             pointed => NotSetting("what the pointer is on"),
         }),

@@ -2466,6 +2466,9 @@ pub struct CallFiguresState {
     /// The recording for which the tab lists other sounds because it found no
     /// bat call in the part.
     pub without_bats: Option<crate::pip::focus::SoundId>,
+    /// The call that was last open in the tab. Kept when another tab is shown,
+    /// for the Bat book tab.
+    pub open_call: Option<std::sync::Arc<crate::call_figures::link::OpenCall>>,
     /// The call shown in the tab, with the species' typical call over it.
     pub shown: Option<std::sync::Arc<crate::call_figures::ShownCall>>,
     /// The figure in the tab that the pointer is on, shown in the picture.

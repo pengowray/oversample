@@ -3,18 +3,20 @@
 //! of the calls in the part chosen in the bar above (`crate::region`). The
 //! chosen call's figures are under its row.
 
-use crate::bat_book::auto_resolve::{country_region, find_species, get_scientific_name};
-use crate::bat_book::call_sketch::{self, CallSketch};
+use crate::bat_book::call_sketch::{self, Form};
+use crate::bat_book::data::get_manifest;
 use crate::bat_book::types::BatBookRegion;
 use crate::call_figures::book::{self, Candidate, Figure, Fit};
-use crate::call_figures::compared::{Compared, Label};
+use crate::call_figures::link::{self, Names, OpenCall};
 use crate::call_figures::{
     self, csv, index_shown, text, ComparedCall, Listed, Pointed, PointedAt, ShownCall,
 };
 use crate::canvas::call_marks::{CallPoint, Measured, TYPICAL_COLOR};
-use crate::components::bat_book_menu::region_text;
+use crate::components::accuracy_note::accuracy_note;
+use crate::components::bat_book_menu::{follow_calls, region_name, region_text};
 use crate::components::file_sidebar::call_detection_panel::kind_tooltip;
 use crate::components::off_button::OffButton;
+use crate::components::species_panel::open_species_text;
 use crate::dsp::call_shape::sequence::{counted, Phase, Sequence, Spread};
 use crate::dsp::call_shape::{CallFigures, CallsOfPart, MarkedSound, Which};
 use crate::dsp::pulse_find::PulseBand;
@@ -37,8 +39,8 @@ use std::sync::Arc;
 const LONGEST_MARKED_S: f64 = 0.5;
 /// Rows of the call list before "Show all".
 const FIRST_CALLS: usize = 100;
-/// Species before "Show all".
-const FIRST_SPECIES: usize = 2;
+/// Species before "Show all", beside the one that the metadata names.
+const FIRST_SPECIES: usize = 3;
 /// Of [`ROWS`], those that the list and the short table of medians have.
 const IN_LIST: usize = 2;
 /// Fewer values than this have no range worth showing.
@@ -94,7 +96,7 @@ impl Row {
 }
 
 /// Shows a figure of a call on the spectrogram, or none.
-type Point = Callback<Option<(Arc<CallFigures>, Measured)>>;
+pub(crate) type Point = Callback<Option<(Arc<CallFigures>, Measured)>>;
 
 /// What the pointer is on in the medians, shown on the spectrogram.
 #[derive(Clone, Copy, PartialEq)]
@@ -296,8 +298,15 @@ fn point_mark(point: CallPoint) -> impl IntoView {
 }
 
 /// A call against the typical ranges of one species: a row for each figure
-/// that the book has.
-fn comparison(state: AppState, point: Point, call: &Arc<CallFigures>, f: &Fit) -> impl IntoView {
+/// that the book has. With `form`, the figures from one source only say so.
+pub(crate) fn comparison(
+    state: AppState,
+    point: Point,
+    number: usize,
+    call: &Arc<CallFigures>,
+    f: &Fit,
+    form: Option<Form<'static>>,
+) -> impl IntoView {
     // The row under the pointer can go away with the table.
     on_cleanup(move || forget_call(state));
     let rows = ROWS.iter().filter_map(|r| {
@@ -311,10 +320,14 @@ fn comparison(state: AppState, point: Point, call: &Arc<CallFigures>, f: &Fit) -
         };
         let own = figure.of(call)?;
         let fits = figure.fits(call, f.call)?;
+        let is_one_source = form.is_some_and(|form| form.is_one_source(figure.field()));
         Some(view! {
             <tr class="cf-hover" {..shows_on_hover(point, Some((call.clone(), r.on)))}>
                 <th scope="row">{r.name}</th>
-                <td class="voice-num cf-book">{typical}</td>
+                <td class="voice-num cf-book">
+                    {typical}
+                    {is_one_source.then(|| view! { <span class="cf-range">"1 source"</span> })}
+                </td>
                 <td class="voice-num" class:cf-outside=!fits>
                     {(r.write)(own)}
                     {(!fits).then(|| view! { <span class="cf-range">"outside"</span> })}
@@ -328,7 +341,7 @@ fn comparison(state: AppState, point: Point, call: &Arc<CallFigures>, f: &Fit) -
                 <tr class="voice-subhead">
                     <td></td>
                     <th scope="col" class="voice-num">"Typical"</th>
-                    <th scope="col" class="voice-num">"This call"</th>
+                    <th scope="col" class="voice-num">{format!("Call {number}")}</th>
                 </tr>
             </thead>
             <tbody>
@@ -562,17 +575,6 @@ fn buzzes(calls: &[CallFigures], row: &Sequence, group: usize) -> Vec<(f64, f64)
     out
 }
 
-/// The bat book species that the open recording is labelled with. Tracked.
-fn labelled(state: AppState) -> Option<&'static CallSketch> {
-    let index = state.library.current_index().get()?;
-    state.library.files().with(|files| {
-        let file = files.get(index)?;
-        let name = get_scientific_name(file)?;
-        let species = find_species(&name, country_region(file))?;
-        call_sketch::for_species(&species.id)
-    })
-}
-
 /// The place of `call` among the detector's results, whose boxes are on the
 /// spectrogram. Both lists have the same calls, but the measured start and end
 /// are more exact.
@@ -726,8 +728,7 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
     // 0.2.16, when the second is asked first and has not changed).
     let chosen_species = move || {
         let (file, rate) = recording.get()?;
-        let chosen = state.call_figures.species().get();
-        Some(chosen.filter(|c| c.file == file)?.at_rate(rate))
+        link::chosen(state, file, rate)
     };
     let index = Memo::new(move |_| {
         list.with(|l| {
@@ -748,11 +749,13 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
     };
 
     // The bat book.
-    let own_species = Memo::new(move |_| labelled(state).map(|s| s.id.as_str()));
-    let compared = Memo::new(move |_| {
+    let named = Memo::new(move |_| link::in_metadata(state).map(|s| s.id.as_str()));
+    // What the user chose, here or in the Bat book. The outer `None`: nothing.
+    let choice = Memo::new(move |_| {
         let chosen = chosen_species().and_then(|c| c.species_of(&call()?));
-        chosen.unwrap_or_else(|| own_species.get())
+        chosen.or_else(|| link::picked_in_book(state).map(Some))
     });
+    let compared = Memo::new(move |_| choice.get().unwrap_or_else(|| named.get()));
     let region_species = Memo::new_with_compare(
         move |_| book::species_of(state.bat_book.region().get()),
         |a, b| match (a, b) {
@@ -765,9 +768,10 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
             _ => true,
         },
     );
-    let typical = |call: &CallFigures, species: &str| {
+    let typical = move |call: &CallFigures, species: &str| {
         let call = Some(call).filter(|c| book::has_typical(c))?;
-        book::fit(call, call_sketch::for_species(species)?)?.place(call)
+        let fit = book::fit(call, call_sketch::for_species(species)?)?;
+        fit.place(call, named.get() == Some(species))
     };
     // The calls of the other bats in the list, with their own species.
     let beside = move |open: &CallFigures| -> Vec<ComparedCall> {
@@ -800,6 +804,25 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         });
         state.call_figures.shown().set(shown);
     });
+    // For the Bat book tab. Not cleared with this tab.
+    Effect::new(move |_| {
+        let Some((sound, (file, rate))) = list
+            .with(|l| l.as_ref().map(|l| l.part.sound.id()))
+            .zip(recording.get())
+        else {
+            return;
+        };
+        let open = call().zip(index.get()).map(|(call, i)| {
+            Arc::new(OpenCall {
+                sound,
+                file,
+                rate,
+                number: i + 1,
+                call,
+            })
+        });
+        state.call_figures.open_call().set(open);
+    });
     // The figure under the pointer.
     let show_pointed = move |what: Option<PointedAt>| {
         let sound = list.try_with_untracked(|l| l.as_ref().map(|l| l.part.sound.id()));
@@ -828,6 +851,13 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
             return;
         };
         call_figures::choose(state, &sound, &call);
+        // The other bat's species, when the Bat book shows one.
+        let own = untrack(chosen_species).and_then(|c| c.species_of(&call));
+        if let Some(species) = own.flatten() {
+            if state.bat_book.ref_open().get_untracked() {
+                follow_calls(state, species, false);
+            }
+        }
         region::step::show(
             state,
             &region::Item {
@@ -1039,51 +1069,29 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
     let species = move || {
         let call = call().filter(book::has_typical)?;
         let number = index.get()? + 1;
-        let mut fits = region_species.with(|s| book::ranked(&call, s));
-        // The recording's own species comes first, also when it is in no list
-        // of the region.
-        let own = own_species.get().and_then(call_sketch::for_species);
-        let own = own.and_then(|s| book::fit(&call, s));
-        if let Some(own) = &own {
-            fits.retain(|f| f.species.id != own.species.id);
-        }
-        let total = fits.len() + usize::from(own.is_some());
-        let all = all_species.get();
-        // With the region of the recording, the right species is among the
-        // first 5 about twice as often (`research/call-figures/rank.py`).
-        let (region, from) = match state.bat_book.region().get() {
-            BatBookRegion::Global => ("Worldwide. Choose a region".to_string(), None),
-            _ => region_text(state),
-        };
-        let choose_region = from.is_none();
-        let order = if choose_region {
-            "Bat book species, closest first. Compared by length, peak, start, characteristic and end frequency."
-        } else {
-            "Bat book species, closest first. Compared by length, peak, start, characteristic and end frequency. When two species are about equally close, the one that is more common in the region is first."
-        };
-        let place = SettingsPlace::Menu(LayerPanel::BatBook);
-        let label = own.as_ref().map(|f| Label {
-            species: f.species.id.as_str(),
-            hz: book::typical_hz(f.species),
+        let (file, rate) = recording.get()?;
+        let open = Arc::new(OpenCall {
+            sound: list.with(|l| l.as_ref().map(|l| l.part.sound.id()))?,
+            file,
+            rate,
+            number,
+            call: call.clone(),
         });
-        let open = Arc::new(call.clone());
         // `None`: closes the comparison.
         let compare = Callback::new(move |species: Option<&'static str>| {
-            let Some((file, rate)) = recording.get_untracked() else {
-                return;
-            };
-            let chosen = untrack(chosen_species);
-            let mut all = chosen.unwrap_or_else(|| Compared::new(file, rate));
-            match species {
-                Some(s) => all.choose(&open, s, label.as_ref()),
-                None => all.close(&open, label.as_ref()),
-            }
-            state.call_figures.species().set(Some(all));
+            link::compare(state, &open, species);
         });
+        let region = state.bat_book.region().get();
+        let fits = region_species.with(|s| book::ranked(&call, s));
+        let total = fits.len();
+        let names = Names::of(state);
+        let all = all_species.get();
+
         // The species of the other bats, whose calls have lists of their own.
         let against = call.clone();
         let others = move || {
-            let all = chosen_species()?.others(&against);
+            let calls = list.with(|l| l.as_ref().map(|l| l.calls.clone()))?;
+            let all = chosen_species()?.others(&against, &calls);
             let each = all.into_iter().filter_map(|(hz, id)| {
                 let name = book::species_name(call_sketch::for_species(id)?);
                 let remove = move |_| {
@@ -1109,86 +1117,163 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
             });
             Some(each.collect_view())
         };
-        let row = |f: Fit, is_own: bool| {
+        // `place`: its place in the order. `None`: it is in no list of the region.
+        let against = Arc::new(call.clone());
+        let row = |place: Option<usize>, f: Fit| {
             let id = f.species.id.as_str();
-            let against = Arc::new(call.clone());
-            let fit = f.clone();
-            let is_on = move || compared.get() == Some(id);
+            let against = against.clone();
+            let mut about = names.known(id, f.commonness).text();
+            if place.is_none() {
+                let in_region = region_name(region);
+                about.push_str(&format!(", not in the {in_region} book"));
+            }
+            let (fitting, of) = f.in_range;
+            let is_open = move || choice.get().flatten() == Some(id);
+            let is_weak = !f.is_close();
+            let scientific = &f.species.scientific_name;
+            let title = format!("{scientific}: compare with this species");
+            let name = f.name();
             view! {
                 <button
                     class="cf-species"
-                    class:selected=is_on
-                    aria-expanded=move || is_on().to_string()
-                    title=format!("{}: compare with this species", f.species.scientific_name)
-                    on:click=move |_| compare.run((!untrack(is_on)).then_some(id))
+                    class:selected=is_open
+                    class:cf-in-picture=move || compared.get() == Some(id)
+                    class:cf-weak=is_weak
+                    aria-expanded=move || is_open().to_string()
+                    title=title
+                    on:click=move |_| compare.run((!untrack(is_open)).then_some(id))
                 >
+                    <span class="cf-place">{place.map(|i| i + 1)}</span>
                     <span class="cf-species-name">
-                        {f.name()}
-                        {is_own.then(|| view! { <span class="cf-own">" (recording\u{2019}s label)"</span> })}
+                        {name}
+                        {(!about.is_empty()).then(|| view! { <span class="cf-known">{about}</span> })}
                     </span>
+                    <span class="cf-fitting">{format!("{fitting} of {of}")}</span>
                 </button>
-                {move || is_on().then(|| comparison(state, point, &against, &fit))}
+                {move || is_open().then(|| view! {
+                    {comparison(state, point, number, &against, &f, None)}
+                    <button
+                        class="cf-link cf-more"
+                        on:click=move |_| {
+                            follow_calls(state, id, false);
+                            open_species_text(state);
+                        }
+                    >
+                        "Open in Bat book"
+                    </button>
+                })}
             }
         };
-        // Folded: the closest few, in a line. A press on one opens the list
-        // and compares it.
-        let near = own
-            .iter()
-            .chain(fits.iter().filter(|f| f.is_close()))
-            .take(FIRST_SPECIES);
-        let near: Vec<_> = near.map(|f| (f.name(), f.species.id.as_str())).collect();
-        let n_near = near.len();
-        let line = (!all).then(|| {
-            let names = near.into_iter().enumerate().map(|(i, (name, id))| {
-                let comma = if i + 1 < n_near { ", " } else { "" };
-                view! {
-                    <button
-                        class="cf-near"
-                        title="Compare with this species"
-                        on:click=move |_| {
-                            compare.run(Some(id));
-                            all_species.set(true);
-                        }
-                    >{name}</button>
-                    {comma}
+
+        // The species that the metadata names, when it has no place in the list.
+        let unlisted = named.get().filter(|id| fits.iter().all(|f| f.species.id != *id));
+        let unlisted = unlisted.map(|id| {
+            let sketch = call_sketch::for_species(id);
+            match sketch.and_then(|s| book::fit(&call, s)) {
+                Some(f) => row(None, f).into_any(),
+                None => {
+                    let name = crate::bat_book::data::species(id).map(|s| s.name.as_str());
+                    view! {
+                        <button
+                            class="cf-species cf-weak"
+                            title="Open in Bat book"
+                            on:click=move |_| {
+                                follow_calls(state, id, false);
+                                open_species_text(state);
+                            }
+                        >
+                            <span class="cf-place"></span>
+                            <span class="cf-species-name">
+                                {name}
+                                <span class="cf-known">"metadata, no call figures in the Bat book"</span>
+                            </span>
+                        </button>
+                    }
+                    .into_any()
                 }
-            });
-            view! {
-                <div class="cf-near-line">
-                    {names.collect_view()}
-                    {(n_near == 0).then_some("No species has a similar call.")}
-                </div>
             }
         });
+        // Folded: the closest few, the one that the metadata names and the one
+        // that is compared, each with its place in the whole list.
+        let chosen = compared.get_untracked();
+        let nearest = fits.iter().take_while(|f| f.is_close()).count();
+        let is_shown = |i: usize, f: &Fit| {
+            let id = Some(f.species.id.as_str());
+            all || i < nearest.min(FIRST_SPECIES) || id == named.get() || id == chosen
+        };
+        let rows: Vec<_> = fits
+            .into_iter()
+            .enumerate()
+            .filter(|(i, f)| is_shown(*i, f))
+            .map(|(i, f)| row(Some(i), f))
+            .collect();
+
+        let place = SettingsPlace::Menu(LayerPanel::BatBook);
+        let choose_region = move |ev: web_sys::MouseEvent| {
+            ev.stop_propagation();
+            place.open(state);
+        };
+        let is_worldwide = region == BatBookRegion::Global;
+        // With the region of the recording, the right species is among the
+        // first 5 about twice as often (`research/call-figures/rank.py`).
+        let (_, region_from) = region_text(state);
+        let from = region_from.clone();
+        let heading = if is_worldwide {
+            view! {
+                {format!("Closest of {total} bats worldwide. ")}
+                <button class="cf-link cf-region" on:click=choose_region>"Choose a region"</button>
+            }
+            .into_any()
+        } else {
+            view! {
+                {format!("Closest of {total} bats in ")}
+                <button class="cf-link cf-region" title=region_from on:click=choose_region>
+                    {region_name(region)}
+                </button>
+            }
+            .into_any()
+        };
+        let order = if is_worldwide {
+            "Compared by length, peak, start, characteristic and end frequency."
+        } else {
+            "Compared by length, peak, start, characteristic and end frequency. When two species are about equally close, the one that is more common in the region is first."
+        };
+        let without = match is_worldwide {
+            true => 0,
+            false => get_manifest(region).entries.len().saturating_sub(total),
+        };
         Some(view! {
             <div class="cf-section">
                 <div class="cf-section-head">
-                    <span title=order>
+                    <span class="cf-section-name">
                         {format!("Species with calls like call {number}")}
                     </span>
                     <button class="cf-link" on:click=move |_| all_species.update(|a| *a = !*a)>
-                        {if all { "Show less".to_string() } else { format!("Show all {total}") }}
+                        {if all { "Show less" } else { "Show all" }}
                     </button>
                 </div>
-                {line}
-                {(all || choose_region).then(|| view! {
-                    <button
-                        class="cf-link cf-more cf-region"
-                        title=from
-                        on:click=move |ev: web_sys::MouseEvent| {
-                            ev.stop_propagation();
-                            place.open(state);
-                        }
-                    >
-                        {region}
-                    </button>
+                <div class="cf-section-head cf-order">
+                    <span title=order>{heading}</span>
+                    <span
+                        class="cf-fitting"
+                        title="How many of the call's figures are in the species' usual range"
+                    >"Figures in range"</span>
+                </div>
+                {from.filter(|_| all).map(|from| view! {
+                    <div class="voice-hint cf-note">{from}</div>
                 })}
-                <div class="voice-hint cf-note">"This does not identify the bat."</div>
+                {(nearest == 0).then(|| view! {
+                    <div class="voice-hint cf-note">"No species has a similar call."</div>
+                })}
                 {others}
-                {all.then(|| view! {
-                    {own.map(|f| row(f, true))}
-                    {fits.into_iter().map(|f| row(f, false)).collect_view()}
+                {rows}
+                {unlisted}
+                {(all && without > 0).then(|| view! {
+                    <div class="voice-hint cf-note">
+                        {format!("{without} more species without call figures")}
+                    </div>
                 })}
+                {accuracy_note()}
             </div>
         })
     };

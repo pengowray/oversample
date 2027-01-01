@@ -166,7 +166,7 @@ pub fn install(state: AppState) {
             let beside = shown.beside.iter().map(|b| (b.call.start_s, &b.typical));
             for (start_s, t) in open.chain(beside) {
                 let call = js_sys::Object::new();
-                set(&call, "name", JsValue::from_str(t.name));
+                set(&call, "name", JsValue::from_str(&t.name));
                 set(&call, "start", JsValue::from_f64(start_s));
                 typical.push(&call);
             }

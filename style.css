@@ -1424,6 +1424,15 @@ details.da-row > summary:focus-visible {
     font-size: 11px;
     color: #888;
 }
+/* Under a list of species named from the sound. */
+.accuracy-note {
+    padding: 6px 16px 2px;
+    font-size: 11px;
+    color: #888;
+}
+.pip-birds .accuracy-note {
+    padding: 2px 8px 6px;
+}
 
 /* The flag on a bird unlikely at the recording's place and month. The
    warning colour used elsewhere (.bit-warning); the same shape and colour
@@ -13855,6 +13864,21 @@ button.canvas-overflow-action-btn.disabled {
 .species-muted {
     color: #888;
     font-size: 11px;
+}
+.species-call-link {
+    align-self: flex-start;
+    min-height: 24px;
+    padding: 0;
+    background: none;
+    border: none;
+    color: #8cf;
+    font: inherit;
+    font-size: 11px;
+    text-align: left;
+    cursor: pointer;
+}
+.species-call-link:hover {
+    text-decoration: underline;
 }
 .species-warn {
     color: #cc9;

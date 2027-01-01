@@ -13,7 +13,7 @@ mod closed_row;
 mod loading;
 pub mod metadata_panel;
 mod open_files;
-mod call_figures_panel;
+pub(crate) mod call_figures_panel;
 pub mod psd_panel;
 mod rate_notes_view;
 pub mod settings_panel;

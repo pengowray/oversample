@@ -341,30 +341,71 @@ test("the switch draws and removes the marks", async ({ page }) => {
 test("a species is compared, and only for the recording it was chosen in", async ({ page }) => {
   await open(page, "calls.wav", calls(0.6));
   const species = panel(page).locator(".cf-species");
-  await expect(panel(page).locator(".cf-near")).toHaveCount(2, { timeout: 30_000 });
-  await expect(panel(page)).toContainText("This does not identify the bat.");
-  await expect(species).toHaveCount(0);
-  await panel(page).locator(".cf-near").first().click();
-  await expect(species.first()).toHaveAttribute("aria-expanded", "true");
-  await species.first().click();
+  // The three closest, with their place in the list.
+  await expect(species).toHaveCount(3, { timeout: 30_000 });
+  await expect(species.locator(".cf-place")).toHaveText(["1", "2", "3"]);
+  await expect(species.first().locator(".cf-fitting")).toHaveText(/^\d of \d$/);
+  await expect(panel(page)).toContainText("Species identification may be inaccurate");
   await expect(panel(page).locator(".cf-compare")).toHaveCount(0);
   await species.nth(1).click();
   await expect(species.nth(1)).toHaveAttribute("aria-expanded", "true");
   await expect(panel(page).locator(".cf-compare")).toContainText("Typical");
+  await expect(panel(page).locator(".cf-compare")).toContainText(/Call \d/);
+  await species.nth(1).click();
+  await expect(panel(page).locator(".cf-compare")).toHaveCount(0);
+  await species.first().click();
+  await expect(panel(page).locator(".cf-compare")).toHaveCount(1);
 
   await load(page, "other.wav", calls(0.4));
   await expect.poll(() => count(page)).toBe(3);
   await expect(panel(page).locator(".cf-compare")).toHaveCount(0);
 });
 
+test("the Calls tab and the Bat book tab have the same species", async ({ page }) => {
+  // Pipistrellus pipistrellus in the metadata, and calls far below its own.
+  const fields: [string, string][] = [
+    ["Loc Position", "51.5 -0.12"],
+    ["Species Manual ID", "Pipistrellus pipistrellus"],
+  ];
+  const errors = await open(page, "london.wav", withGuano(calls(0.6), fields));
+  const species = panel(page).locator(".cf-species");
+  const own = species.filter({ hasText: "metadata" });
+  const book = page.locator(".bat-book-panel");
+  const typical = () => page.evaluate(() => (window as any).__oversample_test().typicalCalls.map((t: any) => t.name));
+  await expect(own).toHaveCount(1, { timeout: 30_000 });
+  await expect.poll(typical).toEqual(["Common Pipistrelle (metadata)"]);
+
+  await species.first().click();
+  const chosen = (await species.first().locator(".cf-species-name").innerText()).split("\n")[0];
+  await expect.poll(typical).toEqual([expect.stringContaining(chosen)]);
+  await panel(page).getByRole("button", { name: "Open in Bat book" }).click();
+  await expect(book.locator(".species-name")).toContainText(chosen);
+  await expect(book.locator(".cf-compare")).toContainText(/Call \d/);
+  const place = book.locator(".species-call-link");
+  await expect(place).toHaveText(/^Closest of \d+ to call \d$/);
+  // The call stays marked while the Bat book is shown.
+  await expect.poll(typical).toEqual([expect.stringContaining(chosen)]);
+
+  // Another species there is the chosen one in the Calls tab.
+  await book.getByLabel("Next species").click();
+  await expect(place).not.toHaveText(/^Closest/);
+  const next = (await typical())[0].replace(" (metadata)", "");
+  expect(next).not.toBe(chosen);
+  await place.click();
+  const open_ = panel(page).locator('.cf-species[aria-expanded="true"]');
+  await expect(open_).toContainText(next);
+  await expect(own).toHaveCount(1);
+  expect(errors).toEqual([]);
+});
+
 test("two bats at once: each keeps the species chosen for its calls", async ({ page }) => {
-  const [HIGH, LOW] = ["Little forest bat", "Gould's wattled bat"];
+  const [HIGH, LOW] = ["Little Forest Bat", "Gould's Wattled Bat"];
   const errors = await open(page, "two.wav", twoBats());
   const typical = () =>
     page.evaluate(() => (window as any).__oversample_test().typicalCalls as { name: string; start: number }[]);
   const names = async () => (await typical()).map((t) => t.name);
   const isOf = (bat: number[], start: number) => bat.some((s) => Math.abs(s - start) < 0.002);
-  const all = panel(page).locator(".cf-section-head .cf-link");
+  const all = panel(page).locator(".cf-section-head .cf-link").first();
   const species = (name: string) => panel(page).locator(".cf-species", { hasText: name });
   /** Opens the first call whose peak is in the range. */
   const openNear = async (lo: number, hi: number) => {
@@ -389,7 +430,7 @@ test("two bats at once: each keeps the species chosen for its calls", async ({ p
 
   // The tab names the other bat's species, and the names stay without the sidebar.
   const other = panel(page).locator(".cf-other-bat");
-  await expect(other).toHaveText(/^Calls near [45]\d\skHz: Little forest bat×$/);
+  await expect(other).toHaveText(/^Calls near [45]\d\skHz: Little Forest Bat×$/);
   const sidebar = page.locator("button.toolbar-sidebar-tab-right");
   await sidebar.click();
   await page.waitForTimeout(500);
@@ -410,7 +451,7 @@ test("two bats at once: each keeps the species chosen for its calls", async ({ p
   await expect.poll(names).toEqual([HIGH, LOW]);
 
   // Without the other bat's species, all calls are compared with this one.
-  await other.getByRole("button", { name: "Remove Gould's wattled bat" }).click();
+  await other.getByRole("button", { name: "Remove Gould's Wattled Bat" }).click();
   await expect.poll(names).toEqual([HIGH]);
   await expect(other).toHaveCount(0);
   await openNear(30, 42);
@@ -433,15 +474,19 @@ function withGuano(file: Buffer, fields: [string, string][]): Buffer {
 test("only the species of the recording's region are compared, and the tab says so", async ({ page }) => {
   await open(page, "nowhere.wav", calls(0.6));
   const region = panel(page).locator(".cf-region");
-  const all = panel(page).locator(".cf-section-head .cf-link");
-  const species = async () => parseInt((await all.innerText()).replace(/\D+/g, ""));
-  await expect(region).toHaveText("Worldwide. Choose a region", { timeout: 30_000 });
+  const order = panel(page).locator(".cf-order");
+  const species = async () => parseInt((await order.innerText()).match(/Closest of (\d+) bats/)?.[1] ?? "0");
+  await expect(order).toContainText("bats worldwide. Choose a region", { timeout: 30_000 });
   const worldwide = await species();
   await load(page, "london.wav", withGuano(calls(0.6), [["Loc Position", "51.5 -0.12"]]));
   await expect.poll(species, { timeout: 30_000 }).toBeLessThan(worldwide / 4);
-  await all.click();
-  await expect(region).toHaveText("Region: United Kingdom (from the recording)", { timeout: 30_000 });
+  await expect(region).toHaveText("United Kingdom");
   await expect(region).toHaveAttribute("title", /^From GPS position 51\.5/);
+  // Commonness is said where the region's book has it, and all are listed on request.
+  await panel(page).getByRole("button", { name: "Show all" }).first().click();
+  await expect(panel(page).locator(".cf-species")).toHaveCount(await species());
+  await expect(panel(page).locator(".cf-known").first()).toHaveText(/common|rare/);
+  await expect(panel(page)).toContainText("From GPS position 51.5");
   await region.click();
   await expect(page.locator(".bb-menu, .bat-book-region-menu").first()).toBeVisible();
 });

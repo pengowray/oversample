@@ -140,14 +140,19 @@ impl Compared {
     }
 
     /// The species of the other kinds of call than `open`, each with its
-    /// frequency.
-    pub fn others(&self, open: &CallFigures) -> Vec<(f32, &'static str)> {
+    /// frequency. The label's species only when one of `calls` is near the
+    /// frequency that the book gives for it: its calls can be far from that.
+    pub fn others(&self, open: &CallFigures, calls: &[CallFigures]) -> Vec<(f32, &'static str)> {
         let own = self.species_of(open).flatten();
         let mut all: Vec<(f32, &'static str)> = Vec::new();
         for kind in &self.kinds {
             let Some(species) = kind.species.filter(|s| Some(*s) != own) else {
                 continue;
             };
+            let is_near = |c: &CallFigures| octaves(kind.hz, steady_hz(c)) < SAME_KIND_OCT;
+            if kind.from_book && !calls.iter().any(is_near) {
+                continue;
+            }
             if all.iter().all(|(_, s)| *s != species) {
                 all.push((kind.hz, species));
             }
@@ -288,11 +293,11 @@ mod tests {
         c.choose(&calls[0], "little", None);
         assert_eq!(each(&c, &calls), [L; 5]);
         assert!(c.beside(&calls[1], &calls, &[]).is_empty());
-        assert!(c.others(&calls[1]).is_empty());
+        assert!(c.others(&calls[1], &calls).is_empty());
 
         c.choose(&calls[1], "gould", None);
         assert_eq!(each(&c, &calls), [L, G, L, G, L]);
-        assert_eq!(c.others(&calls[1]), [(47_000.0, "little")]);
+        assert_eq!(c.others(&calls[1], &calls), [(47_000.0, "little")]);
 
         // Another choice for a call of the same bat takes the place of the first.
         c.choose(&call(0.5, 53.0, -20.0), "large", None);
@@ -301,6 +306,20 @@ mod tests {
 
         c.remove("large");
         assert_eq!(each(&c, &calls), [G; 5]);
+    }
+
+    #[test]
+    fn a_label_is_another_bat_only_with_calls_near_its_frequency() {
+        let label = Label {
+            species: "labelled",
+            hz: vec![47_000.0],
+        };
+        let calls = [call(0.1, 37.0, -20.0), call(0.2, 36.0, -20.0)];
+        let mut c = Compared::new(None, 250_000);
+        c.choose(&calls[0], "chosen", Some(&label));
+        assert!(c.others(&calls[0], &calls).is_empty());
+        let both = [calls[0].clone(), call(0.3, 46.0, -20.0)];
+        assert_eq!(c.others(&calls[0], &both), [(47_000.0, "labelled")]);
     }
 
     #[test]

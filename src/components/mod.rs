@@ -1,5 +1,6 @@
 pub mod birds_heard;
 pub mod birds_in_file;
+pub mod accuracy_note;
 pub mod action_button;
 pub mod mark_flags;
 pub mod mic_menu;

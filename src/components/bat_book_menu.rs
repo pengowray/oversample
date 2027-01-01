@@ -20,6 +20,8 @@
 use crate::bat_book::auto_resolve;
 use crate::bat_book::data::{all_species, get_manifest};
 use crate::bat_book::types::{BatBookEntry, BatBookMode, BatBookRegion, Commonness};
+use crate::call_figures::link::{self, Names};
+use crate::classifier::method_info::MethodFacts;
 use crate::components::icons::Icon;
 use crate::components::layer_panel::toggle_panel;
 use crate::components::species_panel::{entry_for, open_species_text, shown_id};
@@ -50,7 +52,7 @@ fn persist_chosen(ids: &[String]) {
 
 /// The region's name in the menu. Global's own label, "Global (All
 /// Families)", doesn't fit "Region: …" and the headings.
-fn region_name(r: BatBookRegion) -> &'static str {
+pub(crate) fn region_name(r: BatBookRegion) -> &'static str {
     match r {
         BatBookRegion::Global => "Global",
         r => r.label(),
@@ -179,6 +181,7 @@ fn choose_species(state: AppState, id: &str, add: bool) -> bool {
                 .selected_ids()
                 .update(|ids| ids.push(id.to_string()));
             state.bat_book.shown_id().set(Some(id.to_string()));
+            link::chosen_in_book(state, id);
         }
         state.bat_book.last_clicked_id().set(Some(id.to_string()));
         if state
@@ -206,6 +209,7 @@ fn choose_species(state: AppState, id: &str, add: bool) -> bool {
     state.bat_book.last_clicked_id().set(Some(id.to_string()));
     state.bat_book.ref_open().set(true);
     state.bat_book.open().set(true);
+    link::chosen_in_book(state, id);
     if state.bat_book.auto_focus().get_untracked() {
         apply_bat_book_ff(&state);
     }
@@ -214,6 +218,26 @@ fn choose_species(state: AppState, id: &str, add: bool) -> bool {
         open_species_text(state);
     }
     true
+}
+
+/// The Calls tab compares its calls with species `id` now: it becomes the
+/// shown one, without turning the Bat book on. `band`: when the Bat book is on,
+/// the HFR band follows too.
+pub(crate) fn follow_calls(state: AppState, id: &str, band: bool) {
+    let book = state.bat_book;
+    book.picked_for_file().set(state.current_file_id());
+    let is_listed = book
+        .selected_ids()
+        .with_untracked(|ids| ids.iter().any(|i| i == id));
+    if !is_listed {
+        book.selected_ids().set(vec![id.to_string()]);
+    }
+    book.shown_id().set(Some(id.to_string()));
+    book.last_clicked_id().set(Some(id.to_string()));
+    book.ref_open().set(true);
+    if band && book.open().get_untracked() && book.auto_focus().get_untracked() {
+        apply_bat_book_ff(&state);
+    }
 }
 
 /// "35–80 kHz FM", or "no echolocation".
@@ -249,16 +273,16 @@ fn metadata_species(state: AppState) -> Option<String> {
 }
 
 /// Species found in the open recording by any classifier scan, at or above
-/// that scan's minimum confidence, as bat book ids, most time first per
-/// scan. Classes match bat book species by scientific name, the lookup the
-/// recording's metadata goes through.
-fn detected_species(state: AppState) -> Vec<String> {
+/// that scan's minimum confidence, as bat book ids with the classifiers'
+/// names, most time first per scan. Classes match bat book species by
+/// scientific name, the lookup the recording's metadata goes through.
+pub(crate) fn detected_species(state: AppState) -> Vec<(String, Vec<&'static str>)> {
     use crate::classifier::summary::summarise;
     let Some(file_id) = state.current_file_id_tracked() else {
         return Vec::new();
     };
     let region = state.bat_book.region().get();
-    let mut ids: Vec<String> = Vec::new();
+    let mut ids: Vec<(String, Vec<&'static str>)> = Vec::new();
     state.classifier.results().with(|results| {
         for ((measured, method), run) in results {
             if measured.file != file_id {
@@ -273,8 +297,11 @@ fn detected_species(state: AppState) -> Vec<String> {
                     continue;
                 }
                 if let Some(s) = auto_resolve::find_species(&label.scientific, Some(region)) {
-                    if !ids.contains(&s.id) {
-                        ids.push(s.id.clone());
+                    let by = method.info().name;
+                    match ids.iter_mut().find(|(id, _)| *id == s.id) {
+                        Some((_, all)) if all.contains(&by) => {}
+                        Some((_, all)) => all.push(by),
+                        None => ids.push((s.id.clone(), vec![by])),
                     }
                 }
             }
@@ -645,20 +672,13 @@ fn MainList(menu_view: RwSignal<MenuView>, pick: Callback<(String, bool)>) -> im
 
     // Species in this audio: from its metadata, then from classifier scans.
     let in_audio = Memo::new(move |_| {
-        let meta = metadata_species(state);
+        let named = Names::of(state);
+        let found = detected_species(state).into_iter().map(|(id, _)| id);
         let mut rows: Vec<(String, String)> = Vec::new();
-        let detected = detected_species(state);
-        if let Some(id) = meta {
-            let note = if detected.contains(&id) {
-                "metadata, detected"
-            } else {
-                "metadata"
-            };
-            rows.push((id, note.to_string()));
-        }
-        for id in detected {
+        for id in metadata_species(state).into_iter().chain(found) {
             if !rows.iter().any(|(r, _)| *r == id) {
-                rows.push((id, "detected".to_string()));
+                let note = named.known(&id, None).text();
+                rows.push((id, note));
             }
         }
         rows

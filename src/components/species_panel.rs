@@ -22,6 +22,7 @@
 //! playback position.
 
 use leptos::prelude::*;
+use std::sync::Arc;
 use wasm_bindgen::JsCast;
 
 use crate::bat_book::auto_resolve;
@@ -30,7 +31,13 @@ use crate::bat_book::call_sketch::{
 };
 use crate::bat_book::data::get_manifest;
 use crate::bat_book::types::BatBookEntry;
+use crate::call_figures::link::{self, Names};
+use crate::call_figures::{book, Pointed, PointedAt, ShownCall};
+use crate::canvas::call_marks::{Measured, TYPICAL_COLOR};
 use crate::canvas::spectrogram_renderer::{freq_to_y, Colormap};
+use crate::classifier::strips::ordinal;
+use crate::components::file_sidebar::call_figures_panel::{comparison, Point};
+use crate::dsp::call_shape::CallFigures;
 use crate::heard_axis::HeardAxis;
 use crate::state::store_fields::*;
 use crate::state::{AppState, LayerPanel, RightSidebarTab, SpectSize};
@@ -293,8 +300,9 @@ fn duration_text(s: f64) -> String {
 }
 
 /// The facts of one form, one line each, in the order a reader compares
-/// them with the recording: frequency, call length, spacing.
-fn form_facts(form: Form<'static>) -> Vec<String> {
+/// them with the recording: frequency, call length, spacing. `spacing_only`:
+/// the others are in a table.
+fn form_facts(form: Form<'static>, spacing_only: bool) -> Vec<String> {
     let one = |field: &str| {
         if form.is_one_source(field) {
             ", 1 source"
@@ -381,6 +389,9 @@ fn form_facts(form: Form<'static>) -> Vec<String> {
                 facts.push(format!("{}length {t}{}", prefix(c), one("duration_ms")));
             }
         }
+    }
+    if spacing_only {
+        facts.clear();
     }
     let iv = form.train.and_then(|t| t.interval_ms.as_ref());
     if form.is_ramp() {
@@ -472,6 +483,7 @@ fn step(state: AppState, delta: i32) {
             .unwrap_or(ids.len() - 1) as i32;
         let next = (cur + delta).clamp(0, ids.len() as i32 - 1) as usize;
         state.bat_book.shown_id().set(Some(ids[next].clone()));
+        link::chosen_in_book(state, &ids[next]);
         return;
     }
     let region = state.bat_book.region().get_untracked();
@@ -504,6 +516,11 @@ fn step(state: AppState, delta: i32) {
         .bat_book
         .last_clicked_id()
         .set(Some(entry.id.to_string()));
+    state
+        .bat_book
+        .picked_for_file()
+        .set(state.current_file_id());
+    link::chosen_in_book(state, entry.id);
     if state.bat_book.auto_focus().get_untracked() {
         if let Some(idx) = state.library.current_index().get_untracked() {
             let nyquist = state
@@ -580,6 +597,61 @@ fn name_block(shown: Memo<Option<Shown>>) -> impl IntoView {
     }
 }
 
+/// How the species compares with the call that is open in the Calls tab, and
+/// what named it. A press shows the call there.
+fn call_line(state: AppState, shown: Memo<Option<Shown>>) -> impl IntoView {
+    move || {
+        let id = shown.get()?.entry.id;
+        let named = Names::of(state).known(id, None).sentence();
+        let named = named.map(|text| view! { <div class="species-muted">{text}</div> });
+        let place = link::open_call(state).and_then(|open| {
+            let fits = book::ranked(&open.call, &book::species_of(state.bat_book.region().get()));
+            let i = fits.iter().position(|f| f.species.id == id)?;
+            let closest = match i {
+                0 => "Closest".to_string(),
+                i => format!("{} closest", ordinal(i as u32 + 1)),
+            };
+            let (total, number) = (fits.len(), open.number);
+            Some(format!("{closest} of {total} to call {number}"))
+        });
+        let to_call = place.map(|text| {
+            let show = move |ev: web_sys::MouseEvent| {
+                ev.stop_propagation();
+                state.bat_book.info_open().set(false);
+                state.panels.right_collapsed().set(false);
+                state.panels.right_tab().set(RightSidebarTab::CallDetection);
+            };
+            view! {
+                <button class="species-call-link" title="Show the call in the Calls tab" on:click=show>
+                    {text}
+                </button>
+            }
+        });
+        Some(view! { {named} {to_call} })
+    }
+}
+
+/// The species' usual figures beside those of the call that is open in the
+/// Calls tab. `None`: there is no such call, the form is no search call, or the
+/// species has several kinds of search call, whose figures need a line each.
+fn figures_beside_call(state: AppState, s: &Shown, form: Form<'static>) -> Option<AnyView> {
+    let open = link::open_call(state)?;
+    let sketch = s.sketch?;
+    if form.kind != FormKind::Search || sketch.calls.len() != 1 {
+        return None;
+    }
+    let fit = book::fit(&open.call, sketch)?;
+    let pointed = state.call_figures.pointed();
+    let sound = open.sound.clone();
+    let point: Point = Callback::new(move |figure: Option<(Arc<CallFigures>, Measured)>| {
+        let what = figure.map(|(call, figure)| PointedAt::Call(call, figure));
+        let sound = sound.clone();
+        let _ = pointed.try_set(what.map(|what| Arc::new(Pointed { sound, what })));
+    });
+    let call = Arc::new(open.call.clone());
+    Some(comparison(state, point, open.number, &call, &fit, Some(form)).into_any())
+}
+
 /// Kinds of call: one button each, when the species has more than search
 /// calls. The chosen one is drawn.
 fn forms_row(
@@ -623,6 +695,7 @@ fn forms_row(
 /// Everything below the name and kinds of call: the shown kind's facts,
 /// warnings, the description, and sources.
 fn body(
+    state: AppState,
     shown: Memo<Option<Shown>>,
     form: Memo<Option<Form<'static>>>,
     warning: Signal<Option<String>>,
@@ -638,7 +711,8 @@ fn body(
             };
             return Some(view! { <div class="species-muted">{msg}</div> }.into_any());
         };
-        let lines = form_facts(f);
+        let table = figures_beside_call(state, &s, f);
+        let lines = form_facts(f, table.is_some());
         let reason = not_drawn_reason(f);
         // Names the drawing (and which kind of call it is), for a reader
         // who takes it for part of the recording.
@@ -652,6 +726,7 @@ fn body(
         Some(
             view! {
                 {caption.map(|c| view! { <div class="species-muted">{c}</div> })}
+                {table}
                 <div class="species-facts">
                     {lines.into_iter().map(|l| view! { <div>{l}</div> }).collect_view()}
                     {reason.map(|r| view! { <div class="species-muted">{r}</div> })}
@@ -1555,12 +1630,13 @@ pub fn SpeciesText(#[prop(optional)] close: Option<Callback<()>>) -> impl IntoVi
                 <div class="species-card-head">
                     {nav_row(state, close)}
                     {name_block(shown)}
+                    {call_line(state, shown)}
                     {forms_row(state, shown, form)}
                 </div>
                 {move || drawable.get().then(|| view! {
                     <canvas class="species-card-sketch" node_ref=sketch_ref></canvas>
                 })}
-                {body(shown, form, warning)}
+                {body(state, shown, form, warning)}
             }
         })
     }
@@ -1592,6 +1668,7 @@ pub fn SpeciesInfoCard() -> impl IntoView {
         ></div>
         <div
             class=move || if open.get() { "species-card species-text open" } else { "species-card species-text" }
+            style=format!("--cf-typical: {TYPICAL_COLOR}")
             role="dialog"
             aria-label="Species"
             inert=move || !open.get()
@@ -1608,8 +1685,33 @@ pub fn BatBookPanel() -> impl IntoView {
     let has_species = move || {
         state.bat_book.ref_open().get() && !state.bat_book.selected_ids().with(|ids| ids.is_empty())
     };
+    // The call that was open in the Calls tab stays marked in the picture, with
+    // the typical call of the species that this tab shows over it.
+    Effect::new(move |_| {
+        let open = link::open_call(state);
+        let id = has_species().then(|| shown_id(state)).flatten();
+        let marked = open.map(|open| {
+            let sketch = id.as_deref().and_then(call_sketch::for_species);
+            let fit = sketch.and_then(|s| book::fit(&open.call, s));
+            let in_metadata = link::in_metadata(state).map(|s| s.id.as_str()) == id.as_deref();
+            Arc::new(ShownCall {
+                sound: open.sound.clone(),
+                typical: fit.and_then(|f| f.place(&open.call, in_metadata)),
+                beside: Vec::new(),
+                call: open.call.clone(),
+            })
+        });
+        state.call_figures.shown().set(marked);
+    });
+    on_cleanup(move || {
+        let _ = state.call_figures.pointed().try_set(None);
+        let _ = state.call_figures.shown().try_set(None);
+    });
     view! {
-        <div class="sidebar-panel bat-book-panel species-text">
+        <div
+            class="sidebar-panel bat-book-panel species-text"
+            style=format!("--cf-typical: {TYPICAL_COLOR}")
+        >
             <Show
                 when=has_species
                 fallback=move || view! {

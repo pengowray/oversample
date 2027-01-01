@@ -6,6 +6,7 @@
 
 use super::{Frame, PipFrame};
 use crate::classifier::{self, DownloadStatus};
+use crate::components::accuracy_note::accuracy_note;
 use crate::components::birds_heard::short_list;
 use crate::components::birds_in_file::birds_in_file;
 use crate::components::file_sidebar::mb;
@@ -83,8 +84,10 @@ pub(super) fn BirdsBox(frame: Frame) -> impl IntoView {
         <PipFrame frame=frame>
             <div class="pip-picture pip-birds">
                 {move || match (list(), file.get()) {
-                    (Some(table), _) => table,
-                    (None, Some(file)) => birds_in_file(state, file).into_any(),
+                    (Some(table), _) => view! { {table} {accuracy_note()} }.into_any(),
+                    (None, Some(file)) => {
+                        view! { {birds_in_file(state, file)} {accuracy_note()} }.into_any()
+                    }
                     (None, None) => view! { <div class="pip-empty">{instead()}</div> }.into_any(),
                 }}
             </div>

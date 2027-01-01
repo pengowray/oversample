@@ -339,7 +339,7 @@ impl Painter<'_> {
         let Some(&(t, hz)) = typical.line.last() else {
             return;
         };
-        let Ok(m) = self.ctx.measure_text(typical.name) else {
+        let Ok(m) = self.ctx.measure_text(&typical.name) else {
             return;
         };
         let width = m.width() + 2.0 * LABEL_PAD;
@@ -390,7 +390,7 @@ impl Painter<'_> {
         }
         self.ctx.set_fill_style_str(TYPICAL_COLOR);
         let middle = new.top + LABEL_HEIGHT / 2.0;
-        crate::view_3d::fill_text(self.ctx, typical.name, new.left + LABEL_PAD, middle);
+        crate::view_3d::fill_text(self.ctx, &typical.name, new.left + LABEL_PAD, middle);
         placed.push(new);
     }
 }

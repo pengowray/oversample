@@ -26,6 +26,7 @@ use crate::channel_choice::MeasuredChannels;
 use crate::classifier::{
     self, boxes, combined, summary, ClassifierRun, DownloadStatus, Method, MethodFacts, RunStatus,
 };
+use crate::components::accuracy_note::accuracy_note;
 use crate::components::off_button::OffButton;
 use crate::live_embedding;
 use crate::dsp::call_detect::CallKind;
@@ -1420,6 +1421,7 @@ pub(super) fn CombinedSection() -> impl IntoView {
             </div>
             {super::combined_annotate::annotate_fold(state, part)}
             {heard(true)}
+            {accuracy_note()}
             {models}
         </div>
     }

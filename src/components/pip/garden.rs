@@ -885,6 +885,9 @@ fn stored_switch(key: &'static str) -> RwSignal<bool> {
     switch
 }
 
+/// With the text of [`crate::components::accuracy_note`].
+const LABELS_NOTE: &str = "Names of the sounds. Species identification may be inaccurate";
+
 /// The Show menu, as in the Line drawing box.
 #[component]
 fn ShowMenu(
@@ -923,7 +926,7 @@ fn ShowMenu(
                 title="What the Garden shows"
                 label=ToChildren::to_children(|| "Show")
             >
-                {row(labels, "Labels", "Names of the sounds")}
+                {row(labels, "Labels", LABELS_NOTE)}
                 {row(scale, "Frequency scale", "The reed at the left, and notes that drift from it")}
                 <Show when=move || has_room.get()>
                     {row(debug, "Debug view", "Measurements that the picture reacts to")}

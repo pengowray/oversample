@@ -8,6 +8,7 @@ use super::live_view::use_readings;
 use super::rows::{component_picked, toggle_component};
 use super::species_map::SpeciesMapDialog;
 use super::{low_tag, mb};
+use crate::components::accuracy_note::accuracy_note;
 use crate::classifier::{self, species_map::map_spec, DownloadStatus, Method, MethodFacts};
 use crate::live_embedding::{self, Grade, LiveStatus};
 use crate::state::store_fields::*;
@@ -204,6 +205,7 @@ fn LatentMap(method: Method, current_file: Memo<Option<u64>>) -> impl IntoView {
                 <button class="psd-btn" on:click=move |_| results_open.set(true)>"Show this recording\u{2019}s results on a map"</button>
             </div>
         })}
+        {accuracy_note()}
         // In a portal on <body>: the sidebar is hidden when closed on phones,
         // and the dialog must not go with it.
         {move || results_open.get().then(|| view! {
