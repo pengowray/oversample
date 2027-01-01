@@ -41,23 +41,26 @@ pub fn zoomed_freq_range(
 /// The kHz range the view shows and the top of the recording's range:
 /// `(lo, hi, ceiling)`. None with no recording open and no live view.
 pub fn freq_view(state: AppState) -> Option<(f64, f64, f64)> {
-    untrack(|| {
-        if state.no_recording_open() && !state.live_view_shown() {
-            return None;
-        }
-        let ceiling = crate::components::gutter::gutter_nyquist(state);
-        if ceiling <= 0.0 {
-            return None;
-        }
-        let hi = state
-            .view
-            .max_display_freq()
-            .get()
-            .unwrap_or(ceiling)
-            .min(ceiling);
-        let lo = state.view.min_display_freq().get().unwrap_or(0.0).max(0.0);
-        (hi > lo).then_some((lo, hi, ceiling))
-    })
+    untrack(|| freq_view_now(state))
+}
+
+/// [`freq_view`], tracked.
+pub fn freq_view_now(state: AppState) -> Option<(f64, f64, f64)> {
+    if state.no_recording_open() && !state.live_view_shown() {
+        return None;
+    }
+    let ceiling = crate::components::gutter::gutter_nyquist(state);
+    if ceiling <= 0.0 {
+        return None;
+    }
+    let hi = state
+        .view
+        .max_display_freq()
+        .get()
+        .unwrap_or(ceiling)
+        .min(ceiling);
+    let lo = state.view.min_display_freq().get().unwrap_or(0.0).max(0.0);
+    (hi > lo).then_some((lo, hi, ceiling))
 }
 
 fn set_freq_range(state: AppState, (lo, hi): (f64, f64)) {

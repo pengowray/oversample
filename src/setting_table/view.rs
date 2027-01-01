@@ -250,6 +250,14 @@ pub(super) fn entries() -> Vec<Entry> {
         .stored(keys::HEIGHT_3D)
         .unit(Unit::Screen),
         Entry::new(
+            "view.three_d_see_through_pct",
+            "3D: See-through",
+            Stage::Picture,
+            plain!(spect.see_through_3d, 0.0, 50.0),
+        )
+        .stored(keys::SEE_THROUGH_3D)
+        .unit(Unit::Screen),
+        Entry::new(
             "view.overview",
             "Overview strip: Spectrogram, Waveform",
             Stage::Picture,

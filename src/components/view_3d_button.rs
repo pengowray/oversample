@@ -1,7 +1,8 @@
-// The View bar's 3D switch, with Tilt and Height in its menu.
+// The View bar's 3D switch, with Tilt, Height and See-through in its menu.
 
 use crate::components::layer_panel::toggle_panel;
 use crate::components::switch_button::SwitchButton;
+use crate::format_units::khz_range;
 use crate::settings::{self, keys};
 use crate::state::store_fields::*;
 use crate::state::{AppState, LayerPanel};
@@ -17,15 +18,19 @@ fn Slider(
     min: f64,
     max: f64,
     default: f64,
-    unit: &'static str,
+    /// The value as text.
+    #[prop(into)]
+    text: Signal<String>,
+    #[prop(optional)] title: &'static str,
 ) -> impl IntoView {
     view! {
-        <div class="dsp-custom-slider-row">
+        <div class="dsp-custom-slider-row" title=title>
             <span class="dsp-slider-label">{label}</span>
             <input
                 type="range"
                 class="setting-range"
                 aria-label=label
+                aria-valuetext=move || text.get()
                 min=min
                 max=max
                 step="1"
@@ -37,7 +42,7 @@ fn Slider(
                 }
                 on:dblclick=move |_| set.run(default)
             />
-            <span class="view-3d-value">{move || format!("{:.0}{unit}", value.get())}</span>
+            <span class="view-3d-value">{move || text.get()}</span>
         </div>
     }
 }
@@ -62,6 +67,26 @@ pub fn View3dButton() -> impl IntoView {
         state.spect.height_3d().set(v);
         settings::set_raw(keys::HEIGHT_3D, &v.to_string());
     });
+    let set_see_through = Callback::new(move |v: f64| {
+        state.spect.see_through_3d().set(v);
+        settings::set_raw(keys::SEE_THROUGH_3D, &v.to_string());
+    });
+    // In kHz, as on the frequency strip. The setting is a share of the range in
+    // view, because what hides the rest is always at the front of the picture.
+    let see_through_text = Signal::derive(move || {
+        let pct = state.spect.see_through_3d().get();
+        if pct <= 0.0 {
+            return "Off".to_string();
+        }
+        match crate::view_zoom::freq_view_now(state) {
+            Some((lo, hi, _)) => {
+                let to = lo + (hi - lo) * pct / 100.0;
+                let decimals = if hi - lo < 30_000.0 { 1 } else { 0 };
+                khz_range(lo.round() as i64, to.round() as i64, decimals)
+            }
+            None => format!("{pct:.0}%"),
+        }
+    });
 
     view! {
         <SwitchButton
@@ -76,7 +101,7 @@ pub fn View3dButton() -> impl IntoView {
             width="72px"
             switch_title="3D spectrogram: louder sounds are higher. Shift+drag up or down to tilt it."
             menu_title="3D settings"
-            panel_style="width: min(260px, calc(100vw - 16px));"
+            panel_style="width: min(300px, calc(100vw - 16px));"
         >
             <div class="layer-panel-title">"3D spectrogram"</div>
             <Slider
@@ -86,7 +111,7 @@ pub fn View3dButton() -> impl IntoView {
                 min=view_3d::MIN_TILT_DEG
                 max=view_3d::MAX_TILT_DEG
                 default=view_3d::DEFAULT_TILT_DEG
-                unit="\u{b0}"
+                text=Signal::derive(move || format!("{:.0}\u{b0}", state.spect.tilt_3d().get()))
             />
             <Slider
                 label="Height"
@@ -95,7 +120,17 @@ pub fn View3dButton() -> impl IntoView {
                 min=view_3d::MIN_HEIGHT_PCT
                 max=view_3d::MAX_HEIGHT_PCT
                 default=view_3d::DEFAULT_HEIGHT_PCT
-                unit="%"
+                text=Signal::derive(move || format!("{:.0}%", state.spect.height_3d().get()))
+            />
+            <Slider
+                label="See-through"
+                value=Signal::derive(move || state.spect.see_through_3d().get())
+                set=set_see_through
+                min=0.0
+                max=view_3d::MAX_SEE_THROUGH_PCT
+                default=0.0
+                text=see_through_text
+                title="See through loud low frequencies to the sounds behind them"
             />
         </SwitchButton>
     }

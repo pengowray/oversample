@@ -235,6 +235,75 @@ test("Shift+drag tilts the 3D picture and leaves the scroll and selection alone"
   expect(errors).toEqual([]);
 });
 
+/** 6 s at 48 kHz of loud noise below about 2 kHz, over faint noise. */
+function loudLowWav() {
+  const rate = 48_000;
+  const n = rate * 6;
+  const b = Buffer.alloc(44 + n * 2);
+  b.write("RIFF", 0);
+  b.writeUInt32LE(36 + n * 2, 4);
+  b.write("WAVEfmt ", 8);
+  b.writeUInt32LE(16, 16);
+  b.writeUInt16LE(1, 20);
+  b.writeUInt16LE(1, 22);
+  b.writeUInt32LE(rate, 24);
+  b.writeUInt32LE(rate * 2, 28);
+  b.writeUInt16LE(2, 32);
+  b.writeUInt16LE(16, 34);
+  b.write("data", 36);
+  b.writeUInt32LE(n * 2, 40);
+  let x = 1;
+  let low = [0, 0, 0];
+  for (let i = 0; i < n; i++) {
+    x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff;
+    const noise = ((x >> 16) % 2000) - 1000;
+    let v = noise * 12;
+    low = low.map((was) => (v = was + 0.2 * (v - was)));
+    b.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(v * 5 + noise * 0.02))), 44 + i * 2);
+  }
+  return { name: "low.wav", mimeType: "audio/wav", buffer: b };
+}
+
+test("See-through shows the sounds behind loud low frequencies, and the pointer reaches them", async ({ page }) => {
+  test.setTimeout(180_000);
+  const errors = await open(page, loudLowWav());
+  await switch3d(page).click();
+  await page.locator(".view-3d-switch .switch-btn-value").click();
+  await page.getByRole("slider", { name: "Tilt" }).fill("70");
+  await page.getByRole("slider", { name: "Height" }).fill("80");
+  const slider = page.getByRole("slider", { name: "See-through" });
+  await expect(slider).toHaveAttribute("aria-valuetext", "Off");
+  await page.keyboard.press("Escape");
+  await page.locator(".tool-combo-btn").click();
+  await page.locator(".layer-panel button", { hasText: "Selection" }).click();
+
+  // The frequencies of a selection dragged over the low frequencies' front.
+  const box = (await surface(page).boundingBox())!;
+  const select = async () => {
+    await page.mouse.move(box.x + box.width * 0.15, box.y + box.height * 0.62);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.7, { steps: 5 });
+    await page.mouse.up();
+    const { selection } = await page.evaluate(() => (window as any).__oversample_test());
+    return selection.freqHigh as number;
+  };
+  await expect.poll(() => colours(page)).toBeGreaterThan(500);
+  const solid = await select();
+  expect(solid).toBeLessThan(3000);
+
+  await page.locator(".view-3d-switch .switch-btn-value").click();
+  await slider.fill("50");
+  await expect(page.locator(".view-3d-value").last()).toHaveText(/^0–\u2060?12\s?kHz$/);
+  await page.keyboard.press("Escape");
+  expect(await select()).toBeGreaterThan(solid + 1500);
+
+  // It is kept for the next visit.
+  await open(page, loudLowWav());
+  await page.locator(".view-3d-switch .switch-btn-value").click();
+  await expect(slider).toHaveValue("50");
+  expect(errors).toEqual([]);
+});
+
 test("without WebGL the view stays flat and says why", async ({ page }) => {
   await page.addInitScript(() => {
     const get = HTMLCanvasElement.prototype.getContext;
@@ -381,5 +450,15 @@ test("the formants are round balls on the 3D surface", async ({ page }) => {
   await expect.poll(async () => (await shapes()).length, { timeout: 30_000 }).toBeGreaterThan(12);
   const found = await shapes();
   expect(found[Math.floor(found.length * 0.8)], found.map((v) => v.toFixed(1)).join(" ")).toBeLessThan(1.35);
+
+  // See-through hills hide none of the balls behind them.
+  await page.locator(".view-3d-switch .switch-btn-value").click();
+  await page.getByRole("slider", { name: "See-through" }).fill("100");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(500);
+  const clear = await shapes();
+  await stage.screenshot({ path: test.info().outputPath("see-through.png") });
+  expect(clear.length).toBeGreaterThanOrEqual(found.length);
+  expect(clear[Math.floor(clear.length * 0.8)]).toBeLessThan(1.35);
   expect(errors).toEqual([]);
 });

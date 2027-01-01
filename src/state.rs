@@ -3135,6 +3135,9 @@ pub struct SpectState {
     /// Height of the loudest sound in the 3D picture, in percent of the
     /// picture's height.
     pub height_3d: f64,
+    /// How far up the 3D picture the low frequencies are see-through, in percent
+    /// of the kHz range in view. 0 is off.
+    pub see_through_3d: f64,
     /// Colormap preference (when not overridden by HFR/flow).
     pub colormap_preference: Colormap,
     /// Colormap preference used when HFR mode is active.
@@ -3893,6 +3896,11 @@ impl AppState {
                     crate::view_3d::MIN_HEIGHT_PCT,
                     crate::view_3d::MAX_HEIGHT_PCT,
                 ),
+                see_through_3d: crate::settings::get_f64(
+                    crate::settings::keys::SEE_THROUGH_3D,
+                    0.0,
+                )
+                .clamp(0.0, crate::view_3d::MAX_SEE_THROUGH_PCT),
                 colormap_preference: Colormap::Viridis,
                 hfr_colormap_preference: Colormap::Inferno,
                 auto_range: true,
