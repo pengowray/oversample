@@ -13,6 +13,7 @@
 //! none, so the result must be the same in both places.
 
 use super::{Measure, NoPause, Pace, PieceSound};
+use crate::dsp::call_detect::DetectedCalls;
 use crate::dsp::call_shape::CallsOfPart;
 use crate::dsp::garden::Beds;
 use crate::dsp::pulse_find::Pulses;
@@ -78,6 +79,7 @@ pub async fn answer(
 ) -> Option<Vec<u8>> {
     match name {
         CallsOfPart::NAME => piece::<CallsOfPart>(settings, sound, pace).await,
+        DetectedCalls::NAME => piece::<DetectedCalls>(settings, sound, pace).await,
         Beds::NAME => piece::<Beds>(settings, sound, pace).await,
         Pulses::NAME => piece::<Pulses>(settings, sound, pace).await,
         PulsePictures::NAME => piece::<PulsePictures>(settings, sound, pace).await,
@@ -108,6 +110,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dsp::call_detect::{CallScanParams, SearchSettings};
     use crate::dsp::pulse_find::{Frame, PulseBand};
     use crate::dsp::pulse_picture::PulsePicture;
     use crate::dsp::voice::{SpeechModel, SpeechNet, VoiceParams, VoicePieceSettings};
@@ -191,6 +194,8 @@ mod tests {
         };
         let all = calls(3.0);
         same_in_both::<Pulses>(&all, &band, (0, 3 * u64::from(RATE)));
+        let search = SearchSettings::new(&CallScanParams::default());
+        same_in_both::<DetectedCalls>(&all, &search, (0, 3 * u64::from(RATE)));
         let frame = Frame {
             start_s: 0.13,
             span_s: 0.04,

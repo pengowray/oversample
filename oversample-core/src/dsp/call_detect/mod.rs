@@ -23,6 +23,7 @@
 pub mod classify;
 pub mod content_top;
 pub mod detector;
+pub mod pieces;
 pub mod runs;
 pub mod scan;
 pub mod spectrum;
@@ -34,6 +35,7 @@ pub(crate) mod test_util;
 pub use content_top::{content_top_hz, scan_params_for, ContentTopEstimator};
 pub use classify::{CallClassifier, CallKind, Verdict};
 pub use detector::{CallDetector, CallEvent};
+pub use pieces::{detected_in, DetectedCalls, SearchSettings};
 pub use scan::{
     scan_calls, CallScanParams, CallScanResult, CallScanner, ContourPoint, DetectedCall,
 };

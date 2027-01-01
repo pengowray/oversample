@@ -140,7 +140,7 @@ impl CallScanParams {
 }
 
 /// One point of a call's contour.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ContourPoint {
     /// Column centre, in seconds from the first sample scanned.
     pub time_s: f64,
@@ -151,7 +151,7 @@ pub struct ContourPoint {
 }
 
 /// A detection with its kind and contour.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DetectedCall {
     /// What the detector reported, in samples from the first sample scanned.
     pub event: CallEvent,
@@ -172,6 +172,11 @@ pub struct DetectedCall {
 }
 
 impl DetectedCall {
+    /// Memory that it takes.
+    pub fn bytes(&self) -> usize {
+        std::mem::size_of::<Self>() + std::mem::size_of_val(&self.contour[..])
+    }
+
     pub fn duration_ms(&self) -> f64 {
         (self.end_s - self.start_s) * 1000.0
     }

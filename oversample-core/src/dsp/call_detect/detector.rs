@@ -87,7 +87,7 @@ pub fn default_band_hi_hz(sample_rate: f32) -> f32 {
 }
 
 /// A detected call. Sample indices are the analyzer's.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct CallEvent {
     /// Centre of the first loud column.
     pub start_sample: u64,

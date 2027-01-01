@@ -200,7 +200,7 @@ const PULSE_RUNS: usize = 4;
 /// analysis.
 const MOST_SPACINGS: u64 = 4;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
 pub enum CallKind {
     /// A piece of a steady tone lasting longer than a bat call, such as a
     /// rat's 22 kHz alarm call.
