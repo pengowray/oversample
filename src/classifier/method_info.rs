@@ -1,5 +1,5 @@
 //! The facts about each classifier method that the app reads in more than
-//! one place: its name and description in the Call detection tab, which
+//! one place: its name and description in the Calls tab, which
 //! parts of the tab it has, the band its model looks at, and its default
 //! minimum confidence. `MethodFacts::info` builds the table with an
 //! exhaustive `match`, so a new `Method` does not compile until its facts

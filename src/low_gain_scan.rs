@@ -69,7 +69,7 @@ pub fn status(state: AppState, file: u64) -> Status {
 }
 
 /// True while file `file` is the current file and the Data analysis tab, or
-/// Birds and bats in the Call detection tab, wants its result.
+/// Birds and bats in the Calls tab, wants its result.
 fn wanted(state: AppState, file: u64) -> bool {
     if state.current_file_id() != Some(file) {
         return false;

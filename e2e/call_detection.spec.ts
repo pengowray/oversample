@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import fs from "fs";
 
 /**
- * The Call detection tab (src/components/file_sidebar/call_detection_panel*):
+ * The Calls tab (src/components/file_sidebar/call_detection_panel*):
  * the method drop-down, the settings opened from the gear, the pin that
  * shows a species in a row above the spectrogram, and folds that stay open
  * across a reload. Results come from the classifier test hook's `seed`, so
@@ -53,12 +53,12 @@ async function openFile(page: Page) {
     .first()
     .setInputFiles({ name, mimeType: "audio/wav", buffer: noiseWav(48_000, 12) });
   await expect(page.locator(".file-item", { hasText: name })).toBeVisible({ timeout: 30_000 });
-  // The right sidebar's tab menu: Call detection.
+  // The right sidebar's tab menu: Calls.
   const tabs = page.locator(".sidebar-tab-dropdown").last();
   if (!(await tabs.isVisible())) await page.locator(".toolbar-sidebar-tab-right").click();
-  if (!((await tabs.textContent()) ?? "").includes("Call detection")) {
+  if (!((await tabs.textContent()) ?? "").includes("Calls")) {
     await tabs.click();
-    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
   }
   await expect(page.locator(".cd-method-btn")).toBeVisible();
 }
@@ -96,7 +96,7 @@ test("the method drop-down switches methods and closes on Escape", async ({ page
   await expect(page.locator(".cd-method-help")).toContainText("Bird species");
   await expect(page.locator(".cd-recording .cd-head-title")).toHaveText("In this recording");
   await pickMethod(page, "In-built bat call detection");
-  await expect(page.locator(".cd-method-help")).toHaveText("Finds bat calls. Runs automatically.");
+  await expect(page.locator(".cd-method-help")).toHaveCount(0);
   await page.locator(".cd-method-btn").click();
   await expect(page.locator(".cd-method-menu")).toBeVisible();
   await page.keyboard.press("Escape");
@@ -709,7 +709,7 @@ function toneWav(): Buffer {
   return wav;
 }
 
-/** Opens `buffer` as the only file, with the Call detection tab on Birds and bats. */
+/** Opens `buffer` as the only file, with the Calls tab on Birds and bats. */
 async function openSound(page: Page, name: string, buffer: Buffer) {
   await page.goto("/");
   await page.waitForFunction(() => typeof (window as { __oversample_classifier?: unknown }).__oversample_classifier === "object");
@@ -720,9 +720,9 @@ async function openSound(page: Page, name: string, buffer: Buffer) {
   await expect(page.locator(".file-item", { hasText: name })).toBeVisible({ timeout: 30_000 });
   const tabs = page.locator(".sidebar-tab-dropdown").last();
   if (!(await tabs.isVisible())) await page.locator(".toolbar-sidebar-tab-right").click();
-  if (!((await tabs.textContent()) ?? "").includes("Call detection")) {
+  if (!((await tabs.textContent()) ?? "").includes("Calls")) {
     await tabs.click();
-    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
   }
   await pickMethod(page, "Birds and bats");
 }
@@ -844,7 +844,7 @@ function burstWav(rate = 48_000, freq = 18_000): Buffer {
   return wav;
 }
 
-/** Load `buffer` as `name` and open the Call detection tab. */
+/** Load `buffer` as `name` and open the Calls tab. */
 async function openWav(page: Page, name: string, buffer: Buffer) {
   await page.goto("/");
   await page.waitForFunction(() => typeof (window as { __oversample_classifier?: unknown }).__oversample_classifier === "object");
@@ -852,9 +852,9 @@ async function openWav(page: Page, name: string, buffer: Buffer) {
   await expect(page.locator(".file-item", { hasText: name })).toBeVisible({ timeout: 30_000 });
   const tabs = page.locator(".sidebar-tab-dropdown").last();
   if (!(await tabs.isVisible())) await page.locator(".toolbar-sidebar-tab-right").click();
-  if (!((await tabs.textContent()) ?? "").includes("Call detection")) {
+  if (!((await tabs.textContent()) ?? "").includes("Calls")) {
     await tabs.click();
-    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
   }
 }
 

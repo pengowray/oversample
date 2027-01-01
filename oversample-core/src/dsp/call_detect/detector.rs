@@ -124,10 +124,16 @@ const MAX_OVER_QUIET_DB: f32 = 30.0;
 /// frequency for half of the time can raise the floor there until its calls are
 /// under it, and then they raise it further. A quarter of the time is silent
 /// also between such calls.
+///
+/// Where the sound between the calls was replaced by digital silence, the level
+/// says nothing about the noise, and the floor is not lowered to it.
 #[derive(Clone, Debug)]
 struct QuietLevels {
     /// For each bin, a count for each step of `STEP_DB` from `LEAST_DB` up.
     counts: Vec<[f32; Self::STEPS]>,
+    /// The columns counted, and those of digital silence. Older ones count less.
+    sounding: f32,
+    silent: f32,
     columns: u32,
 }
 
@@ -143,6 +149,8 @@ impl QuietLevels {
     fn new(bins: usize) -> Self {
         Self {
             counts: vec![[0.0; Self::STEPS]; bins],
+            sounding: 0.0,
+            silent: 0.0,
             columns: 0,
         }
     }
@@ -153,8 +161,24 @@ impl QuietLevels {
             let step = ((x - Self::LEAST_DB) / Self::STEP_DB).max(0.0) as usize;
             counts[step.min(Self::STEPS - 1)] += 1.0;
         }
-        self.columns = self.columns.saturating_add(1);
+        self.sounding += 1.0;
+        self.is_time()
+    }
+
+    /// Adds a column of digital silence. True as for [`add`](Self::add).
+    fn add_silent(&mut self) -> bool {
+        self.silent += 1.0;
+        self.is_time()
+    }
+
+    fn is_time(&mut self) -> bool {
+        self.columns = self.columns.wrapping_add(1);
         self.columns.is_multiple_of(Self::UPDATE_COLUMNS)
+    }
+
+    /// Whether the quiet level is that of the noise.
+    fn has_noise(&self) -> bool {
+        self.silent < Self::QUIET_SHARE * (self.silent + self.sounding)
     }
 
     /// The bin's quiet level, in dB.
@@ -176,6 +200,8 @@ impl QuietLevels {
         for n in self.counts.iter_mut().flatten() {
             *n *= Self::KEEP;
         }
+        self.sounding *= Self::KEEP;
+        self.silent *= Self::KEEP;
     }
 }
 
@@ -592,7 +618,10 @@ impl CallDetector {
         };
         self.last_centre = Some(t);
         if self.quiet.add(db) {
-            self.limit_floor();
+            if self.quiet.has_noise() {
+                self.limit_floor();
+            }
+            self.quiet.age();
         }
 
         let scan = self.scan(db);
@@ -750,6 +779,15 @@ impl CallDetector {
         }
     }
 
+    /// The next column is digital silence: a [`gap`](Self::gap) where nothing is
+    /// missing.
+    pub fn silence(&mut self) -> Option<CallEvent> {
+        if self.quiet.add_silent() {
+            self.quiet.age();
+        }
+        self.gap()
+    }
+
     fn ms_to_samples(&self, ms: f32) -> u64 {
         (ms.max(0.0) * 0.001 * self.sample_rate) as u64
     }
@@ -817,7 +855,6 @@ impl CallDetector {
                 self.spread[bin] = spread;
             }
         }
-        self.quiet.age();
     }
 
     /// Handle a column with no call in progress.

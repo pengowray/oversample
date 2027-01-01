@@ -1,4 +1,4 @@
-//! Controls shared by every method in the Call detection tab: the settings
+//! Controls shared by every method in the Calls tab: the settings
 //! button and the line under it that lists the settings in force, the
 //! progress and Stop while a model runs, the pin that shows a row above the
 //! spectrogram, the folds, and the section headings.
@@ -31,7 +31,7 @@ pub(super) fn settings_button(open: RwSignal<bool>) -> impl IntoView {
 /// The line listing the settings in force: facts separated by middle dots. It
 /// wraps between facts, and in a fact that is longer than a line. A press on it
 /// opens or closes the settings, like the gear.
-fn facts_line(
+pub(super) fn facts_line(
     open: RwSignal<bool>,
     facts: impl Fn() -> Vec<String> + Send + Sync + 'static,
 ) -> impl IntoView {
@@ -69,19 +69,6 @@ fn hidden_note(state: AppState) -> impl IntoView {
                 </div>
             }
         })
-    }
-}
-
-/// The settings in force ([`facts_line`]), and under them whether the results
-/// are hidden.
-pub(super) fn in_force_line(
-    state: AppState,
-    open: RwSignal<bool>,
-    facts: impl Fn() -> Vec<String> + Send + Sync + 'static,
-) -> impl IntoView {
-    view! {
-        {facts_line(open, facts)}
-        {hidden_note(state)}
     }
 }
 

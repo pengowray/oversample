@@ -1413,7 +1413,7 @@ details.da-row > summary:focus-visible {
     font-variant-numeric: tabular-nums;
 }
 
-/* Call detection panel (the Call detection tab) */
+/* Call detection panel (the Calls tab) */
 .detection-status {
     padding: 2px 16px 6px;
     font-size: 12px;
@@ -6555,7 +6555,7 @@ a.open-link-btn {
     margin: 5px 8px;
 }
 
-/* Birds heard (components/birds_heard.rs): in the Call detection tab and in the
+/* Birds heard (components/birds_heard.rs): in the Calls tab and in the
    picture-in-picture box. */
 .heard-list td {
     vertical-align: middle;
@@ -14753,7 +14753,7 @@ body.hfr-nudge-on .hfr-switch {
     margin: 0;
 }
 
-/* ── Call detection tab (call_detection_panel.rs and its folder) ──────────
+/* ── Calls tab (call_detection_panel.rs and its folder) ──────────
    The layout the owner approved on 2026-11-21: the method drop-down, the
    action with one settings button beside it and a line of the settings in
    force, "At the play position", "In this recording" (one list, a pin on
@@ -14772,6 +14772,13 @@ body.hfr-nudge-on .hfr-switch {
    phones it is in the sheet's layer and never behind it. */
 .cd-method {
     position: relative;
+    flex: 1;
+    min-width: 0;
+}
+/* With the settings button of a method that has no other button. */
+.cd-method-row {
+    display: flex;
+    gap: 6px;
 }
 .cd-method-btn {
     box-sizing: border-box;
@@ -16617,7 +16624,7 @@ svg.pip-pulse-mark-3d {
     gap: 8px;
 }
 /* The map alone, filling the box: its layout switch and the component maps
-   are in the Call detection tab. */
+   are in the Calls tab. */
 .pip-map .live-emb-tools,
 .pip-map .live-emb-pcs {
     display: none;

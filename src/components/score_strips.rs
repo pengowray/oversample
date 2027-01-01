@@ -2,10 +2,10 @@
 //! principal components (BirdNET V2.4 or BirdNET+ V3.0) over the whole
 //! recording, one cell per
 //! window of the current file's classifier run (`crate::classifier::strips`).
-//! The rows follow the method picked in the Call detection tab, as the label
+//! The rows follow the method picked in the Calls tab, as the label
 //! strip on the spectrogram does, and share the spectrogram's time axis.
 //!
-//! Picking happens in the Call detection tab (`classifier_section.rs`); the
+//! Picking happens in the Calls tab (`classifier_section.rs`); the
 //! choices are `CallDetectionState::strip_species` and `strip_components`.
 
 use crate::canvas::overlays::{draw_score_strips, SCORE_ROW_H};

@@ -217,7 +217,7 @@ for (const [step, windows] of [
   test(`nothing is read again after an Analyse with step ${step}`, async ({ page }) => {
     test.setTimeout(150_000);
     const asked = await open(page, V3, { step });
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await runDone(page);
     expect(await run(page)).toMatchObject({ windows, liveWindows: 0, wholeFile: true, complete: true });
     await expectScored(page, asked, windows);
@@ -258,7 +258,7 @@ for (const [step, windows] of [
 test("the play position waits for an Analyse whose model takes long to load", async ({ page }) => {
   test.setTimeout(120_000);
   const asked = await open(page, V3, { loadMs: 7000 });
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await runDone(page);
   await expect(page.locator(".cd-live-readout")).toContainText("Emerald-chinned Hummingbird");
   await expectScored(page, asked, 5);
@@ -269,7 +269,7 @@ test("the play position waits for an Analyse whose model takes long to load", as
 test("without an Analyse, playing twice reads each part once", async ({ page }) => {
   test.setTimeout(150_000);
   const asked = await open(page, V3, { analyse: false });
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await expect.poll(() => count(asked, "start")).toBe(1);
   await page.evaluate(() => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.cancel());
   // The paused reading.
@@ -298,7 +298,7 @@ for (const [factor, secs] of [
     await openSettings(page, "TE");
     await typeInto(page, "#te-factor", factor);
     await page.keyboard.press("Escape");
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await expect.poll(() => count(asked, "start")).toBe(1);
     await page.evaluate(() => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.cancel());
     await expect(page.locator(".cd-live-readout")).toContainText("Emerald-chinned Hummingbird", { timeout: 20_000 });
@@ -317,7 +317,7 @@ for (const [factor, secs] of [
 test("the paused reading of a stored window says so", async ({ page }) => {
   test.setTimeout(60_000);
   await open(page, V3);
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await runDone(page);
   const times = page.locator(".live-emb .cd-head-fact");
   await expect(times).toHaveText(/^0\.?0?s to 3\.?0?s$/);
@@ -338,7 +338,7 @@ for (const [shown, step, until] of [
   test(`listening after ${shown} was shown says that the model loads`, async ({ page }) => {
     test.setTimeout(120_000);
     const asked = await open(page, V3, { step, loadMs: 5000 });
-    await openTab(page, "Call detection");
+    await openTab(page, "Calls");
     await runDone(page);
     await page.keyboard.press("Space");
     await expect.poll(async () => (await snap(page)).playheadTime, { intervals: [100], timeout: 30_000 }).toBeGreaterThan(until);
@@ -411,7 +411,7 @@ test("Analyse this part scores the part chosen in the bar", async ({ page }) => 
   };
   // With some results, Analyse does not start by itself. Windows from 10 and 12 s.
   await analyseRange(page, "birdnet-v3@1", 12.5, 13);
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   const part = page.getByRole("button", { name: "Analyse this part" });
   const whole = page.locator(".cd-analyse button").first();
   await expect(whole).toHaveText("Analyse again");
@@ -453,7 +453,7 @@ test("a part without results says so, and parts can make up the whole recording"
   // time to see the part before it.
   await open(page, V3, { loadMs: 7000 });
   await analyseRange(page, "birdnet-v3", 9.5, 13);
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await page.locator(".part-button").click();
   await page.locator(".part-menu .part-opt", { hasText: "In view" }).last().click();
   const { partEnd } = (await snap(page)) as Snap & { partEnd: number };

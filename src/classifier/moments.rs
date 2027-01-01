@@ -6,7 +6,7 @@
 //! is open. For the box it reads ahead of the play position, for the view all
 //! that is in view. It is not the live view's
 //! worker (`crate::live_embedding`): that one runs the model picked in the
-//! Call detection tab, reads the 3 s before the play position, and does not
+//! Calls tab, reads the 3 s before the play position, and does not
 //! run it where the file's results have the window already.
 
 pub use super::worker::Stopped;

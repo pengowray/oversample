@@ -550,7 +550,7 @@ pub fn Spectrogram() -> impl IntoView {
             box_groups.track();
             let selected_detection = state.call_detection.selected_index().get();
             let hovered_detection = state.call_detection.hovered_index().get();
-            // The method picked in the Call detection tab decides which
+            // The method picked in the Calls tab decides which
             // results the overlay shows.
             let detection_method = state.call_detection.method().get();
             let detection_overlay = state.boxes_on();

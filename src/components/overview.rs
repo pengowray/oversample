@@ -974,7 +974,7 @@ fn OverviewPicture() -> impl IntoView {
     }
 }
 
-/// What the method picked in the Call detection tab found in the current
+/// What the method picked in the Calls tab found in the current
 /// file, as marks for the overview, while that method's "Boxes on the spectrogram" is on.
 /// Reactive: call in a `Memo`.
 fn detection_marks(state: AppState) -> Option<crate::canvas::overview_marks::OverviewMarks> {
@@ -1106,7 +1106,7 @@ pub fn OverviewPanel() -> impl IntoView {
     // signal anything subscribes to.
     let smooth_now = StoredValue::new(0.0f64);
 
-    // Marks for what the Call detection tab found. Built only when the
+    // Marks for what the Calls tab found. Built only when the
     // results change; each overlay redraw merges them into pixel columns.
     let found_marks = Memo::new(move |_| detection_marks(state));
 
@@ -1711,7 +1711,7 @@ pub fn OverviewPanel() -> impl IntoView {
             let vp_x = ((scroll - axis_start) * px_per_sec).max(0.0);
             let vp_w = (visible_time * px_per_sec).max(2.0);
 
-            // What the Call detection tab found, along the top edge. Drawn
+            // What the Calls tab found, along the top edge. Drawn
             // first, so the viewport rect stays on top. The
             // results are for the file, not the live window.
             if !is_live {

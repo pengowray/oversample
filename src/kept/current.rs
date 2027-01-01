@@ -76,8 +76,8 @@ fn call_run(state: AppState) -> Option<Search> {
     Some(search)
 }
 
-/// How many annotations Keep makes from the detector's results with the
-/// Keep options now. Reactive.
+/// How many annotations an overlay row's Keep makes from the detector's
+/// results: one for each bat call. Reactive.
 pub fn calls_count(state: AppState) -> usize {
     let Some(file) = state.current_file_id_tracked() else {
         return 0;
@@ -85,19 +85,21 @@ pub fn calls_count(state: AppState) -> usize {
     if state.detected_on() != Some(file) || state.call_detection.scanning().with(Option::is_some) {
         return 0;
     }
-    let what = options::call_what().get();
-    let bats = options::call_bat_only().get();
+    let CallKeep {
+        what,
+        bat_calls_only,
+    } = CallKeep::default();
     let (calls, trains) = state.call_detection.detected().with(|calls| {
         state
             .call_detection
             .trains()
-            .with(|trains| count_call_annotations(calls, trains, what, bats))
+            .with(|trains| count_call_annotations(calls, trains, what, bat_calls_only))
     });
     calls + trains
 }
 
-/// Keep the detector's results in the current file.
-pub fn keep_calls(state: AppState) -> Option<Kept> {
+/// Keep the detector's results in the current file, `kept` of them.
+pub fn keep_calls(state: AppState, kept: CallKeep) -> Option<Kept> {
     let search = call_run(state)?;
     // Birds and bats searches parts, and keeps them itself.
     if search.parts != [None] {
@@ -105,10 +107,6 @@ pub fn keep_calls(state: AppState) -> Option<Kept> {
     }
     let (channels, params) = (search.channels, search.params);
     let (rate, read) = channels_of(state, channels)?;
-    let kept = CallKeep {
-        what: options::call_what().get_untracked(),
-        bat_calls_only: options::call_bat_only().get_untracked(),
-    };
     let now = now_iso8601();
     let built = state.call_detection.detected().with_untracked(|calls| {
         state.call_detection.trains().with_untracked(|trains| {
@@ -777,7 +775,7 @@ pub fn nothing_to_keep(state: AppState, maker: DetectionsMaker) -> Off {
 /// Keep `maker`'s results in the current file.
 pub fn keep_maker(state: AppState, maker: DetectionsMaker) -> Option<Kept> {
     match maker {
-        DetectionsMaker::Calls => keep_calls(state),
+        DetectionsMaker::Calls => keep_calls(state, CallKeep::default()),
         DetectionsMaker::Classifier(m) => keep_classifier(state, m),
         DetectionsMaker::Combined => keep_combined(state),
     }

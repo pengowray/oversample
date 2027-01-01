@@ -1,20 +1,19 @@
-/* The Call measurements tab (components/file_sidebar/call_figures_panel.rs).
-   Its tables are the Voice tab's and its list is the Call detection tab's. */
+/* The Calls tab (components/file_sidebar/call_figures_panel.rs).
+   Its tables are the Voice tab's and its list is the Calls tab's. */
 
 .cf-heading {
     display: flex;
-    align-items: center;
+    align-items: baseline;
     justify-content: space-between;
     gap: 8px;
-    padding: 8px 11px 2px;
+    padding: 8px 16px 2px;
 }
-.cf-name {
-    font-size: 16px;
+.cf-count {
+    font-size: 14px;
     font-weight: 600;
     color: #eee;
 }
-.cf-meaning {
-    padding: 0 11px 2px;
+.cf-echoes {
     font-size: 11px;
     color: #aaa;
 }
@@ -23,6 +22,7 @@
     flex: none;
     align-items: center;
     gap: 2px;
+    padding: 0 8px;
     font-size: 11px;
     color: #aaa;
     font-variant-numeric: tabular-nums;
@@ -48,20 +48,28 @@
     color: #555;
     cursor: default;
 }
+.cf-panel .voice-message {
+    padding: 4px 16px 2px;
+}
 .cf-note {
-    padding: 2px 11px 4px;
+    padding: 2px 16px 4px;
 }
 
-/* 2 columns of numbers beside the names, in a sidebar about 200px wide. */
+/* Text in line with the method's field above. */
 .cf-panel .voice-table {
+    width: calc(100% - 26px);
+    margin: 0 13px;
     font-size: 11px;
 }
-.cf-figures th[scope="row"] {
+.cf-medians th[scope="row"] {
     width: auto;
 }
-.cf-figures .voice-subhead th,
-.cf-figures .voice-subhead td {
-    vertical-align: bottom;
+.cf-medians .voice-num {
+    padding-left: 6px;
+}
+/* A long range wraps, or the table would be wider than the sidebar. */
+.cf-medians td.cf-all {
+    white-space: normal;
 }
 /* A name wraps after its first word. */
 .cf-first {
@@ -87,10 +95,6 @@
 .voice-table td.cf-book {
     color: var(--cf-typical);
 }
-.cf-sequence {
-    margin-top: 6px;
-}
-
 .cf-section {
     margin-top: 12px;
 }
@@ -99,9 +103,9 @@
     align-items: baseline;
     justify-content: space-between;
     gap: 8px;
-    padding: 0 11px 2px;
-    font-size: 10px;
-    color: #999;
+    padding: 0 16px 2px;
+    font-size: 11px;
+    color: #aaa;
 }
 .cf-link {
     min-height: 24px;
@@ -118,7 +122,7 @@
     text-decoration: underline;
 }
 .cf-link.cf-more {
-    padding: 0 11px;
+    padding: 0 16px;
     text-align: left;
 }
 .cf-species {
@@ -127,7 +131,7 @@
     gap: 8px;
     width: 100%;
     min-height: 24px;
-    padding: 4px 11px;
+    padding: 4px 16px;
     background: none;
     border: none;
     color: #ccc;
@@ -164,10 +168,73 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 2px 11px;
+    padding: 2px 16px;
     font-size: 11px;
     color: #999;
 }
+/* The closest species, in a line that wraps between names. */
+.cf-near-line {
+    padding: 0 16px;
+    font-size: 11px;
+    line-height: 20px;
+    color: #ccc;
+}
+.cf-near {
+    display: inline;
+    padding: 0;
+    background: none;
+    border: none;
+    color: inherit;
+    font: inherit;
+    line-height: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+.cf-near:hover {
+    text-decoration: underline;
+}
+.cf-section-head .cf-link {
+    flex: none;
+}
+
+.cf-calls {
+    margin-top: 10px;
+    padding-top: 4px;
+    border-top: 1px solid #2a2a2a;
+}
+/* The header would stick over the rows: the list has no scroll box. */
+.cf-list th {
+    position: static;
+}
+/* The figures of the open call, under its row and in the same colour. */
+.detection-table.cf-list .cf-open td {
+    color: #ccc;
+    white-space: normal;
+}
+.detection-table.cf-list .cf-open > td {
+    padding: 2px 8px 6px 32px;
+    background: #211b12;
+}
+.cf-open .voice-table {
+    width: 100%;
+    margin: 0;
+}
+.cf-open .voice-table th {
+    position: static;
+    background: none;
+    padding-left: 0;
+}
+.detection-table.cf-list .cf-open .voice-table td {
+    padding: 3px 0;
+    white-space: nowrap;
+}
+.cf-open .cf-note {
+    padding: 2px 0;
+}
+.cf-meaning {
+    padding: 2px 0;
+}
+
 /* Echoes, and sounds that are no bat calls. */
 .cf-list .cf-quiet:not(.selected) td {
     color: #8f8f8f;
@@ -177,8 +244,12 @@
 }
 .cf-actions {
     flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 8px 16px;
 }
 .cf-actions .analysis-full-btn {
     min-height: 24px;
+    padding: 4px 6px;
     align-items: center;
 }

@@ -1,6 +1,6 @@
 # Call detector results per recording: detections, bat calls, hash.
 # Made by oversample-core/tests/call_detect_corpus.rs; see there before editing.
-detector	calls-6
+detector	calls-7
 bat-demo-sounds/XC1002565 - Banana Serotine - Afronycteris nanus.wav	50	31	9b0a5f02c99d22d7
 bat-demo-sounds/XC1002568 - Egyptian Slit-faced Bat - Nycteris thebaica.wav	201	187	a0d30e57178b07c8
 bat-demo-sounds/XC1002569 - Egyptian Slit-faced Bat - Nycteris thebaica.wav	240	225	682a16da9d298642
@@ -319,13 +319,13 @@ no-bat-sounds/Sonniss - Milling-Machine_02_04.wav	327	283	6f7e753d1e71a2af
 no-bat-sounds/Sonniss - Ocean_Cave_Resonant_Hole_Wet_Distant_Waves_02.wav	330	138	ed6213ccf7fffd7c
 no-bat-sounds/Sonniss - PM_RD_RAIN_8_MODERATE_DRIPPY.wav	1151	771	87936e644d07ec0b
 no-bat-sounds/Sonniss - PRB315 Northern Goshawk (Lucjan) - Call, Squawk Shriek Screech Long, Wings Flapping Movements - Sanken MF.wav	99	16	8e0bf2e121acebf0
-no-bat-sounds/Sonniss - Pebbles - DROP - Dense - Mono.wav	376	117	557b09c4e2335eb2
+no-bat-sounds/Sonniss - Pebbles - DROP - Dense - Mono.wav	381	120	655eda7968eb8818
 no-bat-sounds/Sonniss - Quadcopter YTG Fly By Slow Ext 2.wav	138	102	036724ddf818ecdb
 no-bat-sounds/Sonniss - RUSTLE Studio performed broadleaf reeds manipulation LOOP.LR.wav	862	196	0d16ae487a631af0
 no-bat-sounds/Sonniss - SBAv_Tram Interior Ride 003.wav	208	82	42705e0e7b6cb6ca
 no-bat-sounds/Sonniss - SBAz_Aviary 003.wav	142	41	a82753517f226b58
 no-bat-sounds/Sonniss - SBahob_Serinus Canaria Domesticus Singing 013.wav	244	98	340de29d12ac9355
-no-bat-sounds/Sonniss - SBttp_Typewriter 001.wav	469	39	c885f3193e370f8e
+no-bat-sounds/Sonniss - SBttp_Typewriter 001.wav	470	40	505f0a589e01f0a1
 no-bat-sounds/Sonniss - SBve_Chevrolet Cruze Idle 2000RPM 3000RPM 4000RPM 002 Exterior.wav	735	288	b89db52d595cdb6b
 no-bat-sounds/Sonniss - Small Vibrating Saw - On Off Close [Dynamic Mono].wav	975	491	58e80d542d813d0b
 no-bat-sounds/Sonniss - The Chris Alan - Quadcopter Drone Flight - Binaural Mic - Drone On Hover Maneuver Hover Land Drone Off.wav	82	23	6a940193d61e1ae3
@@ -368,7 +368,7 @@ no-bat-sounds/XC1174132 -  - Stauroderus scalaris.wav	354	85	82e04ce5830367b2
 no-bat-sounds/XC1175161 - Large Conehead - Ruspolia nitidula.wav	217	56	167ded78eeb45d62
 no-bat-sounds/XC1180464 -  - Hexacentrus japonicus.wav	150	22	18f4fb3e95e14ea5
 no-bat-sounds/XC1180736 - Eurasian Red Squirrel - Sciurus vulgaris.wav	54	0	c4d3f0a055b1256d
-no-bat-sounds/XC1182094 - Upland Green Bush-cricket - Tettigonia cantans.wav	916	151	a598c71281edbf9c
+no-bat-sounds/XC1182094 - Upland Green Bush-cricket - Tettigonia cantans.wav	928	149	6c8b6439427bf249
 no-bat-sounds/XC1182099 -  - Pholidoptera aptera.wav	114	38	e5bb6f90070feb2b
 no-bat-sounds/XC1182137 - Bog Bush-cricket - Metrioptera brachyptera.wav	958	370	edb805a358286461
 no-bat-sounds/XC1182847 - Greater White-toothed Shrew - Crocidura russula.wav	141	79	fd5e2f41f9b97e35

@@ -83,7 +83,7 @@ pub fn OverlayRow(
 }
 
 /// Keep, on the rows whose marks are regions: the call detection results of
-/// the method chosen in the Call detection tab, and the low-gain ADC
+/// the method chosen in the Calls tab, and the low-gain ADC
 /// stretches. It keeps them as annotations, in place of the ones kept from
 /// the same program before (`crate::kept`).
 pub(super) fn keep_button(state: AppState, overlay: Overlay) -> Option<impl IntoView> {

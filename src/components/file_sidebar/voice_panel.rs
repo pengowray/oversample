@@ -611,7 +611,7 @@ pub(crate) fn VoicePanel() -> impl IntoView {
     crate::voice::tab_opened(state);
     let is_open = Memo::new(move |_| crate::voice::open_sound(state).is_some());
 
-    let part = Memo::new(move |_| region::shown_part(state, tabs::needs(RightSidebarTab::Voice)?));
+    let part = Memo::new(move |_| region::shown_part(state, tabs::needs(state, RightSidebarTab::Voice)?));
     let voice = follow::<VoiceOfPart>(state, move || {
         let settings = state.voice.settings().get();
         Some(Wanted {

@@ -473,7 +473,7 @@ impl CallScanner {
             }
             history.push(column);
             let event = if column.is_silent() {
-                detector.gap()
+                detector.silence()
             } else {
                 detector.process(column)
             };
@@ -771,6 +771,28 @@ mod tests {
         starts.extend(add_calls(&mut x, rate, 2.02, 8, 1));
         let result = scan_calls(&x, rate, &CallScanParams::default());
         assert_found(&result, &starts, "silence");
+    }
+
+    /// As a noise gate leaves a recording: nothing at all between the calls.
+    #[test]
+    fn calls_with_digital_silence_between_them_are_found() {
+        let rate = 384_000;
+        let mut x = vec![0.0f32; secs(rate, 4.0)];
+        let call = faded_chirp(rate as f32, 60_000.0, 30_000.0, 0.24, secs(rate, 0.005));
+        let starts: Vec<f64> = (0..36)
+            .map(|i| 0.1 + f64::from(i) * 0.1 + 0.004 * f64::from(i * 7 % 5))
+            .collect();
+        for &t in &starts {
+            add(&mut x, secs(rate, t), &call);
+        }
+        let result = scan_calls(&x, rate, &CallScanParams::default());
+        // The floor is learned from the first call.
+        assert!(
+            result.calls.len() >= starts.len() - 3,
+            "{}",
+            result.calls.len()
+        );
+        assert!(result.calls.last().unwrap().start_s > 3.5);
     }
 
     #[test]

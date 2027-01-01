@@ -72,7 +72,7 @@ pub(crate) fn AnalysisPanel() -> impl IntoView {
     });
     let part = Memo::new(move |_| {
         stored.get()?;
-        region::shown_part(state, tabs::needs(RightSidebarTab::Analysis)?)
+        region::shown_part(state, tabs::needs(state, RightSidebarTab::Analysis)?)
     });
 
     let file_tests = follow::<FileTests>(state, move || {

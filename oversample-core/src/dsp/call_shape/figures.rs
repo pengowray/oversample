@@ -120,7 +120,7 @@ pub struct CallFigures {
 impl CallFigures {
     /// Probably a bat call, and no echo of one.
     pub fn is_bat_call(&self) -> bool {
-        matches!(self.kind, Some(CallKind::Bat | CallKind::Single))
+        self.kind.is_some_and(CallKind::is_bat_call)
     }
 
     pub fn is_echo(&self) -> bool {

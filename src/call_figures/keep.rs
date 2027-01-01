@@ -1,4 +1,4 @@
-//! The Call measurements tab's Keep: each call as an annotation with its name
+//! The Calls tab's Keep: each call as an annotation with its name
 //! and figures, which Regenerate can make again (`crate::kept::measured`).
 
 use super::text;
@@ -32,8 +32,9 @@ pub struct Saved {
 const QUIET: &str = "#999999";
 
 impl KeptMeasure for CallsOfPart {
-    const ID: &'static str = "call-figures-4";
+    const ID: &'static str = "call-figures-5";
     const TITLE: &'static str = "Call measurements";
+    const TAB: &'static str = "Calls";
     type Saved = Saved;
     type Extra = ();
 

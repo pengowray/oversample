@@ -6,7 +6,7 @@ import { LEFT, RIGHT, V3_BYTES, V3_CLASSES, V3_FILE, status, storeModels, wav, t
 import { openIn } from "./streamed_util";
 
 /**
- * The Call detection tab while an analysis runs: nothing under the progress
+ * The Calls tab while an analysis runs: nothing under the progress
  * row moves, also when the analysis starts or ends, the bar fills once, and
  * one line says what is being analysed and then what has results.
  *
@@ -48,7 +48,7 @@ async function open(page: Page, method: string, waitMs: number) {
   const tabs = page.locator(".sidebar-tab-dropdown").last();
   if (!(await tabs.isVisible())) await page.locator(".toolbar-sidebar-tab-right").click();
   await tabs.click();
-  await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+  await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
   await pickMethod(page, method);
   await watch(page);
   await openIn(page, file(), null);

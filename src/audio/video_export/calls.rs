@@ -1,4 +1,4 @@
-//! The marks of the Call measurements tab in an MP4 export: each call's line and
+//! The marks of the Calls tab in an MP4 export: each call's line and
 //! name, as over the main view's spectrogram. The calls are measured for the
 //! whole video before its first frame.
 

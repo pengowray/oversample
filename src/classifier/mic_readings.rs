@@ -1,7 +1,7 @@
 //! The live mic's readings, kept while a recording is made, so that the birds
 //! heard during it are in its results as soon as it has its sound, and can be
 //! kept as annotations. It works for a recording of any length, also with the
-//! Call detection tab closed.
+//! Calls tab closed.
 //!
 //! `crate::live_embedding` gives each reading to [`add`], at its time in the live
 //! view (seconds since the first sample of the live buffer). Before a recording,

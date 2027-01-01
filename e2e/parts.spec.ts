@@ -122,7 +122,7 @@ test("parts: a pulse is the part in every tab, and the arrows go to the next one
   await expect.poll(async () => (await snap(page)).partStart).toBeGreaterThan(first.partEnd!);
   const second = await snap(page);
   expect(nearest(second.partStart!)).toBe(starts[starts.indexOf(nearest(first.partStart!)) + 1]);
-  for (const tab of ["Voice (beta)", "Data analysis", "Call detection", "Stereo image"]) {
+  for (const tab of ["Voice (beta)", "Data analysis", "Calls", "Stereo image"]) {
     await opensTab(page, tab);
     await expect(name(page)).toHaveText("Pulse");
     expect((await snap(page)).partStart).toBe(second.partStart);
@@ -152,20 +152,19 @@ test("parts: Data analysis measures the part, and an open row stays open", async
   await expect(page.getByText("Analyse whole file")).toHaveCount(0);
 });
 
-test("parts: Call detection lists the calls of the part", async ({ page }) => {
-  await opens(page, "Call detection");
+test("parts: the Calls tab lists the calls of the part", async ({ page }) => {
+  await opens(page, "Calls");
   await page.locator(".cd-method-btn").click();
   await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
-  const heading = page.locator(".cd-head-title", { hasText: /^In this (recording|part)$/ });
-  const rows = page.locator(".detection-list tbody tr");
-  await expect(heading).toHaveText("In this recording", { timeout: 30_000 });
+  const rows = page.locator(".cf-list tr.detection-row");
+  await picks(page, "Whole file");
+  await expect.poll(() => rows.count(), { timeout: 30_000 }).toBeGreaterThan(25);
   const all = await rows.count();
-  expect(all).toBeGreaterThan(25);
   await selects(page, 0.5, 0.9, 20, 60);
-  // A selection does not change the list until it is chosen as the part.
+  // A selection does not change the list of the whole file.
   await expect(rows).toHaveCount(all);
   await picks(page, "Selection");
-  await expect(heading).toHaveText("In this part");
+  await expect.poll(() => rows.count()).toBeLessThan(8);
   const { partStart, partEnd } = await snap(page);
   const within = callTimes(LEFT, SECS).filter((t) => t + 0.005 > partStart! && t < partEnd!);
   await expect.poll(() => rows.count()).toBeGreaterThanOrEqual(within.length - 1);
@@ -231,11 +230,11 @@ test("parts: a pulse locked in one recording leaves other recordings free", asyn
 });
 
 test("parts: a click in the calls list keeps the list of a selection", async ({ page }) => {
-  await opens(page, "Call detection");
+  await opens(page, "Calls");
   await page.locator(".cd-method-btn").click();
   await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
-  const rows = page.locator(".detection-list tbody tr");
-  await expect.poll(() => rows.count(), { timeout: 30_000 }).toBeGreaterThan(25);
+  const rows = page.locator(".cf-list tr.detection-row");
+  await expect.poll(() => rows.count(), { timeout: 30_000 }).toBeGreaterThan(15);
   await selects(page, 0.5, 0.9, 20, 60);
   await picks(page, "Selection");
   await expect.poll(() => rows.count()).toBeLessThan(8);
@@ -248,17 +247,17 @@ test("parts: a click in the calls list keeps the list of a selection", async ({ 
 });
 
 test("parts: a click in the calls list keeps the list, with Selection chosen and nothing selected", async ({ page }) => {
-  await opens(page, "Call detection");
+  await opens(page, "Calls");
   await page.locator(".cd-method-btn").click();
   await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
-  const rows = page.locator(".detection-list tbody tr");
-  await expect.poll(() => rows.count(), { timeout: 30_000 }).toBeGreaterThan(25);
+  const rows = page.locator(".cf-list tr.detection-row");
+  await expect.poll(() => rows.count(), { timeout: 30_000 }).toBeGreaterThan(15);
   await selects(page, 0.5, 0.9, 20, 60);
   await picks(page, "Selection");
   const box = (await page.locator(".main-view .chart-stage > canvas").boundingBox())!;
   await page.mouse.click(box.x + box.width * 0.8, box.y + box.height * 0.5);
-  await expect(name(page)).toHaveText("Whole file");
-  await expect.poll(() => rows.count()).toBeGreaterThan(25);
+  await expect(name(page)).toHaveText("In view");
+  await expect.poll(() => rows.count()).toBeGreaterThan(15);
   const all = await rows.count();
   await rows.nth(1).click();
   await page.waitForTimeout(400);

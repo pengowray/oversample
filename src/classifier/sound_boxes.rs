@@ -210,7 +210,7 @@ fn bands_heard(run: &super::ClassifierRun, class: u16, from_s: f64, to_s: f64) -
 /// `source` (at sample rate `rate`), from a score of `min`, measured one
 /// stretch at a time with the page drawing in between. `progress` gets the
 /// part done, 0 to 1. `None` once `alive` is false. Nothing is kept for the
-/// Call detection tab.
+/// Calls tab.
 pub async fn boxes_of_run(
     source: &dyn oversample_core::audio::source::AudioSource,
     channels: MeasuredChannels,
@@ -358,7 +358,7 @@ pub fn all_measured(state: AppState, file: u64, part: PartOf) -> bool {
 }
 
 /// Measure the current file's stretches that have no box yet, while the
-/// Call detection tab shows Birds and bats.
+/// Calls tab shows Birds and bats.
 pub fn measure_when_shown(state: AppState) {
     Effect::new(move || {
         version().track();

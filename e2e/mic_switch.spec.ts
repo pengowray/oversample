@@ -611,7 +611,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await page.locator(".toolbar-sidebar-tab-right").click();
     const tabs = page.locator(".sidebar-tab-dropdown").last();
     await tabs.click();
-    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
     await records(page, to);
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText("Birds and bats", { exact: true }).click();
@@ -635,7 +635,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await opensApp(page);
     await page.locator(".toolbar-sidebar-tab-right").click();
     await page.locator(".sidebar-tab-dropdown").last().click();
-    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
     await records(page, "To file");
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
@@ -655,7 +655,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await opensApp(page);
     await page.locator(".toolbar-sidebar-tab-right").click();
     await page.locator(".sidebar-tab-dropdown").last().click();
-    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
     await page.keyboard.press("l");
     await systemDefault(page).click();
     await hearsAudio(page);
@@ -698,7 +698,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await expect(files(page)).toContainText("recovered_a.wav");
     await page.locator(".toolbar-sidebar-tab-right").click();
     await page.locator(".sidebar-tab-dropdown").last().click();
-    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();
     const tab = page.locator(".sidebar-panel", { hasText: "At the play position" }).last();
@@ -715,7 +715,7 @@ test.describe("a save that takes minutes, in the apps", () => {
     await opensApp(page);
     await page.locator(".toolbar-sidebar-tab-right").click();
     await page.locator(".sidebar-tab-dropdown").last().click();
-    await page.locator(".sidebar-tab-option", { hasText: "Call detection" }).dispatchEvent("mousedown");
+    await page.locator(".sidebar-tab-option", { hasText: /^Calls$/ }).dispatchEvent("mousedown");
     await records(page, "To memory");
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText(/^BirdNET\+ V3/).click();

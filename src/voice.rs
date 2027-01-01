@@ -124,7 +124,7 @@ pub fn choose_settings(state: AppState, settings: VoiceSettings) {
 
 /// [`open_recording`] with the channels the Voice tab measures.
 pub fn open_sound(state: AppState) -> Option<Sound> {
-    open_recording(state, tabs::needs(RightSidebarTab::Voice)?.view(state))
+    open_recording(state, tabs::needs(state, RightSidebarTab::Voice)?.view(state))
 }
 
 /// There is sound to measure: a recording, or what the microphone gives. Tracked.

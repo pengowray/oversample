@@ -97,7 +97,7 @@ pub(crate) fn PsdPanel() -> impl IntoView {
     let log_scale = RwSignal::new(false);
     let peak_range = state.psd.peak_range();
 
-    let part = Memo::new(move |_| region::shown_part(state, tabs::needs(RightSidebarTab::Psd)?));
+    let part = Memo::new(move |_| region::shown_part(state, tabs::needs(state, RightSidebarTab::Psd)?));
     let part_band = Memo::new(move |_| part.with(|p| p.as_ref()?.band));
     let measured = follow::<PowerSpectrum>(state, move || {
         let part = part.get()?;

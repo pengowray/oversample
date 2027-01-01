@@ -18,7 +18,7 @@ import {
 import { openIn } from "./streamed_util";
 
 /**
- * What the Call detection tab says in states that are easy to miss: a part that
+ * What the Calls tab says in states that are easy to miss: a part that
  * was stopped or never analysed, a step that only some parts have, another
  * method's failure, no recording open. And the keyboard focus, the height of
  * the buttons and the width of the list.
@@ -90,7 +90,7 @@ async function pickStep(page: Page, step: string) {
 async function open(page: Page, method: string, secs: number, options = {}, files = V3_FILES, step?: string) {
   await storeModels(page, { ...OPTIONS, ...options }, files);
   await page.goto("/");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await pickMethod(page, method);
   if (step) await pickStep(page, step);
   await openIn(page, recording(secs), null);
@@ -454,7 +454,7 @@ test("BirdNET+ V3.0: the list fits the sidebar in a recording of 2 min 30 s", as
 test("without a recording the tab says so, and does not ask for an Analyse", async ({ page }) => {
   await storeModels(page, OPTIONS, V3_FILES);
   await page.goto("/");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await pickMethod(page, BOTH);
   // With the results switched off.
   await page.locator(".cd-gear").click();
@@ -487,5 +487,6 @@ test("with a timeline open the tab says that it needs one of its recordings", as
     await expect(page.locator(".cd-recording")).toBeHidden();
   }
   await pickMethod(page, "In-built bat call detection");
-  await expect(page.locator(".cd-inbuilt")).toHaveText("Not available for a timeline. Open one of its recordings.");
+  await expect(page.locator(".part-bar")).toContainText("Not available for a timeline. Open one of its recordings.");
+  await expect(page.locator(".cf-panel")).toHaveCount(0);
 });

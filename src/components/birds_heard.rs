@@ -1,5 +1,5 @@
 //! The list of birds that the live mic heard for the open track
-//! (`crate::birds_heard`), in the Call detection tab and in the
+//! (`crate::birds_heard`), in the Calls tab and in the
 //! picture-in-picture box.
 
 use crate::audio::live_recording::open_entry;

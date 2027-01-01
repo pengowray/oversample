@@ -75,7 +75,7 @@ pub enum Off {
     NoPartBand,
     /// Its "Keep peaks as annotations": there are none.
     NoPeaks,
-    /// The Call measurements tab found no call in the part.
+    /// The Calls tab found no call in the part.
     NoCallFigures,
     /// The Voice tab's Keep: no pitch was found.
     NoVoice,
@@ -115,7 +115,7 @@ pub enum Off {
     NoLowGain,
     Detecting,
     NothingToKeep,
-    /// A pin in the Call detection tab: the "Call detection results" overlay,
+    /// A pin in the Calls tab: the "Call detection results" overlay,
     /// which has the rows above the spectrogram, is switched off.
     ResultsHidden,
     /// Test sounds: the heard band is above or below what they can play.
@@ -170,7 +170,7 @@ pub enum Off {
 }
 
 pub const BEING_SAVED: &str = "This recording is still being saved.";
-pub const CALLS_NOT_SEARCHED: &str = "First pick the in-built detector in the Call detection tab.";
+pub const CALLS_NOT_SEARCHED: &str = "First pick the in-built detector in the Calls tab.";
 pub const NO_CALLS: &str = "The in-built detector found no calls in this recording.";
 
 impl Off {
@@ -299,7 +299,7 @@ impl Off {
             ),
             Off::FullRange => "The frequency range is already the full range.".into(),
             Off::NoiseLeftOut => {
-                "Only noise to keep. Turn on \"Include noise\" in the Call detection tab.".into()
+                "Only noise to keep. Turn on \"Include noise\" in the Calls tab.".into()
             }
             Off::ScenesFull => format!(
                 "This recording has {} scenes, the most it can have.",
@@ -523,13 +523,13 @@ pub fn copy_recording(state: AppState) -> Option<Off> {
     one_recording(state).or_else(|| being_made(state))
 }
 
-/// A pin in the Call detection tab, which shows or removes a row above the
+/// A pin in the Calls tab, which shows or removes a row above the
 /// spectrogram. The rows are part of the "Call detection results" overlay.
 pub fn pin(state: AppState) -> Option<Off> {
     (!state.boxes_on()).then_some(Off::ResultsHidden)
 }
 
-/// Analyse in the Call detection tab, which reads the whole open recording.
+/// Analyse in the Calls tab, which reads the whole open recording.
 pub fn analyse(state: AppState) -> Option<Off> {
     being_made(state).or_else(|| {
         let open = state.library.current_index().get();

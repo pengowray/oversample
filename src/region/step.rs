@@ -54,7 +54,7 @@ pub fn at_moment(items: impl Iterator<Item = (f64, f64)>, t: f64, playing: bool)
     best.map(|(i, _)| i)
 }
 
-/// The call in the Call detection tab that is shown: while playing the newest
+/// The call in the Calls tab that is shown: while playing the newest
 /// one that has begun, else the one picked in the list, else the nearest to
 /// the play position. Tracked.
 pub(super) fn call_now(state: AppState) -> Option<Item> {
@@ -214,7 +214,7 @@ pub fn has(state: AppState, part: &Part, dir: Dir) -> Option<bool> {
 /// The part to select, annotate or zoom to now. Not tracked.
 pub fn part_now(state: AppState) -> Option<Part> {
     untrack(|| {
-        let needs = super::tabs::needs(state.panels.right_tab().get())?;
+        let needs = super::tabs::needs(state, state.panels.right_tab().get())?;
         find(state, needs).ok().map(|f| f.part)
     })
 }

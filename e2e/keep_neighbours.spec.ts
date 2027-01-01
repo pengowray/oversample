@@ -83,7 +83,7 @@ async function pickMethod(page: Page, name: string) {
 /** Load the page again, as a new session, with `file` under Birds and bats. */
 async function session(page: Page, file: string) {
   await page.goto("/");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await pickMethod(page, BOTH);
   await openIn(page, file, null);
 }

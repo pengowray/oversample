@@ -1,4 +1,4 @@
-//! The combined scan, the Call detection tab's Birds and bats method: every model
+//! The combined scan, the Calls tab's Birds and bats method: every model
 //! that suits the recording, one after another, so one Analyse finds bird
 //! boxes, bat calls and the species of both.
 //!
@@ -447,7 +447,7 @@ pub struct FoundBox {
 
 /// Everything [`found_boxes_of`] reads: the results of each stage of the
 /// combined scan on one file and channels, and the settings that pick from
-/// them. The Call detection tab fills it from its own results
+/// them. The Calls tab fills it from its own results
 /// ([`found_boxes`]); Regenerate of a kept set from runs of its own
 /// (`crate::kept::regenerate`).
 #[derive(Clone, Copy)]

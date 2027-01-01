@@ -46,7 +46,7 @@ the selection or the view for this.
 | In view | What the main view shows. Its ends move in steps, so a view that follows playback is not a new part with each frame |
 | Selection, Annotation | The selection, or the selected annotations |
 | Pulse | The newest pulse while the recording plays, else the one that was clicked or stepped to |
-| Detected call | The same for the Call detection tab's list |
+| Detected call | The same for the Calls tab's list |
 | Play position | The last moment before it. `Needs::moment_s` says how long |
 | Microphone | The newest sound. It cannot be chosen: it is used while the mic is on |
 
@@ -200,11 +200,12 @@ The in-built detector's calls are a `Measure`, `DetectedCalls`
 also reads the 8 s before it, because the detector's noise level and kinds depend
 on them. Everything that lists calls gets them from these pieces:
 
-- the Call detection tab and Regenerate, through `call_scan::read`;
-- the Call measurements tab, its marks, CSV, Keep and the MP4 export, through
+- the detection boxes, the call trains, their Keep and Regenerate, through
+  `call_scan::read`;
+- the list in the Calls tab, the marks, CSV, its Keep and the MP4 export, through
   `CallsOfPart` (`dsp/call_shape/`). Its pieces are 2 s, because the figures take
   20 times as long as finding the calls, but each searches the whole 8 s piece
-  around it. The two lists are therefore the same. Measuring never adds, removes,
+  around it. The boxes and the list therefore have the same calls. Measuring never adds, removes,
   joins or splits a call: change the detector for that, and raise `DETECTOR_ID`
   and the number in `CallsOfPart::ID`.
 
@@ -382,10 +383,10 @@ the region, and would take the part for a set of the whole recording.
 |---|---|---|
 | Power spectrum | Selection, else whole file | Looks for peaks in the part's frequency range when it has one |
 | Voice | Selection, else in view | The strip under the spectrogram and the Formants box use the same pieces (`ahead`) |
-| Call measurements | Selection, else in view | The marks over the spectrogram use the same pieces (`ahead`). A selection or annotation of 0.5 s or less with no call in it is measured as one sound (`MarkedSound`) |
+| Calls, in-built method | Selection, else in view | The marks over the spectrogram use the same pieces (`ahead`). A selection or annotation of 0.5 s or less with no call in it is measured as one sound (`MarkedSound`) |
 | Stereo image | Play position while playing, else selection, else in view | |
 | Data analysis | Whole file | See below |
-| Call detection | Whole file | See below |
+| Calls, other methods | Whole file | See below |
 
 Data analysis has three measures (`oversample-core/src/dsp/data_tests.rs`):
 
@@ -402,12 +403,13 @@ Data analysis has three measures (`oversample-core/src/dsp/data_tests.rs`):
 It reads one channel, never a mix: a mean of two channels has sample values
 that are in neither.
 
-The part filters the lists of Call detection
+The Calls tab has a different `Needs` for the in-built method than for the
+others (`region/tabs.rs`). With a classifier, the part filters the lists
 (`call_detection_panel/listed.rs`), and Keep says that it includes results
 outside the part. While a part is chosen a classifier has the button "Analyse
 this part" beside "Analyse whole file"; windows that have been scored are not
-scored again. The in-built detector on its own always reads the whole
-recording. The bar is left out where the tab works without a
+scored again. The search behind the in-built method's boxes and trains
+always reads the whole recording. The bar is left out where the tab works without a
 part: with the mic on, and in a timeline (`Needs::works_without`).
 
 "Birds and bats" has the button too, and then every step keeps to the part:
@@ -479,6 +481,6 @@ part: with the mic on, and in a timeline (`Needs::works_without`).
 - The classifiers' runs and their progress. A model runs in a worker of its
   own and takes seconds or minutes, so it does not need the turns that `queue`
   gives to work on the main thread, and it has Stop where a measure pauses.
-- `AppState::call_detection` has the detections that the Call detection tab
+- `AppState::call_detection` has the detections that the Calls tab
   shows, with their trains and the row that is selected. The list of calls is
   the same one as in the store (an `Arc`), not a copy.

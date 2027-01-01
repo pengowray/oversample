@@ -74,7 +74,7 @@ async function listed(page: Page): Promise<string> {
     const table = document.querySelector(".detection-table");
     if (!table) return null;
     const col = [...table.querySelectorAll("th")].findIndex((h) => h.textContent === "kHz");
-    return [...table.querySelectorAll("tbody tr")].map((r) => parseFloat(r.children[col]?.textContent ?? ""));
+    return [...table.querySelectorAll("tr.detection-row")].map((r) => parseFloat(r.children[col]?.textContent ?? ""));
   });
   if (!khz) return "no table";
   const within = (range: number[]) => khz.filter((f) => f >= range[0] && f <= range[1]).length;
@@ -87,8 +87,8 @@ async function listed(page: Page): Promise<string> {
 const expectListed = (page: Page, what: string) =>
   expect.poll(() => listed(page), { timeout: 60_000 }).toBe(what);
 
-/** The heading's count of calls and trains. */
-const found = (page: Page) => page.locator(".cd-head-fact").first();
+/** The heading's count of calls. */
+const found = (page: Page) => page.locator(".cf-count");
 const calls = (s: Sound) => `${callTimes(s, SECS).length} bat calls`;
 
 /** The channels whose call boxes are drawn on the spectrogram, by the lime of
@@ -117,12 +117,15 @@ const expectDrawn = (page: Page, what: string) =>
 async function openBats(page: Page, file: string, threshold: number | null = null) {
   await page.goto("/");
   await openIn(page, at(file), threshold);
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await pickMethod(page, "In-built bat call detection");
   await page.locator(".cd-gear").click();
   await page.locator(".cd-settings").getByRole("switch", { name: /^Call detection results/ }).check();
-  await page.locator(".cd-in-force").click();
+  await page.locator(".cd-gear").click();
   await expect(page.locator(".cd-settings")).toBeHidden();
+  // The list starts with the part in view.
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "Whole file" }).click();
 }
 
 for (const [what, threshold] of [
@@ -143,7 +146,7 @@ for (const [what, threshold] of [
     await expect(found(page)).toContainText(calls(RIGHT));
     // A channel with noise only.
     await choose(page, "Centre");
-    await expect(found(page)).toHaveText("Nothing detected");
+    await expect(page.locator(".cf-panel .voice-message")).toContainText("No calls or clicks found");
     await choose(page, "Surround left");
     await expectListed(page, "left");
     await expect(found(page)).toContainText(calls(LEFT));
@@ -165,7 +168,7 @@ test("calls of other channels are not drawn while the tab is closed", async ({ p
   await expectDrawn(page, "left");
   await choose(page, "Surround right");
   await expectDrawn(page, "none");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await expectListed(page, "right");
   await expectDrawn(page, "right");
 });
@@ -174,7 +177,7 @@ test("other channels chosen during a search start a search of their own", async 
   test.setTimeout(180_000);
   await openBats(page, "long.wav");
   await choose(page, "Centre");
-  await expect(found(page)).toHaveText("Nothing detected", { timeout: 60_000 });
+  await expect(page.locator(".cf-panel .voice-message")).toContainText("No calls or clicks found", { timeout: 60_000 });
   // Choose each in turn, the next one while the search of the last goes on. A
   // search that was stopped leaves no result, so each choice starts one. At
   // full speed a search ends in 0.1 s.
@@ -203,7 +206,13 @@ test("other channels chosen during a search start a search of their own", async 
   expect(searching).toBe(4);
   await slow.send("Emulation.setCPUThrottlingRate", { rate: 1 });
   await expectListed(page, "right");
-  await expect(found(page)).toContainText(/^\d+ bat calls/);
+  // The count grows while the calls are measured.
+  const settled = async () => {
+    const before = await found(page).textContent();
+    await page.waitForTimeout(1500);
+    return before === (await found(page).textContent());
+  };
+  await expect.poll(settled, { timeout: 30_000 }).toBe(true);
   const right = await found(page).textContent();
   await choose(page, "Surround left");
   await expectListed(page, "left");
@@ -219,7 +228,7 @@ test("annotations already added stay when other channels are chosen", async ({ p
   await openBats(page, "six.wav");
   await choose(page, "Surround left");
   await expectListed(page, "left");
-  await page.locator('.cd-fold[data-fold="annotate"] .cd-fold-head').click();
+  await page.locator('.cd-fold[data-fold="trains"] .cd-fold-head').click();
   await page.locator(".cd-add-btn").click();
   await expect.poll(async () => (await annotations(page)).length).toBeGreaterThan(0);
   const added = await annotations(page);
@@ -258,18 +267,24 @@ async function chooseStereo(page: Page, name: string) {
   await page.waitForTimeout(500);
 }
 
-test("a stereo file is searched once, whichever channel is chosen", async ({ page }) => {
+test("the boxes of a stereo file are searched once, and the list has the calls of the chosen channel", async ({ page }) => {
   test.setTimeout(120_000);
   await openBats(page, "two.wav");
   await expectListed(page, "left and right");
-  const before = await found(page).textContent();
-  // A new search makes a new table.
-  await page.locator(".detection-table").evaluate((t) => t.setAttribute("data-first", ""));
-  for (const name of ["Left", "Right", "Diff (L-R)", "Mono (L+R)", "Stereo"]) {
+  // A new search makes a new fold.
+  const trains = page.locator('.cd-fold[data-fold="trains"]');
+  const before = await trains.locator(".cd-fold-head").textContent();
+  await trains.evaluate((t) => t.setAttribute("data-first", ""));
+  for (const [name, has] of [
+    ["Left", "left"],
+    ["Right", "right"],
+    ["Mono (L+R)", "left and right"],
+    ["Stereo", "left and right"],
+  ]) {
     await chooseStereo(page, name);
-    await expect(page.locator(".detection-table[data-first]")).toHaveCount(1);
-    expect(await listed(page)).toBe("left and right");
-    await expect(found(page)).toHaveText(before!);
+    await expectListed(page, has);
+    await expectDrawn(page, "left and right");
+    await expect(page.locator('.cd-fold[data-first] .cd-fold-head')).toHaveText(before!);
   }
 });
 
@@ -280,7 +295,7 @@ test("a classifier reads the channels chosen and keeps each choice's results", a
   test.setTimeout(120_000);
   const asked = await openV3(page, at("six.wav"), true);
   await choose(page, "Mono mix");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await expect(page.locator(".cd-method-name")).toHaveText("BirdNET+ V3.0");
   // Each new choice is analysed without pressing Analyse, as a new file is.
   await expectSpecies(page, "both");
@@ -305,7 +320,7 @@ test("other channels chosen during a classifier run stop it", async ({ page }) =
   // Of more than one piece.
   const asked = await openV3(page, at("long.wav"), true, 2000);
   await choose(page, "Surround left");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   // The first piece's windows are in, and the run waits for the worker.
   await expectSpecies(page, "left");
   // The live view's reading of that window can be in the list before the run
@@ -331,7 +346,7 @@ test("the live view's readings are of the channels chosen", async ({ page }) => 
   const stop = () =>
     page.evaluate(() => (window as unknown as { __oversample_classifier: Hook }).__oversample_classifier.cancel());
   await choose(page, "Surround left");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await expect.poll(() => starts(asked)).toBe(1);
   await stop();
   // Paused: the reading at the play position.
@@ -356,7 +371,7 @@ test("the live view's readings are of the channels chosen", async ({ page }) => 
 test("a stereo file is analysed once, whichever channel is chosen", async ({ page }) => {
   test.setTimeout(120_000);
   const asked = await openV3(page, at("two.wav"), true);
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await expectSpecies(page, "both");
   await expect.poll(async () => (await status(page)).results.map((r) => r.complete)).toEqual([true]);
   const runs = starts(asked);
@@ -384,7 +399,7 @@ test("a match below the minimum confidence is listed in grey, marked low", async
     },
     [{ name: V3_FILE, bytes: V3_BYTES }],
   );
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   const rows = page.locator(".cd-list tbody tr.detection-row");
   await expect(rows).toHaveCount(2, { timeout: 30_000 });
   await expect(rows.nth(0)).toContainText("Black-faced Warbler");

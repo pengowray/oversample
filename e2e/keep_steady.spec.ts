@@ -57,7 +57,7 @@ const runIs = async (page: Page) => (await status(page)).run;
 async function keepThree(page: Page, waitMs: number) {
   await storeModels(page, worker(waitMs), FILES);
   await page.goto("/");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await pickMethod(page, "Birds and bats");
   await openIn(page, file(), null);
   const uk = await page.locator(".detection-region option", { hasText: /^UK:/ }).getAttribute("value");
@@ -86,14 +86,14 @@ async function keepThree(page: Page, waitMs: number) {
 test("a set whose settings differ from the tab's keeps its height, too", async ({ page }) => {
   test.setTimeout(120_000);
   await page.goto("/");
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await pickMethod(page, "In-built bat call detection");
   await openIn(page, file(), null);
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 60_000 });
-  const fold = page.locator('.cd-fold[data-fold="annotate"]');
-  if (!(await page.locator(".cd-add-btn").isVisible())) await fold.locator(".cd-fold-head").click();
-  await page.locator(".cd-add-btn").click();
-  await page.locator(".cd-in-force").click();
+  await page.locator(".overlays-btn").click();
+  await page.locator('.overlay-row[data-overlay="Detections"] .overlay-row-keep').click();
+  await page.keyboard.press("Escape");
+  await page.locator(".cd-gear").click();
   const lowest = page.locator('.cd-settings input[aria-label="Lowest bat frequency"]');
   await lowest.fill("20");
   await lowest.dispatchEvent("change");
@@ -202,7 +202,7 @@ async function contrast(page: Page, what: Locator): Promise<number> {
 test("an annotation's row has its whole name in a tooltip, and buttons that can be seen", async ({ page }) => {
   test.setTimeout(120_000);
   await openWithModels(page, file(), worker(0), [FILES[0]]);
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await expect.poll(async () => (await status(page)).results.some((r) => r.complete), { timeout: 60_000 }).toBe(true);
   const fold = page.locator('.cd-fold[data-fold="annotate"]');
   if (!(await page.locator(".cd-add-btn").isVisible())) await fold.locator(".cd-fold-head").click();

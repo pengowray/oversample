@@ -211,10 +211,10 @@ test("Copy as markers adds the cue points to your annotations once", async ({ pa
   await expect(sw).toHaveAttribute("aria-checked", "true");
 });
 
-test("detector results: the switch in the menu and in the Call detection tab agree, and its annotations are grouped", async ({ page }) => {
+test("detector results: the switch in the menu and in the Calls tab agree, and its annotations are grouped", async ({ page }) => {
   test.setTimeout(90_000);
   await open(page, "bursts.wav", burstWav());
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await page.locator(".cd-method-btn").click();
   await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 30_000 });
@@ -232,13 +232,12 @@ test("detector results: the switch in the menu and in the Call detection tab agr
   await expect(tabSwitch).toHaveAttribute("aria-checked", "true");
   await tabSwitch.click();
   await expect.poll(async () => differing(off, await pixels(page))).toBe(0);
-  await expect(page.locator(".cd-hidden-note")).toContainText("Results hidden");
   await openMenu(page);
   await expect(menuSwitch).toHaveAttribute("aria-checked", "false");
   await page.keyboard.press("Escape");
 
   // Annotations from the detector are listed under Automatic annotations.
-  await page.locator('.cd-fold[data-fold="annotate"] .cd-fold-head').click();
+  await page.locator('.cd-fold[data-fold="trains"] .cd-fold-head').click();
   await page.locator(".cd-add-btn").click();
   await openTab(page, "Annotations");
   const generated = page.locator(".origin-generated");
@@ -280,35 +279,39 @@ function batWav(): Buffer {
   return Buffer.concat([h, data]);
 }
 
-test("the menu's note for detector results has the Call detection tab's counts, in its words", async ({ page }) => {
+test("the menu's note for detector results has the Calls tab's counts, in its words", async ({ page }) => {
   test.setTimeout(90_000);
   await open(page, "bats.wav", batWav());
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   await page.locator(".cd-method-btn").click();
   await page.locator(".cd-method-opt .preset-main").getByText("In-built bat call detection", { exact: true }).click();
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 30_000 });
-  const fact = page.locator(".cd-head", { hasText: "In this recording" }).locator(".cd-head-fact");
-  await expect(fact).toHaveText(/^[1-9]\d* bat calls?, \d+ call trains?$/);
-  const found = (await fact.textContent())!.trim();
-  const others = page.locator(".cd-notes .detection-status-note", { hasText: "other detection" });
-  const parts = [found];
-  if ((await others.count()) > 0) parts.push((await others.textContent())!.trim());
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "Whole file" }).click();
+  const trains = page.locator('.cd-fold[data-fold="trains"] .cd-fold-head');
+  await expect(trains).toHaveText(/^\d+ call trains? in this recording$/, { timeout: 30_000 });
   await openMenu(page);
-  await expect(row(menu(page), "Detections").locator(".overlay-row-note")).toHaveText(
-    `${parts.join(", ")} · In-built bat call detection`,
-  );
+  const note = row(menu(page), "Detections").locator(".overlay-row-note");
+  await expect(note).toHaveText(/^[1-9]\d* bat calls?, .* · In-built bat call detection$/);
+  // The list's count grows while the calls are measured.
+  const counts = async () =>
+    [await page.locator(".cf-count").innerText(), (await trains.innerText()).replace(" in this recording", "")].join(", ");
+  const [bats, found] = (await note.innerText()).split(" · ")[0].split(", ");
+  await expect.poll(counts, { timeout: 30_000 }).toBe(`${bats}, ${found}`);
 });
 
 test("BattyBirdNET without results: the menu hides the call boxes that the in-built detector found", async ({ page }) => {
   test.setTimeout(90_000);
   await open(page, "bats.wav", batWav());
-  await openTab(page, "Call detection");
+  await openTab(page, "Calls");
   const pick = async (method: string) => {
     await page.locator(".cd-method-btn").click();
     await page.locator(".cd-method-opt .preset-main").getByText(method, { exact: true }).click();
   };
   await pick("In-built bat call detection");
   await expect(page.locator("tr.detection-row").first()).toBeVisible({ timeout: 30_000 });
+  // The names and figures of the calls are an overlay of their own.
+  await page.locator(".cf-panel").getByRole("switch", { name: /^Show on spectrogram/ }).click();
   // The boxes of the in-built detector are off at the start, BattyBirdNET's are on.
   const plain = await settled(page);
   await pick("BattyBirdNET");

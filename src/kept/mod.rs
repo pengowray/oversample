@@ -26,7 +26,7 @@ mod tests;
 pub use record::{ChannelsRead, GeneratedEntry, KeptRecord, KeptRecords};
 
 use crate::annotations::{Annotation, AnnotationId, AnnotationKind, AnnotationSet};
-use crate::call_annotations::{remove_annotations_where, AnnotateWhat};
+use crate::call_annotations::remove_annotations_where;
 use crate::classifier::{ClassifierRun, Method};
 use crate::part_of::{self, PartOf};
 use crate::state::store_fields::*;
@@ -69,26 +69,14 @@ pub fn annotations_text(n: usize) -> String {
 }
 
 thread_local! {
-    static CALL_WHAT: ArcRwSignal<AnnotateWhat> = ArcRwSignal::new(AnnotateWhat::Calls);
-    static CALL_BAT_ONLY: ArcRwSignal<bool> = ArcRwSignal::new(true);
     static COMBINED_NOISE: ArcRwSignal<bool> = ArcRwSignal::new(false);
     static MERGE: RefCell<HashMap<Method, ArcRwSignal<Option<bool>>>> = RefCell::new(HashMap::new());
 }
 
-/// The Keep options, shared by the Call detection tab and the Keep buttons
+/// The Keep options, shared by the Calls tab and the Keep buttons
 /// on the overlay rows. They last for the session.
 pub mod options {
     use super::*;
-
-    /// In-built detector: what to keep.
-    pub fn call_what() -> ArcRwSignal<AnnotateWhat> {
-        CALL_WHAT.with(Clone::clone)
-    }
-
-    /// In-built detector: "Bat calls only".
-    pub fn call_bat_only() -> ArcRwSignal<bool> {
-        CALL_BAT_ONLY.with(Clone::clone)
-    }
 
     /// Birds and bats: "Include noise".
     pub fn combined_noise() -> ArcRwSignal<bool> {

@@ -65,7 +65,9 @@ pub use trains::{group_trains, CallTrain, TrainParams};
 ///   reverberation are no longer lost (see [`detector`]).
 /// - `calls-6`: a call much louder than the audible band is not taken for an
 ///   audible sound (see [`classify`]).
-pub const DETECTOR_ID: &str = "calls-6";
+/// - `calls-7`: calls with digital silence between them, as in a recording made
+///   with a noise gate, are no longer lost (see [`detector`]).
+pub const DETECTOR_ID: &str = "calls-7";
 
 /// The part of [`DETECTOR_ID`] before the version number.
 pub const DETECTOR_NAME: &str = "calls";

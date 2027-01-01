@@ -1,11 +1,10 @@
-//! The part of the recording whose results the Call detection tab lists: the
+//! The part of the recording whose results the Calls tab lists: the
 //! one chosen in the bar above it (`crate::region`). The results themselves,
 //! the boxes on the spectrogram and Keep are for all that was analysed.
 
 use crate::canvas::tile_work::now_ms;
 use crate::kept::current::ToKeep;
-use crate::region::{self, tabs, Pick};
-use crate::state::store_fields::*;
+use crate::region::{self, tabs};
 use crate::state::{AppState, RightSidebarTab};
 use crate::web_util::sleep_ms;
 use leptos::prelude::*;
@@ -66,7 +65,7 @@ impl Listed {
 }
 
 fn now(state: AppState) -> Listed {
-    let Some(needs) = tabs::needs(RightSidebarTab::CallDetection) else {
+    let Some(needs) = tabs::needs(state, RightSidebarTab::CallDetection) else {
         return Listed::WholeRecording;
     };
     match region::find(state, needs) {
@@ -78,12 +77,6 @@ fn now(state: AppState) -> Listed {
         Err(why) if why.is_no_item() => Listed::Nothing,
         Err(_) => Listed::WholeRecording,
     }
-}
-
-/// The list follows the selection, also while nothing is selected and it is of
-/// the whole recording. Not tracked.
-pub(super) fn follows_selection(state: AppState) -> bool {
-    untrack(|| state.region.pick().get() == Pick::Selection && region::is_unlocked(state))
 }
 
 /// What is listed, for the tab's sections ([`listed`]).
@@ -126,12 +119,6 @@ pub(super) fn listed() -> ReadSignal<Listed> {
 }
 
 const OUTSIDE: &str = "Includes results outside this part.";
-
-/// Beside the in-built detector's Keep, while a part is listed: it keeps all
-/// results of the recording.
-pub(super) fn keeps_all_note(listed: ReadSignal<Listed>) -> impl IntoView {
-    note_row(move || (!listed.get().is_whole()).then_some(OUTSIDE))
-}
 
 /// Beside Keep, when it keeps other results than the list shows.
 pub(super) fn keep_note(listed: ReadSignal<Listed>, to_keep: Memo<ToKeep>) -> impl IntoView {
