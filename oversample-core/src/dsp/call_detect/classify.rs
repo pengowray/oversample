@@ -27,8 +27,14 @@
 //!    (default: more than 4 dB above its floor). Bats are silent there; birds,
 //!    voices and footsteps are not. Constant-frequency calls are exempt (see
 //!    below).
-//! 5. **Train**: bats call in trains, several calls a second at similar
-//!    frequencies. A call that passes the first four checks is a bat call
+//! 5. **Echo**: a louder call that passed these checks ended up to 30 ms before,
+//!    and had all the frequencies of this sound. An echo is quieter the later it
+//!    comes: at least 10 dB below the call up to 8 ms after it, and 18 dB after
+//!    that ([`ECHO_NEAR_MS`]). Two bats, or the calls of a feeding buzz, come
+//!    as close, but are closer in level. Echoes don't start or continue a
+//!    train, so one call and its echo are not two bat calls.
+//! 6. **Train**: bats call in trains, several calls a second at similar
+//!    frequencies. A call that passes the first five checks is a bat call
 //!    once a similar call (peak within 5 kHz) passed them in the last 0.6 s,
 //!    and at least one of the two is 18 dB above the floor, or both are
 //!    constant-frequency calls (see below). Until then it is a single.
@@ -36,7 +42,7 @@
 //! The first call of a train only becomes a bat call when the second arrives,
 //! so [`Verdict::earlier`] hands it back then, for a display to mark too.
 //!
-//! **Periodic pulses.** A detection that passes the first four checks is one of
+//! **Periodic pulses.** A detection that passes the first five checks is one of
 //! a run of periodic pulses ([`CallKind::PeriodicPulse`]) when it extends a run of
 //! 8 or more pulses at a similar frequency (peak within 1.5 kHz) with the same
 //! spacing, within 1 ms, up to 3 pulses in a row being allowed to go missing.
@@ -132,7 +138,7 @@
 //! band reaches 1 kHz below Nyquist instead of 95 kHz, so horseshoe bats above
 //! 100 kHz are found in recordings at 250 kHz or more.
 
-use super::detector::CallEvent;
+use super::detector::{CallEvent, ECHO_UNDER_DB};
 
 pub const DEFAULT_MIN_BAT_HZ: f32 = crate::dsp::ultrasonic::DEFAULT_LOWEST_BAT_HZ;
 pub const DEFAULT_MAX_AUDIBLE_DB: f32 = 4.0;
@@ -157,6 +163,15 @@ pub const PERIODIC_MIN_PULSES: u32 = 8;
 /// How far a pulse may be from the spacing of its run. The detector's times are
 /// whole columns, so this is at least a column at the app's 1 ms per column.
 pub const PERIODIC_TOLERANCE_MS: f32 = 1.0;
+
+/// An echo starts at most this long after the end of its call.
+pub const ECHO_MAX_MS: f32 = 30.0;
+/// Up to here after a call, a sound [`ECHO_UNDER_DB`] below it can be its echo.
+/// Later ones must be [`LATE_ECHO_UNDER_DB`] below it.
+pub const ECHO_NEAR_MS: f32 = 8.0;
+pub const LATE_ECHO_UNDER_DB: f32 = 18.0;
+/// An echo's range can reach this far beyond that of its call.
+pub const ECHO_BEYOND_HZ: f32 = 3_000.0;
 
 /// Most a constant-frequency stretch of a call may vary, from its lowest to
 /// its highest point; see [`DetectedCall::steady_s`](super::DetectedCall::steady_s).
@@ -214,6 +229,8 @@ pub enum CallKind {
     TooLow,
     /// A loud audible sound came at the same moment.
     Audible,
+    /// The echo of a call just before it.
+    Echo,
     /// Passes the checks, but no similar call came just before it (yet).
     Single,
     /// Passes the checks and follows a similar call: a bat call.
@@ -410,6 +427,12 @@ impl CallClassifier {
                 earlier: None,
             };
         }
+        if self.is_echo(event) {
+            return Verdict {
+                kind: CallKind::Echo,
+                earlier: None,
+            };
+        }
         if let Some(first) = self.periodic_pulses_since(event) {
             self.last_was_tone = true;
             self.tone_since = first;
@@ -457,6 +480,24 @@ impl CallClassifier {
         });
         self.next = (self.next + 1) % RECENT;
         verdict
+    }
+
+    /// Whether the detection is the echo of one of the recent calls; see the
+    /// module documentation.
+    fn is_echo(&self, event: &CallEvent) -> bool {
+        let samples = |ms: f32| (ms * 0.001 * self.sample_rate) as u64;
+        self.recent.iter().flatten().any(|r| {
+            let call = &r.event;
+            let after = event.start_sample.saturating_sub(call.end_sample);
+            let under = match after <= samples(ECHO_NEAR_MS) {
+                true => ECHO_UNDER_DB,
+                false => LATE_ECHO_UNDER_DB,
+            };
+            after <= samples(ECHO_MAX_MS)
+                && call.peak_db_above_floor - event.peak_db_above_floor >= under
+                && event.min_freq_hz >= call.min_freq_hz - ECHO_BEYOND_HZ
+                && event.max_freq_hz <= call.max_freq_hz + ECHO_BEYOND_HZ
+        })
     }
 
     /// When the detection extends a run of periodic pulses, the start of the run; see
@@ -628,6 +669,53 @@ mod tests {
                     .kind
             })
             .collect()
+    }
+
+    /// A call of 5 ms from 40 to 80 kHz that ends at 1 s, and a sound after it.
+    fn after_a_call(gap_ms: f32, under_db: f32, (lo, hi): (f32, f32)) -> CallKind {
+        let sample = |s: f32| (s * FS) as u64;
+        let event = |start_s: f32, db: f32, (lo, hi): (f32, f32)| CallEvent {
+            start_sample: sample(start_s),
+            end_sample: sample(start_s + 0.005),
+            peak_freq_hz: (lo + hi) / 2.0,
+            peak_db_above_floor: db,
+            audible_db_above_floor: 0.0,
+            min_freq_hz: lo,
+            max_freq_hz: hi,
+        };
+        let mut c = classifier();
+        assert_eq!(
+            c.classify(&event(0.995, 40.0, (40e3, 80e3))).kind,
+            CallKind::Single
+        );
+        let after = event(1.0 + gap_ms * 0.001, 40.0 - under_db, (lo, hi));
+        c.classify(&after).kind
+    }
+
+    #[test]
+    fn a_quieter_sound_just_after_a_call_is_its_echo() {
+        let range = (45e3, 75e3);
+        assert_eq!(after_a_call(5.0, 12.0, range), CallKind::Echo);
+        assert_eq!(after_a_call(25.0, 20.0, range), CallKind::Echo);
+        // As the next call of a feeding buzz, or of a second bat.
+        assert_eq!(after_a_call(5.0, 6.0, range), CallKind::Bat);
+        assert_eq!(after_a_call(25.0, 13.0, range), CallKind::Bat);
+        assert_eq!(after_a_call(40.0, 20.0, range), CallKind::Bat);
+        // With frequencies that the call did not have.
+        assert_eq!(after_a_call(5.0, 12.0, (45e3, 90e3)), CallKind::Single);
+    }
+
+    #[test]
+    fn an_echo_does_not_make_a_train() {
+        let mut c = classifier();
+        let mut loud = call(1.0, 50.0, 40.0);
+        loud.end_sample = loud.start_sample + 1_000;
+        let mut echo = call(1.0, 50.0, 25.0);
+        echo.start_sample = loud.end_sample + 1_000;
+        echo.end_sample = echo.start_sample + 500;
+        assert_eq!(c.classify(&loud).kind, CallKind::Single);
+        let verdict = c.classify(&echo);
+        assert_eq!((verdict.kind, verdict.earlier), (CallKind::Echo, None));
     }
 
     #[test]

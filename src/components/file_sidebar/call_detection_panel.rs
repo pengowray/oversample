@@ -150,6 +150,12 @@ fn kind_tooltip(kind: CallKind, params: &CallScanParams) -> String {
              Settings.",
             khz(params.min_bat_hz)
         ),
+        CallKind::Echo => {
+            "Probably the echo of the call just before it. It starts within 30\u{a0}ms \
+                           of the end of that call, has no other frequencies, and is at least \
+                           10\u{a0}dB quieter (18\u{a0}dB after the first 8\u{a0}ms)."
+                .to_string()
+        }
         CallKind::Audible => format!(
             "Probably a bird, voice or footstep. The audible range (2 to {} kHz) was more than \
              4 dB above its noise floor at the same moment.",
