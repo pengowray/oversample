@@ -258,6 +258,18 @@ pub(super) fn entries() -> Vec<Entry> {
         .stored(keys::SEE_THROUGH_3D)
         .unit(Unit::Screen),
         Entry::new(
+            "view.three_d_front_opacity_pct",
+            "3D: Front opacity",
+            Stage::Picture,
+            plain!(
+                spect.front_opacity_3d,
+                crate::view_3d::DEFAULT_FRONT_OPACITY_PCT,
+                40.0
+            ),
+        )
+        .stored(keys::FRONT_OPACITY_3D)
+        .unit(Unit::Screen),
+        Entry::new(
             "view.overview",
             "Overview strip: Spectrogram, Waveform",
             Stage::Picture,

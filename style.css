@@ -4147,7 +4147,10 @@ a.open-link-btn {
     white-space: nowrap;
 }
 .dsp-custom-slider-row:has(> .view-3d-value) > .dsp-slider-label {
-    flex: 0 0 68px;
+    flex: 0 0 76px;
+}
+.dsp-custom-slider-row:has(> .view-3d-value):has(> .setting-range:disabled) {
+    opacity: 0.45;
 }
 .playhead-position {
     display: flex;

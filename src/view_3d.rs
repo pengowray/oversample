@@ -36,6 +36,10 @@ pub const MIN_HEIGHT_PCT: f64 = 5.0;
 pub const MAX_HEIGHT_PCT: f64 = 80.0;
 /// "See-through" in the 3D menu: 0 is off.
 pub const MAX_SEE_THROUGH_PCT: f64 = 100.0;
+/// "Front opacity" in the 3D menu.
+pub const DEFAULT_FRONT_OPACITY_PCT: f64 = 10.0;
+/// At 100 nothing would be see-through.
+pub const MAX_FRONT_OPACITY_PCT: f64 = 90.0;
 
 /// Distance from the eye to the front edge, in picture heights. Nearer makes
 /// the back edge narrower.
@@ -457,6 +461,8 @@ pub struct Frame {
     pub height_pct: f64,
     /// How far up the picture the low frequencies are see-through, in percent.
     pub see_through_pct: f64,
+    /// How solid the see-through part is at the front edge, in percent.
+    pub front_opacity_pct: f64,
     /// The colours, with the HFR band in fractions of the recording's range.
     pub colormap: ColormapMode,
     /// Under the source layers the surface is grey, at this brightness (0 to 1). The marks
@@ -571,6 +577,7 @@ fn draw_on(view: &View, level: &HtmlCanvasElement, marks: &HtmlCanvasElement, fr
             frame.behind_layers.unwrap_or(-1.0),
             side,
             frame.see_through_pct / 100.0,
+            frame.front_opacity_pct / 100.0,
         ],
     );
 }

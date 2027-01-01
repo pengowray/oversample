@@ -109,13 +109,14 @@ void main() {
 }`;
 
     // "See-through" in the 3D menu: loud low frequencies stand at the front and
-    // hide what is behind them. The surface is faint at the front edge and gets
-    // more solid up to uClear.
+    // hide what is behind them. The surface is uFront solid at the front edge
+    // ("Front opacity") and gets more solid up to uClear.
     var OPACITY = `
 uniform float uClear;     // end of the see-through part, 0..1 up the picture. 0: none
+uniform float uFront;     // opacity at the front edge, 0..1
 uniform bool uFlat;       // drawing the flat picture under the see-through part
 float opacity(float at) {
-    return uFlat || at >= uClear ? 1.0 : mix(0.1, 1.0, smoothstep(0.0, uClear, at));
+    return uFlat || at >= uClear ? 1.0 : mix(uFront, 1.0, smoothstep(0.0, uClear, at));
 }
 `;
 
@@ -399,6 +400,7 @@ void main() {
             gl.uniform1f(at.uPlayhead, playhead + s.side);
             gl.uniform1f(at.uBehind, s.behind);
             gl.uniform1f(at.uClear, s.clear);
+            gl.uniform1f(at.uFront, s.front);
             gl.uniform1i(at.uFlat, 0);
         }
 
@@ -503,7 +505,7 @@ void main() {
                         width: v[0], height: v[1], cos: v[2], sin: v[3], distance: v[4],
                         depth: v[5], rise: v[6], nx: v[7], ny: v[8], cell: v[9],
                         phase: v[10], bandLo: v[11], bandHi: v[12], start: v[13], end: v[14],
-                        behind: v[15], side: v[16], clear: v[17],
+                        behind: v[15], side: v[16], clear: v[17], front: v[18],
                     },
                 };
                 if (disposed || gl.isContextLost()) return;
