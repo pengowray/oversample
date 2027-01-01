@@ -98,8 +98,10 @@ drawings to trust least:
 - **Song Meter SM3BAT** has its size from a dealer's page. The maker's guide was
   not reachable.
 - **TASCAM Portacapture X8 and X6** were measured on 1 January 2027 in the photos on
-  TASCAM's product pages (front, both sides, top and bottom). There is no photo of the
-  X8's back, so its tripod thread, feet and battery cover are estimated.
+  TASCAM's product pages (front, both sides, top and bottom, and the X6's back). TASCAM
+  has no photo of the X8's back, so that was measured in two photos of a real one. Its
+  two upper feet were missing in them: their size is from TASCAM's top and side photos.
+  The X8 is drawn with the AK-BT1 Bluetooth adapter in its socket.
 - **Kinds of device**, such as a phone, laptop, camera, voice recorder or shotgun
   microphone, show no particular model, and the dialog says "Typical". The voice recorder is based on the Olympus VN-8600PC, the cassette
   recorder on the Sony TCM-5000EV and the reel-to-reel on the Racal Store 4.

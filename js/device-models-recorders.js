@@ -5,7 +5,7 @@
 // device, x = 0 its middle, and z = 0 the middle of its thickness unless a comment says
 // otherwise. research/device-drawings/README.md says how to add one.
 (function () {
-  const { poly, rect, circle, sector, mirrored, slab, box, lathe, cyl, knob, gripKnob, tube, text, sheet } = window.oversampleDeviceKit;
+  const { poly, rect, circle, sector, mirrored, inset, slab, loft, box, lathe, cyl, knob, gripKnob, tube, text, sheet } = window.oversampleDeviceKit;
   const { BLACK, DEEP, GREY, PALE, SILVER, STEEL, WHITE, RED, GOLD, PRINT, hole, speaker, slots, capsule, display, pad, ringPad, redCapsule, key, onLeft, onRight, onTop, onBottom, backOf, combo, xlr, stroke, ring } = window.oversampleDeviceParts;
   const D = window.oversampleDeviceModels;
 
@@ -152,33 +152,48 @@
     onRight(d, 19.62, () => { d.add(box(4, 13, 1.6, 1, 0.5).at(0, 68, 0), DEEP); d.add(box(4, 9, 1.6, 1, 0.5).at(0, 42, 0), DEEP); });
   } };
 
-  // What the two Portacaptures share. The screen's panel stands out from the front and
-  // ends above the keys, and the lower half of the back is the battery cover.
+  // What the two Portacaptures share: the case without its back. The screen's panel
+  // stands out from the front and ends above the keys.
   // `half` is half the width, `deck` the front face at the keys, `face` that of the panel.
-  function portacapture(d, { half, top, deep, deck, panel, face, ledge, split, feet }) {
-    const side = -7, round = 7;
-    // The bottom is a shallow curve.
-    const arc = (x) => 0.0038 * x * x;
-    const outline = (w, y0, y1, r) => mirrored([...(y0 ? [[w, y0]] : [...[6, 12, 18, 24].map((x) => [x, arc(x)]), [w, arc(w), 8]]), y1 === top ? [w, top, r] : [w, y1]]);
-    d.add(slab(outline(half, 0, top, 4), deck - side, { f: [5, 3.4], b: 0 }).at(0, 0, (deck + side) / 2), BLACK);
-    // The back is rounded at the sides and the bottom only.
-    for (const [y0, y1, c] of [[split, top, BLACK], [0, split, "#33363b"]]) {
-      const back = slab(outline(half - 1, y0, y1, 8), deep + side, { f: 0, b: [round, 8] }).at(0, 0, (side - deep) / 2);
-      d.add(back.map(([x, y, z]) => [x, y0 && y < y0 + round + 1 ? y0 : y1 === split && y > y1 - round - 1 ? y1 : y1 === top && y > top - 9 ? top - (top - y) * 0.2 : y, z]), c);
+  // The back of each joins the case at z = SEAM.
+  const SEAM = -7;
+  // The bottom is a shallow curve.
+  const arc = (x) => 0.0038 * x * x;
+  // From the middle of the bottom edge to the side, around a corner of radius r.
+  const lowerEdge = (w, low, r) => {
+    const y = (x) => low + arc(x), flat = w - r;
+    return [...[0, 1, 2, 3, 4, 5].map((i) => [(flat * i) / 5, y((flat * i) / 5)]), ...[1, 2, 3, 4, 5, 6].map((i) => { const a = (i * Math.PI) / 12; return [flat + r * Math.sin(a), y(flat) + (y(w) - y(flat)) * (i / 6) + r * (1 - Math.cos(a))]; })];
+  };
+  const bothSides = (p) => [...p, ...p.slice(1).reverse().map(([x, y]) => [-x, y])];
+  function portacapture(d, { half, top, deck, panel, face, ledge, strap, pocket }) {
+    const low = lowerEdge(half, 0, 8), up = [[half, 15], ...[0, 1, 2, 3, 4].map((i) => { const a = (i * Math.PI) / 8; return [half - 4 * (1 - Math.cos(a)), top - 4 * (1 - Math.sin(a))]; })];
+    // The strap goes around a bar in each bottom corner, which is open to the side and
+    // below. The X8 also has a pocket in the bottom for a Bluetooth adapter.
+    const { z: [z0, z1], wide, high, bar, colour, mat } = strap, x = half - wide, whole = bothSides([...low, ...up]);
+    const open = bothSides([...low.slice(0, 6), [x, arc(x)], [x, high - 1.5], [x + 0.44, high - 0.44], [x + 1.5, high], [x + 3, high], [half, high], ...up]);
+    for (const s of [-1, 1]) d.add(tube([[s * (half - 3.9), 7.6, z0], [s * (half - 3.9), 7.6, z1]], bar), colour, { mat });
+    const cut = (o, deep) => {
+      if (!pocket) return o;
+      const [a, b] = pocket.x, i = o.findIndex(([x, y]) => x < 0 && x > -b && y < 6), j = o.findIndex(([x], k) => k > i && x > -a), at = ([x]) => [x, deep ?? arc(x)];
+      return [...o.slice(0, i), [-b, arc(b)], ...[[0.01 - b], ...o.slice(i, j), [-a - 0.01]].map(at), [-a, arc(a)], ...o.slice(j)];
+    };
+    const levels = [[cut(whole, 7), SEAM], [cut(whole, 7), z0], [cut(open, 7), z0]];
+    if (pocket) {
+      const [a, b] = pocket.x;
+      levels.push([cut(open, 7), pocket.z], [cut(open), pocket.z]);
+      onBottom(d, 6.9, () => d.ink(sheet(rect(b - a, pocket.z - SEAM, 0, -(a + b) / 2, (pocket.z + SEAM) / 2)), "#0d0e10"));
     }
-    d.in((m) => m.ry(180).at(0, 0, -deep), () => {
-      for (const [x, y] of feet) for (const s of [-1, 1]) d.add(box(9.3, 5, 1, 2.4, 0.4).at(s * x, y, 0.3), "#54585f");
-      for (let i = 0; i < 3; i++) d.ink(sheet(rect(7.5, 0.7, 0.3, 0, split - 3 - i * 1.5)).at(0, 0, 0), "#191a1d");
-    });
+    levels.push([cut(open), z1], [cut(whole), z1]);
+    levels.push([cut(whole), deck - 3.4], ...[1, 2, 3, 4].map((i) => { const a = (i * Math.PI) / 8; return [inset(cut(whole), 5 * (1 - Math.cos(a))), deck - 3.4 * (1 - Math.sin(a))]; }));
+    d.add(loft(levels), BLACK);
     // The panel's lower edge slopes back to the keys.
     d.add(slab(rect(panel * 2, top - ledge, [3, 3, 1.5, 1.5], 0, (top + ledge) / 2), face - deck + 2, { f: 1, b: 0 }).map(([x, y, z]) => [x, z < 0 && y < ledge + 4 ? y - 6 : y, z]).at(0, 0, (face + deck) / 2 - 1), "#42454b");
     // The wheel, with a red ring.
     d.add(gripKnob(14, face - deck - 1.4, 64, 0.4, 0.8).at(0, 14.2, deck - 0.2), DEEP);
     const disc = face - 1.6;
     d.ink(sheet(circle(11.9, 0, 14.2, 44), [circle(11.1, 0, 14.2, 44)]).at(0, 0, disc), RED);
-    // Lamps on the lower edge, and the cover of the socket for a Bluetooth adapter.
-    d.in((m) => m.rz(-9).at(-21, arc(21) + 0.3, -1.5), () => onBottom(d, 0, () => d.add(box(16, 8.4, 1, 1, 0.4), "#33363b")));
   }
+  const RUBBER = "#54585f";
   // A round or wide key in its hollow, and a small square one.
   const roundKey = (d, x, y, z, w, h, mark) => {
     d.ink(sheet(rect(w + 2.2, h + 2.2, h / 2 + 1.1, x, y)).at(0, 0, z), "#17181b");
@@ -200,12 +215,61 @@
   const slider = (d, x, y, w, h) => { d.ink(sheet(rect(w + 1.2, h + 1.2, (w + 1.2) / 2, x, y)).at(0, 0, 0.04), "#101113"); d.add(slab(rect(w - 0.4, h * 0.55, w * 0.4, x, y), 1.4, 0.5).at(0, 0, 0.5), GREY); };
   const cardDoor = (d, x, y, w, h) => { d.ink(sheet(rect(w + 0.9, h + 0.9, 1.2, x, y)).at(0, 0, 0.04), "#101113"); d.add(box(w, h, 1, 0.9, 0.4).at(x, y, 0), DEEP); };
   const usbSocket = (d, x, y) => { d.ink(sheet(rect(4, 9.8, 2, x, y)).at(0, 0, 0.04), PALE, "metal"); d.ink(sheet(rect(2.8, 8.6, 1.4, x, y)).at(0, 0, 0.1), "#0d0e10"); };
-  const strapSlot = (d, x, y) => d.ink(sheet(rect(11, 3, 1, x, y)).at(0, 0, 0.04), "#0d0e10");
+
+  // The X8's back, measured in two photos of one. It is raised in the middle, to nearly
+  // the full width above and narrower over the batteries, and slopes down to the case
+  // all round. [height over the seam, half the width above, half the width below,
+  // bottom edge, top edge]
+  const X8_BACK = [[0, 37, 37.2, 0.8, 153.7], [1.2, 37, 36.8, 1.2, 153.7], [3.5, 36.9, 34.9, 2.7, 153.7], [6.2, 36.8, 32.7, 5.5, 153.7], [8.4, 36.5, 30.5, 8.4, 153.7], [9.2, 36.3, 29.6, 9.7, 153.7], [10.5, 35.6, 27.9, 11.8, 153.6], [11.5, 34.4, 26, 14.2, 153.2], [11.9, 33.4, 24.9, 15.6, 152.8], [12, 32.6, 24.2, 16.6, 152.3]];
+  function x8Back(d) {
+    const HIGH = 12, WAIST = [81, 99], SPLIT = 76, shoe = { w: 11.4, y: 133.9, floor: 9.2 };
+    // Half the width at a height y, in a level of the back.
+    const across = ([, u, l], y) => { const t = Math.min(1, Math.max(0, (y - WAIST[0]) / (WAIST[1] - WAIST[0]))); return l + (u - l) * t * t * (3 - 2 * t); };
+    const outline = (level, open) => {
+      const [h, u, l, low, top] = level, p = lowerEdge(l, low, 8.5 - (2.5 * h) / HIGH);
+      for (let i = 0; i <= 16; i++) { const at = WAIST[0] + ((WAIST[1] - WAIST[0]) * i) / 16; p.push([across(level, at), at]); }
+      for (let i = 0; i <= 5; i++) { const a = (i * Math.PI) / 10; p.push([u - 3.5 * (1 - Math.cos(a)), top - 3.5 * (1 - Math.sin(a))]); }
+      p.push([shoe.w, top], [shoe.w, open ? shoe.y : top]);
+      return bothSides(p);
+    };
+    // The case reaches back around the sockets, which are wider than its side.
+    for (const [on, f] of [[onLeft, 1], [onRight, -1]]) on(d, f * -38.5, () => {
+      const round = (y, a, b) => Array.from({ length: 11 }, (_, i) => { const t = ((a + ((b - a) * i) / 10) * Math.PI) / 180; return [-1.4 - 15 * Math.cos(t), y + 15 * Math.sin(t)]; });
+      const edge = [[SEAM, 77.8], [-7.5, 81.5], [-9, 84.6], [-12.4, 89.5], [-15, 94.6], ...round(104.6, -20, 42), ...round(130.6, -42, 68), [SEAM, 144.5]].map(([z, y]) => [f * z, y]);
+      d.add(slab(f > 0 ? edge.reverse() : edge, 2.4).at(0, 0, -1.2), BLACK);
+    });
+    d.in((m) => m.ry(180).at(0, 0, SEAM - HIGH), () => {
+      const levels = X8_BACK.flatMap((l) => (l[0] === shoe.floor ? [[outline(l), l[0] - HIGH], [outline(l, true), l[0] - HIGH]] : [[outline(l, l[0] > shoe.floor), l[0] - HIGH]]));
+      d.add(loft(levels), BLACK);
+      // The edge of the battery cover, and its two ridges.
+      const over = X8_BACK.map((l) => [across(l, SPLIT), SPLIT, l[0] - HIGH]);
+      d.add(tube([...over, ...over.map(([x, y, z]) => [-x, y, z]).reverse()], 0.22, { n: 6 }), "#0d0e10");
+      for (const y of [73.7, 71.7]) d.add(slab(rect(8.1, 0.9, 0.45, 0, y), 0.5, 0.2), DEEP);
+      // One wide foot below, and a round one in each corner above.
+      const foot = (e) => mirrored([...[0, 4, 8, 12, 16].map((x) => [x, 18.2 - e + 0.0075 * x * x]), [21.6 + e, 21.7 - e, 1 + e], [21.6 + e, 25.6 + e, 0.8 + e]]);
+      d.ink(sheet(foot(0.7)), "#0d0e10"); d.add(slab(foot(0), 2.4, { f: 0.5, b: 0 }).at(0, 0, 0.3), RUBBER);
+      for (const s of [-1, 1]) { d.ink(sheet(circle(3.9, s * 30.1, 147.9)), "#0d0e10"); d.add(knob(3.3, 1.7, 0.6).at(s * 30.1, 147.9, 0), RUBBER); }
+      d.add(knob(4.2, 0.4, 0.15).at(0, 107.6, 0), PALE, { mat: "metal" }); hole(d, 3, 0, 107.6, 0.46);
+      // The camera shoe: a bent plate, held by a screw.
+      const z = shoe.floor - HIGH;
+      d.add(box(20.6, 18.6, 0.5, 0.3, 0.1).at(0, 143.6, z + 0.25), DEEP, { mat: "metal" });
+      for (const s of [-1, 1]) { d.add(box(0.9, 17.5, 3.7, 0.2).at(s * 10.7, 143.2, z + 1.9), DEEP, { mat: "metal" }); d.add(box(3.9, 17.5, 0.9, 0.3, 0.25).at(s * 9.2, 143.2, 0.5), DEEP, { mat: "metal" }); }
+      d.add(knob(2.9, 0.7, 0.4).at(0, 139.7, z + 0.4), GREY, { mat: "metal" }); for (const [w, h] of [[2.8, 0.6], [0.6, 2.8]]) d.ink(sheet(rect(w, h, 0, 0, 139.7)).at(0, 0, z + 1.1), "#0d0e10");
+      hole(d, 0.9, 0, 148, z + 0.56);
+    });
+  }
 
   D["tascam-x8"] = { size: [77, 205.6, 40], view: { yaw: 26, pitch: 14 }, mics: [[-31, 193, -9, 14], [31, 193, 9, 14]], build(d) {
     const deck = 15.2, face = 19.9;
-    portacapture(d, { half: 38.5, top: 155.2, deep: 19, deck, panel: 33.8, face, ledge: 46, split: 77, feet: [[28, 148], [24, 23]] });
-    d.in((m) => m.ry(180).at(0, 0, -19), () => { d.add(knob(4.4, 0.7, 0.2).at(0, 112, 0), PALE, { mat: "metal" }); hole(d, 2.9, 0, 112, 0.76); });
+    portacapture(d, { half: 38.5, top: 155.2, deck, panel: 33.8, face, ledge: 46, strap: { z: [-3.2, 9], wide: 6.8, high: 10.3, bar: 0.7, colour: STEEL, mat: "metal" }, pocket: { x: [13.1, 28.7], z: 1.3 } });
+    x8Back(d);
+    // The small speaker in the bottom.
+    d.in((m) => m.rz(6).at(14.1, arc(14.1) - 0.05, -2.3), () => onBottom(d, 0, () => d.ink(sheet(rect(6.3, 1.7, 0.5)), "#7d8288")));
+    // The Bluetooth adapter (AK-BT1) in its socket, with its lamp on.
+    d.in((m) => m.at(-20.9, 0.9, -2.85), () => {
+      d.add(box(14.6, 9, 5.9, 0.9, 0.6).at(0, 4.5, 0), DEEP);
+      onBottom(d, 0, () => d.ink(sheet(circle(0.7, -3.3, 1.2)), "#4a90ff", "screen"));
+    });
     const z = face + 0.06;
     d.label("TASCAM", 4.2, 0, 150, z, WHITE, { wide: 1.3 }); d.label("Portacapture X8", 2.8, 0, 144, z, WHITE);
     for (const s of [-1, 1]) d.label(s < 0 ? "1" : "2", 2.2, s * 24.6, 151, z, WHITE);
@@ -223,9 +287,9 @@
     d.label("MARK", 2, 23.1, 21.6, deck, WHITE);
     d.ink(sheet([[-25.6, 21.4], [-23.6, 22.4], [-25.6, 23.4]]).at(0, 0, deck), WHITE); for (const x of [-22.2, -20.9]) d.ink(sheet(rect(0.6, 2, 0, x, 22.4)).at(0, 0, deck), WHITE);
     // The plate between the microphones, which stand one behind the other so that they can cross.
-    onTop(d, 155.2, () => d.add(slab(rect(43, 30, 3), 1.6, 0.6).at(0, 0, 0.5), "#7f848a"));
+    onTop(d, 155.2, () => d.add(slab(rect(43, 30, 3), 3.4, { f: 0.6, b: 0 }).at(0, 0, -0.4), "#7f848a"));
     for (const q of [-1, 1]) d.in((m) => m.at(q * 18.9, 155.2, q * 4.3), () => {
-      d.add(cyl(12.8, 2.6, 0.3).at(0, 1.3, 0), "#8d9298", { mat: "metal" });
+      d.add(cyl(12.8, 4.2, 0.3).at(0, 0.5, 0), "#8d9298", { mat: "metal" });
       d.add(gripKnob(13.6, 5.6, 40, 0.6, 0.6).rx(-90).at(0, 2.6, 0), DEEP);
       d.add(lathe([[10, 8], [9.6, 10], [8.4, 16]], 34), BLACK);
       // The joint lies front to back, with a silver cap at the front.
@@ -240,9 +304,8 @@
     });
     for (const [on, s] of [[onLeft, -1], [onRight, 1]]) on(d, s * 38.5, () => {
       const f = -s;
-      socketPad(d, f, [131, 105], 14);
+      socketPad(d, f, [131, 105], 14.6);
       for (const y of [131, 105]) socket(d, f, y, () => combo(d, 10.8, 0, 0, 0));
-      strapSlot(d, f * 3, 13);
       if (s < 0) {
         for (const y of [77, 61.6, 44.1]) jack(d, 6.5, y);
         d.add(box(8.8, 18, 1, 1, 0.4).at(4.6, 26.3, 0.1), DEEP); d.add(slab(rect(4, 11.4, 0.6, 5.6, 26.3), 1.6, 0.4).at(0, 0, 0.5), "#101113");
@@ -252,8 +315,21 @@
 
   D["tascam-x6"] = { size: [75, 174.3, 37.2], view: { yaw: 26, pitch: 14 }, mics: [[-30, 163, -9, 13], [30, 163, 9, 13]], build(d) {
     const deck = 14.6, face = 18.6;
-    portacapture(d, { half: 37.5, top: 136.8, deep: 18.1, deck, panel: 35, face, ledge: 56, split: 68.6, feet: [[26, 130.3], [20, 21.2]] });
-    d.in((m) => m.ry(180).at(0, 0, -18.1), () => { d.add(knob(4.4, 0.7, 0.2).at(0, 90.8, 0), PALE, { mat: "metal" }); hole(d, 2.7, 0, 90.8, 0.76); });
+    portacapture(d, { half: 37.5, top: 136.8, deck, panel: 35, face, ledge: 56, strap: { z: [-4.4, 8.7], wide: 6.2, high: 10.3, bar: 1.4, colour: BLACK } });
+    // The back is rounded at the sides and the bottom, and its lower half is the battery cover.
+    const top = 136.8, deep = 18.1, split = 68.6, round = 7;
+    const outline = (w, y0, y1) => mirrored([...(y0 ? [[w, y0]] : [...[6, 12, 18, 24].map((x) => [x, arc(x)]), [w, arc(w), 8]]), y1 === top ? [w, top, 8] : [w, y1]]);
+    for (const [y0, y1] of [[split, top], [0, split]]) {
+      const back = slab(outline(36.5, y0, y1), deep + SEAM, { f: 0, b: [round, 8] }).at(0, 0, (SEAM - deep) / 2);
+      d.add(back.map(([x, y, z]) => [x, y0 && y < y0 + round + 1 ? y0 : y1 === split && y > y1 - round - 1 ? y1 : y1 === top && y > top - 9 ? top - (top - y) * 0.2 : y, z]), BLACK);
+    }
+    d.in((m) => m.ry(180).at(0, 0, -deep), () => {
+      for (const [x, y] of [[26, 130.3], [20, 21.2]]) for (const s of [-1, 1]) d.add(box(9.3, 5, 1, 2.4, 0.4).at(s * x, y, 0.3), RUBBER);
+      for (let i = 0; i < 3; i++) d.ink(sheet(rect(7.5, 0.7, 0.3, 0, split - 3 - i * 1.5)), "#191a1d");
+      d.add(knob(4.4, 0.7, 0.2).at(0, 90.8, 0), PALE, { mat: "metal" }); hole(d, 2.7, 0, 90.8, 0.76);
+    });
+    // The plate over the socket for a Bluetooth adapter.
+    d.in((m) => m.rz(-9).at(-21.4, arc(21.4) + 0.3, 5.4), () => onBottom(d, 0, () => d.add(box(15.2, 8.8, 1, 1, 0.4), "#33363b")));
     const z = face + 0.06;
     // The hollow at the top edge, and the slot under it.
     d.ink(sheet([[-23.6, 135.8], [-14.4, 128.2], [14.4, 128.2], [23.6, 135.8]]).at(0, 0, z), "#2c2e33");
@@ -301,9 +377,8 @@
       for (const y of [67.3, 51.7, 36.4]) jack(d, 7.7, y);
       d.ink(sheet(rect(7.4, 17, 3.7, 1.1, 22.6)).at(0, 0, 0.04), "#101113");
       for (const k of [-1, 1]) d.add(box(5.8, 7.4, 1.6, 2, 0.5).at(1.1, 22.6 + k * 3.9, 0.5), GREY);
-      strapSlot(d, 2.2, 13);
     });
-    onRight(d, 37.5, () => { cardDoor(d, -2.4, 92, 11.7, 21.9); usbSocket(d, -4.2, 71.6); slider(d, -4.2, 50, 3.1, 18); strapSlot(d, -2.2, 13); });
+    onRight(d, 37.5, () => { cardDoor(d, -2.4, 92, 11.7, 21.9); usbSocket(d, -4.2, 71.6); slider(d, -4.2, 50, 3.1, 18); });
   } };
 
   D["tascam-dr100mk3"] = { size: [80, 155.7, 35], view: { yaw: 24, pitch: 14 }, mics: [[-29, 146, 0, 12], [29, 146, 0, 12]], build(d) {
