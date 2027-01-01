@@ -85,6 +85,32 @@
 .voice-table .cf-hover:hover > .cf-median {
     color: #ffe14d;
 }
+/* With a column for each group of calls, each figure is shown for its group,
+   and the row's name for all calls. */
+.voice-table .cf-hover-cell:hover,
+.voice-table .cf-hover-cell:has(:focus-visible) {
+    background: #1e1e1e;
+}
+.voice-table td.cf-hover-cell:hover,
+.voice-table .cf-hover-cell:hover .cf-group {
+    color: #ffe14d;
+}
+.voice-table .cf-groups > * {
+    vertical-align: bottom;
+}
+.voice-table .cf-groups > td {
+    font-size: 10px;
+    color: #999;
+}
+.cf-group,
+.cf-group-count {
+    display: block;
+}
+.cf-group {
+    font-size: 12px;
+    font-weight: 600;
+    color: #eee;
+}
 /* The mark that this row's point has on the spectrogram. */
 .cf-point {
     width: 9px;

@@ -9,6 +9,7 @@
 
 use oversample_core::audio::loader;
 use oversample_core::dsp::call_detect::{scan_params_for, CallScanParams, SearchSettings};
+use oversample_core::dsp::call_shape::sequence::Sequence;
 use oversample_core::dsp::call_shape::{calls_in, CallSettings};
 use oversample_core::dsp::pulse_find::PulseBand;
 use serde_json::json;
@@ -38,7 +39,13 @@ fn main() {
                     for c in &calls {
                         println!("{}", json!({ "file": path, "rate": rate, "call": c }));
                     }
-                    eprintln!("{path}: {} calls in {took:.2} s", calls.len());
+                    let groups = Sequence::of(&calls).groups;
+                    let size = |g| groups.of.iter().filter(|o| **o == Some(g)).count();
+                    let sizes: Vec<usize> = (0..groups.count).map(size).collect();
+                    eprintln!(
+                        "{path}: {} calls in {took:.2} s, in groups of {sizes:?}",
+                        calls.len()
+                    );
                 }
                 Err(e) => eprintln!("{path}: {e}"),
             },

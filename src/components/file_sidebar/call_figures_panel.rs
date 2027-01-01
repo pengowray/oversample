@@ -97,49 +97,72 @@ impl Row {
 /// Shows a figure of a call on the spectrogram, or none.
 type Point = Callback<Option<(Arc<CallFigures>, Measured)>>;
 
-/// The row of the medians that is shown on the spectrogram.
+/// What the pointer is on in the medians, shown on the spectrogram.
 #[derive(Clone, Copy, PartialEq)]
-enum MedianAt {
+struct MedianAt {
+    of: MedianOf,
+    /// The group of calls. `None`: all of them.
+    group: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MedianOf {
     Figure(usize),
     Intervals,
     Buzzes,
 }
 
+/// Of [`ROWS`], the peak frequency.
+const PEAK_ROW: usize = 1;
+
 impl MedianAt {
     fn marks(self, calls: &[CallFigures]) -> Option<PointedAt> {
+        let row = Sequence::of(calls);
+        let is_in = |i: usize| match self.group {
+            Some(g) => row.groups.of[i] == Some(g),
+            None => row.counted[i],
+        };
         let times = |each: Vec<(f64, f64, String)>| {
-            let own = calls.iter().zip(counted(calls)).filter(|(_, c)| *c);
-            let under_hz = own.map(|(c, _)| c.lo_hz).reduce(f32::min)?;
+            let own = calls.iter().enumerate().filter(|(i, _)| is_in(*i));
+            let under_hz = own.map(|(_, c)| c.lo_hz).reduce(f32::min)?;
             Some(PointedAt::Times { each, under_hz })
         };
-        match self {
-            Self::Figure(i) => {
-                let (row, group) = (&ROWS[i], alike(calls));
-                let is_hz = matches!(row.on, Measured::Peak | Measured::Point(_));
-                let values = group.iter().filter_map(|c| (row.value)(c));
+        match self.of {
+            MedianOf::Figure(i) => {
+                let figure = &ROWS[i];
+                let group: Vec<&CallFigures> = alike(calls)
+                    .into_iter()
+                    .filter(|(k, _)| is_in(*k))
+                    .map(|(_, c)| c)
+                    .collect();
+                // Groups have no median together.
+                let is_one = self.group.is_some() || row.groups.count == 1;
+                let is_hz = matches!(figure.on, Measured::Peak | Measured::Point(_));
+                let values = group.iter().filter_map(|c| (figure.value)(c));
                 let has_range = group.len() >= LEAST_FOR_RANGE;
-                let usual = Spread::of(values).filter(|_| is_hz);
+                let usual = Spread::of(values).filter(|_| is_hz && is_one);
                 Some(PointedAt::Calls {
                     median_khz: usual.map(|u| u.median),
                     usual_khz: usual.filter(|_| has_range).map(|u| (u.from, u.to)),
                     calls: group.into_iter().cloned().collect(),
-                    figure: row.on,
+                    figure: figure.on,
                 })
             }
-            Self::Intervals => {
-                let gaps = Sequence::of(calls).intervals;
-                let each = calls.iter().zip(gaps).filter_map(|(c, gap)| {
-                    let gap = gap?;
+            MedianOf::Intervals => {
+                let gaps = calls.iter().enumerate().zip(&row.intervals);
+                let each = gaps.filter(|((i, _), _)| is_in(*i));
+                let each = each.filter_map(|((_, c), gap)| {
+                    let gap = (*gap)?;
                     let text = format!("{}\u{a0}ms", text::ms(gap * 1000.0));
                     Some((c.start_s - gap, c.start_s, text))
                 });
                 times(each.collect())
             }
-            Self::Buzzes => {
-                let all = buzzes(calls, &Sequence::of(calls));
-                let each = all
-                    .into_iter()
-                    .map(|(a, b)| (a, b, "feeding buzz".to_string()));
+            MedianOf::Buzzes => {
+                let all = (0..row.groups.count)
+                    .filter(|g| self.group.is_none_or(|own| own == *g))
+                    .flat_map(|g| buzzes(calls, &row, g));
+                let each = all.map(|(a, b)| (a, b, "feeding buzz".to_string()));
                 times(each.collect())
             }
         }
@@ -316,13 +339,18 @@ fn comparison(state: AppState, point: Point, call: &Arc<CallFigures>, f: &Fit) -
     }
 }
 
-/// The calls whose figures are compared with each other: without echoes and
-/// other sounds beside bat calls, and without clicks unless there is nothing
-/// else.
-fn alike(calls: &[CallFigures]) -> Vec<&CallFigures> {
-    let own = calls.iter().zip(counted(calls));
-    let own: Vec<&CallFigures> = own.filter_map(|(c, counts)| counts.then_some(c)).collect();
-    let sweeps: Vec<&CallFigures> = own.iter().copied().filter(|c| c.sweep.is_some()).collect();
+/// The calls whose figures are compared with each other, with their places in
+/// `calls`: without echoes and other sounds beside bat calls, and without
+/// clicks unless there is nothing else.
+fn alike(calls: &[CallFigures]) -> Vec<(usize, &CallFigures)> {
+    let own = calls.iter().enumerate().zip(counted(calls));
+    let own: Vec<(usize, &CallFigures)> =
+        own.filter_map(|(c, counts)| counts.then_some(c)).collect();
+    let sweeps: Vec<(usize, &CallFigures)> = own
+        .iter()
+        .copied()
+        .filter(|(_, c)| c.sweep.is_some())
+        .collect();
     if sweeps.is_empty() {
         own
     } else {
@@ -344,25 +372,159 @@ fn range_text(s: &Spread, write: fn(f64) -> String) -> String {
     }
 }
 
-/// A row of the medians.
-fn median_row(
-    state: AppState,
+/// The calls of one group, for its column of the medians.
+struct Column<'a> {
+    calls: Vec<&'a CallFigures>,
+    counted: usize,
+    /// Milliseconds.
+    intervals: Option<Spread>,
+    duty_cycle: Option<f64>,
+    buzzes: Vec<(f64, f64)>,
+}
+
+impl<'a> Column<'a> {
+    /// One for each group, from the lowest. None when there are no two calls to
+    /// compare.
+    fn all(calls: &'a [CallFigures]) -> Vec<Self> {
+        let (row, alike) = (Sequence::of(calls), alike(calls));
+        if alike.len() < 2 {
+            return Vec::new();
+        }
+        let is_in = |i: usize, g: usize| row.groups.of[i] == Some(g);
+        let column = |g: usize| {
+            let gaps = row.intervals.iter().enumerate();
+            let gaps = gaps.filter(|(i, _)| is_in(*i, g));
+            Self {
+                calls: alike
+                    .iter()
+                    .filter(|(i, _)| is_in(*i, g))
+                    .map(|(_, c)| *c)
+                    .collect(),
+                counted: (0..calls.len()).filter(|i| is_in(*i, g)).count(),
+                intervals: Spread::of(gaps.filter_map(|(_, s)| s.map(|s| s * 1000.0))),
+                duty_cycle: row.duty_cycles[g],
+                buzzes: buzzes(calls, &row, g),
+            }
+        };
+        (0..row.groups.count).map(column).collect()
+    }
+
+    fn peak_khz(&self) -> f64 {
+        Spread::of(self.calls.iter().filter_map(|c| (ROWS[PEAK_ROW].value)(c)))
+            .map_or(0.0, |s| s.median)
+    }
+}
+
+/// A median with its usual range.
+struct Cell {
+    value: String,
+    range: Option<String>,
+}
+
+/// A row of the medians, with a cell for each group of calls.
+struct MedianRow {
     name: &'static str,
     about: &'static str,
-    (median, range): (String, Option<String>),
-    (point, at): (Callback<Option<MedianAt>>, MedianAt),
-) -> impl IntoView {
-    let explained = format!("{name}: {about}");
+    cells: Vec<Option<Cell>>,
+    /// What to show on the spectrogram.
+    shows: Option<MedianOf>,
+}
+
+impl MedianRow {
+    fn view(self, state: AppState, point: Callback<Option<MedianAt>>) -> AnyView {
+        let Self {
+            name, about, shows, ..
+        } = self;
+        let explained = format!("{name}: {about}");
+        let explain = move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone());
+        let at = move |group| shows.map(|of| MedianAt { of, group });
+        let header = view! { <button class="voice-name">{name}</button> };
+        let mut cells = self.cells;
+        if cells.len() == 1 {
+            let values = match cells.remove(0) {
+                // A range has a column of its own.
+                Some(Cell { value, range })
+                    if matches!(shows, Some(MedianOf::Figure(_) | MedianOf::Intervals)) =>
+                {
+                    view! {
+                        <td class="voice-num cf-median">{value}</td>
+                        <td class="voice-num cf-all">{range}</td>
+                    }
+                    .into_any()
+                }
+                Some(Cell { value, .. }) => {
+                    view! { <td class="voice-num" colspan="2">{value}</td> }.into_any()
+                }
+                None => view! {
+                    <td class="voice-num voice-missing" colspan="2">"not found"</td>
+                }
+                .into_any(),
+            };
+            return view! {
+                <tr
+                    class:cf-hover=shows.is_some()
+                    {..shows_on_hover(point, at(None))}
+                    title=about
+                    on:click=explain
+                >
+                    <th scope="row">{header}</th>
+                    {values}
+                </tr>
+            }
+            .into_any();
+        }
+        let cells = cells.into_iter().enumerate().map(|(g, cell)| {
+            let is_missing = cell.is_none();
+            let (value, range) = match cell {
+                Some(c) => (c.value, c.range),
+                None => ("not found".to_string(), None),
+            };
+            view! {
+                <td
+                    class="voice-num"
+                    class:voice-missing=is_missing
+                    class:cf-hover-cell=shows.is_some()
+                    {..shows_on_hover(point, at(Some(g)))}
+                >
+                    {value}
+                    {range.map(|r| view! { <span class="cf-range">{r}</span> })}
+                </td>
+            }
+        });
+        view! {
+            <tr title=about on:click=explain>
+                <th scope="row" class:cf-hover-cell=shows.is_some() {..shows_on_hover(point, at(None))}>
+                    {header}
+                </th>
+                {cells.collect_view()}
+            </tr>
+        }
+        .into_any()
+    }
+}
+
+/// The heading of the medians with a column for each group of calls.
+fn group_headings(columns: &[Column], point: Callback<Option<MedianAt>>) -> impl IntoView {
+    let each = columns.iter().enumerate().map(|(g, c)| {
+        let khz = format!("{:.0}\u{a0}kHz", c.peak_khz());
+        let of = MedianOf::Figure(PEAK_ROW);
+        let at = MedianAt { of, group: Some(g) };
+        view! {
+            <th
+                scope="col"
+                class="voice-num cf-hover-cell"
+                title="Calls near this frequency. Groups can be different bats, or one bat that calls at two frequencies."
+                {..shows_on_hover(point, Some(at))}
+            >
+                <span class="cf-group">{khz}</span>
+                <span class="cf-group-count">{count(c.counted, "call", "calls")}</span>
+            </th>
+        }
+    });
     view! {
-        <tr
-            class="cf-hover"
-            title=about
-            on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
-            {..shows_on_hover(point, Some(at))}
-        >
-            <th scope="row"><button class="voice-name">{name}</button></th>
-            <td class="voice-num cf-median">{median}</td>
-            <td class="voice-num cf-all">{range}</td>
+        <tr class="voice-subhead cf-groups">
+            <td>"Median and usual range"</td>
+            {each.collect_view()}
         </tr>
     }
 }
@@ -383,12 +545,13 @@ fn harmonics_text(c: &CallFigures) -> Option<Vec<String>> {
     Some(std::iter::once(measured).chain(each).collect())
 }
 
-/// From the first to the last call of each feeding buzz, seconds.
-fn buzzes(calls: &[CallFigures], row: &Sequence) -> Vec<(f64, f64)> {
+/// From the first to the last call of each feeding buzz of group `group`,
+/// seconds.
+fn buzzes(calls: &[CallFigures], row: &Sequence, group: usize) -> Vec<(f64, f64)> {
     let mut out: Vec<(f64, f64)> = Vec::new();
     let mut before = false;
-    let each = calls.iter().zip(&row.phases).zip(&row.counted);
-    for ((c, p), _) in each.filter(|(_, counts)| **counts) {
+    let each = calls.iter().zip(&row.phases).zip(&row.groups.of);
+    for ((c, p), _) in each.filter(|(_, of)| **of == Some(group)) {
         let is_buzz = *p == Some(Phase::Buzz);
         match out.last_mut().filter(|_| before) {
             Some(last) if is_buzz => last.1 = c.end_s,
@@ -726,9 +889,8 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         let calls = list
             .with(|l| l.as_ref().map(|l| l.calls.clone()))
             .unwrap_or_default();
-        let group = alike(&calls);
-        let n = group.len();
-        if n < 2 {
+        let columns = Column::all(&calls);
+        if columns.is_empty() {
             // The row under the pointer goes away with the table.
             point_median.run(None);
             return None;
@@ -736,81 +898,81 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
         let all = all_medians.get();
         let median = |i: usize| {
             let r = &ROWS[i];
-            let s = Spread::of(group.iter().filter_map(|c| (r.value)(c)))?;
-            let range = (n >= LEAST_FOR_RANGE).then(|| range_text(&s, r.write));
-            let values = ((r.write)(s.median), range);
-            let at = (point_median, MedianAt::Figure(i));
-            Some(median_row(state, r.name, r.about, values, at).into_any())
-        };
-        let mut rows: Vec<AnyView> = (0..IN_LIST).filter_map(median).collect();
-
-        let row = Sequence::of(&calls);
-        let gaps = Spread::of(row.intervals.iter().flatten().map(|s| s * 1000.0));
-        if let Some(gaps) = &gaps {
-            let counted = row.counted.iter().filter(|c| **c).count();
-            let range = (counted > LEAST_FOR_RANGE).then(|| range_text(gaps, text::ms));
-            rows.push(median_row(
-                state,
-                "Interval, ms",
-                "The time from the start of a call to the start of the next one. Longer gaps than 0.6 s are left out.",
-                (text::ms(gaps.median), range),
-                (point_median, MedianAt::Intervals),
-            ).into_any());
-        }
-        if all {
-            rows.extend((IN_LIST..ROWS.len()).filter_map(median));
-        }
-        let single = |name, about, value: Option<String>, at: Option<MedianAt>| {
-            let explained = format!("{name}: {about}");
-            view! {
-                <tr
-                    class:cf-hover=at.is_some()
-                    title=about
-                    on:click=move |ev: web_sys::MouseEvent| off::explain(state, &ev, explained.clone())
-                    {..shows_on_hover(point_median, at)}
-                >
-                    <th scope="row"><button class="voice-name">{name}</button></th>
-                    {match value {
-                        Some(v) => view! { <td class="voice-num" colspan="2">{v}</td> }.into_any(),
-                        None => view! { <td class="voice-num voice-missing" colspan="2">"not found"</td> }.into_any(),
-                    }}
-                </tr>
+            let cell = |c: &Column| {
+                let s = Spread::of(c.calls.iter().filter_map(|c| (r.value)(c)))?;
+                let has_range = c.calls.len() >= LEAST_FOR_RANGE;
+                Some(Cell {
+                    value: (r.write)(s.median),
+                    range: has_range.then(|| range_text(&s, r.write)),
+                })
+            };
+            MedianRow {
+                name: r.name,
+                about: r.about,
+                cells: columns.iter().map(cell).collect(),
+                shows: Some(MedianOf::Figure(i)),
             }
-            .into_any()
         };
-        if let Some((gaps, share)) = gaps.as_ref().zip(row.duty_cycle) {
-            let buzzes = buzzes(&calls, &row);
+        let mut rows: Vec<MedianRow> = (0..IN_LIST).map(median).collect();
+        let interval = |c: &Column| {
+            let gaps = c.intervals.as_ref()?;
+            Some(Cell {
+                value: text::ms(gaps.median),
+                range: (c.counted > LEAST_FOR_RANGE).then(|| range_text(gaps, text::ms)),
+            })
+        };
+        rows.push(MedianRow {
+            name: "Interval, ms",
+            about: "The time from the start of a call to the start of the next one. Longer gaps than 0.6 s are left out.",
+            cells: columns.iter().map(interval).collect(),
+            shows: Some(MedianOf::Intervals),
+        });
+        if all {
+            rows.extend((IN_LIST..ROWS.len()).map(median));
+        }
+        // A row that no call has a value for is left out.
+        rows.retain(|r| r.cells.iter().any(Option::is_some));
+        if columns.iter().any(|c| c.intervals.is_some()) {
+            let single = |value: String| Cell { value, range: None };
             if all {
-                rows.push(single(
-                    "Calls per second",
-                    "1 second divided by the median interval.",
-                    Some(format!("{:.1}", 1000.0 / gaps.median)),
-                    None,
-                ));
-                rows.push(single(
-                    "Duty cycle",
-                    "The share of the time that the calls take up.",
-                    Some(format!("{:.0}%", share * 100.0)),
-                    None,
-                ));
+                let each = |c: &Column| {
+                    let gaps = c.intervals.as_ref()?;
+                    Some(single(format!("{:.1}", 1000.0 / gaps.median)))
+                };
+                rows.push(MedianRow {
+                    name: "Calls per second",
+                    about: "1 second divided by the median interval.",
+                    cells: columns.iter().map(each).collect(),
+                    shows: None,
+                });
+                let each = |c: &Column| Some(single(format!("{:.0}%", c.duty_cycle? * 100.0)));
+                rows.push(MedianRow {
+                    name: "Duty cycle",
+                    about: "The share of the time that the calls take up.",
+                    cells: columns.iter().map(each).collect(),
+                    shows: None,
+                });
             }
             // One that was found is worth a row at any time.
-            if all || !buzzes.is_empty() {
-                rows.push(single(
-                    "Feeding buzz",
-                    "Very quick, short calls after calls that come closer and closer together: the bat is catching an insect.",
-                    match buzzes.as_slice() {
-                        [] => None,
-                        [(from, to)] => Some(format_time_range_short(*from, *to)),
-                        all => Some(format!("{} found", all.len())),
-                    },
-                    (!buzzes.is_empty()).then_some(MedianAt::Buzzes),
-                ));
+            let has_buzz = columns.iter().any(|c| !c.buzzes.is_empty());
+            if all || has_buzz {
+                let each = |c: &Column| match c.buzzes.as_slice() {
+                    [] => None,
+                    [(from, to)] => Some(single(format_time_range_short(*from, *to))),
+                    more => Some(single(format!("{} found", more.len()))),
+                };
+                rows.push(MedianRow {
+                    name: "Feeding buzz",
+                    about: "Very quick, short calls after calls that come closer and closer together: the bat is catching an insect.",
+                    cells: columns.iter().map(each).collect(),
+                    shows: has_buzz.then_some(MedianOf::Buzzes),
+                });
             }
         }
-        Some(view! {
-            <table class="voice-table cf-medians">
-                <thead>
+        let heading = match columns.as_slice() {
+            [one] => {
+                let n = one.calls.len();
+                view! {
                     <tr class="voice-subhead">
                         <td></td>
                         <th scope="col" class="voice-num" title=format!("The median of {n} calls")>"Median"</th>
@@ -818,7 +980,18 @@ pub(super) fn CallFiguresPanel() -> impl IntoView {
                             {(n >= LEAST_FOR_RANGE).then_some("Usual range")}
                         </th>
                     </tr>
-                </thead>
+                }
+                .into_any()
+            }
+            several => group_headings(several, point_median).into_any(),
+        };
+        let rows: Vec<AnyView> = rows
+            .into_iter()
+            .map(|r| r.view(state, point_median))
+            .collect();
+        Some(view! {
+            <table class="voice-table cf-medians">
+                <thead>{heading}</thead>
                 <tbody>{rows}</tbody>
             </table>
             <button class="cf-link cf-more" on:click=move |_| all_medians.update(|a| *a = !*a)>

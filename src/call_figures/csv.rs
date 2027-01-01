@@ -1,14 +1,15 @@
 //! The table of calls as a CSV file.
 
 use crate::call_annotations::kind_label;
-use crate::dsp::call_shape::sequence::{Phase, Sequence};
+use crate::dsp::call_shape::sequence::{Phase, Sequence, Spread};
 use crate::dsp::call_shape::CallFigures;
 
 /// Units are in the names, so that a spreadsheet or script needs no other
-/// text. Hz and seconds are as the recording is read.
+/// text. Hz and seconds are as the recording is read. `group_khz` is the median
+/// peak of the call's group, and empty when the calls make one group.
 const COLUMNS: &str = "file,call,start_s,end_s,length_ms,kind,name,peak_khz,start_khz,knee_khz,\
 characteristic_khz,end_khz,lowest_khz,highest_khz,sweep_rate_khz_per_ms,\
-characteristic_rate_khz_per_ms,knee_at_ms,characteristic_at_ms,interval_ms,part_of,\
+characteristic_rate_khz_per_ms,knee_at_ms,characteristic_at_ms,group_khz,interval_ms,part_of,\
 measured_harmonic,other_harmonics_db,level_dbfs,over_noise_db,ends_hidden_by_noise";
 
 /// `calls` are in time order. `file`: the recording's name.
@@ -16,6 +17,14 @@ pub fn table(file: &str, calls: &[CallFigures]) -> String {
     let mut out = String::from(COLUMNS);
     out.push_str("\r\n");
     let row = Sequence::of(calls);
+    let group_khz: Vec<Option<f64>> = (0..row.groups.count)
+        .map(|g| {
+            let own = calls.iter().zip(&row.groups.of);
+            let own = own.filter(|(_, of)| **of == Some(g));
+            let peaks = Spread::of(own.map(|(c, _)| f64::from(c.peak_hz) / 1000.0));
+            peaks.filter(|_| row.groups.count > 1).map(|s| s.median)
+        })
+        .collect();
     for (i, c) in calls.iter().enumerate() {
         let khz = |hz: f32| format!("{:.2}", hz / 1000.0);
         let or_none = |v: Option<String>| v.unwrap_or_default();
@@ -49,6 +58,11 @@ pub fn table(file: &str, calls: &[CallFigures]) -> String {
                     .map(|k| format!("{:.3}", k.at_s * 1000.0)),
             ),
             or_none(s.map(|s| format!("{:.3}", s.flattest.at_s * 1000.0))),
+            or_none(
+                row.groups.of[i]
+                    .and_then(|g| group_khz[g])
+                    .map(|khz| format!("{khz:.2}")),
+            ),
             or_none(row.intervals[i].map(|g| format!("{:.2}", g * 1000.0))),
             match row.phases[i] {
                 Some(Phase::Approach) => "approach",

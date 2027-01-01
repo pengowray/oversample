@@ -10,6 +10,7 @@
 //! [`pulse_find`](super::pulse_find).
 
 pub mod figures;
+pub mod groups;
 pub mod sequence;
 pub mod shape;
 pub mod trace;

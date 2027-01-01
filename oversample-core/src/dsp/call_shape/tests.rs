@@ -318,7 +318,84 @@ mod in_sequence {
         let gaps: Vec<f64> = row.intervals.into_iter().flatten().collect();
         assert_eq!(gaps.len(), 3);
         near("interval", Spread::of(gaps).unwrap().median, 0.1, 1e-9);
-        near("duty", row.duty_cycle.unwrap(), 0.05, 1e-6);
+        near("duty", row.duty_cycles[0].unwrap(), 0.05, 1e-6);
+    }
+
+    /// `calls` with all frequencies times `by`.
+    fn higher(mut calls: Vec<CallFigures>, by: f32) -> Vec<CallFigures> {
+        for c in &mut calls {
+            c.peak_hz *= by;
+            let s = c.sweep.as_mut().unwrap();
+            s.flattest.hz *= by;
+        }
+        calls
+    }
+
+    fn together(a: Vec<CallFigures>, b: Vec<CallFigures>) -> Vec<CallFigures> {
+        let mut all: Vec<CallFigures> = a.into_iter().chain(b).collect();
+        all.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+        all
+    }
+
+    /// `n` starts, `every` seconds apart.
+    fn paced(from: f64, every: f64, n: usize) -> Vec<f64> {
+        (0..n).map(|i| from + i as f64 * every).collect()
+    }
+
+    #[test]
+    fn two_bats_have_their_own_intervals() {
+        let low = at(&paced(0.0, 0.12, 20), 5.0);
+        let high = higher(at(&paced(0.03, 0.09, 26), 2.0), 1.5);
+        let row = Sequence::of(&together(low, high));
+        assert_eq!(row.groups.count, 2);
+        for (g, n, every) in [(0, 20, 0.12), (1, 26, 0.09)] {
+            let own = row.groups.of.iter().filter(|o| **o == Some(g)).count();
+            assert_eq!(own, n);
+            let gaps = row.intervals.iter().zip(&row.groups.of);
+            let gaps = gaps.filter(|(_, o)| **o == Some(g)).filter_map(|(i, _)| *i);
+            near("interval", Spread::of(gaps).unwrap().median, every, 1e-6);
+        }
+        near("duty", row.duty_cycles[1].unwrap(), 2.0 / 90.0, 1e-4);
+    }
+
+    #[test]
+    fn harmonics_and_faint_or_rare_calls_make_no_group() {
+        let low = || at(&paced(0.0, 0.12, 30), 5.0);
+        let count = |other: Vec<CallFigures>| Sequence::of(&together(low(), other)).groups.count;
+        let other = |n: usize| higher(at(&paced(0.03, 0.12, n), 5.0), 1.5);
+        assert_eq!(count(other(12)), 2);
+        assert_eq!(count(other(8)), 1);
+        assert_eq!(count(higher(at(&paced(0.03, 0.12, 20), 5.0), 2.0)), 1);
+        let mut faint = other(20);
+        for c in &mut faint {
+            c.over_noise_db -= 20.0;
+        }
+        assert_eq!(count(faint), 1);
+        // One bat whose calls differ.
+        let varied: Vec<CallFigures> = (0..40)
+            .flat_map(|i| higher(at(&[f64::from(i) * 0.1], 5.0), 1.0 + i as f32 * 0.0125))
+            .collect();
+        assert_eq!(Sequence::of(&varied).groups.count, 1);
+        assert_eq!(Sequence::of(&[]).groups.count, 0);
+    }
+
+    #[test]
+    fn a_buzz_that_falls_to_the_other_bats_frequency_stays_whole() {
+        let low = at(&paced(0.0, 0.12, 20), 5.0);
+        let mut times = paced(3.0, 0.1, 14);
+        let mut t = times[13];
+        for i in 0..22 {
+            t += (0.1 * 0.8f64.powi(i)).max(0.006);
+            times.push(t);
+        }
+        let mut high = higher(at(&times, 2.0), 1.5);
+        let n = high.len();
+        let end = higher(high.split_off(n - 6), 0.67);
+        high.extend(end);
+        let row = Sequence::of(&together(low, high));
+        assert_eq!(row.groups.count, 2);
+        assert!(row.groups.of[20..].iter().all(|g| *g == Some(1)));
+        assert_eq!(row.phases[20 + n - 1], Some(Phase::Buzz));
     }
 
     #[test]

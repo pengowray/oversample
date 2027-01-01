@@ -2,6 +2,7 @@
 //! figure varies, and where a bat closes in on an insect.
 
 use super::figures::CallFigures;
+use super::groups::Groups;
 
 /// Two calls further apart than this have no interval between them: another
 /// pass, or another bat.
@@ -62,39 +63,53 @@ pub fn counted(calls: &[CallFigures]) -> Vec<bool> {
 }
 
 /// A row of calls in time order, with what they have as a row. Each list has an
-/// entry for every call, also for those that are not counted.
+/// entry for every call, also for those that are not counted. Each group of
+/// calls is a row of its own, so that the calls of one bat don't shorten the
+/// intervals of another.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Sequence {
     pub counted: Vec<bool>,
-    /// The time from the start of the counted call before to the start of this
-    /// one, in seconds.
+    pub groups: Groups,
+    /// The time from the start of the call before in the same group to the
+    /// start of this one, in seconds.
     pub intervals: Vec<Option<f64>>,
     pub phases: Vec<Option<Phase>>,
-    /// The share of the time with sound, over the calls that have an interval.
-    pub duty_cycle: Option<f64>,
+    /// For each group, the share of the time with sound, over the calls that
+    /// have an interval.
+    pub duty_cycles: Vec<Option<f64>>,
 }
 
 impl Sequence {
     pub fn of(calls: &[CallFigures]) -> Self {
         let counted = counted(calls);
-        let (at, own): (Vec<usize>, Vec<&CallFigures>) = calls
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| counted[*i])
-            .unzip();
-        let gaps = intervals(&own);
+        let groups = Groups::of(calls, &counted);
         let mut out = Self {
+            counted,
             intervals: vec![None; calls.len()],
             phases: vec![None; calls.len()],
-            duty_cycle: duty_cycle(&own, &gaps),
-            counted,
+            duty_cycles: Vec::with_capacity(groups.count),
+            groups,
         };
-        for ((i, gap), phase) in at.iter().zip(&gaps).zip(phases(&own, &gaps)) {
-            out.intervals[*i] = *gap;
-            out.phases[*i] = phase;
+        for g in 0..out.groups.count {
+            let (at, own): (Vec<usize>, Vec<&CallFigures>) = calls
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| out.groups.of[*i] == Some(g))
+                .unzip();
+            let gaps = intervals(&own);
+            out.duty_cycles.push(duty_cycle(&own, &gaps));
+            for ((i, gap), phase) in at.iter().zip(&gaps).zip(phases(&own, &gaps)) {
+                out.intervals[*i] = *gap;
+                out.phases[*i] = phase;
+            }
         }
         out
     }
+}
+
+/// The phases of `calls` as one row.
+pub(super) fn phases_of(calls: &[&CallFigures]) -> Vec<Option<Phase>> {
+    phases(calls, &intervals(calls))
 }
 
 fn intervals(calls: &[&CallFigures]) -> Vec<Option<f64>> {

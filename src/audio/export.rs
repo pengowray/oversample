@@ -704,7 +704,7 @@ pub(crate) fn save_exports(state: &AppState, items: Vec<(String, Vec<u8>)>, what
         }
         if saved > 0 {
             if total == 1 {
-                st.show_info_toast(format!("Exported: {}", short_path(&last)));
+                st.show_info_toast(saved_text(&last, &folder));
             } else if mobile {
                 st.show_info_toast(format!("Exported {saved}/{total} to {folder}"));
             } else {
@@ -763,6 +763,16 @@ async fn save_export_via_dialog(data: &[u8], filename: &str) -> ExportSave {
             log::error!("Export save failed: {e}");
             ExportSave::Failed
         }
+    }
+}
+
+/// The message after one file was saved at `path`. On Android the path is an
+/// address that ends in a number, and a name that was taken got a number too, so
+/// the message has the folder in shared storage, `folder`.
+fn saved_text(path: &str, folder: &str) -> String {
+    match folder.trim_end_matches('/') {
+        "" => format!("Exported: {}", short_path(path)),
+        folder => format!("Exported to {folder}"),
     }
 }
 
@@ -1351,8 +1361,8 @@ enum ExportSink {
 /// A long export's finished file.
 enum ExportedFile {
     Browser(web_sys::File, crate::opfs_audio::StoredFile),
-    /// The path it was saved to.
-    Native(String),
+    /// The path it was saved to, and on Android the folder in shared storage.
+    Native(String, String),
 }
 
 impl ExportSink {
@@ -1403,7 +1413,12 @@ impl ExportSink {
                 .finish()
                 .await
                 .map(|(file, stored)| ExportedFile::Browser(file, stored)),
-            ExportSink::Native(save) => save.close().await.map(ExportedFile::Native),
+            ExportSink::Native(save) => {
+                let folder = save.folder().to_string();
+                save.close()
+                    .await
+                    .map(|path| ExportedFile::Native(path, folder))
+            }
         }
         .map_err(Some)
     }
@@ -1434,7 +1449,7 @@ async fn export_to_files(
     }
     let n_jobs = jobs.len() as f64;
     let mut downloads: Vec<(String, web_sys::File)> = Vec::new();
-    let mut saved: Vec<String> = Vec::new();
+    let mut saved: Vec<(String, String)> = Vec::new();
     for (i, job) in jobs.iter().enumerate() {
         let name = wav_file_name(file, job);
         let result = export_job_to_file(
@@ -1461,7 +1476,7 @@ async fn export_to_files(
                 STORED_EXPORTS.with(|s| s.borrow_mut().push(stored));
                 downloads.push((name, out));
             }
-            Ok(ExportedFile::Native(path)) => saved.push(path),
+            Ok(ExportedFile::Native(path, folder)) => saved.push((path, folder)),
             // A cancel, or a "Save As" dialog that was closed: the files
             // written so far are kept.
             Err(None) => break,
@@ -1481,7 +1496,7 @@ async fn export_to_files(
     }
     match saved.as_slice() {
         [] => {}
-        [path] => state.show_info_toast(format!("Exported: {}", short_path(path))),
+        [(path, folder)] => state.show_info_toast(saved_text(path, folder)),
         paths => state.show_info_toast(format!("Exported {}/{} files", paths.len(), jobs.len())),
     }
 }
@@ -1653,6 +1668,18 @@ pub(crate) fn trigger_blob_download(blob: &web_sys::Blob, filename: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_file_is_named_or_its_folder_on_android() {
+        assert_eq!(saved_text("/home/me/a_calls.csv", ""), "Exported: a_calls.csv");
+        assert_eq!(
+            saved_text(
+                "content://media/external/downloads/400",
+                "Download/Oversample/exports/"
+            ),
+            "Exported to Download/Oversample/exports"
+        );
+    }
     use crate::file_status::FileStatus;
 
     fn meta(bits_per_sample: u16, is_float: bool) -> FileMetadata {

@@ -202,6 +202,12 @@ impl OpenSave {
         Ok(())
     }
 
+    /// Android: the folder in shared storage that the file is in. Empty
+    /// elsewhere.
+    pub fn folder(&self) -> &str {
+        &self.folder
+    }
+
     /// Closes the file and returns its path. A failed close deletes it.
     pub async fn close(self) -> Result<String, String> {
         #[derive(Serialize)]

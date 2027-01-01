@@ -181,6 +181,76 @@ test("a call has its name and figures, and the row of calls has its interval", a
   expect(errors).toEqual([]);
 });
 
+/**
+ * Two bats at once: 15 calls from 42 to 31 kHz, about 120 ms apart, and 20 from
+ * 62 to 47 kHz, about 90 ms apart. Calls at an even pace are taken for a machine.
+ */
+const twoBats = () => {
+  const starts = (from: number, every: number, n: number) =>
+    Array.from({ length: n }, (_, i) => from + every * (i + 0.12 * Math.sin(i * 2.4)));
+  const low = starts(0.1, 0.12, 15);
+  const high = starts(0.145, 0.09, 20);
+  return wav(2.2, (t) => {
+    let v = noise();
+    for (const s of low) v += tone(t, s, 6, (u) => 42_000 - 11_000 * u, 0.2);
+    for (const s of high) v += tone(t, s, 3, (u) => 62_000 - 15_000 * u, 0.2);
+    return v;
+  });
+};
+
+test("calls in two frequency groups have medians for each group", async ({ page }) => {
+  const errors = await open(page, "two.wav", twoBats());
+  await page.locator(".part-button").click();
+  await page.locator(".part-menu .part-opt", { hasText: "Whole file" }).click();
+  const headings = panel(page).locator(".cf-medians thead th");
+  await expect(headings).toHaveCount(2, { timeout: 30_000 });
+  await expect(headings.nth(0)).toContainText(/4[01]\s*kHz/);
+  await expect(headings.nth(1)).toContainText(/50\s*kHz/);
+  const medianOf = async (name: string) =>
+    (await median(page, name).locator("td").allInnerTexts()).map(parseFloat);
+  const [low, high] = await medianOf("Interval");
+  expect(Math.abs(low - 120)).toBeLessThan(12);
+  expect(Math.abs(high - 90)).toBeLessThan(9);
+  const [long, short] = await medianOf("Length");
+  expect(long).toBeGreaterThan(short + 1);
+
+  // Each figure is shown on the calls of its own group.
+  const still = async () => {
+    let last = "";
+    await expect
+      .poll(async () => {
+        const now = await picture(page);
+        const same = now === last;
+        last = now;
+        return same;
+      })
+      .toBe(true);
+    return last;
+  };
+  await page.mouse.move(700, 5);
+  const seen = new Set([await still()]);
+  for (const at of ["th", "td >> nth=0", "td >> nth=1"]) {
+    await median(page, "Peak").locator(at).hover();
+    await expect.poll(async () => seen.has(await picture(page))).toBe(false);
+    seen.add(await still());
+  }
+  expect(seen.size).toBe(4);
+
+  // All of the table fits in the sidebar, also with more rows.
+  await panel(page).getByRole("button", { name: "More medians" }).click();
+  await expect(median(page, "Duty cycle").locator("td")).toHaveCount(2);
+  const sizes = await panel(page).evaluate((p) => [p.scrollWidth, p.clientWidth]);
+  expect(sizes[0]).toBeLessThanOrEqual(sizes[1]);
+
+  const download = page.waitForEvent("download");
+  await panel(page).getByRole("button", { name: "Save CSV" }).click();
+  const text = fs.readFileSync(await (await download).path(), "utf8");
+  const [names, ...lines] = text.trim().split("\r\n").map((l) => l.split(","));
+  const groups = new Set(lines.map((l) => l[names.indexOf("group_khz")]).filter(Boolean));
+  expect(groups.size).toBe(2);
+  expect(errors).toEqual([]);
+});
+
 test("a figure under the pointer is shown in the picture, also while the marks are off", async ({ page }) => {
   const errors = await open(page, "calls.wav", calls(0.6));
   await expect(openCall(page)).toBeVisible({ timeout: 30_000 });
